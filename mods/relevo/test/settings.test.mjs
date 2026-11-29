@@ -34,7 +34,7 @@ test("renderConfig: odd strings survive and long entries wrap under 130 columns"
   assert.deepEqual(await roundTrip(c), c);
   const lines = renderConfig(plain(example)).split("\n");
   assert.ok(lines.every((l) => l.length <= 130));
-  assert.equal(lines.filter((l) => l.startsWith("export const ")).length, 13);
+  assert.equal(lines.filter((l) => l.startsWith("export const ")).length, 14);
 });
 
 test("renderConfig: what Settings doesn't edit is written back, with its note", async () => {
@@ -84,6 +84,9 @@ test("validate: catches each rule", () => {
   assert.ok(broken((c) => { delete c.SKILLS.comments; }).includes("skills"));
   assert.ok(broken((c) => { c.REVIEW_OWNERS = ["@me", "a b"]; }).includes("reviewOwners"));
   assert.ok(!broken((c) => { c.REVIEW_OWNERS = []; }).includes("reviewOwners"));
+  assert.ok(broken((c) => { c.QUOTA_POLLING = "auto"; }).includes("quotaPolling"));
+  assert.ok(!broken((c) => { c.QUOTA_POLLING = "passive"; }).includes("quotaPolling"));
+  assert.ok(!broken((c) => { c.QUOTA_POLLING = "direct"; }).includes("quotaPolling"));
 });
 
 test("slug and parseList", () => {

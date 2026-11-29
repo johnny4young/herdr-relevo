@@ -70,7 +70,7 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
       // The tests run once, in the first reviewer's worktree; the other reviewer reads their results there.
       const checks = i === 0 ? await repoChecks(tree.path) : [];
       const agent = await openAgent({ name, folder: tree.path, tab: `${name}#${pr.number} · review ${i + 1} ${label}`, label, cx,
-        argv: launchArgv(r.key, null, provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome()))),
+        argv: launchArgv(r.key, null, provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome())), { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
         ask: (trust) => say(trust ? `${label} asks whether to trust ${name} before it reviews.` : `Opening ${label} on #${pr.number}…`, trust) });
       const made = await command({ action: "create", start: true, task: { goalId: goal.id, title: `${label} · #${pr.number} ${pr.title}`.slice(0, 240), criteria: goal.criteria,
         root: tree.path, reviewer: { address: agent.address, label }, checks, maxRounds: 1, maxMinutes: 30, reviewOnly: true, reviewBase: tree.base,

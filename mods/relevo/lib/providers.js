@@ -31,7 +31,10 @@ export const PROVIDERS = {
     // person's hooks, since one that asks for something else pulls it off the review.
     runArgs({ role, home, sandboxed }) {
       const reports = `${home}/relevo-workflow/reports`;
-      const deny = ["*.*", "relevo-workflow/*.*", ...APP_DIRS.map((dir) => `${dir}/**`)].map((glob) => `Edit(/${home}/${glob})`);
+      const deny = [
+        ...["*.*", "relevo-workflow/*.*", ...APP_DIRS.map((dir) => `${dir}/**`)].map((glob) => `Edit(/${home}/${glob})`),
+        "Bash(hc server stop:*)", "Bash(hc server restart:*)", "Bash(hc update:*)",
+      ];
       const settings = { ...(sandboxed ? { sandbox: { enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true, autoAllowBashIfSandboxed: true } } : {}),
         permissions: { allow: [`Edit(/${reports}/*.json)`], deny }, ...(role === "reviewer" ? { disableAllHooks: true } : {}) };
       return ["--add-dir", reports, "--permission-mode", "auto", "--settings", JSON.stringify(settings), ...(role === "reviewer" ? ["--tools", "Read,Write,Grep,Glob"] : [])];

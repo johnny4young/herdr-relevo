@@ -35,7 +35,8 @@ export async function askSecondOpinion(agent, cwd, cx) {
   try {
     const checks = await repoChecks(cwd);
     // Not an agent yet: it may be asking to trust the folder, which the person answers from Runs.
-    const found = await openAgent({ name: repo, folder: cwd, tab, label, cx, argv: launchArgv(reviewer, null, runAgentArgs(reviewer, "reviewer", appHome())),
+    const guard = await runtimeCommand({ action: "ensure-guard" }).then((r) => JSON.parse(r.stdout || "{}").result?.guardBin).catch(() => null);
+    const found = await openAgent({ name: repo, folder: cwd, tab, label, cx, argv: launchArgv(reviewer, null, runAgentArgs(reviewer, "reviewer", appHome()), { guardBin: guard ?? `${appHome()}/relevo-workflow/guard/bin` }),
       ask: (trust) => launch(trust ? `${label} asks whether to trust ${repo} before it reviews.` : `Opening ${label} to review ${repo}…`, trust) });
     const result = await runtimeCommand({ action: "create", start: true, task: { goalId: goal.id, title: goal.title, criteria: goal.criteria, root: cwd,
       executor: { address: agent.address, label: writer ? accountOf(writer).label : agent.name ?? agent.address }, reviewer: { address: found.address, label },

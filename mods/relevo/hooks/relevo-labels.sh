@@ -85,10 +85,27 @@ on_hook() {
   fi
   if [ "$ev" = PermissionRequest ]; then
     note_ask "$input"
+    locate
+    local responder="${script%/*}/relevo-ask.sh" ui_flag="$HOME/.local/state/relevo/ask-hook/ui-active" active=0
+    if [ -f "$responder" ]; then
+      if [ "${RELEVO_HOOK_ANSWER:-0}" = 1 ]; then
+        active=1
+      elif [ -f "$ui_flag" ]; then
+        local mtime
+        mtime=$(stat -c %Y "$ui_flag" 2>/dev/null || stat -f %m "$ui_flag" 2>/dev/null || echo 0)
+        [ $(( $(date +%s) - mtime )) -le 45 ] && active=1
+      fi
+      if [ "$active" = 1 ]; then
+        exec bash "$responder" <<<"$input"
+      fi
+    fi
     return 0
   fi
   case $ev in
-    SessionStart | Stop | SessionEnd) rm -rf "$HOME/.local/state/relevo/asks/$HC_TERMINAL_ID" ;;
+    SessionStart | Stop | SessionEnd)
+      rm -rf "$HOME/.local/state/relevo/asks/$HC_TERMINAL_ID"
+      rm -f "$HOME/.local/state/relevo/ask-hook/req/$HC_TERMINAL_ID".*.json 2>/dev/null
+      ;;
   esac
   hc=hc
   command -v hc >/dev/null || hc=$HOME/.local/bin/hc

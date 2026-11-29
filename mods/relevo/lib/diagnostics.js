@@ -6,7 +6,7 @@ const hookProblem = (hook) => {
   return (lines.find((l) => !/: (installed|no such folder, skipped)$/.test(l)) ?? lines[0] ?? "missing or outdated").slice(0, 80);
 };
 
-export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts = [] }) {
+export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts = [], quotaMode = null }) {
   const rows = [];
   const gitVer = /\d+\.\d+\.\d+/.exec(git?.stdout ?? "")?.[0];
   rows.push({
@@ -54,11 +54,13 @@ export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, acc
   });
   const total = accounts.length;
   const live = accounts.filter((a) => Boolean(quotas?.[a.key])).length;
+  const modeNote = quotaMode ? ` · ${quotaMode}` : "";
+  const quotaStatus = !total ? "warn" : live === total ? "ok" : live > 0 || quotaMode === "passive" ? "warn" : "bad";
   rows.push({
     id: "quotas",
     label: "Account quotas",
-    status: !total ? "warn" : live === total ? "ok" : live > 0 ? "warn" : "bad",
-    detail: total ? `${live}/${total} accounts reporting` : "no active accounts",
+    status: quotaStatus,
+    detail: total ? `${live}/${total} accounts reporting${modeNote}` : "no active accounts",
   });
   return rows;
 }

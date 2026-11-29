@@ -1,4 +1,5 @@
 import { exec, home, readTextFile } from "herdr";
+import * as config from "./config.js";
 import { allAccounts } from "./accounts.js";
 import { agyUsage, providerOf } from "./lib/providers.js";
 import { shellArgv } from "./lib/session-env.js";
@@ -86,12 +87,21 @@ async function agy() {
   return limits;
 }
 
-// How each provider asks its usage endpoint.
+// How each provider asks its usage endpoint. Only providers marked official run in passive mode.
 const ASK = { claude: (a) => claude(a.claudeDir), codex: () => codex(), agy: () => agy() };
+const OFFICIAL_CLI_QUOTA = new Set(["agy"]);
+
+// Existing configs without QUOTA_POLLING stay on direct; new installs from config.example.js start in passive.
+export const quotaPollingMode = (cfg = config) => (cfg?.QUOTA_POLLING === "passive" ? "passive" : "direct");
 
 // { account: { updated, rate_limits } | { error } }, run in parallel so one slow provider never delays the others.
-export async function collectQuotas() {
-  const jobs = allAccounts().filter((a) => ASK[providerOf(a).key])
+export async function collectQuotas(cfg = config) {
+  const mode = quotaPollingMode(cfg);
+  const jobs = allAccounts()
+    .filter((a) => {
+      const key = providerOf(a).key;
+      return ASK[key] && (mode === "direct" || OFFICIAL_CLI_QUOTA.has(key));
+    })
     .map((a) => [a.key, () => ASK[providerOf(a).key](a)]);
   const entries = await Promise.all(jobs.map(async ([key, job]) => {
     try {

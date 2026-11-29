@@ -5,6 +5,7 @@ import { fingerprint, runChecks, attachArtifact, verifyArtifact, removeArtifact 
 import { readState, transaction, taskById, event, uid, stateDir, privateDir } from './store.mjs';
 import { QUIET, trustedEnv, prepareReview, prepareWorktree, worktreeStatus, commitWorktree, commitReviewedTree, snapshotTree, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff } from './worktree.mjs';
 import { archivable, stageArchive, publishArchive, MAX_TASKS } from './archive.mjs';
+import { safeGuardDir } from './guard.mjs';
 import { proposePreference, updatePreference, deletePreference, preferencesFor, preferenceContext, proposeFromDecisions, decisionBatch, skillPrompt } from '../lib/workflow-preferences.js';
 import * as config from '../config.js';
 import { renderRole } from './roles.mjs';
@@ -113,8 +114,15 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         return { taskId: task.id };
       });
     }
-    if (action === 'prepare-review') return { result: await prepareReview({ root: payload.root, pr: payload.pr ?? null, who: payload.who }) };
-    if (action === 'prepare-worktree') return { result: await prepareWorktree({ root: payload.root, title: payload.title, pr: payload.pr ?? null }) };
+    if (action === 'prepare-review') {
+      const guardBin = safeGuardDir(home);
+      return { result: { ...(await prepareReview({ root: payload.root, pr: payload.pr ?? null, who: payload.who })), ...(guardBin ? { guardBin } : {}) } };
+    }
+    if (action === 'prepare-worktree') {
+      const guardBin = safeGuardDir(home);
+      return { result: { ...(await prepareWorktree({ root: payload.root, title: payload.title, pr: payload.pr ?? null })), ...(guardBin ? { guardBin } : {}) } };
+    }
+    if (action === 'ensure-guard') return { result: { guardBin: safeGuardDir(home) } };
     if (action === 'create') {
       const task = validateTask(payload.task, readState(home));
       await fp(task);

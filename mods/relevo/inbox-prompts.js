@@ -3,7 +3,8 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
 import { agents, exec, home, notify, settings, shared, terminals } from "herdr";
 import { ago } from "./lib/time.js";
-import { ASKS_DIR, parseNotes } from "./lib/asks.js";
+import { ASKS_DIR, ASK_REQ_DIR, ASK_ANS_DIR, ASK_SEEN_DIR, ASK_UI_ACTIVE, WRITE_ASK_ANSWER_SCRIPT, TOUCH_ASK_FILE_SCRIPT,
+  parseNotes, singlePendingAsk, askMatchesPrompt, decisionForOption, buildHookDecision } from "./lib/asks.js";
 import { readPrompt, samePrompt, sameChoicesBut, submitKeys, freeOption, moveKeys, reasonOf } from "./lib/prompt.js";
 import { button, checkbox, icon, keycap } from "./ui.js";
 
@@ -88,10 +89,39 @@ export class PromptViews {
   answer(a, option, cx, seen) {
     if (option.n === this.prompts.get(a.address)?.free) return this.startReply(a, option.n, cx, "reply", seen);
     this.sendOnce(a.address, seen, cx, async ({ prompt: p, free }) => {
+      const hookAsk = this.hookAsks?.get(a.address);
+      const note = this.notes.get(a.address) ?? "";
+      const decision = !p.multi && askMatchesPrompt(hookAsk, p) ? decisionForOption(hookAsk, option.label, note) : null;
+      if (decision && await this.answerViaHook(a, hookAsk, decision, option.label, cx)) return;
       if (!p.multi) return this.press(a, [...moveKeys(p, option.n), "enter"], option.label, cx);
       const leave = p.cursor != null && p.cursor === free ? ["up"] : [];
       return this.press(a, [...leave, String(option.n)], option.label, cx);
     }, seen?.multi);
+  }
+
+  async answerViaHook(a, hookAsk, decision, label, cx) {
+    const before = this.prompts.get(a.address)?.prompt;
+    const payload = JSON.stringify(buildHookDecision({ provider: hookAsk.provider, ...decision }));
+    const reqPath = `${home()}/${ASK_REQ_DIR}/${hookAsk.id}.json`;
+    const ansDir = `${home()}/${ASK_ANS_DIR}`, ansPath = `${ansDir}/${hookAsk.id}.json`;
+    const r = await exec("sh", ["-c", WRITE_ASK_ANSWER_SCRIPT, "sh", ansDir, ansPath, payload, reqPath, String(hookAsk.pid)])
+      .catch(() => ({ code: 1 }));
+    this.hookAsks?.delete(a.address);
+    if (r.code !== 0) return false;
+    if (decision.message) this.notes.delete(a.address);
+    await this.settle(a.address, before, cx);
+    const after = this.prompts.get(a.address)?.prompt;
+    // Once ans/<id>.json was written to a live responder, never fall back to keypresses (Enter could hit the next prompt).
+    if (before && after && samePrompt(before, after)) {
+      notify({ title: "Hook answer pending", body: "Check the agent's terminal before answering again.", level: "warning" });
+      cx.notify();
+      return true;
+    }
+    cx.notify();
+    await this.sendNote(a);
+    notify({ title: `Answered ${a.tab_name || a.address}`, body: label, level: "success", timeout: 2000 });
+    this.scanLocal(cx);
+    return true;
   }
 
   submit(a, seen, cx) {
@@ -176,14 +206,41 @@ export class PromptViews {
     if (r.code !== 0) notify({ title: "Could not send the note", body: r.stderr.trim().split("\n")[0], level: "warning" });
   }
 
+  touchAskActive() {
+    const now = Date.now();
+    if (now - (this.askActiveAt ?? 0) < 10000) return;
+    this.askActiveAt = now;
+    exec("sh", ["-c", TOUCH_ASK_FILE_SCRIPT, "sh", `${home()}/${ASK_UI_ACTIVE}`]).catch(() => {});
+  }
+
+  async readHookAsk(address, prompt) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(address)) return null;
+    const r = await exec("sh", ["-c", 'cat "$1"/"$2".*.json 2>/dev/null', "sh", `${home()}/${ASK_REQ_DIR}`, address]).catch(() => null);
+    const candidate = singlePendingAsk(r?.stdout ?? "", address);
+    const ask = candidate && prompt?.options?.length && askMatchesPrompt(candidate, prompt) ? candidate : null;
+    this.hookAsks ??= new Map();
+    if (ask) {
+      this.hookAsks.set(address, ask);
+      exec("sh", ["-c", TOUCH_ASK_FILE_SCRIPT, "sh", `${home()}/${ASK_SEEN_DIR}/${ask.id}`]).catch(() => {});
+    } else {
+      this.hookAsks.delete(address);
+    }
+    return ask;
+  }
+
   async promptOf(address, screen) {
-    const prompt = readPrompt(screen);
-    if (!prompt.ask?.cut || !/^[A-Za-z0-9_-]+$/.test(address)) return prompt;
-    const [state, notes] = await Promise.all([hc(["get", address, "--json"]),
-      exec("sh", ["-c", 'cat "$1"/*.json 2>/dev/null', "sh", `${home()}/${ASKS_DIR}/${address}`])]);
-    let since = null;
-    try { since = JSON.parse(state.stdout).status_ms / 1000; } catch { /* unknown: nothing is filled */ }
-    return readPrompt(screen, parseNotes(notes.stdout, address), since);
+    this.touchAskActive();
+    let prompt = readPrompt(screen);
+    if (!/^[A-Za-z0-9_-]+$/.test(address)) return prompt;
+    if (prompt.ask?.cut) {
+      const [state, notes] = await Promise.all([hc(["get", address, "--json"]),
+        exec("sh", ["-c", 'cat "$1"/*.json 2>/dev/null', "sh", `${home()}/${ASKS_DIR}/${address}`])]);
+      let since = null;
+      try { since = JSON.parse(state.stdout).status_ms / 1000; } catch { /* unknown: nothing is filled */ }
+      prompt = readPrompt(screen, parseNotes(notes.stdout, address), since);
+    }
+    await this.readHookAsk(address, prompt);
+    return prompt;
   }
 
   async rereadPrompt(address) {
