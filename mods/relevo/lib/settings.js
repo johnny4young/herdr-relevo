@@ -76,9 +76,12 @@ const EDITED = ["ACCOUNTS", "CODEX", "USE_CODEX", "OTHER_CLIS", "IGNORED_CLIS", 
 export const QUOTA_POLLING_MODES = ["passive", "direct"];
 const NOTES = {
   RUN_CODEX_MODEL: "// The model a run's Codex agent uses.",
+  RUN_CODEX_APPROVAL: "// \"approve-for-me\": Codex executors use --approve-for-me (implies workspace-write) instead of --ask-for-approval on-request.",
   RUN_MUST_FIX: "// A run's reviewer sends the work back only for findings at this level or above: \"blocker\", \"major\" or \"minor\".",
   RUN_DRAFT_PR: "// false: accepting a run in its own worktree only commits to its branch, without opening the draft pull request.",
   RUN_SANDBOX: "// true: a run's agents also keep Bash in the OS sandbox, where builds that need the network fail.",
+  MACHINE_LIMITS: "// Optional machine health limits for holding new runs: { startLoad, startMemory, startDisk } (null disables one).",
+  REPO_RUNS: "// Optional per-repo Run hooks (trusted local config only): { \"repo\": { branchPattern, setupCommand, acceptCommand } }.",
 };
 
 function others(c) {

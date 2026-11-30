@@ -10,6 +10,7 @@ import * as config from "./config.js";
 import { LAUNCHED, SKILLS, configuredSkill, launched, launchSkill } from "./skills.js";
 import { spinner, withKey, icon, seg, diffRatio, openUrl } from "./ui.js";
 import { CI_WORDS, ciRunning, prName, prReason, prTurn } from "./lib/lanes.js";
+import { BASE_CACHE_MS, applySystemicHolds, baseCheckVerdict, baseKey, failingCheckNames, onlyFailingCI } from "./lib/systemic-ci.js";
 import { reviewPR } from "./review.js";
 import { scanWorktrees } from "./worktrees.js";
 import { ago } from "./lib/time.js";
@@ -128,12 +129,14 @@ export class PrViews {
     this.ready = mapReady(data).filter((p) => !listed.has(p.url));
     this.drafts = mapDrafts(data);
     this.openPRs = openPRs(data);
+    await this.refreshSystemic();
     this.prsTruncated = Boolean(data.truncated);
     this.prsAt = Date.now() / 1000;
     const changes = prChanges(this.prState, data);
     this.prState = changes.state;
     this.away?.events.push(...changes.events);
-    prAlerts(changes.events.filter((e) => e.kind !== "merged"), contextKey);
+    const heldUrls = this.systemic?.byUrl;
+    prAlerts(changes.events.filter((e) => e.kind !== "merged" && !(e.kind === "ci-failed" && heldUrls?.has(e.url))), contextKey);
     for (const e of changes.events.filter((x) => x.kind === "merged")) await this.merged(e);
     for (const p of [...this.mine, ...this.ready, ...this.requested]) {
       if (p.repo in this.clones) continue;
@@ -512,16 +515,76 @@ export class PrViews {
     };
   }
 
+  // Fetches base-branch check runs only when >=1 PR fails CI alone, cached per (repo, base) for 120s.
+  async refreshSystemic(now = Date.now()) {
+    this.baseChecks ??= {};
+    this.systemicHolds ??= {};
+    const gen = (this.systemicGen = (this.systemicGen ?? 0) + 1);
+    const mine = [...(this.mine ?? [])];
+    // Prune stale cached base verdicts older than 3x cache TTL so failed fetches never reuse old red state.
+    for (const [k, v] of Object.entries(this.baseChecks)) {
+      if (now - (v?.at ?? 0) > BASE_CACHE_MS * 3) delete this.baseChecks[k];
+    }
+    const pairs = new Map();
+    for (const pr of mine) {
+      if (!pr.repo || !pr.baseRefName || !onlyFailingCI(pr) || !failingCheckNames(pr).length) continue;
+      if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(pr.repo) || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/.test(pr.baseRefName) || pr.baseRefName.includes("..")) continue;
+      pairs.set(baseKey(pr.repo, pr.baseRefName), { repo: pr.repo, base: pr.baseRefName });
+    }
+    if (!pairs.size) {
+      if (gen === this.systemicGen) {
+        this.systemic = { holds: {}, byUrl: new Map(), summaries: [] };
+        this.systemicHolds = {};
+      }
+      return;
+    }
+    const statuses = {};
+    await Promise.all([...pairs.entries()].map(async ([key, { repo, base }]) => {
+      const cached = this.baseChecks[key];
+      if (cached && now - cached.at < BASE_CACHE_MS) {
+        statuses[key] = cached.verdict;
+        return;
+      }
+      const r = await exec("gh", ["api", `repos/${repo}/commits/${encodeURIComponent(base)}/check-runs?per_page=100`], { timeout: 15000 }).catch(() => null);
+      if (r?.code === 0) {
+        try {
+          const verdict = baseCheckVerdict(JSON.parse(r.stdout));
+          this.baseChecks[key] = { at: now, verdict };
+          statuses[key] = verdict;
+          return;
+        } catch { /* fall through to bounded cache fallback */ }
+      }
+      if (cached && now - cached.at < BASE_CACHE_MS * 3) statuses[key] = cached.verdict;
+    }));
+    if (gen !== this.systemicGen) return;
+    this.systemic = applySystemicHolds(mine, statuses, { now, priorHolds: this.systemicHolds });
+    this.systemicHolds = this.systemic.holds;
+  }
+
   prCard(t, pr, requested, addressed = false, ready = false) {
     const l = this.launchedMap()[pr.url], agent = this.prAgents[pr.url], seen = this.seen(pr), busy = Boolean(l) && this.prBusy(pr);
     const working = agent?.status === "working" || this.backgroundOf(agent) !== null;
+    const systemic = !requested ? this.systemic?.byUrl?.get(pr.url) ?? null : null;
     return this.item(t, `pr-${pr.url}`, {
-      turn: prTurn(pr, { requested, seen, busy, ready }), done: addressed, kind: requested ? "review" : "pr",
-      title: prName(pr), reason: prReason(pr, { requested, ready }), tip: pr.title,
+      turn: prTurn(pr, { requested, seen, busy, ready, systemic }), done: addressed, kind: requested ? "review" : "pr",
+      title: prName(pr), reason: prReason(pr, { requested, ready, systemic }), tip: pr.title,
       age: ago(seconds(pr.updatedAt), true),
       lines: () => this.prLines(t, pr, l && (seen || busy)
         ? div().text_size(11).text_color(working ? t.working : t.dim).child(this.agentLine(pr, agent)) : null),
       ...this.prActions(t, pr, requested, addressed),
+    });
+  }
+
+  systemicCard(t, summary) {
+    const repoName = summary.repo.split("/")[1] ?? summary.repo;
+    const checks = summary.checks.slice(0, 3).join(", ");
+    const held = summary.prs.map((n) => `#${n}`).join(", ");
+    const open = { id: `open-${summary.id}`, key: "o", label: "Open checks", run: () => openUrl(summary.url), kind: "outline" };
+    return this.item(t, summary.id, {
+      turn: "me", kind: "pr", title: `${repoName} · ${summary.base} CI failing`,
+      reason: `${checks || "checks"} · holding ${held}`,
+      tip: `${summary.repo} (${summary.base}) failing checks: ${summary.checks.join(", ")}`,
+      main: open, actions: [open],
     });
   }
 

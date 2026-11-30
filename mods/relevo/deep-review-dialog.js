@@ -21,7 +21,7 @@ const used = (q) => Math.max(q?.h5?.pct ?? 0, q?.d7?.pct ?? 0);
 
 export function openDeepReview(pr, folder) {
   const keep = ["url", "number", "title", "repo", "headRefOid", "baseRefName", "headRefName", "isCrossRepository"];
-  openOverlay({ mod: "relevo", kind: "dialog", width: 560, props: { role: "deep-review", folder, pr: Object.fromEntries(keep.map((k) => [k, pr[k]])) } });
+  openOverlay({ mod: "relevo", kind: "dialog", width: 620, props: { role: "deep-review", folder, pr: Object.fromEntries(keep.map((k) => [k, pr[k]])) } });
 }
 
 export class DeepReviewDialog {
@@ -40,12 +40,14 @@ export class DeepReviewDialog {
 
   close() { this.gone = true; this.h?.release(); for (const r of this.rows) r.model.release(); }
 
-  row(r = { account: "repo", model: "sonnet", effort: "high" }) {
-    return { account: r.account, effort: r.effort ?? "high", model: InputState.new({ value: r.model ?? "", placeholder: "default" }) };
+  row(r = { account: "repo", model: "sonnet", effort: "high", speed: "standard" }) {
+    const speeds = providerFor(r.account).speeds ?? ["standard"];
+    const speed = r.speed && speeds.includes(r.speed) ? r.speed : "standard";
+    return { account: r.account, effort: r.effort ?? "high", speed, model: InputState.new({ value: r.model ?? "", placeholder: "default" }) };
   }
 
   setup() {
-    return this.rows.map((r) => ({ account: r.account, model: r.model.value().trim(), effort: r.effort }));
+    return this.rows.map((r) => ({ account: r.account, model: r.model.value().trim(), effort: r.effort, ...(r.speed && r.speed !== "standard" ? { speed: r.speed } : {}) }));
   }
 
   count(n, cx) {
@@ -65,8 +67,9 @@ export class DeepReviewDialog {
 
   pick(row, change, cx) {
     Object.assign(row, change);
-    const { efforts, models } = providerFor(row.account);
+    const { efforts, models, speeds = ["standard"] } = providerFor(row.account);
     if (!efforts.includes(row.effort)) row.effort = "high";
+    if (!speeds.includes(row.speed)) row.speed = "standard";
     if (change.account) row.model.set_value(!models.length ? "" : models.includes(row.model.value()) ? row.model.value() : "sonnet");
     cx.notify();
   }
@@ -163,6 +166,7 @@ export class DeepReviewDialog {
       : field === "model" ? this.modelOptions(r).map(({ model, note }) => option(`deep-${i}-model-${model || "default"}`,
         [div().text_size(13).child(model || (provider.defaultModel(config) ? `default · ${provider.defaultModel(config)}` : "default")),
           ...(note ? [div().text_size(11).text_color(t.dim).child(note)] : [])], r.model.value() === model, () => r.model.set_value(model)))
+      : field === "speed" ? (provider.speeds ?? ["standard"]).map((s) => option(`deep-${i}-speed-${s}`, [div().text_size(13).child(s)], r.speed === s, (cx) => this.pick(r, { speed: s }, cx)))
       : provider.efforts.map((e) => option(`deep-${i}-effort-${e}`, [div().text_size(13).child(e)], r.effort === e, (cx) => this.pick(r, { effort: e }, cx)));
     return v_flex().id(`deep-${i}-menu`).w_full().p(4).gap(1).rounded(8).border_1().border_color(t.border).bg(t.popover ?? t.surface)
       .children(list)
@@ -172,12 +176,14 @@ export class DeepReviewDialog {
   }
 
   reviewerView(t, r, i) {
+    const speeds = providerFor(r.account).speeds ?? ["standard"];
     return v_flex().id(`deep-row-${i}`).w_full().min_w(0).gap(4)
       .child(h_flex().w_full().min_w(0).gap(8).items_center()
         .child(div().w(18).flex_none().text_size(11).text_color(t.dim).child(String(i + 1)))
-        .child(this.pill(t, i, "account", this.accountChoice(t, r.account), 230))
-        .child(this.pill(t, i, "model", [div().text_size(13).child(r.model.value() || "default")], 110))
-        .child(this.pill(t, i, "effort", [div().text_size(13).child(r.effort)], 96))
+        .child(this.pill(t, i, "account", this.accountChoice(t, r.account), 210))
+        .child(this.pill(t, i, "model", [div().text_size(13).child(r.model.value() || "default")], 104))
+        .child(this.pill(t, i, "effort", [div().text_size(13).child(r.effort)], 88))
+        .when(speeds.length > 1, (el) => el.child(this.pill(t, i, "speed", [div().text_size(13).child(r.speed ?? "standard")], 92)))
         .child(div().flex_1())
         .when(this.rows.length > 1, (el) => el.child(div().id(`deep-${i}-remove`).size(24).flex().items_center().justify_center().rounded(6)
           .text_color(t.dim).cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip("Remove this reviewer")

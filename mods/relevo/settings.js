@@ -8,7 +8,7 @@ import { agentAccounts, chip, loadClaudeQuotas } from "./accounts.js";
 import { quotaPollingMode } from "./quota.js";
 import { summarizeDiagnostics } from "./lib/diagnostics.js";
 import { readRunState } from "./runtime-cli.js";
-import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor } from "./lib/deep-setup.js";
+import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, speedsFor } from "./lib/deep-setup.js";
 import { PROVIDERS } from "./lib/providers.js";
 import { replies } from "./replies.js";
 import { button, spinner } from "./ui.js";
@@ -98,7 +98,7 @@ export class Settings {
   }
 
   deepRow(r = { account: "repo", model: "", effort: "high" }) {
-    return { id: ++this.seq, account: r.account, effort: r.effort ?? "", inputs: { model: this.input(r.model ?? "", "default model") } };
+    return { id: ++this.seq, account: r.account, effort: r.effort ?? "", ...(r.speed && r.speed !== "standard" ? { speed: r.speed } : {}), inputs: { model: this.input(r.model ?? "", "default model") } };
   }
 
   // The accounts as the form has them now, for the provider each deep reviewer runs on.
@@ -109,7 +109,9 @@ export class Settings {
 
   changeDeep(row, change, cx) {
     Object.assign(row, change);
-    if (!effortsFor(row.account, this.deepAccounts()).includes(row.effort)) row.effort = "high";
+    const accts = this.deepAccounts();
+    if (!effortsFor(row.account, accts).includes(row.effort)) row.effort = "high";
+    if (row.speed && !speedsFor(row.account, accts).includes(row.speed)) delete row.speed;
     if (this.tried) this.errors = validate(this.collect());
     cx.notify();
   }
@@ -243,7 +245,7 @@ export class Settings {
       REPLIES: this.replies.map((r) => text(r.inputs.text)).filter(Boolean),
       REVIEW_OWNERS: parseList(this.reviewOwners.value()),
       QUOTA_POLLING: this.quotaPolling,
-      DEEP_REVIEW: this.deep.map((r) => ({ account: r.account, model: text(r.inputs.model), effort: r.effort })),
+      DEEP_REVIEW: this.deep.map((r) => ({ account: r.account, model: text(r.inputs.model), effort: r.effort, ...(r.speed && r.speed !== "standard" ? { speed: r.speed } : {}) })),
     };
   }
 

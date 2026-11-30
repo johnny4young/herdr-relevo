@@ -16,7 +16,18 @@ export function cleanReport(report) {
     level: LEVELS.includes(f?.level) ? f.level : 'major', where: line(f?.where, 200), issue: line(f?.issue), fix: line(f?.fix), ...(line(f?.proof, 800) ? { proof: line(f?.proof, 800) } : {}),
   })).filter((f) => f.issue).slice(0, ITEMS);
   const subject = line(report?.commit?.subject, 100), body = typeof report?.commit?.body === 'string' ? report.commit.body.trim().slice(0, 2000) : '';
-  return { details: list(report?.details), findings, notProven: list(report?.notProven), notRun: list(report?.notRun), ...(subject ? { commit: { subject, body } } : {}) };
+  const decidedOnMyOwn = list(report?.decidedOnMyOwn);
+  return {
+    details: list(report?.details), findings, notProven: list(report?.notProven), notRun: list(report?.notRun),
+    ...(decidedOnMyOwn.length ? { decidedOnMyOwn } : {}),
+    ...(subject ? { commit: { subject, body } } : {}),
+  };
+}
+
+const DOC_EXT = /\.(md|mdx|markdown|txt|rst|adoc)$/i;
+// True when a diff touches at least one file and every touched file is documentation/prose.
+export function isDocsOnlyChange(files) {
+  return Array.isArray(files) && files.length > 0 && files.every((f) => DOC_EXT.test(typeof f === 'string' ? f : f?.path ?? ''));
 }
 
 export const CONVENTIONAL = /^(feat|fix|docs|refactor|perf|test|build|ci|chore|style|revert)(\([\w./-]+\))?!?: \S/;
@@ -63,9 +74,10 @@ export function progressLine(progress) {
   return [progress.line, progress.done == null ? '' : `${progress.done}%`, left].filter(Boolean).join(' · ');
 }
 
-// What a report says beyond its summary, one line each: findings by level, then what was not run or proven.
+// What a report says beyond its summary, one line each: findings by level, then what was decided or not verified.
 export const reportNotes = (report) => [
   ...(report?.findings ?? []).map(findingLine),
+  ...(report?.decidedOnMyOwn ?? []).map((item) => `Decided: ${item}`),
   ...(report?.notRun ?? []).map((item) => `Not run: ${item}`),
   ...(report?.notProven ?? []).map((item) => `Not proven: ${item}`),
 ];

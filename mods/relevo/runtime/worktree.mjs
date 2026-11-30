@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile as nodeExecFile } from 'node:child_process';
+import { execFile as nodeExecFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { WORKTREES } from '../lib/run-folder.js';
+import { formatRunBranch, isSafeRunBranch } from '../lib/repo-runs.js';
 
 const execFile = promisify(nodeExecFile);
 const git = (cwd, args, env) => execFile('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) });
@@ -30,6 +31,7 @@ export async function trustedEnv(wt) {
 const wtGit = async (wt, args, extra) => git(wt.path, [...QUIET, ...args], { ...(await trustedEnv(wt)), ...extra });
 
 export const RUN_BRANCH = /^run\/[a-z0-9][a-z0-9-]{0,80}$/;
+export const isRunBranch = (branch) => RUN_BRANCH.test(branch ?? '') || isSafeRunBranch(branch ?? '');
 export const BASE_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
 const SHA = /^[0-9a-f]{40}$/, TASK_ID = /^[A-Za-z0-9-]{1,100}$/;
 
@@ -76,12 +78,40 @@ export function copyListed(root, dest, rels) {
   return copied;
 }
 
+// Runs a shell command in its own process group so timeouts kill grandchildren (e.g. npm install) too.
+function execShellGroup(command, { cwd, env, timeoutMs, maxBytes = 256 * 1024 }) {
+  return new Promise((resolve) => {
+    const child = spawn('/bin/sh', ['-c', command], { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '', timedOut = false;
+    const append = (cur, chunk) => {
+      const next = cur + chunk.toString('utf8');
+      return next.length > maxBytes ? next.slice(-maxBytes) : next;
+    };
+    child.stdout?.on('data', (d) => { stdout = append(stdout, d); });
+    child.stderr?.on('data', (d) => { stderr = append(stderr, d); });
+    const timer = globalThis.setTimeout(() => {
+      timedOut = true;
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* exited */ } }
+    }, timeoutMs);
+    timer.unref?.();
+    child.on('error', (err) => {
+      globalThis.clearTimeout(timer);
+      resolve({ code: null, stdout, stderr: stderr || err.message, timedOut });
+    });
+    child.on('close', (code) => {
+      globalThis.clearTimeout(timer);
+      resolve({ code: timedOut ? null : code, stdout, stderr, timedOut });
+    });
+  });
+}
+
 // `pr` { headRef }: the run starts from that pull request's branch on origin, to fix it, instead of from HEAD.
-export async function prepareWorktree({ root, title, home, pr = null }) {
+// `repoConfig`: optional trusted per-repo hooks from user config.REPO_RUNS ({ branchPattern, setupCommand }).
+export async function prepareWorktree({ root, title, home, pr = null, repoConfig = null }) {
   if (!path.isAbsolute(root ?? '')) throw Error('Choose a repository');
   const top = (await git(root, ['rev-parse', '--show-toplevel'])).stdout.trim();
   if (fs.realpathSync(top) !== fs.realpathSync(root)) throw Error('Choose the repository root');
-  const slug = runSlug(title), branch = `run/${slug}`, dest = worktreePath(top, slug, home);
+  const slug = runSlug(title), branch = formatRunBranch(repoConfig?.branchPattern, slug), dest = worktreePath(top, slug, home);
   if (fs.existsSync(dest)) throw Error('A worktree already exists for this run');
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
   if (pr && (!BASE_BRANCH.test(pr.headRef ?? '') || pr.headRef.includes('..'))) throw Error("This pull request's branch can't be used");
@@ -89,8 +119,63 @@ export async function prepareWorktree({ root, title, home, pr = null }) {
   const baseCommit = (await git(top, ['rev-parse', pr ? 'FETCH_HEAD' : 'HEAD'])).stdout.trim();
   const current = (await git(top, ['branch', '--show-current'])).stdout.trim(), baseBranch = pr ? pr.headRef : BASE_BRANCH.test(current) ? current : '';
   await git(top, ['worktree', 'add', '-b', branch, dest, baseCommit]);
+  const realDest = fs.realpathSync(dest);
   const copied = await copyIncluded(top, dest);
-  return { path: fs.realpathSync(dest), branch, base: top, baseCommit, baseBranch, copied, ...(pr ? { prHead: pr.headRef } : {}) };
+  if (repoConfig?.setupCommand) {
+    const res = await execShellGroup(repoConfig.setupCommand, {
+      cwd: realDest, timeoutMs: 180000,
+      env: { ...process.env, RELEVO_WORKTREE: realDest, RELEVO_BASE_REPO: top, RELEVO_BRANCH: branch, RELEVO_TASK_TITLE: String(title ?? '') },
+    });
+    if (res.code !== 0) {
+      await git(top, ['worktree', 'remove', '--force', realDest]).catch(() => null);
+      await git(top, ['branch', '-D', branch]).catch(() => null);
+      const detail = (res.timedOut ? 'timed out after 180s' : String(res.stderr || res.stdout || `exit ${res.code}`).trim().split('\n').pop())?.slice(0, 240);
+      throw Error(`Worktree setupCommand failed${detail ? `: ${detail}` : ''}`);
+    }
+  }
+  return { path: realDest, branch, base: top, baseCommit, baseBranch, copied, ...(pr ? { prHead: pr.headRef } : {}) };
+}
+
+// Runs a user-configured post-accept cleanup command in the base repo; never throws or undoes acceptance.
+export async function runAcceptCommand(task, command, { logDir, timeoutMs = 600000 } = {}) {
+  const cwd = task.worktree?.base ?? task.root;
+  const at = new Date().toISOString();
+  if (!cwd || !path.isAbsolute(cwd) || !fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
+    return { state: 'failed', code: null, at, command, tail: 'Repository folder is missing or not a directory' };
+  }
+  const safeId = String(task.id ?? 'task').replace(/[^A-Za-z0-9._-]/g, '_');
+  const log = logDir ? path.join(logDir, `${safeId}.log`) : null;
+  if (log) fs.mkdirSync(logDir, { recursive: true, mode: 0o700 });
+  const env = {
+    ...process.env,
+    RELEVO_TASK_ID: String(task.id ?? ''),
+    RELEVO_TASK_TITLE: String(task.title ?? ''),
+    RELEVO_TASK_BRANCH: String(task.worktree?.branch ?? ''),
+    RELEVO_TASK_BASE: String(task.worktree?.baseBranch ?? ''),
+    RELEVO_TASK_WORKTREE: String(task.worktree?.path ?? ''),
+    RELEVO_TASK_FOLDER: String(cwd),
+  };
+  const res = await execShellGroup(command, { cwd, env, timeoutMs });
+  const out = `${res.stdout ?? ''}${res.stderr ?? ''}`;
+  if (log) fs.writeFileSync(log, `$ ${command}\n${out}${res.timedOut ? '\nStopped: timed out.\n' : ''}`, { mode: 0o600 });
+  if (res.code === 0) return { state: 'ok', code: 0, at, command, ...(log ? { log } : {}) };
+  const tail = (res.timedOut ? 'Timed out' : out.trim() || `exit ${res.code ?? 'error'}`).slice(-600);
+  return { state: 'failed', code: res.code, at, command, tail, ...(log ? { log } : {}) };
+}
+
+// Reads a regular file blob from the task's reviewed/accepted git tree (never follows symlinks or live disk edits).
+export async function readTaskFile(wt, attempts = [], relPath, { maxBytes = 20000 } = {}) {
+  if (!wt?.base || typeof relPath !== 'string' || !relPath || relPath.startsWith('/') || relPath.includes('\0') || relPath.split('/').includes('..')) {
+    throw Error('Invalid file path');
+  }
+  const snapshot = [...attempts].reverse().find((a) => a.snapshot?.commit)?.snapshot;
+  const to = [wt.commit, wt.reviewedTree, snapshot?.commit].find((sha) => SHA.test(sha ?? ''));
+  if (!to) throw Error('No reviewed tree is kept for this task');
+  const entry = (await git(wt.base, ['--no-optional-locks', ...QUIET, 'ls-tree', '-z', to, '--', relPath])).stdout.split('\0')[0] ?? '';
+  const mode = entry.split(' ')[0];
+  if (mode !== '100644' && mode !== '100755') throw Error('File is not a regular file in the reviewed change');
+  const blob = (await git(wt.base, ['--no-optional-locks', ...QUIET, 'show', `${to}:${relPath}`])).stdout;
+  return blob.length > maxBytes ? blob.slice(0, maxBytes) : blob;
 }
 
 // A pull request's exact head in a detached worktree of its own, for a review that changes nothing. Forks too.
@@ -231,7 +316,7 @@ const commitTree = async (wt, tree, parent, messages, env) =>
 
 // Commits the reviewed tree itself: later edits stay uncommitted and no hook runs.
 export async function commitReviewedTree(wt, tree, title, body) {
-  if (!RUN_BRANCH.test(wt.branch ?? '') || !SHA.test(tree ?? '')) throw Error('This run has no reviewed tree to commit');
+  if (!isRunBranch(wt.branch) || !SHA.test(tree ?? '')) throw Error('This run has no reviewed tree to commit');
   const head = (await wtGit(wt, ['rev-parse', 'HEAD'])).stdout.trim();
   if ((await wtGit(wt, ['rev-parse', 'HEAD^{tree}'])).stdout.trim() === tree) return null;
   const sha = await commitTree(wt, tree, head, body ? [title, body] : [title]);
@@ -250,7 +335,7 @@ export async function openPullRequest(wt, title, body, run = execFile) {
   const status = await worktreeStatus(wt);
   if (!status.exists || status.dirty) throw Error('Commit the worktree before opening a PR');
   if (status.ahead === 0) throw Error('The run branch has no commits to propose');
-  if (!RUN_BRANCH.test(wt.branch ?? '')) throw Error('Only a run branch can be proposed');
+  if (!isRunBranch(wt.branch)) throw Error('Only a run branch can be proposed');
   try { await wtGit(wt, ['remote', 'get-url', 'origin']); } catch { throw Error('This repository has no origin remote to push the run branch to'); }
   await wtGit(wt, ['push', '-u', 'origin', wt.branch]);
   const { stdout } = await run('gh', ['pr', 'create', '--draft', '--head', wt.branch, ...(BASE_BRANCH.test(wt.baseBranch ?? '') ? ['--base', wt.baseBranch] : []), '--title', title, '--body', body || title],
@@ -276,7 +361,7 @@ export async function removeRunWorktree(wt, { discard = false } = {}) {
     let branchDeleted = false;
     if (wt?.base && fs.existsSync(wt.base)) {
       await git(wt.base, ['worktree', 'prune']).catch(() => null);
-      if (RUN_BRANCH.test(wt.branch ?? '') && SHA.test(wt.baseCommit ?? '')) {
+      if (isRunBranch(wt.branch) && wt.branch !== wt.baseBranch && SHA.test(wt.baseCommit ?? '')) {
         const count = await git(wt.base, ['rev-list', '--count', `${wt.baseCommit}..refs/heads/${wt.branch}`]).then((r) => Number(r.stdout.trim()), () => -1);
         if (count === 0) branchDeleted = await git(wt.base, ['branch', '-D', wt.branch]).then(() => true, () => false);
       }
@@ -285,9 +370,9 @@ export async function removeRunWorktree(wt, { discard = false } = {}) {
   }
   if (status.dirty && !discard) throw Error('The worktree has uncommitted changes');
   const listed = (await git(wt.base, ['worktree', 'list', '--porcelain'])).stdout.split('\n').includes(`worktree ${wt.path}`);
-  if (!RUN_BRANCH.test(wt.branch ?? '') || !listed) throw Error('This is not a run worktree of its repository');
+  if (!isRunBranch(wt.branch) || !listed) throw Error('This is not a run worktree of its repository');
   await git(wt.base, ['worktree', 'remove', ...(discard ? ['--force'] : []), wt.path]);
-  const drop = status.ahead === 0;
+  const drop = status.ahead === 0 && wt.branch !== wt.baseBranch;
   if (drop) await git(wt.base, ['branch', '-D', wt.branch]);
   return { removed: true, branchDeleted: drop };
 }

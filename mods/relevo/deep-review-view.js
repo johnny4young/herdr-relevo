@@ -61,14 +61,16 @@ export function foldList(t, key, label, items, ui) {
       .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(n)))));
 }
 
-// What a person weighs before accepting a run: the reviewer's findings, then what nobody checked.
+// What a person weighs before accepting a run: the reviewer's findings, autonomous choices, then what nobody checked.
 export function notesView(t, id, notes, ui) {
   const findings = [...notes.findings].sort((a, b) => LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level));
+  const decided = notes.decided ?? [];
   return v_flex().id(id).w_full().min_w(0).gap(8)
     .when(findings.length > 0, (el) => el.child(h_flex().w_full().gap(6).items_center()
       .child(div().flex_1().text_size(11).font_semibold().text_color(t.muted).child("The reviewer found"))
       .when(Boolean(ui.pick) && findings.length > 1, (h) => h.child(pickChip(t, `${id}-ask-all`, findings, ui, `Ask to fix all (${findings.length})`)))))
     .children(findings.map((f, i) => findingCard(t, `${id}-f-${i}`, f, ui)))
+    .when(decided.length > 0, (el) => el.child(foldList(t, `${id}-decided`, "Decided on my own", decided, ui)))
     .when(notes.unchecked.length > 0, (el) => el.child(foldList(t, `${id}-unchecked`, "Not checked", notes.unchecked, ui)));
 }
 

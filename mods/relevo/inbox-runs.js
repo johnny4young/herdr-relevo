@@ -1,6 +1,9 @@
 import { div } from "gpui-kit";
-import { h_flex, v_flex, Input, TextareaState, Textarea } from "gpui-base";
+import { h_flex, v_flex, Input, TextareaState, Textarea, TextView } from "gpui-base";
 import { agents, appHome, exec, notify, panes, run, shared, setShared } from "herdr";
+import { agentMarkdown } from "./lib/agent-markdown.js";
+import { isDocsOnlyChange } from "./lib/run-report.js";
+import { runtimeCommand } from "./runtime-cli.js";
 import { LANE, alertLine, button, foldRow, icon, legHeader, legend, joined, keyBar, keycap, meTint, openUrl, plusMinus, row, onSubmitChord } from "./ui.js";
 import { openReview } from "./review.js";
 import { RUN_LAUNCH, answerTrust } from "./run-launch.js";
@@ -136,7 +139,7 @@ export class RunViews {
 
   // What every level change clears; `task` is the one to show, if any.
   resetRun(task = null) {
-    this.runTask = task; this.runChangeFor = null; this.acceptIntent = null;
+    this.runTask = task; this.runChangeFor = null; this.acceptIntent = null; this.docPreview = null;
     this.runPicked = []; this.closeCompare();
   }
 
@@ -437,17 +440,63 @@ export class RunViews {
     if (d.loading) return [line("Reading the change…", t)];
     if (d.error) return [line(d.error, t)];
     const files = diffFiles(d.result), shown = files.list.slice(0, FILE_LINES), more = files.more + files.list.length - shown.length;
+    return this.taskFilesView(t, task, files, shown, more);
+  }
+
+  toggleDocPreview(task, relPath, cx) {
+    if (this.docPreview?.taskId === task.id && this.docPreview?.path === relPath) {
+      this.docPreview = null;
+      cx.notify();
+      return;
+    }
+    if (!task.worktree || !relPath || relPath.startsWith("/") || relPath.split("/").includes("..")) return;
+    this.docPreview = { taskId: task.id, path: relPath, loading: true, text: null };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      // Read the exact blob from the reviewed git tree (rejects symlinks and unreviewed disk edits).
+      const res = await runtimeCommand({ action: "task-file", taskId: task.id, path: relPath }).catch(() => null);
+      let content = null;
+      if (res?.code === 0) {
+        try { content = JSON.parse(res.stdout || "{}")?.result?.content ?? null; } catch { content = null; }
+      }
+      if (this.docPreview?.taskId === task.id && this.docPreview?.path === relPath) {
+        this.docPreview = { taskId: task.id, path: relPath, loading: false, text: content };
+        cx.notify();
+      }
+    });
+  }
+
+  taskFilesPreview(t, task, files) {
+    if (!task.worktree || files.more > 0 || !isDocsOnlyChange(files.list)) return null;
+    const firstMd = files.list.find((f) => /\.(md|mdx|markdown)$/i.test(f.path));
+    if (!firstMd) return null;
+    const open = this.docPreview?.taskId === task.id && this.docPreview?.path === firstMd.path;
+    return {
+      button: button(t, "task-doc-preview", open ? "Hide preview" : "Preview doc", (cx) => this.toggleDocPreview(task, firstMd.path, cx),
+        { kind: "ghost", size: "sm", tip: `Render ${firstMd.path}` }),
+      body: open ? v_flex().id("task-doc-preview-body").w_full().min_w(0).p(10).mt(4).gap(6).rounded(8).bg(t.raised)
+        .child(div().text_size(11).font_family("JetBrains Mono").text_color(t.dim).child(firstMd.path))
+        .child(this.docPreview.loading ? div().text_size(11).text_color(t.muted).child("Loading…")
+          : this.docPreview.text == null ? div().text_size(11).text_color(t.muted).child("Could not read file.")
+            : TextView.markdown(`task-doc-md-${task.id}`, agentMarkdown(this.docPreview.text)).selectable(true).on_link_click(() => {}).w_full().text_size(13).text_color(t.foreground)) : null,
+    };
+  }
+
+  taskFilesView(t, task, files, shown, more) {
+    const preview = this.taskFilesPreview(t, task, files);
     return [v_flex().id("task-files").px(8).pt(10).gap(2)
       .child(h_flex().gap(6).items_center().pb(2)
         .child(div().text_size(11).font_semibold().text_color(t.muted).child(files.head)).children(plusMinus(t, files.added, files.removed))
         .child(div().flex_1())
+        .when(Boolean(preview?.button), (el) => el.child(preview.button))
         .child(button(t, "task-diff", [keycap(t, "d"), "Review"], () => this.seeDiff(task),
           { kind: task.state === "needs_you" ? "solid" : "ghost", tip: task.worktree ? "Opens the change in the review pane beside the panel" : "Opens the run window on this task's result and diff" })))
       .children(shown.map((file, i) => h_flex().id(`task-file-${i}`).gap(6).items_center().cursor_pointer().rounded(4).hover((s) => s.bg(t.hover))
         .on_click(() => this.seeDiff(task, file.path))
         .child(div().flex_1().min_w(0).truncate().text_size(13).tooltip(file.path).child(file.path))
         .children(file.binary ? [div().flex_none().text_size(11).text_color(t.dim).child("binary")] : plusMinus(t, file.added, file.removed))))
-      .when(more > 0, (el) => el.child(div().id("task-files-more").text_size(11).text_color(t.dim).child(`+${more} more in the diff`)))];
+      .when(more > 0, (el) => el.child(div().id("task-files-more").text_size(11).text_color(t.dim).child(`+${more} more in the diff`)))
+      .when(Boolean(preview?.body), (el) => el.child(preview.body))];
   }
 
   // Keys of the open run or task; true when the key was theirs.
@@ -874,7 +923,7 @@ export class RunViews {
         .child(left ? `${status.text} · ${left} ${left === 1 ? "major" : "majors"} from the deep review left` : status.text),
       ...(summary ? [div().id("task-summary").px(8).pb(6).text_size(13).child(summary)] : []),
       ...this.fixSummary(t, task, ui, outcome),
-      ...(notes && (notes.findings.length || notes.unchecked.length) ? [div().id("task-notes").px(8).pt(2).child(notesView(t, `notes-${task.id}`, notes, ui))] : []),
+      ...(notes && (notes.findings.length || notes.unchecked.length || (notes.decided?.length ?? 0)) ? [div().id("task-notes").px(8).pt(2).child(notesView(t, `notes-${task.id}`, notes, ui))] : []),
       ...(linked ? [line(`Also resolves: ${caption(goal.decision, 120)}`, t)] : []),
       ...this.taskFiles(t, task),
       v_flex().id("task-how").px(8).pt(10).gap(3)

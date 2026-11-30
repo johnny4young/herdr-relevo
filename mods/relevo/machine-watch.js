@@ -1,12 +1,43 @@
 // Why another machine is away, for Spaces and Agents, and the login Herdr waits for once an SSH key would do it.
 import { exec, machines, setShared, shared } from "herdr";
+import * as config from "./config.js";
+import { MACHINE_HEALTH, alertBadge } from "./lib/machine-health.js";
+import { runtimeCommand } from "./runtime-cli.js";
 
 export const MACHINES = "relevo.machines";
+export { MACHINE_HEALTH };
 const RETRY_MS = 120000;
+const HEALTH_MS = 45000;
 
 export class MachineWatch {
   constructor() {
     this.tried = {};
+    this.healthAt = 0;
+    this.healthOkAt = 0;
+    this.healthBusy = false;
+  }
+
+  async tickHealth(now = Date.now()) {
+    if (this.healthBusy || (this.healthAt && now - this.healthAt < HEALTH_MS - 2000)) return;
+    this.healthBusy = true;
+    this.healthAt = now;
+    try {
+      const r = await runtimeCommand({ action: "machine-health" }).catch(() => null);
+      let sample = null;
+      try { sample = JSON.parse(r?.stdout ?? "{}")?.result ?? null; } catch { sample = null; }
+      if (!sample) {
+        if (this.healthOkAt && now - this.healthOkAt > HEALTH_MS * 2 && Object.keys(shared(MACHINE_HEALTH) ?? {}).length) {
+          setShared(MACHINE_HEALTH, {});
+        }
+        return;
+      }
+      this.healthOkAt = now;
+      const badge = alertBadge(sample, config.MACHINE_LIMITS ?? null);
+      const next = badge ? { local: { ...badge, at: sample.at ?? now } } : {};
+      if (JSON.stringify(shared(MACHINE_HEALTH) ?? {}) !== JSON.stringify(next)) setShared(MACHINE_HEALTH, next);
+    } finally {
+      this.healthBusy = false;
+    }
   }
 
   async tick(now = Date.now()) {

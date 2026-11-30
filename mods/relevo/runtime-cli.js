@@ -20,6 +20,6 @@ export async function readRunState(rev) {
 }
 
 // Runs one command of the run coordinator (runtime/cli.mjs) and returns exec's result.
-export async function runtimeCommand(payload) {
-  return exec(await nodeBin(), [`${appHome()}/mods/relevo/runtime/cli.mjs`, "--home", appHome(), "command", JSON.stringify(payload)]);
+export async function runtimeCommand(payload, opts = undefined) {
+  return exec(await nodeBin(), [`${appHome()}/mods/relevo/runtime/cli.mjs`, "--home", appHome(), "command", JSON.stringify(payload)], opts);
 }

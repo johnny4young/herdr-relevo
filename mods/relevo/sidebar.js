@@ -77,7 +77,9 @@ export class Sidebar {
     cx.timer.every(30000, readDesktop);
     // A machine back on the network is logged in again as soon as its key allows, window in front or not.
     this.machineWatch = new MachineWatch();
+    cx.spawn(async () => { await this.machineWatch.tickHealth(); });
     cx.timer.every(20000, (cx) => cx.spawn(async () => { await this.machineWatch.tick(); }));
+    cx.timer.every(45000, paced((cx) => cx.spawn(async () => { await this.machineWatch.tickHealth(); })));
     this.alive = new AliveWatch();
     const readAlive = (cx) => cx.spawn(async () => { await this.alive.tick(); });
     readAlive(cx);

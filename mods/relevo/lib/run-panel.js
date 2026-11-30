@@ -217,7 +217,12 @@ export function taskNotes(task) {
   const passed = (task.checksResult ?? []).filter((c) => c.code === 0).map((c) => plain((c.argv ?? []).join(" "))).filter(Boolean);
   const seen = new Set(), once = (s) => { const k = plain(s); if (!k || seen.has(k)) return false; seen.add(k); return true; };
   const writerNotes = (writer?.notProven ?? []).filter((s) => !passed.some((cmd) => plain(s).includes(cmd)));
-  return { findings: review?.findings ?? [], unchecked: [...(review?.notRun ?? []), ...(review?.notProven ?? []), ...writerNotes].filter(once) };
+  const decided = (writer?.decidedOnMyOwn ?? []).filter(Boolean);
+  return {
+    findings: review?.findings ?? [],
+    unchecked: [...(review?.notRun ?? []), ...(review?.notProven ?? []), ...writerNotes].filter(once),
+    ...(decided.length ? { decided } : {}),
+  };
 }
 
 // The same, one line each, for a follow-up's prompt and the places that need text.

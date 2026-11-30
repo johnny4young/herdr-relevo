@@ -305,8 +305,8 @@ export class WorkflowDetail extends WorkflowRuns {
         .when(longSummary, (el) => el.child(button(t, "workflow-summary-toggle", summaryOpen ? "Show less" : "Read full report",
           (cx) => { this.expandedReports ??= {}; this.expandedReports[primaryId] = !summaryOpen; cx.notify(); }, { kind: "ghost", size: "sm" }).self_start()))))
       .children([this.fixSummary(t, task)].filter(Boolean))
-      // What neither agent could verify, where the person accepts; the full reports stay in Result.
-      .when(task.state === "needs_you" && (notes.findings.length || notes.unchecked.length) > 0, (el) => el.child(v_flex().id("workflow-review-notes").w_full().min_w(0).gap(6)
+      // What neither agent could verify or what the writer chose on its own, where the person accepts.
+      .when(task.state === "needs_you" && (notes.findings.length || notes.unchecked.length || (notes.decided?.length ?? 0)) > 0, (el) => el.child(v_flex().id("workflow-review-notes").w_full().min_w(0).gap(6)
         .child(div().text_size(11).text_color(t.muted).child("Before you accept"))
         .child(notesView(t, `workflow-notes-${task.id}`, notes, ui))))
       .when(followUpAvailable(task), (el) => el

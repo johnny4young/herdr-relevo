@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { run } from './process.mjs';
 import { attemptDue, createRuntime } from './coordinator.mjs';
+import { sampleHealth } from './health.mjs';
 import { acquireOwned, alive, privateDir, releaseOwned, stateDir, transaction } from './store.mjs';
 import { needsEngine } from '../lib/engine.js';
 
@@ -179,14 +180,14 @@ export async function serve(home, { runtimeFactory = createRuntime, fsImpl = fs,
     schedule();
   };
   try {
-    runtime = runtimeFactory({ home, wake: schedule });
+    runtime = runtimeFactory({ home, wake: schedule, healthImpl: sampleHealth });
     runtime.recover();
     if (runtime.read().engine.error) transaction(home, (doc) => { delete doc.engine.error; });
     watcher = fsImpl.watch(reports, schedule); watcher.on?.('error', () => {});
     wakeWatcher = fsImpl.watch(stateDir(home), onWake); wakeWatcher.on?.('error', () => {});
     for (const signal of SIGNALS) processRef.on?.(signal, stop);
     refreshAgentWatch();
-    let beat = clock(), idleSince = clock();
+    let beat = clock(), idleSince = clock(), healthTickAt = clock();
     timer = timers.setInterval(() => {
       // A machine that slept (the gap between beats) ran no agent: that time is added to running attempts' limits.
       const slept = clock() - beat - intervalMs;
@@ -201,9 +202,16 @@ export async function serve(home, { runtimeFactory = createRuntime, fsImpl = fs,
       if (needsEngine(doc.tasks)) idleSince = now;
       else if (now - idleSince >= idleMs) { stop(); return; }
       if (agentWatcher?.broken) refreshAgentWatch(doc);
-      // Periodic work is reserved for attempt deadlines; normal progress comes from terminal and report events.
-      if (doc.tasks.some((task) => ['running', 'blocked'].includes(task.state) && task.attempts.at(-1)?.state === 'running' && !task.attempts.at(-1).timedOut &&
-        now >= attemptDue(task.attempts.at(-1), task.maxMinutes))) void tick();
+      // Periodic work handles attempt deadlines, machine-busy dispatch holds, and memory-guard checks.
+      const deadlineDue = doc.tasks.some((task) => ['running', 'blocked'].includes(task.state) && task.attempts.at(-1)?.state === 'running' && !task.attempts.at(-1).timedOut &&
+        now >= attemptDue(task.attempts.at(-1), task.maxMinutes));
+      const healthDue = now - healthTickAt >= 15000 && doc.tasks.some((task) => !task.paused && (
+        (task.state === 'ready' && typeof task.waitsFor === 'string' && task.waitsFor.startsWith('Machine busy:'))
+        || task.attempts.at(-1)?.state === 'running'));
+      if (deadlineDue || healthDue) {
+        if (healthDue) healthTickAt = now;
+        void tick();
+      }
     }, intervalMs);
     let enabled = false;
     try { enabled = runtime.read().engine.enabled; } catch { /* surfaced by the next tick/read */ }
@@ -221,7 +229,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       await serve(parsed.home, deps);
       return { code: 0, output: { ok: true } };
     }
-    const runtime = (deps.runtimeFactory ?? createRuntime)({ home: parsed.home });
+    const runtime = (deps.runtimeFactory ?? createRuntime)({ home: parsed.home, ...(deps.healthImpl !== undefined ? { healthImpl: deps.healthImpl } : parsed.payload.action === 'machine-health' ? { healthImpl: sampleHealth } : {}) });
     // The app asks now and then while runs are open: a coordinator that died with work left is started again.
     if (parsed.payload.action === 'wake') {
       const doc = runtime.read();
@@ -239,7 +247,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     const continuesWork = (doc.tasks ?? []).some((task) => task.state === 'ready' && !task.paused &&
       task.dependsOn?.some((id) => acceptedIds.includes(id)) && task.dependsOn.every((id) => doc.tasks.some((parent) => parent.id === id && parent.state === 'accepted')));
     const keepsEngineBusy = ['message', 'skill'].includes(action);
-    const passive = ['read', 'archive', 'create', 'refresh', 'suggest-preferences', 'prepare-worktree', 'prepare-review', 'ensure-guard', 'attempt-diff', 'task-diff', 'worktree-status', 'worktree-commit', 'worktree-pr', 'worktree-push', 'worktree-remove'].includes(action);
+    const passive = ['read', 'archive', 'create', 'refresh', 'suggest-preferences', 'prepare-worktree', 'prepare-review', 'ensure-guard', 'machine-health', 'run-accept-hook', 'task-file', 'attempt-diff', 'task-diff', 'worktree-status', 'worktree-commit', 'worktree-pr', 'worktree-push', 'worktree-remove'].includes(action);
     const response = result ?? { doc };
     if (doc?.engine?.enabled && (startsWork || keepsEngineBusy || continuesWork)) {
       try { await (deps.ensureEngine ?? ensureEngine)(parsed.home, deps.engineOptions); }

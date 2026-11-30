@@ -25,8 +25,8 @@ export async function openReviewer(task, cx) {
   }
 }
 
-async function command(payload) {
-  const r = await runtimeCommand(payload);
+async function command(payload, opts = undefined) {
+  const r = await runtimeCommand(payload, opts);
   const out = JSON.parse(r.stdout || "{}");
   if (r.code !== 0 || out.error) throw Error(out.error || r.stderr || "The runs coordinator did not answer");
   return out.result;
@@ -40,7 +40,7 @@ export async function launchRun(fields, pr, cx) {
   const say = (step, words, trust = null) => setShared(RUN_LAUNCH, { goalId: fields.goalId, words, trust, at, steps: launchSteps(labels, step, Boolean(trust)) });
   try {
     say(0, `Creating the worktree for ${fields.title}…`);
-    const tree = await command({ action: "prepare-worktree", root: fields.root, title: fields.title, ...(pr ? { pr: { headRef: pr.headRef } } : {}) });
+    const tree = await command({ action: "prepare-worktree", root: fields.root, title: fields.title, ...(pr ? { pr: { headRef: pr.headRef } } : {}) }, { timeout: 210000 });
     const checks = fields.checks ?? await repoChecks(tree.path);
     // The reviewer opens once the writing is done (openReviewer), so a run starts with one tab.
     labels = [["Worktree", tree.branch], ["Writer", writer], ["Tests", checks.length ? checks.map((c) => c.join(" ")).join("; ") : "none declared"], ["Reviewer", `${reviewer} · opens to review`]];
