@@ -82,6 +82,7 @@ const NOTES = {
   RUN_SANDBOX: "// true: a run's agents also keep Bash in the OS sandbox, where builds that need the network fail.",
   MACHINE_LIMITS: "// Optional machine health limits for holding new runs: { startLoad, startMemory, startDisk } (null disables one).",
   REPO_RUNS: "// Optional per-repo Run hooks (trusted local config only): { \"repo\": { branchPattern, setupCommand, acceptCommand } }.",
+  GLANCE_ENABLED: "// true: export a compact <=15 KB snapshot to ~/.local/state/relevo/glance/snapshot.json for the opt-in Glance SSE daemon.",
 };
 
 function others(c) {
