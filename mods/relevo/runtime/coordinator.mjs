@@ -1,11 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { run } from './process.mjs';
 import { fingerprint, runChecks, attachArtifact, verifyArtifact, removeArtifact } from './evidence.mjs';
 import { readState, transaction, taskById, event, uid, stateDir, privateDir } from './store.mjs';
-import { QUIET, trustedEnv, prepareReview, prepareWorktree, worktreeStatus, commitWorktree, commitReviewedTree, snapshotTree, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff } from './worktree.mjs';
+import { QUIET, trustedEnv, prepareReview, prepareWorktree, worktreeStatus, commitWorktree, commitReviewedTree, snapshotTree, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
 import { archivable, stageArchive, publishArchive, MAX_TASKS } from './archive.mjs';
 import { safeGuardDir } from './guard.mjs';
+import { holdReason, memoryGuardStep } from '../lib/machine-health.js';
+import { repoRunConfig } from '../lib/repo-runs.js';
+import { githubRepo } from '../lib/git.js';
+import { finishedAgents } from '../lib/run-panel.js';
 import { proposePreference, updatePreference, deletePreference, preferencesFor, preferenceContext, proposeFromDecisions, decisionBatch, skillPrompt } from '../lib/workflow-preferences.js';
 import * as config from '../config.js';
 import { renderRole } from './roles.mjs';
@@ -40,10 +46,66 @@ export async function changeOf(root, base, env) {
   return text.length > MAX_DIFF ? `${text.slice(0, MAX_DIFF)}\n… the diff goes on; read the files it names.` : text;
 }
 
-export function createRuntime({ home, runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, wake = () => {} } = {}) {
+const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs');
+
+export function createRuntime({ home, runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, acceptCommandImpl = null, wake = () => {} } = {}) {
   const dir = privateDir(stateDir(home));
   const checkRuns = new Map();
+  let memoryGuard = { active: false, lastAlertAt: 0 };
+  const reapedTerminals = new Set();
+  let cachedHealth = null;
+  let cachedHealthAt = 0;
   privateDir(path.join(dir, 'reports'));
+  const readHealth = async (fresh = false) => {
+    if (!healthImpl) return null;
+    const now = clock();
+    if (!fresh && cachedHealth && now - cachedHealthAt < 5000) return cachedHealth;
+    try {
+      cachedHealth = await healthImpl();
+      cachedHealthAt = now;
+      return cachedHealth;
+    } catch { return null; }
+  };
+  const resolveRepoConfig = async (root) => {
+    if (!repoRuns || !root) return {};
+    const remote = await run(['git', '-C', root, ...QUIET, 'remote', 'get-url', 'origin'], { timeout: 5000, limit: 1024 }).catch(() => null);
+    const slug = remote?.code === 0 ? githubRepo(remote.stdout.trim()) : null;
+    return repoRunConfig(root, repoRuns, { slug });
+  };
+  const executeAcceptHook = async (task, cmd) => {
+    const runner = acceptCommandImpl ?? runAcceptCommand;
+    const outcome = await runner(task, cmd, { logDir: path.join(dir, 'after-accept') }).catch((e) => ({
+      state: 'failed', code: null, at: new Date(clock()).toISOString(), command: cmd, tail: String(e?.message ?? e).slice(0, 600),
+    }));
+    try {
+      update((doc) => {
+        const t = taskById(doc, task.id);
+        t.afterAccept = outcome;
+        log(doc, t, 'After-accept hook', outcome.state === 'ok' ? 'ok' : `failed (${outcome.code ?? 'error'}): ${String(outcome.tail ?? '').slice(0, 200)}`, 'Relevo');
+      });
+    } catch { /* acceptance already succeeded; never fail it for hook logging */ }
+    return outcome;
+  };
+  const maybeRunAcceptHook = async (task, { committed = true } = {}) => {
+    if (task.pr || task.reviewOnly) return;
+    if (task.worktree && !committed) return;
+    const cmd = (await resolveRepoConfig(task.worktree?.base ?? task.root)).acceptCommand;
+    if (!cmd) return;
+    if (acceptCommandImpl) {
+      await executeAcceptHook(task, cmd);
+      return;
+    }
+    try {
+      update((doc) => {
+        const t = taskById(doc, task.id);
+        t.afterAccept = { state: 'running', at: new Date(clock()).toISOString(), command: cmd };
+      });
+      const child = spawn(process.execPath, [CLI_PATH, '--home', path.resolve(home), 'command', JSON.stringify({ action: 'run-accept-hook', taskId: task.id })], {
+        detached: true, stdio: 'ignore',
+      });
+      child.unref();
+    } catch { /* acceptance already succeeded */ }
+  };
   const update = (fn) => transaction(home, fn);
   // A run worktree is read through its own git folder in the base repository; an in-place run uses the person's own sessions.
   const gitEnv = async (task) => (task.worktree && !task.worktree.removed ? trustedEnv(task.worktree) : undefined);
@@ -120,9 +182,11 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'prepare-worktree') {
       const guardBin = safeGuardDir(home);
-      return { result: { ...(await prepareWorktree({ root: payload.root, title: payload.title, pr: payload.pr ?? null })), ...(guardBin ? { guardBin } : {}) } };
+      const repoConfig = await resolveRepoConfig(payload.root);
+      return { result: { ...(await prepareWorktree({ root: payload.root, title: payload.title, pr: payload.pr ?? null, repoConfig })), ...(guardBin ? { guardBin } : {}) } };
     }
     if (action === 'ensure-guard') return { result: { guardBin: safeGuardDir(home) } };
+    if (action === 'machine-health') return { result: await readHealth(true) };
     if (action === 'create') {
       const task = validateTask(payload.task, readState(home));
       await fp(task);
@@ -294,12 +358,14 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         for (const item of selected) { const task = taskById(doc, item.taskId); decide(doc, task, { ...payload, revision: payload.revisions[task.id] }, fingerprints[task.id]); }
       });
       if (payload.outcome !== 'accept') return decided;
-      const runs = selected.map((item) => taskById(before, item.taskId)).filter((task) => task.worktree);
-      if (!runs.length) return decided;
-      for (const task of runs) {
+      const acceptedTasks = selected.map((item) => taskById(before, item.taskId));
+      const committed = new Map();
+      for (const task of acceptedTasks.filter((t) => t.worktree)) {
         const result = await commitAccepted(task, payload.revisions[task.id]);
+        committed.set(task.id, Boolean(result.sha));
         try { update((doc) => logCommit(doc, taskById(doc, task.id), result)); } catch { /* the branch keeps the commit; the next run is still recorded */ }
       }
+      for (const task of acceptedTasks) await maybeRunAcceptHook(task, { committed: task.worktree ? committed.get(task.id) === true : true });
       return { doc: readState(home) };
     }
     const before = taskById(readState(home), payload.taskId);
@@ -344,19 +410,41 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (action === 'decide') {
       const current = await fp(before);
       const decided = update((doc) => decide(doc, taskById(doc, before.id), payload, current));
-      if (payload.outcome !== 'accept' || !before.worktree) return decided;
+      if (payload.outcome !== 'accept') return decided;
+      if (!before.worktree) {
+        await maybeRunAcceptHook(before);
+        return { doc: readState(home) };
+      }
       const result = await commitAccepted(before, payload.revision);
       const committed = update((doc) => logCommit(doc, taskById(doc, before.id), result));
+      const didCommit = Boolean(result.sha);
       // Asked for and not turned off: the draft pull request opens now. If it can't, the acceptance and commit stand.
-      if (!payload.openPR || !result.sha || config.RUN_DRAFT_PR === false || before.worktree.prHead || before.worktree.pr) return committed;
+      if (!payload.openPR || !didCommit || config.RUN_DRAFT_PR === false || before.worktree.prHead || before.worktree.pr) {
+        await maybeRunAcceptHook(before, { committed: didCommit });
+        return { ...committed, doc: readState(home) };
+      }
       const task = taskById(readState(home), before.id);
       try {
         const url = await openPullRequest(task.worktree, task.title, draftBody(task));
-        return update((doc) => { const t = taskById(doc, before.id); t.worktree.pr = url.slice(0, 500); log(doc, t, 'Draft PR opened', url, 'Human'); return { pr: t.worktree.pr }; });
+        const opened = update((doc) => { const t = taskById(doc, before.id); t.worktree.pr = url.slice(0, 500); log(doc, t, 'Draft PR opened', url, 'Human'); return { pr: t.worktree.pr }; });
+        await maybeRunAcceptHook(before, { committed: true });
+        return { ...opened, doc: readState(home) };
       } catch (e) {
         const why = String(e.stderr || e.message).trim().slice(0, 300);
-        return update((doc) => { log(doc, taskById(doc, before.id), 'Draft PR not opened', why, 'Human'); return { prError: why }; });
+        const failed = update((doc) => { log(doc, taskById(doc, before.id), 'Draft PR not opened', why, 'Human'); return { prError: why }; });
+        await maybeRunAcceptHook(before, { committed: true });
+        return { ...failed, doc: readState(home) };
       }
+    }
+    if (action === 'run-accept-hook') {
+      if (before.state !== 'accepted' || before.pr || before.reviewOnly) return { result: null };
+      const cmd = before.afterAccept?.command || (await resolveRepoConfig(before.worktree?.base ?? before.root)).acceptCommand;
+      if (!cmd) return { result: null };
+      return { result: await executeAcceptHook(before, cmd) };
+    }
+    if (action === 'task-file') {
+      if (!before.worktree) throw Error('Only a run in its own worktree keeps its reviewed files');
+      return { result: { content: await readTaskFile(before.worktree, before.attempts, payload.path) } };
     }
     if (action === 'attempt-diff') {
       const wt = before.worktree, snapshotOf = (id) => before.attempts.find((a) => a.id === id)?.snapshot;
@@ -535,7 +623,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       reportFile: path.join(dir, 'reports', `${attempt.id}.json`),
       reportExample: JSON.stringify(reviewer
         ? { ...proof, status: 'changes_requested', summary: 'Your verdict in plain words', findings: [{ level: 'major', where: 'src/file.js:12', issue: task.pr ? 'One or two sentences: what breaks and for whom' : 'What is wrong, with proof', ...(task.pr ? { proof: 'The code path or evidence, briefly' } : {}), fix: 'What to do instead' }], notRun: [], notProven: [] }
-        : { ...proof, status: 'completed', summary: 'What the person now sees or can do', details: ['What changed', 'How it was checked'], notProven: [],
+        : { ...proof, status: 'completed', summary: 'What the person now sees or can do', details: ['What changed', 'How it was checked'], decidedOnMyOwn: [], notProven: [],
           commit: { subject: 'fix(settings): open the practice step on the Dictation tab', body: 'Why the change, in a few plain lines.' } }),
     });
   }
@@ -621,6 +709,10 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       });
     }
     let waits = slotWait(doc, task, actor), observed;
+    if (!waits && role === 'executor') {
+      const busyReason = holdReason(await readHealth(), machineLimits);
+      if (busyReason) waits = `Machine busy: ${busyReason}.`;
+    }
     if (!waits) {
       try { observed = await getActor(actor, task.root); } catch (e) {
         // A reviewer on a prompt or busy elsewhere is waited for: blocking would cost the checked implementation its review.
@@ -807,6 +899,40 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
 
   async function tick() {
     let doc = readState(home); if (!doc.engine.enabled) return;
+    if (healthImpl) {
+      const sample = await readHealth(true);
+      const activeAddrs = new Set(doc.tasks.filter((t) => !terminalStates.has(t.state))
+        .flatMap((t) => [t.executor?.address, t.reviewer?.address]).filter(Boolean));
+      const allAddrs = new Set(doc.tasks.flatMap((t) => [t.executor?.address, t.reviewer?.address]).filter(Boolean));
+      for (const addr of reapedTerminals) if (!allAddrs.has(addr)) reapedTerminals.delete(addr);
+      const reclaimable = finishedAgents(doc.tasks).filter((addr) => !activeAddrs.has(addr) && !reapedTerminals.has(addr));
+      const step = memoryGuardStep(memoryGuard, sample, { limits: machineLimits, now: clock(), reclaimable });
+      memoryGuard = step.state;
+      if (step.reap.length) {
+        const reaped = [];
+        for (const address of step.reap) {
+          if (!/^[a-zA-Z0-9][-a-zA-Z0-9_/]*$/.test(address)) continue;
+          const got = await hc(['get', '--json', address]).catch(() => null);
+          if (got?.code !== 0) {
+            if (/"kind":\s*"not_found"/.test(`${got?.stdout ?? ''}${got?.stderr ?? ''}`)) reapedTerminals.add(address);
+            continue;
+          }
+          let status = null;
+          try { status = statusOf(JSON.parse(got.stdout)); } catch { status = null; }
+          if (!['idle', 'done'].includes(status)) continue;
+          const killed = await hc(['kill', address]).catch(() => null);
+          if (killed?.code === 0) {
+            reapedTerminals.add(address);
+            reaped.push(address);
+          }
+        }
+        if (reaped.length) {
+          try { update((next) => log(next, null, 'Memory guard', `Reaped ${reaped.length} idle finished terminal(s) at ${sample.memory}% RAM`, 'Relevo')); } catch { /* ignore */ }
+        }
+      } else if (step.alert) {
+        try { update((next) => log(next, null, 'Memory pressure', `Memory at ${sample.memory}% with no idle run terminals to reap`, 'Relevo')); } catch { /* ignore */ }
+      }
+    }
     for (const task of doc.tasks) {
       if (terminalStates.has(task.state)) continue;
       try { await collect(task); } catch (e) { block(task.id, e.message); }

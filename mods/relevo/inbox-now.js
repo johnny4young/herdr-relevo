@@ -90,7 +90,8 @@ export class NowViews {
   nowEntries(t, v) {
     const out = [], add = (entry) => out.push(entry);
     const ready = new Set((v.ready ?? []).map((p) => p.url));
-    const prTurnOf = (pr, requested) => prTurn(pr, { requested, seen: this.seen(pr), busy: Boolean(this.launchedMap()[pr.url]) && this.prBusy(pr), ready: ready.has(pr.url) });
+    const systemicOf = (pr, requested) => (!requested ? this.systemic?.byUrl?.get(pr.url) ?? null : null);
+    const prTurnOf = (pr, requested) => prTurn(pr, { requested, seen: this.seen(pr), busy: Boolean(this.launchedMap()[pr.url]) && this.prBusy(pr), ready: ready.has(pr.url), systemic: systemicOf(pr, requested) });
     for (const i of v.local.filter((x) => x.kind === "blocked")) {
       const drawn = i.prompt;
       add({ id: `in-${i.agent.address}`, turn: "me", text: `${i.repo} ${i.branch ?? ""} ${drawn?.question ?? ""}`, draw: () => this.localCard(t, i), go: () => run("agent.focus", { terminal: i.agent.address }),
@@ -132,6 +133,27 @@ export class NowViews {
         },
       };
     };
+    // Only surface a base-CI summary when at least one of its held PRs is currently visible in this view.
+    const visibleHeld = new Map();
+    for (const [pr, requested] of prs) {
+      if (requested || this.seen(pr)) continue;
+      const hold = systemicOf(pr, false);
+      if (!hold) continue;
+      const list = visibleHeld.get(hold.key) ?? [];
+      list.push(pr.number);
+      visibleHeld.set(hold.key, list);
+    }
+    for (const summary of this.systemic?.summaries ?? []) {
+      const nums = visibleHeld.get(summary.key);
+      if (!nums?.length) continue;
+      const shownSummary = { ...summary, prs: [...new Set(nums)].sort((a, b) => a - b) };
+      add({
+        id: shownSummary.id, title: `${shownSummary.repo.split("/")[1] ?? shownSummary.repo} · ${shownSummary.base}`,
+        copyUrl: shownSummary.url, turn: "me", text: `${shownSummary.repo} ${shownSummary.base} ${shownSummary.checks.join(" ")}`,
+        draw: () => this.systemicCard(t, shownSummary), go: () => openUrl(shownSummary.url),
+        keys: () => ({ o: () => openUrl(shownSummary.url) }),
+      });
+    }
     for (const [pr, requested] of prs) {
       add(prEntry(pr, requested, ready.has(pr.url)));
     }

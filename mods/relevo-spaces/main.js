@@ -474,17 +474,21 @@ export default class Spaces extends View {
     if (p.editFolder !== undefined) return this.editor(t, cx);
     this.keepColors();
     // Every row reads these; once per draw is enough.
-    this.frame = { colors: shared("space.colors") ?? {}, prs: shared(REPO_PRS) ?? {}, machines: machines(), away: shared("relevo.machines") ?? {} };
-    const collapsed = narrow(), m = this.model();
+    this.frame = { colors: shared("space.colors") ?? {}, prs: shared(REPO_PRS) ?? {}, machines: machines(), away: shared("relevo.machines") ?? {}, health: shared("relevo.machine.health") ?? {} };
+    const collapsed = narrow(), m = this.model(), localHealth = this.frame.health?.local ?? null;
     const count = m.groups.reduce((n, g) => n + g.rows.filter((r) => !r.tree).length, 0);
     let i = 0;
     const body = collapsed
       ? m.groups.flatMap((g) => g.rows.map((r) => this.compact(t, r, i++)))
       : this.wide(t, m);
+    const healthTone = localHealth?.level === "over" ? t.blocked : t.ansi3;
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .child(h_flex().h(31).pl(16).pr(8).gap(6).flex_none().items_center().text_size(11).text_color(t.dim)
         .when(collapsed, (el) => el.pl(0).pr(0).justify_center())
-        .when(!collapsed, (el) => el.child(div().font_medium().child("Spaces")).child(div().child(String(count))).child(div().flex_1())
+        .when(!collapsed, (el) => el.child(div().font_medium().child("Spaces")).child(div().child(String(count)))
+          .when(Boolean(localHealth?.label), (h) => h.child(div().id("machine-health-pill").flex_none().px(6).h(18).flex().items_center().rounded(4)
+            .bg(`${healthTone}26`).text_size(11).font_semibold().text_color(healthTone).tooltip(localHealth.detail ?? localHealth.label).child(localHealth.label)))
+          .child(div().flex_1())
           .child(div().id("folder-add").size(24).flex_none().flex().items_center().justify_center().rounded(6)
             .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("New folder")
             .on_click(() => openOverlay({ mod: "relevo-spaces", kind: "dialog", width: 460, props: { editFolder: null } }))

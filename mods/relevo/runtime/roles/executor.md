@@ -27,6 +27,7 @@ Use status completed or blocked. Write the report after all changes and checks; 
 A check you cannot run in your sandbox (a build that needs the network or a folder outside the checkout) is not a reason to report blocked: the coordinator runs the configured checks outside it and the reviewer weighs them. Report completed and name what you could not run in `notProven`. Use blocked only when you could not make the change.
 - `summary`: at most 160 characters of plain words on what the person now sees or can do. No file names, flags or jargon.
 - `details`: a few short lines. What changed first, then how you checked it.
+- `decidedOnMyOwn`: choices you made without asking (defaults, naming, edge-case fallbacks), one line each. Leave empty when none.
 - `notProven`: what you claim but did not verify, one line each. Leave it empty only when everything was checked.
 - `commit`: the message your change lands with when the person accepts it, in the repository's own style (look at its recent commits; conventional commits like `fix(scope): …` when it uses them). `subject` is one imperative line under 72 characters; `body` says why in a few lines. No prompt text, no tool or AI attribution.
 

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { taskById, uid } from './store.mjs';
-import { RUN_BRANCH, BASE_BRANCH } from './worktree.mjs';
+import { isRunBranch, BASE_BRANCH } from './worktree.mjs';
 import { MAX_TASKS } from './archive.mjs';
 import { TEXT_MAX, DEFAULT_MAX_MINUTES } from '../lib/run-report.js';
 
@@ -53,7 +53,7 @@ export function validateTask(input, doc, { home, clock, allowedNewDependencies =
   if (!Array.isArray(dependencies) || new Set(dependencies).size !== dependencies.length || dependencies.some((id) =>
     !doc.tasks.some((t) => t.id === id && t.goalId === input.goalId) && !allowedNewDependencies.includes(id))) throw Error('Dependencies must be existing tasks in this goal');
   const maxRounds = input.maxRounds ?? 2, maxMinutes = input.maxMinutes ?? DEFAULT_MAX_MINUTES;
-  if (input.worktree && (!RUN_BRANCH.test(input.worktree.branch ?? '') || !path.isAbsolute(input.worktree.base ?? ''))) throw Error('A worktree run needs its run/ branch and repository');
+  if (input.worktree && (!isRunBranch(input.worktree.branch) || !path.isAbsolute(input.worktree.base ?? ''))) throw Error('A worktree run needs its run/ branch and repository');
   if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > 5 || !Number.isInteger(maxMinutes) || maxMinutes < 1 || maxMinutes > 120) throw Error('Use 1–5 attempts and a 1–120 minute limit');
   return { id: uid(), goalId: input.goalId, title: input.title.trim(), criteria: input.criteria.trim(), root: fs.realpathSync(input.root),
     executor: prReview ? null : { address: input.executor.address, label: input.executor.label || input.executor.address },

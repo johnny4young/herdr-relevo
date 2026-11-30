@@ -17,6 +17,7 @@ export const PROVIDERS = {
     integration: "claude",
     models: ["opus", "sonnet", "haiku"],
     efforts: ["low", "medium", "high", "xhigh", "max"],
+    speeds: ["standard", "fast"],
     // accounts: several logins side by side; fork: resume a copy of another account's conversation;
     // writer: offered first to write a run, so another provider reviews it; runs: Relevo knows how to run it unattended
     // (Runs, Deep review).
@@ -26,7 +27,23 @@ export const PROVIDERS = {
     defaultModel: () => "",
     // Where its session logs live, for the token scan.
     usageDirs: (a, home) => (a.claudeDir ? [`${home}/${a.claudeDir}/projects`] : []),
-    modelArgs: (r, base) => [...base, ...(r.model ? ["--model", r.model] : []), ...(r.effort ? ["--effort", r.effort] : [])],
+    modelArgs(r, base) {
+      const args = [...base];
+      if (r.speed === "fast") {
+        const at = args.indexOf("--settings");
+        if (at >= 0 && typeof args[at + 1] === "string") {
+          try {
+            const parsed = JSON.parse(args[at + 1]);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              args[at + 1] = JSON.stringify({ ...parsed, fastMode: true });
+            }
+          } catch { /* keep existing --settings untouched rather than clobbering it */ }
+        } else {
+          args.push("--settings", JSON.stringify({ fastMode: true }));
+        }
+      }
+      return [...args, ...(r.model ? ["--model", r.model] : []), ...(r.effort ? ["--effort", r.effort] : [])];
+    },
     // Auto mode in its own worktree; RUN_SANDBOX also keeps Bash in the OS sandbox. A reviewer starts without the
     // person's hooks, since one that asks for something else pulls it off the review.
     runArgs({ role, home, sandboxed }) {
@@ -51,21 +68,29 @@ export const PROVIDERS = {
     // Its model is config's RUN_CODEX_MODEL: no list to pick from.
     models: [],
     efforts: ["minimal", "low", "medium", "high", "xhigh"],
+    speeds: ["standard", "fast", "ultrafast"],
     caps: { accounts: false, fork: false, quota: true, usage: true, skills: false, writer: true, runs: true },
     promptArgs: (prompt) => [prompt],
     defaultModel: (config) => config?.RUN_CODEX_MODEL ?? "gpt-6-luna",
     usageDirs: (_a, home) => [`${home}/.codex/sessions`, `${home}/.codex/archived_sessions`],
-    // Its model goes with -m, already in a run's base flags, and its effort as a config override.
+    // Its model goes with -m, already in a run's base flags, and its effort/service tier as config overrides.
     modelArgs(r, base) {
       const args = [...base], at = args.indexOf("-m");
       if (r.model && at >= 0) args[at + 1] = r.model;
-      return r.effort ? [...args, "-c", `model_reasoning_effort="${r.effort}"`] : args;
+      if (r.effort) args.push("-c", `model_reasoning_effort="${r.effort}"`);
+      if (r.speed === "fast" || r.speed === "ultrafast") args.push("-c", `service_tier="${r.speed}"`);
+      return args;
     },
     // workspace-write keeps it to its checkout and the reports folder. A reviewer never asks: what its hooks start
     // outside the sandbox fails and it goes on reviewing. Its hooks stay on: turning them off restarts Codex's shared server.
+    // Codex rejects --sandbox alongside --approve-for-me (which implies workspace-write).
     runArgs({ role, home, sandboxed, config }) {
-      return ["-m", this.defaultModel(config), "--sandbox", role === "executor" && !sandboxed ? "danger-full-access" : "workspace-write",
-        "--ask-for-approval", role === "reviewer" ? "never" : "on-request", "--add-dir", `${home}/relevo-workflow/reports`];
+      const approveForMe = role === "executor" && config?.RUN_CODEX_APPROVAL === "approve-for-me";
+      const modeArgs = approveForMe
+        ? ["--approve-for-me"]
+        : ["--sandbox", role === "executor" && !sandboxed ? "danger-full-access" : "workspace-write",
+          "--ask-for-approval", role === "reviewer" ? "never" : "on-request"];
+      return ["-m", this.defaultModel(config), ...modeArgs, "--add-dir", `${home}/relevo-workflow/reports`];
     },
   },
   // Antigravity CLI: one login per macOS user (its Keychain item), so one account. Its quota comes from
@@ -80,6 +105,7 @@ export const PROVIDERS = {
     chip: { label: "Antigravity", letter: "A", bg: "#8aadf4", fg: "#1e2030" },
     models: ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-argon-high", "gemini-4-hydrogen-high", "gemini-3.8-flash-high"],
     efforts: ["low", "medium", "high", "xhigh", "max"],
+    speeds: ["standard"],
     caps: { accounts: false, fork: false, quota: true, usage: true, skills: false, writer: false, runs: true },
     reportsQuota: true,
     promptArgs: (prompt) => ["-i", prompt],

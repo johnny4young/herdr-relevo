@@ -7,6 +7,7 @@ export const MAX_REVIEWERS = 6;
 
 // `accounts` are { key, provider }; "repo" is a Claude account, as every repository context names one.
 export const effortsFor = (key, accounts) => providerOf(accounts.find((a) => a.key === key)).efforts;
+export const speedsFor = (key, accounts) => providerOf(accounts.find((a) => a.key === key)).speeds ?? ["standard"];
 
 // Errors as { at, message }, `at` naming the row ("deepReview.1.effort").
 export function checkDeepReview(list, accounts) {
@@ -18,12 +19,14 @@ export function checkDeepReview(list, accounts) {
     if (r.model && !/^[A-Za-z0-9._:[\]-]{1,80}$/.test(r.model)) fail(`deepReview.${i}.model`, `Deep review ${i + 1}: a model name like opus or sonnet`);
     const efforts = effortsFor(r.account, accounts);
     if (r.effort && !efforts.includes(r.effort)) fail(`deepReview.${i}.effort`, `Deep review ${i + 1}: effort is one of ${efforts.join(", ")}`);
+    const speeds = speedsFor(r.account, accounts);
+    if (r.speed && !speeds.includes(r.speed)) fail(`deepReview.${i}.speed`, `Deep review ${i + 1}: speed is one of ${speeds.join(", ")}`);
   });
   return errors;
 }
 
-// "Team · opus high", or the model its CLI runs when none is named.
-export const reviewerLabel = (accountLabel, r, defaultModel = "") => [accountLabel, [r.model || defaultModel, r.effort].filter(Boolean).join(" ")].filter(Boolean).join(" · ");
+// "Team · opus high fast", or the model its CLI runs when none is named.
+export const reviewerLabel = (accountLabel, r, defaultModel = "") => [accountLabel, [r.model || defaultModel, r.effort, r.speed && r.speed !== "standard" ? r.speed : ""].filter(Boolean).join(" ")].filter(Boolean).join(" · ");
 
 // The line under Deep review's ▾: "repo · opus high + Codex · high".
 export const setupLine = (list, labelOf) => list.map((r) => reviewerLabel(r.account === "repo" ? "repo" : labelOf(r.account), r)).join(" + ");

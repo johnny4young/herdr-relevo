@@ -7,21 +7,27 @@ export const CI_WORDS = { SUCCESS: "CI passed", FAILURE: "CI failing", ERROR: "C
 const ANSWERS = { CHANGES_REQUESTED: "changes requested", APPROVED: "approved", COMMENTED: "you commented", DISMISSED: "review dismissed" };
 
 // seen: you ran its skill and nothing changed since; busy: its agent is on it; ready: only the merge is left.
-export function prTurn(pr, { requested = false, seen = false, busy = false, ready = false } = {}) {
+// systemic: its failing checks are already failing on its base branch, so it waits in flight under one base summary.
+export function prTurn(pr, { requested = false, seen = false, busy = false, ready = false, systemic = null } = {}) {
   if (seen || pr.isDraft || pr.answer) return "open";
   if (busy) return "flight";
   if (!recent(pr)) return "old";
   if (requested) return "me";
+  if (systemic && !pr.threads) return "flight";
   const ci = ciOf(pr);
   if (ready || (pr.fresh && ci === "SUCCESS")) return "ready";
   if (pr.threads || (!pr.fresh && pr.reasons?.length)) return "me";
   return ciRunning(ci) ? "flight" : "open";
 }
 
-export function prReason(pr, { requested = false, ready = false } = {}) {
+export function prReason(pr, { requested = false, ready = false, systemic = null } = {}) {
   const threads = pr.threads ? `${pr.threads} ${pr.threads === 1 ? "comment" : "comments"}` : null;
   if (pr.answer) return `${ANSWERS[pr.answer] ?? "you answered"} · waiting on ${pr.author?.login ?? "its author"}`;
   if (requested) return [`${pr.author?.login ?? "someone"} ${pr.unasked ? "opened a PR" : "asks for your review"}`, threads].filter(Boolean).join(" · ");
+  if (systemic) {
+    const names = (systemic.checks ?? []).slice(0, 2).join(", ");
+    return [`base ${systemic.base} failing${names ? ` (${names})` : ""}`, threads].filter(Boolean).join(" · ");
+  }
   if (ready) return "CI passed, ready to merge";
   return [...(pr.reasons ?? []), threads].filter(Boolean).join(" · ") || CI_WORDS[ciOf(pr)] || "open";
 }
