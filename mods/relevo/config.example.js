@@ -47,5 +47,9 @@ export const DEEP_REVIEW = [
   { account: "repo", model: "sonnet", effort: "high" },
 ];
 
+// "passive": local statusline snapshots + official CLI usage only (no Keychain/auth.json polling).
+// "direct": opt-in polling of provider usage endpoints with each account's local login.
+export const QUOTA_POLLING = "passive";
+
 // GitHub users or orgs whose repos' open PRs by others show in Reviews, asked or not; "@me" is you, [] only review requests.
 export const REVIEW_OWNERS = ["@me"];

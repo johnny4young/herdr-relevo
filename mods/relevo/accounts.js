@@ -42,10 +42,17 @@ export const runnableAccounts = () => agentAccounts().filter((a) => providerOf(a
 export { shellArgv } from "./lib/session-env.js";
 
 // `args` go before the prompt as positional parameters, never into the shell text.
-export function launchArgv(key, prompt, args = []) {
+export function launchArgv(key, prompt, args = [], { guardBin = null } = {}) {
   const p = accountOf(key), lead = prompt ? providerOf(p).promptArgs(prompt) : [];
+  const prefix = guardBin ? '[ -d "$1" ] && export PATH="$1:$PATH" HERDR_GUARD_SESSION="${HC_SESSION:-default}"; ' : "";
+  const shift = guardBin ? 1 : 0;
   const ref = (from) => (_, i) => ` "$${i + from}"`;
-  return shellArgv(`${p.launcher}${args.map(ref(lead.length + 1)).join("")}${lead.map(ref(1)).join("")}`, ...lead, ...args);
+  return shellArgv(
+    `${prefix}${p.launcher}${args.map(ref(lead.length + 1 + shift)).join("")}${lead.map(ref(1 + shift)).join("")}`,
+    ...(guardBin ? [guardBin] : []),
+    ...lead,
+    ...args,
+  );
 }
 
 

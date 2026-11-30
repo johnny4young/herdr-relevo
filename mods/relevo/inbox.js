@@ -134,6 +134,8 @@ export class Inbox {
     this.startLand(cx);
     // These feed alerts, so they keep running behind other apps.
     this.scanClis(cx);
+    this.touchAskActive();
+    cx.timer.every(15000, () => this.touchAskActive());
     cx.timer.every(180000, paced((cx) => this.scanPRs(cx), 2));
     cx.timer.every(60000, (cx) => this.loadQuotas(cx));
   }

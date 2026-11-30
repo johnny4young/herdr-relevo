@@ -5,6 +5,7 @@ import { ACCOUNTS, CODEX, CONTEXTS, FALLBACK, REPOS_ROOT, SKILLS } from "./confi
 import * as config from "./config.js";
 import { WRITE_SCRIPT, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
 import { agentAccounts, chip, loadClaudeQuotas } from "./accounts.js";
+import { quotaPollingMode } from "./quota.js";
 import { summarizeDiagnostics } from "./lib/diagnostics.js";
 import { readRunState } from "./runtime-cli.js";
 import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor } from "./lib/deep-setup.js";
@@ -53,6 +54,7 @@ export class Settings {
     this.skills = Object.fromEntries(["review", "fix", "comments", "conflicts"].map((k) => [k, this.input(SKILLS[k] ?? "", k === "conflicts" ? "built-in prompt" : k)]));
     this.replies = replies().map((r) => this.replyRow(r));
     this.reviewOwners = this.input((config.REVIEW_OWNERS ?? ["@me"]).join(", "), "@me, your-org");
+    this.quotaPolling = config.QUOTA_POLLING === "passive" ? "passive" : "direct";
     this.deep = (config.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW).map((r) => this.deepRow(r));
     // Only in a layout that has Relevo's blocks; elsewhere there is nothing to show or hide.
     const tree = layout();
@@ -87,7 +89,7 @@ export class Settings {
         if (this.closed) return;
         let state = null;
         try { state = rawState ? JSON.parse(rawState) : null; } catch { state = null; }
-        this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts() });
+        this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(), quotaMode: quotaPollingMode() });
       } finally {
         this.healthBusy = false;
         if (!this.closed) cx.notify();
@@ -240,6 +242,7 @@ export class Settings {
       SKILLS: Object.fromEntries(Object.entries(this.skills).map(([k, s]) => [k, text(s)]).filter(([k, v]) => k !== "conflicts" || v)),
       REPLIES: this.replies.map((r) => text(r.inputs.text)).filter(Boolean),
       REVIEW_OWNERS: parseList(this.reviewOwners.value()),
+      QUOTA_POLLING: this.quotaPolling,
       DEEP_REVIEW: this.deep.map((r) => ({ account: r.account, model: text(r.inputs.model), effort: r.effort })),
     };
   }
@@ -393,11 +396,16 @@ export class Settings {
           this.choice(t, `settings-panel-${p.key}`, [["on", "On"], ["off", "Off"]], this.panels[p.key] ? "on" : "off",
             (v, cx) => { this.panels[p.key] = v === "on"; cx.notify(); })))),
       ])))
-      .child(this.section(t, "settings-accounts", "ACCOUNTS", ["accounts"], [
+      .child(this.section(t, "settings-accounts", "ACCOUNTS", ["accounts", "quotaPolling"], [
         head([["", 20], ["Label", COLS.label], ["Letter", COLS.letter], ["Launcher", 0], ["Claude dir", COLS.dir],
           ["Background", COLS.color], ["Text", COLS.color], ["", 20]]),
         ...this.accounts.map((r, i) => this.accountRowView(t, r, i)),
-        h_flex().child(button(t, "settings-add-account", "+ Account", (cx) => this.addAccount(cx), { size: "sm" })),
+        h_flex().gap(12).items_center()
+          .child(button(t, "settings-add-account", "+ Account", (cx) => this.addAccount(cx), { size: "sm" }))
+          .child(div().flex_1())
+          .child(div().text_size(11).text_color(t.dim).child("Quota source"))
+          .child(this.choice(t, "settings-quota-polling", [["passive", "Passive (local)"], ["direct", "Direct (opt-in)"]], this.quotaPolling,
+            (v, cx) => { this.quotaPolling = v; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("quotaPolling"))),
       ]))
       .child(this.section(t, "settings-codex", "CODEX", ["codex"], [
         h_flex().gap(12).items_end()
