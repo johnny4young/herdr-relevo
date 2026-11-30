@@ -1,0 +1,159 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { buildRedactor, extractSecretAsks, normalizeScope, scopeChain } from "../../mods/relevo/lib/secrets.js";
+import { createKeychainStore, createVaultStore, main } from "../../mods/relevo/runtime/secret-cli.mjs";
+
+function captureIO() {
+  let out = "";
+  let err = "";
+  return {
+    stdout: { write: (s) => { out += String(s); } },
+    stderr: { write: (s) => { err += String(s); } },
+    out: () => out,
+    err: () => err,
+  };
+}
+
+test("buildRedactor masks raw, base64, and URL-encoded secrets even split across chunks", () => {
+  const secret = "sk_live_SuperSecret+Token/99";
+  const b64 = Buffer.from(secret, "utf8").toString("base64");
+  const enc = encodeURIComponent(secret);
+  const redactor = buildRedactor([secret, "abc"]); // "abc" < MASK_MIN is ignored
+
+  const payload = `raw=${secret} b64=${b64} url=${enc} short=abc`;
+  let scrubbed = "";
+  for (let i = 0; i < payload.length; i += 5) {
+    scrubbed += redactor.push(payload.slice(i, i + 5));
+  }
+  scrubbed += redactor.flush();
+
+  assert.ok(!scrubbed.includes(secret));
+  assert.ok(!scrubbed.includes(b64));
+  assert.ok(!scrubbed.includes(enc));
+  assert.equal(scrubbed, "raw=[REDACTED] b64=[REDACTED] url=[REDACTED] short=abc");
+
+  // Multi-byte UTF-8 split across Buffer chunks + secret that is a substring of [REDACTED] (no amplification)
+  const utfSecret = "café-🔑-secret";
+  const r2 = buildRedactor([utfSecret, "REDACTED"]);
+  const buf = Buffer.from(`ok=${utfSecret} word=REDACTED`, "utf8");
+  let out2 = "";
+  for (let i = 0; i < buf.length; i += 2) out2 += r2.push(buf.subarray(i, i + 2));
+  out2 += r2.flush();
+  assert.equal(out2, "ok=[REDACTED] word=[REDACTED]");
+});
+
+test("scopeChain enforces repo > machine > global and rejects traversal", () => {
+  assert.deepEqual(scopeChain({ repo: "acme/app", machine: "mac-studio" }), ["repo:acme/app", "machine:mac-studio", "global"]);
+  assert.throws(() => normalizeScope("repo:../etc"), /Invalid.*scope/);
+  assert.throws(() => normalizeScope("unknown:foo"), /Scope must be/);
+});
+
+test("secret-cli set, list, names, rm, and run with op:// resolution and output redaction", async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-secret-test-")));
+  const home = path.join(tmp, "home");
+  const vault = createVaultStore(path.join(tmp, "vault.json"));
+
+  // Save global and repo-scoped override
+  let io = captureIO();
+  assert.equal(await main(["set", "API_TOKEN", "--global"], { home, store: vault, readInput: async () => "global-secret-1234", ...io }), 0);
+  assert.equal(await main(["set", "API_TOKEN", "--repo", "acme/app"], { home, store: vault, readInput: async () => "repo-secret-9876", ...io }), 0);
+  assert.equal(await main(["set", "OP_KEY", "--global"], { home, store: vault, readInput: async () => "op://Dev/Stripe/key", ...io }), 0);
+
+  // List in repo scope resolves repo override
+  io = captureIO();
+  assert.equal(await main(["list", "--repo", "acme/app", "--json"], { home, hostname: "devbox", store: vault, ...io }), 0);
+  const listed = JSON.parse(io.out());
+  assert.deepEqual(listed, [
+    { name: "API_TOKEN", scope: "repo:acme/app" },
+    { name: "OP_KEY", scope: "global" },
+  ]);
+
+  // Run injects secrets into child env and redacts both stdout and stderr (including resolved op:// secret)
+  io = captureIO();
+  const code = await main(
+    ["run", "API_TOKEN,OP_KEY", "--repo", "acme/app", "--", process.execPath, "-e",
+      'process.stdout.write("tok=" + process.env.API_TOKEN + " op=" + process.env.OP_KEY); process.stderr.write("b64=" + Buffer.from(process.env.API_TOKEN).toString("base64"));'],
+    {
+      home,
+      hostname: "devbox",
+      store: vault,
+      execSync: (bin, args) => {
+        if (bin === "op" && args[0] === "read") return "resolved-op-secret-5555";
+        throw Error(`unexpected exec ${bin}`);
+      },
+      ...io,
+    },
+  );
+  assert.equal(code, 0);
+  assert.equal(io.out(), "tok=[REDACTED] op=[REDACTED]");
+  assert.equal(io.err(), "b64=[REDACTED]");
+
+  // Value-file in drop folder is read and deleted; symlink/outside paths rejected
+  const dropDir = path.join(home, ".local", "state", "relevo", "secrets", "drop");
+  fs.mkdirSync(dropDir, { recursive: true, mode: 0o700 });
+  const dropFile = path.join(dropDir, "ask-1.tmp");
+  fs.writeFileSync(dropFile, "dropped-secret-42\n", { mode: 0o600 });
+  io = captureIO();
+  assert.equal(await main(["set", "DROPPED_KEY", "--value-file", dropFile], { home, store: vault, ...io }), 0);
+  assert.equal(fs.existsSync(dropFile), false, "drop file must be deleted after reading");
+  assert.equal(vault.get("global", "DROPPED_KEY"), "dropped-secret-42");
+
+  const outsideFile = path.join(tmp, "outside.txt");
+  fs.writeFileSync(outsideFile, "nope");
+  io = captureIO();
+  assert.equal(await main(["set", "BAD_KEY", "--value-file", outsideFile], { home, store: vault, ...io }), 1);
+  assert.equal(fs.existsSync(outsideFile), true, "rejected outside --value-file must NOT be deleted");
+
+  // Keychain b64 envelope round-trips multiline + UTF-8 secrets losslessly without hex mangling.
+  let storedCmd = "";
+  const kc = createKeychainStore({
+    home,
+    execSync: (bin, args, opts) => {
+      if (bin === "security" && args[0] === "-i") { storedCmd = opts.input; return ""; }
+      if (bin === "security" && args[0] === "find-generic-password") {
+        const m = /-w "([^"]+)"/.exec(storedCmd);
+        return m ? `${m[1]}\n` : "";
+      }
+      return "";
+    },
+  });
+  kc.set("global", "PEM_KEY", "-----BEGIN KEY-----\nline2-café\n-----END KEY-----");
+  assert.equal(kc.get("global", "PEM_KEY"), "-----BEGIN KEY-----\nline2-café\n-----END KEY-----");
+
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("secret-cli ask/cancel/run rejects reviewers and sets/clears terminal labels", async () => {
+  const calls = [];
+  const execMock = (bin, args) => {
+    calls.push([bin, ...args]);
+    if (bin === "hc" && args[0] === "get") {
+      return JSON.stringify({ state: "live", pid: process.pid, labels: { "herdr.role": args[2] === "t-rev" ? "reviewer" : "executor" } });
+    }
+    return "";
+  };
+
+  let io = captureIO();
+  const revCode = await main(["ask", "NPM_TOKEN", "--why", "publish"], { env: { HC_TERMINAL_ID: "t-rev" }, execSync: execMock, ...io });
+  assert.equal(revCode, 1);
+  assert.match(io.err(), /Reviewer agents cannot/);
+
+  // Reviewer is blocked on `run` too.
+  io = captureIO();
+  const revRunCode = await main(["run", "NPM_TOKEN", "--", "true"], { env: { HC_TERMINAL_ID: "t-rev" }, execSync: execMock, ...io });
+  assert.equal(revRunCode, 1);
+  assert.match(io.err(), /Reviewer agents cannot/);
+
+  io = captureIO();
+  const okCode = await main(["ask", "NPM_TOKEN", "--why", "publish package"], { env: { HC_TERMINAL_ID: "t-exec" }, execSync: execMock, ...io });
+  assert.equal(okCode, 0);
+  assert.ok(calls.some((c) => c[0] === "hc" && c[1] === "label" && c[2] === "t-exec" && c[3] === "relevo.secret.ask.NPM_TOKEN=publish package"));
+
+  const asks = extractSecretAsks([{ address: "t-exec", state: "live", cwd: "/code/app", labels: { "relevo.secret.ask.NPM_TOKEN": "publish package" } }]);
+  assert.equal(asks.length, 1);
+  assert.equal(asks[0].name, "NPM_TOKEN");
+});

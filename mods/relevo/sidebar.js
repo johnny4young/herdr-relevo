@@ -24,6 +24,7 @@ import { DesktopWatch } from "./desktop.js";
 import { ElsewhereWatch } from "./elsewhere.js";
 import { AliveWatch } from "./alive.js";
 import { MachineWatch } from "./machine-watch.js";
+import { ReviveWatch } from "./revive-watch.js";
 import { TurnWatch } from "./turns.js";
 import { smokeAfterUpdate } from "./smoke-watch.js";
 
@@ -80,6 +81,9 @@ export class Sidebar {
     cx.spawn(async () => { await this.machineWatch.tickHealth(); });
     cx.timer.every(20000, (cx) => cx.spawn(async () => { await this.machineWatch.tick(); }));
     cx.timer.every(45000, paced((cx) => cx.spawn(async () => { await this.machineWatch.tickHealth(); })));
+    this.revive = new ReviveWatch();
+    cx.spawn(async () => { await this.revive.tick(); });
+    cx.timer.every(30000, paced((cx) => cx.spawn(async () => { await this.revive.tick(); })));
     this.alive = new AliveWatch();
     const readAlive = (cx) => cx.spawn(async () => { await this.alive.tick(); });
     readAlive(cx);

@@ -1,10 +1,12 @@
 // Waiting-agent prompt cards, numbered answers, notes and free-text replies. Mixed into Inbox.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
-import { agents, exec, home, notify, settings, shared, terminals } from "herdr";
+import { agents, appHome, exec, home, notify, settings, shared, terminals, writeTextFile } from "herdr";
 import { ago } from "./lib/time.js";
 import { ASKS_DIR, ASK_REQ_DIR, ASK_ANS_DIR, ASK_SEEN_DIR, ASK_UI_ACTIVE, WRITE_ASK_ANSWER_SCRIPT, TOUCH_ASK_FILE_SCRIPT,
   parseNotes, singlePendingAsk, askMatchesPrompt, decisionForOption, buildHookDecision } from "./lib/asks.js";
+import { SECRET_ASK_PREFIX, extractSecretAsks, isValidSecretName } from "./lib/secrets.js";
+import { nodeBin } from "./runtime-cli.js";
 import { readPrompt, samePrompt, sameChoicesBut, submitKeys, freeOption, moveKeys, reasonOf } from "./lib/prompt.js";
 import { button, checkbox, icon, keycap } from "./ui.js";
 
@@ -82,6 +84,87 @@ export class PromptViews {
         // A click in the field must not reach the row, which would toggle it and take the focus.
         replying ? div().id(`reply-field-${a.address}`).mt(2).h(28).px(8).flex().items_center().rounded(6).border_1()
           .border_color(t.accent).bg(t.background).on_click((_e, cx) => cx.stop_propagation()).child(Input.new(this.reply).h_full()) : null,
+      ],
+    });
+  }
+
+  secretAsks() {
+    return extractSecretAsks(terminals());
+  }
+
+  saveSecretAsk(ask, cx) {
+    const key = `${ask.address}:${ask.name}`;
+    const value = String(this.secretField?.value() ?? "").trim();
+    if (!value || this.savingSecret === key || !isValidSecretName(ask.name)) return;
+    this.savingSecret = key;
+    this.secretField.set_value("");
+    cx?.notify();
+    cx?.spawn(async (cx) => {
+      let dropFile = null;
+      try {
+        const dropDir = `${home()}/.local/state/relevo/secrets/drop`;
+        const mk = await exec("sh", ["-c", 'mkdir -p -m 700 "$1" && chmod 700 "$1"', "sh", dropDir]);
+        if (mk.code !== 0) throw Error("Could not prepare secrets drop directory");
+        dropFile = `${dropDir}/ask-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.tmp`;
+        // Write to the 0700 drop dir (never argv or hc send), lock mode 0600, and always unlink in finally.
+        await writeTextFile(dropFile, value, null);
+        await exec("chmod", ["600", dropFile]).catch(() => null);
+        let repoName = "";
+        if (ask.cwd) {
+          const common = await exec("git", ["-C", ask.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"]).catch(() => null);
+          const trimmed = common?.code === 0 ? common.stdout.trim().replace(/\/+$/, "") : "";
+          const root = trimmed.endsWith("/.git") ? trimmed.slice(0, -5) : ask.cwd.replace(/\/+$/, "");
+          repoName = root.split("/").pop() || "";
+        }
+        const scope = repoName && /^[A-Za-z0-9_.-]+$/.test(repoName) ? `repo:${repoName}` : "global";
+        const cli = `${appHome()}/mods/relevo/runtime/secret-cli.mjs`;
+        const res = await exec(await nodeBin(), [cli, "set", ask.name, "--scope", scope, "--value-file", dropFile, "--clear-ask", ask.address]);
+        if (res.code !== 0) throw Error((res.stderr || "Could not save secret").trim().split("\n")[0]);
+        notify({ title: `Saved ${ask.name}`, body: `Stored in Keychain (${scope}); never sent to chat`, level: "success" });
+        if (this.activeSecretAsk?.address === ask.address && this.activeSecretAsk?.name === ask.name) this.activeSecretAsk = null;
+      } catch (e) {
+        notify({ title: `Could not save ${ask.name}`, body: String(e?.message ?? e), level: "error" });
+      } finally {
+        if (dropFile) await exec("rm", ["-f", dropFile]).catch(() => null);
+        this.savingSecret = null;
+        cx.notify();
+      }
+    });
+  }
+
+  dismissSecretAsk(ask, cx) {
+    cx.spawn(async (cx) => {
+      await hc(["label", ask.address, `${SECRET_ASK_PREFIX}${ask.name}=`]).catch(() => null);
+      if (this.activeSecretAsk?.address === ask.address && this.activeSecretAsk?.name === ask.name) {
+        this.secretField?.set_value("");
+        this.activeSecretAsk = null;
+      }
+      cx.notify();
+    });
+  }
+
+  secretCard(t, ask) {
+    const key = `${ask.address}:${ask.name}`, saving = this.savingSecret === key;
+    const editing = this.activeSecretAsk?.address === ask.address && this.activeSecretAsk?.name === ask.name;
+    const enter = {
+      id: `secret-enter-${key}`, label: "Enter secret", kind: "solid", disabled: Boolean(this.savingSecret),
+      run: (cx) => {
+        this.activeSecretAsk = ask;
+        this.secretField?.set_value("");
+        cx.notify();
+        cx.timer?.after?.(30, () => this.secretField?.focus());
+      },
+    };
+    const save = { id: `secret-save-${key}`, label: saving ? "Saving…" : "Save to Keychain", kind: "solid", disabled: saving, run: (cx) => this.saveSecretAsk(ask, cx) };
+    const dismiss = { id: `secret-dismiss-${key}`, label: "Dismiss", kind: "ghost", disabled: saving, run: (cx) => this.dismissSecretAsk(ask, cx) };
+    const main = editing ? save : enter;
+    return this.item(t, `secret-${ask.address}-${ask.name}`, {
+      turn: "me", kind: "agent", title: ask.name, reason: "secret requested", tip: ask.why, open: true,
+      main, actions: [main, dismiss],
+      lines: [
+        div().min_w(0).text_size(13).text_color(t.foreground).child(ask.why),
+        editing && this.secretField ? div().id(`secret-field-${key}`).mt(2).h(28).px(8).flex().items_center().rounded(6).border_1()
+          .border_color(t.accent).bg(t.background).on_click((_e, c) => c.stop_propagation()).child(Input.new(this.secretField).h_full()) : null,
       ],
     });
   }

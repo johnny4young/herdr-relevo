@@ -11,6 +11,8 @@ import { LAUNCHED, SKILLS, configuredSkill, launched, launchSkill } from "./skil
 import { spinner, withKey, icon, seg, diffRatio, openUrl } from "./ui.js";
 import { CI_WORDS, ciRunning, prName, prReason, prTurn } from "./lib/lanes.js";
 import { BASE_CACHE_MS, applySystemicHolds, baseCheckVerdict, baseKey, failingCheckNames, onlyFailingCI } from "./lib/systemic-ci.js";
+import { STACK_CACHE_MS, detectMergedBase, isStackedPR, isValidRefName } from "./lib/stack.js";
+import { runtimeCommand } from "./runtime-cli.js";
 import { reviewPR } from "./review.js";
 import { scanWorktrees } from "./worktrees.js";
 import { ago } from "./lib/time.js";
@@ -147,6 +149,7 @@ export class PrViews {
         .endsWith(`github.com${origin.stdout.includes("@github.com:") ? ":" : "/"}${p.repo.toLowerCase()}`);
       this.clones[p.repo] = same ? path : null;
     }
+    await this.refreshStacked();
     // Keep marks for every still-open PR (including quiet, draft, and answered ones) so they survive across scans.
     const live = new Set([...this.openPRs, ...this.answered, ...this.drafts, ...this.mine, ...this.ready, ...this.requested].map((p) => p.url));
     for (const s of shared(DESKTOP) ?? []) live.add(desktopKey(s));
@@ -462,6 +465,18 @@ export class PrViews {
     if (moves.update) {
       all.push({ id: `update-${pr.url}`, label: "Update branch", run: (cx) => this.prCommand(pr, ["update-branch"], "Branch updated", cx), tip: `Merges ${pr.baseRefName} into it on GitHub` });
     }
+    const stackMove = !requested ? this.stackedMerged?.[pr.url] : null;
+    if (stackMove && this.clones[pr.repo]) {
+      const key = `restack-${pr.url}`, armed = this.armed(key);
+      all.push({
+        id: `restack-btn-${pr.url}`,
+        label: this.restacking === pr.url ? "Restacking…" : armed ? `Confirm restack onto ${stackMove.into}` : `Restack onto ${stackMove.into}`,
+        kind: armed ? "danger" : "outline",
+        disabled: this.restacking === pr.url,
+        tip: `Base ${stackMove.from} merged into ${stackMove.into}; retargets the PR and runs git rebase --onto`,
+        run: (cx) => this.arm(key, cx, () => this.restackPR(pr, stackMove, cx)),
+      });
+    }
     if (moves.rerun) {
       all.push({ id: `retry-ci-${pr.url}`, label: "Retry CI", run: (cx) => this.retryCI(pr, cx), tip: "Runs the failed and cancelled jobs again", disabled: this.retrying?.has(pr.url) });
     }
@@ -559,6 +574,94 @@ export class PrViews {
     if (gen !== this.systemicGen) return;
     this.systemic = applySystemicHolds(mine, statuses, { now, priorHolds: this.systemicHolds });
     this.systemicHolds = this.systemic.holds;
+  }
+
+  // Checks stacked PRs (non-default, non-permanent base) at most once every 5 min per (repo, base)
+  // to see if the parent PR merged and its branch was deleted on origin.
+  async refreshStacked(now = Date.now()) {
+    this.stackCache ??= {};
+    const gen = (this.stackGen = (this.stackGen ?? 0) + 1);
+    const mine = [...(this.mine ?? []), ...(this.ready ?? [])];
+    const defaultOf = (pr) => pr.repository?.defaultBranchRef?.name ?? "main";
+    const stacked = mine.filter((pr) => isStackedPR(pr, defaultOf(pr)) && this.clones[pr.repo] && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(pr.repo));
+    if (!stacked.length) {
+      if (gen === this.stackGen) this.stackedMerged = {};
+      return;
+    }
+    const next = {};
+    const pairs = new Map();
+    for (const pr of stacked) pairs.set(baseKey(pr.repo, pr.baseRefName), { repo: pr.repo, base: pr.baseRefName, clone: this.clones[pr.repo] });
+    const lookups = {};
+    await Promise.all([...pairs.entries()].map(async ([key, { repo, base, clone }]) => {
+      const cached = this.stackCache[key];
+      if (cached && now - cached.at < STACK_CACHE_MS) {
+        lookups[key] = cached.info;
+        return;
+      }
+      if (!isValidRefName(base)) return;
+      const [prRes, lsRes] = await Promise.all([
+        exec("gh", ["pr", "list", "--repo", repo, "--head", base, "--state", "all", "--limit", "10",
+          "--json", "number,state,isCrossRepository,baseRefName,headRefName,headRefOid"], { timeout: 15000 }).catch(() => null),
+        exec("git", ["-C", clone, "ls-remote", "--heads", "origin", `refs/heads/${base}`], { timeout: 10000 }).catch(() => null),
+      ]);
+      if (prRes?.code !== 0 || lsRes?.code !== 0) return;
+      let basePRs = [];
+      try { basePRs = JSON.parse(prRes.stdout || "[]"); } catch { return; }
+      const info = { basePRs, remoteBaseExists: Boolean(lsRes.stdout.trim()) };
+      this.stackCache[key] = { at: now, info };
+      lookups[key] = info;
+    }));
+    if (gen !== this.stackGen) return;
+    for (const pr of stacked) {
+      const info = lookups[baseKey(pr.repo, pr.baseRefName)];
+      if (!info) continue;
+      const move = detectMergedBase({ pr, basePRs: info.basePRs, remoteBaseExists: info.remoteBaseExists, defaultBranch: defaultOf(pr) });
+      if (move) next[pr.url] = move;
+    }
+    this.stackedMerged = next;
+  }
+
+  restackPR(pr, move, cx) {
+    if (this.restacking) return;
+    const clone = this.clones[pr.repo];
+    if (!clone) return;
+    this.restacking = pr.url;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const name = prName(pr);
+      try {
+        const r = await runtimeCommand({
+          action: "restack-pr",
+          repoDir: clone,
+          branch: pr.headRefName,
+          fromBase: move.from,
+          intoBase: move.into,
+          tip: move.tip,
+          expectedHeadOid: pr.headRefOid ?? null,
+          basePrNumber: move.prNumber ?? null,
+          prNumber: pr.number,
+          prRepo: pr.repo,
+          push: true,
+        }, { timeout: 150000 });
+        let out = null;
+        try { out = JSON.parse(r.stdout || "{}"); } catch { out = null; }
+        if (r.code !== 0 || out?.error) throw Error(out?.error || r.stderr?.trim() || "Restack failed");
+        const res = out?.result ?? {};
+        if (res.ok) {
+          notify({ title: `Restacked ${name} onto ${move.into}`, body: res.prError ? `Rebased, but: ${res.prError}` : `Rebased cleanly (${res.rebased?.slice(0, 7)})`, level: res.prError ? "warning" : "success" });
+          this.scanPRs(cx);
+        } else if (res.conflict?.length) {
+          notify({ title: `Restack conflict · ${name}`, body: `Aborted cleanly; conflicts in ${res.conflict.slice(0, 3).join(", ")}`, level: "warning" });
+        } else {
+          notify({ title: `Could not restack · ${name}`, body: res.todo || "Checkout not ready", level: "warning" });
+        }
+      } catch (e) {
+        notify({ title: `Restack failed · ${name}`, body: String(e?.message ?? e), level: "error" });
+      } finally {
+        this.restacking = null;
+        cx.notify();
+      }
+    });
   }
 
   prCard(t, pr, requested, addressed = false, ready = false) {

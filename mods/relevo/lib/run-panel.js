@@ -72,6 +72,7 @@ export function taskReason(task) {
     return task.round > 1 ? `approved, ${ordinal(task.round)} attempt` : "reviewer approved";
   }
   if (turn === "stuck") {
+    if (task.stoppedBy === "limit") return "hit plan limit";
     const why = rejections(task) ? `rejected ${times(rejections(task))}` : firstLine(task.error, 60) || "could not finish";
     return attemptsLeft(task) ? why : `${why}, no attempts left`;
   }
