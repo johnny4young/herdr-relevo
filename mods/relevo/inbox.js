@@ -42,6 +42,7 @@ import { RunCompareViews } from "./inbox-run-compare.js";
 import { CliViews } from "./inbox-clis.js";
 import { isSettled } from "./lib/desktop.js";
 import { machineLook, machineOf } from "./lib/machines.js";
+import { GlanceExporter, glanceEnabled } from "./glance-export.js";
 
 const LOCAL_STUCK = 60000;
 const HEAD_FOR = 15000;
@@ -129,6 +130,7 @@ export class Inbox {
     if (!panels.includes("inbox")) setShared("workspace.panels", [...panels, "inbox"]);
     this.labelling = {};
     this.terms = new Map();
+    this.glance = glanceEnabled() ? new GlanceExporter() : null;
     this.startGoals(cx);
     this.startRuns();
     this.startLive(cx);
@@ -142,7 +144,13 @@ export class Inbox {
     // These feed alerts, so they keep running behind other apps.
     this.scanClis(cx);
     this.touchAskActive();
-    cx.timer.every(15000, () => this.touchAskActive());
+    cx.timer.every(15000, (cx) => {
+      this.touchAskActive();
+      if (this.glance) {
+        this.loadSnoozed(cx);
+        this.glance.publish(this, this.nowEntries(theme(), this.shown()));
+      }
+    });
     cx.timer.every(180000, paced((cx) => this.scanPRs(cx), 2));
     cx.timer.every(60000, (cx) => this.loadQuotas(cx));
   }
@@ -208,6 +216,7 @@ export class Inbox {
     this.publishRepoPRs(entries);
     this.publishSettled();
     this.publishRunsCount();
+    if (this.glance) this.glance.publish(this, entries);
   }
 
   publishRunsCount() {
@@ -265,7 +274,11 @@ export class Inbox {
         this.since = since;
         // A saved age outlives an absence, so it can't vouch for the question read before it.
         const listed = new Set(all.map((a) => a.address));
+        const blockedAddrs = new Set(all.filter((a) => a.status === "blocked").map((a) => a.address));
         for (const address of this.prompts.keys()) if (!listed.has(address)) this.prompts.delete(address);
+        if (this.hookAsks) {
+          for (const address of this.hookAsks.keys()) if (!blockedAddrs.has(address)) this.hookAsks.delete(address);
+        }
         // A repo's one card goes to an agent not marked addressed, if it has one.
         const marked = (a) => (this.addressedLabel(a.address) ? 1 : 0);
         const places = [];

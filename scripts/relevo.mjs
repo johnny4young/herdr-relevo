@@ -17,12 +17,13 @@ const LAYOUTS = ['layouts/relevo.json', 'layouts/relevo.svg'];
 const CONFIG = 'mods/relevo/config.js';
 const STATE = 'relevo-install';
 const COMMUNITY = ['issues'];
-const HELP = `Usage: relevo.mjs <install|doctor|smoke|uninstall> [options]
+const HELP = `Usage: relevo.mjs <install|doctor|smoke|uninstall|glance> [options]
 
   install     Install Relevo, or update it. A file you changed is kept, with the new one beside it as <file>.new.
   doctor      Check the installed files, the keys and the programs Relevo runs. Exits 1 when something is wrong.
   smoke       Load each installed mod in Herdr and try the hc calls Relevo reads. Run it after Herdr updates.
   uninstall   Remove the files install wrote and you did not change. Your config.js, keys and data stay.
+  glance      Manage the opt-in loopback Glance SSE feed: glance <start|stop|status> [--port <n>] [--tailscale --tailscale-user <login>]
 
   --dry-run        Say what would change and write nothing
   --root <dir>     The Herdr app folder (default: $HERDR_APP_HOME, else ~/.config/herdr-app)
@@ -318,6 +319,11 @@ export function doctor({ source, root, filesOnly = false, env = process.env, log
 export function main(argv, { log = console.log, env = process.env } = {}) {
   const [command, ...rest] = argv, options = { source: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
     root: env.HERDR_APP_HOME || path.join(env.HOME ?? os.homedir(), '.config/herdr-app') };
+  if (command === 'glance') {
+    return import('../mods/relevo/runtime/glance-server.mjs')
+      .then(({ runGlanceCli }) => runGlanceCli(rest, { log, env }))
+      .catch((error) => { log(`relevo: ${error.message}`); return 1; });
+  }
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--dry-run') options.dry = true;
     else if (rest[i] === '--files-only') options.filesOnly = true;

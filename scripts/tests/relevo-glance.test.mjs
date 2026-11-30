@@ -1,0 +1,403 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout, clearTimeout } from "node:timers";
+import { ASK_ANS_DIR, ASK_REQ_DIR } from "../../mods/relevo/lib/asks.js";
+import { GLANCE_FILE, GLANCE_PID_FILE, GLANCE_TOKEN_FILE, buildGlanceSnapshot } from "../../mods/relevo/lib/glance.js";
+import { createGlanceServer, ensureGlanceToken, glanceStatus, stopGlanceDaemon } from "../../mods/relevo/runtime/glance-server.mjs";
+import { main as relevoMain } from "../relevo.mjs";
+
+function mkHome() {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-glance-test-")));
+}
+
+function req(port, urlPath, { method = "GET", headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const r = http.request({ host: "127.0.0.1", port, path: urlPath, method, headers }, (res) => {
+      const chunks = [];
+      res.on("data", (c) => chunks.push(c));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        let json = null;
+        try { json = JSON.parse(text); } catch { /* non-json */ }
+        resolve({ status: res.statusCode, headers: res.headers, text, json });
+      });
+    });
+    r.on("error", reject);
+    if (body !== null) r.write(body);
+    r.end();
+  });
+}
+
+function openSse(port, token) {
+  return new Promise((resolve, reject) => {
+    const events = [];
+    let buf = "";
+    const waiters = [];
+    const flushWaiters = () => {
+      for (let i = waiters.length - 1; i >= 0; i--) {
+        if (waiters[i].pred(events)) {
+          const w = waiters.splice(i, 1)[0];
+          clearTimeout(w.timer);
+          w.resolve([...events]);
+        }
+      }
+    };
+    const r = http.request({
+      host: "127.0.0.1",
+      port,
+      path: "/api/glance?stream=1",
+      method: "GET",
+      headers: { Authorization: `Bearer ${token}` },
+    }, (res) => {
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf("\n\n")) !== -1) {
+          const raw = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          const dataLine = raw.split("\n").find((l) => l.startsWith("data: "));
+          if (dataLine) events.push(JSON.parse(dataLine.slice(6)));
+          flushWaiters();
+        }
+      });
+      resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        events,
+        waitFor(pred, timeoutMs = 2000) {
+          if (pred(events)) return Promise.resolve([...events]);
+          return new Promise((resW, rejW) => {
+            const timer = setTimeout(() => rejW(Error(`SSE timeout (${events.length} events)`)), timeoutMs);
+            waiters.push({ pred, resolve: resW, timer });
+          });
+        },
+        close() { r.destroy(); },
+      });
+    });
+    r.on("error", reject);
+    r.end();
+  });
+}
+
+test("Glance server rejects non-loopback host, DNS-rebinding Host, and enforces Bearer + Tailscale pinning + ETag 304", async () => {
+  const homeDir = mkHome();
+  try {
+    assert.throws(() => createGlanceServer({ homeDir, host: "0.0.0.0", port: 0 }), /127\.0\.0\.1/);
+    assert.throws(() => createGlanceServer({ homeDir, tailscale: true, port: 0 }), /--tailscale-user/);
+
+    // Corrupt regular token file is recovered automatically.
+    const tokenPath = path.join(homeDir, GLANCE_TOKEN_FILE);
+    fs.mkdirSync(path.dirname(tokenPath), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(tokenPath, "bad\n", { mode: 0o644 });
+    const recovered = ensureGlanceToken(homeDir);
+    assert.match(recovered.token, /^[0-9a-f]{64}$/);
+    assert.equal(fs.statSync(tokenPath).mode & 0o777, 0o600);
+
+    let now = 1_750_000_000_000;
+    const srv = createGlanceServer({ homeDir, port: 0, clock: () => now, pollMs: 0, pingMs: 0 });
+    const { port } = await srv.listen();
+    try {
+      // DNS rebinding Host header rejected BEFORE auth even with valid Bearer token.
+      assert.equal((await req(port, "/api/glance", {
+        headers: { Host: `rebind.evil.test:${port}`, Authorization: `Bearer ${srv.token}` },
+      })).status, 403);
+
+      // Missing/wrong auth -> 401; Tailscale header alone never authenticates.
+      assert.equal((await req(port, "/api/glance")).status, 401);
+      assert.equal((await req(port, "/api/glance", { headers: { Authorization: "Bearer wrong" } })).status, 401);
+      assert.equal((await req(port, "/api/glance", { headers: { "Tailscale-User-Login": "alice@example.com" } })).status, 401);
+
+      // Before first snapshot -> 503.
+      const before = await req(port, "/api/glance", { headers: { Authorization: `Bearer ${srv.token}` } });
+      assert.equal(before.status, 503);
+      assert.equal(before.headers["x-content-type-options"], "nosniff");
+      assert.equal(before.headers["cache-control"], "no-store");
+      assert.equal(before.headers["access-control-allow-origin"], undefined);
+
+      // Write snapshot -> 200 + ETag -> 304 on If-None-Match.
+      const snap = buildGlanceSnapshot({ now, entries: [{ id: "in-s1:t1", turn: "me", title: "app", text: "1 file" }] });
+      fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(snap), { mode: 0o600 });
+      srv.reloadSnapshot();
+      const first = await req(port, "/api/glance", { headers: { Authorization: `Bearer ${srv.token}` } });
+      assert.equal(first.status, 200);
+      assert.equal(first.json.counts.needs, 1);
+      assert.ok(first.headers.etag);
+
+      const cached = await req(port, "/api/glance", {
+        headers: { Authorization: `Bearer ${srv.token}`, "If-None-Match": first.headers.etag },
+      });
+      assert.equal(cached.status, 304);
+    } finally {
+      await srv.close();
+    }
+
+    // Tailscale mode requires BOTH Bearer token AND matching Tailscale-User-Login (plus pinned Host).
+    const tsSrv = createGlanceServer({
+      homeDir,
+      port: 0,
+      tailscale: true,
+      tailscaleUser: "alice@example.com",
+      tailscaleHost: "mac-mini.tailnet.ts.net",
+      pollMs: 0,
+      pingMs: 0,
+    });
+    const { port: tsPort } = await tsSrv.listen();
+    try {
+      // Header alone without Bearer -> 401 (prevents local process spoofing).
+      assert.equal((await req(tsPort, "/api/glance", {
+        headers: { Host: "mac-mini.tailnet.ts.net", "Tailscale-User-Login": "alice@example.com" },
+      })).status, 401);
+      // Bearer alone without Tailscale-User-Login -> 401.
+      assert.equal((await req(tsPort, "/api/glance", {
+        headers: { Host: "mac-mini.tailnet.ts.net", Authorization: `Bearer ${tsSrv.token}` },
+      })).status, 401);
+      // Wrong Tailscale user -> 401.
+      assert.equal((await req(tsPort, "/api/glance", {
+        headers: { Host: "mac-mini.tailnet.ts.net", Authorization: `Bearer ${tsSrv.token}`, "Tailscale-User-Login": "bob@example.com" },
+      })).status, 401);
+      // Unpinned other .ts.net host -> 403.
+      assert.equal((await req(tsPort, "/api/glance", {
+        headers: { Host: "other.tailnet.ts.net", Authorization: `Bearer ${tsSrv.token}`, "Tailscale-User-Login": "alice@example.com" },
+      })).status, 403);
+      // Bearer + matching Tailscale-User-Login + pinned Host -> 200.
+      assert.equal((await req(tsPort, "/api/glance", {
+        headers: { Host: "mac-mini.tailnet.ts.net", Authorization: `Bearer ${tsSrv.token}`, "Tailscale-User-Login": "Alice@Example.com" },
+      })).status, 200);
+    } finally {
+      await tsSrv.close();
+    }
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("Glance SSE stream pushes urgent immediately, defers routine updates across real time, and suppresses desktop alerts", async () => {
+  const homeDir = mkHome();
+  try {
+    let now = 1_750_000_000_000;
+    const srv = createGlanceServer({ homeDir, port: 0, clock: () => now, calmMs: 160, pollMs: 0, pingMs: 0, maxClients: 1 });
+    const { port } = await srv.listen();
+    const writeSnap = (opts) => {
+      const doc = buildGlanceSnapshot({ now, ...opts });
+      fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(doc), { mode: 0o600 });
+      srv.reloadSnapshot();
+      return doc;
+    };
+
+    try {
+      writeSnap({ windowVisible: true, lastVisibleAt: now, entries: [] });
+      const sse = await openSse(port, srv.token);
+      try {
+        assert.equal(sse.status, 200);
+        const initial = await sse.waitFor((e) => e.length >= 1);
+        assert.equal(initial[0].counts.needs, 0);
+
+        // Max client cap enforced (maxClients: 1).
+        const second = await req(port, "/api/glance?stream=1", { headers: { Authorization: `Bearer ${srv.token}` } });
+        assert.equal(second.status, 503);
+
+        // New alert arrives while desktop window is visible -> pushed immediately (count moved), alert: false.
+        now += 1000;
+        writeSnap({
+          windowVisible: true,
+          lastVisibleAt: now,
+          asks: [{ id: "t1.1.77", terminal: "t1", provider: "claude", pid: 77, tool: "Bash", input: { command: "echo hi" }, at: now / 1000 }],
+        });
+        const afterVisible = await sse.waitFor((e) => e.length >= 2);
+        assert.equal(afterVisible[1].items[0].key, "ask:t1.1.77");
+        assert.equal(afterVisible[1].items[0].alert, false);
+
+        // Routine quota + working change -> must stay deferred after real 60ms wait, then arrive after calmMs.
+        now += 10;
+        writeSnap({
+          windowVisible: false,
+          lastVisibleAt: now - 30_000,
+          asks: [{ id: "t1.1.77", terminal: "t1", provider: "claude", pid: 77, tool: "Bash", input: { command: "echo hi" }, at: now / 1000 }],
+          runs: [{ id: "r1", title: "Work", state: "running", turn: "flight", updatedAt: now }],
+          quotas: { personal: { h5: { pct: 42 } } },
+        });
+        await new Promise((r) => setTimeout(r, 60));
+        assert.equal(sse.events.length, 2, "routine change stayed deferred during calm window");
+        now += 200;
+        const afterCalm = await sse.waitFor((e) => e.length >= 3, 1000);
+        assert.equal(afterCalm[2].usage?.used, 42);
+        assert.equal(afterCalm[2].counts.working, 1);
+
+        // New alert arrives while desktop window is unseen (>15s ago) -> pushed immediately with alert: true.
+        now += 500;
+        writeSnap({
+          windowVisible: false,
+          lastVisibleAt: now - 30_000,
+          asks: [
+            { id: "t1.1.77", terminal: "t1", provider: "claude", pid: 77, tool: "Bash", input: { command: "echo hi" }, at: now / 1000 },
+            { id: "t2.2.88", terminal: "t2", provider: "claude", pid: 88, tool: "Bash", input: { command: "git status" }, at: now / 1000 },
+          ],
+        });
+        const afterUnseen = await sse.waitFor((e) => e.length >= 4);
+        const seenItem = afterUnseen[3].items.find((i) => i.key === "ask:t1.1.77");
+        const unseenItem = afterUnseen[3].items.find((i) => i.key === "ask:t2.2.88");
+        assert.equal(seenItem.alert, false, "still muted for alert seen on desktop");
+        assert.equal(unseenItem.alert, true, "alerts arriving while unseen notify");
+
+        // Stale windowVisible snapshot flips to false automatically on GET once grace expires.
+        writeSnap({ windowVisible: true, lastVisibleAt: now, entries: [] });
+        now += 40_000;
+        const staleGet = await req(port, "/api/glance", { headers: { Authorization: `Bearer ${srv.token}` } });
+        assert.equal(staleGet.json.windowVisible, false);
+        assert.equal(staleGet.json.suppressAlerts, false);
+      } finally {
+        sse.close();
+      }
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("POST /api/action handles WP1 answer (live PID, no double-answer, dead PID 410, symlink reject) and safe snooze", async () => {
+  const homeDir = mkHome();
+  try {
+    let now = 1_750_000_000_000;
+    const alive = new Set([12345]);
+    const srv = createGlanceServer({
+      homeDir,
+      port: 0,
+      clock: () => now,
+      pollMs: 0,
+      pingMs: 0,
+      isPidAlive: (pid) => alive.has(pid),
+    });
+    const { port } = await srv.listen();
+    const post = (body, extraHeaders = {}) => req(port, "/api/action", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${srv.token}`,
+        "Content-Type": "application/json",
+        ...extraHeaders,
+      },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+
+    try {
+      // Security rejections: non-JSON, disallowed Origin, oversized payload, disallowed action.
+      assert.equal((await post("{}", { "Content-Type": "text/plain" })).status, 415);
+      assert.equal((await post({ type: "snooze", id: "in-s1:t1" }, { Origin: "https://evil.example" })).status, 403);
+      assert.equal((await post("x".repeat(5000))).status, 413);
+      assert.equal((await post({ type: "send", text: "ls" })).status, 400);
+
+      // Prepare live req file.
+      const reqDir = path.join(homeDir, ASK_REQ_DIR);
+      fs.mkdirSync(reqDir, { recursive: true, mode: 0o700 });
+      const askId = "t1.1750000000.12345";
+      fs.writeFileSync(path.join(reqDir, `${askId}.json`), JSON.stringify({
+        id: askId,
+        terminal: "t1",
+        provider: "claude",
+        pid: 12345,
+        tool: "Bash",
+        input: { command: "npm test" },
+        at: now / 1000,
+      }), { mode: 0o600 });
+
+      // Valid allow answer -> writes WP1 ans/<id>.json.
+      const ok = await post({ type: "answer", askId, choice: "allow" });
+      assert.equal(ok.status, 200);
+      assert.equal(ok.json.ok, true);
+      const ansFile = path.join(homeDir, ASK_ANS_DIR, `${askId}.json`);
+      const decision = JSON.parse(fs.readFileSync(ansFile, "utf8"));
+      assert.equal(decision.hookSpecificOutput.decision.behavior, "allow");
+
+      // Duplicate answer -> 409 Conflict.
+      assert.equal((await post({ type: "answer", askId, choice: "deny" })).status, 409);
+
+      // Dead PID -> 410 Gone and cleans up stale req.
+      const deadId = "t2.1750000000.99999";
+      const deadReq = path.join(reqDir, `${deadId}.json`);
+      fs.writeFileSync(deadReq, JSON.stringify({
+        id: deadId, terminal: "t2", provider: "claude", pid: 99999, tool: "Bash", input: { command: "pwd" }, at: now / 1000,
+      }), { mode: 0o600 });
+      assert.equal((await post({ type: "answer", askId: deadId, choice: "allow" })).status, 410);
+      assert.equal(fs.existsSync(deadReq), false);
+
+      // Symlinked req file -> refused (404).
+      const outside = path.join(homeDir, "outside.json");
+      fs.writeFileSync(outside, JSON.stringify({
+        id: "t3.1750000000.12345", terminal: "t3", provider: "claude", pid: 12345, tool: "Bash", input: { command: "pwd" }, at: now / 1000,
+      }));
+      fs.symlinkSync(outside, path.join(reqDir, "t3.1750000000.12345.json"));
+      assert.equal((await post({ type: "answer", askId: "t3.1750000000.12345", choice: "allow" })).status, 404);
+
+      // Snooze action -> writes snoozed.json atomically.
+      const snz = await post({ type: "snooze", id: "pr-https://github.com/org/app/pull/7", minutes: 60, label: "app #7" });
+      assert.equal(snz.status, 200);
+      const snoozePath = path.join(homeDir, ".local/state/relevo/snoozed.json");
+      const snoozed = JSON.parse(fs.readFileSync(snoozePath, "utf8"));
+      assert.equal(snoozed["pr-https://github.com/org/app/pull/7"].label, "app #7");
+      assert.equal(snoozed["pr-https://github.com/org/app/pull/7"].until, Math.round(now / 1000 + 3600));
+
+      // Corrupt snoozed.json -> returns 500 and NEVER silently wipes the file.
+      fs.writeFileSync(snoozePath, "{corrupt", { mode: 0o600 });
+      assert.equal((await post({ type: "snooze", id: "in-s1:t2", minutes: 30 })).status, 500);
+      assert.equal(fs.readFileSync(snoozePath, "utf8"), "{corrupt");
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("Glance daemon status/stop enforces exact --home boundary and integrates cleanly with relevo.mjs", async () => {
+  const homeDir = mkHome();
+  try {
+    const pidFile = path.join(homeDir, GLANCE_PID_FILE);
+    fs.mkdirSync(path.dirname(pidFile), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(pidFile, JSON.stringify({ pid: 44444, port: 7790, host: "127.0.0.1", tailscale: false }), { mode: 0o600 });
+
+    // Prefix collision (--home <homeDir>-other) must NOT match or kill another home's daemon!
+    let killed = null;
+    const prefixCollision = stopGlanceDaemon({
+      homeDir,
+      ps: () => `node /app/mods/relevo/runtime/glance-server.mjs serve --home ${homeDir}-other --port 7790`,
+      kill: (pid, sig) => { killed = [pid, sig]; },
+    });
+    assert.equal(prefixCollision.stopped, false);
+    assert.equal(prefixCollision.reason, "stale-pid");
+    assert.equal(killed, null);
+    assert.equal(fs.existsSync(pidFile), false);
+
+    // Matching glance-server serve command -> reported running and killed cleanly.
+    fs.writeFileSync(pidFile, JSON.stringify({ pid: 55555, port: 7791, host: "127.0.0.1", tailscale: true }), { mode: 0o600 });
+    const psMatch = () => `node /app/mods/relevo/runtime/glance-server.mjs serve --home ${homeDir} --port 7791`;
+    const st = glanceStatus({ homeDir: `${homeDir}/`, ps: psMatch });
+    assert.equal(st.running, true);
+    assert.equal(st.port, 7791);
+    assert.equal(st.tailscale, true);
+
+    const stopped = stopGlanceDaemon({ homeDir, ps: psMatch, kill: (pid, sig) => { killed = [pid, sig]; } });
+    assert.equal(stopped.stopped, true);
+    assert.deepEqual(killed, [55555, "SIGTERM"]);
+
+    // `relevo.mjs glance --help`, `status`, and invalid port return clean exit codes without throwing.
+    const helpLines = [];
+    assert.equal(await relevoMain(["glance", "--help"], { log: (l) => helpLines.push(l), env: { HOME: homeDir } }), 0);
+    assert.ok(helpLines.some((l) => l.includes("relevo-glance")));
+
+    const errLines = [];
+    assert.equal(await relevoMain(["glance", "start", "--port", "80", "--home", homeDir], { log: (l) => errLines.push(l), env: { HOME: homeDir } }), 1);
+    assert.ok(errLines.some((l) => l.includes("Invalid port")));
+
+    const statusLines = [];
+    assert.equal(await relevoMain(["glance", "status", "--home", homeDir], { log: (l) => statusLines.push(l), env: { HOME: homeDir } }), 1);
+    assert.ok(statusLines.some((l) => l.includes("Glance is not running")));
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});

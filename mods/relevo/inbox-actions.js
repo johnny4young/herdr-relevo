@@ -9,28 +9,51 @@ const SNOOZE_FILE = ".local/state/relevo/snoozed.json";
 // Snooze persistence + contextual Action Panel (⌘K / ⋯). Mixed into Inbox.
 export class ActionViews {
   loadSnoozed(cx) {
+    const editGen = this.snoozeEditGen ?? 0;
     cx.spawn(async (cx) => {
       try {
+        await (this.snoozeWrite ?? Promise.resolve());
+        if ((this.snoozeEditGen ?? 0) !== editGen) return;
         const raw = await readTextFile(`${home()}/${SNOOZE_FILE}`);
-        if (raw) {
-          this.snoozed = pruneSnoozed(JSON.parse(raw));
-          this.publish();
-          this.wakeSnoozes(cx);
-          cx.notify();
-        }
+        if ((this.snoozeEditGen ?? 0) !== editGen) return;
+        const next = raw ? pruneSnoozed(JSON.parse(raw)) : this.snoozedLoaded ? {} : null;
+        if (!next) return;
+        if (this.snoozedLoaded && JSON.stringify(next) === JSON.stringify(this.snoozed)) return;
+        this.snoozedLoaded = true;
+        this.snoozed = next;
+        this.publish();
+        this.wakeSnoozes(cx);
+        cx.notify();
       } catch {
         this.snoozed = this.snoozed ?? {};
       }
     });
   }
 
-  saveSnoozed() {
+  saveSnoozed(delta = null) {
     this.snoozed = pruneSnoozed(this.snoozed);
-    const body = JSON.stringify(this.snoozed, null, 2);
     const path = `${home()}/${SNOOZE_FILE}`;
-    const write = () => exec("sh", ["-c",
-      'umask 077; d=$(dirname "$1"); mkdir -p "$d" && t=$(mktemp "$d/.snoozed.XXXXXX") || exit 1; printf "%s" "$2" > "$t" && mv -f "$t" "$1" || { rm -f "$t"; exit 1; }',
-      "sh", path, body]).catch(() => {});
+    const write = async () => {
+      // Re-read before writing so concurrent snoozes from Glance are preserved.
+      let merged = { ...(this.snoozed ?? {}) };
+      if (delta) {
+        try {
+          const raw = await readTextFile(path);
+          if (raw) {
+            const disk = pruneSnoozed(JSON.parse(raw));
+            merged = { ...disk };
+            if (delta.set) merged[delta.set[0]] = delta.set[1];
+            if (delta.del) delete merged[delta.del];
+          }
+        } catch { /* fall back to in-memory snapshot */ }
+      }
+      merged = pruneSnoozed(merged);
+      this.snoozed = merged;
+      const body = JSON.stringify(merged, null, 2);
+      await exec("sh", ["-c",
+        'umask 077; d=$(dirname "$1"); mkdir -p "$d" && t=$(mktemp "$d/.snoozed.XXXXXX") || exit 1; printf "%s" "$2" > "$t" && chmod 600 "$t" && mv -f "$t" "$1" || { rm -f "$t"; exit 1; }',
+        "sh", path, body]).catch(() => {});
+    };
     this.snoozeWrite = (this.snoozeWrite ?? Promise.resolve()).then(write, write);
   }
 
@@ -52,8 +75,10 @@ export class ActionViews {
   }
 
   snoozeRow(id, presetKey, meta, cx) {
-    this.snoozed = { ...(this.snoozed ?? {}), [id]: snoozeUntil(presetKey, meta) };
-    this.saveSnoozed();
+    this.snoozeEditGen = (this.snoozeEditGen ?? 0) + 1;
+    const entry = snoozeUntil(presetKey, meta);
+    this.snoozed = { ...(this.snoozed ?? {}), [id]: entry };
+    this.saveSnoozed({ set: [id, entry] });
     this.lastMark = (c) => this.unsnoozeRow(id, c);
     this.advanceFrom = this.sel;
     this.closeActionMenu(cx);
@@ -64,10 +89,11 @@ export class ActionViews {
 
   unsnoozeRow(id, cx) {
     if (!this.snoozed?.[id]) return;
+    this.snoozeEditGen = (this.snoozeEditGen ?? 0) + 1;
     const next = { ...this.snoozed };
     delete next[id];
     this.snoozed = next;
-    this.saveSnoozed();
+    this.saveSnoozed({ del: id });
     this.publish();
     this.wakeSnoozes(cx);
     cx.notify();
