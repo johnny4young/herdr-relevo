@@ -1,0 +1,454 @@
+#!/usr/bin/env node
+// Pure JS/Node CLI for secret management: macOS Keychain (+ optional op:// 1Password resolution),
+// scoped lookup (repo > machine > global), streaming output redaction, and Herdr ask labels.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync, spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import {
+  KEYCHAIN_SERVICE,
+  OP_REF,
+  SECRET_ASK_PREFIX,
+  buildRedactor,
+  isValidSecretName,
+  keychainAccount,
+  normalizeScope,
+  scopeChain,
+} from "../lib/secrets.js";
+
+const cliPath = fileURLToPath(import.meta.url);
+const STATE_DIR_REL = path.join(".local", "state", "relevo", "secrets");
+const LOCAL_TID = /^[A-Za-z0-9][-A-Za-z0-9_]{0,79}$/;
+const B64_PREFIX = "relevo:b64:";
+
+function stateDir(home = os.homedir()) {
+  const dir = path.join(home, STATE_DIR_REL);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+function readIndex(home) {
+  const file = path.join(stateDir(home), "index.json");
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    return Array.isArray(raw?.entries) ? raw.entries.filter((e) => e?.name && e?.scope) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeIndex(home, entries) {
+  const dir = stateDir(home);
+  const file = path.join(dir, "index.json");
+  const tmp = path.join(dir, `.index.${process.pid}.${Date.now()}.tmp`);
+  fs.writeFileSync(tmp, JSON.stringify({ version: 1, entries }, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+// Vault fallback (Linux or RELEVO_SECRET_BACKEND=vault): owner-only 0600 JSON file, rejecting symlinks.
+export function createVaultStore(vaultPath) {
+  const ensureDir = () => fs.mkdirSync(path.dirname(vaultPath), { recursive: true, mode: 0o700 });
+  const load = () => {
+    try {
+      const st = fs.lstatSync(vaultPath);
+      if (st.isSymbolicLink() || !st.isFile()) throw Error("Vault path must be a regular file");
+      const data = JSON.parse(fs.readFileSync(vaultPath, "utf8"));
+      return data && typeof data === "object" && !Array.isArray(data) ? data : {};
+    } catch (e) {
+      if (e?.code === "ENOENT") return {};
+      throw e;
+    }
+  };
+  const save = (data) => {
+    ensureDir();
+    const tmp = `${vaultPath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, vaultPath);
+  };
+  return {
+    get(scope, name) {
+      const data = load();
+      const key = keychainAccount(scope, name);
+      return typeof data[key] === "string" ? data[key] : null;
+    },
+    set(scope, name, value) {
+      const data = load();
+      data[keychainAccount(scope, name)] = value;
+      save(data);
+    },
+    rm(scope, name) {
+      const data = load();
+      const key = keychainAccount(scope, name);
+      const existed = key in data;
+      delete data[key];
+      save(data);
+      return existed;
+    },
+    list() {
+      const data = load();
+      return Object.keys(data).map((k) => {
+        const sep = k.indexOf("::");
+        return sep > 0 ? { scope: k.slice(0, sep), name: k.slice(sep + 2) } : null;
+      }).filter(Boolean);
+    },
+  };
+}
+
+// macOS Keychain backend: wraps values in ASCII-only `relevo:b64:<base64>` and writes via `security -i`
+// over stdin so secrets never appear in argv/ps and multiline/UTF-8 values survive `security -w` losslessly.
+export function createKeychainStore({ home = os.homedir(), execSync = execFileSync } = {}) {
+  return {
+    get(scope, name) {
+      const account = keychainAccount(scope, name);
+      try {
+        const out = String(execSync("security", ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"], {
+          encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"],
+        }) ?? "").replace(/\r?\n$/, "");
+        if (out.startsWith(B64_PREFIX)) return Buffer.from(out.slice(B64_PREFIX.length), "base64").toString("utf8");
+        return out;
+      } catch {
+        return null;
+      }
+    },
+    set(scope, name, value) {
+      const account = keychainAccount(scope, name);
+      const encoded = `${B64_PREFIX}${Buffer.from(value, "utf8").toString("base64")}`;
+      // Both `account` and `encoded` contain only safe ASCII tokens (no quotes, spaces, or newlines).
+      const cmd = `add-generic-password -U -s "${KEYCHAIN_SERVICE}" -a "${account}" -w "${encoded}"\n`;
+      execSync("security", ["-i"], { input: cmd, encoding: "utf8", timeout: 10000, stdio: ["pipe", "pipe", "pipe"] });
+      const entries = readIndex(home).filter((e) => !(e.scope === scope && e.name === name));
+      entries.push({ scope, name });
+      writeIndex(home, entries);
+    },
+    rm(scope, name) {
+      const account = keychainAccount(scope, name);
+      let existed = false;
+      try {
+        execSync("security", ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account], {
+          encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"],
+        });
+        existed = true;
+      } catch { existed = false; }
+      const prev = readIndex(home);
+      const next = prev.filter((e) => !(e.scope === scope && e.name === name));
+      if (next.length !== prev.length) writeIndex(home, next);
+      return existed;
+    },
+    list() {
+      return readIndex(home);
+    },
+  };
+}
+
+export function defaultStore({ home = os.homedir(), platform = process.platform, env = process.env } = {}) {
+  if (env.RELEVO_SECRET_BACKEND === "vault" || platform !== "darwin") {
+    return createVaultStore(env.RELEVO_SECRET_VAULT || path.join(stateDir(home), "vault.json"));
+  }
+  return createKeychainStore({ home });
+}
+
+function resolveOpValue(name, raw, execSync = execFileSync) {
+  if (!OP_REF.test(raw)) return [raw];
+  let resolved = "";
+  try {
+    resolved = String(execSync("op", ["read", "--no-newline", raw], {
+      encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"],
+    }) ?? "");
+  } catch {
+    throw Error(`1Password CLI could not resolve secret ${name}`);
+  }
+  if (!resolved) throw Error(`1Password returned an empty value for ${name}`);
+  return [resolved, raw];
+}
+
+function parentPidOf(pid, execSync = execFileSync) {
+  try {
+    const out = String(execSync("ps", ["-o", "ppid=", "-p", String(pid)], {
+      encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"],
+    }) ?? "").trim();
+    return Number(out) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function verifyCallerTerminal(env, execSync = execFileSync, { requireTerminal = true } = {}) {
+  const tid = String(env.HC_TERMINAL_ID ?? "").trim();
+  if (!tid) {
+    if (requireTerminal) throw Error("relevo-secret ask/cancel requires a local Herdr terminal ($HC_TERMINAL_ID)");
+    return null;
+  }
+  if (!LOCAL_TID.test(tid)) {
+    throw Error("relevo-secret requires a valid local Herdr terminal id");
+  }
+  const raw = String(execSync("hc", ["get", "--json", tid], {
+    encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"],
+  }) ?? "");
+  let term;
+  try { term = JSON.parse(raw); } catch { term = null; }
+  if (!term || term.error || (term.state && term.state !== "live")) {
+    throw Error(`Terminal ${tid} is not live in herdr-core`);
+  }
+  const labels = term.labels ?? {};
+  if (labels["herdr.role"] === "reviewer" || labels["relevo.role"] === "reviewer") {
+    throw Error("Reviewer agents cannot request or use secrets");
+  }
+  const termPids = new Set([term.pid, term.foreground?.pid].filter((p) => Number.isInteger(p) && p > 1));
+  if (!termPids.size) throw Error(`Could not verify process ancestry for terminal ${tid}`);
+  const seen = new Set();
+  let pid = process.pid;
+  let matched = termPids.has(pid);
+  for (let i = 0; !matched && i < 64; i++) {
+    pid = parentPidOf(pid, execSync);
+    if (pid <= 1 || seen.has(pid)) break;
+    seen.add(pid);
+    if (termPids.has(pid)) matched = true;
+  }
+  if (!matched) throw Error(`This process does not belong to terminal ${tid}`);
+  return tid;
+}
+
+// Validates the drop file strictly inside ~/.local/state/relevo/secrets/drop before reading and unlinking it.
+function readAndDeleteDropFile(filePath, home) {
+  const dropRoot = fs.realpathSync(path.join(stateDir(home), "drop"));
+  const parentReal = fs.realpathSync(path.dirname(filePath));
+  if (parentReal !== dropRoot && !parentReal.startsWith(`${dropRoot}${path.sep}`)) {
+    throw Error("Value file must live inside the secrets drop folder");
+  }
+  const validatedPath = path.join(parentReal, path.basename(filePath));
+  const fd = fs.openSync(validatedPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > 1024 * 1024) throw Error("Value file must be a regular file under 1 MiB");
+    return fs.readFileSync(fd, "utf8");
+  } finally {
+    fs.closeSync(fd);
+    try { fs.unlinkSync(validatedPath); } catch { /* already removed */ }
+  }
+}
+
+function inferRepoScope(cwd, execSync = execFileSync) {
+  if (!cwd) return null;
+  try {
+    const common = String(execSync("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+      encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"],
+    }) ?? "").trim().replace(/\/+$/, "");
+    const root = common.endsWith("/.git") ? common.slice(0, -5) : cwd;
+    const base = path.basename(root);
+    return /^[A-Za-z0-9_.-]+$/.test(base) ? base : null;
+  } catch {
+    const base = path.basename(cwd);
+    return /^[A-Za-z0-9_.-]+$/.test(base) ? base : null;
+  }
+}
+
+function readStdinSync() {
+  return fs.readFileSync(0, "utf8");
+}
+
+function parseFlags(args) {
+  const pos = [];
+  const flags = {};
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (a === "--") {
+      return { pos, flags, rest: args.slice(i + 1) };
+    }
+    if (a === "--json" || a === "--global") {
+      flags[a.slice(2)] = true;
+    } else if (a.startsWith("--") && i + 1 < args.length) {
+      flags[a.slice(2)] = args[++i];
+    } else {
+      pos.push(a);
+    }
+  }
+  return { pos, flags, rest: [] };
+}
+
+function scopeFromFlags(flags) {
+  if (flags.scope) return normalizeScope(flags.scope);
+  if (flags.repo) return normalizeScope(`repo:${flags.repo}`);
+  if (flags.machine) return normalizeScope(`machine:${flags.machine}`);
+  return "global";
+}
+
+export async function main(argv = process.argv.slice(2), deps = {}) {
+  const home = deps.home ?? os.homedir();
+  const env = deps.env ?? process.env;
+  const host = deps.hostname ?? os.hostname();
+  const cwd = deps.cwd ?? process.cwd();
+  const execSync = deps.execSync ?? execFileSync;
+  const store = deps.store ?? defaultStore({ home, env });
+  const spawnImpl = deps.spawnImpl ?? spawn;
+  const stdout = deps.stdout ?? process.stdout;
+  const stderr = deps.stderr ?? process.stderr;
+
+  const [cmd, ...tail] = argv;
+  const { pos, flags, rest } = parseFlags(tail);
+
+  try {
+    if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
+      stdout.write([
+        "Usage: relevo-secret <set|rm|names|list|ask|cancel|run> [options]",
+        "  set NAME [--repo SLUG | --machine HOST | --global]  Read secret from stdin",
+        "  rm NAME [--repo SLUG | --machine HOST | --global]   Delete secret",
+        "  names [--json]                                      List all secret names and scopes",
+        "  list [--repo SLUG] [--json]                         List secrets reachable in scope",
+        "  ask NAME --why TEXT                                 Ask human via masked Reviews card",
+        "  cancel NAME                                         Clear pending secret ask label",
+        "  run NAME[,NAME...] [--repo SLUG] -- CMD [ARGS...]   Inject secrets in env & redact output",
+        "",
+      ].join("\n"));
+      return 0;
+    }
+
+    if (cmd === "set") {
+      const name = pos[0];
+      if (!isValidSecretName(name)) throw Error("Invalid secret name (use A-Z, a-z, 0-9, _)");
+      const scope = scopeFromFlags(flags);
+      const raw = flags["value-file"]
+        ? readAndDeleteDropFile(flags["value-file"], home)
+        : (deps.readInput ? await deps.readInput() : readStdinSync());
+      const value = String(raw ?? "").replace(/\r?\n$/, "");
+      if (!value) throw Error("Secret value cannot be empty");
+      store.set(scope, name, value);
+      if (flags["clear-ask"] && LOCAL_TID.test(flags["clear-ask"])) {
+        try {
+          execSync("hc", ["label", flags["clear-ask"], `${SECRET_ASK_PREFIX}${name}=`], {
+            encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"],
+          });
+        } catch { /* terminal may have closed */ }
+      }
+      stdout.write(`Saved ${name} (${scope})\n`);
+      return 0;
+    }
+
+    if (cmd === "rm") {
+      const name = pos[0];
+      if (!isValidSecretName(name)) throw Error("Invalid secret name");
+      const scope = scopeFromFlags(flags);
+      const removed = store.rm(scope, name);
+      stdout.write(removed ? `Removed ${name} (${scope})\n` : `Not found: ${name} (${scope})\n`);
+      return removed ? 0 : 1;
+    }
+
+    if (cmd === "names") {
+      const entries = store.list().sort((a, b) => a.name.localeCompare(b.name) || a.scope.localeCompare(b.scope));
+      if (flags.json) stdout.write(`${JSON.stringify(entries)}\n`);
+      else stdout.write(entries.map((e) => `${e.name}\t${e.scope}`).join("\n") + (entries.length ? "\n" : ""));
+      return 0;
+    }
+
+    if (cmd === "list") {
+      verifyCallerTerminal(env, execSync, { requireTerminal: false });
+      if (env.HC_TERMINAL_ID && env.RELEVO_REPO && flags.repo && flags.repo !== env.RELEVO_REPO) {
+        throw Error("Agent terminals cannot read secrets for another repository");
+      }
+      const repo = flags.repo ?? env.RELEVO_REPO ?? inferRepoScope(cwd, execSync);
+      const chain = scopeChain({ repo, machine: host });
+      const entries = store.list();
+      const reachable = new Map();
+      for (const sc of [...chain].reverse()) {
+        for (const e of entries) if (e.scope === sc && isValidSecretName(e.name)) reachable.set(e.name, sc);
+      }
+      const rows = [...reachable.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, scope]) => ({ name, scope }));
+      if (flags.json) stdout.write(`${JSON.stringify(rows)}\n`);
+      else stdout.write(rows.map((r) => `${r.name}\t${r.scope}`).join("\n") + (rows.length ? "\n" : ""));
+      return 0;
+    }
+
+    if (cmd === "ask") {
+      const name = pos[0];
+      if (!isValidSecretName(name)) throw Error("Invalid secret name");
+      const why = String(flags.why ?? "").trim().replace(/[\r\n]+/g, " ").slice(0, 200);
+      if (!why) throw Error('Specify --why "what this secret is for"');
+      const tid = verifyCallerTerminal(env, execSync, { requireTerminal: true });
+      execSync("hc", ["label", tid, `${SECRET_ASK_PREFIX}${name}=${why}`], {
+        encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"],
+      });
+      stdout.write(`Requested ${name} in Reviews; wait for the human to provide it.\n`);
+      return 0;
+    }
+
+    if (cmd === "cancel") {
+      const name = pos[0];
+      if (!isValidSecretName(name)) throw Error("Invalid secret name");
+      const tid = verifyCallerTerminal(env, execSync, { requireTerminal: true });
+      execSync("hc", ["label", tid, `${SECRET_ASK_PREFIX}${name}=`], {
+        encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"],
+      });
+      stdout.write(`Cancelled request for ${name}.\n`);
+      return 0;
+    }
+
+    if (cmd === "run") {
+      verifyCallerTerminal(env, execSync, { requireTerminal: false });
+      if (env.HC_TERMINAL_ID && env.RELEVO_REPO && flags.repo && flags.repo !== env.RELEVO_REPO) {
+        throw Error("Agent terminals cannot read secrets for another repository");
+      }
+      const names = String(pos[0] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      if (!names.length || names.some((n) => !isValidSecretName(n))) throw Error("Specify NAME[,NAME...] before -- <command>");
+      if (!rest.length) throw Error("Specify a command after --");
+      const repo = flags.repo ?? env.RELEVO_REPO ?? inferRepoScope(cwd, execSync);
+      const chain = scopeChain({ repo, machine: host });
+      const injected = {};
+      const allSecretsToMask = [];
+      const missing = [];
+      for (const name of names) {
+        let raw = null;
+        for (const sc of chain) {
+          const got = store.get(sc, name);
+          if (got !== null) { raw = got; break; }
+        }
+        if (raw === null) {
+          missing.push(name);
+          continue;
+        }
+        const resolvedList = resolveOpValue(name, raw, execSync);
+        injected[name] = resolvedList[0];
+        allSecretsToMask.push(...resolvedList);
+      }
+      if (missing.length) {
+        throw Error(`Missing secret(s): ${missing.join(", ")}. Ask the user with: relevo-secret ask ${missing[0]} --why "..."`);
+      }
+      const outRedactor = buildRedactor(allSecretsToMask);
+      const errRedactor = buildRedactor(allSecretsToMask);
+      const code = await new Promise((resolve) => {
+        const child = spawnImpl(rest[0], rest.slice(1), {
+          env: { ...env, ...injected },
+          stdio: ["inherit", "pipe", "pipe"],
+        });
+        child.stdout?.on("data", (chunk) => {
+          const text = outRedactor.push(chunk);
+          if (text) stdout.write(text);
+        });
+        child.stderr?.on("data", (chunk) => {
+          const text = errRedactor.push(chunk);
+          if (text) stderr.write(text);
+        });
+        child.on("error", (err) => {
+          stderr.write(`relevo-secret run failed: ${err.message}\n`);
+          resolve(127);
+        });
+        child.on("close", (exitCode, sig) => {
+          const outTail = outRedactor.flush();
+          if (outTail) stdout.write(outTail);
+          const errTail = errRedactor.flush();
+          if (errTail) stderr.write(errTail);
+          resolve(typeof exitCode === "number" ? exitCode : sig ? 128 : 1);
+        });
+      });
+      return code;
+    }
+
+    throw Error(`Unknown subcommand: ${cmd}`);
+  } catch (err) {
+    stderr.write(`${err?.message ?? err}\n`);
+    return 1;
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === cliPath) {
+  process.exitCode = await main();
+}

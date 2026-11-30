@@ -12,6 +12,8 @@ import { holdReason, memoryGuardStep } from '../lib/machine-health.js';
 import { repoRunConfig } from '../lib/repo-runs.js';
 import { githubRepo } from '../lib/git.js';
 import { finishedAgents } from '../lib/run-panel.js';
+import { classifyStopCause } from '../lib/revive.js';
+import { restackBranch } from './stack.mjs';
 import { proposePreference, updatePreference, deletePreference, preferencesFor, preferenceContext, proposeFromDecisions, decisionBatch, skillPrompt } from '../lib/workflow-preferences.js';
 import * as config from '../config.js';
 import { renderRole } from './roles.mjs';
@@ -187,6 +189,23 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'ensure-guard') return { result: { guardBin: safeGuardDir(home) } };
     if (action === 'machine-health') return { result: await readHealth(true) };
+    if (action === 'restack-pr') {
+      if (!path.isAbsolute(payload.repoDir ?? '') || !fs.existsSync(payload.repoDir)) throw Error('Choose an existing repository');
+      return {
+        result: await restackBranch({
+          repoDir: fs.realpathSync(payload.repoDir),
+          branch: payload.branch,
+          fromBase: payload.fromBase,
+          intoBase: payload.intoBase,
+          tip: payload.tip ?? null,
+          expectedHeadOid: payload.expectedHeadOid ?? null,
+          basePrNumber: payload.basePrNumber ?? null,
+          prNumber: payload.prNumber ?? null,
+          prRepo: payload.prRepo ?? null,
+          push: payload.push === true,
+        }),
+      };
+    }
     if (action === 'create') {
       const task = validateTask(payload.task, readState(home));
       await fp(task);
@@ -401,7 +420,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         const task = taskById(doc, before.id);
         if (!['blocked', 'failed'].includes(task.state) || !task.executor || task.pr || task.worktree?.removed) throw Error('Only a stuck run with its writer can try again');
         if (task.attempts.at(-1)?.state === 'running') throw Error('An attempt is still running');
-        task.maxRounds = Math.max(task.maxRounds, task.round + 1); task.error = null;
+        task.maxRounds = Math.max(task.maxRounds, task.round + 1); task.error = null; delete task.stoppedBy; delete task.stoppedWhy;
         task.decisions.push({ id: uid(), outcome: 'retry', text: payload.text.slice(0, TEXT_MAX), revision: task.revision, at: new Date(clock()).toISOString() });
         task.state = 'ready'; task.nextRole = 'executor'; task.feedback = payload.text; task.paused = false; doc.engine.enabled = true;
         log(doc, task, 'Human decision', `retry: ${payload.text}`, 'Human');
@@ -545,7 +564,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (terminalStates.has(task.state)) throw Error('Create a new task after acceptance or cancellation');
       if (task.attempts.at(-1)?.delivery === 'uncertain') throw Error('Delivery is uncertain. Inspect the agent and reconcile this attempt before resuming.');
       if (task.state === 'blocked' && task.attempts.at(-1)?.state === 'running') throw Error('This attempt may still be running. Await its report or cancel and inspect the session.');
-      task.paused = false; task.error = null; doc.engine.enabled = true;
+      task.paused = false; task.error = null; delete task.stoppedBy; delete task.stoppedWhy; doc.engine.enabled = true;
       if (['planned', 'blocked', 'failed'].includes(task.state)) {
         if (task.round >= task.maxRounds) throw Error('Attempt budget exhausted. Create a new bounded task.');
         // A second opinion nobody asked to change starts again at its checks, never at the agent whose work it is.
@@ -770,14 +789,25 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     });
   }
   // Called from error handlers, so it must never throw; a busy store leaves the task for the next tick.
-  function block(taskId, reason) {
+  function block(taskId, reason, stopInfo = null) {
     try {
       const current = taskById(readState(home), taskId);
-      if (terminalStates.has(current.state) || (current.state === 'blocked' && current.error === reason)) return;
+      const nextStop = stopInfo?.stoppedBy ?? null;
+      if (terminalStates.has(current.state) || (current.state === 'blocked' && current.error === reason && (current.stoppedBy ?? null) === nextStop)) return;
       update((doc) => {
         const task = taskById(doc, taskId);
-        if (terminalStates.has(task.state) || (task.state === 'blocked' && task.error === reason)) return;
-        task.state = 'blocked'; task.error = reason; log(doc, task, 'Task blocked', reason);
+        if (terminalStates.has(task.state) || (task.state === 'blocked' && task.error === reason && (task.stoppedBy ?? null) === nextStop)) return;
+        task.state = 'blocked'; task.error = reason;
+        if (stopInfo?.stoppedBy) {
+          task.stoppedBy = stopInfo.stoppedBy;
+          task.stoppedWhy = stopInfo.stoppedWhy ?? reason;
+          const last = task.attempts?.at(-1);
+          if (last) { last.stoppedBy = stopInfo.stoppedBy; last.stoppedWhy = stopInfo.stoppedWhy ?? reason; }
+        } else {
+          delete task.stoppedBy;
+          delete task.stoppedWhy;
+        }
+        log(doc, task, 'Task blocked', stopInfo?.stoppedBy ? `[${stopInfo.stoppedBy}] ${reason}` : reason);
       });
     } catch { /* retried on the next tick */ }
   }
@@ -800,12 +830,20 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       // A reviewer's own findings decide between changes and completion; only an implementer's status is taken as said.
       const status = attempt.role === 'reviewer' ? reviewStatus(report.status, extra.findings, MUST_FIX) : unverified ? 'completed' : report.status;
       const actor = await hc(['get', '--json', attempt.address]);
-      if (actor.code !== 0) { block(task.id, 'Agent disconnected before its report could be verified'); return; }
+      if (actor.code !== 0) {
+        block(task.id, 'Agent disconnected before its report could be verified', { stoppedBy: 'error', stoppedWhy: 'Agent disconnected' });
+        return;
+      }
       const state = JSON.parse(actor.stdout);
       state.status = statusOf(state);
       // Wait until the reporting agent has stopped writing the checkout.
       if (state.status === 'working') break report;
-      if (!['idle', 'done'].includes(state.status)) { block(task.id, `Agent stopped with ${state.status ?? state.state}`); return; }
+      if (!['idle', 'done'].includes(state.status)) {
+        const errSource = typeof state.error === 'string' && state.error ? state.error : state.report?.msg ?? `Agent stopped with ${state.status ?? state.state}`;
+        const stop = classifyStopCause({ error: errSource });
+        block(task.id, stop.stoppedBy === 'limit' ? `Plan limit reached: ${stop.stoppedWhy}` : `Agent stopped with ${state.status ?? state.state}`, stop);
+        return;
+      }
       let revision, checks = task.checksResult;
       if (attempt.role === 'executor' && status === 'completed') {
         const pending = checkRuns.get(attempt.id) ?? startChecks(task, attempt.id, await fp(task));

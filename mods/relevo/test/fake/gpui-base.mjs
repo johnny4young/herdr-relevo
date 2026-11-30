@@ -7,9 +7,11 @@ export const Scrollbar = { vertical: () => element("scrollbar"), horizontal: () 
 
 const field = (options = {}) => {
   let value = options.value ?? "";
+  let masked = Boolean(options.masked);
   const listeners = [];
   return {
-    value: () => value, set_value(next) { value = next; }, on(name, fn) { listeners.push([name, fn]); }, focus() {}, release() {},
+    value: () => value, set_value(next) { value = next; }, set_masked(next) { masked = Boolean(next); }, is_masked: () => masked,
+    on(name, fn) { listeners.push([name, fn]); }, focus() {}, release() {},
     type(next, cx) { value = next; listeners.filter(([name]) => name === "change").forEach(([, fn]) => fn({}, cx)); },
     submit(event, cx) { listeners.filter(([name]) => name === "submit").forEach(([, fn]) => fn(event, cx)); },
   };

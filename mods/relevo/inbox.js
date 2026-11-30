@@ -106,6 +106,13 @@ export class Inbox {
     this.nextAt = new Map();
     this.reply = InputState.new({ value: "", placeholder: "Reply · Enter sends, Esc cancels" });
     this.reply.on("submit", (_e, cx) => this.sendReply(cx));
+    this.secretField = InputState.new({ value: "", placeholder: "Paste secret · Enter saves to Keychain" });
+    this.secretField.set_masked?.(true);
+    this.secretField.on("submit", (_e, cx) => {
+      const ask = this.activeSecretAsk;
+      if (ask) this.saveSecretAsk(ask, cx);
+    });
+    this.activeSecretAsk = null;
     this.filterField = InputState.new({ value: "", placeholder: "Filter · Esc clears" });
     this.filterField.on("change", (_e, cx) => cx.notify());
     this.filterField.on("submit", (_e, cx) => this.leaveFilter(cx));
@@ -431,6 +438,8 @@ export class Inbox {
     this.stopWatches?.();
     this.h?.release();
     this.reply.release();
+    this.secretField?.set_value("");
+    this.secretField?.release();
     this.filterField?.release();
     this.actionQuery?.release();
     this.archiveQuery?.release();

@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, machines, panes, run, shared, setShared, terminals, theme } from "herdr";
+import { agents, machines, notify, panes, run, shared, setShared, terminals, theme } from "herdr";
 import { openReview } from "./review.js";
 import { REVIEW_VIEW } from "./toolbar.js";
 import { openDesktop } from "./desktop.js";
@@ -11,6 +11,8 @@ import { ago } from "./lib/time.js";
 import { openGoal } from "./goals-editor.js";
 import { ciOf, recent, seconds } from "./lib/github.js";
 import { prTurn } from "./lib/lanes.js";
+import { REBOOT_DROP } from "./lib/revive.js";
+import { dismissDroppedAgents, restartDroppedAgent } from "./revive-watch.js";
 import { button, foldRow, icon, joined, keycap, keysOf, LANE, laneGlyph, legend, legHeader, openUrl, saveFolds, TURN_LABEL } from "./ui.js";
 
 // Reviews has two views: Now, by whose turn it is, and Maintenance, for what can wait.
@@ -92,6 +94,47 @@ export class NowViews {
     const ready = new Set((v.ready ?? []).map((p) => p.url));
     const systemicOf = (pr, requested) => (!requested ? this.systemic?.byUrl?.get(pr.url) ?? null : null);
     const prTurnOf = (pr, requested) => prTurn(pr, { requested, seen: this.seen(pr), busy: Boolean(this.launchedMap()[pr.url]) && this.prBusy(pr), ready: ready.has(pr.url), systemic: systemicOf(pr, requested) });
+    const dropped = shared(REBOOT_DROP) ?? [];
+    if (dropped.length) {
+      const restartAll = (cx) => {
+        if (this.revivingReboot) return;
+        this.revivingReboot = true;
+        cx.notify();
+        cx.spawn(async (c) => {
+          try {
+            for (const entry of [...dropped]) {
+              try { await restartDroppedAgent(entry); }
+              catch (err) { notify({ title: `Could not restart ${entry.kind}`, body: String(err?.message ?? err), level: "error" }); }
+            }
+          } finally {
+            this.revivingReboot = false;
+            c.notify();
+          }
+        });
+      };
+      const dismissAll = (cx) => {
+        cx.spawn(async (c) => { await dismissDroppedAgents(dropped); c.notify(); });
+      };
+      const main = { id: "reboot-restart-all", label: this.revivingReboot ? "Restarting…" : "Restart all", kind: "solid", disabled: Boolean(this.revivingReboot), run: restartAll };
+      const dismiss = { id: "reboot-dismiss-all", label: "Dismiss", kind: "ghost", disabled: Boolean(this.revivingReboot), run: dismissAll };
+      const count = dropped.length;
+      const where = dropped.map((d) => `${d.kind} (${(d.cwd || "").split("/").pop() || d.address})`).slice(0, 3).join(", ");
+      add({
+        id: "reboot-dropped", turn: "me", text: `reboot stopped ${where}`,
+        draw: () => this.item(t, "reboot-dropped", {
+          turn: "me", kind: "agent", title: `${count} ${count === 1 ? "agent" : "agents"} stopped by reboot`,
+          reason: where, main, actions: [main, dismiss],
+        }),
+        go: restartAll, keys: () => keysOf({ main, actions: [main, dismiss] }),
+      });
+    }
+    for (const ask of this.secretAsks?.() ?? []) {
+      add({
+        id: `secret-${ask.address}-${ask.name}`, turn: "me", text: `${ask.name} ${ask.why}`,
+        draw: () => this.secretCard(t, ask), go: () => run("agent.focus", { terminal: ask.address }),
+        keys: () => ({}),
+      });
+    }
     for (const i of v.local.filter((x) => x.kind === "blocked")) {
       const drawn = i.prompt;
       add({ id: `in-${i.agent.address}`, turn: "me", text: `${i.repo} ${i.branch ?? ""} ${drawn?.question ?? ""}`, draw: () => this.localCard(t, i), go: () => run("agent.focus", { terminal: i.agent.address }),
