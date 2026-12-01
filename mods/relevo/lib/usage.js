@@ -23,16 +23,25 @@ export function lastDays(count, now = new Date()) {
   });
 }
 
+export function cacheHitRatio(input, write, read) {
+  const total = (input ?? 0) + (write ?? 0) + (read ?? 0);
+  return total > 0 ? (read ?? 0) / total : null;
+}
+
 function tally(rows, keyOf) {
   const out = new Map();
   for (const r of rows) {
     const key = keyOf(r);
-    const row = out.get(key) ?? { key, output: 0, write: 0 };
-    row.output += r.output;
-    row.write += r.write;
+    const row = out.get(key) ?? { key, input: 0, output: 0, write: 0, read: 0 };
+    row.input += r.input ?? 0;
+    row.output += r.output ?? 0;
+    row.write += r.write ?? 0;
+    row.read += r.read ?? 0;
     out.set(key, row);
   }
-  return [...out.values()].sort((a, b) => b.write - a.write || b.output - a.output);
+  return [...out.values()]
+    .map((row) => ({ ...row, cacheHit: cacheHitRatio(row.input, row.write, row.read) }))
+    .sort((a, b) => b.write - a.write || b.output - a.output);
 }
 
 // Subagents by type, the few big ones by name and the rest together.
@@ -49,17 +58,23 @@ function kinds(rows) {
 export function summarize(report, days, account = null, now = new Date()) {
   const keys = lastDays(days, now), since = keys[0];
   const rows = (report?.rows ?? []).filter((r) => r.day >= since && (!account || r.account === account));
-  const write = rows.reduce((n, r) => n + r.write, 0), output = rows.reduce((n, r) => n + r.output, 0);
+  const input = rows.reduce((n, r) => n + (r.input ?? 0), 0);
+  const write = rows.reduce((n, r) => n + (r.write ?? 0), 0);
+  const read = rows.reduce((n, r) => n + (r.read ?? 0), 0);
+  const output = rows.reduce((n, r) => n + (r.output ?? 0), 0);
   const surfaces = SURFACES.map(([key, label]) => {
     const own = rows.filter((r) => r.surface === key);
-    const o = own.reduce((n, r) => n + r.output, 0);
-    return { key, label, output: o, write: own.reduce((n, r) => n + r.write, 0), share: output ? o / output : 0 };
+    const i = own.reduce((n, r) => n + (r.input ?? 0), 0);
+    const w = own.reduce((n, r) => n + (r.write ?? 0), 0);
+    const rd = own.reduce((n, r) => n + (r.read ?? 0), 0);
+    const o = own.reduce((n, r) => n + (r.output ?? 0), 0);
+    return { key, label, input: i, output: o, write: w, read: rd, share: output ? o / output : 0, cacheHit: cacheHitRatio(i, w, rd) };
   }).filter((s) => s.output || s.write);
   const byDay = new Map(tally(rows, (r) => r.day).map((d) => [d.key, d]));
   return {
-    total: { output, write, read: rows.reduce((n, r) => n + r.read, 0) },
+    total: { input, output, write, read, cacheHit: cacheHitRatio(input, write, read) },
     surfaces,
-    days: keys.map((key) => byDay.get(key) ?? { key, output: 0, write: 0 }),
+    days: keys.map((key) => byDay.get(key) ?? { key, input: 0, output: 0, write: 0, read: 0, cacheHit: null }),
     projects: tally(rows, (r) => r.project),
     kinds: kinds(rows),
     paused: { write: rows.reduce((n, r) => n + r.pause_write, 0), count: rows.reduce((n, r) => n + r.pauses, 0) },
