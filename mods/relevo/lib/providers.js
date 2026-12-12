@@ -44,15 +44,17 @@ export const PROVIDERS = {
       }
       return [...args, ...(r.model ? ["--model", r.model] : []), ...(r.effort ? ["--effort", r.effort] : [])];
     },
-    // Auto mode in its own worktree; RUN_SANDBOX also keeps Bash in the OS sandbox. A reviewer starts without the
-    // person's hooks, since one that asks for something else pulls it off the review.
+    // Auto mode in its own worktree; RUN_SANDBOX also keeps Bash in the OS sandbox. Auto mode still reviews each sandboxed
+    // command (Claude Code 2.1.345 dropped `autoAllowBashIfSandboxed` from auto mode), so the sandbox only narrows what a
+    // command can reach and the key is not set. A reviewer starts without the person's hooks, since one that asks for
+    // something else pulls it off the review.
     runArgs({ role, home, sandboxed }) {
       const reports = `${home}/relevo-workflow/reports`;
       const deny = [
         ...["*.*", "relevo-workflow/*.*", ...APP_DIRS.map((dir) => `${dir}/**`)].map((glob) => `Edit(/${home}/${glob})`),
         "Bash(hc server stop:*)", "Bash(hc server restart:*)", "Bash(hc update:*)",
       ];
-      const settings = { ...(sandboxed ? { sandbox: { enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true, autoAllowBashIfSandboxed: true } } : {}),
+      const settings = { ...(sandboxed ? { sandbox: { enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true } } : {}),
         permissions: { allow: [`Edit(/${reports}/*.json)`], deny }, ...(role === "reviewer" ? { disableAllHooks: true } : {}) };
       return ["--add-dir", reports, "--permission-mode", "auto", "--settings", JSON.stringify(settings), ...(role === "reviewer" ? ["--tools", "Read,Write,Grep,Glob"] : [])];
     },
