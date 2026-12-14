@@ -79,7 +79,8 @@ export function draftReview(tasks, inline = true) {
   const lines = inline ? findings.filter((f) => place(f.where)) : [];
   const summaries = tasks.map((t) => reportOf(t) && `**${who(t)}**: ${reportOf(t).summary ?? reportOf(t).status ?? "no summary"}`).filter(Boolean);
   const rules = appliedReviewRules(tasks);
-  const rulesLine = rules.length ? `Repository rules applied (${rules.length}): ${rules.slice(0, 8).join(", ")}${rules.length > 8 ? ` (+${rules.length - 8} more)` : ""}` : "";
+  const safeRule = (r) => `\`${String(r).replace(/`/g, "'")}\``;
+  const rulesLine = rules.length ? `Repository rules applied (${rules.length}): ${rules.slice(0, 8).map(safeRule).join(", ")}${rules.length > 8 ? ` (+${rules.length - 8} more)` : ""}` : "";
   const rest = findings.filter((f) => !lines.includes(f));
   const body = [`Deep review · ${tasks.map(who).join(" + ")}`, summaries.join("\n"), rulesLine,
     rest.length ? `Findings\n${rest.map(findingLine).join("\n")}` : findings.length ? "" : "No findings."].filter(Boolean).join("\n\n");

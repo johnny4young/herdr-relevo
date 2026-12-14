@@ -85,9 +85,23 @@ function readBoundedLocalFile(filePath, fsImpl) {
 
 function decodeGithubPayload(stdout) {
   const text = String(stdout ?? '');
-  if (text.trimStart().startsWith('{')) {
+  const trimmed = text.trimStart();
+  if (trimmed.startsWith('[')) {
     try {
-      const parsed = JSON.parse(text);
+      const parsed = JSON.parse(trimmed);
+      // GitHub Contents API returns a JSON array for directories even with raw Accept header; never treat filenames as rules.
+      if (Array.isArray(parsed) && parsed.length > 0
+        && parsed.every((x) => x && typeof x === 'object' && typeof x.type === 'string' && ('sha' in x || 'download_url' in x || 'git_url' in x))) {
+        return null;
+      }
+    } catch { /* treat as raw text */ }
+  }
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed.type === 'string' && parsed.type !== 'file' && ('sha' in parsed || 'url' in parsed)) {
+        return null;
+      }
       if (parsed && parsed.type === 'file' && parsed.encoding === 'base64' && typeof parsed.content === 'string') {
         const decoded = Buffer.from(parsed.content, 'base64');
         if (decoded.length > MAX_RULES_BYTES) return null;
@@ -133,7 +147,7 @@ export async function loadReviewRules({
       if (stat.isSymbolicLink()) return { rules: [], source: spec.key, cached: false, error: 'Refusing symlink for review rules' };
       if (!stat.isFile()) return { rules: [], source: spec.key, cached: false, error: 'Review rules path must be a regular file' };
       if (stat.size > MAX_RULES_BYTES) return { rules: [], source: spec.key, cached: false, error: 'Review rules file exceeds size limit' };
-      if (entry && typeof entry.raw === 'string' && now - entry.fetchedAt < ttlMs && entry.mtimeMs === stat.mtimeMs) {
+      if (entry && typeof entry.raw === 'string' && now >= entry.fetchedAt && now - entry.fetchedAt < ttlMs && entry.mtimeMs === stat.mtimeMs) {
         return { rules: parseReviewRules(entry.raw, { repo, format }), source: spec.key, cached: true, error: null };
       }
       const { raw, mtimeMs } = readBoundedLocalFile(resolved, fsImpl);
@@ -146,7 +160,7 @@ export async function loadReviewRules({
   }
 
   // GitHub repo source: serve from 24-hour cache while fresh.
-  if (entry && typeof entry.raw === 'string' && now - entry.fetchedAt < ttlMs) {
+  if (entry && typeof entry.raw === 'string' && now >= entry.fetchedAt && now - entry.fetchedAt < ttlMs) {
     return { rules: parseReviewRules(entry.raw, { repo, format }), source: spec.key, cached: true, error: null };
   }
 
