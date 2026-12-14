@@ -10,7 +10,7 @@ import { WorkflowDraftView } from "./workflow-draft-view.js";
 import { accountFor } from "./context.js";
 import { RUN_LAUNCH, answerTrust, launchSteps, ownFolderKeys, reportsFolder, repoChecks, runTab, trustKeys } from "./run-launch.js";
 import { launchStepsView } from "./deep-review-view.js";
-import { runFolder } from "./lib/run-folder.js";
+import { openTaskIn, runFolder } from "./lib/run-folder.js";
 import { checksText, parseChecks } from "./lib/run-checks.js";
 import { REMOVE_TIMEOUT } from "./worktrees.js";
 
@@ -213,6 +213,9 @@ export class WorkflowRuns extends WorkflowDraftView {
     if (this.busy) return;
     this.confirmDiscard = null;
     if (action === "worktree-remove") {
+      // The coordinator refuses it too, but by then the other run's tabs would be closed.
+      const other = openTaskIn((this.tasks ?? []).filter((item) => item.id !== task.id), task.root);
+      if (other) { this.error = `“${other.title}” is open in this worktree; finish it first`; cx.notify(); return; }
       const slug = task.worktree.branch.replace(/^run\//, "");
       for (const tab of spaces().flatMap((space) => space.tabs ?? []).filter((tab) => tab.name.startsWith(`${slug} · `))) run("tab.close", { id: tab.id, confirmed: true });
     }
@@ -237,6 +240,8 @@ export class WorkflowRuns extends WorkflowDraftView {
         .when(canPropose, (el) => el.child(button(t, "workflow-worktree-pr", "Open draft PR", (cx) => this.worktreeAction(task, "worktree-pr", cx), { kind: "solid", disabled: this.busy, tip: "Pushes the run branch and opens a draft PR" })))
         .when(canCommit, (el) => el.child(button(t, "workflow-worktree-commit", "Commit accepted changes", (cx) => this.worktreeAction(task, "worktree-commit", cx),
           { kind: "solid", disabled: this.busy, tip: "The acceptance was saved but its commit did not land; this commits the accepted revision" })))
+        .when(!gone && Boolean(wt.indexStale && info?.dirty), (el) => el.child(button(t, "workflow-worktree-index", "Refresh git index", (cx) => this.worktreeAction(task, "worktree-commit", cx),
+          { kind: "solid", disabled: this.busy, tip: "The commit landed but git's index did not follow; committing in the worktree before this would undo it" })))
         .when(cancelled && !gone && Boolean(info), (el) => el.child(button(t, "workflow-worktree-discard", discarding ? "Confirm discard" : "Discard worktree", (cx) => {
           if (info?.dirty && !discarding) { this.confirmDiscard = task.id; cx.notify(); return; }
           this.worktreeAction(task, "worktree-remove", cx);

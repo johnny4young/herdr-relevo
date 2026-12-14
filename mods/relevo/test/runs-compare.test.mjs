@@ -283,6 +283,16 @@ test('x selects results, X every one of the same repository; Enter previews, the
   assert.equal(text(find(tree, 'list-keys')), 'j k move open the task esc runs ? keys');
 });
 
+test('accepting several results names the ones that were not committed', async () => {
+  const all = [ready('a'), ready('b')], { v, cx } = await opened(all);
+  v.navKey({ key: 'X', modifiers: {} }, cx);
+  const done = all.map((item) => ({ ...item, state: 'accepted' }));
+  coordinator((payload) => (payload.preview ? { stdout: JSON.stringify({ doc: { tasks: all, engine: { enabled: true } }, preview: payload.ids.map((id) => ({ taskId: id })) }) }
+    : (save(done), { stdout: JSON.stringify({ doc: { tasks: done, engine: { enabled: true } }, result: { commits: [{ taskId: 'b', title: 'Task b', commitError: 'Resolve the conflicts in this worktree first' }] } }) })));
+  v.navKey({ key: 'enter' }, cx); await flush();
+  assert.equal(v.runNotice, '2 results accepted: Task a, Task b. Not committed: Task b (Resolve the conflicts in this worktree first).');
+});
+
 test('Esc cancels a selection without leaving the run, and a refused preview accepts nothing', async () => {
   const { v, cx } = await opened([ready('a'), ready('b')]);
   v.navKey({ key: 'X', modifiers: {} }, cx);

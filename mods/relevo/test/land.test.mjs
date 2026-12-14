@@ -116,7 +116,11 @@ test("a landed PR keeps the worktree of a run still open there, and its terminal
   fake.panes = [{ pane: "p1", tab: "elsewhere", cwd: WT, status: "idle", program: { agent: "claude" } }];
   assert.equal(await box.cleanUp(landed, cx), kept);
   assert.equal(fake.runs.filter(([name]) => /close/.test(name)).length, 0);
-  fake.panes = []; run("accepted");
+  fake.panes = [];
+  const { read, exec } = fake;
+  fake.read = () => { throw Error("over 1 MiB"); }; fake.exec = (cmd, ...rest) => (cmd === "cat" ? { code: 1 } : exec(cmd, ...rest));
+  assert.match(await box.cleanUp(landed, cx), /^kept its worktree/); assert.equal(calls(/worktree remove/).length, 0);
+  Object.assign(fake, { read, exec }); run("accepted");
   assert.equal(await box.cleanUp(landed, cx), "worktree removed");
 });
 
