@@ -37,7 +37,7 @@ import { selfProcessIdentity } from "../../mods/relevo/runtime/process.mjs";
 import { main as relevoMain } from "../relevo.mjs";
 
 // A server the test itself runs has no glance-server process to find.
-const servedOn = (port) => () => ({ running: true, pid: process.pid, started: selfProcessIdentity().started, port });
+const servedOn = (port) => () => ({ pid: process.pid, started: selfProcessIdentity().started, port });
 
 function mkHome() {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-glance-test-")));
@@ -657,7 +657,7 @@ test("Glance forwarder end-to-end: forwards only alert:true transitions with min
 
     const forwarder = createGlanceForwarder({
       homeDir,
-      serverStatus: servedOn(glanceSrv.port),
+      readServer: servedOn(glanceSrv.port),
       clock: () => now,
       steady: () => now,
       reconnectBaseMs: 50,
@@ -921,7 +921,7 @@ test("Glance forwarder persists 0600 config, refuses symlinks, never leaks secre
       homeDir,
       token: "a".repeat(32),
       port: ssePort,
-      serverStatus: servedOn(ssePort),
+      readServer: servedOn(ssePort),
       config: { url: "https://hooks.example.com/crlf", headers: {}, maxPerMinute: 10, glanceUrl: `http://127.0.0.1:${ssePort}/api/glance?stream=1` },
       fetchFn: async (_url, init) => { sentCrlf.push(JSON.parse(init.body)); return { ok: true, status: 200 }; },
     });
@@ -1260,7 +1260,7 @@ test("Glance forwarder pauses retries while Glance is down", async () => {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   let calls = 0;
   const forwarder = createGlanceForwarder({
-    homeDir, token, config: LOCAL_CONFIG, port: server.address().port, serverStatus: servedOn(server.address().port), retryBaseMs: 100, retryMaxMs: 100, reconnectBaseMs: 600,
+    homeDir, token, config: LOCAL_CONFIG, port: server.address().port, readServer: servedOn(server.address().port), retryBaseMs: 100, retryMaxMs: 100, reconnectBaseMs: 600,
     fetchFn: async () => { calls++; return { ok: false, status: 503 }; },
   });
   try {
@@ -1304,7 +1304,9 @@ test("Glance forwarder sends its token only to this home's Glance server, and st
     await refused(/Glance is not running/);
     // A record whose pid now belongs to something else.
     fs.writeFileSync(pidFile, JSON.stringify({ pid: process.pid, port: taken }), { mode: 0o600 });
-    await refused(new RegExp(`cannot confirm that pid ${process.pid} `));
+    await refused(/no start time yet/);
+    fs.writeFileSync(pidFile, JSON.stringify({ pid: process.pid, started: "Mon Jan 1 00:00:00 2024", port: taken }), { mode: 0o600 });
+    await refused(new RegExp(`recorded pid ${process.pid} is gone or is another process`));
     fs.unlinkSync(pidFile);
 
     const port = await freePort();
@@ -1316,13 +1318,26 @@ test("Glance forwarder sends its token only to this home's Glance server, and st
     const record = JSON.parse(fs.readFileSync(pidFile, "utf8")), write = (fields) => fs.writeFileSync(pidFile, JSON.stringify({ ...record, port: taken, ...fields }), { mode: 0o600 });
     assert.match(record.started, / \d{4}$/);
     write({ started: "Mon Jan 1 00:00:00 2024" });
-    await refused(new RegExp(`cannot confirm that pid ${record.pid} `));
-    write({ started: undefined });
-    await refused(/no start time.*restart Glance/);
+    await refused(new RegExp(`recorded pid ${record.pid} is gone or is another process`));
+    for (const started of ["soon", 5, undefined]) { write({ started }); await refused(started === undefined ? /no start time yet/ : /is another process/); }
+    const moved = (ms) => new Date(Date.parse(`${record.started} UTC`) + ms).toUTCString().replace(/^(\w+), (\d+) (\w+) (\d+) (\S+).*/, "$1 $3 $2 $5 $4");
+    write({ started: moved(5000) });
+    await refused(/is another process/);
+    // Correcting the clock moves the start time that Linux reports.
+    connected = false;
+    write({ port, started: moved(1000) });
+    await session(port, () => connected);
     write({});
+    fs.chmodSync(pidFile, 0o000);
+    try { if (process.getuid() !== 0) await refused(/record can't be read \(EACCES\)/); } finally { fs.chmodSync(pidFile, 0o600); }
     const { PATH } = process.env;
     process.env.PATH = homeDir;
-    try { await refused(/cannot confirm/); } finally { process.env.PATH = PATH; }
+    try { 
+      await refused(/cannot tell whether pid \d+ .*`ps` failed/);
+      assert.throws(() => stopGlanceDaemon({ homeDir }), /Cannot tell whether pid/);
+      assert.equal(glanceStatus({ homeDir }).running, null);
+      assert.ok(fs.existsSync(pidFile), "the record of a live server stays");
+    } finally { process.env.PATH = PATH; }
     fs.writeFileSync(pidFile, JSON.stringify(record), { mode: 0o600 });
 
     const ps = () => `node ${buildForwardDaemonArgs({ homeDir, port: taken }).join(" ")}`;
@@ -1335,6 +1350,60 @@ test("Glance forwarder sends its token only to this home's Glance server, and st
     stopGlanceDaemon({ homeDir });
     other.closeAllConnections();
     await new Promise((resolve) => other.close(resolve));
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("Glance forwarder connects to this home's server however it was started, and once a failed `ps` works again", async () => {
+  const homeDir = mkHome(), link = `${homeDir}-link`, bin = path.join(homeDir, "bin"), pidFile = path.join(homeDir, GLANCE_PID_FILE);
+  const server = fileURLToPath(new URL("../../mods/relevo/runtime/glance-server.mjs", import.meta.url)), relevo = fileURLToPath(new URL("../relevo.mjs", import.meta.url));
+  fs.symlinkSync(homeDir, link);
+  fs.mkdirSync(bin);
+  ensureGlanceToken(homeDir);
+  const connects = async (args, { home = homeDir, PATH = process.env.PATH, before = () => {} } = {}) => {
+    const port = await freePort();
+    const child = spawn(process.execPath, [...args, "--port", String(port)], { stdio: "ignore", env: { PATH, HOME: homeDir } });
+    const gone = new Promise((resolve) => child.on("exit", resolve));
+    let connected = false;
+    const errors = [];
+    const forwarder = createGlanceForwarder({ homeDir: home, config: LOCAL_CONFIG, port, reconnectBaseMs: 50, reconnectMaxMs: 50, onConnect: () => { connected = true; }, onError: (err) => errors.push(err.message) });
+    try {
+      await until(() => fs.existsSync(pidFile), "the record");
+      forwarder.start();
+      await before(errors, () => connected);
+      await until(() => connected, `${args.join(" ")}: ${errors.at(-1)}`);
+    } finally {
+      await forwarder.close();
+      child.kill("SIGTERM");
+      await gone;
+    }
+  };
+  try {
+    await connects([server, "serve"]);
+    await connects([relevo, "glance", "serve", "--home", homeDir]);
+    await connects([server, "serve", "--home", homeDir], { home: link });
+    await connects([server, "serve", "--home", homeDir], { PATH: bin, before: async (errors, connected) => {
+      await until(() => errors.length, "the refusal");
+      assert.equal(connected(), false);
+      assert.match(errors[0], /no start time yet/);
+      fs.symlinkSync("/bin/ps", path.join(bin, "ps"));
+    } });
+  } finally {
+    fs.rmSync(link);
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("only a Glance server writes its record, also when it is ready late", async () => {
+  const homeDir = mkHome(), port = await freePort(), slow = path.join(homeDir, "slow-node");
+  fs.writeFileSync(slow, `#!/bin/sh\nsleep 3.5\nexec '${process.execPath}' "$@"\n`, { mode: 0o755 });
+  try {
+    const started = await startGlanceDaemon({ homeDir, port, nodePath: slow });
+    const record = () => JSON.parse(fs.readFileSync(path.join(homeDir, GLANCE_PID_FILE), "utf8"));
+    assert.equal(record().pid, started.pid);
+    assert.match(String(record().started), / \d{4}$/);
+  } finally {
+    stopGlanceDaemon({ homeDir });
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });

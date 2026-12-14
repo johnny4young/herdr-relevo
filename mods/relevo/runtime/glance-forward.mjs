@@ -17,8 +17,8 @@ import {
   GLANCE_FORWARD_STATE_FILE,
   GLANCE_TOKEN_FILE,
 } from "../lib/glance.js";
-import { glanceStatus } from "./glance-server.mjs";
-import { processIdentity, sameProcessOwner } from "./process.mjs";
+import { commandOf, readPidRecord, wroteRecord } from "./glance-server.mjs";
+import { sameProcessOwner } from "./process.mjs";
 import { acquireOwned, alive, atomicText, ensurePrivateDir, readRegularJson, releaseOwned } from "./store.mjs";
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
@@ -435,15 +435,16 @@ function failureReason(err) {
 }
 
 // Null once this home's Glance server is known to hold the port, else why not. The token also opens /api/action, so it
-// never goes to another process that took the port. A reused pid can have the same command line, not the same start.
-function streamProblem(homeDir, port, serverStatus) {
-  const server = serverStatus({ homeDir });
-  const unsure = (pid) => `cannot confirm that pid ${pid} is this home's Glance server; restart Glance if this stays`;
-  if (server.stalePid) return unsure(server.stalePid);
-  if (!server.running) return "Glance is not running";
-  if (!server.started) return "Glance's record has no start time, as older versions wrote it; restart Glance";
-  if (processIdentity(server.pid)?.started !== server.started) return unsure(server.pid);
-  return server.port === port ? null : `Glance runs on port ${server.port}, not ${port}`;
+// never goes to another process that took the port.
+function streamProblem(homeDir, port, readServer) {
+  let rec;
+  try { rec = readServer(homeDir); } catch (err) { return `Glance's record can't be read (${err?.code ?? "unsafe file"})`; }
+  if (!rec) return "Glance is not running";
+  if (!rec.started) return "Glance's record has no start time yet; if this stays, restart Glance";
+  const wrote = wroteRecord(rec);
+  if (wrote === null) return `cannot tell whether pid ${rec.pid} is the Glance server because \`ps\` failed`;
+  if (!wrote) return `Glance is not running (its recorded pid ${rec.pid} is gone or is another process)`;
+  return rec.port === port ? null : `Glance runs on port ${rec.port}, not ${port}`;
 }
 
 export function createGlanceForwarder({
@@ -452,7 +453,7 @@ export function createGlanceForwarder({
   token = null,
   port = null,
   fetchFn = globalThis.fetch,
-  serverStatus = glanceStatus,
+  readServer = readPidRecord,
   clock = Date.now,
   steady = steadyClock,
   timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -599,7 +600,7 @@ export function createGlanceForwarder({
       scheduleReconnect();
       return;
     }
-    const problem = streamProblem(base, streamPort, serverStatus);
+    const problem = streamProblem(base, streamPort, readServer);
     if (problem) {
       onError?.(Error(`Glance stream is down: ${problem}`), null);
       scheduleReconnect();
@@ -725,13 +726,6 @@ function unlinkRegularFile(file) {
   } catch { /* ignore */ }
 }
 
-// A pid's command line: "" once it is gone, undefined when `ps` cannot tell.
-function commandOf(pid) {
-  if (!alive(pid)) return "";
-  const identity = processIdentity(pid);
-  return identity === null ? "" : identity?.command;
-}
-
 const cannotTell = (pid) => `Cannot tell whether pid ${pid} is the Glance forwarder because \`ps\` failed; retry shortly`;
 
 // Null when `ps` cannot tell. The whole tail of buildForwardDaemonArgs must match, or a home of `/x/a` also claims the forwarder of `/x/a b`.
@@ -807,7 +801,7 @@ export function buildForwardDaemonArgs({
   return [scriptPath, "run", "--home", path.resolve(homeDir), "--port", String(validatePort(port))];
 }
 
-export function forwardStatus({ homeDir = os.homedir(), ps = commandOf, serverStatus = glanceStatus } = {}) {
+export function forwardStatus({ homeDir = os.homedir(), ps = commandOf, readServer = readPidRecord } = {}) {
   const base = path.resolve(homeDir);
   const rec = readForwardPidRecord(base);
   const configFile = forwardConfigPath(base);
@@ -829,7 +823,7 @@ export function forwardStatus({ homeDir = os.homedir(), ps = commandOf, serverSt
     return { running: false, stalePid: rec.pid, pid: null, port: rec.port ?? null, ...common };
   }
   const port = rec.port ?? GLANCE_DEFAULT_PORT;
-  return { running: true, pid: rec.pid, port, streamProblem: streamProblem(base, port, serverStatus), ...common };
+  return { running: true, pid: rec.pid, port, streamProblem: streamProblem(base, port, readServer), ...common };
 }
 
 export function stopForwardDaemon({ homeDir = os.homedir(), kill = process.kill, ps = commandOf } = {}) {
