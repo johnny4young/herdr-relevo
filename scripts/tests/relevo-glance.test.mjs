@@ -1166,3 +1166,40 @@ test("Glance forwarder daemon gets a minimal environment and matches its own --h
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });
+
+test("Glance forwarder sends only text it knows is safe: no screen, command, path or prompt in any title or body", () => {
+  const leak = "curl -H 'Authorization: Bearer LEAKED'";
+  const at = 1_750_000_000_000;
+  const doc = buildGlanceSnapshot({
+    now: at,
+    asks: [{ id: "t1.1.77", terminal: "t1", provider: "claude", pid: 77, tool: "Bash", input: { command: leak }, at: at / 1000 }],
+    entries: [
+      { id: "in-s1:t2", turn: "me", title: leak, reason: leak },
+      { id: "in-s1:t3", turn: "me", text: leak },
+      { id: "secret-t4-TOKEN", turn: "me", title: "Secret: TOKEN", reason: leak },
+      { id: "dk-5", turn: "ready", text: leak },
+      { id: "pr-https://github.com/org/app/pull/1", turn: "me", title: "app #1", text: "org/app 1 Fix login octocat" },
+    ],
+    runs: [
+      { id: "r1", turn: "stuck", title: leak, stoppedWhy: leak },
+      { id: "r2", turn: "ready", title: leak, statusLine: leak },
+    ],
+    rebootDropped: [{ kind: "claude", address: "s1:t1" }],
+  });
+  assert.ok(JSON.stringify(doc).includes("LEAKED"), "the local feed carries the text the webhook must not");
+  doc.items.push({ key: "future:1", type: "future", kind: "needs", title: leak, body: leak, alert: true });
+  const sent = createAlertTracker().processSnapshot(doc);
+  const text = Object.fromEntries(sent.map(({ key, title, body }) => [key, body === undefined ? [title] : [title, body]]));
+  assert.deepEqual(text, {
+    "ask:t1.1.77": ["Bash · t1"],
+    "local:in-s1:t2": ["Agent s1:t2 needs you"],
+    "local:in-s1:t3": ["Agent s1:t3 needs you"],
+    "secret:secret-t4-TOKEN": ["Secret request needs you"],
+    "entry:dk-5": ["Relevo is ready"],
+    "pr:pr-https://github.com/org/app/pull/1": ["app #1", "org/app 1 Fix login octocat"],
+    "run:r1": ["Run needs you"],
+    "run:r2": ["Run is ready"],
+    "future:1": ["Relevo needs you"],
+    "machine:reboot:1": ["1 agent stopped by reboot", "claude"],
+  });
+});

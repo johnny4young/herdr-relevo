@@ -273,15 +273,25 @@ function readGlanceToken(homeDir) {
   }
 }
 
-// Strict minimal payload: never forward terminal output, raw prompts, tokens, or extra internal fields.
-// An ask's body is its raw command, path or URL, which can hold credentials, so asks go without one.
+// Only these types carry Glance's own text: GitHub's for a PR, figures and agent names for the machine, and a
+// tool with its terminal for an ask's title. Any other text can come from a screen, a command, a path or a prompt.
+const SHARED_TEXT = { pr: ["title", "body"], machine: ["title", "body"], ask: ["title"] };
+const TYPE_LABEL = { local: "Agent", run: "Run", secret: "Secret request" };
+
+function genericTitle(type, kind, key) {
+  const terminal = type === "local" ? key.replace(/^local:in-/, " ") : "";
+  return `${TYPE_LABEL[type] ?? "Relevo"}${terminal} ${kind === "ready" ? "is ready" : "needs you"}`;
+}
+
+// Strict minimal payload: a type not listed in SHARED_TEXT, such as a new one, sends a generic title and no body.
 export function buildWebhookPayload(entry, fallbackAt = Date.now()) {
   const key = String(entry?.key ?? "").trim();
-  const title = String(entry?.title ?? key).trim();
-  const body = String(entry?.body ?? "").trim();
+  const type = entry?.type ?? (entry?.kind === "machine" ? "machine" : "");
+  const shared = Object.hasOwn(SHARED_TEXT, type) ? SHARED_TEXT[type] : [];
+  const title = shared.includes("title") ? String(entry.title ?? key).trim() : genericTitle(type, entry?.kind, key);
   const rawAt = entry?.at;
   const at = Number.isFinite(rawAt) && rawAt > 0 ? Math.round(rawAt) : Math.round(fallbackAt);
-  return key.startsWith("ask:") ? { title, key, at } : { title, body, key, at };
+  return shared.includes("body") ? { title, body: String(entry.body ?? "").trim(), key, at } : { title, key, at };
 }
 
 export function createRateLimiter({
