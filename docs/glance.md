@@ -148,33 +148,34 @@ curl -X POST http://127.0.0.1:7790/api/action \
 
 ## Optional: Webhook alert forwarder
 
-Instead of writing a custom SSE client, you can forward `alert: true` items and events from the local Glance stream directly to any HTTPS webhook (ntfy, Pushover, Home Assistant, Slack, Discord, or your own receiver):
+Instead of writing a custom SSE client, you can forward `alert: true` items and events from the local Glance stream as minimal JSON webhooks to an HTTPS endpoint (for example your own relay, Home Assistant webhook, or an authenticated ntfy/push bridge):
 
 ```sh
 # Start the background forwarder (saves 0600 config to ~/.local/state/relevo/glance/forward.json):
-node scripts/relevo.mjs glance forward \
-  --url https://ntfy.sh/your-private-topic \
-  --header "Authorization: Bearer your-token" \
+# Use --header-env so auth tokens stay out of shell history and ps argv.
+GLANCE_WEBHOOK_AUTH="Bearer your-token" node scripts/relevo.mjs glance forward \
+  --url https://hooks.example.com/relevo \
+  --header-env Authorization=GLANCE_WEBHOOK_AUTH \
   --max-per-minute 10
 
-# Or run attached to the terminal:
+# Or run attached to the terminal (Ctrl-C stops it; status/stop manage the background daemon):
 node scripts/relevo.mjs glance forward --url https://hooks.example.com/relevo --foreground
 
-# Check status or stop:
+# Check status or stop the background daemon:
 node scripts/relevo.mjs glance forward status
 node scripts/relevo.mjs glance forward stop
 ```
 
 Options:
 - `--url <https://...>`: webhook destination (`https://` required; `http://127.0.0.1[:port]` is allowed only for local testing).
-- `--header "Name: value"`: repeatable custom request header (rejects control characters, invalid header names, and hop-by-hop headers such as `Host`, `Content-Length`, and `Transfer-Encoding`).
+- `--header "Name: value"` / `--header-env Name=ENVVAR`: repeatable custom request header (prefer `--header-env` for tokens; rejects control characters, non-ASCII ByteString values, invalid header names, and hop-by-hop headers such as `Host`, `Expect`, `Content-Length`, and `Transfer-Encoding`).
 - `--max-per-minute <N>`: sliding-window per-minute rate cap (default `10`, clamped to `1..60`). Excess alerts in a burst are dropped cleanly without crashing.
 - `--port <n>` / `--home <dir>`: target local Glance port (default `7790` / `RELEVO_GLANCE_PORT`) and state home directory.
-- `--foreground`: run in the foreground instead of spawning a detached background daemon.
+- `--foreground`: run attached to the terminal instead of spawning a detached background daemon (stops any running background daemon first; `status` and `stop` apply to the background daemon).
 
 ### Webhook payload & delivery rules
 
-Each forwarded alert sends a `POST` (`Content-Type: application/json; charset=utf-8`, 10 s timeout, redirects disabled) with a minimal 4-field JSON body — never terminal scrollback, raw prompts, or Glance tokens:
+Each forwarded alert sends a `POST` (`Content-Type: application/json; charset=utf-8`, 10 s timeout, redirects disabled) with a minimal 4-field generic JSON body — never terminal scrollback or Glance tokens (note: `ask:` permission items carry the short command summary in `body`, so always point the forwarder at a private/authenticated endpoint, and use a small relay if your receiver expects Slack/Discord/Pushover-specific JSON fields):
 
 ```json
 {

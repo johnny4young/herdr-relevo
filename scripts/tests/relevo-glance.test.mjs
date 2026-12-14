@@ -20,6 +20,7 @@ import { createGlanceServer, ensureGlanceToken, glanceStatus, stopGlanceDaemon }
 import {
   buildForwardDaemonArgs,
   clampMaxPerMinute,
+  createAlertTracker,
   createGlanceForwarder,
   forwardStatus,
   parseWebhookHeaders,
@@ -850,18 +851,19 @@ test("Glance forwarder persists 0600 config, refuses symlinks, never leaks secre
     assert.equal(await relevoMain(["glance", "forward", "run", "--url", "https://hooks.example.com/a", "--home", homeDir], { log: (l) => runErr.push(l), env: { HOME: homeDir } }), 1);
     assert.ok(runErr.some((l) => l.includes("argv")));
 
-    // Real background daemon start -> status -> stop via relevo.mjs glance forward (no secrets in ps command line).
+    // Real background daemon start via --header-env -> status -> stop (no secrets in argv or ps command line).
     const startLines = [];
     assert.equal(await relevoMain([
       "glance", "forward",
       "--url", "https://hooks.example.com/services/LIVE_SECRET_PATH",
-      "--header", "Authorization: Bearer LIVE_SECRET_HDR",
+      "--header-env", "Authorization=TEST_HOOK_AUTH",
       "--max-per-minute", "15",
       "--port", "7796",
       "--home", homeDir,
-    ], { log: (l) => startLines.push(l), env: { HOME: homeDir } }), 0);
+    ], { log: (l) => startLines.push(l), env: { HOME: homeDir, TEST_HOOK_AUTH: "Bearer LIVE_SECRET_HDR" } }), 0);
     assert.ok(startLines.some((l) => l.includes("Glance forwarder started")));
     assert.ok(!startLines.join("\n").includes("LIVE_SECRET"), "CLI output never echoes webhook secret path or header");
+    assert.equal(readForwardConfig(homeDir).headers.Authorization, "Bearer LIVE_SECRET_HDR");
 
     try {
       const liveStatus = forwardStatus({ homeDir });
@@ -879,6 +881,49 @@ test("Glance forwarder persists 0600 config, refuses symlinks, never leaks secre
       assert.equal(await relevoMain(["glance", "forward", "stop", "--home", homeDir], { log: (l) => stopLines.push(l), env: { HOME: homeDir } }), 0);
       assert.ok(stopLines.some((l) => l.includes("Glance forwarder stopped")));
       assert.equal(forwardStatus({ homeDir }).running, false);
+    }
+
+    // Header validation rejects Expect, non-ASCII ByteString chars, and never echoes secret in missing-colon error.
+    assert.throws(() => parseWebhookHeaders(["Expect: 100-continue"]), /Forbidden/);
+    assert.throws(() => parseWebhookHeaders(["Authorization: Bearer “smartquote”"]), /Invalid webhook header value/);
+    assert.throws(
+      () => parseWebhookHeaders(["Authorization Bearer SUPER_SECRET_SHOULD_NOT_ECHO"]),
+      (err) => /Invalid webhook header format/.test(err.message) && !err.message.includes("SUPER_SECRET"),
+    );
+
+    // Non-snapshot payloads ([] or { ok: true }) never reset active alert deduplication state.
+    const tracker = createAlertTracker();
+    assert.equal(tracker.processSnapshot({ at: 1000, items: [{ key: "k1", title: "T", body: "B", alert: true }] }).length, 1);
+    assert.deepEqual(tracker.processSnapshot([]), []);
+    assert.deepEqual(tracker.processSnapshot({ ok: true }), []);
+    assert.equal(tracker.processSnapshot({ at: 2000, items: [{ key: "k1", title: "T", body: "B", alert: true }] }).length, 0);
+
+    // Split CRLF SSE frame delimiter (...\r\n\r + \n...) delivers both snapshots without merging frames.
+    const sentCrlf = [];
+    const sseServer = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+      const f1 = JSON.stringify({ at: 1000, items: [{ key: "crlf-1", title: "One", body: "B1", alert: true }] });
+      const f2 = JSON.stringify({ at: 2000, items: [{ key: "crlf-1", title: "One", body: "B1", alert: true }, { key: "crlf-2", title: "Two", body: "B2", alert: true }] });
+      res.write(`event: glance\r\ndata: ${f1}\r\n\r`);
+      setTimeout(() => { res.write(`\nevent: glance\r\ndata: ${f2}\r\n\r\n`); }, 20);
+    });
+    await new Promise((resolve) => sseServer.listen(0, "127.0.0.1", resolve));
+    const ssePort = sseServer.address().port;
+    const fwdCrlf = createGlanceForwarder({
+      homeDir,
+      token: "a".repeat(32),
+      port: ssePort,
+      config: { url: "https://hooks.example.com/crlf", headers: {}, maxPerMinute: 10, glanceUrl: `http://127.0.0.1:${ssePort}/api/glance?stream=1` },
+      fetchFn: async (_url, init) => { sentCrlf.push(JSON.parse(init.body)); return { ok: true, status: 200 }; },
+    });
+    try {
+      fwdCrlf.start();
+      const deadline = Date.now() + 2000;
+      while (sentCrlf.length < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual(sentCrlf.map((p) => p.key), ["crlf-1", "crlf-2"]);
+    } finally {
+      await fwdCrlf.close();
+      await new Promise((resolve) => sseServer.close(resolve));
     }
   } finally {
     fs.rmSync(homeDir, { recursive: true, force: true });
