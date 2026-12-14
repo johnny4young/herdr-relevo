@@ -94,17 +94,7 @@ async function codexDirect() {
   if (!tokens.access_token) throw new Error("not signed in");
   const headers = { Authorization: `Bearer ${tokens.access_token}` };
   if (tokens.account_id) headers["ChatGPT-Account-Id"] = tokens.account_id;
-  const rate = (await getJSON("https://chatgpt.com/backend-api/wham/usage", headers)).rate_limit ?? {};
-  const out = {};
-  for (const w of [rate.primary_window, rate.secondary_window]) {
-    if (w?.used_percent == null) continue;
-    out[(w.limit_window_seconds ?? 0) <= 18000 ? "five_hour" : "seven_day"] = {
-      used_percentage: w.used_percent,
-      resets_at: epoch(w.reset_at),
-      ...(w.limit_window_seconds ? { window_seconds: w.limit_window_seconds } : {}),
-    };
-  }
-  return out;
+  return parseCodexRateLimits(await getJSON("https://chatgpt.com/backend-api/wham/usage", headers)) ?? {};
 }
 
 export async function codexAppServer(account) {
