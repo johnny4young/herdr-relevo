@@ -8,6 +8,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { changeOf, createRuntime } from '../runtime/coordinator.mjs';
 import { main } from '../runtime/cli.mjs';
+import { run as runProcess } from '../runtime/process.mjs';
 import { transaction } from '../runtime/store.mjs';
 import { attemptDiff, diffCounts, diffStat, dropAttemptRefs, prepareWorktree, snapshotAttempt, snapshotTree, trustedEnv } from '../runtime/worktree.mjs';
 
@@ -402,6 +403,29 @@ test('a long diff shows edits to existing files first, cuts a big new one, and s
   assert.match(text, /\nM README\.md\nD old\.txt\nA aaa\.json \(cut\)\nA small\.txt$/); assert.ok(text.length < 10000);
   write('README.md', big('edit'));
   assert.match(await seen(), /… README\.md is cut here[\s\S]*\nM README\.md \(cut\)\nD old\.txt \(not shown\)\nA aaa\.json \(not shown\)/);
+});
+
+test('a change with very many files lists every edit before the new files, and says when something is missing', async (t) => {
+  const f = await run(t), write = (name, text) => fs.writeFileSync(path.join(f.wt.path, name), text), edits = Array.from({ length: 260 }, (_, i) => `z${i}.txt`);
+  for (const name of edits) fs.writeFileSync(path.join(f.root, name), 'old\n');
+  out(f.root, 'add', '.'); out(f.root, 'commit', '-qm', 'base'); out(f.wt.path, 'reset', '-q', '--hard', out(f.root, 'rev-parse', 'HEAD')); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  for (const name of edits) write(name, `${name} edited\n`);
+  for (let i = 0; i < 500; i++) write(`a${i}-${'n'.repeat(120)}`, 'new\n');
+  const env = await trustedEnv(f.wt), tree = await snapshotTree(f.wt.path, env, f.indexDir);
+  const seen = (broken = () => null) => changeOf(f.wt.path, f.wt.baseCommit, env, tree, async (argv, options) => broken(argv) ?? runProcess(argv, options));
+  const text = await seen(), list = text.slice(text.indexOf('(A added')).split('\n').slice(1);
+  assert.deepEqual(list.slice(0, 260).map((line) => line.split(' ')[1]).sort(), [...edits].sort());
+  assert.ok(list.slice(260).every((line) => line.startsWith('A ')));
+  assert.match(text, /^INCOMPLETE: [^\n]* 300 more new files are not listed\./); assert.doesNotMatch(text, /All changed files/);
+
+  const names = (argv) => argv.includes('--name-status');
+  assert.match(await seen((argv) => names(argv) ? { code: 128, stdout: '', stderr: 'fatal: broken' } : null), /^INCOMPLETE: [^\n]*could not be read \(fatal: broken\)[\s\S]*\+new/);
+  assert.match(await seen((argv) => names(argv) ? { code: 124, stdout: 'M\0z1.txt\0R100\0z2.txt\0z', stderr: '', truncated: true } : null), /^INCOMPLETE: [^\n]*stopped before its end[\s\S]*Some of the changed files[^\n]*\nM z1\.txt/);
+  const unread = await seen((argv) => argv.at(-1) === ':(top,literal)z10.txt' ? { code: 128, stdout: '', stderr: 'fatal: broken' } : null);
+  assert.match(unread, /^INCOMPLETE: [^\n]*1 of the listed files could not be read/); assert.match(unread, /\nM z10\.txt \(could not be read\)\n/);
+  const many = Array.from({ length: 6000 }, (_, i) => `M\0dir/file-${i}.txt\0`).join('');
+  const huge = await seen((argv) => names(argv) ? { code: 0, stdout: many, stderr: '' } : null);
+  assert.match(huge, /^INCOMPLETE: [^\n]*\d+ more modified, deleted or renamed files are not listed/); assert.ok(huge.length < 90000);
 });
 
 test('a run on existing sessions keeps no snapshot', async (t) => {
