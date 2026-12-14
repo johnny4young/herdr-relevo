@@ -309,7 +309,7 @@ export class Inbox {
         for (const a of [...all].sort((x, y) => marked(x) - marked(y))) {
           const labels = termsByAddr.get(a.address)?.labels;
           const stopError = labels?.["agent.stop"] || null;
-          const mcpWait = labels?.["agent.wait"] === "mcp";
+          const mcpWait = Boolean(labels?.["agent.mcp"]);
           const urgent = a.status === "blocked" || Boolean(stopError) || mcpWait;
           const url = byTab.get(a.tab_name);
           if (url) {

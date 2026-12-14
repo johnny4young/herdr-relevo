@@ -4,9 +4,9 @@
 # Optional Claude Code hook for Relevo. It only sets terminal labels; setup is in HOOK.md.
 #
 # As a hook (SessionStart, Stop, SessionEnd, StopFailure, Notification) it reads Claude's JSON on stdin and sets
-# agent.account, agent.jira, agent.transcript, agent.wait, agent.bg and agent.stop. On PermissionRequest it only notes
-# what is asked, for the Inbox card. Outside Herdr it only notes the session in a terminal for Relevo's Elsewhere list
-# (see note_elsewhere).
+# agent.account, agent.jira, agent.transcript, agent.wait, agent.bg, agent.stop and agent.mcp. On PermissionRequest
+# it only notes what is asked, for the Inbox card. Outside Herdr it only notes the session in a terminal for Relevo's
+# Elsewhere list (see note_elsewhere).
 # --check, --install and --uninstall manage it in the settings of each account in config.js. Needs jq.
 
 jq=jq
@@ -26,8 +26,8 @@ locate() {
 
 # {claudeDir: account key} pairs from config.js, so a launcher's settings folder names its account.
 ACCOUNTS='[scan("key:\\s*\"([^\"]+)\"[^{}]*?claudeDir:\\s*\"([^\"]+)\"")]'
-STOP_ERR_JQ='((.error // .stop_failure_reason // .reason // "") | if type == "string" then ascii_downcase else "" end) | if test("^[a-z0-9][a-z0-9_-]{0,63}$") then . else "error" end'
-NOTIFY_TYPE_JQ='(.notification_type // .type // "") | if type == "string" then . else "" end'
+STOP_ERR_JQ='((.error // "") | if type == "string" then ascii_downcase else "" end) | if test("^[a-z0-9][a-z0-9_-]{0,63}$") then . else "error" end'
+NOTIFY_TYPE_JQ='(.notification_type // "") | if type == "string" then . else "" end'
 
 # What the agent asks permission for, kept until its turn ends. It never answers: it prints nothing,
 # so Claude shows its own prompt as always. Each request gets a file of its own, so two asked at once
@@ -138,14 +138,14 @@ on_hook() {
   command -v hc >/dev/null || hc=$HOME/.local/bin/hc
   case $ev in
     SessionEnd)
-      "$hc" label "$HC_TERMINAL_ID" agent.wait= agent.bg= agent.account= agent.jira= agent.transcript= agent.stop= >/dev/null 2>&1
+      "$hc" label "$HC_TERMINAL_ID" agent.wait= agent.bg= agent.account= agent.jira= agent.transcript= agent.stop= agent.mcp= >/dev/null 2>&1
       return 0
       ;;
     StopFailure)
       local stop_err
       stop_err=$("$jq" -r "$STOP_ERR_JQ" <<<"$input" 2>/dev/null) || stop_err=error
       [ -n "$stop_err" ] || stop_err=error
-      "$hc" label "$HC_TERMINAL_ID" "agent.stop=$stop_err" agent.wait= >/dev/null 2>&1
+      "$hc" label "$HC_TERMINAL_ID" "agent.stop=$stop_err" agent.mcp= >/dev/null 2>&1
       return 0
       ;;
     Notification)
@@ -153,7 +153,7 @@ on_hook() {
       ntype=$("$jq" -r "$NOTIFY_TYPE_JQ" <<<"$input" 2>/dev/null) || return 0
       case $ntype in
         elicitation_dialog | elicitation_url_dialog)
-          "$hc" label "$HC_TERMINAL_ID" agent.wait=mcp agent.stop= >/dev/null 2>&1
+          "$hc" label "$HC_TERMINAL_ID" agent.mcp=wait agent.stop= >/dev/null 2>&1
           ;;
         quota_auto_resume_fired)
           "$hc" label "$HC_TERMINAL_ID" agent.stop= >/dev/null 2>&1
@@ -188,7 +188,7 @@ on_hook() {
   local ticket='(^|[^A-Za-z0-9_])([A-Z][A-Z0-9]+-[0-9]+)([^A-Za-z0-9_]|$)'
   [[ $branch =~ $ticket ]] && jira=${BASH_REMATCH[2]}
   "$hc" label "$HC_TERMINAL_ID" "agent.wait=$wait" "agent.bg=$bg" "agent.account=$account" "agent.jira=$jira" \
-    "agent.transcript=$transcript" "agent.stop=" >/dev/null 2>&1
+    "agent.transcript=$transcript" "agent.stop=" "agent.mcp=" >/dev/null 2>&1
   return 0
 }
 

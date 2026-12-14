@@ -74,7 +74,7 @@ export class AgentWatch {
     const snapOf = (address, a) => {
       const labels = terms.get(address)?.labels;
       const stop = labels?.["agent.stop"] ? stopReason(labels["agent.stop"]) : null;
-      const mcp = labels?.["agent.wait"] === "mcp" ? MCP_WAIT_REASON : null;
+      const mcp = labels?.["agent.mcp"] ? MCP_WAIT_REASON : null;
       return { status: a.status, stop, mcp };
     };
     const next = new Map([...now].map(([address, a]) => [address, snapOf(address, a)]));
@@ -114,7 +114,7 @@ export class BackgroundWatch {
     const now = new Map(terminals().filter((k) => k.state === "live").map((k) => [k.address, k]));
     for (const [address, before] of this.waiting) {
       const k = now.get(address);
-      if (!k || k.labels?.["agent.wait"] === "watch" || k.labels?.["agent.wait"] === "mcp" || !inFocus(contextOfPath(k.cwd))) continue;
+      if (!k || k.labels?.["agent.wait"] === "watch" || !inFocus(contextOfPath(k.cwd))) continue;
       playSound("sounds/bg-done.mp3");
       notify({
         title: "Background work finished",
