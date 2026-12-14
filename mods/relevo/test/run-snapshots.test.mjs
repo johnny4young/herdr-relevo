@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createRuntime } from '../runtime/coordinator.mjs';
+import { changeOf, createRuntime } from '../runtime/coordinator.mjs';
 import { main } from '../runtime/cli.mjs';
 import { transaction } from '../runtime/store.mjs';
 import { attemptDiff, diffCounts, diffStat, dropAttemptRefs, prepareWorktree, snapshotAttempt, snapshotTree, trustedEnv } from '../runtime/worktree.mjs';
@@ -347,6 +347,61 @@ test('with no snapshot the review says where its diff came from, and accepting c
   const tip = out(f.wt.path, 'rev-parse', 'HEAD');
   assert.match((await accept(f, id)).result.commitError, /No snapshot of the reviewed work/);
   assert.equal(out(f.wt.path, 'rev-parse', 'HEAD'), tip);
+});
+
+// Every snapshot fails while something else sits where its temporary index goes.
+const breakSnapshots = (f) => { const tmp = path.join(f.home, 'relevo-workflow', 'tmp'); fs.rmSync(tmp, { recursive: true, force: true }); fs.writeFileSync(tmp, ''); return () => fs.rmSync(tmp); };
+const inState = (f, id, change) => transaction(f.home, (doc) => change(doc.tasks.find((item) => item.id === id)));
+
+for (const when of ['the reviewer starts', 'the reviewer reports']) {
+  test(`a snapshot that fails as ${when} is noted, and what the reviewer saw is still committed`, async (t) => {
+    const f = await run(t), late = when === 'the reviewer starts', id = await f.create(late ? { reviewer: undefined, reviewLater: { account: 'a' } } : {});
+    await f.runtime.tick(); fs.writeFileSync(path.join(f.wt.path, 'a.txt'), 'a\n');
+    await f.report(id, 'executor', 'completed');
+    if (late) { const mend = breakSnapshots(f); await f.runtime.command({ action: 'assign-reviewer', taskId: id, reviewer: { address: 'review-1' } }); await f.runtime.tick(); mend(); }
+    else await f.runtime.tick();
+    const mend = late ? () => {} : breakSnapshots(f);
+    await f.report(id, 'reviewer', 'completed'); mend();
+    assert.equal(f.task(id).state, 'needs_you', f.task(id).error);
+    assert.ok(f.runtime.read().events.some((e) => e.taskId === id && e.type === 'Snapshot not made'));
+    assert.deepEqual((await accept(f, id)).result, {});
+    assert.match(sameChange(f, id), /a\.txt/);
+  });
+}
+
+test('a run saved by the version before commits its unchanged checkout, as it did', async (t) => {
+  const old = (task) => { for (const attempt of task.attempts) delete attempt.tree; };
+  const saved = await run(t), first = await reviewed(saved, () => fs.writeFileSync(path.join(saved.wt.path, 'a.txt'), 'a'));
+  inState(saved, first, (task) => { old(task); task.worktree.reviewedTree = null; delete task.worktree.reviewedHead; });
+  assert.equal((await accept(saved, first)).result?.commitError, undefined);
+  // The same when the update comes during the review and the snapshot fails.
+  const during = await run(t), second = await during.create();
+  await during.runtime.tick(); fs.writeFileSync(path.join(during.wt.path, 'a.txt'), 'a'); await during.report(second, 'executor', 'completed'); await during.runtime.tick();
+  inState(during, second, old);
+  const mend = breakSnapshots(during); await during.report(second, 'reviewer', 'completed'); mend();
+  assert.deepEqual([during.task(second).state, during.task(second).worktree.reviewedTree, (await accept(during, second)).result?.commitError], ['needs_you', null, undefined]);
+  for (const f of [saved, during]) assert.equal(out(f.root, 'diff', '--name-only', f.wt.baseCommit, `refs/heads/${f.wt.branch}`), 'a.txt');
+});
+
+test('a submodule pointer the writer commits, moved or new, is in the reviewer\'s diff', async (t) => {
+  const f = await run(t), point = (dir, name, sha) => { out(dir, 'update-index', '--add', '--cacheinfo', `160000,${sha},${name}`); out(dir, 'commit', '-qm', `${name} at ${sha.slice(0, 7)}`); };
+  point(f.root, 'lib', '1'.repeat(40)); out(f.wt.path, 'reset', '-q', '--hard', out(f.root, 'rev-parse', 'HEAD')); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  const id = await reviewed(f, () => { point(f.wt.path, 'lib', '2'.repeat(40)); point(f.wt.path, 'more', '3'.repeat(40)); });
+  assert.equal(f.task(id).state, 'needs_you', f.task(id).error); await accept(f, id);
+  assert.match(sameChange(f, id), /-Subproject commit 1{40}\n\+Subproject commit 2{40}[\s\S]*\+Subproject commit 3{40}/);
+});
+
+test('a long diff shows edits to existing files first, cuts a big new one, and says what was left out', async (t) => {
+  const f = await run(t), write = (name, text) => fs.writeFileSync(path.join(f.wt.path, name), text), big = (word) => Array.from({ length: 4000 }, (_, i) => `${word} ${i}`).join('\n');
+  base(f, 'old.txt', 'old\n'); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  write('aaa.json', big('fixture')); write('README.md', 'edited\n'); write('small.txt', 'small\n'); fs.rmSync(path.join(f.wt.path, 'old.txt'));
+  const seen = async () => { const env = await trustedEnv(f.wt); return changeOf(f.wt.path, f.wt.baseCommit, env, await snapshotTree(f.wt.path, env, f.indexDir)); };
+  const text = await seen();
+  for (const line of ['+edited', '-old', '+small', '… aaa.json is cut here']) assert.ok(text.includes(`\n${line}\n`), line);
+  assert.ok(text.indexOf('+edited') < text.indexOf('+fixture 0'));
+  assert.match(text, /\nM README\.md\nD old\.txt\nA aaa\.json \(cut\)\nA small\.txt$/); assert.ok(text.length < 10000);
+  write('README.md', big('edit'));
+  assert.match(await seen(), /… README\.md is cut here[\s\S]*\nM README\.md \(cut\)\nD old\.txt \(not shown\)\nA aaa\.json \(not shown\)/);
 });
 
 test('a run on existing sessions keeps no snapshot', async (t) => {
