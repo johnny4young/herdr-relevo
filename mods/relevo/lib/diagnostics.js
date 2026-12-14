@@ -1,5 +1,5 @@
 // Pure health summary for the Settings Diagnostics panel.
-import { repoRunWarnings } from "./repo-runs.js";
+import { unscopedCommandKeys } from "./repo-runs.js";
 
 // --check prints one line per account; name the first one that is not installed.
 const hookProblem = (hook) => {
@@ -63,13 +63,13 @@ export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, acc
     status: quotaStatus,
     detail: total ? `${live}/${total} accounts reporting${modeNote}` : "no active accounts",
   });
-  const repoWarnings = repoRunWarnings(repoRuns);
-  if (repoWarnings.length) {
+  const unscoped = unscopedCommandKeys(repoRuns);
+  if (unscoped.length) {
     rows.push({
       id: "repo-runs",
       label: "REPO_RUNS",
       status: "warn",
-      detail: repoWarnings.length === 1 ? repoWarnings[0] : `${repoWarnings.length} unscoped command entries · ${repoWarnings[0]}`,
+      detail: `commands need an "owner/repo" or path key, ignored under ${unscoped.map((k) => JSON.stringify(k)).join(", ")}`.slice(0, 120),
     });
   }
   return rows;
