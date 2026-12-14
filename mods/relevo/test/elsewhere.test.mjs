@@ -2,10 +2,12 @@
 import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { setTimeout } from "node:timers";
 import { fake, resetFake } from "./fake/herdr.mjs";
-import { elsewhereSession } from "../lib/elsewhere.js";
+import { elsewhereSession, stopReason } from "../lib/elsewhere.js";
 
 const { ELSEWHERE, ElsewhereWatch } = await import("../elsewhere.js");
+const { AgentWatch } = await import("../alerts.js");
 const NOW = 2_000_000;
 const note = (over = {}) => ({ session: "s-1", event: "SessionStart", cwd: "/w/code/app", transcript: "/h/.claude/projects/-w-app/s-1.jsonl", app: "Apple_Terminal",
   bundle: "com.apple.Terminal", dir: ".claude", at: NOW - 600, tool: "", ...over });
@@ -76,4 +78,37 @@ test("StopFailure and Notification notes map limit cutoffs and MCP waits to bloc
   const fired = elsewhereSession(note({ event: "Notification", notification_type: "quota_auto_resume_fired", at: NOW - 20 }), NOW - 21, null, NOW);
   assert.equal(fired.state, "working");
   assert.equal(fired.needs, "");
+
+  assert.equal(stopReason("constructor"), "stopped by error");
+  assert.equal(stopReason("toString"), "stopped by error");
+  assert.equal(stopReason("unknown_reason"), "stopped by error");
+});
+
+test("AgentWatch reacts to label-only StopFailure/MCP transitions and dismisses their banners on resume or clear", async () => {
+  fake.window = { active: false };
+  const calls = [];
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1]?.includes("terminal-notifier")) return { code: 0, stdout: "/usr/local/bin/terminal-notifier\n/usr/local/bin/herdr-app\n" };
+    calls.push([cmd, args]);
+    return { code: 0, stdout: "" };
+  };
+  fake.panes = [{ pane: "p1", cwd: "/w/code/app" }];
+  fake.agents = [{ address: "t1", pane: "p1", status: "done", tab_name: "claude", space_name: "app" }];
+  fake.terminals = [{ address: "t1", state: "live", labels: {} }];
+
+  const watch = new AgentWatch();
+  watch.tick();
+
+  // Label-only transition: status stays "done", hook adds agent.stop=rate_limit -> fires "needs you" banner.
+  fake.terminals = [{ address: "t1", state: "live", labels: { "agent.stop": "rate_limit" } }];
+  watch.tick();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(calls.some(([c, a]) => c === "/usr/local/bin/terminal-notifier" && a.includes("claude needs you") && a.includes("stopped by limit")));
+
+  // Clearing agent.stop (e.g., quota_auto_resume_fired) dismisses the banner via -remove.
+  calls.length = 0;
+  fake.terminals = [{ address: "t1", state: "live", labels: {} }];
+  watch.tick();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(calls.some(([c, a]) => c === "/usr/local/bin/terminal-notifier" && a.includes("-remove") && a.includes("relevo-t1")));
 });
