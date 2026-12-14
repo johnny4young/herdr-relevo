@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, prepareSnapshotReview, prepareWorktree, pushToPullRequest, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotTree, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
+import { fingerprint } from '../runtime/evidence.mjs';
+import { commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, prepareSnapshotReview, prepareWorktree, pushToPullRequest, refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotAttempt, snapshotTree, trustedEnv, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
 
 function repo() {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-wt-'))), root = path.join(base, 'app'), home = path.join(base, 'home');
@@ -296,6 +297,46 @@ test('a review worktree never runs the hooks its commit carries', async (t) => {
   assert.equal(fs.existsSync(ran), false, 'refreshing it');
   await prepareReview({ root, pr: { number: 3, head, base: 'main' }, who: 'first', home });
   assert.equal(fs.existsSync(ran), false, "a pull request's head");
+  await prepareWorktree({ root, title: 'Fix it', home, pr: { headRef: 'main' } });
+  assert.equal(fs.existsSync(ran), false, "a run on a pull request's branch");
+});
+
+test('git never runs the hooks an agent left in its worktree, from the snapshot to the push', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const remote = path.join(base, 'remote.git'), ran = path.join(base, 'ran');
+  out(base, 'init', '-q', '--bare', remote); out(root, 'remote', 'add', 'origin', remote);
+  // As husky sets it up: a relative folder that git ignores, so the worktree stays clean with the hooks in it.
+  fs.appendFileSync(path.join(root, '.gitignore'), '.husky/_/\n'); out(root, 'commit', '-qam', 'hooks'); out(root, 'config', 'core.hooksPath', '.husky/_');
+  const wt = await prepareWorktree({ root, title: 'Hooks', home }), hooks = path.join(wt.path, '.husky/_');
+  fs.mkdirSync(hooks, { recursive: true });
+  for (const name of ['post-index-change', 'reference-transaction', 'post-checkout', 'pre-push']) {
+    fs.writeFileSync(path.join(hooks, name), `#!/bin/sh\necho ${name} >> '${ran}'\n`, { mode: 0o755 });
+  }
+  out(wt.path, 'update-index', '--refresh', '--force-write-index');
+  assert.match(fs.readFileSync(ran, 'utf8'), /post-index-change/, 'the planted hooks work');
+  fs.rmSync(ran);
+  const quiet = async (what, work) => {
+    const result = await work();
+    assert.equal(fs.existsSync(ran) ? fs.readFileSync(ran, 'utf8') : '', '', what);
+    return result;
+  };
+  fs.writeFileSync(path.join(wt.path, 'NOTE.md'), 'note\n');
+  const env = await trustedEnv(wt);
+  await quiet('the fingerprint', () => fingerprint(wt.path, env));
+  const tree = await quiet('the snapshot', () => snapshotTree(wt.path, env));
+  await quiet('keeping the attempt', () => snapshotAttempt(wt, { taskId: 'T1', number: 1, tree }));
+  const sha = await quiet('accepting', () => commitReviewedTree(wt, tree, 'Add a note', 'Body', wt.baseCommit));
+  await quiet('refreshing the index', () => refreshIndex(wt, sha));
+  // gh starts git where it runs, and that git has none of Relevo's settings.
+  await quiet('the draft pull request', () => openPullRequest(wt, 't', 'b', async (_cmd, _args, { cwd }) => {
+    out(cwd, 'update-index', '--refresh', '--force-write-index');
+    return { stdout: 'https://github.com/o/r/pull/7\n' };
+  }));
+  fs.writeFileSync(path.join(wt.path, 'NOTE.md'), 'more\n');
+  await quiet('accepting without a reviewed tree', () => commitWorktree(wt, 'More', 'Body'));
+  await quiet('pushing to a pull request', () => pushToPullRequest({ ...wt, prHead: 'fix' }));
+  await quiet('removing the worktree', () => removeRunWorktree(wt));
 });
 
 test('refreshSnapshotReview preserves original reviewBase when the writer commits between rounds', async (t) => {
