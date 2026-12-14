@@ -14,6 +14,7 @@ const NOTES = ".local/state/relevo/handoff";
 const START_TRIES = 60;
 const BLOCKED_TRIES = 10;
 const SETTLE_TRIES = 2;
+const IDLE_TRIES = 6;
 
 export function openHandoff(address = null, reason = null) {
   const a = agents().find((x) => (address ? x.address === address : x.focused));
@@ -80,7 +81,7 @@ async function stopAgent(address) {
 }
 
 // run() reports nothing, so the next agent counts as started once it's listed in its new tab.
-// Settle across a short window so startup dialogs that appear right after listing aren't missed.
+// It always starts with a prompt, so idle means it's still booting and a startup dialog may yet appear: wait longer for that one.
 async function started(before, space, tab, cx) {
   let found = null;
   for (let i = 0; i < START_TRIES; i++) {
@@ -91,7 +92,7 @@ async function started(before, space, tab, cx) {
   if (!found) return null;
   let current = found, settled = current.status === "blocked" ? 0 : 1;
   for (let i = 0; i < BLOCKED_TRIES; i++) {
-    if (settled >= SETTLE_TRIES) return { address: current.address, blocked: false };
+    if (settled >= (current.status === "working" ? SETTLE_TRIES : IDLE_TRIES)) return { address: current.address, blocked: false };
     await cx.sleep(500);
     current = agents().find((a) => a.address === found.address) ?? null;
     if (!current) return null;
