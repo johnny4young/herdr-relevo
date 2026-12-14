@@ -9,10 +9,18 @@ const CLAUDE_BOOL = new Set([
   "--allow-account-switch", "--allow-dangerously-skip-permissions", "--ax-screen-reader",
   "--background", "--bare", "--bg", "--brief", "--chrome", "--dangerously-skip-permissions",
   "--desktop", "--disable-slash-commands", "--exclude-dynamic-system-prompt-sections",
-  "--forward-subagent-text", "-h", "--help", "--ide", "--include-hook-events",
-  "--include-partial-messages", "--no-chrome", "--no-session-persistence",
-  "-p", "--print", "--restricted", "--safe-mode", "--strict-mcp-config",
-  "--tmux", "--verbose", "-v", "--version",
+  "--forward-subagent-text", "--ide", "--include-hook-events", "--include-partial-messages",
+  "--init", "--init-only", "--maintenance", "--mcp-debug", "--no-chrome",
+  "--no-session-persistence", "--replay-user-messages", "--restricted", "--safe-mode",
+  "--strict-mcp-config", "--tmux", "--verbose",
+]);
+const CLAUDE_VALUE = new Set([
+  "--agent", "--agents", "--append-system-prompt", "--append-system-prompt-file",
+  "--channels", "--debug-file", "--effort", "--fallback-model", "--input-format",
+  "--json-schema", "--max-budget-usd", "--max-turns", "--model", "-n", "--name",
+  "--output-format", "--permission-mode", "--permission-prompt-tool", "--plugin-dir",
+  "--setting-sources", "--settings", "--system-prompt", "--system-prompt-file",
+  "-w", "--worktree",
 ]);
 const CLAUDE_VARIADIC = new Set([
   "--add-dir", "--allowedTools", "--allowed-tools", "--betas",
@@ -20,16 +28,28 @@ const CLAUDE_VARIADIC = new Set([
 ]);
 const CODEX_BOOL = new Set([
   "--approve-for-me", "--cloud", "--dangerously-bypass-approvals-and-sandbox",
-  "--dangerously-bypass-hook-trust", "--full-auto", "-h", "--help",
-  "--no-alt-screen", "--no-daemon", "--oss", "--search", "--strict-config",
-  "-V", "--version", "--worktree", "--yolo",
+  "--dangerously-bypass-hook-trust", "--ephemeral", "--full-auto", "--json",
+  "--no-alt-screen", "--no-daemon", "--oss", "--search", "--skip-git-repo-check",
+  "--strict-config", "--worktree", "--yolo",
+]);
+const CODEX_VALUE = new Set([
+  "-a", "--ask-for-approval", "--add-dir", "-c", "--config", "-C", "--cd",
+  "--disable", "--enable", "-i", "--image", "--local-provider", "-m", "--model",
+  "-p", "--profile", "-s", "--sandbox",
 ]);
 const AGY_BOOL = new Set([
-  "-h", "--help", "-v", "--version", "--verbose", "--yolo",
+  "--disable-slash-commands", "--new-project", "--remote-agent", "--remote-control",
+  "--sandbox", "--verbose", "--yolo",
+]);
+const AGY_VALUE = new Set([
+  "--add-dir", "--agent", "--effort", "--input-format", "--json-schema", "--log-file",
+  "--mode", "--model", "--output-format", "--print-timeout", "--project", "--settings",
 ]);
 
 const BOOL_FLAGS = { claude: CLAUDE_BOOL, codex: CODEX_BOOL, agy: AGY_BOOL };
+const VALUE_FLAGS = { claude: CLAUDE_VALUE, codex: CODEX_VALUE, agy: AGY_VALUE };
 const VARIADIC_FLAGS = { claude: CLAUDE_VARIADIC, codex: new Set(), agy: new Set() };
+const TERMINAL_FLAGS = new Set(["-h", "--help", "-v", "-V", "--version"]);
 const isFlag = (word) => word.length > 1 && word.startsWith("-");
 
 export const baseBin = (word) => {
@@ -43,26 +63,43 @@ export function stripResumeFlags(argv) {
   const at = list.findIndex((a, i) => (i === 0 || !a.startsWith("-")) && baseBin(a));
   if (at < 0) return { kind: null, argv: [] };
   const kind = baseBin(list[at]);
-  const rest = list.slice(at + 1);
+  let rest = list.slice(at + 1);
   const bools = BOOL_FLAGS[kind];
+  const values = VALUE_FLAGS[kind];
   const variadic = VARIADIC_FLAGS[kind];
+
+  // For `codex resume/fork ... <sessionId>`, strip the trailing session token first so unlisted bools can't swallow it.
+  let codexResumeSub = false;
+  if (kind === "codex" && (rest[0] === "resume" || rest[0] === "fork")) {
+    codexResumeSub = true;
+    rest = rest.slice(1);
+    if (rest.length >= 1 && !isFlag(rest[rest.length - 1]) && SESSION_ID.test(rest[rest.length - 1])) {
+      const prev = rest.length >= 2 ? rest[rest.length - 2] : "";
+      if (!values.has(prev)) rest = rest.slice(0, -1);
+    }
+  }
+
   const out = [kind];
   let i = 0;
   while (i < rest.length) {
     const a = rest[i];
     if (a === "--") break;
+    if (TERMINAL_FLAGS.has(a)) {
+      i += 1;
+      continue;
+    }
     if (kind === "claude") {
       if (a === "--resume" || a === "-r" || a === "--session-id" || a === "--resume-session-at") {
-        i += i + 1 < rest.length && !rest[i + 1].startsWith("-") ? 2 : 1;
+        i += i + 1 < rest.length && !isFlag(rest[i + 1]) ? 2 : 1;
         continue;
       }
-      if (/^(--(resume|session-id|resume-session-at)|-r)=/.test(a) || a === "--continue" || a === "-c" || a === "--fork-session") {
+      if (/^(--(resume|session-id|resume-session-at)|-r)=/.test(a) || a === "--continue" || a === "-c" || a === "--fork-session" || a === "-p" || a === "--print") {
         i += 1;
         continue;
       }
     } else if (kind === "codex") {
-      if (i === 0 && (a === "resume" || a === "fork")) {
-        i += i + 1 < rest.length && !rest[i + 1].startsWith("-") ? 2 : 1;
+      if (codexResumeSub && i === 0 && !isFlag(a)) {
+        i += 1;
         continue;
       }
       if (a === "--last" || a === "--all" || a === "--include-non-interactive") {
@@ -70,15 +107,15 @@ export function stripResumeFlags(argv) {
         continue;
       }
     } else if (kind === "agy") {
-      if (a === "-i" || a === "-p" || a === "--prompt") {
+      if (a === "-i" || a === "-p" || a === "--prompt" || a === "--print") {
         i += i + 1 < rest.length ? 2 : 1;
         continue;
       }
-      if (a === "--resume") {
-        i += i + 1 < rest.length && !rest[i + 1].startsWith("-") ? 2 : 1;
+      if (a === "--resume" || a === "-r") {
+        i += i + 1 < rest.length && !isFlag(rest[i + 1]) ? 2 : 1;
         continue;
       }
-      if (/^--(resume|prompt)=/.test(a)) {
+      if (/^(--(resume|prompt|print)|-[rpi])=/.test(a)) {
         i += 1;
         continue;
       }
@@ -92,17 +129,27 @@ export function stripResumeFlags(argv) {
       i += 1;
       continue;
     }
+    if (values.has(a)) {
+      if (i + 1 < rest.length) {
+        out.push(a, rest[i + 1]);
+        i += 2;
+      } else {
+        out.push(a);
+        i += 1;
+      }
+      continue;
+    }
     if (variadic.has(a)) {
       out.push(a);
       i += 1;
-      while (i < rest.length && !rest[i].startsWith("-")) {
+      while (i < rest.length && !isFlag(rest[i])) {
         out.push(rest[i]);
         i += 1;
       }
       continue;
     }
-    // Any remaining flag (known single-value or unlisted) keeps its following non-flag value.
-    if (i + 1 < rest.length && !rest[i + 1].startsWith("-")) {
+    // Unlisted flag: preserve its following non-flag value so unknown value flags don't eat --resume.
+    if (i + 1 < rest.length && !isFlag(rest[i + 1])) {
       out.push(a, rest[i + 1]);
       i += 2;
       continue;
@@ -124,22 +171,53 @@ export function buildResumeArgv(kind, baseArgv, sessionId, message = null) {
   throw Error(`Unsupported provider kind: ${kind}`);
 }
 
-function formatShellArg(arg) {
-  const s = String(arg);
-  if (s === "") return '""';
-  if (!/[\s"'\\$`!;|&<>()[\]{}*?#~]/.test(s)) return s;
-  if (!/["\\$`]/.test(s)) return `"${s}"`;
-  if (!s.includes("'")) return `'${s}'`;
-  return JSON.stringify(s);
+const REDACT_VALUE_FLAGS = new Set([
+  "--settings", "--mcp-config", "--system-prompt", "--append-system-prompt",
+]);
+const SECRET_KEY_RE = /(?:key|token|secret|password|passwd|auth|bearer)/i;
+
+function redactDisplayArgv(argv) {
+  const out = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = String(argv[i]);
+    const eq = a.indexOf("=");
+    if (eq > 0 && REDACT_VALUE_FLAGS.has(a.slice(0, eq))) {
+      out.push(`${a.slice(0, eq)}=...`);
+      continue;
+    }
+    if (REDACT_VALUE_FLAGS.has(a) && i + 1 < argv.length) {
+      out.push(a, "...");
+      i += 1;
+      continue;
+    }
+    if ((a === "-c" || a === "--config") && i + 1 < argv.length) {
+      const next = String(argv[i + 1]);
+      const kEq = next.indexOf("=");
+      if (kEq > 0 && SECRET_KEY_RE.test(next.slice(0, kEq))) {
+        out.push(a, `${next.slice(0, kEq)}=...`);
+        i += 1;
+        continue;
+      }
+    }
+    out.push(a);
+  }
+  return out;
 }
 
-// Formats the shell-readable resume command shown on the reboot card.
+function formatShellArg(arg) {
+  const s = String(arg);
+  if (s === "") return "''";
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(s)) return s;
+  return `'${s.replace(/'/g, "'\\''")}'`;
+}
+
+// Formats the shell-readable resume command shown on the reboot card (with inline secrets redacted).
 export function formatResumeCommand(entry, { bare = false } = {}) {
   const parsed = stripResumeFlags(entry?.argv);
   if (!parsed.kind || parsed.kind !== entry?.kind) return "";
   try {
     const base = bare ? [parsed.kind] : parsed.argv;
-    return buildResumeArgv(parsed.kind, base, entry.session).map(formatShellArg).join(" ");
+    return redactDisplayArgv(buildResumeArgv(parsed.kind, base, entry.session)).map(formatShellArg).join(" ");
   } catch {
     return "";
   }

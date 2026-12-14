@@ -107,29 +107,71 @@ test("stripResumeFlags preserves unlisted, variadic, and repeated flags while dr
       ["codex", "--oss"],
       ["codex", "resume", "--oss", "S1"],
     ],
+    [
+      ["codex", "--skip-git-repo-check", "do task"],
+      ["codex", "--skip-git-repo-check"],
+      ["codex", "resume", "--skip-git-repo-check", "S1"],
+    ],
+    [
+      ["claude", "--append-system-prompt", "- keep concise", "drop db"],
+      ["claude", "--append-system-prompt", "- keep concise"],
+      ["claude", "--append-system-prompt", "- keep concise", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--settings", "-"],
+      ["claude", "--settings", "-"],
+      ["claude", "--settings", "-", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--init", "-p", "--help", "delete staging"],
+      ["claude", "--init"],
+      ["claude", "--init", "--resume", "S1"],
+    ],
+    [
+      ["agy", "--model", "gemini-4-neon-high", "-r=old-1", "-p=run this", "-i=and this"],
+      ["agy", "--model", "gemini-4-neon-high"],
+      ["agy", "--model", "gemini-4-neon-high", "--resume", "S1"],
+    ],
   ];
 
   for (const [input, expectedBase, expectedResume] of cases) {
     const first = stripResumeFlags(input);
     assert.deepEqual(first.argv, expectedBase, `failed on ${JSON.stringify(input)}`);
-    // Idempotent when re-validated at restart time.
+    // Idempotent both on saved base argv and when re-stripping an already-resumed command across a second reboot.
     assert.deepEqual(stripResumeFlags(first.argv).argv, expectedBase, `not idempotent on ${JSON.stringify(input)}`);
     assert.deepEqual(buildResumeArgv(first.kind, first.argv, "S1"), expectedResume);
+    assert.deepEqual(stripResumeFlags(expectedResume).argv, expectedBase, `round-trip failed on ${JSON.stringify(expectedResume)}`);
   }
 });
 
-test("formatResumeCommand formats full and bare commands for display", () => {
+test("formatResumeCommand formats full and bare commands safely and redacts inline secrets", () => {
   const entry = {
     kind: "claude",
     session: "S1",
     argv: ["claude", "-n", "auth refactor", "--add-dir", "../api", "../web"],
   };
-  assert.equal(formatResumeCommand(entry), 'claude -n "auth refactor" --add-dir ../api ../web --resume S1');
+  assert.equal(formatResumeCommand(entry), "claude -n 'auth refactor' --add-dir ../api ../web --resume S1");
   assert.equal(formatResumeCommand(entry, { bare: true }), "claude --resume S1");
   assert.equal(formatResumeCommand({ kind: "claude", session: "bad id", argv: ["claude"] }), "");
   assert.equal(
     formatResumeCommand({ kind: "codex", session: "S2", argv: ["codex", "-c", 'service_tier="fast"'] }),
     `codex resume -c 'service_tier="fast"' S2`,
+  );
+  // Mixed single quote + $(...) + ! uses POSIX single-quote escaping, never double-quoted JSON.
+  const dangerous = formatResumeCommand({
+    kind: "claude",
+    session: "S3",
+    argv: ["claude", "-n", "don't run $(id) !"],
+  });
+  assert.equal(dangerous, "claude -n 'don'\\''t run $(id) !' --resume S3");
+  // Sensitive flags are redacted in the UI preview.
+  assert.equal(
+    formatResumeCommand({ kind: "claude", session: "S4", argv: ["claude", "--settings", '{"env":{"ANTHROPIC_API_KEY":"sk-secret"}}'] }),
+    "claude --settings ... --resume S4",
+  );
+  assert.equal(
+    formatResumeCommand({ kind: "codex", session: "S5", argv: ["codex", "-c", "api_token=secret123"] }),
+    "codex resume -c api_token=... S5",
   );
 });
 

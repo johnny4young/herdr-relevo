@@ -118,7 +118,10 @@ export class NowViews {
         cx.spawn(async (c) => { await dismissDroppedAgents(dropped); c.notify(); });
       };
       const main = { id: "reboot-restart-all", label: this.revivingReboot ? "Restarting…" : "Restart all", kind: "solid", disabled: Boolean(this.revivingReboot), run: restartAll };
-      const hasOptions = dropped.some((d) => stripResumeFlags(d.argv).argv.length > 1);
+      const hasOptions = dropped.some((d) => {
+        const parsed = stripResumeFlags(d.argv);
+        return parsed.kind === d.kind && parsed.argv.length > 1;
+      });
       const withoutOptions = hasOptions
         ? { id: "reboot-restart-bare", label: "Resume without options", kind: "outline", tip: "Resume with session ID only", disabled: Boolean(this.revivingReboot), run: restartBare }
         : null;
@@ -126,11 +129,12 @@ export class NowViews {
       const actions = [main, withoutOptions, dismiss].filter(Boolean);
       const count = dropped.length;
       const where = dropped.map((d) => `${d.kind} (${(d.cwd || "").split("/").pop() || d.address})`).slice(0, 3).join(", ");
-      const mono = settings().font_family ?? "JetBrains Mono";
-      const cmds = dropped.slice(0, 3).map((d) => formatResumeCommand(d)).filter(Boolean);
+      const mono = settings()?.font_family ?? "JetBrains Mono";
+      const allCmds = dropped.map((d) => formatResumeCommand(d)).filter(Boolean);
+      const cmds = allCmds.slice(0, 3);
       const lines = [
         ...cmds.map((cmd, idx) => div().id(`reboot-cmd-${idx}`).min_w(0).truncate().font_family(mono).text_size(11).text_color(t.muted).tooltip(cmd).child(cmd)),
-        dropped.length > 3 ? div().id("reboot-cmd-more").text_size(11).text_color(t.muted).child(`+${dropped.length - 3} more`) : null,
+        allCmds.length > 3 ? div().id("reboot-cmd-more").text_size(11).text_color(t.muted).child(`+${allCmds.length - 3} more`) : null,
       ].filter(Boolean);
       add({
         id: "reboot-dropped", turn: "me", text: `reboot stopped ${where}`,
