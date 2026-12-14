@@ -1,6 +1,7 @@
 // A deep review's findings, from each reviewer's report: merged where they agree, as a GitHub draft review, and as
 // the prompt of a run that fixes them. Pure, so tests feed it tasks.
 import { LEVELS, TEXT_MAX } from "./run-report.js";
+import { reviewRulesSummary } from "./review-rules.js";
 
 const reportOf = (task) => [...(task.attempts ?? [])].reverse().find((a) => a.role === "reviewer" && a.report)?.report ?? null;
 const who = (task) => task.reviewer?.label ?? task.reviewer?.address ?? "Reviewer";
@@ -77,8 +78,10 @@ export function draftReview(tasks, inline = true) {
   const findings = mergedFindings(tasks);
   const lines = inline ? findings.filter((f) => place(f.where)) : [];
   const summaries = tasks.map((t) => reportOf(t) && `**${who(t)}**: ${reportOf(t).summary ?? reportOf(t).status ?? "no summary"}`).filter(Boolean);
+  const rules = appliedReviewRules(tasks);
+  const rulesLine = rules.length ? `Repository rules applied (${rules.length}): ${rules.slice(0, 8).join(", ")}${rules.length > 8 ? ` (+${rules.length - 8} more)` : ""}` : "";
   const rest = findings.filter((f) => !lines.includes(f));
-  const body = [`Deep review · ${tasks.map(who).join(" + ")}`, summaries.join("\n"),
+  const body = [`Deep review · ${tasks.map(who).join(" + ")}`, summaries.join("\n"), rulesLine,
     rest.length ? `Findings\n${rest.map(findingLine).join("\n")}` : findings.length ? "" : "No findings."].filter(Boolean).join("\n\n");
   const comments = lines.map((f) => {
     const [, path, line] = place(f.where);
@@ -134,6 +137,9 @@ export const unchecked = (tasks) => [...new Set(tasks.flatMap((t) => {
   const r = reportOf(t);
   return [...(r?.notRun ?? []).map((x) => `Not run: ${x}`), ...(r?.notProven ?? []).map((x) => `Not proven: ${x}`)];
 }))];
+
+// Approved repository review rules applied across a deep review's tasks, once each.
+export const appliedReviewRules = (tasks) => [...new Set((tasks ?? []).flatMap((t) => reviewRulesSummary(t.reviewRules)))];
 
 const OUTCOMES = ["Needs your call", "Fixed", "Changed", "False positive", "Won't fix", "Not touched"];
 const fileName = (where) => String(where ?? "").trim().replace(/:\d.*$/, "").split("/").pop();

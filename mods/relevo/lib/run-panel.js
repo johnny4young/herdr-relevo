@@ -3,6 +3,7 @@ import { count, role, verdictLine, attemptLabel } from "./run-words.js";
 import { lastReview, workflowCheckSummary } from "./workflow-navigation.js";
 import { reportNotes } from "./run-report.js";
 import { counted, mergedFindings } from "./deep-review.js";
+import { reviewRulesSummary } from "./review-rules.js";
 
 const DONE = ["accepted", "cancelled"], STUCK = ["blocked", "failed"];
 const TIMES = ["", "once", "twice"], ORDINAL = ["", "1st", "2nd", "3rd"];
@@ -219,10 +220,12 @@ export function taskNotes(task) {
   const seen = new Set(), once = (s) => { const k = plain(s); if (!k || seen.has(k)) return false; seen.add(k); return true; };
   const writerNotes = (writer?.notProven ?? []).filter((s) => !passed.some((cmd) => plain(s).includes(cmd)));
   const decided = (writer?.decidedOnMyOwn ?? []).filter(Boolean);
+  const rules = reviewRulesSummary(task.reviewRules);
   return {
     findings: review?.findings ?? [],
     unchecked: [...(review?.notRun ?? []), ...(review?.notProven ?? []), ...writerNotes].filter(once),
     ...(decided.length ? { decided } : {}),
+    ...(rules.length ? { rules } : {}),
   };
 }
 

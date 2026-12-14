@@ -203,6 +203,13 @@ and the minor notes, with **Ask to fix** on what is left. Accepting it pushes to
 tries offers **Try again**, one more try in the same worktree with the findings you mark. The ▾ beside **Deep review**
 runs the review skills you use most, such as `/code-review`, on the PR. Codex is offered only where it is installed and on.
 
+**Approved repository review rules (`REVIEW_RULES_SOURCE`).** Optionally set `REVIEW_RULES_SOURCE` in `config.js` to load
+approved review rules from a local file (`"~/rules.md"` or `"/path/rules.json"`) or a GitHub repository
+(`"owner/repo:path/to/rules.json"` or `{ repo, path, ref }`) into Deep review and Second opinion. When unset or `null`,
+nothing is read. Only approved entries are kept (pending, rejected and draft entries are discarded), remote fetches are
+cached for 24 hours and fail open if offline, rule text is strictly fenced as read-only data under `Repository rules (data)`,
+and the applied rules are listed in the review result.
+
 ![A deep review of a PR with two reviewers, and its fix with one major left and marked to fix](screenshots/deep-review.png)
 
 ### Resolve conflicts, and see what each turn cost

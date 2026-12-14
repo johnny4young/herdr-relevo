@@ -3,6 +3,7 @@ import { ATOMIC_WRITE_SCRIPT } from "./atomic-write.js";
 import { DEFAULT_DEEP_REVIEW, checkDeepReview } from "./deep-setup.js";
 import { OWNER } from "./github.js";
 import { PROVIDERS, providerOf } from "./providers.js";
+import { validateReviewRulesSource } from "./review-rules.js";
 
 const WIDTH = 130;
 const SKILL_KEYS = ["review", "fix", "comments"];
@@ -83,6 +84,7 @@ const NOTES = {
   RUN_SANDBOX: "// true: a run's agents also keep Bash in the OS sandbox, where builds that need the network fail. Claude's auto mode still reviews each command.",
   MACHINE_LIMITS: "// Optional machine health limits for holding new runs: { startLoad, startMemory, startDisk } (null disables one).",
   REPO_RUNS: "// Optional per-repo Run hooks (trusted local config only): { \"repo\": { branchPattern, setupCommand, acceptCommand } }.",
+  REVIEW_RULES_SOURCE: "// Optional approved repository review rules (read-only data): local path, \"owner/repo:path\", or { repo, path, ref }.",
   GLANCE_ENABLED: "// true: export a compact <=15 KB snapshot to ~/.local/state/relevo/glance/snapshot.json for the opt-in Glance SSE daemon.",
 };
 
@@ -203,6 +205,8 @@ export function validate(c) {
   if (c.QUOTA_POLLING != null && !QUOTA_POLLING_MODES.includes(c.QUOTA_POLLING)) {
     fail("quotaPolling", `Quota polling: choose ${QUOTA_POLLING_MODES.join(" or ")}`);
   }
+  const rulesErr = validateReviewRulesSource(c.REVIEW_RULES_SOURCE);
+  if (rulesErr) fail("reviewRulesSource", `Review rules source: ${rulesErr}`);
   if (new Set(c.REPLIES ?? []).size !== (c.REPLIES ?? []).length) fail("replies", "Replies: each one once");
   const runnable = (c.OTHER_CLIS ?? []).filter((a) => PROVIDERS[a.provider]?.caps.runs);
   errors.push(...checkDeepReview(c.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW, [...accounts, ...(c.CODEX?.key ? [{ ...c.CODEX, provider: "codex" }] : []), ...runnable]));

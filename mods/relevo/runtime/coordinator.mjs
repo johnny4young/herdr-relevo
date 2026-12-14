@@ -15,6 +15,8 @@ import { finishedAgents } from '../lib/run-panel.js';
 import { classifyStopCause } from '../lib/revive.js';
 import { restackBranch } from './stack.mjs';
 import { proposePreference, updatePreference, deletePreference, preferencesFor, preferenceContext, proposeFromDecisions, decisionBatch, skillPrompt } from '../lib/workflow-preferences.js';
+import { formatReviewRulesBlock } from '../lib/review-rules.js';
+import { loadReviewRules } from './review-rules.mjs';
 import * as config from '../config.js';
 import { renderRole } from './roles.mjs';
 import { draftBody } from '../lib/workflow-navigation.js';
@@ -50,7 +52,7 @@ export async function changeOf(root, base, env) {
 
 const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs');
 
-export function createRuntime({ home, runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, acceptCommandImpl = null, wake = () => {} } = {}) {
+export function createRuntime({ home, runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, acceptCommandImpl = null, loadReviewRulesImpl = loadReviewRules, wake = () => {} } = {}) {
   const dir = privateDir(stateDir(home));
   const checkRuns = new Map();
   let memoryGuard = { active: false, lastAlertAt: 0 };
@@ -197,6 +199,15 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'ensure-guard') return { result: { guardBin: safeGuardDir(home) } };
     if (action === 'machine-health') return { result: await readHealth(true) };
+    if (action === 'load-review-rules') {
+      let repo = typeof payload.repo === 'string' && payload.repo.trim() ? payload.repo.trim() : null;
+      if (!repo && typeof payload.root === 'string' && path.isAbsolute(payload.root)) {
+        const remote = await run(['git', '-C', payload.root, ...QUIET, 'remote', 'get-url', 'origin'], { timeout: 5000, limit: 1024 }).catch(() => null);
+        if (remote?.code === 0) repo = githubRepo(remote.stdout.trim());
+      }
+      const source = payload.source !== undefined ? payload.source : (config.REVIEW_RULES_SOURCE ?? null);
+      return { result: await loadReviewRulesImpl({ source, repo, home, clock }) };
+    }
     if (action === 'restack-pr') {
       if (!path.isAbsolute(payload.repoDir ?? '') || !fs.existsSync(payload.repoDir)) throw Error('Choose an existing repository');
       return {
@@ -639,13 +650,16 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   // The words of each role live in roles/<role>.md; this only fills them in.
   function prompt(task, attempt, preferences, change = '') {
     const proof = { attemptId: attempt.id, token: attempt.token }, reviewer = attempt.role === 'reviewer';
+    const prefText = preferenceContext(preferences);
+    const rulesBlock = reviewer ? formatReviewRulesBlock(task.reviewRules) : '';
+    const combinedPreferences = [prefText, rulesBlock].filter(Boolean).join('\n\n');
     return renderRole(reviewer && task.pr ? 'pr-reviewer' : attempt.role, {
       ci: task.prChecks ?? '', pr: task.pr?.url ?? '',
       taskId: task.id, attemptId: attempt.id, title: task.title, criteria: task.criteria, root: actorRoot(task, attempt.role),
       feedback: task.feedback ?? '', change, base: (task.reviewBase ?? task.worktree?.baseCommit)?.slice(0, 12) ?? 'HEAD', maxMinutes: String(task.maxMinutes), mustFix: MUST_FIX,
       checks: task.checks.length ? `Configured checks: ${JSON.stringify(task.checks)}` : 'No automated check command was configured; report that limitation.',
       checkResults: JSON.stringify(task.checksResult.map((check) => ({ argv: check.argv, code: check.code, stdout: check.stdout?.slice(-2000), stderr: check.stderr?.slice(-2000) }))).slice(0, 16000),
-      preferences: preferenceContext(preferences),
+      preferences: combinedPreferences,
       statusFile: statusFile(attempt.id), statusExample: JSON.stringify({ ...proof, line: 'Fixing the two failing tests', done: 40, left: 15 }),
       reportFile: path.join(dir, 'reports', `${attempt.id}.json`),
       reportExample: JSON.stringify(reviewer

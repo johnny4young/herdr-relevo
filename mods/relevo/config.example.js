@@ -53,3 +53,8 @@ export const QUOTA_POLLING = "passive";
 
 // GitHub users or orgs whose repos' open PRs by others show in Reviews, asked or not; "@me" is you, [] only review requests.
 export const REVIEW_OWNERS = ["@me"];
+
+// Optional opt-in source of approved repository review rules for Deep review and Second opinion (strictly read-only data).
+// Unset or null disables it with zero disk or network reads. Accepts a local path ("~/rules.md" or "/path/rules.json"),
+// a GitHub shorthand ("owner/repo:path/to/rules.json"), or { repo: "owner/repo", path: "rules.md", ref: "main" }.
+// export const REVIEW_RULES_SOURCE = null;

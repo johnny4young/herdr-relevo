@@ -17,6 +17,7 @@ import { readGoals, writeGoal } from "./goals-store.js";
 import { openWorkflow } from "./workflow-window.js";
 import { noteUse } from "./run-usage.js";
 import { draftReview, findingsPrompt, reviewTitle } from "./lib/deep-review.js";
+import { loadConfiguredReviewRules } from "./review-rules.js";
 
 export const deepSetup = () => config.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW;
 
@@ -61,7 +62,7 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
   await writeGoal(goal, 0);
   const say = (words, trust = null) => setShared(RUN_LAUNCH, { goalId: goal.id, words, trust, at });
   try {
-    const ci = await ciOf(pr);
+    const [ci, reviewRules] = await Promise.all([ciOf(pr), loadConfiguredReviewRules({ repo: pr.repo, root: clone })]);
     let first = null;
     for (const [i, r] of reviewers.entries()) {
       const provider = providerFor(r.key), label = reviewerLabel(accountOf(r.key).label, r, provider.defaultModel(config));
@@ -74,7 +75,8 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
         ask: (trust) => say(trust ? `${label} asks whether to trust ${name} before it reviews.` : `Opening ${label} on #${pr.number}…`, trust) });
       const made = await command({ action: "create", start: true, task: { goalId: goal.id, title: `${label} · #${pr.number} ${pr.title}`.slice(0, 240), criteria: goal.criteria,
         root: tree.path, reviewer: { address: agent.address, label }, checks, maxRounds: 1, maxMinutes: 30, reviewOnly: true, reviewBase: tree.base,
-        pr: { url: pr.url, number: pr.number, headRef: pr.headRefName, clone, head: pr.headRefOid }, prChecks: ci, ...(first ? { checksFrom: first } : {}) } });
+        pr: { url: pr.url, number: pr.number, headRef: pr.headRefName, clone, head: pr.headRefOid }, prChecks: ci,
+        ...(reviewRules.length ? { reviewRules } : {}), ...(first ? { checksFrom: first } : {}) } });
       first ??= made?.taskId ?? null;
       if (r.note) notify({ title: "Deep review", body: r.note, level: "info", timeout: 5000 });
     }
