@@ -6,7 +6,7 @@ import { diffRows, lineKey } from "../lib/diff.js";
 import { ownerOf, contextFor } from "../lib/context.js";
 import { totals, weekStart, week, weekTable } from "../lib/ledger.js";
 import { keyMap, relevoKeys, formatShortcut } from "../lib/keys.js";
-import { agentPRs, cancelledRuns, ciOf, mapMine, mapReady, mapRequested, openPRs, unresolved, prChanges, mergedByHead } from "../lib/github.js";
+import { agentPRs, cancelledRuns, checksOf, ciOf, mapMine, mapReady, mapRequested, openPRs, unresolved, prChanges, mergedByHead } from "../lib/github.js";
 import { readPrompt, samePrompt, submitKeys, freeOption, moveKeys, lastMessage, reasonOf } from "../lib/prompt.js";
 import { terminalAccount, handoffPlan, resumePrompt, notePrompt } from "../lib/handoff.js";
 import { isAddressed, keepListed, addressedValue, staleAddressed } from "../lib/addressed.js";
@@ -228,8 +228,15 @@ test("ciOf: anything else that went wrong stays red", () => {
 });
 
 const runs = (state, list) => ({ commits: { nodes: [{ commit: { statusCheckRollup: {
-  state, contexts: { pageInfo: { hasNextPage: false }, nodes: list.map(([name, conclusion, startedAt]) => ({ name, status: conclusion ? "COMPLETED" : "QUEUED", conclusion, startedAt })) },
+  state, contexts: { pageInfo: { hasNextPage: false }, nodes: list.map(([name, conclusion, startedAt, checkSuite]) => ({
+    name, status: conclusion ? "COMPLETED" : "QUEUED", conclusion, startedAt, ...(checkSuite ? { checkSuite } : {}),
+  })) },
 } } }] } });
+
+const suite = (workflow, event = "pull_request", app = "github-actions") => ({
+  app: app ? { slug: app } : null,
+  workflowRun: workflow ? { event, workflow: { name: workflow } } : null,
+});
 
 test("ciOf: runs a rerun replaced don't count", () => {
   const replaced = [["lint", "CANCELLED", "2026-11-22T05:10:00Z"], ["lint", "CANCELLED", "2026-11-22T05:10:02Z"], ["lint", "SUCCESS", "2026-11-22T05:10:06Z"], ["unit", "SKIPPED", "2026-11-22T05:10:10Z"]];
@@ -237,6 +244,77 @@ test("ciOf: runs a rerun replaced don't count", () => {
   assert.equal(ciOf(runs("FAILURE", [["lint", "SUCCESS", "2026-11-22T05:10:00Z"], ["lint", "CANCELLED", "2026-11-22T05:10:06Z"]])), "CANCELLED");
   assert.equal(ciOf(runs("FAILURE", [["lint", "SUCCESS", "2026-11-22T05:10:00Z"], ["lint", "FAILURE", "2026-11-22T05:10:06Z"]])), "FAILURE");
   assert.equal(ciOf(runs("FAILURE", [["lint", "CANCELLED", "2026-11-22T05:10:00Z"], ["unit", "FAILURE", "2026-11-22T05:10:06Z"], ["unit", "SUCCESS", "2026-11-22T05:10:01Z"]])), "FAILURE");
+  // Same workflow and event rerun: older failure/cancel is superseded by the newer pass.
+  const sameSuiteRerun = runs("FAILURE", [
+    ["build", "FAILURE", "2026-11-22T05:10:00Z", suite("CI", "pull_request")],
+    ["build", "SUCCESS", "2026-11-22T05:10:06Z", suite("CI", "pull_request")],
+  ]);
+  assert.equal(ciOf(sameSuiteRerun), "SUCCESS");
+  assert.deepEqual(checksOf(sameSuiteRerun), [{ name: "build", state: "ok" }]);
+});
+
+test("ciOf and checksOf: same job name across different workflows or events does not hide a failure", () => {
+  const diffWorkflow = runs("FAILURE", [
+    ["build", "FAILURE", "2026-11-22T05:10:00Z", suite("CI", "pull_request")],
+    ["build", "SUCCESS", "2026-11-22T05:10:06Z", suite("Deploy", "pull_request")],
+  ]);
+  assert.equal(ciOf(diffWorkflow), "FAILURE");
+  assert.deepEqual(checksOf(diffWorkflow), [{ name: "build", state: "bad" }, { name: "build", state: "ok" }]);
+
+  const diffEvent = runs("FAILURE", [
+    ["build", "FAILURE", "2026-11-22T05:10:00Z", suite("CI", "push")],
+    ["build", "SUCCESS", "2026-11-22T05:10:06Z", suite("CI", "pull_request")],
+  ]);
+  assert.equal(ciOf(diffEvent), "FAILURE");
+  assert.deepEqual(checksOf(diffEvent), [{ name: "build", state: "bad" }, { name: "build", state: "ok" }]);
+
+  // Even when another job was rerun (shrinking latest.length), another workflow's failing build stays red.
+  const mixedRerun = runs("FAILURE", [
+    ["lint", "CANCELLED", "2026-11-22T05:10:00Z", suite("CI", "pull_request")],
+    ["lint", "SUCCESS", "2026-11-22T05:10:05Z", suite("CI", "pull_request")],
+    ["build", "FAILURE", "2026-11-22T05:10:01Z", suite("CI", "pull_request")],
+    ["build", "SUCCESS", "2026-11-22T05:10:06Z", suite("Release", "pull_request")],
+  ]);
+  assert.equal(ciOf(mixedRerun), "FAILURE");
+  assert.deepEqual(checksOf(mixedRerun), [
+    { name: "lint", state: "ok" }, { name: "build", state: "bad" }, { name: "build", state: "ok" },
+  ]);
+});
+
+test("ciOf and checksOf: non-Actions apps isolate by app slug, legacy nodes fall back to name, and StatusContext never collides", () => {
+  const sameAppRerun = runs("FAILURE", [
+    ["build", "FAILURE", "2026-11-22T05:10:00Z", suite(null, null, "vercel")],
+    ["build", "SUCCESS", "2026-11-22T05:10:06Z", suite(null, null, "vercel")],
+  ]);
+  assert.equal(ciOf(sameAppRerun), "SUCCESS");
+  assert.deepEqual(checksOf(sameAppRerun), [{ name: "build", state: "ok" }]);
+
+  const diffApps = runs("FAILURE", [
+    ["build", "FAILURE", "2026-11-22T05:10:00Z", suite(null, null, "vercel")],
+    ["build", "SUCCESS", "2026-11-22T05:10:06Z", suite(null, null, "netlify")],
+  ]);
+  assert.equal(ciOf(diffApps), "FAILURE");
+  assert.deepEqual(checksOf(diffApps), [{ name: "build", state: "bad" }, { name: "build", state: "ok" }]);
+
+  const nullSuiteFallback = runs("FAILURE", [
+    ["build", "FAILURE", "2026-11-22T05:10:00Z", suite(null, null, null)],
+    ["build", "SUCCESS", "2026-11-22T05:10:06Z", suite(null, null, null)],
+  ]);
+  assert.equal(ciOf(nullSuiteFallback), "SUCCESS");
+
+  const statusAndCheckRun = { commits: { nodes: [{ commit: { statusCheckRollup: {
+    state: "FAILURE",
+    contexts: {
+      pageInfo: { hasNextPage: false },
+      nodes: [
+        { context: "build", state: "FAILURE" },
+        { name: "build", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-11-22T05:10:00Z", checkSuite: suite("CI", "pull_request") },
+        { name: "build", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-11-22T05:10:06Z", checkSuite: suite("CI", "pull_request") },
+      ],
+    },
+  } } }] } };
+  assert.equal(ciOf(statusAndCheckRun), "FAILURE");
+  assert.deepEqual(checksOf(statusAndCheckRun), [{ name: "build", state: "bad" }, { name: "build", state: "ok" }]);
 });
 
 test("mapMine: cancelled CI says so, without red or a fix button", () => {
