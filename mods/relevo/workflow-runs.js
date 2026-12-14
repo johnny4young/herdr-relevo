@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, terminals, exec, appHome, notify, run, panes, shared, setShared, spaces } from "herdr";
+import { agents, terminals, exec, appHome, home as userHome, notify, run, panes, shared, setShared, spaces } from "herdr";
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, openUrl } from "./ui.js";
 import * as config from "./config.js";
@@ -60,10 +60,14 @@ const LAUNCH_TIMEOUT = 180000;
 // Codex asks to update before it starts; Esc is its own "skip" and changes nothing.
 export const codexUpdatePrompt = (screen) => /Update available · \S+ → \S+/.test(screen) && /esc skip/.test(screen);
 
-// Agents write only their checkout and the reports folder, each by its own CLI's flags (lib/providers.js).
+// Agents write only their checkout and the reports folder, each by its own CLI's flags (lib/providers.js). `root` is
+// that checkout; a reviewer needs it.
 // RUN_SANDBOX = true also keeps Bash in the OS sandbox, where builds that need the network or a cache outside the
 // checkout (SwiftPM, a first npm install) fail.
-export const runAgentArgs = (key, role, home) => providerFor(key).runArgs({ role, home, sandboxed: config.RUN_SANDBOX === true, config });
+export const runAgentArgs = (key, role, home, root = null) => {
+  if (role === "reviewer" && !root) throw Error("A reviewer needs its checkout");
+  return providerFor(key).runArgs({ role, home, root, userHome: userHome(), sandboxed: config.RUN_SANDBOX === true, config });
+};
 
 export class WorkflowRuns extends WorkflowDraftView {
   loadQuotas(cx) {

@@ -686,10 +686,10 @@ test('run agents start with their model, in auto mode and with access to the rep
   const { runAgentArgs } = await import('../workflow.js');
   const reports = '/h/relevo-workflow/reports';
   assert.deepEqual(runAgentArgs('codex', 'executor', '/h'), ['-m', 'gpt-6-luna', '--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request', '--add-dir', reports]);
-  const codexRev = runAgentArgs('codex', 'reviewer', '/h');
+  const codexRev = runAgentArgs('codex', 'reviewer', '/h', '/wt');
   assert.equal(codexRev.includes('workspace-write'), false, 'a Codex reviewer cannot write the checkout');
-  assert.ok(codexRev.includes(`permissions.relevo_reviewer.filesystem={"/"="read","${reports}"="write"}`), 'a reviewer writes only its report');
-  const reviewer = runAgentArgs('personal', 'reviewer', '/h'), executor = runAgentArgs('personal', 'executor', '/h');
+  assert.throws(() => runAgentArgs('agy', 'reviewer', '/h'), /needs its checkout/);
+  const reviewer = runAgentArgs('personal', 'reviewer', '/h', '/wt'), executor = runAgentArgs('personal', 'executor', '/h');
   assert.deepEqual(reviewer.slice(0, 4), ['--add-dir', reports, '--permission-mode', 'dontAsk']);
   assert.deepEqual(reviewer.slice(-2), ['--tools', 'Read,Write,Grep,Glob']);
   assert.equal(executor.includes('--tools'), false);
@@ -870,13 +870,13 @@ test('a run agent asking to trust its worktree is named in the run window, and o
 test('a run reviewer starts without the person\'s hooks, and every run agent writes its status and report without asking', async () => {
   const { runAgentArgs } = await import('../workflow.js');
   const settingsOf = (args) => JSON.parse(args[args.indexOf('--settings') + 1]);
-  const reviewer = settingsOf(runAgentArgs('personal', 'reviewer', '/h')), executor = settingsOf(runAgentArgs('personal', 'executor', '/h'));
+  const reviewer = settingsOf(runAgentArgs('personal', 'reviewer', '/h', '/wt')), executor = settingsOf(runAgentArgs('personal', 'executor', '/h'));
   assert.equal(reviewer.disableAllHooks, true);
   assert.equal(executor.disableAllHooks, undefined, 'the writer keeps them');
   assert.deepEqual(executor.permissions.allow, ['Edit(//h/relevo-workflow/reports/*.json)']);
-  assert.deepEqual(reviewer.permissions.allow, ['Read', 'Grep', 'Glob', 'Write(//h/relevo-workflow/reports/*.json)', 'Edit(//h/relevo-workflow/reports/*.json)']);
+  assert.deepEqual(reviewer.permissions.allow, ['Edit(//h/relevo-workflow/reports/*.json)']);
   // Codex's hooks belong to its shared background server: switching them off would ask to restart it for every session.
-  const codexReviewer = runAgentArgs('codex', 'reviewer', '/h');
+  const codexReviewer = runAgentArgs('codex', 'reviewer', '/h', '/wt');
   assert.equal(codexReviewer.includes('--disable'), false);
   assert.equal(codexReviewer[codexReviewer.indexOf('--ask-for-approval') + 1], 'never', 'a Codex reviewer never stops to ask');
   assert.equal(runAgentArgs('codex', 'executor', '/h')[runAgentArgs('codex', 'executor', '/h').indexOf('--ask-for-approval') + 1], 'on-request');

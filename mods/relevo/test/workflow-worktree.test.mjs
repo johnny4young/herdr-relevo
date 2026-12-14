@@ -277,6 +277,27 @@ test('prepareSnapshotReview detaches at HEAD on a clean repo and rejects an unbo
   await assert.rejects(prepareSnapshotReview({ root: unborn, home }), /no commits yet/);
 });
 
+test('a review worktree never runs the hooks its commit carries', async (t) => {
+  const { prepareReview } = await import('../runtime/worktree.mjs');
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-hooks-'))), root = path.join(base, 'app'), home = path.join(base, 'home'), ran = path.join(base, 'ran');
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(root, '.husky'), { recursive: true });
+  const git = (...args) => execFileSync('git', ['-C', root, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...args], { encoding: 'utf8' }).trim();
+  git('init', '-q', '-b', 'main');
+  fs.writeFileSync(path.join(root, '.husky/post-checkout'), `#!/bin/sh\necho ran >> '${ran}'\n`, { mode: 0o755 });
+  git('add', '.'); git('commit', '-qm', 'one'); git('config', 'core.hooksPath', '.husky'); git('remote', 'add', 'origin', root);
+  const head = git('rev-parse', 'HEAD');
+  git('update-ref', 'refs/pull/3/head', head);
+
+  const snap = await prepareSnapshotReview({ root, home });
+  assert.equal(fs.existsSync(ran), false, 'opening a second opinion');
+  fs.writeFileSync(path.join(root, 'a.txt'), 'more\n');
+  await refreshSnapshotReview({ source: root, path: snap.path });
+  assert.equal(fs.existsSync(ran), false, 'refreshing it');
+  await prepareReview({ root, pr: { number: 3, head, base: 'main' }, who: 'first', home });
+  assert.equal(fs.existsSync(ran), false, "a pull request's head");
+});
+
 test('refreshSnapshotReview preserves original reviewBase when the writer commits between rounds', async (t) => {
   const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const origHead = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
