@@ -16,7 +16,7 @@ import { runtimeCommand } from "./runtime-cli.js";
 import { reviewPR } from "./review.js";
 import { scanWorktrees } from "./worktrees.js";
 import { ago } from "./lib/time.js";
-import { MINE_PAGES, OWNER, othersQuery, joinPRs, mineQuery, cancelledRuns, checksCut, checksOf, ciOf, seconds, mapDrafts, mapMine, mapAnswered, mapReady, mapRequested, openPRs, prChanges } from "./lib/github.js";
+import { MINE_PAGES, OWNER, othersQuery, joinPRs, mineQuery, parseGraphqlResponse, cancelledRuns, checksCut, checksOf, ciOf, seconds, mapDrafts, mapMine, mapAnswered, mapReady, mapRequested, openPRs, prChanges } from "./lib/github.js";
 import { mergeFlag, prMoves } from "./lib/land.js";
 import { keepListed } from "./lib/addressed.js";
 import { DESKTOP } from "./desktop.js";
@@ -95,13 +95,11 @@ export class PrViews {
     let last = "gh failed";
     for (let i = 0; i < 2; i++) {
       const r = await exec("gh", ["api", "graphql", "-f", `query=${query}`]);
+      const parsed = parseGraphqlResponse(r.stdout, r.code);
+      if (parsed) return parsed;
       if (r.code === 0) {
-        try {
-          return { data: JSON.parse(r.stdout).data };
-        } catch {
-          last = "GitHub's answer was cut short";
-          continue;
-        }
+        last = "GitHub's answer was cut short";
+        continue;
       }
       last = (r.stderr?.trim() || last).split("\n")[0];
     }
