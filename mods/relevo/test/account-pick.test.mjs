@@ -1,14 +1,19 @@
-// Which account a PR skill starts on: the repo's, unless it is nearly out of quota.
+// Which account a PR skill starts on: the repo's, unless it is nearly out of quota or paused.
 import "./fake/register.mjs";
-import { test } from "node:test";
+import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { fake, resetFake } from "./fake/herdr.mjs";
+import { QUOTA_STRATEGIES, bestAlternate, expiringReason, quotaStrategy, rankAlternates } from "../lib/quota-routing.js";
 
-const { pickAccount, NEAR_FULL } = await import("../accounts.js");
+const { pickAccount, withRoom, NEAR_FULL, ROUTING_PAUSED, isRoutingPaused, toggleRoutingPause } = await import("../accounts.js");
+const { quotaAlerts } = await import("../alerts.js");
 const { accountFor } = await import("../context.js");
 const { FALLBACK } = await import("../config.js");
 
 const repo = "someone/app", own = accountFor(repo), other = FALLBACK.find((k) => k !== own);
 const q = (h5, d7 = 0) => ({ h5: { pct: h5 }, d7: { pct: d7, resets: Date.now() / 1000 + 86400 } });
+
+beforeEach(resetFake);
 
 test("the repo's own account until it is nearly full", () => {
   assert.deepEqual(pickAccount(repo, { [own]: q(NEAR_FULL - 1) }), { key: own, note: null });
@@ -24,4 +29,107 @@ test("at 98% it moves to the account with the most left, and says why", () => {
 
 test("with every other account nearly full too, it stays", () => {
   assert.equal(pickAccount(repo, { [own]: q(98), [other]: q(93) }).key, own);
+});
+
+test("quotaStrategy defaults to least-used when unset or invalid", () => {
+  assert.deepEqual(QUOTA_STRATEGIES, ["least-used", "expiring-first"]);
+  assert.equal(quotaStrategy(undefined), "least-used");
+  assert.equal(quotaStrategy({}), "least-used");
+  assert.equal(quotaStrategy({ QUOTA_STRATEGY: "invalid" }), "least-used");
+  assert.equal(quotaStrategy({ QUOTA_STRATEGY: "least-used" }), "least-used");
+  assert.equal(quotaStrategy({ QUOTA_STRATEGY: "expiring-first" }), "expiring-first");
+});
+
+test("expiring-first prefers an account whose weekly quota resets soon over a lower-used one resetting in days", () => {
+  const now = 1_700_000_000;
+  const quotas = {
+    full: { h5: { pct: 100 }, d7: { pct: 80, resets: now + 2 * 86400 } },
+    a: { h5: { pct: 20 }, d7: { pct: 60, resets: now + 3 * 3600 } },
+    b: { h5: { pct: 10 }, d7: { pct: 30, resets: now + 6 * 86400 } },
+  };
+  assert.deepEqual(bestAlternate("full", ["a", "b"], quotas, { now }), { key: "b", room: 70 });
+  assert.deepEqual(bestAlternate("full", ["a", "b"], quotas, { strategy: "least-used", now }), { key: "b", room: 70 });
+  assert.deepEqual(bestAlternate("full", ["a", "b"], quotas, { strategy: "expiring-first", now }), {
+    key: "a", room: 40, reason: "resets in 3h",
+  });
+});
+
+test("expiringReason formats hours and minutes and stays null when not expiring soon or nearly full", () => {
+  const now = 1_700_000_000;
+  assert.equal(expiringReason({ d7: { pct: 60, resets: now + 3 * 3600 } }, now), "resets in 3h");
+  assert.equal(expiringReason({ d7: { pct: 50, resets: now + 45 * 60 } }, now), "resets in 45m");
+  assert.equal(expiringReason({ d7: { pct: 50, resets: now + 59.8 * 60 } }, now), "resets in 1h");
+  assert.equal(expiringReason({ d7: { pct: 30, resets: now + 6 * 86400 } }, now), null);
+  assert.equal(expiringReason({ d7: { pct: 95, resets: now + 2 * 3600 } }, now), null);
+  assert.equal(expiringReason({ d7: { pct: 40, resets: now - 60 } }, now), null);
+  assert.equal(expiringReason({ h5: { pct: 20 } }, now), null);
+  assert.equal(expiringReason(null, now), null);
+});
+
+test("expiring-first handles ties, missing or expired resets, risky accounts, and unknown quota", () => {
+  const now = 1_700_000_000;
+  // Equal urgency score (40/4 === 80/8 === 10): breaks ties by lowest usage.
+  const tied = {
+    a: { h5: { pct: 10 }, d7: { pct: 60, resets: now + 4 * 3600 } },
+    b: { h5: { pct: 10 }, d7: { pct: 20, resets: now + 8 * 3600 } },
+  };
+  assert.equal(bestAlternate("x", ["a", "b"], tied, { strategy: "expiring-first", now }).key, "b");
+
+  // Accounts without reset info or with expired resets fall back to lowest usage, ahead of unknown quota.
+  const fallback = {
+    expired: { h5: { pct: 50 }, d7: { pct: 50, resets: now - 120 } },
+    noReset: { h5: { pct: 25 } },
+    unknown: null,
+  };
+  assert.deepEqual(
+    rankAlternates("x", ["unknown", "expired", "noReset"], fallback, { strategy: "expiring-first", now }).map((r) => r.key),
+    ["noReset", "expired", "unknown"],
+  );
+
+  // Risky/full accounts are skipped even if they reset soon.
+  const risky = {
+    nearFull: { h5: { pct: 10 }, d7: { pct: 92, resets: now + 3600 } },
+    ok: { h5: { pct: 30 }, d7: { pct: 40, resets: now + 5 * 86400 } },
+  };
+  assert.equal(bestAlternate("x", ["nearFull", "ok"], risky, { strategy: "expiring-first", now }).key, "ok");
+});
+
+test("temporarily disabled accounts are excluded from bestAlternate, withRoom and quotaAlerts", () => {
+  const now = 1_700_000_000;
+  const quotas = {
+    a: { h5: { pct: 10 }, d7: { pct: 10, resets: now + 3 * 3600 } },
+    b: { h5: { pct: 40 }, d7: { pct: 40, resets: now + 5 * 86400 } },
+  };
+  assert.equal(bestAlternate("x", ["a", "b"], quotas, { disabled: new Set(["a"]), now }).key, "b");
+  assert.equal(bestAlternate("x", ["a", "b"], quotas, { disabled: ["a"], now }).key, "b");
+  assert.equal(bestAlternate("x", ["a", "b"], quotas, { disabled: { a: true, b: false }, now }).key, "b");
+  assert.equal(bestAlternate("x", ["a", "b"], quotas, { disabled: ["a", "b"], now }), null);
+
+  // Pausing via shared state routes away from the paused account without editing config.js.
+  assert.equal(isRoutingPaused(own), false);
+  assert.equal(toggleRoutingPause(own), true);
+  assert.deepEqual(fake.stored[ROUTING_PAUSED], [own]);
+  assert.equal(isRoutingPaused(own), true);
+
+  const liveNow = Date.now() / 1000;
+  const liveQuotas = {
+    [own]: { h5: { pct: 15 }, d7: { pct: 15, resets: liveNow + 5 * 86400 } },
+    [other]: { h5: { pct: 20 }, d7: { pct: 60, resets: liveNow + 3 * 3600 } },
+  };
+  const routed = withRoom(own, liveQuotas, { strategy: "expiring-first", now: liveNow });
+  assert.equal(routed.key, other);
+  assert.match(routed.note, /routing paused — using .* \(resets in 3h\)/);
+
+  // Pausing the fallback keeps the primary when it is full and no unpaused alternate exists.
+  toggleRoutingPause(own);
+  toggleRoutingPause(other);
+  assert.equal(withRoom(own, { [own]: q(98), [other]: q(10) }).key, own);
+
+  // quotaAlerts respects strategy and disabled accounts.
+  fake.stored["relevo.alerted"] = {};
+  quotaAlerts(
+    { [own]: { h5: { pct: 96, resets: liveNow + 3600 } }, [other]: { h5: { pct: 20 }, d7: { pct: 60, resets: liveNow + 3 * 3600 } } },
+    { strategy: "expiring-first", disabled: [], now: liveNow },
+  );
+  assert.match(fake.notices.at(-1).body, /40% room · resets in 3h/);
 });

@@ -3,9 +3,49 @@ import { fullIn, windowLabel } from "./time.js";
 
 export const NEAR_FULL = 90;
 export const TIGHT_MINUTES = 15;
+export const QUOTA_STRATEGIES = ["least-used", "expiring-first"];
+export const ROUTING_PAUSED = "relevo.quota.paused";
+
+const EXPIRING_REASON_HOURS = 24;
+const EXPIRING_MIN_FREE = 10;
+const FALLBACK_HORIZON_HOURS = 7 * 24;
 
 export const usedOf = (q) => Math.max(q?.h5?.pct ?? 0, q?.d7?.pct ?? 0);
 export const tightWindow = (q) => ((q?.h5?.pct ?? 0) >= (q?.d7?.pct ?? 0) ? "5h" : windowLabel(q?.d7, "7d"));
+export const quotaStrategy = (cfg) => (QUOTA_STRATEGIES.includes(cfg?.QUOTA_STRATEGY) ? cfg.QUOTA_STRATEGY : "least-used");
+
+export function normalizePaused(raw) {
+  if (!raw) return new Set();
+  if (raw instanceof Set) return new Set([...raw].filter((k) => typeof k === "string" && k));
+  if (Array.isArray(raw)) return new Set(raw.filter((k) => typeof k === "string" && k));
+  if (typeof raw === "object") {
+    return new Set(Object.entries(raw).filter(([k, v]) => Boolean(k && v)).map(([k]) => k));
+  }
+  return new Set();
+}
+
+export function togglePaused(raw, key) {
+  const next = normalizePaused(raw);
+  if (typeof key === "string" && key) {
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+  }
+  return [...next].sort();
+}
+
+// Short reset hint when an account's weekly window has room that would expire soon.
+export function expiringReason(q, now = Date.now() / 1000) {
+  const d7 = q?.d7;
+  if (!d7 || !Number.isFinite(d7.resets) || d7.resets <= now) return null;
+  const secs = d7.resets - now;
+  const free = Math.max(0, 100 - (d7.pct ?? 0));
+  if (secs / 3600 > EXPIRING_REASON_HOURS || free <= EXPIRING_MIN_FREE) return null;
+  if (secs < 3600) {
+    const mins = Math.max(1, Math.round(secs / 60));
+    return mins >= 60 ? "resets in 1h" : `resets in ${mins}m`;
+  }
+  return `resets in ${Math.round(secs / 3600)}h`;
+}
 
 // Returns null while an account has comfortable room, else why starting new work there is risky.
 export function quotaRisk(q, { nearFull = NEAR_FULL, tightMinutes = TIGHT_MINUTES, now = Date.now() / 1000 } = {}) {
@@ -22,13 +62,47 @@ export function quotaRisk(q, { nearFull = NEAR_FULL, tightMinutes = TIGHT_MINUTE
   return null;
 }
 
+function expiringScore(q, now) {
+  if (!q) return -1;
+  const d7 = q.d7;
+  if (d7 && Number.isFinite(d7.resets) && d7.resets > now) {
+    const hoursLeft = Math.max((d7.resets - now) / 3600, 1 / 60);
+    const free = Math.max(0, 100 - (d7.pct ?? 0));
+    return free / hoursLeft;
+  }
+  return Math.max(0, 100 - usedOf(q)) / FALLBACK_HORIZON_HOURS;
+}
+
+// Eligible alternates with comfortable room, ordered by strategy (known before unknown).
+export function rankAlternates(key, candidates, quotas, opts = {}) {
+  const { strategy = "least-used", now = Date.now() / 1000, disabled = null, ...riskOpts } = opts;
+  const mode = QUOTA_STRATEGIES.includes(strategy) ? strategy : "least-used";
+  const excluded = normalizePaused(disabled);
+  const items = [...new Set(candidates)]
+    .filter((k) => k && k !== key && !excluded.has(k) && !quotaRisk(quotas?.[k], { ...riskOpts, now }))
+    .map((k, i) => {
+      const q = quotas?.[k];
+      return {
+        k, i, q,
+        rank: q ? usedOf(q) : 100,
+        score: mode === "expiring-first" ? expiringScore(q, now) : 0,
+      };
+    });
+  items.sort((a, b) => {
+    if (mode === "expiring-first" && Math.abs(b.score - a.score) > 1e-9) return b.score - a.score;
+    return a.rank - b.rank || a.i - b.i;
+  });
+  return items.map(({ k, q }) => {
+    const reason = mode === "expiring-first" ? expiringReason(q, now) : null;
+    return {
+      key: k,
+      room: q ? Math.max(0, Math.round(100 - usedOf(q))) : null,
+      ...(reason ? { reason } : {}),
+    };
+  });
+}
+
 // Best alternate account with comfortable room, preferring known lowest usage over unknown.
 export function bestAlternate(key, candidates, quotas, opts = {}) {
-  const pick = [...new Set(candidates)]
-    .filter((k) => k && k !== key && !quotaRisk(quotas?.[k], opts))
-    .map((k, i) => ({ k, i, rank: quotas?.[k] ? usedOf(quotas[k]) : 100 }))
-    .sort((a, b) => a.rank - b.rank || a.i - b.i)[0];
-  if (!pick) return null;
-  const q = quotas?.[pick.k];
-  return { key: pick.k, room: q ? Math.max(0, Math.round(100 - usedOf(q))) : null };
+  return rankAlternates(key, candidates, quotas, opts)[0] ?? null;
 }

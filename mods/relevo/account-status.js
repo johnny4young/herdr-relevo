@@ -2,7 +2,8 @@ import { div } from 'gpui-kit';
 import { h_flex, v_flex } from 'gpui-base';
 import { closeOverlay, focused, openOverlay, panes, props, theme } from 'herdr';
 import { Sidebar } from './sidebar.js';
-import { ACCOUNTS, CODEX, agentAccounts, chip, quotaError } from './accounts.js';
+import { ACCOUNTS, CODEX, agentAccounts, chip, isRoutingPaused, quotaError, toggleRoutingPause } from './accounts.js';
+import { providerOf } from './lib/providers.js';
 import { accountFor } from './context.js';
 import { openSettings } from './settings.js';
 import { openUsage } from './usage.js';
@@ -197,12 +198,19 @@ export class AccountStatus extends Sidebar {
   section(t, account, index, current) {
     const quota = this.quota?.[account.key], s = this.summary(account);
     const note = accountNote(quota, { focused: account.key === current.key, summary: s }), action = this.action(account, s);
+    const canPause = providerOf(account).caps.accounts, paused = canPause && isRoutingPaused(account.key);
     return v_flex().id(`account-status-card-${account.key}`).w_full().px(8).py(6).gap(3).rounded(6).when(s.warn, (el) => el.bg(meTint(t)))
       .child(h_flex().h(26).items_center().gap(7)
         .child(chip(div, account, 16))
         .child(div().flex_none().max_w(120).truncate().font_medium().text_size(13).child(account.label))
         .child(div().id(`acct-note-${account.key}`).flex_1().min_w(0).truncate().text_size(11)
           .text_color(note?.kind === 'full-soon' ? t.blocked : note?.kind === 'stale' ? t.dim : t.muted).child(note?.text ?? ''))
+        .when(canPause, (el) => el.child(button(t, `acct-pause-${account.key}`, paused ? 'Paused' : 'Pause',
+          (cx) => { toggleRoutingPause(account.key); cx.notify(); }, {
+            size: 'sm', kind: paused ? 'outline' : 'ghost',
+            tip: paused ? `${account.label} is excluded from automatic quota routing. Click to resume.` : `Temporarily exclude ${account.label} from automatic quota routing`,
+            accessibleLabel: paused ? `Resume automatic routing for ${account.label}` : `Pause automatic routing for ${account.label}`,
+          }).when(paused, (b) => b.bg(t.selected))))
         .child(button(t, `acct-action-${account.key}`, [index < 9 ? keycap(t, String(index + 1)) : null, action.label].filter(Boolean),
           (cx) => action.run(cx), { size: 'sm', tip: action.tip })))
       .when(!s.known, (el) => el.child(div().id(`account-status-${account.key}-unknown`).h(18).text_size(13).text_color(t.dim)
