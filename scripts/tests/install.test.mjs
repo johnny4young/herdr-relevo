@@ -248,7 +248,11 @@ test("this checkout installs whole into a new folder, passes its doctor and unin
   assert.deepEqual(fs.readdirSync(root), []);
   assert.equal(run("install").status, 0);
   assert.ok(has("mods/relevo/runtime/roles/reviewer.md") && has("mods/relevo/hooks/relevo-labels.sh") && has("layouts/relevo.json"));
+  assert.ok(has("mods/relevo-agents/lib/agents.js") && has("mods/relevo-spaces/lib/git.js") && has("mods/relevo-tabs/lib/tabs.js"));
   assert.equal(has("mods/relevo/test"), false);
+  assert.equal(has("mods/relevo-agents/test"), false);
+  assert.equal(has("mods/relevo-spaces/test"), false);
+  assert.equal(has("mods/relevo-tabs/test"), false);
   const check = run("doctor", "--files-only");
   assert.equal(check.status, 0, check.stdout);
   assert.equal(run("uninstall").status, 0);

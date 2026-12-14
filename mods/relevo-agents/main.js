@@ -5,93 +5,34 @@ import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, exec, terminals, panes, focused, home, machines, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { folderColor, machineLook } from "./folder-colors.js";
+import {
+  CI, DESKTOP_STATUS, RANK, SECTION, SETTLED, SORTS,
+  agentTree, duration, findNode, firstLine, folderNoteFor, folderOfSpace,
+  groupAgents, isSettledAgent, kTokens, kidStatus, leadPanes, modelName,
+  mostUrgentTurn, nextHeld, partitionAgents, plainTurn, rankFor,
+  repoAccountFor, rowLabelsAndDetails, sortByPriority, sortOption,
+  topKidStatus, turnOf,
+} from "./lib/agents.js";
 
-function find(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-  return null;
-}
+export { folderOfSpace, leadPanes };
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
-const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+const narrow = () => (findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
 // To the rail (on macOS wide enough for the traffic lights), or back to the width it had.
 function toggleSidebar() {
-  const width = find(layout(), "sidebar")?.size?.px;
+  const width = findNode(layout(), "sidebar")?.size?.px;
   if (!narrow()) setShared("sidebar.width", width);
   // Mods edited before the rail went by width still read the flag.
   setShared("sidebar.collapsed", !narrow());
   run("layout.resize", { id: "sidebar", px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
 }
 
-const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
-
-export function leadPanes(all) {
-  const leads = new Map();
-  for (const p of all) {
-    if (!p.terminal) continue;
-    const current = leads.get(p.tab);
-    // First agent, else first focused terminal, else first terminal in the tab.
-    if (!current || (!current.program?.agent && (p.program?.agent || (!current.focused && p.focused)))) leads.set(p.tab, p);
-  }
-  return leads;
-}
-
-function title(tab, l) {
-  const prog = l?.program?.name;
-  const live = clean(l?.title);
-  const telling = live && live !== prog && !/^[~/]|^[A-Za-z]:\\/.test(live) && !live.includes("@") && live.toLowerCase() !== l?.program?.key;
-  return (tab.name === prog || !tab.named) && telling ? live : tab.name;
-}
 // Where an agent runs, when its space's name doesn't already say it.
 export function folderNote(cwd, space) {
-  const inHome = cwd === home() || cwd?.startsWith(`${home()}/`);
-  const parts = (inHome ? cwd.slice(home().length) : cwd ?? "").split("/").filter(Boolean);
-  if (!parts.length) return inHome ? "~" : null;
-  return parts.at(-1) === space ? null : parts.slice(-2).join("/");
+  return folderNoteFor(cwd, space, home());
 }
 
-// The sidebar's folders, by the Spaces list's rules and colours: a dragged space stays
-// where it was put, else the first folder whose rules take where it works.
-
-const rules = new Map();
-function rule(pattern) {
-  if (!rules.has(pattern)) rules.set(pattern, compileRule(pattern));
-  return rules.get(pattern);
-}
-
-function compileRule(pattern) {
-  const p = pattern.trim().replace(/\/+$/, "");
-  if (!p) return null;
-  const body = p.replace(/^~/, "\u0000").split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")
-    .replace("\u0000", "(?:/(?:home|Users)/[^/]+|/root)");
-  return new RegExp(`${/^[/~]/.test(p) ? "^" : "(?:^|/)"}${body}(?:/|$)`);
-}
-
-export function folderOfSpace(s, all, ps) {
-  const data = all?.[s?.machine ?? ""];
-  if (!s || !data) return null;
-  const id = data.of?.[s.machine ? s.id.slice(s.machine.length + 1) : s.id];
-  if (id !== undefined) return data.list.find((f) => f.id === id) ?? null;
-  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
-  const path = ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
-  if (!path) return null;
-  return data.list.find((f) => (f.match ?? "").split(",").some((p) => rule(p)?.test(path))) ?? null;
-}
-
-const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
-// The Inbox's "addressed" mark: `<ms>:<turn>`, cleared when the agent works or asks again.
-const SETTLED = "relevo.addressed";
-const DESKTOP_STATUS = { working: "working", blocked: "blocked", review: "done" };
-// claude-opus-5-5 -> Opus 5.5, as the Relevo mod's Tokens shows it.
-function modelName(id) {
-  const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{6,})?$/.exec(id ?? "");
-  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}` : id ?? "";
-}
-const kTokens = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 const WINDOW = 200000, LONG_WINDOW = 1000000, BAND = 28;
 
 // Model and context from the agent's transcript (the Relevo mod reads it); while it rests, how long its
@@ -110,31 +51,12 @@ function contextTag(t, a, c, now) {
     .when(Boolean(cache), (el) => el.child(cache));
 }
 const desktopLink = (id) => `claude://code/continue?session=${encodeURIComponent(id)}`;
-// A sub-agent without a pane isn't in agents(): its raw word, error counting as
-// blocked. It's never done: it reports to its parent, and the parent's done is the news.
-const kidStatus = (k, listed) => {
-  const s = listed.get(k.address) ?? k.status;
-  return s === "error" ? "blocked" : s === "done" ? "idle" : s;
-};
-const SORTS = [
-  { id: "priority", label: "Priority", icon: "clock" },
-  { id: "grouped", label: "Grouped by space", icon: "layers" },
-];
-const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
-// Herdr's own states, one section each; done means a result not seen yet.
-const SECTION = {
-  4: { id: "sec-me", label: "Needs me", status: "blocked" }, 3: { id: "sec-done", label: "Done", status: "done" },
-  2: { id: "sec-flight", label: "Working", status: "working" }, 1: { id: "sec-idle", label: "Idle", status: null },
-};
+const sortOf = () => sortOption(shared("agents.sort"));
 // Past this share of its window an agent's context band turns yellow.
 const CTX_WARN = 80;
 // Where a row's words start, past its glyph; the row's own padding and outline come before it.
 const GUTTER = 22, ROW_PAD = 7;
 const HOVER_SETTLE_MS = 60;
-// A status as the lane's turn; an agent's own turn also counts its helpers and a result not yet seen (turnOf).
-const TURN = { blocked: "me", working: "flight", done: "ready", idle: "ready" };
-const plainTurn = (status) => TURN[status] ?? "open";
-const URGENT = { me: 2, flight: 1 };
 // The Relevo mod's laneGlyph, kept here too: a mod can't import from another mod's folder.
 export function laneGlyph(t, turn) {
   if (turn === "flight") return svg("mods/relevo/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
@@ -142,16 +64,7 @@ export function laneGlyph(t, turn) {
   if (turn === "me") return div().size(8).flex_none().rounded_full().bg(t.blocked);
   return div().size(8).flex_none().rounded_full().border_1().border_color(t.accent);
 }
-const firstLine = (text) => String(text ?? "").trim().split("\n")[0].trim() || null;
 const statusGlyph = (t, status) => laneGlyph(t, plainTurn(status));
-
-function duration(ms) {
-  const m = Math.floor(ms / 60000);
-  if (m < 1) return "<1m";
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60);
-  return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
-}
 
 // The agent's icon from the app's program table: a one-color glyph or a picture.
 function icon(p, size, color) {
@@ -167,13 +80,10 @@ const setup = () => frame?.setup ?? shared("relevo.setup") ?? { accounts: {}, co
 
 function repoAccount(cwd) {
   if (frame?.repos.has(cwd)) return frame.repos.get(cwd);
-  const { contexts } = setup(), parts = (cwd ?? "").split("/");
-  const folders = frame?.folders ?? shared("space-folders")?.[""]?.list ?? [];
-  const owner = contexts.slice(1).find((c) => {
-    const names = folders.find((f) => f.id === c.key)?.match?.split(", ") ?? [];
-    return names.some((n) => n && parts.includes(n));
+  const account = repoAccountFor(cwd, {
+    contexts: setup().contexts,
+    folders: frame?.folders ?? shared("space-folders")?.[""]?.list ?? [],
   });
-  const account = (owner ?? contexts[0])?.account ?? null;
   frame?.repos.set(cwd, account);
   return account;
 }
@@ -208,11 +118,6 @@ function accountTag(t, a, labels, pane, { ticket = true } = {}) {
     .when(Boolean(acc), (el) => el.child(div().size(14).rounded(4).bg(acc.bg).text_color(acc.fg).text_size(CHIP_LETTER).font_bold()
       .flex().items_center().justify_center().when(borrowed, (c) => c.border(1.5).border_color(t.ansi3)).child(acc.letter)));
 }
-
-const CI = {
-  SUCCESS: ["✓", "ansi2", "CI passed"], FAILURE: ["✕", "ansi1", "CI failed"], ERROR: ["✕", "ansi1", "CI failed"],
-  PENDING: ["◌", "ansi3", "CI running"], EXPECTED: ["◌", "ansi3", "CI running"], CANCELLED: ["⊘", "ansi3", "CI cancelled"],
-};
 
 // The agent's PR: number, CI and size. A click opens it instead of focusing the agent.
 function prTag(t, a, pr) {
@@ -289,22 +194,16 @@ export default class Agents extends View {
   // Looking at a done agent makes it idle; it stays with Done until you leave
   // it rather than drop away under you. Any other change moves it at once.
   hold(list) {
-    const cur = list.find((a) => a.focused);
-    const same = cur && cur.address === this.held?.address;
-    // Arriving, or any change but done turning idle, sets what it was.
-    if (!same || cur.status !== "idle") this.held = cur ? { address: cur.address, rank: RANK[cur.status] ?? 0 } : null;
+    this.held = nextHeld(list, this.held);
   }
 
   // Asking needs me; a result not yet seen came back. A helper that asks or works puts its parent there too.
   turnOf(a) {
-    const own = plainTurn(a.status), subs = this.subStates?.get(a.address) ?? [];
-    if (own === "me" || subs.includes("blocked")) return "me";
-    return own === "flight" || subs.includes("working") ? "flight" : own;
+    return turnOf(a, this.subStates?.get(a.address));
   }
 
   rank(a) {
-    const sawDone = a.address === this.held?.address && this.held.rank === RANK.done && a.status === "idle";
-    return sawDone ? RANK.done : RANK[a.status] ?? 0;
+    return rankFor(a, this.held);
   }
 
   sortMenu(t) {
@@ -434,16 +333,7 @@ export default class Agents extends View {
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it; `seen` guards cycles.
   tree(all, addr, lead = [], seen = new Set([addr])) {
-    const kids = (this.kids?.get(addr) ?? all.filter((k) => k.parent === addr && k.state === "live")).filter((k) => !seen.has(k.address));
-    return kids.flatMap((k, i) => {
-      const last = i === kids.length - 1;
-      const next = new Set(seen);
-      next.add(k.address);
-      return [
-        { t: k, lines: [...lead, last ? "└" : "├"] },
-        ...this.tree(all, k.address, [...lead, last ? "" : "│"], next),
-      ];
-    });
+    return agentTree(all, addr, { kidsMap: this.kids, lead, seen });
   }
 
   subRow(t, s, shown) {
@@ -500,14 +390,12 @@ export default class Agents extends View {
     this.subStates = new Map(list.map((a) => [a.address, this.tree(all, a.address).map((s) => kidStatus(s.t, this.listed))]));
     const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.subStates.get(a.address).map((s) => RANK[s] ?? 0))]));
     const rankOf = (a) => urgency.get(a.address);
-    if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
+    if (byPriority) list = sortByPriority(list, { rankOf, since: (a) => this.since(a) });
     this.migratePins(all);
     const marks = new Map(all.map((k) => [k.address, k.labels?.[SETTLED] ?? ""]));
-    const isSettled = (a) => Boolean(marks.get(a.address)) && a.status !== "working" && a.status !== "blocked";
-    const pinned = list.filter((a) => a.pinned);
-    const rest = list.filter((a) => !a.pinned && !isSettled(a));
-    const settled = list.filter((a) => !a.pinned && isSettled(a));
-    list = [...pinned, ...rest, ...settled];
+    const isSettled = (a) => isSettledAgent(a, marks);
+    const { pinned, rest, settled, ordered } = partitionAgents(list, marks);
+    list = ordered;
     const order = list.map((a) => a.address);
     if (order.join(" ") !== this.order) {
       this.order = order.join(" ");
@@ -523,8 +411,7 @@ export default class Agents extends View {
 
     // The fold chevron; folded, the count too, colored by the most urgent one.
     const fold = (a, subs) => {
-      const sts = subs.map((s) => kidStatus(s.t, this.listed));
-      const top = sts.reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
+      const top = topKidStatus(subs.map((s) => kidStatus(s.t, this.listed)));
       const open = !this.folded.has(a.address);
       return div()
         .id(`fold-${a.address}`)
@@ -552,16 +439,9 @@ export default class Agents extends View {
     // otherwise read the same.
     // Read panes once: every host read copies the whole list into JS.
     const spaceList = spaces(), ps = panes();
-    const leads = leadPanes(ps), paneOf = new Map(ps.map((p) => [p.pane, p]));
-    const tabLabels = new Map(spaceList.flatMap(s => s.tabs).map(tab => [tab.id, title(tab, leads.get(tab.id))]));
-    const rowLabels = new Map(list.map(a => [a.address, tabLabels.get(a.tab) ?? (a.title || a.program?.name || "")]));
+    const paneOf = new Map(ps.map((p) => [p.pane, p]));
+    const { rowLabels, detail } = rowLabelsAndDetails(list, spaceList, ps);
     const label = (a) => rowLabels.get(a.address);
-    const detail = new Map(list.map(a => [a.address, /^\d+$/.test(label(a)) ? null : label(a)]));
-    const seen = {};
-    for (const a of list) { const k = `${a.space_name}\u0000${detail.get(a.address) ?? ""}`; seen[k] = (seen[k] ?? 0) + 1; }
-    for (const a of list) {
-      if (detail.get(a.address) == null && seen[`${a.space_name}\u0000`] > 1) detail.set(a.address, label(a));
-    }
 
     const labels = new Map(all.map((k) => [k.address, k.labels ?? {}]));
     // What every row reads from the Relevo mod, once per render.
@@ -724,19 +604,12 @@ export default class Agents extends View {
 
     // Groups in list order: spaces (grouped) or priority sections. Agents of a
     // space are next to each other in agents(), so neighbours make a group.
-    const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
-    for (const a of rest) {
-      const r = rankOf(a) || RANK.idle;
-      const g = byPriority ? SECTION[r] : { id: `sp-${a.space}`, label: a.space_name || "", status: null, space: true };
-      if (groups.at(-1)?.id === g.id) groups.at(-1).members.push(a);
-      else groups.push({ ...g, members: [a] });
-    }
+    const groups = groupAgents({ pinned, rest, settled, byPriority, rankOf });
 
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.
     const header = (g) => {
       const open = !this.folded.has(g.id);
-      const turns = g.members.map(g.turn ?? ((a) => this.turnOf(a)));
-      const top = turns.reduce((m, turn) => ((URGENT[turn] ?? 0) > (URGENT[m] ?? 0) ? turn : m), null);
+      const top = mostUrgentTurn(g.members.map(g.turn ?? ((a) => this.turnOf(a))));
       return h_flex()
         .id(g.id)
         .px(8)
@@ -760,7 +633,6 @@ export default class Agents extends View {
           .when(Boolean(top) && !g.id.startsWith("sec-"), (el) => el.child(laneGlyph(t, top)))
           .child(svg("mods/workspace-chrome/chevron-right.svg").size(11).flex_none().text_color(t.dim)));
     };
-    if (settled.length) groups.push({ id: "settled", label: "Settled", status: null, members: settled, turn: (a) => plainTurn(a.status) });
     const members = (g) => g.members.flatMap(withKids);
     const desktop = collapsed ? [] : this.desktopSessions();
     const elsewhere = collapsed ? [] : this.elsewhereSessions();
