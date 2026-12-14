@@ -127,7 +127,31 @@ test('processIdentity and sameProcessOwner handle zombie processes and ps errors
 
   const spawnError = () => ({ error: Error('ETIMEDOUT'), status: null, stdout: '' });
   assert.equal(processIdentity(1234, { spawnImpl: spawnError }), undefined);
+  assert.equal(processIdentity(1234, { spawnImpl: () => ({ status: null, signal: 'SIGTERM', stdout: '' }) }), undefined);
+  assert.equal(processIdentity(1234, { spawnImpl: () => ({ status: 1, stdout: '', stderr: 'ps: illegal option -- w\n' }) }), undefined);
+  assert.equal(processIdentity(1234, { spawnImpl: () => ({ status: 0, stdout: 'unexpected ps output format\n' }) }), undefined);
+  assert.deepEqual(
+    processIdentity(1234, { spawnImpl: () => ({ status: 0, stdout: 'S+   Mon Dec 14 03:52:33 2026 node -e "a\nb"\n' }) }),
+    { started: 'Mon Dec 14 03:52:33 2026', command: 'node -e "a\nb"' },
+  );
+
+  // Pins TZ=UTC so start times match regardless of the caller's timezone.
+  const prevTz = process.env.TZ;
+  try {
+    process.env.TZ = 'America/New_York';
+    const ny = processIdentity(process.pid);
+    process.env.TZ = 'Asia/Tokyo';
+    const tokyo = processIdentity(process.pid);
+    assert.ok(ny && tokyo);
+    assert.equal(ny.started, tokyo.started);
+  } finally {
+    if (prevTz === undefined) delete process.env.TZ;
+    else process.env.TZ = prevTz;
+  }
+
   assert.equal(sameProcessOwner({ pid: 1234, started: 'Sun Dec 13 22:10:00 2026', command: 'node' }, { identity: () => undefined }), true);
   assert.equal(sameProcessOwner({ pid: 1234, started: 'Sun Dec 13 22:10:00 2026', command: 'node' }, { identity: () => null }), false);
+  assert.equal(sameProcessOwner({ pid: 1234, token: 'legacy' }, { identity: () => null }), false, 'legacy lock still rejects zombie pid');
+  assert.equal(sameProcessOwner({ pid: 1234, token: 'legacy' }, { identity: () => ({ started: 'x', command: 'node' }) }), true);
   assert.equal(sameProcessOwner({ pid: 1234, started: '', command: 'node' }, { identity: () => ({ started: 'x', command: 'node' }) }), false);
 });

@@ -209,7 +209,7 @@ const countAhead = async (runGit, baseCommit, ref) => {
 };
 
 // Always counts the run branch itself so moving or detaching HEAD never reports 0 ahead.
-const ahead = async (wt) => countAhead((args) => wtGit(wt, args), wt?.baseCommit, branchRef(wt));
+const ahead = async (wt) => countAhead((args) => wtGit(wt, args), wt?.baseCommit, branchRef(wt) ?? 'HEAD');
 
 async function assertOnRunBranch(wt) {
   const ref = branchRef(wt);
@@ -354,7 +354,7 @@ export async function openPullRequest(wt, title, body, run = execFile) {
   if (!status.exists || status.dirty) throw Error('Commit the worktree before opening a PR');
   if (!isRunBranch(wt.branch)) throw Error('Only a run branch can be proposed');
   const ref = await assertOnRunBranch(wt);
-  if (status.ahead === 0) throw Error('The run branch has no commits to propose');
+  if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has no commits to propose');
   try { await wtGit(wt, ['remote', 'get-url', 'origin']); } catch { throw Error('This repository has no origin remote to push the run branch to'); }
   await wtGit(wt, ['push', '-u', 'origin', `${ref}:${ref}`]);
   const { stdout } = await run('gh', ['pr', 'create', '--draft', '--head', wt.branch, ...(BASE_BRANCH.test(wt.baseBranch ?? '') ? ['--base', wt.baseBranch] : []), '--title', title, '--body', body || title],
@@ -368,7 +368,7 @@ export async function pushToPullRequest(wt) {
   if (!status.exists || status.dirty) throw Error('Commit the worktree before pushing');
   if (!isRunBranch(wt.branch)) throw Error('Only a run branch can be pushed');
   const ref = await assertOnRunBranch(wt);
-  if (status.ahead === 0) throw Error('The run branch has nothing to push');
+  if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has nothing to push');
   if (!BASE_BRANCH.test(wt.prHead ?? '') || wt.prHead.includes('..')) throw Error('This run fixes no pull request');
   try { await wtGit(wt, ['push', 'origin', `${ref}:refs/heads/${wt.prHead}`]); }
   catch (e) { throw Error(/rejected|non-fast-forward|fetch first/.test(String(e.stderr ?? e.message)) ? `${wt.prHead} moved on GitHub since the run started; nothing was pushed` : String(e.stderr || e.message).trim().slice(0, 300)); }

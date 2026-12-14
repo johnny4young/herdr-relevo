@@ -56,29 +56,33 @@ export function runCheck(argv, { cwd, timeout = 60000, maxOutput = 16384, signal
   });
 }
 
-const PS_IDENTITY = /^(\S+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})(?:\s+(.*))?$/;
+const PS_IDENTITY = /^(\S+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})(?:\s+(.*))?$/s;
 
 export function processCommand(pid, { spawnImpl = spawnSync } = {}) {
   if (!Number.isSafeInteger(pid) || pid < 1) return null;
   const ps = spawnImpl('ps', ['-ww', '-o', 'command=', '-p', String(pid)], {
-    encoding: 'utf8', timeout: 3000, env: { ...process.env, LC_ALL: 'C' },
+    encoding: 'utf8', timeout: 3000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
   });
-  if (ps.error || (ps.status != null && ps.status !== 0)) return null;
+  if (ps.error || ps.signal != null || (ps.status != null && ps.status !== 0)) return null;
   const command = String(ps.stdout ?? '').trim();
   return command || null;
 }
 
-// Reads state, start time and command line in one ps call; returns null if gone/zombie, undefined if ps errored.
+// Reads state, UTC start time and command line in one ps call; returns null if gone/zombie, undefined if ps errored.
 export function processIdentity(pid, { spawnImpl = spawnSync } = {}) {
   if (!Number.isSafeInteger(pid) || pid < 1) return null;
   const ps = spawnImpl('ps', ['-ww', '-o', 'stat=', '-o', 'lstart=', '-o', 'command=', '-p', String(pid)], {
-    encoding: 'utf8', timeout: 3000, env: { ...process.env, LC_ALL: 'C' },
+    encoding: 'utf8', timeout: 3000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
   });
-  if (ps.error) return undefined;
-  if (ps.status != null && ps.status !== 0) return null;
+  if (ps.error || ps.signal != null) return undefined;
+  if (ps.status != null && ps.status !== 0) {
+    return String(ps.stderr ?? '').trim() ? undefined : null;
+  }
   const line = String(ps.stdout ?? '').trim();
+  if (!line) return null;
+  if (/^Z\S*(?:\s|$)/.test(line)) return null;
   const match = PS_IDENTITY.exec(line);
-  if (!match || match[1].startsWith('Z')) return null;
+  if (!match) return undefined;
   return { started: match[2].replace(/\s+/g, ' '), command: (match[3] ?? '').trim() };
 }
 
@@ -95,7 +99,6 @@ export function sameProcessOwner(owner, { identity = processIdentity } = {}) {
   if (!owner || !Number.isSafeInteger(owner.pid) || owner.pid < 1) return false;
   const hasStarted = Object.hasOwn(owner, 'started');
   const hasCommand = Object.hasOwn(owner, 'command');
-  if (!hasStarted && !hasCommand) return true;
   if ((hasStarted && (typeof owner.started !== 'string' || !owner.started)) ||
       (hasCommand && (typeof owner.command !== 'string' || !owner.command))) return false;
   const current = identity(owner.pid);
