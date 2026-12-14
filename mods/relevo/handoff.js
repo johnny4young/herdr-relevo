@@ -7,7 +7,8 @@ import { band, digit, grabFocus, held, keycap, spinner } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
 import { bestAlternate, expiringReason, rankAlternates } from "./lib/quota-routing.js";
 import { tightestWindow } from "./lib/account-status.js";
-import { GIT_READ } from "./lib/git.js";
+import { refusal } from "./lib/trusted-git.js";
+import { inFolder } from "./worktrees.js";
 import { terminalAccount, handoffPlan, resumePrompt, notePrompt } from "./lib/handoff.js";
 
 const NOTES = ".local/state/relevo/handoff";
@@ -121,7 +122,7 @@ function fenced(text) {
 async function writeNote({ terminal, cwd, from }, to) {
   const read = await exec("hc", ["read", terminal, "--lines", "400"]).catch(() => ({ stdout: "" }));
   const screen = (read?.stdout ?? "").split("\n").slice(-160).join("\n").trim();
-  const git = async (args) => (await exec("git", [...GIT_READ, ...args], { cwd }).catch(() => ({ stdout: "" }))).stdout.trim();
+  const git = async (args) => { const r = await inFolder(cwd, "git", ...args).catch(() => ({ stdout: "" })); return refusal(r) ?? r.stdout.trim(); };
   const branch = (await git(["branch", "--show-current"])).replace(/[\r\n`]+/g, " ").trim() || "(detached)";
   const note = [
     `# Handoff from ${from ? accountOf(from).label : "another account"} to ${accountOf(to).label}`,

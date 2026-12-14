@@ -1,10 +1,13 @@
 // The app's API over state a test sets. Unknown exec calls succeed with no output.
+import { trusted } from "../../lib/trusted-git.js";
+
+const WRAPPER = trusted([])[1][1];
 const never = new Promise(() => {});
 const blank = () => ({
   agents: [], terminals: [], panes: [], spaces: [], layout: { id: "root", children: [] }, focused: null, props: {},
   window: { platform: "macos", titlebar: "none", active: true }, stored: {}, files: {},
   read: null, write: null, exec: () => null, execs: [], runs: [], notices: [], overlays: [], closedOverlays: [], orders: [], badges: [], folderChanges: new Map(), folderWaits: new Map(), cancelledWatches: [], sharedWrites: [], sharedReads: {},
-  reads: { panes: 0, terminals: 0 },
+  reads: { panes: 0, terminals: 0 }, whole: false,
 });
 
 export const fake = blank();
@@ -54,7 +57,9 @@ export const writeTextFile = async (path, body, expected) => {
   if (fake.write) return fake.write(path, body, expected);
   fake.files[path] = body;
 };
+// A test sees the command inside trusted-git's script; one that runs real git sets `fake.whole` to run the script too.
 export const exec = async (cmd, args = [], options = {}) => {
+  if (args[1] === WRAPPER && !fake.whole) [cmd, ...args] = args.slice(6);
   fake.execs.push([cmd, ...args].join(" "));
   return { code: 0, stdout: "", stderr: "", ...(await fake.exec(cmd, args, options)) };
 };

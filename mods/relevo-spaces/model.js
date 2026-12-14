@@ -56,7 +56,7 @@ export function movesTo(current, target) {
 // After the name, only what's unusual: a branch other than main/master that the name doesn't already say.
 export function branchNote(g, name) {
   const b = g?.branch;
-  if (!b) return g ? "detached" : null;
+  if (!b) return g && !g.refused ? "detached" : null;
   return b === "main" || b === "master" || b.toLowerCase() === String(name ?? "").toLowerCase() ? null : b;
 }
 

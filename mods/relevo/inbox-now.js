@@ -182,7 +182,7 @@ export class NowViews {
           if (option) this.answer(i.agent, option, cx, drawn);
         } });
     }
-    for (const i of v.local.filter((x) => x.kind === "stopped" || x.kind === "mcp")) {
+    for (const i of v.local.filter((x) => ["stopped", "mcp", "untrusted"].includes(x.kind))) {
       add({
         id: `in-${i.agent.address}`, turn: "me", text: `${i.repo} ${i.branch ?? ""} ${i.reason ?? ""}`,
         draw: () => this.localCard(t, i),

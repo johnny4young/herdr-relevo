@@ -2,8 +2,9 @@
 import { exec, home, panes, readTextFile, spaces } from "herdr";
 import * as config from "./config.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
+import { refusal } from "./lib/trusted-git.js";
 import { RECENT_AFTER, plural, sizeOf } from "./lib/trees.js";
-import { REMOVE_TIMEOUT, baseBranch, deleteLocalBranch, ignoredPaths, isLocked, nestedRepo, runIn, touchedAt, treeSize, treeState } from "./worktrees.js";
+import { REMOVE_TIMEOUT, baseBranch, deleteLocalBranch, ignoredPaths, inTree, isLocked, nestedRepo, runIn, touchedAt, treeSize, treeState } from "./worktrees.js";
 
 export const backupsRoot = () => `${home()}/${config.BACKUPS_ROOT ?? "relevo-backups"}`;
 
@@ -19,8 +20,8 @@ function nameOf(w) {
   return (last === w.repo ? parts.at(-2) : last).replace(/[^\w.-]+/g, "-");
 }
 const folderOf = (w, root) => `${root}/${w.repo}/${nameOf(w)}`;
-const git = (w, args) => exec("git", [...GIT_READ, ...args], { cwd: w.path });
-const withIndex = (w, index, args) => exec("env", [`GIT_INDEX_FILE=${index}`, "git", ...GIT_READ, ...args], { cwd: w.path });
+const git = (w, args) => inTree(w, "git", ...args);
+const withIndex = (w, index, args) => inTree(w, "env", `GIT_INDEX_FILE=${index}`, "git", ...args);
 const line = (r) => (r.code === 0 ? r.stdout.trim() : "");
 const failure = (r, fallback) => r.stderr?.trim().split("\n")[0] || fallback;
 const writePrivate = (path, text) => exec("sh", ["-c", 'umask 077; printf %s "$2" > "$1"', "sh", path, text]);
@@ -32,14 +33,17 @@ const dropDir = (dir) => (dir ? exec("rm", ["-rf", "--", dir]) : null);
 
 // The tree this worktree would commit to, through a copy of its index so the real one isn't touched.
 async function workingTree(w, dir) {
-  const gitDir = line(await git(w, ["rev-parse", "--absolute-git-dir"]));
-  if (!gitDir) return { error: "could not check its files" };
+  const found = await git(w, ["rev-parse", "--absolute-git-dir"]), gitDir = line(found);
+  if (!gitDir) return { error: refusal(found) ?? "could not check its files" };
   const index = `${dir}/index`;
   await exec("sh", ["-c", '[ ! -e "$1" ] || cp "$1" "$2"', "sh", `${gitDir}/index`, index]);
+  const staged = async () => (await withIndex(w, index, ["ls-files", "--stage", "-v"])).stdout.split("\n").filter(Boolean);
+  const holds = (list) => list.some((l) => /^\S+ 160000 /.test(l));
+  // Before adding too: git starts itself in a submodule, on a .git file the agent can write.
+  if (holds(await staged())) return { error: "holds a repo" };
   if ((await withIndex(w, index, ["add", "-A"])).code !== 0) return { error: "could not read its files" };
-  const stage = await withIndex(w, index, ["ls-files", "--stage", "-v"]);
-  const rows = stage.stdout.split("\n").filter(Boolean);
-  if (rows.some((l) => /^\S+ 160000 /.test(l))) return { error: "holds a repo" };
+  const rows = await staged();
+  if (holds(rows)) return { error: "holds a repo" };
   if (rows.some((l) => /^[Sa-z]/.test(l))) return { error: "has files git skips" };
   const tree = line(await withIndex(w, index, ["write-tree"]));
   return tree ? { tree, index } : { error: "could not read its files" };
@@ -171,7 +175,7 @@ export async function deleteCheck(w, root = backupsRoot()) {
     if (here.length) return { error: "open in a terminal" };
     if (await isLocked(w)) return { error: "locked" };
     const state = await treeState(w);
-    if (state.unreadable) return { error: "could not check its files" };
+    if (state.unreadable) return { error: typeof state.unreadable === "string" ? state.unreadable : "could not check its files" };
     const at = (await touchedAt([w.path])).get(w.path) ?? 0;
     if (!at || Date.now() / 1000 - at < RECENT_AFTER) return { error: "used in the last 7 days" };
     const paths = await ignoredPaths(w);

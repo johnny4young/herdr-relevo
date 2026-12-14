@@ -6,6 +6,7 @@ import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, props, 
 import { FileEditor } from "./editor.js";
 import { FileMenu, NameDialog, openMenu } from "./actions.js";
 import { FileView } from "./view.js";
+import { REPOS, refusal, trusted } from "./lib/trusted-git.js";
 import { moved, isUnder, parentOf } from "./lib/paths.js";
 
 function findNode(node, id) {
@@ -121,7 +122,7 @@ export class Files {
       }
       const saved = this.saved.get(next);
       this.context = { key: next, cwd, on }; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set(saved?.folders);
-      this.pending = new Set(); this.marks = {}; this.show(null); this.error = null; this.limited = false;
+      this.pending = new Set(); this.marks = {}; this.show(null); this.error = null; this.refused = null; this.limited = false;
       this.loading = false;
       if (saved?.file) this.show(saved.file, cx);
     }
@@ -137,17 +138,18 @@ export class Files {
           await this.loadFolder(path, context);
         }
         const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
-        const marks = {};
+        const marks = {}; let refused = null;
         if (top?.code === 0) {
           // Writes nothing under .git (index lock, fsmonitor cookie): the folder watch would refresh again.
-          const status = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd, on }).catch(() => null);
+          const status = await exec(...trusted(["git", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { repos: shared(REPOS)?.[on ?? ""] }), { cwd, on }).catch(() => null);
+          refused = refusal(status);
           if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) {
             const xy = entry.slice(0, 2);
             marks[`${top.stdout.trim()}/${entry.slice(3)}`] = xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
           }
         }
         if (!this.current(context)) return;
-        this.marks = marks; this.error = null; this.watch(cwd, cx);
+        this.marks = marks; this.refused = refused; this.error = null; this.watch(cwd, cx);
       } catch (e) { if (this.current(context)) this.error = String(e); }
       finally { if (this.context === context) this.loading = false; cx.notify(); }
     });
@@ -254,6 +256,7 @@ export class Files {
           }))
         .child(Scrollbar.vertical("files-rows").absolute().inset_0()))
       .when(Boolean(this.error) || !this.entries.get("")?.length, el => el.child(div().p(8).text_size(13).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : this.root ? "No files" : "No folder"))))
+      .when(Boolean(this.refused), el => el.child(div().p(8).text_size(11).text_color(t.blocked).child(this.refused)))
       .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")));
   }
 

@@ -195,6 +195,7 @@ function realTree(t) {
   git(main, "commit", "-qm", "i");
   git(main, "push", "-q", "-u", "origin", "main");
   git(main, "worktree", "add", "-q", path, "-b", "feat");
+  fake.whole = true;
   fake.exec = (cmd, args, options) => {
     const r = spawnSync(cmd, args, { cwd: options?.cwd, encoding: "utf8" });
     return { code: r.status, stdout: r.stdout, stderr: r.stderr };
@@ -231,9 +232,10 @@ test("real git: state counts changes, unpushed commits and commits outside main"
 });
 
 test("real git: a clone with no origin can't be read, so it can't be removed", async (t) => {
-  const { path, git } = realTree(t);
+  const { w, path, git } = realTree(t);
   git("remote", "remove", "origin");
-  assert.deepEqual(await treeState({ main: join(path, "..", "nope"), path, branch: "feat" }), { unreadable: true });
+  assert.deepEqual(await treeState(w), { unreadable: true });
+  assert.match((await treeState({ main: join(path, "..", "nope"), path, branch: "feat" })).unreadable, /does not match its repository/);
 });
 
 test("real git: Remove stops when the row changed since it was drawn", async (t) => {
@@ -475,6 +477,7 @@ test("real git: Delete says what goes, refuses what's in use, then takes everyth
 
 test("Delete gives a big checkout longer than exec's default", async () => {
   const seen = [];
+  fake.whole = true;
   fake.exec = (cmd, args, options) => {
     if (args.includes("remove")) seen.push(options?.timeout);
     return null;

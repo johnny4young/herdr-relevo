@@ -43,7 +43,8 @@ const skipped = (rel) => rel.split('/').some((part) => part.startsWith('.') || p
 function walk(dir, base = dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
-    return entry.isDirectory() ? walk(full, base) : entry.isFile() ? [path.relative(base, full)] : [];
+    // A link to another mod's file (they can't import from each other) is installed as a copy of it.
+    return entry.isDirectory() ? walk(full, base) : entry.isFile() || (entry.isSymbolicLink() && fs.realpathSync(full).startsWith(`${fs.realpathSync(path.dirname(base))}${path.sep}`)) ? [path.relative(base, full)] : [];
   });
 }
 

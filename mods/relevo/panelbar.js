@@ -1,9 +1,9 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Button, InputState, Input } from "gpui-base";
 import { theme, exec, run, spaces, panes, focused, props, openOverlay, closeOverlay, notify } from "herdr";
-import { touchedAt } from "./worktrees.js";
+import { inFolder, touchedAt } from "./worktrees.js";
 import { ago } from "./lib/time.js";
-import { GIT_READ } from "./lib/git.js";
+import { refusal } from "./lib/trusted-git.js";
 import { spinner, withKey, icon, grabFocus, paced } from "./ui.js";
 
 const MAX_FILES = 20000, SHOWN = 60;
@@ -138,7 +138,7 @@ export class FileFinder {
         return;
       }
       try {
-        const r = await exec("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root });
+        const r = await inFolder(root, "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard");
         if (r.code !== 0) throw Error(r.stderr?.trim() || `git ls-files exited with status ${r.code}`);
         this.files = [...new Set(r.stdout.split("\0").filter(Boolean))].slice(0, MAX_FILES);
         this.loadState = "ready";
@@ -248,9 +248,10 @@ export class CheckoutMenu {
       const at = await touchedAt(this.rows.map((c) => c.path));
       await Promise.all(this.rows.map(async (c) => {
         c.at = at.get(c.path) ?? 0;
-        const status = await exec("git", [...GIT_READ, "status", "--porcelain"], { cwd: c.path });
+        const status = await inFolder(c.path, "git", "status", "--porcelain");
+        c.refused = refusal(status);
         c.dirty = status.stdout.split("\n").filter(Boolean).length;
-        const track = await exec("git", ["rev-list", "--left-right", "--count", "@{upstream}...HEAD"], { cwd: c.path });
+        const track = await inFolder(c.path, "git", "rev-list", "--left-right", "--count", "@{upstream}...HEAD");
         if (track.code === 0) [c.behind, c.ahead] = track.stdout.trim().split(/\s+/).map(Number);
       }));
       this.rows.sort((a, b) => b.at - a.at);
@@ -265,7 +266,7 @@ export class CheckoutMenu {
       const on = c.path === p.top;
       return h_flex().id(`co-${c.path}`).h(32).px(8).gap(8).items_center().rounded(6).cursor_pointer()
         .when(on, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
-        .tooltip(c.path)
+        .tooltip([c.path, c.refused].filter(Boolean).join(" · "))
         .on_click(() => {
           closeOverlay(p.overlay);
           if (!on) goTo(c.path);
@@ -275,6 +276,7 @@ export class CheckoutMenu {
           .child(div().truncate().text_size(13).text_color(t.foreground).child(c.branch ?? c.path.split("/").pop()))
           .when(Boolean(c.branch) && c.path.split("/").pop() !== c.branch, (el) => el.child(
             div().truncate().text_size(11).text_color(t.dim).child(c.path.split("/").pop()))))
+        .when(Boolean(c.refused), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child("git not trusted")))
         .when(c.dirty > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi3).child(`● ${c.dirty}`)))
         .when(c.ahead > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`↑${c.ahead}`)))
         .when(c.behind > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`↓${c.behind}`)))
