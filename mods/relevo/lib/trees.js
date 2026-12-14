@@ -49,7 +49,7 @@ const usedAt = (w) => (w.at ? `used ${ago(w.at)}` : "last use unknown");
 
 // What a worktree holds that removing it would lose, as words that follow "but"; null when nothing.
 function workOf(w) {
-  if (w.unreadable) return "could not check what is here";
+  if (w.unreadable) return typeof w.unreadable === "string" ? w.unreadable : "could not check what is here";
   if (w.unsaved) return "has work that is not saved anywhere";
   if (w.work) return "has work saved in Backups, not on GitHub";
   if (w.dirty) return "has uncommitted changes";

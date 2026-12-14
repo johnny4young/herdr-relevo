@@ -29,6 +29,7 @@ beforeEach(() => {
   writeFileSync(join(repo, ".gitignore"), "secret.env\n");
   git("add", "-A");
   git("commit", "-qm", "start");
+  fake.whole = true;
   fake.exec = (cmd, args, options = {}) => {
     // Git integration is real; agent messages and all other programs stay simulated.
     if (cmd === "hc") return { code: 0, stdout: "", stderr: "" };

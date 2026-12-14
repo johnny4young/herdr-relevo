@@ -87,7 +87,7 @@ export class TreeViews {
     w.actions = actionsOf(s, w.at, now);
     w.ignored = s?.ignored ?? w.ignored;
     w.dirty = (s?.files ?? 0) > 0;
-    w.unreadable = Boolean(s?.unreadable);
+    w.unreadable = s?.unreadable ?? false;
     w.work = Boolean(s) && (s.files > 0 || s.unpushed > 0);
     w.unsaved = Boolean(s) && ((s.files > 0 && !s.patchSaved) || (s.unpushed > 0 && !s.commitsSaved));
   }

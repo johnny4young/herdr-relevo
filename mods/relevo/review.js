@@ -6,10 +6,10 @@ import { button, checkbox, icon, tag, diffRatio, keycap, openUrl } from "./ui.js
 import { ago } from "./lib/time.js";
 import { launchInRepo } from "./accounts.js";
 import { accountFor } from "./context.js";
-import { baseBranch, checkoutOf } from "./worktrees.js";
+import { baseBranch, checkoutOf, inFolder } from "./worktrees.js";
 import { localBranch, pullRef, pullRefspec } from "./lib/prmenu.js";
 import { openWorkflow } from "./workflow-window.js";
-import { GIT_READ as READ } from "./lib/git.js";
+import { refusal } from "./lib/trusted-git.js";
 import { AGENT_PRS } from "./lib/github.js";
 import { diffRows, lineKey, selectRange, lineComment, fileComment, commentId, commentLabel, rangeRows, reviewMessage, hunkIndices, searchMatches, githubDraftReview } from "./lib/diff.js";
 import { highlightRows, languageFor } from "./lib/highlight.js";
@@ -263,8 +263,13 @@ export class ReviewDiff {
     return tree || null;
   }
 
+  // Every git call here: the checkout may be an agent's.
+  inTree(...command) {
+    return inFolder(this.root, ...command);
+  }
+
   async read(cx) {
-    const git = (args) => exec("git", [...READ, ...args], { cwd: this.root }), scope = this.scope;
+    const git = (args) => this.inTree("git", ...args), scope = this.scope;
     const from = await this.since(git);
     if (scope !== this.scope) return;
     this.from = from;
@@ -272,7 +277,10 @@ export class ReviewDiff {
     this.to = scope === "range" ? this.range.to : scope === "seen" ? await this.seenSnapshot(git)
       : scope === "branch" ? "HEAD" : this.pr?.ref ?? null;
     const range = this.to ? [this.from, this.to] : [this.from];
-    const stat = (await git(["diff", ...range, "--numstat", "--summary", "--no-renames"])).stdout.split("\n").filter(Boolean);
+    const counts = await git(["diff", ...range, "--numstat", "--summary", "--no-renames"]);
+    this.refused = refusal(counts);
+    if (this.refused) return Object.assign(this, { files: [], rows: [], open: null, filesSign: null, diffSign: null, openKey: null }) && cx.notify();
+    const stat = counts.stdout.split("\n").filter(Boolean);
     // --summary names the files the diff creates, after the counts.
     const created = new Set(stat.flatMap((l) => /^ create mode \d+ (.+)$/.exec(l)?.[1] ?? []));
     const tracked = stat.filter((l) => !l.startsWith(" ")).map((l) => {
@@ -294,7 +302,7 @@ export class ReviewDiff {
       return this.read(cx);
     }
     const hashed = files.slice(0, MAX_HASHED).map((f) => f.path);
-    const found = hashed.length ? parseHashes((await exec("sh", ["-c", HASHES, "sh", this.to ?? "", ...hashed], { cwd: this.root })).stdout, this.to) : new Map();
+    const found = hashed.length ? parseHashes((await this.inTree("sh", "-c", HASHES, "sh", this.to ?? "", ...hashed)).stdout, this.to) : new Map();
     this.hashes = new Map(hashed.map((p) => [p, found.get(p) ?? "-"]));
     const sign = JSON.stringify([files, [...this.hashes.values()]]);
     if (sign !== this.filesSign) {
@@ -350,7 +358,7 @@ export class ReviewDiff {
     const args = file.untracked
       ? ["diff", "--no-index", "--no-color", "--no-ext-diff", "--", "/dev/null", file.path]
       : ["diff", this.from ?? "HEAD", ...(this.to ? [this.to] : []), "--no-color", "--no-ext-diff", "--", file.path];
-    const out = (await exec("git", [...READ, ...args], { cwd: this.root })).stdout;
+    const out = (await this.inTree("git", ...args)).stdout;
     // A later pick (another file, or the next read) owns the pane now; this diff is no longer the open file's.
     if (picked !== this.picked) return;
     this.openKey = key;
@@ -464,7 +472,7 @@ export class ReviewDiff {
   }
 
   async snapshot() {
-    if (this.pr?.ref) return (await exec("git", [...READ, "rev-parse", this.pr.ref], { cwd: this.root })).stdout.trim();
+    if (this.pr?.ref) return (await this.inTree("git", "rev-parse", this.pr.ref)).stdout.trim();
     const r = await exec("sh", ["-c", SNAPSHOT], { cwd: this.root });
     return r.code === 0 ? r.stdout.trim() : "";
   }
@@ -573,7 +581,7 @@ export class ReviewDiff {
     cx.spawn(async (cx) => {
       try {
         // Line numbers come from this checkout: GitHub must anchor them to the same commit, with nothing uncommitted on top.
-        const git = (args) => exec("git", [...READ, ...args], { cwd: this.root });
+        const git = (args) => this.inTree("git", ...args);
         if (!this.pr.ref && (await git(["diff", "--quiet", "HEAD", "--", ...new Set(this.comments.map((c) => c.file))])).code !== 0) {
           this.note = "Commit and push the commented files first, or send the comments to the agent";
           return;
@@ -835,7 +843,7 @@ export class ReviewDiff {
         .on_click((_e, cx) => this.showAbout(cx))
         .child(icon("note", this.reading ? t.foreground : t.muted, 14))
         .child(div().flex_1().min_w(0).truncate().text_size(13).child("Description"))))
-      .when(!this.files.length, (el) => el.child(div().p(8).text_color(t.dim).child(this.pr ? "No changes" : this.empty())))
+      .when(!this.files.length, (el) => el.child(div().p(8).text_color(t.dim).child(this.refused ?? (this.pr ? "No changes" : this.empty()))))
       .children(this.files.slice(0, FILES_SHOWN).map((f) => {
         const count = counts.get(f.path) ?? 0;
         const seen = this.viewed(f.path), cut = f.path.lastIndexOf("/") + 1;

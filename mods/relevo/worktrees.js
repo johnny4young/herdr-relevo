@@ -1,7 +1,8 @@
-import { exec, home, notify, spaces, panes } from "herdr";
+import { exec, home, notify, setShared, shared, spaces, panes } from "herdr";
 import { REPOS_ROOT as ROOT } from "./config.js";
 import { mergedByHead } from "./lib/github.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
+import { REPOS, refusal, trusted, withRepo } from "./lib/trusted-git.js";
 import { openTaskIn } from "./lib/run-folder.js";
 import { groupOf, justUsed } from "./lib/trees.js";
 import { readRunState } from "./runtime-cli.js";
@@ -31,7 +32,7 @@ function parse(out) {
 }
 
 // "<path>\t<newest of last commit, index and HEAD>": the index moves with any git use there.
-const TOUCHED = 'for w; do g=$(git -C "$w" rev-parse --absolute-git-dir 2>/dev/null) || continue; c=$(git -C "$w" log -1 --format=%ct 2>/dev/null); m=$(stat -f %m "$g/index" "$g/HEAD" 2>/dev/null | sort -n | tail -1); printf "%s\t%s\n" "$w" "$(printf "%s\n%s\n" "${c:-0}" "${m:-0}" | sort -n | tail -1)"; done';
+const TOUCHED = 'for w; do g=$(git -C "$w" rev-parse --absolute-git-dir 2>/dev/null) || continue; c=$(GIT_NO_LAZY_FETCH=1 git -C "$w" -c log.showSignature=false log -1 --format=%ct 2>/dev/null); m=$(stat -f %m "$g/index" "$g/HEAD" 2>/dev/null | sort -n | tail -1); printf "%s\t%s\n" "$w" "$(printf "%s\n%s\n" "${c:-0}" "${m:-0}" | sort -n | tail -1)"; done';
 
 // GitHub's merged PRs per repo, asked again after MERGED_TTL or on a forced refresh;
 // scans also run on every space change, and this is the network call in them.
@@ -74,6 +75,10 @@ export async function scanWorktrees(force = false) {
   const list = parse((await exec("sh", ["-c", LIST, "sh", `${home()}/${ROOT}`])).stdout);
   // macOS keeps the Trash unreadable, so a worktree there can only be forgotten, like one whose folder is gone.
   for (const w of list) w.gone = w.missing ? "folder is gone" : w.path.startsWith(`${home()}/.Trash/`) ? "in the Trash" : null;
+  for (const main of new Set(list.map((w) => w.main))) {
+    const seen = withRepo(shared(REPOS), null, `${main}/.git`);
+    if (seen) setShared(REPOS, seen);
+  }
   const spaceList = spaces();
   const open = new Set([...spaceList.map((s) => s.folder), ...panes().map((p) => p.cwd)].filter(Boolean));
   const merged = {};
@@ -90,7 +95,9 @@ export async function scanWorktrees(force = false) {
     if (w.merged) w.pr = merged[w.main].get(w.branch);
     if (w.merged && !w.gone) {
       try {
-        w.dirty = (await statusOf(w)).stdout.trim() !== "";
+        const status = await statusOf(w);
+        w.unreadable = status.code !== 0 && (refusal(status) ?? true);
+        w.dirty = Boolean(w.unreadable) || status.stdout.trim() !== "";
         w.ignored = worthKeeping((await ignoredFiles(w)).paths);
       } catch {
         w.gone = "folder is gone";
@@ -102,14 +109,18 @@ export async function scanWorktrees(force = false) {
 
 // Only what an install or a tool always brings back. "build" or "out" can hold someone's work, so those get named.
 const REBUILT = new Set(["node_modules", ".build", "SourcePackages", "__pycache__", ".pytest_cache", ".next", ".nuxt", ".turbo", ".gradle", ".venv", "DerivedData", ".DS_Store"]);
+// Git in a worktree, by the repository that lists it: an agent there can rewrite its `.git` file.
+export const inTree = (w, ...command) => exec(...trusted(command, { base: w.main }), { cwd: w.path });
+// The same where only the folder is known: a repository seen before may still list it.
+export const inFolder = (cwd, ...command) => exec(...trusted(command, { repos: shared(REPOS)?.[""] }), { cwd });
 const ignoredFiles = async (w) => {
-  const r = await exec("git", [...GIT_READ, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], { cwd: w.path });
+  const r = await inTree(w, "git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory");
   return { ...r, paths: r.stdout.split("\0").filter(Boolean).map((l) => l.replace(/\/$/, "")) };
 };
 // git also lists the folders holding ignored entries; only the entries themselves count.
 const worthKeeping = (paths) => paths.filter((l) => !REBUILT.has(l.split("/").pop()) && !paths.some((o) => o.startsWith(`${l}/`)));
 // showUntrackedFiles=no would hide new files from this check and from git's own refusal.
-const statusOf = (w) => exec("git", [...GIT_READ, "status", "--porcelain", "--untracked-files=normal"], { cwd: w.path });
+const statusOf = (w) => inTree(w, "git", "status", "--porcelain", "--untracked-files=normal");
 
 const baseOf = new Map();
 export async function baseBranch(main) {
@@ -127,10 +138,11 @@ export async function baseBranch(main) {
 // What removing this worktree would lose. Anything unreadable counts as work.
 export async function treeState(w) {
   try {
-    const git = (args) => exec("git", [...GIT_READ, ...args], { cwd: w.path });
+    const git = (args) => inTree(w, "git", ...args);
     const base = await baseBranch(w.main);
     const status = await statusOf(w), pushed = await git(["rev-list", "--count", "HEAD", "--not", "--remotes"]);
     const cherry = base ? await git(["cherry", base, "HEAD"]) : { code: 1 }, ignored = await ignoredFiles(w);
+    if (refusal(status)) return { unreadable: refusal(status) };
     if (!base || [status, pushed, cherry, ignored].some((r) => r.code !== 0)) return { unreadable: true };
     return {
       branch: w.branch ?? null, locked: Boolean(w.locked),
@@ -153,9 +165,9 @@ export async function treeSize(w) {
 // local tip that holds it and that GitHub still has.
 async function onGitHub(w) {
   const [head, holding, remote] = await Promise.all([
-    exec("git", [...GIT_READ, "rev-parse", "HEAD"], { cwd: w.path }),
-    exec("git", [...GIT_READ, "branch", "-r", "--contains", "HEAD", "--format=%(objectname)"], { cwd: w.path }),
-    exec("git", [...GIT_READ, "ls-remote", "--heads", "origin"], { cwd: w.path }),
+    inTree(w, "git", "rev-parse", "HEAD"),
+    inTree(w, "git", "branch", "-r", "--contains", "HEAD", "--format=%(objectname)"),
+    inTree(w, "git", "ls-remote", "--heads", "origin"),
   ]);
   if (head.code !== 0 || remote.code !== 0) return false;
   const tips = new Set([head.stdout.trim(), ...(holding.code === 0 ? holding.stdout.split("\n").filter(Boolean) : [])]);
@@ -169,7 +181,7 @@ export async function ignoredPaths(w) {
 
 // A repo inside ignored or untracked folders, not a tool's clones: "" for none, null if the search can't finish.
 export async function nestedRepo(w, paths) {
-  const status = await exec("git", [...GIT_READ, "status", "--porcelain=v1", "-z", "--untracked-files=normal"], { cwd: w.path });
+  const status = await inTree(w, "git", "status", "--porcelain=v1", "-z", "--untracked-files=normal");
   if (status.code !== 0) return null;
   const untracked = status.stdout.split("\0").filter((l) => l.startsWith("?? ") && l.endsWith("/")).map((l) => l.slice(3, -1));
   const dirs = [...paths.filter((p) => !REBUILT.has(p.split("/").pop())), ...untracked].map((p) => `./${p}`);
@@ -210,9 +222,8 @@ export async function removalCheck(w) {
       if (groupOf(await treeState(w), at, Date.now() / 1000) !== w.group) return { error: "changed, look again" };
       if (w.group === "pushed" && !await onGitHub(w)) return { error: "not on GitHub anymore" };
     }
-    const git = (args) => exec("git", [...GIT_READ, ...args], { cwd: w.path });
-    const tracked = await git(["ls-files", "--stage", "-v"]);
-    if (tracked.code !== 0) return { error: "could not check its files" };
+    const tracked = await inTree(w, "git", "ls-files", "--stage", "-v");
+    if (tracked.code !== 0) return { error: refusal(tracked) ?? "could not check its files" };
     const rows = tracked.stdout.split("\n").filter(Boolean);
     // git refuses a worktree with submodules, and only after the space would have closed.
     if (rows.some((l) => /^\S+ 160000 /.test(l))) return { error: "has submodules" };
