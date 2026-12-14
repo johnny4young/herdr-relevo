@@ -18,8 +18,8 @@ const CONFIG = `export const ACCOUNTS = [
 ];
 export const CODEX = { key: "codex", label: "Codex", letter: "X", launcher: "codex", bg: "#000", fg: "#fff" };
 `;
-const EVENTS = ["SessionStart", "Stop", "SessionEnd", "PermissionRequest", "StopFailure", "Notification"];
-const NOTIFY_MATCHER = "elicitation_dialog|elicitation_url_dialog|quota_auto_resume_fired|quota_auto_resume_stale";
+const EVENTS = ["SessionStart", "Stop", "SessionEnd", "PermissionRequest", "StopFailure", "Notification", "UserPromptSubmit"];
+const NOTIFY_MATCHER = "elicitation_dialog|elicitation_url_dialog|elicitation_response|elicitation_complete|quota_auto_resume_fired|quota_auto_resume_stale";
 
 let home, script, settingsPath, log;
 beforeEach(() => {
@@ -432,6 +432,14 @@ test("Notification handles MCP elicitation and quota auto-resume events inside a
   resetLog();
   assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "elicitation_url_dialog" })), { "agent.mcp": "wait", "agent.stop": "" });
   resetLog();
+  for (const notification_type of ["elicitation_response", "elicitation_complete"]) {
+    resetLog();
+    assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type })), { "agent.mcp": "" }, notification_type);
+  }
+  resetLog();
+  // A new prompt means the agent moved on from a limit cutoff or an MCP wait.
+  assert.deepEqual(labels(hook({ hook_event_name: "UserPromptSubmit", prompt: "go on" })), { "agent.stop": "", "agent.mcp": "" });
+  resetLog();
   assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_fired" })), { "agent.stop": "" });
   resetLog();
   assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_stale" })), { "agent.stop": "rate_limit" });
@@ -458,4 +466,6 @@ test("Notification handles MCP elicitation and quota auto-resume events inside a
   assert.equal(JSON.parse(fs.readFileSync(notePath, "utf8")).notification_type, "elicitation_dialog");
   outside({ hook_event_name: "Notification", notification_type: "quota_auto_resume_fired", ...base });
   assert.equal(JSON.parse(fs.readFileSync(notePath, "utf8")).notification_type, "quota_auto_resume_fired");
+  outside({ hook_event_name: "UserPromptSubmit", prompt: "go on", ...base });
+  assert.equal(JSON.parse(fs.readFileSync(notePath, "utf8")).event, "UserPromptSubmit");
 });

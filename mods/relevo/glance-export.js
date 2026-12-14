@@ -30,7 +30,7 @@ function enrichEntries(inbox, entries) {
       return {
         ...e,
         title: local.repo || local.agent?.tab_name || e.id,
-        reason: local.kind === "blocked" ? (local.prompt?.question || "Waiting for you") : `${local.files ?? 0} files`,
+        reason: local.kind === "blocked" ? (local.prompt?.question || "Waiting for you") : local.reason || `${local.files ?? 0} files`,
         at: local.at ?? e.at,
       };
     }

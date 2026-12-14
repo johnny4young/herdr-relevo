@@ -1,9 +1,10 @@
 # Set up Relevo's hook (runbook for an agent)
 
 `relevo-labels.sh` is an optional Claude Code hook on `SessionStart`, `Stop`, `SessionEnd`, `PermissionRequest`,
-`StopFailure` and `Notification` (matched on `elicitation_dialog|elicitation_url_dialog|quota_auto_resume_fired|quota_auto_resume_stale`).
-It runs no network calls. On `SessionStart`, `Stop`, `SessionEnd`, `StopFailure` and `Notification` it only sets or
-clears terminal labels; on a permission request (registered with `"timeout": 600`) it notes what is asked in
+`StopFailure`, `UserPromptSubmit` and `Notification` (matched on
+`elicitation_dialog|elicitation_url_dialog|elicitation_response|elicitation_complete|quota_auto_resume_fired|quota_auto_resume_stale`).
+It runs no network calls. On every event but `PermissionRequest` it only sets or clears terminal labels; on a permission
+request (registered with `"timeout": 600`) it notes what is asked in
 `~/.local/state/relevo/asks/<terminal>/` for the Inbox card and, when Reviews is open (or `RELEVO_HOOK_ANSWER=1`),
 delegates to `relevo-ask.sh`. `relevo-ask.sh` writes `~/.local/state/relevo/ask-hook/req/<id>.json` with `expiresAt` and
 waits up to 590 seconds (`RELEVO_ASK_TIMEOUT_S`, 10 s inside the 600 s hook timeout) for an answer from Reviews or
@@ -19,8 +20,8 @@ needs `jq`, which macOS 15 and later ship in `/usr/bin`; elsewhere, `brew instal
 | `agent.jira` | the ticket key in the branch name | ticket chips |
 | `agent.transcript` | the session file | handoffs that resume the conversation |
 | `agent.wait`, `agent.bg` | background shells and wakeups still running | the ⧗ marker and its alert |
-| `agent.stop` | sanitized `StopFailure` error token (`rate_limit`, `billing_error`, `authentication_failed`, …), cleared on `SessionStart`, normal `Stop`, `SessionEnd`, `elicitation_dialog` / `elicitation_url_dialog`, or `quota_auto_resume_fired` | limit cutoffs and handoff prompts in Needs me |
-| `agent.mcp` | `wait` while an MCP elicitation dialog is open, cleared on `SessionStart`, `Stop`, `StopFailure` and `SessionEnd` | MCP waits in Needs me |
+| `agent.stop` | sanitized `StopFailure` error token (`rate_limit`, `billing_error`, `authentication_failed`, …), cleared on `SessionStart`, normal `Stop`, `SessionEnd`, `UserPromptSubmit`, `elicitation_dialog` / `elicitation_url_dialog`, or `quota_auto_resume_fired` | limit cutoffs and handoff prompts in Needs me |
+| `agent.mcp` | `wait` while an MCP elicitation dialog is open, cleared once it is answered and on `SessionStart`, `Stop`, `StopFailure`, `SessionEnd` and `UserPromptSubmit` | MCP waits in Needs me |
 | (no label) the request file | the tool and its input of a permission request | cards for a command or plan longer than the screen |
 
 ## Rules
@@ -41,7 +42,7 @@ H=~/.config/herdr-app/mods/relevo/hooks/relevo-labels.sh
    If it fails with no such file, stop: Relevo isn't installed. If it shows only the example accounts (`personal`,
    `work`) and those aren't theirs, stop and ask them to set their accounts in Relevo's Settings.
 2. If step 1 said `outdated` (the command moved, `PermissionRequest` is missing `"timeout": 600`, or `StopFailure` /
-   `Notification` are missing or have an older matcher), skip to step 3. Otherwise,
+   `Notification` / `UserPromptSubmit` are missing, or `Notification` has an older matcher), skip to step 3. Otherwise,
    inside a Herdr terminal, run `hc get "$HC_TERMINAL_ID"`. If `labels` already has `agent.account`, another hook sets
    these labels: stop and ask the person, because two would overwrite each other.
 3. Run `bash "$H" --install`. Running it again changes nothing, unless the hook is `outdated`: then it updates the
