@@ -169,24 +169,29 @@ node scripts/relevo.mjs glance forward stop
 Options:
 - `--url <https://...>`: webhook destination (`https://` required; `http://127.0.0.1[:port]` is allowed only for local testing).
 - `--header "Name: value"` / `--header-env Name=ENVVAR`: repeatable custom request header (prefer `--header-env` for tokens; rejects control characters, non-ASCII ByteString values, invalid header names, and hop-by-hop headers such as `Host`, `Expect`, `Content-Length`, and `Transfer-Encoding`).
-- `--max-per-minute <N>`: sliding-window per-minute rate cap (default `10`, clamped to `1..60`). Excess alerts in a burst are dropped cleanly without crashing.
+- `--max-per-minute <N>`: sliding-window per-minute rate cap (default `10`, clamped to `1..60`). Alerts over the cap wait for the next free slot and are sent if they are still active by then.
 - `--port <n>` / `--home <dir>`: target local Glance port (default `7790` / `RELEVO_GLANCE_PORT`) and state home directory.
 - `--foreground`: run attached to the terminal instead of spawning a detached background daemon (stops any running background daemon first; `status` and `stop` apply to the background daemon).
 
+Options you leave out keep their saved values. The exception is a new `--url` with a different origin: the saved headers are removed, so a token never reaches a host it was not given for, and you pass `--header` / `--header-env` again if the new endpoint needs them. Only one forwarder runs per `--home`: a background start is refused while a `--foreground` one is running.
+
 ### Webhook payload & delivery rules
 
-Each forwarded alert sends a `POST` (`Content-Type: application/json; charset=utf-8`, 10 s timeout, redirects disabled) with a minimal 4-field generic JSON body — never terminal scrollback or Glance tokens (note: `ask:` permission items carry the short command summary in `body`, so always point the forwarder at a private/authenticated endpoint, and use a small relay if your receiver expects Slack/Discord/Pushover-specific JSON fields):
+Each forwarded alert sends a `POST` (`Content-Type: application/json; charset=utf-8`, 10 s timeout, redirects disabled) with a minimal generic JSON body and no Glance token (use a small relay if your receiver expects Slack/Discord/Pushover-specific JSON fields):
 
 ```json
 {
-  "title": "Bash · t1",
-  "body": "npm test",
-  "key": "ask:t1.1750000000.12345",
+  "title": "app #42",
+  "body": "Needs review",
+  "key": "pr:pr-https://github.com/org/app/pull/42",
   "at": 1750000000000
 }
 ```
 
-- **Transition-only & deduplicated:** only items and events that enter `alert: true` are forwarded. Items suppressed while Herdr is visible on desktop (`alert: false`) never fire, and repeated snapshots or SSE reconnects with the same active `key` do not re-send until the key clears (`alert: false` or removed) and later re-alerts.
+- **Permission asks have no `body`:** for `ask:` keys Glance's `body` is the raw command, file path or URL, which can hold credentials, so the forwarder omits the field. The `title` (`Bash · t1`) still says which tool and terminal wait for you. An agent that waits without a hook ask arrives as a `local:` item instead, whose `body` is up to 100 characters of the question read from its screen.
+- **Transition-only & deduplicated:** only items and events that enter `alert: true` are forwarded. Items suppressed while Herdr is visible on desktop (`alert: false`) never fire, even if Glance restarts and forgets it suppressed them, as long as the forwarder was running to see it. Repeated snapshots or SSE reconnects with the same active `key` do not re-send until the key clears (removed, or no longer `needs`/`ready`) and later re-alerts.
+- **Restarts:** sent keys are kept in `~/.local/state/relevo/glance/forward-state.json` (`0600`), so restarting the forwarder does not repeat them. It does send what appeared while it was stopped, and repeats an active alert whose `at` moved or that has none, because it may have cleared and come back.
+- **Retries:** an alert counts as sent only after a `2xx`. After any other answer, a network error or a timeout, the forwarder pauses 5 s (doubling up to 60 s) and tries again while the alert is still active. `glance forward status` shows how many alerts are waiting and the last failure.
 - **Resilient reconnect:** subscribes to `http://127.0.0.1:<port>/api/glance?stream=1` using `~/.local/state/relevo/glance/token` and reconnects with bounded exponential backoff if the local Glance daemon restarts.
 
 ## Integration ideas
@@ -200,4 +205,4 @@ Each forwarded alert sends a `POST` (`Content-Type: application/json; charset=ut
 - **Loopback-only binding:** refuses any bind address other than `127.0.0.1`.
 - **DNS rebinding & CSRF defense:** validates `Host` before auth on every route, requires `application/json` and checks `Origin` on `POST /api/action`, sets `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and never sends wildcard CORS.
 - **Fail-closed files & PIDs:** state directories are `0700`, token/snapshot/config/PID files are `0600`, all reads use `O_NOFOLLOW`, snapshot payloads are never passed in shell `argv`, and `glance stop` / `glance forward stop` verify the process command line and exact `--home <dir>` match before sending `SIGTERM`.
-- **External webhook forwarding:** enabling `glance forward` transmits PR, run, and permission-prompt titles and short summaries (`{ title, body, key, at }`) to the webhook URL you configure. Only `https://` URLs (and `http://127.0.0.1` for local testing) without embedded credentials are permitted, HTTP redirects are rejected (`redirect: "error"`), and the webhook URL and custom headers are stored strictly in `0600` `~/.local/state/relevo/glance/forward.json` (never passed in background daemon `argv`).
+- **External webhook forwarding:** enabling `glance forward` transmits the titles and short summaries of PRs, runs, agents' questions and machine events (`{ title, body, key, at }`) to the webhook URL you configure; permission asks (`ask:`) are sent without their command, path or URL. Point it only at a private, authenticated endpoint. Only `https://` URLs (and `http://127.0.0.1` for local testing) without embedded credentials are permitted, HTTP redirects are rejected (`redirect: "error"`), and the webhook URL and custom headers are stored strictly in `0600` `~/.local/state/relevo/glance/forward.json` (never passed in the background daemon's `argv` or environment).

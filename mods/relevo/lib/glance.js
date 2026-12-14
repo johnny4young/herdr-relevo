@@ -9,6 +9,7 @@ export const GLANCE_TOKEN_FILE = `${GLANCE_DIR}/token`;
 export const GLANCE_PID_FILE = `${GLANCE_DIR}/server.pid`;
 export const GLANCE_FORWARD_CONFIG_FILE = `${GLANCE_DIR}/forward.json`;
 export const GLANCE_FORWARD_PID_FILE = `${GLANCE_DIR}/forward.pid`;
+export const GLANCE_FORWARD_STATE_FILE = `${GLANCE_DIR}/forward-state.json`;
 export const GLANCE_DEFAULT_PORT = 7790;
 export const GLANCE_FORWARD_DEFAULT_MAX_PER_MIN = 10;
 export const GLANCE_FORWARD_MAX_PER_MIN_LIMIT = 60;
