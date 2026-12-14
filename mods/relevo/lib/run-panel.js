@@ -226,6 +226,7 @@ export function taskNotes(task) {
     unchecked: [...(review?.notRun ?? []), ...(review?.notProven ?? []), ...writerNotes].filter(once),
     ...(decided.length ? { decided } : {}),
     ...(rules.length ? { rules } : {}),
+    ...(task.reviewRulesNote ? { rulesNote: task.reviewRulesNote } : {}),
   };
 }
 

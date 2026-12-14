@@ -37,7 +37,7 @@ export async function askSecondOpinion(agent, cwd, cx) {
   launch(`Opening ${label} to review ${repo}…`);
   let tree = null, found = null, saved = false;
   try {
-    const [prep, reviewRules] = await Promise.all([
+    const [prep, { rules, note }] = await Promise.all([
       runtimeCommand({ action: "prepare-snapshot-review", root: cwd }),
       loadConfiguredReviewRules({ root: cwd }),
     ]);
@@ -54,7 +54,7 @@ export async function askSecondOpinion(agent, cwd, cx) {
     const result = await runtimeCommand({ action: "create", start: true, task: { goalId: goal.id, title: goal.title, criteria: goal.criteria,
       root: tree.path, reviewBase: tree.base, reviewSource: tree.source,
       executor: { address: agent.address, label: writer ? accountOf(writer).label : agent.name ?? agent.address }, reviewer: { address: found.address, label },
-      checks, maxRounds: 2, maxMinutes: 20, reviewOnly: true, ...(reviewRules.length ? { reviewRules } : {}) } });
+      checks, maxRounds: 2, maxMinutes: 20, reviewOnly: true, ...(rules.length ? { reviewRules: rules } : {}), ...(note ? { reviewRulesNote: note } : {}) } });
     const response = parseJson(result.stdout);
     saved = Boolean(response.saved);
     if (result.code !== 0 || response.error) throw Error(response.error || result.stderr || "Could not start the review");

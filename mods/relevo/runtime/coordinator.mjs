@@ -206,7 +206,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         if (remote?.code === 0) repo = githubRepo(remote.stdout.trim());
       }
       const source = payload.source !== undefined ? payload.source : (config.REVIEW_RULES_SOURCE ?? null);
-      return { result: await loadReviewRulesImpl({ source, repo, home, clock }) };
+      return { result: await loadReviewRulesImpl({ source, repo, root: typeof payload.root === 'string' && path.isAbsolute(payload.root) ? payload.root : null, home, clock }) };
     }
     if (action === 'restack-pr') {
       if (!path.isAbsolute(payload.repoDir ?? '') || !fs.existsSync(payload.repoDir)) throw Error('Choose an existing repository');

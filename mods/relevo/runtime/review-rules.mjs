@@ -1,5 +1,5 @@
-// Cached loader for opt-in repository review rules (local file or GitHub contents API).
-// Always fails open: an offline remote or unreadable file never blocks a review.
+// Loader for opt-in repository review rules (local file, or GitHub contents API with a cache).
+// Never blocks a review: what it could not read or left out comes back in `error` and `omitted`.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -78,26 +78,44 @@ function readBoundedLocalFile(filePath, fsImpl) {
       offset += n;
     }
     if (offset > MAX_RULES_BYTES) throw Error('Review rules file exceeds size limit');
-    return { raw: buf.subarray(0, offset).toString('utf8'), mtimeMs: stat.mtimeMs };
+    return buf.subarray(0, offset).toString('utf8');
   } finally {
     fsImpl.closeSync(fd);
   }
 }
 
 // A file comes back as application/vnd.github.raw whatever it holds; a folder or a submodule, as application/json.
-function readGithubResponse({ stdout, truncated }) {
-  const text = String(stdout ?? '');
-  const end = /\r?\n\r?\n/.exec(text);
-  if (!end) throw Error('Review rules response has no headers');
-  if (!/^content-type:\s*application\/vnd\.github\.raw\b/im.test(text.slice(0, end.index))) throw Error('Review rules GitHub path is not a file');
+// `gone`: GitHub answered that the file is not there to read, so an older copy must not stand in for it.
+async function fetchGithubFile(endpoint, runCommand) {
+  const fail = (message, gone) => Object.assign(Error(message), { gone });
+  const res = await runCommand(['gh', 'api', '-i', '-H', 'Accept: application/vnd.github.raw', endpoint], {
+    timeout: GH_TIMEOUT_MS,
+    limit: MAX_RULES_BYTES + MAX_GH_HEADERS,
+  });
+  const text = String(res?.stdout ?? ''), end = /\r?\n\r?\n/.exec(text), status = /^HTTP\/\S+ (\d{3})/.exec(text)?.[1];
+  const failed = () => fail(String(res?.stderr || 'GitHub did not answer').trim().slice(0, 200), status === '404');
+  if (!end || status !== '200') throw failed();
+  if (!/^content-type:\s*application\/vnd\.github\.raw\b/im.test(text.slice(0, end.index))) throw fail('Review rules GitHub path is not a file', true);
   const raw = text.slice(end.index + end[0].length);
-  if (truncated || Buffer.byteLength(raw, 'utf8') > MAX_RULES_BYTES) throw Error('Review rules file exceeds size limit');
+  if (Buffer.byteLength(raw, 'utf8') > MAX_RULES_BYTES) throw fail('Review rules file exceeds size limit', true);
+  if (res.code !== 0) throw failed();
   return raw;
+}
+
+// Worktrees and subfolders of one repository share its common git folder.
+async function sameRepository(a, b, runCommand) {
+  const common = async (dir) => {
+    const r = await runCommand(['git', '-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { timeout: 5000, limit: 4096 }).catch(() => null);
+    return r?.code === 0 ? r.stdout.trim() : '';
+  };
+  const [left, right] = await Promise.all([common(a), common(b)]);
+  return Boolean(left) && left === right;
 }
 
 export async function loadReviewRules({
   source,
   repo = null,
+  root = null,
   home = null,
   cacheFile = null,
   ttlMs = RULES_CACHE_TTL_MS,
@@ -106,9 +124,6 @@ export async function loadReviewRules({
   fsImpl = fs,
   userHome = os.homedir(),
 } = {}) {
-  if (source == null || source === '') {
-    return { rules: [], source: null, cached: false, error: null };
-  }
   let spec;
   try {
     spec = parseReviewRulesSource(source);
@@ -118,49 +133,43 @@ export async function loadReviewRules({
   if (!spec) return { rules: [], source: null, cached: false, error: null };
 
   const format = formatFromPath(spec.path);
-  const now = clock();
-  const cFile = cachePathFor(home, cacheFile);
-  const cache = readCache(cFile, fsImpl);
-  const entry = cache.entries?.[spec.key];
-
+  const failed = (error) => ({ rules: [], source: spec.key, cached: false, error: String(error?.message ?? error) });
+  // A local file is read each time, never copied into the cache.
   if (spec.kind === 'local') {
     const resolved = spec.path.startsWith('~/') ? path.join(userHome, spec.path.slice(2)) : spec.path;
     try {
-      const stat = fsImpl.lstatSync(resolved);
-      if (stat.isSymbolicLink()) return { rules: [], source: spec.key, cached: false, error: 'Refusing symlink for review rules' };
-      if (!stat.isFile()) return { rules: [], source: spec.key, cached: false, error: 'Review rules path must be a regular file' };
-      if (stat.size > MAX_RULES_BYTES) return { rules: [], source: spec.key, cached: false, error: 'Review rules file exceeds size limit' };
-      if (entry && typeof entry.raw === 'string' && now >= entry.fetchedAt && now - entry.fetchedAt < ttlMs && entry.mtimeMs === stat.mtimeMs) {
-        return { rules: parseReviewRules(entry.raw, { repo, format }), source: spec.key, cached: true, error: null };
-      }
-      const { raw, mtimeMs } = readBoundedLocalFile(resolved, fsImpl);
-      cache.entries[spec.key] = { raw, fetchedAt: now, mtimeMs };
-      writeCache(cFile, cache, fsImpl);
-      return { rules: parseReviewRules(raw, { repo, format }), source: spec.key, cached: false, error: null };
+      const raw = readBoundedLocalFile(resolved, fsImpl);
+      const own = root ? await sameRepository(path.dirname(resolved), root, runCommand) : false;
+      return { ...parseReviewRules(raw, { repo, own, format }), source: spec.key, cached: false };
     } catch (error) {
-      return { rules: [], source: spec.key, cached: false, error: String(error?.message ?? error) };
+      return failed(error);
     }
   }
 
-  // GitHub repo source: serve from 24-hour cache while fresh.
-  if (entry && typeof entry.raw === 'string' && now >= entry.fetchedAt && now - entry.fetchedAt < ttlMs) {
-    return { rules: parseReviewRules(entry.raw, { repo, format }), source: spec.key, cached: true, error: null };
-  }
+  const now = clock();
+  const own = typeof repo === 'string' && repo.trim().toLowerCase() === spec.repo.toLowerCase();
+  const cFile = cachePathFor(home, cacheFile);
+  const cache = readCache(cFile, fsImpl);
+  const held = cache.entries[spec.key];
+  const entry = typeof held?.raw === 'string' && Number.isFinite(held.fetchedAt) ? held : null;
+  const fromCache = () => ({ ...parseReviewRules(entry.raw, { repo, own, format }), source: spec.key, cached: true });
+  if (entry && now >= entry.fetchedAt && now - entry.fetchedAt < ttlMs) return fromCache();
 
   const encodedPath = spec.path.split('/').map(encodeURIComponent).join('/');
   const endpoint = `repos/${spec.repo}/contents/${encodedPath}${spec.ref ? `?ref=${encodeURIComponent(spec.ref)}` : ''}`;
   let raw;
   try {
-    const res = await runCommand(['gh', 'api', '-i', '-H', 'Accept: application/vnd.github.raw', endpoint], {
-      timeout: GH_TIMEOUT_MS,
-      limit: MAX_RULES_BYTES + MAX_GH_HEADERS,
-    });
-    if (!res || (res.code !== 0 && !res.truncated)) throw Error(String(res?.stderr || 'gh api failed').trim().slice(0, 200));
-    raw = readGithubResponse(res);
+    raw = await fetchGithubFile(endpoint, runCommand);
   } catch (error) {
-    return { rules: [], source: spec.key, cached: false, error: String(error?.message ?? error) };
+    if (entry && error?.gone) {
+      delete cache.entries[spec.key];
+      writeCache(cFile, cache, fsImpl);
+    }
+    if (!entry || error?.gone) return failed(error);
+    const stale = fromCache(), age = new Date(entry.fetchedAt).toISOString().slice(0, 10);
+    return { ...stale, error: [`${failed(error).error} (using the copy from ${age})`, stale.error].filter(Boolean).join(' · ') };
   }
   cache.entries[spec.key] = { raw, fetchedAt: now };
   writeCache(cFile, cache, fsImpl);
-  return { rules: parseReviewRules(raw, { repo, format }), source: spec.key, cached: false, error: null };
+  return { ...parseReviewRules(raw, { repo, own, format }), source: spec.key, cached: false };
 }

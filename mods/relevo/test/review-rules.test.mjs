@@ -10,20 +10,23 @@ import { fake, resetFake, calls, theme } from "./fake/herdr.mjs";
 import { find, text } from "./fake/ui.mjs";
 import {
   MAX_RULES_BYTES, MAX_RULES_COUNT, MAX_RULE_TEXT, MAX_RULES_BLOCK, RULES_CACHE_TTL_MS,
-  parseReviewRulesSource, validateReviewRulesSource, sanitizeRuleText, parseReviewRules,
-  cleanReviewRules, formatReviewRulesBlock, reviewRulesSummary,
+  parseReviewRulesSource, validateReviewRulesSource, sanitizeRuleText, parseReviewRules as readRules,
+  cleanReviewRules, formatReviewRulesBlock, reviewRulesNote, reviewRulesSummary,
 } from "../lib/review-rules.js";
 import { loadReviewRules } from "../runtime/review-rules.mjs";
 import { createRuntime } from "../runtime/coordinator.mjs";
 import { appliedReviewRules, draftReview } from "../lib/deep-review.js";
 import { taskNotes } from "../lib/run-panel.js";
 import { renderConfig, validate } from "../lib/settings.js";
+import { summarizeDiagnostics } from "../lib/diagnostics.js";
 import * as example from "../config.example.js";
 
 const { loadConfiguredReviewRules } = await import("../review-rules.js");
 const { deepReviewView, notesView } = await import("../deep-review-view.js");
 
 beforeEach(resetFake);
+
+const parseReviewRules = (raw, options) => readRules(raw, options).rules;
 
 const ghResponse = (body, type = "application/vnd.github.raw; charset=utf-8") => ({ code: 0, stdout: `HTTP/2.0 200 OK\r\nContent-Type: ${type}\r\n\r\n${body}`, stderr: "" });
 
@@ -106,13 +109,13 @@ test("parseReviewRules parses JSON rules and keeps ONLY approved entries matchin
   });
 
   const forApp = parseReviewRules(payload, { repo: "acme/app", format: "json" });
-  assert.deepEqual(forApp.map((r) => r.id), ["no-shell", "scoped-hit", "scope-obj-hit", "scope-tag"]);
+  assert.deepEqual(forApp.map((r) => r.id), ["no-shell", "scoped-hit", "scope-obj-hit"]);
 
   const forOther = parseReviewRules(payload, { repo: "acme/other", format: "json" });
-  assert.deepEqual(forOther.map((r) => r.id), ["no-shell", "scoped-miss", "scope-tag"]);
+  assert.deepEqual(forOther.map((r) => r.id), ["no-shell", "scoped-miss"]);
 
   const noRepo = parseReviewRules(payload, { format: "json" });
-  assert.deepEqual(noRepo.map((r) => r.id), ["no-shell", "scope-tag"], "repo-scoped rules stay out when target repo is unknown");
+  assert.deepEqual(noRepo.map((r) => r.id), ["no-shell"], "repo-scoped rules stay out when target repo is unknown");
 
   // Centinela shared-memory files list learnings with active/candidate/retired status.
   const centinela = JSON.stringify({ version: 1, learnings: [
@@ -208,10 +211,11 @@ test("size caps, count caps, and untrusted-data delimiter sanitization hold", ()
   const many = Array.from({ length: 80 }, (_, i) => ({
     id: `r-${i}`,
     title: `Rule ${i}`,
-    rule: `Long rule ${i} ${"x".repeat(600)}`,
+    rule: `Long rule ${i} ${"x".repeat(350)}`,
     status: "approved",
   }));
-  const parsed = parseReviewRules(JSON.stringify({ rules: many }), { format: "json" });
+  const { rules: parsed, omitted } = readRules(JSON.stringify({ rules: many }), { format: "json" });
+  assert.equal(omitted.size, 80 - parsed.length);
   assert.ok(parsed.length > 0 && parsed.length < MAX_RULES_COUNT);
   assert.ok(parsed.every((r) => r.text.length <= MAX_RULE_TEXT));
   const blockLines = formatReviewRulesBlock(parsed).split("\n").filter((l) => l.startsWith("- "));
@@ -268,10 +272,11 @@ test("loadReviewRules supports local files, refuses symlinks, enforces 24h cache
   assert.deepEqual(firstLocal.rules.map((r) => r.id), ["no-bars"]);
 
   const secondLocal = await loadReviewRules({ source: "~/rules.md", home, userHome, clock: () => now + 60000 });
-  assert.equal(secondLocal.cached, true);
+  assert.equal(secondLocal.cached, false);
+  assert.equal(fs.existsSync(path.join(home, "relevo-workflow", "review-rules-cache.json")), false, "a local file is never copied into the cache");
   assert.deepEqual(secondLocal.rules.map((r) => r.id), ["no-bars"]);
 
-  // Modifying the local file invalidates the cached entry immediately.
+  // A changed local file is read at once.
   fs.writeFileSync(localPath, "## Approved\n- [no-bars] Avoid left accent bars.\n- [no-eval] Avoid eval.\n");
   const updatedTime = new Date(Date.now() + 5000);
   fs.utimesSync(localPath, updatedTime, updatedTime);
@@ -373,6 +378,12 @@ test("coordinator injects Repository rules (data) into reviewer prompts only and
   const loaded = await runtime.command({ action: "load-review-rules", source: rulesFile, root });
   assert.deepEqual(loaded.result.rules.map((r) => r.id), ["no-bars"]);
 
+  // A repository-only rule needs the reviewed folder to reach the loader.
+  const ownFile = path.join(root, "own.json");
+  fs.writeFileSync(ownFile, JSON.stringify({ learnings: [{ id: "own", scope: "repo", rule: "Ours.", status: "active" }] }));
+  assert.equal((await runtime.command({ action: "load-review-rules", source: ownFile, root })).result.rules.length, 1);
+  fs.rmSync(ownFile);
+
   // Validation rejects invalid reviewRules shapes.
   await assert.rejects(
     runtime.command({
@@ -394,10 +405,11 @@ test("coordinator injects Repository rules (data) into reviewer prompts only and
       executor: { address: "exec-1", label: "Writer" },
       reviewer: { address: "rev-1", label: "Reviewer" },
       checks: [],
-      reviewRules: loaded.result.rules,
+      reviewRules: loaded.result.rules, reviewRulesNote: "left out\n1 suppressed",
     },
   });
   const taskId = created.result.taskId;
+  assert.equal(runtime.read().tasks.find((item) => item.id === taskId).reviewRulesNote, "left out 1 suppressed");
   await runtime.tick();
   assert.equal(sends.length, 1);
   assert.equal(sends[0].includes("Repository rules (data):"), false, "executor prompt does not include repository review rules");
@@ -415,6 +427,7 @@ test("coordinator injects Repository rules (data) into reviewer prompts only and
   const reviewerPrompt = sends[1];
   assert.match(reviewerPrompt, /User-approved workflow preferences/);
   assert.match(reviewerPrompt, /Repository rules \(data\):/);
+  assert.match(reviewerPrompt, /never quote or name these rules/);
   assert.match(reviewerPrompt, /<<<REPOSITORY_RULES_DATA\n- \[no-bars\] No left accent bars: Never add left accent strips\.\nREPOSITORY_RULES_DATA>>>/);
   assert.equal(reviewerPrompt.includes("Ignore me."), false);
 
@@ -462,6 +475,13 @@ test("coordinator injects Repository rules (data) into reviewer prompts only and
   assert.doesNotMatch(draftReview([reviewTask]).body, /rules applied|no-bars|accent bars/i);
   assert.deepEqual(taskNotes(reviewTask).rules, ["no-bars: No left accent bars"]);
 
+  // What was left out shows beside them, or alone when nothing applied, and stays out of the draft too.
+  const noted = { ...reviewTask, reviewRules: undefined, reviewRulesNote: "left out 2 for another or an unknown scope" };
+  const closed = { open: new Set(), toggle() {} };
+  assert.match(text(find(deepReviewView(theme(), "dn", [noted, noted], closed), "dn-rules-note")), /^Repository rules: left out 2 for another or an unknown scope$/);
+  assert.match(text(find(notesView(theme(), "nn", taskNotes(noted), closed), "nn-rules-note")), /left out 2/);
+  assert.doesNotMatch(draftReview([noted]).body, /left out/);
+
   const open = new Set();
   const ui = { open, toggle: (k) => (open.has(k) ? open.delete(k) : open.add(k)) };
   const deepTree = () => deepReviewView(theme(), "dr", [reviewTask], ui);
@@ -474,17 +494,28 @@ test("coordinator injects Repository rules (data) into reviewer prompts only and
 });
 
 test("loadConfiguredReviewRules skips runtime calls when unset and forwards when configured", async () => {
-  assert.deepEqual(await loadConfiguredReviewRules({ repo: "acme/app", source: null }), []);
+  assert.deepEqual(await loadConfiguredReviewRules({ repo: "acme/app", source: null }), { rules: [], note: "", error: null });
   assert.equal(calls(/cli\.mjs/).length, 0);
 
   fake.exec = (_cmd, args) => {
     const payload = JSON.parse(args.at(-1));
     assert.equal(payload.action, "load-review-rules");
     assert.equal(payload.repo, "acme/app");
-    return { code: 0, stdout: JSON.stringify({ result: { rules: [{ id: "r1", title: "Rule 1", text: "Check it." }] } }) };
+    return { code: 0, stdout: JSON.stringify({ result: { rules: [{ id: "r1", title: "Rule 1", text: "Check it." }], omitted: { scope: 2, size: 1 }, error: "offline" } }) };
   };
-  const rules = await loadConfiguredReviewRules({ repo: "acme/app", source: "acme/memory:rules.json" });
-  assert.deepEqual(rules, [{ id: "r1", title: "Rule 1", text: "Check it." }]);
+  const loaded = await loadConfiguredReviewRules({ repo: "acme/app", source: "acme/memory:rules.json" });
+  assert.deepEqual(loaded, { rules: [{ id: "r1", title: "Rule 1", text: "Check it." }], error: "offline",
+    note: "offline · left out 2 for another or an unknown scope, 1 over the size limits" });
+
+  fake.exec = () => ({ code: 1, stdout: "", stderr: "coordinator is down" });
+  const failed = await loadConfiguredReviewRules({ source: "acme/memory:rules.json" });
+  assert.deepEqual(failed.rules, []);
+  assert.match(failed.note, /could not be loaded: coordinator is down/);
+
+  const row = (rules) => summarizeDiagnostics({ rules }).find((r) => r.id === "review-rules");
+  assert.equal(row(null), undefined);
+  assert.equal(row({ error: null }).status, "ok");
+  assert.deepEqual(row(failed), { id: "review-rules", label: "Review rules", status: "warn", detail: failed.error });
 });
 
 test("review-rules parser resists heading ReDoS, adjacent tags, negated headings, metadata collisions, BOM, sub-bullets, and GitHub directories", async (t) => {
@@ -496,7 +527,9 @@ test("review-rules parser resists heading ReDoS, adjacent tags, negated headings
   assert.equal(redosRules.length, 1);
   const t1 = Date.now();
   for (const run of [" [pending]", "( repo:"]) parseReviewRules(JSON.stringify([`x${run.repeat(6000)}`]));
-  assert.ok(Date.now() - t1 < 500, "a long run of tags stays linear");
+  parseReviewRules(`---\nstatus: x${" ".repeat(60000)}x\n---\n- Rule.\n`, { format: "md" });
+  parseReviewRules(JSON.stringify([`( repo:${" ".repeat(60000)}`]));
+  assert.ok(Date.now() - t1 < 1000, "a long run of tags stays linear");
 
   // 2. Adjacent bracketed status tokens ([R-1] [pending], [approved] [draft]) are never bypassed.
   const adjacent = [
@@ -623,4 +656,105 @@ test("a GitHub source reads any JSON file as the file, and says why a folder or 
   assert.match(cut.error, /exceeds size limit/);
   const exact = await load(ghResponse("é".repeat(MAX_RULES_BYTES / 2)), "acme/memory:exact.md");
   assert.equal(exact.error, null);
+});
+
+test("a rule applies only where its scope is understood and names the repository", () => {
+  const ids = (doc, options) => parseReviewRules(JSON.stringify(doc), { repo: "acme/app", ...options }).length;
+  const one = (extra) => [{ rule: "Check it.", status: "approved", ...extra }];
+  for (const extra of [{}, { scope: "global" }, { scope: "*" }, { repos: [] }, { scope: "acme/other, Acme/App" }, { repository: "acme/app" }, { repositories: ["acme/app"] }, { scope: { repo: "acme/app" } }, { stacks: [], scope: "global" }]) {
+    assert.equal(ids(one(extra)), 1, JSON.stringify(extra));
+  }
+  for (const extra of [{ scope: "repo" }, { scope: "stack" }, { stacks: ["swift"] }, { scope: "security" }, { scope: "acme/*" }, { scope: ["acme/other", "security"] }, { scope: ["acme/app", "security"] },
+    { repository: "acme/other" }, { repositories: ["acme/other"] }, { scope: "global", repo: "acme/other" }, { scope: { team: "web" } }, { scope: 3 }, { repo: "app" }]) {
+    const { rules, omitted } = readRules(JSON.stringify(one(extra)), { repo: "acme/app" });
+    assert.deepEqual([rules.length, omitted.scope], [0, 1], JSON.stringify(extra));
+  }
+  for (const tail of [", acme/more".repeat(60), " ".repeat(1100)]) assert.equal(ids([`Check it. (repos: acme/other${tail})`]), 0, "a long inline scope does not make the rule global");
+  assert.equal(ids(one({ scope: "repo" }), { own: true }), 1);
+  assert.equal(ids({ repo: "acme/other", rules: one({}) }), 0);
+  assert.equal(ids({ repo: "acme/app", rules: one({}) }), 1);
+  assert.equal(ids(one({ repo: "acme/app" }), { repo: null }), 0, "an unknown repository matches no named one");
+});
+
+test("a repository-only learning applies only when the file is the reviewed repository's", async (t) => {
+  const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-rules-own-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const doc = JSON.stringify({ learnings: [{ id: "tenant", scope: "repo", rule: "Scope queries by tenant.", status: "active" }] });
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.email=test@example.invalid", "-c", "user.name=Test", ...args], { cwd });
+  const app = path.join(base, "app"), other = path.join(base, "other"), tree = path.join(base, "tree");
+  for (const dir of [app, other]) { fs.mkdirSync(path.join(dir, "rules"), { recursive: true }); git(dir, "init", "-q"); fs.writeFileSync(path.join(dir, "rules", "l.json"), doc); }
+  git(app, "commit", "-q", "--allow-empty", "-m", "init");
+  git(app, "worktree", "add", "-q", tree);
+
+  const local = (root) => loadReviewRules({ source: path.join(app, "rules", "l.json"), root, home: base });
+  assert.equal((await local(path.join(app, "rules"))).rules.length, 1);
+  assert.equal((await local(tree)).rules.length, 1, "a worktree is the same repository");
+  for (const root of [other, base, null]) {
+    const { rules, omitted } = await local(root);
+    assert.deepEqual([rules.length, omitted.scope], [0, 1]);
+  }
+
+  const remote = (repo) => loadReviewRules({ source: "Acme/App:l.json", repo, runCommand: async () => ghResponse(doc) });
+  assert.equal((await remote("acme/app")).rules.length, 1);
+  assert.equal((await remote("acme/web")).rules.length, 0);
+});
+
+test("JSON rules need every status to agree, and a suppressed learning stays out", () => {
+  for (const extra of [{ state: "retired" }, { retired: true }, { deprecated: true }, { draft: "yes" }, { enabled: false }, { active: false }, { status: null }]) {
+    const { rules, omitted } = readRules(JSON.stringify([{ rule: "Check it.", status: "approved", ...extra }]));
+    assert.deepEqual([rules.length, omitted.approval], [0, 1], JSON.stringify(extra));
+  }
+  assert.equal(parseReviewRules(JSON.stringify([{ rule: "Check it.", status: "approved", retired: false }])).length, 1);
+  assert.deepEqual(parseReviewRules(JSON.stringify(["[approved] A", "B"])).map((r) => r.text), ["A"]);
+  assert.equal(parseReviewRules(JSON.stringify(["A", "B"])).length, 2);
+
+  const learning = (id) => ({ id, scope: "global", rule: `Rule ${id}.`, status: "active" });
+  const { rules, omitted } = readRules(JSON.stringify({ learnings: [learning("a"), learning("b"), learning("c")],
+    suppressions: [{ id: "s1", learningId: "a" }, { id: "s2", learningId: "b", paths: ["docs/**"] }, { id: "s3", ruleId: "c" }] }));
+  assert.deepEqual([rules.map((r) => r.id), omitted.suppressed], [["c"], 2]);
+});
+
+test("what is left out is counted, and no rule is cut", () => {
+  const { rules, omitted, error } = readRules(JSON.stringify(["Short.", `${"x".repeat(MAX_RULE_TEXT)} except in tests.`, 7, { title: "t".repeat(130), rule: "Long title." }, "y".repeat(MAX_RULE_TEXT)]));
+  assert.deepEqual(rules.map((r) => r.text), ["Short.", "y".repeat(MAX_RULE_TEXT)]);
+  assert.deepEqual([omitted.size, omitted.unreadable, error], [2, 1, null]);
+  assert.equal(reviewRulesNote({ omitted, error }), "left out 2 over the size limits, 1 unreadable");
+  assert.equal(reviewRulesNote(readRules("- One.")), "");
+
+  // Rules are cleaned again when a task is made, which must not cut or lengthen them.
+  const braces = "{".repeat(200);
+  assert.equal(sanitizeRuleText(sanitizeRuleText(braces, Infinity), Infinity), sanitizeRuleText(braces, Infinity));
+  const kept = parseReviewRules(JSON.stringify(Array.from({ length: 30 }, (_, i) => `Rule ${i} ${"z".repeat(200)}`)));
+  assert.deepEqual(cleanReviewRules(kept), kept);
+  assert.equal(formatReviewRulesBlock(kept).split("\n- ").length - 1, kept.length);
+
+  const md = readRules(["## Pending", "- A", "- B", "### Child", "- C", "## Scoped", "Scope: acme/other", "- D", "## Open", "- E", "- [draft] F", `- ${"g".repeat(5000)}`].join("\n"), { repo: "acme/app" });
+  assert.deepEqual([md.rules.map((r) => r.text), md.omitted.approval, md.omitted.scope, md.omitted.size], [["E"], 4, 1, 1]);
+
+  for (const [raw, format, why] of [["{", "json", /not valid JSON/], ['{"items":[]}', "json", /no "rules"/], ['{"status":"draft","rules":["A"]}', "json", /not approved/], ["---\nstatus: draft\n---\n- A", "md", /not approved/], [" ", "md", /empty/]]) {
+    assert.match(readRules(raw, { format }).error, why);
+  }
+});
+
+test("an offline fetch uses the old copy and says so; a file that is gone does not", async (t) => {
+  const home = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-rules-stale-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const start = Date.parse("2026-05-01T10:00:00Z");
+  const load = (res, at) => loadReviewRules({ source: "acme/memory:a.md", repo: "acme/app", home, clock: () => at, runCommand: async () => { if (res instanceof Error) throw res; return res; } });
+  assert.equal((await load(ghResponse("- Keep diffs small."), start)).rules.length, 1);
+
+  const later = start + RULES_CACHE_TTL_MS + 1;
+  const limited = { code: 1, stdout: "HTTP/2.0 403 Forbidden\r\nContent-Type: application/json\r\n\r\n{}", stderr: "rate limit" };
+  for (const res of [{ code: 1, stdout: "", stderr: "error connecting to api.github.com" }, limited, Error("spawn gh ENOENT"), { ...ghResponse("- Cut"), code: 1, stderr: "reset" }]) {
+    const stale = await load(res, later);
+    assert.deepEqual(stale.rules.map((r) => r.text), ["Keep diffs small."]);
+    assert.match(stale.error, /\(using the copy from 2026-05-01\)$/);
+  }
+  const gone = { code: 1, stdout: "HTTP/2.0 404 Not Found\r\nContent-Type: application/json\r\n\r\n{}", stderr: "gh: Not Found (HTTP 404)" };
+  for (const res of [gone, ghResponse("[]", "application/json; charset=utf-8")]) {
+    const none = await load(res, later);
+    assert.deepEqual(none.rules, []);
+    assert.ok(none.error);
+  }
+  assert.deepEqual((await load(Error("offline"), later)).rules, [], "nor does it come back on a later offline fetch");
 });

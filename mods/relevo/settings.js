@@ -7,6 +7,7 @@ import { agentAccounts, chip, loadClaudeQuotas } from "./accounts.js";
 import { quotaPollingMode } from "./quota.js";
 import { summarizeDiagnostics } from "./lib/diagnostics.js";
 import { readRunState } from "./runtime-cli.js";
+import { loadConfiguredReviewRules } from "./review-rules.js";
 import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, speedsFor } from "./lib/deep-setup.js";
 import { PROVIDERS } from "./lib/providers.js";
 import { replies } from "./replies.js";
@@ -81,18 +82,20 @@ export class Settings {
     cx.spawn(async (cx) => {
       try {
         const hookPath = `${appHome()}/mods/relevo/hooks/relevo-labels.sh`;
-        const [git, ghAuth, hc, hook, rawState, quotas] = await Promise.all([
+        const rulesSource = this.cfg.REVIEW_RULES_SOURCE ?? null;
+        const [git, ghAuth, hc, hook, rawState, quotas, rules] = await Promise.all([
           exec("git", ["--version"], { timeout: 4000 }).catch(() => ({ code: 1 })),
           exec("gh", ["auth", "status"], { timeout: 5000 }).catch(() => ({ code: 1 })),
           exec("hc", ["--version"], { timeout: 4000 }).catch(() => ({ code: 1 })),
           exec("bash", [hookPath, "--check"], { timeout: 5000 }).catch(() => null),
           readRunState().catch(() => null),
           loadClaudeQuotas().catch(() => ({})),
+          rulesSource ? loadConfiguredReviewRules({ source: rulesSource }) : null,
         ]);
         if (this.closed) return;
         let state = null;
         try { state = rawState ? JSON.parse(rawState) : null; } catch { state = null; }
-        this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(), quotaMode: quotaPollingMode(this.cfg) });
+        this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(), quotaMode: quotaPollingMode(this.cfg), rules });
       } finally {
         this.healthBusy = false;
         if (!this.closed) cx.notify();

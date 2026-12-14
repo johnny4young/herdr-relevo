@@ -5,7 +5,7 @@ import { taskById, uid } from './store.mjs';
 import { isRunBranch, BASE_BRANCH } from './worktree.mjs';
 import { MAX_TASKS } from './archive.mjs';
 import { TEXT_MAX, DEFAULT_MAX_MINUTES } from '../lib/run-report.js';
-import { cleanReviewRules } from '../lib/review-rules.js';
+import { cleanReviewRules, sanitizeRuleText } from '../lib/review-rules.js';
 
 export const terminalStates = new Set(['accepted', 'cancelled']);
 export const text = (value, max = 4000) => typeof value === 'string' && value.trim() && value.length <= max;
@@ -80,6 +80,7 @@ export function validateTask(input, doc, { home, clock, allowedNewDependencies =
     checks: input.checks ?? [], dependsOn: dependencies, maxRounds, maxMinutes, round: 0, state: 'planned', paused: false,
     ...(input.reviewOnly === true && !input.worktree ? { reviewOnly: true } : {}),
     ...(reviewRules.length ? { reviewRules } : {}),
+    ...(input.reviewRulesNote ? { reviewRulesNote: sanitizeRuleText(input.reviewRulesNote, 600) } : {}),
     ...(snapshotReview ? { reviewBase: input.reviewBase, reviewSource: realReviewSource } : {}),
     ...(prReview ? { reviewBase: input.reviewBase, pr: { url: input.pr.url, number: input.pr.number, headRef: input.pr.headRef, clone: input.pr.clone, ...(/^[0-9a-f]{40}$/.test(input.pr.head ?? '') ? { head: input.pr.head } : {}) },
       ...(input.prChecks ? { prChecks: input.prChecks } : {}), ...(input.checksFrom ? { checksFrom: input.checksFrom } : {}) } : {}),

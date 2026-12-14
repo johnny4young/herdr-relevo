@@ -206,10 +206,14 @@ runs the review skills you use most, such as `/code-review`, on the PR. Codex is
 **Approved repository review rules (`REVIEW_RULES_SOURCE`).** Optionally set `REVIEW_RULES_SOURCE` in `config.js` to load
 approved review rules from a local file (`"~/rules.md"` or `"/path/rules.json"`) or a GitHub repository
 (`"owner/repo:path/to/rules.json"` or `{ repo, path, ref }`) into Deep review and Second opinion. When unset or `null`,
-nothing is read. Only approved entries are kept (pending, rejected and draft entries are discarded; in a Centinela
-`learnings/*.json` file only `active` learnings count, and stack ones are skipped), remote fetches are cached for 24 hours
-and fail open if offline, rule text is strictly fenced as read-only data under `Repository rules (data)`, and the applied
-rules are listed in the review result in Relevo, never in the draft sent to GitHub.
+nothing is read. Only approved entries are kept, and only where their scope says so: `global` or no scope applies
+everywhere, `owner/repo` only there, `repo` only when the file belongs to the reviewed repository, and any other scope
+nowhere. From a Centinela `learnings` file only `active` learnings count; stack and suppressed ones are left out. A GitHub
+file is cached for 24 hours, and the old copy is used if GitHub can't be reached. The rules go to reviewers fenced as
+read-only data, up to 6 KB, and one over 400 characters is left out, not cut. The review in Relevo lists the applied rules,
+how many were left out and why, and any error reading them, which **Settings → Health** shows too. Relevo does not add that
+list to the draft it makes on GitHub and tells reviewers not to quote the rules, but the draft carries the reviewers' own
+words, so read it before you send it if the rules are private.
 
 ![A deep review of a PR with two reviewers, and its fix with one major left and marked to fix](screenshots/deep-review.png)
 

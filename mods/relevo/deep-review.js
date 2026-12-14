@@ -64,7 +64,7 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
   await writeGoal(goal, 0);
   const say = (words, trust = null) => setShared(RUN_LAUNCH, { goalId: goal.id, words, trust, at });
   try {
-    const [ci, reviewRules] = await Promise.all([ciOf(pr), loadConfiguredReviewRules({ repo: pr.repo, root: clone })]);
+    const [ci, { rules, note }] = await Promise.all([ciOf(pr), loadConfiguredReviewRules({ repo: pr.repo, root: clone })]);
     let first = null;
     for (const [i, r] of reviewers.entries()) {
       const provider = providerFor(r.key), label = reviewerLabel(accountOf(r.key).label, r, provider.defaultModel(config));
@@ -78,7 +78,7 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
       const made = await command({ action: "create", start: true, task: { goalId: goal.id, title: `${label} · #${pr.number} ${pr.title}`.slice(0, 240), criteria: goal.criteria,
         root: tree.path, reviewer: { address: agent.address, label }, checks, maxRounds: 1, maxMinutes: 30, reviewOnly: true, reviewBase: tree.base,
         pr: { url: pr.url, number: pr.number, headRef: pr.headRefName, clone, head: pr.headRefOid }, prChecks: ci,
-        ...(reviewRules.length ? { reviewRules } : {}), ...(first ? { checksFrom: first } : {}) } });
+        ...(rules.length ? { reviewRules: rules } : {}), ...(note ? { reviewRulesNote: note } : {}), ...(first ? { checksFrom: first } : {}) } });
       first ??= made?.taskId ?? null;
       if (r.note) notify({ title: "Deep review", body: r.note, level: "info", timeout: 5000 });
     }
