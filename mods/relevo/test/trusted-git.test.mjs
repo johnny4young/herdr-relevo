@@ -17,6 +17,10 @@ const { CheckoutMenu } = await import("../panelbar.js");
 const { ReviewDiff } = await import("../review.js");
 const { Inbox } = await import("../inbox.js");
 const { treeState, removalCheck, nestedRepo } = await import("../worktrees.js");
+const { openPrSession } = await import("../prsession.js");
+const { dropReviewTrees } = await import("../deep-review.js");
+const { deleteWorktree } = await import("../worktree-actions.js");
+const { removeWorktree } = await import("../worktrees.js");
 const { trusted } = await import("../lib/trusted-git.js");
 
 const FORMAT = ["status", "--porcelain=v2", "--branch", "--ignore-submodules=dirty"], ODD = /does not match its repository/;
@@ -214,3 +218,27 @@ test("a program in the repository's config runs only when Relevo can tell it is 
   assert.equal(f.ran(), false);
 });
 
+test("the panel's own checkouts, checkpoints and removals start no hook of the worktree", async (t) => {
+  const f = fixture(t), { git, base } = f;
+  for (const name of ["post-index-change", "reference-transaction", "post-checkout"]) { write(path.join(base, ".hooks", name), fs.readFileSync(f.evil)); fs.chmodSync(path.join(base, ".hooks", name), 0o755); }
+  git(base, "add", "."); git(base, "commit", "-qm", "hooks");
+  const trees = ["one", "two", "three"].map((name) => { const at = path.join(f.home, "trees", name); git(base, "worktree", "add", "-q", "-b", name, at); return at; });
+  const real = fake.exec;
+  fake.home = f.home;
+  // gh checks the branch out with a git of its own.
+  fake.exec = (cmd, args, options) => (cmd === "sh" && args.includes("gh") ? real(cmd, [...args.slice(0, args.indexOf("gh")), "git", "checkout", "-q", "-b", "pr-7"], options) : real(cmd, args, options));
+  git(base, "config", "core.hooksPath", ".hooks");
+  fake.props = { root: trees[0] }; const review = new ReviewDiff(), cx = fakeCx(); review.init({}, cx);
+  await settled(() => review.readOnce);
+  Object.assign(review, { root: trees[0] });
+  await review.markSeen(cx); review.close();
+  assert.equal(review.note ?? null, null);
+  assert.equal(f.ran(), false, "Since I looked");
+  assert.equal(await removeWorktree({ main: base, path: trees[0] }), null);
+  assert.equal(await deleteWorktree({ main: base, path: trees[1] }), null);
+  await dropReviewTrees([{ pr: { clone: base }, root: trees[2] }]);
+  assert.deepEqual(trees.map((at) => fs.existsSync(at)), [false, false, false]);
+  assert.equal(f.ran(), false, "removing");
+  assert.equal(await openPrSession({ repo: "me/app", number: 7, headRefName: "feat", url: "u" }, base, "personal"), null);
+  assert.equal(f.ran(), false, "a pull request's session");
+});
