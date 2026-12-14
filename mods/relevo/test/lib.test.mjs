@@ -6,7 +6,7 @@ import { diffRows, lineKey } from "../lib/diff.js";
 import { ownerOf, contextFor } from "../lib/context.js";
 import { totals, weekStart, week, weekTable } from "../lib/ledger.js";
 import { keyMap, relevoKeys, formatShortcut } from "../lib/keys.js";
-import { agentPRs, cancelledRuns, checksOf, ciOf, mapMine, mapReady, mapRequested, openPRs, unresolved, prChanges, mergedByHead } from "../lib/github.js";
+import { agentPRs, cancelledRuns, checksOf, ciOf, mapMine, mapReady, mapRequested, openPRs, unresolved, parseGraphqlResponse, prChanges, mergedByHead } from "../lib/github.js";
 import { readPrompt, samePrompt, submitKeys, freeOption, moveKeys, lastMessage, reasonOf } from "../lib/prompt.js";
 import { terminalAccount, handoffPlan, resumePrompt, notePrompt } from "../lib/handoff.js";
 import { isAddressed, keepListed, addressedValue, staleAddressed } from "../lib/addressed.js";
@@ -330,13 +330,10 @@ test("ciOf and checksOf: non-Actions apps isolate by app slug, legacy nodes fall
   assert.equal(ciOf(preStartCancel), "SUCCESS");
   assert.deepEqual(checksOf(preStartCancel), [{ name: "build", state: "ok" }]);
 
-  // Same-second timestamp ties deduplicate to the later node instead of keeping duplicates.
-  const sameSecondTie = runs("FAILURE", [
-    ["build", "FAILURE", "2026-11-22T05:10:00Z", suite("CI", "pull_request", "github-actions", "W_1")],
-    ["build", "SUCCESS", "2026-11-22T05:10:00Z", suite("CI", "pull_request", "github-actions", "W_1")],
-  ]);
-  assert.equal(ciOf(sameSecondTie), "SUCCESS");
-  assert.deepEqual(checksOf(sameSecondTie), [{ name: "build", state: "ok" }]);
+  // Runs of one second: neither is known to replace the other, so a failure stays; a cancelled one still yields.
+  const W1 = suite("CI", "pull_request", "github-actions", "W_1"), at = "2026-11-22T05:10:00Z";
+  for (const ends of [["FAILURE", "SUCCESS"], ["SUCCESS", "FAILURE"]]) assert.equal(ciOf(runs("FAILURE", ends.map((end) => ["build", end, at, W1]))), "FAILURE");
+  for (const ends of [["CANCELLED", "SUCCESS"], ["SUCCESS", "CANCELLED"]]) assert.equal(ciOf(runs("FAILURE", ends.map((end) => ["build", end, at, W1]))), "SUCCESS");
 
   // Malformed startedAt loses to a valid timestamp and deduplicates when tied.
   const badDate = runs("FAILURE", [
@@ -361,8 +358,28 @@ test("ciOf and checksOf: non-Actions apps isolate by app slug, legacy nodes fall
   assert.deepEqual(checksOf(statusAndCheckRun), [{ name: "build", state: "bad" }, { name: "build", state: "ok" }]);
 });
 
-test("parseGraphqlResponse accepts partial data when errors are scoped to optional checkSuite/workflowRun fields", async () => {
-  const { parseGraphqlResponse } = await import("../lib/github.js");
+test("ciOf: a run concurrency cancelled yields to another event's newer run of the same workflow", () => {
+  const p = runs("FAILURE", [
+    ["build", "CANCELLED", "2026-11-22T05:10:00Z", suite("CI", "push")],
+    ["build", "SUCCESS", "2026-11-22T05:10:06Z", suite("CI", "pull_request")],
+  ]);
+  assert.equal(ciOf(p), "SUCCESS");
+  assert.deepEqual(checksOf(p), [{ name: "build", state: "ok" }]);
+});
+
+test("ciOf and checksOf: checks GitHub withheld never turn a failure green", () => {
+  const withheld = runs("FAILURE", [
+    ["build", "FAILURE", "2026-11-22T05:10:00Z", suite(null)],
+    ["build", "SUCCESS", "2026-11-22T05:10:06Z", suite(null)],
+  ]);
+  assert.equal(ciOf(withheld), "FAILURE");
+  const p = runs("FAILURE", [["lint", "CANCELLED", "2026-11-22T05:10:00Z"], ["lint", "SUCCESS", "2026-11-22T05:10:06Z"]]);
+  p.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.unshift(null);
+  assert.equal(ciOf(p), "FAILURE");
+  assert.deepEqual(checksOf(p), [{ name: "lint", state: "ok" }]);
+});
+
+test("parseGraphqlResponse accepts partial data when errors are scoped to optional checkSuite/workflowRun fields", () => {
   const partial = JSON.stringify({
     data: { viewer: { pullRequests: { nodes: [] } } },
     errors: [{ message: "Resource not accessible", path: ["viewer", "pullRequests", "nodes", 0, "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0, "checkSuite", "workflowRun"] }],

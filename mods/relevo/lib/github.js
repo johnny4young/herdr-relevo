@@ -83,34 +83,31 @@ export function parseGraphqlResponse(stdout, code = 0) {
   return null;
 }
 
-// Key CheckRuns by app, workflow identity, event and job name so reruns deduplicate without hiding another suite's failure.
+// The app, workflow and job behind a check run; null when GitHub withheld an Actions run's workflow, since then nothing says
+// that two jobs of one name belong together.
 function checkKey(n) {
-  if (!n?.name) return null;
   const suite = n.checkSuite, run = suite?.workflowRun;
-  const workflow = run?.workflow?.id ?? run?.workflow?.name ?? "";
-  return JSON.stringify([suite?.app?.slug ?? "", workflow, run?.event ?? "", n.name]);
+  if (!n.name || (suite?.app?.slug === "github-actions" && !run)) return null;
+  return JSON.stringify([suite?.app?.slug ?? "", run?.workflow?.id ?? run?.workflow?.name ?? "", n.name]);
 }
 
-// A rerun leaves the runs it replaced in the rollup; like GitHub's page, keep only the newest run of each check.
-// An unstarted active run is newest; a completed run with no startedAt (e.g. cancelled in queue) falls back to completedAt.
+// An unstarted active run is newest; a run cancelled in the queue has only completedAt.
+function startOf(n) {
+  const ts = n.startedAt || n.completedAt;
+  if (!ts) return n.status === "COMPLETED" ? -Infinity : Infinity;
+  const ms = Date.parse(ts);
+  return Number.isNaN(ms) ? -Infinity : ms;
+}
+
+// A rerun leaves the runs it replaced in the rollup; like GitHub's page, drop them. A failure only yields to a newer run of
+// the same event; a cancelled run also yields to another event's, since concurrency cancels push in favour of pull_request.
 function latestRuns(nodes) {
-  const at = (n) => {
-    const ts = n.startedAt || n.completedAt;
-    if (!ts) return n.status === "COMPLETED" ? -Infinity : Infinity;
-    const ms = Date.parse(ts);
-    return Number.isNaN(ms) ? -Infinity : ms;
-  };
-  const newestOf = new Map();
-  for (const n of nodes) {
-    const key = checkKey(n);
-    if (!key) continue;
-    const prev = newestOf.get(key), score = at(n);
-    if (!prev || score >= prev.score) newestOf.set(key, { score, node: n });
-  }
-  return nodes.filter((n) => {
-    const key = checkKey(n);
-    return !key || newestOf.get(key).node === n;
-  });
+  const runs = nodes.filter(Boolean).map((node) => ({
+    node, key: checkKey(node), event: node.checkSuite?.workflowRun?.event ?? "", at: startOf(node), cancelled: node.conclusion === "CANCELLED",
+  }));
+  const replaces = (b, j, a, i) => b.key === a.key && (b.event === a.event || a.cancelled)
+    && (b.at > a.at || (b.at === a.at && a.cancelled && (!b.cancelled || j > i)));
+  return runs.filter((a, i) => !a.key || !runs.some((b, j) => replaces(b, j, a, i))).map((r) => r.node);
 }
 
 // Each check of the last commit, in GitHub's order: { name, state: ok | bad | run | cancel }.
@@ -130,7 +127,7 @@ export const checksCut = (p) => Boolean(p.commits?.nodes[0]?.commit?.statusCheck
 export function ciOf(p) {
   const rollup = p.commits?.nodes[0]?.commit?.statusCheckRollup, state = rollup?.state ?? null;
   const nodes = rollup?.contexts?.nodes;
-  if (state !== "FAILURE" || !nodes || rollup.contexts.pageInfo?.hasNextPage) return state;
+  if (state !== "FAILURE" || !nodes || nodes.includes(null) || rollup.contexts.pageInfo?.hasNextPage) return state;
   const latest = latestRuns(nodes);
   const ends = latest.map((n) => (n.status && n.status !== "COMPLETED" ? "PENDING" : n.conclusion ?? n.state)).filter(Boolean);
   if (latest.length < nodes.length && ends.length && ends.every((s) => CHECK_OK.has(s))) return "SUCCESS";
