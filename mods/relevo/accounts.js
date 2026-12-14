@@ -41,15 +41,39 @@ export const runnableAccounts = () => agentAccounts().filter((a) => providerOf(a
 
 export { shellArgv } from "./lib/session-env.js";
 
+const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
+const pos = (n) => (n < 10 ? `"$${n}"` : `"\${${n}}"`);
+
+// Env values travel as positional parameters, never interpolated into the shell text.
+function envPrefix(env, start = 1) {
+  if (env == null) return { prefix: "", values: [] };
+  if (typeof env !== "object" || Array.isArray(env)) throw Error("Invalid env map");
+  const assigns = [], values = [];
+  for (const [name, raw] of Object.entries(env)) {
+    if (!ENV_NAME.test(name)) throw Error(`Invalid env var name: ${name}`);
+    if (raw == null || typeof raw === "object" || typeof raw === "symbol" || typeof raw === "function") {
+      throw Error(`Invalid env var value for ${name}`);
+    }
+    const value = String(raw);
+    if (value.includes("\0")) throw Error(`Invalid env var value for ${name}`);
+    assigns.push(`${name}=${pos(start + values.length)}`);
+    values.push(value);
+  }
+  return { prefix: assigns.length ? `export ${assigns.join(" ")}; ` : "", values };
+}
+
 // `args` go before the prompt as positional parameters, never into the shell text.
-export function launchArgv(key, prompt, args = [], { guardBin = null } = {}) {
+export function launchArgv(key, prompt, args = [], { guardBin = null, env = null } = {}) {
   const p = accountOf(key), lead = prompt ? providerOf(p).promptArgs(prompt) : [];
-  const prefix = guardBin ? '[ -d "$1" ] && export PATH="$1:$PATH" HERDR_GUARD_SESSION="${HC_SESSION:-default}"; ' : "";
-  const shift = guardBin ? 1 : 0;
-  const ref = (from) => (_, i) => ` "$${i + from}"`;
+  const guardPrefix = guardBin ? '[ -d "$1" ] && export PATH="$1:$PATH" HERDR_GUARD_SESSION="${HC_SESSION:-default}"; ' : "";
+  const guardArgs = guardBin ? [guardBin] : [];
+  const { prefix: envAssign, values: envValues } = envPrefix(env, 1 + guardArgs.length);
+  const shift = guardArgs.length + envValues.length;
+  const ref = (from) => (_, i) => ` ${pos(i + from)}`;
   return shellArgv(
-    `${prefix}${p.launcher}${args.map(ref(lead.length + 1 + shift)).join("")}${lead.map(ref(1 + shift)).join("")}`,
-    ...(guardBin ? [guardBin] : []),
+    `${guardPrefix}${envAssign}${p.launcher}${args.map(ref(lead.length + 1 + shift)).join("")}${lead.map(ref(1 + shift)).join("")}`,
+    ...guardArgs,
+    ...envValues,
     ...lead,
     ...args,
   );
@@ -132,9 +156,10 @@ export function withRoom(key, quotas) {
 
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // The session id goes as a positional parameter, never into the shell text.
-export const resumeArgv = (key, id) => {
+export const resumeArgv = (key, id, { env = null } = {}) => {
   if (!SESSION_UUID.test(String(id ?? ""))) throw Error("Invalid session id");
-  return shellArgv(`${accountOf(key).launcher} --resume "$1"`, id);
+  const { prefix, values } = envPrefix(env, 1);
+  return shellArgv(`${prefix}${accountOf(key).launcher} --resume ${pos(values.length + 1)}`, ...values, id);
 };
 
 // A tab in the folder's space, else in the repo's, else a new space.
