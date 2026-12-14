@@ -336,12 +336,8 @@ export class PrViews {
     });
   }
 
-  fixAgentLabels() {
-    return fixAgentLabels(this.fixAgentConfig ?? config);
-  }
-
   prStewardLabel(pr) {
-    return stewardLabel(pr, this.fixAgentLabels());
+    return stewardLabel(pr, fixAgentLabels(config));
   }
 
   // The selected PR's lines: title, which checks failed by name and which passed, its size and review, its agent.
@@ -418,7 +414,7 @@ export class PrViews {
         if (r?.code === 0) {
           try { threads = unresolvedThreads(JSON.parse(r.stdout)); } catch { threads = []; }
         }
-        const prompt = fixPrompt(pr, threads, { agentLabels: this.fixAgentLabels() });
+        const prompt = fixPrompt(pr, threads, undefined, this.prStewardLabel(pr));
         const { doc } = await readGoals();
         let goal = doc.goals.find((g) => g.state !== "completed" && g.sources.includes(source));
         if (!goal) {
@@ -467,9 +463,7 @@ export class PrViews {
         kind: watchedBy ? (fixArmed ? "danger" : "ghost") : "outline",
         keepOpen: Boolean(watchedBy) && !fixArmed && this.fixing !== pr.url,
         disabled: this.fixing === pr.url,
-        run: watchedBy
-          ? (fixArmed ? (cx) => { this.confirm = null; this.fixWithRun(pr, cx); } : (cx) => this.arm(fixKey, cx, () => this.fixWithRun(pr, cx)))
-          : (cx) => this.fixWithRun(pr, cx),
+        run: watchedBy ? (cx) => this.arm(fixKey, cx, () => this.fixWithRun(pr, cx)) : (cx) => this.fixWithRun(pr, cx),
         tip: watchedBy
           ? `An automated agent is watching this PR (${watchedBy}). Click again to confirm launching a fix run anyway.`
           : "Opens a run on a copy of this PR's branch with its failing checks and unresolved comments as the prompt; one agent fixes, another reviews, you push",

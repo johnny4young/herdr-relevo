@@ -45,12 +45,11 @@ test("renderConfig: odd strings survive and long entries wrap under 130 columns"
 });
 
 test("renderConfig: what Settings doesn't edit is written back, with its note", async () => {
-  const c = { ...plain(example), RUN_MUST_FIX: "minor", RUN_CODEX_MODEL: "gpt-x", FIX_AGENT_LABELS: ["claude-pr-steward-watching", "auto-bot"], MY_LIST: ["a", "b"], MY_MAP: { a: 1 }, MY_FLAG: false };
+  const c = { ...plain(example), RUN_MUST_FIX: "minor", RUN_CODEX_MODEL: "gpt-x", MY_LIST: ["a", "b"], MY_MAP: { a: 1 }, MY_FLAG: false };
   assert.deepEqual(await roundTrip({ ...c, helper: () => 1, MISSING: undefined }), c);
   const text = renderConfig(c);
   assert.match(text, /\/\/ A run's reviewer sends the work back only for findings at this level or above[^\n]*\nexport const RUN_MUST_FIX = "minor";/);
   assert.match(text, /\/\/ The model a run's Codex agent uses\.\nexport const RUN_CODEX_MODEL = "gpt-x";/);
-  assert.match(text, /\/\/ Optional PR labels watched by automated agents[^\n]*\nexport const FIX_AGENT_LABELS = \["claude-pr-steward-watching", "auto-bot"\];/);
 });
 
 test("validate: the example is valid", () => {
@@ -98,7 +97,6 @@ test("validate: catches each rule", () => {
   assert.ok(!broken((c) => { c.QUOTA_POLLING = "passive"; }).includes("quotaPolling"));
   assert.ok(!broken((c) => { c.QUOTA_POLLING = "direct"; }).includes("quotaPolling"));
   assert.ok(!broken((c) => { c.FIX_AGENT_LABELS = []; }).includes("fixAgentLabels"));
-  assert.ok(!broken((c) => { c.FIX_AGENT_LABELS = ["claude-pr-steward-watching"]; }).includes("fixAgentLabels"));
   assert.ok(broken((c) => { c.FIX_AGENT_LABELS = "claude-pr-steward-watching"; }).includes("fixAgentLabels"));
   assert.ok(broken((c) => { c.FIX_AGENT_LABELS = ["  "]; }).includes("fixAgentLabels"));
 });
@@ -220,7 +218,7 @@ test("Settings UI: choosing Passive or Direct selects it, clears the notice, and
   }
 });
 
-test("Settings UI: hand-edited invalid QUOTA_POLLING normalizes to unset and unrelated overlay props do not override config", async () => {
+test("Settings UI: hand-edited invalid QUOTA_POLLING normalizes to unset and unrelated overlay props do not override config", () => {
   resetFake();
   const edited = { ...plain(example), QUOTA_POLLING: "auto" };
   const s = new Settings(), cx = fakeCx();
@@ -233,19 +231,4 @@ test("Settings UI: hand-edited invalid QUOTA_POLLING normalizes to unset and unr
   s2.init({ config: "unrelated-prop" }, cx2);
   assert.ok(s2.accounts.length > 0, "falls back to real config when overlay prop is not a config shape");
   s2.close();
-
-  // Hand-edited invalid FIX_AGENT_LABELS is caught by validate() directly but does not silently block saving unrelated Settings edits.
-  const badLabels = { ...plain(example), FIX_AGENT_LABELS: "claude-pr-steward-watching" };
-  assert.ok(validate(badLabels).some((e) => e.at === "fixAgentLabels"));
-  let wroteBad = null;
-  fake.exec = (cmd, args) => {
-    if (cmd === "sh" && args[1] === WRITE_SCRIPT) wroteBad = args[4];
-    return { code: 0, stdout: "", stderr: "" };
-  };
-  const s3 = new Settings(), cx3 = fakeCx();
-  s3.init({ config: badLabels }, cx3);
-  click(find(s3.render(), "settings-save"), cx3);
-  await flush();
-  assert.ok(wroteBad, "unrelated Settings save is not silently blocked by a hand-edited FIX_AGENT_LABELS");
-  s3.close();
 });

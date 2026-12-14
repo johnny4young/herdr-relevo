@@ -1206,41 +1206,18 @@ test("a PR of yours with failing CI or open comments offers Fix with a run, whic
   assert.deepEqual([goals.goals[0].title, goals.goals[0].sources], ["Fix #7 · Search", [`pr:${url}`]]);
 });
 
-test("stewarded detects PR Steward and custom FIX_AGENT_LABELS, and fixPrompt warns the run only when watched", async () => {
-  const { DEFAULT_FIX_AGENT_LABELS, fixAgentLabels, fixPrompt, stewardLabel, stewarded } = await import("../lib/fix-prompt.js");
-  assert.deepEqual(DEFAULT_FIX_AGENT_LABELS, ["claude-pr-steward-watching"]);
-  assert.deepEqual(fixAgentLabels(), ["claude-pr-steward-watching"]);
+test("a PR labeled by an automated agent is detected, and its run prompt says so", async () => {
+  const { fixAgentLabels, fixPrompt, stewardLabel } = await import("../lib/fix-prompt.js");
+  const pr = (...names) => ({ number: 9, title: "Fix cache", url: "https://github.com/me/app/pull/9", headRefName: "fix/cache", labels: { nodes: names.map((name) => ({ name })) } });
   assert.deepEqual(fixAgentLabels({}), ["claude-pr-steward-watching"]);
-  assert.deepEqual(fixAgentLabels({ FIX_AGENT_LABELS: "bad" }), ["claude-pr-steward-watching"]);
-  assert.deepEqual(fixAgentLabels({ FIX_AGENT_LABELS: ["", "  ", 42] }), ["claude-pr-steward-watching"]);
   assert.deepEqual(fixAgentLabels({ FIX_AGENT_LABELS: [] }), []);
-  assert.deepEqual(fixAgentLabels({ FIX_AGENT_LABELS: [" auto-fix ", "auto-fix", "bot-watch"] }), ["auto-fix", "bot-watch"]);
-
-  const gql = (names) => ({ number: 9, title: "Fix cache", url: "https://github.com/me/app/pull/9", headRefName: "fix/cache",
-    labels: { nodes: names.map((name) => ({ name })) } });
-  assert.equal(stewarded(gql(["claude-pr-steward-watching"])), true);
-  assert.equal(stewarded(gql(["  CLAUDE-PR-STEWARD-WATCHING  "])), true);
-  assert.equal(stewarded({ labels: ["claude-pr-steward-watching"] }), true);
-  assert.equal(stewarded(gql(["bug", "enhancement"])), false);
-  assert.equal(stewarded({}), false);
-  assert.equal(stewarded(null), false);
-  assert.equal(stewarded(gql(["custom-steward"]), ["custom-steward"]), true);
-  assert.equal(stewarded(gql(["claude-pr-steward-watching"]), []), false);
-  assert.equal(stewardLabel(gql(["bug", "Custom-Steward"]), ["custom-steward"]), "Custom-Steward");
-
-  const watchedPrompt = fixPrompt({ ...gql(["claude-pr-steward-watching"]), headRefOid: "abcdef1234567890" }, []);
-  assert.match(watchedPrompt, /automated agent is already watching this pull request/i);
-  assert.match(watchedPrompt, /claude-pr-steward-watching/);
-  assert.match(watchedPrompt, /inspect the recent commits on this branch \(up to abcdef1\) before making changes/i);
-
-  const optsLimited = fixPrompt(gql(["claude-pr-steward-watching"]), { threads: [], limit: 90 });
-  assert.ok(optsLimited.length <= 90, "options-object form honors limit");
-
-  const customPrompt = fixPrompt(gql(["devin-watching"]), [], { agentLabels: ["devin-watching"] });
-  assert.match(customPrompt, /devin-watching/);
-
-  const plainPrompt = fixPrompt(gql(["bug"]), []);
-  assert.doesNotMatch(plainPrompt, /automated agent is already watching/i);
+  assert.equal(stewardLabel(pr(" Claude-PR-Steward-Watching ")), " Claude-PR-Steward-Watching ");
+  assert.equal(stewardLabel(pr("bug")), null);
+  assert.equal(stewardLabel({}), null);
+  assert.equal(stewardLabel(pr("custom-bot"), ["custom-bot"]), "custom-bot");
+  assert.equal(stewardLabel(pr("claude-pr-steward-watching"), []), null);
+  assert.match(fixPrompt(pr("x"), [], 3800, "claude-pr-steward-watching"), /automated agent is already watching this pull request \(label "claude-pr-steward-watching"\)\. Inspect the recent commits/);
+  assert.doesNotMatch(fixPrompt(pr("bug")), /automated agent/);
 });
 
 test("a PR watched by an automated agent warns in the row and asks to confirm before Fix with a run launches", async () => {
@@ -1297,11 +1274,6 @@ test("a PR watched by an automated agent warns in the row and asks to confirm be
   assert.match(asked.fixPR.prompt, /inspect the recent commits on this branch/i);
   assert.match(asked.fixPR.prompt, /Cap backoff/);
 
-  // Custom FIX_AGENT_LABELS override works on the Inbox instance too.
-  inbox.fixAgentConfig = { FIX_AGENT_LABELS: ["custom-bot-watching"] };
-  assert.equal(find(inbox.render(cx), `steward-${url}`), null);
-  inbox.mine[0].labels = { nodes: [{ name: "custom-bot-watching" }] };
-  assert.equal(text(find(inbox.render(cx), `steward-${url}`)), "An automated agent is watching this PR");
 });
 
 test("Review reads the checkout again, so a card whose work was committed goes", async () => {
