@@ -5,7 +5,8 @@ import { mkdtemp, readFile, rm, mkdir, writeFile, symlink } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { emptyState, privateDir, readState, stateDir, transaction } from '../runtime/store.mjs';
+import { acquireOwned, emptyState, privateDir, readState, releaseOwned, stateDir, transaction } from '../runtime/store.mjs';
+import { processIdentity, sameProcessOwner } from '../runtime/process.mjs';
 
 async function fixture(fn) {
   const home = await fs.promises.realpath(await mkdtemp(join(tmpdir(), 'relevo-store-')));
@@ -77,3 +78,56 @@ test('a guard or ownerless lock left by a crash is reclaimed', async () => fixtu
   assert.equal(readState(home).engine.enabled, true);
   assert.equal(fs.existsSync(guard), false); assert.equal(fs.existsSync(lock), false);
 }));
+
+test('write lock records process identity and respects a live matching owner', async () => fixture(async (home) => {
+  const dir = privateDir(stateDir(home));
+  const self = processIdentity(process.pid);
+  assert.ok(self && self.started && self.command, 'current process identity is readable');
+
+  const held = acquireOwned(dir, 'write', { errors: { guard: 'g', unsafe: 'u', incomplete: 'i', held: 'h' } });
+  try {
+    const owner = JSON.parse(await readFile(join(held.lock, 'owner.json'), 'utf8'));
+    assert.equal(owner.pid, process.pid);
+    assert.equal(owner.started, self.started);
+    assert.equal(owner.command, self.command);
+    assert.throws(() => transaction(home, (doc) => { doc.engine.enabled = true; }, { waitMs: 50 }), /Workflow is busy/);
+  } finally {
+    releaseOwned(held);
+  }
+  assert.equal(readState(home).engine.enabled, false);
+}));
+
+test('a write lock with a live pid but mismatched process identity is reclaimed as stale', async () => fixture(async (home) => {
+  const dir = privateDir(stateDir(home)), lock = join(dir, 'write.lock');
+  const self = processIdentity(process.pid);
+  assert.ok(self, 'current process identity is readable');
+
+  // Mismatched start time (PID reused by a newer process).
+  await mkdir(lock);
+  await writeFile(join(lock, 'owner.json'), JSON.stringify({
+    pid: process.pid, token: 'reused-start', started: 'Mon Jan 1 00:00:00 2020', command: self.command,
+  }));
+  const first = transaction(home, (doc) => { doc.engine.enabled = true; }, { waitMs: 50 });
+  assert.equal(first.doc.revision, 1);
+  assert.equal(readState(home).engine.enabled, true);
+
+  // Mismatched command line (PID reused within the same second by another program).
+  await mkdir(lock);
+  await writeFile(join(lock, 'owner.json'), JSON.stringify({
+    pid: process.pid, token: 'reused-cmd', started: self.started, command: '/usr/bin/unrelated-program',
+  }));
+  const second = transaction(home, (doc) => { doc.engine.enabled = false; }, { waitMs: 50 });
+  assert.equal(second.doc.revision, 2);
+  assert.equal(readState(home).engine.enabled, false);
+}));
+
+test('processIdentity and sameProcessOwner handle zombie processes and ps errors safely', () => {
+  const spawnZombie = () => ({ status: 0, stdout: 'Z+   Sun Dec 13 22:10:00 2026     (node)\n' });
+  assert.equal(processIdentity(1234, { spawnImpl: spawnZombie }), null);
+
+  const spawnError = () => ({ error: Error('ETIMEDOUT'), status: null, stdout: '' });
+  assert.equal(processIdentity(1234, { spawnImpl: spawnError }), undefined);
+  assert.equal(sameProcessOwner({ pid: 1234, started: 'Sun Dec 13 22:10:00 2026', command: 'node' }, { identity: () => undefined }), true);
+  assert.equal(sameProcessOwner({ pid: 1234, started: 'Sun Dec 13 22:10:00 2026', command: 'node' }, { identity: () => null }), false);
+  assert.equal(sameProcessOwner({ pid: 1234, started: '', command: 'node' }, { identity: () => ({ started: 'x', command: 'node' }) }), false);
+});

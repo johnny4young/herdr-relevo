@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { processIdentity, sameProcessOwner, selfProcessIdentity } from './process.mjs';
 
 export const MAX_TASKS = 200;
 
@@ -69,8 +70,8 @@ let holding = false;
 
 // A lock directory owned by one live pid. The guard serializes reclamation, so a second
 // process never removes a new owner's lock. `errors` names each refusal for the caller.
-// `owns(pid)`: whether a live pid is still the lock's owner and not another process that got its number.
-export function acquireOwned(dir, name, { pid = process.pid, reclaimAbandoned = false, errors, owns = () => true }) {
+// `owns(pid, owner)`: whether a live pid is still the lock's owner and not another process that got its number.
+export function acquireOwned(dir, name, { pid = process.pid, reclaimAbandoned = false, errors, owns = (_pid, owner) => sameProcessOwner(owner), identity = null }) {
   const lock = path.join(dir, `${name}.lock`), guard = path.join(dir, `${name}.acquire`);
   try { fs.mkdirSync(guard, { mode: 0o700 }); }
   catch (e) {
@@ -95,11 +96,13 @@ export function acquireOwned(dir, name, { pid = process.pid, reclaimAbandoned = 
       let owner = null;
       try { if (!fs.lstatSync(ownerFile).isFile()) throw Error(); owner = JSON.parse(fs.readFileSync(ownerFile, 'utf8')); }
       catch { if (!reclaimAbandoned || fs.existsSync(ownerFile) || !abandoned(lock)) throw Error(errors.incomplete); }
-      if (owner && alive(owner.pid) && owns(owner.pid)) throw Error(errors.held);
+      if (owner && alive(owner.pid) && owns(owner.pid, owner)) throw Error(errors.held);
       if (owner) fs.unlinkSync(ownerFile);
       fs.rmdirSync(lock); fs.mkdirSync(lock, { mode: 0o700 });
     }
-    fs.writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid, token }), { flag: 'wx', mode: 0o600 });
+    const meta = identity ? identity(pid) : pid === process.pid ? selfProcessIdentity() : processIdentity(pid);
+    const record = { pid, token, ...(meta?.started ? { started: meta.started } : {}), ...(meta?.command ? { command: meta.command } : {}) };
+    fs.writeFileSync(path.join(lock, 'owner.json'), JSON.stringify(record), { flag: 'wx', mode: 0o600 });
   } finally {
     // Only remove our own guard directory so a slow holder never deletes a successor's reclaimed guard.
     try { if (fs.lstatSync(guard).ino === guardIno) fs.rmdirSync(guard); } catch { /* already reclaimed */ }

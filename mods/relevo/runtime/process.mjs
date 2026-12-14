@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { setTimeout, clearTimeout } from 'node:timers';
 import { shellArgv } from '../lib/session-env.js';
@@ -54,4 +54,54 @@ export function runCheck(argv, { cwd, timeout = 60000, maxOutput = 16384, signal
       resolve({ code: stopped ?? code ?? 1, stdout, stderr });
     });
   });
+}
+
+const PS_IDENTITY = /^(\S+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})(?:\s+(.*))?$/;
+
+export function processCommand(pid, { spawnImpl = spawnSync } = {}) {
+  if (!Number.isSafeInteger(pid) || pid < 1) return null;
+  const ps = spawnImpl('ps', ['-ww', '-o', 'command=', '-p', String(pid)], {
+    encoding: 'utf8', timeout: 3000, env: { ...process.env, LC_ALL: 'C' },
+  });
+  if (ps.error || (ps.status != null && ps.status !== 0)) return null;
+  const command = String(ps.stdout ?? '').trim();
+  return command || null;
+}
+
+// Reads state, start time and command line in one ps call; returns null if gone/zombie, undefined if ps errored.
+export function processIdentity(pid, { spawnImpl = spawnSync } = {}) {
+  if (!Number.isSafeInteger(pid) || pid < 1) return null;
+  const ps = spawnImpl('ps', ['-ww', '-o', 'stat=', '-o', 'lstart=', '-o', 'command=', '-p', String(pid)], {
+    encoding: 'utf8', timeout: 3000, env: { ...process.env, LC_ALL: 'C' },
+  });
+  if (ps.error) return undefined;
+  if (ps.status != null && ps.status !== 0) return null;
+  const line = String(ps.stdout ?? '').trim();
+  const match = PS_IDENTITY.exec(line);
+  if (!match || match[1].startsWith('Z')) return null;
+  return { started: match[2].replace(/\s+/g, ' '), command: (match[3] ?? '').trim() };
+}
+
+let cachedSelf = null;
+export function selfProcessIdentity() {
+  if (!cachedSelf) {
+    const id = processIdentity(process.pid);
+    if (id) cachedSelf = id;
+  }
+  return cachedSelf;
+}
+
+export function sameProcessOwner(owner, { identity = processIdentity } = {}) {
+  if (!owner || !Number.isSafeInteger(owner.pid) || owner.pid < 1) return false;
+  const hasStarted = Object.hasOwn(owner, 'started');
+  const hasCommand = Object.hasOwn(owner, 'command');
+  if (!hasStarted && !hasCommand) return true;
+  if ((hasStarted && (typeof owner.started !== 'string' || !owner.started)) ||
+      (hasCommand && (typeof owner.command !== 'string' || !owner.command))) return false;
+  const current = identity(owner.pid);
+  if (current === undefined) return true;
+  if (!current) return false;
+  if (hasStarted && current.started !== owner.started) return false;
+  if (hasCommand && current.command !== owner.command) return false;
+  return true;
 }
