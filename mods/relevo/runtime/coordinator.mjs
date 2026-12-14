@@ -68,11 +68,16 @@ export function createRuntime({ home, worktreeHome = undefined, runCommand = run
       return cachedHealth;
     } catch { return null; }
   };
-  const resolveRepoConfig = async (root) => {
+  const readOriginSlug = async (root) => {
+    if (!root) return null;
+    // Read raw remote.origin.url without url.*.insteadOf rewriting so local rewrites cannot spoof a scoped key.
+    const remote = await run(['git', '-C', root, ...QUIET, 'config', '--get', 'remote.origin.url'], { timeout: 5000, limit: 1024 }).catch(() => null);
+    return remote?.code === 0 ? githubRepo(remote.stdout.trim()) : null;
+  };
+  const resolveRepoConfig = async (root, { slug = undefined } = {}) => {
     if (!repoRuns || !root) return {};
-    const remote = await run(['git', '-C', root, ...QUIET, 'remote', 'get-url', 'origin'], { timeout: 5000, limit: 1024 }).catch(() => null);
-    const slug = remote?.code === 0 ? githubRepo(remote.stdout.trim()) : null;
-    return repoRunConfig(root, repoRuns, { slug });
+    const resolvedSlug = slug !== undefined ? slug : await readOriginSlug(root);
+    return repoRunConfig(root, repoRuns, { slug: resolvedSlug });
   };
   const executeAcceptHook = async (task, cmd) => {
     const runner = acceptCommandImpl ?? runAcceptCommand;
@@ -89,17 +94,24 @@ export function createRuntime({ home, worktreeHome = undefined, runCommand = run
     return outcome;
   };
   const logRepoWarnings = (doc, task, warnings) => {
+    const targetId = task?.id ?? null;
     for (const warning of warnings ?? []) {
-      if (task && doc.events.some((e) => e.taskId === task.id && e.type === 'Repo config warning' && e.detail === warning)) continue;
+      if (doc.events.some((e) => (e.taskId ?? null) === targetId && e.type === 'Repo config warning' && e.detail === warning)) continue;
       log(doc, task, 'Repo config warning', warning, 'Relevo');
     }
   };
   const maybeRunAcceptHook = async (task, { committed = true } = {}) => {
     if (task.pr || task.reviewOnly) return;
     if (task.worktree && !committed) return;
-    const repoConfig = await resolveRepoConfig(task.worktree?.base ?? task.root);
+    // Use the origin slug captured before any agent ran so workspace .git/config edits cannot spoof a scoped key.
+    const repoConfig = await resolveRepoConfig(task.worktree?.base ?? task.root, { slug: task.repoSlug ?? null }).catch(() => ({}));
     if (repoConfig.warnings?.length) {
-      try { update((doc) => logRepoWarnings(doc, taskById(doc, task.id), repoConfig.warnings)); } catch { /* acceptance already succeeded */ }
+      try {
+        update((doc) => {
+          const current = doc.tasks.find((t) => t.id === task.id);
+          if (current) logRepoWarnings(doc, current, repoConfig.warnings);
+        });
+      } catch { /* acceptance already succeeded */ }
     }
     const cmd = repoConfig.acceptCommand;
     if (!cmd) return;
@@ -233,7 +245,11 @@ export function createRuntime({ home, worktreeHome = undefined, runCommand = run
       await fp(task);
       if (task.executor) await getActor(task.executor, actorRoot(task, 'executor'));
       if (task.reviewer) await getActor(task.reviewer, actorRoot(task, 'reviewer'));
-      const repoConfig = await resolveRepoConfig(task.worktree?.base ?? task.root);
+      const repoSlug = await readOriginSlug(task.worktree?.base ?? task.root).catch(() => null);
+      task.repoSlug = repoSlug;
+      const repoConfig = !task.pr && !task.reviewOnly
+        ? await resolveRepoConfig(task.worktree?.base ?? task.root, { slug: repoSlug }).catch(() => ({}))
+        : {};
       await makeRoom(1);
       return update((doc) => {
         validateTask(payload.task, doc); roomFor(doc, 1); doc.tasks.push(task); log(doc, task, 'Task created', 'Existing agents linked; no message sent', 'Human');
@@ -284,6 +300,7 @@ export function createRuntime({ home, worktreeHome = undefined, runCommand = run
       await makeRoom(steps.length, 1);
       if (readState(home).tasks.length + steps.length > MAX_TASKS) throw Error('Workflow task limit reached; archive tasks before creating this plan');
       const requestedOrder = steps.map((step) => step.id);
+      const planRepoSlug = await readOriginSlug(payload.root).catch(() => null);
       const ids = steps.map(() => uid());
       const planTasks = [];
       for (let index = 0; index < steps.length; index++) {
@@ -293,7 +310,7 @@ export function createRuntime({ home, worktreeHome = undefined, runCommand = run
           executor: payload.executor, reviewer: payload.reviewer, checks: payload.checks ?? [],
           dependsOn: index ? [ids[index - 1]] : [], maxRounds: payload.maxRounds, maxMinutes: payload.maxMinutes };
         const task = validateTask(taskInput, { ...before, tasks: [...before.tasks, ...planTasks] }, index ? [ids[index - 1]] : []);
-        task.id = id; task.planId = planId;
+        task.id = id; task.planId = planId; task.repoSlug = planRepoSlug;
         task.goalStep = { id: step.id, title: step.title, criteria: goal.criteria };
         planTasks.push(task);
       }
@@ -481,14 +498,19 @@ export function createRuntime({ home, worktreeHome = undefined, runCommand = run
     }
     if (action === 'run-accept-hook') {
       if (before.state !== 'accepted' || before.pr || before.reviewOnly) return { result: null };
-      let cmd = before.afterAccept?.command;
-      if (!cmd) {
-        const repoConfig = await resolveRepoConfig(before.worktree?.base ?? before.root);
-        if (repoConfig.warnings?.length) {
-          try { update((doc) => logRepoWarnings(doc, taskById(doc, before.id), repoConfig.warnings)); } catch { /* never fail hook logging */ }
-        }
-        cmd = repoConfig.acceptCommand;
+      // Re-resolve against current scoped REPO_RUNS rules so legacy or unscoped stored commands never execute.
+      const repoConfig = await resolveRepoConfig(before.worktree?.base ?? before.root, { slug: before.repoSlug ?? null }).catch(() => ({}));
+      if (repoConfig.warnings?.length) {
+        try {
+          update((doc) => {
+            const current = doc.tasks.find((t) => t.id === before.id);
+            if (current) logRepoWarnings(doc, current, repoConfig.warnings);
+          });
+        } catch { /* never fail hook logging */ }
       }
+      const resolved = repoConfig.acceptCommand ?? null;
+      const stored = before.afterAccept?.command ?? null;
+      const cmd = resolved && (!stored || stored === resolved) ? resolved : null;
       if (!cmd) return { result: null };
       return { result: await executeAcceptHook(before, cmd) };
     }

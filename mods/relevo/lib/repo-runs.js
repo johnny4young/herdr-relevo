@@ -104,7 +104,8 @@ export function repoRunConfig(repoRoot, repoRuns = null, { slug = null } = {}) {
 
   const warnings = [];
   const checked = new Set();
-  for (const key of ["*", name, !absRoot ? cleanRoot : null, !normSlug ? cleanSlug : null]) {
+  const rawRoot = cleanRoot || (String(repoRoot ?? "").startsWith("/") ? "/" : null);
+  for (const key of ["*", name, !absRoot ? rawRoot : null, !normSlug ? cleanSlug : null]) {
     if (!key || checked.has(key) || isScopedRepoKey(key)) continue;
     checked.add(key);
     const warning = ignoredCommandWarning(key, pickExact(key));

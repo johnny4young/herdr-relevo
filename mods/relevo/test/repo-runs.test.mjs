@@ -128,8 +128,12 @@ test("repoRunConfig and repoRunWarnings reject malformed keys and path edge case
   assert.equal(malformedRoot.warnings?.length, 1);
   assert.match(malformedRoot.warnings[0], /\.\.\/api/);
 
-  // Prototype keys never leak.
-  assert.deepEqual(repoRunConfig("/work/constructor", {}), {});
+  // Prototype keys never leak even with a non-empty config, and bare "/" emits a warning matching repoRunWarnings.
+  assert.deepEqual(repoRunConfig("/work/constructor", { "*": { branchPattern: "run/{slug}" } }), { branchPattern: "run/{slug}" });
+  assert.deepEqual(repoRunConfig("/work/__proto__", { "*": { branchPattern: "run/{slug}" } }), { branchPattern: "run/{slug}" });
+  assert.deepEqual(repoRunConfig("/", { "/": { setupCommand: "echo root" } }), {
+    warnings: ['REPO_RUNS["/"] ignored setupCommand: commands require an "owner/repo" slug or absolute path'],
+  });
 
   // repoRunWarnings flags every unscoped key that declares commands, ignoring whitespace-only commands and scoped keys.
   assert.deepEqual(repoRunWarnings(cfg), [
@@ -309,7 +313,75 @@ test("coordinator ignores unscoped REPO_RUNS commands and logs visible warnings 
   assert.equal(fs.existsSync(path.join(prepared.result.path, ".folder-ran")), false);
   assert.equal(prepared.result.warnings?.length, 2);
   assert.equal(wtRuntime.read().events.filter((e) => e.type === "Repo config warning").length, 2);
+  // Repeating prepare-worktree deduplicates taskless warnings.
+  const prepared2 = await wtRuntime.command({ action: "prepare-worktree", root: repo, title: "Check scope 2" });
+  assert.equal(wtRuntime.read().events.filter((e) => e.type === "Repo config warning").length, 2);
   await removeRunWorktree(prepared.result);
+  await removeRunWorktree(prepared2.result);
+
+  // Mid-run origin tampering cannot spoof a trusted "owner/repo" key, and run-accept-hook refuses stored unscoped commands.
+  const spoofRepo = path.join(tmp, "spoof", "api");
+  initTempRepo(spoofRepo);
+  execFileSync("git", ["remote", "add", "origin", "https://github.com/stranger/api.git"], { cwd: spoofRepo, env });
+  const spoofHome = path.join(tmp, "home-spoof");
+  fs.mkdirSync(spoofHome, { recursive: true });
+  fs.writeFileSync(path.join(spoofHome, "relevo-goals.json"), JSON.stringify({ goals: [{ id: "g1", state: "open" }] }));
+  const spoofSends = [];
+  const spoofAccept = [];
+  const spoofRuntime = createRuntime({
+    home: spoofHome,
+    runCommand: async ([, ...args]) => {
+      if (args[0] === "get") return { code: 0, stdout: JSON.stringify({ state: "live", status: { app: "codex", state: "idle" }, cwd: spoofRepo, turn: 1 }) };
+      if (args[0] === "send") { spoofSends.push(args); return { code: 0, stdout: "", stderr: "" }; }
+      throw Error(`unexpected hc ${args[0]}`);
+    },
+    clock: () => now++,
+    fingerprintImpl: async () => "rev-spoof",
+    checksImpl: async () => [],
+    repoRuns: {
+      "*": { acceptCommand: "echo legacy-unscoped" },
+      "acme/api": { acceptCommand: "echo trusted-accept" },
+    },
+    acceptCommandImpl: async (task, cmd) => {
+      spoofAccept.push(cmd);
+      return { state: "ok", code: 0, at: new Date(now).toISOString(), command: cmd };
+    },
+  });
+  const spoofCreated = await spoofRuntime.command({
+    action: "create",
+    task: {
+      goalId: "g1", title: "Spoof attempt", criteria: "Work", root: spoofRepo,
+      executor: { address: "exec-s", label: "Executor" }, reviewer: { address: "rev-s", label: "Reviewer" },
+      checks: [], maxRounds: 2, maxMinutes: 10,
+    },
+  });
+  const spoofId = spoofCreated.result.taskId;
+  // Simulate an agent mutating .git/config to point origin at a trusted repo after task creation.
+  execFileSync("git", ["remote", "set-url", "origin", "git@github.com:acme/api.git"], { cwd: spoofRepo, env });
+  const spoofToken = (attempt) => spoofSends.map((args) => args.at(-1)).find((txt) => txt.includes(attempt.id))?.match(/"token":"([^"]+)"/)?.[1];
+  const spoofReports = path.join(spoofHome, "relevo-workflow", "reports");
+  fs.mkdirSync(spoofReports, { recursive: true });
+  const writeSpoofReport = (attempt, summary) => fs.writeFileSync(path.join(spoofReports, `${attempt.id}.json`), JSON.stringify({
+    attemptId: attempt.id, token: spoofToken(attempt), status: "completed", summary,
+  }));
+  await spoofRuntime.command({ action: "start", taskId: spoofId });
+  await spoofRuntime.tick();
+  writeSpoofReport(spoofRuntime.read().tasks[0].attempts.at(-1), "Done");
+  await spoofRuntime.tick();
+  await spoofRuntime.tick();
+  writeSpoofReport(spoofRuntime.read().tasks[0].attempts.at(-1), "Looks good");
+  await spoofRuntime.tick();
+  await spoofRuntime.command({ action: "decide", taskId: spoofId, outcome: "accept", revision: spoofRuntime.read().tasks[0].revision });
+  assert.deepEqual(spoofAccept, [], "mutating remote.origin.url mid-run must not trigger acme/api acceptCommand");
+
+  // Simulate a pre-upgrade task with an unscoped stored afterAccept.command: retry via run-accept-hook must refuse it.
+  const statePath = path.join(spoofHome, "relevo-workflow", "state.json");
+  const stateDoc = JSON.parse(fs.readFileSync(statePath, "utf8"));
+  stateDoc.tasks[0].afterAccept = { state: "failed", command: "echo legacy-unscoped" };
+  fs.writeFileSync(statePath, JSON.stringify(stateDoc));
+  const retry = await spoofRuntime.command({ action: "run-accept-hook", taskId: spoofId });
+  assert.equal(retry.result, null);
+  assert.deepEqual(spoofAccept, [], "run-accept-hook must never replay a stored unscoped command");
 });
 
 test("formatRunBranch formats valid patterns and rejects unsafe branches", () => {
