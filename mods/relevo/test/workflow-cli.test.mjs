@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { setImmediate as immediate } from 'node:timers';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { IDLE_MS, ensureEngine, isEngine, main, parseArgs, serve, waitForStop } from '../runtime/cli.mjs';
 
 async function fixture(fn) {
@@ -163,6 +163,10 @@ test('a live pid is the coordinator only while its command line is this home\'s 
   assert.equal(isEngine(process.pid, home, { cli: '/abs/cli.mjs', spawnImpl: ps('/usr/bin/vim notes.txt') }), false, 'a reused pid');
   assert.equal(isEngine(process.pid, home, { cli: '/abs/cli.mjs', spawnImpl: ps('/abs/node /abs/cli.mjs --home /other serve') }), false, 'another home');
   assert.equal(isEngine(0, home), false);
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '/José/cli.mjs', '--home', home, 'serve'], { stdio: 'ignore' });
+  await once(child, 'spawn');
+  try { assert.equal(isEngine(child.pid, home, { cli: '/José/cli.mjs' }), true, 'a path with an accent'); }
+  finally { child.kill('SIGKILL'); }
 }));
 
 test('a lock whose pid now belongs to another program is reclaimed', async () => fixture(async (home) => {

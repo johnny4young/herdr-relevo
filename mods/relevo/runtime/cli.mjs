@@ -4,7 +4,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { run } from './process.mjs';
+import { processCommand, run } from './process.mjs';
 import { attemptDue, createRuntime } from './coordinator.mjs';
 import { sampleHealth } from './health.mjs';
 import { updateSnoozedFile } from './snooze-store.mjs';
@@ -33,8 +33,7 @@ export function parseArgs(argv) {
 // A pid is this home's coordinator only while its command line says so: after a crash the number can go to another process.
 export function isEngine(pid, home, { cli = cliPath, spawnImpl = spawnSync } = {}) {
   if (!alive(pid)) return false;
-  const ps = spawnImpl('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 3000 });
-  const command = String(ps.stdout ?? '');
+  const command = processCommand(pid, { spawnImpl }) ?? '';
   return command.includes(cli) && command.includes(`--home ${path.resolve(home)} serve`);
 }
 const ownerPid = (home) => {

@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { acquireOwned, emptyState, ensurePrivateDir, privateDir, readRegularJson, readState, releaseOwned, stateDir, transaction, updateLocked, updateLockedAsync, withFileLock, withFileLockAsync } from '../runtime/store.mjs';
 import { updateSnoozedFile } from '../runtime/snooze-store.mjs';
+import { processIdentity, sameProcessOwner } from '../runtime/process.mjs';
 
 async function fixture(fn) {
   const home = await fs.promises.realpath(await mkdtemp(join(tmpdir(), 'relevo-store-')));
@@ -78,6 +79,83 @@ test('a guard or ownerless lock left by a crash is reclaimed', async () => fixtu
   assert.equal(readState(home).engine.enabled, true);
   assert.equal(fs.existsSync(guard), false); assert.equal(fs.existsSync(lock), false);
 }));
+
+test('write lock records process identity and respects a live matching owner', async () => fixture(async (home) => {
+  const dir = privateDir(stateDir(home));
+  const self = processIdentity(process.pid);
+  assert.ok(self && self.started && self.command, 'current process identity is readable');
+
+  const held = acquireOwned(dir, 'write', { errors: { guard: 'g', unsafe: 'u', incomplete: 'i', held: 'h' } });
+  try {
+    const owner = JSON.parse(await readFile(join(held.lock, 'owner.json'), 'utf8'));
+    assert.equal(owner.pid, process.pid);
+    assert.equal(owner.started, self.started);
+    assert.equal(owner.command, self.command);
+    assert.throws(() => transaction(home, (doc) => { doc.engine.enabled = true; }, { waitMs: 50 }), /Workflow is busy/);
+  } finally {
+    releaseOwned(held);
+  }
+  assert.equal(readState(home).engine.enabled, false);
+}));
+
+test('a write lock with a live pid but mismatched process identity is reclaimed as stale', async () => fixture(async (home) => {
+  const dir = privateDir(stateDir(home)), lock = join(dir, 'write.lock');
+  const self = processIdentity(process.pid);
+  assert.ok(self, 'current process identity is readable');
+
+  // Mismatched start time (PID reused by a newer process).
+  await mkdir(lock);
+  await writeFile(join(lock, 'owner.json'), JSON.stringify({
+    pid: process.pid, token: 'reused-start', started: 'Mon Jan 1 00:00:00 2020', command: self.command,
+  }));
+  const first = transaction(home, (doc) => { doc.engine.enabled = true; }, { waitMs: 50 });
+  assert.equal(first.doc.revision, 1);
+  assert.equal(readState(home).engine.enabled, true);
+
+  // Mismatched command line (PID reused within the same second by another program).
+  await mkdir(lock);
+  await writeFile(join(lock, 'owner.json'), JSON.stringify({
+    pid: process.pid, token: 'reused-cmd', started: self.started, command: '/usr/bin/unrelated-program',
+  }));
+  const second = transaction(home, (doc) => { doc.engine.enabled = false; }, { waitMs: 50 });
+  assert.equal(second.doc.revision, 2);
+  assert.equal(readState(home).engine.enabled, false);
+}));
+
+test('processIdentity and sameProcessOwner handle zombie processes and ps errors safely', () => {
+  const spawnZombie = () => ({ status: 0, stdout: 'Z+   Sun Dec 13 22:10:00 2026     (node)\n' });
+  assert.equal(processIdentity(1234, { spawnImpl: spawnZombie }), null);
+
+  const spawnError = () => ({ error: Error('ETIMEDOUT'), status: null, stdout: '' });
+  assert.equal(processIdentity(1234, { spawnImpl: spawnError }), undefined);
+  assert.equal(processIdentity(1234, { spawnImpl: () => ({ status: null, signal: 'SIGTERM', stdout: '' }) }), undefined);
+  assert.equal(processIdentity(1234, { spawnImpl: () => ({ status: 1, stdout: '', stderr: 'ps: illegal option -- w\n' }) }), undefined);
+  assert.equal(processIdentity(1234, { spawnImpl: () => ({ status: 0, stdout: 'unexpected ps output format\n' }) }), undefined);
+  assert.deepEqual(
+    processIdentity(1234, { spawnImpl: () => ({ status: 0, stdout: 'S+   Mon Dec 14 03:52:33 2026 node -e "a\nb"\n' }) }),
+    { started: 'Mon Dec 14 03:52:33 2026', command: 'node -e "a\nb"' },
+  );
+
+  // Pins TZ=UTC so start times match regardless of the caller's timezone.
+  const prevTz = process.env.TZ;
+  try {
+    process.env.TZ = 'America/New_York';
+    const ny = processIdentity(process.pid);
+    process.env.TZ = 'Asia/Tokyo';
+    const tokyo = processIdentity(process.pid);
+    assert.ok(ny && tokyo);
+    assert.equal(ny.started, tokyo.started);
+  } finally {
+    if (prevTz === undefined) delete process.env.TZ;
+    else process.env.TZ = prevTz;
+  }
+
+  assert.equal(sameProcessOwner({ pid: 1234, started: 'Sun Dec 13 22:10:00 2026', command: 'node' }, { identity: () => undefined }), true);
+  assert.equal(sameProcessOwner({ pid: 1234, started: 'Sun Dec 13 22:10:00 2026', command: 'node' }, { identity: () => null }), false);
+  assert.equal(sameProcessOwner({ pid: 1234, token: 'legacy' }, { identity: () => null }), false, 'legacy lock still rejects zombie pid');
+  assert.equal(sameProcessOwner({ pid: 1234, token: 'legacy' }, { identity: () => ({ started: 'x', command: 'node' }) }), true);
+  assert.equal(sameProcessOwner({ pid: 1234, started: '', command: 'node' }, { identity: () => ({ started: 'x', command: 'node' }) }), false);
+});
 
 test('updateLockedAsync serializes concurrent updates, keeps 0600, and preserves corrupt or symlinked files', async () => fixture(async (home) => {
   const dir = join(home, 'state');
