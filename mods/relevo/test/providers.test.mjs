@@ -158,3 +158,106 @@ test("agy's usage report: the group of its model, else the tightest, as 5-hour a
   assert.equal(agyUsage("not json"), null);
   assert.equal(agyUsage(JSON.stringify({ command: { data: { groups: [] } } })), null);
 });
+
+test("parseCodexRateLimits: standard 5h + 7d response, 30d/7d-only windows, ISO vs epoch, and snake_case", async () => {
+  const { parseCodexRateLimits } = await import("../lib/providers.js");
+  const full = {
+    id: 2,
+    result: {
+      rateLimits: {
+        limitId: "codex",
+        primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1799000000 },
+        secondary: { usedPercent: 60, windowDurationMins: 10080, resetsAt: 1799500000 },
+      },
+    },
+  };
+  assert.deepEqual(parseCodexRateLimits(full), {
+    five_hour: { used_percentage: 25, resets_at: 1799000000, window_seconds: 18000 },
+    seven_day: { used_percentage: 60, resets_at: 1799500000, window_seconds: 604800 },
+  });
+
+  // A 30-day primary window (Codex free/monthly bucket) maps to seven_day with its full span.
+  const monthly = JSON.stringify({
+    id: 2,
+    result: {
+      rateLimits: {
+        primary: { usedPercent: 2, windowDurationMins: 43200, resetsAt: 1799848601 },
+        secondary: null,
+      },
+    },
+  });
+  assert.deepEqual(parseCodexRateLimits(monthly), {
+    seven_day: { used_percentage: 2, resets_at: 1799848601, window_seconds: 2592000 },
+  });
+
+  // Secondary/7d-only window with ISO reset timestamp and zero percent.
+  const iso = "2026-12-20T12:00:00Z";
+  assert.deepEqual(parseCodexRateLimits({
+    result: {
+      rateLimits: {
+        primary: null,
+        secondary: { usedPercent: 0, windowDurationMins: 10080, resetsAt: iso },
+      },
+    },
+  }), {
+    seven_day: { used_percentage: 0, resets_at: Date.parse(iso) / 1000, window_seconds: 604800 },
+  });
+
+  // Snake-case window fields and missing duration fallback to slot.
+  assert.deepEqual(parseCodexRateLimits({
+    rateLimits: {
+      primary: { used_percent: 15, limit_window_seconds: 18000, resets_at: iso },
+      secondary: { used_percent: 45, resets_at: null },
+    },
+  }), {
+    five_hour: { used_percentage: 15, resets_at: Date.parse(iso) / 1000, window_seconds: 18000 },
+    seven_day: { used_percentage: 45, resets_at: null },
+  });
+});
+
+test("parseCodexRateLimits: rateLimitsByLimitId fallback, JSONL with shell noise, errors, and malformed inputs", async () => {
+  const { parseCodexRateLimits } = await import("../lib/providers.js");
+  // Falls back to rateLimitsByLimitId (preferring codex) when rateLimits has no windows.
+  const byId = {
+    id: 2,
+    result: {
+      rateLimits: { primary: null, secondary: null },
+      rateLimitsByLimitId: {
+        other: { limitId: "other", primary: { usedPercent: 99, windowDurationMins: 300, resetsAt: 1700000000 } },
+        codex: { limitId: "codex", primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1799000100 } },
+      },
+    },
+  };
+  assert.deepEqual(parseCodexRateLimits(byId), {
+    five_hour: { used_percentage: 12, resets_at: 1799000100, window_seconds: 18000 },
+  });
+
+  // Multi-line JSONL with login-shell noise and interleaved notifications.
+  const jsonl = [
+    "[ERROR] - (starship::print): Under a 'dumb' terminal (TERM=dumb).",
+    JSON.stringify({ id: 1, result: { userAgent: "herdr-relevo" } }),
+    JSON.stringify({ method: "account/updated", params: { authMode: "chatgpt" } }),
+    JSON.stringify({ id: 2, result: { rateLimits: { primary: { usedPercent: 33, windowDurationMins: 300, resetsAt: 1799111111 } } } }),
+  ].join("\n");
+  assert.deepEqual(parseCodexRateLimits(jsonl), {
+    five_hour: { used_percentage: 33, resets_at: 1799111111, window_seconds: 18000 },
+  });
+
+  // Method-not-found errors (standard -32601, unknown method text, and Codex serde unknown variant).
+  assert.deepEqual(parseCodexRateLimits({ id: 2, error: { code: -32601, message: "Method not found" } }), { unsupported: true });
+  assert.deepEqual(parseCodexRateLimits(JSON.stringify({ id: 2, error: { code: -32000, message: "unknown method account/rateLimits/read" } })), { unsupported: true });
+  assert.deepEqual(parseCodexRateLimits([
+    JSON.stringify({ id: 1, result: {} }),
+    JSON.stringify({ id: 2, error: { code: -32600, message: "Invalid request: unknown variant `account/rateLimits/read`" } }),
+  ].join("\n")), { unsupported: true });
+
+  // Non-unsupported RPC errors and malformed/empty payloads return null.
+  assert.equal(parseCodexRateLimits({ id: 2, error: { code: -32603, message: "Internal error" } }), null);
+  assert.equal(parseCodexRateLimits({ id: 2, error: { code: -32001, message: "Not authenticated" } }), null);
+  assert.equal(parseCodexRateLimits(null), null);
+  assert.equal(parseCodexRateLimits(undefined), null);
+  assert.equal(parseCodexRateLimits(""), null);
+  assert.equal(parseCodexRateLimits("not json"), null);
+  assert.equal(parseCodexRateLimits("[]"), null);
+  assert.equal(parseCodexRateLimits({ result: { rateLimits: { primary: null, secondary: null } } }), null);
+});
