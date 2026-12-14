@@ -38,7 +38,7 @@ const text = (state) => state.value().trim();
 // Writes config.js: its values are read at import time, and saving any file reloads the mod.
 export class Settings {
   init(p, cx) {
-    const cfg = p?.config ?? config;
+    const cfg = Array.isArray(p?.config?.ACCOUNTS) && p.config.CODEX ? p.config : config;
     this.cfg = cfg;
     this.seq = 0;
     this.states = new Set();

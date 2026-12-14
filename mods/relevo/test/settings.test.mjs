@@ -214,3 +214,18 @@ test("Settings UI: choosing Passive or Direct selects it, clears the notice, and
     s.close();
   }
 });
+
+test("Settings UI: hand-edited invalid QUOTA_POLLING normalizes to unset and unrelated overlay props do not override config", () => {
+  resetFake();
+  const edited = { ...plain(example), QUOTA_POLLING: "auto" };
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: edited }, cx);
+  assert.equal(s.quotaPolling, null);
+  assert.ok(find(s.render(), "settings-quota-polling-notice"));
+  s.close();
+
+  const s2 = new Settings(), cx2 = fakeCx();
+  s2.init({ config: "unrelated-prop" }, cx2);
+  assert.ok(s2.accounts.length > 0, "falls back to real config when overlay prop is not a config shape");
+  s2.close();
+});
