@@ -232,12 +232,13 @@ export function taskCaveats(task) {
   return [...reportNotes({ findings: notes.findings }), ...notes.unchecked];
 }
 
-// Agents Relevo opened for a run whose part is over: a deep review's reviewer once it reported, and both agents of a
-// run in its own worktree once it is accepted or cancelled. Agents a run borrowed from your own sessions stay.
+// Agents Relevo opened for a run whose part is over: a deep review's reviewer once it reported, a snapshot second
+// opinion's reviewer once accepted or cancelled, and both agents of a run worktree once accepted or cancelled.
 export function finishedAgents(tasks) {
   return tasks.flatMap((task) => {
     const over = ["accepted", "cancelled"].includes(task.state);
     if (task.pr) return over || (task.attempts ?? []).some((a) => a.role === "reviewer" && a.report) ? [task.reviewer?.address] : [];
+    if (task.reviewSource) return over ? [task.reviewer?.address] : [];
     return task.worktree && over ? [task.executor?.address, task.reviewer?.address] : [];
   }).filter(Boolean);
 }

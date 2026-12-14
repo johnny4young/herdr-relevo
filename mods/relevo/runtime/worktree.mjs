@@ -200,6 +200,91 @@ export async function prepareReview({ root, pr, who, home }) {
   return { path: fs.realpathSync(dest), head: pr.head, base };
 }
 
+async function createSnapshotCommit(top) {
+  let head;
+  try { head = (await git(top, [...QUIET, 'rev-parse', '--verify', 'HEAD'])).stdout.trim(); }
+  catch { throw Error('This repository has no commits yet'); }
+  const headTree = (await git(top, [...QUIET, 'rev-parse', 'HEAD^{tree}'])).stdout.trim();
+  const tree = await snapshotTree(top);
+  let commit = head;
+  if (tree !== headTree) {
+    const when = new Date().toISOString();
+    commit = (await git(top, [...QUIET, 'commit-tree', tree, '-p', head, '-m', 'relevo: second-opinion snapshot'],
+      { ...SNAPSHOT_AUTHOR, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when })).stdout.trim();
+  }
+  return { head, commit, dirty: tree !== headTree };
+}
+
+// A detached worktree at a commit capturing the checkout's current working tree (tracked, staged and untracked)
+// without touching its real index or working tree.
+export async function prepareSnapshotReview({ root, home }) {
+  if (!path.isAbsolute(root ?? '')) throw Error('Choose a repository');
+  const top = (await git(root, ['rev-parse', '--show-toplevel'])).stdout.trim();
+  if (fs.realpathSync(top) !== fs.realpathSync(root)) throw Error('Choose the repository root');
+  const { head, commit, dirty } = await createSnapshotCommit(top);
+  const dest = worktreePath(top, `opinion-${commit.slice(0, 7)}-${randomUUID().slice(0, 6)}`, home);
+  fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+  await git(top, [...QUIET, 'worktree', 'add', '--detach', dest, commit]);
+  try {
+    await copyIncluded(top, dest);
+    return { path: fs.realpathSync(dest), head: commit, base: head, source: fs.realpathSync(top), dirty };
+  } catch (err) {
+    await git(top, [...QUIET, 'worktree', 'remove', '--force', dest]).catch(() => null);
+    throw err;
+  }
+}
+
+// Refreshes a detached snapshot review worktree from the writer's checkout for a follow-up review round.
+// The diff keeps starting at `reviewBase`, or where it meets the writer's HEAD after an amend or a rebase.
+export async function refreshSnapshotReview({ source, path: wtPath, reviewBase = null }) {
+  if (!path.isAbsolute(source ?? '') || !path.isAbsolute(wtPath ?? '')) throw Error('Choose a repository and snapshot worktree');
+  const realSource = fs.realpathSync(source), realWt = fs.realpathSync(wtPath);
+  if (realSource === realWt) throw Error('Snapshot worktree must differ from source repository');
+  const branch = (await git(realWt, [...QUIET, 'branch', '--show-current'])).stdout.trim();
+  if (branch) throw Error('Refusing to refresh a non-detached worktree');
+  const { head, commit, dirty } = await createSnapshotCommit(realSource);
+  const base = !SHA.test(reviewBase ?? '') ? head
+    : await git(realSource, [...QUIET, 'merge-base', reviewBase, head]).then((r) => r.stdout.trim() || head, () => head);
+  await git(realWt, [...QUIET, 'checkout', '--detach', '--force', commit]);
+  await git(realWt, [...QUIET, 'clean', '-fdx']);
+  await copyIncluded(realSource, realWt);
+  return { path: realWt, head: commit, base, source: realSource, dirty };
+}
+
+const DEPENDENCIES = new Set(['node_modules', '.venv', 'venv', 'vendor']);
+// What the writer installed and git ignores, so the checks run in the snapshot. Copied, not linked: a link inside
+// node_modules to a package of the same repository must reach the snapshot's. Cloned where the disk can.
+export async function copyDependencies({ source, path: wtPath }) {
+  const { stdout } = await git(source, [...QUIET, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']);
+  const clone = process.platform === 'darwin' ? ['-cR'] : ['-R', '--reflink=auto'];
+  for (const name of stdout.split('\0').filter((item) => item.endsWith('/')).map((item) => item.slice(0, -1))) {
+    const from = path.join(source, name), to = path.join(wtPath, name);
+    if (!DEPENDENCIES.has(path.basename(name)) || fs.existsSync(to) || !fs.existsSync(path.dirname(to))) continue;
+    await execFile('cp', [...clone, from, to], { timeout: 300000 });
+  }
+}
+
+// Removes a disposable detached snapshot worktree; never touches the base repository or a branch checkout.
+export async function removeSnapshotReview({ base, path: wtPath }) {
+  if (!base || !wtPath) return false;
+  const realBase = fs.existsSync(base) ? fs.realpathSync(base) : null;
+  if (!fs.existsSync(wtPath)) {
+    if (realBase) await git(realBase, ['worktree', 'prune']).catch(() => null);
+    return false;
+  }
+  const realWt = fs.realpathSync(wtPath);
+  if (realWt === realBase) throw Error('Refusing to remove the base repository');
+  // The writer's checkout can be a worktree that is gone by now: the snapshot still knows its repository.
+  const from = realBase ?? await git(realWt, [...QUIET, 'rev-parse', '--path-format=absolute', '--git-common-dir']).then((r) => r.stdout.trim(), () => null);
+  if (!from) return false;
+  const listed = (await git(from, ['worktree', 'list', '--porcelain'])).stdout.split('\n').includes(`worktree ${realWt}`);
+  if (!listed) return false;
+  const branch = (await git(realWt, [...QUIET, 'branch', '--show-current'])).stdout.trim();
+  if (branch) throw Error('Refusing to remove a non-detached worktree');
+  await git(from, ['worktree', 'remove', '--force', realWt]);
+  return true;
+}
+
 const branchRef = (wt) => (isRunBranch(wt?.branch) ? `refs/heads/${wt.branch}` : null);
 
 const countAhead = async (runGit, baseCommit, ref) => {

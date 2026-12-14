@@ -1099,27 +1099,73 @@ test("a reply whose question went away lets go of the keyboard", async () => {
   assert.equal(inbox.replying, null);
 });
 
-test("a second opinion on an agent's work opens a reviewer of another provider beside it and starts a review-only task", async () => {
+test("a second opinion on an agent's work opens a read-only reviewer in a snapshot worktree and starts a review-only task", async () => {
   const { opinionAccount } = await import("../second-opinion.js");
   assert.deepEqual([opinionAccount("personal", {}), opinionAccount("codex", {}), opinionAccount("personal", { codex: { h5: { pct: 100 } } }), opinionAccount("personal", { codex: { h5: { pct: 100 } }, work: { h5: { pct: 100 } } })],
     ["codex", "personal", "work", null]);
   setAgents(["t1", "done", 3, { "agent.account": "personal" }]);
   const { ui, cx } = await open();
   click(find(ui(), "in-t1"), cx);
-  const sent = [];
+  const sent = [], snapPath = "/home/test/.herdr/worktrees/app/opinion-bbbbbbb-123456", base = "a".repeat(40);
   fake.exec = (cmd, args) => {
-    if (/cli\.mjs$/.test(args?.[0] ?? "")) { sent.push(JSON.parse(args.at(-1))); return { code: 0, stdout: JSON.stringify({ result: { taskId: "task-1" } }) }; }
+    if (/cli\.mjs$/.test(args?.[0] ?? "")) {
+      const payload = JSON.parse(args.at(-1));
+      sent.push(payload);
+      if (payload.action === "prepare-snapshot-review") {
+        return { code: 0, stdout: JSON.stringify({ result: { path: snapPath, head: "b".repeat(40), base, source: TOP, dirty: true, guardBin: "/g" } }) };
+      }
+      return { code: 0, stdout: JSON.stringify({ result: { taskId: "task-1" } }) };
+    }
     return repoOutput(cmd, args);
   };
   fake.agents = [...fake.agents, { ...agent("t9", "idle"), tab_name: "app · second opinion" }];
+  fake.terminals = [...fake.terminals, { address: "t9", cwd: snapPath, labels: {} }];
   click(find(ui(), "more-in-t1"), cx);
   click(find(ui(), "opinion-t1"), cx);
   for (let i = 0; i < 10; i++) await flush();
-  assert.equal(fake.runs.some(([name, args]) => ["tab.new", "space.new"].includes(name) && /codex/.test(JSON.stringify(args.argv))), true, "Codex reviews Claude's work");
+  assert.deepEqual(sent.find((p) => p.action === "prepare-snapshot-review"), { action: "prepare-snapshot-review", root: TOP });
+  const opened = fake.runs.find(([name, args]) => ["tab.new", "space.new"].includes(name) && /codex/.test(JSON.stringify(args.argv)));
+  assert.ok(opened, "Codex reviews Claude's work");
+  assert.equal(opened[1].folder, snapPath, "reviewer opens in the snapshot worktree, never the writer's live folder");
+  assert.equal(JSON.stringify(opened[1].argv).includes("workspace-write"), false, "reviewer is not launched with workspace-write");
   const task = sent.find((p) => p.action === "create")?.task;
-  assert.deepEqual([task.reviewOnly, task.root, task.executor.address, task.reviewer.address], [true, TOP, "t1", "t9"]);
+  assert.deepEqual([task.reviewOnly, task.root, task.reviewSource, task.reviewBase, task.executor.address, task.reviewer.address],
+    [true, snapPath, TOP, base, "t1", "t9"]);
   assert.equal(fake.stored["relevo.runs.launch"], null);
   assert.deepEqual(fake.notices.filter((n) => n.level === "error"), []);
+});
+
+test("a second opinion kills the spawned reviewer and removes its snapshot worktree if creating the task fails", async () => {
+  const { askSecondOpinion } = await import("../second-opinion.js");
+  setAgents(["t1", "done", 3, { "agent.account": "personal" }]);
+  const snapPath = "/home/test/.herdr/worktrees/app/opinion-fail-123456", base = "a".repeat(40);
+  const removed = [];
+  let saved = false;
+  fake.exec = (cmd, args) => {
+    if (/cli\.mjs$/.test(args?.[0] ?? "")) {
+      const payload = JSON.parse(args.at(-1));
+      if (payload.action === "prepare-snapshot-review") {
+        return { code: 0, stdout: JSON.stringify({ result: { path: snapPath, head: "b".repeat(40), base, source: TOP, dirty: true } }) };
+      }
+      if (payload.action === "remove-snapshot-review") {
+        removed.push(payload);
+        return { code: 0, stdout: JSON.stringify({ result: { removed: true } }) };
+      }
+      if (payload.action === "create") return { code: 1, stdout: JSON.stringify({ error: "boom", saved }) };
+    }
+    return repoOutput(cmd, args);
+  };
+  fake.agents = [...fake.agents, { ...agent("t9", "idle"), tab_name: "app · second opinion" }];
+  fake.terminals = [...fake.terminals, { address: "t9", cwd: snapPath, labels: {} }];
+  await assert.rejects(askSecondOpinion(agent("t1", "done"), TOP, fakeCx()), /boom/);
+  assert.ok(fake.runs.some(([name, p]) => name === "terminal.kill" && p?.terminal === "t9"));
+  assert.deepEqual(removed, [{ action: "remove-snapshot-review", base: TOP, path: snapPath }]);
+
+  // The task was saved and only the coordinator failed to start: it keeps its reviewer and snapshot.
+  saved = true; removed.length = 0; fake.runs.length = 0;
+  await assert.rejects(askSecondOpinion(agent("t1", "done"), TOP, fakeCx()), /boom/);
+  assert.equal(fake.runs.some(([name]) => name === "terminal.kill"), false);
+  assert.deepEqual(removed, []);
 });
 
 test("a PR of yours with failing CI or open comments offers Fix with a run, which writes the prompt from GitHub and opens the run on its branch", async () => {

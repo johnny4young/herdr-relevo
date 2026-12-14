@@ -117,9 +117,18 @@ export async function fixFindings(tasks, { adjust = false } = {}) {
   run("relevo.run-start");
 }
 
-// A closed review's worktrees hold nothing of anyone's: each goes, unless git finds a change in it.
+// A closed review's worktrees hold nothing of anyone's: PR worktrees go unless git finds a change; disposable snapshot
+// worktrees always go.
 export async function dropReviewTrees(reviews) {
-  for (const r of reviews) if (r.pr?.clone && r.root) await exec("git", ["-C", r.pr.clone, "worktree", "remove", r.root], { timeout: REMOVE_TIMEOUT }).catch(() => null);
+  for (const r of reviews) {
+    if (r.reviewSource && r.root && r.reviewSource !== r.root) {
+      await runtimeCommand({ action: "remove-snapshot-review", base: r.reviewSource, path: r.root }).catch(() => null);
+      continue;
+    }
+    if (r.pr?.clone && r.root && r.pr.clone !== r.root) {
+      await exec("git", ["-C", r.pr.clone, "worktree", "remove", r.root], { timeout: REMOVE_TIMEOUT }).catch(() => null);
+    }
+  }
 }
 
 export function deepReviewNotice(title, error) {

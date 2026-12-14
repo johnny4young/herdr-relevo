@@ -57,7 +57,9 @@ export function stageArchive(doc, dir, selection, now) {
   if (doc.plans) doc.plans = doc.plans.filter((plan) => !planIds.has(plan.id));
   // Where each archived run kept its attempt snapshots, for the caller to drop their refs.
   const snapshots = tasks.filter((task) => task.worktree?.base).map((task) => ({ taskId: task.id, base: task.worktree.base }));
-  return { pending, file: path.join(folder, `${new Date(now).toISOString().slice(0, 7)}.jsonl`), count: ids.size, snapshots,
+  const reviewTrees = tasks.filter((task) => task.reviewSource && task.root && task.reviewSource !== task.root)
+    .map((task) => ({ base: task.reviewSource, path: task.root }));
+  return { pending, file: path.join(folder, `${new Date(now).toISOString().slice(0, 7)}.jsonl`), count: ids.size, snapshots, reviewTrees,
     taskIds: [...ids], attemptIds: tasks.flatMap((task) => task.attempts.map((attempt) => attempt.id)) };
 }
 

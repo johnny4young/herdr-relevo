@@ -75,18 +75,31 @@ test("each provider says how to run, log and label its agents", () => {
 
 test("a run's flags come from its provider", () => {
   const claude = PROVIDERS.claude.runArgs({ role: "reviewer", home: "/app", sandboxed: false });
-  assert.deepEqual(claude.slice(0, 4), ["--add-dir", "/app/relevo-workflow/reports", "--permission-mode", "auto"]);
-  assert.equal(JSON.parse(claude[5]).disableAllHooks, true);
+  assert.deepEqual(claude.slice(0, 4), ["--add-dir", "/app/relevo-workflow/reports", "--permission-mode", "dontAsk"]);
+  const claudeSettings = JSON.parse(claude[5]);
+  assert.equal(claudeSettings.disableAllHooks, true);
+  assert.deepEqual(claudeSettings.permissions.allow, ["Read", "Grep", "Glob", "Write(//app/relevo-workflow/reports/*.json)", "Edit(//app/relevo-workflow/reports/*.json)"]);
   assert.deepEqual(claude.slice(-2), ["--tools", "Read,Write,Grep,Glob"]);
+  assert.deepEqual(PROVIDERS.claude.runArgs({ role: "executor", home: "/app", sandboxed: false }).slice(0, 4),
+    ["--add-dir", "/app/relevo-workflow/reports", "--permission-mode", "auto"]);
+
   assert.deepEqual(PROVIDERS.codex.runArgs({ role: "executor", home: "/app", sandboxed: false, config: { RUN_CODEX_MODEL: "gpt-x" } }),
     ["-m", "gpt-x", "--sandbox", "danger-full-access", "--ask-for-approval", "on-request", "--add-dir", "/app/relevo-workflow/reports"]);
-  assert.equal(PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", sandboxed: false, config: {} })[3], "workspace-write");
+  const codexReviewer = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", sandboxed: false, config: { RUN_CODEX_MODEL: "gpt-x" } });
+  assert.deepEqual(codexReviewer, [
+    "-m", "gpt-x",
+    "--ask-for-approval", "never",
+    "-c", 'default_permissions="relevo_reviewer"',
+    "-c", 'permissions.relevo_reviewer.filesystem={"/"="read","/app/relevo-workflow/reports"="write"}',
+    "--add-dir", "/app/relevo-workflow/reports",
+  ]);
+  assert.equal(codexReviewer.includes("workspace-write"), false);
 });
 
-test("a sandboxed Claude run stays in auto mode and leaves Bash approval to it", () => {
-  for (const role of ["executor", "reviewer"]) {
+test("a sandboxed Claude writer stays in auto mode, and the sandbox approves no Bash for either role", () => {
+  for (const [role, mode] of [["executor", "auto"], ["reviewer", "dontAsk"]]) {
     const args = PROVIDERS.claude.runArgs({ role, home: "/app", sandboxed: true });
-    assert.equal(args[args.indexOf("--permission-mode") + 1], "auto", role);
+    assert.equal(args[args.indexOf("--permission-mode") + 1], mode, role);
     const { sandbox } = JSON.parse(args[args.indexOf("--settings") + 1]);
     assert.deepEqual(sandbox, { enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true }, role);
   }
@@ -100,11 +113,18 @@ test("an app alone names the account only for a provider with one", () => {
   assert.equal(accountOfApp(undefined), null);
 });
 
-test("Antigravity runs unattended in auto mode, its reports folder added", async () => {
+test("Antigravity runs writers in auto mode and reviewers in plan mode with commands denied and reports writable", async () => {
   const { quotaOf } = await import("../lib/providers.js");
   assert.equal(PROVIDERS.agy.caps.runs, true);
   assert.deepEqual(PROVIDERS.agy.runArgs({ role: "executor", home: "/app", sandboxed: false }), ["--mode", "auto", "--add-dir", "/app/relevo-workflow/reports"]);
-  assert.deepEqual(PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", sandboxed: true }).at(-1), "--sandbox");
+  const agyReviewer = PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", sandboxed: true });
+  assert.deepEqual(agyReviewer.slice(0, 4), ["--mode", "plan", "--add-dir", "/app/relevo-workflow/reports"]);
+  assert.equal(agyReviewer[4], "--settings");
+  assert.deepEqual(JSON.parse(agyReviewer[5]), {
+    toolPermission: "request-review",
+    permissions: { allow: ["read_file(*)", "write_file(/app/relevo-workflow/reports/*.json)", "edit_file(/app/relevo-workflow/reports/*.json)"], deny: ["command(*)"] },
+  });
+  assert.equal(agyReviewer.at(-1), "--sandbox");
   assert.deepEqual(PROVIDERS.agy.modelArgs({ model: "gemini-4-neon-high", effort: "high" }, ["--mode", "auto"]),
     ["--mode", "auto", "--model", "gemini-4-neon-high", "--effort", "high"]);
   const msg = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h0m27s.";

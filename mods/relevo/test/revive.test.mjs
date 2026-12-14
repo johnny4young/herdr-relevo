@@ -39,10 +39,10 @@ test("stripResumeFlags and buildResumeArgv handle Claude, Codex, and Agy cleanly
   assert.deepEqual(codex.argv, ["codex", "--oss", "-m", "gpt-6-luna", "-c", 'service_tier="fast"']);
   assert.deepEqual(buildResumeArgv("codex", codex.argv, "sess-xyz"), ["codex", "resume", "--oss", "-m", "gpt-6-luna", "-c", 'service_tier="fast"', "sess-xyz"]);
 
-  const agy = stripResumeFlags(["agy", "--model", "gemini-4-carbon-high", "-i", "-dashed prompt", "--resume", "old"]);
+  const agy = stripResumeFlags(["agy", "--mode", "plan", "--settings", '{"toolPermission":"request-review"}', "--model", "gemini-4-carbon-high", "-i", "-dashed prompt", "--resume", "old"]);
   assert.equal(agy.kind, "agy");
-  assert.deepEqual(agy.argv, ["agy", "--model", "gemini-4-carbon-high"]);
-  assert.deepEqual(buildResumeArgv("agy", agy.argv, "sess-99"), ["agy", "--model", "gemini-4-carbon-high", "--resume", "sess-99"]);
+  assert.deepEqual(agy.argv, ["agy", "--mode", "plan", "--settings", '{"toolPermission":"request-review"}', "--model", "gemini-4-carbon-high"]);
+  assert.deepEqual(buildResumeArgv("agy", agy.argv, "sess-99"), ["agy", "--mode", "plan", "--settings", '{"toolPermission":"request-review"}', "--model", "gemini-4-carbon-high", "--resume", "sess-99"]);
 
   assert.throws(() => buildResumeArgv("claude", ["claude"], "bad id/with spaces"), /Invalid session id/);
 });

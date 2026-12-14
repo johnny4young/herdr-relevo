@@ -45,17 +45,21 @@ export const PROVIDERS = {
       return [...args, ...(r.model ? ["--model", r.model] : []), ...(r.effort ? ["--effort", r.effort] : [])];
     },
     // Auto mode in its own worktree; RUN_SANDBOX also keeps Bash in the OS sandbox, where auto mode ignores
-    // `autoAllowBashIfSandboxed` and still reviews each command. A reviewer starts without the person's hooks, since one
-    // that asks for something else pulls it off the review.
+    // `autoAllowBashIfSandboxed` and still reviews each command. A reviewer gets dontAsk, which denies any write but its
+    // report without a prompt, and starts without the person's hooks, since one of them can pull it off the review.
     runArgs({ role, home, sandboxed }) {
       const reports = `${home}/relevo-workflow/reports`;
+      const reviewer = role === "reviewer";
       const deny = [
         ...["*.*", "relevo-workflow/*.*", ...APP_DIRS.map((dir) => `${dir}/**`)].map((glob) => `Edit(/${home}/${glob})`),
         "Bash(hc server stop:*)", "Bash(hc server restart:*)", "Bash(hc update:*)",
       ];
+      const allow = reviewer
+        ? ["Read", "Grep", "Glob", `Write(/${reports}/*.json)`, `Edit(/${reports}/*.json)`]
+        : [`Edit(/${reports}/*.json)`];
       const settings = { ...(sandboxed ? { sandbox: { enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true } } : {}),
-        permissions: { allow: [`Edit(/${reports}/*.json)`], deny }, ...(role === "reviewer" ? { disableAllHooks: true } : {}) };
-      return ["--add-dir", reports, "--permission-mode", "auto", "--settings", JSON.stringify(settings), ...(role === "reviewer" ? ["--tools", "Read,Write,Grep,Glob"] : [])];
+        permissions: { allow, deny }, ...(reviewer ? { disableAllHooks: true } : {}) };
+      return ["--add-dir", reports, "--permission-mode", reviewer ? "dontAsk" : "auto", "--settings", JSON.stringify(settings), ...(reviewer ? ["--tools", "Read,Write,Grep,Glob"] : [])];
     },
   },
   codex: {
@@ -82,16 +86,26 @@ export const PROVIDERS = {
       if (r.speed === "fast" || r.speed === "ultrafast") args.push("-c", `service_tier="${r.speed}"`);
       return args;
     },
-    // workspace-write keeps it to its checkout and the reports folder. A reviewer never asks: what its hooks start
-    // outside the sandbox fails and it goes on reviewing. Its hooks stay on: turning them off restarts Codex's shared server.
+    // Reviewers use a filesystem permission profile (read-only everywhere, write only in reports) because legacy
+    // --sandbox read-only blocks --add-dir too. Hooks stay on: turning them off restarts Codex's shared server.
     // Codex rejects --sandbox alongside --approve-for-me (which implies workspace-write).
     runArgs({ role, home, sandboxed, config }) {
+      const reports = `${home}/relevo-workflow/reports`;
+      if (role === "reviewer") {
+        return [
+          "-m", this.defaultModel(config),
+          "--ask-for-approval", "never",
+          "-c", 'default_permissions="relevo_reviewer"',
+          "-c", `permissions.relevo_reviewer.filesystem={"/"="read",${JSON.stringify(reports)}="write"}`,
+          "--add-dir", reports,
+        ];
+      }
       const approveForMe = role === "executor" && config?.RUN_CODEX_APPROVAL === "approve-for-me";
       const modeArgs = approveForMe
         ? ["--approve-for-me"]
         : ["--sandbox", role === "executor" && !sandboxed ? "danger-full-access" : "workspace-write",
-          "--ask-for-approval", role === "reviewer" ? "never" : "on-request"];
-      return ["-m", this.defaultModel(config), ...modeArgs, "--add-dir", `${home}/relevo-workflow/reports`];
+          "--ask-for-approval", "on-request"];
+      return ["-m", this.defaultModel(config), ...modeArgs, "--add-dir", reports];
     },
   },
   // Antigravity CLI: one login per macOS user (its Keychain item), so one account. Its quota comes from
@@ -113,9 +127,21 @@ export const PROVIDERS = {
     defaultModel: () => "",
     usageDirs: (_a, home) => [`${home}/.gemini/antigravity/brain`],
     modelArgs: (r, base) => [...base, ...(r.model ? ["--model", r.model] : []), ...(r.effort ? ["--effort", r.effort] : [])],
-    // Auto mode approves edits and safe commands; anything else it asks, and Runs shows the question.
-    runArgs({ home, sandboxed }) {
-      return ["--mode", "auto", "--add-dir", `${home}/relevo-workflow/reports`, ...(sandboxed ? ["--sandbox"] : [])];
+    // Auto mode approves edits and safe commands for writers. Reviewers run in plan mode with commands denied and only
+    // reads + the reports folder auto-allowed (agy deny overrides allow, so repo writes pause rather than auto-applying).
+    runArgs({ role, home, sandboxed }) {
+      const reports = `${home}/relevo-workflow/reports`;
+      if (role === "reviewer") {
+        const settings = {
+          toolPermission: "request-review",
+          permissions: {
+            allow: ["read_file(*)", `write_file(${reports}/*.json)`, `edit_file(${reports}/*.json)`],
+            deny: ["command(*)"],
+          },
+        };
+        return ["--mode", "plan", "--add-dir", reports, "--settings", JSON.stringify(settings), ...(sandboxed ? ["--sandbox"] : [])];
+      }
+      return ["--mode", "auto", "--add-dir", reports, ...(sandboxed ? ["--sandbox"] : [])];
     },
   },
 };

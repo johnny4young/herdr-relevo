@@ -1,6 +1,7 @@
-// A second opinion: another model reviews an open agent's uncommitted work. Relevo opens the reviewer beside it, and
-// the coordinator runs the repository's tests, sends the reviewer the diff and brings its verdict to Runs.
-import { appHome, notify, setShared, terminals } from "herdr";
+// A second opinion: another model reviews an open agent's uncommitted work in a detached snapshot worktree, so it
+// never shares a checkout with the writer. The coordinator runs the repository's tests, sends the diff and brings the
+// verdict to Runs.
+import { appHome, notify, run, setShared, terminals } from "herdr";
 import { accountOf, runnableAccounts, full, launchArgv, loadClaudeQuotas, providerFor } from "./accounts.js";
 import { RUN_LAUNCH, openAgent, repoChecks } from "./run-launch.js";
 import { newGoal } from "./lib/goals.js";
@@ -9,6 +10,7 @@ import { runtimeCommand } from "./runtime-cli.js";
 import { runAgentArgs } from "./workflow-runs.js";
 import { noteUse } from "./run-usage.js";
 
+const parseJson = (text) => { try { return JSON.parse(text || "{}"); } catch { return {}; } };
 
 // Who reviews: another provider than the writer's when it has quota, else another account that does.
 export function opinionAccount(writer, quotas) {
@@ -32,18 +34,35 @@ export async function askSecondOpinion(agent, cwd, cx) {
   const launch = (words, trust = null) => setShared(RUN_LAUNCH, { goalId: goal.id, words, trust, at });
   const at = Date.now();
   launch(`Opening ${label} to review ${repo}…`);
+  let tree = null, found = null, saved = false;
   try {
-    const checks = await repoChecks(cwd);
-    // Not an agent yet: it may be asking to trust the folder, which the person answers from Runs.
-    const guard = await runtimeCommand({ action: "ensure-guard" }).then((r) => JSON.parse(r.stdout || "{}").result?.guardBin).catch(() => null);
-    const found = await openAgent({ name: repo, folder: cwd, tab, label, cx, argv: launchArgv(reviewer, null, runAgentArgs(reviewer, "reviewer", appHome()), { guardBin: guard ?? `${appHome()}/relevo-workflow/guard/bin` }),
+    const prep = await runtimeCommand({ action: "prepare-snapshot-review", root: cwd });
+    const prepOut = parseJson(prep.stdout);
+    if (prep.code !== 0 || prepOut.error || !prepOut.result?.path) {
+      throw Error(prepOut.error || prep.stderr || "Could not snapshot the checkout for review");
+    }
+    tree = prepOut.result;
+    const checks = await repoChecks(tree.path);
+    // Not an agent yet: it may be asking to trust the snapshot worktree, which the person answers from Runs.
+    found = await openAgent({ name: repo, folder: tree.path, tab, label, cx,
+      argv: launchArgv(reviewer, null, runAgentArgs(reviewer, "reviewer", appHome()), { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
       ask: (trust) => launch(trust ? `${label} asks whether to trust ${repo} before it reviews.` : `Opening ${label} to review ${repo}…`, trust) });
-    const result = await runtimeCommand({ action: "create", start: true, task: { goalId: goal.id, title: goal.title, criteria: goal.criteria, root: cwd,
+    const result = await runtimeCommand({ action: "create", start: true, task: { goalId: goal.id, title: goal.title, criteria: goal.criteria,
+      root: tree.path, reviewBase: tree.base, reviewSource: tree.source,
       executor: { address: agent.address, label: writer ? accountOf(writer).label : agent.name ?? agent.address }, reviewer: { address: found.address, label },
       checks, maxRounds: 2, maxMinutes: 20, reviewOnly: true } });
-    const response = JSON.parse(result.stdout || "{}");
+    const response = parseJson(result.stdout);
+    saved = Boolean(response.saved);
     if (result.code !== 0 || response.error) throw Error(response.error || result.stderr || "Could not start the review");
     return response.result?.taskId ?? null;
+  } catch (error) {
+    // The task exists and only the coordinator failed to start: it still needs both.
+    if (saved) throw error;
+    if (found?.address) run("terminal.kill", { terminal: found.address });
+    if (tree?.source && tree?.path && tree.source !== tree.path) {
+      await runtimeCommand({ action: "remove-snapshot-review", base: tree.source, path: tree.path }).catch(() => null);
+    }
+    throw error;
   } finally {
     setShared(RUN_LAUNCH, null);
   }

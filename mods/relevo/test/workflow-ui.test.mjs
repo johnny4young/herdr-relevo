@@ -686,8 +686,11 @@ test('run agents start with their model, in auto mode and with access to the rep
   const { runAgentArgs } = await import('../workflow.js');
   const reports = '/h/relevo-workflow/reports';
   assert.deepEqual(runAgentArgs('codex', 'executor', '/h'), ['-m', 'gpt-6-luna', '--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request', '--add-dir', reports]);
-  assert.equal(runAgentArgs('codex', 'reviewer', '/h')[3], 'workspace-write', 'a reviewer writes only its report');
+  const codexRev = runAgentArgs('codex', 'reviewer', '/h');
+  assert.equal(codexRev.includes('workspace-write'), false, 'a Codex reviewer cannot write the checkout');
+  assert.ok(codexRev.includes(`permissions.relevo_reviewer.filesystem={"/"="read","${reports}"="write"}`), 'a reviewer writes only its report');
   const reviewer = runAgentArgs('personal', 'reviewer', '/h'), executor = runAgentArgs('personal', 'executor', '/h');
+  assert.deepEqual(reviewer.slice(0, 4), ['--add-dir', reports, '--permission-mode', 'dontAsk']);
   assert.deepEqual(reviewer.slice(-2), ['--tools', 'Read,Write,Grep,Glob']);
   assert.equal(executor.includes('--tools'), false);
   const settings = JSON.parse(executor[executor.indexOf('--settings') + 1]);
@@ -870,7 +873,8 @@ test('a run reviewer starts without the person\'s hooks, and every run agent wri
   const reviewer = settingsOf(runAgentArgs('personal', 'reviewer', '/h')), executor = settingsOf(runAgentArgs('personal', 'executor', '/h'));
   assert.equal(reviewer.disableAllHooks, true);
   assert.equal(executor.disableAllHooks, undefined, 'the writer keeps them');
-  for (const s of [reviewer, executor]) assert.deepEqual(s.permissions.allow, ['Edit(//h/relevo-workflow/reports/*.json)']);
+  assert.deepEqual(executor.permissions.allow, ['Edit(//h/relevo-workflow/reports/*.json)']);
+  assert.deepEqual(reviewer.permissions.allow, ['Read', 'Grep', 'Glob', 'Write(//h/relevo-workflow/reports/*.json)', 'Edit(//h/relevo-workflow/reports/*.json)']);
   // Codex's hooks belong to its shared background server: switching them off would ask to restart it for every session.
   const codexReviewer = runAgentArgs('codex', 'reviewer', '/h');
   assert.equal(codexReviewer.includes('--disable'), false);

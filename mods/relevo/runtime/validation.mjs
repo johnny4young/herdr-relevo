@@ -17,11 +17,15 @@ export const statusOf = (actor) => typeof actor.status === 'string' ? actor.stat
 export const holdsCheckout = (task) => task.attempts.at(-1)?.state === 'running';
 export const agentName = (actor) => actor.label || actor.address;
 
+// A second opinion's writer works in its own checkout; its reviewer and checks, in the snapshot.
+export const actorRoot = (task, role) => (role === 'executor' && task.reviewSource ? task.reviewSource : task.root);
+
 // Why a task that could start must wait, or null. A cancelled task's unreconciled attempt still holds its checkout
 // and agents, but not one of the run slots.
 export function slotWait(doc, task, actor) {
   const active = doc.tasks.filter((other) => other.id !== task.id && holdsCheckout(other));
-  const same = active.find((other) => other.root === task.root);
+  const root = actorRoot(task, task.executor?.address === actor.address ? 'executor' : 'reviewer');
+  const same = active.find((other) => actorRoot(other, other.attempts.at(-1).role) === root);
   if (same) return `Waits for “${same.title}”, which works in the same checkout.`;
   const busy = active.find((other) => [other.executor?.address, other.reviewer?.address].includes(actor.address));
   if (busy) return `Waits for ${agentName(actor)}, which works on “${busy.title}”.`;
@@ -41,6 +45,19 @@ export function validateTask(input, doc, { home, clock, allowedNewDependencies =
   if (!goals.goals?.some((g) => g.id === input.goalId && g.state !== 'completed')) throw Error('Choose an open goal');
   // A pull request's review has no writer here: its findings go to a draft review or a fix run, not to an agent.
   const prReview = input.reviewOnly === true && !input.worktree && PR_URL.test(input.pr?.url ?? '') && /^[0-9a-f]{40}$/.test(input.reviewBase ?? '');
+  const snapshotReview = input.reviewOnly === true && !input.worktree && !prReview && input.reviewSource !== undefined;
+  let realReviewSource = null;
+  if (snapshotReview) {
+    if (typeof input.reviewSource !== 'string' || !path.isAbsolute(input.reviewSource) || !/^[0-9a-f]{40}$/.test(input.reviewBase ?? '')) {
+      throw Error('Choose the source repository and base commit to review');
+    }
+    try { realReviewSource = fs.realpathSync(input.reviewSource); }
+    catch { throw Error('The source repository to review no longer exists'); }
+    let realRoot;
+    try { realRoot = fs.realpathSync(input.root); }
+    catch { throw Error('The snapshot worktree to review no longer exists'); }
+    if (realReviewSource === realRoot) throw Error('Snapshot worktree must differ from source repository');
+  }
   if (prReview && input.prChecks !== undefined && (typeof input.prChecks !== 'string' || input.prChecks.length > 4000)) throw Error('PR checks are a short text');
   if (prReview && input.checksFrom !== undefined && !doc.tasks.some((t) => t.id === input.checksFrom && t.goalId === input.goalId && t.pr?.url === input.pr.url)) throw Error('Tests can come only from another review of this pull request');
   if (prReview && (!Number.isInteger(input.pr.number) || !BASE_BRANCH.test(input.pr.headRef ?? '') || input.pr.headRef.includes('..') || !path.isAbsolute(input.pr.clone ?? ''))) throw Error('Choose the pull request to review');
@@ -60,6 +77,7 @@ export function validateTask(input, doc, { home, clock, allowedNewDependencies =
     reviewer: later ? null : { address: input.reviewer.address, label: input.reviewer.label || input.reviewer.address }, ...(later ? { reviewLater: later } : {}),
     checks: input.checks ?? [], dependsOn: dependencies, maxRounds, maxMinutes, round: 0, state: 'planned', paused: false,
     ...(input.reviewOnly === true && !input.worktree ? { reviewOnly: true } : {}),
+    ...(snapshotReview ? { reviewBase: input.reviewBase, reviewSource: realReviewSource } : {}),
     ...(prReview ? { reviewBase: input.reviewBase, pr: { url: input.pr.url, number: input.pr.number, headRef: input.pr.headRef, clone: input.pr.clone, ...(/^[0-9a-f]{40}$/.test(input.pr.head ?? '') ? { head: input.pr.head } : {}) },
       ...(input.prChecks ? { prChecks: input.prChecks } : {}), ...(input.checksFrom ? { checksFrom: input.checksFrom } : {}) } : {}),
     ...(input.worktree ? { worktree: { path: fs.realpathSync(input.root), branch: String(input.worktree.branch ?? ''), base: fs.realpathSync(input.worktree.base),

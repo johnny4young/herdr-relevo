@@ -242,6 +242,7 @@ export class RunViews {
       try {
         const response = await workflowCommand(decidePayload(task, outcome, text, { draft: config.RUN_DRAFT_PR !== false }));
         this.takeDoc(response);
+        if (outcome === "accept" && task.reviewSource) await dropReviewTrees([task]);
         this.runChange.set_value(""); this.runChangeFor = null;
         if (outcome === "changes") this.clearPicks();
         const kept = outcome === "accept" && Boolean(task.worktree);
@@ -914,7 +915,9 @@ export class RunViews {
     // A file a finding names opens in the run's change, beside the panel.
     const picks = this.picksOf(task);
     const pick = (waiting || retry) && !task.pr && task.executor ? { pick: (list, cx) => this.togglePicks(task, list, cx), picked: (key) => picks.has(key) } : {};
-    const ui = { ...this.deepUi([task]), ...pick, openFile: task.worktree ? (where) => this.seeDiff(task, where.replace(/:\d+(-\d+)?$/, "")) : null };
+    const snapshotLive = Boolean(task.reviewBase && !(task.reviewSource && ["accepted", "cancelled"].includes(task.state)));
+    const ui = { ...this.deepUi([task]), ...pick, openFile: task.worktree ? (where) => this.seeDiff(task, where.replace(/:\d+(-\d+)?$/, ""))
+      : snapshotLive ? (where) => { void openReview(task.root, null, null, null, { from: task.reviewBase, to: "HEAD", file: where.replace(/:\d+(-\d+)?$/, "") }).catch(() => null); } : null };
     const outcome = this.fixOutcomeOf(task), left = outcome?.left.length ?? 0, status = statusWords(task);
     const tries = (task.attempts ?? []).filter((a) => a.role === "executor").length;
     return [
