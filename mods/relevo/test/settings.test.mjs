@@ -45,11 +45,12 @@ test("renderConfig: odd strings survive and long entries wrap under 130 columns"
 });
 
 test("renderConfig: what Settings doesn't edit is written back, with its note", async () => {
-  const c = { ...plain(example), RUN_MUST_FIX: "minor", RUN_CODEX_MODEL: "gpt-x", MY_LIST: ["a", "b"], MY_MAP: { a: 1 }, MY_FLAG: false };
+  const c = { ...plain(example), RUN_MUST_FIX: "minor", RUN_CODEX_MODEL: "gpt-x", REPO_RUNS: { "acme/api": { branchPattern: "feat/{slug}", setupCommand: "npm ci" } }, MY_LIST: ["a", "b"], MY_MAP: { a: 1 }, MY_FLAG: false };
   assert.deepEqual(await roundTrip({ ...c, helper: () => 1, MISSING: undefined }), c);
   const text = renderConfig(c);
   assert.match(text, /\/\/ A run's reviewer sends the work back only for findings at this level or above[^\n]*\nexport const RUN_MUST_FIX = "minor";/);
   assert.match(text, /\/\/ The model a run's Codex agent uses\.\nexport const RUN_CODEX_MODEL = "gpt-x";/);
+  assert.match(text, /owner\/repo[^\n]*\n\/\/ setupCommand and acceptCommand only apply to "owner\/repo" or exact absolute-path keys/);
 });
 
 test("validate: the example is valid", () => {

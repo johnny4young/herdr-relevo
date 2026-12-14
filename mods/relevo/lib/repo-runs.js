@@ -4,6 +4,9 @@ export const DEFAULT_BRANCH_PATTERN = "run/{slug}";
 // Any non-default scoped branch name produced from a configured pattern (must contain a "/" prefix).
 export const SAFE_RUN_BRANCH = /^[a-z0-9][a-z0-9._-]{0,30}\/[a-z0-9][a-z0-9._/-]{0,80}$/;
 const RESERVED = new Set(["main", "master", "develop", "dev", "head", "refs", "heads", "tags", "remotes", "origin"]);
+const SLUG_OWNER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const SLUG_REPO = /^[A-Za-z0-9._-]{1,100}$/;
+const COMMAND_FIELDS = ["setupCommand", "acceptCommand"];
 
 function validBranch(name) {
   if (typeof name !== "string" || !SAFE_RUN_BRANCH.test(name)) return false;
@@ -13,22 +16,106 @@ function validBranch(name) {
   return parts.every((seg) => seg && !seg.startsWith(".") && !seg.endsWith(".lock"));
 }
 
-// Resolves user config.REPO_RUNS for a repository root (exact path > owner/repo slug > repo folder name > "*").
+const isEntry = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v));
+const hasOwn = (obj, k) => Boolean(k) && Object.prototype.hasOwnProperty.call(obj, k);
+
+// Canonicalizes an unambiguous absolute path (rejects bare "/", "..", ".", "//", and NUL).
+function normalizeAbsPath(p) {
+  if (typeof p !== "string" || !p.startsWith("/") || p.includes("\0")) return null;
+  const trimmed = p.replace(/\/+$/, "");
+  if (!trimmed) return null;
+  const segs = trimmed.slice(1).split("/");
+  if (segs.some((s) => !s || s === "." || s === "..")) return null;
+  return trimmed;
+}
+
+// Canonicalizes an unambiguous "owner/repo" slug (case-insensitive, two safe segments).
+function normalizeSlug(s) {
+  if (typeof s !== "string" || s.includes("\0")) return null;
+  const parts = s.split("/");
+  if (parts.length !== 2) return null;
+  const [owner, repo] = parts;
+  if (!SLUG_OWNER.test(owner) || !SLUG_REPO.test(repo)) return null;
+  if (owner.includes("..") || repo === "." || repo === ".." || repo.includes("..")) return null;
+  return `${owner}/${repo}`.toLowerCase();
+}
+
+export const isScopedRepoKey = (key) => normalizeAbsPath(key) !== null || normalizeSlug(key) !== null;
+
+function ignoredCommandWarning(key, entry) {
+  if (!isEntry(entry)) return null;
+  const fields = COMMAND_FIELDS.filter((f) => typeof entry[f] === "string" && entry[f].trim());
+  if (!fields.length) return null;
+  return `REPO_RUNS[${JSON.stringify(key)}] ignored ${fields.join(" and ")}: commands require an "owner/repo" slug or absolute path`;
+}
+
+function pickNormalized(repoRuns, normalize, target, exactKey = null) {
+  if (!target) return null;
+  let merged = null;
+  let exact = null;
+  for (const [k, v] of Object.entries(repoRuns)) {
+    if (!isEntry(v) || normalize(k) !== target) continue;
+    if (exactKey && k === exactKey) exact = v;
+    else merged = { ...(merged ?? {}), ...v };
+  }
+  if (exact) merged = { ...(merged ?? {}), ...exact };
+  return merged;
+}
+
+// Lists warnings for any REPO_RUNS entry that declares commands under an unscoped key ("*", folder name, or malformed key).
+export function repoRunWarnings(repoRuns = null) {
+  if (!isEntry(repoRuns)) return [];
+  const warnings = [];
+  for (const [key, entry] of Object.entries(repoRuns)) {
+    if (isScopedRepoKey(key)) continue;
+    const warning = ignoredCommandWarning(key, entry);
+    if (warning) warnings.push(warning);
+  }
+  return warnings;
+}
+
+// Resolves user config.REPO_RUNS for a repository root.
+// branchPattern merges exact path > owner/repo slug > repo folder name > "*".
+// setupCommand and acceptCommand only resolve from unambiguous keys: exact path > owner/repo slug.
 export function repoRunConfig(repoRoot, repoRuns = null, { slug = null } = {}) {
-  if (!repoRuns || typeof repoRuns !== "object" || Array.isArray(repoRuns)) return {};
+  if (!isEntry(repoRuns)) return {};
   const cleanRoot = String(repoRoot ?? "").replace(/\/+$/, "");
+  const absRoot = normalizeAbsPath(cleanRoot);
+  const cleanSlug = typeof slug === "string" ? slug.trim() : null;
+  const normSlug = normalizeSlug(cleanSlug);
   const name = cleanRoot.split("/").pop() || "";
-  const pick = (k) => (k && repoRuns[k] && typeof repoRuns[k] === "object" && !Array.isArray(repoRuns[k]) ? repoRuns[k] : null);
-  const merged = {
-    ...(pick("*") ?? {}),
-    ...(pick(name) ?? {}),
-    ...(pick(slug) ?? {}),
-    ...(pick(cleanRoot) ?? {}),
+  const pickExact = (k) => (hasOwn(repoRuns, k) && isEntry(repoRuns[k]) ? repoRuns[k] : null);
+
+  const starEntry = pickExact("*");
+  const nameEntry = name && name !== "*" ? pickExact(name) : null;
+  const slugEntry = pickNormalized(repoRuns, normalizeSlug, normSlug, cleanSlug);
+  const pathEntry = pickNormalized(repoRuns, normalizeAbsPath, absRoot, absRoot);
+
+  const branchMerged = {
+    ...(starEntry ?? {}),
+    ...(nameEntry ?? {}),
+    ...(slugEntry ?? {}),
+    ...(pathEntry ?? {}),
   };
+  const commandMerged = {
+    ...(slugEntry ?? {}),
+    ...(pathEntry ?? {}),
+  };
+
+  const warnings = [];
+  const checked = new Set();
+  for (const key of ["*", name, !absRoot ? cleanRoot : null, !normSlug ? cleanSlug : null]) {
+    if (!key || checked.has(key) || isScopedRepoKey(key)) continue;
+    checked.add(key);
+    const warning = ignoredCommandWarning(key, pickExact(key));
+    if (warning) warnings.push(warning);
+  }
+
   return {
-    ...(typeof merged.branchPattern === "string" && merged.branchPattern.trim() ? { branchPattern: merged.branchPattern.trim() } : {}),
-    ...(typeof merged.setupCommand === "string" && merged.setupCommand.trim() ? { setupCommand: merged.setupCommand.trim() } : {}),
-    ...(typeof merged.acceptCommand === "string" && merged.acceptCommand.trim() ? { acceptCommand: merged.acceptCommand.trim() } : {}),
+    ...(typeof branchMerged.branchPattern === "string" && branchMerged.branchPattern.trim() ? { branchPattern: branchMerged.branchPattern.trim() } : {}),
+    ...(typeof commandMerged.setupCommand === "string" && commandMerged.setupCommand.trim() ? { setupCommand: commandMerged.setupCommand.trim() } : {}),
+    ...(typeof commandMerged.acceptCommand === "string" && commandMerged.acceptCommand.trim() ? { acceptCommand: commandMerged.acceptCommand.trim() } : {}),
+    ...(warnings.length ? { warnings } : {}),
   };
 }
 

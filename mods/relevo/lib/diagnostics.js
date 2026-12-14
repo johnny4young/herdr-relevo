@@ -1,4 +1,5 @@
 // Pure health summary for the Settings Diagnostics panel.
+import { repoRunWarnings } from "./repo-runs.js";
 
 // --check prints one line per account; name the first one that is not installed.
 const hookProblem = (hook) => {
@@ -6,7 +7,7 @@ const hookProblem = (hook) => {
   return (lines.find((l) => !/: (installed|no such folder, skipped)$/.test(l)) ?? lines[0] ?? "missing or outdated").slice(0, 80);
 };
 
-export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts = [], quotaMode = null }) {
+export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts = [], quotaMode = null, repoRuns = null }) {
   const rows = [];
   const gitVer = /\d+\.\d+\.\d+/.exec(git?.stdout ?? "")?.[0];
   rows.push({
@@ -62,5 +63,14 @@ export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, acc
     status: quotaStatus,
     detail: total ? `${live}/${total} accounts reporting${modeNote}` : "no active accounts",
   });
+  const repoWarnings = repoRunWarnings(repoRuns);
+  if (repoWarnings.length) {
+    rows.push({
+      id: "repo-runs",
+      label: "REPO_RUNS",
+      status: "warn",
+      detail: repoWarnings.length === 1 ? repoWarnings[0] : `${repoWarnings.length} unscoped command entries · ${repoWarnings[0]}`,
+    });
+  }
   return rows;
 }

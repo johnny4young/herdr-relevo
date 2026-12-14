@@ -53,3 +53,10 @@ export const QUOTA_POLLING = "passive";
 
 // GitHub users or orgs whose repos' open PRs by others show in Reviews, asked or not; "@me" is you, [] only review requests.
 export const REVIEW_OWNERS = ["@me"];
+
+// Optional per-repo Run hooks (trusted local config only).
+// `branchPattern` matches exact path, "owner/repo", folder name, or "*".
+// `setupCommand` and `acceptCommand` run only for "owner/repo" or exact absolute-path keys (never "*" or bare folder names).
+// export const REPO_RUNS = {
+//   "your-org/your-repo": { branchPattern: "feat/{slug}", setupCommand: "npm ci", acceptCommand: "npm test" },
+// };

@@ -50,7 +50,7 @@ export async function changeOf(root, base, env) {
 
 const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs');
 
-export function createRuntime({ home, runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, acceptCommandImpl = null, wake = () => {} } = {}) {
+export function createRuntime({ home, worktreeHome = undefined, runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, acceptCommandImpl = null, wake = () => {} } = {}) {
   const dir = privateDir(stateDir(home));
   const checkRuns = new Map();
   let memoryGuard = { active: false, lastAlertAt: 0 };
@@ -88,10 +88,20 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     } catch { /* acceptance already succeeded; never fail it for hook logging */ }
     return outcome;
   };
+  const logRepoWarnings = (doc, task, warnings) => {
+    for (const warning of warnings ?? []) {
+      if (task && doc.events.some((e) => e.taskId === task.id && e.type === 'Repo config warning' && e.detail === warning)) continue;
+      log(doc, task, 'Repo config warning', warning, 'Relevo');
+    }
+  };
   const maybeRunAcceptHook = async (task, { committed = true } = {}) => {
     if (task.pr || task.reviewOnly) return;
     if (task.worktree && !committed) return;
-    const cmd = (await resolveRepoConfig(task.worktree?.base ?? task.root)).acceptCommand;
+    const repoConfig = await resolveRepoConfig(task.worktree?.base ?? task.root);
+    if (repoConfig.warnings?.length) {
+      try { update((doc) => logRepoWarnings(doc, taskById(doc, task.id), repoConfig.warnings)); } catch { /* acceptance already succeeded */ }
+    }
+    const cmd = repoConfig.acceptCommand;
     if (!cmd) return;
     if (acceptCommandImpl) {
       await executeAcceptHook(task, cmd);
@@ -193,7 +203,11 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (action === 'prepare-worktree') {
       const guardBin = safeGuardDir(home);
       const repoConfig = await resolveRepoConfig(payload.root);
-      return { result: { ...(await prepareWorktree({ root: payload.root, title: payload.title, pr: payload.pr ?? null, repoConfig })), ...(guardBin ? { guardBin } : {}) } };
+      const result = await prepareWorktree({ root: payload.root, title: payload.title, home: worktreeHome, pr: payload.pr ?? null, repoConfig });
+      if (repoConfig.warnings?.length) {
+        try { update((doc) => logRepoWarnings(doc, null, repoConfig.warnings)); } catch { /* worktree already prepared */ }
+      }
+      return { result: { ...result, ...(guardBin ? { guardBin } : {}), ...(repoConfig.warnings?.length ? { warnings: repoConfig.warnings } : {}) } };
     }
     if (action === 'ensure-guard') return { result: { guardBin: safeGuardDir(home) } };
     if (action === 'machine-health') return { result: await readHealth(true) };
@@ -219,9 +233,11 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       await fp(task);
       if (task.executor) await getActor(task.executor, actorRoot(task, 'executor'));
       if (task.reviewer) await getActor(task.reviewer, actorRoot(task, 'reviewer'));
+      const repoConfig = await resolveRepoConfig(task.worktree?.base ?? task.root);
       await makeRoom(1);
       return update((doc) => {
         validateTask(payload.task, doc); roomFor(doc, 1); doc.tasks.push(task); log(doc, task, 'Task created', 'Existing agents linked; no message sent', 'Human');
+        logRepoWarnings(doc, task, repoConfig.warnings);
         // A second opinion starts at the checks: the work to review is already in the checkout.
         if (payload.start === true) { task.state = 'ready'; task.nextRole = task.reviewOnly ? 'checks' : 'executor'; doc.engine.enabled = true; log(doc, task, 'Task started', 'Ready work runs when dependencies and agents are available', 'Human'); }
         return { taskId: task.id };
@@ -465,7 +481,14 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'run-accept-hook') {
       if (before.state !== 'accepted' || before.pr || before.reviewOnly) return { result: null };
-      const cmd = before.afterAccept?.command || (await resolveRepoConfig(before.worktree?.base ?? before.root)).acceptCommand;
+      let cmd = before.afterAccept?.command;
+      if (!cmd) {
+        const repoConfig = await resolveRepoConfig(before.worktree?.base ?? before.root);
+        if (repoConfig.warnings?.length) {
+          try { update((doc) => logRepoWarnings(doc, taskById(doc, before.id), repoConfig.warnings)); } catch { /* never fail hook logging */ }
+        }
+        cmd = repoConfig.acceptCommand;
+      }
       if (!cmd) return { result: null };
       return { result: await executeAcceptHook(before, cmd) };
     }
