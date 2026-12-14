@@ -1,6 +1,6 @@
 import { exec, home, readTextFile } from "herdr";
 import * as config from "./config.js";
-import { allAccounts } from "./accounts.js";
+import { agentAccounts } from "./accounts.js";
 import { agyUsage, parseCodexRateLimits, providerOf } from "./lib/providers.js";
 import { shellArgv } from "./lib/session-env.js";
 
@@ -12,18 +12,22 @@ const FETCH_TIMEOUT_MS = 15000;
 const CODEX_TIMEOUT_MS = 30000;
 // Each app-server read starts a codex process, so one every five minutes is enough.
 const CODEX_EVERY_MS = 5 * 60_000;
+const CODEX_ERROR_EVERY_MS = 2 * 60_000;
 const SIMPLE_BIN = /^[A-Za-z0-9._/@+-]+$/;
 const UNSUPPORTED_SUBCOMMAND_RE = /(?:unrecognized|unknown|invalid|no such)\s+(?:sub)?command/i;
+const CUSTOM_CODEX_HOME_RE = /\bCODEX_HOME\s*=/;
 const dirHashes = new Map();
 
 // Drives `codex app-server` over stdio JSON-RPC (JSONL) and exits as soon as the response arrives.
-const CODEX_RPC_DRIVER = [
+export const CODEX_RPC_DRIVER = [
   'const { spawn } = require("child_process");',
   'const [mode, cmd] = process.argv.slice(1);',
-  'const child = mode === "sh" ? spawn("zsh", ["-c", `${cmd} app-server`], { stdio: ["pipe", "pipe", "pipe"] }) : spawn(cmd, ["app-server"], { stdio: ["pipe", "pipe", "pipe"] });',
+  'const detached = process.platform !== "win32";',
+  'const shell = process.env.SHELL || "/bin/sh";',
+  'const child = mode === "sh" ? spawn(shell, ["-c", `${cmd} app-server`], { stdio: ["pipe", "pipe", "pipe"], detached }) : spawn(cmd, ["app-server"], { stdio: ["pipe", "pipe", "pipe"], detached });',
   'let buf = "", err = "", done = false;',
-  'const finish = (code, out) => { if (done) return; done = true; try { child.stdin.end(); } catch {} try { child.kill(); } catch {} if (out) { process.stdout.write(out + "\\n", () => process.exit(code)); } else { if (err) process.stderr.write(err); process.exit(code); } };',
-  'const handle = (line) => { if (!line) return; let msg; try { msg = JSON.parse(line); } catch { return; } if (msg.id === 1) { if (msg.error) return finish(0, line); child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "initialized" }) + "\\n"); child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "account/rateLimits/read" }) + "\\n"); } else if (msg.id === 2) finish(0, line); };',
+  'const finish = (code, out) => { if (done) return; done = true; try { child.stdin.end(); } catch {} if (detached && child.pid) { try { process.kill(-child.pid); } catch {} } try { child.kill(); } catch {} if (out) { process.stdout.write(out + "\\n", () => process.exit(code)); } else if (err) { process.stderr.write(err, () => process.exit(code)); } else { process.exit(code); } };',
+  'const handle = (line) => { if (!line) return; let msg; try { msg = JSON.parse(line); } catch { return; } if (!msg || typeof msg !== "object" || "method" in msg) return; const isResp = "result" in msg || "error" in msg; if (!isResp) return; if (msg.error && msg.id == null) return finish(0, line); if (msg.id === 1) { if (msg.error) return finish(0, line); child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "initialized" }) + "\\n"); child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "account/rateLimits/read" }) + "\\n"); } else if (msg.id === 2) finish(0, line); };',
   'AbortSignal.timeout(28000).addEventListener("abort", () => { err = err || "codex app-server timed out\\n"; finish(124); });',
   'child.stdin.on("error", () => {});',
   'child.stderr.on("data", (d) => { if (err.length < 4096) err += d.toString(); });',
@@ -33,7 +37,8 @@ const CODEX_RPC_DRIVER = [
   'child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "herdr-relevo", version: "1.0.0" } } }) + "\\n");',
 ].join("\n");
 
-let codexLast = null;
+const codexCache = new Map();
+const codexInFlight = new Map();
 
 function rpcErrorMessage(text) {
   for (const raw of String(text ?? "").split(/\r?\n/)) {
@@ -105,41 +110,63 @@ async function codexDirect() {
 export async function codexAppServer(account) {
   const launcher = account?.launcher?.trim() || "codex";
   const now = Date.now();
-  if (codexLast && codexLast.launcher === launcher && now - codexLast.at < CODEX_EVERY_MS) {
-    return codexLast.result;
+  const cached = codexCache.get(launcher);
+  if (cached) {
+    const ttl = cached.result.error && !cached.result.unsupported ? CODEX_ERROR_EVERY_MS : CODEX_EVERY_MS;
+    if (now - cached.at < ttl) return { ...cached.result, at: cached.at };
   }
-  const mode = SIMPLE_BIN.test(launcher) ? "bin" : "sh";
-  const [cmd, ...args] = shellArgv('node -e "$1" -- "$2" "$3"', CODEX_RPC_DRIVER, mode, launcher);
-  let r;
+  const inFlight = codexInFlight.get(launcher);
+  if (inFlight) return inFlight;
+
+  const run = (async () => {
+    const mode = SIMPLE_BIN.test(launcher) ? "bin" : "sh";
+    const [cmd, ...args] = shellArgv('node -e "$1" -- "$2" "$3"', CODEX_RPC_DRIVER, mode, launcher);
+    let r;
+    try {
+      r = await exec(cmd, args, { timeout: CODEX_TIMEOUT_MS });
+    } catch (e) {
+      const result = { error: String(e?.message ?? e), fallback: true };
+      const at = Date.now();
+      codexCache.set(launcher, { at, result });
+      return { ...result, at };
+    }
+    const parsed = parseCodexRateLimits(r.stdout);
+    const rpcErr = rpcErrorMessage(r.stdout);
+    const stderrLines = String(r.stderr ?? "").trim().split(/\r?\n/).filter(Boolean);
+    const stderrTail = stderrLines.slice(-10).join("\n");
+    let result;
+    if (parsed?.unsupported || (r.code !== 0 && UNSUPPORTED_SUBCOMMAND_RE.test(stderrTail))) {
+      result = { unsupported: true };
+    } else if (r.code === 0 && parsed) {
+      result = { limits: parsed };
+    } else {
+      const lastErrLine = stderrLines.at(-1);
+      const detail = rpcErr || (r.code !== 0 ? (lastErrLine || `codex app-server exited ${r.code}`) : "no rate limits");
+      const fallback = !rpcErr && (r.code === 127 || r.code === 124 || !parsed);
+      result = { error: detail, ...(fallback ? { fallback: true } : {}) };
+    }
+    const at = Date.now();
+    codexCache.set(launcher, { at, result });
+    return { ...result, at };
+  })();
+
+  codexInFlight.set(launcher, run);
   try {
-    r = await exec(cmd, args, { timeout: CODEX_TIMEOUT_MS });
-  } catch (e) {
-    const result = { error: String(e?.message ?? e) };
-    codexLast = { at: now, launcher, result };
-    return result;
+    return await run;
+  } finally {
+    if (codexInFlight.get(launcher) === run) codexInFlight.delete(launcher);
   }
-  const parsed = parseCodexRateLimits(r.stdout);
-  let result;
-  if (parsed?.unsupported || (r.code !== 0 && UNSUPPORTED_SUBCOMMAND_RE.test(`${r.stderr ?? ""}\n${r.stdout ?? ""}`))) {
-    result = { unsupported: true };
-  } else if (r.code === 0 && parsed) {
-    result = { limits: parsed };
-  } else {
-    const lastErrLine = String(r.stderr ?? "").trim().split(/\r?\n/).filter(Boolean).pop();
-    const detail = rpcErrorMessage(r.stdout) || (r.code !== 0 ? (lastErrLine || `codex app-server exited ${r.code}`) : "no rate limits");
-    result = { error: detail };
-  }
-  codexLast = { at: now, launcher, result };
-  return result;
 }
 
 async function codex(account, mode) {
   const res = await codexAppServer(account);
-  if (res.limits) return res.limits;
+  if (res.limits) return { rate_limits: res.limits, updated: Math.floor((res.at ?? Date.now()) / 1000) };
+  const hasCustomHome = CUSTOM_CODEX_HOME_RE.test(account?.launcher ?? "");
   if (res.unsupported) {
-    if (mode === "direct") return codexDirect();
+    if (mode === "direct" && !hasCustomHome) return codexDirect();
     throw new Error("codex app-server unsupported");
   }
+  if (res.fallback && mode === "direct" && !hasCustomHome) return codexDirect();
   throw new Error(res.error || "codex app-server failed");
 }
 
@@ -165,7 +192,8 @@ async function agy() {
 }
 
 export function resetQuotaCaches() {
-  codexLast = null;
+  codexCache.clear();
+  codexInFlight.clear();
   agyLast = null;
 }
 
@@ -179,7 +207,7 @@ export const quotaPollingMode = (cfg = config) => (cfg?.QUOTA_POLLING === "passi
 // { account: { updated, rate_limits } | { error } }, run in parallel so one slow provider never delays the others.
 export async function collectQuotas(cfg = config) {
   const mode = quotaPollingMode(cfg);
-  const jobs = allAccounts()
+  const jobs = agentAccounts()
     .filter((a) => {
       const key = providerOf(a).key;
       return ASK[key] && (mode === "direct" || OFFICIAL_CLI_QUOTA.has(key));
@@ -187,7 +215,11 @@ export async function collectQuotas(cfg = config) {
     .map((a) => [a.key, () => ASK[providerOf(a).key](a, mode)]);
   const entries = await Promise.all(jobs.map(async ([key, job]) => {
     try {
-      return [key, { updated: Math.floor(Date.now() / 1000), rate_limits: await job() }];
+      const res = await job();
+      if (res && typeof res === "object" && "rate_limits" in res) {
+        return [key, { updated: res.updated ?? Math.floor(Date.now() / 1000), rate_limits: res.rate_limits }];
+      }
+      return [key, { updated: Math.floor(Date.now() / 1000), rate_limits: res }];
     } catch (e) {
       return [key, { error: String(e?.message ?? e).slice(0, 80) }];
     }

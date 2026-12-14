@@ -221,6 +221,7 @@ function codexWindowsFrom(snapshot) {
     if (typeof used !== "number" || !Number.isFinite(used)) continue;
     const secs = codexWindowSeconds(w);
     const slot = secs != null ? (secs <= 18000 ? "five_hour" : "seven_day") : fallbackSlot;
+    if (out[slot] && used <= out[slot].used_percentage) continue;
     out[slot] = {
       used_percentage: used,
       resets_at: toEpochSeconds(w.resetsAt ?? w.resets_at ?? w.reset_at),

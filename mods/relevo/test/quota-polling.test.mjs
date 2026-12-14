@@ -1,10 +1,14 @@
 import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fake, resetFake } from "./fake/herdr.mjs";
 
-const { CODEX } = await import("../accounts.js");
-const { collectQuotas, quotaPollingMode, resetQuotaCaches } = await import("../quota.js");
+const { CLI_FOUND, CODEX } = await import("../accounts.js");
+const { CODEX_RPC_DRIVER, collectQuotas, quotaPollingMode, resetQuotaCaches } = await import("../quota.js");
 
 const SAMPLE_RPC_OK = JSON.stringify({
   id: 2,
@@ -235,4 +239,128 @@ test("codexAppServer honors custom CODEX.launcher via positional args without sh
   // The shell script itself stays static; launcher travels only in positional args.
   assert.equal(seen[0].includes('node -e "$1" -- "$2" "$3"'), true);
   assert.deepEqual(seen[0].slice(-2), ["sh", "CODEX_HOME=$HOME/.codex-work codex"]);
+});
+
+test("cached codex app-server result preserves its original updated timestamp and deduplicates in-flight calls", async () => {
+  const origNow = Date.now;
+  let now = 1_700_000_000_000;
+  Date.now = () => now;
+  let calls = 0;
+  let release;
+  fake.exec = (cmd, args) => {
+    if (isCodexAppServerCall(cmd, args)) {
+      calls += 1;
+      return new Promise((resolve) => { release = () => resolve({ code: 0, stdout: SAMPLE_RPC_OK, stderr: "" }); });
+    }
+    return { code: 1, stdout: "", stderr: "" };
+  };
+  try {
+    const p1 = collectQuotas({ QUOTA_POLLING: "passive" });
+    const p2 = collectQuotas({ QUOTA_POLLING: "passive" });
+    release();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(calls, 1, "concurrent polls share one in-flight codex app-server process");
+    assert.equal(r1.codex.updated, Math.floor(now / 1000));
+    assert.equal(r2.codex.updated, Math.floor(now / 1000));
+
+    now += 4 * 60_000;
+    const r3 = await collectQuotas({ QUOTA_POLLING: "passive" });
+    assert.equal(calls, 1);
+    assert.equal(r3.codex.updated, Math.floor(1_700_000_000_000 / 1000), "cached hit keeps original capture timestamp");
+  } finally {
+    Date.now = origNow;
+  }
+});
+
+test("passive mode skips Codex when CLI_FOUND reports codex is not installed", async () => {
+  fake.stored[CLI_FOUND] = { codex: false };
+  let calls = 0;
+  fake.exec = () => { calls += 1; return { code: 0, stdout: SAMPLE_RPC_OK, stderr: "" }; };
+  const out = await collectQuotas({ QUOTA_POLLING: "passive" });
+  assert.deepEqual(out, {});
+  assert.equal(calls, 0);
+});
+
+test("direct mode falls back on exit 127/124 for default launcher, never for custom CODEX_HOME", async (t) => {
+  const origLauncher = CODEX.launcher;
+  t.after(() => { CODEX.launcher = origLauncher; });
+  fake.files["/home/test/.codex/auth.json"] = JSON.stringify({ tokens: { access_token: "tok" } });
+  fake.exec = (cmd, args) => {
+    if (isCodexAppServerCall(cmd, args)) return { code: 127, stdout: "", stderr: "command not found: node" };
+    return { code: 1, stdout: "", stderr: "no keychain" };
+  };
+  let fetched = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { fetched += 1; return { ok: true, json: async () => SAMPLE_WHAM }; };
+  try {
+    const out = await collectQuotas({ QUOTA_POLLING: "direct" });
+    assert.equal(out.codex.rate_limits.five_hour.used_percentage, 31);
+    assert.equal(fetched, 1);
+
+    resetQuotaCaches();
+    CODEX.launcher = "CODEX_HOME=$HOME/.codex-work codex";
+    const custom = await collectQuotas({ QUOTA_POLLING: "direct" });
+    assert.match(custom.codex.error, /command not found/);
+    assert.equal(fetched, 1, "custom CODEX_HOME never reads default ~/.codex/auth.json");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("CODEX_RPC_DRIVER ignores server requests with colliding id, handles id:null errors, and flushes stderr", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "relevo-codex-rpc-"));
+  const stub = path.join(dir, "stub-codex");
+  fs.writeFileSync(stub, `#!/usr/bin/env node
+const mode = process.env.STUB_MODE || "ok";
+if (mode === "unsupported") {
+  process.stderr.write("error: unrecognized subcommand 'app-server'\\n", () => process.exit(2));
+} else {
+  let buf = "";
+  process.stdin.on("data", (d) => {
+    buf += d.toString();
+    for (let i; (i = buf.indexOf("\\n")) >= 0; ) {
+      const msg = JSON.parse(buf.slice(0, i));
+      buf = buf.slice(i + 1);
+      if (msg.id === 1) {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: true } }) + "\\n");
+      } else if (msg.id === 2) {
+        if (mode === "null-error") {
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid request" } }) + "\\n");
+        } else {
+          // Server-initiated request reusing id:2 must be ignored in favor of the real response.
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "server/ping", params: {} }) + "\\n");
+          process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1799000000 } } } }) + "\\n");
+        }
+      }
+    }
+  });
+}
+`, { mode: 0o755 });
+  try {
+    const ok = spawnSync(process.execPath, ["-e", CODEX_RPC_DRIVER, "--", "bin", stub], {
+      env: { ...process.env, STUB_MODE: "ok" },
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.equal(ok.status, 0);
+    assert.match(ok.stdout, /"usedPercent":12/);
+
+    const nullErr = spawnSync(process.execPath, ["-e", CODEX_RPC_DRIVER, "--", "bin", stub], {
+      env: { ...process.env, STUB_MODE: "null-error" },
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.equal(nullErr.status, 0);
+    assert.match(nullErr.stdout, /Invalid request/);
+
+    const unsup = spawnSync(process.execPath, ["-e", CODEX_RPC_DRIVER, "--", "bin", stub], {
+      env: { ...process.env, STUB_MODE: "unsupported" },
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.equal(unsup.status, 2);
+    assert.match(unsup.stderr, /unrecognized subcommand/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
