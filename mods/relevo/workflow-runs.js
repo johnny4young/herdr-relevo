@@ -223,7 +223,7 @@ export class WorkflowRuns extends WorkflowDraftView {
     const wt = task.worktree, read = this.worktreeInfo?.[task.id], info = read?.failed ? null : read;
     const gone = wt.removed || info?.exists === false, cancelled = task.state === "cancelled";
     const state = wt.pushed ? `pushed to ${wt.prHead} · ${wt.pushed.slice(0, 7)}` : gone ? "worktree removed" : read?.failed ? "could not read its state" : !info ? "checking…" : info.dirty ? "uncommitted changes" : wt.commit ? `committed ${wt.commit.slice(0, 7)}` : info.ahead ? `${info.ahead} commits` : "no changes";
-    const canCommit = !cancelled && !gone && Boolean(info?.dirty) && !wt.commit;
+    const canCommit = !cancelled && !gone && Boolean(info?.dirty) && !wt.commit && !wt.settled;
     const canPropose = !cancelled && !gone && info && !info.dirty && info.ahead !== 0 && info.origin !== false && !wt.pr && !wt.prHead;
     const canPush = !cancelled && !gone && info && !info.dirty && info.ahead !== 0 && Boolean(wt.prHead) && !wt.pushed;
     const discarding = this.confirmDiscard === task.id;

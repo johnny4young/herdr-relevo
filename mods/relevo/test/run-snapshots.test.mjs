@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { createRuntime } from '../runtime/coordinator.mjs';
 import { main } from '../runtime/cli.mjs';
 import { transaction } from '../runtime/store.mjs';
-import { attemptDiff, diffCounts, diffStat, dropAttemptRefs, prepareWorktree, snapshotAttempt, snapshotTree, trustedEnv } from '../runtime/worktree.mjs';
+import { assertNothingHidden, attemptDiff, commitReviewedTree, diffCounts, diffStat, dropAttemptRefs, prepareWorktree, snapshotAttempt, snapshotTree, trustedEnv } from '../runtime/worktree.mjs';
 
 const out = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
 const refs = (root) => out(root, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/relevo/').split('\n').filter(Boolean);
@@ -157,6 +157,97 @@ test('a cancelled attempt ends when it is cancelled, not when it is reconciled l
   f.setNow(Date.parse('2026-01-05T00:00:00Z'));
   await f.runtime.command({ action: 'reconcile', taskId: id, attemptId: running.id, confirmStopped: true });
   assert.equal(f.task(id).attempts.at(-1).endedAt, cancelled);
+});
+
+// A reviewed run; `work` is what its writer does before it reports.
+async function reviewed(f, work) {
+  const id = await f.create();
+  await f.runtime.tick(); work();
+  await f.report(id, 'executor', 'completed'); await f.report(id, 'reviewer', 'completed');
+  return id;
+}
+// What an interrupted acceptance leaves: accepted and decided, with no commit recorded.
+const interrupted = (f, id) => transaction(f.home, (doc) => { const task = doc.tasks.find((item) => item.id === id); task.state = 'accepted';
+  task.decisions.push({ id: 'd1', outcome: 'accept', text: '', revision: task.revision, at: '2026-01-02T03:04:05Z' }); });
+const commitIn = (f, name) => { fs.writeFileSync(path.join(f.wt.path, name), name); out(f.wt.path, 'add', '.'); out(f.wt.path, 'commit', '-qm', name); };
+
+test('an accepted run with nothing to commit is done, and never undoes the commits that come later', async (t) => {
+  const f = await run(t), id = await reviewed(f, () => commitIn(f, 'a.txt'));
+  await f.runtime.command({ action: 'decide', taskId: id, outcome: 'accept', revision: f.task(id).revision });
+  commitIn(f, 'later.txt'); fs.writeFileSync(path.join(f.wt.path, 'wip.txt'), 'wip');
+  const tip = out(f.wt.path, 'rev-parse', 'HEAD');
+  await assert.rejects(f.runtime.command({ action: 'worktree-commit', taskId: id }), /already committed/);
+  assert.deepEqual([out(f.wt.path, 'rev-parse', 'HEAD'), f.task(id).worktree.settled, f.task(id).worktree.commit], [tip, true, undefined]);
+});
+
+test('a commit that did not land is refused over later commits, and while another run is open in the worktree', async (t) => {
+  const f = await run(t), id = await reviewed(f, () => fs.writeFileSync(path.join(f.wt.path, 'a.txt'), 'a'));
+  interrupted(f, id);
+  const second = await f.create({ title: 'Second' }), start = out(f.wt.path, 'rev-parse', 'HEAD');
+  await assert.rejects(f.runtime.command({ action: 'worktree-commit', taskId: id }), /“Second” is open in this worktree/);
+  assert.equal(out(f.wt.path, 'rev-parse', 'HEAD'), start);
+  await f.runtime.command({ action: 'cancel', taskId: second });
+  commitIn(f, 'later.txt');
+  const tip = out(f.wt.path, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(f.wt.path, 'wip.txt'), 'wip');
+  await assert.rejects(f.runtime.command({ action: 'worktree-commit', taskId: id }), /commits made after the review/);
+  assert.equal(out(f.wt.path, 'rev-parse', 'HEAD'), tip);
+  assert.equal(f.task(id).worktree.settled, true, 'it can never land, so it is not offered again');
+});
+
+test('an older run with no reviewed commit recorded commits only an unchanged checkout', async (t) => {
+  const f = await run(t), id = await reviewed(f, () => fs.writeFileSync(path.join(f.wt.path, 'a.txt'), 'a'));
+  interrupted(f, id);
+  transaction(f.home, (doc) => { delete doc.tasks.find((item) => item.id === id).worktree.reviewedHead; });
+  fs.writeFileSync(path.join(f.wt.path, 'wip.txt'), 'wip');
+  await assert.rejects(f.runtime.command({ action: 'worktree-commit', taskId: id }), /changed after review/);
+  fs.rmSync(path.join(f.wt.path, 'wip.txt'));
+  await f.runtime.command({ action: 'worktree-commit', taskId: id });
+  assert.equal(out(f.wt.path, 'show', '--name-only', '--format=', 'HEAD'), 'a.txt');
+});
+
+test('accepting with a merge in progress commits nothing, keeps the merge and says so', async (t) => {
+  const f = await run(t), id = await reviewed(f, () => fs.writeFileSync(path.join(f.wt.path, 'a.txt'), 'a'));
+  const tip = out(f.wt.path, 'rev-parse', 'HEAD');
+  out(f.root, 'commit', '-q', '--allow-empty', '-m', 'theirs');
+  out(f.wt.path, 'merge', '-q', '--no-ff', '--no-commit', out(f.root, 'rev-parse', 'HEAD'));
+  const { result } = await f.runtime.command({ action: 'decide', taskId: id, outcome: 'accept', revision: f.task(id).revision });
+  assert.match(result?.commitError ?? '', /Finish or abort the merge/);
+  assert.deepEqual([out(f.wt.path, 'rev-parse', 'HEAD'), out(f.wt.path, 'rev-parse', 'MERGE_HEAD')], [tip, out(f.root, 'rev-parse', 'HEAD')]);
+});
+
+for (const flag of ['skip-worktree', 'assume-unchanged']) {
+  test(`a change the writer hides with ${flag} stops the run, at the report and at the commit`, async (t) => {
+    const f = await run(t), id = await f.create(), hide = () => { out(f.wt.path, 'update-index', `--${flag}`, 'README.md'); fs.writeFileSync(path.join(f.wt.path, 'README.md'), 'hidden\n'); };
+    await f.runtime.tick(); hide();
+    await f.report(id, 'executor', 'completed');
+    assert.equal(f.task(id).state, 'blocked');
+    const fix = `git update-index --no-${flag} -- 'README.md'`;
+    assert.ok(f.task(id).error.endsWith(`In the worktree, run: ${fix}`), f.task(id).error);
+
+    // What it says clears it, and the run goes on with the change in view.
+    execFileSync('sh', ['-c', fix], { cwd: f.wt.path });
+    await f.runtime.command({ action: 'resume', taskId: id });
+    await f.report(id, 'executor', 'completed'); await f.report(id, 'reviewer', 'completed');
+    assert.equal(f.task(id).state, 'needs_you');
+
+    hide();
+    const tip = out(f.wt.path, 'rev-parse', 'HEAD');
+    await assert.rejects(commitReviewedTree(f.wt, f.task(id).worktree.reviewedTree, 'x', ''), /git is told to skip local changes/);
+    assert.equal(out(f.wt.path, 'rev-parse', 'HEAD'), tip);
+  });
+}
+
+test('an ignored file forced in is named; a sparse checkout and a submodule pointer are not', async (t) => {
+  const { root, wt } = await repo(t);
+  out(wt.path, 'sparse-checkout', 'set', '--no-cone', '/README.md', '/new.txt');
+  fs.writeFileSync(path.join(wt.path, 'new.txt'), 'new\n'); out(wt.path, 'add', 'new.txt');
+  out(wt.path, 'update-index', '--add', '--cacheinfo', `160000,${out(root, 'rev-parse', 'HEAD')},sub`);
+  // The same size, in the second git wrote the file: only the index's time says it changed.
+  fs.rmSync(path.join(wt.path, 'README.md')); out(wt.path, 'checkout', '--', 'README.md'); fs.writeFileSync(path.join(wt.path, 'README.md'), 'one\ntwo\nTHREE\n');
+  await assertNothingHidden(wt);
+  fs.writeFileSync(path.join(wt.path, '.gitignore'), '.env\n'); fs.writeFileSync(path.join(wt.path, '.env'), 'TOKEN=x\n'); out(wt.path, 'add', '-f', '--sparse', '.env');
+  await assert.rejects(assertNothingHidden(wt), /'\.env': an ignored file was added by force.*git reset -- '\.env'$/);
 });
 
 test('a run on existing sessions keeps no snapshot', async (t) => {

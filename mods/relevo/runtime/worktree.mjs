@@ -32,6 +32,8 @@ export async function trustedEnv(wt) {
 }
 const wtGit = async (wt, args, extra) => git(wt.path, [...QUIET, ...args], { ...(await trustedEnv(wt)), ...extra });
 
+export const headOf = async (wt) => (await wtGit(wt, ['rev-parse', 'HEAD'])).stdout.trim();
+
 export const RUN_BRANCH = /^run\/[a-z0-9][a-z0-9-]{0,80}$/;
 export const isRunBranch = (branch) => RUN_BRANCH.test(branch ?? '') || isSafeRunBranch(branch ?? '');
 export const BASE_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
@@ -325,12 +327,18 @@ async function nestedRepos(dir, env) {
   return [...new Set([...linked, ...made])];
 }
 
-export async function snapshotTree(dir, env, indexDir = null) {
+// `ownIndex`: starts from the checkout's index instead of HEAD, so what that index hides or forces in shows.
+export async function snapshotTree(dir, env, indexDir = null, { ownIndex = false } = {}) {
   const own = indexDir ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-index-'));
   const index = path.join(own ?? indexDir, `relevo-index-${randomUUID()}`);
   try {
     const skip = (await nestedRepos(dir, env)).map((name) => `:(top,literal,exclude)${name}`);
-    await git(dir, [...QUIET, 'read-tree', 'HEAD'], { ...env, GIT_INDEX_FILE: index });
+    if (ownIndex) {
+      const from = (await git(dir, [...QUIET, 'rev-parse', '--path-format=absolute', '--git-path', 'index'], env)).stdout.trim(), { atime, mtime } = fs.statSync(from);
+      fs.copyFileSync(from, index);
+      // git tells an edit made in the same second by the index's own time.
+      fs.utimesSync(index, atime, mtime);
+    } else await git(dir, [...QUIET, 'read-tree', 'HEAD'], { ...env, GIT_INDEX_FILE: index });
     await git(dir, [...QUIET, 'add', '-A', '--', '.', ...skip], { ...env, GIT_INDEX_FILE: index });
     return (await git(dir, [...QUIET, 'write-tree'], { ...env, GIT_INDEX_FILE: index })).stdout.trim();
   } finally {
@@ -417,12 +425,41 @@ export async function taskDiff(wt, attempts = []) {
 const commitTree = async (wt, tree, parent, messages, env) =>
   (await wtGit(wt, ['commit-tree', tree, '-p', parent, ...messages.flatMap((message) => ['-m', message])], env)).stdout.trim();
 
-// Commits the reviewed tree itself: later edits stay uncommitted and no hook runs.
-export async function commitReviewedTree(wt, tree, title, body) {
+// Accepting makes a commit with one parent and resets the index: a merge in progress would lose its other parent and
+// its list of conflicts.
+async function assertNothingInProgress(wt) {
+  for (const ref of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
+    if (await wtGit(wt, ['rev-parse', '-q', '--verify', ref]).then(() => true, () => false)) throw Error('Finish or abort the merge, cherry-pick or revert in this worktree first');
+  }
+  if ((await wtGit(wt, ['ls-files', '--unmerged'])).stdout) throw Error('Resolve the conflicts in this worktree first');
+}
+
+// The reviewer's diff and the fingerprint go through the worktree's index, and the commit doesn't. Where that index hides a
+// file, forces in an ignored one or no longer tracks one, the two differ. Submodules stay out of both.
+export async function assertNothingHidden(wt) {
+  const env = await trustedEnv(wt), seen = await snapshotTree(wt.path, env, env.GIT_DIR, { ownIndex: true }), committed = await snapshotTree(wt.path, env, env.GIT_DIR);
+  if (seen === committed) return;
+  const names = (await wtGit(wt, ['diff-tree', '-r', '--name-only', '--no-renames', '--ignore-submodules=all', '-z', committed, seen])).stdout.split('\0').filter(Boolean);
+  if (!names.length) return;
+  const shown = names.slice(0, 5), files = shown.map((name) => `'${name.replaceAll("'", "'\\''")}'`).join(' '), more = names.length > 5 ? ` and ${names.length - 5} more` : '';
+  // S is skip-worktree and a lower case letter is assume-unchanged; git clears only one of them per command.
+  const tags = (await wtGit(wt, ['--literal-pathspecs', 'ls-files', '-v', '-z', '--', ...shown])).stdout.split('\0').map((line) => line[0] ?? '').join('');
+  const flags = [/s/i.test(tags) && '--no-skip-worktree', /[a-z]/.test(tags) && '--no-assume-unchanged'].filter(Boolean);
+  const [why, fix] = flags.length ? ['git is told to skip local changes there', flags.map((flag) => `git update-index ${flag} -- ${files}`).join(' && ')]
+    : ['an ignored file was added by force, or is no longer tracked', `git reset -- ${files}`];
+  throw Error(`The review does not show what would be committed for ${files}${more}: ${why}. In the worktree, run: ${fix}`);
+}
+
+// Commits the reviewed tree itself: later edits stay uncommitted and no hook runs. `reviewedHead` is the commit it was
+// reviewed on: over a later one, the old tree would undo what came in between.
+export async function commitReviewedTree(wt, tree, title, body, reviewedHead = null) {
   if (!isRunBranch(wt.branch) || !SHA.test(tree ?? '')) throw Error('This run has no reviewed tree to commit');
   const ref = await assertOnRunBranch(wt);
   const head = (await wtGit(wt, ['rev-parse', ref])).stdout.trim();
   if ((await wtGit(wt, ['rev-parse', `${ref}^{tree}`])).stdout.trim() === tree) return null;
+  if (reviewedHead && head !== reviewedHead) throw Object.assign(Error(`${wt.branch} has commits made after the review; nothing was committed. What is left in the worktree is yours to commit`), { moved: true });
+  await assertNothingInProgress(wt);
+  await assertNothingHidden(wt);
   const sha = await commitTree(wt, tree, head, body ? [title, body] : [title]);
   await wtGit(wt, ['update-ref', ref, sha, head]);
   await wtGit(wt, ['reset', '-q']);
