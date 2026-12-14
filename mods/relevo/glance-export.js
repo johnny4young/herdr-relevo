@@ -9,8 +9,10 @@ import {
   FINALIZE_GLANCE_SNAPSHOT_SCRIPT,
   GLANCE_DIR,
   GLANCE_FILE,
+  GLANCE_SCREEN_EVENT_TTL_MS,
   PREPARE_GLANCE_DIR_SCRIPT,
   buildGlanceSnapshot,
+  codexScreenAsk,
 } from "./lib/glance.js";
 import { unseen } from "./ui.js";
 
@@ -60,7 +62,12 @@ export class GlanceExporter {
     this.lastVisibleAt = null;
     this.lastSig = null;
     this.lastWriteAt = 0;
+    this.screenAskActiveUntil = 0;
     this.writeQueue = Promise.resolve();
+  }
+
+  shouldPollScreenAnswers(now = this.nowFn()) {
+    return this.enabledFn() && now < this.screenAskActiveUntil;
   }
 
   publish(inbox, entries = []) {
@@ -76,6 +83,24 @@ export class GlanceExporter {
         .filter(([addr, ask]) => blocked.has(addr) && isAskFresh(ask, now / 1000))
         .map(([, ask]) => ask)
       : [];
+
+    const hookTerminals = new Set(asks.map((a) => a.terminal));
+    const screenAsks = [];
+    for (const item of inbox?.local ?? []) {
+      if (item?.kind !== "blocked") continue;
+      const addr = item.agent?.address;
+      if (!addr || hookTerminals.has(addr)) continue;
+      const sa = codexScreenAsk(addr, item.prompt, { repo: item.repo, at: item.at });
+      if (sa) screenAsks.push(sa);
+    }
+    if (screenAsks.length > 0) this.screenAskActiveUntil = now + 60_000;
+
+    const screenEvents = Array.isArray(inbox?.glanceScreenEvents)
+      ? inbox.glanceScreenEvents.filter((ev) => ev && Number.isFinite(ev.at) && now - ev.at < GLANCE_SCREEN_EVENT_TTL_MS)
+      : [];
+    if (Array.isArray(inbox?.glanceScreenEvents) && screenEvents.length !== inbox.glanceScreenEvents.length) {
+      inbox.glanceScreenEvents = screenEvents;
+    }
 
     const runs = (inbox?.workflowTasks ?? []).map((t) => ({
       id: t.id,
@@ -93,6 +118,8 @@ export class GlanceExporter {
       windowVisible: visible,
       lastVisibleAt: this.lastVisibleAt,
       asks,
+      screenAsks,
+      screenEvents,
       entries: enrichEntries(inbox, entries),
       runs,
       quotas: inbox?.quotas ?? null,

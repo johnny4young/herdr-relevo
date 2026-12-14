@@ -1,22 +1,35 @@
 import "./fake/register.mjs";
+import crypto from "node:crypto";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { fake, resetFake, calls } from "./fake/herdr.mjs";
+import { fakeCx, flush } from "./fake/ui.mjs";
 import {
   GLANCE_ASK_BODY_MAX,
   GLANCE_CALM_MS,
   GLANCE_MAX_BYTES,
+  GLANCE_SCREEN_ANS_DIR,
   GLANCE_WINDOW_SUPPRESS_MS,
   applyAlertSuppression,
   buildGlanceSnapshot,
+  codexApprovalOptions,
+  codexScreenAsk,
   isLoopbackAddress,
   isWindowActive,
+  matchScreenAnswer,
+  parseScreenAnswers,
+  screenAskHash,
+  screenAskId,
+  sha256Hex,
   shouldPushEvent,
   tightestUsage,
   utf8Bytes,
   validateGlanceAction,
 } from "../lib/glance.js";
+import { readPrompt } from "../lib/prompt.js";
 
 const { GlanceExporter } = await import("../glance-export.js");
+const { Inbox } = await import("../inbox.js");
 
 test("buildGlanceSnapshot: keeps <= 15 KiB cap (even after alert suppression), deduplicates asks, supports ISO runs & normalized quotas", () => {
   const now = 1_750_000_000_000;
@@ -268,4 +281,261 @@ test("buildGlanceSnapshot fails closed on malformed expiresAt and enforces ASK_M
   // Malformed ask does not emit an ask item and does not suppress the fallback local card; legacy ask >600s is omitted.
   assert.equal(snap.items.some((i) => i.key.startsWith("ask:")), false);
   assert.equal(snap.items.some((i) => i.key === "local:in-t1"), true);
+});
+
+const codexScreen = (cmd, { cursor = 1, withPersistent = true } = {}) => {
+  const mark = (n) => (cursor === n ? "›" : " ");
+  const lines = [
+    "• Running command",
+    "",
+    "  Would you like to run the following command?",
+    "",
+    "  Environment: local",
+    "  Reason: Run test suite",
+    "",
+    `  $ ${cmd}`,
+    "",
+    `${mark(1)} 1. Yes, proceed (y)`,
+  ];
+  if (withPersistent) {
+    lines.push(`${mark(2)} 2. Yes, and don't ask again for commands that start with npm test (p)`);
+    lines.push(`${mark(3)} 3. No, and tell Codex what to do differently (esc)`);
+  } else {
+    lines.push(`${mark(2)} 2. No, and tell Codex what to do differently (esc)`);
+  }
+  return lines.join("\n");
+};
+
+test("sha256Hex matches node:crypto and screenAskHash is deterministic & cursor-independent", () => {
+  for (const sample of ["", "abc", "x".repeat(200), "café 🚀 — español"]) {
+    const expected = crypto.createHash("sha256").update(sample, "utf8").digest("hex");
+    assert.equal(sha256Hex(sample), expected);
+  }
+  const p1 = readPrompt(codexScreen("npm test", { cursor: 1 }));
+  const p2 = readPrompt(codexScreen("npm test", { cursor: 2 }));
+  const pOther = readPrompt(codexScreen("rm -rf /tmp/other", { cursor: 1 }));
+  assert.equal(screenAskHash(p1), screenAskHash(p2), "cursor movement does not alter prompt hash");
+  assert.notEqual(screenAskHash(p1), screenAskHash(pOther), "different command produces different hash");
+  assert.match(screenAskHash(p1), /^[0-9a-f]{24}$/);
+  assert.equal(screenAskId("t1", screenAskHash(p1)), `t1.${screenAskHash(p1)}`);
+  assert.equal(screenAskId("../t1", screenAskHash(p1)), null);
+  assert.equal(screenAskId("t1", "short"), null);
+
+  // Persistent option is never mapped to allow or deny.
+  const opts = codexApprovalOptions(p1);
+  assert.equal(opts?.allow?.n, 1);
+  assert.equal(opts?.deny?.n, 3);
+});
+
+test("validateGlanceAction validates screen-answer strictly", () => {
+  const hash = "0123456789abcdef01234567";
+  assert.deepEqual(validateGlanceAction({ type: "screen-answer", askId: `t1.${hash}`, choice: "allow" }), {
+    ok: true,
+    action: { type: "screen-answer", askId: `t1.${hash}`, choice: "allow" },
+  });
+  assert.deepEqual(validateGlanceAction({ type: "screen-answer", askId: `t1.${hash}`, choice: "deny" }), {
+    ok: true,
+    action: { type: "screen-answer", askId: `t1.${hash}`, choice: "deny" },
+  });
+
+  for (const bad of [
+    { type: "screen-answer", askId: "t1", choice: "allow" },
+    { type: "screen-answer", askId: `../t1.${hash}`, choice: "allow" },
+    { type: "screen-answer", askId: `box/t1.${hash}`, choice: "allow" },
+    { type: "screen-answer", askId: `t1..${hash}`, choice: "allow" },
+    { type: "screen-answer", askId: "t1.not-hex-hash-value", choice: "allow" },
+    { type: "screen-answer", askId: `t1.${hash}`, choice: "always" },
+    { type: "screen-answer", askId: `t1.${hash}`, choice: "1" },
+    { type: "screen-answer", askId: `t1.${hash}`, choice: 1 },
+    { type: "screen-answer", askId: `t1.${hash}`, choice: "deny", note: "nope" },
+    { type: "screen-answer", askId: `t1.${hash}`, choice: "allow", extra: true },
+  ]) {
+    assert.equal(validateGlanceAction(bad).ok, false, `expected reject: ${JSON.stringify(bad)}`);
+  }
+});
+
+test("buildGlanceSnapshot emits screen-ask for Codex approvals, deduplicates local card, and omits answer when truncated", () => {
+  const now = 1_750_000_000_000;
+  const shortPrompt = readPrompt(codexScreen("npm test"));
+  const longPrompt = readPrompt(codexScreen(`echo ${"a".repeat(GLANCE_ASK_BODY_MAX + 40)}`));
+  const shortAsk = codexScreenAsk("t1", shortPrompt, { repo: "app", at: now / 1000 });
+  const longAsk = codexScreenAsk("t2", longPrompt, { repo: "app", at: now / 1000 });
+  assert.ok(shortAsk && longAsk);
+
+  const doc = buildGlanceSnapshot({
+    now,
+    screenAsks: [shortAsk, longAsk],
+    screenEvents: [
+      { key: "screen-answer:ignored:t3.0123456789abcdef01234567", title: "Ignored stale remote answer", body: "Prompt changed on t3; nothing was sent", at: now },
+    ],
+    entries: [
+      { id: "in-t1", turn: "me", title: "app", text: "Would you like to run the following command?" },
+      { id: "in-t2", turn: "me", title: "app", text: "Would you like to run the following command?" },
+    ],
+  });
+
+  assert.equal(doc.counts.needs, 2);
+  assert.equal(doc.items.find((i) => i.key === "local:in-t1"), undefined, "Codex screen-ask deduplicates local:in-t1");
+  assert.equal(doc.items.find((i) => i.key === "local:in-t2"), undefined, "Codex screen-ask deduplicates local:in-t2");
+
+  const item1 = doc.items.find((i) => i.key === `screen-ask:${shortAsk.id}`);
+  assert.equal(item1?.type, "screen-ask");
+  assert.equal(item1?.alert, true);
+  assert.equal(item1?.body, "npm test");
+  assert.deepEqual(item1?.answer, {
+    type: "screen-answer",
+    askId: shortAsk.id,
+    terminal: "t1",
+    hash: shortAsk.hash,
+    choices: [
+      { id: "allow", label: "Allow once" },
+      { id: "deny", label: "Deny" },
+    ],
+  });
+
+  const item2 = doc.items.find((i) => i.key === `screen-ask:${longAsk.id}`);
+  assert.equal(item2?.type, "screen-ask");
+  assert.equal(item2?.answer, undefined, "truncated Codex command is shown read-only without remote answer");
+
+  assert.equal(doc.events.length, 1);
+  assert.equal(doc.events[0].kind, "screen-answer");
+  assert.equal(doc.events[0].alert, true);
+});
+
+test("GlanceExporter publishes Codex screen-asks from inbox.local without touching ask-hook/req", async () => {
+  const written = [];
+  const execCalls = [];
+  const now = 1_750_000_000_000;
+  const prompt = readPrompt(codexScreen("git status"));
+  const expectedHash = screenAskHash(prompt);
+
+  const exporter = new GlanceExporter({
+    execFn: async (...args) => { execCalls.push(args); return { code: 0 }; },
+    writeFileFn: async (p, body) => { written.push({ p, body }); },
+    homeFn: () => "/home/test",
+    sharedFn: () => null,
+    unseenFn: () => true,
+    enabledFn: () => true,
+    nowFn: () => now,
+  });
+
+  const inbox = {
+    local: [{ kind: "blocked", agent: { address: "t1" }, repo: "app", prompt, at: now / 1000 }],
+    hookAsks: new Map(),
+    workflowTasks: [],
+    glanceScreenEvents: [],
+  };
+
+  assert.equal(exporter.publish(inbox, [{ id: "in-t1", turn: "me" }]), true);
+  await exporter.writeQueue;
+  assert.equal(written.length, 1);
+  assert.ok(execCalls.every(([, args]) => !args.some((a) => String(a).includes("ask-hook/req"))));
+  const doc = JSON.parse(written[0].body);
+  assert.equal(doc.items.length, 1);
+  assert.equal(doc.items[0].key, `screen-ask:t1.${expectedHash}`);
+  assert.equal(doc.items[0].answer?.type, "screen-answer");
+  assert.equal(doc.items[0].answer?.hash, expectedHash);
+});
+
+test("Reviews screen-answer consumer: hash mismatch presses ZERO keys and reports stale event; matching hash presses single-turn Allow/Deny only", async () => {
+  resetFake();
+  const promptA = readPrompt(codexScreen("npm test", { cursor: 1, withPersistent: true }));
+  const hashA = screenAskHash(promptA);
+  const askIdA = screenAskId("t1", hashA);
+  const now = Date.now();
+
+  // Direct pure matcher check for mismatch, expiry, and matching.
+  const promptB = readPrompt(codexScreen("rm -rf /tmp/danger", { cursor: 1, withPersistent: true }));
+  const parsedAns = parseScreenAnswers(`${askIdA}.json\t${JSON.stringify({ askId: askIdA, terminal: "t1", hash: hashA, choice: "allow", at: now })}\n`);
+  assert.equal(parsedAns.length, 1);
+  assert.equal(parsedAns[0].valid, true);
+  assert.equal(matchScreenAnswer(parsedAns[0], promptB, { now }).ok, false);
+  assert.equal(matchScreenAnswer(parsedAns[0], promptB, { now }).reason, "hash-mismatch");
+  assert.equal(matchScreenAnswer(parsedAns[0], promptA, { now }).option?.n, 1);
+
+  const mkInbox = () => {
+    const inbox = new Inbox();
+    inbox.local = [{ kind: "blocked", agent: { address: "t1", tab_name: "codex" }, repo: "app", prompt: promptA, at: now / 1000 }];
+    inbox.prompts = new Map([["t1", { since: now / 1000, prompt: promptA, free: null }]]);
+    inbox.notes = new Map([["t1", "local draft note that remote must not send"]]);
+    inbox.answering = new Map();
+    inbox.nextAt = new Map();
+    inbox.glanceScreenEvents = [];
+    inbox.glance = { publish: () => true };
+    inbox.publish = () => {};
+    inbox.scanLocal = () => {};
+    return inbox;
+  };
+
+  // Case 1: Live screen changed to a DIFFERENT command -> ZERO hc keys/send calls, removes answer file, surfaces stale event.
+  fake.agents = [{ address: "t1", status: "blocked", tab_name: "codex" }];
+  let currentScreen = codexScreen("rm -rf /tmp/danger", { cursor: 1, withPersistent: true });
+  const removed = [];
+  fake.exec = (cmd, args) => {
+    if (cmd === "hc" && args[0] === "read") return { code: 0, stdout: currentScreen };
+    if (cmd === "sh" && args[1]?.includes("rm -f")) { removed.push(args[4]); return { code: 0, stdout: "" }; }
+    if (cmd === "sh" && args[1]?.includes("head -c 4096")) {
+      return { code: 0, stdout: `${askIdA}.json\t${JSON.stringify({ askId: askIdA, terminal: "t1", hash: hashA, choice: "allow", at: now })}\n` };
+    }
+    return { code: 0, stdout: "" };
+  };
+
+  const cx = fakeCx();
+  const inboxMismatch = mkInbox();
+  inboxMismatch.consumeScreenAnswers(cx);
+  await flush();
+
+  assert.equal(calls(/^hc (keys|send)\b/).length, 0, "mismatched hash MUST NOT press any key or send any input");
+  assert.deepEqual(removed, [`${askIdA}.json`], "stale answer file is deleted");
+  assert.equal(inboxMismatch.glanceScreenEvents.length, 1);
+  assert.equal(inboxMismatch.glanceScreenEvents[0].title, "Ignored stale remote answer");
+  assert.match(inboxMismatch.glanceScreenEvents[0].body, /Prompt changed on t1/);
+  assert.ok(fake.notices.some((n) => n.title === "Ignored stale remote answer"));
+
+  // Case 2: Matching hash + choice "deny" when cursor sits on option 2 (the persistent option) -> presses option 3 (down + enter), NEVER option 2, and never sends local draft note.
+  resetFake();
+  fake.agents = [{ address: "t1", status: "blocked", tab_name: "codex" }];
+  const screenAt2 = codexScreen("npm test", { cursor: 2, withPersistent: true });
+  let afterKeyScreen = "Working…";
+  let pressed = false;
+  const removed2 = [];
+  fake.exec = (cmd, args) => {
+    if (cmd === "hc" && args[0] === "read") return { code: 0, stdout: pressed ? afterKeyScreen : screenAt2 };
+    if (cmd === "hc" && args[0] === "keys") { pressed = true; return { code: 0, stdout: "" }; }
+    if (cmd === "sh" && args[1]?.includes("rm -f") && args[3]?.endsWith(GLANCE_SCREEN_ANS_DIR)) {
+      removed2.push(args[4]);
+      return { code: 0, stdout: "" };
+    }
+    if (cmd === "sh" && args[1]?.includes("head -c 4096")) {
+      return { code: 0, stdout: `${askIdA}.json\t${JSON.stringify({ askId: askIdA, terminal: "t1", hash: hashA, choice: "deny", at: now })}\n` };
+    }
+    return { code: 0, stdout: "" };
+  };
+
+  const inboxDeny = mkInbox();
+  inboxDeny.consumeScreenAnswers(cx);
+  await flush();
+
+  assert.deepEqual(calls(/^hc keys\b/), ["hc keys t1 down enter"], "deny from cursor 2 moves down to option 3 and presses enter");
+  assert.equal(calls(/^hc send\b/).length, 0, "remote screen answer never sends unrelated local draft note");
+  assert.deepEqual(removed2, [`${askIdA}.json`]);
+
+  // Case 3: Matching hash + choice "allow" when cursor sits on option 2 -> presses option 1 (up + enter), NEVER option 2 ("don't ask again").
+  resetFake();
+  fake.agents = [{ address: "t1", status: "blocked", tab_name: "codex" }];
+  pressed = false;
+  fake.exec = (cmd, args) => {
+    if (cmd === "hc" && args[0] === "read") return { code: 0, stdout: pressed ? afterKeyScreen : screenAt2 };
+    if (cmd === "hc" && args[0] === "keys") { pressed = true; return { code: 0, stdout: "" }; }
+    if (cmd === "sh" && args[1]?.includes("head -c 4096")) {
+      return { code: 0, stdout: `${askIdA}.json\t${JSON.stringify({ askId: askIdA, terminal: "t1", hash: hashA, choice: "allow", at: now })}\n` };
+    }
+    return { code: 0, stdout: "" };
+  };
+
+  const inboxAllow = mkInbox();
+  inboxAllow.consumeScreenAnswers(cx);
+  await flush();
+
+  assert.deepEqual(calls(/^hc keys\b/), ["hc keys t1 up enter"], "allow from cursor 2 moves up to option 1 (Yes, proceed) and presses enter");
 });

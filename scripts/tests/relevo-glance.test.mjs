@@ -4,11 +4,23 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { setTimeout, clearTimeout } from "node:timers";
 import { URL, fileURLToPath } from "node:url";
 import { ASK_ANS_DIR, ASK_REQ_DIR } from "../../mods/relevo/lib/asks.js";
-import { GLANCE_FILE, GLANCE_PID_FILE, GLANCE_TOKEN_FILE, buildGlanceSnapshot } from "../../mods/relevo/lib/glance.js";
+import {
+  GLANCE_ASK_BODY_MAX,
+  GLANCE_FILE,
+  GLANCE_PID_FILE,
+  GLANCE_SCREEN_ANS_DIR,
+  GLANCE_TOKEN_FILE,
+  READ_SCREEN_ANSWERS_SCRIPT,
+  REMOVE_SCREEN_ANSWER_SCRIPT,
+  buildGlanceSnapshot,
+  codexScreenAsk,
+  parseScreenAnswers,
+} from "../../mods/relevo/lib/glance.js";
+import { readPrompt } from "../../mods/relevo/lib/prompt.js";
 import { createGlanceServer, ensureGlanceToken, glanceStatus, stopGlanceDaemon } from "../../mods/relevo/runtime/glance-server.mjs";
 import { main as relevoMain } from "../relevo.mjs";
 
@@ -496,6 +508,114 @@ test("concurrent Glance snoozes and runtime CLI snooze-update serialize with zer
     assert.equal(fs.readFileSync(outside, "utf8"), '{"keep":true}');
   } finally {
     await srv.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("POST /api/action handles screen-answer (0600 exclusive write, 409 duplicate, 410 unknown/expired/truncated, symlink reject)", async () => {
+  const homeDir = mkHome();
+  try {
+    let now = 1_750_000_000_000;
+    const srv = createGlanceServer({ homeDir, port: 0, clock: () => now, pollMs: 0, pingMs: 0 });
+    const { port } = await srv.listen();
+    const post = (body) => req(port, "/api/action", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${srv.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+
+    const codexPrompt = (cmd) => readPrompt([
+      "  Would you like to run the following command?",
+      "  Reason: check",
+      `  $ ${cmd}`,
+      "› 1. Yes, proceed (y)",
+      "  2. Yes, and don't ask again for commands that start with npm test (p)",
+      "  3. No, and tell Codex what to do differently (esc)",
+    ].join("\n"));
+
+    try {
+      const activeAsk = codexScreenAsk("t1", codexPrompt("npm test"), { repo: "app", at: now / 1000 });
+      const truncatedAsk = codexScreenAsk("t2", codexPrompt(`echo ${"x".repeat(GLANCE_ASK_BODY_MAX + 50)}`), { repo: "app", at: now / 1000 });
+      const symAsk = codexScreenAsk("t3", codexPrompt("git status"), { repo: "app", at: now / 1000 });
+      assert.ok(activeAsk && truncatedAsk && symAsk);
+
+      // Before snapshot exists -> 410 Gone.
+      assert.equal((await post({ type: "screen-answer", askId: activeAsk.id, choice: "allow" })).status, 410);
+
+      // Publish live snapshot containing activeAsk, truncatedAsk (read-only), and symAsk.
+      const snap = buildGlanceSnapshot({ now, screenAsks: [activeAsk, truncatedAsk, symAsk] });
+      fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(snap), { mode: 0o600 });
+
+      // Valid active screen-ask -> 200 and writes 0600 JSON file in screen-ans/ without touching ask-hook/.
+      const ok = await post({ type: "screen-answer", askId: activeAsk.id, choice: "allow" });
+      assert.equal(ok.status, 200);
+      assert.equal(ok.json.ok, true);
+      assert.equal(ok.json.type, "screen-answer");
+      assert.equal(ok.json.askId, activeAsk.id);
+      assert.equal(ok.json.choice, "allow");
+
+      const ansDir = path.join(homeDir, GLANCE_SCREEN_ANS_DIR);
+      const ansFile = path.join(ansDir, `${activeAsk.id}.json`);
+      assert.equal(fs.statSync(ansDir).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(ansFile).mode & 0o777, 0o600);
+      const saved = JSON.parse(fs.readFileSync(ansFile, "utf8"));
+      assert.deepEqual(saved, {
+        askId: activeAsk.id,
+        terminal: "t1",
+        hash: activeAsk.hash,
+        choice: "allow",
+        at: now,
+      });
+      assert.equal(fs.existsSync(path.join(homeDir, ASK_REQ_DIR)), false, "never writes to ask-hook/req/");
+
+      // Duplicate answer -> 409 Conflict; original file untouched.
+      const dup = await post({ type: "screen-answer", askId: activeAsk.id, choice: "deny" });
+      assert.equal(dup.status, 409);
+      assert.equal(JSON.parse(fs.readFileSync(ansFile, "utf8")).choice, "allow");
+
+      // Truncated screen-ask (no answer object in snapshot) -> 410 Gone.
+      assert.equal((await post({ type: "screen-answer", askId: truncatedAsk.id, choice: "allow" })).status, 410);
+
+      // Unknown askId -> 410 Gone.
+      assert.equal((await post({ type: "screen-answer", askId: "t9.0123456789abcdef01234567", choice: "allow" })).status, 410);
+
+      // Pre-planted symlink at screen-ans/<askId>.json -> rejected (400), target file untouched.
+      const outside = path.join(homeDir, "outside-screen-ans.json");
+      fs.writeFileSync(outside, '{"untouched":true}');
+      const symLinkPath = path.join(ansDir, `${symAsk.id}.json`);
+      fs.symlinkSync(outside, symLinkPath);
+      const symRes = await post({ type: "screen-answer", askId: symAsk.id, choice: "deny" });
+      assert.equal(symRes.status, 400);
+      assert.equal(fs.readFileSync(outside, "utf8"), '{"untouched":true}');
+
+      // Real sh scripts read only regular non-symlink answer files and delete only regular files.
+      const readSh = spawnSync("sh", ["-c", READ_SCREEN_ANSWERS_SCRIPT, "sh", ansDir], { encoding: "utf8" });
+      assert.equal(readSh.status, 0);
+      const parsed = parseScreenAnswers(readSh.stdout);
+      assert.equal(parsed.length, 1, "symlinked json file is skipped by READ_SCREEN_ANSWERS_SCRIPT");
+      assert.equal(parsed[0].valid, true);
+      assert.equal(parsed[0].askId, activeAsk.id);
+      assert.equal(parsed[0].choice, "allow");
+
+      const rmSym = spawnSync("sh", ["-c", REMOVE_SCREEN_ANSWER_SCRIPT, "sh", ansDir, `${symAsk.id}.json`], { encoding: "utf8" });
+      assert.equal(rmSym.status, 0);
+      assert.equal(fs.lstatSync(symLinkPath).isSymbolicLink(), true, "REMOVE_SCREEN_ANSWER_SCRIPT refuses to unlink symlinks");
+
+      const rmReal = spawnSync("sh", ["-c", REMOVE_SCREEN_ANSWER_SCRIPT, "sh", ansDir, `${activeAsk.id}.json`], { encoding: "utf8" });
+      assert.equal(rmReal.status, 0);
+      assert.equal(fs.existsSync(ansFile), false, "REMOVE_SCREEN_ANSWER_SCRIPT removes consumed regular file");
+
+      // Snapshot updated without activeAsk (cleared/expired) -> 410 Gone.
+      const cleared = buildGlanceSnapshot({ now: now + 5000, screenAsks: [] });
+      fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(cleared), { mode: 0o600 });
+      assert.equal((await post({ type: "screen-answer", askId: symAsk.id, choice: "allow" })).status, 410);
+    } finally {
+      await srv.close();
+    }
+  } finally {
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });

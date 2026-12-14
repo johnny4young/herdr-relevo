@@ -19,11 +19,13 @@ import {
   GLANCE_MAX_CLIENTS,
   GLANCE_PID_FILE,
   GLANCE_PING_MS,
+  GLANCE_SCREEN_ANS_DIR,
   GLANCE_TOKEN_FILE,
   GLANCE_WINDOW_SUPPRESS_MS,
   applyAlertSuppression,
   isLoopbackAddress,
   isWindowActive,
+  parseScreenAskId,
   shouldPushEvent,
   validateGlanceAction,
 } from "../lib/glance.js";
@@ -558,6 +560,55 @@ export function createGlanceServer({
     return sendJson(res, 200, { ok: true, type: "answer", askId: ask.id, behavior: action.choice });
   };
 
+  const handleScreenAnswer = (action, res) => {
+    reloadSnapshot();
+    const current = feed.doc;
+    const item = current?.items?.find(
+      (i) => i?.type === "screen-ask" && i?.answer?.type === "screen-answer" && i?.answer?.askId === action.askId,
+    );
+    if (!item) return sendJson(res, 410, { error: "Pending screen ask not found or no longer active" });
+
+    const parsedId = parseScreenAskId(action.askId);
+    if (!parsedId || item.answer.terminal !== parsedId.terminal || item.answer.hash !== parsedId.hash) {
+      return sendJson(res, 400, { error: "Screen ask metadata mismatch" });
+    }
+
+    const ansDir = path.resolve(baseHome, GLANCE_SCREEN_ANS_DIR);
+    const ansPath = path.resolve(ansDir, `${parsedId.askId}.json`);
+    if (path.dirname(ansPath) !== ansDir) {
+      return sendJson(res, 400, { error: "Invalid screen ask path" });
+    }
+
+    const payload = JSON.stringify({
+      askId: parsedId.askId,
+      terminal: parsedId.terminal,
+      hash: parsedId.hash,
+      choice: action.choice,
+      at: Math.round(clock()),
+    });
+    try {
+      writeExclusivePrivate(ansPath, `${payload}\n`, baseHome);
+    } catch (err) {
+      if (err?.code === "EEXIST") {
+        try {
+          const st = fs.lstatSync(ansPath);
+          if (st.isSymbolicLink() || !st.isFile()) {
+            return sendJson(res, 400, { error: "Refusing unsafe screen answer target" });
+          }
+        } catch { /* fall through to conflict */ }
+        return sendJson(res, 409, { error: "Screen ask already answered" });
+      }
+      throw err;
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      type: "screen-answer",
+      askId: parsedId.askId,
+      terminal: parsedId.terminal,
+      choice: action.choice,
+    });
+  };
+
   const handleSnooze = async (action, res) => {
     const nowSec = clock() / 1000;
     const until = Math.round(nowSec + action.minutes * 60);
@@ -630,6 +681,7 @@ export function createGlanceServer({
         const checked = validateGlanceAction(body);
         if (!checked.ok) return sendJson(res, 400, { error: checked.error });
         if (checked.action.type === "answer") return handleAnswer(checked.action, res);
+        if (checked.action.type === "screen-answer") return handleScreenAnswer(checked.action, res);
         if (checked.action.type === "snooze") return await handleSnooze(checked.action, res);
       }
 

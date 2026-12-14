@@ -124,9 +124,9 @@ Delivery rules:
 
 ### `POST /api/action`
 
-Requires `Content-Type: application/json`, payload `<= 4 KiB`, and a strict allowlist of two actions only (never arbitrary terminal input or shell commands):
+Requires `Content-Type: application/json`, payload `<= 4 KiB`, and a strict allowlist of three actions only (never arbitrary terminal input or shell commands):
 
-1. **Answer a pending `PermissionRequest` hook ask** (only single-turn `allow`/`deny`, live responder PID verified, atomic exclusive write so duplicate taps return `409`; pending asks include `expiresAt`, waiting up to 590 s by default inside Claude Code's 600 s hook timeout, and expired asks return `410`):
+1. **Answer a pending Claude Code `PermissionRequest` hook ask** (only single-turn `allow`/`deny`, live responder PID verified, atomic exclusive write so duplicate taps return `409`; pending asks include `expiresAt`, waiting up to 590 s by default inside Claude Code's 600 s hook timeout, and expired asks return `410`):
 
 ```sh
 curl -X POST http://127.0.0.1:7790/api/action \
@@ -137,7 +137,20 @@ curl -X POST http://127.0.0.1:7790/api/action \
 
 `choice: "deny"` also accepts an optional `"note"` (up to 500 chars). Commands longer than 240 chars are omitted from `answer` and shown read-only so you never approve a truncated command remotely.
 
-2. **Snooze a Reviews item** (`minutes`: integer `1..1440`, default `30`, synced with `~/.local/state/relevo/snoozed.json`):
+2. **Answer a live Codex screen approval** (`screen-ask` items published directly from Reviews' screen reader, without running a blocking hook):
+
+```sh
+curl -X POST http://127.0.0.1:7790/api/action \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"type":"screen-answer","askId":"t1.a1b2c3d4e5f60718293a4b5c","choice":"allow"}'
+```
+
+- Only single-turn `"allow"` (`Yes, proceed`) or `"deny"` (`No…`) is accepted — persistent `"Yes, and don't ask again"` options are never offered or pressed, and commands longer than 240 chars are shown read-only.
+- The server checks that `askId` is active in the current live `snapshot.json` (`410` if gone or expired) and writes an exclusive `0600` answer file under `~/.local/state/relevo/glance/screen-ans/` (`409` on duplicate).
+- Before Reviews sends any keypress, it re-reads the live terminal screen and verifies that the displayed command's SHA-256 prompt hash still matches `askId`. If the prompt changed or cleared, Reviews sends nothing, removes the answer file, and emits an `"Ignored stale remote answer"` event in Glance.
+
+3. **Snooze a Reviews item** (`minutes`: integer `1..1440`, default `30`, synced with `~/.local/state/relevo/snoozed.json`):
 
 ```sh
 curl -X POST http://127.0.0.1:7790/api/action \
@@ -145,6 +158,14 @@ curl -X POST http://127.0.0.1:7790/api/action \
   -H "Content-Type: application/json" \
   -d '{"type":"snooze","id":"pr-https://github.com/org/repo/pull/42","minutes":60,"label":"repo #42"}'
 ```
+
+## Remote approvals by provider
+
+| Provider | Answerable from Glance | Mechanism |
+|---|---|---|
+| **Claude Code** | Single-turn tool permissions (`<= 240` chars, excluding plans & multi-choice questions) | `PermissionRequest` hook responder (`ask` / `answer`) |
+| **Codex** | Single-turn command approvals (`"Would you like to run…"`, `<= 240` chars) | Hash-verified screen approval (`screen-ask` / `screen-answer`); re-checks live screen hash before pressing `Yes, proceed` or `No` |
+| **Antigravity** | Read-only (listed in `items`, answered in Herdr) | No remote answer path |
 
 ## Integration ideas
 
