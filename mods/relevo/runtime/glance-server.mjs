@@ -9,7 +9,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { setTimeout, clearTimeout, setInterval, clearInterval } from "node:timers";
 import { URL, fileURLToPath } from "node:url";
 import { ASK_ANS_DIR, ASK_REQ_DIR, buildHookDecision, isAskFresh, parsePendingAsk } from "../lib/asks.js";
-import { pruneSnoozed } from "../lib/snooze.js";
+import { updateSnoozedFile } from "./snooze-store.mjs";
 import {
   GLANCE_ACTION_MAX_BYTES,
   GLANCE_CALM_MS,
@@ -28,10 +28,7 @@ import {
   validateGlanceAction,
 } from "../lib/glance.js";
 
-const SNOOZE_FILE = ".local/state/relevo/snoozed.json";
 const MAX_SNAPSHOT_READ_BYTES = 65536;
-const MAX_SNOOZE_READ_BYTES = 131072;
-const MAX_SNOOZE_ENTRIES = 500;
 const SSE_MAX_BUFFER_BYTES = 256 * 1024;
 const POLL_FALLBACK_MS = 2000;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
@@ -561,39 +558,26 @@ export function createGlanceServer({
     return sendJson(res, 200, { ok: true, type: "answer", askId: ask.id, behavior: action.choice });
   };
 
-  const handleSnooze = (action, res) => {
-    const snoozePath = path.join(baseHome, SNOOZE_FILE);
+  const handleSnooze = async (action, res) => {
     const nowSec = clock() / 1000;
-    const read = readRegularFileStrict(snoozePath, MAX_SNOOZE_READ_BYTES);
-    if (read.status === "invalid") {
-      return sendJson(res, read.reason === "too-large" ? 507 : 500, { error: "Snooze store unreadable" });
-    }
-    let current = {};
-    if (read.status === "ok" && read.text.trim()) {
-      try {
-        const parsed = JSON.parse(read.text);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          return sendJson(res, 500, { error: "Snooze store invalid" });
-        }
-        current = parsed;
-      } catch {
-        return sendJson(res, 500, { error: "Snooze store corrupt" });
-      }
-    }
-    const pruned = pruneSnoozed(current, nowSec);
-    if (!(action.id in pruned) && Object.keys(pruned).length >= MAX_SNOOZE_ENTRIES) {
-      return sendJson(res, 507, { error: "Too many active snoozes" });
-    }
     const until = Math.round(nowSec + action.minutes * 60);
-    pruned[action.id] = {
-      until,
-      kind: "glance",
-      untilCi: false,
-      since: 0,
-      label: action.label || action.id,
-    };
-    writeAtomicPrivate(snoozePath, `${JSON.stringify(pruned, null, 2)}\n`, baseHome);
-    return sendJson(res, 200, { ok: true, type: "snooze", id: action.id, until });
+    try {
+      await updateSnoozedFile(baseHome, {
+        set: {
+          id: action.id,
+          entry: {
+            until,
+            kind: "glance",
+            untilCi: false,
+            since: 0,
+            label: action.label || action.id,
+          },
+        },
+      }, { nowSec });
+      return sendJson(res, 200, { ok: true, type: "snooze", id: action.id, until });
+    } catch (err) {
+      return sendJson(res, err?.statusCode ?? 500, { error: err?.message ?? "Snooze store unreadable" });
+    }
   };
 
   const server = http.createServer(async (req, res) => {
@@ -646,7 +630,7 @@ export function createGlanceServer({
         const checked = validateGlanceAction(body);
         if (!checked.ok) return sendJson(res, 400, { error: checked.error });
         if (checked.action.type === "answer") return handleAnswer(checked.action, res);
-        if (checked.action.type === "snooze") return handleSnooze(checked.action, res);
+        if (checked.action.type === "snooze") return await handleSnooze(checked.action, res);
       }
 
       return sendJson(res, 404, { error: "Not found" });

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { run } from './process.mjs';
 import { fingerprint, runChecks, attachArtifact, verifyArtifact, removeArtifact } from './evidence.mjs';
 import { readState, transaction, taskById, event, uid, stateDir, privateDir } from './store.mjs';
-import { QUIET, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, prepareWorktree, worktreeStatus, commitWorktree, commitReviewedTree, snapshotTree, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
+import { QUIET, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, worktreeStatus, commitWorktree, commitReviewedTree, snapshotTree, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
 import { archivable, stageArchive, publishArchive, MAX_TASKS } from './archive.mjs';
 import { safeGuardDir } from './guard.mjs';
 import { holdReason, memoryGuardStep } from '../lib/machine-health.js';
@@ -21,7 +21,7 @@ import { draftBody } from '../lib/workflow-navigation.js';
 import { LEVELS, TEXT_MAX, DEFAULT_MAX_MINUTES, CONVENTIONAL, cleanReport, commitMessage, reviewStatus, feedbackOf, cleanProgress } from '../lib/run-report.js';
 import {
   terminalStates, text, recipient, tokenHash, statusOf, holdsCheckout, agentName, slotWait, checkoutBusy, attemptDue,
-  roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
+  actorRoot, roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
 } from './validation.mjs';
 
 export { slotWait, checkoutBusy, attemptDue };
@@ -111,8 +111,6 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   const update = (fn) => transaction(home, fn);
   // A run worktree is read through its own git folder in the base repository; an in-place run uses the person's own sessions.
   const gitEnv = async (task) => (task.worktree && !task.worktree.removed ? trustedEnv(task.worktree) : undefined);
-  // A snapshot second opinion keeps the writer in its live repo while checks and the reviewer run in the snapshot worktree.
-  const actorRoot = (task, role) => (role === 'executor' && task.reviewSource ? task.reviewSource : task.root);
   const fp = async (task) => fingerprintImpl(task.root, await gitEnv(task));
   const log = (doc, task, type, detail, actor) => event(doc, task, type, detail, actor, clock());
   const hc = (args) => runCommand(['hc', ...args], { timeout: 45000, limit: 65536 });
@@ -857,34 +855,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       }
       let revision, checks = task.checksResult, refreshedBase = null;
       if (attempt.role === 'executor' && status === 'completed') {
-        let pending = checkRuns.get(attempt.id);
-        if (!pending) {
-          if (task.reviewSource) {
-            // Reserve the attempt slot synchronously before awaiting refresh so concurrent ticks cannot race on task.root.
-            const controller = new globalThis.AbortController();
-            const holder = { taskId: task.id, controller, done: false, revision: null, checks: null, error: null, reviewBase: null, promise: null };
-            holder.promise = (async () => {
-              const refreshed = await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null });
-              if (controller.signal.aborted) return;
-              const inner = startChecks(task, attempt.id, await fp(task));
-              if (refreshed?.base) inner.reviewBase = refreshed.base;
-              await inner.promise;
-              holder.done = inner.done;
-              holder.revision = inner.revision;
-              holder.checks = inner.checks;
-              holder.error = inner.error;
-              holder.reviewBase = inner.reviewBase ?? null;
-              holder.controller = inner.controller;
-            })().catch((err) => {
-              holder.error = err;
-              holder.done = true;
-            });
-            checkRuns.set(attempt.id, holder);
-            pending = holder;
-          } else {
-            pending = startChecks(task, attempt.id, await fp(task));
-          }
-        }
+        const pending = checkRuns.get(attempt.id) ?? startChecks(task, attempt.id, task.reviewSource ? null : await fp(task), { refresh: Boolean(task.reviewSource) });
         if (!pending.done) await Promise.race([pending.promise, new Promise((resolve) => globalThis.setTimeout(resolve, CHECK_GRACE_MS).unref?.())]);
         // Stop/cancel is not a failed check. Keep the report available so an
         // explicit resume validates this same attempt without another round.
@@ -953,7 +924,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
   }
   // Stop or cancel reaches this process only through the state file, so the watcher aborts the run.
-  function startChecks(task, attemptId, revision) {
+  // `refresh`: a second opinion's next round, whose snapshot first takes what the writer changed.
+  function startChecks(task, attemptId, revision, { refresh = false } = {}) {
     // An older attempt of this task must not keep running checks in the checkout.
     for (const other of checkRuns.values()) if (other.taskId === task.id) other.controller.abort();
     const controller = new globalThis.AbortController();
@@ -966,6 +938,13 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     const pending = { revision, done: false, taskId: task.id, controller };
     // Checks get their own budget: a report near the attempt deadline must not fail them.
     pending.promise = Promise.resolve()
+      .then(async () => {
+        if (refresh) {
+          pending.reviewBase = (await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null }))?.base ?? null;
+          pending.revision = await fp(task);
+        }
+        if (task.reviewSource && task.checks.length && fs.existsSync(task.reviewSource)) await copyDependencies({ source: task.reviewSource, path: task.root });
+      })
       .then(() => checksImpl(task.root, task.checks, { signal: controller.signal, timeoutMs: Math.min(task.maxMinutes, 10) * 60000 }))
       .then((checks) => { pending.checks = checks; }, (error) => { pending.error = error; })
       .finally(() => { watcher.close(); pending.done = true;

@@ -93,6 +93,7 @@ Example response shape (`format: 1`):
       "title": "Bash · t1",
       "body": "npm test",
       "at": 1750000000000,
+      "expiresAt": 1750000590000,
       "alert": true,
       "answer": {
         "askId": "t1.1750000000.12345",
@@ -125,7 +126,7 @@ Delivery rules:
 
 Requires `Content-Type: application/json`, payload `<= 4 KiB`, and a strict allowlist of two actions only (never arbitrary terminal input or shell commands):
 
-1. **Answer a pending `PermissionRequest` hook ask** (only single-turn `allow`/`deny`, live responder PID verified, atomic exclusive write so duplicate taps return `409`):
+1. **Answer a pending `PermissionRequest` hook ask** (only single-turn `allow`/`deny`, live responder PID verified, atomic exclusive write so duplicate taps return `409`; pending asks include `expiresAt`, waiting up to 590 s by default inside Claude Code's 600 s hook timeout, and expired asks return `410`):
 
 ```sh
 curl -X POST http://127.0.0.1:7790/api/action \

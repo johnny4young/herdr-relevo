@@ -1140,6 +1140,7 @@ test("a second opinion kills the spawned reviewer and removes its snapshot workt
   setAgents(["t1", "done", 3, { "agent.account": "personal" }]);
   const snapPath = "/home/test/.herdr/worktrees/app/opinion-fail-123456", base = "a".repeat(40);
   const removed = [];
+  let saved = false;
   fake.exec = (cmd, args) => {
     if (/cli\.mjs$/.test(args?.[0] ?? "")) {
       const payload = JSON.parse(args.at(-1));
@@ -1150,7 +1151,7 @@ test("a second opinion kills the spawned reviewer and removes its snapshot workt
         removed.push(payload);
         return { code: 0, stdout: JSON.stringify({ result: { removed: true } }) };
       }
-      if (payload.action === "create") return { code: 1, stdout: JSON.stringify({ error: "boom" }) };
+      if (payload.action === "create") return { code: 1, stdout: JSON.stringify({ error: "boom", saved }) };
     }
     return repoOutput(cmd, args);
   };
@@ -1159,6 +1160,12 @@ test("a second opinion kills the spawned reviewer and removes its snapshot workt
   await assert.rejects(askSecondOpinion(agent("t1", "done"), TOP, fakeCx()), /boom/);
   assert.ok(fake.runs.some(([name, p]) => name === "terminal.kill" && p?.terminal === "t9"));
   assert.deepEqual(removed, [{ action: "remove-snapshot-review", base: TOP, path: snapPath }]);
+
+  // The task was saved and only the coordinator failed to start: it keeps its reviewer and snapshot.
+  saved = true; removed.length = 0; fake.runs.length = 0;
+  await assert.rejects(askSecondOpinion(agent("t1", "done"), TOP, fakeCx()), /boom/);
+  assert.equal(fake.runs.some(([name]) => name === "terminal.kill"), false);
+  assert.deepEqual(removed, []);
 });
 
 test("a PR of yours with failing CI or open comments offers Fix with a run, which writes the prompt from GitHub and opens the run on its branch", async () => {

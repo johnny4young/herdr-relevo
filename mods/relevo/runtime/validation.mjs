@@ -17,11 +17,15 @@ export const statusOf = (actor) => typeof actor.status === 'string' ? actor.stat
 export const holdsCheckout = (task) => task.attempts.at(-1)?.state === 'running';
 export const agentName = (actor) => actor.label || actor.address;
 
+// A second opinion's writer works in its own checkout; its reviewer and checks, in the snapshot.
+export const actorRoot = (task, role) => (role === 'executor' && task.reviewSource ? task.reviewSource : task.root);
+
 // Why a task that could start must wait, or null. A cancelled task's unreconciled attempt still holds its checkout
 // and agents, but not one of the run slots.
 export function slotWait(doc, task, actor) {
   const active = doc.tasks.filter((other) => other.id !== task.id && holdsCheckout(other));
-  const same = active.find((other) => other.root === task.root);
+  const root = actorRoot(task, task.executor?.address === actor.address ? 'executor' : 'reviewer');
+  const same = active.find((other) => actorRoot(other, other.attempts.at(-1).role) === root);
   if (same) return `Waits for “${same.title}”, which works in the same checkout.`;
   const busy = active.find((other) => [other.executor?.address, other.reviewer?.address].includes(actor.address));
   if (busy) return `Waits for ${agentName(actor)}, which works on “${busy.title}”.`;

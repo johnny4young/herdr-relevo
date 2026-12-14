@@ -11,14 +11,15 @@ import { LAUNCHED, SKILLS, configuredSkill, launched, launchSkill } from "./skil
 import { spinner, withKey, icon, seg, diffRatio, openUrl } from "./ui.js";
 import { CI_WORDS, ciRunning, prName, prReason, prTurn } from "./lib/lanes.js";
 import { BASE_CACHE_MS, applySystemicHolds, baseCheckVerdict, baseKey, failingCheckNames, onlyFailingCI } from "./lib/systemic-ci.js";
-import { STACK_CACHE_MS, detectMergedBase, isStackedPR, isValidRefName } from "./lib/stack.js";
+import { STACK_CACHE_MS, detectMergedBase, isStackedPR, isValidRefName, restackNotice } from "./lib/stack.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { reviewPR } from "./review.js";
 import { scanWorktrees } from "./worktrees.js";
 import { ago } from "./lib/time.js";
-import { MINE_PAGES, OWNER, othersQuery, joinPRs, mineQuery, cancelledRuns, checksCut, checksOf, ciOf, seconds, mapDrafts, mapMine, mapAnswered, mapReady, mapRequested, openPRs, prChanges } from "./lib/github.js";
+import { MINE_PAGES, OWNER, othersQuery, joinPRs, mineQuery, parseGraphqlResponse, cancelledRuns, checksCut, checksOf, ciOf, seconds, mapDrafts, mapMine, mapAnswered, mapReady, mapRequested, openPRs, prChanges } from "./lib/github.js";
 import { mergeFlag, prMoves } from "./lib/land.js";
 import { keepListed } from "./lib/addressed.js";
+import { atomicWriteArgv } from "./lib/atomic-write.js";
 import { DESKTOP } from "./desktop.js";
 import { THREADS_QUERY, fixPrompt, fixable, unresolvedThreads } from "./lib/fix-prompt.js";
 import { newGoal } from "./lib/goals.js";
@@ -66,9 +67,8 @@ export class PrViews {
   saveAddressed(marks) {
     this.addressed = marks;
     const body = JSON.stringify(marks);
-    const script = 'umask 077; d=$(dirname "$1"); mkdir -p "$d" && tmp=$(mktemp "$d/.addressed.XXXXXX") || exit 1; printf "%s" "$2" > "$tmp" && mv -f "$tmp" "$1" || { rm -f "$tmp"; exit 1; }';
     this.addressedSave = (this.addressedSave ?? Promise.resolve())
-      .then(() => exec("sh", ["-c", script, "sh", `${home()}/${ADDRESSED}`, body]))
+      .then(() => exec("sh", atomicWriteArgv(`${home()}/${ADDRESSED}`, body)))
       .catch(() => null);
   }
 
@@ -95,13 +95,11 @@ export class PrViews {
     let last = "gh failed";
     for (let i = 0; i < 2; i++) {
       const r = await exec("gh", ["api", "graphql", "-f", `query=${query}`]);
+      const parsed = parseGraphqlResponse(r.stdout, r.code);
+      if (parsed) return parsed;
       if (r.code === 0) {
-        try {
-          return { data: JSON.parse(r.stdout).data };
-        } catch {
-          last = "GitHub's answer was cut short";
-          continue;
-        }
+        last = "GitHub's answer was cut short";
+        continue;
       }
       last = (r.stderr?.trim() || last).split("\n")[0];
     }
@@ -647,14 +645,8 @@ export class PrViews {
         try { out = JSON.parse(r.stdout || "{}"); } catch { out = null; }
         if (r.code !== 0 || out?.error) throw Error(out?.error || r.stderr?.trim() || "Restack failed");
         const res = out?.result ?? {};
-        if (res.ok) {
-          notify({ title: `Restacked ${name} onto ${move.into}`, body: res.prError ? `Rebased, but: ${res.prError}` : `Rebased cleanly (${res.rebased?.slice(0, 7)})`, level: res.prError ? "warning" : "success" });
-          this.scanPRs(cx);
-        } else if (res.conflict?.length) {
-          notify({ title: `Restack conflict · ${name}`, body: `Aborted cleanly; conflicts in ${res.conflict.slice(0, 3).join(", ")}`, level: "warning" });
-        } else {
-          notify({ title: `Could not restack · ${name}`, body: res.todo || "Checkout not ready", level: "warning" });
-        }
+        notify(restackNotice(name, move, res));
+        if (res.ok) this.scanPRs(cx);
       } catch (e) {
         notify({ title: `Restack failed · ${name}`, body: String(e?.message ?? e), level: "error" });
       } finally {

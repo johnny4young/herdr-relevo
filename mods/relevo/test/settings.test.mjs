@@ -1,4 +1,5 @@
-import { test } from "node:test";
+import "./fake/register.mjs";
+import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, writeFile, readFile, readdir, stat, rm } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
@@ -6,7 +7,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as example from "../config.example.js";
-import { WRITE_SCRIPT, newer, renderConfig, validate, slug, parseList } from "../lib/settings.js";
+import { WRITE_SCRIPT, configuredQuotaPolling, newer, renderConfig, validate, slug, parseList } from "../lib/settings.js";
+import { fake, resetFake } from "./fake/herdr.mjs";
+import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
+
+const { Settings } = await import("../settings.js");
+
+beforeEach(resetFake);
 
 const plain = (m) => JSON.parse(JSON.stringify({ ...m }));
 
@@ -85,6 +92,8 @@ test("validate: catches each rule", () => {
   assert.ok(broken((c) => { c.REVIEW_OWNERS = ["@me", "a b"]; }).includes("reviewOwners"));
   assert.ok(!broken((c) => { c.REVIEW_OWNERS = []; }).includes("reviewOwners"));
   assert.ok(broken((c) => { c.QUOTA_POLLING = "auto"; }).includes("quotaPolling"));
+  assert.ok(!broken((c) => { delete c.QUOTA_POLLING; }).includes("quotaPolling"));
+  assert.ok(!broken((c) => { c.QUOTA_POLLING = null; }).includes("quotaPolling"));
   assert.ok(!broken((c) => { c.QUOTA_POLLING = "passive"; }).includes("quotaPolling"));
   assert.ok(!broken((c) => { c.QUOTA_POLLING = "direct"; }).includes("quotaPolling"));
 });
@@ -115,4 +124,108 @@ test("newer: compares x.y.z numerically, and anything else is never newer", () =
   assert.equal(newer("0.15.1", "0.15.2"), false);
   assert.equal(newer(null, "0.15.2"), false);
   assert.equal(newer("0.16.0-rc.1", "0.15.2"), false);
+});
+
+test("renderConfig: unset QUOTA_POLLING is omitted while explicit passive or direct is written", async () => {
+  assert.equal(configuredQuotaPolling({}), null);
+  assert.equal(configuredQuotaPolling({ QUOTA_POLLING: undefined }), null);
+  assert.equal(configuredQuotaPolling({ QUOTA_POLLING: null }), null);
+  assert.equal(configuredQuotaPolling({ QUOTA_POLLING: "passive" }), "passive");
+  assert.equal(configuredQuotaPolling({ QUOTA_POLLING: "direct" }), "direct");
+
+  const unset = plain(example);
+  delete unset.QUOTA_POLLING;
+  const unsetText = renderConfig(unset);
+  assert.equal(unsetText.includes("QUOTA_POLLING"), false);
+  const unsetImported = await roundTrip(unset);
+  assert.equal("QUOTA_POLLING" in unsetImported, false);
+
+  const nullMode = { ...unset, QUOTA_POLLING: null };
+  assert.equal(renderConfig(nullMode).includes("QUOTA_POLLING"), false);
+
+  for (const mode of ["passive", "direct"]) {
+    const chosen = { ...unset, QUOTA_POLLING: mode };
+    const rendered = renderConfig(chosen);
+    assert.match(rendered, new RegExp(`export const QUOTA_POLLING = "${mode}";`));
+    assert.equal((await roundTrip(chosen)).QUOTA_POLLING, mode);
+  }
+});
+
+test("Settings UI: unset QUOTA_POLLING shows neither option selected with notice and omits it on unrelated save", async () => {
+  const unset = plain(example);
+  delete unset.QUOTA_POLLING;
+  let written = null;
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args[4];
+    return { code: 0, stdout: "", stderr: "" };
+  };
+
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: unset }, cx);
+  assert.equal(s.quotaPolling, null);
+
+  const initial = s.render();
+  assert.equal(find(initial, "settings-quota-polling-passive").fill, null);
+  assert.equal(find(initial, "settings-quota-polling-direct").fill, null);
+  assert.equal(
+    text(find(initial, "settings-quota-polling-notice")),
+    "Relevo currently reads local credentials to get the quota. Choose Passive or Direct.",
+  );
+
+  // Edit an unrelated setting and save without picking a quota mode.
+  s.backupsRoot.set_value("custom-backups");
+  click(find(initial, "settings-save"), cx);
+  await flush();
+  assert.ok(written, "config.js was written");
+  assert.match(written, /export const BACKUPS_ROOT = "custom-backups";/);
+  assert.equal(written.includes("QUOTA_POLLING"), false);
+  s.close();
+});
+
+test("Settings UI: choosing Passive or Direct selects it, clears the notice, and persists it on save", async () => {
+  for (const mode of ["passive", "direct"]) {
+    resetFake();
+    const unset = plain(example);
+    delete unset.QUOTA_POLLING;
+    let written = null;
+    fake.exec = (cmd, args) => {
+      if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args[4];
+      return { code: 0, stdout: "", stderr: "" };
+    };
+
+    const s = new Settings(), cx = fakeCx();
+    s.init({ config: unset }, cx);
+    const before = s.render();
+    assert.ok(find(before, "settings-quota-polling-notice"));
+
+    click(find(before, `settings-quota-polling-${mode}`), cx);
+    assert.equal(s.quotaPolling, mode);
+
+    const after = s.render();
+    const other = mode === "passive" ? "direct" : "passive";
+    assert.equal(find(after, `settings-quota-polling-${mode}`).fill, "#selected");
+    assert.equal(find(after, `settings-quota-polling-${other}`).fill, null);
+    assert.equal(find(after, "settings-quota-polling-notice"), null);
+
+    click(find(after, "settings-save"), cx);
+    await flush();
+    assert.ok(written, "config.js was written");
+    assert.match(written, new RegExp(`export const QUOTA_POLLING = "${mode}";`));
+    s.close();
+  }
+});
+
+test("Settings UI: hand-edited invalid QUOTA_POLLING normalizes to unset and unrelated overlay props do not override config", () => {
+  resetFake();
+  const edited = { ...plain(example), QUOTA_POLLING: "auto" };
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: edited }, cx);
+  assert.equal(s.quotaPolling, null);
+  assert.ok(find(s.render(), "settings-quota-polling-notice"));
+  s.close();
+
+  const s2 = new Settings(), cx2 = fakeCx();
+  s2.init({ config: "unrelated-prop" }, cx2);
+  assert.ok(s2.accounts.length > 0, "falls back to real config when overlay prop is not a config shape");
+  s2.close();
 });

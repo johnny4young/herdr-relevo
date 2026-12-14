@@ -44,8 +44,9 @@ export const PROVIDERS = {
       }
       return [...args, ...(r.model ? ["--model", r.model] : []), ...(r.effort ? ["--effort", r.effort] : [])];
     },
-    // Auto mode in its own worktree for writers; reviewers run in dontAsk so writes outside the reports folder are
-    // auto-denied without prompting, and start without the person's hooks.
+    // Auto mode in its own worktree; RUN_SANDBOX also keeps Bash in the OS sandbox, where auto mode ignores
+    // `autoAllowBashIfSandboxed` and still reviews each command. A reviewer gets dontAsk, which denies any write but its
+    // report without a prompt, and starts without the person's hooks, since one of them can pull it off the review.
     runArgs({ role, home, sandboxed }) {
       const reports = `${home}/relevo-workflow/reports`;
       const reviewer = role === "reviewer";
@@ -56,7 +57,7 @@ export const PROVIDERS = {
       const allow = reviewer
         ? ["Read", "Grep", "Glob", `Write(/${reports}/*.json)`, `Edit(/${reports}/*.json)`]
         : [`Edit(/${reports}/*.json)`];
-      const settings = { ...(sandboxed ? { sandbox: { enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true, autoAllowBashIfSandboxed: true } } : {}),
+      const settings = { ...(sandboxed ? { sandbox: { enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true } } : {}),
         permissions: { allow, deny }, ...(reviewer ? { disableAllHooks: true } : {}) };
       return ["--add-dir", reports, "--permission-mode", reviewer ? "dontAsk" : "auto", "--settings", JSON.stringify(settings), ...(reviewer ? ["--tools", "Read,Write,Grep,Glob"] : [])];
     },

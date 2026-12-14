@@ -96,6 +96,17 @@ test("a run's flags come from its provider", () => {
   assert.equal(codexReviewer.includes("workspace-write"), false);
 });
 
+test("a sandboxed Claude writer stays in auto mode, and the sandbox approves no Bash for either role", () => {
+  for (const [role, mode] of [["executor", "auto"], ["reviewer", "dontAsk"]]) {
+    const args = PROVIDERS.claude.runArgs({ role, home: "/app", sandboxed: true });
+    assert.equal(args[args.indexOf("--permission-mode") + 1], mode, role);
+    const { sandbox } = JSON.parse(args[args.indexOf("--settings") + 1]);
+    assert.deepEqual(sandbox, { enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true }, role);
+  }
+  const plain = PROVIDERS.claude.runArgs({ role: "executor", home: "/app", sandboxed: false });
+  assert.equal(JSON.parse(plain[plain.indexOf("--settings") + 1]).sandbox, undefined);
+});
+
 test("an app alone names the account only for a provider with one", () => {
   assert.equal(accountOfApp("codex"), "codex");
   assert.equal(accountOfApp("claude-code"), null);

@@ -235,7 +235,7 @@ export async function prepareSnapshotReview({ root, home }) {
 }
 
 // Refreshes a detached snapshot review worktree from the writer's checkout for a follow-up review round.
-// Preserves `reviewBase` whenever it remains an ancestor of the writer's HEAD so commits between rounds stay in diff.
+// The diff keeps starting at `reviewBase`, or where it meets the writer's HEAD after an amend or a rebase.
 export async function refreshSnapshotReview({ source, path: wtPath, reviewBase = null }) {
   if (!path.isAbsolute(source ?? '') || !path.isAbsolute(wtPath ?? '')) throw Error('Choose a repository and snapshot worktree');
   const realSource = fs.realpathSync(source), realWt = fs.realpathSync(wtPath);
@@ -243,36 +243,66 @@ export async function refreshSnapshotReview({ source, path: wtPath, reviewBase =
   const branch = (await git(realWt, [...QUIET, 'branch', '--show-current'])).stdout.trim();
   if (branch) throw Error('Refusing to refresh a non-detached worktree');
   const { head, commit, dirty } = await createSnapshotCommit(realSource);
-  let base = head;
-  if (SHA.test(reviewBase ?? '')) {
-    const kept = await git(realSource, [...QUIET, 'merge-base', '--is-ancestor', reviewBase, head]).then(() => true, () => false);
-    if (kept) base = reviewBase;
-  }
+  const base = !SHA.test(reviewBase ?? '') ? head
+    : await git(realSource, [...QUIET, 'merge-base', reviewBase, head]).then((r) => r.stdout.trim() || head, () => head);
   await git(realWt, [...QUIET, 'checkout', '--detach', '--force', commit]);
-  await git(realWt, [...QUIET, 'clean', '-fd']);
+  await git(realWt, [...QUIET, 'clean', '-fdx']);
   await copyIncluded(realSource, realWt);
   return { path: realWt, head: commit, base, source: realSource, dirty };
 }
 
+const DEPENDENCIES = new Set(['node_modules', '.venv', 'venv', 'vendor']);
+// What the writer installed and git ignores, so the checks run in the snapshot. Copied, not linked: a link inside
+// node_modules to a package of the same repository must reach the snapshot's. Cloned where the disk can.
+export async function copyDependencies({ source, path: wtPath }) {
+  const { stdout } = await git(source, [...QUIET, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']);
+  const clone = process.platform === 'darwin' ? ['-cR'] : ['-R', '--reflink=auto'];
+  for (const name of stdout.split('\0').filter((item) => item.endsWith('/')).map((item) => item.slice(0, -1))) {
+    const from = path.join(source, name), to = path.join(wtPath, name);
+    if (!DEPENDENCIES.has(path.basename(name)) || fs.existsSync(to) || !fs.existsSync(path.dirname(to))) continue;
+    await execFile('cp', [...clone, from, to], { timeout: 300000 });
+  }
+}
+
 // Removes a disposable detached snapshot worktree; never touches the base repository or a branch checkout.
 export async function removeSnapshotReview({ base, path: wtPath }) {
-  if (!base || !wtPath || !fs.existsSync(base)) return false;
-  const realBase = fs.realpathSync(base);
+  if (!base || !wtPath) return false;
+  const realBase = fs.existsSync(base) ? fs.realpathSync(base) : null;
   if (!fs.existsSync(wtPath)) {
-    await git(realBase, ['worktree', 'prune']).catch(() => null);
+    if (realBase) await git(realBase, ['worktree', 'prune']).catch(() => null);
     return false;
   }
   const realWt = fs.realpathSync(wtPath);
   if (realWt === realBase) throw Error('Refusing to remove the base repository');
-  const listed = (await git(realBase, ['worktree', 'list', '--porcelain'])).stdout.split('\n').includes(`worktree ${realWt}`);
+  // The writer's checkout can be a worktree that is gone by now: the snapshot still knows its repository.
+  const from = realBase ?? await git(realWt, [...QUIET, 'rev-parse', '--path-format=absolute', '--git-common-dir']).then((r) => r.stdout.trim(), () => null);
+  if (!from) return false;
+  const listed = (await git(from, ['worktree', 'list', '--porcelain'])).stdout.split('\n').includes(`worktree ${realWt}`);
   if (!listed) return false;
   const branch = (await git(realWt, [...QUIET, 'branch', '--show-current'])).stdout.trim();
   if (branch) throw Error('Refusing to remove a non-detached worktree');
-  await git(realBase, ['worktree', 'remove', '--force', realWt]);
+  await git(from, ['worktree', 'remove', '--force', realWt]);
   return true;
 }
 
-const ahead = async (wt) => wt.baseCommit ? Number((await wtGit(wt, ['rev-list', '--count', `${wt.baseCommit}..HEAD`])).stdout.trim()) : null;
+const branchRef = (wt) => (isRunBranch(wt?.branch) ? `refs/heads/${wt.branch}` : null);
+
+const countAhead = async (runGit, baseCommit, ref) => {
+  if (!ref || !SHA.test(baseCommit ?? '')) return null;
+  return runGit(['rev-list', '--count', `${baseCommit}..${ref}`])
+    .then((r) => (/^\d+$/.test(r.stdout.trim()) ? Number(r.stdout.trim()) : null), () => null);
+};
+
+// Always counts the run branch itself so moving or detaching HEAD never reports 0 ahead.
+const ahead = async (wt) => countAhead((args) => wtGit(wt, args), wt?.baseCommit, branchRef(wt) ?? 'HEAD');
+
+async function assertOnRunBranch(wt) {
+  const ref = branchRef(wt);
+  if (!ref) throw Error('Only a run branch can be used');
+  const head = await wtGit(wt, ['symbolic-ref', '-q', 'HEAD']).then((r) => r.stdout.trim(), () => '');
+  if (head !== ref) throw Error(`The worktree is not on the run branch (${wt.branch})`);
+  return ref;
+}
 
 export async function worktreeStatus(wt) {
   if (!wt?.path || !fs.existsSync(wt.path)) return { exists: false };
@@ -389,10 +419,11 @@ const commitTree = async (wt, tree, parent, messages, env) =>
 // Commits the reviewed tree itself: later edits stay uncommitted and no hook runs.
 export async function commitReviewedTree(wt, tree, title, body) {
   if (!isRunBranch(wt.branch) || !SHA.test(tree ?? '')) throw Error('This run has no reviewed tree to commit');
-  const head = (await wtGit(wt, ['rev-parse', 'HEAD'])).stdout.trim();
-  if ((await wtGit(wt, ['rev-parse', 'HEAD^{tree}'])).stdout.trim() === tree) return null;
+  const ref = await assertOnRunBranch(wt);
+  const head = (await wtGit(wt, ['rev-parse', ref])).stdout.trim();
+  if ((await wtGit(wt, ['rev-parse', `${ref}^{tree}`])).stdout.trim() === tree) return null;
   const sha = await commitTree(wt, tree, head, body ? [title, body] : [title]);
-  await wtGit(wt, ['update-ref', `refs/heads/${wt.branch}`, sha, head]);
+  await wtGit(wt, ['update-ref', ref, sha, head]);
   await wtGit(wt, ['reset', '-q']);
   return sha;
 }
@@ -406,10 +437,11 @@ export async function commitWorktree(wt, title, body) {
 export async function openPullRequest(wt, title, body, run = execFile) {
   const status = await worktreeStatus(wt);
   if (!status.exists || status.dirty) throw Error('Commit the worktree before opening a PR');
-  if (status.ahead === 0) throw Error('The run branch has no commits to propose');
   if (!isRunBranch(wt.branch)) throw Error('Only a run branch can be proposed');
+  const ref = await assertOnRunBranch(wt);
+  if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has no commits to propose');
   try { await wtGit(wt, ['remote', 'get-url', 'origin']); } catch { throw Error('This repository has no origin remote to push the run branch to'); }
-  await wtGit(wt, ['push', '-u', 'origin', wt.branch]);
+  await wtGit(wt, ['push', '-u', 'origin', `${ref}:${ref}`]);
   const { stdout } = await run('gh', ['pr', 'create', '--draft', '--head', wt.branch, ...(BASE_BRANCH.test(wt.baseBranch ?? '') ? ['--base', wt.baseBranch] : []), '--title', title, '--body', body || title],
     { cwd: wt.path, encoding: 'utf8', timeout: 60000 });
   return stdout.trim().split('\n').at(-1);
@@ -419,11 +451,19 @@ export async function openPullRequest(wt, title, body, run = execFile) {
 export async function pushToPullRequest(wt) {
   const status = await worktreeStatus(wt);
   if (!status.exists || status.dirty) throw Error('Commit the worktree before pushing');
-  if (status.ahead === 0) throw Error('The run branch has nothing to push');
+  if (!isRunBranch(wt.branch)) throw Error('Only a run branch can be pushed');
+  const ref = await assertOnRunBranch(wt);
+  if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has nothing to push');
   if (!BASE_BRANCH.test(wt.prHead ?? '') || wt.prHead.includes('..')) throw Error('This run fixes no pull request');
-  try { await wtGit(wt, ['push', 'origin', `HEAD:refs/heads/${wt.prHead}`]); }
+  try { await wtGit(wt, ['push', 'origin', `${ref}:refs/heads/${wt.prHead}`]); }
   catch (e) { throw Error(/rejected|non-fast-forward|fetch first/.test(String(e.stderr ?? e.message)) ? `${wt.prHead} moved on GitHub since the run started; nothing was pushed` : String(e.stderr || e.message).trim().slice(0, 300)); }
-  return (await wtGit(wt, ['rev-parse', 'HEAD'])).stdout.trim();
+  return (await wtGit(wt, ['rev-parse', ref])).stdout.trim();
+}
+
+// Commits made on a detached HEAD go with the worktree unless a branch or a tag reaches them.
+async function assertHeadKept(wt) {
+  const refs = await wtGit(wt, ['for-each-ref', '--count=1', '--contains', 'HEAD', '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags']);
+  if (!refs.stdout.trim()) throw Error('The worktree has commits that are on no branch; create a branch for them first');
 }
 
 // Uncommitted work is never removed; a branch with no commits of its own goes with its worktree.
@@ -433,8 +473,9 @@ export async function removeRunWorktree(wt, { discard = false } = {}) {
     let branchDeleted = false;
     if (wt?.base && fs.existsSync(wt.base)) {
       await git(wt.base, ['worktree', 'prune']).catch(() => null);
-      if (isRunBranch(wt.branch) && wt.branch !== wt.baseBranch && SHA.test(wt.baseCommit ?? '')) {
-        const count = await git(wt.base, ['rev-list', '--count', `${wt.baseCommit}..refs/heads/${wt.branch}`]).then((r) => Number(r.stdout.trim()), () => -1);
+      const ref = branchRef(wt);
+      if (ref && wt.branch !== wt.baseBranch) {
+        const count = await countAhead((args) => git(wt.base, [...QUIET, ...args]), wt.baseCommit, ref);
         if (count === 0) branchDeleted = await git(wt.base, ['branch', '-D', wt.branch]).then(() => true, () => false);
       }
     }
@@ -443,6 +484,7 @@ export async function removeRunWorktree(wt, { discard = false } = {}) {
   if (status.dirty && !discard) throw Error('The worktree has uncommitted changes');
   const listed = (await git(wt.base, ['worktree', 'list', '--porcelain'])).stdout.split('\n').includes(`worktree ${wt.path}`);
   if (!isRunBranch(wt.branch) || !listed) throw Error('This is not a run worktree of its repository');
+  await assertHeadKept(wt);
   await git(wt.base, ['worktree', 'remove', ...(discard ? ['--force'] : []), wt.path]);
   const drop = status.ahead === 0 && wt.branch !== wt.baseBranch;
   if (drop) await git(wt.base, ['branch', '-D', wt.branch]);

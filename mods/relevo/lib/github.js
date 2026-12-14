@@ -1,6 +1,6 @@
 // The Inbox's GitHub query and what it makes of the answer; pure, so the tests can feed it fixtures.
 
-const ROLLUP = "statusCheckRollup { state contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name status conclusion startedAt } ... on StatusContext { context state } } } }";
+const ROLLUP = "statusCheckRollup { state contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name status conclusion startedAt completedAt checkSuite { app { slug } workflowRun { event workflow { id name } } } } ... on StatusContext { context state } } } }";
 
 const MINE_FIELDS = `number title url isDraft createdAt updatedAt reviewDecision headRefName baseRefName isCrossRepository headRefOid additions deletions changedFiles mergeable mergeStateStatus
     autoMergeRequest { enabledAt }
@@ -65,12 +65,49 @@ const newest = (x, y) => seconds(y.updatedAt) - seconds(x.updatedAt);
 
 const NOT_RED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED", "CANCELLED", "PENDING", "EXPECTED"]);
 
-// A rerun leaves the runs it replaced in the rollup; like GitHub's page, keep only the newest run of each name.
-// A run not started yet is the newest.
+// Accept partial GraphQL data when the only errors are missing read access to optional checkSuite/workflowRun metadata.
+const OPTIONAL_CHECK_FIELDS = new Set(["checkSuite", "workflowRun", "workflow"]);
+export function parseGraphqlResponse(stdout, code = 0) {
+  let body;
+  try {
+    body = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!body?.data) return null;
+  if (code === 0) return { data: body.data };
+  const errs = Array.isArray(body.errors) ? body.errors : [];
+  if (errs.length && errs.every((e) => Array.isArray(e?.path) && e.path.some((seg) => OPTIONAL_CHECK_FIELDS.has(seg)))) {
+    return { data: body.data };
+  }
+  return null;
+}
+
+// The app, workflow and job behind a check run; null when GitHub withheld an Actions run's workflow, since then nothing says
+// that two jobs of one name belong together.
+function checkKey(n) {
+  const suite = n.checkSuite, run = suite?.workflowRun;
+  if (!n.name || (suite?.app?.slug === "github-actions" && !run)) return null;
+  return JSON.stringify([suite?.app?.slug ?? "", run?.workflow?.id ?? run?.workflow?.name ?? "", n.name]);
+}
+
+// An unstarted active run is newest; a run cancelled in the queue has only completedAt.
+function startOf(n) {
+  const ts = n.startedAt || n.completedAt;
+  if (!ts) return n.status === "COMPLETED" ? -Infinity : Infinity;
+  const ms = Date.parse(ts);
+  return Number.isNaN(ms) ? -Infinity : ms;
+}
+
+// A rerun leaves the runs it replaced in the rollup; like GitHub's page, drop them. A failure only yields to a newer run of
+// the same event; a cancelled run also yields to another event's, since concurrency cancels push in favour of pull_request.
 function latestRuns(nodes) {
-  const at = (n) => (n.startedAt ? Date.parse(n.startedAt) : Infinity), newestOf = new Map();
-  for (const n of nodes) if (n.name) newestOf.set(n.name, Math.max(newestOf.get(n.name) ?? -Infinity, at(n)));
-  return nodes.filter((n) => !n.name || at(n) === newestOf.get(n.name));
+  const runs = nodes.filter(Boolean).map((node) => ({
+    node, key: checkKey(node), event: node.checkSuite?.workflowRun?.event ?? "", at: startOf(node), cancelled: node.conclusion === "CANCELLED",
+  }));
+  const replaces = (b, j, a, i) => b.key === a.key && (b.event === a.event || a.cancelled)
+    && (b.at > a.at || (b.at === a.at && a.cancelled && (!b.cancelled || j > i)));
+  return runs.filter((a, i) => !a.key || !runs.some((b, j) => replaces(b, j, a, i))).map((r) => r.node);
 }
 
 // Each check of the last commit, in GitHub's order: { name, state: ok | bad | run | cancel }.
@@ -90,7 +127,7 @@ export const checksCut = (p) => Boolean(p.commits?.nodes[0]?.commit?.statusCheck
 export function ciOf(p) {
   const rollup = p.commits?.nodes[0]?.commit?.statusCheckRollup, state = rollup?.state ?? null;
   const nodes = rollup?.contexts?.nodes;
-  if (state !== "FAILURE" || !nodes || rollup.contexts.pageInfo?.hasNextPage) return state;
+  if (state !== "FAILURE" || !nodes || nodes.includes(null) || rollup.contexts.pageInfo?.hasNextPage) return state;
   const latest = latestRuns(nodes);
   const ends = latest.map((n) => (n.status && n.status !== "COMPLETED" ? "PENDING" : n.conclusion ?? n.state)).filter(Boolean);
   if (latest.length < nodes.length && ends.length && ends.every((s) => CHECK_OK.has(s))) return "SUCCESS";

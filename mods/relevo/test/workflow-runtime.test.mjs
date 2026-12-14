@@ -909,6 +909,12 @@ test("a task that can't start says what it waits for", () => {
   assert.equal(slotWait(doc, { id: "c", root: "/r1" }, { address: "e3" }), "Waits for “Fix search”, which works in the same checkout.");
   assert.equal(slotWait(doc, { id: "c", root: "/r3" }, { address: "e1", label: "Luna" }), "Waits for Luna, which works on “Fix search”.");
   assert.equal(slotWait(doc, { id: "c", root: "/r3" }, { address: "e3" }), null);
+  // A second opinion's writer changes its own checkout, not the snapshot its reviewer reads.
+  const opinion = { id: "c", root: "/snap", reviewSource: "/r1", executor: { address: "e3" }, reviewer: { address: "e4" } };
+  assert.match(slotWait(doc, opinion, opinion.executor), /works in the same checkout/);
+  assert.equal(slotWait(doc, opinion, opinion.reviewer), null);
+  const writing = { ...doc, tasks: [{ ...opinion, title: "Opinion", state: "running", attempts: [{ state: "running", role: "executor" }] }] };
+  assert.match(slotWait(writing, { id: "d", root: "/r1" }, { address: "e5" }), /Waits for “Opinion”/);
   doc.tasks.push(holder("b", "Docs", "/r2", "e2"));
   assert.equal(slotWait(doc, { id: "c", root: "/r3" }, { address: "e3" }), "Waits for a free slot: 2 tasks run at once.");
 });
@@ -1078,6 +1084,8 @@ test("a snapshot second opinion isolates the reviewer from live writer edits and
   const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" });
   git(repo, "init", "-q"); git(repo, "config", "user.email", "test@example.invalid"); git(repo, "config", "user.name", "Test");
   fs.writeFileSync(path.join(repo, "app.js"), "export const v = 1;\n");
+  fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\n");
+  fs.mkdirSync(path.join(repo, "node_modules")); fs.writeFileSync(path.join(repo, "node_modules", "dep.js"), "");
   git(repo, "add", "."); git(repo, "commit", "-qm", "init");
   fs.writeFileSync(path.join(repo, "app.js"), "export const v = 2;\n");
   fs.writeFileSync(path.join(repo, "extra.js"), "export const extra = true;\n");
@@ -1098,6 +1106,7 @@ test("a snapshot second opinion isolates the reviewer from live writer edits and
 
   const runtime = createRuntime({ home, runCommand, clock: () => now++, checksImpl: async (cwd) => {
     assert.equal(cwd, snap.path, "checks run inside the snapshot worktree, not the writer's checkout");
+    assert.equal(fs.existsSync(path.join(cwd, "node_modules", "dep.js")), true, "with what the writer installed");
     // Writer keeps editing while checks run: snapshot worktree stays untouched.
     fs.writeFileSync(path.join(repo, "app.js"), "export const v = 999;\n");
     return [{ argv: ["npm", "test"], code: 0, stdout: "ok", stderr: "" }];
@@ -1109,7 +1118,9 @@ test("a snapshot second opinion isolates the reviewer from live writer edits and
     checks: [["npm", "test"]], reviewOnly: true,
   } });
   const id = created.result.taskId, task = () => runtime.read().tasks.find((x) => x.id === id);
-  await runtime.tick();
+  // Git and the checks can outlast the grace a tick gives them.
+  const until = async (done) => { for (let i = 0; i < 60 && !done(); i++) { await runtime.tick(); if (!done()) await new Promise((resolve) => setTimeout(resolve, 100)); } };
+  await until(() => task().state === "needs_review");
   assert.equal(task().state, "needs_review", "live writer edits during checks do not block the snapshot review");
   await runtime.tick();
   assert.equal(sends.length, 1);
@@ -1141,7 +1152,7 @@ test("a snapshot second opinion isolates the reviewer from live writer edits and
   fs.writeFileSync(path.join(reports, `${execAttempt.id}.json`), JSON.stringify({
     attemptId: execAttempt.id, token: execToken, status: "completed", summary: "Set v to 3",
   }));
-  await runtime.tick();
+  await until(() => task().attempts.at(-1).role === "reviewer" && task().state === "running");
   assert.equal(task().state, "running");
   assert.equal(task().attempts.at(-1).role, "reviewer");
   assert.equal(sends.at(-1).at(-2), "rev-1");

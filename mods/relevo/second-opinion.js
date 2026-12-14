@@ -12,7 +12,6 @@ import { noteUse } from "./run-usage.js";
 
 const parseJson = (text) => { try { return JSON.parse(text || "{}"); } catch { return {}; } };
 
-
 // Who reviews: another provider than the writer's when it has quota, else another account that does.
 export function opinionAccount(writer, quotas) {
   const keys = runnableAccounts().map((account) => account.key), mine = providerFor(writer);
@@ -35,7 +34,7 @@ export async function askSecondOpinion(agent, cwd, cx) {
   const launch = (words, trust = null) => setShared(RUN_LAUNCH, { goalId: goal.id, words, trust, at });
   const at = Date.now();
   launch(`Opening ${label} to review ${repo}…`);
-  let tree = null, found = null;
+  let tree = null, found = null, saved = false;
   try {
     const prep = await runtimeCommand({ action: "prepare-snapshot-review", root: cwd });
     const prepOut = parseJson(prep.stdout);
@@ -53,9 +52,12 @@ export async function askSecondOpinion(agent, cwd, cx) {
       executor: { address: agent.address, label: writer ? accountOf(writer).label : agent.name ?? agent.address }, reviewer: { address: found.address, label },
       checks, maxRounds: 2, maxMinutes: 20, reviewOnly: true } });
     const response = parseJson(result.stdout);
+    saved = Boolean(response.saved);
     if (result.code !== 0 || response.error) throw Error(response.error || result.stderr || "Could not start the review");
     return response.result?.taskId ?? null;
   } catch (error) {
+    // The task exists and only the coordinator failed to start: it still needs both.
+    if (saved) throw error;
     if (found?.address) run("terminal.kill", { terminal: found.address });
     if (tree?.source && tree?.path && tree.source !== tree.path) {
       await runtimeCommand({ action: "remove-snapshot-review", base: tree.source, path: tree.path }).catch(() => null);

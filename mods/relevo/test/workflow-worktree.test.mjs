@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { commitReviewedTree, commitWorktree, copyListed, openPullRequest, prepareSnapshotReview, prepareWorktree, pushToPullRequest, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotTree, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
+import { commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, prepareSnapshotReview, prepareWorktree, pushToPullRequest, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotTree, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
 
 function repo() {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-wt-'))), root = path.join(base, 'app'), home = path.join(base, 'home');
@@ -297,4 +297,123 @@ test('refreshSnapshotReview preserves original reviewBase when the writer commit
   const diffFiles = execFileSync('git', ['-C', snap.path, 'diff', '--name-only', `${refreshed.base}..HEAD`], { encoding: 'utf8' }).trim();
   assert.equal(diffFiles, 'a.txt');
   assert.equal(await removeSnapshotReview({ base: root, path: snap.path }), true);
+});
+
+test('a snapshot keeps its diff after an amend, gets the installed dependencies and goes without the writer checkout', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const writer = path.join(base, 'writer'), first = out(root, 'rev-parse', 'HEAD');
+  out(root, 'worktree', 'add', '-q', '-b', 'work', writer);
+  fs.writeFileSync(path.join(writer, 'a.txt'), 'one\n'); out(writer, 'add', '.'); out(writer, 'commit', '-qm', 'one');
+  fs.mkdirSync(path.join(writer, 'node_modules', '.bin'), { recursive: true });
+  fs.mkdirSync(path.join(writer, 'packages', 'lib'), { recursive: true }); fs.writeFileSync(path.join(writer, 'packages', 'lib', 'i.js'), 'live\n');
+  fs.symlinkSync('../packages/lib', path.join(writer, 'node_modules', 'lib'));
+  const snap = await prepareSnapshotReview({ root: writer, home });
+
+  await copyDependencies(snap);
+  assert.equal(fs.realpathSync(path.join(snap.path, 'node_modules', 'lib')), path.join(snap.path, 'packages', 'lib'), 'a workspace package is the snapshot\'s own');
+  assert.equal(out(snap.path, 'status', '--porcelain'), '', 'the copy does not change what is reviewed');
+
+  fs.writeFileSync(path.join(writer, 'a.txt'), 'two\n'); out(writer, 'add', 'a.txt'); out(writer, 'commit', '-q', '--amend', '-m', 'two');
+  const next = await refreshSnapshotReview({ source: writer, path: snap.path, reviewBase: snap.base });
+  assert.equal(next.base, first);
+  assert.match(out(snap.path, 'diff', `${next.base}..HEAD`), /\+two/);
+  assert.equal(fs.existsSync(path.join(snap.path, 'node_modules')), false, 'the next round copies what is installed by then');
+
+  out(root, 'worktree', 'remove', '--force', writer);
+  assert.equal(await removeSnapshotReview({ base: writer, path: snap.path }), true);
+  assert.equal(fs.existsSync(snap.path), false);
+});
+
+test('removeRunWorktree counts commits on the run branch so moving or detaching HEAD never deletes work', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+  // Case 1: HEAD switched to another branch at baseCommit while run branch has 1 commit.
+  const wtSwitched = await prepareWorktree({ root, title: 'Switched head', home });
+  fs.writeFileSync(path.join(wtSwitched.path, 'A.md'), 'work\n');
+  const shaA = await commitWorktree(wtSwitched, 'Work on run branch', '');
+  out(wtSwitched.path, 'checkout', '-q', '-b', 'other-branch', wtSwitched.baseCommit);
+  assert.equal((await worktreeStatus(wtSwitched)).ahead, 1);
+  assert.deepEqual(await removeRunWorktree(wtSwitched), { removed: true, branchDeleted: false });
+  assert.equal(out(root, 'rev-parse', `refs/heads/${wtSwitched.branch}`), shaA);
+
+  // Case 2: detached HEAD at baseCommit while run branch has 1 commit.
+  const wtDetached = await prepareWorktree({ root, title: 'Detached head', home });
+  fs.writeFileSync(path.join(wtDetached.path, 'B.md'), 'more\n');
+  const shaB = await commitWorktree(wtDetached, 'More run work', '');
+  out(wtDetached.path, 'checkout', '-q', '--detach', wtDetached.baseCommit);
+  assert.equal((await worktreeStatus(wtDetached)).ahead, 1);
+  assert.deepEqual(await removeRunWorktree(wtDetached), { removed: true, branchDeleted: false });
+  assert.equal(out(root, 'rev-parse', `refs/heads/${wtDetached.branch}`), shaB);
+
+  // Case 3: commits made on the detached HEAD itself stay until a branch holds them, also when discarding.
+  const wtLoose = await prepareWorktree({ root, title: 'Loose commits', home });
+  out(wtLoose.path, 'checkout', '-q', '--detach');
+  out(wtLoose.path, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'loose');
+  for (const discard of [false, true]) await assert.rejects(removeRunWorktree(wtLoose, { discard }), /commits that are on no branch/);
+  assert.equal(fs.existsSync(wtLoose.path), true);
+  out(wtLoose.path, 'branch', 'rescued');
+  assert.equal((await removeRunWorktree(wtLoose)).removed, true);
+});
+
+test('openPullRequest, pushToPullRequest, and commitReviewedTree refuse detached or switched HEAD without pushing', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const origin = path.join(base, 'origin.git');
+  out(base, 'init', '-q', '--bare', origin);
+  out(root, 'remote', 'add', 'origin', origin);
+  out(root, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+
+  // PR branch on origin for pushToPullRequest.
+  const other = path.join(base, 'other');
+  out(base, 'clone', '-q', origin, other);
+  out(other, 'config', 'user.email', 't@example.invalid'); out(other, 'config', 'user.name', 'T');
+  out(other, 'checkout', '-q', '-b', 'fix/head-check');
+  fs.writeFileSync(path.join(other, 'f.txt'), 'v1\n');
+  out(other, 'add', '.'); out(other, 'commit', '-qm', 'base pr'); out(other, 'push', '-q', 'origin', 'fix/head-check');
+  const prBefore = out(origin, 'rev-parse', 'refs/heads/fix/head-check');
+
+  const wtPr = await prepareWorktree({ root, title: 'Fix head check', home, pr: { headRef: 'fix/head-check' } });
+  fs.writeFileSync(path.join(wtPr.path, 'f.txt'), 'v2\n');
+  const prCommit = await commitWorktree(wtPr, 'Update f', '');
+
+  // Detached HEAD: pushToPullRequest refuses without pushing.
+  out(wtPr.path, 'checkout', '-q', '--detach', wtPr.baseCommit);
+  await assert.rejects(pushToPullRequest(wtPr), /The worktree is not on the run branch/);
+  assert.equal(out(origin, 'rev-parse', 'refs/heads/fix/head-check'), prBefore);
+
+  // Switched to another branch: pushToPullRequest refuses without pushing.
+  out(wtPr.path, 'checkout', '-q', '-b', 'side-branch', wtPr.baseCommit);
+  await assert.rejects(pushToPullRequest(wtPr), /The worktree is not on the run branch/);
+  assert.equal(out(origin, 'rev-parse', 'refs/heads/fix/head-check'), prBefore);
+
+  // Switching back to the run branch pushes the run branch cleanly.
+  out(wtPr.path, 'checkout', '-q', wtPr.branch);
+  assert.equal(await pushToPullRequest(wtPr), prCommit);
+  assert.equal(out(origin, 'rev-parse', 'refs/heads/fix/head-check'), prCommit);
+
+  // openPullRequest and commitReviewedTree refuse detached or switched HEAD without pushing or running gh.
+  const wtOpen = await prepareWorktree({ root, title: 'Open pr guard', home });
+  fs.writeFileSync(path.join(wtOpen.path, 'g.txt'), 'v1\n');
+  const tree = await snapshotTree(wtOpen.path);
+  const openCommit = await commitReviewedTree(wtOpen, tree, 'Add g', '');
+
+  let ghCalled = 0;
+  const fakeGh = async () => { ghCalled++; return { stdout: 'https://github.com/o/r/pull/99\n' }; };
+
+  out(wtOpen.path, 'checkout', '-q', '--detach', wtOpen.baseCommit);
+  await assert.rejects(openPullRequest(wtOpen, 'Open pr guard', 'Body', fakeGh), /The worktree is not on the run branch/);
+  await assert.rejects(commitReviewedTree(wtOpen, tree, 'Again', ''), /The worktree is not on the run branch/);
+
+  out(wtOpen.path, 'checkout', '-q', '-b', 'wrong-branch', wtOpen.baseCommit);
+  await assert.rejects(openPullRequest(wtOpen, 'Open pr guard', 'Body', fakeGh), /The worktree is not on the run branch/);
+  assert.equal(ghCalled, 0);
+  assert.doesNotMatch(out(origin, 'branch'), new RegExp(wtOpen.branch.replace('/', '\\/')));
+
+  // Back on run branch: openPullRequest pushes the run branch and creates the draft PR.
+  out(wtOpen.path, 'checkout', '-q', wtOpen.branch);
+  assert.equal(await openPullRequest(wtOpen, 'Open pr guard', 'Body', fakeGh), 'https://github.com/o/r/pull/99');
+  assert.equal(ghCalled, 1);
+  assert.equal(out(origin, 'rev-parse', `refs/heads/${wtOpen.branch}`), openCommit);
 });

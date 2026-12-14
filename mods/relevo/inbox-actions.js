@@ -2,6 +2,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
 import { exec, home, readTextFile, notify } from "herdr";
 import { SNOOZE_PRESETS, isSnoozed, nextWake, pruneSnoozed, snoozeLabel, snoozeUntil } from "./lib/snooze.js";
+import { runtimeCommand } from "./runtime-cli.js";
 import { button, foldRow, icon, keycap } from "./ui.js";
 
 const SNOOZE_FILE = ".local/state/relevo/snoozed.json";
@@ -30,29 +31,35 @@ export class ActionViews {
     });
   }
 
-  saveSnoozed(delta = null) {
+  saveSnoozed(delta) {
+    if (!delta?.set && !delta?.del) return;
     this.snoozed = pruneSnoozed(this.snoozed);
-    const path = `${home()}/${SNOOZE_FILE}`;
+    const editGen = this.snoozeEditGen ?? 0;
+    const payload = {
+      action: "snooze-update",
+      homeDir: home(),
+      ...(delta.set ? { set: { id: delta.set[0], entry: delta.set[1] } } : {}),
+      ...(delta.del ? { del: delta.del } : {}),
+    };
     const write = async () => {
-      // Re-read before writing so concurrent snoozes from Glance are preserved.
-      let merged = { ...(this.snoozed ?? {}) };
-      if (delta) {
-        try {
-          const raw = await readTextFile(path);
-          if (raw) {
-            const disk = pruneSnoozed(JSON.parse(raw));
-            merged = { ...disk };
-            if (delta.set) merged[delta.set[0]] = delta.set[1];
-            if (delta.del) delete merged[delta.del];
-          }
-        } catch { /* fall back to in-memory snapshot */ }
+      const r = await runtimeCommand(payload).catch(() => null);
+      if (r?.code !== 0 || !r.stdout) {
+        let detail = r?.stderr?.trim().split("\n")[0];
+        try { detail = JSON.parse(r.stdout).error ?? detail; } catch { /* stderr says it */ }
+        notify({ title: "Could not save snooze", ...(detail ? { body: detail } : {}), level: "warning" });
+        return;
       }
-      merged = pruneSnoozed(merged);
-      this.snoozed = merged;
-      const body = JSON.stringify(merged, null, 2);
-      await exec("sh", ["-c",
-        'umask 077; d=$(dirname "$1"); mkdir -p "$d" && t=$(mktemp "$d/.snoozed.XXXXXX") || exit 1; printf "%s" "$2" > "$t" && chmod 600 "$t" && mv -f "$t" "$1" || { rm -f "$t"; exit 1; }',
-        "sh", path, body]).catch(() => {});
+      try {
+        const parsed = JSON.parse(r.stdout);
+        if (parsed?.snoozed && typeof parsed.snoozed === "object" && !Array.isArray(parsed.snoozed)
+          && (this.snoozeEditGen ?? 0) === editGen) {
+          const merged = pruneSnoozed(parsed.snoozed);
+          if (JSON.stringify(merged) !== JSON.stringify(this.snoozed)) {
+            this.snoozed = merged;
+            this.publish?.();
+          }
+        }
+      } catch { /* keep optimistic in-memory snapshot */ }
     };
     this.snoozeWrite = (this.snoozeWrite ?? Promise.resolve()).then(write, write);
   }

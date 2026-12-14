@@ -12,6 +12,9 @@ import { terminalAccount, handoffPlan, resumePrompt, notePrompt } from "./lib/ha
 
 const NOTES = ".local/state/relevo/handoff";
 const START_TRIES = 60;
+const BLOCKED_TRIES = 10;
+const SETTLE_TRIES = 2;
+const IDLE_TRIES = 6;
 
 export function openHandoff(address = null, reason = null) {
   const a = agents().find((x) => (address ? x.address === address : x.focused));
@@ -78,13 +81,24 @@ async function stopAgent(address) {
 }
 
 // run() reports nothing, so the next agent counts as started once it's listed in its new tab.
+// It always starts with a prompt, so idle means it's still booting and a startup dialog may yet appear: wait longer for that one.
 async function started(before, space, tab, cx) {
+  let found = null;
   for (let i = 0; i < START_TRIES; i++) {
-    const next = agents().find((a) => !before.has(a.address) && a.space === space && a.tab_name === tab);
-    if (next) return next.address;
+    found = agents().find((a) => !before.has(a.address) && a.space === space && a.tab_name === tab) ?? null;
+    if (found) break;
     await cx.sleep(500);
   }
-  return null;
+  if (!found) return null;
+  let current = found, settled = current.status === "blocked" ? 0 : 1;
+  for (let i = 0; i < BLOCKED_TRIES; i++) {
+    if (settled >= (current.status === "working" ? SETTLE_TRIES : IDLE_TRIES)) return { address: current.address, blocked: false };
+    await cx.sleep(500);
+    current = agents().find((a) => a.address === found.address) ?? null;
+    if (!current) return null;
+    settled = current.status === "blocked" ? 0 : settled + 1;
+  }
+  return { address: current.address, blocked: current.status === "blocked" };
 }
 
 // A copy of the session file in the next account's config dir, so it can resume that conversation.
@@ -153,7 +167,8 @@ export class Handoff {
         const label = accountOf(to).label, tab = `${p.tab || "handoff"} · ${accountOf(to).letter}`;
         let argv;
         if (plan.mode === "resume" && await seedResume(plan)) {
-          argv = launchArgv(to, resumePrompt(label, p.reason === "quota"), ["--resume", plan.id, "--fork-session"]);
+          const env = providerFor(to).key === "claude" ? { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" } : null;
+          argv = launchArgv(to, resumePrompt(label, p.reason === "quota"), ["--resume", plan.id, "--fork-session"], { env });
         } else {
           const path = await writeNote(p, to);
           if (!path) return fail("Could not write the handoff note");
@@ -165,8 +180,13 @@ export class Handoff {
         this.gone = true;
         closeOverlay(p.overlay);
         if (!next) notify({ title: `${label} hasn't reported yet`, body: `Check its tab, ${tab}.`, level: "warning" });
+        else if (next.blocked) notify({
+          title: `${label} is waiting for a response in ${tab}`,
+          ...(hasHelpers(p.terminal) ? { body: "The previous agent's helpers keep running." } : {}),
+          level: "warning",
+        });
         else if (hasHelpers(p.terminal)) notify({ title: `Continued on ${label}`, body: "The previous agent's helpers keep running.", level: "warning" });
-        else notify({ title: `Continued on ${label}`, body: "Click to close the previous agent", level: "success", timeout: 20000, action: { name: `relevo.handoff-close-${p.terminal}:${next}` } });
+        else notify({ title: `Continued on ${label}`, body: "Click to close the previous agent", level: "success", timeout: 20000, action: { name: `relevo.handoff-close-${p.terminal}:${next.address}` } });
       } catch (e) {
         fail(String(e?.message ?? e).slice(0, 80));
       }
