@@ -114,7 +114,7 @@ export class WorkflowRuns extends WorkflowDraftView {
   cancelLaunch(cx) {
     const l = this.launch;
     if (!l) return;
-    this.launch = null; this.launchNotice = null; this.busy = false; this.error = null; this.adoptedTarget = null; this.shareLaunch(null);
+    this.launch = null; this.launchNotice = null; this.busy = false; this.error = null; this.shareLaunch(null);
     const opened = new Set(Object.values(l.tabs ?? {}));
     for (const tab of spaces().flatMap((space) => space.tabs ?? []).filter((tab) => opened.has(tab.name))) run("tab.close", { id: tab.id, confirmed: true });
     if (l.worktree && !l.worktree.adopted) cx.spawn(async () => {
@@ -143,6 +143,11 @@ export class WorkflowRuns extends WorkflowDraftView {
         .child(button(t, "workflow-launch-cancel", "Cancel start", (cx) => this.cancelLaunch(cx), { kind: "ghost", tip: l.worktree?.adopted ? "Closes the tab; leaves the adopted worktree and branch untouched" : "Removes the new worktree and its branch; nothing was written there" })));
   }
 
+  // The worktree to adopt, while the form still names its repository.
+  adoptedFor(root = this.form.root.value().trim()) {
+    return this.adoptedTarget?.base === root ? this.adoptedTarget : null;
+  }
+
   // A worktree run: create the checkout, open its writer beside the repo's tabs, then start once it is ready.
   // The reviewer opens when the review comes (openReviewer), as for a run started from the Inbox.
   launchWorktreeRun(fields, cx) {
@@ -150,14 +155,16 @@ export class WorkflowRuns extends WorkflowDraftView {
     this.busy = true; this.error = null; this.launch = { stage: "preparing", fields, accounts, at: Date.now() }; cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const adopted = this.adoptedTarget?.base === fields.root ? this.adoptedTarget : null;
+        const adopted = this.adoptedFor(fields.root);
         const pr = !adopted && this.prTarget?.root === fields.root ? this.prTarget : null;
         const result = adopted
           ? await runtimeCommand({ action: "adopt-worktree", path: adopted.path, base: adopted.base })
           : await runtimeCommand({ action: "prepare-worktree", root: fields.root, title: fields.title, ...(pr ? { pr: { headRef: pr.headRef } } : {}) }, { timeout: 210000 });
         const response = JSON.parse(result.stdout || "{}");
         if (response.error || result.code !== 0) throw Error(response.error || result.stderr || (adopted ? "Could not adopt the worktree" : "Could not create the worktree"));
-        this.launch = { ...this.launch, stage: "waiting", worktree: response.result, prUrl: pr?.url ?? null, tabs: { executor: runTab("executor", response.result.branch) } };
+        this.launch = { ...this.launch, stage: "waiting", worktree: response.result, prUrl: pr?.url ?? null, tabs: { executor: runTab("executor", response.result.branch) },
+          // An adopted worktree can still hold the writer of an earlier start, with that start's prompt in it.
+          known: adopted ? agents().map((agent) => agent.address) : [] };
         openInFolder({ name: fields.root.split("/").pop(), folder: response.result.path, tab: this.launch.tabs.executor, argv: launchArgv(accounts.executor, null, runAgentArgs(accounts.executor, "executor", appHome()), { guardBin: response.result.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }) });
         this.launch.openedAt = Date.now();
       } catch (error) {
@@ -169,7 +176,7 @@ export class WorkflowRuns extends WorkflowDraftView {
 
   // A new task's tests start as what its repository declares, until the person picks them or a past setup does.
   detectChecks(cx) {
-    const root = this.form.root.value().trim();
+    const root = this.adoptedFor()?.path ?? this.form.root.value().trim();
     if (!root.startsWith("/") || this.checksFor === root || this.checksPicked) return;
     this.checksFor = root;
     cx.spawn(async (cx) => {
@@ -223,7 +230,7 @@ export class WorkflowRuns extends WorkflowDraftView {
     const wt = task.worktree, read = this.worktreeInfo?.[task.id], info = read?.failed ? null : read;
     const gone = wt.removed || info?.exists === false, cancelled = task.state === "cancelled";
     const state = wt.pushed ? `pushed to ${wt.prHead} · ${wt.pushed.slice(0, 7)}` : gone ? "worktree removed" : read?.failed ? "could not read its state" : !info ? "checking…" : info.dirty ? "uncommitted changes" : wt.commit ? `committed ${wt.commit.slice(0, 7)}` : info.ahead ? `${info.ahead} commits` : "no changes";
-    const canCommit = !cancelled && !gone && Boolean(info?.dirty) && !wt.commit;
+    const canCommit = !cancelled && !gone && Boolean(info?.dirty) && !wt.commit && !wt.settled;
     const canPropose = !cancelled && !gone && info && !info.dirty && info.ahead !== 0 && info.origin !== false && !wt.pr && !wt.prHead;
     const canPush = !cancelled && !gone && info && !info.dirty && info.ahead !== 0 && Boolean(wt.prHead) && !wt.pushed;
     const discarding = this.confirmDiscard === task.id;
@@ -311,7 +318,7 @@ export class WorkflowRuns extends WorkflowDraftView {
     if (launch.stage !== "waiting") return;
     const inTree = (agent) => terminals().find((k) => k.address === agent.address)?.cwd === launch.worktree.path;
     const found = Object.fromEntries(["executor"].map((role) => {
-      const named = agents().filter((agent) => agent.tab_name === launch.tabs[role]);
+      const named = agents().filter((agent) => agent.tab_name === launch.tabs[role] && !launch.known?.includes(agent.address));
       return [role, named.find(inTree) ?? named[0]];
     }));
     // The coordinator waits for a free agent itself; here an agent only has to exist and not wait on a prompt.

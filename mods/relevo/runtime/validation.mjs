@@ -38,6 +38,14 @@ export function slotWait(doc, task, actor) {
 export const checkoutBusy = (doc, task, actor) => Boolean(slotWait(doc, task, actor));
 // When an attempt's limit falls: its start plus the time the machine slept (`pausedMs`), which no agent works through.
 export const attemptDue = (attempt, maxMinutes) => Date.parse(attempt.at) + (attempt.pausedMs ?? 0) + maxMinutes * 60000;
+// A worktree to adopt must be nobody's: no run is open in it, none was made for it, and no cancelled run still has an
+// attempt there, which would hold the checkout for good.
+export function assertFree(doc, root) {
+  const owner = worktreeOwner(doc.tasks, root);
+  if (owner) throw Error(`This worktree already belongs to “${owner.title}”`);
+  const held = doc.tasks.find((task) => holdsCheckout(task) && actorRoot(task, task.attempts.at(-1).role) === root);
+  if (held) throw Error(`Reconcile “${held.title}” first: its last attempt may still be working in this worktree`);
+}
 export const roomFor = (doc, count) => { if (doc.tasks.length + count > MAX_TASKS) throw Error(`The queue holds ${MAX_TASKS} tasks; archive finished ones before adding more`); };
 
 export function validateTask(input, doc, { home, clock, allowedNewDependencies = [] }) {
@@ -85,8 +93,7 @@ export function validateTask(input, doc, { home, clock, allowedNewDependencies =
       if (!BASE_BRANCH.test(input.worktree.baseBranch ?? '')) {
         throw Error('An adopted worktree run needs its base branch');
       }
-      const owner = worktreeOwner(doc.tasks, realRoot);
-      if (owner) throw Error(`This worktree already belongs to “${owner.title}”`);
+      assertFree(doc, realRoot);
     }
   }
   if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > 5 || !Number.isInteger(maxMinutes) || maxMinutes < 1 || maxMinutes > 120) throw Error('Use 1–5 attempts and a 1–120 minute limit');

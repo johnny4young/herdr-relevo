@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { adoptWorktree, commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, prepareSnapshotReview, prepareWorktree, pushToPullRequest, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotTree, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
+import { adoptWorktree, assertAdoptable, commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, prepareSnapshotReview, prepareWorktree, pushToPullRequest, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotTree, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
 
 function repo() {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-wt-'))), root = path.join(base, 'app'), home = path.join(base, 'home');
@@ -446,6 +446,7 @@ test('adoptWorktree adopts a linked worktree on a feature branch with uncommitte
   out(base, 'init', '-q', '--bare', origin);
   out(root, 'remote', 'add', 'origin', origin);
   const defaultBranch = out(root, 'branch', '--show-current');
+  out(root, 'push', '-q', 'origin', defaultBranch);
   const mainHead = out(root, 'rev-parse', 'HEAD');
 
   const wtPath = path.join(base, 'ext-feat');
@@ -568,7 +569,7 @@ test("adoptWorktree starts the diff where the branch left the default branch, th
   assert.equal((await adoptWorktree({ path: wtPath })).baseCommit, published);
 });
 
-test('adoptWorktree refuses a worktree with a merge or conflicts in progress and leaves them as they are', async (t) => {
+test('a worktree with a merge or conflicts in progress is not adoptable, and they stay as they are', async (t) => {
   const { base, root } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
   const wtPath = path.join(base, 'ext'), write = (dir, words) => fs.writeFileSync(path.join(dir, 'README.md'), words);
@@ -578,7 +579,8 @@ test('adoptWorktree refuses a worktree with a merge or conflicts in progress and
   const theirs = out(root, 'rev-parse', 'HEAD');
   assert.throws(() => execFileSync('git', ['merge', theirs], { cwd: wtPath, stdio: 'ignore' }));
   write(wtPath, 'both\n'); out(wtPath, 'add', 'README.md');
-  await assert.rejects(adoptWorktree({ path: wtPath }), /Finish or abort the merge/);
+  const wt = await adoptWorktree({ path: wtPath });
+  await assert.rejects(assertAdoptable(wt), /Finish or abort the merge/);
   assert.equal(out(wtPath, 'rev-parse', 'MERGE_HEAD'), theirs);
   out(wtPath, 'merge', '--abort');
 
@@ -586,7 +588,7 @@ test('adoptWorktree refuses a worktree with a merge or conflicts in progress and
   write(wtPath, 'stashed\n'); out(wtPath, 'stash', '-q');
   write(wtPath, 'newer\n'); out(wtPath, 'commit', '-qam', 'newer');
   assert.throws(() => execFileSync('git', ['stash', 'pop'], { cwd: wtPath, stdio: 'ignore' }));
-  await assert.rejects(adoptWorktree({ path: wtPath }), /Resolve the conflicts/);
+  await assert.rejects(assertAdoptable(wt), /Resolve the conflicts/);
   assert.notEqual(out(wtPath, 'ls-files', '--unmerged'), '');
 });
 

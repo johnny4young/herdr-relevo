@@ -5,6 +5,7 @@ import { execFile as nodeExecFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { WORKTREES } from '../lib/run-folder.js';
+import { githubRepo, originDefault, withoutLogin } from '../lib/git.js';
 import { formatRunBranch, isSafeAdoptedBranch, isSafeRunBranch } from '../lib/repo-runs.js';
 
 const execFile = promisify(nodeExecFile);
@@ -31,6 +32,8 @@ export async function trustedEnv(wt) {
   throw Error("This run's worktree is not registered in its repository; inspect it before continuing");
 }
 const wtGit = async (wt, args, extra) => git(wt.path, [...QUIET, ...args], { ...(await trustedEnv(wt)), ...extra });
+
+export const headOf = async (wt) => (await wtGit(wt, ['rev-parse', 'HEAD'])).stdout.trim();
 
 export const RUN_BRANCH = /^run\/[a-z0-9][a-z0-9-]{0,80}$/;
 export const isRunBranch = (branch) => RUN_BRANCH.test(branch ?? '') || isSafeRunBranch(branch ?? '');
@@ -163,25 +166,50 @@ function parseWorktreeList(stdout) {
   return entries;
 }
 
-async function detectBaseBranch(base, entries) {
-  const remoteHead = await git(base, [...QUIET, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])
-    .then((r) => r.stdout.trim().replace(/^origin\//, ''), () => '');
-  if (remoteHead && BASE_BRANCH.test(remoteHead)) return remoteHead;
-  for (const candidate of ['main', 'master']) {
-    const ok = await git(base, [...QUIET, 'rev-parse', '-q', '--verify', `refs/heads/${candidate}`]).then(() => true, () => false);
-    if (ok) return candidate;
-  }
-  const mainBranch = entries[0]?.branch ?? '';
-  return BASE_BRANCH.test(mainBranch) ? mainBranch : '';
+// The branch an adopted one left. It decides what gets reviewed, so it is never guessed from what is checked out.
+async function detectBaseBranch(base) {
+  const read = (args) => git(base, [...QUIET, ...args]).then((r) => r.stdout, () => null);
+  const remote = (await originDefault(read)).replace(/^origin\//, '');
+  if (BASE_BRANCH.test(remote)) return remote;
+  if (await read(['for-each-ref', '--count=1', 'refs/remotes/origin'])) throw Error("Could not tell origin's default branch. Run: git remote set-head origin --auto");
+  for (const name of ['main', 'master']) if (await read(['rev-parse', '-q', '--verify', `refs/heads/${name}`])) return name;
+  throw Error("Could not tell this repository's default branch");
 }
 
 // Accepting makes a commit with one parent and resets the index: a merge in progress would lose its other parent and
 // its list of conflicts.
-async function assertNothingInProgress(dir) {
+async function assertNothingInProgress(wt) {
   for (const ref of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
-    if (await git(dir, [...QUIET, 'rev-parse', '-q', '--verify', ref]).then(() => true, () => false)) throw Error('Finish or abort the merge, cherry-pick or revert in this worktree first');
+    if (await wtGit(wt, ['rev-parse', '-q', '--verify', ref]).then(() => true, () => false)) throw Error('Finish or abort the merge, cherry-pick or revert in this worktree first');
   }
-  if ((await git(dir, [...QUIET, 'ls-files', '--unmerged'])).stdout) throw Error('Resolve the conflicts in this worktree first');
+  if ((await wtGit(wt, ['ls-files', '--unmerged'])).stdout) throw Error('Resolve the conflicts in this worktree first');
+}
+
+const listed = async (wt, args) => (await wtGit(wt, args)).stdout.split('\0').filter(Boolean);
+const some = (names) => names.slice(0, 3).map((name) => `“${name}”`).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
+
+// A run's tree is read without the person's index. A file they hid from git, added past .gitignore or stopped tracking
+// would be committed, or left out, with the reviewer seeing something else.
+export async function assertNothingHidden(wt, indexDir = null) {
+  const env = await trustedEnv(wt), mine = await snapshotTree(wt.path, env, indexDir, { ownIndex: true }), run = await snapshotTree(wt.path, env, indexDir);
+  if (mine === run) return;
+  const names = await listed(wt, ['diff-tree', '-r', '--name-only', '--no-renames', '-z', run, mine]);
+  throw Error(`${some(names)} is hidden from git, added past .gitignore or no longer tracked, so the reviewer would not see what gets committed. Undo that first`);
+}
+
+// Accepting resets the index, so what is staged must be what is on disk.
+async function assertStagedIsOnDisk(wt) {
+  const edited = new Set(await listed(wt, ['diff', '--name-only', '--no-renames', '-z'])), staged = ['diff', '--cached', '--name-only', '--no-renames', '-z'];
+  const lost = [...(await listed(wt, staged)).filter((name) => edited.has(name)),
+    ...(await listed(wt, [...staged, '--diff-filter=D'])).filter((name) => fs.existsSync(path.join(wt.path, name)))];
+  if (lost.length) throw Error(`What is staged for ${some(lost)} differs from the file on disk, and a run would lose it. Commit or unstage it first`);
+}
+
+// What a run needs of a tree it did not make, once its size is known to be fit to read.
+export async function assertAdoptable(wt, indexDir = null) {
+  await assertNothingInProgress(wt);
+  await assertStagedIsOnDisk(wt);
+  await assertNothingHidden(wt, indexDir);
 }
 
 // Adopts an existing linked worktree created outside Relevo. Never modifies the checkout or deletes it later.
@@ -234,16 +262,15 @@ export async function adoptWorktree({ path: wtPath, base = null }) {
   if (matchIndex === 0 || realWt === realBase) throw Error('Choose a linked worktree rather than the main repository checkout');
   if (entry.detached || !entry.branch) throw Error('Detached HEAD worktrees cannot be adopted; check out a branch first');
 
-  const baseBranch = await detectBaseBranch(realBase, entries);
-  if (!baseBranch) throw Error("Could not tell this repository's default branch");
+  const baseBranch = await detectBaseBranch(realBase);
   if (!isSafeAdoptedBranch(entry.branch, baseBranch)) throw Error(`“${entry.branch}” is a default branch or has a name a run can't use; check out a feature branch first`);
-  await assertNothingInProgress(realWt);
 
   const head = await git(realWt, [...QUIET, 'rev-parse', '--verify', 'HEAD']).then((r) => r.stdout.trim(), () => '');
   if (!SHA.test(head)) throw Error('This worktree has no commits yet');
   // Against both at once: a local default branch behind origin would put other people's commits in the run's diff.
   const refs = (await git(realWt, [...QUIET, 'for-each-ref', '--format=%(refname)', `refs/heads/${baseBranch}`, `refs/remotes/origin/${baseBranch}`])).stdout.split('\n').filter(Boolean);
-  const baseCommit = await git(realWt, [...QUIET, 'merge-base', 'HEAD', ...refs]).then((r) => r.stdout.trim(), () => head);
+  const baseCommit = refs.length ? await git(realWt, [...QUIET, 'merge-base', 'HEAD', ...refs]).then((r) => r.stdout.trim(), () => '') : '';
+  if (!SHA.test(baseCommit)) throw Error(`“${entry.branch}” shares no commit with ${baseBranch}, so there is nothing to review it against`);
   return { path: realWt, branch: entry.branch, base: realBase, baseBranch, baseCommit, adopted: true };
 }
 
@@ -434,12 +461,17 @@ async function nestedRepos(dir, env) {
   return [...new Set([...linked, ...made])];
 }
 
-export async function snapshotTree(dir, env, indexDir = null) {
+export async function snapshotTree(dir, env, indexDir = null, { ownIndex = false } = {}) {
   const own = indexDir ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-index-'));
   const index = path.join(own ?? indexDir, `relevo-index-${randomUUID()}`);
   try {
     const skip = (await nestedRepos(dir, env)).map((name) => `:(top,literal,exclude)${name}`);
-    await git(dir, [...QUIET, 'read-tree', 'HEAD'], { ...env, GIT_INDEX_FILE: index });
+    if (ownIndex) {
+      const from = (await git(dir, [...QUIET, 'rev-parse', '--path-format=absolute', '--git-path', 'index'], env)).stdout.trim(), { atime, mtime } = fs.statSync(from);
+      fs.copyFileSync(from, index);
+      // git tells an edit made in the same second by the index's own time.
+      fs.utimesSync(index, atime, mtime);
+    } else await git(dir, [...QUIET, 'read-tree', 'HEAD'], { ...env, GIT_INDEX_FILE: index });
     await git(dir, [...QUIET, 'add', '-A', '--', '.', ...skip], { ...env, GIT_INDEX_FILE: index });
     return (await git(dir, [...QUIET, 'write-tree'], { ...env, GIT_INDEX_FILE: index })).stdout.trim();
   } finally {
@@ -450,8 +482,8 @@ export async function snapshotTree(dir, env, indexDir = null) {
 }
 
 // An implementer attempt's tree, kept as a commit on a ref of its own in the base repository. The run branch, HEAD
-// and the agents' index stay as they are, no hook runs, and nothing pushes it.
-export const ATTEMPT_REF = /^refs\/relevo\/attempts\/[A-Za-z0-9-]{1,100}\/[1-9][0-9]{0,3}$/;
+// and the agents' index stay as they are, no hook runs, and nothing pushes it. 0 is an adopted tree before its run.
+export const ATTEMPT_REF = /^refs\/relevo\/attempts\/[A-Za-z0-9-]{1,100}\/(?:0|[1-9][0-9]{0,3})$/;
 const SNAPSHOT_AUTHOR = { GIT_AUTHOR_NAME: 'Relevo', GIT_AUTHOR_EMAIL: 'relevo@localhost', GIT_COMMITTER_NAME: 'Relevo', GIT_COMMITTER_EMAIL: 'relevo@localhost' };
 
 export async function snapshotAttempt(wt, { taskId, number, tree, at = Date.now() }) {
@@ -526,12 +558,15 @@ export async function taskDiff(wt, attempts = []) {
 const commitTree = async (wt, tree, parent, messages, env) =>
   (await wtGit(wt, ['commit-tree', tree, '-p', parent, ...messages.flatMap((message) => ['-m', message])], env)).stdout.trim();
 
-// Commits the reviewed tree itself: later edits stay uncommitted and no hook runs.
-export async function commitReviewedTree(wt, tree, title, body) {
+// Commits the reviewed tree itself: later edits stay uncommitted and no hook runs. `reviewedHead` is the commit it was
+// reviewed on: over a later one, the old tree would undo what came in between.
+export async function commitReviewedTree(wt, tree, title, body, reviewedHead = null) {
   if (!isTaskBranch(wt) || !SHA.test(tree ?? '')) throw Error('This run has no reviewed tree to commit');
   const ref = await assertOnRunBranch(wt);
   const head = (await wtGit(wt, ['rev-parse', ref])).stdout.trim();
   if ((await wtGit(wt, ['rev-parse', `${ref}^{tree}`])).stdout.trim() === tree) return null;
+  if (reviewedHead && head !== reviewedHead) throw Object.assign(Error(`${wt.branch} has commits made after the review; nothing was committed. What is left in the worktree is yours to commit`), { moved: true });
+  await assertNothingInProgress(wt);
   const sha = await commitTree(wt, tree, head, body ? [title, body] : [title]);
   await wtGit(wt, ['update-ref', ref, sha, head]);
   await wtGit(wt, ['reset', '-q']);
@@ -541,7 +576,27 @@ export async function commitReviewedTree(wt, tree, title, body) {
 // Without a reviewed tree, the worktree as it stands, by the same path: no `git commit`, so no hook and no status run.
 export async function commitWorktree(wt, title, body) {
   if (!(await worktreeStatus(wt)).dirty) return null;
+  if (wt.adopted) await assertNothingHidden(wt);
   return commitReviewedTree(wt, await snapshotTree(wt.path, await trustedEnv(wt)), title, body);
+}
+
+// Where git pushes an adopted branch is the person's own setup: anywhere but origin under the same name is refused.
+// Tracking origin's default branch is how git leaves a branch cut from it, and it is kept.
+async function upstreamOf(wt, ref) {
+  const [upstream, remote] = (await wtGit(wt, ['for-each-ref', '--format=%(upstream)%00%(push:remotename)', ref])).stdout.trim().split('\0');
+  const own = [wt.branch, wt.baseBranch].map((name) => `refs/remotes/origin/${name}`);
+  if ((upstream && !own.includes(upstream)) || (remote && remote !== 'origin')) throw Error(`${wt.branch} is set to push somewhere other than origin/${wt.branch}; open its pull request yourself`);
+  return upstream;
+}
+
+// The pull request already open for an adopted branch, or null. Nothing is pushed.
+export async function adoptedPullRequest(wt, run = execFile) {
+  await upstreamOf(wt, await assertOnRunBranch(wt));
+  const origin = await wtGit(wt, ['remote', 'get-url', 'origin']).then((r) => r.stdout, () => { throw Error('This repository has no origin remote to push the branch to'); });
+  const { stdout } = await run('gh', ['pr', 'list', '--head', wt.branch, '--state', 'open', '--json', 'url,headRepositoryOwner'], { cwd: wt.path, encoding: 'utf8', timeout: 60000 });
+  // A fork can have a branch of the same name.
+  const owner = githubRepo(withoutLogin(origin))?.split('/')[0].toLowerCase();
+  return JSON.parse(stdout || '[]').find((pr) => !owner || pr.headRepositoryOwner?.login?.toLowerCase() === owner)?.url ?? null;
 }
 
 export async function openPullRequest(wt, title, body, run = execFile) {
@@ -551,7 +606,8 @@ export async function openPullRequest(wt, title, body, run = execFile) {
   const ref = await assertOnRunBranch(wt);
   if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has no commits to propose');
   try { await wtGit(wt, ['remote', 'get-url', 'origin']); } catch { throw Error('This repository has no origin remote to push the run branch to'); }
-  await wtGit(wt, ['push', '-u', 'origin', `${ref}:${ref}`]);
+  const tracked = wt.adopted && await upstreamOf(wt, ref);
+  await wtGit(wt, ['push', ...(tracked ? [] : ['-u']), 'origin', `${ref}:${ref}`]);
   const { stdout } = await run('gh', ['pr', 'create', '--draft', '--head', wt.branch, ...(BASE_BRANCH.test(wt.baseBranch ?? '') ? ['--base', wt.baseBranch] : []), '--title', title, '--body', body || title],
     { cwd: wt.path, encoding: 'utf8', timeout: 60000 });
   return stdout.trim().split('\n').at(-1);

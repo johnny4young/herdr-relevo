@@ -248,7 +248,8 @@ export class RunViews {
         const kept = outcome === "accept" && Boolean(task.worktree);
         this.runNotice = outcome !== "accept" ? "Feedback saved. The next result will return for your review."
           : !kept ? "Acceptance saved."
-          : task.worktree.prHead ? `Accepted and committed. Push to ${task.worktree.prHead} adds it to the pull request.`
+          : response.result?.commitError ? `Accepted, but not committed: ${response.result.commitError}`
+          : task.worktree.prHead || response.result?.prHead ? `Accepted and committed. Push to ${task.worktree.prHead ?? response.result.prHead} adds it to the pull request.`
           : response.result?.pr ? `Accepted, and the draft pull request is open: ${response.result.pr}`
           : response.result?.prError ? `Accepted and committed; the draft pull request didn't open: ${response.result.prError}` : task.worktree.adopted ? "Accepted and committed to its branch." : "Accepted and committed to its run branch.";
         // A pull request fix leaves once its push lands; a draft PR run once its PR is open.
@@ -996,9 +997,10 @@ export class RunViews {
           { kind: "solid", disabled: Boolean(this.runBusy) || !this.runChange.value().trim(), tip: "⌘Enter" }))
         .child(button(t, "task-changes-cancel", "Cancel", (cx) => { this.cancelRunChanges(); cx.notify(); }, { kind: "ghost", disabled: Boolean(this.runBusy) })));
     if (task.pr) return this.prReviewDecision(t, goal, task, tasks, keyed, confirming, diff, more);
-    const effect = [task.worktree?.prHead ? `Commits to run branch → pushes to ${task.worktree.prHead}`
-      : draftOnAccept(task, config.RUN_DRAFT_PR !== false) ? "Commits to run branch → opens draft PR"
-      : task.worktree ? "Keeps worktree · commits to run branch" : "", acceptanceEffect(task, tasks, this.workflowEngine)].filter(Boolean).join(" · ");
+    const branch = task.worktree?.adopted ? task.worktree.branch : "run branch";
+    const effect = [task.worktree?.prHead ? `Commits to ${branch} → pushes to ${task.worktree.prHead}`
+      : draftOnAccept(task, config.RUN_DRAFT_PR !== false) ? `Commits to ${branch} → opens draft PR`
+      : task.worktree ? `Keeps worktree · commits to ${branch}` : "", acceptanceEffect(task, tasks, this.workflowEngine)].filter(Boolean).join(" · ");
     const push = task.state === "accepted" && task.worktree?.prHead && !task.worktree.pushed && !task.worktree.removed;
     return v_flex().id("task-decision").px(8).pt(8).gap(6)
       .when(picks.size > 0 || retry, (el) => el.child(this.picksBar(t, task, picks.size, retry ? retryPlan : plan)))

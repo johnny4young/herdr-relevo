@@ -14,6 +14,9 @@ function heldByGoal(task, goal) {
   return goal.decisionLink?.taskId === task.id || (task.state === 'accepted' && Boolean(task.goalStep));
 }
 
+// Accepted, and its reviewed work never reached the branch: the run is what still offers to commit it.
+const uncommitted = ({ state, worktree: wt }) => state === 'accepted' && !wt.commit && !wt.settled;
+
 // Finished tasks idle for `days`, unless their open run still reads them, live work depends on them,
 // their plan is unfinished, or their worktree still exists. `goals` null means the goals file is unreadable.
 export function archivable(doc, { days, now, goals, goalId }) {
@@ -22,7 +25,7 @@ export function archivable(doc, { days, now, goals, goalId }) {
   const candidates = new Set(doc.tasks.filter((task) => ['accepted', 'cancelled'].includes(task.state) &&
     (!goalId || task.goalId === goalId) && goals && !heldByGoal(task, goalOf.get(task.goalId)) &&
     now - lastActivity(task, eventsOf.get(task.id) ?? []) >= days * DAY &&
-    !(task.worktree && !task.worktree.removed && !task.worktree.adopted && fs.existsSync(task.worktree.path))).map((task) => task.id));
+    !(task.worktree && !task.worktree.removed && (!task.worktree.adopted || uncommitted(task)) && fs.existsSync(task.worktree.path))).map((task) => task.id));
   for (let changed = true; changed;) {
     changed = false;
     for (const task of doc.tasks) {
@@ -46,7 +49,7 @@ export function stageArchive(doc, dir, selection, now) {
   const tasks = doc.tasks.filter((task) => ids.has(task.id));
   const lines = [
     // The snapshot refs go with the archive, so the records keep each attempt's change and not a ref that is gone.
-    ...tasks.map((task) => ({ task: { ...task, attempts: task.attempts.map(({ snapshot, ...attempt }) => attempt) },
+    ...tasks.map((task) => ({ task: { ...task, ...(task.worktree?.before ? { worktree: { ...task.worktree, before: undefined } } : {}), attempts: task.attempts.map(({ snapshot, ...attempt }) => attempt) },
       events: doc.events.filter((e) => e.taskId === task.id) })),
     ...(doc.plans ?? []).filter((plan) => planIds.has(plan.id)).map((plan) => ({ plan })),
   ].map((entry) => `${JSON.stringify({ archivedAt: new Date(now).toISOString(), ...entry })}\n`).join('');

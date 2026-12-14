@@ -697,6 +697,14 @@ test("Maintenance shows Adopt as run for eligible external worktrees and omits i
   assert.equal(v.rowMoves(ended, Date.now() / 1000).remove, null);
   v.workflowTasks[0].state = "accepted";
   assert.equal(typeof v.rowMoves(ended, Date.now() / 1000).remove, "function");
+  assert.deepEqual(v.removable([ended]), [ended]);
+  v.workflowTasks[0].state = "running";
+  assert.deepEqual(v.removable([ended]), [], "nor is it offered with the others");
+  // Read again right before it goes: a run can have started since the list was drawn.
+  fake.files["/home/test/.config/herdr-app/relevo-workflow/state.json"] = JSON.stringify({ tasks: v.workflowTasks });
+  assert.equal((await removalCheck(ended)).error, "a run is open here");
+  assert.equal((await deleteCheck(ended)).error, "a run is open here");
+  fake.files = {};
 
   // Clicking Adopt as run calls adopt-worktree and opens the New run dialog in "run" mode targeting the adopted worktree.
   const adoptedPayload = { path: "/w/feat/x", branch: "feat/x", base: "/w/app", baseBranch: "main", baseCommit: "a".repeat(40), adopted: true };

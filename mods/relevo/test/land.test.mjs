@@ -106,6 +106,17 @@ test("Land asks for a second click, then merges the commit the card showed", asy
   assert.deepEqual(calls(/^gh pr merge/), [`gh pr merge 1 --repo me/app --squash --match-head-commit ${OID}`]);
 });
 
+test("a landed PR keeps the worktree of a run still open there, and its terminals", async () => {
+  const { box, cx } = await inbox();
+  const run = (state) => { fake.files["/home/test/.config/herdr-app/relevo-workflow/state.json"] = JSON.stringify({ tasks: [{ id: "t", state, root: WT, worktree: { path: WT, adopted: true } }] }); };
+  run("running");
+  assert.equal(await box.cleanUp({ clone: MAIN, branch: "feat", oid: OID }, cx), "kept its worktree: a run is open there");
+  assert.equal(calls(/worktree remove/).length, 0);
+  assert.equal(fake.runs.filter(([name]) => /close/.test(name)).length, 0);
+  run("accepted");
+  assert.equal(await box.cleanUp({ clone: MAIN, branch: "feat", oid: OID }, cx), "worktree removed");
+});
+
 test("a landed PR whose worktree holds only the merged commit loses its worktree and branch", async () => {
   const { box, cx } = await inbox();
   click(find(box.render(cx), `land-btn-${URL}`), cx);

@@ -966,21 +966,46 @@ test('a run on an adopted worktree starts there, a cancelled start leaves it, an
   const fields = { goalId: 'g', title: 'Finish x', root: '/work/app', criteria: 'Finish it', checks: [], dependsOn: [], maxRounds: 2, maxMinutes: 20 };
   v.launchWorktreeRun(fields, cx); await flush();
   assert.deepEqual(payloads[0], { action: 'adopt-worktree', path: '/ext/x', base: '/work/app' });
+  const tab_name = v.launch.tabs.executor;
   v.cancelLaunch(cx); await flush();
   assert.equal(calls(/worktree remove|branch -D/).length, 0);
 
-  ask(Date.now() + 10);
+  // Started again from the same form, it is still that worktree, and the first start's writer is not taken for the new one.
+  fake.agents = [{ address: 'old', tab_name, status: 'idle' }];
   v.launchWorktreeRun(fields, cx); await flush();
-  fake.agents = [{ address: 'w1', tab_name: v.launch.tabs.executor, status: 'idle' }];
-  v.launch.stage = 'waiting'; v.launchTick(cx); await flush();
-  const { root, worktree } = payloads.find((p) => p.action === 'create').task;
-  assert.deepEqual([root, worktree.branch, worktree.adopted], ['/ext/x', 'feat/x', true]);
+  assert.equal(payloads.at(-1).action, 'adopt-worktree');
+  v.launchTick(cx); await flush();
+  assert.ok(!payloads.some((p) => p.action === 'create'));
+  fake.agents.push({ address: 'w1', tab_name, status: 'idle' });
+  v.launchTick(cx); await flush();
+  const { root, worktree, executor } = payloads.find((p) => p.action === 'create').task;
+  assert.deepEqual([root, worktree.branch, worktree.adopted, executor.address], ['/ext/x', 'feat/x', true, 'w1']);
 
   ask(Date.now() + 15);
   v.followUpFrom({ worktree: { base: '/work/app' } });
   v.launchWorktreeRun(fields, cx); await flush();
   assert.equal(payloads.at(-1).action, 'prepare-worktree');
   v.close();
+});
+
+test("a worktree to adopt brings its own tests and the default limits, and comes back with the draft", async () => {
+  const adoptWorktree = { path: '/ext/x', branch: 'feat/x', base: '/work/app' };
+  const { v, cx } = await setup();
+  // What the last setup of another repository left in the form.
+  v.useChecks([['make', 'other']]); v.checksPicked = true; v.form.maxRounds.set_value('5'); v.form.maxMinutes.set_value('90');
+  fake.exec = async (cmd, args, options) => (cmd === 'sh' && options?.cwd === '/ext/x' ? { code: 0, stdout: 'go.mod\n' } : null);
+  v.applyRequest({ adoptWorktree, at: Date.now() + 5 }, cx);
+  v.detectChecks(cx); await flush();
+  assert.deepEqual([v.checksNow(), v.form.maxRounds.value(), v.form.maxMinutes.value()], [[['go', 'test', './...']], '2', '20']);
+  v.close();
+
+  const again = (await setup()).v;
+  assert.equal(again.adoptedFor(), null);
+  again.resumeDraft(cx);
+  assert.deepEqual(again.adoptedFor(), { path: '/ext/x', base: '/work/app', branch: 'feat/x' });
+  again.discardDraft(cx);
+  assert.equal(again.adoptedTarget, null);
+  again.close();
 });
 
 test('a new task shows saved setups and prerequisites only when there are some, and counts what is opened', async () => {

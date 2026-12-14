@@ -143,7 +143,11 @@ export class Workflow extends WorkflowDetail {
     if (adoptWorktree?.path && adoptWorktree.base) {
       this.selected = null; this.explicitNew = true; this.tab = "Overview"; this.adoptedTarget = adoptWorktree; this.prTarget = null;
       setShared(RUN_MODE, "worktree");
-      this.form.root.set_value(adoptWorktree.base); this.checksFor = null;
+      this.form.root.set_value(adoptWorktree.base);
+      // The form may hold the last setup used in another repository: its tests and limits say nothing about this one.
+      this.useChecks([]); this.checksPicked = false; this.checksFor = null;
+      this.form.maxRounds.set_value("2"); this.form.maxMinutes.set_value("20");
+      this.persistDraft({ now: true });
     }
     const saved = setup ? savedSetups().find((item) => item.id === setup) : null;
     if (saved) {
@@ -519,7 +523,7 @@ export class Workflow extends WorkflowDetail {
     const agentName = (address) => { const agent = agents().find((item) => item.address === address); return agent ? agentLabel(agent) : null; };
     const rootName = this.form.root.value().trim().split("/").filter(Boolean).at(-1);
     const isolated = this.runMode() === "worktree", accounts = this.runAccounts(), checks = this.checksNow();
-    const adopted = this.adoptedTarget?.base === this.form.root.value().trim() ? this.adoptedTarget : null;
+    const adopted = this.adoptedFor();
     const setupLabel = isolated ? [rootName, adopted ? `${adopted.branch} (adopted)` : this.prTarget ? (this.prTarget.number ? `fixes #${this.prTarget.number}` : `pushes to ${this.prTarget.headRef}`) : "own worktree", `${accountOf(accounts.executor).label} → ${accountOf(accounts.reviewer).label}`, checks ? checksLabel(checks) : "custom tests"].filter(Boolean).join(" · ") : chosen === 2 ? [rootName, `${agentName(this.executor)} → ${agentName(this.reviewer)}`].filter(Boolean).join(" · ") : `Repository & agents · ${chosen}/2 selected`;
     return v_flex().w_full().min_w(0).gap(12)
       .child(div().font_semibold().child(fromPrompt ? "Start run" : "New task"))

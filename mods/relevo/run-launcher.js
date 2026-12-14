@@ -48,7 +48,7 @@ export async function launchRun(fields, pr, cx, adopted = null) {
     // The reviewer opens once the writing is done (openReviewer), so a run starts with one tab.
     labels = [["Worktree", tree.adopted ? `${tree.branch} (adopted)` : tree.branch], ["Writer", writer], ["Tests", checks.length ? checks.map((c) => c.join(" ")).join("; ") : "none declared"], ["Reviewer", `${reviewer} · opens to review`]];
     say(1, `Opening ${writer}…`);
-    const executor = await openAgent({ name, folder: tree.path, tab: runTab("executor", tree.branch), label: writer, cx,
+    const executor = await openAgent({ name, folder: tree.path, tab: runTab("executor", tree.branch), label: writer, cx, fresh: Boolean(adopted),
       argv: launchArgv(accounts.executor, null, runAgentArgs(accounts.executor, "executor", appHome()), { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
       ask: (trust) => say(1, trust ? `${writer} asks whether to trust the run's worktree.` : `Opening ${writer}…`, trust) });
     say(2, "Starting the run…");

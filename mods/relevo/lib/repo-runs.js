@@ -45,6 +45,6 @@ export const isSafeRunBranch = (branch) => validBranch(branch);
 
 // A branch someone named themselves can be any plain name but a default branch or one that reads as a ref.
 const ADOPTED_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
-const NOT_ADOPTED = /^(?:(?:main|master|head)$|(?:refs|heads|tags|remotes|origin)(?:\/|$))/i;
+const NOT_ADOPTED = /^(?:(?:main|master|develop|dev|head)$|(?:refs|heads|tags|remotes|origin)(?:\/|$))/i;
 export const isSafeAdoptedBranch = (branch, baseBranch = "") => typeof branch === "string" && ADOPTED_BRANCH.test(branch) &&
   wellFormed(branch) && !NOT_ADOPTED.test(branch) && branch !== baseBranch;

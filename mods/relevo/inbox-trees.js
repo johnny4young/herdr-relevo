@@ -290,7 +290,7 @@ export class TreeViews {
   // Merged, clean, unlocked and not open anywhere: safe to remove together. One with a space stays for its own
   // Remove, because closing several spaces at once is easy to regret.
   removable(merged) {
-    return merged.filter((w) => !w.gone && !w.dirty && !w.locked && !w.space && !w.open && !w.ignored?.length && !this.removing.has(w.path)
+    return merged.filter((w) => !openTaskIn(this.workflowTasks, w.path) && !w.gone && !w.dirty && !w.locked && !w.space && !w.open && !w.ignored?.length && !this.removing.has(w.path)
       && !(w.merged && justUsed(w.at, Date.now() / 1000)));
   }
 

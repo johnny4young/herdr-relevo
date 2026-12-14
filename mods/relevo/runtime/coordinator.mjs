@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { run } from './process.mjs';
 import { fingerprint, runChecks, attachArtifact, verifyArtifact, removeArtifact } from './evidence.mjs';
 import { readState, transaction, taskById, event, uid, stateDir, privateDir } from './store.mjs';
-import { QUIET, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, adoptWorktree, worktreeStatus, commitWorktree, commitReviewedTree, snapshotTree, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
+import { QUIET, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, adoptWorktree, adoptedPullRequest, assertAdoptable, assertNothingHidden, headOf, worktreeStatus, commitWorktree, commitReviewedTree, snapshotTree, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
 import { archivable, stageArchive, publishArchive, MAX_TASKS } from './archive.mjs';
 import { safeGuardDir } from './guard.mjs';
 import { holdReason, memoryGuardStep } from '../lib/machine-health.js';
@@ -17,12 +17,12 @@ import { restackBranch } from './stack.mjs';
 import { proposePreference, updatePreference, deletePreference, preferencesFor, preferenceContext, proposeFromDecisions, decisionBatch, skillPrompt } from '../lib/workflow-preferences.js';
 import * as config from '../config.js';
 import { renderRole } from './roles.mjs';
-import { worktreeOwner } from '../lib/run-folder.js';
+import { openTaskIn } from '../lib/run-folder.js';
 import { draftBody } from '../lib/workflow-navigation.js';
 import { LEVELS, TEXT_MAX, DEFAULT_MAX_MINUTES, CONVENTIONAL, cleanReport, commitMessage, reviewStatus, feedbackOf, cleanProgress } from '../lib/run-report.js';
 import {
   terminalStates, text, recipient, tokenHash, statusOf, holdsCheckout, agentName, slotWait, checkoutBusy, attemptDue,
-  actorRoot, roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
+  actorRoot, assertFree, roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
 } from './validation.mjs';
 
 export { slotWait, checkoutBusy, attemptDue };
@@ -113,6 +113,16 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   // A run worktree is read through its own git folder in the base repository; an in-place run uses the person's own sessions.
   const gitEnv = async (task) => (task.worktree && !task.worktree.removed ? trustedEnv(task.worktree) : undefined);
   const fp = async (task) => fingerprintImpl(task.root, await gitEnv(task));
+  const indexDir = () => privateDir(path.join(dir, 'tmp'));
+  // Everything that would stop a run in a tree it did not make is said here, before an agent opens in it. The fingerprint
+  // goes first: it also refuses a tree too big to snapshot.
+  const adopt = async (request) => {
+    const wt = await adoptWorktree(request);
+    assertFree(readState(home), wt.path);
+    await fp({ root: wt.path, worktree: wt });
+    await assertAdoptable(wt, indexDir());
+    return wt;
+  };
   const log = (doc, task, type, detail, actor) => event(doc, task, type, detail, actor, clock());
   const hc = (args) => runCommand(['hc', ...args], { timeout: 45000, limit: 65536 });
   const getActor = async (actor, root) => {
@@ -197,9 +207,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       return { result: { ...(await prepareWorktree({ root: payload.root, title: payload.title, pr: payload.pr ?? null, repoConfig })), ...(guardBin ? { guardBin } : {}) } };
     }
     if (action === 'adopt-worktree') {
-      const adopted = await adoptWorktree({ path: payload.path, base: payload.base ?? null });
-      const owner = worktreeOwner(readState(home).tasks, adopted.path);
-      if (owner) throw Error(`This worktree already belongs to “${owner.title}”`);
+      const adopted = await adopt({ path: payload.path, base: payload.base ?? null });
       const guardBin = safeGuardDir(home);
       return { result: { ...adopted, ...(guardBin ? { guardBin } : {}) } };
     }
@@ -226,7 +234,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const task = validateTask(payload.task, readState(home));
       if (task.worktree?.adopted) {
         // Re-verify live git worktree membership and branch on the server so forged/stale adopted flags cannot target the main checkout.
-        const verified = await adoptWorktree({ path: task.root, base: task.worktree.base });
+        const verified = await adopt({ path: task.root, base: task.worktree.base });
         if (verified.branch !== task.worktree.branch || verified.base !== task.worktree.base) {
           throw Error('The adopted worktree branch or repository changed; adopt it again');
         }
@@ -236,12 +244,18 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (task.executor) await getActor(task.executor, actorRoot(task, 'executor'));
       if (task.reviewer) await getActor(task.reviewer, actorRoot(task, 'reviewer'));
       await makeRoom(1);
-      return update((doc) => {
+      const start = (doc) => {
         validateTask(payload.task, doc); roomFor(doc, 1); doc.tasks.push(task); log(doc, task, 'Task created', 'Existing agents linked; no message sent', 'Human');
+        if (task.worktree?.before) log(doc, task, 'Work before the run kept', task.worktree.before.ref);
         // A second opinion starts at the checks: the work to review is already in the checkout.
         if (payload.start === true) { task.state = 'ready'; task.nextRole = task.reviewOnly ? 'checks' : 'executor'; doc.engine.enabled = true; log(doc, task, 'Task started', 'Ready work runs when dependencies and agents are available', 'Human'); }
         return { taskId: task.id };
-      });
+      };
+      if (!task.worktree?.adopted) return update(start);
+      // The person's uncommitted work is nowhere else: a copy stays as long as the attempts' do, whatever the writer does.
+      task.worktree.before = await snapshotAttempt(task.worktree, { taskId: task.id, number: 0, tree: await snapshotTree(task.root, await gitEnv(task), indexDir()), at: clock() });
+      try { return update(start); }
+      catch (error) { await dropAttemptRef(task.worktree.base, task.worktree.before).catch(() => {}); throw error; }
     }
     if (action === 'create-plan') {
       const planId = payload.planId;
@@ -405,7 +419,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const committed = new Map();
       for (const task of acceptedTasks.filter((t) => t.worktree)) {
         const result = await commitAccepted(task, payload.revisions[task.id]);
-        committed.set(task.id, Boolean(result.sha));
+        committed.set(task.id, await landed(task, result));
         try { update((doc) => logCommit(doc, taskById(doc, task.id), result)); } catch { /* the branch keeps the commit; the next run is still recorded */ }
       }
       for (const task of acceptedTasks) await maybeRunAcceptHook(task, { committed: task.worktree ? committed.get(task.id) === true : true });
@@ -460,16 +474,15 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       }
       const result = await commitAccepted(before, payload.revision);
       const committed = update((doc) => logCommit(doc, taskById(doc, before.id), result));
-      const didCommit = Boolean(result.sha);
+      const didCommit = await landed(before, result);
       // Asked for and not turned off: the draft pull request opens now. If it can't, the acceptance and commit stand.
       if (!payload.openPR || !didCommit || config.RUN_DRAFT_PR === false || before.worktree.prHead || before.worktree.pr) {
         await maybeRunAcceptHook(before, { committed: didCommit });
-        return { ...committed, doc: readState(home) };
+        return { ...committed, ...(result.failure ? { result: { commitError: result.failure } } : {}), doc: readState(home) };
       }
       const task = taskById(readState(home), before.id);
       try {
-        const url = await openPullRequest(task.worktree, task.title, draftBody(task));
-        const opened = update((doc) => { const t = taskById(doc, before.id); t.worktree.pr = url.slice(0, 500); log(doc, t, 'Draft PR opened', url, 'Human'); return { pr: t.worktree.pr }; });
+        const opened = await propose(task, draftBody(task));
         await maybeRunAcceptHook(before, { committed: true });
         return { ...opened, doc: readState(home) };
       } catch (e) {
@@ -504,7 +517,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (action === 'worktree-commit') {
       const accepted = before.decisions.at(-1);
       if (!before.worktree || before.state !== 'accepted' || accepted?.outcome !== 'accept') throw Error('Only an accepted worktree run can do this');
-      if (before.worktree.commit) throw Error('This run is already committed');
+      if (before.worktree.commit || before.worktree.settled) throw Error('This run is already committed');
+      assertAlone(before);
       const result = await commitAccepted(before, accepted.revision);
       const saved = update((doc) => logCommit(doc, taskById(doc, before.id), result));
       if (result.failure) throw Error(result.failure);
@@ -512,6 +526,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'worktree-push') {
       if (!before.worktree?.prHead || before.state !== 'accepted') throw Error('Only an accepted run that fixes a pull request can push to it');
+      if (before.worktree.adopted) assertAlone(before);
       const sha = await pushToPullRequest(before.worktree);
       return update((doc) => { const task = taskById(doc, before.id); task.worktree.pushed = sha; log(doc, task, 'Pushed to the pull request', `${task.worktree.prHead} · ${sha.slice(0, 7)}`, 'Human'); });
     }
@@ -520,8 +535,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const discard = action === 'worktree-remove' && before.state === 'cancelled';
       if (!before.worktree || (before.state !== 'accepted' && !discard)) throw Error('Only an accepted worktree run can do this');
       if (action === 'worktree-pr') {
-        const url = await openPullRequest(before.worktree, before.title, before.criteria.slice(0, 4000));
-        return update((doc) => { const task = taskById(doc, before.id); task.worktree.pr = url.slice(0, 500); log(doc, task, 'Draft PR opened', url, 'Human'); });
+        if (before.worktree.adopted) assertAlone(before);
+        return propose(before, before.criteria.slice(0, 4000));
       }
       const removed = await removeRunWorktree(before.worktree, { discard });
       await dropAttemptRefs(before.worktree.base, before.id).catch(() => {});
@@ -597,6 +612,31 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       log(doc, task, action === 'start' ? 'Task started' : 'Task resumed', 'Ready work runs when dependencies and agents are available', 'Human');
     });
   }
+  // A worktree adopted again belongs to the run open in it: an earlier one can't commit or publish from under it.
+  function assertAlone(task) {
+    const other = openTaskIn(readState(home).tasks.filter((item) => item.id !== task.id), task.root);
+    if (other) throw Error(`“${other.title}” is open in this worktree; finish it first`);
+  }
+
+  // An adopted branch can hold the whole result already, with nothing left for the acceptance to commit.
+  async function landed(task, { sha, failure }) {
+    if (sha || failure || !task.worktree.adopted) return Boolean(sha);
+    return (await worktreeStatus(task.worktree).catch(() => null))?.ahead > 0;
+  }
+
+  // Opens the draft pull request. An adopted branch that has one open gets no push: the person is offered it instead.
+  async function propose(task, body) {
+    const open = task.worktree.adopted ? await adoptedPullRequest(task.worktree) : null;
+    const url = (open ?? await openPullRequest(task.worktree, task.title, body)).slice(0, 500);
+    return update((doc) => {
+      const t = taskById(doc, task.id); t.worktree.pr = url;
+      log(doc, t, open ? 'Pull request already open' : 'Draft PR opened', url, 'Human');
+      if (!open) return { pr: url };
+      Object.assign(t.worktree, { prHead: t.worktree.branch, prUrl: url });
+      return { prHead: t.worktree.branch };
+    });
+  }
+
   // Acceptance commits only the reviewed revision; a failed commit is reported and the acceptance stands.
   async function commitAccepted(task, revision) {
     try {
@@ -607,14 +647,17 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const { subject, body } = commitMessage(task, subjects.length > 0 && subjects.filter((s) => CONVENTIONAL.test(s)).length * 2 >= subjects.length);
       if (wt.reviewedTree) {
         if (wt.reviewedRevision !== revision) throw Error('The reviewed tree is not the accepted revision; nothing was committed');
-        return { sha: await commitReviewedTree(wt, wt.reviewedTree, subject, body) };
+        if (!wt.reviewedHead && await fp(task) !== revision) throw Error('The checkout changed after review; nothing was committed');
+        return { sha: await commitReviewedTree(wt, wt.reviewedTree, subject, body, wt.reviewedHead) };
       }
       if (await fp(task) !== revision) throw Error('The checkout changed after review; nothing was committed');
       return { sha: await commitWorktree(wt, subject, body) };
-    } catch (e) { return { failure: String(e.stderr || e.message).slice(0, 500) }; }
+    } catch (e) { return { failure: String(e.stderr || e.message).slice(0, 500), moved: e.moved === true }; }
   }
 
-  function logCommit(doc, task, { sha, failure }) {
+  // `settled`: nothing is left to commit, because the branch already had it or has moved past the review.
+  function logCommit(doc, task, { sha, failure, moved }) {
+    if (!sha && (!failure || moved)) task.worktree.settled = true;
     if (sha) { task.worktree.commit = sha; log(doc, task, 'Changes committed', `${task.worktree.branch} · ${sha.slice(0, 7)}`, 'Human'); }
     if (failure) log(doc, task, 'Commit failed', failure, 'Human');
   }
@@ -884,8 +927,10 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       // The reviewed tree is read between the two fingerprints, so it is stored only for an unchanged checkout.
       // An implementer's tree is also kept as its attempt's snapshot.
       const reviewed = attempt.role === 'reviewer' && status === 'completed', implemented = attempt.role === 'executor';
-      const tree = task.worktree && !task.worktree.removed && (reviewed || implemented) ? snapshotTree(task.root, await gitEnv(task), privateDir(path.join(dir, 'tmp'))) : null;
+      const tree = task.worktree && !task.worktree.removed && (reviewed || implemented) ? snapshotTree(task.root, await gitEnv(task), indexDir()) : null;
       const reviewedTree = reviewed && tree ? await tree.catch(() => null) : null;
+      const reviewedHead = reviewedTree ? await headOf(task.worktree).catch(() => null) : null;
+      const hidden = tree && task.worktree.adopted ? await assertNothingHidden(task.worktree, indexDir()).then(() => null, (e) => String(e.message)) : null;
       const kept = implemented && tree ? await keepAttempt(task, tree) : null;
       const afterChecks = await fp(task);
       const saved = update((doc) => {
@@ -912,6 +957,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
           t.error = `The check "${broken.argv.join(' ')}" could not start (${broken.stderr || broken.code}). Fix the command, or make it findable from your login shell, then resume.`.slice(0, 1000);
           return;
         }
+        if (hidden) { t.state = 'blocked'; t.error = hidden.slice(0, 1000); return; }
         const failed = checks.some((check) => check.code !== 0);
         // A second opinion's verdict always comes to the person: they decide whether the agent hears it.
         if ((attempt.role === 'reviewer' && status === 'changes_requested' && !t.reviewOnly) || (attempt.role === 'executor' && (failed || status !== 'completed'))) {
@@ -924,7 +970,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         t.revision = afterChecks;
         if (refreshedBase) t.reviewBase = refreshedBase;
         if (attempt.role === 'executor') { t.checksResult = checks; t.state = 'needs_review'; t.nextRole = 'reviewer'; log(doc, t, 'Checks observed', checks.length ? `${checks.length} checks passed` : 'No checks configured'); }
-        else { t.state = 'needs_you'; if (t.worktree) { t.worktree.reviewedTree = reviewedTree; t.worktree.reviewedRevision = afterChecks; } log(doc, t, 'Human review requested', 'Inspect changes and evidence, then accept, request changes or defer'); }
+        else { t.state = 'needs_you'; if (t.worktree) { Object.assign(t.worktree, { reviewedTree, reviewedHead, reviewedRevision: afterChecks }); } log(doc, t, 'Human review requested', 'Inspect changes and evidence, then accept, request changes or defer'); }
       });
       // A report the state no longer takes (cancelled meanwhile) leaves no snapshot behind.
       if (kept?.snapshot && !saved.doc.tasks.some((t) => t.attempts.some((a) => a.snapshot?.commit === kept.snapshot.commit))) {

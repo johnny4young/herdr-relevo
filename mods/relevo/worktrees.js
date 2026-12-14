@@ -1,8 +1,10 @@
 import { exec, home, notify, spaces, panes } from "herdr";
 import { REPOS_ROOT as ROOT } from "./config.js";
 import { mergedByHead } from "./lib/github.js";
-import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
+import { GIT_READ, githubRepo, originDefault, withoutLogin } from "./lib/git.js";
+import { openTaskIn } from "./lib/run-folder.js";
 import { groupOf, justUsed } from "./lib/trees.js";
+import { readRunState } from "./runtime-cli.js";
 
 // Every linked worktree of the clones in ROOT, as "<main>\t<porcelain line>".
 const LIST = 'for d in "$1"/*/; do [ -d "$d.git" ] || continue; git -C "$d" worktree list --porcelain 2>/dev/null | awk -v d="${d%/}" \'{ print d "\t" $0 }\'; done';
@@ -117,12 +119,10 @@ const statusOf = (w) => exec("git", [...GIT_READ, "status", "--porcelain", "--un
 const baseOf = new Map();
 export async function baseBranch(main) {
   if (baseOf.has(main)) return baseOf.get(main);
-  const head = await exec("git", [...GIT_READ, "-C", main, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  let base = head.code === 0 ? head.stdout.trim() : "";
-  for (const name of ["origin/main", "origin/master"]) {
-    if (base) break;
-    if ((await exec("git", [...GIT_READ, "-C", main, "rev-parse", "-q", "--verify", name])).code === 0) base = name;
-  }
+  const base = await originDefault(async (args) => {
+    const r = await exec("git", [...GIT_READ, "-C", main, ...args]);
+    return r.code === 0 ? r.stdout : null;
+  });
   if (base) baseOf.set(main, base);
   return base;
 }
@@ -188,9 +188,16 @@ export async function isLocked(w) {
   return out.split("\n\n").some((b) => b.split("\n")[0] === `worktree ${w.path}` && /^locked\b/m.test(b));
 }
 
+// The run still open in a worktree, read now; null when there is none. Throws when the runs can't be read.
+export async function runIn(path) {
+  const raw = await readRunState();
+  return openTaskIn(raw ? JSON.parse(raw).tasks : [], path);
+}
+
 // Looks again right before removing, since the last scan can be minutes old and closing a space can't be undone.
 export async function removalCheck(w) {
   try {
+    if (await runIn(w.path)) return { error: "a run is open here" };
     const inside = (p) => p === w.path || p?.startsWith(`${w.path}/`);
     const space = spaces().find((s) => !s.machine && s.folder === w.path);
     const own = new Set((space?.tabs ?? []).map((t) => t.id));
