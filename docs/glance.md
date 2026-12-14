@@ -182,13 +182,24 @@ Each forwarded alert sends a `POST` (`Content-Type: application/json; charset=ut
 ```json
 {
   "title": "app #42",
-  "body": "Needs review",
+  "body": "org/app 42 Fix the login redirect octocat",
   "key": "pr:pr-https://github.com/org/app/pull/42",
   "at": 1750000000000
 }
 ```
 
-- **Permission asks have no `body`:** for `ask:` keys Glance's `body` is the raw command, file path or URL, which can hold credentials, so the forwarder omits the field. The `title` (`Bash · t1`) still says which tool and terminal wait for you. An agent that waits without a hook ask arrives as a `local:` item instead, whose `body` is up to 100 characters of the question read from its screen.
+- **Private by default:** text that can come from a screen, a command, a path or a prompt is never sent. Only these items keep Glance's own text, and every other one, including any type added later, gets a generic `title` and no `body`:
+
+| `key` | `title` | `body` |
+|---|---|---|
+| `pr:` | Repository and number (`app #42`) | Repository, number, PR title and author, from GitHub |
+| `machine:` | Pressure level, or how many agents a reboot stopped | Memory, CPU and disk figures, or the stopped agents |
+| `ask:` | Tool and terminal (`Bash · t1`) | Omitted: it is the raw command, path or URL |
+| `local:` | `Agent s1:t1 needs you` | Omitted: it can be the agent's screen |
+| `run:` | `Run needs you` or `Run is ready` | Omitted: the run's title can be its prompt, and the reason an agent's error |
+| `secret:` | `Secret request needs you` (the `key` names the secret) | Omitted: an agent wrote it |
+| `entry:` and others | `Relevo needs you` or `Relevo is ready` | Omitted |
+
 - **Transition-only & deduplicated:** only items and events that enter `alert: true` are forwarded. Items suppressed while Herdr is visible on desktop (`alert: false`) never fire, even if Glance restarts and forgets it suppressed them, as long as the forwarder was running to see it. Repeated snapshots or SSE reconnects with the same active `key` do not re-send until the key clears (removed, or no longer `needs`/`ready`) and later re-alerts.
 - **Restarts:** sent keys are kept in `~/.local/state/relevo/glance/forward-state.json` (`0600`), so restarting the forwarder does not repeat them. It does send what appeared while it was stopped, and repeats an active alert whose `at` moved or that has none, because it may have cleared and come back.
 - **Retries:** an alert counts as sent only after a `2xx`. After any other answer, a network error or a timeout, the forwarder pauses 5 s (doubling up to 60 s) and tries again while the alert is still active. `glance forward status` shows how many alerts are waiting and the last failure.
@@ -205,4 +216,4 @@ Each forwarded alert sends a `POST` (`Content-Type: application/json; charset=ut
 - **Loopback-only binding:** refuses any bind address other than `127.0.0.1`.
 - **DNS rebinding & CSRF defense:** validates `Host` before auth on every route, requires `application/json` and checks `Origin` on `POST /api/action`, sets `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and never sends wildcard CORS.
 - **Fail-closed files & PIDs:** state directories are `0700`, token/snapshot/config/PID files are `0600`, all reads use `O_NOFOLLOW`, snapshot payloads are never passed in shell `argv`, and `glance stop` / `glance forward stop` verify the process command line and exact `--home <dir>` match before sending `SIGTERM`.
-- **External webhook forwarding:** enabling `glance forward` transmits the titles and short summaries of PRs, runs, agents' questions and machine events (`{ title, body, key, at }`) to the webhook URL you configure; permission asks (`ask:`) are sent without their command, path or URL. Point it only at a private, authenticated endpoint. Only `https://` URLs (and `http://127.0.0.1` for local testing) without embedded credentials are permitted, HTTP redirects are rejected (`redirect: "error"`), and the webhook URL and custom headers are stored strictly in `0600` `~/.local/state/relevo/glance/forward.json` (never passed in the background daemon's `argv` or environment).
+- **External webhook forwarding:** enabling `glance forward` transmits the `key` and time of each alert, the titles of your PRs and machine events to the webhook URL you configure. Commands, paths, prompts, run titles and screen text are left out, but a `key` still names PR URLs, terminals and secrets, so point it only at a private, authenticated endpoint. Only `https://` URLs (and `http://127.0.0.1` for local testing) without embedded credentials are permitted, HTTP redirects are rejected (`redirect: "error"`), and the webhook URL and custom headers are stored strictly in `0600` `~/.local/state/relevo/glance/forward.json` (never passed in the background daemon's `argv` or environment).
