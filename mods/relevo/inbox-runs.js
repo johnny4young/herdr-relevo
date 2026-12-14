@@ -248,6 +248,7 @@ export class RunViews {
         const kept = outcome === "accept" && Boolean(task.worktree);
         this.runNotice = outcome !== "accept" ? "Feedback saved. The next result will return for your review."
           : !kept ? "Acceptance saved."
+          : response.result?.commitError ? `Accepted, but not committed: ${response.result.commitError}`
           : task.worktree.prHead ? `Accepted and committed. Push to ${task.worktree.prHead} adds it to the pull request.`
           : response.result?.pr ? `Accepted, and the draft pull request is open: ${response.result.pr}`
           : response.result?.prError ? `Accepted and committed; the draft pull request didn't open: ${response.result.prError}` : "Accepted and committed to its run branch.";

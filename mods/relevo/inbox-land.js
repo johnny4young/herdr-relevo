@@ -5,7 +5,7 @@ import { exec, notify, panes, run, shared, setShared, spaces } from "herdr";
 import { ARM_MS, landLine, mergeFlag, redRun, runsPhase } from "./lib/land.js";
 import { localBranch } from "./lib/prmenu.js";
 import { ago } from "./lib/time.js";
-import { scanWorktrees, removalCheck, removeWorktree } from "./worktrees.js";
+import { scanWorktrees, removalCheck, removeWorktree, runIn } from "./worktrees.js";
 import { headOf, logRemoval } from "./worktree-actions.js";
 import { icon, openUrl } from "./ui.js";
 
@@ -197,6 +197,7 @@ export class LandViews {
     const w = (await scanWorktrees(true).catch(() => [])).find((x) => x.branch === e.branch && x.main === e.clone && x.path !== x.main);
     if (!w) return null;
     if (await headOf(w) !== e.oid) return "kept its worktree: it has commits the PR doesn't";
+    if (await runIn(w.path).catch(() => true)) return "kept its worktree: a run is open there";
     const inside = (p) => p.cwd === w.path || p.cwd?.startsWith(`${w.path}/`);
     if (panes().some((p) => inside(p) && p.status === "working")) return "kept its worktree: an agent is working there";
     // Only close resting agent panes from other spaces when no non-agent terminal would block removal anyway.
