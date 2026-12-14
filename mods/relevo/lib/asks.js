@@ -65,9 +65,9 @@ export const WRITE_ASK_ANSWER_SCRIPT = 'umask 077; [ -f "$4" ] && [ ! -L "$4" ] 
   + 'if ! kill -0 "$5" 2>/dev/null; then rm -f "$4" 2>/dev/null; exit 1; fi; '
   + '[ ! -L "$2" ] && [ ! -d "$2" ] || exit 1; '
   + 'mkdir -p "$1" && [ ! -L "$1" ] && chmod 700 "$1" && tmp=$(mktemp "$1/.ans.XXXXXX") || exit 1; '
-  + 'printf "%s\\n" "$3" > "$tmp" && chmod 600 "$tmp" && [ ! -L "$2" ] && mv -f "$tmp" "$2" || { rm -f "$tmp"; exit 1; }';
+  + 'printf "%s\\n" "$3" > "$tmp" && chmod 600 "$tmp" && [ ! -L "$2" ] && [ ! -d "$2" ] && mv -f "$tmp" "$2" || { rm -f "$tmp"; exit 1; }';
 
-export const TOUCH_ASK_FILE_SCRIPT = 'umask 077; d=$(dirname "$1"); mkdir -p "$d" && chmod 700 "$d" && touch "$1"';
+export const TOUCH_ASK_FILE_SCRIPT = 'umask 077; d=$(dirname -- "$1"); [ ! -L "$1" ] && [ ! -d "$1" ] && mkdir -p -- "$d" && [ ! -L "$d" ] && [ -d "$d" ] && chmod 700 -- "$d" && touch -- "$1"';
 
 export function parsePendingAsk(raw, terminal) {
   let obj;

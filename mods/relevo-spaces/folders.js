@@ -40,9 +40,10 @@ export async function saveFolders(next) {
   }
   next = { list: next.list, of: next.of ?? {}, at: Date.now() };
   publish(next);
+  const target = expandHome(FILE);
   const r = await exec("sh", [
-    "-c", `umask 077; [ ! -L ${FILE} ] && [ ! -d ${FILE} ] && mkdir -p ~/.config && [ ! -L ~/.config ] && t=$(mktemp ~/.config/.herdr-space-folders.XXXXXX) || exit 1; printf '%s\\n' "$1" > "$t" && chmod 600 "$t" && [ ! -L ${FILE} ] && mv -f "$t" ${FILE} || { rm -f "$t"; exit 1; }`,
-    "sh", JSON.stringify(next),
+    "-c", 'umask 077; d=$(dirname -- "$1"); [ ! -L "$1" ] && [ ! -d "$1" ] && mkdir -p -- "$d" && [ ! -L "$d" ] && [ -d "$d" ] && t=$(mktemp "$d/.herdr-space-folders.XXXXXX") || exit 1; printf "%s\\n" "$2" > "$t" && chmod 600 "$t" && [ ! -L "$1" ] && [ ! -d "$1" ] && mv -f -- "$t" "$1" || { rm -f -- "$t"; exit 1; }',
+    "sh", target, JSON.stringify(next),
   ]).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
   if (r.code !== 0) notify({ title: "Spaces didn't save its folders", body: `${FILE}: ${failed(r)}`, level: "error" });
   return r;

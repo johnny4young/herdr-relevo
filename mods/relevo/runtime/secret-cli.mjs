@@ -47,8 +47,13 @@ function updateIndex(home, mutate) {
   const dir = stateDir(base);
   const file = path.join(dir, "index.json");
   withFileLock(dir, ".index.json", () => {
-    const read = readRegularJson(file);
-    const prev = read.status === "ok" ? validEntries(read.data) : [];
+    let prev = [];
+    try {
+      const read = readRegularJson(file);
+      prev = read.status === "ok" ? validEntries(read.data) : [];
+    } catch (err) {
+      if (err?.code !== "CORRUPT_JSON") throw err;
+    }
     const next = mutate(prev);
     if (next === null) return;
     atomicText(file, JSON.stringify({ version: 1, entries: next }, null, 2), { boundary: base });
