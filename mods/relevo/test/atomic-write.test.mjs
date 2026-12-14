@@ -29,7 +29,7 @@ test("atomicWriteArgv creates parent dirs, writes exact bytes with 0600, and lea
   }
 });
 
-test("atomicWriteArgv rejects live symlinks, dangling symlinks, symlinked parent dirs, and directory targets", async () => {
+test("atomicWriteArgv rejects live symlinks, dangling symlinks and directory targets, but writes through a symlinked parent", async () => {
   const dir = await fs.promises.realpath(await mkdtemp(join(tmpdir(), "relevo-atomic-sym-")));
   try {
     const outside = join(dir, "outside.txt");
@@ -38,7 +38,9 @@ test("atomicWriteArgv rejects live symlinks, dangling symlinks, symlinked parent
     // Live symlink target
     const liveLink = join(dir, "live-link.txt");
     await symlink(outside, liveLink);
-    assert.notEqual(spawnSync("sh", atomicWriteArgv(liveLink, "pwned")).status, 0);
+    const refused = spawnSync("sh", atomicWriteArgv(liveLink, "pwned"), { encoding: "utf8" });
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /is a symlink or a folder/);
     assert.equal(await readFile(outside, "utf8"), "original");
     assert.equal(fs.lstatSync(liveLink).isSymbolicLink(), true);
 
@@ -50,13 +52,14 @@ test("atomicWriteArgv rejects live symlinks, dangling symlinks, symlinked parent
     assert.equal(fs.existsSync(danglingTarget), false);
     assert.equal(fs.lstatSync(danglingLink).isSymbolicLink(), true);
 
-    // Symlinked parent directory
+    // Symlinked parent directory, as ~/.config is in many dotfiles setups
     const realSub = join(dir, "real-sub");
     await mkdir(realSub);
     const linkSub = join(dir, "link-sub");
     await symlink(realSub, linkSub);
-    assert.notEqual(spawnSync("sh", atomicWriteArgv(join(linkSub, "file.txt"), "pwned")).status, 0);
-    assert.deepEqual(await readdir(realSub), []);
+    assert.equal(spawnSync("sh", atomicWriteArgv(join(linkSub, "file.txt"), "saved")).status, 0);
+    assert.equal(await readFile(join(realSub, "file.txt"), "utf8"), "saved");
+    assert.deepEqual(await readdir(realSub), ["file.txt"]);
 
     // Directory target
     const targetDir = join(dir, "as-dir");
@@ -95,4 +98,9 @@ test("Reviews snoozeRow and unsnoozeRow route through runtime cli snooze-update 
   assert.equal(cliPayloads.length, 2);
   assert.equal(cliPayloads[1].action, "snooze-update");
   assert.equal(cliPayloads[1].del, id);
+
+  fake.exec = (cmd, args) => (args?.[3] === "command" ? { code: 1, stdout: JSON.stringify({ error: "Snooze store corrupt" }), stderr: "" } : null);
+  inbox.snoozeRow(id, "30m", { label: "app #42" }, cx);
+  await inbox.snoozeWrite;
+  assert.equal(fake.notices.at(-1).body, "Snooze store corrupt");
 });

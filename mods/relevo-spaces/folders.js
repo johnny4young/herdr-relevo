@@ -42,7 +42,7 @@ export async function saveFolders(next) {
   publish(next);
   const target = expandHome(FILE);
   const r = await exec("sh", [
-    "-c", 'umask 077; d=$(dirname -- "$1"); [ ! -L "$1" ] && [ ! -d "$1" ] && mkdir -p -- "$d" && [ ! -L "$d" ] && [ -d "$d" ] && t=$(mktemp "$d/.herdr-space-folders.XXXXXX") || exit 1; printf "%s\\n" "$2" > "$t" && chmod 600 "$t" && [ ! -L "$1" ] && [ ! -d "$1" ] && mv -f -- "$t" "$1" || { rm -f -- "$t"; exit 1; }',
+    "-c", 'umask 077; d=$(dirname -- "$1"); [ ! -L "$1" ] && [ ! -d "$1" ] || { echo "it is a symlink or a folder" >&2; exit 1; }; mkdir -p -- "$d" && t=$(mktemp "$d/.herdr-space-folders.XXXXXX") || exit 1; printf "%s\\n" "$2" > "$t" && chmod 600 "$t" && [ ! -L "$1" ] && [ ! -d "$1" ] && mv -f -- "$t" "$1" || { rm -f -- "$t"; exit 1; }',
     "sh", target, JSON.stringify(next),
   ]).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
   if (r.code !== 0) notify({ title: "Spaces didn't save its folders", body: `${FILE}: ${failed(r)}`, level: "error" });

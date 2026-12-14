@@ -58,14 +58,14 @@ export async function updateSnoozedFile(homeDir, delta = null, { nowSec = Date.n
       if (delId) delete pruned[delId];
       return pruneSnoozed(pruned, nowSec);
     }, {
-      boundary: baseHome,
+      boundary: path.dirname(snoozePath),
       maxBytes: MAX_SNOOZE_READ_BYTES,
       trailingNewline: true,
       waitMs,
     });
   } catch (err) {
     if (err?.statusCode) throw err;
-    if (err?.code === 'TOO_LARGE') throw httpError(507, 'Snooze store unreadable');
+    if (err?.code === 'TOO_LARGE') throw httpError(507, 'Snooze store full');
     if (err?.code === 'CORRUPT_JSON') throw httpError(500, 'Snooze store corrupt');
     if (err?.code === 'LOCK_BUSY') throw httpError(503, 'Snooze store busy');
     throw httpError(500, 'Snooze store unreadable');

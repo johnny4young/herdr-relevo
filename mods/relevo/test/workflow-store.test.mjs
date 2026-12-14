@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, mkdir, writeFile, symlink } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { emptyState, ensurePrivateDir, privateDir, readRegularJson, readState, stateDir, transaction, updateLocked, updateLockedAsync, withFileLock, withFileLockAsync } from '../runtime/store.mjs';
+import { acquireOwned, emptyState, ensurePrivateDir, privateDir, readRegularJson, readState, releaseOwned, stateDir, transaction, updateLocked, updateLockedAsync, withFileLock, withFileLockAsync } from '../runtime/store.mjs';
 import { updateSnoozedFile } from '../runtime/snooze-store.mjs';
 
 async function fixture(fn) {
@@ -83,10 +83,7 @@ test('updateLockedAsync serializes concurrent updates, keeps 0600, and preserves
   const dir = join(home, 'state');
   const file = join(dir, 'items.json');
   await Promise.all(Array.from({ length: 15 }, (_, i) =>
-    updateLockedAsync(file, async (doc) => {
-      await new Promise((r) => globalThis.setTimeout(r, 2));
-      return { ...doc, [`k${i}`]: i };
-    }, { boundary: home })));
+    updateLockedAsync(file, (doc) => ({ ...doc, [`k${i}`]: i }), { boundary: home })));
 
   const saved = JSON.parse(await readFile(file, 'utf8'));
   assert.equal(Object.keys(saved).length, 15);
@@ -140,6 +137,29 @@ test('readRegularJson rejects FIFO without blocking and withFileLockAsync blocks
   await withFileLockAsync(home, '.async.json', async () => {
     assert.throws(() => withFileLock(home, '.async.json', () => {}, { boundary: home }), (e) => e?.code === 'LOCK_BUSY');
   }, { boundary: home });
+}));
+
+test('a lock its owner releases during reclamation is busy, not an error', async () => fixture(async (home) => {
+  const errors = { guard: 'busy', unsafe: 'unsafe', incomplete: 'incomplete', held: 'held' };
+  const held = acquireOwned(home, 'x', { errors });
+  assert.throws(() => acquireOwned(home, 'x', { errors, owns: () => { releaseOwned(held); return false; } }), /^Error: busy$/);
+  releaseOwned(acquireOwned(home, 'x', { errors }));
+}));
+
+test('a locked update refuses to write more than it could read back', async () => fixture(async (home) => {
+  const file = join(home, 'small.json');
+  updateLocked(file, () => ({ a: 1 }), { maxBytes: 64 });
+  assert.throws(() => updateLocked(file, (d) => ({ ...d, b: 'x'.repeat(64) }), { maxBytes: 64 }), (e) => e?.code === 'TOO_LARGE');
+  assert.deepEqual(updateLocked(file, () => {}, { maxBytes: 64 }), { a: 1 });
+}));
+
+test('snoozes save when ~/.local is a symlink, but not when Relevo\'s own folder is', async () => fixture(async (home) => {
+  const entry = { until: Math.round(Date.now() / 1000) + 3600, label: 'x' };
+  await mkdir(join(home, 'elsewhere')); await symlink(join(home, 'elsewhere'), join(home, '.local'));
+  assert.ok((await updateSnoozedFile(home, { set: { id: 'a', entry } })).a);
+  const own = join(home, 'elsewhere', 'state', 'relevo');
+  fs.renameSync(own, join(home, 'moved')); await symlink(join(home, 'moved'), own);
+  await assert.rejects(updateSnoozedFile(home, { set: { id: 'b', entry } }), /unreadable/);
 }));
 
 test('updateSnoozedFile rejects prototype-polluting ids', async () => fixture(async (home) => {

@@ -81,6 +81,7 @@ test("secret-cli set, list, names, rm, and run with op:// resolution and output 
       'process.stdout.write("tok=" + process.env.API_TOKEN + " op=" + process.env.OP_KEY); process.stderr.write("b64=" + Buffer.from(process.env.API_TOKEN).toString("base64"));'],
     {
       home,
+      env: {},
       hostname: "devbox",
       store: vault,
       execSync: (bin, args) => {
