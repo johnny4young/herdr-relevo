@@ -6,7 +6,7 @@ import path from "node:path";
 import { execFile as nodeExecFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 
-import { detectMergedBase, findBranchWorktree, isPermanentBranch, isStackedPR, restackNotice } from "../lib/stack.js";
+import { detectMergedBase, isPermanentBranch, isStackedPR, restackNotice } from "../lib/stack.js";
 import { restackBranch } from "../runtime/stack.mjs";
 import { QUIET } from "../runtime/worktree.mjs";
 
@@ -93,35 +93,6 @@ test("detectMergedBase ignores permanent branches and still-existing remote bran
   assert.deepEqual(detectMergedBase({ pr, basePRs: mergedParent, remoteBaseExists: false }), {
     from: "feat/parent", into: "main", tip: "a".repeat(40), prNumber: 10,
   });
-});
-
-test("findBranchWorktree matches exact branch across porcelain worktree entries", () => {
-  const porcelain = [
-    "worktree /tmp/bare-repo",
-    "bare",
-    "",
-    "worktree /tmp/repo",
-    "HEAD 1111111111111111111111111111111111111111",
-    "branch refs/heads/main",
-    "",
-    "worktree /tmp/my worktrees/child-2",
-    "HEAD 2222222222222222222222222222222222222222",
-    "branch refs/heads/feat/child-2",
-    "",
-    "worktree /tmp/my worktrees/detached",
-    "HEAD 3333333333333333333333333333333333333333",
-    "detached",
-    "",
-    "worktree /tmp/my worktrees/child",
-    "HEAD 4444444444444444444444444444444444444444",
-    "branch refs/heads/feat/child",
-  ].join("\r\n");
-
-  assert.equal(findBranchWorktree(porcelain, "feat/child"), "/tmp/my worktrees/child");
-  assert.equal(findBranchWorktree(porcelain, "feat/child-2"), "/tmp/my worktrees/child-2");
-  assert.equal(findBranchWorktree(porcelain, "main"), "/tmp/repo");
-  assert.equal(findBranchWorktree(porcelain, "feat/other"), null);
-  assert.equal(findBranchWorktree("", "feat/child"), null);
 });
 
 test("restackNotice reports distinct warnings when local branch is left unchanged", () => {
@@ -590,6 +561,58 @@ test("restackBranch detects a branch paused mid-rebase in a detached linked work
     assert.equal(res.localWorktree, fs.realpathSync(wt2));
     assert.equal(git(bareDir, ["rev-parse", "refs/heads/feat/child"]), res.rebased);
     assert.equal(git(repoDir, ["rev-parse", "refs/heads/feat/child"]), localBefore);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("restackBranch leaves a branch that a paused rebase --update-refs will move", async () => {
+  const { root, repoDir, parentTip } = setupStackedWithRemote("relevo-stack-pausedrefs-");
+  try {
+    const wt2 = path.join(root, "wt-top");
+    git(repoDir, ["worktree", "add", "-q", "-b", "feat/top", wt2, "feat/child"]);
+    git(wt2, ["commit", "--no-verify", "-q", "--allow-empty", "-m", "top commit"]);
+    const localBefore = git(repoDir, ["rev-parse", "refs/heads/feat/child"]);
+    const wt2GitDir = path.resolve(wt2, git(wt2, ["rev-parse", "--git-dir"]));
+    assert.throws(() => git(wt2, ["rebase", "-q", "--update-refs", "--keep-empty", "--force-rebase", "--exec", "false", "feat/child~1"]));
+    assert.match(fs.readFileSync(path.join(wt2GitDir, "rebase-merge", "update-refs"), "utf8"), /refs\/heads\/feat\/child/);
+
+    const res = await restackBranch({
+      repoDir, branch: "feat/child", fromBase: "feat/parent", intoBase: "main", tip: parentTip, prNumber: 11, prRepo: "acme/app",
+      push: true, execGit: runRealGit, execGh: async () => ({ code: 0, stdout: "", stderr: "" }),
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.localSkipped, "checked-out-elsewhere");
+    assert.equal(git(repoDir, ["rev-parse", "refs/heads/feat/child"]), localBefore);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("restackBranch can be retried after the push worked but the retarget failed", async () => {
+  const { root, bareDir, repoDir, parentTip } = setupStackedWithRemote("relevo-stack-retry-");
+  try {
+    const wt2 = path.join(root, "wt-child");
+    git(repoDir, ["worktree", "add", "-q", wt2, "feat/child"]);
+    const restack = (gh) => restackBranch({
+      repoDir, branch: "feat/child", fromBase: "feat/parent", intoBase: "main", tip: parentTip, prNumber: 11, prRepo: "acme/app",
+      push: true, execGit: runRealGit, execGh: async () => gh,
+    });
+    const first = await restack({ code: 1, stdout: "", stderr: "HTTP 502" });
+    assert.equal(first.ok, true);
+    assert.equal(first.retargeted, false);
+
+    const retry = await restack({ code: 0, stdout: "", stderr: "" });
+    assert.equal(retry.ok, true, retry.todo);
+    assert.equal(retry.retargeted, true);
+    assert.equal(Number(git(bareDir, ["rev-list", "--count", "main..feat/child"])), 1);
+
+    // A commit the remote has no copy of still stops it.
+    fs.writeFileSync(path.join(wt2, "more.txt"), "more\n");
+    git(wt2, ["add", "more.txt"]);
+    git(wt2, ["commit", "--no-verify", "-q", "-m", "unpushed"]);
+    assert.match((await restack({ code: 0, stdout: "", stderr: "" })).todo, /unpushed local commits/);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
