@@ -51,16 +51,14 @@ export class LiveViews {
     const at = Date.now(), active = window()?.active !== false;
     if (now.agents !== was.agents || repos.length || isDue(this.localAt, LOCAL_EVERY, at, active)) this.scanLocal(cx);
     if (now.spaces !== was.spaces || isDue(this.treesAt, TREES_EVERY, at, active)) this.scanTrees(cx);
-    if (this.glance && ((this.local ?? []).some((i) => i.kind === "blocked") || this.glance.shouldPollScreenAnswers?.(at))) {
-      this.consumeScreenAnswers?.(cx);
-    }
+    if (this.glance?.shouldPollScreenAnswers?.(at)) this.consumeScreenAnswers?.(cx);
     this.followPrompts(cx);
   }
 
   // A waiting agent moves to the next question of a form without changing status, so while it waits its
   // screen is read again every few seconds and the card follows it. A read stuck past FOLLOW_STUCK is let go.
   followPrompts(cx) {
-    if (window()?.active === false && !this.glance) return;
+    if (window()?.active === false && !this.glance?.shouldPollScreenAnswers?.()) return;
     const at = Date.now();
     if (at - (this.followedAt ?? 0) < (this.following ? FOLLOW_STUCK : FOLLOW_EVERY)) return;
     const waiting = (this.local ?? []).filter((i) => i.kind === "blocked" && !this.sending(i.agent.address));

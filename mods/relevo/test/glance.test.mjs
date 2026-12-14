@@ -617,3 +617,42 @@ test("GlanceExporter prefers live inbox.prompts and refreshes snapshot heartbeat
   assert.equal(written.length, 2);
   assert.equal(written[1].at, now);
 });
+
+test("Reviews polls screen-ans only while a Codex screen-ask is exported, not for every blocked agent", () => {
+  resetFake();
+  const inbox = new Inbox();
+  inbox.live = inbox.liveSigns([]);
+  inbox.commands = [];
+  inbox.localAt = inbox.treesAt = Date.now();
+  inbox.local = [{ kind: "blocked", agent: { address: "t1" } }];
+  inbox.followPrompts = () => {};
+  let polls = 0;
+  inbox.consumeScreenAnswers = () => { polls++; };
+  let active = false;
+  inbox.glance = { shouldPollScreenAnswers: () => active };
+  inbox.watchLive(fakeCx());
+  assert.equal(polls, 0, "a blocked agent without an exported screen-ask spawns no poll");
+  active = true;
+  inbox.watchLive(fakeCx());
+  assert.equal(polls, 1);
+});
+
+test("behind other apps, Reviews re-reads waiting screens only while a Codex screen-ask is exported", async () => {
+  resetFake();
+  fake.window.active = false;
+  fake.agents = [{ address: "t1", status: "blocked" }];
+  const inbox = new Inbox();
+  inbox.local = [{ kind: "blocked", agent: { address: "t1" } }];
+  inbox.prompts = new Map();
+  inbox.answering = new Map();
+  inbox.publish = () => {};
+  let active = false;
+  inbox.glance = { shouldPollScreenAnswers: () => active };
+  inbox.followPrompts(fakeCx());
+  await flush();
+  assert.equal(calls(/^hc read t1/).length, 0);
+  active = true;
+  inbox.followPrompts(fakeCx());
+  await flush();
+  assert.equal(calls(/^hc read t1/).length, 1);
+});
