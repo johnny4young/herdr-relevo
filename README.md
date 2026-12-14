@@ -44,6 +44,23 @@ The panel has two views. **Reviews** is described below. Besides review requests
 
 **A second opinion.** On an agent's row in Reviews with uncommitted work, **Second opinion** opens a reviewer of another provider beside it (Codex for Claude's work, Claude for Codex's), runs the repository's tests on a copy of the work as it is and sends the reviewer the diff. The reviewer opens in that copy and can write only its report, so the agent can go on working. The agent whose work it is gets nothing; the verdict waits in Runs under Needs me, and only if you ask for changes do they go to that agent.
 
+### Bringing existing work into Relevo
+
+Already started a branch in a linked git worktree outside Relevo (manually or with another tool)? You can hand it off to Relevo without recreating the checkout or losing uncommitted work:
+
+1. Open **Maintenance** and select the linked worktree (any existing non-merged linked worktree on a non-default branch that is not detached and not already owned by another run).
+2. Click **Adopt as run**. Relevo validates the worktree against `git worktree list --porcelain` and opens **New run** targeted at that worktree and branch while leaving uncommitted files and commits untouched.
+3. Enter your prompt and click **Start run** (or **Choose agents →** to adjust accounts or tests).
+
+**What Relevo will do:**
+- Open the writer agent in that worktree, run your configured checks, and hand the diff (from the merge-base with the repository's default branch) to an independent reviewer.
+- Commit the reviewed tree directly onto the adopted branch when you accept (without running git hooks), and optionally push that branch to open a draft pull request.
+- Allow archiving the finished task once accepted or cancelled.
+
+**What Relevo will not do:**
+- Never moves, recreates, or deletes the adopted worktree directory — including on accept, cancel, launch cancel, close, archive, or delete.
+- Never deletes the adopted branch, and refuses to adopt detached HEADs, bare repositories, the main checkout, default branches (`main`/`master`), or worktrees already owned by another run.
+
 **Runs at a glance.** Each run is one row that answers three questions: what it is, what it is doing or wants **Now** ("3 results wait for your review", "stuck: the reviewer rejected it twice", "an agent is writing …", "needs a plan before agents start") and what it **Shipped** ("2 pull requests merged: #38, #42", "nothing yet"). Runs are grouped Needs me, In flight, Ready and Not started, with the counts as a legend and one action at the edge: **Review 3**, **See why**, **Open** or **Plan**. A click selects a run and shows **Edit**, **Close** and **Plan** (`e`, `c`, `p`); a second click or Enter opens it. A fix run sits under the deep review it came from, and a finished run says when it finished, newest first. Closed runs fold under "N older finished runs": **Archive** (`a`) or **Delete** one, or **Archive all**; runs closed over a week ago archive themselves, and **Saved setups** opens in place with one row per setup (name, repository, agents, attempts): **Start** fills a new task in the run window with it, and **×** removes it.
 
 **A run opens in the panel.** Enter or a click shows its tasks under Needs me, Stuck and In flight, with the ones not started or done folded. A stuck task, selected, says **Why** in the reviewer's words. One whose writer is still its own offers **Try again**: one more try in the same worktree, with the findings you mark (all of them if you mark none) and a note. **Prepare a follow-up** starts a new task from the repository instead. Enter on a task shows the summary, each step with its check (who wrote it, the tests, who reviewed it, then you) and the decision, with one line on what accepting does. Esc goes back a level.

@@ -36,6 +36,24 @@ export const RUN_BRANCH = /^run\/[a-z0-9][a-z0-9-]{0,80}$/;
 export const isRunBranch = (branch) => RUN_BRANCH.test(branch ?? '') || isSafeRunBranch(branch ?? '');
 export const BASE_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
 const SHA = /^[0-9a-f]{40}$/, TASK_ID = /^[A-Za-z0-9-]{1,100}$/;
+const DEFAULT_BRANCHES = new Set(['main', 'master', 'head']);
+const RESERVED_BRANCH_PREFIXES = new Set(['refs', 'heads', 'tags', 'remotes', 'origin']);
+
+export function isSafeAdoptedBranch(branch, baseBranch = '') {
+  if (typeof branch !== 'string' || !BASE_BRANCH.test(branch)) return false;
+  if (branch.includes('..') || branch.includes('//') || branch.includes('@{') || branch.endsWith('/') || branch.endsWith('.')) return false;
+  const parts = branch.split('/');
+  if (parts.some((seg) => !seg || seg.startsWith('.') || seg.endsWith('.lock'))) return false;
+  if (DEFAULT_BRANCHES.has(branch.toLowerCase()) || RESERVED_BRANCH_PREFIXES.has(parts[0].toLowerCase())) return false;
+  if (baseBranch && branch === baseBranch) return false;
+  return true;
+}
+
+export function isTaskBranch(wt) {
+  if (!wt || typeof wt !== 'object') return false;
+  if (wt.adopted === true) return isSafeAdoptedBranch(wt.branch, wt.baseBranch);
+  return isRunBranch(wt.branch);
+}
 
 export const runSlug = (title) => {
   const words = String(title ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32).replace(/-+$/, '');
@@ -136,6 +154,115 @@ export async function prepareWorktree({ root, title, home, pr = null, repoConfig
     }
   }
   return { path: realDest, branch, base: top, baseCommit, baseBranch, copied, ...(pr ? { prHead: pr.headRef } : {}) };
+}
+
+function parseWorktreeList(stdout) {
+  const entries = [];
+  let cur = null;
+  for (const field of stdout.split('\0')) {
+    if (!field) {
+      if (cur) entries.push(cur);
+      cur = null;
+      continue;
+    }
+    if (field.startsWith('worktree ')) {
+      if (cur) entries.push(cur);
+      cur = { path: field.slice(9), branch: null, detached: false, bare: false, prunable: false };
+    } else if (cur && field.startsWith('branch refs/heads/')) {
+      cur.branch = field.slice(18);
+    } else if (cur && field === 'detached') {
+      cur.detached = true;
+    } else if (cur && field === 'bare') {
+      cur.bare = true;
+    } else if (cur && (field === 'prunable' || field.startsWith('prunable '))) {
+      cur.prunable = true;
+    }
+  }
+  if (cur) entries.push(cur);
+  return entries;
+}
+
+async function detectBaseBranch(base, entries) {
+  const remoteHead = await git(base, [...QUIET, 'symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])
+    .then((r) => r.stdout.trim().replace(/^origin\//, ''), () => '');
+  if (remoteHead && BASE_BRANCH.test(remoteHead)) return remoteHead;
+  for (const candidate of ['main', 'master']) {
+    const ok = await git(base, [...QUIET, 'rev-parse', '-q', '--verify', `refs/heads/${candidate}`]).then(() => true, () => false);
+    if (ok) return candidate;
+  }
+  const mainBranch = entries[0]?.branch ?? '';
+  return BASE_BRANCH.test(mainBranch) ? mainBranch : '';
+}
+
+// Adopts an existing linked worktree created outside Relevo. Never modifies the checkout or deletes it later.
+export async function adoptWorktree({ path: wtPath, base = null }) {
+  if (typeof wtPath !== 'string' || !path.isAbsolute(wtPath)) throw Error('Choose an existing worktree directory');
+  if (!fs.existsSync(wtPath) || !fs.statSync(wtPath).isDirectory()) throw Error('This worktree folder does not exist');
+  const realWt = fs.realpathSync(wtPath);
+  let isBare;
+  try {
+    isBare = (await git(realWt, [...QUIET, 'rev-parse', '--is-bare-repository'])).stdout.trim();
+  } catch {
+    throw Error('This folder is not a git worktree');
+  }
+  if (isBare === 'true') throw Error('Bare repositories cannot be adopted as a run');
+  let info;
+  try {
+    info = (await git(realWt, [...QUIET, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'])).stdout.split('\n');
+  } catch {
+    throw Error('This folder is not a git worktree');
+  }
+  const [topRaw, commonRaw] = info.map((s) => s.trim());
+  if (!topRaw || !commonRaw) throw Error('This folder is not a git worktree');
+  if (fs.realpathSync(topRaw) !== realWt) throw Error('Choose the worktree root folder');
+  const realCommon = fs.realpathSync(commonRaw);
+
+  let realBase;
+  if (base != null) {
+    if (typeof base !== 'string' || !path.isAbsolute(base) || !fs.existsSync(base) || !fs.statSync(base).isDirectory()) {
+      throw Error('The repository folder does not exist');
+    }
+    realBase = fs.realpathSync(base);
+    const baseCommon = await git(realBase, [...QUIET, 'rev-parse', '--path-format=absolute', '--git-common-dir'])
+      .then((r) => fs.realpathSync(r.stdout.trim()), () => null);
+    if (!baseCommon || baseCommon !== realCommon) throw Error('This worktree does not belong to the chosen repository');
+  } else if (path.basename(realCommon) === '.git') {
+    realBase = fs.realpathSync(path.dirname(realCommon));
+  } else {
+    realBase = realCommon;
+  }
+
+  const listedOut = (await git(realBase, [...QUIET, 'worktree', 'list', '--porcelain', '-z'])).stdout;
+  const entries = parseWorktreeList(listedOut);
+  const matchIndex = entries.findIndex((entry) => {
+    try { return fs.realpathSync(entry.path) === realWt; } catch { return false; }
+  });
+  if (matchIndex < 0) throw Error('This folder is not listed in git worktree list for its repository');
+  const entry = entries[matchIndex];
+  if (entry.bare || entries[0]?.bare) throw Error('Bare repositories cannot be adopted as a run');
+  if (matchIndex === 0 || realWt === realBase) throw Error('Choose a linked worktree rather than the main repository checkout');
+  if (entry.prunable) throw Error('This worktree is prunable and cannot be adopted');
+  if (entry.detached || !entry.branch) throw Error('Detached HEAD worktrees cannot be adopted; check out a branch first');
+
+  const baseBranch = await detectBaseBranch(realBase, entries);
+  if (entry.branch === baseBranch || DEFAULT_BRANCHES.has(entry.branch.toLowerCase())) {
+    throw Error(`Refusing to adopt the default branch (${entry.branch}); check out a feature branch first`);
+  }
+  if (!isSafeAdoptedBranch(entry.branch, baseBranch)) {
+    throw Error(`Branch "${entry.branch}" cannot be adopted as a run`);
+  }
+
+  const head = await git(realWt, [...QUIET, 'rev-parse', '--verify', 'HEAD']).then((r) => r.stdout.trim(), () => '');
+  if (!SHA.test(head)) throw Error('This worktree has no commits yet');
+  let baseCommit = '';
+  if (baseBranch) {
+    for (const ref of [`refs/heads/${baseBranch}`, `refs/remotes/origin/${baseBranch}`]) {
+      baseCommit = await git(realWt, [...QUIET, 'merge-base', ref, 'HEAD']).then((r) => r.stdout.trim(), () => '');
+      if (SHA.test(baseCommit)) break;
+    }
+  }
+  if (!SHA.test(baseCommit)) baseCommit = head;
+  return { path: realWt, branch: entry.branch, base: realBase, baseBranch, baseCommit, adopted: true };
 }
 
 // Runs a user-configured post-accept cleanup command in the base repo; never throws or undoes acceptance.
@@ -287,7 +414,7 @@ export async function removeSnapshotReview({ base, path: wtPath }) {
   return true;
 }
 
-const branchRef = (wt) => (isRunBranch(wt?.branch) ? `refs/heads/${wt.branch}` : null);
+const branchRef = (wt) => (isTaskBranch(wt) ? `refs/heads/${wt.branch}` : null);
 
 const countAhead = async (runGit, baseCommit, ref) => {
   if (!ref || !SHA.test(baseCommit ?? '')) return null;
@@ -300,9 +427,9 @@ const ahead = async (wt) => countAhead((args) => wtGit(wt, args), wt?.baseCommit
 
 async function assertOnRunBranch(wt) {
   const ref = branchRef(wt);
-  if (!ref) throw Error('Only a run branch can be used');
+  if (!ref) throw Error(wt?.adopted ? 'Only a safe non-default branch can be used' : 'Only a run branch can be used');
   const head = await wtGit(wt, ['symbolic-ref', '-q', 'HEAD']).then((r) => r.stdout.trim(), () => '');
-  if (head !== ref) throw Error(`The worktree is not on the run branch (${wt.branch})`);
+  if (head !== ref) throw Error(`The worktree is not on the ${wt?.adopted ? 'adopted' : 'run'} branch (${wt.branch})`);
   return ref;
 }
 
@@ -419,7 +546,7 @@ const commitTree = async (wt, tree, parent, messages, env) =>
 
 // Commits the reviewed tree itself: later edits stay uncommitted and no hook runs.
 export async function commitReviewedTree(wt, tree, title, body) {
-  if (!isRunBranch(wt.branch) || !SHA.test(tree ?? '')) throw Error('This run has no reviewed tree to commit');
+  if (!isTaskBranch(wt) || !SHA.test(tree ?? '')) throw Error('This run has no reviewed tree to commit');
   const ref = await assertOnRunBranch(wt);
   const head = (await wtGit(wt, ['rev-parse', ref])).stdout.trim();
   if ((await wtGit(wt, ['rev-parse', `${ref}^{tree}`])).stdout.trim() === tree) return null;
@@ -438,7 +565,7 @@ export async function commitWorktree(wt, title, body) {
 export async function openPullRequest(wt, title, body, run = execFile) {
   const status = await worktreeStatus(wt);
   if (!status.exists || status.dirty) throw Error('Commit the worktree before opening a PR');
-  if (!isRunBranch(wt.branch)) throw Error('Only a run branch can be proposed');
+  if (!isTaskBranch(wt)) throw Error(wt?.adopted ? 'Only a safe non-default branch can be proposed' : 'Only a run branch can be proposed');
   const ref = await assertOnRunBranch(wt);
   if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has no commits to propose');
   try { await wtGit(wt, ['remote', 'get-url', 'origin']); } catch { throw Error('This repository has no origin remote to push the run branch to'); }
@@ -452,7 +579,7 @@ export async function openPullRequest(wt, title, body, run = execFile) {
 export async function pushToPullRequest(wt) {
   const status = await worktreeStatus(wt);
   if (!status.exists || status.dirty) throw Error('Commit the worktree before pushing');
-  if (!isRunBranch(wt.branch)) throw Error('Only a run branch can be pushed');
+  if (!isTaskBranch(wt)) throw Error(wt?.adopted ? 'Only a safe non-default branch can be pushed' : 'Only a run branch can be pushed');
   const ref = await assertOnRunBranch(wt);
   if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has nothing to push');
   if (!BASE_BRANCH.test(wt.prHead ?? '') || wt.prHead.includes('..')) throw Error('This run fixes no pull request');
@@ -468,7 +595,9 @@ async function assertHeadKept(wt) {
 }
 
 // Uncommitted work is never removed; a branch with no commits of its own goes with its worktree.
+// Adopted worktrees created outside Relevo are never removed and their branches are never deleted.
 export async function removeRunWorktree(wt, { discard = false } = {}) {
+  if (wt?.adopted === true) return { removed: false, branchDeleted: false, adopted: true };
   const status = await worktreeStatus(wt);
   if (!status.exists) {
     let branchDeleted = false;

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, prepareSnapshotReview, prepareWorktree, pushToPullRequest, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotTree, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
+import { adoptWorktree, commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, prepareSnapshotReview, prepareWorktree, pushToPullRequest, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotTree, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
 
 function repo() {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-wt-'))), root = path.join(base, 'app'), home = path.join(base, 'home');
@@ -437,4 +437,184 @@ test('openPullRequest, pushToPullRequest, and commitReviewedTree refuse detached
   assert.equal(await openPullRequest(wtOpen, 'Open pr guard', 'Body', fakeGh), 'https://github.com/o/r/pull/99');
   assert.equal(ghCalled, 1);
   assert.equal(out(origin, 'rev-parse', `refs/heads/${wtOpen.branch}`), openCommit);
+});
+
+test('adoptWorktree adopts a linked worktree on a feature branch with uncommitted changes and never deletes it or its branch', async (t) => {
+  const { base, root } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const origin = path.join(base, 'origin.git');
+  out(base, 'init', '-q', '--bare', origin);
+  out(root, 'remote', 'add', 'origin', origin);
+  const defaultBranch = out(root, 'branch', '--show-current');
+  const mainHead = out(root, 'rev-parse', 'HEAD');
+
+  const wtPath = path.join(base, 'ext-feat');
+  out(root, 'worktree', 'add', '-q', '-b', 'feat/x', wtPath);
+  fs.writeFileSync(path.join(wtPath, 'existing.txt'), 'committed work\n');
+  out(wtPath, 'add', 'existing.txt');
+  out(wtPath, 'commit', '-qm', 'initial feature commit');
+  fs.writeFileSync(path.join(wtPath, 'wip.txt'), 'uncommitted work\n');
+
+  const adopted = await adoptWorktree({ path: wtPath });
+  assert.equal(adopted.adopted, true);
+  assert.equal(adopted.path, fs.realpathSync(wtPath));
+  assert.equal(adopted.base, root);
+  assert.equal(adopted.branch, 'feat/x');
+  assert.equal(adopted.baseBranch, defaultBranch);
+  assert.equal(adopted.baseCommit, mainHead);
+  assert.equal(fs.readFileSync(path.join(wtPath, 'wip.txt'), 'utf8'), 'uncommitted work\n');
+  assert.equal((await worktreeStatus(adopted)).dirty, true);
+
+  // Committing reviewed tree lands directly on feat/x, leaving later uncommitted edits untouched.
+  const reviewedTree = await snapshotTree(adopted.path);
+  fs.writeFileSync(path.join(wtPath, 'after-review.txt'), 'later\n');
+  const sha = await commitReviewedTree(adopted, reviewedTree, 'feat: finish x', 'Reviewed changes');
+  assert.match(sha, /^[0-9a-f]{40}$/);
+  assert.equal(out(wtPath, 'rev-parse', 'refs/heads/feat/x'), sha);
+  assert.equal(out(wtPath, 'show', '--name-only', '--format=', 'HEAD'), 'wip.txt');
+  assert.equal(out(wtPath, 'status', '--porcelain'), '?? after-review.txt');
+
+  // Opening a draft PR works on the adopted branch once clean and never deletes the worktree or branch.
+  fs.rmSync(path.join(wtPath, 'after-review.txt'));
+  const calls = [];
+  const prUrl = await openPullRequest(adopted, 'feat: finish x', 'Body', async (cmd, args) => {
+    calls.push([cmd, ...args]);
+    return { stdout: 'https://github.com/o/r/pull/42\n' };
+  });
+  assert.equal(prUrl, 'https://github.com/o/r/pull/42');
+  assert.deepEqual(calls[0].slice(0, 6), ['gh', 'pr', 'create', '--draft', '--head', 'feat/x']);
+  assert.equal(out(origin, 'rev-parse', 'refs/heads/feat/x'), sha);
+
+  // Safety invariant: removeRunWorktree NEVER deletes an adopted worktree or its branch (even with discard: true).
+  assert.deepEqual(await removeRunWorktree(adopted), { removed: false, branchDeleted: false, adopted: true });
+  assert.deepEqual(await removeRunWorktree(adopted, { discard: true }), { removed: false, branchDeleted: false, adopted: true });
+  assert.equal(fs.existsSync(adopted.path), true);
+  assert.equal(out(root, 'rev-parse', 'refs/heads/feat/x'), sha);
+
+  // Strict non-adopted safety preserved: without adopted: true, branches outside isRunBranch (e.g. no prefix or uppercase) are still rejected.
+  const nonRunBranch = path.join(base, 'ext-flat');
+  out(root, 'worktree', 'add', '-q', '-b', 'Feature-Flat', nonRunBranch);
+  const adoptedFlat = await adoptWorktree({ path: nonRunBranch });
+  assert.equal(adoptedFlat.adopted, true);
+  assert.equal(adoptedFlat.branch, 'Feature-Flat');
+  const nonAdopted = { ...adoptedFlat, adopted: false };
+  await assert.rejects(commitReviewedTree(nonAdopted, reviewedTree, 'Nope', ''), /no reviewed tree to commit/);
+  await assert.rejects(openPullRequest(nonAdopted, 'Nope', '', async () => ({ stdout: '' })), /Only a run branch can be proposed/);
+  await assert.rejects(removeRunWorktree(nonAdopted), /not a run worktree/);
+});
+
+test('adoptWorktree rejects detached HEAD, default branch, main checkout, bare repos and unregistered paths', async (t) => {
+  const { base, root } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+  // Main checkout itself is rejected.
+  await assert.rejects(adoptWorktree({ path: root }), /linked worktree|main repository/);
+
+  // Detached linked worktree is rejected.
+  const detached = path.join(base, 'wt-detached');
+  out(root, 'worktree', 'add', '-q', '--detach', detached, 'HEAD');
+  await assert.rejects(adoptWorktree({ path: detached }), /Detached HEAD/);
+
+  // Linked worktree on the default branch (main/master) is rejected.
+  const defaultBranch = out(root, 'branch', '--show-current');
+  out(root, 'checkout', '-q', '-b', 'temp-on-root');
+  const mainWt = path.join(base, 'wt-default');
+  out(root, 'worktree', 'add', '-q', mainWt, defaultBranch);
+  await assert.rejects(adoptWorktree({ path: mainWt }), /default branch/);
+
+  // Non-git folder / path not in git worktree list is rejected.
+  const plainDir = path.join(base, 'not-a-repo');
+  fs.mkdirSync(plainDir);
+  await assert.rejects(adoptWorktree({ path: plainDir }), /not a git worktree/);
+
+  // Unrelated repository passed as base is rejected.
+  const otherRepo = path.join(base, 'other-repo');
+  fs.mkdirSync(otherRepo);
+  out(otherRepo, 'init', '-q');
+  const validWt = path.join(base, 'wt-valid');
+  out(root, 'worktree', 'add', '-q', '-b', 'feat/ok', validWt);
+  await assert.rejects(adoptWorktree({ path: validWt, base: otherRepo }), /does not belong/);
+
+  // Bare repository is rejected.
+  const bareRepo = path.join(base, 'bare.git');
+  out(base, 'init', '-q', '--bare', bareRepo);
+  await assert.rejects(adoptWorktree({ path: bareRepo }), /Bare repositories/);
+});
+
+test('coordinator adopt-worktree enforces ownership, preserves adopted flag, and never deletes adopted worktrees on remove or archive', async (t) => {
+  const { createRuntime } = await import('../runtime/coordinator.mjs');
+  const { main: cliMain } = await import('../runtime/cli.mjs');
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+  fs.writeFileSync(path.join(home, 'relevo-goals.json'), JSON.stringify({
+    version: 1,
+    goals: [{ id: 'g1', title: 'Adopt test', state: 'active', version: 1, sources: [], criteria: 'Finish feat/y', steps: [], decisions: [], evidence: [] }],
+  }));
+
+  const wtPath = path.join(base, 'ext-y');
+  out(root, 'worktree', 'add', '-q', '-b', 'feat/y', wtPath);
+  fs.writeFileSync(path.join(wtPath, 'y.txt'), 'wip\n');
+
+  const fakeHc = async (argv) => {
+    if (argv[0] === 'hc' && argv[1] === 'get') {
+      return { code: 0, stdout: JSON.stringify({ state: 'live', status: 'idle', cwd: fs.realpathSync(wtPath), turn: 1 }), stderr: '' };
+    }
+    return { code: 0, stdout: '{}', stderr: '' };
+  };
+  const runtime = createRuntime({ home, runCommand: fakeHc });
+
+  // adopt-worktree returns adopted metadata and is passive in cli.mjs.
+  const adoptedRes = await runtime.command({ action: 'adopt-worktree', path: wtPath, base: root });
+  assert.equal(adoptedRes.result.adopted, true);
+  assert.equal(adoptedRes.result.branch, 'feat/y');
+
+  let engineStarted = 0;
+  const cliRes = await cliMain(['--home', home, 'command', JSON.stringify({ action: 'adopt-worktree', path: wtPath })], {
+    runtimeFactory: () => runtime,
+    ensureEngine: async () => { engineStarted++; },
+  });
+  assert.equal(cliRes.code, 0);
+  assert.equal(engineStarted, 0, 'adopt-worktree is passive');
+
+  // Non-adopted task with a branch outside isRunBranch (e.g. flat feature branch) is still rejected by validation.
+  const baseTask = {
+    goalId: 'g1', title: 'Finish y', criteria: 'Complete feature y', root: wtPath,
+    executor: { address: 'w1', label: 'Writer' }, reviewer: { address: 'r1', label: 'Reviewer' },
+  };
+  await assert.rejects(runtime.command({
+    action: 'create',
+    task: { ...baseTask, worktree: { branch: 'feature-flat', base: root, baseCommit: adoptedRes.result.baseCommit, baseBranch: adoptedRes.result.baseBranch } },
+  }), /run\/ branch/);
+
+  // Adopted task creation succeeds and persists adopted: true.
+  const created = await runtime.command({
+    action: 'create',
+    task: { ...baseTask, worktree: { branch: 'feat/y', base: root, baseCommit: adoptedRes.result.baseCommit, baseBranch: adoptedRes.result.baseBranch, adopted: true } },
+  });
+  const taskId = created.result.taskId;
+  const storedTask = runtime.read().tasks.find((item) => item.id === taskId);
+  assert.equal(storedTask.worktree.adopted, true);
+  assert.equal(storedTask.worktree.branch, 'feat/y');
+
+  // Adopting the same worktree while an active task owns it is rejected.
+  await assert.rejects(runtime.command({ action: 'adopt-worktree', path: wtPath }), /already belongs to “Finish y”/);
+  await assert.rejects(runtime.command({
+    action: 'create',
+    task: { ...baseTask, title: 'Second task', worktree: { branch: 'feat/y', base: root, baseCommit: adoptedRes.result.baseCommit, baseBranch: adoptedRes.result.baseBranch, adopted: true } },
+  }), /already belongs to “Finish y”/);
+
+  // Cancel -> worktree-remove -> archive: worktree and feat/y branch remain completely untouched!
+  await runtime.command({ action: 'cancel', taskId });
+  const rmRes = await runtime.command({ action: 'worktree-remove', taskId });
+  assert.deepEqual(rmRes.result, { removed: false, branchDeleted: false, adopted: true });
+  assert.equal(runtime.read().tasks.find((item) => item.id === taskId).worktree.removed, undefined);
+  assert.equal(fs.existsSync(wtPath), true);
+  assert.equal(out(root, 'rev-parse', '--verify', 'refs/heads/feat/y').length, 40);
+
+  // Archiving a finished adopted task succeeds without touching disk or branch.
+  const archRes = await runtime.command({ action: 'archive', olderThanDays: 0, goalId: 'g1' });
+  assert.equal(archRes.result.archived, 1);
+  assert.equal(fs.existsSync(wtPath), true);
+  assert.equal(out(root, 'rev-parse', '--verify', 'refs/heads/feat/y').length, 40);
 });

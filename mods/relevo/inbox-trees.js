@@ -4,7 +4,9 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { exec, notify, run, settings } from "herdr";
 import { scanWorktrees, removeWorktree, removalCheck, treeState, treeSize, forgetWorktree } from "./worktrees.js";
-import { actionsOf, bulkPlan, groupOf, justUsed, laneOf, loseOf, plural, reasonOf, sizeOf, totalKb, whyOf } from "./lib/trees.js";
+import { actionsOf, bulkPlan, canAdoptWorktree, groupOf, justUsed, laneOf, loseOf, plural, reasonOf, sizeOf, totalKb, whyOf } from "./lib/trees.js";
+import { openGoal } from "./goals-editor.js";
+import { workflowCommand } from "./inbox-goals.js";
 import { backupsRoot, backupsSize, deleteCheck, deleteWorktree, headOf, logRemoval, pushBackup, pushPlan, savedState, saveCommits, savePatch } from "./worktree-actions.js";
 import { button, checkbox, foldRow, joined, keycap, legHeader, row, spinner, LANE } from "./ui.js";
 
@@ -18,6 +20,7 @@ const TIPS = {
   patch: "Saves uncommitted changes outside the repo",
   commits: "Saves commits not on GitHub outside the repo",
   push: "Pushes its commits to a backup branch",
+  adopt: "Starts a Relevo run in this worktree without moving or deleting it or its branch",
 };
 
 export class TreeViews {
@@ -107,6 +110,25 @@ export class TreeViews {
     if (w.gone) return;
     if (w.space) run("space.select", { id: w.space });
     else run("space.new", { folder: w.path, machine: "" });
+  }
+
+  adoptTree(w, cx) {
+    this.treeBusy ??= new Set();
+    if (this.pathBusy(w.path)) return;
+    this.treeBusy.add(w.path);
+    delete this.wtError[w.path];
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await workflowCommand({ action: "adopt-worktree", path: w.path, base: w.main });
+        openGoal(null, null, "decision", { adoptWorktree: res.result });
+      } catch (e) {
+        this.wtError[w.path] = String(e?.message ?? e);
+      } finally {
+        this.treeBusy.delete(w.path);
+        cx.notify();
+      }
+    });
   }
 
   pathBusy(path) {
@@ -427,7 +449,9 @@ export class TreeViews {
   rowMoves(w, now) {
     const acts = w.group === "work" ? w.actions ?? [] : [], saved = (r) => ({ title: "Saved", body: r.file });
     const forever = acts.includes("delete"), offers = !forever && this.offersRemove(w, now);
+    const adopt = canAdoptWorktree(w, this.workflowTasks ?? []) ? (cx) => this.adoptTree(w, cx) : null;
     return {
+      adopt,
       patch: acts.includes("patch") ? (cx) => this.treeAction(w, cx, () => savePatch(w), saved) : null,
       commits: acts.includes("commits") ? (cx) => this.treeAction(w, cx, () => saveCommits(w), saved) : null,
       push: acts.includes("push") ? (cx) => this.askPush(w, cx) : null,
@@ -474,6 +498,7 @@ export class TreeViews {
     }
     const act = (name, label, onClick, kind = "outline") => onClick && button(t, id(name), label, onClick, { size: "sm", tip: TIPS[name] ?? w.path, kind, disabled: busy });
     return line([
+      act("adopt", "Adopt as run", moves.adopt, "solid"),
       act("patch", [keycap(t, "s"), "Save patch"], moves.patch),
       act("commits", moves.patch ? "Save commits" : [keycap(t, "s"), "Save commits"], moves.commits),
       act("push", "Push backup", moves.push),

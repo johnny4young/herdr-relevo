@@ -243,7 +243,7 @@ export class PrViews {
     setShared(RUN_START, null);
     this.runStarting = true;
     cx.spawn(async (cx) => {
-      try { await launchRun(ask.fields, ask.pr, cx); }
+      try { await launchRun(ask.fields, ask.pr, cx, ask.adoptedWorktree ?? null); }
       catch (error) { notify({ title: "The run did not start", body: String(error?.message ?? error), level: "error" }); }
       this.runStarting = false; this.loadGoals?.(cx); cx.notify();
     });

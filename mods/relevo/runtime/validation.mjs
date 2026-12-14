@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { taskById, uid } from './store.mjs';
-import { isRunBranch, BASE_BRANCH } from './worktree.mjs';
+import { isRunBranch, isTaskBranch, BASE_BRANCH } from './worktree.mjs';
 import { MAX_TASKS } from './archive.mjs';
 import { TEXT_MAX, DEFAULT_MAX_MINUTES } from '../lib/run-report.js';
 
@@ -39,6 +39,22 @@ export const checkoutBusy = (doc, task, actor) => Boolean(slotWait(doc, task, ac
 export const attemptDue = (attempt, maxMinutes) => Date.parse(attempt.at) + (attempt.pausedMs ?? 0) + maxMinutes * 60000;
 export const roomFor = (doc, count) => { if (doc.tasks.length + count > MAX_TASKS) throw Error(`The queue holds ${MAX_TASKS} tasks; archive finished ones before adding more`); };
 
+const sameRealPath = (a, b) => {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  try { return fs.realpathSync(a) === b; } catch { return false; }
+};
+
+export function worktreeOwner(doc, realWt) {
+  return (doc?.tasks ?? []).find((task) => {
+    if (task.worktree?.removed) return false;
+    const active = !terminalStates.has(task.state);
+    const ownedRunTree = Boolean(task.worktree && !task.worktree.adopted);
+    if (!active && !ownedRunTree) return false;
+    return sameRealPath(task.worktree?.path, realWt) || sameRealPath(task.root, realWt);
+  }) ?? null;
+}
+
 export function validateTask(input, doc, { home, clock, allowedNewDependencies = [] }) {
   if (!input || !text(input.goalId, 100) || !text(input.title, 240) || !text(input.criteria, TEXT_MAX) || !path.isAbsolute(input.root ?? '')) throw Error('Choose a goal, title, repository and expected outcome');
   const goals = JSON.parse(fs.readFileSync(path.join(home, 'relevo-goals.json'), 'utf8'));
@@ -70,7 +86,17 @@ export function validateTask(input, doc, { home, clock, allowedNewDependencies =
   if (!Array.isArray(dependencies) || new Set(dependencies).size !== dependencies.length || dependencies.some((id) =>
     !doc.tasks.some((t) => t.id === id && t.goalId === input.goalId) && !allowedNewDependencies.includes(id))) throw Error('Dependencies must be existing tasks in this goal');
   const maxRounds = input.maxRounds ?? 2, maxMinutes = input.maxMinutes ?? DEFAULT_MAX_MINUTES;
-  if (input.worktree && (!isRunBranch(input.worktree.branch) || !path.isAbsolute(input.worktree.base ?? ''))) throw Error('A worktree run needs its run/ branch and repository');
+  if (input.worktree) {
+    const adopted = input.worktree.adopted === true;
+    const okBranch = adopted ? isTaskBranch({ ...input.worktree, adopted: true }) : isRunBranch(input.worktree.branch);
+    if (!okBranch || !path.isAbsolute(input.worktree.base ?? '')) {
+      throw Error(adopted ? 'An adopted worktree run needs a safe non-default branch and repository' : 'A worktree run needs its run/ branch and repository');
+    }
+    if (adopted) {
+      const owner = worktreeOwner(doc, fs.realpathSync(input.root));
+      if (owner) throw Error(`This worktree already belongs to “${owner.title}”`);
+    }
+  }
   if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > 5 || !Number.isInteger(maxMinutes) || maxMinutes < 1 || maxMinutes > 120) throw Error('Use 1–5 attempts and a 1–120 minute limit');
   return { id: uid(), goalId: input.goalId, title: input.title.trim(), criteria: input.criteria.trim(), root: fs.realpathSync(input.root),
     executor: prReview ? null : { address: input.executor.address, label: input.executor.label || input.executor.address },
@@ -81,6 +107,7 @@ export function validateTask(input, doc, { home, clock, allowedNewDependencies =
     ...(prReview ? { reviewBase: input.reviewBase, pr: { url: input.pr.url, number: input.pr.number, headRef: input.pr.headRef, clone: input.pr.clone, ...(/^[0-9a-f]{40}$/.test(input.pr.head ?? '') ? { head: input.pr.head } : {}) },
       ...(input.prChecks ? { prChecks: input.prChecks } : {}), ...(input.checksFrom ? { checksFrom: input.checksFrom } : {}) } : {}),
     ...(input.worktree ? { worktree: { path: fs.realpathSync(input.root), branch: String(input.worktree.branch ?? ''), base: fs.realpathSync(input.worktree.base),
+      ...(input.worktree.adopted === true ? { adopted: true } : {}),
       ...(/^[0-9a-f]{40}$/.test(input.worktree.baseCommit ?? '') ? { baseCommit: input.worktree.baseCommit } : {}),
       ...(BASE_BRANCH.test(input.worktree.baseBranch ?? '') ? { baseBranch: input.worktree.baseBranch } : {}),
       ...(BASE_BRANCH.test(input.worktree.prHead ?? '') && !input.worktree.prHead.includes('..') ? { prHead: input.worktree.prHead } : {}),

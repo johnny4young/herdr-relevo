@@ -60,8 +60,8 @@ export class GoalEditor {
     this.kind = "screenshot";
     this.steps = [];
     this.busy = false;
-    const { goalId, source } = props() ?? {};
-    this.loadContext = { goalId, sourceKey: source?.key, mode: props()?.mode };
+    const { goalId, source, adoptWorktree } = props() ?? {};
+    this.loadContext = { goalId, sourceKey: source?.key, mode: props()?.mode, adoptWorktree: adoptWorktree ?? null };
     this.load(cx);
   }
 
@@ -86,21 +86,26 @@ export class GoalEditor {
         this.reviewNotesOpen = Boolean(this.goal.decision?.trim() || this.goal.recommendation?.trim());
         this.workflowTasks = await workflowTasks().catch(() => []);
         if (this.loadContext.mode === "run") {
-          const cwd = focusedCwd();
-          if (cwd) {
-            const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd }).catch(() => null);
-            const root = top?.code === 0 ? top.stdout.trim() : null;
-            if (root) {
-              const quotas = await loadClaudeQuotas().catch(() => ({}));
-              const picked = runAccountsFor(root, quotas);
-              this.runDefaults = {
-                root,
-                repo: root.split("/").pop(),
-                writer: accountOf(picked.executor)?.label ?? picked.executor,
-                reviewer: accountOf(picked.reviewer)?.label ?? picked.reviewer,
-                quotaWarnings: runQuotaAdvice(picked, quotas),
-              };
+          const adopted = this.loadContext.adoptWorktree;
+          let root = adopted?.base ?? null;
+          if (!root) {
+            const cwd = focusedCwd();
+            if (cwd) {
+              const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd }).catch(() => null);
+              root = top?.code === 0 ? top.stdout.trim() : null;
             }
+          }
+          if (root) {
+            const quotas = await loadClaudeQuotas().catch(() => ({}));
+            const picked = runAccountsFor(root, quotas);
+            this.runDefaults = {
+              root,
+              repo: root.split("/").pop(),
+              writer: accountOf(picked.executor)?.label ?? picked.executor,
+              reviewer: accountOf(picked.reviewer)?.label ?? picked.reviewer,
+              quotaWarnings: runQuotaAdvice(picked, quotas),
+              ...(adopted ? { adopted } : {}),
+            };
           }
         }
         const linked = linkedDecision(this.goal, this.workflowTasks);
@@ -329,12 +334,13 @@ export class GoalEditor {
         if (!this.closed) {
           closeOverlay(overlay);
           if (quickStart) {
-            setShared(RUN_START, { fields: { goalId: goal.id, title: goal.title, root: this.runDefaults.root, criteria: goal.criteria }, pr: null, at: Date.now() });
+            setShared(RUN_START, { fields: { goalId: goal.id, title: goal.title, root: this.runDefaults.root, criteria: goal.criteria }, pr: null,
+              ...(this.runDefaults.adopted ? { adoptedWorktree: this.runDefaults.adopted } : {}), at: Date.now() });
             setShared(GOAL_MODE, true); setShared(GOAL_SCOPE, null);
             showPanel("inbox");
             run("relevo.run-start");
           } else if (isNewRun) {
-            openWorkflow(goal.id);
+            openWorkflow(goal.id, null, this.runDefaults?.adopted ? { adoptWorktree: this.runDefaults.adopted } : {});
           }
         }
       } catch (e) { if (!this.closed) this.error = `Not saved: ${e.message ?? e}`; }
@@ -407,7 +413,7 @@ export class GoalEditor {
             .child(field("criteria", this.fields.criteria, "Prompt"))
             .when(Boolean(this.runDefaults), (el) => el.child(h_flex().id("new-run-defaults").px(8).py(5).gap(6).items_center().rounded(6).bg(t.raised)
               .text_size(11).text_color(t.muted)
-              .child(div().flex_1().min_w(0).truncate().child(`${this.runDefaults.repo} · own worktree · ${this.runDefaults.writer} → ${this.runDefaults.reviewer}`))))
+              .child(div().flex_1().min_w(0).truncate().child(`${this.runDefaults.repo} · ${this.runDefaults.adopted ? `${this.runDefaults.adopted.branch} (adopted)` : "own worktree"} · ${this.runDefaults.writer} → ${this.runDefaults.reviewer}`))))
             .when(Boolean(this.runDefaults?.quotaWarnings?.length), (el) => el.child(div().id("new-run-quota-warn").px(8).py(4).rounded(6).bg(t.raised)
               .text_size(11).text_color(t.ansi3).child(`Quota tight: ${this.runDefaults.quotaWarnings.join(" · ")}`)))
             .child(h_flex().gap(6).flex_wrap()

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { run } from './process.mjs';
 import { fingerprint, runChecks, attachArtifact, verifyArtifact, removeArtifact } from './evidence.mjs';
 import { readState, transaction, taskById, event, uid, stateDir, privateDir } from './store.mjs';
-import { QUIET, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, worktreeStatus, commitWorktree, commitReviewedTree, snapshotTree, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
+import { QUIET, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, adoptWorktree, worktreeStatus, commitWorktree, commitReviewedTree, snapshotTree, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
 import { archivable, stageArchive, publishArchive, MAX_TASKS } from './archive.mjs';
 import { safeGuardDir } from './guard.mjs';
 import { holdReason, memoryGuardStep } from '../lib/machine-health.js';
@@ -21,7 +21,7 @@ import { draftBody } from '../lib/workflow-navigation.js';
 import { LEVELS, TEXT_MAX, DEFAULT_MAX_MINUTES, CONVENTIONAL, cleanReport, commitMessage, reviewStatus, feedbackOf, cleanProgress } from '../lib/run-report.js';
 import {
   terminalStates, text, recipient, tokenHash, statusOf, holdsCheckout, agentName, slotWait, checkoutBusy, attemptDue,
-  actorRoot, roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
+  actorRoot, roomFor, worktreeOwner, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
 } from './validation.mjs';
 
 export { slotWait, checkoutBusy, attemptDue };
@@ -194,6 +194,13 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const guardBin = safeGuardDir(home);
       const repoConfig = await resolveRepoConfig(payload.root);
       return { result: { ...(await prepareWorktree({ root: payload.root, title: payload.title, pr: payload.pr ?? null, repoConfig })), ...(guardBin ? { guardBin } : {}) } };
+    }
+    if (action === 'adopt-worktree') {
+      const adopted = await adoptWorktree({ path: payload.path, base: payload.base ?? null });
+      const owner = worktreeOwner(readState(home), adopted.path);
+      if (owner) throw Error(`This worktree already belongs to “${owner.title}”`);
+      const guardBin = safeGuardDir(home);
+      return { result: { ...adopted, ...(guardBin ? { guardBin } : {}) } };
     }
     if (action === 'ensure-guard') return { result: { guardBin: safeGuardDir(home) } };
     if (action === 'machine-health') return { result: await readHealth(true) };
@@ -506,6 +513,10 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (action === 'worktree-pr') {
         const url = await openPullRequest(before.worktree, before.title, before.criteria.slice(0, 4000));
         return update((doc) => { const task = taskById(doc, before.id); task.worktree.pr = url.slice(0, 500); log(doc, task, 'Draft PR opened', url, 'Human'); });
+      }
+      if (before.worktree.adopted) {
+        const kept = await removeRunWorktree(before.worktree, { discard });
+        return { doc: readState(home), result: kept };
       }
       const removed = await removeRunWorktree(before.worktree, { discard });
       await dropAttemptRefs(before.worktree.base, before.id).catch(() => {});

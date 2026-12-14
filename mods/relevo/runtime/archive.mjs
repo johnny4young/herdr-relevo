@@ -22,7 +22,7 @@ export function archivable(doc, { days, now, goals, goalId }) {
   const candidates = new Set(doc.tasks.filter((task) => ['accepted', 'cancelled'].includes(task.state) &&
     (!goalId || task.goalId === goalId) && goals && !heldByGoal(task, goalOf.get(task.goalId)) &&
     now - lastActivity(task, eventsOf.get(task.id) ?? []) >= days * DAY &&
-    !(task.worktree && !task.worktree.removed && fs.existsSync(task.worktree.path))).map((task) => task.id));
+    !(task.worktree && !task.worktree.removed && !task.worktree.adopted && fs.existsSync(task.worktree.path))).map((task) => task.id));
   for (let changed = true; changed;) {
     changed = false;
     for (const task of doc.tasks) {

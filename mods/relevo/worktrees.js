@@ -74,8 +74,12 @@ export async function scanWorktrees(force = false) {
   for (const w of list) w.gone = w.missing ? "folder is gone" : w.path.startsWith(`${home()}/.Trash/`) ? "in the Trash" : null;
   const spaceList = spaces();
   const open = new Set([...spaceList.map((s) => s.folder), ...panes().map((p) => p.cwd)].filter(Boolean));
-  const merged = {};
-  for (const main of new Set(list.map((w) => w.main))) merged[main] = await mergedBranches(main, force);
+  const merged = {}, bases = {};
+  for (const main of new Set(list.map((w) => w.main))) {
+    merged[main] = await mergedBranches(main, force);
+    const b = await baseBranch(main);
+    if (b) bases[main] = b.replace(/^origin\//, "");
+  }
   const touched = new Map((await exec("sh", ["-c", TOUCHED, "sh", ...list.filter((w) => !w.gone).map((w) => w.path)])).stdout
     .split("\n").filter(Boolean).map((l) => l.split("\t")));
   for (const w of list) {
@@ -85,6 +89,7 @@ export async function scanWorktrees(force = false) {
     w.space = spaceList.find((s) => !s.machine && s.folder === w.path)?.id ?? null;
     w.open = [...open].some((p) => p === w.path || p.startsWith(`${w.path}/`));
     w.merged = Boolean(w.branch && merged[w.main].has(w.branch));
+    if (bases[w.main]) w.baseBranch = bases[w.main];
     if (w.merged) w.pr = merged[w.main].get(w.branch);
     if (w.merged && !w.gone) {
       try {

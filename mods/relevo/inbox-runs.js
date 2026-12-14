@@ -250,7 +250,7 @@ export class RunViews {
           : !kept ? "Acceptance saved."
           : task.worktree.prHead ? `Accepted and committed. Push to ${task.worktree.prHead} adds it to the pull request.`
           : response.result?.pr ? `Accepted, and the draft pull request is open: ${response.result.pr}`
-          : response.result?.prError ? `Accepted and committed; the draft pull request didn't open: ${response.result.prError}` : "Accepted and committed to its run branch.";
+          : response.result?.prError ? `Accepted and committed; the draft pull request didn't open: ${response.result.prError}` : task.worktree.adopted ? "Accepted and committed to its branch." : "Accepted and committed to its run branch.";
         // A pull request fix leaves once its push lands; a draft PR run once its PR is open.
         const done = !kept || (outcome === "accept" && Boolean(response.result?.pr));
         if (this.runTask === task.id && !(done && this.backToRuns(task.goalId)) && !kept) {

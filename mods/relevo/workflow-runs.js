@@ -110,14 +110,14 @@ export class WorkflowRuns extends WorkflowDraftView {
     this.busy = true; cx.notify();
   }
 
-  // Gives up a start: its worktree has no work yet, so it goes with its run branch.
+  // Gives up a start: a newly created worktree has no work yet so it goes with its run branch; an adopted one stays untouched.
   cancelLaunch(cx) {
     const l = this.launch;
     if (!l) return;
     this.launch = null; this.launchNotice = null; this.busy = false; this.error = null; this.shareLaunch(null);
     const opened = new Set(Object.values(l.tabs ?? {}));
     for (const tab of spaces().flatMap((space) => space.tabs ?? []).filter((tab) => opened.has(tab.name))) run("tab.close", { id: tab.id, confirmed: true });
-    if (l.worktree) cx.spawn(async () => {
+    if (l.worktree && !l.worktree.adopted) cx.spawn(async () => {
       await exec("git", ["-C", l.worktree.base, "worktree", "remove", l.worktree.path], { timeout: REMOVE_TIMEOUT }).catch(() => null);
       await exec("git", ["-C", l.worktree.base, "branch", "-D", l.worktree.branch]).catch(() => null);
     });
@@ -140,7 +140,7 @@ export class WorkflowRuns extends WorkflowDraftView {
         .when(stalled, (bar) => bar.child(button(t, "workflow-launch-wait", "Keep waiting", (cx) => this.keepWaiting(cx))))
         .when(failed, (bar) => bar.child(button(t, "workflow-launch-again", "Start again", (cx) => this.create(cx, { start: true }), { kind: "solid", tip: "Asks the coordinator again with the same writer" })))
         .child(div().flex_1())
-        .child(button(t, "workflow-launch-cancel", "Cancel start", (cx) => this.cancelLaunch(cx), { kind: "ghost", tip: "Removes the new worktree and its branch; nothing was written there" })));
+        .child(button(t, "workflow-launch-cancel", "Cancel start", (cx) => this.cancelLaunch(cx), { kind: "ghost", tip: l.worktree?.adopted ? "Closes the tab; leaves the adopted worktree and branch untouched" : "Removes the new worktree and its branch; nothing was written there" })));
   }
 
   // A worktree run: create the checkout, open its writer beside the repo's tabs, then start once it is ready.
@@ -150,10 +150,13 @@ export class WorkflowRuns extends WorkflowDraftView {
     this.busy = true; this.error = null; this.launch = { stage: "preparing", fields, accounts, at: Date.now() }; cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const pr = this.prTarget?.root === fields.root ? this.prTarget : null;
-        const result = await runtimeCommand({ action: "prepare-worktree", root: fields.root, title: fields.title, ...(pr ? { pr: { headRef: pr.headRef } } : {}) }, { timeout: 210000 });
+        const adopted = this.adoptedTarget?.base === fields.root ? this.adoptedTarget : null;
+        const pr = !adopted && this.prTarget?.root === fields.root ? this.prTarget : null;
+        const result = adopted
+          ? await runtimeCommand({ action: "adopt-worktree", path: adopted.path, base: adopted.base })
+          : await runtimeCommand({ action: "prepare-worktree", root: fields.root, title: fields.title, ...(pr ? { pr: { headRef: pr.headRef } } : {}) }, { timeout: 210000 });
         const response = JSON.parse(result.stdout || "{}");
-        if (response.error || result.code !== 0) throw Error(response.error || result.stderr || "Could not create the worktree");
+        if (response.error || result.code !== 0) throw Error(response.error || result.stderr || (adopted ? "Could not adopt the worktree" : "Could not create the worktree"));
         this.launch = { ...this.launch, stage: "waiting", worktree: response.result, prUrl: pr?.url ?? null, tabs: { executor: runTab("executor", response.result.branch) } };
         openInFolder({ name: fields.root.split("/").pop(), folder: response.result.path, tab: this.launch.tabs.executor, argv: launchArgv(accounts.executor, null, runAgentArgs(accounts.executor, "executor", appHome()), { guardBin: response.result.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }) });
         this.launch.openedAt = Date.now();
@@ -225,20 +228,20 @@ export class WorkflowRuns extends WorkflowDraftView {
     const canPush = !cancelled && !gone && info && !info.dirty && info.ahead !== 0 && Boolean(wt.prHead) && !wt.pushed;
     const discarding = this.confirmDiscard === task.id;
     return v_flex().id("workflow-worktree").w_full().min_w(0).gap(6).p(10).rounded(8).bg(t.raised)
-      .child(div().text_size(11).text_color(t.muted).truncate().child(`${wt.branch} · ${state}`))
+      .child(div().text_size(11).text_color(t.muted).truncate().child(`${wt.branch}${wt.adopted ? " · adopted" : ""} · ${state}`))
       .child(h_flex().gap(6).flex_wrap()
         .when(Boolean(read?.failed), (el) => el.child(button(t, "workflow-worktree-reread", "Read again", (cx) => { delete this.worktreeInfo[task.id]; cx.notify(); })))
         .when(Boolean(wt.pr), (el) => el.child(button(t, "workflow-worktree-open-pr", "Open PR", () => openUrl(wt.pr), { kind: "solid", tip: wt.pr })))
         .when(canPush, (el) => el.child(button(t, "workflow-worktree-push", `Push to ${wt.prHead}`, (cx) => this.worktreeAction(task, "worktree-push", cx),
           { kind: "solid", disabled: this.busy, tip: `Adds the accepted commit to the pull request's branch on GitHub; never forced, so a branch that moved refuses it` })))
-        .when(canPropose, (el) => el.child(button(t, "workflow-worktree-pr", "Open draft PR", (cx) => this.worktreeAction(task, "worktree-pr", cx), { kind: "solid", disabled: this.busy, tip: "Pushes the run branch and opens a draft PR" })))
+        .when(canPropose, (el) => el.child(button(t, "workflow-worktree-pr", "Open draft PR", (cx) => this.worktreeAction(task, "worktree-pr", cx), { kind: "solid", disabled: this.busy, tip: wt.adopted ? "Pushes the branch and opens a draft PR" : "Pushes the run branch and opens a draft PR" })))
         .when(canCommit, (el) => el.child(button(t, "workflow-worktree-commit", "Commit accepted changes", (cx) => this.worktreeAction(task, "worktree-commit", cx),
           { kind: "solid", disabled: this.busy, tip: "The acceptance was saved but its commit did not land; this commits the accepted revision" })))
-        .when(cancelled && !gone && Boolean(info), (el) => el.child(button(t, "workflow-worktree-discard", discarding ? "Confirm discard" : "Discard worktree", (cx) => {
+        .when(!wt.adopted && cancelled && !gone && Boolean(info), (el) => el.child(button(t, "workflow-worktree-discard", discarding ? "Confirm discard" : "Discard worktree", (cx) => {
           if (info?.dirty && !discarding) { this.confirmDiscard = task.id; cx.notify(); return; }
           this.worktreeAction(task, "worktree-remove", cx);
         }, { kind: discarding ? "danger" : "ghost", disabled: this.busy, tip: info?.dirty ? "Closes its tabs and deletes the worktree with its uncommitted changes" : "Closes its tabs and removes the worktree" })))
-        .when(!cancelled && !gone && Boolean(info) && !info.dirty, (el) => el.child(button(t, "workflow-worktree-remove", "Remove worktree", (cx) => this.worktreeAction(task, "worktree-remove", cx),
+        .when(!wt.adopted && !cancelled && !gone && Boolean(info) && !info.dirty, (el) => el.child(button(t, "workflow-worktree-remove", "Remove worktree", (cx) => this.worktreeAction(task, "worktree-remove", cx),
           { kind: "ghost", disabled: this.busy, tip: info?.ahead === 0 ? "Closes its tabs and removes the worktree and its empty branch" : "Closes its tabs and removes the worktree; the branch stays" }))));
   }
 
@@ -328,6 +331,7 @@ export class WorkflowRuns extends WorkflowDraftView {
     this.command({ action: "create", start: true, task: { ...launch.fields, root: launch.worktree.path,
       executor: { address: found.executor.address, label: label("executor") }, reviewLater: { account: launch.accounts.reviewer, label: label("reviewer") },
       worktree: { branch: launch.worktree.branch, base: launch.worktree.base, baseCommit: launch.worktree.baseCommit, baseBranch: launch.worktree.baseBranch,
+        ...(launch.worktree.adopted ? { adopted: true } : {}),
         ...(launch.worktree.prHead ? { prHead: launch.worktree.prHead, prUrl: launch.prUrl } : {}) } } }, cx, (response) => {
       this.explicitNew = false; this.selected = response.result?.taskId ?? null; this.filter = "In progress";
     }, (error) => {

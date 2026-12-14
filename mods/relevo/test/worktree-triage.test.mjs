@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fake, resetFake, calls, theme } from "./fake/herdr.mjs";
 import { fakeCx, find, flush, text } from "./fake/ui.mjs";
-import { actionsOf, groupOf, whyOf, sizeOf } from "../lib/trees.js";
+import { actionsOf, canAdoptWorktree, groupOf, whyOf, sizeOf } from "../lib/trees.js";
 import { githubRepo, withoutLogin } from "../lib/git.js";
 
 const { TreeViews } = await import("../inbox-trees.js");
@@ -651,4 +651,52 @@ test("merged worktrees that are clean sit under Safe to remove with Remove N; on
   assert.equal(v.bulkAsk, null, "one that is not safe stops the question");
   await settled();
   assert.equal(calls(/worktree remove/).length, 0);
+});
+
+test("Maintenance shows Adopt as run for eligible external worktrees and omits it for detached, default, merged or already-owned ones", async () => {
+  const { v, worktrees } = view({
+    "feat/x": { ...clean, files: 2 },
+    detached: { ...clean, files: 1 },
+    main: { ...clean, files: 1 },
+    owned: { ...clean, files: 1 },
+    merged: clean,
+    broken: { unreadable: true },
+  });
+  worktrees.find((w) => w.name === "detached").branch = null;
+  worktrees.find((w) => w.name === "merged").merged = true;
+  v.workflowTasks = [{ id: "t1", state: "running", root: "/w/owned", worktree: { path: "/w/owned", branch: "owned", adopted: true } }];
+
+  assert.equal(canAdoptWorktree(worktrees.find((w) => w.name === "feat/x"), v.workflowTasks), true);
+  assert.equal(canAdoptWorktree(worktrees.find((w) => w.name === "detached"), v.workflowTasks), false);
+  assert.equal(canAdoptWorktree(worktrees.find((w) => w.name === "main"), v.workflowTasks), false);
+  assert.equal(canAdoptWorktree(worktrees.find((w) => w.name === "owned"), v.workflowTasks), false);
+  assert.equal(canAdoptWorktree(worktrees.find((w) => w.name === "merged"), v.workflowTasks), false);
+  assert.equal(canAdoptWorktree({ ...row("custom-default"), branch: "develop", baseBranch: "develop" }, []), false);
+
+  v.sel = "wt-/w/feat/x";
+  const eligibleUi = draw(v, worktrees);
+  const adoptBtn = find(eligibleUi, "wt-adopt-/w/feat/x");
+  assert.ok(adoptBtn, "Adopt as run button shown on eligible external worktree");
+  assert.match(text(adoptBtn), /Adopt as run/);
+
+  for (const skip of ["detached", "main", "owned", "merged", "broken"]) {
+    v.sel = `wt-/w/${skip}`;
+    assert.equal(find(draw(v, worktrees), `wt-adopt-/w/${skip}`), null, `Adopt as run omitted for ${skip}`);
+  }
+
+  // Clicking Adopt as run calls adopt-worktree and opens the New run dialog targeting the adopted worktree.
+  const adoptedPayload = { path: "/w/feat/x", branch: "feat/x", base: "/w/app", baseBranch: "main", baseCommit: "a".repeat(40), adopted: true };
+  fake.exec = (cmd, args) => {
+    if (args?.some((a) => String(a).includes("adopt-worktree"))) {
+      return { code: 0, stdout: JSON.stringify({ result: adoptedPayload }), stderr: "" };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  v.sel = "wt-/w/feat/x";
+  const cx = fakeCx();
+  find(draw(v, worktrees), "wt-adopt-/w/feat/x").handlers.on_click({}, cx);
+  await settled();
+  assert.equal(calls(/adopt-worktree/).length, 1);
+  assert.equal(fake.overlays.at(-1)?.props?.role, "goal-editor");
+  assert.deepEqual(fake.overlays.at(-1)?.props?.adoptWorktree, adoptedPayload);
 });
