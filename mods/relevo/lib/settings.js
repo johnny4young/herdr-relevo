@@ -87,6 +87,7 @@ const NOTES = {
   MACHINE_LIMITS: "// Optional machine health limits for holding new runs: { startLoad, startMemory, startDisk } (null disables one).",
   REPO_RUNS: "// Optional per-repo Run hooks (trusted local config only): { \"repo\": { branchPattern, setupCommand, acceptCommand } }.",
   GLANCE_ENABLED: "// true: export a compact <=15 KB snapshot to ~/.local/state/relevo/glance/snapshot.json for the opt-in Glance SSE daemon.",
+  FIX_AGENT_LABELS: "// Optional PR labels watched by automated agents (warn before Fix with a run; replaces default [\"claude-pr-steward-watching\"], [] disables).",
 };
 
 function others(c) {
@@ -210,6 +211,9 @@ export function validate(c) {
   for (const o of c.REVIEW_OWNERS ?? []) if (!OWNER.test(o)) fail("reviewOwners", `Reviews: "${o}" is not a GitHub user or org`);
   if (c.QUOTA_POLLING != null && !QUOTA_POLLING_MODES.includes(c.QUOTA_POLLING)) {
     fail("quotaPolling", `Quota polling: choose ${QUOTA_POLLING_MODES.join(" or ")}`);
+  }
+  if (c.FIX_AGENT_LABELS != null && (!Array.isArray(c.FIX_AGENT_LABELS) || c.FIX_AGENT_LABELS.some((s) => typeof s !== "string" || !s.trim()))) {
+    fail("fixAgentLabels", "Fix agent labels: a list of non-empty label names");
   }
   if (c.QUOTA_STRATEGY != null && !QUOTA_STRATEGIES.includes(c.QUOTA_STRATEGY)) {
     fail("quotaStrategy", `Quota routing: choose ${QUOTA_STRATEGIES.join(" or ")}`);

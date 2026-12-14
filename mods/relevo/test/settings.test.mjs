@@ -96,6 +96,9 @@ test("validate: catches each rule", () => {
   assert.ok(!broken((c) => { c.QUOTA_POLLING = null; }).includes("quotaPolling"));
   assert.ok(!broken((c) => { c.QUOTA_POLLING = "passive"; }).includes("quotaPolling"));
   assert.ok(!broken((c) => { c.QUOTA_POLLING = "direct"; }).includes("quotaPolling"));
+  assert.ok(!broken((c) => { c.FIX_AGENT_LABELS = []; }).includes("fixAgentLabels"));
+  assert.ok(broken((c) => { c.FIX_AGENT_LABELS = "claude-pr-steward-watching"; }).includes("fixAgentLabels"));
+  assert.ok(broken((c) => { c.FIX_AGENT_LABELS = ["  "]; }).includes("fixAgentLabels"));
   assert.ok(broken((c) => { c.QUOTA_STRATEGY = "random"; }).includes("quotaStrategy"));
   assert.ok(!broken((c) => { delete c.QUOTA_STRATEGY; }).includes("quotaStrategy"));
   assert.ok(!broken((c) => { c.QUOTA_STRATEGY = null; }).includes("quotaStrategy"));
@@ -233,6 +236,21 @@ test("Settings UI: hand-edited invalid QUOTA_POLLING normalizes to unset and unr
   s2.init({ config: "unrelated-prop" }, cx2);
   assert.ok(s2.accounts.length > 0, "falls back to real config when overlay prop is not a config shape");
   s2.close();
+});
+
+test("Settings UI: a hand-edited FIX_AGENT_LABELS that is not a list blocks the save and is shown", async () => {
+  let written = null;
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args[4];
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: { ...plain(example), FIX_AGENT_LABELS: "my-bot-watching" } }, cx);
+  click(find(s.render(), "settings-save"), cx);
+  await flush();
+  assert.equal(written, null);
+  assert.match(text(find(s.render(), "settings-reviews-error-0")), /Fix agent labels/);
+  s.close();
 });
 
 test("renderConfig: unset QUOTA_STRATEGY is omitted while least-used and expiring-first round-trip", async () => {

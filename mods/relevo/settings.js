@@ -247,6 +247,7 @@ export class Settings {
       SKILLS: Object.fromEntries(Object.entries(this.skills).map(([k, s]) => [k, text(s)]).filter(([k, v]) => k !== "conflicts" || v)),
       REPLIES: this.replies.map((r) => text(r.inputs.text)).filter(Boolean),
       REVIEW_OWNERS: parseList(this.reviewOwners.value()),
+      FIX_AGENT_LABELS: this.cfg.FIX_AGENT_LABELS,
       QUOTA_POLLING: this.quotaPolling,
       QUOTA_STRATEGY: this.quotaStrategy,
       DEEP_REVIEW: this.deep.map((r) => ({ account: r.account, model: text(r.inputs.model), effort: r.effort, ...(r.speed && r.speed !== "standard" ? { speed: r.speed } : {}) })),
@@ -456,7 +457,7 @@ export class Settings {
         h_flex().gap(12).children([["review", "Review"], ["fix", "CI fix"], ["comments", "Review comments"], ["conflicts", "Merge conflicts"]].map(([k, label]) =>
           this.labeled(t, label, this.field(t, `settings-skill-${k}`, this.skills[k], `skills.${k}`)))),
       ]))
-      .child(this.section(t, "settings-reviews", "REVIEWS", ["reviewOwners"], [
+      .child(this.section(t, "settings-reviews", "REVIEWS", ["reviewOwners", "fixAgentLabels"], [
         this.labeled(t, "Others' PRs on these owners' repos · @me is you", this.field(t, "settings-review-owners", this.reviewOwners, "reviewOwners")),
       ]))
       .child(this.section(t, "settings-deep", "DEEP REVIEW", ["deepReview"], [
