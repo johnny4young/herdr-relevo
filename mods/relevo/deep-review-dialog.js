@@ -84,13 +84,14 @@ export class DeepReviewDialog {
     const candidates = runnableAccounts().map((a) => a.key);
     const resolve = (r) => (r.account === "repo" ? accountFor(this.pr.repo) : r.account);
     // Reviewers stay on different accounts, so no account takes two reviewers' load.
-    const taken = new Set(this.rows.map(resolve)), out = [];
+    const taken = new Set(this.rows.map(resolve)), paused = pausedAccounts(), out = [];
     this.rows.forEach((r, i) => {
-      const resolved = resolve(r), risk = quotaRisk(this.quotas?.[resolved]);
+      const resolved = resolve(r), isPaused = r.account === "repo" && paused.has(resolved);
+      const risk = quotaRisk(this.quotas?.[resolved]) ?? (isPaused ? { reason: "routing paused" } : null);
       if (!risk) return;
       const alt = bestAlternate(resolved, candidates.filter((k) => !taken.has(k)), this.quotas, {
         strategy: quotaStrategy(config),
-        disabled: pausedAccounts(),
+        disabled: paused,
       });
       if (alt) taken.add(alt.key);
       out.push({ index: i, row: r, account: resolved, risk, alt });
