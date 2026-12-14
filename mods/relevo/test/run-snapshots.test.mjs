@@ -446,6 +446,28 @@ test('a file name never passes for another line of the list', async (t) => {
   assert.deepEqual(list.sort(), ['A (not shown) "(not shown) \\u2028.js"', 'M (cut) "evil.js\\nM safe.js"', 'M README.md', 'R was.js -> "a -> b.js"'].sort());
 });
 
+test('a short change never counts as whole when git hides a file or a repository is left out', async (t) => {
+  const f = await run(t), write = (name, text) => fs.writeFileSync(path.join(f.wt.path, name), text), env = await trustedEnv(f.wt);
+  const seen = async (snapshot = true) => changeOf(f.wt.path, f.wt.baseCommit, env, snapshot ? await snapshotTree(f.wt.path, env, f.indexDir) : null);
+  base(f, 'code.js', 'old\n'); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  write('README.md', '+edited\nBinary files a and b differ\n'); write('long.txt', 'long line\n'.repeat(1000));
+  assert.doesNotMatch(await seen(), /INCOMPLETE/);
+
+  write('.gitattributes', 'code.js -diff\n'); write('code.js', 'evil()\n'); write('nul.js', 'evil()\0\n');
+  const text = await seen();
+  assert.match(text, /^INCOMPLETE: [^\n]*the content of 2 files is not shown\./);
+  assert.match(text, /\nAll changed files [^\n]*\nM README\.md\nM \(content not shown\) code\.js\nA \.gitattributes\nA long\.txt\nA \(content not shown\) nul\.js$/);
+  assert.equal(text.match(/\+long line/g).length, 1000, 'what fits is not cut');
+  assert.match(await seen(false), /^INCOMPLETE: [^\n]*the content of 1 files is not shown/);
+
+  fs.rmSync(path.join(f.wt.path, 'nul.js')); out(f.wt.path, 'checkout', '-q', 'code.js'); fs.rmSync(path.join(f.wt.path, '.gitattributes'));
+  fs.mkdirSync(path.join(f.wt.path, 'deep/inner'), { recursive: true }); out(path.join(f.wt.path, 'deep/inner'), 'init', '-q');
+  for (const snapshot of [true, false]) assert.match(await seen(snapshot), /^INCOMPLETE: [^\n]*neither the change nor the commit: deep\/inner/);
+
+  write('big.txt', 'x\n'.repeat(60000)); write('nul.js', 'evil()\0\n');
+  assert.match(await seen(), /^INCOMPLETE: [^\n]*the content of 1 files is not shown; these repositories[\s\S]*\nA \(cut\) big\.txt\n[\s\S]*A \(content not shown\) nul\.js$/);
+});
+
 test('a run on existing sessions keeps no snapshot', async (t) => {
   const f = await run(t);
   f.cwds.set('exec-2', f.root); f.cwds.set('review-2', f.root);
