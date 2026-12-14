@@ -4,7 +4,9 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { setTimeout, clearTimeout } from "node:timers";
+import { URL, fileURLToPath } from "node:url";
 import { ASK_ANS_DIR, ASK_REQ_DIR } from "../../mods/relevo/lib/asks.js";
 import { GLANCE_FILE, GLANCE_PID_FILE, GLANCE_TOKEN_FILE, buildGlanceSnapshot } from "../../mods/relevo/lib/glance.js";
 import { createGlanceServer, ensureGlanceToken, glanceStatus, stopGlanceDaemon } from "../../mods/relevo/runtime/glance-server.mjs";
@@ -398,6 +400,87 @@ test("Glance daemon status/stop enforces exact --home boundary and integrates cl
     assert.equal(await relevoMain(["glance", "status", "--home", homeDir], { log: (l) => statusLines.push(l), env: { HOME: homeDir } }), 1);
     assert.ok(statusLines.some((l) => l.includes("Glance is not running")));
   } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("concurrent Glance snoozes and runtime CLI snooze-update serialize with zero lost updates and preserve corrupt files", async () => {
+  const homeDir = mkHome();
+  const appHome = path.join(homeDir, ".config", "herdr-app");
+  fs.mkdirSync(appHome, { recursive: true, mode: 0o700 });
+  const cliPath = fileURLToPath(new URL("../../mods/relevo/runtime/cli.mjs", import.meta.url));
+  const now = 1_750_000_000_000;
+  const nowSec = now / 1000;
+
+  const runCli = (payload) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cliPath, "--home", appHome, "command", JSON.stringify(payload)], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+    child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+  });
+
+  const srv = createGlanceServer({ homeDir, port: 0, clock: () => now, pollMs: 0, pingMs: 0 });
+  const { port } = await srv.listen();
+  try {
+    const postSnooze = (id, label) => req(port, "/api/action", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${srv.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "snooze", id, minutes: 60, label }),
+    });
+
+    const glanceBatch = Array.from({ length: 10 }, (_, i) =>
+      postSnooze(`pr-https://github.com/org/app/pull/${i + 1}`, `glance #${i + 1}`));
+    const cliBatch = Array.from({ length: 10 }, (_, i) =>
+      runCli({
+        action: "snooze-update",
+        homeDir,
+        now: nowSec,
+        set: {
+          id: `pr-https://github.com/org/app/pull/${i + 101}`,
+          entry: { until: Math.round(nowSec + 3600), kind: "30m", untilCi: false, since: 0, label: `reviews #${i + 101}` },
+        },
+      }));
+
+    const [glanceResults, cliResults] = await Promise.all([Promise.all(glanceBatch), Promise.all(cliBatch)]);
+    for (const r of glanceResults) assert.equal(r.status, 200, `glance snooze failed: ${r.text}`);
+    for (const r of cliResults) assert.equal(r.code, 0, `cli snooze-update failed: ${r.stdout} ${r.stderr}`);
+
+    const snoozePath = path.join(homeDir, ".local/state/relevo/snoozed.json");
+    assert.equal(fs.statSync(snoozePath).mode & 0o777, 0o600);
+    const saved = JSON.parse(fs.readFileSync(snoozePath, "utf8"));
+    assert.equal(Object.keys(saved).length, 20);
+    for (let i = 1; i <= 10; i++) {
+      assert.equal(saved[`pr-https://github.com/org/app/pull/${i}`]?.label, `glance #${i}`);
+      assert.equal(saved[`pr-https://github.com/org/app/pull/${i + 100}`]?.label, `reviews #${i + 100}`);
+    }
+
+    // Corrupt snoozed.json is preserved by both Glance and runtime CLI.
+    fs.writeFileSync(snoozePath, "{corrupt", { mode: 0o600 });
+    assert.equal((await postSnooze("in-s1:t9", "t9")).status, 500);
+    const cliCorrupt = await runCli({
+      action: "snooze-update",
+      homeDir,
+      now: nowSec,
+      set: { id: "in-s1:t9", entry: { until: Math.round(nowSec + 3600), label: "t9" } },
+    });
+    assert.equal(cliCorrupt.code, 1);
+    assert.equal(fs.readFileSync(snoozePath, "utf8"), "{corrupt");
+
+    // Symlinked snoozed.json is rejected without touching target.
+    const outside = path.join(homeDir, "outside-snooze.json");
+    fs.writeFileSync(outside, '{"keep":true}');
+    fs.unlinkSync(snoozePath);
+    fs.symlinkSync(outside, snoozePath);
+    assert.equal((await postSnooze("in-s1:t10", "t10")).status, 500);
+    assert.equal((await runCli({ action: "snooze-update", homeDir, now: nowSec, del: "in-s1:t10" })).code, 1);
+    assert.equal(fs.readFileSync(outside, "utf8"), '{"keep":true}');
+  } finally {
+    await srv.close();
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });

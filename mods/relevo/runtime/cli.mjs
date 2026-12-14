@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -6,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { run } from './process.mjs';
 import { attemptDue, createRuntime } from './coordinator.mjs';
 import { sampleHealth } from './health.mjs';
+import { updateSnoozedFile } from './snooze-store.mjs';
 import { acquireOwned, alive, privateDir, releaseOwned, stateDir, transaction } from './store.mjs';
 import { needsEngine } from '../lib/engine.js';
 
@@ -228,6 +230,15 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (parsed.action === 'serve') {
       await serve(parsed.home, deps);
       return { code: 0, output: { ok: true } };
+    }
+    if (parsed.payload.action === 'snooze-update') {
+      const targetHome = deps.userHome ?? parsed.payload.homeDir ?? os.homedir();
+      const nowSec = Number.isFinite(parsed.payload.now) ? parsed.payload.now : undefined;
+      const snoozed = await updateSnoozedFile(targetHome, {
+        set: parsed.payload.set,
+        del: parsed.payload.del,
+      }, { nowSec });
+      return { code: 0, output: { ok: true, snoozed } };
     }
     const runtime = (deps.runtimeFactory ?? createRuntime)({ home: parsed.home, ...(deps.healthImpl !== undefined ? { healthImpl: deps.healthImpl } : parsed.payload.action === 'machine-health' ? { healthImpl: sampleHealth } : {}) });
     // The app asks now and then while runs are open: a coordinator that died with work left is started again.

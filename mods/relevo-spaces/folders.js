@@ -41,7 +41,7 @@ export async function saveFolders(next) {
   next = { list: next.list, of: next.of ?? {}, at: Date.now() };
   publish(next);
   const r = await exec("sh", [
-    "-c", `mkdir -p ~/.config && t=$(mktemp ${FILE}.XXXXXX) && printf '%s\\n' "$1" > "$t" && mv "$t" ${FILE} || { rm -f "$t"; exit 1; }`,
+    "-c", `umask 077; [ ! -L ${FILE} ] && [ ! -d ${FILE} ] && mkdir -p ~/.config && [ ! -L ~/.config ] && t=$(mktemp ~/.config/.herdr-space-folders.XXXXXX) || exit 1; printf '%s\\n' "$1" > "$t" && chmod 600 "$t" && [ ! -L ${FILE} ] && mv -f "$t" ${FILE} || { rm -f "$t"; exit 1; }`,
     "sh", JSON.stringify(next),
   ]).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
   if (r.code !== 0) notify({ title: "Spaces didn't save its folders", body: `${FILE}: ${failed(r)}`, level: "error" });

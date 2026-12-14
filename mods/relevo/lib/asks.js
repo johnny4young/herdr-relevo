@@ -60,11 +60,12 @@ export function noteAsk(notes, visible, { since = null, plan = false } = {}) {
 }
 
 // Requires the pending req file to still exist and its responder PID to be alive; removes stale req if PID died.
-export const WRITE_ASK_ANSWER_SCRIPT = 'umask 077; [ -f "$4" ] || exit 1; '
+export const WRITE_ASK_ANSWER_SCRIPT = 'umask 077; [ -f "$4" ] && [ ! -L "$4" ] || exit 1; '
   + 'case "$5" in ""|0|*[!0-9]*) exit 1 ;; esac; '
   + 'if ! kill -0 "$5" 2>/dev/null; then rm -f "$4" 2>/dev/null; exit 1; fi; '
-  + 'mkdir -p "$1" && chmod 700 "$1" && tmp=$(mktemp "$1/.ans.XXXXXX") || exit 1; '
-  + 'printf "%s\\n" "$3" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$2" || { rm -f "$tmp"; exit 1; }';
+  + '[ ! -L "$2" ] && [ ! -d "$2" ] || exit 1; '
+  + 'mkdir -p "$1" && [ ! -L "$1" ] && chmod 700 "$1" && tmp=$(mktemp "$1/.ans.XXXXXX") || exit 1; '
+  + 'printf "%s\\n" "$3" > "$tmp" && chmod 600 "$tmp" && [ ! -L "$2" ] && mv -f "$tmp" "$2" || { rm -f "$tmp"; exit 1; }';
 
 export const TOUCH_ASK_FILE_SCRIPT = 'umask 077; d=$(dirname "$1"); mkdir -p "$d" && chmod 700 "$d" && touch "$1"';
 
