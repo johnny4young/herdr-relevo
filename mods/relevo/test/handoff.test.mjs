@@ -3,7 +3,7 @@ import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fake, resetFake, calls } from "./fake/herdr.mjs";
@@ -325,7 +325,8 @@ test("launchArgv and resumeArgv pass env via positional parameters without shell
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   makeFakeClaude(dir);
 
-  const dangerous = "val $(touch /nonexistent) `uname` 'single' \"double\"; echo pwn";
+  const sentinel = join(dir, "pwned");
+  const dangerous = `val $(touch ${sentinel}) \`uname\` 'single' "double"; echo pwn`;
   // Bare launcher (`claude`) and inline-env launcher (`CLAUDE_CONFIG_DIR=$HOME/.claude-work claude`).
   for (const acct of [FROM, TO]) {
     const argv = launchArgv(acct.key, "continue here", ["--resume", UUID, "--fork-session"], {
@@ -337,6 +338,7 @@ test("launchArgv and resumeArgv pass env via positional parameters without shell
     assert.match(script, /^export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG="\$1" WEIRD_VAL="\$2"; /);
 
     const out = runShellArgv(argv, { dir, home: fakeHome });
+    assert.equal(existsSync(sentinel), false, "shell payload in env value must never execute");
     assert.equal(out.dialog, "1");
     assert.equal(out.weird, dangerous);
     assert.deepEqual(out.argv, ["--resume", UUID, "--fork-session", "continue here"]);
@@ -379,6 +381,7 @@ test("launchArgv and resumeArgv reject invalid env names and unsafe values", () 
     assert.throws(() => launchArgv(FROM.key, null, [], { env: { GOOD_KEY: badValue } }), /Invalid env var value/);
   }
   assert.throws(() => launchArgv(FROM.key, null, [], { env: ["NOPE"] }), /Invalid env map/);
+  assert.throws(() => launchArgv(FROM.key, null, [], { env: new Map([["A", "1"]]) }), /Invalid env map/);
 });
 
 test("resume handoff sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1, while note handoff does not", async () => {
@@ -427,7 +430,24 @@ test("a spawned agent that clears blocked to working emits Continued on", async 
   assert.equal(notice.title, `Continued on ${TO.label}`);
   assert.equal(notice.level, "success");
   assert.equal(notice.action.name, "relevo.handoff-close-t1:t2");
-  assert.equal(cx.sleeps, 3);
+  assert.equal(cx.sleeps, 4);
+});
+
+test("a spawned agent that appears working and then flips to blocked emits a warning", async () => {
+  const cx = fakeCx(), part = new Handoff();
+  cx.sleeps = 0;
+  cx.sleep = async () => {
+    cx.sleeps++;
+    if (cx.sleeps === 1) fake.agents.push(agent("t2", { tab_name: TAB, status: "working" }));
+    else if (cx.sleeps === 2) fake.agents.find((a) => a.address === "t2").status = "blocked";
+  };
+  fake.props = { ...PROPS, transcript: SESSION };
+  part.go(TO.key, cx);
+  await flush();
+  const notice = fake.notices.at(-1);
+  assert.equal(notice.title, `${TO.label} is waiting for a response in ${TAB}`);
+  assert.equal(notice.level, "warning");
+  assert.equal(notice.action, undefined);
 });
 
 test("a spawned agent that stays blocked emits a warning instead of Continued on", async () => {
