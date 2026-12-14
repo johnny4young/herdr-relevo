@@ -5,6 +5,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { performance } from "node:perf_hooks";
 import { setTimeout, clearTimeout } from "node:timers";
 import { URL, fileURLToPath } from "node:url";
 import {
@@ -16,8 +17,8 @@ import {
   GLANCE_FORWARD_STATE_FILE,
   GLANCE_TOKEN_FILE,
 } from "../lib/glance.js";
-import { processCommand, sameProcessOwner } from "./process.mjs";
-import { acquireOwned, atomicText, ensurePrivateDir, readRegularJson, releaseOwned } from "./store.mjs";
+import { processIdentity, sameProcessOwner } from "./process.mjs";
+import { acquireOwned, alive, atomicText, ensurePrivateDir, readRegularJson, releaseOwned } from "./store.mjs";
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const CTRL_RE = /[\x00-\x1f\x7f]/;
@@ -52,6 +53,11 @@ const DEFAULT_RETRY_MAX_MS = 60_000;
 const START_WAIT_MS = 10_000;
 const LOST_START_WAIT_MS = 2_000;
 const STOP_WAIT_MS = DEFAULT_TIMEOUT_MS + 2_000;
+const BROKEN_LOCK_MS = 15_000;
+// Relevo rewrites the snapshot on every change, so an older one most likely means Herdr is closed.
+const SNAPSHOT_MAX_AGE_MS = 3_600_000;
+// A wall clock can be set back, which would stretch the cap's window.
+const steadyClock = () => performance.now();
 // These kinds always alert, so `alert: false` on one means the desktop already showed it.
 const ALERTING_KINDS = new Set(["needs", "ready", "machine"]);
 const LOCK_HELD = "Another Glance forwarder is already running";
@@ -246,6 +252,7 @@ function readForwardState(homeDir) {
   return {
     handled: handled && typeof handled === "object" && !Array.isArray(handled) ? handled : {},
     waiting: Number.isSafeInteger(data?.waiting) ? data.waiting : 0,
+    refused: Number.isSafeInteger(data?.refused) ? data.refused : 0,
     lastFailure: Number.isFinite(failure?.at) && typeof failure.reason === "string" ? failure : null,
   };
 }
@@ -297,7 +304,7 @@ export function buildWebhookPayload(entry, fallbackAt = Date.now()) {
 export function createRateLimiter({
   maxPerMinute = GLANCE_FORWARD_DEFAULT_MAX_PER_MIN,
   windowMs = 60_000,
-  clock = Date.now,
+  clock = steadyClock,
 } = {}) {
   const limit = clampMaxPerMinute(maxPerMinute);
   const timestamps = [];
@@ -319,7 +326,7 @@ export function createRateLimiter({
     },
     msUntilFree(now = clock()) {
       prune(now);
-      return timestamps.length < limit ? 0 : timestamps[0] + windowMs - now;
+      return timestamps.length < limit ? 0 : Math.min(windowMs, timestamps[0] + windowMs - now);
     },
   };
 }
@@ -328,14 +335,22 @@ export function createRateLimiter({
 export function createAlertTracker({ handled = {} } = {}) {
   let active = new Map();
   let saved = new Map(Object.entries(handled));
+  let snapshotAt = null;
+  let interrupted = false;
   // A key that moved, or has no date, may have cleared and come back while nothing was watching: send it again.
   const alreadyHandled = (key, at) => at !== null && Number.isFinite(saved.get(key)) && at <= saved.get(key);
-  const waiting = () => [...active.values()].filter((alert) => !alert.handled);
+  const expired = (expiresAt, now) => Number.isFinite(expiresAt) && expiresAt <= now;
+  const stale = (at, now) => Number.isFinite(at) && now - at > SNAPSHOT_MAX_AGE_MS;
+  const waiting = (now = Date.now()) => [...active.values()].filter((alert) => !alert.handled && !alert.refused && !expired(alert.expiresAt, now));
   return {
     processSnapshot(doc, now = Date.now()) {
       if (!doc || typeof doc !== "object" || Array.isArray(doc)) return [];
       if (!Array.isArray(doc.items) && !Array.isArray(doc.events)) return [];
+      if (stale(doc.at, now)) return [];
       const entries = [...(Array.isArray(doc.items) ? doc.items : []), ...(Array.isArray(doc.events) ? doc.events : [])];
+      const runs = new Set(entries.filter((entry) => ALERTING_KINDS.has(entry?.kind)).map((entry) => entry.key));
+      // Glance lists a run that needs you again as its result: one alert is enough.
+      const repeatsRun = (key) => key.startsWith("entry:result-") && runs.has(key.replace("entry:result-", "run:"));
       const nextActive = new Map();
       const triggered = [];
       const fallbackAt = Number.isFinite(doc.at) && doc.at > 0 ? doc.at : now;
@@ -343,24 +358,37 @@ export function createAlertTracker({ handled = {} } = {}) {
         const muted = entry?.alert === false && ALERTING_KINDS.has(entry.kind);
         if (entry?.alert !== true && !muted) continue;
         const key = typeof entry.key === "string" ? entry.key.trim() : "";
-        if (!key || nextActive.has(key)) continue;
+        if (!key || nextActive.has(key) || repeatsRun(key) || expired(entry.expiresAt, now)) continue;
         const at = Number.isFinite(entry.at) ? entry.at : null;
-        const alert = active.get(key) ?? { handled: alreadyHandled(key, at), attempts: 0, held: false };
+        // The same doubt after the stream dropped, except for an alert with no date: that would repeat on every drop.
+        const known = active.get(key);
+        const same = known && !(interrupted && at !== null && known.at !== null && at > known.at);
+        const alert = same ? known : { handled: alreadyHandled(key, at), refused: false, attempts: 0, held: false, seenAt: fallbackAt };
         // Glance forgets what the desktop showed when it restarts, so remember it here.
         if (muted) alert.handled = true;
         alert.at = at;
-        alert.payload = buildWebhookPayload(entry, fallbackAt);
+        alert.expiresAt = entry.expiresAt;
+        alert.payload = buildWebhookPayload(entry, alert.seenAt);
         nextActive.set(key, alert);
-        if (!alert.handled && !active.has(key)) triggered.push(alert.payload);
+        if (!alert.handled && !same) triggered.push(alert.payload);
       }
       active = nextActive;
       saved = new Map();
+      snapshotAt = doc.at;
+      interrupted = false;
       return triggered;
     },
+    // Until the next snapshot nobody knows whether these alerts are still active.
+    interrupt() { interrupted = true; },
     waiting,
-    // Fewest attempts first, so one alert the endpoint refuses never blocks the others.
-    next: () => waiting().sort((a, b) => a.attempts - b.attempts)[0] ?? null,
-    handledKeys: () => Object.fromEntries([...active].filter(([, alert]) => alert.handled).map(([key, alert]) => [key, alert.at])),
+    // Fewest attempts first, so an alert that keeps failing never blocks the others.
+    next(now = Date.now(), { freshOnly = false } = {}) {
+      if (interrupted || stale(snapshotAt, now)) return null;
+      const alert = waiting(now).sort((a, b) => a.attempts - b.attempts)[0];
+      return alert && !(freshOnly && alert.attempts > 0) ? alert : null;
+    },
+    refusedCount: () => [...active.values()].filter((alert) => alert.refused && !alert.handled).length,
+    handledKeys: () => ({ ...Object.fromEntries(saved), ...Object.fromEntries([...active].filter(([, alert]) => alert.handled).map(([key, alert]) => [key, alert.at])) }),
     get activeCount() { return active.size; },
   };
 }
@@ -412,6 +440,7 @@ export function createGlanceForwarder({
   port = null,
   fetchFn = globalThis.fetch,
   clock = Date.now,
+  steady = steadyClock,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   reconnectBaseMs = DEFAULT_RECONNECT_BASE_MS,
   reconnectMaxMs = DEFAULT_RECONNECT_MAX_MS,
@@ -435,7 +464,7 @@ export function createGlanceForwarder({
   const streamPort = Number(streamUrl.port);
   const previous = readForwardState(base);
   const tracker = createAlertTracker({ handled: previous.handled });
-  const limiter = createRateLimiter({ maxPerMinute: cfg.maxPerMinute, clock });
+  const limiter = createRateLimiter({ maxPerMinute: cfg.maxPerMinute, clock: steady });
 
   let closed = false;
   let activeReq = null;
@@ -462,7 +491,7 @@ export function createGlanceForwarder({
   };
 
   const saveState = () => {
-    const text = `${JSON.stringify({ handled: tracker.handledKeys(), waiting: tracker.waiting().length, lastFailure })}\n`;
+    const text = `${JSON.stringify({ handled: tracker.handledKeys(), waiting: tracker.waiting(clock()).length, refused: tracker.refusedCount(), lastFailure })}\n`;
     if (text === savedState) return;
     try {
       atomicText(forwardStatePath(base), text, { boundary: base });
@@ -475,9 +504,12 @@ export function createGlanceForwarder({
   const deliver = async (alert) => {
     const { payload } = alert;
     let failure = null;
+    let refused = false;
     try {
       const res = await sendWebhookAlert({ url: cfg.url, headers: cfg.headers, payload, timeoutMs, fetchFn });
       if (!res.ok) failure = `HTTP ${res.status}`;
+      // Asking again cannot change these answers; 408 and 429 only mean "later".
+      refused = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
     } catch (err) {
       failure = failureReason(err);
     }
@@ -485,32 +517,36 @@ export function createGlanceForwarder({
     if (failure) {
       alert.attempts++;
       lastFailure = { at: clock(), reason: failure };
-      onError?.(Error(`Webhook delivery failed (${failure}), will retry: ${payload.key}`), payload);
-      if (!closed) retryTimer = setTimeout(() => { retryTimer = null; pump(); }, retryDelay);
-      retryDelay = Math.min(retryMaxMs, retryDelay * 2);
+      alert.refused = refused;
+      onError?.(Error(`Webhook delivery failed (${failure}), ${refused ? "giving up" : "will retry"}: ${payload.key}`), payload);
+      if (!refused && !retryTimer && !closed) {
+        retryTimer = setTimeout(() => { retryTimer = null; pump(); }, retryDelay);
+        retryDelay = Math.min(retryMaxMs, retryDelay * 2);
+      }
     } else {
       alert.handled = true;
       sentCount++;
-      retryDelay = retryBaseMs;
-      if (!tracker.waiting().some((a) => a.attempts > 0)) lastFailure = null;
+      const stillFailing = tracker.waiting(clock()).some((a) => a.attempts > 0);
+      if (alert.attempts > 0 || !stillFailing) retryDelay = retryBaseMs;
+      if (!stillFailing && !tracker.refusedCount()) lastFailure = null;
       onSend?.(payload);
     }
     saveState();
     pump();
   };
 
-  // One request at a time, and none while backing off, so a failing endpoint is never flooded.
+  // One request at a time, and only alerts not tried yet while backing off, so a failing endpoint is never flooded.
   const pump = () => {
-    if (closed || sending || retryTimer) return;
-    const alert = tracker.next();
+    if (closed || sending) return;
+    const alert = tracker.next(clock(), { freshOnly: Boolean(retryTimer) });
     if (!alert) return;
-    if (!limiter.tryAcquire(clock())) {
-      for (const held of tracker.waiting().filter((a) => !a.held)) {
+    if (!limiter.tryAcquire()) {
+      for (const held of tracker.waiting(clock()).filter((a) => !a.held)) {
         held.held = true;
         heldCount++;
         onHold?.(held.payload, "rate-limited");
       }
-      holdTimer ??= setTimeout(() => { holdTimer = null; pump(); }, Math.max(50, limiter.msUntilFree(clock())));
+      holdTimer ??= setTimeout(() => { holdTimer = null; pump(); }, Math.max(50, limiter.msUntilFree()));
       return;
     }
     sending = deliver(alert);
@@ -553,6 +589,7 @@ export function createGlanceForwarder({
     const onDisconnect = () => {
       if (settled) return;
       settled = true;
+      tracker.interrupt();
       activeReq = null;
       activeRes = null;
       scheduleReconnect();
@@ -668,9 +705,20 @@ function unlinkRegularFile(file) {
   } catch { /* ignore */ }
 }
 
-// The whole tail of buildForwardDaemonArgs must match, or a home of `/x/a` also claims the forwarder of `/x/a b`.
-function isOurForwardProcess(pid, homeDir, ps = processCommand) {
-  const cmd = String(ps(pid) ?? "").trim();
+// A pid's command line: "" once it is gone, undefined when `ps` cannot tell.
+function commandOf(pid) {
+  if (!alive(pid)) return "";
+  const identity = processIdentity(pid);
+  return identity === null ? "" : identity?.command;
+}
+
+const cannotTell = (pid) => `Cannot tell whether pid ${pid} is the Glance forwarder because \`ps\` failed; retry shortly`;
+
+// Null when `ps` cannot tell. The whole tail of buildForwardDaemonArgs must match, or a home of `/x/a` also claims the forwarder of `/x/a b`.
+function isOurForwardProcess(pid, homeDir, ps = commandOf) {
+  const output = ps(pid);
+  if (output === undefined) return null;
+  const cmd = String(output).trim();
   const args = ` run --home ${path.resolve(homeDir)} --port `;
   const at = cmd.lastIndexOf(args);
   return at > 0 && cmd.slice(0, at).endsWith("glance-forward.mjs") && /^\d+$/.test(cmd.slice(at + args.length));
@@ -678,17 +726,44 @@ function isOurForwardProcess(pid, homeDir, ps = processCommand) {
 
 const forwardLockDir = (homeDir) => path.dirname(forwardPidPath(homeDir));
 
+function ownerIsBroken(file) {
+  try {
+    if (Math.abs(Date.now() - fs.lstatSync(file).mtimeMs) < BROKEN_LOCK_MS) return false;
+  } catch {
+    return false;
+  }
+  try {
+    const { data } = readRegularJson(file, { maxBytes: 4096 });
+    return !data || typeof data !== "object";
+  } catch {
+    return true;
+  }
+}
+
+// A crash while writing the owner leaves a lock that acquireOwned never reclaims. Its guard keeps other starts out.
+function dropBrokenLock(dir) {
+  const lock = path.join(dir, "forward.lock"), owner = path.join(lock, "owner.json"), guard = path.join(dir, "forward.acquire");
+  if (!ownerIsBroken(owner)) return;
+  try { fs.mkdirSync(guard, { mode: 0o700 }); } catch { return; }
+  try {
+    if (ownerIsBroken(owner)) { fs.unlinkSync(owner); fs.rmdirSync(lock); }
+  } finally {
+    fs.rmdirSync(guard);
+  }
+}
+
 // Every mode that sends takes this lock, so two forwarders never send the same alert.
 function acquireForwardLock(homeDir) {
   const dir = ensurePrivateDir(forwardLockDir(homeDir), path.resolve(homeDir));
   fs.chmodSync(dir, 0o700);
+  dropBrokenLock(dir);
   return acquireOwned(dir, "forward", { reclaimAbandoned: true, errors: LOCK_ERRORS });
 }
 
 function forwardLockOwner(homeDir) {
   try {
     const owner = readRegularJson(path.join(forwardLockDir(homeDir), "forward.lock", "owner.json"), { maxBytes: 4096 }).data;
-    return sameProcessOwner(owner) ? owner.pid : null;
+    return alive(owner?.pid) && sameProcessOwner(owner) ? owner.pid : null;
   } catch {
     return null;
   }
@@ -712,33 +787,38 @@ export function buildForwardDaemonArgs({
   return [scriptPath, "run", "--home", path.resolve(homeDir), "--port", String(validatePort(port))];
 }
 
-export function forwardStatus({ homeDir = os.homedir(), ps = processCommand } = {}) {
+export function forwardStatus({ homeDir = os.homedir(), ps = commandOf } = {}) {
   const base = path.resolve(homeDir);
   const rec = readForwardPidRecord(base);
   const configFile = forwardConfigPath(base);
   let cfg = null;
   try { cfg = readForwardConfig(base); } catch { cfg = null; }
-  const { waiting, lastFailure } = readForwardState(base);
+  const { waiting, refused, lastFailure } = readForwardState(base);
   const common = {
     configFile,
     targetOrigin: cfg ? redactUrlForStatus(cfg.url) : null,
     maxPerMinute: cfg?.maxPerMinute ?? null,
     waiting,
+    refused,
     lastFailure,
   };
   if (!rec) return { running: false, pid: null, port: null, ...common };
-  if (!isOurForwardProcess(rec.pid, base, ps)) {
+  const ours = isOurForwardProcess(rec.pid, base, ps);
+  if (ours === null) return { running: null, pid: rec.pid, port: rec.port ?? null, ...common };
+  if (!ours) {
     return { running: false, stalePid: rec.pid, pid: null, port: rec.port ?? null, ...common };
   }
   return { running: true, pid: rec.pid, port: rec.port ?? GLANCE_DEFAULT_PORT, ...common };
 }
 
-export function stopForwardDaemon({ homeDir = os.homedir(), kill = process.kill, ps = processCommand } = {}) {
+export function stopForwardDaemon({ homeDir = os.homedir(), kill = process.kill, ps = commandOf } = {}) {
   const base = path.resolve(homeDir);
   const pidFile = forwardPidPath(base);
   const rec = readForwardPidRecord(base);
   if (!rec) return { stopped: false, reason: "not-running" };
-  if (!isOurForwardProcess(rec.pid, base, ps)) {
+  const ours = isOurForwardProcess(rec.pid, base, ps);
+  if (ours === null) throw Error(cannotTell(rec.pid));
+  if (!ours) {
     unlinkRegularFile(pidFile);
     return { stopped: false, reason: "stale-pid" };
   }
@@ -757,7 +837,7 @@ export async function startForwardDaemon({
   restart = false,
   nodePath = process.execPath,
   env = process.env,
-  ps = processCommand,
+  ps = commandOf,
   kill = process.kill,
   spawnFn = spawn,
 } = {}) {
@@ -769,6 +849,7 @@ export async function startForwardDaemon({
     : Number(new URL(cfg.glanceUrl).port);
 
   const current = forwardStatus({ homeDir: base, ps });
+  if (current.running === null) throw Error(cannotTell(current.pid));
   if (current.running) {
     if (!restart) return { ...current, alreadyRunning: true };
     stopForwardDaemon({ homeDir: base, kill, ps });
@@ -923,9 +1004,10 @@ export async function runGlanceForwardCli(argv, { log = console.log, env = proce
   try {
     if (opts.sub === "status") {
       const res = forwardStatus({ homeDir });
+      if (res.running === null) throw Error(cannotTell(res.pid));
       const failure = res.lastFailure ? `, last failure: ${res.lastFailure.reason} at ${new Date(res.lastFailure.at).toISOString()}` : "";
       log(res.running
-        ? `Glance forwarder running (pid ${res.pid}, glance: http://127.0.0.1:${res.port}, target: ${res.targetOrigin ?? "unknown"}, max/min: ${res.maxPerMinute ?? "?"}, waiting: ${res.waiting}${failure}, config: ${res.configFile})`
+        ? `Glance forwarder running (pid ${res.pid}, glance: http://127.0.0.1:${res.port}, target: ${res.targetOrigin ?? "unknown"}, max/min: ${res.maxPerMinute ?? "?"}, waiting: ${res.waiting}, refused: ${res.refused}${failure}, config: ${res.configFile})`
         : "Glance forwarder is not running");
       return res.running ? 0 : 1;
     }
