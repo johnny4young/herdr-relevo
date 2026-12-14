@@ -580,7 +580,7 @@ test('a worktree with a merge or conflicts in progress is not adoptable, and the
   assert.throws(() => execFileSync('git', ['merge', theirs], { cwd: wtPath, stdio: 'ignore' }));
   write(wtPath, 'both\n'); out(wtPath, 'add', 'README.md');
   const wt = await adoptWorktree({ path: wtPath });
-  await assert.rejects(assertAdoptable(wt), /Finish or abort the merge/);
+  await assert.rejects(assertAdoptable(wt), /A merge is in progress in this worktree\. Finish or abort it first/);
   assert.equal(out(wtPath, 'rev-parse', 'MERGE_HEAD'), theirs);
   out(wtPath, 'merge', '--abort');
 

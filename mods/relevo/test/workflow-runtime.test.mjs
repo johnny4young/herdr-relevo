@@ -532,8 +532,8 @@ test("accepting a worktree run commits exactly the reviewed tree to its branch",
     executor: { address: "exec-4" }, reviewer: { address: "review-4" }, worktree: { branch: "run/notes-1", base: f.root } } });
   const id = created.result.taskId, current = () => f.runtime.read().tasks.find((item) => item.id === id);
   await f.runtime.tick();
-  f.report("executor", "completed", "Done", current().attempts.at(-1)); await f.runtime.tick(); await f.runtime.tick();
   fs.writeFileSync(path.join(f.root, "NOTES.md"), "notes\n");
+  f.report("executor", "completed", "Done", current().attempts.at(-1)); await f.runtime.tick(); await f.runtime.tick();
   f.report("reviewer", "completed", "Fine", current().attempts.at(-1)); await f.runtime.tick();
   assert.equal(current().state, "needs_you");
   assert.equal(current().worktree.reviewedRevision, current().revision, "the tree is stored with the revision it was read for");
@@ -725,7 +725,8 @@ test("in a batch, one run whose commit fails does not lose the other run's commi
       // A reviewed tree stored for another revision must refuse to commit.
       if (name === "bad") Object.assign(task.worktree, { reviewedTree: "0".repeat(40), reviewedRevision: "other" }); });
   }
-  await f.runtime.command({ action: "batch", ids, outcome: "accept", preview: false, revisions: Object.fromEntries(ids.map((id) => [id, "checkout-r1"])) });
+  const { result } = await f.runtime.command({ action: "batch", ids, outcome: "accept", preview: false, revisions: Object.fromEntries(ids.map((id) => [id, "checkout-r1"])) });
+  assert.deepEqual(result?.commits?.map((item) => [item.title, /not the accepted revision/.test(item.commitError)]), [["Add bad", true]]);
   const [good, bad] = ids.map((id) => f.runtime.read().tasks.find((task) => task.id === id));
   assert.match(good.worktree.commit, /^[0-9a-f]{40}$/);
   assert.equal(bad.state, "accepted"); assert.equal(bad.worktree.commit, undefined);

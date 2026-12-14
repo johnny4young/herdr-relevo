@@ -3,7 +3,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { closeOverlay, openOverlay, props, run, setShared, shared, theme } from "herdr";
-import { CODEX, accountOf, allAccounts, chip, cliFound, codexOn, runnableAccounts, hasRoom, loadClaudeQuotas, providerFor } from "./accounts.js";
+import { CODEX, accountOf, allAccounts, chip, cliFound, codexOn, runnableAccounts, hasRoom, loadClaudeQuotas, providerFor, routing } from "./accounts.js";
 import { bestAlternate, quotaRisk } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import * as config from "./config.js";
@@ -84,11 +84,12 @@ export class DeepReviewDialog {
     const candidates = runnableAccounts().map((a) => a.key);
     const resolve = (r) => (r.account === "repo" ? accountFor(this.pr.repo) : r.account);
     // Reviewers stay on different accounts, so no account takes two reviewers' load.
-    const taken = new Set(this.rows.map(resolve)), out = [];
+    const taken = new Set(this.rows.map(resolve)), route = routing(), paused = route.disabled, out = [];
     this.rows.forEach((r, i) => {
-      const resolved = resolve(r), risk = quotaRisk(this.quotas?.[resolved]);
+      const resolved = resolve(r), isPaused = r.account === "repo" && paused.has(resolved);
+      const risk = quotaRisk(this.quotas?.[resolved]) ?? (isPaused ? { reason: "routing paused" } : null);
       if (!risk) return;
-      const alt = bestAlternate(resolved, candidates.filter((k) => !taken.has(k)), this.quotas);
+      const alt = bestAlternate(resolved, candidates.filter((k) => !taken.has(k)), this.quotas, route);
       if (alt) taken.add(alt.key);
       out.push({ index: i, row: r, account: resolved, risk, alt });
     });

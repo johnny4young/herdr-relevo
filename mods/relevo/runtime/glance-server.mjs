@@ -768,7 +768,7 @@ export async function startGlanceDaemon({
   return { running: true, pid: child.pid, port, host: "127.0.0.1", tailscale, tokenFile };
 }
 
-const USAGE = "Usage: relevo-glance <start|stop|status|serve> [--port <n>] [--tailscale --tailscale-user <login> [--tailscale-host <host>]] [--home <dir>]";
+const USAGE = "Usage: relevo-glance <start|stop|status|serve|forward> [--port <n>] [--tailscale --tailscale-user <login> [--tailscale-host <host>]] [--home <dir>]";
 
 function parseArgs(argv, env = process.env) {
   const [sub = "status", ...rest] = argv;
@@ -794,6 +794,10 @@ function parseArgs(argv, env = process.env) {
 }
 
 export async function runGlanceCli(argv, { log = console.log, env = process.env } = {}) {
+  if (argv[0] === "forward") {
+    const { runGlanceForwardCli } = await import("./glance-forward.mjs");
+    return runGlanceForwardCli(argv.slice(1), { log, env });
+  }
   let opts;
   try { opts = parseArgs(argv, env); } catch (err) { log(`glance: ${err.message}`); return 2; }
   if (opts.sub === "help" || opts.sub === "--help" || opts.sub === "-h") {

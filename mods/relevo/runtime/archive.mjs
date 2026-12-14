@@ -14,8 +14,8 @@ function heldByGoal(task, goal) {
   return goal.decisionLink?.taskId === task.id || (task.state === 'accepted' && Boolean(task.goalStep));
 }
 
-// Accepted, and its reviewed work never reached the branch: the run is what still offers to commit it.
-const uncommitted = ({ state, worktree: wt }) => state === 'accepted' && !wt.commit && !wt.settled;
+// Accepted, and its reviewed work can still reach the branch: the run is what offers to commit it.
+const uncommitted = ({ state, worktree: wt }) => state === 'accepted' && !wt.commit && !wt.settled && !wt.cantLand;
 
 // Finished tasks idle for `days`, unless their open run still reads them, live work depends on them,
 // their plan is unfinished, or their worktree still exists. `goals` null means the goals file is unreadable.

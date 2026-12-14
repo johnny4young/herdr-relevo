@@ -2,7 +2,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, Button } from "gpui-base";
 import { theme, props, closeOverlay } from "herdr";
 import { windowLabel } from "./lib/time.js";
-import { ACCOUNTS, accountOf, agentAccounts, chip, loadClaudeQuotas, providerFor } from "./accounts.js";
+import { ACCOUNTS, accountOf, agentAccounts, chip, isRoutingPaused, loadClaudeQuotas, providerFor, toggleRoutingPause } from "./accounts.js";
 import { accountFor } from "./context.js";
 import { SKILLS, configuredSkill, launchSkill } from "./skills.js";
 import { skillUses, openPrSession } from "./prsession.js";
@@ -106,23 +106,28 @@ export class AccountMenu {
   render() {
     const t = theme(), p = props();
     if (!p?.pr) return div();
-    const base = accountFor(p.pr.repo), acct = accountOf(this.account), canSkill = providerFor(this.account).caps.skills;
+    const base = accountFor(p.pr.repo), acct = accountOf(this.account), provider = providerFor(this.account);
+    const canSkill = provider.caps.skills, canPause = provider.caps.accounts, paused = canPause && isRoutingPaused(this.account);
     const q = this.quotas?.[this.account];
     const usage = [q?.h5 ? `5h ${q.h5.pct}%` : null, q?.d7 ? `${windowLabel(q.d7, "7d")} ${q.d7.pct}%` : null].filter(Boolean).join(" · ");
-    const pickChip = (a) => Button.new(`menu-acct-${a.key}`).id(`menu-acct-${a.key}`).tab_index(0)
-      .accessibility_label(`Use ${a.label}${a.key === base ? ", repository default" : ""}`).selected(a.key === this.account)
-      .disabled(Boolean(this.opening || this.busy)).focus((s) => s.border_2().border_color(t.accent))
-      .min_w(28).min_h(28).p(2).rounded(6).cursor_pointer()
-      .when(a.key === this.account, (el) => el.bg(t.selected))
-      .hover((s) => s.bg(t.hover))
-      .tooltip(`${a.label}${a.key === base ? " · repo default" : ""}`)
-      .on_click((_e, cx) => {
-        if (this.opening || this.busy) return;
-        cx.stop_propagation();
-        this.account = a.key;
-        cx.notify();
-      })
-      .child(chip(div, a));
+    const pickChip = (a) => {
+      const chipPaused = providerFor(a.key).caps.accounts && isRoutingPaused(a.key);
+      return Button.new(`menu-acct-${a.key}`).id(`menu-acct-${a.key}`).tab_index(0)
+        .accessibility_label(`Use ${a.label}${a.key === base ? ", repository default" : ""}${chipPaused ? ", routing paused" : ""}`).selected(a.key === this.account)
+        .disabled(Boolean(this.opening || this.busy)).focus((s) => s.border_2().border_color(t.accent))
+        .min_w(28).min_h(28).p(2).rounded(6).cursor_pointer()
+        .when(a.key === this.account, (el) => el.bg(t.selected))
+        .when(chipPaused && a.key !== this.account, (el) => el.opacity(0.6))
+        .hover((s) => s.bg(t.hover))
+        .tooltip(`${a.label}${a.key === base ? " · repo default" : ""}${chipPaused ? " · routing paused" : ""}`)
+        .on_click((_e, cx) => {
+          if (this.opening || this.busy) return;
+          cx.stop_propagation();
+          this.account = a.key;
+          cx.notify();
+        })
+        .child(chip(div, a));
+    };
     const row = (id, label, note, onClick, enabled = true) => Button.new(id).id(id).tab_index(0).tab_stop(enabled).disabled(!enabled)
       .accessibility_label(`${label}${note ? `. ${note}` : ""}`).tooltip(label)
       .focus((s) => s.border_2().border_color(t.accent)).flex().h(32).px(8).gap(8).items_center().rounded(6)
@@ -137,8 +142,22 @@ export class AccountMenu {
       .child(h_flex().px(8).pt(4).pb(4).gap(6).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${p.pr.repo.split("/").pop()} #${p.pr.number} with`))
         .children(agentAccounts().map(pickChip)))
-      .child(div().id("menu-usage").px(8).pb(4).text_size(11).text_color(t.muted)
-        .child(this.quotaError ? `${acct.label} · Usage unavailable` : this.quotas ? `${acct.label}${usage ? ` · ${usage}` : ""}` : spinner(t.dim, 10)))
+      .child(h_flex().px(8).pb(4).gap(8).items_center()
+        .child(div().id("menu-usage").flex_1().min_w(0).truncate().text_size(11).text_color(t.muted)
+          .child(this.quotaError ? `${acct.label} · Usage unavailable` : this.quotas ? `${acct.label}${usage ? ` · ${usage}` : ""}` : spinner(t.dim, 10)))
+        .when(canPause, (el) => el.child(Button.new("menu-routing-pause").id("menu-routing-pause").tab_index(0)
+          .accessibility_label(paused ? `Resume automatic routing for ${acct.label}` : `Pause automatic routing for ${acct.label}`)
+          .tooltip(paused ? `${acct.label} is excluded from automatic quota routing. Click to resume.` : `Temporarily exclude ${acct.label} from automatic quota routing`)
+          .focus((s) => s.border_2().border_color(t.accent))
+          .flex_none().h(20).px(6).flex().items_center().rounded(5).cursor_pointer().text_size(11)
+          .when(paused, (b) => b.bg(t.selected).text_color(t.foreground))
+          .when(!paused, (b) => b.text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            toggleRoutingPause(this.account);
+            cx.notify();
+          })
+          .child(paused ? "Routing paused" : "Pause routing"))))
       .child(div().h(1).mx(6).my(2).bg(t.border))
       .when(!p.reviews && !configuredSkill(p.skill), (el) => el.child(div().id("menu-skill-unavailable").role("status").px(8).py(4).text_size(11).text_color(t.muted)
         .child("Recommended action is not configured. Choose another listed action or open a session.")))

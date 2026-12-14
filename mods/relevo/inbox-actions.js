@@ -127,7 +127,10 @@ export class ActionViews {
       id: a.id ?? `act-${i}`,
       label: typeof a.label === "string" ? a.label : a.text ?? a.tip ?? a.id ?? "Action",
       key: a.key ?? null,
+      kind: a.kind ?? null,
       tip: a.tip ?? null,
+      disabled: Boolean(a.disabled),
+      keepOpen: Boolean(a.keepOpen),
       el: a.el ?? null,
       run: a.run ?? null,
       section: "Actions",
@@ -184,7 +187,12 @@ export class ActionViews {
   runActionMenu(cx, item = null) {
     const list = this.filteredActionMenu();
     const chosen = item ?? list[this.actionAt ?? 0];
-    if (!chosen) return;
+    if (!chosen || chosen.disabled) return;
+    if (chosen.keepOpen) {
+      if (chosen.run) chosen.run(cx);
+      cx.notify();
+      return;
+    }
     this.actionMenu = null;
     this.actionAt = 0;
     this.actionQuery?.set_value("");
@@ -242,7 +250,7 @@ export class ActionViews {
             item.key ? keycap(t, item.key) : null,
             div().flex_1().min_w(0).truncate().child(item.label),
           ].filter(Boolean), (cx) => this.runActionMenu(cx, item), {
-            kind: "ghost", size: "sm", selected: i === at, tip: item.tip,
+            kind: item.kind === "danger" ? "danger" : "ghost", size: "sm", disabled: item.disabled, selected: i === at, tip: item.tip,
           }).w_full().justify_start();
         })));
   }

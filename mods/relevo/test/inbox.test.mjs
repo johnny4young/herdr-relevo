@@ -1206,6 +1206,76 @@ test("a PR of yours with failing CI or open comments offers Fix with a run, whic
   assert.deepEqual([goals.goals[0].title, goals.goals[0].sources], ["Fix #7 · Search", [`pr:${url}`]]);
 });
 
+test("a PR labeled by an automated agent is detected, and its run prompt says so", async () => {
+  const { fixAgentLabels, fixPrompt, stewardLabel } = await import("../lib/fix-prompt.js");
+  const pr = (...names) => ({ number: 9, title: "Fix cache", url: "https://github.com/me/app/pull/9", headRefName: "fix/cache", labels: { nodes: names.map((name) => ({ name })) } });
+  assert.deepEqual(fixAgentLabels({}), ["claude-pr-steward-watching"]);
+  assert.deepEqual(fixAgentLabels({ FIX_AGENT_LABELS: [] }), []);
+  assert.equal(stewardLabel(pr(" Claude-PR-Steward-Watching ")), " Claude-PR-Steward-Watching ");
+  assert.equal(stewardLabel(pr("bug")), null);
+  assert.equal(stewardLabel({}), null);
+  assert.equal(stewardLabel(pr("custom-bot"), ["custom-bot"]), "custom-bot");
+  assert.equal(stewardLabel(pr("claude-pr-steward-watching"), []), null);
+  assert.match(fixPrompt(pr("x"), [], 3800, "claude-pr-steward-watching"), /automated agent is already watching this pull request \(label "claude-pr-steward-watching"\)\. Inspect the recent commits/);
+  assert.doesNotMatch(fixPrompt(pr("bug")), /automated agent/);
+});
+
+test("a PR watched by an automated agent warns in the row and asks to confirm before Fix with a run launches", async () => {
+  const url = "https://github.com/me/app/pull/192";
+  const pr = {
+    url, number: 192, title: "Guard retries", headRefName: "fix/retries", isDraft: false, updatedAt: new Date().toISOString(),
+    reviewDecision: "CHANGES_REQUESTED", baseRefName: "main", isCrossRepository: false,
+    repository: { nameWithOwner: "me/app" }, reviews: { nodes: [] }, reviewThreads: { nodes: [{ isResolved: false }] },
+    labels: { nodes: [{ name: "claude-pr-steward-watching" }] },
+    commits: { nodes: [{ commit: { committedDate: new Date().toISOString(), statusCheckRollup: { state: "FAILURE",
+      contexts: { pageInfo: { hasNextPage: false }, nodes: [{ name: "unit", conclusion: "FAILURE" }] } } } }] },
+  };
+  const threads = { data: { repository: { pullRequest: { reviewThreads: { nodes: [
+    { isResolved: false, path: "src/retry.js", line: 8, comments: { nodes: [{ body: "Cap backoff", author: { login: "ana" } }] } },
+  ] } } } } };
+
+  fake.exec = (cmd, args) => {
+    if (cmd === "git" && args.includes("get-url")) return { code: 0, stdout: "git@github.com:me/app.git\n" };
+    if (cmd !== "gh" || args[1] !== "graphql") return null;
+    if (args.some((a) => a.includes("reviewThreads(first:50){nodes{isResolved path"))) return { code: 0, stdout: JSON.stringify(threads) };
+    return { stdout: JSON.stringify({ data: { viewer: { login: "me", merged: { nodes: [] }, pullRequests: { nodes: [pr] } }, search: { nodes: [] } } }) };
+  };
+
+  const { inbox } = await open();
+  const cx = fakeCx();
+  inbox.sel = `pr-${url}`;
+  const card = inbox.render(cx);
+  assert.equal(text(find(card, `steward-${url}`)), "An automated agent is watching this PR");
+  // Demoted to secondary (overflow) action, never direct on the card.
+  assert.equal(find(card, `fix-run-${url}`), null);
+
+  // Opening More actions shows Fix with a run as a secondary action; first click arms without launching.
+  click(find(card, `more-pr-${url}`), cx);
+  const firstMenu = inbox.render(cx);
+  const fixBtn = find(firstMenu, `fix-run-${url}`);
+  assert.ok(fixBtn);
+  assert.equal(text(fixBtn), "Fix with a run");
+  assert.match(fixBtn.tip, /An automated agent is watching this PR/);
+  click(fixBtn, cx);
+  await flush();
+  assert.equal(fake.runs.some(([name]) => name === "pane.split"), false, "first click only arms confirmation");
+  assert.ok(find(inbox.render(cx), "inbox-action-menu"), "menu stays open so the user sees Confirm");
+
+  // Second click confirms and launches the run with the automated-agent prompt warning.
+  const armedBtn = find(inbox.render(cx), `fix-run-${url}`);
+  assert.equal(text(armedBtn), "Confirm fix with a run");
+  assert.equal(armedBtn.stroke, theme().blocked, "armed confirmation uses danger styling");
+  click(armedBtn, cx);
+  for (let i = 0; i < 8; i++) await flush();
+  assert.equal(find(inbox.render(cx), "inbox-action-menu"), null, "menu closes on confirm");
+  const asked = fake.runs.findLast(([name]) => name === "pane.split")?.[1].props;
+  assert.equal(asked.role, "workflow");
+  assert.match(asked.fixPR.prompt, /automated agent is already watching this pull request/i);
+  assert.match(asked.fixPR.prompt, /inspect the recent commits on this branch/i);
+  assert.match(asked.fixPR.prompt, /Cap backoff/);
+
+});
+
 test("Review reads the checkout again, so a card whose work was committed goes", async () => {
   setAgents(["t1", "done"]);
   const { ui, cx } = await open();
@@ -1223,4 +1293,49 @@ test("a PR you were asked to review offers Review too, once its repo is cloned h
   assert.equal(ids().includes(`review-pr-${pr.url}`), false, "no clone, nothing to diff");
   inbox.clones["o/r"] = "/code/r";
   assert.ok(ids().includes(`review-pr-${pr.url}`));
+});
+
+test("an agent with agent.stop=rate_limit surfaces in Needs me as stopped by limit with Continue with… handoff", async () => {
+  fake.exec = (cmd, args) => (args.join(" ").includes("--shortstat") ? { stdout: "" } : repoOutput(cmd, args));
+  setAgents(["t1", "done", 3, { "agent.stop": "rate_limit", "agent.account": "personal" }]);
+  const { ui, cx, inbox } = await open();
+  const view = ui();
+  const card = find(view, "in-t1");
+  assert.ok(card);
+  assert.match(text(card), /stopped by limit/);
+  assert.equal(text(find(view, "leg-me")), "NEEDS ME 1");
+  assert.equal(fake.stored["relevo.reasons"]?.t1, "stopped by limit");
+
+  const handoffBtn = find(view, "handoff-t1");
+  assert.ok(handoffBtn, "Continue with… is the primary edge action");
+  assert.match(text(handoffBtn), /Continue with…/);
+  click(handoffBtn, cx);
+  assert.equal(fake.overlays.at(-1)?.props?.role, "handoff");
+  assert.equal(fake.overlays.at(-1)?.props?.terminal, "t1");
+  assert.equal(fake.overlays.at(-1)?.props?.reason, "quota");
+
+  // Once the agent resumes working, it leaves Needs me.
+  setAgents(["t1", "working", 3, { "agent.stop": "rate_limit", "agent.account": "personal" }]);
+  cx.fire(1500);
+  await flush();
+  assert.equal(find(ui(), "in-t1"), null);
+  assert.equal(inbox.local.length, 0);
+});
+
+test("an agent with agent.mcp surfaces in Needs me with MCP wait reason and rescans on label change", async () => {
+  fake.exec = (cmd, args) => (args.join(" ").includes("--shortstat") ? { stdout: "" } : repoOutput(cmd, args));
+  setAgents(["t1", "idle", 3, {}]);
+  const { ui, cx } = await open();
+  assert.equal(find(ui(), "in-t1"), null);
+
+  // Label changes to agent.mcp without status changing: watchLive detects it and surfaces the card.
+  setAgents(["t1", "idle", 3, { "agent.mcp": "wait" }]);
+  cx.fire(1500);
+  await flush();
+  const view = ui();
+  const card = find(view, "in-t1");
+  assert.ok(card);
+  assert.match(text(card), /waiting for a response from an MCP server/);
+  assert.equal(text(find(view, "leg-me")), "NEEDS ME 1");
+  assert.equal(fake.stored["relevo.reasons"]?.t1, "waiting for a response from an MCP server");
 });

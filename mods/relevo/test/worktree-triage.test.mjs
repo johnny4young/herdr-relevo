@@ -697,14 +697,6 @@ test("Maintenance shows Adopt as run for eligible external worktrees and omits i
   assert.equal(v.rowMoves(ended, Date.now() / 1000).remove, null);
   v.workflowTasks[0].state = "accepted";
   assert.equal(typeof v.rowMoves(ended, Date.now() / 1000).remove, "function");
-  assert.deepEqual(v.removable([ended]), [ended]);
-  v.workflowTasks[0].state = "running";
-  assert.deepEqual(v.removable([ended]), [], "nor is it offered with the others");
-  // Read again right before it goes: a run can have started since the list was drawn.
-  fake.files["/home/test/.config/herdr-app/relevo-workflow/state.json"] = JSON.stringify({ tasks: v.workflowTasks });
-  assert.equal((await removalCheck(ended)).error, "a run is open here");
-  assert.equal((await deleteCheck(ended)).error, "a run is open here");
-  fake.files = {};
 
   // Clicking Adopt as run calls adopt-worktree and opens the New run dialog in "run" mode targeting the adopted worktree.
   const adoptedPayload = { path: "/w/feat/x", branch: "feat/x", base: "/w/app", baseBranch: "main", baseCommit: "a".repeat(40), adopted: true };
@@ -722,4 +714,26 @@ test("Maintenance shows Adopt as run for eligible external worktrees and omits i
   assert.equal(fake.overlays.at(-1)?.props?.role, "goal-editor");
   assert.equal(fake.overlays.at(-1)?.props?.mode, "run");
   assert.deepEqual(fake.overlays.at(-1)?.props?.adoptWorktree, adoptedPayload);
+});
+
+test("Remove, Remove N and Delete leave the worktree of an open run alone, as the runs are right then", async () => {
+  const { v } = view({}), w = { ...row("a"), merged: true, group: "safe" };
+  v.workflowTasks = [{ id: "t", state: "accepted", root: w.path, worktree: { path: w.path, branch: "run/a" } }];
+  assert.deepEqual(v.removable([w]), [w], "a finished run holds nothing");
+  v.workflowTasks[0].state = "running";
+  assert.deepEqual(v.removable([w]), []);
+  // The list can be older than the run, so both checks read the runs again.
+  fake.files["/home/test/.config/herdr-app/relevo-workflow/state.json"] = JSON.stringify({ tasks: v.workflowTasks });
+  assert.equal((await removalCheck(w)).error, "a run is open here");
+  assert.equal((await deleteCheck(w)).error, "a run is open here");
+  // A second opinion reads a snapshot elsewhere, of the work in this worktree.
+  const opinion = { id: "o", state: "needs_review", root: "/snap", reviewOnly: true, reviewSource: w.path };
+  fake.files = { "/home/test/.config/herdr-app/relevo-workflow/state.json": JSON.stringify({ tasks: [opinion] }) };
+  v.workflowTasks = [opinion];
+  assert.deepEqual([v.removable([w]), (await removalCheck(w)).error, (await deleteCheck(w)).error], [[], "a run is open here", "a run is open here"]);
+  // Past 1 MiB the state is read by cat; when that fails too, nobody knows whether a run is open.
+  const { read, exec } = fake;
+  fake.read = () => { throw Error("over 1 MiB"); }; fake.exec = (cmd, ...rest) => (cmd === "cat" ? { code: 1 } : exec(cmd, ...rest));
+  assert.deepEqual([(await removalCheck(w)).error, Boolean((await deleteCheck(w)).error)], ["could not check its files", true]);
+  Object.assign(fake, { read, exec, files: {} });
 });

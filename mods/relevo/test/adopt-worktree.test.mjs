@@ -12,14 +12,15 @@ import { transaction } from '../runtime/store.mjs';
 
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 
-async function setup(t, options = {}) {
+async function setup(t, options = {}, adopted = true) {
+  const branch = adopted ? 'feat/x' : 'run/x';
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-adopt-'))), root = path.join(base, 'app'), home = path.join(base, 'home'), wt = path.join(base, 'ext');
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   fs.mkdirSync(root); fs.mkdirSync(home);
   git(root, 'init', '-q', '-b', 'main'); git(root, 'config', 'user.email', 't@example.invalid'); git(root, 'config', 'user.name', 'T');
   fs.writeFileSync(path.join(root, '.gitignore'), '*.secret\n'); fs.writeFileSync(path.join(root, 'app.conf'), 'shared\n'); fs.writeFileSync(path.join(root, 'README.md'), 'one\n');
   git(root, 'add', '.'); git(root, 'commit', '-qm', 'init');
-  git(root, 'worktree', 'add', '-q', '-b', 'feat/x', wt);
+  git(root, 'worktree', 'add', '-q', '-b', branch, wt);
   fs.writeFileSync(path.join(home, 'relevo-goals.json'), JSON.stringify({ goals: [{ id: 'g1', state: 'open' }] }));
   const sends = [];
   const runCommand = async ([, ...args]) => {
@@ -32,9 +33,9 @@ async function setup(t, options = {}) {
   const adopt = async () => (await runtime.command({ action: 'adopt-worktree', path: wt, base: root })).result;
   const task = (id) => runtime.read().tasks.find((item) => item.id === id);
   const create = async (title = 'Finish x') => {
-    const { branch, baseBranch, baseCommit } = await adopt();
+    const { baseBranch, baseCommit } = adopted ? await adopt() : { baseBranch: 'main', baseCommit: git(root, 'rev-parse', 'main') };
     return (await runtime.command({ action: 'create', start: true, task: { goalId: 'g1', title, criteria: 'Works', root: wt, checks: [],
-      executor: { address: 'w1' }, reviewer: { address: 'r1' }, worktree: { branch, base: root, baseBranch, baseCommit, adopted: true } } })).result.taskId;
+      executor: { address: 'w1' }, reviewer: { address: 'r1' }, worktree: { branch, base: root, baseBranch, baseCommit, ...(adopted ? { adopted } : {}) } } })).result.taskId;
   };
   const report = async (id, role, status = 'completed') => {
     for (let i = 0; i < 5 && !(task(id).attempts.at(-1)?.role === role && task(id).attempts.at(-1).state === 'running'); i++) await runtime.tick();
@@ -52,7 +53,7 @@ async function setup(t, options = {}) {
     return id;
   };
   const accept = (id, extra = {}) => runtime.command({ action: 'decide', taskId: id, outcome: 'accept', revision: task(id).revision, ...extra });
-  return { base, root, home, wt, runtime, write, adopt, create, task, report, reviewed, accept, git: (...args) => git(wt, ...args) };
+  return { base, root, home, wt, branch, sent: () => sends.at(-1), runtime, write, adopt, create, task, report, reviewed, accept, git: (...args) => git(wt, ...args) };
 }
 
 // An origin with main published, and a `gh` that logs its calls and lists `open` as the branch's pull requests.
@@ -74,7 +75,7 @@ test('work that came after a run ended is never undone by committing the old rev
   f.write('later.txt', 'later\n'); f.git('add', '.'); f.git('commit', '-qm', 'later');
   const tip = f.git('rev-parse', 'HEAD');
   f.write('wip.txt', 'wip\n');
-  await assert.rejects(f.runtime.command({ action: 'worktree-commit', taskId: id }), /already committed/);
+  await assert.rejects(f.runtime.command({ action: 'worktree-commit', taskId: id }), /nothing left to commit/);
   assert.equal(f.git('rev-parse', 'HEAD'), tip);
 });
 
@@ -95,20 +96,41 @@ test('a commit that did not land is refused once the branch moved on, or while a
   assert.equal((await f.runtime.command({ action: 'archive', olderThanDays: 0, goalId: 'g1' })).result.archived, 2, 'with nothing left to commit, it can go');
 });
 
-test('a merge started during the run is not flattened by accepting', async (t) => {
-  const f = await setup(t), id = await f.reviewed(() => f.write('a.txt', 'a\n'));
-  git(f.root, 'commit', '-q', '--allow-empty', '-m', 'theirs');
-  const theirs = git(f.root, 'rev-parse', 'main'), tip = f.git('rev-parse', 'HEAD');
-  fs.writeFileSync(f.git('rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD'), `${theirs}\n`);
-  const { result } = await f.accept(id);
-  assert.match(result.commitError, /Finish or abort the merge/);
-  assert.deepEqual([f.git('rev-parse', 'HEAD'), f.git('rev-parse', 'MERGE_HEAD')], [tip, theirs]);
-});
+// Accepting says the same of a worktree the run made and of one the person did.
+for (const adopted of [true, false]) {
+  const kind = adopted ? 'an adopted' : 'a run';
+  test(`${kind} worktree: a merge in progress keeps its other parent, and aborting it lets the accepted work land`, async (t) => {
+    const f = await setup(t, {}, adopted), id = await f.reviewed(() => f.write('a.txt', 'a\n'));
+    git(f.root, 'commit', '-q', '--allow-empty', '-m', 'theirs');
+    const theirs = git(f.root, 'rev-parse', 'main'), tip = f.git('rev-parse', 'HEAD'), merge = f.git('rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD');
+    fs.writeFileSync(merge, `${theirs}\n`);
+    const { result } = await f.accept(id);
+    assert.equal(result.commitError, 'A merge is in progress in this worktree. Abort it (git merge --abort) and what you accepted can still be committed; finish it and the result needs a new review');
+    assert.deepEqual([f.git('rev-parse', 'HEAD'), f.git('rev-parse', 'MERGE_HEAD')], [tip, theirs]);
+    fs.rmSync(merge);
+    await f.runtime.command({ action: 'worktree-commit', taskId: id });
+    assert.equal(f.git('show', '--name-only', '--format=%P', 'HEAD'), `${tip}\n\na.txt`);
+  });
+
+  test(`${kind} worktree: with nothing to commit the run is done, and the draft pull request still opens`, async (t) => {
+    const hooks = [], f = await setup(t, { repoRuns: { '*': { acceptCommand: 'echo' } }, acceptCommandImpl: async (task) => { hooks.push(task.id); return { state: 'ok', code: 0 }; } }, adopted);
+    const { origin, ghCalls } = publish(t, f);
+    const id = await f.reviewed(() => { f.write('a.txt', 'a\n'); f.git('add', '.'); f.git('commit', '-qm', 'a'); });
+    const { result } = await f.accept(id, { openPR: true }), { commit, settled } = f.task(id).worktree;
+    assert.deepEqual([result, commit, settled, hooks], [{ pr: 'https://github.com/me/app/pull/9' }, undefined, true, [id]]);
+    assert.deepEqual(ghCalls(), adopted ? ['pr list', 'pr create'] : ['pr create']);
+    assert.equal(git(origin, 'rev-parse', f.branch), f.git('rev-parse', 'HEAD'));
+    await assert.rejects(f.runtime.command({ action: 'worktree-commit', taskId: id }), /nothing left to commit/);
+  });
+}
 
 for (const [name, work, why] of [
-  ['a local change hidden with skip-worktree', (f) => { f.git('update-index', '--skip-worktree', 'app.conf'); f.write('app.conf', 'password\n'); }, /“app\.conf” is hidden from git/],
-  ['a local change hidden with assume-unchanged', (f) => { f.git('update-index', '--assume-unchanged', 'app.conf'); f.write('app.conf', 'password\n'); }, /“app\.conf” is hidden from git/],
-  ['an ignored file added by force', (f) => { f.write('a.secret', 's\n'); f.git('add', '-f', 'a.secret'); }, /“a\.secret” is hidden from git, added past \.gitignore/],
+  ['a local change hidden with skip-worktree', (f) => { f.git('update-index', '--skip-worktree', 'app.conf'); f.write('app.conf', 'password\n'); }, /“app\.conf” has changes you told git to skip/],
+  ['a local change hidden with assume-unchanged', (f) => { f.git('update-index', '--assume-unchanged', 'app.conf'); f.write('app.conf', 'password\n'); }, /“app\.conf” has changes you told git to skip/],
+  ['an ignored file added by force', (f) => { f.write('a.secret', 's\n'); f.git('add', '-f', 'a.secret'); }, /“a\.secret” is ignored by git and was added by force/],
+  ['a submodule staged at another commit', (f) => { const link = () => f.git('update-index', '--add', '--cacheinfo', `160000,${f.git('rev-parse', 'HEAD')},lib`); link(); f.git('commit', '-qm', 'lib'); link(); }, /submodule change.*“lib”/],
+  ['a staged submodule removal', (f) => { f.git('update-index', '--add', '--cacheinfo', `160000,${f.git('rev-parse', 'HEAD')},lib`); f.git('commit', '-qm', 'lib'); f.git('rm', '-q', '--cached', 'lib'); }, /submodule change.*“lib”/],
+  ['a new staged submodule', (f) => f.git('update-index', '--add', '--cacheinfo', `160000,${f.git('rev-parse', 'HEAD')},lib`), /submodule change.*“lib”/],
   ['a file that is staged one way and reads another', (f) => { f.write('README.md', 'staged\n'); f.git('add', '.'); f.write('README.md', 'on disk\n'); }, /staged for “README\.md” differs/],
   ['a file git stopped tracking that is still there', (f) => f.git('rm', '-q', '--cached', 'README.md'), /staged for “README\.md” differs/],
   ['an untracked link, which no run can read', (f) => fs.symlinkSync('README.md', path.join(f.wt, 'link')), /Expected regular file/],
@@ -128,12 +150,14 @@ test('staged work that is also on disk, and a sparse checkout, can be adopted', 
   assert.equal((await f.adopt()).branch, 'feat/x');
 });
 
-test('a file hidden from git during the run stops it before anyone can accept it', async (t) => {
+test('an edit made during the run to a file git was told to skip is shown to the reviewer and committed as reviewed', async (t) => {
   const f = await setup(t), id = await f.create();
-  await f.runtime.tick();
-  f.git('update-index', '--skip-worktree', 'app.conf'); f.write('app.conf', 'password\n');
-  await f.report(id, 'executor');
-  assert.equal(f.task(id).state, 'blocked'); assert.match(f.task(id).error, /“app\.conf” is hidden from git/);
+  f.git('update-index', '--skip-worktree', 'app.conf');
+  await f.runtime.tick(); f.write('app.conf', 'changed\n');
+  await f.report(id, 'executor'); await f.report(id, 'reviewer');
+  assert.match(f.sent(), /-shared\n\+changed/);
+  await f.accept(id);
+  assert.equal(f.git('show', 'HEAD:app.conf'), 'changed');
 });
 
 test('the uncommitted work a run starts from is kept until the run is archived, whatever the writer does', async (t) => {
@@ -171,17 +195,6 @@ test('a branch with no common commit, or one that reads as a default branch, is 
   await assert.rejects(f.adopt(), /“develop” is a default branch/);
   f.git('checkout', '-q', '--orphan', 'feat/new'); f.git('commit', '-qm', 'new root');
   await assert.rejects(f.adopt(), /shares no commit with main/);
-});
-
-test('Accept and open draft PR opens it, and runs the hook, when the writer had already committed', async (t) => {
-  const hooks = [], f = await setup(t, { repoRuns: { '*': { acceptCommand: 'echo' } }, acceptCommandImpl: async (task) => { hooks.push(task.id); return { state: 'ok', code: 0 }; } });
-  const { origin, ghCalls } = publish(t, f);
-  const id = await f.reviewed(() => { f.write('a.txt', 'a\n'); f.git('add', '.'); f.git('commit', '-qm', 'a'); });
-  const { result } = await f.accept(id, { openPR: true });
-  assert.deepEqual(result, { pr: 'https://github.com/me/app/pull/9' });
-  assert.deepEqual(ghCalls(), ['pr list', 'pr create']);
-  assert.equal(git(origin, 'rev-parse', 'feat/x'), f.git('rev-parse', 'HEAD'));
-  assert.deepEqual(hooks, [id]);
 });
 
 test('a branch with an open pull request gets no push until the person asks for it', async (t) => {
