@@ -41,3 +41,39 @@ test("the watch publishes noted sessions, leaves Claude Desktop's out and reads 
   await watch.tick();
   assert.equal(tails, 1);
 });
+
+test("StopFailure and Notification notes map limit cutoffs and MCP waits to blocked with clear reasons", () => {
+  const rate = elsewhereSession(note({ event: "StopFailure", error: "rate_limit", at: NOW - 20 }), NOW - 21, null, NOW);
+  assert.equal(rate.state, "blocked");
+  assert.equal(rate.needs, "stopped by limit");
+
+  const billing = elsewhereSession(note({ event: "StopFailure", error: "billing_error", at: NOW - 20 }), NOW - 21, null, NOW);
+  assert.equal(billing.state, "blocked");
+  assert.equal(billing.needs, "stopped by billing error");
+
+  const auth = elsewhereSession(note({ event: "StopFailure", error: "authentication_failed", at: NOW - 20 }), NOW - 21, null, NOW);
+  assert.equal(auth.state, "blocked");
+  assert.equal(auth.needs, "authentication failed");
+
+  const generic = elsewhereSession(note({ event: "StopFailure", at: NOW - 20 }), NOW - 21, null, NOW);
+  assert.equal(generic.state, "blocked");
+  assert.equal(generic.needs, "stopped by error");
+
+  const resumedAfterStop = elsewhereSession(note({ event: "StopFailure", error: "rate_limit", at: NOW - 900 }), NOW - 5, null, NOW);
+  assert.equal(resumedAfterStop.state, "working");
+  assert.equal(resumedAfterStop.needs, "");
+
+  for (const notification_type of ["elicitation_dialog", "elicitation_url_dialog"]) {
+    const mcp = elsewhereSession(note({ event: "Notification", notification_type, at: NOW - 20 }), NOW - 21, null, NOW);
+    assert.equal(mcp.state, "blocked", notification_type);
+    assert.equal(mcp.needs, "waiting for a response from an MCP server", notification_type);
+  }
+
+  const stale = elsewhereSession(note({ event: "Notification", notification_type: "quota_auto_resume_stale", at: NOW - 20 }), NOW - 21, null, NOW);
+  assert.equal(stale.state, "blocked");
+  assert.equal(stale.needs, "stopped by limit");
+
+  const fired = elsewhereSession(note({ event: "Notification", notification_type: "quota_auto_resume_fired", at: NOW - 20 }), NOW - 21, null, NOW);
+  assert.equal(fired.state, "working");
+  assert.equal(fired.needs, "");
+});

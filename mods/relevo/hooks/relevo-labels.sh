@@ -3,9 +3,10 @@
 
 # Optional Claude Code hook for Relevo. It only sets terminal labels; setup is in HOOK.md.
 #
-# As a hook (SessionStart, Stop, SessionEnd) it reads Claude's JSON on stdin and sets agent.account, agent.jira,
-# agent.transcript, agent.wait and agent.bg. On PermissionRequest it only notes what is asked, for the Inbox card.
-# Outside Herdr it only notes the session in a terminal for Relevo's Elsewhere list (see note_elsewhere).
+# As a hook (SessionStart, Stop, SessionEnd, StopFailure, Notification) it reads Claude's JSON on stdin and sets
+# agent.account, agent.jira, agent.transcript, agent.wait, agent.bg and agent.stop. On PermissionRequest it only notes
+# what is asked, for the Inbox card. Outside Herdr it only notes the session in a terminal for Relevo's Elsewhere list
+# (see note_elsewhere).
 # --check, --install and --uninstall manage it in the settings of each account in config.js. Needs jq.
 
 jq=jq
@@ -25,6 +26,8 @@ locate() {
 
 # {claudeDir: account key} pairs from config.js, so a launcher's settings folder names its account.
 ACCOUNTS='[scan("key:\\s*\"([^\"]+)\"[^{}]*?claudeDir:\\s*\"([^\"]+)\"")]'
+STOP_ERR_JQ='((.error // .stop_failure_reason // .reason // "") | if type == "string" then ascii_downcase else "" end) | if test("^[a-z0-9][a-z0-9_-]{0,63}$") then . else "error" end'
+NOTIFY_TYPE_JQ='(.notification_type // .type // "") | if type == "string" then . else "" end'
 
 # What the agent asks permission for, kept until its turn ends. It never answers: it prints nothing,
 # so Claude shows its own prompt as always. Each request gets a file of its own, so two asked at once
@@ -48,21 +51,39 @@ note_ask() {
 # list it. Claude Desktop and scripts set another entrypoint and are left out.
 note_elsewhere() {
   [ "${CLAUDE_CODE_ENTRYPOINT:-cli}" = cli ] || return 0
-  local input=$1 dir=$HOME/.local/state/relevo/elsewhere id ev cfg tmp
+  local input=$1 dir=$HOME/.local/state/relevo/elsewhere id ev cfg tmp stop_err="" ntype=""
   id=$("$jq" -r '.session_id // ""' <<<"$input" 2>/dev/null)
   [[ $id =~ ^[A-Za-z0-9-]+$ ]] || return 0
   ev=$("$jq" -r '.hook_event_name // ""' <<<"$input" 2>/dev/null)
-  if [ "$ev" = SessionEnd ]; then
-    rm -f "$dir/$id.json"
-    return 0
-  fi
+  case $ev in
+    SessionEnd)
+      rm -f "$dir/$id.json"
+      return 0
+      ;;
+    StopFailure)
+      stop_err=$("$jq" -r "$STOP_ERR_JQ" <<<"$input" 2>/dev/null) || stop_err=error
+      [ -n "$stop_err" ] || stop_err=error
+      ;;
+    Notification)
+      ntype=$("$jq" -r "$NOTIFY_TYPE_JQ" <<<"$input" 2>/dev/null) || return 0
+      case $ntype in
+        elicitation_dialog | elicitation_url_dialog | quota_auto_resume_fired | quota_auto_resume_stale) ;;
+        *) return 0 ;;
+      esac
+      ;;
+    SessionStart | Stop | PermissionRequest) ;;
+    *) return 0 ;;
+  esac
   cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
   cfg=${cfg%/}
   mkdir -p "$dir" && chmod 700 "${dir%/*}" "$dir" && tmp=$(mktemp "$dir/.note-XXXXXX") || return 0
   if "$jq" -c --arg app "${TERM_PROGRAM:-}" --arg bundle "${__CFBundleIdentifier:-}" --arg rel "${cfg#"$HOME"/}" \
-    --argjson at "$(date +%s)" '{session: .session_id, event: .hook_event_name, cwd: (.cwd // ""),
+    --arg stop_err "$stop_err" --arg ntype "$ntype" --argjson at "$(date +%s)" \
+    '{session: .session_id, event: .hook_event_name, cwd: (.cwd // ""),
       transcript: (.transcript_path // ""), app: $app, bundle: $bundle, dir: $rel, at: $at,
-      tool: (if .hook_event_name == "PermissionRequest" then .tool_name // "" else "" end)}' <<<"$input" >"$tmp" 2>/dev/null; then
+      tool: (if .hook_event_name == "PermissionRequest" then .tool_name // "" else "" end)}
+     + (if .hook_event_name == "StopFailure" then {error: $stop_err} else {} end)
+     + (if .hook_event_name == "Notification" then {notification_type: $ntype} else {} end)' <<<"$input" >"$tmp" 2>/dev/null; then
     mv "$tmp" "$dir/$id.json"
   else
     rm -f "$tmp"
@@ -102,22 +123,50 @@ on_hook() {
     return 0
   fi
   case $ev in
-    SessionStart | Stop | SessionEnd)
+    SessionStart | Stop | StopFailure | SessionEnd)
       rm -rf "$HOME/.local/state/relevo/asks/$HC_TERMINAL_ID"
       # A background subagent can still be waiting for its answer when the main turn stops.
       local req
       for req in "$HOME/.local/state/relevo/ask-hook/req/$HC_TERMINAL_ID".*.json; do
-        [ "$ev" = Stop ] && kill -0 "$(basename "$req" .json | sed 's/.*\.//')" 2>/dev/null && continue
+        [ -f "$req" ] || continue
+        { [ "$ev" = Stop ] || [ "$ev" = StopFailure ]; } && kill -0 "$(basename "$req" .json | sed 's/.*\.//')" 2>/dev/null && continue
         rm -f "$req" 2>/dev/null
       done
       ;;
   esac
   hc=hc
   command -v hc >/dev/null || hc=$HOME/.local/bin/hc
-  if [ "$ev" = SessionEnd ]; then
-    "$hc" label "$HC_TERMINAL_ID" agent.wait= agent.bg= agent.account= agent.jira= agent.transcript= >/dev/null 2>&1
-    return 0
-  fi
+  case $ev in
+    SessionEnd)
+      "$hc" label "$HC_TERMINAL_ID" agent.wait= agent.bg= agent.account= agent.jira= agent.transcript= agent.stop= >/dev/null 2>&1
+      return 0
+      ;;
+    StopFailure)
+      local stop_err
+      stop_err=$("$jq" -r "$STOP_ERR_JQ" <<<"$input" 2>/dev/null) || stop_err=error
+      [ -n "$stop_err" ] || stop_err=error
+      "$hc" label "$HC_TERMINAL_ID" "agent.stop=$stop_err" >/dev/null 2>&1
+      return 0
+      ;;
+    Notification)
+      local ntype
+      ntype=$("$jq" -r "$NOTIFY_TYPE_JQ" <<<"$input" 2>/dev/null) || return 0
+      case $ntype in
+        elicitation_dialog | elicitation_url_dialog)
+          "$hc" label "$HC_TERMINAL_ID" agent.wait=mcp agent.stop= >/dev/null 2>&1
+          ;;
+        quota_auto_resume_fired)
+          "$hc" label "$HC_TERMINAL_ID" agent.stop= >/dev/null 2>&1
+          ;;
+        quota_auto_resume_stale)
+          "$hc" label "$HC_TERMINAL_ID" agent.stop=rate_limit >/dev/null 2>&1
+          ;;
+      esac
+      return 0
+      ;;
+    SessionStart | Stop) ;;
+    *) return 0 ;;
+  esac
   locate
   local dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude} out wait bg account cwd transcript branch jira=""
   dir=${dir%/}
@@ -139,7 +188,7 @@ on_hook() {
   local ticket='(^|[^A-Za-z0-9_])([A-Z][A-Z0-9]+-[0-9]+)([^A-Za-z0-9_]|$)'
   [[ $branch =~ $ticket ]] && jira=${BASH_REMATCH[2]}
   "$hc" label "$HC_TERMINAL_ID" "agent.wait=$wait" "agent.bg=$bg" "agent.account=$account" "agent.jira=$jira" \
-    "agent.transcript=$transcript" >/dev/null 2>&1
+    "agent.transcript=$transcript" "agent.stop=" >/dev/null 2>&1
   return 0
 }
 
@@ -157,29 +206,37 @@ command_line() {
 
 # Only commands this script wrote count as ours; anything else that mentions it stays.
 read -r -d '' MANAGE <<'JQ' || true
-  def events: ["SessionStart", "Stop", "SessionEnd", "PermissionRequest"];
+  def events: ["SessionStart", "Stop", "SessionEnd", "PermissionRequest", "StopFailure", "Notification"];
   def ask_timeout: 600;
+  def notify_matcher: "elicitation_dialog|elicitation_url_dialog|quota_auto_resume_fired|quota_auto_resume_stale";
+  def wanted_matcher($e): if $e == "Notification" then notify_matcher else null end;
   def tok: "('[^']*'|[^\\s'\"]+)";
   def ourfile: (if startswith("'") then .[1:-1] else . end) | split("/") | last | test("^relevo-labels\\.sh$");
   def generated: (.command // "") as $c
     | ([$c | capture("^\\s*\\[\\s+-f\\s+(?<a>" + tok + ")\\s+\\]\\s+&&\\s+bash\\s+(?<b>" + tok + ")\\s+\\|\\|\\s+true\\s*$")?
         | select(.a == .b) | .a | ourfile] | any);
   def mentions: test("relevo-labels\\.sh");
-  def entries($e): [(.hooks // {})[$e] // [] | .[] | (.hooks // [])[] | select(generated)];
-  def entry_ok($e): .command == $cmd and ($e != "PermissionRequest" or ((.timeout | type) == "number" and .timeout >= ask_timeout));
+  def entries($e): [(.hooks // {})[$e] // [] | .[] as $g | ($g.hooks // [])[] | select(generated) | {hook: ., matcher: ($g.matcher // null)}];
+  def entry_ok($e): .hook.command == $cmd
+    and ($e != "PermissionRequest" or (((.hook.timeout | type) == "number") and .hook.timeout >= ask_timeout))
+    and (wanted_matcher($e) == null or .matcher == wanted_matcher($e));
   def update_entry($e): .command = $cmd | if $e == "PermissionRequest" and (((.timeout | type) != "number") or .timeout < ask_timeout) then .timeout = ask_timeout else . end;
   def new_entry($e): {type: "command", command: $cmd} | if $e == "PermissionRequest" then .timeout = ask_timeout else . end;
+  def new_group($e): (if wanted_matcher($e) != null then {matcher: wanted_matcher($e)} else {} end) + {hooks: [new_entry($e)]};
   def installed: . as $s | all(events[]; . as $e | ($s | entries($e)) as $es | ($es | length) == 1 and ($es[0] | entry_ok($e)));
   def outdated: (installed | not) and (. as $s | any(events[]; . as $e | $s | entries($e) | length > 0));
   def add_ours:
     .hooks = (.hooks // {})
     | reduce events[] as $e (.;
-        (reduce (.hooks[$e] // [])[] as $g ({found: false, groups: []};
-          (reduce ($g.hooks // [])[] as $h ({found: .found, kept: []};
-            if ($h | generated) then (if .found then . else .found = true | .kept += [$h | update_entry($e)] end)
-            else .kept += [$h] end)) as $r
-          | .found = $r.found | if ($r.kept | length) > 0 then .groups += [$g | .hooks = $r.kept] else . end)) as $r
-        | .hooks[$e] = $r.groups + (if $r.found then [] else [{hooks: [new_entry($e)]}] end));
+        wanted_matcher($e) as $want
+        | (reduce (.hooks[$e] // [])[] as $g ({found: false, groups: []};
+            ($want == null or ($g.matcher // null) == $want) as $match
+            | (reduce ($g.hooks // [])[] as $h ({found: .found, kept: []};
+                if ($h | generated) then
+                  if $match and (.found | not) then .found = true | .kept += [$h | update_entry($e)] else . end
+                else .kept += [$h] end)) as $r
+            | .found = $r.found | if ($r.kept | length) > 0 then .groups += [$g | .hooks = $r.kept] else . end)) as $r
+        | .hooks[$e] = $r.groups + (if $r.found then [] else [new_group($e)] end));
   def remove_ours:
     if .hooks == null then . else
       reduce events[] as $e (.;

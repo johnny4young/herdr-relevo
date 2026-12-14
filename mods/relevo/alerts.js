@@ -9,6 +9,7 @@ import { batchScope } from "./lib/workflow-preferences.js";
 import { VERDICT } from "./lib/run-words.js";
 import { lastReview } from "./lib/workflow-navigation.js";
 import { HANDOFF_AT } from "./lib/account-status.js";
+import { MCP_WAIT_REASON, stopReason } from "./lib/elsewhere.js";
 
 const ALERTED = "relevo.alerted";
 const KNOWN = "relevo.reviews.known";
@@ -67,14 +68,19 @@ export class AgentWatch {
     const now = new Map(agents().map((a) => [a.address, a]));
     if (this.before) {
       const folders = new Map(panes().map((p) => [p.pane, p.cwd]));
+      const terms = new Map(terminals().map((k) => [k.address, k]));
       for (const [address, a] of now) {
         const was = this.before.get(address), group = `relevo-${address}`;
         if (!was || was === a.status) continue;
         // Answered from anywhere: its banner goes too.
         if (was === "blocked") takeBack(group);
         if ((a.status !== "blocked" && a.status !== "done") || !inFocus(contextOfPath(folders.get(a.pane)))) continue;
-        const asks = a.status === "blocked", name = a.tab_name || a.space_name || address;
-        banner(asks ? `${name} needs you` : `${name} finished`, asks ? shared("relevo.reasons")?.[address] : a.space_name,
+        const labels = terms.get(address)?.labels;
+        const stop = labels?.["agent.stop"] ? stopReason(labels["agent.stop"]) : null;
+        const mcp = labels?.["agent.wait"] === "mcp" ? MCP_WAIT_REASON : null;
+        const asks = a.status === "blocked" || Boolean(stop) || Boolean(mcp), name = a.tab_name || a.space_name || address;
+        const body = a.status === "blocked" ? (mcp ?? shared("relevo.reasons")?.[address]) : (stop ?? mcp ?? a.space_name);
+        banner(asks ? `${name} needs you` : `${name} finished`, body,
           { name: "agent.focus", args: { terminal: address } }, group);
       }
     }
@@ -92,7 +98,7 @@ export class BackgroundWatch {
     const now = new Map(terminals().filter((k) => k.state === "live").map((k) => [k.address, k]));
     for (const [address, before] of this.waiting) {
       const k = now.get(address);
-      if (!k || k.labels?.["agent.wait"] === "watch" || !inFocus(contextOfPath(k.cwd))) continue;
+      if (!k || k.labels?.["agent.wait"] === "watch" || k.labels?.["agent.wait"] === "mcp" || !inFocus(contextOfPath(k.cwd))) continue;
       playSound("sounds/bg-done.mp3");
       notify({
         title: "Background work finished",
