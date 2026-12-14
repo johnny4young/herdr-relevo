@@ -11,8 +11,8 @@ import { ago } from "./lib/time.js";
 import { openGoal } from "./goals-editor.js";
 import { ciOf, recent, seconds } from "./lib/github.js";
 import { prTurn } from "./lib/lanes.js";
-import { REBOOT_DROP, formatResumeCommand, stripResumeFlags } from "./lib/revive.js";
-import { dismissDroppedAgents, restartDroppedAgent } from "./revive-watch.js";
+import { REBOOT_DROP, formatResumeCommand, normalizeAccount, stripResumeFlags } from "./lib/revive.js";
+import { dismissDroppedAgents, missingRebootAccount, restartDroppedAgent } from "./revive-watch.js";
 import { button, foldRow, icon, joined, keycap, keysOf, LANE, laneGlyph, legend, legHeader, openUrl, saveFolds, TURN_LABEL } from "./ui.js";
 
 // Reviews has two views: Now, by whose turn it is, and Maintenance, for what can wait.
@@ -96,6 +96,8 @@ export class NowViews {
     const prTurnOf = (pr, requested) => prTurn(pr, { requested, seen: this.seen(pr), busy: Boolean(this.launchedMap()[pr.url]) && this.prBusy(pr), ready: ready.has(pr.url), systemic: systemicOf(pr, requested) });
     const dropped = shared(REBOOT_DROP) ?? [];
     if (dropped.length) {
+      const folderOf = (d) => (d.cwd || "").replace(/\/+$/, "").split("/").pop() || d.address;
+      const missing = dropped.map((d) => ({ entry: d, account: missingRebootAccount(d) })).filter((x) => x.account);
       const runRestart = (bare) => (cx) => {
         if (this.revivingReboot) return;
         this.revivingReboot = true;
@@ -103,7 +105,12 @@ export class NowViews {
         cx.spawn(async (c) => {
           try {
             for (const entry of [...dropped]) {
-              try { await restartDroppedAgent(entry, { bare }); }
+              try {
+                const res = await restartDroppedAgent(entry, { bare });
+                if (res?.status === "skipped") {
+                  notify({ title: `Skipped ${entry.kind}`, body: res.warning, level: "warning" });
+                }
+              }
               catch (err) { notify({ title: `Could not restart ${entry.kind}`, body: String(err?.message ?? err), level: "error" }); }
             }
           } finally {
@@ -128,16 +135,30 @@ export class NowViews {
       const dismiss = { id: "reboot-dismiss-all", label: "Dismiss", kind: "ghost", disabled: Boolean(this.revivingReboot), run: dismissAll };
       const actions = [main, withoutOptions, dismiss].filter(Boolean);
       const count = dropped.length;
-      const where = dropped.map((d) => `${d.kind} (${(d.cwd || "").split("/").pop() || d.address})`).slice(0, 3).join(", ");
+      const where = dropped.map((d) => {
+        const acct = normalizeAccount(d.account) ?? missingRebootAccount(d);
+        return `${d.kind}${acct ? ` · ${acct}` : ""} (${folderOf(d)})`;
+      }).slice(0, 3).join(", ");
+      const missingLines = missing.slice(0, 3).map(({ entry, account }, idx) => {
+        const msg = `Account "${account}" not configured — ${entry.kind} (${folderOf(entry)}) skipped`;
+        return h_flex()
+          .id(`reboot-missing-${entry.address || idx}`).gap(6).items_center().min_w(0)
+          .child(icon("warn", t.blocked, 11))
+          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.blocked).tooltip(msg).child(msg));
+      });
+      if (missing.length > 3) {
+        missingLines.push(div().id("reboot-missing-more").text_size(11).text_color(t.blocked)
+          .child(`+${missing.length - 3} more with missing account`));
+      }
       const mono = settings()?.font_family ?? "JetBrains Mono";
-      const allCmds = dropped.map((d) => formatResumeCommand(d)).filter(Boolean);
-      const cmds = allCmds.slice(0, 3);
+      const cmds = dropped.filter((d) => !missingRebootAccount(d)).map(formatResumeCommand).filter(Boolean);
       const lines = [
-        ...cmds.map((cmd, idx) => div().id(`reboot-cmd-${idx}`).min_w(0).truncate().font_family(mono).text_size(11).text_color(t.muted).tooltip(cmd).child(cmd)),
-        allCmds.length > 3 ? div().id("reboot-cmd-more").text_size(11).text_color(t.muted).child(`+${allCmds.length - 3} more`) : null,
-      ].filter(Boolean);
+        ...missingLines,
+        ...cmds.slice(0, 3).map((cmd, idx) => div().id(`reboot-cmd-${idx}`).min_w(0).truncate().font_family(mono).text_size(11).text_color(t.muted).tooltip(cmd).child(cmd)),
+        ...(cmds.length > 3 ? [div().id("reboot-cmd-more").text_size(11).text_color(t.muted).child(`+${cmds.length - 3} more`)] : []),
+      ];
       add({
-        id: "reboot-dropped", turn: "me", text: `reboot stopped ${where}`,
+        id: "reboot-dropped", turn: "me", text: `reboot stopped ${where}${missing.length ? " missing account" : ""}`,
         draw: () => this.item(t, "reboot-dropped", {
           turn: "me", kind: "agent", title: `${count} ${count === 1 ? "agent" : "agents"} stopped by reboot`,
           reason: where, open: Boolean(lines.length), lines, main, actions,

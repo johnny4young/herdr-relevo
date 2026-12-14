@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
+import { URL, fileURLToPath } from "node:url";
 
 import { buildRedactor, extractSecretAsks, normalizeScope, scopeChain } from "../../mods/relevo/lib/secrets.js";
 import { createKeychainStore, createVaultStore, main } from "../../mods/relevo/runtime/secret-cli.mjs";
@@ -79,6 +81,7 @@ test("secret-cli set, list, names, rm, and run with op:// resolution and output 
       'process.stdout.write("tok=" + process.env.API_TOKEN + " op=" + process.env.OP_KEY); process.stderr.write("b64=" + Buffer.from(process.env.API_TOKEN).toString("base64"));'],
     {
       home,
+      env: {},
       hostname: "devbox",
       store: vault,
       execSync: (bin, args) => {
@@ -156,4 +159,81 @@ test("secret-cli ask/cancel/run rejects reviewers and sets/clears terminal label
   const asks = extractSecretAsks([{ address: "t-exec", state: "live", cwd: "/code/app", labels: { "relevo.secret.ask.NPM_TOKEN": "publish package" } }]);
   assert.equal(asks.length, 1);
   assert.equal(asks[0].name, "NPM_TOKEN");
+});
+
+function runChild(args, { env = process.env, input = "" } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
+    child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, stdout, stderr }));
+    if (input) child.stdin.write(input);
+    child.stdin.end();
+  });
+}
+
+test("20 concurrent relevo-secret set processes persist all vault secrets and keychain index entries without loss", async () => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-secret-conc-")));
+  try {
+    const home = path.join(tmp, "home");
+    const secretBin = fileURLToPath(new URL("../relevo-secret.mjs", import.meta.url));
+    const secretCliUrl = new URL("../../mods/relevo/runtime/secret-cli.mjs", import.meta.url).href;
+    const count = 20;
+
+    // 1. 20 concurrent `relevo-secret set` subprocesses against the file (vault) backend.
+    const vaultResults = await Promise.all(
+      Array.from({ length: count }, (_, i) => runChild(
+        [secretBin, "set", `VAULT_KEY_${i}`, "--global"],
+        { env: { ...process.env, HOME: home, RELEVO_SECRET_BACKEND: "vault" }, input: `vault-val-${i}\n` },
+      )),
+    );
+    for (const r of vaultResults) assert.equal(r.code, 0, `vault set failed: ${r.stderr}`);
+
+    const vaultFile = path.join(home, ".local", "state", "relevo", "secrets", "vault.json");
+    assert.equal(fs.statSync(vaultFile).mode & 0o777, 0o600);
+    const vault = createVaultStore(vaultFile);
+    for (let i = 0; i < count; i++) {
+      assert.equal(vault.get("global", `VAULT_KEY_${i}`), `vault-val-${i}`);
+    }
+    const listed = await runChild([secretBin, "names", "--json"], {
+      env: { ...process.env, HOME: home, RELEVO_SECRET_BACKEND: "vault" },
+    });
+    assert.equal(listed.code, 0);
+    assert.equal(JSON.parse(listed.stdout).length, count);
+
+    // 2. 20 concurrent keychain index writes serialize without dropping any entry.
+    const idxScript = `import { createKeychainStore } from ${JSON.stringify(secretCliUrl)};`
+      + `const s = createKeychainStore({ home: process.argv[1], execSync: () => "" });`
+      + `s.set("global", process.argv[2], "val");`;
+    const indexResults = await Promise.all(
+      Array.from({ length: count }, (_, i) => runChild(
+        ["--input-type=module", "-e", idxScript, home, `IDX_KEY_${i}`],
+        { env: { ...process.env, HOME: home } },
+      )),
+    );
+    for (const r of indexResults) assert.equal(r.code, 0, `index set failed: ${r.stderr}`);
+
+    const indexFile = path.join(home, ".local", "state", "relevo", "secrets", "index.json");
+    assert.equal(fs.statSync(indexFile).mode & 0o777, 0o600);
+    const indexDoc = JSON.parse(fs.readFileSync(indexFile, "utf8"));
+    const names = new Set(indexDoc.entries.map((e) => e.name));
+    assert.equal(names.size, count);
+    for (let i = 0; i < count; i++) assert.ok(names.has(`IDX_KEY_${i}`), `missing IDX_KEY_${i}`);
+
+    // Lock directories are cleaned up and symlinked vault files are refused.
+    const stateEntries = fs.readdirSync(path.dirname(vaultFile));
+    assert.equal(stateEntries.some((n) => n.endsWith(".lock") || n.endsWith(".acquire")), false);
+
+    const outside = path.join(tmp, "outside.json");
+    fs.writeFileSync(outside, '{"keep":true}');
+    const symlinkVault = path.join(tmp, "link-vault.json");
+    fs.symlinkSync(outside, symlinkVault);
+    assert.throws(() => createVaultStore(symlinkVault).set("global", "X", "y"), /Refusing unsafe/);
+    assert.equal(fs.readFileSync(outside, "utf8"), '{"keep":true}');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

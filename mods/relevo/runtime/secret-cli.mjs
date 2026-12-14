@@ -16,55 +16,58 @@ import {
   normalizeScope,
   scopeChain,
 } from "../lib/secrets.js";
+import { atomicText, ensurePrivateDir, readRegularJson, updateLocked, withFileLock } from "./store.mjs";
 
 const cliPath = fileURLToPath(import.meta.url);
-const STATE_DIR_REL = path.join(".local", "state", "relevo", "secrets");
+const STATE_ROOT_REL = path.join(".local", "state", "relevo");
+// `security` may take 10 s each, and runs under the index lock.
+const KEYCHAIN_WAIT_MS = 15000;
 const LOCAL_TID = /^[A-Za-z0-9][-A-Za-z0-9_]{0,79}$/;
 const B64_PREFIX = "relevo:b64:";
 
 function stateDir(home = os.homedir()) {
-  const dir = path.join(home, STATE_DIR_REL);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  return dir;
+  const root = path.join(path.resolve(home), STATE_ROOT_REL);
+  return ensurePrivateDir(path.join(root, "secrets"), root);
+}
+
+function validEntries(raw) {
+  return Array.isArray(raw?.entries) ? raw.entries.filter((e) => e?.name && e?.scope) : [];
 }
 
 function readIndex(home) {
   const file = path.join(stateDir(home), "index.json");
   try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
-    return Array.isArray(raw?.entries) ? raw.entries.filter((e) => e?.name && e?.scope) : [];
+    const read = readRegularJson(file);
+    return read.status === "ok" ? validEntries(read.data) : [];
   } catch {
     return [];
   }
 }
 
-function writeIndex(home, entries) {
-  const dir = stateDir(home);
+// `mutate` also changes the Keychain, so the index never disagrees with it; null leaves the index as it is.
+function updateIndex(home, mutate) {
+  const dir = stateDir(home), boundary = path.dirname(dir);
   const file = path.join(dir, "index.json");
-  const tmp = path.join(dir, `.index.${process.pid}.${Date.now()}.tmp`);
-  fs.writeFileSync(tmp, JSON.stringify({ version: 1, entries }, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, file);
+  withFileLock(dir, ".index.json", () => {
+    let prev = [];
+    try {
+      const read = readRegularJson(file);
+      prev = read.status === "ok" ? validEntries(read.data) : [];
+    } catch (err) {
+      if (err?.code !== "CORRUPT_JSON") throw err;
+    }
+    const next = mutate(prev);
+    if (next === null) return;
+    atomicText(file, JSON.stringify({ version: 1, entries: next }, null, 2), { boundary });
+  }, { boundary, waitMs: KEYCHAIN_WAIT_MS });
 }
 
 // Vault fallback (Linux or RELEVO_SECRET_BACKEND=vault): owner-only 0600 JSON file, rejecting symlinks.
 export function createVaultStore(vaultPath) {
-  const ensureDir = () => fs.mkdirSync(path.dirname(vaultPath), { recursive: true, mode: 0o700 });
   const load = () => {
-    try {
-      const st = fs.lstatSync(vaultPath);
-      if (st.isSymbolicLink() || !st.isFile()) throw Error("Vault path must be a regular file");
-      const data = JSON.parse(fs.readFileSync(vaultPath, "utf8"));
-      return data && typeof data === "object" && !Array.isArray(data) ? data : {};
-    } catch (e) {
-      if (e?.code === "ENOENT") return {};
-      throw e;
-    }
-  };
-  const save = (data) => {
-    ensureDir();
-    const tmp = `${vaultPath}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, vaultPath);
+    const read = readRegularJson(vaultPath);
+    if (read.status !== "ok") return {};
+    return read.data && typeof read.data === "object" && !Array.isArray(read.data) ? read.data : {};
   };
   return {
     get(scope, name) {
@@ -73,16 +76,22 @@ export function createVaultStore(vaultPath) {
       return typeof data[key] === "string" ? data[key] : null;
     },
     set(scope, name, value) {
-      const data = load();
-      data[keychainAccount(scope, name)] = value;
-      save(data);
+      const key = keychainAccount(scope, name);
+      updateLocked(vaultPath, (data) => {
+        const next = data && typeof data === "object" && !Array.isArray(data) ? data : {};
+        next[key] = value;
+        return next;
+      });
     },
     rm(scope, name) {
-      const data = load();
       const key = keychainAccount(scope, name);
-      const existed = key in data;
-      delete data[key];
-      save(data);
+      let existed = false;
+      updateLocked(vaultPath, (data) => {
+        const next = data && typeof data === "object" && !Array.isArray(data) ? data : {};
+        existed = key in next;
+        delete next[key];
+        return next;
+      });
       return existed;
     },
     list() {
@@ -116,23 +125,26 @@ export function createKeychainStore({ home = os.homedir(), execSync = execFileSy
       const encoded = `${B64_PREFIX}${Buffer.from(value, "utf8").toString("base64")}`;
       // Both `account` and `encoded` contain only safe ASCII tokens (no quotes, spaces, or newlines).
       const cmd = `add-generic-password -U -s "${KEYCHAIN_SERVICE}" -a "${account}" -w "${encoded}"\n`;
-      execSync("security", ["-i"], { input: cmd, encoding: "utf8", timeout: 10000, stdio: ["pipe", "pipe", "pipe"] });
-      const entries = readIndex(home).filter((e) => !(e.scope === scope && e.name === name));
-      entries.push({ scope, name });
-      writeIndex(home, entries);
+      updateIndex(home, (prev) => {
+        execSync("security", ["-i"], { input: cmd, encoding: "utf8", timeout: 10000, stdio: ["pipe", "pipe", "pipe"] });
+        const entries = prev.filter((e) => !(e.scope === scope && e.name === name));
+        entries.push({ scope, name });
+        return entries;
+      });
     },
     rm(scope, name) {
       const account = keychainAccount(scope, name);
       let existed = false;
-      try {
-        execSync("security", ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account], {
-          encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"],
-        });
-        existed = true;
-      } catch { existed = false; }
-      const prev = readIndex(home);
-      const next = prev.filter((e) => !(e.scope === scope && e.name === name));
-      if (next.length !== prev.length) writeIndex(home, next);
+      updateIndex(home, (prev) => {
+        try {
+          execSync("security", ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account], {
+            encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"],
+          });
+          existed = true;
+        } catch { existed = false; }
+        const next = prev.filter((e) => !(e.scope === scope && e.name === name));
+        return next.length !== prev.length ? next : null;
+      });
       return existed;
     },
     list() {
@@ -279,7 +291,6 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const host = deps.hostname ?? os.hostname();
   const cwd = deps.cwd ?? process.cwd();
   const execSync = deps.execSync ?? execFileSync;
-  const store = deps.store ?? defaultStore({ home, env });
   const spawnImpl = deps.spawnImpl ?? spawn;
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
@@ -288,6 +299,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const { pos, flags, rest } = parseFlags(tail);
 
   try {
+    const store = deps.store ?? defaultStore({ home, env });
     if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
       stdout.write([
         "Usage: relevo-secret <set|rm|names|list|ask|cancel|run> [options]",

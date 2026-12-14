@@ -3,7 +3,63 @@
 export const RESUME_LABEL = "relevo.resume";
 export const REBOOT_DROP = "relevo.reboot.dropped";
 
-const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/;
+export const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+const hasControlChar = (s) => {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 32 || c === 127) return true;
+  }
+  return false;
+};
+
+const stripControlChars = (s) => [...String(s)].map((ch) => (ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127 ? " " : ch)).join("");
+
+// Validates an account key from terminal labels; returns null when absent or invalid.
+export function normalizeAccount(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 128 || hasControlChar(trimmed)) return null;
+  return trimmed;
+}
+
+// Returns the unconfigured account label when a Claude resume record names an account missing from `accounts`, else null.
+export function missingAccountOf(entry, accounts = []) {
+  if (entry?.kind !== "claude") return null;
+  if (entry.account == null || entry.account === "") return null;
+  const acct = normalizeAccount(entry.account);
+  if (!acct) return stripControlChars(entry.account).trim().slice(0, 64) || "(invalid)";
+  const found = accounts.some((a) => (a?.provider ?? "claude") === "claude" && a?.key === acct);
+  return found ? null : acct;
+}
+
+// Validates a custom CODEX_HOME strictly inside `homeDir`; returns null for unsafe paths.
+export function normalizeCodexHome(value, homeDir) {
+  if (typeof value !== "string" || typeof homeDir !== "string") return null;
+  const raw = value.trim();
+  const base = homeDir.trim().replace(/\/+$/, "");
+  if (!raw || !base || !base.startsWith("/") || hasControlChar(raw) || hasControlChar(base)) return null;
+  const expanded = raw.startsWith("~/") ? `${base}${raw.slice(1)}` : raw;
+  if (!expanded.startsWith("/")) return null;
+  const normalized = expanded.replace(/\/+$/, "");
+  if (!normalized.startsWith(`${base}/`)) return null;
+  const segments = normalized.slice(base.length + 1).split("/");
+  if (!segments.length || segments.some((seg) => !seg || seg === "." || seg === "..")) return null;
+  return normalized;
+}
+
+// Extracts `NAME=VALUE` from `ps eww -o command=` output (last match wins so process env beats argv text).
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+export function parseEnvFromPs(stdout, name) {
+  if (typeof stdout !== "string" || typeof name !== "string" || !ENV_KEY.test(name)) return null;
+  const re = new RegExp(`(?:^|\\s)${name}=([\\s\\S]*?)(?=\\s+[A-Za-z_][A-Za-z0-9_]*=|\\s*$)`, "g");
+  let found = null;
+  let m;
+  while ((m = re.exec(stdout)) !== null) {
+    found = m[1];
+  }
+  return found || null;
+}
 
 const CLAUDE_BOOL = new Set([
   "--allow-account-switch", "--allow-dangerously-skip-permissions", "--ax-screen-reader",
@@ -16,14 +72,13 @@ const CLAUDE_BOOL = new Set([
 ]);
 const CLAUDE_VALUE = new Set([
   "--agent", "--agents", "--append-system-prompt", "--append-system-prompt-file",
-  "--channels", "--debug-file", "--effort", "--fallback-model", "--input-format",
+  "--debug-file", "--effort", "--fallback-model", "--input-format",
   "--json-schema", "--max-budget-usd", "--max-turns", "--model", "-n", "--name",
   "--output-format", "--permission-mode", "--permission-prompt-tool", "--plugin-dir",
   "--setting-sources", "--settings", "--system-prompt", "--system-prompt-file",
-  "-w", "--worktree",
 ]);
 const CLAUDE_VARIADIC = new Set([
-  "--add-dir", "--allowedTools", "--allowed-tools", "--betas",
+  "--add-dir", "--allowedTools", "--allowed-tools", "--betas", "--channels",
   "--disallowedTools", "--disallowed-tools", "--file", "--mcp-config", "--tools",
 ]);
 const CODEX_BOOL = new Set([
@@ -34,11 +89,11 @@ const CODEX_BOOL = new Set([
 ]);
 const CODEX_VALUE = new Set([
   "-a", "--ask-for-approval", "--add-dir", "-c", "--config", "-C", "--cd",
-  "--disable", "--enable", "-i", "--image", "--local-provider", "-m", "--model",
-  "-p", "--profile", "-s", "--sandbox",
+  "--disable", "--enable", "--env", "--local-provider", "-m", "--model",
+  "-p", "--profile", "--remote", "--remote-auth-token-env", "-s", "--sandbox",
 ]);
 const AGY_BOOL = new Set([
-  "--disable-slash-commands", "--new-project", "--remote-agent", "--remote-control",
+  "--dangerously-skip-permissions", "--disable-slash-commands", "--new-project", "--remote-agent", "--remote-control",
   "--sandbox", "--verbose", "--yolo",
 ]);
 const AGY_VALUE = new Set([
@@ -49,6 +104,7 @@ const AGY_VALUE = new Set([
 const BOOL_FLAGS = { claude: CLAUDE_BOOL, codex: CODEX_BOOL, agy: AGY_BOOL };
 const VALUE_FLAGS = { claude: CLAUDE_VALUE, codex: CODEX_VALUE, agy: AGY_VALUE };
 const VARIADIC_FLAGS = { claude: CLAUDE_VARIADIC, codex: new Set(), agy: new Set() };
+const AGY_PROMPT = new Set(["-i", "--prompt-interactive", "-p", "--prompt", "--print"]);
 const TERMINAL_FLAGS = new Set(["-h", "--help", "-v", "-V", "--version"]);
 const isFlag = (word) => word.length > 1 && word.startsWith("-");
 
@@ -106,16 +162,22 @@ export function stripResumeFlags(argv) {
         i += 1;
         continue;
       }
+      // Images belong to the first prompt, and the flag would take the session id as one more.
+      if (/^(-i|--image$|--image=)/.test(a)) {
+        i += 1;
+        while (i < rest.length && !isFlag(rest[i])) i += 1;
+        continue;
+      }
     } else if (kind === "agy") {
-      if (a === "-i" || a === "-p" || a === "--prompt" || a === "--print") {
+      if (AGY_PROMPT.has(a)) {
         i += i + 1 < rest.length ? 2 : 1;
         continue;
       }
-      if (a === "--resume" || a === "-r") {
+      if (a === "--resume" || a === "-r" || a === "--conversation") {
         i += i + 1 < rest.length && !isFlag(rest[i + 1]) ? 2 : 1;
         continue;
       }
-      if (/^(--(resume|prompt|print)|-[rpi])=/.test(a)) {
+      if (a === "--continue" || a === "-c" || /^(--(resume|conversation|prompt|prompt-interactive|print)|-[rpi])=/.test(a)) {
         i += 1;
         continue;
       }
@@ -171,35 +233,25 @@ export function buildResumeArgv(kind, baseArgv, sessionId, message = null) {
   throw Error(`Unsupported provider kind: ${kind}`);
 }
 
-const REDACT_VALUE_FLAGS = new Set([
-  "--settings", "--mcp-config", "--system-prompt", "--append-system-prompt",
+// The only flags whose values the card shows; any other value can carry a key, a token or a whole prompt.
+const SHOWN_VALUES = new Set([
+  "--add-dir", "-a", "--ask-for-approval", "--effort", "-m", "--model", "--mode", "-n", "--name", "--permission-mode", "-s", "--sandbox",
 ]);
-const SECRET_KEY_RE = /(?:key|token|secret|password|passwd|auth|bearer)/i;
 
-function redactDisplayArgv(argv) {
-  const out = [];
-  for (let i = 0; i < argv.length; i++) {
-    const a = String(argv[i]);
-    const eq = a.indexOf("=");
-    if (eq > 0 && REDACT_VALUE_FLAGS.has(a.slice(0, eq))) {
-      out.push(`${a.slice(0, eq)}=...`);
+function redactArgv(kind, argv) {
+  const out = [argv[0]];
+  let shown = true;
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i];
+    if (!isFlag(a) || VALUE_FLAGS[kind].has(argv[i - 1])) {
+      out.push(shown ? a : "...");
       continue;
     }
-    if (REDACT_VALUE_FLAGS.has(a) && i + 1 < argv.length) {
-      out.push(a, "...");
-      i += 1;
-      continue;
-    }
-    if ((a === "-c" || a === "--config") && i + 1 < argv.length) {
-      const next = String(argv[i + 1]);
-      const kEq = next.indexOf("=");
-      if (kEq > 0 && SECRET_KEY_RE.test(next.slice(0, kEq))) {
-        out.push(a, `${next.slice(0, kEq)}=...`);
-        i += 1;
-        continue;
-      }
-    }
-    out.push(a);
+    // `-cKEY=value` and `--config=KEY=value` carry their value in the same word.
+    const long = a.startsWith("--"), eq = a.indexOf("=");
+    const name = !long ? a.slice(0, 2) : eq > 0 ? a.slice(0, eq) : a;
+    shown = SHOWN_VALUES.has(name);
+    out.push(shown || a === name ? a : `${name}${long ? "=" : ""}...`);
   }
   return out;
 }
@@ -211,13 +263,12 @@ function formatShellArg(arg) {
   return `'${s.replace(/'/g, "'\\''")}'`;
 }
 
-// Formats the shell-readable resume command shown on the reboot card (with inline secrets redacted).
-export function formatResumeCommand(entry, { bare = false } = {}) {
+// The resume command shown on the reboot card.
+export function formatResumeCommand(entry) {
   const parsed = stripResumeFlags(entry?.argv);
   if (!parsed.kind || parsed.kind !== entry?.kind) return "";
   try {
-    const base = bare ? [parsed.kind] : parsed.argv;
-    return redactDisplayArgv(buildResumeArgv(parsed.kind, base, entry.session)).map(formatShellArg).join(" ");
+    return buildResumeArgv(parsed.kind, redactArgv(parsed.kind, parsed.argv), entry.session).map(formatShellArg).join(" ");
   } catch {
     return "";
   }
