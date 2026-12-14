@@ -9,6 +9,8 @@ beforeEach(resetFake);
 
 test("quotaPollingMode defaults to direct when unset and honors passive", () => {
   assert.equal(quotaPollingMode({}), "direct");
+  assert.equal(quotaPollingMode({ QUOTA_POLLING: undefined }), "direct");
+  assert.equal(quotaPollingMode({ QUOTA_POLLING: null }), "direct");
   assert.equal(quotaPollingMode({ QUOTA_POLLING: "direct" }), "direct");
   assert.equal(quotaPollingMode({ QUOTA_POLLING: "passive" }), "passive");
 });

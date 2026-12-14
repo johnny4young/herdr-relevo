@@ -1,9 +1,8 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, writeTextFile } from "herdr";
-import { ACCOUNTS, CODEX, CONTEXTS, FALLBACK, REPOS_ROOT, SKILLS } from "./config.js";
 import * as config from "./config.js";
-import { WRITE_SCRIPT, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
+import { WRITE_SCRIPT, QUOTA_POLLING_MODES, configuredQuotaPolling, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
 import { agentAccounts, chip, loadClaudeQuotas } from "./accounts.js";
 import { quotaPollingMode } from "./quota.js";
 import { summarizeDiagnostics } from "./lib/diagnostics.js";
@@ -11,7 +10,7 @@ import { readRunState } from "./runtime-cli.js";
 import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, speedsFor } from "./lib/deep-setup.js";
 import { PROVIDERS } from "./lib/providers.js";
 import { replies } from "./replies.js";
-import { button, spinner } from "./ui.js";
+import { button, icon, spinner } from "./ui.js";
 import { PANELS, PANELS_FILE, findNode, panelCommands, panelShown, panelsText } from "./lib/panels.js";
 
 const COLORS = ["ansi2", "ansi4", "ansi5", "ansi6", "ansi3", "ansi1"];
@@ -38,24 +37,27 @@ const text = (state) => state.value().trim();
 
 // Writes config.js: its values are read at import time, and saving any file reloads the mod.
 export class Settings {
-  init(_props, cx) {
+  init(p, cx) {
+    const cfg = p?.config ?? config;
+    this.cfg = cfg;
     this.seq = 0;
     this.states = new Set();
     this.errors = [];
-    this.accounts = ACCOUNTS.map((a) => this.accountRow(a));
-    this.codex = this.input(CODEX.launcher, "codex");
-    this.useCodex = config.USE_CODEX !== false;
-    this.clis = (config.OTHER_CLIS ?? []).map((a) => ({ orig: a, on: a.on !== false, inputs: { launcher: this.input(a.launcher, PROVIDERS[a.provider]?.bin ?? "") } }));
-    this.ignored = [...(config.IGNORED_CLIS ?? [])];
-    this.contexts = CONTEXTS.map((c) => this.contextRow(c));
-    this.fallback = this.input(FALLBACK.join(", "), "personal, work");
-    this.reposRoot = this.input(REPOS_ROOT, "code");
-    this.backupsRoot = this.input(config.BACKUPS_ROOT ?? "relevo-backups", "relevo-backups");
-    this.skills = Object.fromEntries(["review", "fix", "comments", "conflicts"].map((k) => [k, this.input(SKILLS[k] ?? "", k === "conflicts" ? "built-in prompt" : k)]));
+    this.accounts = (cfg.ACCOUNTS ?? []).map((a) => this.accountRow(a));
+    this.codex = this.input(cfg.CODEX.launcher, "codex");
+    this.useCodex = cfg.USE_CODEX !== false;
+    this.clis = (cfg.OTHER_CLIS ?? []).map((a) => ({ orig: a, on: a.on !== false, inputs: { launcher: this.input(a.launcher, PROVIDERS[a.provider]?.bin ?? "") } }));
+    this.ignored = [...(cfg.IGNORED_CLIS ?? [])];
+    this.contexts = (cfg.CONTEXTS ?? []).map((c) => this.contextRow(c));
+    this.fallback = this.input((cfg.FALLBACK ?? []).join(", "), "personal, work");
+    this.reposRoot = this.input(cfg.REPOS_ROOT, "code");
+    this.backupsRoot = this.input(cfg.BACKUPS_ROOT ?? "relevo-backups", "relevo-backups");
+    const skills = cfg.SKILLS ?? {};
+    this.skills = Object.fromEntries(["review", "fix", "comments", "conflicts"].map((k) => [k, this.input(skills[k] ?? "", k === "conflicts" ? "built-in prompt" : k)]));
     this.replies = replies().map((r) => this.replyRow(r));
-    this.reviewOwners = this.input((config.REVIEW_OWNERS ?? ["@me"]).join(", "), "@me, your-org");
-    this.quotaPolling = config.QUOTA_POLLING === "passive" ? "passive" : "direct";
-    this.deep = (config.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW).map((r) => this.deepRow(r));
+    this.reviewOwners = this.input((cfg.REVIEW_OWNERS ?? ["@me"]).join(", "), "@me, your-org");
+    this.quotaPolling = configuredQuotaPolling(cfg);
+    this.deep = (cfg.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW).map((r) => this.deepRow(r));
     // Only in a layout that has Relevo's blocks; elsewhere there is nothing to show or hide.
     const tree = layout();
     this.panels = PANELS.every((p) => p.nodes.every((id) => findNode(tree, id)))
@@ -89,7 +91,7 @@ export class Settings {
         if (this.closed) return;
         let state = null;
         try { state = rawState ? JSON.parse(rawState) : null; } catch { state = null; }
-        this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(), quotaMode: quotaPollingMode() });
+        this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(), quotaMode: quotaPollingMode(this.cfg) });
       } finally {
         this.healthBusy = false;
         if (!this.closed) cx.notify();
@@ -103,7 +105,7 @@ export class Settings {
 
   // The accounts as the form has them now, for the provider each deep reviewer runs on.
   deepAccounts() {
-    return [...this.accounts.map((r) => ({ key: this.keyOf(r), provider: r.orig?.provider })), { key: CODEX.key, provider: "codex" },
+    return [...this.accounts.map((r) => ({ key: this.keyOf(r), provider: r.orig?.provider })), { key: this.cfg.CODEX.key, provider: "codex" },
       ...this.clis.map((r) => ({ key: r.orig.key, provider: r.orig.provider }))];
   }
 
@@ -139,7 +141,7 @@ export class Settings {
   }
 
   deepRowView(t, row, i) {
-    const accounts = [["repo", "Repo's"], ...this.accounts.map((a) => [this.keyOf(a), text(a.inputs.label) || "?"]), ...(this.useCodex || row.account === CODEX.key ? [[CODEX.key, "Codex"]] : []),
+    const accounts = [["repo", "Repo's"], ...this.accounts.map((a) => [this.keyOf(a), text(a.inputs.label) || "?"]), ...(this.useCodex || row.account === this.cfg.CODEX.key ? [[this.cfg.CODEX.key, "Codex"]] : []),
       ...this.clis.filter((r) => PROVIDERS[r.orig.provider]?.caps.runs && (r.on || row.account === r.orig.key)).map((r) => [r.orig.key, PROVIDERS[r.orig.provider].short])];
     return h_flex().id(`settings-deep-${row.id}`).gap(6).items_center()
       .child(this.choice(t, `sd-account-${row.id}`, accounts, row.account, (account, cx) => this.changeDeep(row, { account }, cx), this.bad(`deepReview.${i}.account`)))
@@ -199,14 +201,14 @@ export class Settings {
   }
 
   contextRow(c = null) {
-    const used = new Set(this.contexts?.map((r) => r.color) ?? CONTEXTS.map((x) => x.color));
+    const used = new Set(this.contexts?.map((r) => r.color) ?? (this.cfg.CONTEXTS ?? []).map((x) => x.color));
     return {
       id: ++this.seq, orig: c,
       color: c?.color ?? COLORS.find((x) => !used.has(x)) ?? COLORS[0],
       account: c ? this.accounts.find((r) => r.orig?.key === c.account) ?? null : this.accounts[0] ?? null,
       inputs: {
         label: this.input(c?.label, "Label"),
-        orgs: this.input(c?.orgs?.join(", "), c === CONTEXTS[0] ? "default" : "GitHub orgs"),
+        orgs: this.input(c?.orgs?.join(", "), c === this.cfg.CONTEXTS?.[0] ? "default" : "GitHub orgs"),
       },
     };
   }
@@ -230,7 +232,7 @@ export class Settings {
         ...r.orig, key: this.keyOf(r),
         ...Object.fromEntries(Object.entries(r.inputs).map(([k, s]) => [k, text(s)])),
       })),
-      CODEX: { ...CODEX, launcher: text(this.codex) },
+      CODEX: { ...this.cfg.CODEX, launcher: text(this.codex) },
       USE_CODEX: this.useCodex,
       OTHER_CLIS: this.clis.map((r) => {
         const { on: _on, ...rest } = r.orig;
@@ -294,7 +296,7 @@ export class Settings {
     const path = `${appHome()}/mods/relevo/config.js`;
     cx.spawn(async (cx) => {
       if (this.panels) await this.applyPanels();
-      const r = await exec("sh", ["-c", WRITE_SCRIPT, "sh", path, renderConfig({ ...config, ...this.collect() })])
+      const r = await exec("sh", ["-c", WRITE_SCRIPT, "sh", path, renderConfig({ ...this.cfg, ...this.collect() })])
         .catch((e) => ({ code: 1, stderr: String(e) }));
       if (r.code === 0) return closeOverlay(props()?.overlay);
       this.saving = false;
@@ -407,7 +409,14 @@ export class Settings {
           .child(div().flex_1())
           .child(div().text_size(11).text_color(t.dim).child("Quota source"))
           .child(this.choice(t, "settings-quota-polling", [["passive", "Passive (local)"], ["direct", "Direct (opt-in)"]], this.quotaPolling,
-            (v, cx) => { this.quotaPolling = v; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("quotaPolling"))),
+            (v, cx) => { this.quotaPolling = v; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("quotaPolling"))
+            .when(!this.bad("quotaPolling") && !QUOTA_POLLING_MODES.includes(this.quotaPolling), (el) => el.border_1().border_color(t.border).bg(t.background))),
+        ...(!QUOTA_POLLING_MODES.includes(this.quotaPolling) ? [
+          h_flex().id("settings-quota-polling-notice").px(10).py(6).gap(8).items_center().rounded(6)
+            .border_1().border_color(`${t.ansi3}55`).bg(`${t.ansi3}14`).text_size(11).text_color(t.foreground)
+            .child(icon("warn", t.ansi3, 12))
+            .child(div().flex_1().min_w(0).child("Relevo currently reads local credentials to get the quota. Choose Passive or Direct.")),
+        ] : []),
       ]))
       .child(this.section(t, "settings-codex", "CODEX", ["codex"], [
         h_flex().gap(12).items_end()
