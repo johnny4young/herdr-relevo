@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { run } from './process.mjs';
 import { fingerprint, runChecks, attachArtifact, verifyArtifact, removeArtifact } from './evidence.mjs';
 import { readState, transaction, taskById, event, uid, stateDir, privateDir } from './store.mjs';
-import { QUIET, trustedEnv, prepareReview, prepareWorktree, worktreeStatus, commitWorktree, commitReviewedTree, snapshotTree, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
+import { QUIET, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, prepareWorktree, worktreeStatus, commitWorktree, commitReviewedTree, snapshotTree, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
 import { archivable, stageArchive, publishArchive, MAX_TASKS } from './archive.mjs';
 import { safeGuardDir } from './guard.mjs';
 import { holdReason, memoryGuardStep } from '../lib/machine-health.js';
@@ -50,7 +50,7 @@ export async function changeOf(root, base, env) {
 
 const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs');
 
-export function createRuntime({ home, runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, acceptCommandImpl = null, wake = () => {} } = {}) {
+export function createRuntime({ home, runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, acceptCommandImpl = null, wake = () => {} } = {}) {
   const dir = privateDir(stateDir(home));
   const checkRuns = new Map();
   let memoryGuard = { active: false, lastAlertAt: 0 };
@@ -111,6 +111,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   const update = (fn) => transaction(home, fn);
   // A run worktree is read through its own git folder in the base repository; an in-place run uses the person's own sessions.
   const gitEnv = async (task) => (task.worktree && !task.worktree.removed ? trustedEnv(task.worktree) : undefined);
+  // A snapshot second opinion keeps the writer in its live repo while checks and the reviewer run in the snapshot worktree.
+  const actorRoot = (task, role) => (role === 'executor' && task.reviewSource ? task.reviewSource : task.root);
   const fp = async (task) => fingerprintImpl(task.root, await gitEnv(task));
   const log = (doc, task, type, detail, actor) => event(doc, task, type, detail, actor, clock());
   const hc = (args) => runCommand(['hc', ...args], { timeout: 45000, limit: 65536 });
@@ -126,7 +128,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   };
   const interruptAttempt = async (task, attempt) => {
     try {
-      const actor = await getActor({ address: attempt.address }, task.root);
+      const actor = await getActor({ address: attempt.address }, actorRoot(task, attempt.role));
       if (['idle', 'done'].includes(actor.status)) return { code: 0 };
       if (!Number.isInteger(attempt.startedTurn) || !Number.isInteger(actor.turn) || actor.turn > attempt.startedTurn + 1) return { code: 1, stderr: 'Agent turn changed; inspect it before interrupting' };
       return await hc(['interrupt', attempt.address]);
@@ -147,6 +149,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         return { archived: staged?.count ?? 0 }; });
       if (staged) publishArchive(dir, staged);
       for (const { taskId, base } of staged?.snapshots ?? []) await dropAttemptRefs(base, taskId).catch(() => {});
+      for (const tree of staged?.reviewTrees ?? []) await removeSnapshotReview(tree).catch(() => {});
       return saved;
     } catch (error) { if (staged) fs.rmSync(staged.pending, { force: true }); throw error; }
   }
@@ -182,6 +185,10 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const guardBin = safeGuardDir(home);
       return { result: { ...(await prepareReview({ root: payload.root, pr: payload.pr ?? null, who: payload.who })), ...(guardBin ? { guardBin } : {}) } };
     }
+    if (action === 'prepare-snapshot-review') {
+      const guardBin = safeGuardDir(home);
+      return { result: { ...(await prepareSnapshotReview({ root: payload.root })), ...(guardBin ? { guardBin } : {}) } };
+    }
     if (action === 'prepare-worktree') {
       const guardBin = safeGuardDir(home);
       const repoConfig = await resolveRepoConfig(payload.root);
@@ -209,8 +216,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (action === 'create') {
       const task = validateTask(payload.task, readState(home));
       await fp(task);
-      if (task.executor) await getActor(task.executor, task.root);
-      if (task.reviewer) await getActor(task.reviewer, task.root);
+      if (task.executor) await getActor(task.executor, actorRoot(task, 'executor'));
+      if (task.reviewer) await getActor(task.reviewer, actorRoot(task, 'reviewer'));
       await makeRoom(1);
       return update((doc) => {
         validateTask(payload.task, doc); roomFor(doc, 1); doc.tasks.push(task); log(doc, task, 'Task created', 'Existing agents linked; no message sent', 'Human');
@@ -618,7 +625,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (task.attempts.at(-1)?.role === 'reviewer' && task.attempts.at(-1)?.state === 'running') return;
     // A queued follow-up cannot change the checkout underneath independent review.
     if (message.mode === 'queue' && (task.state === 'running' || task.state === 'needs_review')) return;
-    const actor = await getActor(task.executor, task.root);
+    const actor = await getActor(task.executor, actorRoot(task, 'executor'));
     if (message.mode === 'queue' && !['idle', 'done'].includes(actor.status)) return;
     update((doc) => { const m = taskById(doc, taskId).messages.find((m) => m.id === messageId); if (m.status !== 'queued') throw Error('Message already submitted'); m.status = 'sending'; });
     let result;
@@ -633,7 +640,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     const proof = { attemptId: attempt.id, token: attempt.token }, reviewer = attempt.role === 'reviewer';
     return renderRole(reviewer && task.pr ? 'pr-reviewer' : attempt.role, {
       ci: task.prChecks ?? '', pr: task.pr?.url ?? '',
-      taskId: task.id, attemptId: attempt.id, title: task.title, criteria: task.criteria, root: task.root,
+      taskId: task.id, attemptId: attempt.id, title: task.title, criteria: task.criteria, root: actorRoot(task, attempt.role),
       feedback: task.feedback ?? '', change, base: (task.reviewBase ?? task.worktree?.baseCommit)?.slice(0, 12) ?? 'HEAD', maxMinutes: String(task.maxMinutes), mustFix: MUST_FIX,
       checks: task.checks.length ? `Configured checks: ${JSON.stringify(task.checks)}` : 'No automated check command was configured; report that limitation.',
       checkResults: JSON.stringify(task.checksResult.map((check) => ({ argv: check.argv, code: check.code, stdout: check.stdout?.slice(-2000), stderr: check.stderr?.slice(-2000) }))).slice(0, 16000),
@@ -733,7 +740,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (busyReason) waits = `Machine busy: ${busyReason}.`;
     }
     if (!waits) {
-      try { observed = await getActor(actor, task.root); } catch (e) {
+      try { observed = await getActor(actor, actorRoot(task, role)); } catch (e) {
         // A reviewer on a prompt or busy elsewhere is waited for: blocking would cost the checked implementation its review.
         if (role !== 'reviewer' || !/is not ready/.test(e.message)) { block(task.id, e.message); return; }
       }
@@ -746,7 +753,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (['ready', 'needs_review'].includes(t.state) && !t.paused) t.waitsFor = waits;
     });
     if (waits) return;
-    const revision = await fp(task);
+    const revision = role === 'executor' && task.reviewSource ? await fingerprintImpl(task.reviewSource) : await fp(task);
     if (role === 'reviewer' && task.revision !== revision) { block(task.id, 'Checkout changed after checks. Start a fresh attempt.'); return; }
     const token = uid();
     const attempt = { id: uid(), role, address: actor.address, tokenHash: tokenHash(token), delivery: 'sending', state: 'running', at: new Date(clock()).toISOString(), revision, startedTurn: observed.turn };
@@ -826,7 +833,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const extra = cleanReport(report);
       // A writer that changed the checkout but couldn't verify it in its sandbox goes on to the checks and the review,
       // which run outside it: stopping there would leave its work untested and unreviewed.
-      const unverified = attempt.role === 'executor' && report.status === 'blocked' && (extra.details?.length ?? 0) > 0 && await fp(task) !== attempt.revision;
+      const unverified = attempt.role === 'executor' && report.status === 'blocked' && (extra.details?.length ?? 0) > 0
+        && (task.reviewSource ? await fingerprintImpl(task.reviewSource) : await fp(task)) !== attempt.revision;
       // A reviewer's own findings decide between changes and completion; only an implementer's status is taken as said.
       const status = attempt.role === 'reviewer' ? reviewStatus(report.status, extra.findings, MUST_FIX) : unverified ? 'completed' : report.status;
       const actor = await hc(['get', '--json', attempt.address]);
@@ -844,9 +852,14 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         block(task.id, stop.stoppedBy === 'limit' ? `Plan limit reached: ${stop.stoppedWhy}` : `Agent stopped with ${state.status ?? state.state}`, stop);
         return;
       }
-      let revision, checks = task.checksResult;
+      let revision, checks = task.checksResult, refreshedBase = null;
       if (attempt.role === 'executor' && status === 'completed') {
-        const pending = checkRuns.get(attempt.id) ?? startChecks(task, attempt.id, await fp(task));
+        let pending = checkRuns.get(attempt.id);
+        if (!pending) {
+          const refreshed = task.reviewSource ? await refreshSnapshotImpl({ source: task.reviewSource, path: task.root }) : null;
+          pending = startChecks(task, attempt.id, await fp(task));
+          if (refreshed?.base) pending.reviewBase = refreshed.base;
+        }
         if (!pending.done) await Promise.race([pending.promise, new Promise((resolve) => globalThis.setTimeout(resolve, CHECK_GRACE_MS).unref?.())]);
         // Stop/cancel is not a failed check. Keep the report available so an
         // explicit resume validates this same attempt without another round.
@@ -854,6 +867,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         checkRuns.delete(attempt.id);
         if (pending.error) throw pending.error;
         ({ revision, checks } = pending);
+        refreshedBase = pending.reviewBase ?? null;
       } else revision = await fp(task);
       // The reviewed tree is read between the two fingerprints, so it is stored only for an unchanged checkout.
       // An implementer's tree is also kept as its attempt's snapshot.
@@ -896,6 +910,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
           return;
         }
         t.revision = afterChecks;
+        if (refreshedBase) t.reviewBase = refreshedBase;
         if (attempt.role === 'executor') { t.checksResult = checks; t.state = 'needs_review'; t.nextRole = 'reviewer'; log(doc, t, 'Checks observed', checks.length ? `${checks.length} checks passed` : 'No checks configured'); }
         else { t.state = 'needs_you'; if (t.worktree) { t.worktree.reviewedTree = reviewedTree; t.worktree.reviewedRevision = afterChecks; } log(doc, t, 'Human review requested', 'Inspect changes and evidence, then accept, request changes or defer'); }
       });

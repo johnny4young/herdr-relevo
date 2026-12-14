@@ -31,7 +31,9 @@ const CONFIGURED_SKILLS = config.SKILLS;
 export class WorkflowDetail extends WorkflowRuns {
   taskActions(t, task, cx) {
     const action = (label, name, tip) => button(t, `workflow-action-${name}`, label,
-      (context) => this.command({ action: name, taskId: task.id }, context), { disabled: this.busy, tip });
+      (context) => this.command({ action: name, taskId: task.id }, context, () => {
+        if (name === "cancel" && task.reviewSource) void dropReviewTrees([task]);
+      }), { disabled: this.busy, tip });
     const actions = [];
     const planDraft = task.planId && (this.plans ?? []).some((plan) => plan.id === task.planId && plan.state === "planned");
     const cancelledDependency = (task.dependsOn ?? []).some((id) => this.tasks?.find((item) => item.id === id)?.state === "cancelled");
@@ -72,7 +74,7 @@ export class WorkflowDetail extends WorkflowRuns {
   // A follow-up starts from the repository, not the run's worktree, and a fix of a pull request still pushes to it.
   followUpFrom(task) {
     const wt = task.worktree;
-    this.form.root.set_value(wt?.base ?? task.root ?? "");
+    this.form.root.set_value(wt?.base ?? task.reviewSource ?? task.root ?? "");
     this.prTarget = wt?.prHead ? { root: wt.base, headRef: wt.prHead, url: wt.prUrl ?? null, number: Number(/\/pull\/(\d+)/.exec(wt.prUrl ?? "")?.[1]) || null } : null;
   }
 
@@ -112,6 +114,7 @@ export class WorkflowDetail extends WorkflowRuns {
     if (outcome === "changes" && (!editing || !this.form.decision.value().trim())) return;
     this.acceptIntent = null;
     this.command(decidePayload(task, outcome, editing ? this.form.decision.value() : "", { draft: config.RUN_DRAFT_PR !== false }), cx, () => {
+      if (outcome === "accept" && task.reviewSource) void dropReviewTrees([task]);
       if (this.decisionDrafts) delete this.decisionDrafts[task.id];
       this.form.decision.set_value(""); this.decisionNoteFor = null; this.requestChangesFor = null;
     });
@@ -404,7 +407,10 @@ export class WorkflowDetail extends WorkflowRuns {
   // The diff opens as a pane beside this one and offers Back to decision for this task.
   openDiff(task, cx) {
     cx.spawn(async (cx) => {
-      try { await openReview(task.root, task.executor?.address, null, { goalId: task.goalId, taskId: task.id }); }
+      try {
+        await openReview(task.root, task.executor?.address, null, { goalId: task.goalId, taskId: task.id },
+          task.reviewBase ? { from: task.reviewBase, to: "HEAD" } : null);
+      }
       catch (error) { if (!this.closed) { this.error = String(error.message ?? error); cx.notify(); } }
     });
   }

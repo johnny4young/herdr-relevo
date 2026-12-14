@@ -16,7 +16,7 @@ const CODEX_VALUE = new Set([
   "-c", "--config", "-m", "--model", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval",
   "-C", "--cd", "--add-dir", "-i", "--image", "--enable", "--disable", "--local-provider",
 ]);
-const AGY_VALUE = new Set(["--model", "--effort", "--mode", "--add-dir", "--output-format", "--print-timeout"]);
+const AGY_VALUE = new Set(["--model", "--effort", "--mode", "--add-dir", "--settings", "--output-format", "--print-timeout"]);
 
 export const baseBin = (word) => {
   const b = String(word ?? "").split("/").pop();

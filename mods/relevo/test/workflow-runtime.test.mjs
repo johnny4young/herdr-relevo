@@ -1069,3 +1069,94 @@ test("a run whose reviewer opens late waits for it after the checks, then review
   assert.equal(f.sends.at(-1).at(-2), "review-late");
   await assert.rejects(f.runtime.command({ action: "assign-reviewer", taskId: id, reviewer: { address: "other" } }), /already has its reviewer/);
 });
+
+test("a snapshot second opinion isolates the reviewer from live writer edits and never becomes stale", async (t) => {
+  const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-snap-rt-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const home = path.join(base, "home"), repo = path.join(base, "repo");
+  fs.mkdirSync(home); fs.mkdirSync(repo);
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  git(repo, "init", "-q"); git(repo, "config", "user.email", "test@example.invalid"); git(repo, "config", "user.name", "Test");
+  fs.writeFileSync(path.join(repo, "app.js"), "export const v = 1;\n");
+  git(repo, "add", "."); git(repo, "commit", "-qm", "init");
+  fs.writeFileSync(path.join(repo, "app.js"), "export const v = 2;\n");
+  fs.writeFileSync(path.join(repo, "extra.js"), "export const extra = true;\n");
+  fs.writeFileSync(path.join(home, "relevo-goals.json"), JSON.stringify({ goals: [{ id: "g1", state: "open" }] }));
+
+  const sends = [], actorCwd = new Map([["writer-1", repo]]);
+  const runCommand = async ([, ...args]) => {
+    if (args[0] === "get") return { code: 0, stdout: JSON.stringify({ state: "live", status: { app: "codex", state: "idle" }, cwd: actorCwd.get(args[2]) ?? repo, turn: 1 }) };
+    if (args[0] === "send") { sends.push(args); return { code: 0, stdout: "", stderr: "" }; }
+    if (args[0] === "interrupt") return { code: 0, stdout: "" };
+    throw new Error(`unexpected hc ${args[0]}`);
+  };
+  let now = Date.parse("2026-01-02T03:04:05Z");
+  const { prepareSnapshotReview, removeSnapshotReview } = await import("../runtime/worktree.mjs");
+  const snap = await prepareSnapshotReview({ root: repo, home });
+  t.after(() => removeSnapshotReview({ base: repo, path: snap.path }).catch(() => {}));
+  actorCwd.set("rev-1", snap.path);
+
+  const runtime = createRuntime({ home, runCommand, clock: () => now++, checksImpl: async (cwd) => {
+    assert.equal(cwd, snap.path, "checks run inside the snapshot worktree, not the writer's checkout");
+    // Writer keeps editing while checks run: snapshot worktree stays untouched.
+    fs.writeFileSync(path.join(repo, "app.js"), "export const v = 999;\n");
+    return [{ argv: ["npm", "test"], code: 0, stdout: "ok", stderr: "" }];
+  } });
+  const created = await runtime.command({ action: "create", start: true, task: {
+    goalId: "g1", title: "Second opinion · repo", criteria: "Is it safe?",
+    root: snap.path, reviewBase: snap.base, reviewSource: snap.source,
+    executor: { address: "writer-1", label: "Writer" }, reviewer: { address: "rev-1", label: "Reviewer" },
+    checks: [["npm", "test"]], reviewOnly: true,
+  } });
+  const id = created.result.taskId, task = () => runtime.read().tasks.find((x) => x.id === id);
+  await runtime.tick();
+  assert.equal(task().state, "needs_review", "live writer edits during checks do not block the snapshot review");
+  await runtime.tick();
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0].at(-2), "rev-1");
+  assert.match(sends[0].at(-1), /export const v = 2;/, "reviewer sees the snapshot diff");
+  assert.match(sends[0].at(-1), /extra\.js/, "reviewer sees untracked files captured in the snapshot");
+
+  // Writer keeps editing during review too; reviewer report is NOT stale.
+  fs.writeFileSync(path.join(repo, "live-edit.js"), "still typing\n");
+  const attempt = task().attempts.at(-1);
+  const token = sends[0].at(-1).match(/"token":"([^"]+)"/)[1];
+  const reports = path.join(home, "relevo-workflow", "reports"); fs.mkdirSync(reports, { recursive: true });
+  fs.writeFileSync(path.join(reports, `${attempt.id}.json`), JSON.stringify({
+    attemptId: attempt.id, token, status: "changes_requested", summary: "Fix v",
+    findings: [{ level: "major", where: "app.js:1", issue: "v is 2", fix: "Use 3" }],
+  }));
+  await runtime.tick();
+  assert.equal(task().state, "needs_you", "review is not stale despite live edits in the writer checkout");
+  assert.equal(task().error, null);
+
+  // Requesting changes sends feedback to the writer in its live repo, then refreshes the snapshot for round 2.
+  await runtime.command({ action: "decide", taskId: id, outcome: "changes", text: "Set v to 3", revision: task().revision });
+  await runtime.tick();
+  assert.equal(sends.at(-1).at(-2), "writer-1");
+  assert.match(sends.at(-1).at(-1), new RegExp(`Repository: ${repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  fs.writeFileSync(path.join(repo, "app.js"), "export const v = 3;\n");
+  const execAttempt = task().attempts.at(-1);
+  const execToken = sends.at(-1).at(-1).match(/"token":"([^"]+)"/)[1];
+  fs.writeFileSync(path.join(reports, `${execAttempt.id}.json`), JSON.stringify({
+    attemptId: execAttempt.id, token: execToken, status: "completed", summary: "Set v to 3",
+  }));
+  await runtime.tick();
+  assert.equal(task().state, "running");
+  assert.equal(task().attempts.at(-1).role, "reviewer");
+  assert.equal(sends.at(-1).at(-2), "rev-1");
+  assert.match(sends.at(-1).at(-1), /export const v = 3;/, "round 2 reviewer sees the refreshed snapshot");
+  const rev2 = task().attempts.at(-1);
+  const rev2Token = sends.at(-1).at(-1).match(/"token":"([^"]+)"/)[1];
+  fs.writeFileSync(path.join(reports, `${rev2.id}.json`), JSON.stringify({
+    attemptId: rev2.id, token: rev2Token, status: "completed", summary: "Looks good",
+  }));
+  await runtime.tick();
+  assert.equal(task().state, "needs_you");
+  await runtime.command({ action: "decide", taskId: id, outcome: "accept", revision: task().revision });
+  assert.equal(task().state, "accepted");
+
+  // Archiving cleans up any leftover snapshot worktree.
+  await runtime.command({ action: "archive", olderThanDays: 0, goalId: "g1" });
+  assert.equal(fs.existsSync(snap.path), false);
+});

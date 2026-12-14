@@ -267,7 +267,9 @@ export class GoalViews {
     this.closingRun = goal.id; this.runCloseError = null; cx.notify();
     cx.spawn(async (cx) => {
       try {
-        for (const task of this.openTasks(goal.id)) await workflowCommand({ action: "cancel", taskId: task.id });
+        const open = this.openTasks(goal.id);
+        for (const task of open) await workflowCommand({ action: "cancel", taskId: task.id });
+        await dropReviewTrees(open.filter((x) => x.pr || x.reviewSource));
         const current = (await readGoals()).doc.goals.find((item) => item.id === goal.id);
         if (current && goalState(current) !== "completed") await writeGoal(closeGoal(current), current.version, { close: true });
         this.confirmClose = null;
@@ -292,7 +294,7 @@ export class GoalViews {
             for (const task of tasks.filter((x) => x.worktree && !x.worktree.removed && ["accepted", "cancelled"].includes(x.state))) {
               await workflowCommand({ action: "worktree-remove", taskId: task.id }).catch(() => kept.push(task.worktree.branch));
             }
-            await dropReviewTrees(tasks.filter((x) => x.pr));
+            await dropReviewTrees(tasks.filter((x) => x.pr || x.reviewSource));
           }
           await workflowCommand({ action: "archive", olderThanDays: 0, goalId: goal.id });
         }

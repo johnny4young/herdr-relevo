@@ -200,6 +200,67 @@ export async function prepareReview({ root, pr, who, home }) {
   return { path: fs.realpathSync(dest), head: pr.head, base };
 }
 
+async function createSnapshotCommit(top) {
+  let head;
+  try { head = (await git(top, [...QUIET, 'rev-parse', '--verify', 'HEAD'])).stdout.trim(); }
+  catch { throw Error('This repository has no commits yet'); }
+  const headTree = (await git(top, [...QUIET, 'rev-parse', 'HEAD^{tree}'])).stdout.trim();
+  const tree = await snapshotTree(top);
+  let commit = head;
+  if (tree !== headTree) {
+    const when = new Date().toISOString();
+    commit = (await git(top, [...QUIET, 'commit-tree', tree, '-p', head, '-m', 'relevo: second-opinion snapshot'],
+      { ...SNAPSHOT_AUTHOR, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when })).stdout.trim();
+  }
+  return { head, commit, dirty: tree !== headTree };
+}
+
+// A detached worktree at a commit capturing the checkout's current working tree (tracked, staged and untracked)
+// without touching its real index or working tree.
+export async function prepareSnapshotReview({ root, home }) {
+  if (!path.isAbsolute(root ?? '')) throw Error('Choose a repository');
+  const top = (await git(root, ['rev-parse', '--show-toplevel'])).stdout.trim();
+  if (fs.realpathSync(top) !== fs.realpathSync(root)) throw Error('Choose the repository root');
+  const { head, commit, dirty } = await createSnapshotCommit(top);
+  const dest = worktreePath(top, `opinion-${commit.slice(0, 7)}-${randomUUID().slice(0, 6)}`, home);
+  fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+  await git(top, [...QUIET, 'worktree', 'add', '--detach', dest, commit]);
+  await copyIncluded(top, dest);
+  return { path: fs.realpathSync(dest), head: commit, base: head, source: fs.realpathSync(top), dirty };
+}
+
+// Refreshes a detached snapshot review worktree from the writer's checkout for a follow-up review round.
+export async function refreshSnapshotReview({ source, path: wtPath }) {
+  if (!path.isAbsolute(source ?? '') || !path.isAbsolute(wtPath ?? '')) throw Error('Choose a repository and snapshot worktree');
+  const realSource = fs.realpathSync(source), realWt = fs.realpathSync(wtPath);
+  if (realSource === realWt) throw Error('Snapshot worktree must differ from source repository');
+  const branch = (await git(realWt, [...QUIET, 'branch', '--show-current'])).stdout.trim();
+  if (branch) throw Error('Refusing to refresh a non-detached worktree');
+  const { head, commit, dirty } = await createSnapshotCommit(realSource);
+  await git(realWt, [...QUIET, 'checkout', '--detach', '--force', commit]);
+  await git(realWt, [...QUIET, 'clean', '-fd']);
+  await copyIncluded(realSource, realWt);
+  return { path: realWt, head: commit, base: head, source: realSource, dirty };
+}
+
+// Removes a disposable detached snapshot worktree; never touches the base repository or a branch checkout.
+export async function removeSnapshotReview({ base, path: wtPath }) {
+  if (!base || !wtPath || !fs.existsSync(base)) return false;
+  const realBase = fs.realpathSync(base);
+  if (!fs.existsSync(wtPath)) {
+    await git(realBase, ['worktree', 'prune']).catch(() => null);
+    return false;
+  }
+  const realWt = fs.realpathSync(wtPath);
+  if (realWt === realBase) throw Error('Refusing to remove the base repository');
+  const listed = (await git(realBase, ['worktree', 'list', '--porcelain'])).stdout.split('\n').includes(`worktree ${realWt}`);
+  if (!listed) return false;
+  const branch = (await git(realWt, [...QUIET, 'branch', '--show-current'])).stdout.trim();
+  if (branch) throw Error('Refusing to remove a non-detached worktree');
+  await git(realBase, ['worktree', 'remove', '--force', realWt]);
+  return true;
+}
+
 const ahead = async (wt) => wt.baseCommit ? Number((await wtGit(wt, ['rev-list', '--count', `${wt.baseCommit}..HEAD`])).stdout.trim()) : null;
 
 export async function worktreeStatus(wt) {

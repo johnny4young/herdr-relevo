@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { commitReviewedTree, commitWorktree, copyListed, openPullRequest, prepareWorktree, pushToPullRequest, removeRunWorktree, runSlug, snapshotTree, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
+import { commitReviewedTree, commitWorktree, copyListed, openPullRequest, prepareSnapshotReview, prepareWorktree, pushToPullRequest, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotTree, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
 
 function repo() {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-wt-'))), root = path.join(base, 'app'), home = path.join(base, 'home');
@@ -201,4 +201,78 @@ test('a run that fixes a pull request starts from its branch on origin and pushe
   await assert.rejects(pushToPullRequest(wt), /fix\/search moved on GitHub since the run started; nothing was pushed/);
   assert.equal(out(origin, 'rev-parse', 'refs/heads/fix/search'), moved);
   await assert.rejects(prepareWorktree({ root, title: 'Bad', home, pr: { headRef: '../evil' } }), /can't be used/);
+});
+
+test('prepareSnapshotReview captures tracked, modified, staged and untracked files without touching the writer index or working tree', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+  fs.writeFileSync(path.join(root, 'committed.txt'), 'committed\n');
+  fs.writeFileSync(path.join(root, 'modified.txt'), 'before\n');
+  fs.writeFileSync(path.join(root, 'staged.txt'), 'v1\n');
+  out(root, 'add', '.'); out(root, 'commit', '-qm', 'base files');
+  const head = out(root, 'rev-parse', 'HEAD').trim();
+
+  // Writer state: unstaged modification, staged modification, staged new file, untracked file, ignored file.
+  fs.writeFileSync(path.join(root, 'modified.txt'), 'after-unstaged\n');
+  fs.writeFileSync(path.join(root, 'staged.txt'), 'v2-staged\n');
+  fs.writeFileSync(path.join(root, 'staged-new.txt'), 'brand-new-staged\n');
+  out(root, 'add', 'staged.txt', 'staged-new.txt');
+  fs.writeFileSync(path.join(root, 'untracked.txt'), 'brand-new-untracked\n');
+  fs.writeFileSync(path.join(root, '.gitignore'), '.env\nnode_modules/\nignored.log\n');
+  fs.writeFileSync(path.join(root, 'ignored.log'), 'secret-log\n');
+
+  const statusBefore = out(root, 'status', '--porcelain');
+  const cachedBefore = out(root, 'diff', '--cached');
+  const tmpBefore = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('relevo-index-')));
+
+  const snap = await prepareSnapshotReview({ root, home });
+  assert.equal(snap.base, head);
+  assert.equal(snap.source, root);
+  assert.equal(snap.dirty, true);
+  assert.notEqual(snap.head, head);
+  assert.equal(out(snap.path, 'branch', '--show-current').trim(), '', 'snapshot worktree is detached');
+
+  // Snapshot worktree contains committed, unstaged, staged, untracked, and .worktreeinclude files, excluding ignored ones.
+  assert.equal(fs.readFileSync(path.join(snap.path, 'committed.txt'), 'utf8'), 'committed\n');
+  assert.equal(fs.readFileSync(path.join(snap.path, 'modified.txt'), 'utf8'), 'after-unstaged\n');
+  assert.equal(fs.readFileSync(path.join(snap.path, 'staged.txt'), 'utf8'), 'v2-staged\n');
+  assert.equal(fs.readFileSync(path.join(snap.path, 'staged-new.txt'), 'utf8'), 'brand-new-staged\n');
+  assert.equal(fs.readFileSync(path.join(snap.path, 'untracked.txt'), 'utf8'), 'brand-new-untracked\n');
+  assert.equal(fs.readFileSync(path.join(snap.path, '.env'), 'utf8'), 'TOKEN=local\n');
+  assert.equal(fs.existsSync(path.join(snap.path, 'ignored.log')), false);
+
+  // Writer's git status and staged index are completely untouched.
+  assert.equal(out(root, 'status', '--porcelain'), statusBefore);
+  assert.equal(out(root, 'diff', '--cached'), cachedBefore);
+  assert.equal(out(root, 'rev-parse', 'HEAD').trim(), head);
+
+  // No stray temporary index dirs left behind.
+  const tmpAfter = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('relevo-index-') && !tmpBefore.has(n));
+  assert.deepEqual(tmpAfter, []);
+
+  // Writer keeps editing: refreshSnapshotReview picks up the new change without touching writer's index.
+  fs.writeFileSync(path.join(root, 'untracked.txt'), 'updated-in-round-2\n');
+  const refreshed = await refreshSnapshotReview({ source: root, path: snap.path });
+  assert.equal(fs.readFileSync(path.join(snap.path, 'untracked.txt'), 'utf8'), 'updated-in-round-2\n');
+  assert.equal(refreshed.base, head);
+  assert.equal(out(root, 'diff', '--cached'), cachedBefore);
+
+  // Clean removal; refuses to remove the base repo or a branch worktree.
+  await assert.rejects(removeSnapshotReview({ base: root, path: root }), /base repository/);
+  assert.equal(await removeSnapshotReview({ base: root, path: snap.path }), true);
+  assert.equal(fs.existsSync(snap.path), false);
+  assert.equal(await removeSnapshotReview({ base: root, path: snap.path }), false);
+});
+
+test('prepareSnapshotReview detaches at HEAD on a clean repo and rejects an unborn repo cleanly', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const head = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const clean = await prepareSnapshotReview({ root, home });
+  assert.deepEqual([clean.dirty, clean.head, clean.base], [false, head, head]);
+  assert.equal(await removeSnapshotReview({ base: root, path: clean.path }), true);
+
+  const unborn = path.join(base, 'unborn');
+  fs.mkdirSync(unborn);
+  execFileSync('git', ['init', '-q'], { cwd: unborn });
+  await assert.rejects(prepareSnapshotReview({ root: unborn, home }), /no commits yet/);
 });

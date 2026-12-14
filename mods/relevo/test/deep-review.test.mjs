@@ -250,8 +250,10 @@ const { fixChecklistView } = await import("../deep-review-view.js");
 test("a deep review's reviewer closes once it reported; a worktree run's agents once it is accepted; borrowed agents stay", async () => {
   const run = (state) => ({ id: state, state, worktree: { branch: "run/x" }, executor: { address: `w-${state}` }, reviewer: { address: `r-${state}` }, attempts: [] });
   const borrowed = { id: "b", state: "accepted", executor: { address: "mine" }, reviewer: { address: "mine2" }, attempts: [] };
+  const opinionDone = { id: "op", state: "accepted", reviewOnly: true, reviewSource: "/work/app", executor: { address: "writer-mine" }, reviewer: { address: "op-rev" }, attempts: [] };
+  const opinionOpen = { id: "op2", state: "needs_you", reviewOnly: true, reviewSource: "/work/app", executor: { address: "writer-mine" }, reviewer: { address: "op-rev-open" }, attempts: [] };
   const reviewing = { ...codex, state: "running", attempts: [{ role: "reviewer", state: "running" }] };
-  assert.deepEqual(finishedAgents([claude, reviewing, run("accepted"), run("running"), borrowed]), ["c", "w-accepted", "r-accepted"]);
+  assert.deepEqual(finishedAgents([claude, reviewing, run("accepted"), run("running"), borrowed, opinionDone, opinionOpen]), ["c", "w-accepted", "r-accepted", "op-rev"]);
   const { v, cx } = await runs([claude]);
   fake.agents = [{ address: "c", status: "done" }, { address: "busy", status: "working" }];
   fake.panes = [{ pane: "p-c", terminal: "c" }, { pane: "p-busy", terminal: "busy" }];
