@@ -5,7 +5,7 @@ import path from "node:path";
 import { execFile as nodeExecFile } from "node:child_process";
 import { promisify } from "node:util";
 import { QUIET } from "./worktree.mjs";
-import { isValidRefName, parseWorktreeList, rebasePlan } from "../lib/stack.js";
+import { isValidRefName, rebasePlan } from "../lib/stack.js";
 
 const execFile = promisify(nodeExecFile);
 const SHA = /^[0-9a-f]{40}$/;
@@ -15,28 +15,13 @@ function realPathOrRaw(p) {
   try { return fs.realpathSync(p); } catch { return p; }
 }
 
-function readTrimmed(filePath) {
-  try { return fs.readFileSync(filePath, "utf8").trim(); } catch { return null; }
-}
-
-// Checks both direct branch attachment and detached worktrees paused mid-rebase or mid-bisect on `branch`.
-async function activeWorktreeForBranch(porcelain, branch, execGit) {
-  const entries = parseWorktreeList(porcelain);
-  const fullRef = `refs/heads/${branch}`;
-  const direct = entries.find((e) => e.branch === fullRef);
-  if (direct) return direct.path;
-  for (const entry of entries) {
-    if (!entry.detached) continue;
-    const gd = await execGit(entry.path, ["rev-parse", "--git-dir"]);
-    if (gd.code !== 0) continue;
-    const gitDir = path.resolve(entry.path, gd.stdout.trim());
-    const rebaseHead = readTrimmed(path.join(gitDir, "rebase-merge", "head-name"))
-      ?? readTrimmed(path.join(gitDir, "rebase-apply", "head-name"));
-    if (rebaseHead === fullRef) return entry.path;
-    const bisectBranch = readTrimmed(path.join(gitDir, "BISECT_START"));
-    if (bisectBranch === branch) return entry.path;
-  }
-  return null;
+// Git's own check for a branch some worktree uses, also mid-rebase or mid-bisect: a dry-run fetch of the branch onto itself
+// writes nothing and is refused, naming the worktree.
+async function branchUse(repoDir, branch, execGit) {
+  const ref = `refs/heads/${branch}`;
+  const r = await execGit(repoDir, ["fetch", "--dry-run", "--no-tags", "--no-write-fetch-head", "--quiet", ".", `+${ref}:${ref}`]);
+  if (r.code === 0) return { free: true };
+  return { free: false, path: /'(\/[^\n]*)'\s*$/.exec(r.stderr)?.[1] ?? null };
 }
 
 async function defaultExecGit(cwd, args) {
@@ -146,7 +131,11 @@ export async function restackBranch({
   if (hasRemote && initialLocalOid) {
     // Abort before creating a temporary worktree if local has commits not yet on the remote tip.
     const anc = await execGit(repoDir, ["merge-base", "--is-ancestor", initialLocalOid, headCommit]);
-    if (anc.code === 1) {
+    // After a restack whose retarget failed, local still has the old commits: rebased copies of them on the remote don't count.
+    const own = anc.code === 1 && SHA.test(tip ?? "")
+      ? await execGit(repoDir, ["rev-list", "--count", "--cherry-pick", "--right-only", `${headCommit}...${initialLocalOid}`, `^${tip}`]) : null;
+    const copied = own?.code === 0 && own.stdout.trim() === "0";
+    if (anc.code === 1 && !copied) {
       return {
         ok: false,
         retargeted: false,
@@ -155,7 +144,7 @@ export async function restackBranch({
         to: intoBase,
       };
     }
-    if (anc.code !== 0) {
+    if (anc.code !== 0 && anc.code !== 1) {
       const detail = anc.stderr.trim().split("\n")[0];
       return {
         ok: false,
@@ -215,13 +204,12 @@ export async function restackBranch({
     let localWorktree = null;
     let localUpdated = false;
     if (initialLocalOid) {
-      const wtList = await execGit(repoDir, ["worktree", "list", "--porcelain", "-z"]);
-      if (wtList.code !== 0) {
+      const use = await branchUse(repoDir, branch, execGit);
+      if (!use.free && !use.path) {
         localSkipped = "worktree-check-failed";
       } else {
-        const checkedOut = await activeWorktreeForBranch(wtList.stdout, branch, execGit);
-        if (checkedOut) {
-          const resolvedWt = realPathOrRaw(checkedOut);
+        if (!use.free) {
+          const resolvedWt = realPathOrRaw(use.path);
           const resolvedRepo = realPathOrRaw(repoDir);
           if (!hasRemote && resolvedWt === resolvedRepo) {
             const statusRes = await execGit(repoDir, ["status", "--porcelain", "--untracked-files=no"]);
