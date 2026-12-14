@@ -47,7 +47,9 @@ const pos = (n) => (n < 10 ? `"$${n}"` : `"\${${n}}"`);
 // Env values travel as positional parameters, never interpolated into the shell text.
 function envPrefix(env, start = 1) {
   if (env == null) return { prefix: "", values: [] };
-  if (typeof env !== "object" || Array.isArray(env)) throw Error("Invalid env map");
+  if (typeof env !== "object") throw Error("Invalid env map");
+  const proto = Object.getPrototypeOf(env);
+  if (proto !== Object.prototype && proto !== null) throw Error("Invalid env map");
   const assigns = [], values = [];
   for (const [name, raw] of Object.entries(env)) {
     if (!ENV_NAME.test(name)) throw Error(`Invalid env var name: ${name}`);

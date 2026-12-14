@@ -13,6 +13,7 @@ import { terminalAccount, handoffPlan, resumePrompt, notePrompt } from "./lib/ha
 const NOTES = ".local/state/relevo/handoff";
 const START_TRIES = 60;
 const BLOCKED_TRIES = 10;
+const SETTLE_TRIES = 2;
 
 export function openHandoff(address = null, reason = null) {
   const a = agents().find((x) => (address ? x.address === address : x.focused));
@@ -79,7 +80,7 @@ async function stopAgent(address) {
 }
 
 // run() reports nothing, so the next agent counts as started once it's listed in its new tab.
-// If it comes up blocked (e.g. on a startup dialog), wait briefly to see if it clears before reporting.
+// Settle across a short window so startup dialogs that appear right after listing aren't missed.
 async function started(before, space, tab, cx) {
   let found = null;
   for (let i = 0; i < START_TRIES; i++) {
@@ -88,14 +89,15 @@ async function started(before, space, tab, cx) {
     await cx.sleep(500);
   }
   if (!found) return null;
-  if (found.status !== "blocked") return { address: found.address, blocked: false };
+  let current = found, settled = current.status === "blocked" ? 0 : 1;
   for (let i = 0; i < BLOCKED_TRIES; i++) {
+    if (settled >= SETTLE_TRIES) return { address: current.address, blocked: false };
     await cx.sleep(500);
-    const current = agents().find((a) => a.address === found.address);
+    current = agents().find((a) => a.address === found.address) ?? null;
     if (!current) return null;
-    if (current.status !== "blocked") return { address: current.address, blocked: false };
+    settled = current.status === "blocked" ? 0 : settled + 1;
   }
-  return { address: found.address, blocked: true };
+  return { address: current.address, blocked: current.status === "blocked" };
 }
 
 // A copy of the session file in the next account's config dir, so it can resume that conversation.
@@ -177,7 +179,11 @@ export class Handoff {
         this.gone = true;
         closeOverlay(p.overlay);
         if (!next) notify({ title: `${label} hasn't reported yet`, body: `Check its tab, ${tab}.`, level: "warning" });
-        else if (next.blocked) notify({ title: `${label} is waiting for a response in ${tab}`, level: "warning" });
+        else if (next.blocked) notify({
+          title: `${label} is waiting for a response in ${tab}`,
+          ...(hasHelpers(p.terminal) ? { body: "The previous agent's helpers keep running." } : {}),
+          level: "warning",
+        });
         else if (hasHelpers(p.terminal)) notify({ title: `Continued on ${label}`, body: "The previous agent's helpers keep running.", level: "warning" });
         else notify({ title: `Continued on ${label}`, body: "Click to close the previous agent", level: "success", timeout: 20000, action: { name: `relevo.handoff-close-${p.terminal}:${next.address}` } });
       } catch (e) {
