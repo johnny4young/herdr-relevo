@@ -16,7 +16,8 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 const EARLY = 10;
 // Less than this on screen proves too little.
 const SEEN_MIN = 24;
-const ASK_MAX_AGE_S = 120;
+export const ASK_HOOK_TIMEOUT_S = 600;
+export const ASK_MAX_AGE_S = ASK_HOOK_TIMEOUT_S;
 
 // A plan is drawn from its markdown, so only its letters and digits compare.
 const letters = (s) => String(s ?? "").replace(/[^\p{L}\p{N}]+/gu, "");
@@ -59,6 +60,10 @@ export function noteAsk(notes, visible, { since = null, plan = false } = {}) {
   return same ? { title: isPlan ? "Plan" : "Bash command", about: isPlan ? "" : String(note.input.description ?? ""), body: rows(text), cut: false } : null;
 }
 
+// The terminal's pending requests whose responder still runs: one killed mid-wait would hide the live one behind two.
+export const READ_ASKS_SCRIPT = 'for f in "$1"/"$2".*.json; do p=${f%.json}; p=${p##*.}; '
+  + 'case "$p" in ""|0|*[!0-9]*) continue ;; esac; kill -0 "$p" 2>/dev/null && cat "$f" 2>/dev/null; done; :';
+
 // Requires the pending req file to still exist and its responder PID to be alive; removes stale req if PID died.
 export const WRITE_ASK_ANSWER_SCRIPT = 'umask 077; [ -f "$4" ] && [ ! -L "$4" ] || exit 1; '
   + 'case "$5" in ""|0|*[!0-9]*) exit 1 ;; esac; '
@@ -81,11 +86,25 @@ export function parsePendingAsk(raw, terminal) {
   const pidFromId = Number(obj.id.split(".").at(-1));
   const pid = Number.isInteger(obj.pid) && obj.pid > 0 ? obj.pid : Number.isInteger(pidFromId) && pidFromId > 0 ? pidFromId : null;
   if (!pid) return null;
-  return { id: obj.id, terminal: obj.terminal, provider, pid, tool: obj.tool, input: obj.input, at: obj.at, cwd: String(obj.cwd ?? "") };
+  if (obj.expiresAt != null && !Number.isFinite(obj.expiresAt)) return null;
+  return {
+    id: obj.id,
+    terminal: obj.terminal,
+    provider,
+    pid,
+    tool: obj.tool,
+    input: obj.input,
+    at: obj.at,
+    ...(obj.expiresAt != null ? { expiresAt: obj.expiresAt } : {}),
+    cwd: String(obj.cwd ?? ""),
+  };
 }
 
-export const isAskFresh = (ask, nowSec = Date.now() / 1000, maxAgeSec = ASK_MAX_AGE_S) =>
-  Boolean(ask && Number.isFinite(ask.at) && nowSec - ask.at <= maxAgeSec && ask.at <= nowSec + 60);
+export function isAskFresh(ask, nowSec = Date.now() / 1000, maxAgeSec = ASK_MAX_AGE_S) {
+  if (!ask || !Number.isFinite(ask.at) || ask.at > nowSec + 60) return false;
+  if (nowSec - ask.at > maxAgeSec) return false;
+  return ask.expiresAt == null || nowSec <= ask.expiresAt;
+}
 
 // Returns a pending ask only when there is unambiguously one fresh request for the terminal.
 export function singlePendingAsk(raw, terminal, nowSec = Date.now() / 1000) {

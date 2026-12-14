@@ -102,11 +102,44 @@ test("install keeps everything else, and running it again changes nothing", () =
   assert.deepEqual(settings.hooks.Stop[0], other);
   assert.deepEqual(Object.keys(settings.hooks).sort(), [...EVENTS].sort());
   assert.equal(settings.hooks.SessionEnd[0].hooks[0].command, installedCommand());
+  assert.equal(settings.hooks.SessionEnd[0].hooks[0].timeout, undefined);
+  assert.equal(settings.hooks.PermissionRequest[0].hooks[0].command, installedCommand());
+  assert.equal(settings.hooks.PermissionRequest[0].hooks[0].timeout, 600);
   assert.equal(backups().length, 1);
   assert.equal(run(["--check"]).status, 0);
   run(["--install"]);
   assert.equal(fs.readFileSync(settingsPath, "utf8"), first);
   assert.equal(backups().length, 1);
+});
+
+test("PermissionRequest without timeout 600 is detected as outdated and migrated cleanly", () => {
+  const entry = (extra = {}) => ({ hooks: [{ type: "command", command: installedCommand(), ...extra }] });
+  write({ hooks: {
+    SessionStart: [entry()],
+    Stop: [entry()],
+    SessionEnd: [entry()],
+    PermissionRequest: [entry()],
+  } });
+  const missingTimeout = run(["--check"]);
+  assert.equal(missingTimeout.status, 1);
+  assert.match(missingTimeout.stdout, /personal \(\.claude\): outdated/);
+  assert.equal(run(["--install"]).status, 0);
+  assert.equal(run(["--check"]).status, 0);
+  assert.equal(read().hooks.PermissionRequest[0].hooks[0].timeout, 600);
+
+  // An older explicit timeout (e.g. 60s) is also upgraded to 600s.
+  write({ hooks: {
+    SessionStart: [entry()],
+    Stop: [entry()],
+    SessionEnd: [entry()],
+    PermissionRequest: [entry({ timeout: 60 })],
+  } });
+  const shortTimeout = run(["--check"]);
+  assert.equal(shortTimeout.status, 1);
+  assert.match(shortTimeout.stdout, /personal \(\.claude\): outdated/);
+  assert.equal(run(["--install"]).status, 0);
+  assert.equal(run(["--check"]).status, 0);
+  assert.equal(read().hooks.PermissionRequest[0].hooks[0].timeout, 600);
 });
 
 test("the command exits 0 when the script is gone", () => {

@@ -294,7 +294,7 @@ test("POST /api/action handles WP1 answer (live PID, no double-answer, dead PID 
       assert.equal((await post("x".repeat(5000))).status, 413);
       assert.equal((await post({ type: "send", text: "ls" })).status, 400);
 
-      // Prepare live req file.
+      // Prepare live req file that is already 120s old but still well before its 590s expiresAt.
       const reqDir = path.join(homeDir, ASK_REQ_DIR);
       fs.mkdirSync(reqDir, { recursive: true, mode: 0o700 });
       const askId = "t1.1750000000.12345";
@@ -305,10 +305,11 @@ test("POST /api/action handles WP1 answer (live PID, no double-answer, dead PID 
         pid: 12345,
         tool: "Bash",
         input: { command: "npm test" },
-        at: now / 1000,
+        at: now / 1000 - 120,
+        expiresAt: now / 1000 + 470,
       }), { mode: 0o600 });
 
-      // Valid allow answer -> writes WP1 ans/<id>.json.
+      // Valid allow answer -> writes WP1 ans/<id>.json even past the old 55s/120s window.
       const ok = await post({ type: "answer", askId, choice: "allow" });
       assert.equal(ok.status, 200);
       assert.equal(ok.json.ok, true);
@@ -318,6 +319,20 @@ test("POST /api/action handles WP1 answer (live PID, no double-answer, dead PID 
 
       // Duplicate answer -> 409 Conflict.
       assert.equal((await post({ type: "answer", askId, choice: "deny" })).status, 409);
+
+      // Expired ask (now > expiresAt) -> 410 Gone.
+      const expiredId = "t1.1749999000.12345";
+      fs.writeFileSync(path.join(reqDir, `${expiredId}.json`), JSON.stringify({
+        id: expiredId,
+        terminal: "t1",
+        provider: "claude",
+        pid: 12345,
+        tool: "Bash",
+        input: { command: "npm test" },
+        at: now / 1000 - 595,
+        expiresAt: now / 1000 - 5,
+      }), { mode: 0o600 });
+      assert.equal((await post({ type: "answer", askId: expiredId, choice: "allow" })).status, 410);
 
       // Dead PID -> 410 Gone and cleans up stale req.
       const deadId = "t2.1750000000.99999";
