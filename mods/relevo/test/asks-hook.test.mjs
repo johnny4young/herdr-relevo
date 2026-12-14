@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { URL } from "node:url";
 import {
   ASK_ANS_DIR, ASK_END_DIR, ASK_REQ_DIR, ASK_SEEN_DIR, ASK_UI_ACTIVE,
-  WRITE_ASK_ANSWER_SCRIPT, askMatchesPrompt, buildHookDecision, decisionForOption, isAskFresh, parsePendingAsk, singlePendingAsk,
+  READ_ASKS_SCRIPT, WRITE_ASK_ANSWER_SCRIPT, askMatchesPrompt, buildHookDecision, decisionForOption, isAskFresh, parsePendingAsk, singlePendingAsk,
 } from "../lib/asks.js";
 
 const LABELS_SRC = new URL("../hooks/relevo-labels.sh", import.meta.url).pathname;
@@ -187,6 +187,31 @@ test("relevo-labels.sh execs relevo-ask.sh when ui-active is fresh and cleans up
   const code = await new Promise((resolve) => child.on("close", resolve));
   assert.equal(code, 0);
   assert.equal(JSON.parse(stdout).hookSpecificOutput.decision.behavior, "deny");
+});
+
+test("relevo-ask.sh stops waiting when the terminal never shows a prompt", async () => {
+  fs.writeFileSync(hcStatusFile, JSON.stringify({ state: "live", status: { state: "working" }, argv: ["claude"] }));
+  const child = spawn("bash", [askScript], { env: env({ RELEVO_ASK_TIMEOUT_S: "60", RELEVO_ASK_UNSEEN_S: "1" }) });
+  child.stdin.end(JSON.stringify({ hook_event_name: "PermissionRequest", cwd: "/repo", tool_name: "Bash", tool_input: { command: "npm test" } }));
+  const ended = () => { const dir = path.join(home, ASK_END_DIR); return fs.existsSync(dir) && fs.readdirSync(dir).find((f) => !f.endsWith(".tmp")); };
+  try {
+    const end = await waitFor(ended, 20000);
+    assert.ok(end, "the hook ended before its timeout");
+    assert.equal(fs.readFileSync(path.join(home, ASK_END_DIR, end), "utf8").trim(), "not_prompted");
+  } finally { child.kill("SIGKILL"); }
+});
+
+test("only a live responder's request is read, and Stop keeps it", () => {
+  const reqDir = path.join(home, ASK_REQ_DIR), dead = path.join(reqDir, "t1.1.999999.json"), live = path.join(reqDir, `t1.2.${process.pid}.json`);
+  fs.mkdirSync(reqDir, { recursive: true });
+  fs.writeFileSync(dead, '"dead"\n');
+  fs.writeFileSync(live, '"live"\n');
+  assert.equal(spawnSync("sh", ["-c", READ_ASKS_SCRIPT, "sh", reqDir, "t1"], { encoding: "utf8" }).stdout, '"live"\n');
+  const event = (name) => spawnSync("bash", [labelsScript], { env: env(), input: JSON.stringify({ hook_event_name: name, session_id: "s1", cwd: "/repo" }) });
+  event("Stop");
+  assert.deepEqual([fs.existsSync(dead), fs.existsSync(live)], [false, true]);
+  event("SessionStart");
+  assert.equal(fs.existsSync(live), false);
 });
 
 test("relevo-ask.sh defaults RELEVO_ASK_TIMEOUT_S to 590s, validates overrides, and exposes expiresAt", async () => {

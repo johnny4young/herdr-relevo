@@ -5,7 +5,7 @@ network calls. On the first three it only sets terminal labels; on a permission 
 it notes what is asked in `~/.local/state/relevo/asks/<terminal>/` for the Inbox card and, when Reviews is open (or
 `RELEVO_HOOK_ANSWER=1`), delegates to `relevo-ask.sh`. `relevo-ask.sh` writes `~/.local/state/relevo/ask-hook/req/<id>.json`
 with `expiresAt` and waits up to 590 seconds (`RELEVO_ASK_TIMEOUT_S`, 10 s inside the 600 s hook timeout) for an answer from
-Reviews or Glance, exiting silently if answered in the terminal or timed out. Outside Herdr it sets no labels: a
+Reviews or Glance, exiting silently if answered in the terminal, timed out, or if no prompt shows within 15 seconds. Outside Herdr it sets no labels: a
 session in a terminal (not Claude Desktop, not a script) gets a small note in `~/.local/state/relevo/elsewhere/<session>.json`
 (its folder, transcript path, terminal app and last event), removed when the session ends, for the agents list's
 Elsewhere group. It needs `jq`, which macOS 15 and later ship in `/usr/bin`; elsewhere, `brew install jq`.

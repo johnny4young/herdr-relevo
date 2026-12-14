@@ -104,7 +104,12 @@ on_hook() {
   case $ev in
     SessionStart | Stop | SessionEnd)
       rm -rf "$HOME/.local/state/relevo/asks/$HC_TERMINAL_ID"
-      rm -f "$HOME/.local/state/relevo/ask-hook/req/$HC_TERMINAL_ID".*.json 2>/dev/null
+      # A background subagent can still be waiting for its answer when the main turn stops.
+      local req
+      for req in "$HOME/.local/state/relevo/ask-hook/req/$HC_TERMINAL_ID".*.json; do
+        [ "$ev" = Stop ] && kill -0 "$(basename "$req" .json | sed 's/.*\.//')" 2>/dev/null && continue
+        rm -f "$req" 2>/dev/null
+      done
       ;;
   esac
   hc=hc

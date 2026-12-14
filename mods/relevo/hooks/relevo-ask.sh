@@ -52,6 +52,10 @@ fi
 [ "$timeout_s" -gt 0 ] || timeout_s=590
 [ "$timeout_s" -le 590 ] || timeout_s=590
 
+# A call that can't prompt (claude -p) never turns the terminal blocked: stop waiting for an answer nobody is asked for.
+unseen_s="${RELEVO_ASK_UNSEEN_S:-15}"
+[[ $unseen_s =~ ^[0-9]{1,3}$ ]] || unseen_s=15
+
 start_ts=$(date +%s)
 expires_ts=$((start_ts + timeout_s))
 id="$t.$start_ts.$$"
@@ -117,7 +121,10 @@ while :; do
     case "$(hc_status)" in
       blocked) armed=1 ;;
       gone) finish gone ;;
-      working | idle | done) [ "$armed" = 1 ] && finish answered_in_terminal ;;
+      working | idle | done)
+        [ "$armed" = 1 ] && finish answered_in_terminal
+        [ "$elapsed" -ge "$((10#$unseen_s))" ] && finish not_prompted
+        ;;
     esac
   fi
   sleep "$poll"

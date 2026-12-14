@@ -19,18 +19,6 @@ const SEEN_MIN = 24;
 export const ASK_HOOK_TIMEOUT_S = 600;
 export const ASK_MAX_AGE_S = ASK_HOOK_TIMEOUT_S;
 
-const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-function parseEpochSec(value) {
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!ISO_TS.test(trimmed)) return null;
-    const ms = Date.parse(trimmed);
-    return Number.isFinite(ms) && ms > 0 ? ms / 1000 : null;
-  }
-  if (!Number.isFinite(value) || value <= 0) return null;
-  return value >= 1e12 ? value / 1000 : value;
-}
-
 // A plan is drawn from its markdown, so only its letters and digits compare.
 const letters = (s) => String(s ?? "").replace(/[^\p{L}\p{N}]+/gu, "");
 const rows = (s) => String(s ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
@@ -72,6 +60,10 @@ export function noteAsk(notes, visible, { since = null, plan = false } = {}) {
   return same ? { title: isPlan ? "Plan" : "Bash command", about: isPlan ? "" : String(note.input.description ?? ""), body: rows(text), cut: false } : null;
 }
 
+// The terminal's pending requests whose responder still runs: one killed mid-wait would hide the live one behind two.
+export const READ_ASKS_SCRIPT = 'for f in "$1"/"$2".*.json; do p=${f%.json}; p=${p##*.}; '
+  + 'case "$p" in ""|0|*[!0-9]*) continue ;; esac; kill -0 "$p" 2>/dev/null && cat "$f" 2>/dev/null; done; :';
+
 // Requires the pending req file to still exist and its responder PID to be alive; removes stale req if PID died.
 export const WRITE_ASK_ANSWER_SCRIPT = 'umask 077; [ -f "$4" ] && [ ! -L "$4" ] || exit 1; '
   + 'case "$5" in ""|0|*[!0-9]*) exit 1 ;; esac; '
@@ -94,8 +86,7 @@ export function parsePendingAsk(raw, terminal) {
   const pidFromId = Number(obj.id.split(".").at(-1));
   const pid = Number.isInteger(obj.pid) && obj.pid > 0 ? obj.pid : Number.isInteger(pidFromId) && pidFromId > 0 ? pidFromId : null;
   if (!pid) return null;
-  const expiresAt = obj.expiresAt == null ? null : parseEpochSec(obj.expiresAt);
-  if (obj.expiresAt != null && expiresAt === null) return null;
+  if (obj.expiresAt != null && !Number.isFinite(obj.expiresAt)) return null;
   return {
     id: obj.id,
     terminal: obj.terminal,
@@ -104,7 +95,7 @@ export function parsePendingAsk(raw, terminal) {
     tool: obj.tool,
     input: obj.input,
     at: obj.at,
-    ...(expiresAt !== null ? { expiresAt } : {}),
+    ...(obj.expiresAt != null ? { expiresAt: obj.expiresAt } : {}),
     cwd: String(obj.cwd ?? ""),
   };
 }
@@ -112,11 +103,7 @@ export function parsePendingAsk(raw, terminal) {
 export function isAskFresh(ask, nowSec = Date.now() / 1000, maxAgeSec = ASK_MAX_AGE_S) {
   if (!ask || !Number.isFinite(ask.at) || ask.at > nowSec + 60) return false;
   if (nowSec - ask.at > maxAgeSec) return false;
-  if (ask.expiresAt != null) {
-    const expiresSec = parseEpochSec(ask.expiresAt);
-    if (expiresSec === null || nowSec > expiresSec) return false;
-  }
-  return true;
+  return ask.expiresAt == null || nowSec <= ask.expiresAt;
 }
 
 // Returns a pending ask only when there is unambiguously one fresh request for the terminal.

@@ -1,6 +1,6 @@
 // Compact Glance feed builder, SSE throttling rules, window-visibility suppression, and strict action validation. Pure.
 import { alertBadge } from "./machine-health.js";
-import { ASK_MAX_AGE_S } from "./asks.js";
+import { isAskFresh } from "./asks.js";
 
 export const GLANCE_FORMAT = 1;
 export const GLANCE_DIR = ".local/state/relevo/glance";
@@ -171,11 +171,9 @@ export function buildGlanceSnapshot({
   for (const ask of asks ?? []) {
     if (typeof ask?.id !== "string" || !SAFE_ASK_ID.test(ask.id) || ask.id.includes("..")) continue;
     if (ask.tool === "AskUserQuestion" || ask.tool === "ExitPlanMode") continue;
+    if (!isAskFresh(ask, now / 1000)) continue;
     const at = normalizeAt(ask.at);
     const expiresAt = normalizeAt(ask.expiresAt);
-    // Fail closed on malformed or expired expiresAt, and enforce the same ASK_MAX_AGE_S ceiling as isAskFresh.
-    if (ask.expiresAt != null && (!expiresAt || now > expiresAt)) continue;
-    if (at && now - at > ASK_MAX_AGE_S * 1000) continue;
     if (typeof ask.terminal === "string" && ask.terminal) coveredTerminals.add(ask.terminal);
     const rawDetail = cleanText(askDetail(ask));
     const truncated = rawDetail.length > GLANCE_ASK_BODY_MAX;
