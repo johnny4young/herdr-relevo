@@ -339,6 +339,41 @@ test('git never runs the hooks an agent left in its worktree, from the snapshot 
   await quiet('removing the worktree', () => removeRunWorktree(wt));
 });
 
+test('a run branch with new Git LFS files is not pushed, whatever its .gitattributes say, and the rest is', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim(), remote = path.join(base, 'remote.git');
+  const pointer = (word) => `version https://git-lfs.github.com/spec/v1\noid sha256:${word.repeat(64)}\nsize 5\n`;
+  out(base, 'init', '-q', '--bare', remote); out(root, 'remote', 'add', 'origin', remote);
+  fs.writeFileSync(path.join(root, 'old.bin'), pointer('a')); out(root, 'add', '.'); out(root, 'commit', '-qm', 'lfs'); out(root, 'push', '-q', 'origin', 'HEAD:refs/heads/main', 'HEAD:refs/heads/fix');
+  const gh = async () => ({ stdout: 'https://github.com/o/r/pull/7\n' }), heads = () => out(remote, 'for-each-ref', '--format=%(refname:short)');
+  const start = async (title, pr) => {
+    const wt = await prepareWorktree({ root, title, home, pr });
+    return { wt, put: async (name, text) => { fs.writeFileSync(path.join(wt.path, name), text); return commitWorktree(wt, title, 'Body'); } };
+  };
+  const plain = await start('Plain');
+  await plain.put('NOTE.md', 'version https://git-lfs.github.com/spec/v1 is the pointer format\n');
+  assert.equal(await openPullRequest(plain.wt, 't', 'b', gh), 'https://github.com/o/r/pull/7');
+  out(remote, 'update-ref', '-d', `refs/heads/${plain.wt.branch}`);
+
+  const changed = await start('Changed pointer');
+  await changed.put('old.bin', pointer('b')); await changed.put('old.bin', 'no longer a pointer\n');
+  const refusal = await openPullRequest(changed.wt, 't', 'b', gh).then(() => null, (e) => e.message);
+  assert.match(refusal ?? 'pushed', /nothing was pushed/); assert.ok(refusal.endsWith(`Push it yourself from ${root}: git push -u origin ${changed.wt.branch}`));
+  assert.equal(heads(), 'fix\nmain');
+  out(root, 'push', '-q', 'origin', changed.wt.branch);
+  assert.equal(await openPullRequest(changed.wt, 't', 'b', gh), 'https://github.com/o/r/pull/7', 'once the person pushed it');
+
+  // A clone that doesn't track the pull request's branch: what that branch already had is not new.
+  out(root, 'config', 'remote.origin.fetch', '+refs/heads/none:refs/remotes/origin/none'); out(root, 'update-ref', '-d', 'refs/remotes/origin/main'); out(root, 'update-ref', '-d', 'refs/remotes/origin/fix');
+  const fix = await start('Fix', { headRef: 'fix' }), was = out(remote, 'rev-parse', 'fix');
+  await fix.put('NOTE.md', 'note\n');
+  assert.notEqual(await pushToPullRequest(fix.wt), was);
+  const before = out(remote, 'rev-parse', 'fix');
+  await fix.put('new.bin', pointer('c'));
+  await assert.rejects(pushToPullRequest(fix.wt), /nothing was pushed.*git push origin run\/fix-\w+:fix$/);
+  assert.equal(out(remote, 'rev-parse', 'fix'), before);
+});
+
 test('refreshSnapshotReview preserves original reviewBase when the writer commits between rounds', async (t) => {
   const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const origHead = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
