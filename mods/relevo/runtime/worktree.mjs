@@ -8,13 +8,13 @@ import { WORKTREES } from '../lib/run-folder.js';
 import { formatRunBranch, isSafeRunBranch } from '../lib/repo-runs.js';
 
 const execFile = promisify(nodeExecFile);
-const git = (cwd, args, env) => execFile('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) });
+// A run's agents can edit the hooks a relative core.hooksPath (husky) names, and a commit can carry its own: none runs here.
+const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
+const git = (cwd, args, env) => execFile('git', ['-C', cwd, ...NO_HOOKS, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) });
 // A checkout an agent writes to must not make git start a program of its own.
 // Nested repositories keep their own config, and git starts itself inside them to look: submodules are left alone.
-export const QUIET = ['-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'diff.ignoreSubmodules=all',
+export const QUIET = [...NO_HOOKS, '-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'diff.ignoreSubmodules=all',
   '-c', 'submodule.recurse=false', '-c', 'status.submoduleSummary=false'];
-// With a relative core.hooksPath (husky), checking out a commit runs the hooks that commit carries.
-const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
 
 // A run's agents can rewrite its worktree, the `.git` file in it too, and point it at a config of theirs. Git reads the
 // worktree's own folder, found from the base repository, which the agents can't write.
@@ -198,7 +198,7 @@ export async function prepareReview({ root, pr, who, home }) {
     if ((await git(dest, ['rev-parse', 'HEAD'])).stdout.trim() !== pr.head) throw Error(`${dest} holds other work; remove it first`);
   } else {
     fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
-    await git(top, [...QUIET, ...NO_HOOKS, 'worktree', 'add', '--detach', dest, pr.head]);
+    await git(top, [...QUIET, 'worktree', 'add', '--detach', dest, pr.head]);
     if (!pr.untrusted) await copyIncluded(top, dest);
   }
   return { path: fs.realpathSync(dest), head: pr.head, base };
@@ -228,7 +228,7 @@ export async function prepareSnapshotReview({ root, home }) {
   const { head, commit, dirty } = await createSnapshotCommit(top);
   const dest = worktreePath(top, `opinion-${commit.slice(0, 7)}-${randomUUID().slice(0, 6)}`, home);
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
-  await git(top, [...QUIET, ...NO_HOOKS, 'worktree', 'add', '--detach', dest, commit]);
+  await git(top, [...QUIET, 'worktree', 'add', '--detach', dest, commit]);
   try {
     await copyIncluded(top, dest);
     return { path: fs.realpathSync(dest), head: commit, base: head, source: fs.realpathSync(top), dirty };
@@ -249,7 +249,7 @@ export async function refreshSnapshotReview({ source, path: wtPath, reviewBase =
   const { head, commit, dirty } = await createSnapshotCommit(realSource);
   const base = !SHA.test(reviewBase ?? '') ? head
     : await git(realSource, [...QUIET, 'merge-base', reviewBase, head]).then((r) => r.stdout.trim() || head, () => head);
-  await git(realWt, [...QUIET, ...NO_HOOKS, 'checkout', '--detach', '--force', commit]);
+  await git(realWt, [...QUIET, 'checkout', '--detach', '--force', commit]);
   await git(realWt, [...QUIET, 'clean', '-fdx']);
   await copyIncluded(realSource, realWt);
   return { path: realWt, head: commit, base, source: realSource, dirty };
@@ -352,21 +352,21 @@ export async function snapshotAttempt(wt, { taskId, number, tree, at = Date.now(
   if (!ATTEMPT_REF.test(ref) || !SHA.test(tree ?? '')) throw Error('This attempt cannot be named as a snapshot');
   const when = new Date(at).toISOString(), head = (await wtGit(wt, ['rev-parse', 'HEAD'])).stdout.trim();
   const commit = await commitTree(wt, tree, head, [`Relevo attempt ${number}`], { ...SNAPSHOT_AUTHOR, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when });
-  await wtGit(wt, [...NO_HOOKS, 'update-ref', '--no-deref', ref, commit]);
+  await wtGit(wt, ['update-ref', '--no-deref', ref, commit]);
   return { ref, commit, at: when };
 }
 
 // One snapshot ref, only while it still points at that commit.
 export async function dropAttemptRef(base, { ref, commit }) {
   if (!ATTEMPT_REF.test(ref ?? '') || !SHA.test(commit ?? '')) return;
-  await git(base, [...NO_HOOKS, 'update-ref', '--no-deref', '-d', ref, commit]);
+  await git(base, ['update-ref', '--no-deref', '-d', ref, commit]);
 }
 
 // Every snapshot ref of a task goes; the commits go with git's next gc.
 export async function dropAttemptRefs(base, taskId) {
   if (!TASK_ID.test(taskId ?? '') || !fs.existsSync(base ?? '')) return 0;
   const refs = (await git(base, ['for-each-ref', '--format=%(refname)', `refs/relevo/attempts/${taskId}/`])).stdout.split('\n').filter((ref) => ATTEMPT_REF.test(ref));
-  for (const ref of refs) await git(base, [...NO_HOOKS, 'update-ref', '--no-deref', '-d', ref]);
+  for (const ref of refs) await git(base, ['update-ref', '--no-deref', '-d', ref]);
   return refs.length;
 }
 
@@ -467,8 +467,9 @@ export async function openPullRequest(wt, title, body, run = execFile) {
   if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has no commits to propose');
   try { await wtGit(wt, ['remote', 'get-url', 'origin']); } catch { throw Error('This repository has no origin remote to push the run branch to'); }
   await wtGit(wt, ['push', '-u', 'origin', `${ref}:${ref}`]);
+  // gh runs git of its own, without the flags above: from the base repository, which the agents can't write.
   const { stdout } = await run('gh', ['pr', 'create', '--draft', '--head', wt.branch, ...(BASE_BRANCH.test(wt.baseBranch ?? '') ? ['--base', wt.baseBranch] : []), '--title', title, '--body', body || title],
-    { cwd: wt.path, encoding: 'utf8', timeout: 60000 });
+    { cwd: wt.base, encoding: 'utf8', timeout: 60000 });
   return stdout.trim().split('\n').at(-1);
 }
 

@@ -384,7 +384,7 @@ test("githubRepo: only github.com itself", () => {
 
 const remoteIs = (url, seen = "PRIVATE") => (cmd, args) => {
   if (cmd === "gh") return seen === null ? { code: 1, stderr: "no" } : { code: 0, stdout: `${seen}\n` };
-  return { code: 0, stdout: args.includes("rev-parse") ? "abc\n" : `${url}\n` };
+  return { code: 0, stdout: args.includes("--is-inside-work-tree") ? "true\n" : args.includes("rev-parse") ? "abc\n" : `${url}\n` };
 };
 
 test("pushPlan names where a push really goes, and only a known private repo isn't public", async () => {
@@ -407,6 +407,25 @@ test("real git: the question follows the push URL, not the fetch URL", async (t)
   commit("b.txt");
   git("remote", "set-url", "--push", "origin", "https://elsewhere.example/x.git");
   assert.equal((await pushPlan({ ...w, repo: "app" }, { unpushed: 1 })).text, "Publishes 1 commit to https://elsewhere.example/x.git");
+});
+
+test("real git: the question names the main checkout's origin, where the push goes, not the worktree's", async (t) => {
+  const { w, path, commit, git, originPath, originGit } = realTree(t), tree = { ...w, repo: "app" };
+  commit("b.txt");
+  const head = git("rev-parse", "HEAD").trim(), other = join(path, "..", "other.git");
+  execFileSync("git", ["init", "-q", "--bare", other]);
+  git("config", "extensions.worktreeConfig", "true");
+  git("config", "--worktree", "remote.origin.pushurl", other);
+  const plan = await pushPlan(tree, { unpushed: 1 });
+  assert.deepEqual([plan.text, plan.head], [`Publishes 1 commit to ${originPath}`, head]);
+  assert.deepEqual(await pushBackup(tree, plan.head), { ref: "backup/wt" });
+  assert.equal(originGit("rev-parse", "refs/heads/backup/wt").trim(), head);
+  assert.equal(execFileSync("git", ["for-each-ref"], { cwd: other, encoding: "utf8" }), "");
+  execFileSync("git", ["remote", "set-url", "--push", "origin", "https://elsewhere.example/x.git"], { cwd: w.main });
+  assert.notEqual((await pushPlan(tree, { unpushed: 1 })).sign, plan.sign, "a new destination asks again");
+  for (const main of [join(path, "..", "gone"), other]) {
+    assert.equal((await pushPlan({ ...tree, main }, { unpushed: 1 })).error, "its main checkout is missing or bare");
+  }
 });
 
 test("real git: a remote that pushes to several places isn't pushed", async (t) => {
@@ -540,6 +559,20 @@ test("real git: Delete refuses a repo inside, a lock and an open space", async (
   mkdirSync(join(path, "vendor"));
   execFileSync("git", ["init", "-q"], { cwd: join(path, "vendor") });
   assert.match((await deleteCheck(tree, root)).error, /^holds a repo: vendor/);
+});
+
+test("real git: a backup runs the hooks of the main checkout, never the ones edited in the worktree", async (t) => {
+  const { w, path, commit, git } = realTree(t), tree = { ...w, repo: "app" }, ran = join(path, "..", "ran");
+  commit("b.txt");
+  git("config", "core.hooksPath", ".husky");
+  for (const [dir, who] of [[w.main, "main"], [path, "worktree"]]) {
+    mkdirSync(join(dir, ".husky"));
+    for (const name of ["pre-push", "post-index-change"]) writeFileSync(join(dir, ".husky", name), `#!/bin/sh\necho ${who} ${name} >> '${ran}'\n`, { mode: 0o755 });
+  }
+  assert.equal((await savePatch(tree, rootOf(w))).error, undefined);
+  assert.equal(existsSync(ran), false, "saving the patch");
+  assert.deepEqual(await pushBackup(tree, git("rev-parse", "HEAD").trim()), { ref: "backup/wt" });
+  assert.equal(readFileSync(ran, "utf8"), "main pre-push\n");
 });
 
 test("real git: a pushed detached worktree can be removed only while GitHub has that commit", async (t) => {
