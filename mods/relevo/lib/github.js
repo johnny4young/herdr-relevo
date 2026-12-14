@@ -1,6 +1,6 @@
 // The Inbox's GitHub query and what it makes of the answer; pure, so the tests can feed it fixtures.
 
-const ROLLUP = "statusCheckRollup { state contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name status conclusion startedAt checkSuite { app { slug } workflowRun { event workflow { name } } } } ... on StatusContext { context state } } } }";
+const ROLLUP = "statusCheckRollup { state contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name status conclusion startedAt completedAt checkSuite { app { slug } workflowRun { event workflow { id name } } } } ... on StatusContext { context state } } } }";
 
 const MINE_FIELDS = `number title url isDraft createdAt updatedAt reviewDecision headRefName baseRefName isCrossRepository headRefOid additions deletions changedFiles mergeable mergeStateStatus
     autoMergeRequest { enabledAt }
@@ -65,29 +65,51 @@ const newest = (x, y) => seconds(y.updatedAt) - seconds(x.updatedAt);
 
 const NOT_RED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED", "CANCELLED", "PENDING", "EXPECTED"]);
 
-// Key CheckRuns by app, workflow, event and job name so reruns deduplicate without hiding another suite's failure.
+// Accept partial GraphQL data when the only errors are missing read access to optional checkSuite/workflowRun metadata.
+const OPTIONAL_CHECK_FIELDS = new Set(["checkSuite", "workflowRun", "workflow"]);
+export function parseGraphqlResponse(stdout, code = 0) {
+  let body;
+  try {
+    body = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  if (!body?.data) return null;
+  if (code === 0) return { data: body.data };
+  const errs = Array.isArray(body.errors) ? body.errors : [];
+  if (errs.length && errs.every((e) => Array.isArray(e?.path) && e.path.some((seg) => OPTIONAL_CHECK_FIELDS.has(seg)))) {
+    return { data: body.data };
+  }
+  return null;
+}
+
+// Key CheckRuns by app, workflow identity, event and job name so reruns deduplicate without hiding another suite's failure.
 function checkKey(n) {
   if (!n?.name) return null;
   const suite = n.checkSuite, run = suite?.workflowRun;
-  return JSON.stringify([suite?.app?.slug ?? "", run?.workflow?.name ?? "", run?.event ?? "", n.name]);
+  const workflow = run?.workflow?.id ?? run?.workflow?.name ?? "";
+  return JSON.stringify([suite?.app?.slug ?? "", workflow, run?.event ?? "", n.name]);
 }
 
 // A rerun leaves the runs it replaced in the rollup; like GitHub's page, keep only the newest run of each check.
-// A run not started yet is the newest.
+// An unstarted active run is newest; a completed run with no startedAt (e.g. cancelled in queue) falls back to completedAt.
 function latestRuns(nodes) {
   const at = (n) => {
-    if (!n.startedAt) return Infinity;
-    const ms = Date.parse(n.startedAt);
+    const ts = n.startedAt || n.completedAt;
+    if (!ts) return n.status === "COMPLETED" ? -Infinity : Infinity;
+    const ms = Date.parse(ts);
     return Number.isNaN(ms) ? -Infinity : ms;
   };
   const newestOf = new Map();
   for (const n of nodes) {
     const key = checkKey(n);
-    if (key) newestOf.set(key, Math.max(newestOf.get(key) ?? -Infinity, at(n)));
+    if (!key) continue;
+    const prev = newestOf.get(key), score = at(n);
+    if (!prev || score >= prev.score) newestOf.set(key, { score, node: n });
   }
   return nodes.filter((n) => {
     const key = checkKey(n);
-    return !key || at(n) === newestOf.get(key);
+    return !key || newestOf.get(key).node === n;
   });
 }
 
