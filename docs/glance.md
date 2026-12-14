@@ -146,14 +146,57 @@ curl -X POST http://127.0.0.1:7790/api/action \
   -d '{"type":"snooze","id":"pr-https://github.com/org/repo/pull/42","minutes":60,"label":"repo #42"}'
 ```
 
+## Optional: Webhook alert forwarder
+
+Instead of writing a custom SSE client, you can forward `alert: true` items and events from the local Glance stream directly to any HTTPS webhook (ntfy, Pushover, Home Assistant, Slack, Discord, or your own receiver):
+
+```sh
+# Start the background forwarder (saves 0600 config to ~/.local/state/relevo/glance/forward.json):
+node scripts/relevo.mjs glance forward \
+  --url https://ntfy.sh/your-private-topic \
+  --header "Authorization: Bearer your-token" \
+  --max-per-minute 10
+
+# Or run attached to the terminal:
+node scripts/relevo.mjs glance forward --url https://hooks.example.com/relevo --foreground
+
+# Check status or stop:
+node scripts/relevo.mjs glance forward status
+node scripts/relevo.mjs glance forward stop
+```
+
+Options:
+- `--url <https://...>`: webhook destination (`https://` required; `http://127.0.0.1[:port]` is allowed only for local testing).
+- `--header "Name: value"`: repeatable custom request header (rejects control characters, invalid header names, and hop-by-hop headers such as `Host`, `Content-Length`, and `Transfer-Encoding`).
+- `--max-per-minute <N>`: sliding-window per-minute rate cap (default `10`, clamped to `1..60`). Excess alerts in a burst are dropped cleanly without crashing.
+- `--port <n>` / `--home <dir>`: target local Glance port (default `7790` / `RELEVO_GLANCE_PORT`) and state home directory.
+- `--foreground`: run in the foreground instead of spawning a detached background daemon.
+
+### Webhook payload & delivery rules
+
+Each forwarded alert sends a `POST` (`Content-Type: application/json; charset=utf-8`, 10 s timeout, redirects disabled) with a minimal 4-field JSON body — never terminal scrollback, raw prompts, or Glance tokens:
+
+```json
+{
+  "title": "Bash · t1",
+  "body": "npm test",
+  "key": "ask:t1.1750000000.12345",
+  "at": 1750000000000
+}
+```
+
+- **Transition-only & deduplicated:** only items and events that enter `alert: true` are forwarded. Items suppressed while Herdr is visible on desktop (`alert: false`) never fire, and repeated snapshots or SSE reconnects with the same active `key` do not re-send until the key clears (`alert: false` or removed) and later re-alerts.
+- **Resilient reconnect:** subscribes to `http://127.0.0.1:<port>/api/glance?stream=1` using `~/.local/state/relevo/glance/token` and reconnects with bounded exponential backoff if the local Glance daemon restarts.
+
 ## Integration ideas
 
 - **SketchyBar / Raycast / Stream Deck:** subscribe to `GET /api/glance?stream=1` and render `counts.needs`, `counts.ready`, and `usage.used` without keeping Herdr focused.
-- **Push notifications (ntfy, Pushover, Home Assistant):** listen to the SSE stream and forward only items/events where `alert === true` (already silenced while Herdr is visible on your Mac).
+- **Push notifications (ntfy, Pushover, Home Assistant):** use `node scripts/relevo.mjs glance forward --url https://...` to forward only `alert: true` transitions (already silenced while Herdr is visible on your Mac).
 - **Apple Shortcuts (macOS / iOS / Watch):** poll `GET /api/glance` over Tailscale Serve to glance at PRs, Runs, and quotas, or trigger a `snooze` / `allow` action.
 
 ## Security model
 
 - **Loopback-only binding:** refuses any bind address other than `127.0.0.1`.
 - **DNS rebinding & CSRF defense:** validates `Host` before auth on every route, requires `application/json` and checks `Origin` on `POST /api/action`, sets `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, and never sends wildcard CORS.
-- **Fail-closed files & PIDs:** state directories are `0700`, token/snapshot/PID files are `0600`, all reads use `O_NOFOLLOW`, snapshot payloads are never passed in shell `argv`, and `glance stop` verifies the process command line matches `glance-server.mjs serve --home <dir>` before sending `SIGTERM`.
+- **Fail-closed files & PIDs:** state directories are `0700`, token/snapshot/config/PID files are `0600`, all reads use `O_NOFOLLOW`, snapshot payloads are never passed in shell `argv`, and `glance stop` / `glance forward stop` verify the process command line and exact `--home <dir>` match before sending `SIGTERM`.
+- **External webhook forwarding:** enabling `glance forward` transmits PR, run, and permission-prompt titles and short summaries (`{ title, body, key, at }`) to the webhook URL you configure. Only `https://` URLs (and `http://127.0.0.1` for local testing) without embedded credentials are permitted, HTTP redirects are rejected (`redirect: "error"`), and the webhook URL and custom headers are stored strictly in `0600` `~/.local/state/relevo/glance/forward.json` (never passed in background daemon `argv`).
