@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.26.0 · 2026-12-14
+
+- **Second opinions work on a copy.** The reviewer and the tests run in a snapshot of the agent's uncommitted work, with its installed dependencies, so the agent can go on working. Reviewers of every provider write only their report.
+- **Reviewers stay away from your credentials.** They can't read known credential folders (`~/.ssh`, `~/.aws` and others) or the `.env` in their checkout. Claude's reads nothing outside its checkout unless your own rules allow it, and Codex's nothing else in your home folder except where Codex may be installed. Opening a review no longer runs git hooks, which could come from the pull request itself.
+- **Ten minutes to answer from Reviews.** A Claude Code permission request can be answered from Reviews or Glance for almost ten minutes instead of 55 seconds. After updating, run `bash ~/.config/herdr-app/mods/relevo/hooks/relevo-labels.sh --install` and restart open agents: until then the hook reads as outdated.
+- **Sessions come back as they were after a restart.** **Restart all** resumes each session on its own account, with its options and its Codex home. The card shows the command it will run, with values that may be secret hidden, and offers **Resume without options**.
+- **`relevo.mjs stats`.** `node scripts/relevo.mjs stats` shows the prompt-cache hit ratio by harness and project, and why runs got stuck or were sent back, by cause and repository (`--days`, `--account`, `--json`). Tokens & Usage shows each harness's hit ratio too.
+- **No lost work.** **Restack** refuses a branch with commits you haven't pushed and leaves one checked out elsewhere alone. A run's worktree isn't removed while it has commits on no branch. Snoozes and secrets saved at the same time no longer overwrite each other.
+- **A failed check is never hidden by its namesake.** Two workflows with a job of the same name each count, so a pull request with one failing no longer reads as ready.
+- **Fixes.** Continuing on another Claude account no longer stops at the account dialog, and Relevo says when the new agent waits for an answer. Saving Settings no longer sets **Quota source** to Direct for you. With `RUN_SANDBOX` on, the docs now say that auto mode still reviews each command.
+
 ## 0.25.0 · 2026-11-30
 
 - **Deterministic `PermissionRequest` hook responder, passive quota mode and Run `PATH` guard.** With `relevo-labels.sh` + `relevo-ask.sh` installed and Reviews open, Claude Code single-turn permission approvals answer directly through the hook's official decision JSON (`~/.local/state/relevo/ask-hook/`) instead of simulated keypresses, bound to the visible prompt and live responder PID. `QUOTA_POLLING` adds a **Quota source** toggle in Settings (`Passive (local)` default for new installs; existing configs keep `Direct (opt-in)`). Run and Deep review agents start with `relevo-workflow/guard/bin` on `PATH` so accidental `hc server stop|restart|update` or `pkill herdr-core` calls cannot take down the live Herdr session.
