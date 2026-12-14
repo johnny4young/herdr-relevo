@@ -1,4 +1,6 @@
 import { ago } from "./time.js";
+import { isSafeAdoptedBranch } from "./repo-runs.js";
+import { worktreeOwner } from "./run-folder.js";
 
 // Sorting worktrees by what removing one would lose, whatever its age.
 export const RECENT_AFTER = 7 * 86400;
@@ -104,35 +106,9 @@ export function loseOf(w) {
 
 export const totalKb = (rows) => rows.reduce((sum, w) => sum + (w.kb ?? 0), 0);
 
-const DEFAULT_BRANCHES = new Set(["main", "master", "head"]);
-const RESERVED_BRANCH_PREFIXES = new Set(["refs", "heads", "tags", "remotes", "origin"]);
-const TERMINAL_STATES = new Set(["accepted", "cancelled"]);
-
-export function ownedByTask(wtPath, tasks = []) {
-  if (!wtPath || !Array.isArray(tasks)) return false;
-  return tasks.some((task) => {
-    if (task.worktree?.removed) return false;
-    const active = !TERMINAL_STATES.has(task.state);
-    const ownedRunTree = Boolean(task.worktree && !task.worktree.adopted);
-    if (!active && !ownedRunTree) return false;
-    return task.worktree?.path === wtPath || task.root === wtPath;
-  });
-}
-
-// External linked worktree eligible to be adopted as a Relevo run: on disk, on a safe non-default branch,
-// not merged, readable, and not already owned by an active or unarchived Relevo run task.
-export function canAdoptWorktree(w, tasks = []) {
-  if (!w || w.gone || w.merged || w.unreadable || w.prunable || !w.branch || !w.path || !w.main || w.path === w.main) return false;
-  const branch = String(w.branch);
-  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/.test(branch)) return false;
-  if (branch.includes("..") || branch.includes("//") || branch.includes("@{") || branch.endsWith("/") || branch.endsWith(".")) return false;
-  const parts = branch.split("/");
-  if (parts.some((seg) => !seg || seg.startsWith(".") || seg.endsWith(".lock"))) return false;
-  if (DEFAULT_BRANCHES.has(branch.toLowerCase()) || RESERVED_BRANCH_PREFIXES.has(parts[0].toLowerCase())) return false;
-  if (w.baseBranch && branch === w.baseBranch) return false;
-  if (ownedByTask(w.path, tasks)) return false;
-  return true;
-}
+// A worktree made outside Relevo that a run can take over; the coordinator checks it again against git.
+export const canAdoptWorktree = (w, tasks) => Boolean(w && !w.gone && !w.merged && !w.unreadable && w.path !== w.main) &&
+  isSafeAdoptedBranch(w.branch, w.baseBranch) && !worktreeOwner(tasks, w.path);
 
 // The one question for several rows, saying only what holds for all of them; not ok names the row in the way.
 export function bulkPlan(rows, now) {

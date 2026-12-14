@@ -17,11 +17,12 @@ import { restackBranch } from './stack.mjs';
 import { proposePreference, updatePreference, deletePreference, preferencesFor, preferenceContext, proposeFromDecisions, decisionBatch, skillPrompt } from '../lib/workflow-preferences.js';
 import * as config from '../config.js';
 import { renderRole } from './roles.mjs';
+import { worktreeOwner } from '../lib/run-folder.js';
 import { draftBody } from '../lib/workflow-navigation.js';
 import { LEVELS, TEXT_MAX, DEFAULT_MAX_MINUTES, CONVENTIONAL, cleanReport, commitMessage, reviewStatus, feedbackOf, cleanProgress } from '../lib/run-report.js';
 import {
   terminalStates, text, recipient, tokenHash, statusOf, holdsCheckout, agentName, slotWait, checkoutBusy, attemptDue,
-  actorRoot, roomFor, worktreeOwner, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
+  actorRoot, roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
 } from './validation.mjs';
 
 export { slotWait, checkoutBusy, attemptDue };
@@ -197,7 +198,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'adopt-worktree') {
       const adopted = await adoptWorktree({ path: payload.path, base: payload.base ?? null });
-      const owner = worktreeOwner(readState(home), adopted.path);
+      const owner = worktreeOwner(readState(home).tasks, adopted.path);
       if (owner) throw Error(`This worktree already belongs to “${owner.title}”`);
       const guardBin = safeGuardDir(home);
       return { result: { ...adopted, ...(guardBin ? { guardBin } : {}) } };
@@ -521,17 +522,6 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (action === 'worktree-pr') {
         const url = await openPullRequest(before.worktree, before.title, before.criteria.slice(0, 4000));
         return update((doc) => { const task = taskById(doc, before.id); task.worktree.pr = url.slice(0, 500); log(doc, task, 'Draft PR opened', url, 'Human'); });
-      }
-      if (before.worktree.adopted) {
-        const kept = await removeRunWorktree(before.worktree, { discard });
-        await dropAttemptRefs(before.worktree.base, before.id).catch(() => {});
-        const updated = update((doc) => {
-          const task = taskById(doc, before.id);
-          for (const attempt of task.attempts) delete attempt.snapshot;
-          log(doc, task, 'Worktree released', `${task.worktree.branch} and its worktree kept`, 'Human');
-          return kept;
-        });
-        return updated;
       }
       const removed = await removeRunWorktree(before.worktree, { discard });
       await dropAttemptRefs(before.worktree.base, before.id).catch(() => {});

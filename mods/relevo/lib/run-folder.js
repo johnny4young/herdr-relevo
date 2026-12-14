@@ -9,3 +9,14 @@ export function runFolder(cwd) {
   const [repo, slug] = cwd.slice(at + mark.length).split("/");
   return repo && RUN_SLUG.test(slug ?? "") ? `${cwd.slice(0, at + mark.length)}${repo}/${slug}` : null;
 }
+
+const FINISHED = new Set(["accepted", "cancelled"]);
+const worksIn = (task, folder) => !task.worktree?.removed && (task.worktree?.path === folder || task.root === folder);
+
+// The task still open in a folder, or null.
+export const openTaskIn = (tasks, folder) => (tasks ?? []).find((task) => !FINISHED.has(task.state) && worksIn(task, folder)) ?? null;
+
+// The task a worktree belongs to: one still open there, or the finished run it was made for. An adopted worktree is
+// free again once its run ends.
+export const worktreeOwner = (tasks, folder) => openTaskIn(tasks, folder) ??
+  (tasks ?? []).find((task) => task.worktree && !task.worktree.adopted && worksIn(task, folder)) ?? null;

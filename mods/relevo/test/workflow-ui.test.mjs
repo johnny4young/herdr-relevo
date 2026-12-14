@@ -1,7 +1,7 @@
 import './fake/register.mjs';
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { fake, resetFake } from './fake/herdr.mjs';
+import { calls, fake, resetFake } from './fake/herdr.mjs';
 import { fakeCx, flush, find, click, text } from './fake/ui.mjs';
 const { Workflow, openWorkflow } = await import('../workflow.js');
 beforeEach(() => { resetFake(); fake.stored['relevo.runs.mode'] = 'sessions'; });
@@ -948,6 +948,38 @@ test('a run asked to fix a pull request starts on a copy of its branch and its t
   v.launch.stage = 'waiting'; v.launchTick(cx); await flush();
   const created = payloads.find((p) => p.action === 'create').task;
   assert.deepEqual([created.worktree.prHead, created.worktree.prUrl], ['fix/search', fixPR.url]);
+  v.close();
+});
+
+test('a run on an adopted worktree starts there, a cancelled start leaves it, and a follow-up goes back to the repository', async () => {
+  const { v, cx } = await setup();
+  const adoptWorktree = { path: '/ext/x', branch: 'feat/x', base: '/work/app', baseBranch: 'main', baseCommit: 'c'.repeat(40), adopted: true };
+  const ask = (at) => v.applyRequest({ adoptWorktree, at }, cx);
+  ask(Date.now() + 5);
+  assert.match(text(find(v.render(), 'workflow-task-setup')), /app · feat\/x \(adopted\) · /);
+  const payloads = [];
+  fake.exec = async (cmd, args) => {
+    if (!/cli\.mjs$/.test(args?.[0] ?? '')) return null;
+    const p = JSON.parse(args.at(-1)); payloads.push(p);
+    return { code: 0, stdout: JSON.stringify({ result: p.action === 'adopt-worktree' ? adoptWorktree : { taskId: 't' } }) };
+  };
+  const fields = { goalId: 'g', title: 'Finish x', root: '/work/app', criteria: 'Finish it', checks: [], dependsOn: [], maxRounds: 2, maxMinutes: 20 };
+  v.launchWorktreeRun(fields, cx); await flush();
+  assert.deepEqual(payloads[0], { action: 'adopt-worktree', path: '/ext/x', base: '/work/app' });
+  v.cancelLaunch(cx); await flush();
+  assert.equal(calls(/worktree remove|branch -D/).length, 0);
+
+  ask(Date.now() + 10);
+  v.launchWorktreeRun(fields, cx); await flush();
+  fake.agents = [{ address: 'w1', tab_name: v.launch.tabs.executor, status: 'idle' }];
+  v.launch.stage = 'waiting'; v.launchTick(cx); await flush();
+  const { root, worktree } = payloads.find((p) => p.action === 'create').task;
+  assert.deepEqual([root, worktree.branch, worktree.adopted], ['/ext/x', 'feat/x', true]);
+
+  ask(Date.now() + 15);
+  v.followUpFrom({ worktree: { base: '/work/app' } });
+  v.launchWorktreeRun(fields, cx); await flush();
+  assert.equal(payloads.at(-1).action, 'prepare-worktree');
   v.close();
 });
 

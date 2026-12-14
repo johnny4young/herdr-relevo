@@ -486,10 +486,17 @@ test('adoptWorktree adopts a linked worktree on a feature branch with uncommitte
   assert.equal(out(origin, 'rev-parse', 'refs/heads/feat/x'), sha);
 
   // Safety invariant: removeRunWorktree NEVER deletes an adopted worktree or its branch (even with discard: true).
-  assert.deepEqual(await removeRunWorktree(adopted), { removed: false, branchDeleted: false, adopted: true });
-  assert.deepEqual(await removeRunWorktree(adopted, { discard: true }), { removed: false, branchDeleted: false, adopted: true });
+  for (const discard of [false, true]) await assert.rejects(removeRunWorktree(adopted, { discard }), /adopted worktree/);
   assert.equal(fs.existsSync(adopted.path), true);
   assert.equal(out(root, 'rev-parse', 'refs/heads/feat/x'), sha);
+
+  // A folder that is gone keeps its branch too, though it has no commit of its own.
+  const gone = path.join(base, 'ext-gone');
+  out(root, 'worktree', 'add', '-q', '-b', 'feat/gone', gone);
+  const lost = await adoptWorktree({ path: gone });
+  fs.rmSync(gone, { recursive: true });
+  await assert.rejects(removeRunWorktree(lost), /adopted worktree/);
+  assert.match(out(root, 'rev-parse', 'refs/heads/feat/gone'), /^[0-9a-f]{40}$/);
 
   // Strict non-adopted safety preserved: without adopted: true, branches outside isRunBranch (e.g. no prefix or uppercase) are still rejected.
   const nonRunBranch = path.join(base, 'ext-flat');
@@ -545,6 +552,42 @@ test('adoptWorktree rejects detached HEAD, default branch, main checkout, bare r
   const bareRepo = path.join(base, 'bare.git');
   out(base, 'init', '-q', '--bare', bareRepo);
   await assert.rejects(adoptWorktree({ path: bareRepo }), /Bare repositories/);
+});
+
+test("adoptWorktree starts the diff where the branch left the default branch, though the local one is behind origin", async (t) => {
+  const { base, root } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const origin = path.join(base, 'origin.git'), branch = out(root, 'branch', '--show-current'), wtPath = path.join(base, 'ext');
+  out(base, 'init', '-q', '--bare', origin);
+  out(root, 'remote', 'add', 'origin', origin);
+  out(root, 'commit', '-q', '--allow-empty', '-m', 'from a teammate');
+  out(root, 'push', '-q', 'origin', branch);
+  const published = out(root, 'rev-parse', 'HEAD');
+  out(root, 'worktree', 'add', '-q', '-b', 'feat/x', wtPath);
+  out(root, 'reset', '-q', '--hard', 'HEAD~1');
+  assert.equal((await adoptWorktree({ path: wtPath })).baseCommit, published);
+});
+
+test('adoptWorktree refuses a worktree with a merge or conflicts in progress and leaves them as they are', async (t) => {
+  const { base, root } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const wtPath = path.join(base, 'ext'), write = (dir, words) => fs.writeFileSync(path.join(dir, 'README.md'), words);
+  out(root, 'worktree', 'add', '-q', '-b', 'feat/x', wtPath);
+  write(wtPath, 'mine\n'); out(wtPath, 'commit', '-qam', 'mine');
+  write(root, 'theirs\n'); out(root, 'commit', '-qam', 'theirs');
+  const theirs = out(root, 'rev-parse', 'HEAD');
+  assert.throws(() => execFileSync('git', ['merge', theirs], { cwd: wtPath, stdio: 'ignore' }));
+  write(wtPath, 'both\n'); out(wtPath, 'add', 'README.md');
+  await assert.rejects(adoptWorktree({ path: wtPath }), /Finish or abort the merge/);
+  assert.equal(out(wtPath, 'rev-parse', 'MERGE_HEAD'), theirs);
+  out(wtPath, 'merge', '--abort');
+
+  // A stash that doesn't apply cleanly leaves conflicts with no merge to finish.
+  write(wtPath, 'stashed\n'); out(wtPath, 'stash', '-q');
+  write(wtPath, 'newer\n'); out(wtPath, 'commit', '-qam', 'newer');
+  assert.throws(() => execFileSync('git', ['stash', 'pop'], { cwd: wtPath, stdio: 'ignore' }));
+  await assert.rejects(adoptWorktree({ path: wtPath }), /Resolve the conflicts/);
+  assert.notEqual(out(wtPath, 'ls-files', '--unmerged'), '');
 });
 
 test('coordinator adopt-worktree enforces ownership, preserves adopted flag, and never deletes adopted worktrees on remove or archive', async (t) => {
@@ -613,7 +656,7 @@ test('coordinator adopt-worktree enforces ownership, preserves adopted flag, and
   assert.equal(storedTask.worktree.adopted, true);
   assert.equal(storedTask.worktree.branch, 'feat/y');
 
-  // Seed an attempt ref to confirm worktree-remove cleans internal attempt refs while keeping the worktree & branch intact.
+  // Seed an attempt ref: archiving drops it and keeps the worktree and branch.
   const attemptRef = `refs/relevo/attempts/${taskId}/1`;
   out(root, 'update-ref', attemptRef, out(wtPath, 'rev-parse', 'HEAD'));
   assert.equal(out(root, 'rev-parse', '--verify', attemptRef).length, 40);
@@ -625,18 +668,17 @@ test('coordinator adopt-worktree enforces ownership, preserves adopted flag, and
     task: { ...baseTask, title: 'Second task', worktree: { branch: 'feat/y', base: root, baseCommit: adoptedRes.result.baseCommit, baseBranch: adoptedRes.result.baseBranch, adopted: true } },
   }), /already belongs to “Finish y”/);
 
-  // Cancel -> worktree-remove -> archive: internal attempt refs are dropped, worktree and feat/y branch remain completely untouched!
+  // A cancelled run can't remove the worktree it adopted, and the work in it stays.
   await runtime.command({ action: 'cancel', taskId });
-  const rmRes = await runtime.command({ action: 'worktree-remove', taskId });
-  assert.deepEqual(rmRes.result, { removed: false, branchDeleted: false, adopted: true });
+  await assert.rejects(runtime.command({ action: 'worktree-remove', taskId }), /adopted worktree/);
   assert.equal(runtime.read().tasks.find((item) => item.id === taskId).worktree.removed, undefined);
-  assert.throws(() => out(root, 'rev-parse', '--verify', attemptRef));
-  assert.equal(fs.existsSync(wtPath), true);
+  assert.equal(fs.readFileSync(path.join(wtPath, 'y.txt'), 'utf8'), 'wip\n');
   assert.equal(out(root, 'rev-parse', '--verify', 'refs/heads/feat/y').length, 40);
 
   // Archiving a finished adopted task succeeds without touching disk or branch.
   const archRes = await runtime.command({ action: 'archive', olderThanDays: 0, goalId: 'g1' });
   assert.equal(archRes.result.archived, 1);
-  assert.equal(fs.existsSync(wtPath), true);
+  assert.throws(() => out(root, 'rev-parse', '--verify', attemptRef));
+  assert.equal(fs.readFileSync(path.join(wtPath, 'y.txt'), 'utf8'), 'wip\n');
   assert.equal(out(root, 'rev-parse', '--verify', 'refs/heads/feat/y').length, 40);
 });

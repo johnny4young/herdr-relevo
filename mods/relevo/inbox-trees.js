@@ -4,7 +4,8 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { exec, notify, run, settings } from "herdr";
 import { scanWorktrees, removeWorktree, removalCheck, treeState, treeSize, forgetWorktree } from "./worktrees.js";
-import { actionsOf, bulkPlan, canAdoptWorktree, groupOf, justUsed, laneOf, loseOf, ownedByTask, plural, reasonOf, sizeOf, totalKb, whyOf } from "./lib/trees.js";
+import { actionsOf, bulkPlan, canAdoptWorktree, groupOf, justUsed, laneOf, loseOf, plural, reasonOf, sizeOf, totalKb, whyOf } from "./lib/trees.js";
+import { openTaskIn } from "./lib/run-folder.js";
 import { openGoal } from "./goals-editor.js";
 import { workflowCommand } from "./inbox-goals.js";
 import { backupsRoot, backupsSize, deleteCheck, deleteWorktree, headOf, logRemoval, pushBackup, pushPlan, savedState, saveCommits, savePatch } from "./worktree-actions.js";
@@ -20,7 +21,7 @@ const TIPS = {
   patch: "Saves uncommitted changes outside the repo",
   commits: "Saves commits not on GitHub outside the repo",
   push: "Pushes its commits to a backup branch",
-  adopt: "Run agents in this worktree; accepting commits to its branch, and Relevo will never delete the worktree or branch",
+  adopt: "Runs agents in this worktree; accepting commits to its branch, and the run never deletes either",
 };
 
 export class TreeViews {
@@ -448,15 +449,15 @@ export class TreeViews {
   // What a row can do, for its buttons and its keys alike. Save, push and Delete only where there is work;
   // `direct` says Remove loses nothing here, so it can be the row's one action.
   rowMoves(w, now) {
-    const owned = ownedByTask(w.path, this.workflowTasks ?? []);
+    // A run still open there keeps its folder; once it ends, Remove and Delete are back.
+    const held = !w.gone && Boolean(openTaskIn(this.workflowTasks, w.path));
     const acts = w.group === "work" ? w.actions ?? [] : [], saved = (r) => ({ title: "Saved", body: r.file });
-    const forever = !owned && acts.includes("delete"), offers = !owned && !forever && this.offersRemove(w, now);
-    const adopt = !owned && canAdoptWorktree(w, this.workflowTasks ?? []) ? (cx) => this.adoptTree(w, cx) : null;
+    const forever = !held && acts.includes("delete"), offers = !held && !forever && this.offersRemove(w, now);
     return {
-      adopt,
+      adopt: canAdoptWorktree(w, this.workflowTasks) ? (cx) => this.adoptTree(w, cx) : null,
       patch: acts.includes("patch") ? (cx) => this.treeAction(w, cx, () => savePatch(w), saved) : null,
       commits: acts.includes("commits") ? (cx) => this.treeAction(w, cx, () => saveCommits(w), saved) : null,
-      push: !owned && acts.includes("push") ? (cx) => this.askPush(w, cx) : null,
+      push: acts.includes("push") ? (cx) => this.askPush(w, cx) : null,
       folder: w.gone ? null : () => exec("open", [w.path]),
       forever, offers,
       direct: Boolean(w.gone) || offers && !w.ignored?.length && !w.unreadable && w.group !== "work" && (w.merged || w.group === "safe"),

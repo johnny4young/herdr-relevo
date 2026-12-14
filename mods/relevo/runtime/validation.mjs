@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { taskById, uid } from './store.mjs';
 import { isRunBranch, isTaskBranch, BASE_BRANCH } from './worktree.mjs';
 import { MAX_TASKS } from './archive.mjs';
+import { worktreeOwner } from '../lib/run-folder.js';
 import { TEXT_MAX, DEFAULT_MAX_MINUTES } from '../lib/run-report.js';
 
 export const terminalStates = new Set(['accepted', 'cancelled']);
@@ -39,22 +40,6 @@ export const checkoutBusy = (doc, task, actor) => Boolean(slotWait(doc, task, ac
 export const attemptDue = (attempt, maxMinutes) => Date.parse(attempt.at) + (attempt.pausedMs ?? 0) + maxMinutes * 60000;
 export const roomFor = (doc, count) => { if (doc.tasks.length + count > MAX_TASKS) throw Error(`The queue holds ${MAX_TASKS} tasks; archive finished ones before adding more`); };
 
-const sameRealPath = (a, b) => {
-  if (!a || !b) return false;
-  if (a === b) return true;
-  try { return fs.realpathSync(a) === b; } catch { return false; }
-};
-
-export function worktreeOwner(doc, realWt) {
-  return (doc?.tasks ?? []).find((task) => {
-    if (task.worktree?.removed) return false;
-    const active = !terminalStates.has(task.state);
-    const ownedRunTree = Boolean(task.worktree && !task.worktree.adopted);
-    if (!active && !ownedRunTree) return false;
-    return sameRealPath(task.worktree?.path, realWt) || sameRealPath(task.root, realWt);
-  }) ?? null;
-}
-
 export function validateTask(input, doc, { home, clock, allowedNewDependencies = [] }) {
   if (!input || !text(input.goalId, 100) || !text(input.title, 240) || !text(input.criteria, TEXT_MAX) || !path.isAbsolute(input.root ?? '')) throw Error('Choose a goal, title, repository and expected outcome');
   const goals = JSON.parse(fs.readFileSync(path.join(home, 'relevo-goals.json'), 'utf8'));
@@ -88,7 +73,7 @@ export function validateTask(input, doc, { home, clock, allowedNewDependencies =
   const maxRounds = input.maxRounds ?? 2, maxMinutes = input.maxMinutes ?? DEFAULT_MAX_MINUTES;
   if (input.worktree) {
     const adopted = input.worktree.adopted === true;
-    const okBranch = adopted ? isTaskBranch({ ...input.worktree, adopted: true }) : isRunBranch(input.worktree.branch);
+    const okBranch = adopted ? isTaskBranch(input.worktree) : isRunBranch(input.worktree.branch);
     if (!okBranch || !path.isAbsolute(input.worktree.base ?? '')) {
       throw Error(adopted ? 'An adopted worktree run needs a safe non-default branch and repository' : 'A worktree run needs its run/ branch and repository');
     }
@@ -100,7 +85,7 @@ export function validateTask(input, doc, { home, clock, allowedNewDependencies =
       if (!BASE_BRANCH.test(input.worktree.baseBranch ?? '')) {
         throw Error('An adopted worktree run needs its base branch');
       }
-      const owner = worktreeOwner(doc, realRoot);
+      const owner = worktreeOwner(doc.tasks, realRoot);
       if (owner) throw Error(`This worktree already belongs to “${owner.title}”`);
     }
   }

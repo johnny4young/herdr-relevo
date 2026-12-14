@@ -5,12 +5,13 @@ export const DEFAULT_BRANCH_PATTERN = "run/{slug}";
 export const SAFE_RUN_BRANCH = /^[a-z0-9][a-z0-9._-]{0,30}\/[a-z0-9][a-z0-9._/-]{0,80}$/;
 const RESERVED = new Set(["main", "master", "develop", "dev", "head", "refs", "heads", "tags", "remotes", "origin"]);
 
+function wellFormed(name) {
+  if (name.includes("..") || name.includes("@{") || name.endsWith(".")) return false;
+  return name.split("/").every((seg) => seg && !seg.startsWith(".") && !seg.endsWith(".lock"));
+}
+
 function validBranch(name) {
-  if (typeof name !== "string" || !SAFE_RUN_BRANCH.test(name)) return false;
-  if (name.includes("..") || name.includes("//") || name.includes("@{") || name.endsWith("/") || name.endsWith(".")) return false;
-  const parts = name.split("/");
-  if (RESERVED.has(parts[0].toLowerCase())) return false;
-  return parts.every((seg) => seg && !seg.startsWith(".") && !seg.endsWith(".lock"));
+  return typeof name === "string" && SAFE_RUN_BRANCH.test(name) && wellFormed(name) && !RESERVED.has(name.split("/")[0].toLowerCase());
 }
 
 // Resolves user config.REPO_RUNS for a repository root (exact path > owner/repo slug > repo folder name > "*").
@@ -41,3 +42,9 @@ export function formatRunBranch(pattern, slug) {
 }
 
 export const isSafeRunBranch = (branch) => validBranch(branch);
+
+// A branch someone named themselves can be any plain name but a default branch or one that reads as a ref.
+const ADOPTED_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
+const NOT_ADOPTED = /^(?:(?:main|master|head)$|(?:refs|heads|tags|remotes|origin)(?:\/|$))/i;
+export const isSafeAdoptedBranch = (branch, baseBranch = "") => typeof branch === "string" && ADOPTED_BRANCH.test(branch) &&
+  wellFormed(branch) && !NOT_ADOPTED.test(branch) && branch !== baseBranch;

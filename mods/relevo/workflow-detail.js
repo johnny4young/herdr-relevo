@@ -73,6 +73,7 @@ export class WorkflowDetail extends WorkflowRuns {
 
   // A follow-up starts from the repository, not the run's worktree, and a fix of a pull request still pushes to it.
   followUpFrom(task) {
+    this.adoptedTarget = null;
     const wt = task.worktree;
     this.form.root.set_value(wt?.base ?? task.reviewSource ?? task.root ?? "");
     this.prTarget = wt?.prHead ? { root: wt.base, headRef: wt.prHead, url: wt.prUrl ?? null, number: Number(/\/pull\/(\d+)/.exec(wt.prUrl ?? "")?.[1]) || null } : null;

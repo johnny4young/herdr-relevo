@@ -5,7 +5,7 @@ import { execFile as nodeExecFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { WORKTREES } from '../lib/run-folder.js';
-import { formatRunBranch, isSafeRunBranch } from '../lib/repo-runs.js';
+import { formatRunBranch, isSafeAdoptedBranch, isSafeRunBranch } from '../lib/repo-runs.js';
 
 const execFile = promisify(nodeExecFile);
 const git = (cwd, args, env) => execFile('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) });
@@ -36,24 +36,7 @@ export const RUN_BRANCH = /^run\/[a-z0-9][a-z0-9-]{0,80}$/;
 export const isRunBranch = (branch) => RUN_BRANCH.test(branch ?? '') || isSafeRunBranch(branch ?? '');
 export const BASE_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
 const SHA = /^[0-9a-f]{40}$/, TASK_ID = /^[A-Za-z0-9-]{1,100}$/;
-const DEFAULT_BRANCHES = new Set(['main', 'master', 'head']);
-const RESERVED_BRANCH_PREFIXES = new Set(['refs', 'heads', 'tags', 'remotes', 'origin']);
-
-export function isSafeAdoptedBranch(branch, baseBranch = '') {
-  if (typeof branch !== 'string' || !BASE_BRANCH.test(branch)) return false;
-  if (branch.includes('..') || branch.includes('//') || branch.includes('@{') || branch.endsWith('/') || branch.endsWith('.')) return false;
-  const parts = branch.split('/');
-  if (parts.some((seg) => !seg || seg.startsWith('.') || seg.endsWith('.lock'))) return false;
-  if (DEFAULT_BRANCHES.has(branch.toLowerCase()) || RESERVED_BRANCH_PREFIXES.has(parts[0].toLowerCase())) return false;
-  if (baseBranch && branch === baseBranch) return false;
-  return true;
-}
-
-export function isTaskBranch(wt) {
-  if (!wt || typeof wt !== 'object') return false;
-  if (wt.adopted === true) return isSafeAdoptedBranch(wt.branch, wt.baseBranch);
-  return isRunBranch(wt.branch);
-}
+export const isTaskBranch = (wt) => (wt?.adopted === true ? isSafeAdoptedBranch(wt.branch, wt.baseBranch) : isRunBranch(wt?.branch));
 
 export const runSlug = (title) => {
   const words = String(title ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32).replace(/-+$/, '');
@@ -167,15 +150,13 @@ function parseWorktreeList(stdout) {
     }
     if (field.startsWith('worktree ')) {
       if (cur) entries.push(cur);
-      cur = { path: field.slice(9), branch: null, detached: false, bare: false, prunable: false };
+      cur = { path: field.slice(9), branch: null, detached: false, bare: false };
     } else if (cur && field.startsWith('branch refs/heads/')) {
       cur.branch = field.slice(18);
     } else if (cur && field === 'detached') {
       cur.detached = true;
     } else if (cur && field === 'bare') {
       cur.bare = true;
-    } else if (cur && (field === 'prunable' || field.startsWith('prunable '))) {
-      cur.prunable = true;
     }
   }
   if (cur) entries.push(cur);
@@ -192,6 +173,15 @@ async function detectBaseBranch(base, entries) {
   }
   const mainBranch = entries[0]?.branch ?? '';
   return BASE_BRANCH.test(mainBranch) ? mainBranch : '';
+}
+
+// Accepting makes a commit with one parent and resets the index: a merge in progress would lose its other parent and
+// its list of conflicts.
+async function assertNothingInProgress(dir) {
+  for (const ref of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
+    if (await git(dir, [...QUIET, 'rev-parse', '-q', '--verify', ref]).then(() => true, () => false)) throw Error('Finish or abort the merge, cherry-pick or revert in this worktree first');
+  }
+  if ((await git(dir, [...QUIET, 'ls-files', '--unmerged'])).stdout) throw Error('Resolve the conflicts in this worktree first');
 }
 
 // Adopts an existing linked worktree created outside Relevo. Never modifies the checkout or deletes it later.
@@ -242,27 +232,18 @@ export async function adoptWorktree({ path: wtPath, base = null }) {
     realBase = candidateBase;
   }
   if (matchIndex === 0 || realWt === realBase) throw Error('Choose a linked worktree rather than the main repository checkout');
-  if (entry.prunable) throw Error('This worktree is prunable and cannot be adopted');
   if (entry.detached || !entry.branch) throw Error('Detached HEAD worktrees cannot be adopted; check out a branch first');
 
   const baseBranch = await detectBaseBranch(realBase, entries);
-  if (entry.branch === baseBranch || DEFAULT_BRANCHES.has(entry.branch.toLowerCase())) {
-    throw Error(`Refusing to adopt the default branch (${entry.branch}); check out a feature branch first`);
-  }
-  if (!isSafeAdoptedBranch(entry.branch, baseBranch)) {
-    throw Error(`Branch "${entry.branch}" cannot be adopted as a run`);
-  }
+  if (!baseBranch) throw Error("Could not tell this repository's default branch");
+  if (!isSafeAdoptedBranch(entry.branch, baseBranch)) throw Error(`“${entry.branch}” is a default branch or has a name a run can't use; check out a feature branch first`);
+  await assertNothingInProgress(realWt);
 
   const head = await git(realWt, [...QUIET, 'rev-parse', '--verify', 'HEAD']).then((r) => r.stdout.trim(), () => '');
   if (!SHA.test(head)) throw Error('This worktree has no commits yet');
-  let baseCommit = '';
-  if (baseBranch) {
-    for (const ref of [`refs/heads/${baseBranch}`, `refs/remotes/origin/${baseBranch}`]) {
-      baseCommit = await git(realWt, [...QUIET, 'merge-base', ref, 'HEAD']).then((r) => r.stdout.trim(), () => '');
-      if (SHA.test(baseCommit)) break;
-    }
-  }
-  if (!SHA.test(baseCommit)) baseCommit = head;
+  // Against both at once: a local default branch behind origin would put other people's commits in the run's diff.
+  const refs = (await git(realWt, [...QUIET, 'for-each-ref', '--format=%(refname)', `refs/heads/${baseBranch}`, `refs/remotes/origin/${baseBranch}`])).stdout.split('\n').filter(Boolean);
+  const baseCommit = await git(realWt, [...QUIET, 'merge-base', 'HEAD', ...refs]).then((r) => r.stdout.trim(), () => head);
   return { path: realWt, branch: entry.branch, base: realBase, baseBranch, baseCommit, adopted: true };
 }
 
@@ -596,9 +577,9 @@ async function assertHeadKept(wt) {
 }
 
 // Uncommitted work is never removed; a branch with no commits of its own goes with its worktree.
-// Adopted worktrees created outside Relevo are never removed and their branches are never deleted.
+// An adopted worktree and its branch were there before the run, so they stay.
 export async function removeRunWorktree(wt, { discard = false } = {}) {
-  if (wt?.adopted === true) return { removed: false, branchDeleted: false, adopted: true };
+  if (wt?.adopted === true) throw Error('An adopted worktree was not made by this run, so it stays');
   const status = await worktreeStatus(wt);
   if (!status.exists) {
     let branchDeleted = false;

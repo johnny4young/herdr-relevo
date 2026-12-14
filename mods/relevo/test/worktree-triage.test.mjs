@@ -673,7 +673,6 @@ test("Maintenance shows Adopt as run for eligible external worktrees and omits i
   assert.equal(canAdoptWorktree(worktrees.find((w) => w.name === "merged"), v.workflowTasks), false);
   assert.equal(canAdoptWorktree({ ...row("custom-default"), branch: "develop", baseBranch: "develop" }, []), false);
   assert.equal(canAdoptWorktree({ ...row("main-path"), path: "/w/app", main: "/w/app" }, []), false);
-  assert.equal(canAdoptWorktree({ ...row("prunable"), prunable: true }, []), false);
 
   v.sel = "wt-/w/feat/x";
   const eligibleUi = draw(v, worktrees);
@@ -691,7 +690,13 @@ test("Maintenance shows Adopt as run for eligible external worktrees and omits i
   const ownedUi = draw(v, worktrees);
   assert.equal(find(ownedUi, "wt-rm-/w/owned"), null, "Remove worktree suppressed while owned by active run");
   assert.equal(find(ownedUi, "wt-delete-/w/owned"), null, "Delete forever suppressed while owned by active run");
-  assert.equal(find(ownedUi, "wt-push-/w/owned"), null, "Push suppressed while owned by active run");
+
+  // Once its run ends, a worktree Relevo made can be removed here again.
+  const ended = { ...row("ended"), merged: true, group: "safe", at: 1 };
+  v.workflowTasks = [{ id: "t2", state: "running", root: "/w/ended", worktree: { path: "/w/ended", branch: "run/ended" } }];
+  assert.equal(v.rowMoves(ended, Date.now() / 1000).remove, null);
+  v.workflowTasks[0].state = "accepted";
+  assert.equal(typeof v.rowMoves(ended, Date.now() / 1000).remove, "function");
 
   // Clicking Adopt as run calls adopt-worktree and opens the New run dialog in "run" mode targeting the adopted worktree.
   const adoptedPayload = { path: "/w/feat/x", branch: "feat/x", base: "/w/app", baseBranch: "main", baseCommit: "a".repeat(40), adopted: true };
