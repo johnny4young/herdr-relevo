@@ -3,10 +3,10 @@
 
 # Optional Claude Code hook for Relevo. It only sets terminal labels; setup is in HOOK.md.
 #
-# As a hook (SessionStart, Stop, SessionEnd, StopFailure, Notification) it reads Claude's JSON on stdin and sets
-# agent.account, agent.jira, agent.transcript, agent.wait, agent.bg, agent.stop and agent.mcp. On PermissionRequest
-# it only notes what is asked, for the Inbox card. Outside Herdr it only notes the session in a terminal for Relevo's
-# Elsewhere list (see note_elsewhere).
+# As a hook (SessionStart, Stop, SessionEnd, StopFailure, Notification, UserPromptSubmit) it reads Claude's JSON on
+# stdin and sets agent.account, agent.jira, agent.transcript, agent.wait, agent.bg, agent.stop and agent.mcp. On
+# PermissionRequest it only notes what is asked, for the Inbox card. Outside Herdr it only notes the session in a
+# terminal for Relevo's Elsewhere list (see note_elsewhere).
 # --check, --install and --uninstall manage it in the settings of each account in config.js. Needs jq.
 
 jq=jq
@@ -67,11 +67,11 @@ note_elsewhere() {
     Notification)
       ntype=$("$jq" -r "$NOTIFY_TYPE_JQ" <<<"$input" 2>/dev/null) || return 0
       case $ntype in
-        elicitation_dialog | elicitation_url_dialog | quota_auto_resume_fired | quota_auto_resume_stale) ;;
+        elicitation_dialog | elicitation_url_dialog | elicitation_response | elicitation_complete | quota_auto_resume_fired | quota_auto_resume_stale) ;;
         *) return 0 ;;
       esac
       ;;
-    SessionStart | Stop | PermissionRequest) ;;
+    SessionStart | Stop | PermissionRequest | UserPromptSubmit) ;;
     *) return 0 ;;
   esac
   cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
@@ -155,6 +155,9 @@ on_hook() {
         elicitation_dialog | elicitation_url_dialog)
           "$hc" label "$HC_TERMINAL_ID" agent.mcp=wait agent.stop= >/dev/null 2>&1
           ;;
+        elicitation_response | elicitation_complete)
+          "$hc" label "$HC_TERMINAL_ID" agent.mcp= >/dev/null 2>&1
+          ;;
         quota_auto_resume_fired)
           "$hc" label "$HC_TERMINAL_ID" agent.stop= >/dev/null 2>&1
           ;;
@@ -162,6 +165,10 @@ on_hook() {
           "$hc" label "$HC_TERMINAL_ID" agent.stop=rate_limit >/dev/null 2>&1
           ;;
       esac
+      return 0
+      ;;
+    UserPromptSubmit)
+      "$hc" label "$HC_TERMINAL_ID" agent.stop= agent.mcp= >/dev/null 2>&1
       return 0
       ;;
     SessionStart | Stop) ;;
@@ -206,9 +213,9 @@ command_line() {
 
 # Only commands this script wrote count as ours; anything else that mentions it stays.
 read -r -d '' MANAGE <<'JQ' || true
-  def events: ["SessionStart", "Stop", "SessionEnd", "PermissionRequest", "StopFailure", "Notification"];
+  def events: ["SessionStart", "Stop", "SessionEnd", "PermissionRequest", "StopFailure", "Notification", "UserPromptSubmit"];
   def ask_timeout: 600;
-  def notify_matcher: "elicitation_dialog|elicitation_url_dialog|quota_auto_resume_fired|quota_auto_resume_stale";
+  def notify_matcher: "elicitation_dialog|elicitation_url_dialog|elicitation_response|elicitation_complete|quota_auto_resume_fired|quota_auto_resume_stale";
   def wanted_matcher($e): if $e == "Notification" then notify_matcher else null end;
   def tok: "('[^']*'|[^\\s'\"]+)";
   def ourfile: (if startswith("'") then .[1:-1] else . end) | split("/") | last | test("^relevo-labels\\.sh$");
