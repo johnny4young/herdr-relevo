@@ -74,7 +74,7 @@ const flat = (name, v) => {
 // What Settings edits; anything else config.js exports is written back as it was.
 const EDITED = ["ACCOUNTS", "CODEX", "USE_CODEX", "OTHER_CLIS", "IGNORED_CLIS", "CONTEXTS", "FALLBACK", "REPOS_ROOT", "BACKUPS_ROOT", "SKILLS", "REPLIES", "DEEP_REVIEW", "QUOTA_POLLING", "REVIEW_OWNERS"];
 export const QUOTA_POLLING_MODES = ["passive", "direct"];
-export const configuredQuotaPolling = (c) => c?.QUOTA_POLLING ?? null;
+export const configuredQuotaPolling = (c) => (QUOTA_POLLING_MODES.includes(c?.QUOTA_POLLING) ? c.QUOTA_POLLING : null);
 const NOTES = {
   RUN_CODEX_MODEL: "// The model a run's Codex agent uses.",
   RUN_CODEX_APPROVAL: "// \"approve-for-me\": Codex executors use --approve-for-me (implies workspace-write) instead of --ask-for-approval on-request.",
