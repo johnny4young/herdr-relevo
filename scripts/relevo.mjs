@@ -339,11 +339,6 @@ export function main(argv, { log = console.log, env = process.env } = {}) {
   const [command, ...rest] = argv, options = { source: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
     root: env.HERDR_APP_HOME || path.join(env.HOME ?? os.homedir(), '.config/herdr-app') };
   if (command === 'glance') {
-    if (rest[0] === 'forward') {
-      return import('../mods/relevo/runtime/glance-forward.mjs')
-        .then(({ runGlanceForwardCli }) => runGlanceForwardCli(rest.slice(1), { log, env }))
-        .catch((error) => { log(`relevo: ${error.message}`); return 1; });
-    }
     return import('../mods/relevo/runtime/glance-server.mjs')
       .then(({ runGlanceCli }) => runGlanceCli(rest, { log, env }))
       .catch((error) => { log(`relevo: ${error.message}`); return 1; });
