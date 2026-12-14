@@ -148,7 +148,7 @@ curl -X POST http://127.0.0.1:7790/api/action \
 
 - Only single-turn `"allow"` (`Yes, proceed`) or `"deny"` (`No…`) is accepted — persistent `"Yes, and don't ask again"` options are never offered or pressed, and commands longer than 240 chars are shown read-only.
 - The server checks that `askId` is active in the current live `snapshot.json` (`410` if gone or expired) and writes an exclusive `0600` answer file under `~/.local/state/relevo/glance/screen-ans/` (`409` on duplicate).
-- Before Reviews sends any keypress, it re-reads the live terminal screen and verifies that the displayed command's SHA-256 prompt hash still matches `askId`. If the prompt changed or cleared, Reviews sends nothing, removes the answer file, and emits an `"Ignored stale remote answer"` event in Glance.
+- Before Reviews sends any keypress, it re-reads the live terminal screen and verifies that the displayed command's SHA-256 prompt hash still matches `askId`. If the prompt changed or cleared, Reviews sends nothing, renames the answer file to `<askId>.claimed` (deleted after 10 minutes), and emits an `"Ignored stale remote answer"` event in Glance.
 
 3. **Snooze a Reviews item** (`minutes`: integer `1..1440`, default `30`, synced with `~/.local/state/relevo/snoozed.json`):
 
