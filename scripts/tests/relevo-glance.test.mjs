@@ -23,6 +23,7 @@ import {
   clampMaxPerMinute,
   createAlertTracker,
   createGlanceForwarder,
+  createRateLimiter,
   forwardStatus,
   parseWebhookHeaders,
   readForwardConfig,
@@ -653,6 +654,7 @@ test("Glance forwarder end-to-end: forwards only alert:true transitions with min
     const forwarder = createGlanceForwarder({
       homeDir,
       clock: () => now,
+      steady: () => now,
       reconnectBaseMs: 50,
       onConnect: () => { connected = true; },
       onHold: (payload, reason) => { held.push({ payload, reason }); },
@@ -894,17 +896,17 @@ test("Glance forwarder persists 0600 config, refuses symlinks, never leaks secre
 
     // Non-snapshot payloads ([] or { ok: true }) never reset active alert deduplication state.
     const tracker = createAlertTracker();
-    assert.equal(tracker.processSnapshot({ at: 1000, items: [{ key: "k1", title: "T", body: "B", alert: true }] }).length, 1);
+    assert.equal(tracker.processSnapshot({ at: Date.now(), items: [{ key: "k1", title: "T", body: "B", alert: true }] }).length, 1);
     assert.deepEqual(tracker.processSnapshot([]), []);
     assert.deepEqual(tracker.processSnapshot({ ok: true }), []);
-    assert.equal(tracker.processSnapshot({ at: 2000, items: [{ key: "k1", title: "T", body: "B", alert: true }] }).length, 0);
+    assert.equal(tracker.processSnapshot({ at: Date.now(), items: [{ key: "k1", title: "T", body: "B", alert: true }] }).length, 0);
 
     // Split CRLF SSE frame delimiter (...\r\n\r + \n...) delivers both snapshots without merging frames.
     const sentCrlf = [];
     const sseServer = http.createServer((_req, res) => {
       res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
-      const f1 = JSON.stringify({ at: 1000, items: [{ key: "crlf-1", title: "One", body: "B1", alert: true }] });
-      const f2 = JSON.stringify({ at: 2000, items: [{ key: "crlf-1", title: "One", body: "B1", alert: true }, { key: "crlf-2", title: "Two", body: "B2", alert: true }] });
+      const f1 = JSON.stringify({ at: Date.now(), items: [{ key: "crlf-1", title: "One", body: "B1", alert: true }] });
+      const f2 = JSON.stringify({ at: Date.now(), items: [{ key: "crlf-1", title: "One", body: "B1", alert: true }, { key: "crlf-2", title: "Two", body: "B2", alert: true }] });
       res.write(`event: glance\r\ndata: ${f1}\r\n\r`);
       setTimeout(() => { res.write(`\nevent: glance\r\ndata: ${f2}\r\n\r\n`); }, 20);
     });
@@ -933,7 +935,7 @@ test("Glance forwarder persists 0600 config, refuses symlinks, never leaks secre
 
 const FORWARD_SCRIPT = fileURLToPath(new URL("../../mods/relevo/runtime/glance-forward.mjs", import.meta.url));
 const LOCAL_CONFIG = { url: "http://127.0.0.1:9/SECRET_PATH", headers: { Authorization: "Bearer SECRET_HDR" }, maxPerMinute: 60, glanceUrl: "http://127.0.0.1:7790/api/glance?stream=1" };
-const alertDoc = (...items) => ({ at: 1000, items: items.map((i) => ({ kind: "needs", title: i.key, body: "B", alert: true, at: 1000, ...i })) });
+const alertDoc = (...items) => ({ at: Date.now(), items: items.map((i) => ({ kind: "needs", title: i.key, body: "B", alert: true, at: 1000, ...i })) });
 
 async function until(pred, what, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs;
@@ -990,24 +992,31 @@ test("Glance forwarder retries failed alerts with backoff, reports the last fail
     await forwarder.close();
   }
 
-  // One alert the endpoint always refuses must not block the others.
+  // An alert the endpoint always refuses is dropped for this session, and one that keeps failing never delays a new one.
   const delivered = [];
+  const tried = { bad: 0, down: 0 };
   const picky = createGlanceForwarder({
     homeDir,
     config: LOCAL_CONFIG,
-    retryBaseMs: 10,
+    retryBaseMs: 60_000,
     fetchFn: async (_url, init) => {
       const { key } = JSON.parse(init.body);
-      if (key === "run:bad") return { ok: false, status: 400 };
+      if (key === "run:bad") { tried.bad++; return { ok: false, status: 400 }; }
+      if (key === "run:down") { tried.down++; return { ok: false, status: 429 }; }
       delivered.push(key);
       return { ok: true, status: 204 };
     },
   });
   try {
-    picky.handleSnapshot(alertDoc({ key: "run:bad" }, { key: "run:b" }, { key: "run:c" }));
-    await until(() => delivered.length === 2, "the other alerts");
+    picky.handleSnapshot(alertDoc({ key: "run:down" }, { key: "run:bad" }, { key: "run:b" }));
+    await until(() => delivered.length === 1, "the other alert");
+    picky.handleSnapshot(alertDoc({ key: "run:down" }, { key: "run:bad" }, { key: "run:b" }, { key: "run:c" }));
+    await until(() => delivered.length === 2, "a new alert during the backoff");
+    await picky.flush();
     assert.deepEqual(delivered, ["run:b", "run:c"]);
-    assert.equal(forwardStatus({ homeDir }).lastFailure.reason, "HTTP 400");
+    assert.deepEqual(tried, { bad: 1, down: 1 });
+    const status = forwardStatus({ homeDir });
+    assert.deepEqual([status.waiting, status.refused, status.lastFailure.reason], [1, 1, "HTTP 400"]);
   } finally {
     await picky.close();
   }
@@ -1018,7 +1027,7 @@ test("Glance forwarder retries failed alerts with backoff, reports the last fail
   const slow = createGlanceForwarder({
     homeDir,
     config: { ...LOCAL_CONFIG, maxPerMinute: 1 },
-    clock: () => now,
+    steady: () => now,
     fetchFn: async (_url, init) => { capped.push(JSON.parse(init.body).key); return { ok: true, status: 204 }; },
   });
   try {
@@ -1188,7 +1197,7 @@ test("Glance forwarder sends only text it knows is safe: no screen, command, pat
   });
   assert.ok(JSON.stringify(doc).includes("LEAKED"), "the local feed carries the text the webhook must not");
   doc.items.push({ key: "future:1", type: "future", kind: "needs", title: leak, body: leak, alert: true });
-  const sent = createAlertTracker().processSnapshot(doc);
+  const sent = createAlertTracker().processSnapshot(doc, at);
   const text = Object.fromEntries(sent.map(({ key, title, body }) => [key, body === undefined ? [title] : [title, body]]));
   assert.deepEqual(text, {
     "ask:t1.1.77": ["Bash · t1"],
@@ -1202,4 +1211,148 @@ test("Glance forwarder sends only text it knows is safe: no screen, command, pat
     "future:1": ["Relevo needs you"],
     "machine:reboot:1": ["1 agent stopped by reboot", "claude"],
   });
+});
+
+test("Glance forwarder treats a dropped stream, a stale snapshot and an expired ask as unknown, not as active", () => {
+  const now = Date.now();
+  const keys = (sent) => sent.map((p) => p.key);
+  const tracker = createAlertTracker({ handled: { "run:kept": 1000 } });
+  const old = { ...alertDoc({ key: "run:a" }), at: now - 2 * 3_600_000 };
+  assert.deepEqual(tracker.processSnapshot(old, now), [], "a closed Herdr leaves its last snapshot behind");
+  assert.deepEqual(tracker.handledKeys(), { "run:kept": 1000 }, "a skipped snapshot keeps what was already sent");
+
+  const ask = { key: "ask:1", type: "ask", expiresAt: now + 1000 };
+  assert.deepEqual(keys(tracker.processSnapshot(alertDoc({ ...ask, expiresAt: now - 1 }, { key: "run:a" }), now)), ["run:a"]);
+  assert.deepEqual(keys(tracker.processSnapshot(alertDoc(ask), now)), ["ask:1"]);
+  assert.equal(tracker.next(now).payload.key, "ask:1");
+  assert.equal(tracker.next(now + 1000), null, "an ask that expires while waiting is not retried");
+
+  tracker.processSnapshot(alertDoc({ key: "run:a" }, { key: "run:b" }, { key: "machine:reboot:1", kind: "machine", at: undefined }), now);
+  while (tracker.next(now)) tracker.next(now).handled = true;
+  assert.deepEqual(keys(tracker.processSnapshot(alertDoc({ key: "run:a", at: 2000 }), now)), [], "an update seen live is not a new alert");
+  tracker.processSnapshot(alertDoc({ key: "run:a", at: 2000 }, { key: "run:b" }, { key: "machine:reboot:1", kind: "machine", at: undefined }), now);
+  while (tracker.next(now)) tracker.next(now).handled = true;
+  tracker.interrupt();
+  const back = alertDoc({ key: "run:a", at: 3000 }, { key: "run:b" }, { key: "machine:reboot:1", kind: "machine", at: undefined });
+  assert.deepEqual(keys(tracker.processSnapshot(back, now)), ["run:a"], "only the one that moved during the outage");
+  tracker.interrupt();
+  assert.equal(tracker.next(now), null, "nothing is retried until Glance is back");
+  tracker.processSnapshot(back, now);
+  assert.equal(tracker.next(now).payload.key, "run:a");
+});
+
+test("Glance forwarder pauses retries while Glance is down", async () => {
+  const homeDir = mkHome();
+  const token = "a".repeat(32);
+  const doc = alertDoc({ key: "run:a" });
+  const streams = new Set();
+  const server = http.createServer((_req, res) => {
+    streams.add(res);
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write(`event: glance\ndata: ${JSON.stringify(doc)}\n\n`);
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  let calls = 0;
+  const forwarder = createGlanceForwarder({
+    homeDir, token, config: LOCAL_CONFIG, port: server.address().port, retryBaseMs: 100, retryMaxMs: 100, reconnectBaseMs: 600,
+    fetchFn: async () => { calls++; return { ok: false, status: 503 }; },
+  });
+  try {
+    forwarder.start();
+    await until(() => calls === 1, "the first attempt");
+    for (const res of streams) res.destroy();
+    await new Promise((r) => setTimeout(r, 400));
+    assert.equal(calls, 1);
+    await until(() => calls === 2, "the retry once Glance is back");
+  } finally {
+    await forwarder.close();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("Glance forwarder keeps the cap when the clock is set back, the first time of an undated alert, and one alert per run", async () => {
+  const homeDir = mkHome();
+  let wall = Date.now();
+  let steady = 0;
+  const sent = [];
+  const forwarder = createGlanceForwarder({
+    homeDir,
+    config: { ...LOCAL_CONFIG, maxPerMinute: 1 },
+    clock: () => wall,
+    steady: () => steady,
+    fetchFn: async (_url, init) => { sent.push(JSON.parse(init.body)); return { ok: true, status: 204 }; },
+  });
+  try {
+    const doc = (at) => ({ ...alertDoc({ key: "run:a" }, { key: "entry:result-a" }, { key: "entry:result-b" }, { key: "secret:x", at: undefined }), at });
+    const first = wall;
+    assert.equal(forwarder.handleSnapshot(doc(first)), 3, "a run and its result are one alert");
+    await until(() => forwarder.heldCount === 2, "the held alerts");
+    wall -= 3_600_000;
+    for (let i = 0; i < 2; i++) {
+      steady += 61_000;
+      forwarder.handleSnapshot(doc(first + steady));
+      await until(() => sent.length === i + 2, "the next window");
+    }
+    assert.deepEqual(sent.map((p) => p.key), ["run:a", "entry:result-b", "secret:x"]);
+    assert.equal(sent[2].at, first);
+  } finally {
+    await forwarder.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+  const limiter = createRateLimiter({ maxPerMinute: 1, clock: () => steady });
+  limiter.tryAcquire();
+  steady -= 30 * 86_400_000;
+  assert.equal(limiter.msUntilFree(), 60_000, "never longer than setTimeout can hold");
+});
+
+test("Glance forwarder never forgets a daemon it cannot identify, and recovers from a broken lock", async () => {
+  const homeDir = mkHome();
+  const pidFile = path.join(homeDir, GLANCE_FORWARD_PID_FILE);
+  const children = [];
+  const spawnFn = (...args) => { const child = spawn(...args); children.push(child); return child; };
+  const running = () => children.filter((c) => c.exitCode === null && c.signalCode === null);
+  const cli = async (...args) => {
+    const lines = [];
+    const code = await relevoMain(["glance", "forward", ...args, "--home", homeDir], { log: (l) => lines.push(l), env: { HOME: homeDir } });
+    return [code, lines.join("\n")];
+  };
+  try {
+    saveForwardConfig({ homeDir, url: `http://127.0.0.1:${await freePort()}/hook`, port: await freePort() });
+    const lock = path.join(path.dirname(pidFile), "forward.lock"), owner = path.join(lock, "owner.json");
+    fs.mkdirSync(lock, { mode: 0o700 });
+    fs.writeFileSync(owner, "", { mode: 0o600 });
+    const [busy, why] = await cli("run");
+    assert.equal(busy, 1);
+    assert.match(why, /already running/, "another start may still be writing its owner");
+    const old = new Date(Date.now() - 60_000);
+    fs.utimesSync(owner, old, old);
+    const { pid } = await startForwardDaemon({ homeDir, spawnFn });
+
+    const killed = [];
+    const ps = () => undefined;
+    assert.throws(() => stopForwardDaemon({ homeDir, ps, kill: (p) => killed.push(p) }), /Cannot tell/);
+    assert.equal(forwardStatus({ homeDir, ps }).running, null);
+    await assert.rejects(startForwardDaemon({ homeDir, ps, spawnFn }), /Cannot tell/);
+    const { PATH } = process.env;
+    process.env.PATH = "/nonexistent";
+    try {
+      for (const command of ["stop", "status"]) {
+        const [code, text] = await cli(command);
+        assert.equal(code, 1);
+        assert.match(text, /Cannot tell/);
+      }
+    } finally {
+      process.env.PATH = PATH;
+    }
+    assert.deepEqual(killed, []);
+    assert.equal(JSON.parse(fs.readFileSync(pidFile, "utf8")).pid, pid);
+    assert.equal((await cli("stop"))[0], 0);
+    await until(() => running().length === 0, "the daemon to stop");
+  } finally {
+    for (const child of running()) child.kill("SIGTERM");
+    await until(() => running().length === 0, "cleanup");
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
 });
