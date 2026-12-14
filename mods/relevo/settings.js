@@ -246,6 +246,7 @@ export class Settings {
       SKILLS: Object.fromEntries(Object.entries(this.skills).map(([k, s]) => [k, text(s)]).filter(([k, v]) => k !== "conflicts" || v)),
       REPLIES: this.replies.map((r) => text(r.inputs.text)).filter(Boolean),
       REVIEW_OWNERS: parseList(this.reviewOwners.value()),
+      FIX_AGENT_LABELS: this.cfg.FIX_AGENT_LABELS,
       QUOTA_POLLING: this.quotaPolling,
       DEEP_REVIEW: this.deep.map((r) => ({ account: r.account, model: text(r.inputs.model), effort: r.effort, ...(r.speed && r.speed !== "standard" ? { speed: r.speed } : {}) })),
     };
