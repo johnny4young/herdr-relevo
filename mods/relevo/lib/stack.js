@@ -50,3 +50,32 @@ export function rebasePlan({ targetRef, forkPoint = null }) {
     command: `git rebase --onto ${targetRef} ${forkPoint}`,
   };
 }
+
+// Formats the Reviews toast notification for a restack result.
+export function restackNotice(name, move, res = {}) {
+  if (res.ok) {
+    const title = `Restacked ${name} onto ${move.into}`;
+    const sha = res.rebased?.slice(0, 7);
+    const localNote = res.localSkipped === "checked-out-elsewhere"
+      ? `local branch left unchanged (checked out${res.localWorktree ? ` in ${res.localWorktree}` : " in a worktree"})`
+      : res.localSkipped === "local-moved"
+        ? "local branch moved during restack and was left unchanged"
+        : res.localSkipped
+          ? "local branch left unchanged"
+          : null;
+    if (res.prError && localNote) {
+      return { title, body: `Rebased remotely; ${localNote}, and PR retarget failed: ${res.prError}`, level: "warning" };
+    }
+    if (res.prError) {
+      return { title, body: `Rebased, but: ${res.prError}`, level: "warning" };
+    }
+    if (localNote) {
+      return { title, body: `Rebased remotely${sha ? ` (${sha})` : ""}; ${localNote}`, level: "warning" };
+    }
+    return { title, body: sha ? `Rebased cleanly (${sha})` : "Rebased cleanly", level: "success" };
+  }
+  if (res.conflict?.length) {
+    return { title: `Restack conflict · ${name}`, body: `Aborted cleanly; conflicts in ${res.conflict.slice(0, 3).join(", ")}`, level: "warning" };
+  }
+  return { title: `Could not restack · ${name}`, body: res.todo || "Checkout not ready", level: "warning" };
+}

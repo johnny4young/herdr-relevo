@@ -1,4 +1,5 @@
 // config.js as data: rendering it back to source and checking a setup before it is written.
+import { ATOMIC_WRITE_SCRIPT } from "./atomic-write.js";
 import { DEFAULT_DEEP_REVIEW, checkDeepReview } from "./deep-setup.js";
 import { OWNER } from "./github.js";
 import { PROVIDERS, providerOf } from "./providers.js";
@@ -9,8 +10,7 @@ const ACCOUNT_FIELDS = ["key", "label", "letter", "launcher", "bg", "fg"];
 
 // sh -c WRITE_SCRIPT sh <path> <text>: a hidden temp file in the same folder, then one rename,
 // so the mod never reloads a half-written config.
-export const WRITE_SCRIPT = 'umask 077; tmp=$(mktemp "$(dirname "$1")/.config.XXXXXX") || exit 1; '
-  + 'printf "%s" "$2" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$1" || { rm -f "$tmp"; exit 1; }';
+export const WRITE_SCRIPT = ATOMIC_WRITE_SCRIPT;
 
 export const slug =(label) => (label ?? "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "")
   .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -79,7 +79,7 @@ const NOTES = {
   RUN_CODEX_APPROVAL: "// \"approve-for-me\": Codex executors use --approve-for-me (implies workspace-write) instead of --ask-for-approval on-request.",
   RUN_MUST_FIX: "// A run's reviewer sends the work back only for findings at this level or above: \"blocker\", \"major\" or \"minor\".",
   RUN_DRAFT_PR: "// false: accepting a run in its own worktree only commits to its branch, without opening the draft pull request.",
-  RUN_SANDBOX: "// true: a run's agents also keep Bash in the OS sandbox, where builds that need the network fail.",
+  RUN_SANDBOX: "// true: a run's agents also keep Bash in the OS sandbox, where builds that need the network fail. Claude's auto mode still reviews each command.",
   MACHINE_LIMITS: "// Optional machine health limits for holding new runs: { startLoad, startMemory, startDisk } (null disables one).",
   REPO_RUNS: "// Optional per-repo Run hooks (trusted local config only): { \"repo\": { branchPattern, setupCommand, acceptCommand } }.",
   GLANCE_ENABLED: "// true: export a compact <=15 KB snapshot to ~/.local/state/relevo/glance/snapshot.json for the opt-in Glance SSE daemon.",

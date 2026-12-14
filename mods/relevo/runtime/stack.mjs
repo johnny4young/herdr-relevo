@@ -10,6 +10,20 @@ import { isValidRefName, rebasePlan } from "../lib/stack.js";
 const execFile = promisify(nodeExecFile);
 const SHA = /^[0-9a-f]{40}$/;
 
+function realPathOrRaw(p) {
+  if (!p) return null;
+  try { return fs.realpathSync(p); } catch { return p; }
+}
+
+// Git's own check for a branch some worktree uses, also mid-rebase or mid-bisect: a dry-run fetch of the branch onto itself
+// writes nothing and is refused, naming the worktree.
+async function branchUse(repoDir, branch, execGit) {
+  const ref = `refs/heads/${branch}`;
+  const r = await execGit(repoDir, ["fetch", "--dry-run", "--no-tags", "--no-write-fetch-head", "--quiet", ".", `+${ref}:${ref}`]);
+  if (r.code === 0) return { free: true };
+  return { free: false, path: /'(\/[^\n]*)'\s*$/.exec(r.stderr)?.[1] ?? null };
+}
+
 async function defaultExecGit(cwd, args) {
   try {
     const res = await execFile("git", ["-C", cwd, ...QUIET, ...args], {
@@ -97,6 +111,51 @@ export async function restackBranch({
   const headCommit = (await execGit(repoDir, ["rev-parse", "--verify", "--quiet", `${startRef}^{commit}`])).stdout.trim();
   if (!SHA.test(headCommit)) return { ok: false, todo: `branch ${branch} was not found`, from: fromBase, to: intoBase };
 
+  const localRes = await execGit(repoDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
+  const missingLocal = localRes.code === 1 && !localRes.stderr.trim();
+  let initialLocalOid = null;
+  if (!missingLocal) {
+    const localOid = localRes.code === 0 ? localRes.stdout.trim() : "";
+    if (localRes.code !== 0 || !SHA.test(localOid)) {
+      const detail = localRes.stderr.trim().split("\n")[0];
+      return {
+        ok: false,
+        retargeted: false,
+        todo: `could not inspect local branch ${branch}${detail ? `: ${detail}` : ""}`,
+        from: fromBase,
+        to: intoBase,
+      };
+    }
+    initialLocalOid = localOid;
+  }
+  if (hasRemote && initialLocalOid) {
+    // Abort before creating a temporary worktree if local has commits not yet on the remote tip.
+    const anc = await execGit(repoDir, ["merge-base", "--is-ancestor", initialLocalOid, headCommit]);
+    // After a restack whose retarget failed, local still has the old commits: rebased copies of them on the remote don't count.
+    const own = anc.code === 1 && SHA.test(tip ?? "")
+      ? await execGit(repoDir, ["rev-list", "--count", "--cherry-pick", "--right-only", `${headCommit}...${initialLocalOid}`, `^${tip}`]) : null;
+    const copied = own?.code === 0 && own.stdout.trim() === "0";
+    if (anc.code === 1 && !copied) {
+      return {
+        ok: false,
+        retargeted: false,
+        todo: `${branch} has unpushed local commits; push them or restack manually`,
+        from: fromBase,
+        to: intoBase,
+      };
+    }
+    if (anc.code !== 0 && anc.code !== 1) {
+      const detail = anc.stderr.trim().split("\n")[0];
+      return {
+        ok: false,
+        retargeted: false,
+        todo: `could not verify local branch ${branch}${detail ? `: ${detail}` : ""}`,
+        from: fromBase,
+        to: intoBase,
+      };
+    }
+  }
+
   const fork = await findForkPoint(repoDir, headCommit, { tip, oldBase: fromBase, basePrNumber, remote, hasRemote, execGit });
   const plan = rebasePlan({ targetRef, forkPoint: fork });
   if (!plan) {
@@ -112,7 +171,8 @@ export async function restackBranch({
       return { ok: false, todo: `could not create temporary worktree: ${add.stderr.trim().split("\n")[0]}`, from: fromBase, to: intoBase };
     }
     added = true;
-    const rebased = await execGit(wtDir, plan.argv);
+    // Keep rebase isolated to the detached HEAD even when the user enables rebase.updateRefs.
+    const rebased = await execGit(wtDir, ["-c", "rebase.updateRefs=false", ...plan.argv]);
     if (rebased.code !== 0) {
       const diff = await execGit(wtDir, ["diff", "--name-only", "--diff-filter=U"]);
       const files = diff.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
@@ -130,7 +190,8 @@ export async function restackBranch({
     const newHead = (await execGit(wtDir, ["rev-parse", "HEAD"])).stdout.trim();
     if (!SHA.test(newHead)) return { ok: false, todo: "rebase did not produce a valid commit", from: fromBase, to: intoBase };
 
-    if (push && hasRemote) {
+    const didPush = Boolean(push && hasRemote);
+    if (didPush) {
       const lease = leaseOid ? `--force-with-lease=refs/heads/${branch}:${leaseOid}` : "--force-with-lease";
       const pushed = await execGit(wtDir, ["push", lease, remote, `${newHead}:refs/heads/${branch}`]);
       if (pushed.code !== 0) {
@@ -138,17 +199,75 @@ export async function restackBranch({
       }
     }
 
-    // Update local branch ref if it exists and is not currently checked out in repoDir.
-    const cur = (await execGit(repoDir, ["branch", "--show-current"])).stdout.trim();
-    const localRef = (await execGit(repoDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`])).stdout.trim();
-    if (localRef && cur !== branch) {
-      await execGit(repoDir, ["update-ref", `refs/heads/${branch}`, newHead, localRef]);
-    } else if (!hasRemote && cur === branch) {
-      const dirty = (await execGit(repoDir, ["status", "--porcelain", "--untracked-files=no"])).stdout.trim();
-      if (!dirty) await execGit(repoDir, ["reset", "--hard", newHead]);
+    // Only move the local ref when it existed before restacking, is not checked out in any worktree, and did not move concurrently.
+    let localSkipped = null;
+    let localWorktree = null;
+    let localUpdated = false;
+    if (initialLocalOid) {
+      const use = await branchUse(repoDir, branch, execGit);
+      if (!use.free && !use.path) {
+        localSkipped = "worktree-check-failed";
+      } else {
+        if (!use.free) {
+          const resolvedWt = realPathOrRaw(use.path);
+          const resolvedRepo = realPathOrRaw(repoDir);
+          if (!hasRemote && resolvedWt === resolvedRepo) {
+            const statusRes = await execGit(repoDir, ["status", "--porcelain", "--untracked-files=no"]);
+            const symRes = await execGit(repoDir, ["symbolic-ref", "--quiet", "HEAD"]);
+            const curHead = (await execGit(repoDir, ["rev-parse", "--verify", "--quiet", "HEAD"])).stdout.trim();
+            const onBranch = symRes.code === 0 && symRes.stdout.trim() === `refs/heads/${branch}`;
+            if (statusRes.code !== 0 || statusRes.stdout.trim()) {
+              localSkipped = "dirty";
+              localWorktree = resolvedWt;
+            } else if (!onBranch || curHead !== initialLocalOid) {
+              localSkipped = "local-moved";
+            } else {
+              // reset --keep refuses to overwrite local modifications or colliding untracked files.
+              const reset = await execGit(repoDir, ["reset", "--keep", newHead]);
+              if (reset.code === 0) localUpdated = true;
+              else {
+                localSkipped = "reset-failed";
+                localWorktree = resolvedWt;
+              }
+            }
+          } else {
+            localSkipped = "checked-out-elsewhere";
+            localWorktree = resolvedWt;
+          }
+        } else {
+          const updated = await execGit(repoDir, ["update-ref", "--no-deref", `refs/heads/${branch}`, newHead, initialLocalOid]);
+          if (updated.code === 0) {
+            localUpdated = true;
+          } else {
+            const curRef = (await execGit(repoDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`])).stdout.trim();
+            localSkipped = curRef && curRef !== initialLocalOid ? "local-moved" : "update-failed";
+          }
+        }
+      }
     }
 
-    // Only retarget on GitHub once rebase (and push when enabled) has succeeded.
+    if (!didPush && !localUpdated) {
+      const reason = localSkipped === "checked-out-elsewhere"
+        ? `${branch} is checked out in ${localWorktree || "another worktree"}; commit or push before restacking`
+        : localSkipped === "dirty"
+          ? `${branch} has uncommitted changes; commit or stash before restacking`
+          : localSkipped === "reset-failed"
+            ? `could not update ${branch} cleanly (untracked or local files would be overwritten)`
+            : localSkipped === "local-moved"
+              ? `${branch} moved during restack; retry`
+              : `could not update local branch ${branch}`;
+      return {
+        ok: false,
+        retargeted: false,
+        todo: reason,
+        from: fromBase,
+        to: intoBase,
+        ...(localSkipped ? { localSkipped } : {}),
+        ...(localWorktree ? { localWorktree } : {}),
+      };
+    }
+
+    // Only retarget on GitHub once rebase (and push or local update) has persisted.
     let retargeted = false;
     let prError = null;
     if (Number.isInteger(prNumber) && prNumber > 0 && typeof prRepo === "string" && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(prRepo)) {
@@ -159,12 +278,15 @@ export async function restackBranch({
 
     return {
       ok: true,
+      pushed: didPush,
       retargeted,
       rebased: newHead,
       fork,
       command: plan.command,
       from: fromBase,
       to: intoBase,
+      ...(localSkipped ? { localSkipped } : {}),
+      ...(localWorktree ? { localWorktree } : {}),
       ...(prError ? { prError } : {}),
     };
   } finally {

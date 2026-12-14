@@ -258,3 +258,38 @@ test('a command that leaves work starts a coordinator that rested', async () => 
   running = true; await main(command, deps); assert.equal(launches, 1, 'a running one is only woken');
   running = false; doc.tasks[0].paused = true; await main(command, deps); assert.equal(launches, 1, 'nothing left for it');
 }));
+
+test('snooze-update sets and removes snoozes under lock without touching workflow state or starting the engine', async () => fixture(async (home) => {
+  const appHome = join(home, 'app');
+  await mkdir(appHome, { recursive: true });
+  const nowSec = 1_750_000_000;
+  const setRes = await main(['--home', appHome, 'command', JSON.stringify({
+    action: 'snooze-update',
+    homeDir: home,
+    now: nowSec,
+    set: { id: 'pr-1', entry: { until: nowSec + 1800, kind: '30m', untilCi: false, since: 0, label: 'app #1' } },
+  })], {
+    runtimeFactory: () => assert.fail('snooze-update must not initialize workflow runtime'),
+    ensureEngine: async () => assert.fail('snooze-update must not start engine'),
+  });
+  assert.equal(setRes.code, 0);
+  assert.equal(setRes.output.ok, true);
+  assert.equal(setRes.output.snoozed['pr-1'].label, 'app #1');
+  assert.equal(fs.existsSync(join(appHome, 'relevo-workflow')), false);
+
+  const snoozePath = join(home, '.local/state/relevo/snoozed.json');
+  assert.equal(fs.statSync(snoozePath).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(await readFile(snoozePath, 'utf8'))['pr-1'].until, nowSec + 1800);
+
+  const delRes = await main(['--home', appHome, 'command', JSON.stringify({
+    action: 'snooze-update',
+    homeDir: home,
+    now: nowSec,
+    del: 'pr-1',
+  })], {
+    runtimeFactory: () => assert.fail('snooze-update must not initialize workflow runtime'),
+  });
+  assert.equal(delRes.code, 0);
+  assert.deepEqual(delRes.output.snoozed, {});
+  assert.deepEqual(JSON.parse(await readFile(snoozePath, 'utf8')), {});
+}));

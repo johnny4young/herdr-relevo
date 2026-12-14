@@ -2,6 +2,7 @@ import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, resetFake, calls } from "./fake/herdr.mjs";
+import { fakeCx, find, text, click, flush } from "./fake/ui.mjs";
 
 import {
   REBOOT_DROP,
@@ -9,11 +10,17 @@ import {
   buildResumeArgv,
   classifyBootDrop,
   classifyStopCause,
+  missingAccountOf,
+  normalizeAccount,
+  normalizeCodexHome,
   parseBootId,
+  parseEnvFromPs,
   stripResumeFlags,
 } from "../lib/revive.js";
 
+const { ACCOUNTS, CODEX } = await import("../accounts.js");
 const { ReviveWatch, restartDroppedAgent, dismissDroppedAgents, resetReviveHandled } = await import("../revive-watch.js");
+const { Inbox } = await import("../inbox.js");
 
 beforeEach(() => {
   resetFake();
@@ -96,7 +103,7 @@ test("ReviveWatch records running sessions, marks same-boot exits stopped, and s
 
   // Restart one opens resumed session via openInFolder (space.new/tab.new) and clears it from REBOOT_DROP
   await restartDroppedAgent(fake.stored[REBOOT_DROP][0]);
-  assert.ok(fake.runs.some(([cmd, args]) => (cmd === "space.new" || cmd === "tab.new") && args.folder === "/code/api" && args.argv.includes("codex") && args.argv.includes("s-reb")));
+  assert.ok(fake.runs.some(([cmd, args]) => (cmd === "space.new" || cmd === "tab.new") && args.folder === "/code/api" && args.argv.includes('codex "$@"') && args.argv.includes("s-reb")));
   assert.deepEqual(fake.stored[REBOOT_DROP], []);
 
   // Tampered label argv is rejected.
@@ -111,4 +118,231 @@ test("ReviveWatch records running sessions, marks same-boot exits stopped, and s
   assert.deepEqual(fake.stored[REBOOT_DROP], []);
   await watch.tick();
   assert.deepEqual(fake.stored[REBOOT_DROP], []);
+});
+
+test("account and CODEX_HOME helpers validate strictly", () => {
+  assert.equal(normalizeAccount("work"), "work");
+  assert.equal(normalizeAccount("  work  "), "work");
+  assert.equal(normalizeAccount(""), null);
+  assert.equal(normalizeAccount("bad\nkey"), null);
+  assert.equal(normalizeAccount(null), null);
+
+  assert.equal(missingAccountOf({ kind: "claude", account: "work" }, ACCOUNTS), null);
+  assert.equal(missingAccountOf({ kind: "claude", account: null }, ACCOUNTS), null);
+  assert.equal(missingAccountOf({ kind: "claude" }, ACCOUNTS), null);
+  assert.equal(missingAccountOf({ kind: "claude", account: "deleted-work" }, ACCOUNTS), "deleted-work");
+  assert.equal(missingAccountOf({ kind: "claude", account: "codex" }, ACCOUNTS), "codex");
+  assert.equal(missingAccountOf({ kind: "claude", account: "bad\nkey" }, ACCOUNTS), "bad key");
+  assert.equal(missingAccountOf({ kind: "codex", account: "deleted-work" }, ACCOUNTS), null);
+
+  assert.equal(normalizeCodexHome("/home/test/.codex-work", "/home/test"), "/home/test/.codex-work");
+  assert.equal(normalizeCodexHome("~/.codex-work/", "/home/test"), "/home/test/.codex-work");
+  assert.equal(normalizeCodexHome("~/.codex", "/home/test"), "/home/test/.codex");
+  assert.equal(normalizeCodexHome("/tmp/evil", "/home/test"), null);
+  assert.equal(normalizeCodexHome("/home/test2/.codex-work", "/home/test"), null);
+  assert.equal(normalizeCodexHome("/home/test/../other/.codex", "/home/test"), null);
+  assert.equal(normalizeCodexHome("/home/test/.codex\nevil", "/home/test"), null);
+
+  assert.equal(parseEnvFromPs("codex --model m HOME=/home/test CODEX_HOME=/home/test/.codex-work PATH=/bin", "CODEX_HOME"), "/home/test/.codex-work");
+  assert.equal(parseEnvFromPs("codex -p CODEX_HOME=/tmp/arg CODEX_HOME=/home/test/.codex-work", "CODEX_HOME"), "/home/test/.codex-work");
+  assert.equal(parseEnvFromPs("codex MY_CODEX_HOME=/home/test/.codex-work", "CODEX_HOME"), null);
+});
+
+test("parseEnvFromPs preserves spaces in macOS paths and rejects invalid env names", () => {
+  assert.equal(
+    parseEnvFromPs("codex HOME=/Users/alice CODEX_HOME=/Users/alice/Library/Application Support/codex-work PATH=/usr/bin", "CODEX_HOME"),
+    "/Users/alice/Library/Application Support/codex-work",
+  );
+  assert.equal(parseEnvFromPs("CODEX_HOME=/home/test/.codex-work", "BAD-KEY"), null);
+});
+
+test("ReviveWatch saves agent.account (and null when absent) plus custom CODEX_HOME", async () => {
+  fake.exec = (cmd, args) => {
+    if (cmd === "sysctl" && args[1] === "kern.boottime") return { code: 0, stdout: "{ sec = 2000, usec = 1 }\n" };
+    if (cmd === "ps" && args.includes("4242")) {
+      return { code: 0, stdout: "codex --model gpt-6-luna HOME=/home/test CODEX_HOME=/home/test/.codex-work\n" };
+    }
+    return { code: 0, stdout: "" };
+  };
+  fake.agents = [{ address: "t-work" }, { address: "t-plain" }, { address: "t-codex" }];
+  fake.terminals = [
+    {
+      address: "t-work", state: "live", cwd: "/code/work-app",
+      foreground: { argv: ["claude", "--model", "opus", "--resume", "old-1"], cwd: "/code/work-app" },
+      labels: { "agent.session": "sess-work", "agent.account": "work" },
+    },
+    {
+      address: "t-plain", state: "live", cwd: "/code/plain-app",
+      foreground: { argv: ["claude"], cwd: "/code/plain-app" },
+      labels: { "agent.session": "sess-plain", "agent.account": "" },
+    },
+    {
+      address: "t-codex", state: "live", cwd: "/code/codex-app",
+      foreground: { pid: 4242, argv: ["codex", "-m", "gpt-6-luna"], cwd: "/code/codex-app" },
+      labels: { "agent.session": "sess-codex" },
+    },
+  ];
+
+  const watch = new ReviveWatch();
+  await watch.tick();
+
+  const parseWritten = (addr) => {
+    const call = calls(new RegExp(`^hc label ${addr} relevo\\.resume=`)).at(-1);
+    assert.ok(call, `expected label write for ${addr}`);
+    return JSON.parse(call.slice(call.indexOf("relevo.resume=") + "relevo.resume=".length));
+  };
+
+  const workRec = parseWritten("t-work");
+  assert.equal(workRec.account, "work");
+  assert.deepEqual(workRec.argv, ["claude", "--model", "opus"]);
+
+  const plainRec = parseWritten("t-plain");
+  assert.equal(plainRec.account, null);
+
+  const codexRec = parseWritten("t-codex");
+  assert.equal(codexRec.account, null);
+  assert.equal(codexRec.codexHome, "/home/test/.codex-work");
+});
+
+test("restartDroppedAgent preserves secondary Claude account, skips deleted accounts, keeps legacy path, and restores CODEX_HOME", async () => {
+  const work = ACCOUNTS.find((a) => a.key === "work");
+  assert.ok(work);
+
+  // 1. Secondary Claude account ("work") uses its configured launcher with cleaned args + --resume <id>.
+  const workEntry = {
+    address: "t-work", kind: "claude", session: "11111111-2222-3333-4444-555555555555",
+    argv: ["claude", "--model", "opus", "--fork-session", "--name", "$(evil)"],
+    cwd: "/code/work-app", boot: "1000.1", account: "work",
+  };
+  fake.stored[REBOOT_DROP] = [workEntry];
+  const r1 = await restartDroppedAgent(workEntry);
+  assert.equal(r1.status, "restarted");
+  assert.equal(r1.account, "work");
+  const launch = fake.runs.find(([cmd]) => cmd === "space.new" || cmd === "tab.new")?.[1];
+  assert.ok(launch);
+  const scriptIdx = launch.argv.indexOf("-ilc") + 1;
+  const script = launch.argv[scriptIdx];
+  const positional = launch.argv.slice(scriptIdx + 2);
+  assert.ok(script.includes(work.launcher), `expected work launcher in ${script}`);
+  assert.ok(!launch.argv.includes("--fork-session"));
+  assert.ok(!script.includes("$(evil)"));
+  assert.deepEqual(positional, ["--model", "opus", "--name", "$(evil)", "--resume", "11111111-2222-3333-4444-555555555555"]);
+  assert.deepEqual(fake.stored[REBOOT_DROP], []);
+
+  // 2. Deleted/missing account refuses to fall back to default account and leaves entry pending with warning.
+  fake.runs = [];
+  const missingEntry = {
+    address: "t-gone", kind: "claude", session: "22222222-2222-3333-4444-555555555555",
+    argv: ["claude", "--model", "opus"], cwd: "/code/gone-app", boot: "1000.1", account: "old-work",
+  };
+  fake.stored[REBOOT_DROP] = [missingEntry];
+  const r2 = await restartDroppedAgent(missingEntry);
+  assert.equal(r2.status, "skipped");
+  assert.equal(r2.reason, "missing-account");
+  assert.equal(r2.account, "old-work");
+  assert.match(r2.warning, /old-work/);
+  assert.equal(fake.runs.length, 0, "must not launch on default account");
+  assert.equal(fake.stored[REBOOT_DROP].length, 1, "skipped entry remains visible until resolved or dismissed");
+
+  // 3. Legacy record without account field still resumes via default path.
+  const legacyEntry = {
+    address: "t-legacy", kind: "claude", session: "sess-legacy",
+    argv: ["claude", "--model", "sonnet"], cwd: "/code/legacy-app", boot: "1000.1",
+  };
+  fake.stored[REBOOT_DROP] = [legacyEntry];
+  const r3 = await restartDroppedAgent(legacyEntry);
+  assert.equal(r3.status, "restarted");
+  const legacyLaunch = fake.runs.at(-1)?.[1];
+  assert.ok(legacyLaunch);
+  assert.ok(legacyLaunch.argv.includes("claude") && legacyLaunch.argv.includes("--resume") && legacyLaunch.argv.includes("sess-legacy"));
+
+  // 4. Codex record with valid custom CODEX_HOME restores it via positional param; invalid path throws.
+  fake.runs = [];
+  const codexEntry = {
+    address: "t-cx", kind: "codex", session: "sess-cx",
+    argv: ["codex", "-m", "gpt-6-luna"], cwd: "/code/cx-app", boot: "1000.1",
+    codexHome: "/home/test/.codex-work",
+  };
+  fake.stored[REBOOT_DROP] = [codexEntry];
+  const r4 = await restartDroppedAgent(codexEntry);
+  assert.equal(r4.status, "restarted");
+  const cxLaunch = fake.runs.at(-1)?.[1];
+  const cxScriptIdx = cxLaunch.argv.indexOf("-ilc") + 1;
+  assert.ok(cxLaunch.argv[cxScriptIdx].includes('CODEX_HOME="$1"'));
+  assert.ok(!cxLaunch.argv[cxScriptIdx].includes("/home/test/.codex-work"));
+  assert.deepEqual(cxLaunch.argv.slice(cxScriptIdx + 2), ["/home/test/.codex-work", "resume", "-m", "gpt-6-luna", "sess-cx"]);
+
+  await assert.rejects(
+    restartDroppedAgent({ ...codexEntry, address: "t-cx-bad", codexHome: "/tmp/outside-home" }),
+    /Invalid CODEX_HOME/,
+  );
+});
+
+test("a Codex launcher with its own CODEX_HOME never replaces the session's home", async (t) => {
+  const launcher = CODEX.launcher;
+  t.after(() => { CODEX.launcher = launcher; });
+  CODEX.launcher = "CODEX_HOME=$HOME/.codex-work codex";
+  const ps = { 1: "codex -m x set CODEX_HOME=~/.codex-x and rerun HOME=/home/test PATH=/bin\n", 2: "codex HOME=/home/test CODEX_HOME=/home/test/.codex-b\n" };
+  fake.exec = (cmd, args) => {
+    if (cmd === "sysctl") return { code: 0, stdout: "{ sec = 2000, usec = 1 }\n" };
+    return { code: 0, stdout: cmd === "ps" ? ps[args.at(-1)] : "" };
+  };
+  fake.agents = [{ address: "t-1" }, { address: "t-2" }];
+  fake.terminals = [1, 2].map((pid) => ({
+    address: `t-${pid}`, state: "live", cwd: "/code/app", labels: { "agent.session": `sess-${pid}` },
+    foreground: { pid, argv: pid === 1 ? ["codex", "-m", "x", "set CODEX_HOME=~/.codex-x and rerun"] : ["codex"], cwd: "/code/app" },
+  }));
+  await new ReviveWatch().tick();
+  const homes = calls(/relevo\.resume=/).map((c) => JSON.parse(c.slice(c.indexOf("=") + 1)).codexHome);
+  assert.deepEqual(homes, ["/home/test/.codex", "/home/test/.codex-b"]);
+
+  const entry = { address: "t-9", kind: "codex", session: "sess-9", argv: ["codex"], cwd: "/code/app", boot: "1000.1" };
+  const scriptOf = async (over) => {
+    await restartDroppedAgent({ ...entry, ...over });
+    const { argv } = fake.runs.at(-1)[1];
+    return argv[argv.indexOf("-ilc") + 1];
+  };
+  assert.equal(await scriptOf({ codexHome: "/home/test/.codex-b" }), 'export CODEX_HOME="$1"; shift; codex "$@"');
+  assert.equal(await scriptOf({}), 'CODEX_HOME=$HOME/.codex-work codex "$@"');
+  CODEX.launcher = "codex --search";
+  assert.equal(await scriptOf({ codexHome: "/home/test/.codex-b" }), 'export CODEX_HOME="$1"; shift; codex --search "$@"');
+});
+
+test("Inbox reboot card warns on missing account and Restart all skips it while restarting valid entries", async () => {
+  fake.exec = (cmd) => {
+    if (cmd === "gh") return { stdout: JSON.stringify({ data: { viewer: { login: "me", pullRequests: { nodes: [] } }, search: { nodes: [] } } }) };
+    return { code: 0, stdout: "" };
+  };
+  const workEntry = {
+    address: "t-work", kind: "claude", session: "11111111-2222-3333-4444-555555555555",
+    argv: ["claude", "--model", "opus"], cwd: "/code/work-app", boot: "1000.1", account: "work",
+  };
+  const missingEntry = {
+    address: "t-gone", kind: "claude", session: "22222222-2222-3333-4444-555555555555",
+    argv: ["claude", "--model", "opus"], cwd: "/code/gone-app", boot: "1000.1", account: "old-work",
+  };
+  fake.stored[REBOOT_DROP] = [workEntry, missingEntry];
+
+  const inbox = new Inbox();
+  const cx = fakeCx();
+  inbox.init({}, cx);
+  await flush();
+
+  const tree = inbox.render(cx);
+  const warnRow = find(tree, "reboot-missing-t-gone");
+  assert.ok(warnRow, "expected missing-account warning row in reboot card");
+  assert.match(text(warnRow), /old-work/);
+  assert.match(text(warnRow), /gone-app/);
+
+  const restartBtn = find(tree, "reboot-restart-all");
+  assert.ok(restartBtn, "expected Restart all button");
+  click(restartBtn, cx);
+  await flush();
+
+  // Only the valid work session launched; missing-account session was skipped with a warning notice.
+  const launched = fake.runs.filter(([cmd]) => cmd === "space.new" || cmd === "tab.new");
+  assert.equal(launched.length, 1);
+  assert.equal(launched[0][1].folder, "/code/work-app");
+  assert.ok(fake.notices.some((n) => n.level === "warning" && /old-work/.test(n.body)));
+  assert.deepEqual(fake.stored[REBOOT_DROP].map((e) => e.address), ["t-gone"]);
 });

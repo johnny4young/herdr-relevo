@@ -3,7 +3,63 @@
 export const RESUME_LABEL = "relevo.resume";
 export const REBOOT_DROP = "relevo.reboot.dropped";
 
-const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/;
+export const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+const hasControlChar = (s) => {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 32 || c === 127) return true;
+  }
+  return false;
+};
+
+const stripControlChars = (s) => [...String(s)].map((ch) => (ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127 ? " " : ch)).join("");
+
+// Validates an account key from terminal labels; returns null when absent or invalid.
+export function normalizeAccount(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 128 || hasControlChar(trimmed)) return null;
+  return trimmed;
+}
+
+// Returns the unconfigured account label when a Claude resume record names an account missing from `accounts`, else null.
+export function missingAccountOf(entry, accounts = []) {
+  if (entry?.kind !== "claude") return null;
+  if (entry.account == null || entry.account === "") return null;
+  const acct = normalizeAccount(entry.account);
+  if (!acct) return stripControlChars(entry.account).trim().slice(0, 64) || "(invalid)";
+  const found = accounts.some((a) => (a?.provider ?? "claude") === "claude" && a?.key === acct);
+  return found ? null : acct;
+}
+
+// Validates a custom CODEX_HOME strictly inside `homeDir`; returns null for unsafe paths.
+export function normalizeCodexHome(value, homeDir) {
+  if (typeof value !== "string" || typeof homeDir !== "string") return null;
+  const raw = value.trim();
+  const base = homeDir.trim().replace(/\/+$/, "");
+  if (!raw || !base || !base.startsWith("/") || hasControlChar(raw) || hasControlChar(base)) return null;
+  const expanded = raw.startsWith("~/") ? `${base}${raw.slice(1)}` : raw;
+  if (!expanded.startsWith("/")) return null;
+  const normalized = expanded.replace(/\/+$/, "");
+  if (!normalized.startsWith(`${base}/`)) return null;
+  const segments = normalized.slice(base.length + 1).split("/");
+  if (!segments.length || segments.some((seg) => !seg || seg === "." || seg === "..")) return null;
+  return normalized;
+}
+
+// Extracts `NAME=VALUE` from `ps eww -o command=` output (last match wins so process env beats argv text).
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+export function parseEnvFromPs(stdout, name) {
+  if (typeof stdout !== "string" || typeof name !== "string" || !ENV_KEY.test(name)) return null;
+  const re = new RegExp(`(?:^|\\s)${name}=([\\s\\S]*?)(?=\\s+[A-Za-z_][A-Za-z0-9_]*=|\\s*$)`, "g");
+  let found = null;
+  let m;
+  while ((m = re.exec(stdout)) !== null) {
+    found = m[1];
+  }
+  return found || null;
+}
 
 const CLAUDE_VALUE = new Set([
   "--add-dir", "--mcp-config", "--append-system-prompt", "--system-prompt", "--allowedTools", "--allowed-tools",
