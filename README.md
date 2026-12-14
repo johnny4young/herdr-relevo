@@ -64,7 +64,7 @@ The separate run window is for planning (prompt, repository, agents, plan) and f
 
 **Files a worktree needs.** A new worktree has only tracked files. List the ignored files a run needs, such as `.env`, in a `.worktreeinclude` at the repository root, in `.gitignore` syntax; they are copied into each run's worktree.
 
-**What a run agent can touch.** Its worktree and its own report, nothing else. Codex runs with `workspace-write`; set `RUN_CODEX_MODEL` in `config.js` to choose its model. Claude runs in auto mode, and with `RUN_SANDBOX = true` in `config.js` its Bash also stays in the OS sandbox, where auto mode still reviews each command (Claude Code 2.1.345 and later), so a command it blocks fails the step as it would without the sandbox; its file tools cannot edit Relevo's state, mods or settings, and writing its progress and report never asks. A Claude reviewer has no shell at all and starts without your hooks; a Codex reviewer never stops to ask, so what your hooks or instructions start outside its sandbox just fails.
+**What a run agent can touch.** Its worktree and its own report, nothing else. Codex runs with `workspace-write`; set `RUN_CODEX_MODEL` in `config.js` to choose its model. Claude runs in auto mode, and with `RUN_SANDBOX = true` in `config.js` its Bash also stays in the OS sandbox, where auto mode still reviews each command (Claude Code 2.1.345 and later), so a command it blocks fails the step as it would without the sandbox; its file tools cannot edit Relevo's state, mods or settings, and writing its progress and report never asks. A reviewer also can't read credentials such as `~/.ssh`, `~/.aws` or the `.env` in its checkout: Claude's reads nothing outside its checkout unless your own rules allow it, Codex's nothing else in your home folder, and Antigravity's is only kept from those credentials. A Claude reviewer has no shell at all and starts without your hooks; a Codex reviewer never stops to ask, so what your hooks or instructions start outside its sandbox just fails.
 
 **Starting a run.** A new worktree makes Claude, Codex and Antigravity ask whether to trust it. Runs shows that under Needs me with **Trust and continue**, which answers yes in the agent's tab; nothing is trusted without that click.
 
@@ -174,7 +174,7 @@ Reviews looks for the agent CLIs Relevo knows (Claude Code, Codex, Antigravity C
 finds that is not in `config.js` shows in Now under **AGENT CLIS** with **Activate**, which adds its account, or **Ignore**.
 One in use whose Herdr hook is outdated or missing offers **Update hook** (`herdr integration install`). An activated
 CLI gets a chip, a tab from the accounts list and handoffs, and writes or reviews in Runs, Deep review and second
-opinions. Antigravity runs in auto mode, which approves edits and safe commands and asks for the rest; its reviewers, in plan mode without commands. Its quota is agy's
+opinions. Antigravity runs in auto mode, which approves edits and safe commands and asks for the rest; its reviewers run no commands and write only their report. Its quota is agy's
 own usage report, every five minutes: the sidebar shows a row for each model group (Gemini, Claude/GPT), and the group
 of the model in its settings decides when the account is full. While one of its agents reports "quota reached", the
 account counts as full until the reset time it gives. Settings turns each one on or off.

@@ -13,6 +13,8 @@ const git = (cwd, args, env) => execFile('git', ['-C', cwd, ...args], { encoding
 // Nested repositories keep their own config, and git starts itself inside them to look: submodules are left alone.
 export const QUIET = ['-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'diff.ignoreSubmodules=all',
   '-c', 'submodule.recurse=false', '-c', 'status.submoduleSummary=false'];
+// With a relative core.hooksPath (husky), checking out a commit runs the hooks that commit carries.
+const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
 
 // A run's agents can rewrite its worktree, the `.git` file in it too, and point it at a config of theirs. Git reads the
 // worktree's own folder, found from the base repository, which the agents can't write.
@@ -194,7 +196,7 @@ export async function prepareReview({ root, pr, who, home }) {
     if ((await git(dest, ['rev-parse', 'HEAD'])).stdout.trim() !== pr.head) throw Error(`${dest} holds other work; remove it first`);
   } else {
     fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
-    await git(top, ['worktree', 'add', '--detach', dest, pr.head]);
+    await git(top, [...QUIET, ...NO_HOOKS, 'worktree', 'add', '--detach', dest, pr.head]);
     if (!pr.untrusted) await copyIncluded(top, dest);
   }
   return { path: fs.realpathSync(dest), head: pr.head, base };
@@ -224,7 +226,7 @@ export async function prepareSnapshotReview({ root, home }) {
   const { head, commit, dirty } = await createSnapshotCommit(top);
   const dest = worktreePath(top, `opinion-${commit.slice(0, 7)}-${randomUUID().slice(0, 6)}`, home);
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
-  await git(top, [...QUIET, 'worktree', 'add', '--detach', dest, commit]);
+  await git(top, [...QUIET, ...NO_HOOKS, 'worktree', 'add', '--detach', dest, commit]);
   try {
     await copyIncluded(top, dest);
     return { path: fs.realpathSync(dest), head: commit, base: head, source: fs.realpathSync(top), dirty };
@@ -245,7 +247,7 @@ export async function refreshSnapshotReview({ source, path: wtPath, reviewBase =
   const { head, commit, dirty } = await createSnapshotCommit(realSource);
   const base = !SHA.test(reviewBase ?? '') ? head
     : await git(realSource, [...QUIET, 'merge-base', reviewBase, head]).then((r) => r.stdout.trim() || head, () => head);
-  await git(realWt, [...QUIET, 'checkout', '--detach', '--force', commit]);
+  await git(realWt, [...QUIET, ...NO_HOOKS, 'checkout', '--detach', '--force', commit]);
   await git(realWt, [...QUIET, 'clean', '-fdx']);
   await copyIncluded(realSource, realWt);
   return { path: realWt, head: commit, base, source: realSource, dirty };
@@ -342,7 +344,6 @@ export async function snapshotTree(dir, env, indexDir = null) {
 // and the agents' index stay as they are, no hook runs, and nothing pushes it.
 export const ATTEMPT_REF = /^refs\/relevo\/attempts\/[A-Za-z0-9-]{1,100}\/[1-9][0-9]{0,3}$/;
 const SNAPSHOT_AUTHOR = { GIT_AUTHOR_NAME: 'Relevo', GIT_AUTHOR_EMAIL: 'relevo@localhost', GIT_COMMITTER_NAME: 'Relevo', GIT_COMMITTER_EMAIL: 'relevo@localhost' };
-const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
 
 export async function snapshotAttempt(wt, { taskId, number, tree, at = Date.now() }) {
   const ref = `refs/relevo/attempts/${taskId}/${number}`;
