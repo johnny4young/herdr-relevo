@@ -163,7 +163,7 @@ export function withRoom(key, quotas, opts = {}) {
   const risk = paused ? null : quotaRisk(quotas?.[key], routeOpts);
   if (!paused && !risk) return { key, note: null };
   const alt = bestAlternate(key, FALLBACK, quotas, routeOpts);
-  if (!alt) return { key, note: null };
+  if (!alt) return { key, note: paused ? `${accountOf(key).label} routing paused — no alternate with room` : null };
   const why = alt.reason ? ` (${alt.reason})` : "";
   const trigger = paused ? "routing paused" : risk.reason;
   return { key: alt.key, note: `${accountOf(key).label} ${trigger} — using ${accountOf(alt.key).label}${why}` };

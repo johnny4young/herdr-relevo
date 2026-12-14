@@ -156,9 +156,17 @@ export class Sidebar {
     const q = this.quota?.[pick.key];
     const used = [q?.h5 && `5h ${q.h5.pct}%`, q?.d7 && `${windowLabel(q.d7, "7d")} ${q.d7.pct}%`].filter(Boolean).join(" · ");
     const margin = pick.margin ?? pick.room ?? null;
+    const ownLabel = ACCOUNTS.find((a) => a.key === own)?.label ?? own;
+    const body = margin === null
+      ? (pick.key === own
+        ? "No quota data yet: the folder's account"
+        : `No quota data yet · ${paused.has(own) ? `${ownLabel} paused` : "fallback account"}`)
+      : pick.reason
+        ? `${pick.reason} · ${used}`
+        : `${strategy === "expiring-first" ? "Expiring first" : "Most room left"} · ${used}`;
     notify({
       title: `Starting ${ACCOUNTS.find((a) => a.key === pick.key).label}`,
-      body: margin === null ? "No quota data yet: the folder's account" : pick.reason ? `${pick.reason} · ${used}` : `Most room left · ${used}`,
+      body,
       level: "info", timeout: 2500,
     });
     return pick.key;

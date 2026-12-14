@@ -120,9 +120,14 @@ test("temporarily disabled accounts are excluded from bestAlternate, withRoom an
   assert.equal(routed.key, other);
   assert.match(routed.note, /routing paused — using .* \(resets in 3h\)/);
 
-  // Pausing the fallback keeps the primary when it is full and no unpaused alternate exists.
-  toggleRoutingPause(own);
+  // Pausing both keeps the primary with a clear note explaining why no alternate could be picked.
   toggleRoutingPause(other);
+  const pausedNoAlt = withRoom(own, { [own]: q(15), [other]: q(10) });
+  assert.equal(pausedNoAlt.key, own);
+  assert.match(pausedNoAlt.note, /routing paused — no alternate with room/);
+
+  // Unpausing primary while fallback stays paused keeps primary when full with no note.
+  toggleRoutingPause(own);
   assert.equal(withRoom(own, { [own]: q(98), [other]: q(10) }).key, own);
 
   // quotaAlerts respects strategy and disabled accounts.

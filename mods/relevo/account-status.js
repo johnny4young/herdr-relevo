@@ -2,8 +2,7 @@ import { div } from 'gpui-kit';
 import { h_flex, v_flex } from 'gpui-base';
 import { closeOverlay, focused, openOverlay, panes, props, theme } from 'herdr';
 import { Sidebar } from './sidebar.js';
-import { ACCOUNTS, CODEX, agentAccounts, chip, isRoutingPaused, quotaError, toggleRoutingPause } from './accounts.js';
-import { providerOf } from './lib/providers.js';
+import { ACCOUNTS, CODEX, agentAccounts, chip, isRoutingPaused, providerFor, quotaError, toggleRoutingPause } from './accounts.js';
 import { accountFor } from './context.js';
 import { openSettings } from './settings.js';
 import { openUsage } from './usage.js';
@@ -198,7 +197,7 @@ export class AccountStatus extends Sidebar {
   section(t, account, index, current) {
     const quota = this.quota?.[account.key], s = this.summary(account);
     const note = accountNote(quota, { focused: account.key === current.key, summary: s }), action = this.action(account, s);
-    const canPause = providerOf(account).caps.accounts, paused = canPause && isRoutingPaused(account.key);
+    const canPause = providerFor(account.key).caps.accounts, paused = canPause && isRoutingPaused(account.key);
     return v_flex().id(`account-status-card-${account.key}`).w_full().px(8).py(6).gap(3).rounded(6).when(s.warn, (el) => el.bg(meTint(t)))
       .child(h_flex().h(26).items_center().gap(7)
         .child(chip(div, account, 16))
