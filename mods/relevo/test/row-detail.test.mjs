@@ -11,9 +11,10 @@ beforeEach(resetFake);
 const run = (name, status, conclusion = null) => ({ name, status, conclusion });
 const rollup = (nodes, state = "FAILURE") => ({ commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { pageInfo: { hasNextPage: false }, nodes } } } }] } });
 
-test("the query asks each check's name and state, and how many files changed", () => {
+test("the query asks each check's name and state, labels, and how many files changed", () => {
   assert.match(mineQuery(), /CheckRun \{ name status conclusion startedAt completedAt checkSuite \{ app \{ slug \} workflowRun \{ event workflow \{ id name \} \} \} \}/);
   assert.match(mineQuery(), /StatusContext \{ context state \}/);
+  assert.match(mineQuery(), /labels\(first: 20\) \{ nodes \{ name \} \}/);
   assert.match(mineQuery(), /changedFiles/);
   assert.match(othersQuery(), /changedFiles/);
 });
@@ -66,4 +67,18 @@ test("your own replies on your PR are not someone reviewing it", () => {
   const data = (reviews) => ({ viewer: { login: "me", pullRequests: { nodes: [pr(reviews)] } } });
   assert.equal(mapDrafts(data([node("me", "COMMENTED")]))[0].reviewed, false);
   assert.equal(mapDrafts(data([node("ana", "COMMENTED")]))[0].reviewed, true);
+});
+
+test("a stewarded PR shows an automated-agent notice in its details; unlabeled or requested PRs do not", () => {
+  const inbox = new Inbox(), t = new Proxy({}, { get: (_t, n) => `#${String(n)}` });
+  const url = "https://github.com/acme/web/pull/192";
+  const base = { url, repo: "acme/web", number: 192, title: "Fix retry", threads: 0, ...rollup([run("unit", "COMPLETED", "FAILURE")]) };
+  const watched = { ...base, labels: { nodes: [{ name: "claude-pr-steward-watching" }] } };
+  const watchedWrap = { items: inbox.prLines(t, watched).filter(Boolean) };
+  assert.equal(text(find(watchedWrap, `steward-${url}`)), "An automated agent is watching this PR");
+  assert.equal(find(watchedWrap, `steward-${url}`).tip, "Label: claude-pr-steward-watching");
+  const plainWrap = { items: inbox.prLines(t, base).filter(Boolean) };
+  assert.equal(find(plainWrap, `steward-${url}`), null);
+  const reqWrap = { items: inbox.prLines(t, watched, null, { requested: true }).filter(Boolean) };
+  assert.equal(find(reqWrap, `steward-${url}`), null);
 });

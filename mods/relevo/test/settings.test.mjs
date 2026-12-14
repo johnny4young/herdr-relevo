@@ -45,11 +45,12 @@ test("renderConfig: odd strings survive and long entries wrap under 130 columns"
 });
 
 test("renderConfig: what Settings doesn't edit is written back, with its note", async () => {
-  const c = { ...plain(example), RUN_MUST_FIX: "minor", RUN_CODEX_MODEL: "gpt-x", MY_LIST: ["a", "b"], MY_MAP: { a: 1 }, MY_FLAG: false };
+  const c = { ...plain(example), RUN_MUST_FIX: "minor", RUN_CODEX_MODEL: "gpt-x", FIX_AGENT_LABELS: ["claude-pr-steward-watching", "auto-bot"], MY_LIST: ["a", "b"], MY_MAP: { a: 1 }, MY_FLAG: false };
   assert.deepEqual(await roundTrip({ ...c, helper: () => 1, MISSING: undefined }), c);
   const text = renderConfig(c);
   assert.match(text, /\/\/ A run's reviewer sends the work back only for findings at this level or above[^\n]*\nexport const RUN_MUST_FIX = "minor";/);
   assert.match(text, /\/\/ The model a run's Codex agent uses\.\nexport const RUN_CODEX_MODEL = "gpt-x";/);
+  assert.match(text, /\/\/ Optional PR labels watched by automated agents[^\n]*\nexport const FIX_AGENT_LABELS = \["claude-pr-steward-watching", "auto-bot"\];/);
 });
 
 test("validate: the example is valid", () => {
@@ -96,6 +97,10 @@ test("validate: catches each rule", () => {
   assert.ok(!broken((c) => { c.QUOTA_POLLING = null; }).includes("quotaPolling"));
   assert.ok(!broken((c) => { c.QUOTA_POLLING = "passive"; }).includes("quotaPolling"));
   assert.ok(!broken((c) => { c.QUOTA_POLLING = "direct"; }).includes("quotaPolling"));
+  assert.ok(!broken((c) => { c.FIX_AGENT_LABELS = []; }).includes("fixAgentLabels"));
+  assert.ok(!broken((c) => { c.FIX_AGENT_LABELS = ["claude-pr-steward-watching"]; }).includes("fixAgentLabels"));
+  assert.ok(broken((c) => { c.FIX_AGENT_LABELS = "claude-pr-steward-watching"; }).includes("fixAgentLabels"));
+  assert.ok(broken((c) => { c.FIX_AGENT_LABELS = ["  "]; }).includes("fixAgentLabels"));
 });
 
 test("slug and parseList", () => {

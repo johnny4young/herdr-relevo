@@ -53,3 +53,6 @@ export const QUOTA_POLLING = "passive";
 
 // GitHub users or orgs whose repos' open PRs by others show in Reviews, asked or not; "@me" is you, [] only review requests.
 export const REVIEW_OWNERS = ["@me"];
+
+// Optional: PR labels watched by automated agents (warn and ask to confirm before Fix with a run).
+// export const FIX_AGENT_LABELS = ["claude-pr-steward-watching"];
