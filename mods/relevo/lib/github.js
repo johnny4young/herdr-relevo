@@ -1,6 +1,6 @@
 // The Inbox's GitHub query and what it makes of the answer; pure, so the tests can feed it fixtures.
 
-const ROLLUP = "statusCheckRollup { state contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name status conclusion startedAt } ... on StatusContext { context state } } } }";
+const ROLLUP = "statusCheckRollup { state contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name status conclusion startedAt checkSuite { app { slug } workflowRun { event workflow { name } } } } ... on StatusContext { context state } } } }";
 
 const MINE_FIELDS = `number title url isDraft createdAt updatedAt reviewDecision headRefName baseRefName isCrossRepository headRefOid additions deletions changedFiles mergeable mergeStateStatus
     autoMergeRequest { enabledAt }
@@ -65,12 +65,30 @@ const newest = (x, y) => seconds(y.updatedAt) - seconds(x.updatedAt);
 
 const NOT_RED = new Set(["SUCCESS", "NEUTRAL", "SKIPPED", "CANCELLED", "PENDING", "EXPECTED"]);
 
-// A rerun leaves the runs it replaced in the rollup; like GitHub's page, keep only the newest run of each name.
+// Key CheckRuns by app, workflow, event and job name so reruns deduplicate without hiding another suite's failure.
+function checkKey(n) {
+  if (!n?.name) return null;
+  const suite = n.checkSuite, run = suite?.workflowRun;
+  return JSON.stringify([suite?.app?.slug ?? "", run?.workflow?.name ?? "", run?.event ?? "", n.name]);
+}
+
+// A rerun leaves the runs it replaced in the rollup; like GitHub's page, keep only the newest run of each check.
 // A run not started yet is the newest.
 function latestRuns(nodes) {
-  const at = (n) => (n.startedAt ? Date.parse(n.startedAt) : Infinity), newestOf = new Map();
-  for (const n of nodes) if (n.name) newestOf.set(n.name, Math.max(newestOf.get(n.name) ?? -Infinity, at(n)));
-  return nodes.filter((n) => !n.name || at(n) === newestOf.get(n.name));
+  const at = (n) => {
+    if (!n.startedAt) return Infinity;
+    const ms = Date.parse(n.startedAt);
+    return Number.isNaN(ms) ? -Infinity : ms;
+  };
+  const newestOf = new Map();
+  for (const n of nodes) {
+    const key = checkKey(n);
+    if (key) newestOf.set(key, Math.max(newestOf.get(key) ?? -Infinity, at(n)));
+  }
+  return nodes.filter((n) => {
+    const key = checkKey(n);
+    return !key || at(n) === newestOf.get(key);
+  });
 }
 
 // Each check of the last commit, in GitHub's order: { name, state: ok | bad | run | cancel }.
