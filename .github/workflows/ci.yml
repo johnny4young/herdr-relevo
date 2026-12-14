@@ -25,13 +25,13 @@ jobs:
         run: node --test 'test/*.test.mjs'
       - name: Tests (relevo-agents)
         working-directory: mods/relevo-agents
-        run: node --test 'test/*.test.mjs'
+        run: ls test/*.test.mjs >/dev/null && node --test 'test/*.test.mjs'
       - name: Tests (relevo-spaces)
         working-directory: mods/relevo-spaces
-        run: node --test 'test/*.test.mjs'
+        run: ls test/*.test.mjs >/dev/null && node --test 'test/*.test.mjs'
       - name: Tests (relevo-tabs)
         working-directory: mods/relevo-tabs
-        run: node --test 'test/*.test.mjs'
+        run: ls test/*.test.mjs >/dev/null && node --test 'test/*.test.mjs'
       - name: Launcher and rollback tests
         run: node --test 'scripts/tests/*.test.mjs'
       - name: Lint

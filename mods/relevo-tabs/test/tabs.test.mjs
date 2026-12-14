@@ -106,10 +106,13 @@ test("tabReleaseAction selects on click and moves to 1-based index on drag", () 
   assert.deepEqual(tabReleaseAction(null, 0, tabs), { command: "tab.select", args: { id: "t1" } });
   assert.deepEqual(tabReleaseAction(0, 2, tabs), { command: "tab.move", args: { id: "t1", index: 3 } });
   assert.deepEqual(tabReleaseAction(2, 0, tabs), { command: "tab.move", args: { id: "t3", index: 1 } });
+  assert.deepEqual(tabReleaseAction(0, 1, tabs, [{ id: "t1" }]), { command: "tab.select", args: { id: "t2" } });
   assert.equal(tabReleaseAction(0, 9, tabs), null);
 });
 
 test("tabWheelAction switches tabs only when scroll delta reaches threshold", () => {
+  assert.equal(tabWheelAction(undefined), null);
+  assert.equal(tabWheelAction(NaN), null);
   assert.equal(tabWheelAction(0), null);
   assert.equal(tabWheelAction(0.5), null);
   assert.equal(tabWheelAction(-0.9), null);

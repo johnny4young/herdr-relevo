@@ -36,8 +36,7 @@ export function tabBadge(status) {
 }
 
 export function tabDescriptors(spaceList, paneList) {
-  const space = activeSpace(spaceList);
-  const shown = space?.tabs ?? [];
+  const shown = shownTabs(spaceList);
   return shown.map((tab, index) => {
     const program = tabProgram(tab.id, paneList);
     const name = tabBaseName(tab, program);
@@ -47,7 +46,7 @@ export function tabDescriptors(spaceList, paneList) {
       index,
       program,
       name,
-      label: tab.zoomed ? `${name} Z` : name,
+      label: tabLabel(tab, program),
       active: Boolean(tab.active),
       zoomed: Boolean(tab.zoomed),
       badge: tabBadge(tab.status),
@@ -62,13 +61,15 @@ export function tabReleaseAction(fromIndex, toIndex, shown, allTabs = shown) {
   if (!target) return null;
   if (fromIndex !== null && fromIndex !== undefined && fromIndex !== toIndex && shown[fromIndex]) {
     const dest = allTabs.findIndex((x) => x.id === target.id);
-    return { command: "tab.move", args: { id: shown[fromIndex].id, index: dest + 1 } };
+    if (dest !== -1) {
+      return { command: "tab.move", args: { id: shown[fromIndex].id, index: dest + 1 } };
+    }
   }
   return { command: "tab.select", args: { id: target.id } };
 }
 
 export function tabWheelAction(deltaY) {
-  if (Math.abs(deltaY) < 1) return null;
+  if (!Number.isFinite(deltaY) || Math.abs(deltaY) < 1) return null;
   return deltaY > 0 ? "tab.prev" : "tab.next";
 }
 
