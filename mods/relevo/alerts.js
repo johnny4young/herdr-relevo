@@ -1,9 +1,10 @@
 import { agents, exec, panes, terminals, playSound, notify as toast, shared, setShared, window } from "herdr";
-import { accountOf, knownAccount } from "./accounts.js";
+import { accountOf, knownAccount, pausedAccounts } from "./accounts.js";
 import { contextOfPath, inFocus } from "./context.js";
 import { CONTEXTS, FALLBACK } from "./config.js";
+import * as config from "./config.js";
 import { runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
-import { bestAlternate } from "./lib/quota-routing.js";
+import { bestAlternate, quotaStrategy } from "./lib/quota-routing.js";
 import { newResults } from "./lib/run-alerts.js";
 import { batchScope } from "./lib/workflow-preferences.js";
 import { VERDICT } from "./lib/run-words.js";
@@ -107,8 +108,13 @@ export class BackgroundWatch {
 
 // One soft alert per account window at 80% and another at 95%, again only after it resets.
 // At 95% an account's alert offers to continue its agent with another account, before it stops.
-export function quotaAlerts(quotas) {
+export function quotaAlerts(quotas, opts = {}) {
   const first = shared(ALERTED) == null, seen = { ...(shared(ALERTED) ?? {}) };
+  const routeOpts = {
+    strategy: opts.strategy ?? quotaStrategy(config),
+    disabled: opts.disabled !== undefined ? opts.disabled : pausedAccounts(),
+    ...(opts.now != null ? { now: opts.now } : {}),
+  };
   let changed = first;
   for (const [key, q] of Object.entries(quotas)) {
     for (const [name, w] of [["5h", q?.h5], ["7d", q?.d7]]) {
@@ -122,7 +128,8 @@ export function quotaAlerts(quotas) {
       if (first || (context && !inFocus(context.key))) continue;
       playSound("sounds/quota.mp3");
       const handoff = full && knownAccount(key);
-      const alt = handoff ? bestAlternate(key, FALLBACK, quotas) : null;
+      const alt = handoff ? bestAlternate(key, FALLBACK, quotas, routeOpts) : null;
+      const detail = alt ? [alt.room != null ? `${alt.room}% room` : null, alt.reason ?? null].filter(Boolean).join(" · ") : "";
       const out = runsOut(w, name === "5h" ? FIVE_HOURS : w.span ?? WEEK);
       const when = w.pct >= 100 ? "" : out ? ` · 100% at ${clock(out)}` : "";
       notify({
@@ -131,7 +138,7 @@ export function quotaAlerts(quotas) {
         ...(handoff
           ? {
             body: alt
-              ? `Click to continue on ${accountOf(alt.key).label}${alt.room != null ? ` (${alt.room}% room)` : ""}`
+              ? `Click to continue on ${accountOf(alt.key).label}${detail ? ` (${detail})` : ""}`
               : "Click to continue its agent with another account",
             action: { name: `relevo.handoff-from-${key}` },
           }

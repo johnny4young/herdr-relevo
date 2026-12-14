@@ -3,8 +3,8 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { closeOverlay, openOverlay, props, run, setShared, shared, theme } from "herdr";
-import { CODEX, accountOf, allAccounts, chip, cliFound, codexOn, runnableAccounts, hasRoom, loadClaudeQuotas, providerFor } from "./accounts.js";
-import { bestAlternate, quotaRisk } from "./lib/quota-routing.js";
+import { CODEX, accountOf, allAccounts, chip, cliFound, codexOn, runnableAccounts, hasRoom, loadClaudeQuotas, pausedAccounts, providerFor } from "./accounts.js";
+import { bestAlternate, quotaRisk, quotaStrategy } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import * as config from "./config.js";
 import { MAX_REVIEWERS, checkDeepReview, recentModels } from "./lib/deep-setup.js";
@@ -88,7 +88,10 @@ export class DeepReviewDialog {
     this.rows.forEach((r, i) => {
       const resolved = resolve(r), risk = quotaRisk(this.quotas?.[resolved]);
       if (!risk) return;
-      const alt = bestAlternate(resolved, candidates.filter((k) => !taken.has(k)), this.quotas);
+      const alt = bestAlternate(resolved, candidates.filter((k) => !taken.has(k)), this.quotas, {
+        strategy: quotaStrategy(config),
+        disabled: pausedAccounts(),
+      });
       if (alt) taken.add(alt.key);
       out.push({ index: i, row: r, account: resolved, risk, alt });
     });

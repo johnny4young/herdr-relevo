@@ -4,7 +4,7 @@ import { agents, terminals, exec, appHome, home as userHome, notify, run, panes,
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, openUrl } from "./ui.js";
 import * as config from "./config.js";
-import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, providerFor } from "./accounts.js";
+import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, pausedAccounts, providerFor } from "./accounts.js";
 import { quotaRisk } from "./lib/quota-routing.js";
 import { WorkflowDraftView } from "./workflow-draft-view.js";
 import { accountFor } from "./context.js";
@@ -31,9 +31,10 @@ const RUN_ACCOUNTS = "relevo.runs.accounts";
 // with comfortable room, and a reviewer other than the writer, the repository's own account first.
 export function runAccountsFor(root, quotas) {
   const saved = shared(RUN_ACCOUNTS) ?? {};
+  const paused = pausedAccounts();
   const all = runnableAccounts().map((account) => account.key);
-  const clear = (key) => all.includes(key) && !quotaRisk(quotas?.[key]);
-  const open = (key) => all.includes(key) && !full(quotas?.[key]);
+  const clear = (key) => all.includes(key) && !paused.has(key) && !quotaRisk(quotas?.[key]);
+  const open = (key) => all.includes(key) && !paused.has(key) && !full(quotas?.[key]);
   const writers = [...all.filter((key) => providerFor(key).caps.writer), ...all];
   const executor = clear(saved.executor) ? saved.executor
     : writers.find(clear) ?? (open(saved.executor) ? saved.executor : writers.find(open)) ?? all[0];

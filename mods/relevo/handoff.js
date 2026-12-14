@@ -2,10 +2,11 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, exec, run, home, agents, panes, terminals, notify, props, openOverlay, closeOverlay } from "herdr";
 import { resetClock } from "./lib/time.js";
-import { ACCOUNTS, accountOf, providerFor, agentAccounts, launchArgv, loadClaudeQuotas, chip, full } from "./accounts.js";
+import { ACCOUNTS, accountOf, providerFor, agentAccounts, launchArgv, loadClaudeQuotas, chip, full, pausedAccounts } from "./accounts.js";
+import * as config from "./config.js";
 import { band, digit, grabFocus, held, keycap, spinner } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
-import { bestAlternate } from "./lib/quota-routing.js";
+import { bestAlternate, expiringReason, quotaStrategy, rankAlternates } from "./lib/quota-routing.js";
 import { tightestWindow } from "./lib/account-status.js";
 import { GIT_READ } from "./lib/git.js";
 import { terminalAccount, handoffPlan, resumePrompt, notePrompt } from "./lib/handoff.js";
@@ -193,16 +194,33 @@ export class Handoff {
     });
   }
 
+  strategyMode() {
+    return this.strategy ?? props()?.strategy ?? quotaStrategy(config);
+  }
+
   // Accounts with room first, numbered; full ones after them, and the one being left last.
   rows() {
     const p = props(), plan = (to) => handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: home() });
+    const strategy = this.strategyMode(), disabled = pausedAccounts();
     const list = agentAccounts().map((acct) => {
-      const q = this.quotas?.[acct.key], leaving = acct.key === p.from;
+      const q = this.quotas?.[acct.key], leaving = acct.key === p.from, isFull = Boolean(full(q));
+      const paused = !leaving && !isFull && disabled.has(acct.key);
       const how = leaving ? null : plan(acct.key).mode === "resume" ? "same conversation" : "from a note";
-      return { acct, q, leaving, isFull: Boolean(full(q)), how };
+      const reason = !leaving && !isFull && !paused && strategy === "expiring-first" ? expiringReason(q) : null;
+      return { acct, q, leaving, isFull, paused, how, reason };
     });
+    const activeOpen = list.filter((r) => !r.leaving && !r.isFull && !r.paused);
+    const pausedOpen = list.filter((r) => !r.leaving && !r.isFull && r.paused);
+    let orderedActive = activeOpen;
+    if (strategy === "expiring-first" && this.quotas) {
+      const ranked = rankAlternates(p.from, activeOpen.map((r) => r.acct.key), this.quotas, { strategy, disabled });
+      const byKey = new Map(activeOpen.map((r) => [r.acct.key, r]));
+      const order = ranked.map((r) => byKey.get(r.key)).filter(Boolean);
+      const seen = new Set(order.map((r) => r.acct.key));
+      orderedActive = [...order, ...activeOpen.filter((r) => !seen.has(r.acct.key))];
+    }
     // Until the readings arrive no row is known to have room, so none is numbered or pickable.
-    const open = list.filter((r) => !r.leaving && !r.isFull).map((r, i) => ({ ...r, n: this.quotas ? i + 1 : null }));
+    const open = [...orderedActive, ...pausedOpen].map((r, i) => ({ ...r, n: this.quotas ? i + 1 : null }));
     return [...open, ...list.filter((r) => !r.leaving && r.isFull), ...list.filter((r) => r.leaving)];
   }
 
@@ -220,7 +238,9 @@ export class Handoff {
     }
     if (e.key === "enter" && !held(e)) {
       const open = this.rows().filter((r) => r.n);
-      const best = bestAlternate(props()?.from, open.map((r) => r.acct.key), this.quotas)?.key ?? open[0]?.acct.key;
+      const strategy = this.strategyMode(), disabled = pausedAccounts();
+      const best = bestAlternate(props()?.from, open.map((r) => r.acct.key), this.quotas, { strategy, disabled })?.key
+        ?? open.find((r) => !r.paused)?.acct.key ?? open[0]?.acct.key;
       if (!best) return;
       cx.stop_propagation();
       this.go(best, cx);
@@ -232,16 +252,20 @@ export class Handoff {
     this.go(row.acct.key, cx);
   }
 
-  row(t, { acct, q, leaving, isFull, how, n }) {
+  row(t, { acct, q, leaving, isFull, paused, how, reason, n }) {
     const w = tightestWindow(q), room = marginOf(q), off = leaving || isFull;
     // A full account is back only when the last of its full windows resets.
     const back = [q?.h5, q?.d7].filter((x) => x?.pct >= 100).sort((a, b) => (b.resets ?? 0) - (a.resets ?? 0))[0];
     const reset = resetClock(back);
-    const right = isFull ? `full${reset ? ` · resets ${reset}` : ""}` : room == null ? "no data" : `${room}% room`;
-    const then = leaving ? "This is the one you leave" : isFull ? "Can't be picked until it resets" : `Continues ${how}`;
+    const right = isFull ? `full${reset ? ` · resets ${reset}` : ""}`
+      : room == null ? "no data" : `${room}% room${reason ? ` · ${reason}` : ""}`;
+    const sub = leaving ? "this is the one you leave" : paused ? `paused · ${how}` : how;
+    const then = leaving ? "This is the one you leave" : isFull ? "Can't be picked until it resets"
+      : paused ? `Routing paused. Continues ${how}` : `Continues ${how}`;
     return h_flex().id(`handoff-row-${acct.key}`).h(46).px(8).gap(8).items_center().rounded(6)
       .accessibility_label(`${acct.label}. ${this.quotas ? right : "reading usage"}. ${then}`)
       .when(off, (el) => el.opacity(0.55))
+      .when(!off && paused, (el) => el.opacity(0.75))
       .when(!off && Boolean(this.quotas), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.go(acct.key, cx)))
       .child(h_flex().w(17).flex_none().when(Number.isInteger(n) && n <= 9, (el) => el.child(keycap(t, String(n)))))
       .child(chip(div, acct))
@@ -250,7 +274,7 @@ export class Handoff {
         .child(band(t, 120, w?.pct ?? 0, w?.pace ?? null, { thin: true })))
       .child(v_flex().flex_none().items_end().gap(2)
         .child(div().text_size(13).text_color(isFull ? t.blocked : t.foreground).child(this.quotas ? right : spinner(t.dim, 10)))
-        .child(div().text_size(11).text_color(t.muted).child(leaving ? "this is the one you leave" : how)));
+        .child(div().text_size(11).text_color(t.muted).child(sub)));
   }
 
   render() {
