@@ -31,18 +31,23 @@ export class ActionViews {
     });
   }
 
-  saveSnoozed(delta = null) {
+  saveSnoozed(delta) {
+    if (!delta?.set && !delta?.del) return;
     this.snoozed = pruneSnoozed(this.snoozed);
     const editGen = this.snoozeEditGen ?? 0;
     const payload = {
       action: "snooze-update",
       homeDir: home(),
-      ...(delta?.set ? { set: { id: delta.set[0], entry: delta.set[1] } } : {}),
-      ...(delta?.del ? { del: delta.del } : {}),
+      ...(delta.set ? { set: { id: delta.set[0], entry: delta.set[1] } } : {}),
+      ...(delta.del ? { del: delta.del } : {}),
     };
     const write = async () => {
       const r = await runtimeCommand(payload).catch(() => null);
-      if (r?.code !== 0 || !r.stdout) return;
+      if (r?.code !== 0 || !r.stdout) {
+        const detail = r?.stderr?.trim().split("\n")[0];
+        notify({ title: "Could not save snooze", ...(detail ? { body: detail } : {}), level: "warning" });
+        return;
+      }
       try {
         const parsed = JSON.parse(r.stdout);
         if (parsed?.snoozed && typeof parsed.snoozed === "object" && !Array.isArray(parsed.snoozed)

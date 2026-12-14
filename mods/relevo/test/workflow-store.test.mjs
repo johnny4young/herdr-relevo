@@ -5,7 +5,8 @@ import { mkdtemp, readFile, rm, mkdir, writeFile, symlink } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { emptyState, privateDir, readState, stateDir, transaction, updateLocked, updateLockedAsync, withFileLock } from '../runtime/store.mjs';
+import { emptyState, ensurePrivateDir, privateDir, readRegularJson, readState, stateDir, transaction, updateLocked, updateLockedAsync, withFileLock, withFileLockAsync } from '../runtime/store.mjs';
+import { updateSnoozedFile } from '../runtime/snooze-store.mjs';
 
 async function fixture(fn) {
   const home = await fs.promises.realpath(await mkdtemp(join(tmpdir(), 'relevo-store-')));
@@ -117,4 +118,36 @@ test('updateLockedAsync serializes concurrent updates, keeps 0600, and preserves
   await symlink(outside, link);
   assert.throws(() => updateLocked(link, (d) => ({ ...d, x: 1 }), { boundary: home }), /Refusing unsafe/);
   assert.equal(await readFile(outside, 'utf8'), '{"keep":true}');
+}));
+
+test('ensurePrivateDir preserves existing directory mode and enforces boundary', async () => fixture(async (home) => {
+  const existing = join(home, 'shared-parent');
+  await mkdir(existing, { mode: 0o755 });
+  fs.chmodSync(existing, 0o755);
+  ensurePrivateDir(existing, home);
+  assert.equal(fs.statSync(existing).mode & 0o777, 0o755, 'existing parent directory mode must not be rewritten');
+
+  const outside = join(home, 'other');
+  await mkdir(outside);
+  assert.throws(() => ensurePrivateDir(outside, existing), (e) => e?.code === 'UNSAFE_FILE');
+}));
+
+test('readRegularJson rejects FIFO without blocking and withFileLockAsync blocks re-entrant sync lock', async () => fixture(async (home) => {
+  const fifo = join(home, 'pipe.json');
+  execFileSync('mkfifo', [fifo]);
+  assert.throws(() => readRegularJson(fifo), (e) => e?.code === 'UNSAFE_FILE');
+
+  await withFileLockAsync(home, '.async.json', async () => {
+    assert.throws(() => withFileLock(home, '.async.json', () => {}, { boundary: home }), (e) => e?.code === 'LOCK_BUSY');
+  }, { boundary: home });
+}));
+
+test('updateSnoozedFile rejects prototype-polluting ids', async () => fixture(async (home) => {
+  const future = Math.round(Date.now() / 1000) + 3600;
+  for (const badId of ['__proto__', 'constructor', 'prototype']) {
+    await assert.rejects(
+      () => updateSnoozedFile(home, { set: { id: badId, entry: { until: future, kind: '30m' } } }),
+      (e) => e?.statusCode === 400,
+    );
+  }
 }));

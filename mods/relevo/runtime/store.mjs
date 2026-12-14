@@ -5,6 +5,7 @@ import { setTimeout } from 'node:timers';
 
 export const MAX_TASKS = 200;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+const O_NONBLOCK = fs.constants.O_NONBLOCK ?? 0;
 
 export const emptyState = () => ({ version: 1, revision: 0, tasks: [], events: [], preferences: [], engine: { enabled: false, maxConcurrent: 2 } });
 export const uid = () => crypto.randomUUID();
@@ -20,12 +21,31 @@ export function privateDir(dir) {
   fs.mkdirSync(absolute, { recursive: true, mode: 0o700 });
   return absolute;
 }
-export function ensurePrivateDir(dir, boundary = null) {
+export function ensurePrivateDir(dir, boundary = null, { enforceMode = false } = {}) {
   const target = path.resolve(dir);
   const stop = boundary ? path.resolve(boundary) : null;
+  if (stop) {
+    const prefix = stop.endsWith(path.sep) ? stop : `${stop}${path.sep}`;
+    if (target !== stop && !target.startsWith(prefix)) {
+      const err = Error(`Refusing state path outside boundary: ${target}`);
+      err.code = 'UNSAFE_FILE';
+      throw err;
+    }
+  }
+  let existed = false;
+  try {
+    const st = fs.lstatSync(target);
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+      const err = Error(`Refusing non-directory state path: ${target}`);
+      err.code = 'UNSAFE_FILE';
+      throw err;
+    }
+    existed = true;
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
   let cur = target;
   while (cur) {
-    if (stop && cur !== stop && !cur.startsWith(`${stop}${path.sep}`)) break;
     try {
       const st = fs.lstatSync(cur);
       if (st.isSymbolicLink() || !st.isDirectory()) {
@@ -33,10 +53,11 @@ export function ensurePrivateDir(dir, boundary = null) {
         err.code = 'UNSAFE_FILE';
         throw err;
       }
-      if (!stop) break;
+      if (!stop || cur === stop) break;
     } catch (err) {
       if (err?.code !== 'ENOENT') throw err;
     }
+    if (stop && cur === stop) break;
     const parent = path.dirname(cur);
     if (parent === cur) break;
     cur = parent;
@@ -48,7 +69,7 @@ export function ensurePrivateDir(dir, boundary = null) {
     err.code = 'UNSAFE_FILE';
     throw err;
   }
-  fs.chmodSync(target, 0o700);
+  if (!existed || enforceMode) fs.chmodSync(target, 0o700);
   return target;
 }
 function assertRegularOrMissing(target) {
@@ -67,7 +88,7 @@ export function readRegularJson(file, { maxBytes = 8 * 1024 * 1024 } = {}) {
   const target = path.resolve(file);
   let fd;
   try {
-    fd = fs.openSync(target, fs.constants.O_RDONLY | O_NOFOLLOW);
+    fd = fs.openSync(target, fs.constants.O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     const st = fs.fstatSync(fd);
     if (!st.isFile()) {
       const err = Error(`Refusing non-file state path: ${target}`);
@@ -97,7 +118,7 @@ export function readRegularJson(file, { maxBytes = 8 * 1024 * 1024 } = {}) {
     }
   } catch (err) {
     if (err?.code === 'ENOENT') return { status: 'missing' };
-    if (err?.code === 'ELOOP' || err?.code === 'EISDIR') {
+    if (err?.code === 'ELOOP' || err?.code === 'EISDIR' || err?.code === 'EOPNOTSUPP' || err?.code === 'ENXIO') {
       const unsafe = Error(`Refusing unsafe state file: ${target}`);
       unsafe.code = 'UNSAFE_FILE';
       throw unsafe;
@@ -261,6 +282,7 @@ export function withFileLock(dir, name, fn, { waitMs = 5000, boundary = null } =
 
 export async function withFileLockAsync(dir, name, fn, { waitMs = 5000, boundary = null } = {}) {
   const safeDir = ensurePrivateDir(dir, boundary);
+  const key = `${safeDir}\0${name}`;
   const deadline = Date.now() + waitMs;
   let acquired, delay = 10;
   for (;;) {
@@ -275,9 +297,11 @@ export async function withFileLockAsync(dir, name, fn, { waitMs = 5000, boundary
       delay = Math.min(delay * 2, 50);
     }
   }
+  heldLocks.add(key);
   try {
     return await fn(safeDir);
   } finally {
+    heldLocks.delete(key);
     releaseOwned(acquired);
   }
 }

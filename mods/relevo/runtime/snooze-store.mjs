@@ -12,8 +12,9 @@ function httpError(statusCode, message) {
   return err;
 }
 
+const FORBIDDEN_IDS = new Set(['__proto__', 'constructor', 'prototype']);
 function validateId(id) {
-  if (typeof id !== 'string' || !id || id.length > 512 || /[\r\n\0]/.test(id)) {
+  if (typeof id !== 'string' || !id || id.length > 512 || /[\r\n\0]/.test(id) || FORBIDDEN_IDS.has(id)) {
     throw httpError(400, 'Invalid snooze id');
   }
   return id;
@@ -49,7 +50,7 @@ export async function updateSnoozedFile(homeDir, delta = null, { nowSec = Date.n
       }
       const pruned = pruneSnoozed(current, nowSec);
       if (setOp) {
-        if (!(setOp.id in pruned) && Object.keys(pruned).length >= MAX_SNOOZE_ENTRIES) {
+        if (!Object.hasOwn(pruned, setOp.id) && Object.keys(pruned).length >= MAX_SNOOZE_ENTRIES) {
           throw httpError(507, 'Too many active snoozes');
         }
         pruned[setOp.id] = setOp.entry;
