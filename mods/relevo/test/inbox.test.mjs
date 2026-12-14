@@ -1252,14 +1252,14 @@ test("an agent with agent.stop=rate_limit surfaces in Needs me as stopped by lim
   assert.equal(inbox.local.length, 0);
 });
 
-test("an agent with agent.wait=mcp surfaces in Needs me with MCP wait reason and rescans on label change", async () => {
+test("an agent with agent.mcp surfaces in Needs me with MCP wait reason and rescans on label change", async () => {
   fake.exec = (cmd, args) => (args.join(" ").includes("--shortstat") ? { stdout: "" } : repoOutput(cmd, args));
   setAgents(["t1", "idle", 3, {}]);
   const { ui, cx } = await open();
   assert.equal(find(ui(), "in-t1"), null);
 
-  // Label changes to agent.wait=mcp without status changing: watchLive detects it and surfaces the card.
-  setAgents(["t1", "idle", 3, { "agent.wait": "mcp" }]);
+  // Label changes to agent.mcp without status changing: watchLive detects it and surfaces the card.
+  setAgents(["t1", "idle", 3, { "agent.mcp": "wait" }]);
   cx.fire(1500);
   await flush();
   const view = ui();

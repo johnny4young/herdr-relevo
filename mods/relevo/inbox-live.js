@@ -32,7 +32,7 @@ export class LiveViews {
     return {
       agents: agents().map((a) => {
         const k = terms.get(a.address);
-        return `${a.address}:${a.status}:${cwd.get(a.pane) ?? ""}:${k?.turn ?? ""}:${k?.labels?.[ADDRESSED_LABEL] ?? ""}:${k?.labels?.["agent.stop"] ?? ""}:${k?.labels?.["agent.wait"] ?? ""}`;
+        return `${a.address}:${a.status}:${cwd.get(a.pane) ?? ""}:${k?.turn ?? ""}:${k?.labels?.[ADDRESSED_LABEL] ?? ""}:${k?.labels?.["agent.stop"] ?? ""}:${k?.labels?.["agent.mcp"] ?? ""}`;
       }).join("|"),
       spaces: spaces().map((s) => s.folder).join("|"),
     };

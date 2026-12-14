@@ -18,8 +18,9 @@ needs `jq`, which macOS 15 and later ship in `/usr/bin`; elsewhere, `brew instal
 | `agent.account` | the account whose `claudeDir` matches `CLAUDE_CONFIG_DIR` | account chips, time per account |
 | `agent.jira` | the ticket key in the branch name | ticket chips |
 | `agent.transcript` | the session file | handoffs that resume the conversation |
-| `agent.wait`, `agent.bg` | background shells and wakeups (`watch`, `timer`), or MCP elicitation dialogs (`mcp`) | the ⧗ marker, its alert, and MCP waits in Needs me |
+| `agent.wait`, `agent.bg` | background shells and wakeups still running | the ⧗ marker and its alert |
 | `agent.stop` | sanitized `StopFailure` error token (`rate_limit`, `billing_error`, `authentication_failed`, …), cleared on `SessionStart`, normal `Stop`, `SessionEnd`, `elicitation_dialog` / `elicitation_url_dialog`, or `quota_auto_resume_fired` | limit cutoffs and handoff prompts in Needs me |
+| `agent.mcp` | `wait` while an MCP elicitation dialog is open, cleared on `SessionStart`, `Stop`, `StopFailure` and `SessionEnd` | MCP waits in Needs me |
 | (no label) the request file | the tool and its input of a permission request | cards for a command or plan longer than the screen |
 
 ## Rules
