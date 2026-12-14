@@ -19,6 +19,7 @@ import { ago } from "./lib/time.js";
 import { MINE_PAGES, OWNER, othersQuery, joinPRs, mineQuery, parseGraphqlResponse, cancelledRuns, checksCut, checksOf, ciOf, seconds, mapDrafts, mapMine, mapAnswered, mapReady, mapRequested, openPRs, prChanges } from "./lib/github.js";
 import { mergeFlag, prMoves } from "./lib/land.js";
 import { keepListed } from "./lib/addressed.js";
+import { atomicWriteArgv } from "./lib/atomic-write.js";
 import { DESKTOP } from "./desktop.js";
 import { THREADS_QUERY, fixPrompt, fixable, unresolvedThreads } from "./lib/fix-prompt.js";
 import { newGoal } from "./lib/goals.js";
@@ -66,9 +67,8 @@ export class PrViews {
   saveAddressed(marks) {
     this.addressed = marks;
     const body = JSON.stringify(marks);
-    const script = 'umask 077; d=$(dirname "$1"); mkdir -p "$d" && tmp=$(mktemp "$d/.addressed.XXXXXX") || exit 1; printf "%s" "$2" > "$tmp" && mv -f "$tmp" "$1" || { rm -f "$tmp"; exit 1; }';
     this.addressedSave = (this.addressedSave ?? Promise.resolve())
-      .then(() => exec("sh", ["-c", script, "sh", `${home()}/${ADDRESSED}`, body]))
+      .then(() => exec("sh", atomicWriteArgv(`${home()}/${ADDRESSED}`, body)))
       .catch(() => null);
   }
 

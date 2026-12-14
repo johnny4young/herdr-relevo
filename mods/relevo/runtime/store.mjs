@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { setTimeout } from 'node:timers';
 
 export const MAX_TASKS = 200;
+const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 
 export const emptyState = () => ({ version: 1, revision: 0, tasks: [], events: [], preferences: [], engine: { enabled: false, maxConcurrent: 2 } });
 export const uid = () => crypto.randomUUID();
@@ -18,13 +20,115 @@ export function privateDir(dir) {
   fs.mkdirSync(absolute, { recursive: true, mode: 0o700 });
   return absolute;
 }
-export function atomic(file, value) {
-  const temp = `${file}.${uid()}.tmp`;
+export function ensurePrivateDir(dir, boundary = null) {
+  const target = path.resolve(dir);
+  const stop = boundary ? path.resolve(boundary) : null;
+  let cur = target;
+  while (cur) {
+    if (stop && cur !== stop && !cur.startsWith(`${stop}${path.sep}`)) break;
+    try {
+      const st = fs.lstatSync(cur);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        const err = Error(`Refusing non-directory state path: ${cur}`);
+        err.code = 'UNSAFE_FILE';
+        throw err;
+      }
+      if (!stop) break;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
+  }
+  fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+  const st = fs.lstatSync(target);
+  if (!st.isDirectory() || st.isSymbolicLink()) {
+    const err = Error(`Refusing non-directory state path: ${target}`);
+    err.code = 'UNSAFE_FILE';
+    throw err;
+  }
+  fs.chmodSync(target, 0o700);
+  return target;
+}
+function assertRegularOrMissing(target) {
   try {
-    const fd = fs.openSync(temp, 'wx', 0o600);
-    try { fs.writeFileSync(fd, JSON.stringify(value, null, 2)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    fs.renameSync(temp, file);
-  } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
+    const st = fs.lstatSync(target);
+    if (st.isSymbolicLink() || !st.isFile()) {
+      const err = Error(`Refusing unsafe state file: ${target}`);
+      err.code = 'UNSAFE_FILE';
+      throw err;
+    }
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+}
+export function readRegularJson(file, { maxBytes = 8 * 1024 * 1024 } = {}) {
+  const target = path.resolve(file);
+  let fd;
+  try {
+    fd = fs.openSync(target, fs.constants.O_RDONLY | O_NOFOLLOW);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) {
+      const err = Error(`Refusing non-file state path: ${target}`);
+      err.code = 'UNSAFE_FILE';
+      throw err;
+    }
+    if (st.size > maxBytes) {
+      const err = Error(`State file exceeds size limit: ${target}`);
+      err.code = 'TOO_LARGE';
+      throw err;
+    }
+    const buf = Buffer.alloc(st.size);
+    let offset = 0;
+    while (offset < st.size) {
+      const n = fs.readSync(fd, buf, offset, st.size - offset, offset);
+      if (n <= 0) break;
+      offset += n;
+    }
+    const text = buf.subarray(0, offset).toString('utf8');
+    if (!text.trim()) return { status: 'empty' };
+    try {
+      return { status: 'ok', data: JSON.parse(text) };
+    } catch {
+      const err = Error(`Corrupt JSON state file: ${target}`);
+      err.code = 'CORRUPT_JSON';
+      throw err;
+    }
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { status: 'missing' };
+    if (err?.code === 'ELOOP' || err?.code === 'EISDIR') {
+      const unsafe = Error(`Refusing unsafe state file: ${target}`);
+      unsafe.code = 'UNSAFE_FILE';
+      throw unsafe;
+    }
+    throw err;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+export function atomicText(file, text, { boundary = null } = {}) {
+  const target = path.resolve(file);
+  const dir = ensurePrivateDir(path.dirname(target), boundary);
+  assertRegularOrMissing(target);
+  const temp = path.join(dir, `.${path.basename(target)}.${uid()}.tmp`);
+  let fd;
+  try {
+    fd = fs.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, 0o600);
+    fs.writeFileSync(fd, text, 'utf8');
+    fs.fchmodSync(fd, 0o600);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    assertRegularOrMissing(target);
+    fs.renameSync(temp, target);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+    try { if (fs.existsSync(temp)) fs.unlinkSync(temp); } catch { /* ignore */ }
+  }
+}
+export function atomic(file, value) {
+  atomicText(file, JSON.stringify(value, null, 2));
 }
 export function validateState(doc) {
   if (doc?.version !== 1 || !Number.isSafeInteger(doc.revision) || !Array.isArray(doc.tasks) || doc.tasks.length > MAX_TASKS ||
@@ -112,6 +216,113 @@ export function releaseOwned({ lock, token }) {
     const owner = JSON.parse(fs.readFileSync(path.join(lock, 'owner.json'), 'utf8'));
     if (owner.token === token) { fs.unlinkSync(path.join(lock, 'owner.json')); fs.rmdirSync(lock); }
   } catch { /* A replaced or incomplete lock must remain untouched. */ }
+}
+
+export const LOCK_BUSY = 'State lock is busy; retry shortly';
+const LOCK_ERRORS = { guard: LOCK_BUSY, unsafe: 'Unsafe state lock', incomplete: LOCK_BUSY, held: LOCK_BUSY };
+const heldLocks = new Set();
+
+function nextDelay(delay, remaining) {
+  const jitter = Math.floor(Math.random() * Math.min(delay, 25));
+  return Math.min(Math.max(5, delay + jitter), remaining);
+}
+
+export function withFileLock(dir, name, fn, { waitMs = 5000, boundary = null } = {}) {
+  const safeDir = ensurePrivateDir(dir, boundary);
+  const key = `${safeDir}\0${name}`;
+  if (heldLocks.has(key)) {
+    const err = Error(LOCK_BUSY);
+    err.code = 'LOCK_BUSY';
+    throw err;
+  }
+  const deadline = Date.now() + waitMs;
+  let acquired, delay = 10;
+  for (;;) {
+    try { acquired = acquireOwned(safeDir, name, { reclaimAbandoned: true, errors: LOCK_ERRORS }); break; }
+    catch (e) {
+      if (e.message === LOCK_ERRORS.unsafe) e.code = 'UNSAFE_FILE';
+      if (e.message !== LOCK_BUSY) throw e;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) { e.code = 'LOCK_BUSY'; throw e; }
+      pause(nextDelay(delay, remaining));
+      delay = Math.min(delay * 2, 50);
+    }
+  }
+  heldLocks.add(key);
+  try {
+    const result = fn(safeDir);
+    if (result && typeof result.then === 'function') throw Error('Synchronous file lock callback must not return a Promise');
+    return result;
+  } finally {
+    heldLocks.delete(key);
+    releaseOwned(acquired);
+  }
+}
+
+export async function withFileLockAsync(dir, name, fn, { waitMs = 5000, boundary = null } = {}) {
+  const safeDir = ensurePrivateDir(dir, boundary);
+  const deadline = Date.now() + waitMs;
+  let acquired, delay = 10;
+  for (;;) {
+    try { acquired = acquireOwned(safeDir, name, { reclaimAbandoned: true, errors: LOCK_ERRORS }); break; }
+    catch (e) {
+      if (e.message === LOCK_ERRORS.unsafe) e.code = 'UNSAFE_FILE';
+      if (e.message !== LOCK_BUSY) throw e;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) { e.code = 'LOCK_BUSY'; throw e; }
+      const sleepMs = nextDelay(delay, remaining);
+      await new Promise((resolve) => setTimeout(resolve, sleepMs));
+      delay = Math.min(delay * 2, 50);
+    }
+  }
+  try {
+    return await fn(safeDir);
+  } finally {
+    releaseOwned(acquired);
+  }
+}
+
+export function updateLocked(file, mutate, {
+  waitMs = 5000,
+  boundary = null,
+  maxBytes = 8 * 1024 * 1024,
+  defaultValue = () => ({}),
+  trailingNewline = false,
+} = {}) {
+  const target = path.resolve(file);
+  const dir = path.dirname(target);
+  const lockName = `.${path.basename(target)}`;
+  return withFileLock(dir, lockName, () => {
+    const read = readRegularJson(target, { maxBytes });
+    const current = read.status === 'ok' ? read.data : defaultValue();
+    const out = mutate(current);
+    if (out && typeof out.then === 'function') throw Error('updateLocked callback must be synchronous');
+    const next = out === undefined ? current : out;
+    const serialized = `${JSON.stringify(next, null, 2)}${trailingNewline ? '\n' : ''}`;
+    atomicText(target, serialized, { boundary });
+    return next;
+  }, { waitMs, boundary });
+}
+
+export async function updateLockedAsync(file, mutate, {
+  waitMs = 5000,
+  boundary = null,
+  maxBytes = 8 * 1024 * 1024,
+  defaultValue = () => ({}),
+  trailingNewline = false,
+} = {}) {
+  const target = path.resolve(file);
+  const dir = path.dirname(target);
+  const lockName = `.${path.basename(target)}`;
+  return withFileLockAsync(dir, lockName, async () => {
+    const read = readRegularJson(target, { maxBytes });
+    const current = read.status === 'ok' ? read.data : defaultValue();
+    const out = await mutate(current);
+    const next = out === undefined ? current : out;
+    const serialized = `${JSON.stringify(next, null, 2)}${trailingNewline ? '\n' : ''}`;
+    atomicText(target, serialized, { boundary });
+    return next;
+  }, { waitMs, boundary });
 }
 
 const WRITE_ERRORS = { guard: BUSY, unsafe: 'Unsafe workflow lock', incomplete: BUSY, held: BUSY };

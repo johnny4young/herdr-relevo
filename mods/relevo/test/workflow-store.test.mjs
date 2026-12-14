@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, mkdir, writeFile, symlink } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { emptyState, privateDir, readState, stateDir, transaction } from '../runtime/store.mjs';
+import { emptyState, privateDir, readState, stateDir, transaction, updateLocked, updateLockedAsync, withFileLock } from '../runtime/store.mjs';
 
 async function fixture(fn) {
   const home = await fs.promises.realpath(await mkdtemp(join(tmpdir(), 'relevo-store-')));
@@ -76,4 +76,45 @@ test('a guard or ownerless lock left by a crash is reclaimed', async () => fixtu
   transaction(home, (doc) => { doc.engine.enabled = true; });
   assert.equal(readState(home).engine.enabled, true);
   assert.equal(fs.existsSync(guard), false); assert.equal(fs.existsSync(lock), false);
+}));
+
+test('updateLockedAsync serializes concurrent updates, keeps 0600, and preserves corrupt or symlinked files', async () => fixture(async (home) => {
+  const dir = join(home, 'state');
+  const file = join(dir, 'items.json');
+  await Promise.all(Array.from({ length: 15 }, (_, i) =>
+    updateLockedAsync(file, async (doc) => {
+      await new Promise((r) => globalThis.setTimeout(r, 2));
+      return { ...doc, [`k${i}`]: i };
+    }, { boundary: home })));
+
+  const saved = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(Object.keys(saved).length, 15);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+  assert.equal(fs.readdirSync(dir).some((n) => n.endsWith('.lock') || n.endsWith('.acquire')), false);
+
+  // Separate files in the same directory use distinct lock names and do not block each other.
+  const other = join(dir, 'other.json');
+  withFileLock(dir, '.items.json', () => {
+    updateLocked(other, (doc) => ({ ...doc, ok: true }), { boundary: home });
+  }, { boundary: home });
+  assert.deepEqual(JSON.parse(await readFile(other, 'utf8')), { ok: true });
+
+  // Re-entrant sync lock on the same name fails immediately with LOCK_BUSY.
+  assert.throws(() => withFileLock(dir, '.items.json', () => {
+    withFileLock(dir, '.items.json', () => {}, { boundary: home });
+  }, { boundary: home }), /State lock is busy/);
+
+  // Corrupt JSON is never wiped.
+  await writeFile(file, '{broken', { mode: 0o600 });
+  assert.throws(() => updateLocked(file, (d) => ({ ...d, a: 1 }), { boundary: home }), /Corrupt JSON/);
+  assert.equal(await readFile(file, 'utf8'), '{broken');
+
+  // Symlink target is rejected without touching target.
+  const outside = join(home, 'outside.json');
+  await writeFile(outside, '{"keep":true}');
+  const link = join(dir, 'linked.json');
+  await symlink(outside, link);
+  assert.throws(() => updateLocked(link, (d) => ({ ...d, x: 1 }), { boundary: home }), /Refusing unsafe/);
+  assert.equal(await readFile(outside, 'utf8'), '{"keep":true}');
 }));

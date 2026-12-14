@@ -1,9 +1,11 @@
 import { exec, home, shared, setShared } from "herdr";
 import { CONTEXTS, REPOS_ROOT as ROOT } from "./config.js";
 import { contextFor } from "./context.js";
+import { atomicWriteArgv } from "./lib/atomic-write.js";
 
 // The Spaces list keeps its folders in this file and in shared "space-folders".
-const FILE = "~/.config/herdr-space-folders.json";
+const FILE_REL = ".config/herdr-space-folders.json";
+const filePath = () => `${home()}/${FILE_REL}`;
 
 // One folder per context; the default one catches every path the others don't list.
 const BASE = CONTEXTS.map((c, i) => ({
@@ -12,7 +14,7 @@ const BASE = CONTEXTS.map((c, i) => ({
 const DEFAULT = BASE[0].id;
 
 async function readFile() {
-  const r = await exec("sh", ["-c", `cat ${FILE} 2>/dev/null`]);
+  const r = await exec("sh", ["-c", 'cat "$1" 2>/dev/null', "sh", filePath()]);
   try {
     const d = JSON.parse(r.stdout);
     return { list: d.list ?? [], of: d.of ?? {}, at: d.at ?? 0 };
@@ -28,8 +30,7 @@ async function current() {
 function save(next) {
   next = { ...next, at: Date.now() };
   setShared("space-folders", { ...(shared("space-folders") ?? {}), "": next });
-  const script = `umask 077; mkdir -p ~/.config && tmp=$(mktemp ~/.config/.herdr-space-folders.XXXXXX) || exit 1; printf '%s\\n' "$1" > "$tmp" && mv -f "$tmp" ${FILE} || { rm -f "$tmp"; exit 1; }`;
-  return exec("sh", ["-c", script, "sh", JSON.stringify(next)]);
+  return exec("sh", atomicWriteArgv(filePath(), `${JSON.stringify(next)}\n`));
 }
 
 // Folder rules can only match paths, so each context's folder lists the clones its orgs own.
