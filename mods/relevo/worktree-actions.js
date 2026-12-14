@@ -20,7 +20,6 @@ function nameOf(w) {
 }
 const folderOf = (w, root) => `${root}/${w.repo}/${nameOf(w)}`;
 const git = (w, args) => exec("git", [...GIT_READ, ...args], { cwd: w.path });
-const gitMain = (w, args) => exec("git", [...GIT_READ, "-C", w.main, ...args]);
 const withIndex = (w, index, args) => exec("env", [`GIT_INDEX_FILE=${index}`, "git", ...GIT_READ, ...args], { cwd: w.path });
 const line = (r) => (r.code === 0 ? r.stdout.trim() : "");
 const failure = (r, fallback) => r.stderr?.trim().split("\n")[0] || fallback;
@@ -133,11 +132,9 @@ export async function saveCommits(w, root = backupsRoot()) {
   return { file };
 }
 
-// Where a push would really go, read from the main checkout because pushBackup pushes from it. Anything but a GitHub repo
-// known to be private counts as public.
+// Where a push would really go. Anything but a GitHub repo known to be private counts as public.
 export async function pushPlan(w, state) {
-  if (line(await gitMain(w, ["rev-parse", "--is-inside-work-tree"])) !== "true") return { error: "its main checkout is missing or bare" };
-  const urls = line(await gitMain(w, ["remote", "get-url", "--push", "--all", "origin"])).split("\n").filter(Boolean);
+  const urls = line(await git(w, ["remote", "get-url", "--push", "--all", "origin"])).split("\n").filter(Boolean);
   if (urls.length > 1) return { error: `origin pushes to ${urls.length} places` };
   const url = urls[0] ?? "";
   const head = line(await git(w, ["rev-parse", "HEAD"]));
@@ -153,13 +150,12 @@ export async function pushPlan(w, state) {
 }
 
 // The commit shown in the question, never forced, with the repo's hooks: a name already taken stops it.
-// It runs from the main checkout, or a relative core.hooksPath would run the hooks an agent edited in the worktree.
 export async function pushBackup(w, head) {
   if (!head) return { error: "could not read its commit" };
   const ref = `refs/heads/backup/${nameOf(w)}`;
-  const pushed = await exec("git", ["-C", w.main, "push", "origin", `${head}:${ref}`]);
+  const pushed = await exec("git", ["push", "origin", `${head}:${ref}`], { cwd: w.path });
   if (pushed.code !== 0) return { error: withoutLogin(failure(pushed, "push failed")) };
-  const remote = await gitMain(w, ["ls-remote", "origin", ref]);
+  const remote = await git(w, ["ls-remote", "origin", ref]);
   if (remote.stdout.split(/\s/)[0] !== head) return { error: "GitHub doesn't show the commit" };
   return { ref: `backup/${nameOf(w)}` };
 }
