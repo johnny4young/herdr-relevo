@@ -153,6 +153,7 @@ command_line() {
 # Only commands this script wrote count as ours; anything else that mentions it stays.
 read -r -d '' MANAGE <<'JQ' || true
   def events: ["SessionStart", "Stop", "SessionEnd", "PermissionRequest"];
+  def ask_timeout: 600;
   def tok: "('[^']*'|[^\\s'\"]+)";
   def ourfile: (if startswith("'") then .[1:-1] else . end) | split("/") | last | test("^relevo-labels\\.sh$");
   def generated: (.command // "") as $c
@@ -160,17 +161,20 @@ read -r -d '' MANAGE <<'JQ' || true
         | select(.a == .b) | .a | ourfile] | any);
   def mentions: test("relevo-labels\\.sh");
   def entries($e): [(.hooks // {})[$e] // [] | .[] | (.hooks // [])[] | select(generated)];
-  def installed: . as $s | all(events[]; . as $e | ($s | [entries($e)[].command]) == [$cmd]);
+  def entry_ok($e): .command == $cmd and ($e != "PermissionRequest" or .timeout == ask_timeout);
+  def update_entry($e): .command = $cmd | if $e == "PermissionRequest" then .timeout = ask_timeout else . end;
+  def new_entry($e): {type: "command", command: $cmd} | if $e == "PermissionRequest" then .timeout = ask_timeout else . end;
+  def installed: . as $s | all(events[]; . as $e | ($s | entries($e)) as $es | ($es | length) == 1 and ($es[0] | entry_ok($e)));
   def outdated: (installed | not) and (. as $s | any(events[]; . as $e | $s | entries($e) | length > 0));
   def add_ours:
     .hooks = (.hooks // {})
     | reduce events[] as $e (.;
         (reduce (.hooks[$e] // [])[] as $g ({found: false, groups: []};
           (reduce ($g.hooks // [])[] as $h ({found: .found, kept: []};
-            if ($h | generated) then (if .found then . else .found = true | .kept += [$h | .command = $cmd] end)
+            if ($h | generated) then (if .found then . else .found = true | .kept += [$h | update_entry($e)] end)
             else .kept += [$h] end)) as $r
           | .found = $r.found | if ($r.kept | length) > 0 then .groups += [$g | .hooks = $r.kept] else . end)) as $r
-        | .hooks[$e] = $r.groups + (if $r.found then [] else [{hooks: [{type: "command", command: $cmd}]}] end));
+        | .hooks[$e] = $r.groups + (if $r.found then [] else [{hooks: [new_entry($e)]}] end));
   def remove_ours:
     if .hooks == null then . else
       reduce events[] as $e (.;

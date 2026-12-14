@@ -49,11 +49,23 @@ const waitFor = async (fn, ms = 2500) => {
 
 test("pure helpers: singlePendingAsk, askMatchesPrompt, decisionForOption, buildHookDecision", () => {
   const now = Math.floor(Date.now() / 1000);
-  const valid = parsePendingAsk(JSON.stringify({ id: "t1.100.42", terminal: "t1", provider: "claude", pid: 42, tool: "Bash", input: { command: "npm test -- --watch=false" }, at: now }), "t1");
+  const valid = parsePendingAsk(JSON.stringify({ id: "t1.100.42", terminal: "t1", provider: "claude", pid: 42, tool: "Bash", input: { command: "npm test -- --watch=false" }, at: now, expiresAt: now + 590 }), "t1");
   assert.equal(valid.provider, "claude");
   assert.equal(valid.pid, 42);
+  assert.equal(valid.expiresAt, now + 590);
   assert.equal(isAskFresh(valid, now), true);
+  assert.equal(isAskFresh(valid, now + 120), true, "ask older than 60s/120s remains fresh before expiresAt");
+  assert.equal(isAskFresh(valid, now + 589), true);
+  assert.equal(isAskFresh(valid, now + 591), false, "ask past expiresAt is rejected");
   assert.equal(isAskFresh(valid, now + 2000), false);
+  // Shorter custom expiresAt is honored even when age < ASK_MAX_AGE_S.
+  const shortAsk = parsePendingAsk(JSON.stringify({ id: "t1.100.43", terminal: "t1", provider: "claude", pid: 43, tool: "Bash", input: { command: "ls" }, at: now, expiresAt: now + 20 }), "t1");
+  assert.equal(isAskFresh(shortAsk, now + 20), true);
+  assert.equal(isAskFresh(shortAsk, now + 21), false);
+  assert.equal(singlePendingAsk(JSON.stringify({ id: "t1.100.42", terminal: "t1", provider: "claude", pid: 42, tool: "Bash", input: { command: "ls" }, at: now, expiresAt: now + 590 }), "t1", now + 180)?.id, "t1.100.42");
+  assert.equal(singlePendingAsk(JSON.stringify({ id: "t1.100.42", terminal: "t1", provider: "claude", pid: 42, tool: "Bash", input: { command: "ls" }, at: now, expiresAt: now + 590 }), "t1", now + 591), null);
+  // Malformed expiresAt fails closed.
+  assert.equal(parsePendingAsk(JSON.stringify({ id: "t1.100.44", terminal: "t1", provider: "claude", pid: 44, tool: "Bash", input: {}, at: now, expiresAt: "not-a-time" }), "t1"), null);
   assert.equal(parsePendingAsk(JSON.stringify({ id: "../bad", terminal: "t1", provider: "claude", pid: 42, tool: "Bash", input: {}, at: now }), "t1"), null);
   assert.equal(parsePendingAsk(JSON.stringify({ id: "t1.1.42", terminal: "t2", provider: "claude", pid: 42, tool: "Bash", input: {}, at: now }), "t1"), null);
 
@@ -100,6 +112,7 @@ test("relevo-ask.sh returns official hook decision when ans/<id>.json is written
   const reqPath = path.join(reqDir, reqFile);
   const ask = parsePendingAsk(fs.readFileSync(reqPath, "utf8"), "t1");
   assert.equal(ask.tool, "Bash");
+  assert.equal(ask.expiresAt - ask.at, 5);
 
   // Missing req or dead pid must fail closed without writing ans; a dead pid cleans up its stale req.
   const ansDir = path.join(home, ASK_ANS_DIR);
@@ -174,4 +187,38 @@ test("relevo-labels.sh execs relevo-ask.sh when ui-active is fresh and cleans up
   const code = await new Promise((resolve) => child.on("close", resolve));
   assert.equal(code, 0);
   assert.equal(JSON.parse(stdout).hookSpecificOutput.decision.behavior, "deny");
+});
+
+test("relevo-ask.sh defaults RELEVO_ASK_TIMEOUT_S to 590s, validates overrides, and exposes expiresAt", async () => {
+  const runCase = async (timeoutVal) => {
+    const caseEnv = { PATH: `${home}/bin:/usr/bin:/bin`, HOME: home, HC_TERMINAL_ID: "t1", RELEVO_ASK_POLL_S: "0.05" };
+    if (timeoutVal !== undefined) caseEnv.RELEVO_ASK_TIMEOUT_S = timeoutVal;
+    const child = spawn("bash", [askScript], { env: caseEnv });
+    let stdout = "";
+    child.stdout.on("data", (d) => { stdout += d; });
+    child.stdin.end(JSON.stringify({ hook_event_name: "PermissionRequest", cwd: "/repo", tool_name: "Bash", tool_input: { command: "npm test" } }));
+
+    const reqDir = path.join(home, ASK_REQ_DIR);
+    const reqFile = await waitFor(() => fs.existsSync(reqDir) && fs.readdirSync(reqDir).find((f) => f.startsWith("t1.") && f.endsWith(".json")));
+    assert.ok(reqFile, `req file created for timeout=${timeoutVal}`);
+    const ask = parsePendingAsk(fs.readFileSync(path.join(reqDir, reqFile), "utf8"), "t1");
+    const ansDir = path.join(home, ASK_ANS_DIR);
+    fs.mkdirSync(ansDir, { recursive: true });
+    fs.writeFileSync(path.join(ansDir, `${ask.id}.json`), JSON.stringify(buildHookDecision({ provider: "claude", behavior: "allow" })));
+    const code = await new Promise((resolve) => child.on("close", resolve));
+    assert.equal(code, 0);
+    assert.equal(JSON.parse(stdout).hookSpecificOutput.decision.behavior, "allow");
+    return ask;
+  };
+
+  const def = await runCase(undefined);
+  assert.equal(def.expiresAt - def.at, 590);
+
+  const custom = await runCase("120");
+  assert.equal(custom.expiresAt - custom.at, 120);
+
+  for (const bad of ["0", "-5", "abc"]) {
+    const fallback = await runCase(bad);
+    assert.equal(fallback.expiresAt - fallback.at, 590, `invalid timeout ${bad} falls back to 590`);
+  }
 });

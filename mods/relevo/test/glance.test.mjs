@@ -48,9 +48,9 @@ test("buildGlanceSnapshot: keeps <= 15 KiB cap (even after alert suppression), d
     windowVisible: true,
     lastVisibleAt: now,
     asks: [
-      { id: "t1.100.42", terminal: "t1", provider: "claude", pid: 42, tool: "Bash", input: { command: "npm test" }, at: 1_750_000_000 },
-      { id: "t2.101.43", terminal: "t2", provider: "claude", pid: 43, tool: "ExitPlanMode", input: { plan: "plan" }, at: 1_750_000_000 },
-      { id: "t3.102.44", terminal: "t3", provider: "claude", pid: 44, tool: "Bash", input: { command: `echo ${"a".repeat(GLANCE_ASK_BODY_MAX + 50)}` }, at: 1_750_000_000 },
+      { id: "t1.100.42", terminal: "t1", provider: "claude", pid: 42, tool: "Bash", input: { command: "npm test" }, at: 1_750_000_000, expiresAt: 1_750_000_590 },
+      { id: "t2.101.43", terminal: "t2", provider: "claude", pid: 43, tool: "ExitPlanMode", input: { plan: "plan" }, at: 1_750_000_000, expiresAt: 1_750_000_590 },
+      { id: "t3.102.44", terminal: "t3", provider: "claude", pid: 44, tool: "Bash", input: { command: `echo ${"a".repeat(GLANCE_ASK_BODY_MAX + 50)}` }, at: 1_750_000_000, expiresAt: 1_750_000_590 },
     ],
     entries,
     runs,
@@ -72,18 +72,26 @@ test("buildGlanceSnapshot: keeps <= 15 KiB cap (even after alert suppression), d
   assert.equal(doc.counts.done, 60);
   assert.equal(doc.items.find((i) => i.key === "local:in-t1"), undefined, "blocked terminal covered by ask is not double-counted");
   assert.equal(doc.items.find((i) => i.key === "ask:t1.100.42")?.answer?.askId, "t1.100.42");
+  assert.equal(doc.items.find((i) => i.key === "ask:t1.100.42")?.expiresAt, 1_750_000_590_000);
   assert.equal(doc.items.find((i) => i.key === "ask:t2.101.43"), undefined);
   assert.equal(doc.items.find((i) => i.key === "ask:t3.102.44")?.answer, undefined, "truncated Bash ask cannot offer remote Allow");
+  assert.equal(doc.items.find((i) => i.key === "ask:t3.102.44")?.expiresAt, 1_750_000_590_000);
   assert.equal(doc.usage?.account, "personal");
   assert.equal(doc.usage?.used, 62);
   assert.equal(doc.usage?.left, 38);
   assert.equal(doc.events.length, 2);
 
   // Advancing `now` and toggling windowVisible must NOT churn `v` or `urgent`.
-  const later = buildGlanceSnapshot({ ...baseInput, now: now + 30_000, windowVisible: false });
+  const later = buildGlanceSnapshot({ ...baseInput, now: now + 120_000, windowVisible: false });
   assert.equal(later.v, doc.v);
   assert.equal(later.urgent, doc.urgent);
   assert.equal(later.suppressAlerts, false);
+  assert.equal(later.items.find((i) => i.key === "ask:t1.100.42")?.answer?.askId, "t1.100.42", "120s-old ask remains valid before expiresAt");
+
+  // Once now passes expiresAt, expired asks are dropped from the snapshot.
+  const expired = buildGlanceSnapshot({ ...baseInput, now: now + 591_000, windowVisible: false });
+  assert.equal(expired.items.find((i) => i.key === "ask:t1.100.42"), undefined);
+  assert.equal(expired.items.find((i) => i.key === "ask:t3.102.44"), undefined);
 
   // Changing ONLY 5h usage alters `v`, never `urgent`.
   const moreUsage = buildGlanceSnapshot({
@@ -204,9 +212,9 @@ test("GlanceExporter writes via writeTextFile (never argv), filters stale asks, 
   const inbox = {
     local: [{ kind: "blocked", agent: { address: "t1" }, repo: "app", prompt: { question: "Run?" }, at: now / 1000 }],
     hookAsks: new Map([
-      ["t1", { id: "t1.1.42", terminal: "t1", provider: "claude", pid: 42, tool: "Bash", input: { command: "ls" }, at: now / 1000 }],
+      ["t1", { id: "t1.1.42", terminal: "t1", provider: "claude", pid: 42, tool: "Bash", input: { command: "ls" }, at: now / 1000 - 120, expiresAt: now / 1000 + 470 }],
       // Stale/unblocked terminal ask must be excluded.
-      ["t2", { id: "t2.1.43", terminal: "t2", provider: "claude", pid: 43, tool: "Bash", input: { command: "pwd" }, at: now / 1000 }],
+      ["t2", { id: "t2.1.43", terminal: "t2", provider: "claude", pid: 43, tool: "Bash", input: { command: "pwd" }, at: now / 1000, expiresAt: now / 1000 + 590 }],
     ]),
     workflowTasks: [],
   };
@@ -223,6 +231,7 @@ test("GlanceExporter writes via writeTextFile (never argv), filters stale asks, 
   const parsed = JSON.parse(written[0].body);
   assert.equal(parsed.items.length, 1);
   assert.equal(parsed.items[0].key, "ask:t1.1.42");
+  assert.equal(parsed.items[0].expiresAt, now + 470_000);
 
   // Unchanged within heartbeat window -> skipped.
   now += 2000;

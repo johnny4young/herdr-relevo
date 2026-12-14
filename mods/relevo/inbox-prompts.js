@@ -4,7 +4,7 @@ import { h_flex, v_flex, Input } from "gpui-base";
 import { agents, appHome, exec, home, notify, settings, shared, terminals, writeTextFile } from "herdr";
 import { ago } from "./lib/time.js";
 import { ASKS_DIR, ASK_REQ_DIR, ASK_ANS_DIR, ASK_SEEN_DIR, ASK_UI_ACTIVE, WRITE_ASK_ANSWER_SCRIPT, TOUCH_ASK_FILE_SCRIPT,
-  parseNotes, singlePendingAsk, askMatchesPrompt, decisionForOption, buildHookDecision } from "./lib/asks.js";
+  parseNotes, isAskFresh, singlePendingAsk, askMatchesPrompt, decisionForOption, buildHookDecision } from "./lib/asks.js";
 import { SECRET_ASK_PREFIX, extractSecretAsks, isValidSecretName } from "./lib/secrets.js";
 import { nodeBin } from "./runtime-cli.js";
 import { readPrompt, samePrompt, sameChoicesBut, submitKeys, freeOption, moveKeys, reasonOf } from "./lib/prompt.js";
@@ -174,7 +174,7 @@ export class PromptViews {
     this.sendOnce(a.address, seen, cx, async ({ prompt: p, free }) => {
       const hookAsk = this.hookAsks?.get(a.address);
       const note = this.notes.get(a.address) ?? "";
-      const decision = !p.multi && askMatchesPrompt(hookAsk, p) ? decisionForOption(hookAsk, option.label, note) : null;
+      const decision = !p.multi && isAskFresh(hookAsk) && askMatchesPrompt(hookAsk, p) ? decisionForOption(hookAsk, option.label, note) : null;
       if (decision && await this.answerViaHook(a, hookAsk, decision, option.label, cx)) return;
       if (!p.multi) return this.press(a, [...moveKeys(p, option.n), "enter"], option.label, cx);
       const leave = p.cursor != null && p.cursor === free ? ["up"] : [];

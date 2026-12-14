@@ -16,7 +16,17 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 const EARLY = 10;
 // Less than this on screen proves too little.
 const SEEN_MIN = 24;
-const ASK_MAX_AGE_S = 120;
+export const ASK_HOOK_TIMEOUT_S = 600;
+export const ASK_MAX_AGE_S = ASK_HOOK_TIMEOUT_S;
+
+function parseEpochSec(value) {
+  if (typeof value === "string" && value.trim()) {
+    const ms = Date.parse(value);
+    return Number.isFinite(ms) && ms > 0 ? ms / 1000 : null;
+  }
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return value >= 1e12 ? value / 1000 : value;
+}
 
 // A plan is drawn from its markdown, so only its letters and digits compare.
 const letters = (s) => String(s ?? "").replace(/[^\p{L}\p{N}]+/gu, "");
@@ -80,11 +90,30 @@ export function parsePendingAsk(raw, terminal) {
   const pidFromId = Number(obj.id.split(".").at(-1));
   const pid = Number.isInteger(obj.pid) && obj.pid > 0 ? obj.pid : Number.isInteger(pidFromId) && pidFromId > 0 ? pidFromId : null;
   if (!pid) return null;
-  return { id: obj.id, terminal: obj.terminal, provider, pid, tool: obj.tool, input: obj.input, at: obj.at, cwd: String(obj.cwd ?? "") };
+  const expiresAt = obj.expiresAt == null ? null : parseEpochSec(obj.expiresAt);
+  if (obj.expiresAt != null && expiresAt === null) return null;
+  return {
+    id: obj.id,
+    terminal: obj.terminal,
+    provider,
+    pid,
+    tool: obj.tool,
+    input: obj.input,
+    at: obj.at,
+    ...(expiresAt !== null ? { expiresAt } : {}),
+    cwd: String(obj.cwd ?? ""),
+  };
 }
 
-export const isAskFresh = (ask, nowSec = Date.now() / 1000, maxAgeSec = ASK_MAX_AGE_S) =>
-  Boolean(ask && Number.isFinite(ask.at) && nowSec - ask.at <= maxAgeSec && ask.at <= nowSec + 60);
+export function isAskFresh(ask, nowSec = Date.now() / 1000, maxAgeSec = ASK_MAX_AGE_S) {
+  if (!ask || !Number.isFinite(ask.at) || ask.at > nowSec + 60) return false;
+  if (nowSec - ask.at > maxAgeSec) return false;
+  if (ask.expiresAt != null) {
+    const expiresSec = parseEpochSec(ask.expiresAt);
+    if (expiresSec === null || nowSec > expiresSec) return false;
+  }
+  return true;
+}
 
 // Returns a pending ask only when there is unambiguously one fresh request for the terminal.
 export function singlePendingAsk(raw, terminal, nowSec = Date.now() / 1000) {

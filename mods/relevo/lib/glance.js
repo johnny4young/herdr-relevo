@@ -170,8 +170,10 @@ export function buildGlanceSnapshot({
   for (const ask of asks ?? []) {
     if (typeof ask?.id !== "string" || !SAFE_ASK_ID.test(ask.id) || ask.id.includes("..")) continue;
     if (ask.tool === "AskUserQuestion" || ask.tool === "ExitPlanMode") continue;
-    if (typeof ask.terminal === "string" && ask.terminal) coveredTerminals.add(ask.terminal);
     const at = normalizeAt(ask.at);
+    const expiresAt = normalizeAt(ask.expiresAt);
+    if (expiresAt && now > expiresAt) continue;
+    if (typeof ask.terminal === "string" && ask.terminal) coveredTerminals.add(ask.terminal);
     const rawDetail = cleanText(askDetail(ask));
     const truncated = rawDetail.length > GLANCE_ASK_BODY_MAX;
     const body = truncated ? clip(rawDetail, GLANCE_ASK_BODY_MAX) : rawDetail;
@@ -182,6 +184,7 @@ export function buildGlanceSnapshot({
       title: clip(`${ask.tool ?? "Permission"} · ${ask.terminal ?? "agent"}`, 40),
       body,
       ...(at ? { at } : {}),
+      ...(expiresAt ? { expiresAt } : {}),
       alert: true,
       ...(!truncated ? {
         answer: {

@@ -29,7 +29,7 @@ base="$HOME/.local/state/relevo/ask-hook"
 mkdir -p "$base/req" "$base/ans" "$base/seen" "$base/end" 2>/dev/null || exit 0
 chmod 700 "$HOME/.local/state/relevo" "$base" "$base/req" "$base/ans" "$base/seen" "$base/end" 2>/dev/null || true
 find "$base/end" "$base/seen" -type f -mmin +1440 -delete 2>/dev/null || true
-find "$base/ans" "$base/req" -type f -mmin +5 -delete 2>/dev/null || true
+find "$base/ans" "$base/req" -type f -mmin +15 -delete 2>/dev/null || true
 # Reap dead responder req files for this terminal so a prior SIGKILL never blocks future asks.
 for old in "$base/req/$t".*.json; do
   [ -f "$old" ] || continue
@@ -41,7 +41,19 @@ for old in "$base/req/$t".*.json; do
   esac
 done
 
-id="$t.$(date +%s).$$"
+poll="${RELEVO_ASK_POLL_S:-0.25}"
+# Stay 10s inside Claude Code's 600s PermissionRequest hook timeout so cleanup runs before SIGTERM.
+timeout_s="${RELEVO_ASK_TIMEOUT_S:-590}"
+if [[ $timeout_s =~ ^[0-9]{1,6}$ ]]; then
+  timeout_s=$((10#$timeout_s))
+else
+  timeout_s=0
+fi
+[ "$timeout_s" -gt 0 ] || timeout_s=590
+
+start_ts=$(date +%s)
+expires_ts=$((start_ts + timeout_s))
+id="$t.$start_ts.$$"
 req="$base/req/$id.json"
 ans="$base/ans/$id.json"
 seen="$base/seen/$id"
@@ -59,7 +71,7 @@ trap 'cleanup' EXIT
 trap 'finish interrupted' TERM INT HUP PIPE
 
 umask 077
-if ! "$jq" -c --arg id "$id" --arg t "$t" --argjson pid "$$" '
+if ! "$jq" -c --arg id "$id" --arg t "$t" --argjson pid "$$" --argjson at "$start_ts" --argjson expires "$expires_ts" '
   {
     id: $id,
     terminal: $t,
@@ -67,7 +79,8 @@ if ! "$jq" -c --arg id "$id" --arg t "$t" --argjson pid "$$" '
     pid: $pid,
     cwd: (.cwd // ""),
     tool: (.tool_name // ""),
-    at: now,
+    at: $at,
+    expiresAt: $expires,
     input: ((.tool_input // {}) | walk(if type == "string" and length > 20000 then .[0:20000] + "…" else . end))
   }
   | if (.input | tojson | length) > 400000 then .input = {} else . end
@@ -76,12 +89,6 @@ if ! "$jq" -c --arg id "$id" --arg t "$t" --argjson pid "$$" '
 fi
 mv -f "$req.tmp" "$req" 2>/dev/null || exit 0
 
-poll="${RELEVO_ASK_POLL_S:-0.25}"
-# Stay below Claude Code's 60s default hook timeout so this script always cleans up before SIGTERM.
-timeout_s="${RELEVO_ASK_TIMEOUT_S:-55}"
-[[ $timeout_s =~ ^[0-9]+$ ]] || timeout_s=55
-
-start_ts=$(date +%s)
 armed=0
 
 hc_status() {
