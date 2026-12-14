@@ -11,6 +11,7 @@ import { MAX_RULES_BYTES, RULES_CACHE_TTL_MS, parseReviewRules, parseReviewRules
 const MAX_CACHE_ENTRIES = 16;
 const MAX_CACHE_BYTES = MAX_RULES_BYTES * MAX_CACHE_ENTRIES + 65536;
 const GH_TIMEOUT_MS = 15000;
+const MAX_GH_HEADERS = 16384;
 
 function formatFromPath(filePath) {
   const low = String(filePath ?? '').toLowerCase();
@@ -83,33 +84,15 @@ function readBoundedLocalFile(filePath, fsImpl) {
   }
 }
 
-function decodeGithubPayload(stdout) {
+// A file comes back as application/vnd.github.raw whatever it holds; a folder or a submodule, as application/json.
+function readGithubResponse({ stdout, truncated }) {
   const text = String(stdout ?? '');
-  const trimmed = text.trimStart();
-  if (trimmed.startsWith('[')) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      // GitHub Contents API returns a JSON array for directories even with raw Accept header; never treat filenames as rules.
-      if (Array.isArray(parsed) && parsed.length > 0
-        && parsed.every((x) => x && typeof x === 'object' && typeof x.type === 'string' && ('sha' in x || 'download_url' in x || 'git_url' in x))) {
-        return null;
-      }
-    } catch { /* treat as raw text */ }
-  }
-  if (trimmed.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (parsed && typeof parsed.type === 'string' && parsed.type !== 'file' && ('sha' in parsed || 'url' in parsed)) {
-        return null;
-      }
-      if (parsed && parsed.type === 'file' && parsed.encoding === 'base64' && typeof parsed.content === 'string') {
-        const decoded = Buffer.from(parsed.content, 'base64');
-        if (decoded.length > MAX_RULES_BYTES) return null;
-        return decoded.toString('utf8');
-      }
-    } catch { /* treat as raw text */ }
-  }
-  return Buffer.byteLength(text, 'utf8') <= MAX_RULES_BYTES ? text : null;
+  const end = /\r?\n\r?\n/.exec(text);
+  if (!end) throw Error('Review rules response has no headers');
+  if (!/^content-type:\s*application\/vnd\.github\.raw\b/im.test(text.slice(0, end.index))) throw Error('Review rules GitHub path is not a file');
+  const raw = text.slice(end.index + end[0].length);
+  if (truncated || Buffer.byteLength(raw, 'utf8') > MAX_RULES_BYTES) throw Error('Review rules file exceeds size limit');
+  return raw;
 }
 
 export async function loadReviewRules({
@@ -166,22 +149,16 @@ export async function loadReviewRules({
 
   const encodedPath = spec.path.split('/').map(encodeURIComponent).join('/');
   const endpoint = `repos/${spec.repo}/contents/${encodedPath}${spec.ref ? `?ref=${encodeURIComponent(spec.ref)}` : ''}`;
-  let res;
+  let raw;
   try {
-    res = await runCommand(['gh', 'api', '-H', 'Accept: application/vnd.github.raw+json', endpoint], {
+    const res = await runCommand(['gh', 'api', '-i', '-H', 'Accept: application/vnd.github.raw', endpoint], {
       timeout: GH_TIMEOUT_MS,
-      limit: MAX_RULES_BYTES + 4096,
+      limit: MAX_RULES_BYTES + MAX_GH_HEADERS,
     });
+    if (!res || (res.code !== 0 && !res.truncated)) throw Error(String(res?.stderr || 'gh api failed').trim().slice(0, 200));
+    raw = readGithubResponse(res);
   } catch (error) {
     return { rules: [], source: spec.key, cached: false, error: String(error?.message ?? error) };
-  }
-  if (!res || res.code !== 0 || res.truncated) {
-    const reason = res?.truncated ? 'Review rules response exceeds size limit' : String(res?.stderr || 'gh api failed').trim().slice(0, 200);
-    return { rules: [], source: spec.key, cached: false, error: reason };
-  }
-  const raw = decodeGithubPayload(res.stdout);
-  if (raw == null) {
-    return { rules: [], source: spec.key, cached: false, error: 'Review rules content exceeds size limit' };
   }
   cache.entries[spec.key] = { raw, fetchedAt: now };
   writeCache(cFile, cache, fsImpl);

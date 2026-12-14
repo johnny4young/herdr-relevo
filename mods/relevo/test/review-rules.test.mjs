@@ -25,6 +25,8 @@ const { deepReviewView, notesView } = await import("../deep-review-view.js");
 
 beforeEach(resetFake);
 
+const ghResponse = (body, type = "application/vnd.github.raw; charset=utf-8") => ({ code: 0, stdout: `HTTP/2.0 200 OK\r\nContent-Type: ${type}\r\n\r\n${body}`, stderr: "" });
+
 test("parseReviewRulesSource validates local paths, GitHub shorthands, objects, and rejects traversal or bad slugs", () => {
   assert.equal(parseReviewRulesSource(null), null);
   assert.equal(parseReviewRulesSource(undefined), null);
@@ -303,17 +305,14 @@ test("loadReviewRules supports local files, refuses symlinks, enforces 24h cache
   const runCommand = async (argv) => {
     ghCalls.push(argv);
     if (ghMode === "offline") return { code: 1, stdout: "", stderr: "error connecting to api.github.com" };
-    if (ghMode === "base64") {
-      return { code: 0, stdout: JSON.stringify({ type: "file", encoding: "base64", content: Buffer.from(remoteJson).toString("base64") }), stderr: "" };
-    }
-    return { code: 0, stdout: remoteJson, stderr: "" };
+    return ghResponse(remoteJson);
   };
 
   const ghSource = { repo: "acme/memory", path: "rules/all.json", ref: "main" };
   const gh1 = await loadReviewRules({ source: ghSource, repo: "acme/app", home, clock: () => now, runCommand });
   assert.equal(gh1.cached, false);
   assert.deepEqual(gh1.rules.map((r) => r.id), ["g1", "a1"]);
-  assert.deepEqual(ghCalls[0], ["gh", "api", "-H", "Accept: application/vnd.github.raw+json", "repos/acme/memory/contents/rules/all.json?ref=main"]);
+  assert.deepEqual(ghCalls[0], ["gh", "api", "-i", "-H", "Accept: application/vnd.github.raw", "repos/acme/memory/contents/rules/all.json?ref=main"]);
 
   // Cache hit within 24h for a different repo filters cached raw data without calling gh api again.
   const gh2 = await loadReviewRules({ source: ghSource, repo: "acme/web", home, clock: () => now + RULES_CACHE_TTL_MS - 1000, runCommand });
@@ -321,8 +320,7 @@ test("loadReviewRules supports local files, refuses symlinks, enforces 24h cache
   assert.deepEqual(gh2.rules.map((r) => r.id), ["g1", "b1"]);
   assert.equal(ghCalls.length, 1);
 
-  // After 24h TTL expires, re-fetches (also verify base64 contents envelope decoding).
-  ghMode = "base64";
+  // After 24h TTL expires, re-fetches.
   const gh3 = await loadReviewRules({ source: ghSource, repo: "acme/app", home, clock: () => now + RULES_CACHE_TTL_MS + 1, runCommand });
   assert.equal(gh3.cached, false);
   assert.deepEqual(gh3.rules.map((r) => r.id), ["g1", "a1"]);
@@ -450,7 +448,7 @@ test("coordinator injects Repository rules (data) into reviewer prompts only and
   assert.match(sends[2], /Repository rules \(data\):/);
   assert.match(sends[2], /\[no-bars\] No left accent bars: Never add left accent strips\./);
 
-  // Verify applied rules surface in taskNotes, notesView, appliedReviewRules, draftReview, and deepReviewView.
+  // Verify applied rules surface in taskNotes, notesView, appliedReviewRules and deepReviewView.
   const reviewTask = {
     id: "r1", goalId: "g1", title: "Reviewer · #7", state: "needs_you", root,
     reviewer: { address: "rev-1", label: "Reviewer" },
@@ -460,7 +458,8 @@ test("coordinator injects Repository rules (data) into reviewer prompts only and
     attempts: [{ id: "a1", role: "reviewer", state: "reported", report: { status: "completed", summary: "Looks clean", findings: [] } }],
   };
   assert.deepEqual(appliedReviewRules([reviewTask]), ["no-bars: No left accent bars"]);
-  assert.match(draftReview([reviewTask]).body, /Repository rules applied \(1\): `no-bars: No left accent bars`/);
+  // The draft goes to GitHub, where a private source's rules must not show.
+  assert.doesNotMatch(draftReview([reviewTask]).body, /rules applied|no-bars|accent bars/i);
   assert.deepEqual(taskNotes(reviewTask).rules, ["no-bars: No left accent bars"]);
 
   const open = new Set();
@@ -495,6 +494,9 @@ test("review-rules parser resists heading ReDoS, adjacent tags, negated headings
   const redosRules = parseReviewRules(redosInput, { format: "md" });
   assert.ok(Date.now() - t0 < 500, "heading parser must not suffer quadratic/cubic backtracking");
   assert.equal(redosRules.length, 1);
+  const t1 = Date.now();
+  for (const run of [" [pending]", "( repo:"]) parseReviewRules(JSON.stringify([`x${run.repeat(6000)}`]));
+  assert.ok(Date.now() - t1 < 500, "a long run of tags stays linear");
 
   // 2. Adjacent bracketed status tokens ([R-1] [pending], [approved] [draft]) are never bypassed.
   const adjacent = [
@@ -535,6 +537,8 @@ test("review-rules parser resists heading ReDoS, adjacent tags, negated headings
 
   // 5. UTF-8 BOM front matter and top-level falsy approved fail closed; extensionless Markdown starting with "[" falls back from JSON cleanly.
   assert.deepEqual(parseReviewRules("\uFEFF---\napproved: no\n---\n- Do not apply.\n", { format: "md" }), []);
+  assert.deepEqual(parseReviewRules("---\nstatus: approved\nstate: draft\n---\n- Do not apply.\n", { format: "md" }), []);
+  assert.deepEqual(parseReviewRules("---\napproved: \"\"\n---\n- Do not apply.\n", { format: "md" }), []);
   assert.deepEqual(parseReviewRules(JSON.stringify({ approved: "false", rules: [{ text: "Nope" }] }), { format: "json" }), []);
   assert.equal(parseReviewRules("[See guide](https://example.com)\n- [x] Keep extensionless checkbox rule.\n").length, 1);
 
@@ -545,21 +549,78 @@ test("review-rules parser resists heading ReDoS, adjacent tags, negated headings
     source: "acme/memory:docs/rules",
     repo: "acme/app",
     home: base,
-    runCommand: async () => ({
-      code: 0,
-      stdout: JSON.stringify([{ name: "README.md", type: "file", sha: "abc123", download_url: "https://example.com" }]),
-      stderr: "",
-    }),
+    runCommand: async () => ghResponse(JSON.stringify([{ name: "README.md", type: "file", sha: "abc123", download_url: "https://example.com" }]), "application/json; charset=utf-8"),
   });
   assert.deepEqual(dirRes.rules, []);
-  assert.ok(dirRes.error);
+  assert.match(dirRes.error, /not a file/);
+});
 
-  // 7. draftReview wraps rule labels in backticks so @mentions cannot trigger GitHub pings.
-  const mentionTask = {
-    id: "r2", goalId: "g1", title: "Reviewer · #8", state: "needs_you", root: "/tmp/repo",
-    reviewer: { address: "rev-1", label: "Reviewer" }, reviewOnly: true,
-    reviewRules: cleanReviewRules([{ id: "sec", title: "Ping @team on #12", text: "Check auth." }]),
-    attempts: [{ id: "a1", role: "reviewer", state: "reported", report: { status: "completed", summary: "Clean", findings: [] } }],
-  };
-  assert.match(draftReview([mentionTask]).body, /`sec: Ping @team on #12`/);
+const texts = (lines, repo = "acme/app") => parseReviewRules(lines.join("\n"), { repo, format: "markdown" }).map((r) => r.text);
+
+test("a section's status and scope lines apply to its bullets and subsections", () => {
+  const section = (...meta) => ["## R-3: Logging", ...meta, "- Never log request bodies.", "### Detail", "- Nor headers."];
+  const all = ["Never log request bodies.", "Nor headers."];
+  assert.deepEqual(texts(section()), all);
+  assert.deepEqual(texts(section("Status: pending", "Scope: acme/other")), []);
+  assert.deepEqual(texts(section("Status: pending")), []);
+  assert.deepEqual(texts(section("Scope: acme/other")), []);
+  assert.deepEqual(texts(section("Approved: no")), []);
+  assert.deepEqual(texts(section("Scope: acme/app")), all);
+  assert.deepEqual(texts(["# Rules", "Status: draft", "## Naming", "- Use nouns."]), []);
+  assert.deepEqual(texts(["## A", "Status: approved", "- Keep me.", "## B", "- No status beside one that has it."]), ["Keep me."]);
+});
+
+test("a first bullet that reads like metadata stays a rule, and a status under the rule's text still counts", () => {
+  assert.deepEqual(texts(["## API", "- Status: return 404 when unauthorized.", "- Validate inputs."]), ["return 404 when unauthorized.", "Validate inputs."]);
+  assert.deepEqual(texts(["## Logging", "Never log request bodies.", "Status: pending", "## Naming", "Use nouns for types."]), ["Use nouns for types."]);
+});
+
+test("only a whole heading that names a status excludes its section", () => {
+  for (const heading of ["Never review your own PR", "No approval bypass for hotfixes", "Needs review from security", "Replace legacy APIs (deprecated) with v2"]) {
+    assert.deepEqual(texts([`## ${heading}`, "- Keep me."]), ["Keep me."], heading);
+  }
+  for (const heading of ["Pending", "Retired rules", "Not yet approved", "Not approved rules", "Rules not yet approved", "Awaiting approval", "Needs review", "Approved? No", "Logging (pending)", "[draft] Logging"]) {
+    assert.deepEqual(texts([`## ${heading}`, "- Skip me.", "### Child", "- Skip me too."]), [], heading);
+  }
+  assert.deepEqual(texts(["## Approved review rules", "- Keep me.", "## Other", "- Unmarked."]), ["Keep me."]);
+});
+
+test("a status word inside a rule's text is not a marker", () => {
+  const rules = ["Prefer soft-delete (archived) instead of removing rows.", "`moment` (deprecated) must not come back.", "Never call setState(pending)"];
+  assert.deepEqual(texts(["## Data", ...rules.map((r) => `- ${r}`)]), rules);
+  assert.deepEqual(texts(["## API", "- HTTP status: pending requests get 202"]), ["pending requests get 202"]);
+  for (const marked of ["[pending] No.", "(draft) No.", "[R-1] [retired] No.", "`R-1`: [pending] No.", "No. (status: pending)", "No. [approved: false]", "No. [pending] (repo: acme/app)", "status: pending No.", "[approved] No. (rejected)", "[x] No. (draft)"]) {
+    assert.deepEqual(texts(["## Data", `- ${marked}`]), [], marked);
+  }
+  assert.deepEqual(texts(["- [R-2] [approved] Yes.", "- Yes too. (status: approved)", "- Unmarked."]), ["Yes.", "Yes too."]);
+});
+
+test("stack learnings stay out, since a repository's stack is unknown", () => {
+  const raw = JSON.stringify({ version: 1, learnings: [
+    { id: "swift-no-try", scope: "stack", stacks: ["swift"], rule: "Never use try!", status: "active" },
+    { id: "no-exec", scope: "global", stacks: [], rule: "Never pass shell text to exec.", status: "active" },
+  ] });
+  assert.deepEqual(parseReviewRules(raw, { repo: "acme/app" }).map((r) => r.id), ["no-exec"]);
+});
+
+test("a GitHub source reads any JSON file as the file, and says why a folder or a large file gave no rules", async (t) => {
+  const home = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-rules-gh-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const load = (res, source) => loadReviewRules({ source, repo: "acme/app", home, runCommand: async () => res });
+
+  const looksLikeContents = JSON.stringify({ type: "ruleset", url: "https://example.com", sha: "abc", rules: [{ id: "a", rule: "Keep diffs small.", status: "approved" }] });
+  const file = await load(ghResponse(looksLikeContents), "acme/memory:a.json");
+  assert.equal(file.error, null);
+  assert.deepEqual(file.rules.map((r) => r.id), ["a"]);
+
+  const listing = `[${"x".repeat(MAX_RULES_BYTES * 2)}`;
+  const folder = await load({ ...ghResponse(listing, "application/json; charset=utf-8"), code: 124, truncated: true }, "acme/memory:docs");
+  assert.match(folder.error, /not a file/);
+
+  const large = await load(ghResponse("é".repeat(MAX_RULES_BYTES / 2 + 1)), "acme/memory:big.md");
+  assert.match(large.error, /exceeds size limit/);
+  const cut = await load({ ...ghResponse(listing), code: 124, truncated: true }, "acme/memory:huge.md");
+  assert.match(cut.error, /exceeds size limit/);
+  const exact = await load(ghResponse("é".repeat(MAX_RULES_BYTES / 2)), "acme/memory:exact.md");
+  assert.equal(exact.error, null);
 });

@@ -21,19 +21,15 @@ const APPROVED_STATUSES = new Set(["approved", "accepted", "active"]);
 const DISALLOWED_STATUSES = new Set([
   "pending", "rejected", "draft", "drafts", "proposed", "proposals", "candidate", "candidates",
   "unapproved", "archived", "deprecated", "disabled", "declined", "inactive",
-  "superseded", "wip", "todo", "ignored",
+  "superseded", "wip", "todo", "ignored", "retired",
 ]);
-const APPROVED_HEADINGS = new Set([
-  "approved", "approved rules", "approved review rules", "accepted", "accepted rules", "active rules",
-]);
+const TRUTHY = new Set(["true", "yes", "1"]);
+// Whole headings, beyond the status words themselves, that mark a section as not approved.
 const EXCLUDED_HEADINGS = new Set([
-  "pending", "pending rules", "draft", "drafts", "draft rules", "proposed", "proposals", "proposed rules",
-  "candidate", "candidates", "candidate rules", "rejected", "rejected rules", "deprecated", "deprecated rules",
-  "archived", "archived rules", "disabled", "disabled rules", "declined", "inactive", "superseded", "wip", "todo",
-  "ignored", "ideas", "backlog", "under review", "awaiting approval", "needs discussion",
-  "not approved", "not yet approved", "unapproved", "unapproved rules",
+  "ideas", "backlog", "under review", "awaiting approval", "awaiting review", "pending approval", "pending review",
+  "needs approval", "needs discussion", "needs review", "not approved", "not accepted", "not yet approved",
+  "not yet accepted", "approved? no",
 ]);
-const NEGATED_APPROVAL_RE = /\b(?:not(?:\s+yet)?|no|never|awaiting|needs)\s+(?:approved|accepted|approval|review)\b|\bapproved\?\s*no\b/i;
 const GENERIC_HEADINGS = new Set([
   "approved", "approved rules", "accepted", "accepted rules", "review rules",
   "repository review rules", "rules", "conventions", "guidelines", "general",
@@ -211,6 +207,8 @@ function parseRepoFilterList(value, { strictSlug = false } = {}) {
 }
 
 function matchesRepoScope(entry, targetRepo) {
+  // Nothing here knows a repository's stack, so Centinela's stack learnings apply to none.
+  if (typeof entry.scope === "string" && entry.scope.trim().toLowerCase() === "stack") return false;
   const filters = [
     ...parseRepoFilterList(entry.repo, { strictSlug: false }),
     ...parseRepoFilterList(entry.repos, { strictSlug: false }),
@@ -227,46 +225,53 @@ function matchesRepoScope(entry, targetRepo) {
   });
 }
 
+// true (approved), false (not approved) or null (not a status) for "pending", "status: pending" or "approved: false".
+function markerApproval(body) {
+  const m = /^\s*(?:(status|state|approved)\s*:\s*)?([a-z-]+)\s*$/i.exec(body);
+  if (!m) return null;
+  const word = m[2].toLowerCase();
+  if (m[1]?.toLowerCase() === "approved") return word === "true" ? true : word === "false" ? false : null;
+  return APPROVED_STATUSES.has(word) ? true : DISALLOWED_STATUSES.has(word) ? false : null;
+}
+
+// Status markers count only at the start (after a [rule-id] at most) or as a last (tag): elsewhere they are the rule's words.
 function extractInlineStatus(raw) {
-  let text = raw.trim();
-  let status = null;
-  let approved = null;
+  let text = raw.trim(), id = "", approved = null;
+  const mark = (value) => {
+    if (value !== null && approved !== false) approved = value;
+    return value !== null;
+  };
 
-  // Task-list checkboxes: [ ] is pending, [x] is approved.
-  const checkbox = /^\[([ xX])\]\s+(.*)$/.exec(text);
+  const checkbox = /^\[([ xX])\]\s+/.exec(text);
   if (checkbox) {
-    if (checkbox[1] === " ") return { text, status: "pending", approved: false };
-    approved = true;
-    text = checkbox[2].trim();
+    mark(checkbox[1] !== " ");
+    text = text.slice(checkbox[0].length);
   }
+  for (let m; (m = /^(?:[[(]([^[\]()]+)[\])]\s*(?:[:—-]\s*)?|`[^`]+`\s*[:—-]\s*)/.exec(text));) {
+    if (!mark(markerApproval(m[1] ?? ""))) {
+      if (id || text[0] === "(") break;
+      id = m[0];
+    }
+    text = text.slice(m[0].length);
+  }
+  const key = /^((?:status|state|approved)\s*:\s*[a-z-]+)\b[\s.,;:—-]*/i.exec(text);
+  if (key && mark(markerApproval(key[1]))) text = text.slice(key[0].length);
+  // Only the tail is searched, so a long run of tags stays linear.
+  for (let m; (m = /(?<=\s)[[(]([^[\]()]+)[\])]$/.exec(text.slice(-60))) && mark(markerApproval(m[1]));) text = text.slice(0, -m[0].length).trimEnd();
 
-  // Bracketed/parenthesized status tags anywhere in the item, e.g. [pending], (draft), [approved].
-  // Lookbehind preserves leading whitespace across adjacent tokens like "[R-1] [pending]".
-  text = text.replace(/(?<=^|\s)[[(]([a-zA-Z_-]+)[\])](\s*[:-]?\s*|\s*$)/g, (match, tag, post) => {
-    const low = tag.toLowerCase();
-    if (DISALLOWED_STATUSES.has(low)) { status = low; return post ? " " : ""; }
-    if (APPROVED_STATUSES.has(low)) { status ??= low; return post ? " " : ""; }
-    return match;
-  });
+  return { text: `${id}${text}`.replace(/\s{2,}/g, " ").trim(), approved };
+}
 
-  // Inline "status: X" or "approved: true|false" tokens.
-  text = text.replace(/[[(]?\b(?:status|state)\s*:\s*([a-zA-Z_-]+)\b[\])]?/gi, (match, val) => {
-    const low = val.toLowerCase();
-    if (DISALLOWED_STATUSES.has(low)) { status = low; return ""; }
-    if (APPROVED_STATUSES.has(low)) { status ??= low; return ""; }
-    return match;
-  });
-  text = text.replace(/[[(]?\bapproved\s*:\s*(true|false)\b[\])]?/gi, (_m, val) => {
-    approved = val.toLowerCase() === "true";
-    return "";
-  });
-
-  return { text: text.replace(/\s{2,}/g, " ").trim(), status, approved };
+// The same three answers for a section's or front matter's "Status:", "State:" and "Approved:" lines.
+function metaApproval({ status, state, approved }) {
+  const words = [status, state].filter(Boolean).map((w) => w.toLowerCase());
+  if ((approved !== undefined && !TRUTHY.has(approved.toLowerCase())) || words.some((w) => !APPROVED_STATUSES.has(w))) return false;
+  return approved !== undefined || words.length ? true : null;
 }
 
 function extractInlineScope(raw) {
   let scope = null;
-  const text = raw.replace(/[[(]\s*(?:repos?|scope)\s*:\s*([^)\]]+)[\])]/gi, (_m, val) => {
+  const text = raw.replace(/[[(]\s*(?:repos?|scope)\s*:\s*([^)\]]{1,1000})[\])]/gi, (_m, val) => {
     scope = val.trim();
     return "";
   }).replace(/\s{2,}/g, " ").trim();
@@ -294,10 +299,10 @@ function parseJsonRules(parsed, repo) {
 
   for (const item of items) {
     if (typeof item === "string") {
-      const { text: stripped, status, approved } = extractInlineStatus(item);
-      if (approved === false || (status && !APPROVED_STATUSES.has(status))) continue;
-      if (hasAnyApprovalField && !implicitApproved && !approved && !status) continue;
-      const { text, scope } = extractInlineScope(stripped);
+      const { text: unscoped, scope } = extractInlineScope(item);
+      const { text, approved } = extractInlineStatus(unscoped);
+      if (approved === false) continue;
+      if (hasAnyApprovalField && !implicitApproved && !approved) continue;
       if (scope && !matchesRepoScope({ scope }, repo)) continue;
       if (text) candidates.push({ id: "", title: "", text });
       continue;
@@ -335,28 +340,24 @@ function parseJsonRules(parsed, repo) {
 }
 
 function headingClassification(headingText) {
-  const clean = headingText.replace(/[*_`~]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
-  if (!clean) return "neutral";
-  if (NEGATED_APPROVAL_RE.test(clean) || EXCLUDED_HEADINGS.has(clean)) return "excluded";
-  if (APPROVED_HEADINGS.has(clean)) return "approved";
-  return "neutral";
+  const clean = headingText.replace(/[*_`~]/g, "").replace(/\s+/g, " ").trim().toLowerCase()
+    .replace(/^(?:review )?rules /, "").replace(/(?: review)? rules$/, "");
+  if (DISALLOWED_STATUSES.has(clean) || EXCLUDED_HEADINGS.has(clean)) return "excluded";
+  return APPROVED_STATUSES.has(clean) ? "approved" : "neutral";
 }
 
 function parseBulletItem(rawBullet, sectionApproved, repo) {
-  const { text: afterStatus, status, approved } = extractInlineStatus(rawBullet);
-  if (approved === false) return null;
-  if (status && !APPROVED_STATUSES.has(status)) return null;
-  const explicitlyApproved = Boolean(sectionApproved || approved === true || (status && APPROVED_STATUSES.has(status)));
-
-  const { text: afterScope, scope } = extractInlineScope(afterStatus);
+  const { text: unscoped, scope } = extractInlineScope(rawBullet);
   if (scope && !matchesRepoScope({ scope }, repo)) return null;
+  const { text, approved } = extractInlineStatus(unscoped);
+  if (approved === false) return null;
 
-  let rest = afterScope;
+  let rest = text;
   let id = "";
   let title = "";
 
   const bracketId = /^\[([A-Za-z0-9][A-Za-z0-9._-]{0,60})\]\s*(.*)$/.exec(rest);
-  if (bracketId && !APPROVED_STATUSES.has(bracketId[1].toLowerCase()) && !DISALLOWED_STATUSES.has(bracketId[1].toLowerCase())) {
+  if (bracketId) {
     id = bracketId[1];
     rest = bracketId[2].trim();
   } else {
@@ -380,7 +381,7 @@ function parseBulletItem(rawBullet, sectionApproved, repo) {
   }
 
   if (!rest && !title) return null;
-  return { id, title, text: rest || title, explicitlyApproved };
+  return { id, title, text: rest || title, explicitlyApproved: sectionApproved || approved === true };
 }
 
 function parseMarkdownHeading(line) {
@@ -398,18 +399,49 @@ function parseMarkdownHeading(line) {
   return heading ? { level: m[1].length, heading } : null;
 }
 
+// A section's metadata lines ("Status:", "Scope:"...), prose and bullets, with fenced code left out.
+function parseSectionBody(lines) {
+  const meta = {}, prose = [], bullets = [];
+  let inBullet = false, fenceChar = "";
+  for (const line of lines) {
+    if (line.length > MAX_LINE_LENGTH) continue;
+    const fence = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      if (!fenceChar) fenceChar = fence[1][0];
+      else if (fence[1][0] === fenceChar) fenceChar = "";
+      continue;
+    }
+    if (fenceChar) continue;
+    const trimmed = line.trim();
+    if (!trimmed) { inBullet = false; continue; }
+
+    const bullet = /^\s*(?:[-*+]|\d+\.)\s+(.+)$/.exec(line);
+    // Indented lines and sub-bullets join their bullet, so they share its status.
+    if (inBullet && /^(?: {2,}|\t)/.test(line)) {
+      bullets[bullets.length - 1] += ` ${bullet ? bullet[1].trim() : trimmed}`;
+      continue;
+    }
+    inBullet = Boolean(bullet);
+    if (bullet) { bullets.push(bullet[1].trim()); continue; }
+
+    // Also under the prose: a "Status: pending" there must not let the rule through.
+    const field = bullets.length ? null : /^\*{0,2}(id|status|state|approved|scope|repos?|rule|description)\*{0,2}\s*:\s*(.+)$/i.exec(trimmed);
+    if (field) meta[field[1].toLowerCase()] = field[2].replace(/^\*{1,2}|\*{1,2}$/g, "").trim();
+    else prose.push(trimmed);
+  }
+  return { meta, prose, bullets };
+}
+
 function parseMarkdownRules(raw, repo) {
   let body = raw.replace(/^\uFEFF/, "");
   const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(body);
   if (fm) {
-    const fmLines = fm[1].split(/\r?\n/);
-    for (const line of fmLines) {
+    const meta = {};
+    for (const line of fm[1].split(/\r?\n/)) {
       const m = /^\s*(status|state|approved)\s*:\s*(.+?)\s*$/i.exec(line);
-      if (!m) continue;
-      const key = m[1].toLowerCase(), val = m[2].replace(/^['"]|['"]$/g, "").trim().toLowerCase();
-      if (key === "approved" && !["true", "yes", "1"].includes(val)) return [];
-      if ((key === "status" || key === "state") && val && !APPROVED_STATUSES.has(val)) return [];
+      if (m) meta[m[1].toLowerCase()] = m[2].replace(/^['"]|['"]$/g, "").trim();
     }
+    if (metaApproval(meta) === false) return [];
     body = body.slice(fm[0].length);
   }
 
@@ -439,118 +471,27 @@ function parseMarkdownRules(raw, repo) {
   }
   sections.push(current);
 
-  const hasSubheadings = sections.some((s) => s.level >= 2);
   let excludedLevel = Infinity;
   let approvedLevel = Infinity;
   const candidates = [];
 
   for (const sec of sections) {
-    let sectionHeadingText = sec.heading;
-    let headingStatus = null;
-    let headingApproved = null;
-    if (sec.level > 0) {
-      if (sec.level <= excludedLevel) excludedLevel = Infinity;
-      if (sec.level <= approvedLevel) approvedLevel = Infinity;
+    if (sec.level <= excludedLevel) excludedLevel = Infinity;
+    if (sec.level <= approvedLevel) approvedLevel = Infinity;
+    if (sec.level > excludedLevel) continue;
 
-      const parsedStatus = extractInlineStatus(sec.heading);
-      headingStatus = parsedStatus.status;
-      headingApproved = parsedStatus.approved;
-      const { text: scopedHeading, scope: hScope } = extractInlineScope(parsedStatus.text);
-      sectionHeadingText = scopedHeading;
-
-      const cls = headingClassification(scopedHeading);
-      if (cls === "excluded" || headingApproved === false || (headingStatus && !APPROVED_STATUSES.has(headingStatus))) {
-        excludedLevel = Math.min(excludedLevel, sec.level);
-        continue;
-      }
-      if (hScope && !matchesRepoScope({ scope: hScope }, repo)) {
-        excludedLevel = Math.min(excludedLevel, sec.level);
-        continue;
-      }
-      if (cls === "approved" || headingApproved === true || (headingStatus && APPROVED_STATUSES.has(headingStatus))) {
-        approvedLevel = Math.min(approvedLevel, sec.level);
-      }
-    }
-    if (sec.level > excludedLevel || (sec.level === 0 && excludedLevel < Infinity)) continue;
-    const sectionApproved = sec.level >= approvedLevel && approvedLevel < Infinity;
-
-    // Check for structured heading-per-rule metadata lines (Status:, Scope:, Repo:, Rule:, ID:).
-    const meta = {};
-    const proseLines = [];
-    const bullets = [];
-    let activeBullet = null;
-    let sawMeta = false;
-    let secInFence = false;
-    let secFenceChar = "";
-
-    for (const rawLine of sec.lines) {
-      if (rawLine.length > MAX_LINE_LENGTH) continue;
-      const fmLine = /^\s*(`{3,}|~{3,})/.exec(rawLine);
-      if (fmLine) {
-        if (!secInFence) { secInFence = true; secFenceChar = fmLine[1][0]; }
-        else if (fmLine[1][0] === secFenceChar) { secInFence = false; secFenceChar = ""; }
-        continue;
-      }
-      if (secInFence) continue;
-      const trimmed = rawLine.trim();
-      if (!trimmed) { activeBullet = null; continue; }
-
-      const metaMatch = bullets.length === 0
-        ? /^(?:[-*+]\s+)?\*{0,2}(id|status|state|approved|scope|repos?|rule|description)\*{0,2}\s*:\s*(.+)$/i.exec(trimmed)
-        : null;
-      if (metaMatch && sec.level >= 2) {
-        sawMeta = true;
-        activeBullet = null;
-        meta[metaMatch[1].toLowerCase()] = metaMatch[2].replace(/^\*{1,2}|\*{1,2}$/g, "").trim();
-        continue;
-      }
-
-      // Indented sub-bullets belong to their parent bullet so child items inherit parent status filtering.
-      const subBullet = activeBullet !== null ? /^(?: {2,}|\t)(?:[-*+]|\d+\.)\s+(.+)$/.exec(rawLine) : null;
-      if (subBullet) {
-        bullets[bullets.length - 1] = `${bullets[bullets.length - 1]} ${subBullet[1].trim()}`;
-        continue;
-      }
-
-      const bulletMatch = /^\s*(?:[-*+]|\d+\.)\s+(.+)$/.exec(rawLine);
-      if (bulletMatch) {
-        activeBullet = bulletMatch[1].trim();
-        bullets.push(activeBullet);
-        continue;
-      }
-
-      if (activeBullet !== null && /^\s{2,}\S/.test(rawLine)) {
-        bullets[bullets.length - 1] = `${bullets[bullets.length - 1]} ${trimmed}`;
-        continue;
-      }
-      activeBullet = null;
-      proseLines.push(trimmed);
-    }
-
-    if (sawMeta && sec.level >= 2 && bullets.length === 0) {
-      if (meta.approved && !["true", "yes", "1"].includes(meta.approved.toLowerCase())) continue;
-      const statusVal = (meta.status ?? meta.state ?? "").toLowerCase();
-      if (statusVal && !APPROVED_STATUSES.has(statusVal)) continue;
-      const scopeObj = {
-        ...(meta.repo ? { repo: meta.repo } : {}),
-        ...(meta.repos ? { repos: meta.repos } : {}),
-        ...(meta.scope ? { scope: meta.scope } : {}),
-      };
-      if (!matchesRepoScope(scopeObj, repo)) continue;
-
-      const explicitlyApproved = Boolean(sectionApproved || ["true", "yes", "1"].includes(meta.approved?.toLowerCase() ?? "") || APPROVED_STATUSES.has(statusVal) || headingApproved === true || (headingStatus && APPROVED_STATUSES.has(headingStatus)));
-
-      let id = meta.id ?? "";
-      let title = sectionHeadingText;
-      const prefixId = /^([A-Za-z0-9][A-Za-z0-9._-]{0,40})\s*[:—-]\s+(.+)$/.exec(sectionHeadingText);
-      if (prefixId && !id) {
-        id = prefixId[1];
-        title = prefixId[2].trim();
-      }
-      const text = [meta.rule, meta.description, ...proseLines].filter(Boolean).join(" ").trim() || title;
-      if (text) candidates.push({ id, title, text, explicitlyApproved });
+    const { meta, prose, bullets } = parseSectionBody(sec.lines);
+    const { text: unscoped, scope } = extractInlineScope(sec.heading);
+    const { text: heading, approved: headingApproved } = extractInlineStatus(unscoped);
+    const cls = headingClassification(heading);
+    const metaApproved = metaApproval(meta);
+    if (cls === "excluded" || headingApproved === false || metaApproved === false
+      || !matchesRepoScope({ scope }, repo) || !matchesRepoScope({ repo: meta.repo, repos: meta.repos, scope: meta.scope }, repo)) {
+      excludedLevel = sec.level;
       continue;
     }
+    if (cls === "approved" || headingApproved) approvedLevel = Math.min(approvedLevel, sec.level);
+    const sectionApproved = sec.level >= approvedLevel || metaApproved === true;
 
     if (bullets.length) {
       for (const b of bullets) {
@@ -560,15 +501,16 @@ function parseMarkdownRules(raw, repo) {
       continue;
     }
 
-    // Plain prose under a concrete rule heading (level >= 2 and not a generic container heading).
-    const plainHeading = sectionHeadingText.replace(/[*_`~]/g, "").trim().toLowerCase();
-    if (sec.level >= 2 && proseLines.length && !GENERIC_HEADINGS.has(plainHeading) && !(sec.level === 1 && hasSubheadings)) {
-      const prose = proseLines.join(" ");
-      const { text: cleanProse, status: pStatus, approved: pApproved } = extractInlineStatus(prose);
-      if (pApproved === false || (pStatus && !APPROVED_STATUSES.has(pStatus))) continue;
-      const explicitlyApproved = Boolean(sectionApproved || headingApproved === true || pApproved === true || (headingStatus && APPROVED_STATUSES.has(headingStatus)) || (pStatus && APPROVED_STATUSES.has(pStatus)));
-      candidates.push({ id: "", title: sectionHeadingText, text: cleanProse || sectionHeadingText, explicitlyApproved });
-    }
+    // One rule per heading: its metadata and prose, unless the heading is only a container.
+    const hasMeta = Object.keys(meta).length > 0;
+    const container = GENERIC_HEADINGS.has(heading.replace(/[*_`~]/g, "").trim().toLowerCase());
+    if (sec.level < 2 || !(hasMeta || (prose.length && !container))) continue;
+    const { text: cleanProse, approved: proseApproved } = extractInlineStatus(prose.join(" "));
+    if (proseApproved === false) continue;
+    const prefixId = hasMeta && !meta.id ? /^([A-Za-z0-9][A-Za-z0-9._-]{0,40})\s*[:—-]\s+(.+)$/.exec(heading) : null;
+    const title = prefixId ? prefixId[2].trim() : heading;
+    const text = [meta.rule, meta.description, cleanProse].filter(Boolean).join(" ") || title;
+    if (text) candidates.push({ id: meta.id ?? prefixId?.[1] ?? "", title, text, explicitlyApproved: sectionApproved || proseApproved === true });
   }
 
   // If the file uses explicit approval markers on any entry, fail closed and keep only explicitly approved entries.

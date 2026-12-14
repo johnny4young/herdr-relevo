@@ -78,11 +78,8 @@ export function draftReview(tasks, inline = true) {
   const findings = mergedFindings(tasks);
   const lines = inline ? findings.filter((f) => place(f.where)) : [];
   const summaries = tasks.map((t) => reportOf(t) && `**${who(t)}**: ${reportOf(t).summary ?? reportOf(t).status ?? "no summary"}`).filter(Boolean);
-  const rules = appliedReviewRules(tasks);
-  const safeRule = (r) => `\`${String(r).replace(/`/g, "'")}\``;
-  const rulesLine = rules.length ? `Repository rules applied (${rules.length}): ${rules.slice(0, 8).map(safeRule).join(", ")}${rules.length > 8 ? ` (+${rules.length - 8} more)` : ""}` : "";
   const rest = findings.filter((f) => !lines.includes(f));
-  const body = [`Deep review · ${tasks.map(who).join(" + ")}`, summaries.join("\n"), rulesLine,
+  const body = [`Deep review · ${tasks.map(who).join(" + ")}`, summaries.join("\n"),
     rest.length ? `Findings\n${rest.map(findingLine).join("\n")}` : findings.length ? "" : "No findings."].filter(Boolean).join("\n\n");
   const comments = lines.map((f) => {
     const [, path, line] = place(f.where);
@@ -139,7 +136,8 @@ export const unchecked = (tasks) => [...new Set(tasks.flatMap((t) => {
   return [...(r?.notRun ?? []).map((x) => `Not run: ${x}`), ...(r?.notProven ?? []).map((x) => `Not proven: ${x}`)];
 }))];
 
-// Approved repository review rules applied across a deep review's tasks, once each.
+// Approved repository review rules applied across a deep review's tasks, once each. For Relevo's views only: a private
+// source's rules must not reach the PR.
 export const appliedReviewRules = (tasks) => [...new Set((tasks ?? []).flatMap((t) => reviewRulesSummary(t.reviewRules)))];
 
 const OUTCOMES = ["Needs your call", "Fixed", "Changed", "False positive", "Won't fix", "Not touched"];
