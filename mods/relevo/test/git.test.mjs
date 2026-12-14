@@ -3,7 +3,7 @@ import "./fake/git-env.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GIT_READ } from "../lib/git.js";
@@ -37,6 +37,22 @@ test("GIT_READ: status, diff and ls-files write nothing under .git, even with a 
     git(...GIT_READ, "ls-files", "--others", "--exclude-standard");
     git(...GIT_READ, "status", "--porcelain");
     assert.deepEqual(snapshot(join(repo, ".git")), before);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test("GIT_READ runs no hook from the worktree, even when the index changes", () => {
+  const repo = mkdtempSync(join(tmpdir(), "relevo-git-")), git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+  try {
+    git("init", "-q");
+    git("config", "core.hooksPath", ".husky");
+    mkdirSync(join(repo, ".husky"));
+    writeFileSync(join(repo, ".husky", "post-index-change"), "#!/bin/sh\n: > ran\n", { mode: 0o755 });
+    git(...GIT_READ, "add", "-A");
+    assert.equal(existsSync(join(repo, "ran")), false);
+    git("rm", "-rq", "--cached", ".");
+    assert.equal(existsSync(join(repo, "ran")), true, "the hook works");
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
