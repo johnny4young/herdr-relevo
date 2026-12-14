@@ -5,48 +5,59 @@ export const REBOOT_DROP = "relevo.reboot.dropped";
 
 const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/;
 
-const CLAUDE_VALUE = new Set([
-  "--add-dir", "--mcp-config", "--append-system-prompt", "--system-prompt", "--allowedTools", "--allowed-tools",
-  "--disallowedTools", "--disallowed-tools", "--agent", "--agents", "--plugin-dir", "--fallback-model",
-  "--output-format", "--input-format", "--name", "--setting-sources", "--betas", "--debug-file",
-  "--model", "--effort", "--settings", "--permission-mode", "--tools", "--max-turns", "--max-budget-usd",
-  "--permission-prompt-tool", "--resume-session-at",
+const CLAUDE_BOOL = new Set([
+  "--allow-account-switch", "--allow-dangerously-skip-permissions", "--ax-screen-reader",
+  "--background", "--bare", "--bg", "--brief", "--chrome", "--dangerously-skip-permissions",
+  "--desktop", "--disable-slash-commands", "--exclude-dynamic-system-prompt-sections",
+  "--forward-subagent-text", "-h", "--help", "--ide", "--include-hook-events",
+  "--include-partial-messages", "--no-chrome", "--no-session-persistence",
+  "-p", "--print", "--restricted", "--safe-mode", "--strict-mcp-config",
+  "--tmux", "--verbose", "-v", "--version",
 ]);
-const CODEX_VALUE = new Set([
-  "-c", "--config", "-m", "--model", "-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval",
-  "-C", "--cd", "--add-dir", "-i", "--image", "--enable", "--disable", "--local-provider",
+const CLAUDE_VARIADIC = new Set([
+  "--add-dir", "--allowedTools", "--allowed-tools", "--betas",
+  "--disallowedTools", "--disallowed-tools", "--file", "--mcp-config", "--tools",
 ]);
-const AGY_VALUE = new Set(["--model", "--effort", "--mode", "--add-dir", "--output-format", "--print-timeout"]);
+const CODEX_BOOL = new Set([
+  "--approve-for-me", "--cloud", "--dangerously-bypass-approvals-and-sandbox",
+  "--dangerously-bypass-hook-trust", "--full-auto", "-h", "--help",
+  "--no-alt-screen", "--no-daemon", "--oss", "--search", "--strict-config",
+  "-V", "--version", "--worktree", "--yolo",
+]);
+const AGY_BOOL = new Set([
+  "-h", "--help", "-v", "--version", "--verbose", "--yolo",
+]);
+
+const BOOL_FLAGS = { claude: CLAUDE_BOOL, codex: CODEX_BOOL, agy: AGY_BOOL };
+const VARIADIC_FLAGS = { claude: CLAUDE_VARIADIC, codex: new Set(), agy: new Set() };
+const isFlag = (word) => word.length > 1 && word.startsWith("-");
 
 export const baseBin = (word) => {
   const b = String(word ?? "").split("/").pop();
   return b === "claude" || b === "codex" || b === "agy" ? b : null;
 };
 
-// Strips resume flags and initial positional prompt from an agent's argv while keeping value-bearing flags intact.
+// Strips resume flags and initial positional prompt while preserving value-bearing, variadic, and unlisted flags.
 export function stripResumeFlags(argv) {
   const list = Array.isArray(argv) ? argv.map(String) : [];
   const at = list.findIndex((a, i) => (i === 0 || !a.startsWith("-")) && baseBin(a));
   if (at < 0) return { kind: null, argv: [] };
   const kind = baseBin(list[at]);
   const rest = list.slice(at + 1);
+  const bools = BOOL_FLAGS[kind];
+  const variadic = VARIADIC_FLAGS[kind];
   const out = [kind];
   let i = 0;
   while (i < rest.length) {
     const a = rest[i];
     if (a === "--") break;
     if (kind === "claude") {
-      if (a === "--resume" || a === "-r" || a === "--session-id") {
+      if (a === "--resume" || a === "-r" || a === "--session-id" || a === "--resume-session-at") {
         i += i + 1 < rest.length && !rest[i + 1].startsWith("-") ? 2 : 1;
         continue;
       }
-      if (/^--(resume|session-id)=/.test(a) || a === "--continue" || a === "-c" || a === "--fork-session") {
+      if (/^(--(resume|session-id|resume-session-at)|-r)=/.test(a) || a === "--continue" || a === "-c" || a === "--fork-session") {
         i += 1;
-        continue;
-      }
-      if (CLAUDE_VALUE.has(a) && i + 1 < rest.length) {
-        out.push(a, rest[i + 1]);
-        i += 2;
         continue;
       }
     } else if (kind === "codex") {
@@ -54,17 +65,12 @@ export function stripResumeFlags(argv) {
         i += i + 1 < rest.length && !rest[i + 1].startsWith("-") ? 2 : 1;
         continue;
       }
-      if (a === "--last") {
+      if (a === "--last" || a === "--all" || a === "--include-non-interactive") {
         i += 1;
         continue;
       }
-      if (CODEX_VALUE.has(a) && i + 1 < rest.length) {
-        out.push(a, rest[i + 1]);
-        i += 2;
-        continue;
-      }
     } else if (kind === "agy") {
-      if (a === "-i" || a === "-p") {
+      if (a === "-i" || a === "-p" || a === "--prompt") {
         i += i + 1 < rest.length ? 2 : 1;
         continue;
       }
@@ -72,17 +78,36 @@ export function stripResumeFlags(argv) {
         i += i + 1 < rest.length && !rest[i + 1].startsWith("-") ? 2 : 1;
         continue;
       }
-      if (/^--resume=/.test(a)) {
+      if (/^--(resume|prompt)=/.test(a)) {
         i += 1;
         continue;
       }
-      if (AGY_VALUE.has(a) && i + 1 < rest.length) {
-        out.push(a, rest[i + 1]);
-        i += 2;
-        continue;
-      }
     }
-    if (a.startsWith("-")) out.push(a);
+    if (!isFlag(a)) {
+      i += 1;
+      continue;
+    }
+    if (a.includes("=") || bools.has(a)) {
+      out.push(a);
+      i += 1;
+      continue;
+    }
+    if (variadic.has(a)) {
+      out.push(a);
+      i += 1;
+      while (i < rest.length && !rest[i].startsWith("-")) {
+        out.push(rest[i]);
+        i += 1;
+      }
+      continue;
+    }
+    // Any remaining flag (known single-value or unlisted) keeps its following non-flag value.
+    if (i + 1 < rest.length && !rest[i + 1].startsWith("-")) {
+      out.push(a, rest[i + 1]);
+      i += 2;
+      continue;
+    }
+    out.push(a);
     i += 1;
   }
   return { kind, argv: out };
@@ -97,6 +122,27 @@ export function buildResumeArgv(kind, baseArgv, sessionId, message = null) {
   if (kind === "codex") return [baseArgv[0], "resume", ...baseArgv.slice(1), sessionId, ...tail];
   if (kind === "agy") return [...baseArgv, "--resume", sessionId, ...tail];
   throw Error(`Unsupported provider kind: ${kind}`);
+}
+
+function formatShellArg(arg) {
+  const s = String(arg);
+  if (s === "") return '""';
+  if (!/[\s"'\\$`!;|&<>()[\]{}*?#~]/.test(s)) return s;
+  if (!/["\\$`]/.test(s)) return `"${s}"`;
+  if (!s.includes("'")) return `'${s}'`;
+  return JSON.stringify(s);
+}
+
+// Formats the shell-readable resume command shown on the reboot card.
+export function formatResumeCommand(entry, { bare = false } = {}) {
+  const parsed = stripResumeFlags(entry?.argv);
+  if (!parsed.kind || parsed.kind !== entry?.kind) return "";
+  try {
+    const base = bare ? [parsed.kind] : parsed.argv;
+    return buildResumeArgv(parsed.kind, base, entry.session).map(formatShellArg).join(" ");
+  } catch {
+    return "";
+  }
 }
 
 // Parses macOS `sysctl -n kern.boottime` or Linux `/proc/sys/kernel/random/boot_id`.

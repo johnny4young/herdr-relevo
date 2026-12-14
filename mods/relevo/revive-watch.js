@@ -100,7 +100,7 @@ export class ReviveWatch {
 }
 
 // Re-validates the untrusted label record and opens a native Herdr tab via login-shell positional argv.
-export async function restartDroppedAgent(entry) {
+export async function restartDroppedAgent(entry, { bare = false } = {}) {
   const parsed = stripResumeFlags(entry?.argv);
   if (!parsed.kind || parsed.kind !== entry?.kind || baseBin(parsed.argv[0]) !== entry.kind) {
     throw Error("Refusing to restart unrecognized agent command");
@@ -109,7 +109,8 @@ export async function restartDroppedAgent(entry) {
   if (!folder) throw Error("Agent folder is missing");
   // Claim before any await so a concurrent tick cannot resurrect or relaunch this entry.
   if (entry.address) handled.add(entry.address);
-  const resumeCmd = buildResumeArgv(parsed.kind, [parsed.kind, ...parsed.argv.slice(1)], entry.session);
+  const baseArgv = bare ? [parsed.kind] : [parsed.kind, ...parsed.argv.slice(1)];
+  const resumeCmd = buildResumeArgv(parsed.kind, baseArgv, entry.session);
   const name = folder.replace(/\/+$/, "").split("/").pop() || parsed.kind;
   openInFolder({
     name,

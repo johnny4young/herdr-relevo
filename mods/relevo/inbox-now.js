@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, machines, notify, panes, run, shared, setShared, terminals, theme } from "herdr";
+import { agents, machines, notify, panes, run, settings, shared, setShared, terminals, theme } from "herdr";
 import { openReview } from "./review.js";
 import { REVIEW_VIEW } from "./toolbar.js";
 import { openDesktop } from "./desktop.js";
@@ -11,7 +11,7 @@ import { ago } from "./lib/time.js";
 import { openGoal } from "./goals-editor.js";
 import { ciOf, recent, seconds } from "./lib/github.js";
 import { prTurn } from "./lib/lanes.js";
-import { REBOOT_DROP } from "./lib/revive.js";
+import { REBOOT_DROP, formatResumeCommand, stripResumeFlags } from "./lib/revive.js";
 import { dismissDroppedAgents, restartDroppedAgent } from "./revive-watch.js";
 import { button, foldRow, icon, joined, keycap, keysOf, LANE, laneGlyph, legend, legHeader, openUrl, saveFolds, TURN_LABEL } from "./ui.js";
 
@@ -96,14 +96,14 @@ export class NowViews {
     const prTurnOf = (pr, requested) => prTurn(pr, { requested, seen: this.seen(pr), busy: Boolean(this.launchedMap()[pr.url]) && this.prBusy(pr), ready: ready.has(pr.url), systemic: systemicOf(pr, requested) });
     const dropped = shared(REBOOT_DROP) ?? [];
     if (dropped.length) {
-      const restartAll = (cx) => {
+      const runRestart = (bare) => (cx) => {
         if (this.revivingReboot) return;
         this.revivingReboot = true;
         cx.notify();
         cx.spawn(async (c) => {
           try {
             for (const entry of [...dropped]) {
-              try { await restartDroppedAgent(entry); }
+              try { await restartDroppedAgent(entry, { bare }); }
               catch (err) { notify({ title: `Could not restart ${entry.kind}`, body: String(err?.message ?? err), level: "error" }); }
             }
           } finally {
@@ -112,20 +112,33 @@ export class NowViews {
           }
         });
       };
+      const restartAll = runRestart(false);
+      const restartBare = runRestart(true);
       const dismissAll = (cx) => {
         cx.spawn(async (c) => { await dismissDroppedAgents(dropped); c.notify(); });
       };
       const main = { id: "reboot-restart-all", label: this.revivingReboot ? "Restarting…" : "Restart all", kind: "solid", disabled: Boolean(this.revivingReboot), run: restartAll };
+      const hasOptions = dropped.some((d) => stripResumeFlags(d.argv).argv.length > 1);
+      const withoutOptions = hasOptions
+        ? { id: "reboot-restart-bare", label: "Resume without options", kind: "outline", tip: "Resume with session ID only", disabled: Boolean(this.revivingReboot), run: restartBare }
+        : null;
       const dismiss = { id: "reboot-dismiss-all", label: "Dismiss", kind: "ghost", disabled: Boolean(this.revivingReboot), run: dismissAll };
+      const actions = [main, withoutOptions, dismiss].filter(Boolean);
       const count = dropped.length;
       const where = dropped.map((d) => `${d.kind} (${(d.cwd || "").split("/").pop() || d.address})`).slice(0, 3).join(", ");
+      const mono = settings().font_family ?? "JetBrains Mono";
+      const cmds = dropped.slice(0, 3).map((d) => formatResumeCommand(d)).filter(Boolean);
+      const lines = [
+        ...cmds.map((cmd, idx) => div().id(`reboot-cmd-${idx}`).min_w(0).truncate().font_family(mono).text_size(11).text_color(t.muted).tooltip(cmd).child(cmd)),
+        dropped.length > 3 ? div().id("reboot-cmd-more").text_size(11).text_color(t.muted).child(`+${dropped.length - 3} more`) : null,
+      ].filter(Boolean);
       add({
         id: "reboot-dropped", turn: "me", text: `reboot stopped ${where}`,
         draw: () => this.item(t, "reboot-dropped", {
           turn: "me", kind: "agent", title: `${count} ${count === 1 ? "agent" : "agents"} stopped by reboot`,
-          reason: where, main, actions: [main, dismiss],
+          reason: where, open: Boolean(lines.length), lines, main, actions,
         }),
-        go: restartAll, keys: () => keysOf({ main, actions: [main, dismiss] }),
+        go: restartAll, keys: () => keysOf({ main, actions }),
       });
     }
     for (const ask of this.secretAsks?.() ?? []) {

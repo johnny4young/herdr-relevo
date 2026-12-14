@@ -9,6 +9,7 @@ import {
   buildResumeArgv,
   classifyBootDrop,
   classifyStopCause,
+  formatResumeCommand,
   parseBootId,
   stripResumeFlags,
 } from "../lib/revive.js";
@@ -37,6 +38,99 @@ test("stripResumeFlags and buildResumeArgv handle Claude, Codex, and Agy cleanly
   assert.deepEqual(buildResumeArgv("agy", agy.argv, "sess-99"), ["agy", "--model", "gemini-4-carbon-high", "--resume", "sess-99"]);
 
   assert.throws(() => buildResumeArgv("claude", ["claude"], "bad id/with spaces"), /Invalid session id/);
+});
+
+test("stripResumeFlags preserves unlisted, variadic, and repeated flags while dropping prompts", () => {
+  const cases = [
+    [
+      ["claude", "-n", "auth refactor", "--add-dir", "../api", "../web"],
+      ["claude", "-n", "auth refactor", "--add-dir", "../api", "../web"],
+      ["claude", "-n", "auth refactor", "--add-dir", "../api", "../web", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--channels", "plugin:mensajes", "fix it"],
+      ["claude", "--channels", "plugin:mensajes"],
+      ["claude", "--channels", "plugin:mensajes", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--append-system-prompt-file", "p.md", "go"],
+      ["claude", "--append-system-prompt-file", "p.md"],
+      ["claude", "--append-system-prompt-file", "p.md", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--unknown-opt", "val", "fix it"],
+      ["claude", "--unknown-opt", "val"],
+      ["claude", "--unknown-opt", "val", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--unknown-opt", "val"],
+      ["claude", "--unknown-opt", "val"],
+      ["claude", "--unknown-opt", "val", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--verbose", "fix it"],
+      ["claude", "--verbose"],
+      ["claude", "--verbose", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--dangerously-skip-permissions", "--bare", "fix it"],
+      ["claude", "--dangerously-skip-permissions", "--bare"],
+      ["claude", "--dangerously-skip-permissions", "--bare", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--channels=plugin:mensajes", "fix it"],
+      ["claude", "--channels=plugin:mensajes"],
+      ["claude", "--channels=plugin:mensajes", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--", "fix it"],
+      ["claude"],
+      ["claude", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--allowed-tools", "Bash", "Read", "Edit", "--model", "opus", "fix it"],
+      ["claude", "--allowed-tools", "Bash", "Read", "Edit", "--model", "opus"],
+      ["claude", "--allowed-tools", "Bash", "Read", "Edit", "--model", "opus", "--resume", "S1"],
+    ],
+    [
+      ["claude", "-r", "old-1", "--resume=old-2", "--session-id", "u1", "--session-id=u2", "--resume-session-at", "m1", "--fork-session", "-c", "--continue", "-n", "keep me"],
+      ["claude", "-n", "keep me"],
+      ["claude", "-n", "keep me", "--resume", "S1"],
+    ],
+    [
+      ["codex", "-c", "model_reasoning_effort=high", "-c", "sandbox_mode=workspace-write", "do task"],
+      ["codex", "-c", "model_reasoning_effort=high", "-c", "sandbox_mode=workspace-write"],
+      ["codex", "resume", "-c", "model_reasoning_effort=high", "-c", "sandbox_mode=workspace-write", "S1"],
+    ],
+    [
+      ["codex", "--oss", "do task"],
+      ["codex", "--oss"],
+      ["codex", "resume", "--oss", "S1"],
+    ],
+  ];
+
+  for (const [input, expectedBase, expectedResume] of cases) {
+    const first = stripResumeFlags(input);
+    assert.deepEqual(first.argv, expectedBase, `failed on ${JSON.stringify(input)}`);
+    // Idempotent when re-validated at restart time.
+    assert.deepEqual(stripResumeFlags(first.argv).argv, expectedBase, `not idempotent on ${JSON.stringify(input)}`);
+    assert.deepEqual(buildResumeArgv(first.kind, first.argv, "S1"), expectedResume);
+  }
+});
+
+test("formatResumeCommand formats full and bare commands for display", () => {
+  const entry = {
+    kind: "claude",
+    session: "S1",
+    argv: ["claude", "-n", "auth refactor", "--add-dir", "../api", "../web"],
+  };
+  assert.equal(formatResumeCommand(entry), 'claude -n "auth refactor" --add-dir ../api ../web --resume S1');
+  assert.equal(formatResumeCommand(entry, { bare: true }), "claude --resume S1");
+  assert.equal(formatResumeCommand({ kind: "claude", session: "bad id", argv: ["claude"] }), "");
+  assert.equal(
+    formatResumeCommand({ kind: "codex", session: "S2", argv: ["codex", "-c", 'service_tier="fast"'] }),
+    `codex resume -c 'service_tier="fast"' S2`,
+  );
 });
 
 test("parseBootId and classifyBootDrop separate reboot drops from same-boot exits", () => {
@@ -110,5 +204,30 @@ test("ReviveWatch records running sessions, marks same-boot exits stopped, and s
   await dismissDroppedAgents(fake.stored[REBOOT_DROP]);
   assert.deepEqual(fake.stored[REBOOT_DROP], []);
   await watch.tick();
+  assert.deepEqual(fake.stored[REBOOT_DROP], []);
+});
+
+test("restartDroppedAgent supports preserving unlisted flags and bare resume without options", async () => {
+  const entry = {
+    address: "t-opts",
+    kind: "claude",
+    session: "sess-opts",
+    argv: ["claude", "-n", "auth refactor", "--add-dir", "../api", "../web"],
+    cwd: "/code/api",
+    boot: "1000.1",
+  };
+  fake.stored[REBOOT_DROP] = [entry];
+  await restartDroppedAgent(entry);
+  const fullCall = fake.runs.find(([cmd, args]) => (cmd === "space.new" || cmd === "tab.new") && args.folder === "/code/api");
+  assert.ok(fullCall);
+  assert.deepEqual(fullCall[1].argv.slice(fullCall[1].argv.indexOf("claude")), ["claude", "-n", "auth refactor", "--add-dir", "../api", "../web", "--resume", "sess-opts"]);
+
+  resetFake();
+  resetReviveHandled();
+  fake.stored[REBOOT_DROP] = [entry];
+  await restartDroppedAgent(entry, { bare: true });
+  const bareCall = fake.runs.find(([cmd, args]) => (cmd === "space.new" || cmd === "tab.new") && args.folder === "/code/api");
+  assert.ok(bareCall);
+  assert.deepEqual(bareCall[1].argv.slice(bareCall[1].argv.indexOf("claude")), ["claude", "--resume", "sess-opts"]);
   assert.deepEqual(fake.stored[REBOOT_DROP], []);
 });
