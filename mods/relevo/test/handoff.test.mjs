@@ -450,6 +450,19 @@ test("a spawned agent that appears working and then flips to blocked emits a war
   assert.equal(notice.action, undefined);
 });
 
+test("a dialog that appears seconds after the agent is listed idle still counts as blocked", async () => {
+  const { cx } = go({}, { arrives: false });
+  cx.sleep = async () => {
+    cx.sleeps++;
+    if (cx.sleeps === 1) fake.agents.push(agent("t2", { tab_name: TAB, status: "idle" }));
+    else if (cx.sleeps === 5) fake.agents.find((a) => a.address === "t2").status = "blocked";
+  };
+  await flush();
+  const notice = fake.notices.at(-1);
+  assert.match(notice.title, /is waiting for a response in/);
+  assert.equal(notice.action, undefined);
+});
+
 test("a spawned agent that stays blocked emits a warning instead of Continued on", async () => {
   const cx = fakeCx(), part = new Handoff();
   cx.sleeps = 0;
