@@ -40,8 +40,12 @@ const CHECK_GRACE_MS = 500;
 // points to, read from files: git starts nothing inside it.
 // `tree`: the snapshot accepting would commit. Without one, the checkout as git reads it through its own index.
 const MAX_DIFF = 24000, MAX_NEW_FILE = 6000, MAX_LISTED = 200, MAX_NAMES = 8 * 1024 * 1024;
-// The prompt travels as one command argument, at most 128 KiB on Linux, so even the list of files has a limit.
-const MAX_LIST = 60000;
+// Bytes, not characters: the prompt travels as one argument of `hc send`, at most 128 KiB on Linux, and the rest of it
+// (expected outcome, check output, feedback, preferences) can take some 50 KB.
+const MAX_SECTION = 76000, SECTION_NOTES = 2500;
+// A file name can hold a newline and pass for a line of the list, so such a name is quoted and escaped.
+const shown = (name) => (/^\(|[\p{Cc}"\\\u2028\u2029]| -> /u.test(name)
+  ? JSON.stringify(name).replace(/[\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`) : name);
 export async function changeOf(root, base, env, tree = null, runImpl = run) {
   const git = (args, limit = MAX_DIFF * 2) => runImpl(['git', '-C', root, '--no-optional-locks', ...QUIET, ...args], { timeout: 30000, limit, env: env ? { ...process.env, ...env } : undefined });
   if (tree) {
@@ -66,26 +70,28 @@ async function cutDiff(read, start) {
     const status = names[i][0], paths = names.slice(i + 1, i += 'RC'.includes(status) ? 3 : 2);
     if (paths.length) (status === 'A' ? added : edits).push({ status, paths });
   }
-  const parts = [], list = [], files = [...edits, ...added.slice(0, MAX_LISTED)];
-  let room = MAX_DIFF, size = 0, unread = 0;
+  const parts = [], lines = [], files = [...edits, ...added.slice(0, MAX_LISTED)];
+  let room = MAX_DIFF, unread = 0;
   for (const { status, paths } of files) {
-    const name = `${status} ${paths.join(' -> ')}`;
-    // With room for the note after the name.
-    if ((size += name.length + 24) > MAX_LIST) break;
-    if (room <= 0 || list.length >= MAX_LISTED) { list.push(`${name} (not shown)`); continue; }
+    // The note goes before the name, which could hold one of its own.
+    const note = (said) => lines.push(`${status} ${said}${paths.map(shown).join(' -> ')}`);
+    if (room <= 0 || lines.length >= MAX_LISTED) { note('(not shown) '); continue; }
     const got = await read([], paths), text = got.stdout.trim();
-    if (got.code !== 0 && !got.truncated) { unread++; list.push(`${name} (could not be read)`); continue; }
+    if (got.code !== 0 && !got.truncated) { unread++; note('(could not be read) '); continue; }
     const part = text.slice(0, status === 'A' ? Math.min(room, MAX_NEW_FILE) : room), whole = !got.truncated && part.length === text.length;
-    if (part) parts.push(whole ? part : `${part}\n… ${paths.at(-1)} is cut here`);
+    if (part) parts.push(whole ? part : `${part}\n… ${shown(paths.at(-1))} is cut here`);
     room -= part.length;
-    list.push(`${name}${!part ? ' (not shown)' : whole ? '' : ' (cut)'}`);
+    note(!part ? '(not shown) ' : whole ? '' : '(cut) ');
   }
+  const body = parts.join('\n') || start.slice(0, MAX_DIFF);
+  let left = MAX_SECTION - SECTION_NOTES - Buffer.byteLength(body);
+  const end = lines.findIndex((line) => (left -= Buffer.byteLength(line) + 1) < 0), list = end < 0 ? lines : lines.slice(0, end);
   const unlistedEdits = Math.max(0, edits.length - list.length), unlistedNew = edits.length + added.length - unlistedEdits - list.length;
-  const unlisted = [named.truncated ? 'reading the list of changed files stopped before its end' : named.code !== 0 && `the list of changed files could not be read (${String(named.stderr).trim().slice(0, 300)})`,
+  const unlisted = [named.truncated ? 'reading the list of changed files stopped before its end' : named.code !== 0 && `the list of changed files could not be read (${shown(String(named.stderr).trim().slice(0, 300))})`,
     unlistedEdits && `${unlistedEdits} more modified, deleted or renamed files are not listed`, unlistedNew && `${unlistedNew} more new files are not listed`].filter(Boolean);
-  const missing = [...unlisted, unread && `${unread} of the listed files could not be read`].filter(Boolean);
+  const missing = [...unlisted, unread && `${unread} files could not be read`].filter(Boolean);
   return [missing.length && `INCOMPLETE: this is not the whole change. ${missing.join('; ')}. Say in your report what you could not review.`,
-    parts.join('\n') || start.slice(0, MAX_DIFF),
+    body,
     `… the diff goes on; read the files marked cut or not shown. ${unlisted.length ? 'Some of the' : 'All'} changed files (A added, M modified, D deleted, R renamed):\n${list.join('\n')}`].filter(Boolean).join('\n\n');
 }
 

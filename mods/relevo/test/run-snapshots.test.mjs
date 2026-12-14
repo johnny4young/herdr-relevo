@@ -400,9 +400,9 @@ test('a long diff shows edits to existing files first, cuts a big new one, and s
   const text = await seen();
   for (const line of ['+edited', '-old', '+small', '… aaa.json is cut here']) assert.ok(text.includes(`\n${line}\n`), line);
   assert.ok(text.indexOf('+edited') < text.indexOf('+fixture 0'));
-  assert.match(text, /\nM README\.md\nD old\.txt\nA aaa\.json \(cut\)\nA small\.txt$/); assert.ok(text.length < 10000);
+  assert.match(text, /\nM README\.md\nD old\.txt\nA \(cut\) aaa\.json\nA small\.txt$/); assert.ok(text.length < 10000);
   write('README.md', big('edit'));
-  assert.match(await seen(), /… README\.md is cut here[\s\S]*\nM README\.md \(cut\)\nD old\.txt \(not shown\)\nA aaa\.json \(not shown\)/);
+  assert.match(await seen(), /… README\.md is cut here[\s\S]*\nM \(cut\) README\.md\nD \(not shown\) old\.txt\nA \(not shown\) aaa\.json/);
 });
 
 test('a change with very many files lists every edit before the new files, and says when something is missing', async (t) => {
@@ -414,7 +414,7 @@ test('a change with very many files lists every edit before the new files, and s
   const env = await trustedEnv(f.wt), tree = await snapshotTree(f.wt.path, env, f.indexDir);
   const seen = (broken = () => null) => changeOf(f.wt.path, f.wt.baseCommit, env, tree, async (argv, options) => broken(argv) ?? runProcess(argv, options));
   const text = await seen(), list = text.slice(text.indexOf('(A added')).split('\n').slice(1);
-  assert.deepEqual(list.slice(0, 260).map((line) => line.split(' ')[1]).sort(), [...edits].sort());
+  assert.deepEqual(list.slice(0, 260).map((line) => line.split(' ').at(-1)).sort(), [...edits].sort());
   assert.ok(list.slice(260).every((line) => line.startsWith('A ')));
   assert.match(text, /^INCOMPLETE: [^\n]* 300 more new files are not listed\./); assert.doesNotMatch(text, /All changed files/);
 
@@ -422,10 +422,28 @@ test('a change with very many files lists every edit before the new files, and s
   assert.match(await seen((argv) => names(argv) ? { code: 128, stdout: '', stderr: 'fatal: broken' } : null), /^INCOMPLETE: [^\n]*could not be read \(fatal: broken\)[\s\S]*\+new/);
   assert.match(await seen((argv) => names(argv) ? { code: 124, stdout: 'M\0z1.txt\0R100\0z2.txt\0z', stderr: '', truncated: true } : null), /^INCOMPLETE: [^\n]*stopped before its end[\s\S]*Some of the changed files[^\n]*\nM z1\.txt/);
   const unread = await seen((argv) => argv.at(-1) === ':(top,literal)z10.txt' ? { code: 128, stdout: '', stderr: 'fatal: broken' } : null);
-  assert.match(unread, /^INCOMPLETE: [^\n]*1 of the listed files could not be read/); assert.match(unread, /\nM z10\.txt \(could not be read\)\n/);
+  assert.match(unread, /^INCOMPLETE: [^\n]*1 files could not be read/); assert.match(unread, /\nM \(could not be read\) z10\.txt\n/);
   const many = Array.from({ length: 6000 }, (_, i) => `M\0dir/file-${i}.txt\0`).join('');
   const huge = await seen((argv) => names(argv) ? { code: 0, stdout: many, stderr: '' } : null);
-  assert.match(huge, /^INCOMPLETE: [^\n]*\d+ more modified, deleted or renamed files are not listed/); assert.ok(huge.length < 90000);
+  assert.match(huge, /^INCOMPLETE: [^\n]*\d+ more modified, deleted or renamed files are not listed/); assert.ok(Buffer.byteLength(huge) <= 76000);
+  // Three bytes a character: what counts is what goes into the argument.
+  const wide = Array.from({ length: 2000 }, (_, i) => `M\0${'字'.repeat(40)}${i}\0`).join('');
+  const bytes = await seen((argv) => names(argv) ? { code: 0, stdout: wide, stderr: '' } : null);
+  assert.match(bytes, /^INCOMPLETE: [^\n]*\d+ more modified/); assert.ok(Buffer.byteLength(bytes) <= 76000, `${Buffer.byteLength(bytes)} bytes`);
+  const split = await runProcess([process.execPath, '-e', "process.stdout.write('a' + '字'.repeat(100000))"], { limit: 1e6 });
+  assert.equal(split.stdout, `a${'字'.repeat(100000)}`);
+});
+
+test('a file name never passes for another line of the list', async (t) => {
+  const f = await run(t), write = (name, text) => fs.writeFileSync(path.join(f.wt.path, name), text), big = 'x\n'.repeat(30000);
+  const evil = 'evil.js\nM safe.js', moved = 'a -> b.js';
+  base(f, evil, 'old\n'); base(f, 'was.js', Array.from({ length: 50 }, (_, i) => `line ${i}`).join('\n')); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  write('README.md', 'edited\n'); write(evil, big); fs.renameSync(path.join(f.wt.path, 'was.js'), path.join(f.wt.path, moved)); write('(not shown) \u2028.js', 'new\n');
+  const env = await trustedEnv(f.wt), text = await changeOf(f.wt.path, f.wt.baseCommit, env, await snapshotTree(f.wt.path, env, f.indexDir));
+  assert.doesNotMatch(text, /^M safe\.js/m);
+  assert.ok(text.includes('\n… "evil.js\\nM safe.js" is cut here\n'));
+  const list = text.slice(text.indexOf('(A added')).split('\n').slice(1);
+  assert.deepEqual(list.sort(), ['A (not shown) "(not shown) \\u2028.js"', 'M (cut) "evil.js\\nM safe.js"', 'M README.md', 'R was.js -> "a -> b.js"'].sort());
 });
 
 test('a run on existing sessions keeps no snapshot', async (t) => {
