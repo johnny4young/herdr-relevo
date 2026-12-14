@@ -37,6 +37,10 @@ test("the run state is read whole past readTextFile's 1 MiB, and nothing runs wh
   fake.read = () => { throw Error("over 1 MiB"); };
   fake.exec = (cmd) => (cmd === "cat" ? { code: 0, stdout: '{"tasks":[]}' } : null);
   assert.equal(await readRunState("12"), '{"tasks":[]}');
+  for (const answer of [{ code: 1, stderr: "cat: Operation not permitted" }, { code: 0, stdout: "" }]) {
+    fake.exec = (cmd) => (cmd === "cat" ? answer : null);
+    await assert.rejects(readRunState("12"), /could not be read/, "a state that can't be read is not an empty one");
+  }
   fake.read = () => null; fake.execs = [];
   assert.equal(await readRunState(null), null);
   assert.deepEqual(fake.execs, []);

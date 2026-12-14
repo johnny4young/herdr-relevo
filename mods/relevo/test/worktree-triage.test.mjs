@@ -663,5 +663,14 @@ test("Remove, Remove N and Delete leave the worktree of an open run alone, as th
   fake.files["/home/test/.config/herdr-app/relevo-workflow/state.json"] = JSON.stringify({ tasks: v.workflowTasks });
   assert.equal((await removalCheck(w)).error, "a run is open here");
   assert.equal((await deleteCheck(w)).error, "a run is open here");
-  fake.files = {};
+  // A second opinion reads a snapshot elsewhere, of the work in this worktree.
+  const opinion = { id: "o", state: "needs_review", root: "/snap", reviewOnly: true, reviewSource: w.path };
+  fake.files = { "/home/test/.config/herdr-app/relevo-workflow/state.json": JSON.stringify({ tasks: [opinion] }) };
+  v.workflowTasks = [opinion];
+  assert.deepEqual([v.removable([w]), (await removalCheck(w)).error, (await deleteCheck(w)).error], [[], "a run is open here", "a run is open here"]);
+  // Past 1 MiB the state is read by cat; when that fails too, nobody knows whether a run is open.
+  const { read, exec } = fake;
+  fake.read = () => { throw Error("over 1 MiB"); }; fake.exec = (cmd, ...rest) => (cmd === "cat" ? { code: 1 } : exec(cmd, ...rest));
+  assert.deepEqual([(await removalCheck(w)).error, Boolean((await deleteCheck(w)).error)], ["could not check its files", true]);
+  Object.assign(fake, { read, exec, files: {} });
 });

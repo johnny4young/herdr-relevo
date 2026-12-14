@@ -13,6 +13,12 @@ export const VERDICT = { completed: "Approved", changes_requested: "Asked for ch
 export const verdictLine = (status) => `Reviewer ${(VERDICT[status] ?? status ?? "").toLowerCase()}`;
 export const reportState = (status, by = "executor") => (by === "reviewer" || status !== "completed" ? VERDICT[status] : null) ?? taskState(status);
 
+// What an acceptance says of its commit when it did not land, or left git's index behind; null when all went well.
+export const commitTrouble = (result) => (result?.commitError ? `Accepted, but not committed: ${result.commitError}`
+  : result?.commitWarning ? `Accepted and committed, with one step left. ${result.commitWarning}` : null);
+// The same for several results accepted at once, each by its title.
+export const batchTrouble = (result) => (result?.commits ?? []).map((item) => (item.commitError ? `Not committed: ${item.title} (${item.commitError}).` : `One step left: ${item.title} (${item.commitWarning}).`)).join(" ");
+
 export const count = (n, word) => {
   const k = n === "" || n == null ? NaN : Number(n);
   return `${Number.isFinite(k) ? k : "?"} ${k === 1 ? word : `${word}s`}`;
