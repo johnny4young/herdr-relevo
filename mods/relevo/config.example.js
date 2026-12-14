@@ -51,6 +51,9 @@ export const DEEP_REVIEW = [
 // "direct": opt-in polling of provider usage endpoints with each account's local login.
 export const QUOTA_POLLING = "passive";
 
+// "least-used": pick the alternate with the most quota left; "expiring-first": spend weekly quota that resets soonest first.
+export const QUOTA_STRATEGY = "least-used";
+
 // GitHub users or orgs whose repos' open PRs by others show in Reviews, asked or not; "@me" is you, [] only review requests.
 export const REVIEW_OWNERS = ["@me"];
 

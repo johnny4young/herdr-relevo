@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as example from "../config.example.js";
-import { WRITE_SCRIPT, configuredQuotaPolling, newer, renderConfig, validate, slug, parseList } from "../lib/settings.js";
+import { WRITE_SCRIPT, configuredQuotaPolling, configuredQuotaStrategy, newer, renderConfig, validate, slug, parseList } from "../lib/settings.js";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
 
@@ -41,7 +41,7 @@ test("renderConfig: odd strings survive and long entries wrap under 130 columns"
   assert.deepEqual(await roundTrip(c), c);
   const lines = renderConfig(plain(example)).split("\n");
   assert.ok(lines.every((l) => l.length <= 130));
-  assert.equal(lines.filter((l) => l.startsWith("export const ")).length, 14);
+  assert.equal(lines.filter((l) => l.startsWith("export const ")).length, 15);
 });
 
 test("renderConfig: what Settings doesn't edit is written back, with its note", async () => {
@@ -99,6 +99,11 @@ test("validate: catches each rule", () => {
   assert.ok(!broken((c) => { c.FIX_AGENT_LABELS = []; }).includes("fixAgentLabels"));
   assert.ok(broken((c) => { c.FIX_AGENT_LABELS = "claude-pr-steward-watching"; }).includes("fixAgentLabels"));
   assert.ok(broken((c) => { c.FIX_AGENT_LABELS = ["  "]; }).includes("fixAgentLabels"));
+  assert.ok(broken((c) => { c.QUOTA_STRATEGY = "random"; }).includes("quotaStrategy"));
+  assert.ok(!broken((c) => { delete c.QUOTA_STRATEGY; }).includes("quotaStrategy"));
+  assert.ok(!broken((c) => { c.QUOTA_STRATEGY = null; }).includes("quotaStrategy"));
+  assert.ok(!broken((c) => { c.QUOTA_STRATEGY = "least-used"; }).includes("quotaStrategy"));
+  assert.ok(!broken((c) => { c.QUOTA_STRATEGY = "expiring-first"; }).includes("quotaStrategy"));
 });
 
 test("slug and parseList", () => {
@@ -246,4 +251,66 @@ test("Settings UI: a hand-edited FIX_AGENT_LABELS that is not a list blocks the 
   assert.equal(written, null);
   assert.match(text(find(s.render(), "settings-reviews-error-0")), /Fix agent labels/);
   s.close();
+});
+
+test("renderConfig: unset QUOTA_STRATEGY is omitted while least-used and expiring-first round-trip", async () => {
+  assert.equal(configuredQuotaStrategy({}), null);
+  assert.equal(configuredQuotaStrategy({ QUOTA_STRATEGY: null }), null);
+  assert.equal(configuredQuotaStrategy({ QUOTA_STRATEGY: "bogus" }), null);
+  assert.equal(configuredQuotaStrategy({ QUOTA_STRATEGY: "least-used" }), "least-used");
+  assert.equal(configuredQuotaStrategy({ QUOTA_STRATEGY: "expiring-first" }), "expiring-first");
+
+  const unset = plain(example);
+  delete unset.QUOTA_STRATEGY;
+  assert.equal(renderConfig(unset).includes("QUOTA_STRATEGY"), false);
+  assert.equal("QUOTA_STRATEGY" in (await roundTrip(unset)), false);
+
+  for (const strategy of ["least-used", "expiring-first"]) {
+    const chosen = { ...unset, QUOTA_STRATEGY: strategy };
+    const rendered = renderConfig(chosen);
+    assert.match(rendered, new RegExp(`export const QUOTA_STRATEGY = "${strategy}";`));
+    assert.equal((await roundTrip(chosen)).QUOTA_STRATEGY, strategy);
+  }
+});
+
+test("Settings UI: Quota routing toggle preserves unset on unrelated save and persists explicit choice", async () => {
+  const unset = plain(example);
+  delete unset.QUOTA_STRATEGY;
+  let written = null;
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args[4];
+    return { code: 0, stdout: "", stderr: "" };
+  };
+
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: unset }, cx);
+  assert.equal(s.quotaStrategy, null);
+  const initial = s.render();
+  assert.equal(find(initial, "settings-quota-strategy-least-used").fill, "#selected");
+  assert.equal(find(initial, "settings-quota-strategy-expiring-first").fill, null);
+
+  s.backupsRoot.set_value("custom-backups");
+  click(find(initial, "settings-save"), cx);
+  await flush();
+  assert.ok(written);
+  assert.equal(written.includes("QUOTA_STRATEGY"), false);
+  s.close();
+
+  resetFake();
+  written = null;
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args[4];
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const s2 = new Settings(), cx2 = fakeCx();
+  s2.init({ config: unset }, cx2);
+  click(find(s2.render(), "settings-quota-strategy-expiring-first"), cx2);
+  assert.equal(s2.quotaStrategy, "expiring-first");
+  const after = s2.render();
+  assert.equal(find(after, "settings-quota-strategy-expiring-first").fill, "#selected");
+  assert.equal(find(after, "settings-quota-strategy-least-used").fill, null);
+  click(find(after, "settings-save"), cx2);
+  await flush();
+  assert.match(written, /export const QUOTA_STRATEGY = "expiring-first";/);
+  s2.close();
 });

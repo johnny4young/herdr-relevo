@@ -3,6 +3,7 @@ import { ATOMIC_WRITE_SCRIPT } from "./atomic-write.js";
 import { DEFAULT_DEEP_REVIEW, checkDeepReview } from "./deep-setup.js";
 import { OWNER } from "./github.js";
 import { PROVIDERS, providerOf } from "./providers.js";
+import { QUOTA_STRATEGIES } from "./quota-routing.js";
 
 const WIDTH = 130;
 const SKILL_KEYS = ["review", "fix", "comments"];
@@ -72,9 +73,11 @@ const flat = (name, v) => {
 };
 
 // What Settings edits; anything else config.js exports is written back as it was.
-const EDITED = ["ACCOUNTS", "CODEX", "USE_CODEX", "OTHER_CLIS", "IGNORED_CLIS", "CONTEXTS", "FALLBACK", "REPOS_ROOT", "BACKUPS_ROOT", "SKILLS", "REPLIES", "DEEP_REVIEW", "QUOTA_POLLING", "REVIEW_OWNERS"];
+const EDITED = ["ACCOUNTS", "CODEX", "USE_CODEX", "OTHER_CLIS", "IGNORED_CLIS", "CONTEXTS", "FALLBACK", "REPOS_ROOT", "BACKUPS_ROOT", "SKILLS", "REPLIES", "DEEP_REVIEW", "QUOTA_POLLING", "QUOTA_STRATEGY", "REVIEW_OWNERS"];
 export const QUOTA_POLLING_MODES = ["passive", "direct"];
 export const configuredQuotaPolling = (c) => (QUOTA_POLLING_MODES.includes(c?.QUOTA_POLLING) ? c.QUOTA_POLLING : null);
+export { QUOTA_STRATEGIES };
+export const configuredQuotaStrategy = (c) => (QUOTA_STRATEGIES.includes(c?.QUOTA_STRATEGY) ? c.QUOTA_STRATEGY : null);
 const NOTES = {
   RUN_CODEX_MODEL: "// The model a run's Codex agent uses.",
   RUN_CODEX_APPROVAL: "// \"approve-for-me\": Codex executors use --approve-for-me (implies workspace-write) instead of --ask-for-approval on-request.",
@@ -135,6 +138,11 @@ export function renderConfig(c) {
     ...(QUOTA_POLLING_MODES.includes(c.QUOTA_POLLING) ? [
       "// \"passive\": local statusline snapshots + official CLI usage only; \"direct\": opt-in provider usage endpoints.",
       flat("QUOTA_POLLING", c.QUOTA_POLLING),
+      "",
+    ] : []),
+    ...(QUOTA_STRATEGIES.includes(c.QUOTA_STRATEGY) ? [
+      "// \"least-used\": pick the alternate with the most quota left; \"expiring-first\": spend weekly quota that resets soonest first.",
+      flat("QUOTA_STRATEGY", c.QUOTA_STRATEGY),
       "",
     ] : []),
     "// GitHub users or orgs whose repos' open PRs by others show in Reviews, asked or not; \"@me\" is you, [] only review requests.",
@@ -206,6 +214,9 @@ export function validate(c) {
   }
   if (c.FIX_AGENT_LABELS != null && (!Array.isArray(c.FIX_AGENT_LABELS) || c.FIX_AGENT_LABELS.some((s) => typeof s !== "string" || !s.trim()))) {
     fail("fixAgentLabels", "Fix agent labels: a list of non-empty label names");
+  }
+  if (c.QUOTA_STRATEGY != null && !QUOTA_STRATEGIES.includes(c.QUOTA_STRATEGY)) {
+    fail("quotaStrategy", `Quota routing: choose ${QUOTA_STRATEGIES.join(" or ")}`);
   }
   if (new Set(c.REPLIES ?? []).size !== (c.REPLIES ?? []).length) fail("replies", "Replies: each one once");
   const runnable = (c.OTHER_CLIS ?? []).filter((a) => PROVIDERS[a.provider]?.caps.runs);

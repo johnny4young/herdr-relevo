@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { fake, resetFake, theme } from './fake/herdr.mjs';
 import { fakeCx, find, click, text } from './fake/ui.mjs';
 const { AccountStatus, openAccountStatus } = await import('../account-status.js');
+const { AccountMenu } = await import('../account-menu.js');
 const { accountNote, quotaFreshness, quotaRingDots, quotaStatusText, tightestWindow } = await import('../lib/account-status.js');
-const { ACCOUNTS, CODEX } = await import('../accounts.js');
+const { ACCOUNTS, CODEX, ROUTING_PAUSED, isRoutingPaused } = await import('../accounts.js');
 const { resetClock } = await import('../lib/time.js');
 const { meTint } = await import('../ui.js');
 const t = theme();
@@ -316,4 +317,35 @@ test('every account fits the status block, and one with two quotas shows a ring 
   const detail = popup.render();
   assert.match(text(find(detail, `account-status-${CODEX.key}-0-d7`)), /Gemini Weekly.*91%/);
   assert.match(text(find(detail, `account-status-${CODEX.key}-1-h5`)), /Claude\/GPT 5h.*40%/);
+});
+
+test('temporary routing pause toggles from AccountMenu and AccountStatus via shared state without touching config.js', () => {
+  const [first] = ACCOUNTS;
+  const cx = fakeCx();
+
+  // From AccountMenu
+  fake.props = { pr: { repo: 'acme/app', number: 7, url: 'https://github.com/acme/app/pull/7', headRefName: 'feat' }, current: first.key, skill: 'review', folder: '/work/app' };
+  const menu = new AccountMenu();
+  menu.account = first.key;
+  menu.quotas = { [first.key]: { h5: { pct: 20 }, d7: { pct: 30 } } };
+  menu.uses = {};
+  const before = menu.render();
+  assert.equal(text(find(before, 'menu-routing-pause')), 'Pause routing');
+  click(find(before, 'menu-routing-pause'), cx);
+  assert.equal(isRoutingPaused(first.key), true);
+  assert.deepEqual(fake.stored[ROUTING_PAUSED], [first.key]);
+  assert.equal(text(find(menu.render(), 'menu-routing-pause')), 'Routing paused');
+  assert.equal(fake.execs.length, 0, 'pausing never writes config.js');
+
+  // Reflected in AccountStatus and resumable there
+  const status = new AccountStatus();
+  status.detail = true;
+  status.quota = {};
+  const detailBefore = status.render();
+  assert.equal(text(find(detailBefore, `acct-pause-${first.key}`)), 'Paused');
+  assert.equal(find(detailBefore, `acct-pause-${CODEX.key}`), null, 'one-login CLIs have no Claude routing pause button');
+  click(find(detailBefore, `acct-pause-${first.key}`), cx);
+  assert.equal(isRoutingPaused(first.key), false);
+  assert.deepEqual(fake.stored[ROUTING_PAUSED], []);
+  assert.equal(text(find(status.render(), `acct-pause-${first.key}`)), 'Pause');
 });

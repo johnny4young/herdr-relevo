@@ -4,7 +4,7 @@ import { agents, terminals, exec, appHome, home as userHome, notify, run, panes,
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, openUrl } from "./ui.js";
 import * as config from "./config.js";
-import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, providerFor } from "./accounts.js";
+import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, pausedAccounts, providerFor } from "./accounts.js";
 import { quotaRisk } from "./lib/quota-routing.js";
 import { WorkflowDraftView } from "./workflow-draft-view.js";
 import { accountFor } from "./context.js";
@@ -31,14 +31,17 @@ const RUN_ACCOUNTS = "relevo.runs.accounts";
 // with comfortable room, and a reviewer other than the writer, the repository's own account first.
 export function runAccountsFor(root, quotas) {
   const saved = shared(RUN_ACCOUNTS) ?? {};
+  const paused = pausedAccounts();
   const all = runnableAccounts().map((account) => account.key);
-  const clear = (key) => all.includes(key) && !quotaRisk(quotas?.[key]);
+  // A pause demotes an account below others with room, but not below a full one or the picker's choice.
+  const room = (key) => all.includes(key) && !quotaRisk(quotas?.[key]);
+  const clear = (key) => room(key) && !paused.has(key);
   const open = (key) => all.includes(key) && !full(quotas?.[key]);
   const writers = [...all.filter((key) => providerFor(key).caps.writer), ...all];
-  const executor = clear(saved.executor) ? saved.executor
+  const executor = room(saved.executor) ? saved.executor
     : writers.find(clear) ?? (open(saved.executor) ? saved.executor : writers.find(open)) ?? all[0];
   const reviewers = [accountFor(root), ...all].filter((key) => key && key !== executor);
-  const reviewer = clear(saved.reviewer) && saved.reviewer !== executor ? saved.reviewer
+  const reviewer = room(saved.reviewer) && saved.reviewer !== executor ? saved.reviewer
     : reviewers.find(clear) ?? (open(saved.reviewer) && saved.reviewer !== executor ? saved.reviewer : reviewers.find(open)) ?? all.find((key) => key !== executor);
   return { executor, reviewer };
 }
