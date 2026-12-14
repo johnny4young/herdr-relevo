@@ -220,7 +220,7 @@ test("Settings UI: choosing Passive or Direct selects it, clears the notice, and
   }
 });
 
-test("Settings UI: hand-edited invalid QUOTA_POLLING normalizes to unset and unrelated overlay props do not override config", () => {
+test("Settings UI: hand-edited invalid QUOTA_POLLING normalizes to unset and unrelated overlay props do not override config", async () => {
   resetFake();
   const edited = { ...plain(example), QUOTA_POLLING: "auto" };
   const s = new Settings(), cx = fakeCx();
@@ -233,4 +233,19 @@ test("Settings UI: hand-edited invalid QUOTA_POLLING normalizes to unset and unr
   s2.init({ config: "unrelated-prop" }, cx2);
   assert.ok(s2.accounts.length > 0, "falls back to real config when overlay prop is not a config shape");
   s2.close();
+
+  // Hand-edited invalid FIX_AGENT_LABELS is caught by validate() directly but does not silently block saving unrelated Settings edits.
+  const badLabels = { ...plain(example), FIX_AGENT_LABELS: "claude-pr-steward-watching" };
+  assert.ok(validate(badLabels).some((e) => e.at === "fixAgentLabels"));
+  let wroteBad = null;
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1] === WRITE_SCRIPT) wroteBad = args[4];
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const s3 = new Settings(), cx3 = fakeCx();
+  s3.init({ config: badLabels }, cx3);
+  click(find(s3.render(), "settings-save"), cx3);
+  await flush();
+  assert.ok(wroteBad, "unrelated Settings save is not silently blocked by a hand-edited FIX_AGENT_LABELS");
+  s3.close();
 });

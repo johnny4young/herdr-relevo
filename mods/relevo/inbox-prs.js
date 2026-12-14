@@ -468,7 +468,7 @@ export class PrViews {
         keepOpen: Boolean(watchedBy) && !fixArmed && this.fixing !== pr.url,
         disabled: this.fixing === pr.url,
         run: watchedBy
-          ? (cx) => this.arm(fixKey, cx, () => this.fixWithRun(pr, cx))
+          ? (fixArmed ? (cx) => { this.confirm = null; this.fixWithRun(pr, cx); } : (cx) => this.arm(fixKey, cx, () => this.fixWithRun(pr, cx)))
           : (cx) => this.fixWithRun(pr, cx),
         tip: watchedBy
           ? `An automated agent is watching this PR (${watchedBy}). Click again to confirm launching a fix run anyway.`

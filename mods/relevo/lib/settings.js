@@ -84,7 +84,7 @@ const NOTES = {
   MACHINE_LIMITS: "// Optional machine health limits for holding new runs: { startLoad, startMemory, startDisk } (null disables one).",
   REPO_RUNS: "// Optional per-repo Run hooks (trusted local config only): { \"repo\": { branchPattern, setupCommand, acceptCommand } }.",
   GLANCE_ENABLED: "// true: export a compact <=15 KB snapshot to ~/.local/state/relevo/glance/snapshot.json for the opt-in Glance SSE daemon.",
-  FIX_AGENT_LABELS: "// Optional PR labels watched by automated agents (warn before Fix with a run; default [\"claude-pr-steward-watching\"]).",
+  FIX_AGENT_LABELS: "// Optional PR labels watched by automated agents (warn before Fix with a run; replaces default [\"claude-pr-steward-watching\"], [] disables).",
 };
 
 function others(c) {

@@ -14,7 +14,7 @@ const rollup = (nodes, state = "FAILURE") => ({ commits: { nodes: [{ commit: { s
 test("the query asks each check's name and state, labels, and how many files changed", () => {
   assert.match(mineQuery(), /CheckRun \{ name status conclusion startedAt completedAt checkSuite \{ app \{ slug \} workflowRun \{ event workflow \{ id name \} \} \} \}/);
   assert.match(mineQuery(), /StatusContext \{ context state \}/);
-  assert.match(mineQuery(), /labels\(first: 20\) \{ nodes \{ name \} \}/);
+  assert.match(mineQuery(), /labels\(first: 50\) \{ nodes \{ name \} \}/);
   assert.match(mineQuery(), /changedFiles/);
   assert.match(othersQuery(), /changedFiles/);
 });

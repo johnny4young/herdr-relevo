@@ -1228,10 +1228,13 @@ test("stewarded detects PR Steward and custom FIX_AGENT_LABELS, and fixPrompt wa
   assert.equal(stewarded(gql(["claude-pr-steward-watching"]), []), false);
   assert.equal(stewardLabel(gql(["bug", "Custom-Steward"]), ["custom-steward"]), "Custom-Steward");
 
-  const watchedPrompt = fixPrompt(gql(["claude-pr-steward-watching"]), []);
+  const watchedPrompt = fixPrompt({ ...gql(["claude-pr-steward-watching"]), headRefOid: "abcdef1234567890" }, []);
   assert.match(watchedPrompt, /automated agent is already watching this pull request/i);
   assert.match(watchedPrompt, /claude-pr-steward-watching/);
-  assert.match(watchedPrompt, /inspect the recent commits on this branch before making changes/i);
+  assert.match(watchedPrompt, /inspect the recent commits on this branch \(up to abcdef1\) before making changes/i);
+
+  const optsLimited = fixPrompt(gql(["claude-pr-steward-watching"]), { threads: [], limit: 90 });
+  assert.ok(optsLimited.length <= 90, "options-object form honors limit");
 
   const customPrompt = fixPrompt(gql(["devin-watching"]), [], { agentLabels: ["devin-watching"] });
   assert.match(customPrompt, /devin-watching/);

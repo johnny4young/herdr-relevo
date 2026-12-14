@@ -55,4 +55,5 @@ export const QUOTA_POLLING = "passive";
 export const REVIEW_OWNERS = ["@me"];
 
 // Optional: PR labels watched by automated agents (warn and ask to confirm before Fix with a run).
+// Setting this replaces the default ["claude-pr-steward-watching"]; include it to keep it, or set [] to disable.
 // export const FIX_AGENT_LABELS = ["claude-pr-steward-watching"];
