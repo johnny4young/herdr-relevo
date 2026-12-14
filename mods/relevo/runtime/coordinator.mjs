@@ -62,12 +62,15 @@ export async function changeOf(root, base, env, tree = null, runImpl = run) {
     if (fits && repos?.length === 0 && !diff.stdout.match(HIDDEN)) return diff.stdout.trim() || 'No changes.';
     return listedDiff(read, diff.stdout, { fits, repos });
   }
-  const [diff, untracked] = await Promise.all([git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules=dirty', base, '--']), git(['ls-files', '--others', '--exclude-standard'])]);
+  const tracked = (...only) => git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules=dirty', ...only, base, '--']);
+  const [diff, untracked] = await Promise.all([tracked(), git(['ls-files', '--others', '--exclude-standard'])]);
   // A diff past the read limit comes back cut, not failed: the reviewer gets its start and the note below.
   if (diff.code !== 0 && !diff.truncated) return `Could not read the diff: ${String(diff.stderr).trim().slice(0, 300)}`;
   const added = untracked.stdout.split('\n').filter(Boolean);
   const text = diff.stdout.trim() || 'No changes to tracked files.', repos = added.filter((name) => /\/"?$/.test(name));
-  return [incomplete([unseen(diff.stdout.match(HIDDEN)?.length), leftOut(repos), untracked.code !== 0 && 'the list of new files could not be read whole',
+  // A deleted binary file has no content left to miss. Git picks them: a name can end like its line for one.
+  const binary = diff.stdout.match(HIDDEN)?.length ?? 0, deleted = binary ? (await tracked('--diff-filter=D')).stdout.match(HIDDEN)?.length ?? 0 : 0;
+  return [incomplete([unseen(binary - deleted), leftOut(repos), untracked.code !== 0 && 'the list of new files could not be read whole',
     added.length > 50 && `${added.length - 50} more new files are not listed`].filter(Boolean)),
   text.length > MAX_DIFF ? `${text.slice(0, MAX_DIFF)}\n… the diff goes on; read the files it names.` : text,
   added.length ? `New files, not in the diff:\n${added.slice(0, 50).join('\n')}` : ''].filter(Boolean).join('\n\n');
@@ -91,7 +94,7 @@ async function listedDiff(read, start, { fits, repos }) {
     const part = text.slice(0, fits ? text.length : status === 'A' ? Math.min(room, MAX_NEW_FILE) : room), whole = !got.truncated && part.length === text.length;
     if (part) parts.push(whole ? part : `${part}\n… ${shown(paths.at(-1))} is cut here`);
     room -= part.length;
-    const binary = Boolean(text.match(HIDDEN));
+    const binary = status !== 'D' && Boolean(text.match(HIDDEN));
     if (binary) hidden++;
     note(binary ? '(content not shown) ' : !part ? '(not shown) ' : whole ? '' : '(cut) ');
   }
