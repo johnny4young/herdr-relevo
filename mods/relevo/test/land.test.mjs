@@ -133,7 +133,7 @@ test("a landed PR whose worktree holds only the merged commit loses its worktree
   await flush();
   const entry = fake.stored[LANDING][URL];
   assert.deepEqual([entry.phase, entry.note], ["landed", "worktree removed"]);
-  assert.equal(calls(new RegExp(`^git -C ${MAIN} worktree remove ${WT}$`)).length, 1);
+  assert.equal(calls(new RegExp(`^git worktree remove ${WT}$`)).length, 1);
   assert.equal(calls(/branch -D feat/).length, 1);
   assert.match(text(find(box.render(cx), `land-${URL}`)), /Landed/, "Now shows it landed for a minute");
   fake.stored[LANDING] = { [URL]: { ...entry, done: entry.done - 120 } };

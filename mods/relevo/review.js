@@ -39,7 +39,9 @@ const signOf = (text) => {
 // The working tree as a git tree, untracked files in and ignored ones out, built in a scratch index. cp -p keeps
 // the index's time, which git needs to notice a same-size edit made in the second the index was written.
 const SNAPSHOT = 'd=$(mktemp -d) || exit 1; i="$d/index"; cp -p "$(git rev-parse --git-path index)" "$i" 2>/dev/null || rm -f "$i"; '
-  + 'GIT_INDEX_FILE="$i" git add -A . >/dev/null 2>&1 && GIT_INDEX_FILE="$i" git write-tree; s=$?; rm -rf "$d"; exit $s';
+  // In a worktree a submodule stays as the index has it: git would start itself there, on a .git file the agent can write.
+  + 'export GIT_INDEX_FILE="$i"; [ -z "$GIT_DIR" ] || git ls-files -s | sed -n "s/^160000 [^\t]*\t//p" | git update-index --skip-worktree --stdin; '
+  + 'git add -A . >/dev/null 2>&1 && git write-tree; s=$?; rm -rf "$d"; exit $s';
 // Each file's content hash in one git call: from a tree or commit when given (ls-tree), else from the working
 // tree (hash-object on the files that exist, listed first so the hashes can be matched to them).
 const HASHES = 'r=$1; shift; if [ -n "$r" ]; then git ls-tree -r -z "$r" -- "$@"; else '
@@ -473,7 +475,7 @@ export class ReviewDiff {
 
   async snapshot() {
     if (this.pr?.ref) return (await this.inTree("git", "rev-parse", this.pr.ref)).stdout.trim();
-    const r = await exec("sh", ["-c", SNAPSHOT], { cwd: this.root });
+    const r = await this.inTree("sh", "-c", SNAPSHOT);
     return r.code === 0 ? r.stdout.trim() : "";
   }
 
@@ -484,7 +486,7 @@ export class ReviewDiff {
       this.note = "Could not save a review checkpoint";
       return cx.notify();
     }
-    const result = await exec("git", ["update-ref", seenRef(this.key), tree], { cwd: this.root });
+    const result = await this.inTree("git", "update-ref", seenRef(this.key), tree);
     if (result.code !== 0) { this.note = "Could not save a review checkpoint"; return cx.notify(); }
     setShared(SEEN, keepLatest(shared(SEEN), this.key, { tree, at: Math.round(Date.now() / 1000) }));
     cx.notify();

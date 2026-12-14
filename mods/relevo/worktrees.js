@@ -270,10 +270,14 @@ export const deleteLocalBranch = (main, name, force = false) => {
 // A build folder of many GB takes git longer than exec's 30 s default to delete.
 export const REMOVE_TIMEOUT = 600_000;
 
+// From the repository, with no hook or script of the worktree.
+export const removeTree = (main, path, ...flags) => exec(...trusted(["git", "worktree", "remove", ...flags, path], { tree: path }), { cwd: main, timeout: REMOVE_TIMEOUT })
+  .catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+
 // Never forced: git keeps a worktree with changes, and -d keeps a branch with unmerged commits. A branch whose
 // tip is the PR head that merged goes with -D, since a squash or rebase merge leaves it looking unmerged.
 export async function removeWorktree(w, merged = null) {
-  const r = await exec("git", ["-C", w.main, "worktree", "remove", w.path], { timeout: REMOVE_TIMEOUT });
+  const r = await removeTree(w.main, w.path);
   if (r.code !== 0) return r.stderr.trim().split("\n")[0] || "git worktree remove failed";
   if (w.branch) {
     const tip = merged ? (await exec("git", ["-C", w.main, "rev-parse", `refs/heads/${w.branch}`])).stdout.trim() : "";

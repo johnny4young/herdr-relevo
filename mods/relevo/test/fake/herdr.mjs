@@ -7,7 +7,7 @@ const blank = () => ({
   agents: [], terminals: [], panes: [], spaces: [], layout: { id: "root", children: [] }, focused: null, props: {},
   window: { platform: "macos", titlebar: "none", active: true }, stored: {}, files: {},
   read: null, write: null, exec: () => null, execs: [], runs: [], notices: [], overlays: [], closedOverlays: [], orders: [], badges: [], folderChanges: new Map(), folderWaits: new Map(), cancelledWatches: [], sharedWrites: [], sharedReads: {},
-  reads: { panes: 0, terminals: 0 }, whole: false,
+  reads: { panes: 0, terminals: 0 }, whole: false, home: null,
 });
 
 export const fake = blank();
@@ -35,7 +35,7 @@ export const props = () => fake.props;
 export const window = () => fake.window;
 export const theme = () => palette;
 export const settings = () => ({ zoom: 1 });
-export const home = () => "/home/test";
+export const home = () => fake.home ?? "/home/test";
 export const appHome = () => "/home/test/.config/herdr-app";
 export const checking = () => fake.checking === true;
 export const shared = (key) => { fake.sharedReads[key] = (fake.sharedReads[key] ?? 0) + 1; return fake.stored[key]; };
