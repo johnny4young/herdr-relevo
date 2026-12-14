@@ -51,23 +51,36 @@ export function rebasePlan({ targetRef, forkPoint = null }) {
   };
 }
 
-// Finds the worktree path that has `refs/heads/<branch>` checked out in `git worktree list --porcelain`.
-export function findBranchWorktree(porcelain, branch) {
-  if (typeof porcelain !== "string" || !isValidRefName(branch)) return null;
-  const want = `branch refs/heads/${branch}`;
-  let currentPath = null;
-  for (const line of porcelain.split(/\r?\n/)) {
+// Parses `git worktree list --porcelain` (or `--porcelain -z`) into `{ path, branch, detached }` entries.
+export function parseWorktreeList(porcelain) {
+  if (typeof porcelain !== "string") return [];
+  const lines = porcelain.includes("\0") ? porcelain.split("\0") : porcelain.split(/\r?\n/);
+  const entries = [];
+  let cur = null;
+  for (const line of lines) {
     if (!line) {
-      currentPath = null;
+      if (cur?.path) entries.push(cur);
+      cur = null;
       continue;
     }
     if (line.startsWith("worktree ")) {
-      currentPath = line.slice(9);
-    } else if (line === want && currentPath) {
-      return currentPath;
+      cur = { path: line.slice(9), branch: null, detached: false };
+    } else if (cur && line.startsWith("branch ")) {
+      cur.branch = line.slice(7);
+    } else if (cur && line === "detached") {
+      cur.detached = true;
     }
   }
-  return null;
+  if (cur?.path) entries.push(cur);
+  return entries;
+}
+
+// Finds the worktree path that has `refs/heads/<branch>` checked out in `git worktree list --porcelain`.
+export function findBranchWorktree(porcelain, branch) {
+  if (typeof porcelain !== "string" || !isValidRefName(branch)) return null;
+  const want = `refs/heads/${branch}`;
+  const hit = parseWorktreeList(porcelain).find((e) => e.branch === want);
+  return hit ? hit.path : null;
 }
 
 // Formats the Reviews toast notification for a restack result.
@@ -77,19 +90,22 @@ export function restackNotice(name, move, res = {}) {
     const sha = res.rebased?.slice(0, 7);
     const localNote = res.localSkipped === "checked-out-elsewhere"
       ? `local branch left unchanged (checked out${res.localWorktree ? ` in ${res.localWorktree}` : " in a worktree"})`
-      : res.localSkipped === "local-moved"
-        ? "local branch moved during restack and was left unchanged"
-        : res.localSkipped
-          ? "local branch left unchanged"
-          : null;
+      : res.localSkipped === "dirty"
+        ? "local branch left unchanged (working tree has uncommitted changes)"
+        : res.localSkipped === "local-moved"
+          ? "local branch moved during restack and was left unchanged"
+          : res.localSkipped
+            ? "local branch left unchanged"
+            : null;
+    const prefix = res.pushed === false ? "Rebased" : "Rebased remotely";
     if (res.prError && localNote) {
-      return { title, body: `Rebased remotely; ${localNote}, and PR retarget failed: ${res.prError}`, level: "warning" };
+      return { title, body: `${prefix}; ${localNote}, and PR retarget failed: ${res.prError}`, level: "warning" };
     }
     if (res.prError) {
       return { title, body: `Rebased, but: ${res.prError}`, level: "warning" };
     }
     if (localNote) {
-      return { title, body: `Rebased remotely${sha ? ` (${sha})` : ""}; ${localNote}`, level: "warning" };
+      return { title, body: `${prefix}${sha ? ` (${sha})` : ""}; ${localNote}`, level: "warning" };
     }
     return { title, body: sha ? `Rebased cleanly (${sha})` : "Rebased cleanly", level: "success" };
   }

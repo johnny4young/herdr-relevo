@@ -530,3 +530,166 @@ test("restackBranch disables rebase.updateRefs so checked-out worktrees stay unt
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("restackBranch refuses without retargeting when push is false and local update is skipped", async () => {
+  const { root, repoDir, parentTip } = setupStackedWithRemote("relevo-stack-nopush-");
+  try {
+    const wt2 = path.join(root, "wt-child");
+    git(repoDir, ["worktree", "add", "-q", wt2, "feat/child"]);
+    const ghCalls = [];
+
+    const res = await restackBranch({
+      repoDir,
+      branch: "feat/child",
+      fromBase: "feat/parent",
+      intoBase: "main",
+      tip: parentTip,
+      prNumber: 11,
+      prRepo: "acme/app",
+      push: false,
+      execGit: runRealGit,
+      execGh: async (args) => { ghCalls.push(args); return { code: 0, stdout: "", stderr: "" }; },
+    });
+
+    assert.equal(res.ok, false);
+    assert.equal(res.retargeted, false);
+    assert.equal(res.localSkipped, "checked-out-elsewhere");
+    assert.equal(ghCalls.length, 0, "must not retarget PR when rebase was neither pushed nor persisted locally");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("restackBranch detects a branch paused mid-rebase in a detached linked worktree", async () => {
+  const { root, bareDir, repoDir, parentTip } = setupStackedWithRemote("relevo-stack-midrebase-");
+  try {
+    const wt2 = path.join(root, "wt-child");
+    git(repoDir, ["worktree", "add", "-q", wt2, "feat/child"]);
+    const localBefore = git(repoDir, ["rev-parse", "refs/heads/feat/child"]);
+    // Simulate a paused rebase in wt2: detached HEAD + rebase-merge/head-name pointing at refs/heads/feat/child.
+    git(wt2, ["checkout", "-q", "--detach", "HEAD"]);
+    const wt2GitDir = path.resolve(wt2, git(wt2, ["rev-parse", "--git-dir"]));
+    fs.mkdirSync(path.join(wt2GitDir, "rebase-merge"), { recursive: true });
+    fs.writeFileSync(path.join(wt2GitDir, "rebase-merge", "head-name"), "refs/heads/feat/child\n");
+
+    const res = await restackBranch({
+      repoDir,
+      branch: "feat/child",
+      fromBase: "feat/parent",
+      intoBase: "main",
+      tip: parentTip,
+      prNumber: 11,
+      prRepo: "acme/app",
+      push: true,
+      execGit: runRealGit,
+      execGh: async () => ({ code: 0, stdout: "", stderr: "" }),
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.localSkipped, "checked-out-elsewhere");
+    assert.equal(res.localWorktree, fs.realpathSync(wt2));
+    assert.equal(git(bareDir, ["rev-parse", "refs/heads/feat/child"]), res.rebased);
+    assert.equal(git(repoDir, ["rev-parse", "refs/heads/feat/child"]), localBefore);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("restackBranch local-only mode protects dirty working tree and colliding untracked files", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "relevo-stack-localonly-"));
+  try {
+    const repoDir = path.join(root, "repo");
+    fs.mkdirSync(repoDir);
+    git(repoDir, ["init", "-q", "-b", "main"]);
+    git(repoDir, ["config", "user.email", "test@example.com"]);
+    git(repoDir, ["config", "user.name", "Test"]);
+    fs.writeFileSync(path.join(repoDir, "a.txt"), "base\n");
+    git(repoDir, ["add", "a.txt"]);
+    git(repoDir, ["commit", "--no-verify", "-q", "-m", "base"]);
+
+    git(repoDir, ["checkout", "-q", "-b", "feat/parent"]);
+    fs.writeFileSync(path.join(repoDir, "p.txt"), "parent\n");
+    git(repoDir, ["add", "p.txt"]);
+    git(repoDir, ["commit", "--no-verify", "-q", "-m", "parent"]);
+    const parentTip = git(repoDir, ["rev-parse", "HEAD"]);
+
+    git(repoDir, ["checkout", "-q", "-b", "feat/child"]);
+    fs.writeFileSync(path.join(repoDir, "c.txt"), "child\n");
+    git(repoDir, ["add", "c.txt"]);
+    git(repoDir, ["commit", "--no-verify", "-q", "-m", "child"]);
+    const childBefore = git(repoDir, ["rev-parse", "HEAD"]);
+
+    // Advance main with a new tracked file `collision.txt`.
+    git(repoDir, ["checkout", "-q", "main"]);
+    fs.writeFileSync(path.join(repoDir, "p.txt"), "parent\n");
+    fs.writeFileSync(path.join(repoDir, "collision.txt"), "from main\n");
+    git(repoDir, ["add", "p.txt", "collision.txt"]);
+    git(repoDir, ["commit", "--no-verify", "-q", "-m", "squash parent + collision"]);
+
+    // Check out feat/child with an untracked file at collision.txt -> reset --keep must refuse to clobber it.
+    git(repoDir, ["checkout", "-q", "feat/child"]);
+    fs.writeFileSync(path.join(repoDir, "collision.txt"), "my precious untracked file\n");
+
+    const resUntracked = await restackBranch({
+      repoDir,
+      branch: "feat/child",
+      fromBase: "feat/parent",
+      intoBase: "main",
+      tip: parentTip,
+      push: false,
+      execGit: runRealGit,
+      execGh: async () => ({ code: 0, stdout: "", stderr: "" }),
+    });
+    assert.equal(resUntracked.ok, false);
+    assert.equal(resUntracked.localSkipped, "reset-failed");
+    assert.equal(fs.readFileSync(path.join(repoDir, "collision.txt"), "utf8"), "my precious untracked file\n");
+    assert.equal(git(repoDir, ["rev-parse", "HEAD"]), childBefore);
+
+    // Dirty tracked file -> fails with localSkipped: "dirty".
+    fs.rmSync(path.join(repoDir, "collision.txt"));
+    fs.writeFileSync(path.join(repoDir, "c.txt"), "dirty edit\n");
+    const resDirty = await restackBranch({
+      repoDir,
+      branch: "feat/child",
+      fromBase: "feat/parent",
+      intoBase: "main",
+      tip: parentTip,
+      push: false,
+      execGit: runRealGit,
+      execGh: async () => ({ code: 0, stdout: "", stderr: "" }),
+    });
+    assert.equal(resDirty.ok, false);
+    assert.equal(resDirty.localSkipped, "dirty");
+    assert.equal(fs.readFileSync(path.join(repoDir, "c.txt"), "utf8"), "dirty edit\n");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("restackBranch fails closed when inspecting local ref returns an unexpected git error", async () => {
+  const { root, repoDir, parentTip } = setupStackedWithRemote("relevo-stack-ref-err-");
+  try {
+    const gitCalls = [];
+    const res = await restackBranch({
+      repoDir,
+      branch: "feat/child",
+      fromBase: "feat/parent",
+      intoBase: "main",
+      tip: parentTip,
+      push: true,
+      execGit: async (cwd, args) => {
+        gitCalls.push(args);
+        if (args[0] === "rev-parse" && args.includes("refs/heads/feat/child^{commit}")) {
+          return { code: 128, stdout: "", stderr: "fatal: packed-refs unreadable" };
+        }
+        return runRealGit(cwd, args);
+      },
+      execGh: async () => ({ code: 0, stdout: "", stderr: "" }),
+    });
+    assert.equal(res.ok, false);
+    assert.match(res.todo, /could not inspect local branch/);
+    assert.equal(gitCalls.some((a) => a[0] === "worktree" && a[1] === "add"), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
