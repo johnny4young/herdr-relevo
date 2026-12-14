@@ -20,6 +20,7 @@ import { atomicText, ensurePrivateDir, readRegularJson } from "./store.mjs";
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const CTRL_RE = /[\x00-\x1f\x7f]/;
 const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
+const HEADER_VALUE_RE = /^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?$/;
 const FORBIDDEN_HEADERS = new Set([
   "host",
   "content-length",
@@ -29,6 +30,7 @@ const FORBIDDEN_HEADERS = new Set([
   "te",
   "trailer",
   "upgrade",
+  "expect",
   "proxy-connection",
   "proxy-authenticate",
   "proxy-authorization",
@@ -86,7 +88,7 @@ export function parseWebhookHeaders(list = []) {
     if (typeof item !== "string") throw Error("Each webhook header must be a string");
     if (CTRL_RE.test(item)) throw Error("Webhook header must not contain control characters");
     const idx = item.indexOf(":");
-    if (idx <= 0) throw Error(`Invalid webhook header format (expected "Name: value"): ${item}`);
+    if (idx <= 0) throw Error('Invalid webhook header format (expected "Name: value")');
     const name = item.slice(0, idx);
     if (name.length > MAX_HEADER_NAME_LENGTH || !HEADER_NAME_RE.test(name)) {
       throw Error(`Invalid webhook header name: ${name}`);
@@ -96,7 +98,7 @@ export function parseWebhookHeaders(list = []) {
       throw Error(`Forbidden webhook header: ${name}`);
     }
     const value = item.slice(idx + 1).trim();
-    if (!value || value.length > MAX_HEADER_VALUE_LENGTH) {
+    if (!value || value.length > MAX_HEADER_VALUE_LENGTH || !HEADER_VALUE_RE.test(value)) {
       throw Error(`Invalid webhook header value for ${name}`);
     }
     const prevKey = seenLower.get(lower);
@@ -282,7 +284,8 @@ export function createAlertTracker() {
   let activeAlerts = new Set();
   return {
     processSnapshot(doc, now = Date.now()) {
-      if (!doc || typeof doc !== "object") return [];
+      if (!doc || typeof doc !== "object" || Array.isArray(doc)) return [];
+      if (!Array.isArray(doc.items) && !Array.isArray(doc.events)) return [];
       const entries = [...(Array.isArray(doc.items) ? doc.items : []), ...(Array.isArray(doc.events) ? doc.events : [])];
       const nextActive = new Set();
       const triggered = [];
@@ -473,10 +476,15 @@ export function createGlanceForwarder({
       onConnect?.();
       res.setEncoding("utf8");
       let buf = "";
+      let pendingCr = false;
       res.on("data", (chunk) => {
-        buf += chunk.replace(/\r\n/g, "\n");
-        if (buf.length > MAX_SSE_BUFFER_BYTES) {
+        let piece = pendingCr ? `\r${chunk}` : chunk;
+        pendingCr = piece.endsWith("\r");
+        if (pendingCr) piece = piece.slice(0, -1);
+        buf += piece.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+        if (Buffer.byteLength(buf, "utf8") > MAX_SSE_BUFFER_BYTES) {
           buf = "";
+          pendingCr = false;
           req.destroy();
           return;
         }
@@ -674,7 +682,7 @@ export async function startForwardDaemon({
   return { running: true, pid: child.pid, port: resolvedPort, configFile, targetOrigin, maxPerMinute: cfg.maxPerMinute };
 }
 
-const FORWARD_USAGE = "Usage: relevo glance forward [--url <https://...> [--header \"Name: value\"] [--max-per-minute N] [--foreground] [--port <n>]] | <stop|status> [--home <dir>]";
+const FORWARD_USAGE = "Usage: relevo glance forward [--url <https://...> [--header \"Name: value\"] [--header-env Name=ENVVAR] [--max-per-minute N] [--foreground] [--port <n>]] | <stop|status> [--home <dir>]";
 
 function parseForwardArgs(argv, env = process.env) {
   let sub = "start";
@@ -703,12 +711,39 @@ function parseForwardArgs(argv, env = process.env) {
     else if (a === "--port") { opts.port = Number(takeValue(a, i)); opts.portExplicit = true; i++; }
     else if (a === "--url") { opts.url = takeValue(a, i); i++; }
     else if (a === "--header" || a === "-H") { opts.headers.push(takeValue(a, i)); i++; }
+    else if (a === "--header-env") {
+      const spec = takeValue(a, i);
+      i++;
+      const eq = spec.indexOf("=");
+      if (eq <= 0 || eq === spec.length - 1) throw Error('Invalid --header-env format (expected "Name=ENVVAR")');
+      const name = spec.slice(0, eq).trim();
+      const envKey = spec.slice(eq + 1).trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(envKey)) throw Error(`Invalid env var name for --header-env: ${envKey}`);
+      const val = env[envKey];
+      if (typeof val !== "string" || !val.trim()) throw Error(`Environment variable ${envKey} is unset or empty`);
+      opts.headers.push(`${name}: ${val}`);
+    }
     else if (a === "--max-per-minute") { opts.maxPerMinute = takeValue(a, i); i++; }
     else if (a === "--foreground") { opts.foreground = true; }
     else if (a === "--help" || a === "-h") { opts.sub = "help"; return opts; }
     else throw Error(`Unknown option: ${a}`);
   }
   return opts;
+}
+
+function awaitSignalShutdown(onShutdown) {
+  return new Promise((resolve) => {
+    let finishing = false;
+    const handle = () => {
+      if (finishing) return;
+      finishing = true;
+      process.off("SIGTERM", handle);
+      process.off("SIGINT", handle);
+      Promise.resolve(onShutdown()).finally(() => resolve(0));
+    };
+    process.on("SIGTERM", handle);
+    process.on("SIGINT", handle);
+  });
 }
 
 export async function runGlanceForwardCli(argv, { log = console.log, env = process.env } = {}) {
@@ -749,16 +784,13 @@ export async function runGlanceForwardCli(argv, { log = console.log, env = proce
       const dir = ensurePrivateDir(path.dirname(pidFile), opts.homeDir);
       fs.chmodSync(dir, 0o700);
       atomicText(pidFile, `${JSON.stringify({ pid: process.pid, port: resolvedPort, startedAt: Date.now() })}\n`, { boundary: opts.homeDir });
-      const shutdown = () => {
-        const rec = readForwardPidRecord(opts.homeDir);
-        if (rec?.pid === process.pid) unlinkRegularFile(pidFile);
-        forwarder.close().finally(() => process.exit(0));
-      };
-      process.on("SIGTERM", shutdown);
-      process.on("SIGINT", shutdown);
       forwarder.start();
       log(`Glance forwarder running (pid ${process.pid}, glance: http://127.0.0.1:${resolvedPort}, target: ${redactUrlForStatus(cfg.url)}, max/min: ${cfg.maxPerMinute})`);
-      return 0;
+      return await awaitSignalShutdown(async () => {
+        const rec = readForwardPidRecord(opts.homeDir);
+        if (rec?.pid === process.pid) unlinkRegularFile(pidFile);
+        await forwarder.close();
+      });
     }
     if (opts.sub === "start") {
       const hasConfigUpdate = Boolean(opts.url || opts.headers.length > 0 || opts.maxPerMinute !== null || opts.portExplicit);
@@ -803,20 +835,9 @@ export async function runGlanceForwardCli(argv, { log = console.log, env = proce
           onDrop: (payload, reason) => { log(`glance forward: dropped ${payload.key} (${reason})`); },
           onError: (err) => { log(`glance forward: ${err?.message ?? err}`); },
         });
-        const pidFile = forwardPidPath(opts.homeDir);
-        const dir = ensurePrivateDir(path.dirname(pidFile), opts.homeDir);
-        fs.chmodSync(dir, 0o700);
-        atomicText(pidFile, `${JSON.stringify({ pid: process.pid, port: resolvedPort, startedAt: Date.now() })}\n`, { boundary: opts.homeDir });
-        const shutdown = () => {
-          const rec = readForwardPidRecord(opts.homeDir);
-          if (rec?.pid === process.pid) unlinkRegularFile(pidFile);
-          forwarder.close().finally(() => process.exit(0));
-        };
-        process.on("SIGTERM", shutdown);
-        process.on("SIGINT", shutdown);
         forwarder.start();
         log(`Glance forwarder running in foreground (glance: http://127.0.0.1:${resolvedPort}, target: ${redactUrlForStatus(cfg.url)}, max/min: ${cfg.maxPerMinute}, config: ${configFile})`);
-        return 0;
+        return await awaitSignalShutdown(() => forwarder.close());
       }
 
       const res = await startForwardDaemon({
