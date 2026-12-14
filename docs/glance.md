@@ -146,9 +146,9 @@ curl -X POST http://127.0.0.1:7790/api/action \
   -d '{"type":"screen-answer","askId":"t1.a1b2c3d4e5f60718293a4b5c","choice":"allow"}'
 ```
 
-- Only single-turn `"allow"` (`Yes, proceed`) or `"deny"` (`No…`) is accepted — persistent `"Yes, and don't ask again"` options are never offered or pressed, and commands longer than 240 chars are shown read-only.
+- Only single-turn `"allow"` (`Yes, proceed`) or `"deny"` (`No…`) is accepted — persistent `"Yes, and don't ask again"` options are never offered or pressed, and commands longer than 240 chars or on more than one screen line are shown read-only. Reviews presses the option's own key (`y`, `esc`), never arrows.
 - The server checks that `askId` is active in the current live `snapshot.json` (`410` if gone or expired) and writes an exclusive `0600` answer file under `~/.local/state/relevo/glance/screen-ans/` (`409` on duplicate).
-- Before Reviews sends any keypress, it re-reads the live terminal screen and verifies that the displayed command's SHA-256 prompt hash still matches `askId`. If the prompt changed or cleared, Reviews sends nothing, renames the answer file to `<askId>.claimed` (deleted after 10 minutes), and emits an `"Ignored stale remote answer"` event in Glance.
+- Before Reviews sends any keypress, it re-reads the live terminal screen and verifies that the displayed command's SHA-256 prompt hash still matches `askId`. The hash includes when the agent became blocked, so the same command asked again is a new ask and an old answer never applies to it; answers older than 2 minutes are discarded. If the prompt changed or cleared, Reviews sends nothing, renames the answer file to `<askId>.claimed` (deleted after 10 minutes), and emits an `"Ignored stale remote answer"` event in Glance.
 
 3. **Snooze a Reviews item** (`minutes`: integer `1..1440`, default `30`, synced with `~/.local/state/relevo/snoozed.json`):
 
@@ -164,7 +164,7 @@ curl -X POST http://127.0.0.1:7790/api/action \
 | Provider | Answerable from Glance | Mechanism |
 |---|---|---|
 | **Claude Code** | Single-turn tool permissions (`<= 240` chars, excluding plans & multi-choice questions) | `PermissionRequest` hook responder (`ask` / `answer`) |
-| **Codex** | Single-turn command approvals (`"Would you like to run…"`, `<= 240` chars) | Hash-verified screen approval (`screen-ask` / `screen-answer`); re-checks live screen hash before pressing `Yes, proceed` or `No` |
+| **Codex** | Single-turn command approvals (`"Would you like to run…"`, one line, `<= 240` chars) | Hash-verified screen approval (`screen-ask` / `screen-answer`); re-checks live screen hash before pressing `Yes, proceed` or `No` |
 | **Antigravity** | Read-only (listed in `items`, answered in Herdr) | No remote answer path |
 
 ## Integration ideas

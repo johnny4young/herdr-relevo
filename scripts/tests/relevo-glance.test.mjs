@@ -529,14 +529,14 @@ test("POST /api/action handles screen-answer (0600 exclusive write, 409 duplicat
       body: JSON.stringify(body),
     });
 
-    const codexPrompt = (cmd) => readPrompt([
+    const codexPrompt = (cmd) => Object.assign(readPrompt([
       "  Would you like to run the following command?",
       "  Reason: check",
       `  $ ${cmd}`,
       "› 1. Yes, proceed (y)",
       "  2. Yes, and don't ask again for commands that start with npm test (p)",
       "  3. No, and tell Codex what to do differently (esc)",
-    ].join("\n"));
+    ].join("\n")), { blockedAt: 1000 });
 
     try {
       const activeAsk = codexScreenAsk("t1", codexPrompt("npm test"), { repo: "app", at: now / 1000 });

@@ -20,7 +20,7 @@ export const GLANCE_PING_MS = 25_000;
 export const GLANCE_MAX_CLIENTS = 16;
 export const GLANCE_ACTION_MAX_BYTES = 4096;
 export const GLANCE_SCREEN_ASK_TTL_MS = 2 * 60 * 1000;
-export const GLANCE_SCREEN_ANSWER_MAX_AGE_MS = 10 * 60 * 1000;
+export const GLANCE_SCREEN_ANSWER_MAX_AGE_MS = GLANCE_SCREEN_ASK_TTL_MS;
 export const GLANCE_SCREEN_EVENT_TTL_MS = 5 * 60 * 1000;
 
 const KIND_ORDER = ["needs", "ready", "working", "done"];
@@ -39,6 +39,7 @@ const CODEX_RUN_QUESTION = /^would you like to run\b/i;
 const CODEX_ALLOW_LABEL = /^yes,\s*proceed\b/i;
 const CODEX_PERSISTENT_LABEL = /\b(don['’]t ask|always|for this session|remember)\b/i;
 const CODEX_DENY_LABEL = /^(no(?:\s*\([^)]*\))?|no,\s*and\s+tell\b.*|deny|reject|cancel)$/i;
+const CODEX_SHORTCUT = /\((esc|[a-z])\)$/;
 
 // Prepares the 0700 glance state directory while refusing symlinks.
 export const PREPARE_GLANCE_DIR_SCRIPT = 'umask 077; [ ! -L "$1" ] || exit 1; mkdir -p -m 700 "$1" && [ -d "$1" ] && [ ! -L "$1" ] && chmod 700 "$1"';
@@ -165,13 +166,14 @@ export function sha256Hex(str) {
   return [h0, h1, h2, h3, h4, h5, h6, h7].map((x) => x.toString(16).padStart(8, "0")).join("");
 }
 
-// Deterministic hash over the displayed Codex approval question, command body, and menu choices (cursor-independent).
+// Hash of the displayed Codex approval and the time its agent became blocked, so a repeat of the same command is a new ask.
 export function screenAskHash(prompt) {
   if (!prompt || typeof prompt !== "object") return "";
   const body = Array.isArray(prompt.ask?.body) ? prompt.ask.body.map((l) => String(l)) : [];
   const options = Array.isArray(prompt.options) ? prompt.options.map((o) => [o?.n ?? null, cleanText(o?.label ?? "")]) : [];
   return sha256Hex(JSON.stringify([
-    "codex-screen-ask-v1",
+    "codex-screen-ask-v2",
+    Number.isFinite(prompt.blockedAt) ? prompt.blockedAt : null,
     cleanText(prompt.question ?? ""),
     cleanText(prompt.ask?.title ?? ""),
     cleanText(prompt.ask?.about ?? ""),
@@ -207,11 +209,11 @@ export function codexApprovalOptions(prompt) {
   const options = Array.isArray(prompt.options) ? prompt.options : [];
   const allow = options.filter((o) => {
     const label = cleanText(o?.label);
-    return Number.isInteger(o?.n) && o.n >= 1 && CODEX_ALLOW_LABEL.test(label) && !CODEX_PERSISTENT_LABEL.test(label);
+    return Number.isInteger(o?.n) && o.n >= 1 && CODEX_ALLOW_LABEL.test(label) && !CODEX_PERSISTENT_LABEL.test(label) && CODEX_SHORTCUT.test(label);
   });
   const deny = options.filter((o) => {
     const label = cleanText(o?.label);
-    return Number.isInteger(o?.n) && o.n >= 1 && CODEX_DENY_LABEL.test(label) && !CODEX_ALLOW_LABEL.test(label);
+    return Number.isInteger(o?.n) && o.n >= 1 && CODEX_DENY_LABEL.test(label) && !CODEX_ALLOW_LABEL.test(label) && CODEX_SHORTCUT.test(label);
   });
   if (allow.length !== 1 || deny.length !== 1) return null;
   return { allow: allow[0], deny: deny[0] };
@@ -220,7 +222,7 @@ export function codexApprovalOptions(prompt) {
 export function codexScreenAsk(terminal, prompt, { repo = "", at = null } = {}) {
   const t = String(terminal ?? "").trim();
   if (!SAFE_TERMINAL_ID.test(t)) return null;
-  if (!codexApprovalOptions(prompt)) return null;
+  if (!Number.isFinite(prompt?.blockedAt) || !codexApprovalOptions(prompt)) return null;
   const hash = screenAskHash(prompt);
   const id = screenAskId(t, hash);
   if (!id) return null;
@@ -285,7 +287,8 @@ export function matchScreenAnswer(answer, livePrompt, { now = Date.now(), maxAge
   if (liveHash !== answer.hash) return { ok: false, reason: "hash-mismatch" };
   const option = answer.choice === "allow" ? opts.allow : answer.choice === "deny" ? opts.deny : null;
   if (!option) return { ok: false, reason: "invalid-choice" };
-  return { ok: true, option, liveHash };
+  // Codex's own key for the option, so a cursor moved since the read can't land on another choice.
+  return { ok: true, option, keys: [CODEX_SHORTCUT.exec(cleanText(option.label))[1]], liveHash };
 }
 
 export function isWindowActive({ windowVisible = false, lastVisibleAt = null } = {}, now = Date.now()) {
@@ -436,6 +439,8 @@ export function buildGlanceSnapshot({
     const at = normalizeAt(sa.at);
     const truncated = rawDetail.length > GLANCE_ASK_BODY_MAX;
     const body = truncated ? clip(rawDetail, GLANCE_ASK_BODY_MAX) : rawDetail;
+    // One line only: the body joins screen lines with spaces, so a wrapped or multi-line command would read as another.
+    const answerable = !truncated && !String(sa.command).includes("\n");
     pushItem({
       key: `screen-ask:${askId}`,
       kind: "needs",
@@ -444,7 +449,7 @@ export function buildGlanceSnapshot({
       body,
       ...(at ? { at } : {}),
       alert: true,
-      ...(!truncated ? {
+      ...(answerable ? {
         answer: {
           type: "screen-answer",
           askId,

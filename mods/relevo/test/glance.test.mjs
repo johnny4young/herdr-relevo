@@ -9,6 +9,7 @@ import {
   GLANCE_CALM_MS,
   GLANCE_MAX_BYTES,
   GLANCE_SCREEN_ANS_DIR,
+  GLANCE_SCREEN_ASK_TTL_MS,
   GLANCE_WINDOW_SUPPRESS_MS,
   applyAlertSuppression,
   buildGlanceSnapshot,
@@ -305,15 +306,16 @@ const codexScreen = (cmd, { cursor = 1, withPersistent = true } = {}) => {
   }
   return lines.join("\n");
 };
+const boundPrompt = (cmd, blockedAt = 1000, opts) => Object.assign(readPrompt(codexScreen(cmd, opts)), { blockedAt });
 
 test("sha256Hex matches node:crypto and screenAskHash is deterministic & cursor-independent", () => {
   for (const sample of ["", "abc", "x".repeat(200), "café 🚀 — español"]) {
     const expected = crypto.createHash("sha256").update(sample, "utf8").digest("hex");
     assert.equal(sha256Hex(sample), expected);
   }
-  const p1 = readPrompt(codexScreen("npm test", { cursor: 1 }));
-  const p2 = readPrompt(codexScreen("npm test", { cursor: 2 }));
-  const pOther = readPrompt(codexScreen("rm -rf /tmp/other", { cursor: 1 }));
+  const p1 = boundPrompt("npm test", 1000, { cursor: 1 });
+  const p2 = boundPrompt("npm test", 1000, { cursor: 2 });
+  const pOther = boundPrompt("rm -rf /tmp/other", 1000, { cursor: 1 });
   assert.equal(screenAskHash(p1), screenAskHash(p2), "cursor movement does not alter prompt hash");
   assert.notEqual(screenAskHash(p1), screenAskHash(pOther), "different command produces different hash");
   assert.match(screenAskHash(p1), /^[0-9a-f]{24}$/);
@@ -356,8 +358,8 @@ test("validateGlanceAction validates screen-answer strictly", () => {
 
 test("buildGlanceSnapshot emits screen-ask for Codex approvals, deduplicates local card, and omits answer when truncated", () => {
   const now = 1_750_000_000_000;
-  const shortPrompt = readPrompt(codexScreen("npm test"));
-  const longPrompt = readPrompt(codexScreen(`echo ${"a".repeat(GLANCE_ASK_BODY_MAX + 40)}`));
+  const shortPrompt = boundPrompt("npm test");
+  const longPrompt = boundPrompt(`echo ${"a".repeat(GLANCE_ASK_BODY_MAX + 40)}`);
   const shortAsk = codexScreenAsk("t1", shortPrompt, { repo: "app", at: now / 1000 });
   const longAsk = codexScreenAsk("t2", longPrompt, { repo: "app", at: now / 1000 });
   assert.ok(shortAsk && longAsk);
@@ -406,7 +408,7 @@ test("GlanceExporter publishes Codex screen-asks from inbox.local without touchi
   const written = [];
   const execCalls = [];
   const now = 1_750_000_000_000;
-  const prompt = readPrompt(codexScreen("git status"));
+  const prompt = boundPrompt("git status");
   const expectedHash = screenAskHash(prompt);
 
   const exporter = new GlanceExporter({
@@ -439,13 +441,13 @@ test("GlanceExporter publishes Codex screen-asks from inbox.local without touchi
 
 test("Reviews screen-answer consumer: hash mismatch presses ZERO keys and reports stale event; matching hash presses single-turn Allow/Deny only", async () => {
   resetFake();
-  const promptA = readPrompt(codexScreen("npm test", { cursor: 1, withPersistent: true }));
+  const promptA = boundPrompt("npm test", 1000, { cursor: 1, withPersistent: true });
   const hashA = screenAskHash(promptA);
   const askIdA = screenAskId("t1", hashA);
   const now = Date.now();
 
   // Direct pure matcher check for mismatch, expiry, and matching.
-  const promptB = readPrompt(codexScreen("rm -rf /tmp/danger", { cursor: 1, withPersistent: true }));
+  const promptB = boundPrompt("rm -rf /tmp/danger", 1000, { cursor: 1, withPersistent: true });
   const parsedAns = parseScreenAnswers(`${askIdA}.json\t${JSON.stringify({ askId: askIdA, terminal: "t1", hash: hashA, choice: "allow", at: now })}\n`);
   assert.equal(parsedAns.length, 1);
   assert.equal(parsedAns[0].valid, true);
@@ -473,6 +475,7 @@ test("Reviews screen-answer consumer: hash mismatch presses ZERO keys and report
   const claimed = [];
   fake.exec = (cmd, args) => {
     if (cmd === "hc" && args[0] === "read") return { code: 0, stdout: currentScreen };
+    if (cmd === "hc" && args[0] === "get") return { code: 0, stdout: JSON.stringify({ status_ms: 1000 }) };
     if (cmd === "sh" && args[1]?.includes("mv -f")) { claimed.push([args[4], args[5]]); return { code: 0, stdout: "" }; }
     if (cmd === "sh" && args[1]?.includes("head -c 4096")) {
       return { code: 0, stdout: `${askIdA}.json\t${JSON.stringify({ askId: askIdA, terminal: "t1", hash: hashA, choice: "allow", at: now })}\n` };
@@ -492,7 +495,7 @@ test("Reviews screen-answer consumer: hash mismatch presses ZERO keys and report
   assert.match(inboxMismatch.glanceScreenEvents[0].body, /Prompt changed on t1/);
   assert.ok(fake.notices.some((n) => n.title === "Ignored stale remote answer"));
 
-  // Case 2: Matching hash + choice "deny" when cursor sits on option 2 (the persistent option) -> presses option 3 (down + enter), NEVER option 2, and never sends local draft note.
+  // Case 2: Matching hash + choice "deny" when cursor sits on option 2 (the persistent option) -> presses its key (esc), NEVER option 2, and never sends local draft note.
   resetFake();
   fake.agents = [{ address: "t1", status: "blocked", tab_name: "codex" }];
   const screenAt2 = codexScreen("npm test", { cursor: 2, withPersistent: true });
@@ -501,6 +504,7 @@ test("Reviews screen-answer consumer: hash mismatch presses ZERO keys and report
   const claimed2 = [];
   fake.exec = (cmd, args) => {
     if (cmd === "hc" && args[0] === "read") return { code: 0, stdout: pressed ? afterKeyScreen : screenAt2 };
+    if (cmd === "hc" && args[0] === "get") return { code: 0, stdout: JSON.stringify({ status_ms: 1000 }) };
     if (cmd === "hc" && args[0] === "keys") { pressed = true; return { code: 0, stdout: "" }; }
     if (cmd === "sh" && args[1]?.includes("mv -f") && args[3]?.endsWith(GLANCE_SCREEN_ANS_DIR)) {
       claimed2.push([args[4], args[5]]);
@@ -516,16 +520,17 @@ test("Reviews screen-answer consumer: hash mismatch presses ZERO keys and report
   inboxDeny.consumeScreenAnswers(cx);
   await flush();
 
-  assert.deepEqual(calls(/^hc keys\b/), ["hc keys t1 down enter"], "deny from cursor 2 moves down to option 3 and presses enter");
+  assert.deepEqual(calls(/^hc keys\b/), ["hc keys t1 esc"], "deny presses Codex's own key, wherever the cursor is");
   assert.equal(calls(/^hc send\b/).length, 0, "remote screen answer never sends unrelated local draft note");
   assert.deepEqual(claimed2, [[`${askIdA}.json`, `${askIdA}.claimed`]]);
 
-  // Case 3: Matching hash + choice "allow" when cursor sits on option 2 -> presses option 1 (up + enter), NEVER option 2 ("don't ask again").
+  // Case 3: Matching hash + choice "allow" when cursor sits on option 2 -> presses its key (y), NEVER option 2 ("don't ask again").
   resetFake();
   fake.agents = [{ address: "t1", status: "blocked", tab_name: "codex" }];
   pressed = false;
   fake.exec = (cmd, args) => {
     if (cmd === "hc" && args[0] === "read") return { code: 0, stdout: pressed ? afterKeyScreen : screenAt2 };
+    if (cmd === "hc" && args[0] === "get") return { code: 0, stdout: JSON.stringify({ status_ms: 1000 }) };
     if (cmd === "hc" && args[0] === "keys") { pressed = true; return { code: 0, stdout: "" }; }
     if (cmd === "sh" && args[1]?.includes("head -c 4096")) {
       return { code: 0, stdout: `${askIdA}.json\t${JSON.stringify({ askId: askIdA, terminal: "t1", hash: hashA, choice: "allow", at: now })}\n` };
@@ -537,13 +542,14 @@ test("Reviews screen-answer consumer: hash mismatch presses ZERO keys and report
   inboxAllow.consumeScreenAnswers(cx);
   await flush();
 
-  assert.deepEqual(calls(/^hc keys\b/), ["hc keys t1 up enter"], "allow from cursor 2 moves up to option 1 (Yes, proceed) and presses enter");
+  assert.deepEqual(calls(/^hc keys\b/), ["hc keys t1 y"], "allow presses Yes, proceed by its key, never option 2");
 
   // Case 4: Failed atomic claim aborts with zero keypresses (never replays an already-claimed or failed move).
   resetFake();
   fake.agents = [{ address: "t1", status: "blocked", tab_name: "codex" }];
   fake.exec = (cmd, args) => {
     if (cmd === "hc" && args[0] === "read") return { code: 0, stdout: screenAt2 };
+    if (cmd === "hc" && args[0] === "get") return { code: 0, stdout: JSON.stringify({ status_ms: 1000 }) };
     if (cmd === "sh" && args[1]?.includes("mv -f")) return { code: 1, stdout: "" };
     if (cmd === "sh" && args[1]?.includes("head -c 4096")) {
       return { code: 0, stdout: `${askIdA}.json\t${JSON.stringify({ askId: askIdA, terminal: "t1", hash: hashA, choice: "allow", at: now })}\n` };
@@ -561,6 +567,7 @@ test("Reviews screen-answer consumer: hash mismatch presses ZERO keys and report
   fake.agents = [{ address: "t1", status: "blocked", tab_name: "codex" }];
   fake.exec = (cmd, args) => {
     if (cmd === "hc" && args[0] === "read") return { code: 0, stdout: screenAt2 };
+    if (cmd === "hc" && args[0] === "get") return { code: 0, stdout: JSON.stringify({ status_ms: 1000 }) };
     if (cmd === "hc" && args[0] === "keys") return { code: 1, stdout: "", stderr: "terminal closed\n" };
     if (cmd === "sh" && args[1]?.includes("head -c 4096")) {
       return { code: 0, stdout: `${askIdA}.json\t${JSON.stringify({ askId: askIdA, terminal: "t1", hash: hashA, choice: "allow", at: now })}\n` };
@@ -588,8 +595,8 @@ test("GlanceExporter prefers live inbox.prompts and refreshes snapshot heartbeat
     nowFn: () => now,
   });
 
-  const stalePrompt = readPrompt(codexScreen("echo old"));
-  const freshPrompt = readPrompt(codexScreen("echo fresh"));
+  const stalePrompt = boundPrompt("echo old");
+  const freshPrompt = boundPrompt("echo fresh");
   const inbox = {
     local: [{ kind: "blocked", agent: { address: "t1" }, repo: "app", prompt: stalePrompt, at: now / 1000 }],
     prompts: new Map([["t1", { prompt: freshPrompt }]]),
@@ -655,4 +662,83 @@ test("behind other apps, Reviews re-reads waiting screens only while a Codex scr
   inbox.followPrompts(fakeCx());
   await flush();
   assert.equal(calls(/^hc read t1/).length, 1);
+});
+
+const answerLine = (askId, hash, choice, at) => `${askId}.json\t${JSON.stringify({ askId, terminal: "t1", hash, choice, at })}\n`;
+const screenInbox = (prompt, at) => {
+  const inbox = new Inbox();
+  inbox.local = [{ kind: "blocked", agent: { address: "t1", tab_name: "codex" }, repo: "app", prompt, at: at / 1000 }];
+  inbox.prompts = new Map([["t1", { since: at / 1000, prompt, free: null }]]);
+  inbox.answering = new Map();
+  inbox.nextAt = new Map();
+  inbox.glanceScreenEvents = [];
+  inbox.glance = { publish: () => true };
+  inbox.publish = () => {};
+  inbox.scanLocal = () => {};
+  return inbox;
+};
+const screenExec = ({ screen, answer, statusMs, keys = 0, read = 0 }) => (cmd, args) => {
+  if (cmd === "hc" && args[0] === "read") return { code: read, stdout: read ? "" : screen };
+  if (cmd === "hc" && args[0] === "get") return { code: 0, stdout: JSON.stringify({ state: "live", status_ms: statusMs, labels: {} }) };
+  if (cmd === "hc" && args[0] === "keys") return { code: keys, stdout: "", stderr: keys ? "terminal closed\n" : "" };
+  if (cmd === "sh" && args[1]?.includes("head -c 4096")) return { code: 0, stdout: answer };
+  return { code: 0, stdout: "" };
+};
+
+test("a remote screen answer presses Codex's own shortcut, never arrows relative to a cursor read earlier", async () => {
+  const now = Date.now();
+  const prompt = boundPrompt("npm test", 1000, { cursor: 2, withPersistent: true });
+  const sa = codexScreenAsk("t1", prompt);
+  for (const [choice, key] of [["allow", "y"], ["deny", "esc"]]) {
+    resetFake();
+    fake.agents = [{ address: "t1", status: "blocked", tab_name: "codex" }];
+    fake.exec = screenExec({ screen: codexScreen("npm test", { cursor: 2 }), answer: answerLine(sa.id, sa.hash, choice, now), statusMs: 1000 });
+    screenInbox(prompt, now).consumeScreenAnswers(fakeCx());
+    await flush();
+    assert.deepEqual(calls(/^hc keys\b/), [`hc keys t1 ${key}`]);
+  }
+  const noHint = readPrompt(codexScreen("npm test").replace(" (y)", ""));
+  assert.equal(codexApprovalOptions(noHint), null, "an option without its shortcut on screen is not answerable remotely");
+});
+
+test("a remote answer is bound to the blocked episode, so the same command asked again gets a new askId and the old answer presses nothing", async () => {
+  const now = Date.now();
+  const first = codexScreenAsk("t1", boundPrompt("npm test", 1000));
+  const again = codexScreenAsk("t1", boundPrompt("npm test", 2000));
+  assert.notEqual(first.id, again.id);
+  assert.equal(codexScreenAsk("t1", readPrompt(codexScreen("npm test"))), null, "no episode, no remote answer");
+  resetFake();
+  fake.agents = [{ address: "t1", status: "blocked", tab_name: "codex" }];
+  fake.exec = screenExec({ screen: codexScreen("npm test"), answer: answerLine(first.id, first.hash, "allow", now), statusMs: 2000 });
+  const inbox = screenInbox(boundPrompt("npm test", 2000), now);
+  inbox.consumeScreenAnswers(fakeCx());
+  await flush();
+  assert.equal(calls(/^hc keys\b/).length, 0);
+  assert.match(inbox.glanceScreenEvents[0]?.body ?? "", /Prompt changed on t1/);
+  const ans = parseScreenAnswers(answerLine(first.id, first.hash, "allow", now - GLANCE_SCREEN_ASK_TTL_MS - 1000))[0];
+  assert.equal(matchScreenAnswer(ans, boundPrompt("npm test", 1000), { now }).reason, "expired", "answers live no longer than the snapshot that offered them");
+});
+
+test("when nothing was pressed, the claim is released so the phone can answer again", async () => {
+  const now = Date.now();
+  const prompt = boundPrompt("npm test", 1000);
+  const sa = codexScreenAsk("t1", prompt);
+  for (const failure of [{ read: 1 }, { keys: 1 }]) {
+    resetFake();
+    fake.agents = [{ address: "t1", status: "blocked", tab_name: "codex" }];
+    fake.exec = screenExec({ screen: codexScreen("npm test"), answer: answerLine(sa.id, sa.hash, "allow", now), statusMs: 1000, ...failure });
+    screenInbox(prompt, now).consumeScreenAnswers(fakeCx());
+    await flush();
+    const released = fake.execs.filter((l) => l.startsWith("sh ") && l.includes("rm -f") && l.endsWith(`${sa.id}.claimed`));
+    assert.equal(released.length, 1, JSON.stringify(failure));
+  }
+});
+
+test("a Codex command spread over several screen lines is shown read-only", () => {
+  const prompt = Object.assign(readPrompt(codexScreen("echo done").replace("  $ echo done", "  $ echo done\n  rm -rf ~/proj")), { blockedAt: 1000 });
+  assert.deepEqual(prompt.ask.body, ["echo done", "rm -rf ~/proj"]);
+  const doc = buildGlanceSnapshot({ now: Date.now(), screenAsks: [codexScreenAsk("t1", prompt)] });
+  const item = doc.items.find((i) => i.type === "screen-ask");
+  assert.ok(item);
+  assert.equal(item.answer, undefined);
 });

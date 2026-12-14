@@ -13,6 +13,7 @@ import {
   GLANCE_SCREEN_EVENT_TTL_MS,
   READ_SCREEN_ANSWERS_SCRIPT,
   REMOVE_SCREEN_ANSWER_SCRIPT,
+  codexApprovalOptions,
   matchScreenAnswer,
   parseScreenAnswers,
 } from "./lib/glance.js";
@@ -360,25 +361,25 @@ export class PromptViews {
     this.answering.set(ans.terminal, mine);
     cx?.notify?.();
     try {
+      // Claimed before the read so nothing runs between the hash check and the key.
+      if (!await this.claimScreenAnswerFile(ans)) return false;
       const readOk = await this.rereadPrompt(ans.terminal);
       const livePrompt = readOk ? this.prompts.get(ans.terminal)?.prompt : null;
       const liveAgent = agents().find((a) => a.address === ans.terminal);
-      if (!readOk || !livePrompt || liveAgent?.status !== "blocked") {
-        if (await this.claimScreenAnswerFile(ans)) {
-          this.discardStaleScreenAnswer(ans, readOk ? "prompt-gone" : "unreadable", cx);
-        }
+      if (!readOk) {
+        await this.removeScreenAnswerFile(`${ans.askId}.claimed`);
+        this.discardStaleScreenAnswer(ans, "unreadable", cx);
         return false;
       }
-
-      const matched = matchScreenAnswer(ans, livePrompt);
-      if (!await this.claimScreenAnswerFile(ans)) return false;
+      const matched = livePrompt && liveAgent?.status === "blocked" ? matchScreenAnswer(ans, livePrompt) : { ok: false, reason: "prompt-gone" };
       if (!matched.ok) {
         this.discardStaleScreenAnswer(ans, matched.reason, cx);
         return false;
       }
 
-      const ok = await this.press(liveAgent, [...moveKeys(livePrompt, matched.option.n), "enter"], matched.option.label, cx, { withNote: false });
+      const ok = await this.press(liveAgent, matched.keys, matched.option.label, cx, { withNote: false });
       if (!ok) {
+        await this.removeScreenAnswerFile(`${ans.askId}.claimed`);
         this.recordGlanceScreenEvent({
           key: `screen-answer:failed:${ans.askId}`,
           title: "Could not send remote answer",
@@ -460,6 +461,10 @@ export class PromptViews {
       let since = null;
       try { since = JSON.parse(state.stdout).status_ms / 1000; } catch { /* unknown: nothing is filled */ }
       prompt = readPrompt(screen, parseNotes(notes.stdout, address), since);
+    }
+    // Herdr's time the agent became blocked tells a repeat of the same command from the one a remote answer was for.
+    if (this.glance && codexApprovalOptions(prompt)) {
+      try { prompt.blockedAt = JSON.parse((await hc(["get", address, "--json"])).stdout).status_ms; } catch { /* unbound: not answerable remotely */ }
     }
     await this.readHookAsk(address, prompt);
     return prompt;

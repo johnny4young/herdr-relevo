@@ -573,9 +573,6 @@ export function createGlanceServer({
     if (!Number.isFinite(current?.at) || now - current.at > GLANCE_SCREEN_ASK_TTL_MS || current.at > now + 60_000) {
       return sendJson(res, 410, { error: "Glance snapshot expired" });
     }
-    if (Number.isFinite(item.expiresAt) && item.expiresAt <= now) {
-      return sendJson(res, 410, { error: "Pending screen ask expired" });
-    }
 
     const parsedId = parseScreenAskId(action.askId);
     if (!parsedId || item.answer.terminal !== parsedId.terminal || item.answer.hash !== parsedId.hash) {
