@@ -9,6 +9,7 @@ import { batchScope } from "./lib/workflow-preferences.js";
 import { VERDICT } from "./lib/run-words.js";
 import { lastReview } from "./lib/workflow-navigation.js";
 import { HANDOFF_AT } from "./lib/account-status.js";
+import { MCP_WAIT_REASON, stopReason } from "./lib/elsewhere.js";
 
 const ALERTED = "relevo.alerted";
 const KNOWN = "relevo.reviews.known";
@@ -63,22 +64,43 @@ function notify(n) {
 
 // An agent that starts asking or finishes while Herdr is behind another app; the window has its own marks.
 export class AgentWatch {
+  constructor() {
+    this.asked = new Set();
+  }
+
   tick() {
     const now = new Map(agents().map((a) => [a.address, a]));
+    const terms = new Map(terminals().map((k) => [k.address, k]));
+    const snapOf = (address, a) => {
+      const labels = terms.get(address)?.labels;
+      const stop = labels?.["agent.stop"] ? stopReason(labels["agent.stop"]) : null;
+      const mcp = labels?.["agent.mcp"] ? MCP_WAIT_REASON : null;
+      return { status: a.status, stop, mcp };
+    };
+    const next = new Map([...now].map(([address, a]) => [address, snapOf(address, a)]));
     if (this.before) {
       const folders = new Map(panes().map((p) => [p.pane, p.cwd]));
       for (const [address, a] of now) {
-        const was = this.before.get(address), group = `relevo-${address}`;
-        if (!was || was === a.status) continue;
-        // Answered from anywhere: its banner goes too.
-        if (was === "blocked") takeBack(group);
-        if ((a.status !== "blocked" && a.status !== "done") || !inFocus(contextOfPath(folders.get(a.pane)))) continue;
-        const asks = a.status === "blocked", name = a.tab_name || a.space_name || address;
-        banner(asks ? `${name} needs you` : `${name} finished`, asks ? shared("relevo.reasons")?.[address] : a.space_name,
+        const was = this.before.get(address), cur = next.get(address), group = `relevo-${address}`;
+        if (!was || (was.status === cur.status && was.stop === cur.stop && was.mcp === cur.mcp)) continue;
+        const asks = cur.status === "blocked" || Boolean(cur.stop) || Boolean(cur.mcp);
+        // Answered or resumed from anywhere: its banner goes too.
+        if ((was.status === "blocked" || this.asked.has(group)) && !asks) {
+          this.asked.delete(group);
+          takeBack(group);
+        }
+        const labelUrgent = cur.status === "done" && (Boolean(cur.stop) || Boolean(cur.mcp));
+        const statusChanged = was.status !== cur.status;
+        if ((!statusChanged && !labelUrgent) || (cur.status !== "blocked" && cur.status !== "done") || !inFocus(contextOfPath(folders.get(a.pane)))) continue;
+        const name = a.tab_name || a.space_name || address;
+        const body = cur.status === "blocked" ? (shared("relevo.reasons")?.[address] || cur.mcp) : (cur.stop ?? cur.mcp ?? a.space_name);
+        if (asks) this.asked.add(group);
+        else this.asked.delete(group);
+        banner(asks ? `${name} needs you` : `${name} finished`, body,
           { name: "agent.focus", args: { terminal: address } }, group);
       }
     }
-    this.before = new Map([...now].map(([address, a]) => [address, a.status]));
+    this.before = next;
   }
 }
 

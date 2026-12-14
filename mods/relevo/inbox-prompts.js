@@ -8,6 +8,7 @@ import { ASKS_DIR, ASK_REQ_DIR, ASK_ANS_DIR, ASK_SEEN_DIR, ASK_UI_ACTIVE, READ_A
 import { SECRET_ASK_PREFIX, extractSecretAsks, isValidSecretName } from "./lib/secrets.js";
 import { nodeBin } from "./runtime-cli.js";
 import { readPrompt, samePrompt, sameChoicesBut, submitKeys, freeOption, moveKeys, reasonOf } from "./lib/prompt.js";
+import { MCP_WAIT_REASON } from "./lib/elsewhere.js";
 import { button, checkbox, icon, keycap } from "./ui.js";
 
 const SETTLE_TRIES = 8;
@@ -58,7 +59,7 @@ export class PromptViews {
       .when(Boolean(o.detail), (el) => el.child(
         div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(o.detail)));
     // The question shows whole below, so the row names only what kind of ask it is.
-    const short = shared(REASONS)?.[a.address] ?? reasonOf(p, terminals().find((k) => k.address === a.address)?.report);
+    const short = shared(REASONS)?.[a.address] ?? (reasonOf(p, terminals().find((k) => k.address === a.address)?.report) || (item.mcpWait ? MCP_WAIT_REASON : ""));
     const kindOfAsk = p.question && short && p.question.startsWith(short.replace(/…$/, "")) ? (p.options.length ? "asks you to choose" : "waits for your reply") : short;
     return this.item(t, `in-${a.address}`, {
       turn: "me", kind: "agent", title: item.repo, reason: kindOfAsk, tip: a.tab_name || item.branch || null, open: true, machine: item.machine,

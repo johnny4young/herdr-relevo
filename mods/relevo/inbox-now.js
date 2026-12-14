@@ -182,6 +182,17 @@ export class NowViews {
           if (option) this.answer(i.agent, option, cx, drawn);
         } });
     }
+    for (const i of v.local.filter((x) => x.kind === "stopped" || x.kind === "mcp")) {
+      add({
+        id: `in-${i.agent.address}`, turn: "me", text: `${i.repo} ${i.branch ?? ""} ${i.reason ?? ""}`,
+        draw: () => this.localCard(t, i),
+        go: (cx) => {
+          const m = this.localActions(i).main;
+          return m?.run ? m.run(cx) : run("agent.focus", { terminal: i.agent.address });
+        },
+        keys: () => keysOf(this.localActions(i)),
+      });
+    }
     for (const s of v.desktop) add({ id: `dk-${s.id}`, turn: s.state === "blocked" ? "me" : "ready", text: `${s.project} ${s.title ?? ""} ${s.needs ?? ""}`,
       draw: () => this.desktopCard(t, s), go: () => openDesktop(s.id), keys: () => keysOf(this.desktopActions(s)) });
     // A landed PR stays in Now for a minute, so the click that landed it is seen to finish.

@@ -1294,3 +1294,48 @@ test("a PR you were asked to review offers Review too, once its repo is cloned h
   inbox.clones["o/r"] = "/code/r";
   assert.ok(ids().includes(`review-pr-${pr.url}`));
 });
+
+test("an agent with agent.stop=rate_limit surfaces in Needs me as stopped by limit with Continue with… handoff", async () => {
+  fake.exec = (cmd, args) => (args.join(" ").includes("--shortstat") ? { stdout: "" } : repoOutput(cmd, args));
+  setAgents(["t1", "done", 3, { "agent.stop": "rate_limit", "agent.account": "personal" }]);
+  const { ui, cx, inbox } = await open();
+  const view = ui();
+  const card = find(view, "in-t1");
+  assert.ok(card);
+  assert.match(text(card), /stopped by limit/);
+  assert.equal(text(find(view, "leg-me")), "NEEDS ME 1");
+  assert.equal(fake.stored["relevo.reasons"]?.t1, "stopped by limit");
+
+  const handoffBtn = find(view, "handoff-t1");
+  assert.ok(handoffBtn, "Continue with… is the primary edge action");
+  assert.match(text(handoffBtn), /Continue with…/);
+  click(handoffBtn, cx);
+  assert.equal(fake.overlays.at(-1)?.props?.role, "handoff");
+  assert.equal(fake.overlays.at(-1)?.props?.terminal, "t1");
+  assert.equal(fake.overlays.at(-1)?.props?.reason, "quota");
+
+  // Once the agent resumes working, it leaves Needs me.
+  setAgents(["t1", "working", 3, { "agent.stop": "rate_limit", "agent.account": "personal" }]);
+  cx.fire(1500);
+  await flush();
+  assert.equal(find(ui(), "in-t1"), null);
+  assert.equal(inbox.local.length, 0);
+});
+
+test("an agent with agent.mcp surfaces in Needs me with MCP wait reason and rescans on label change", async () => {
+  fake.exec = (cmd, args) => (args.join(" ").includes("--shortstat") ? { stdout: "" } : repoOutput(cmd, args));
+  setAgents(["t1", "idle", 3, {}]);
+  const { ui, cx } = await open();
+  assert.equal(find(ui(), "in-t1"), null);
+
+  // Label changes to agent.mcp without status changing: watchLive detects it and surfaces the card.
+  setAgents(["t1", "idle", 3, { "agent.mcp": "wait" }]);
+  cx.fire(1500);
+  await flush();
+  const view = ui();
+  const card = find(view, "in-t1");
+  assert.ok(card);
+  assert.match(text(card), /waiting for a response from an MCP server/);
+  assert.equal(text(find(view, "leg-me")), "NEEDS ME 1");
+  assert.equal(fake.stored["relevo.reasons"]?.t1, "waiting for a response from an MCP server");
+});
