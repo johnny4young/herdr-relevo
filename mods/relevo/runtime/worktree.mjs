@@ -471,8 +471,11 @@ export async function commitWorktree(wt, title, body) {
 const LFS_POINTER = /^[0-9a-f]{40,64} blob \d+\nversion https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1\n(?:ext-.*\n)*oid sha256:[0-9a-f]{64}$/m;
 // Git LFS uploads from the pre-push hook, which is off here: GitHub would get pointers to files nobody uploaded. Read from
 // the new commits themselves, as an agent can edit .gitattributes. A pointer is always under 1 KiB.
-async function assertNoLfs(wt, ref, command) {
+async function assertNoLfs(wt, ref, target, command) {
   const options = { encoding: 'utf8', timeout: 120000, maxBuffer: 512 * 1024 * 1024 }, known = wt.prHead && SHA.test(wt.baseCommit ?? '') ? [wt.baseCommit] : [];
+  // A single-branch clone has no tracking ref for what the person pushed by hand: origin says what it has.
+  const there = await wtGit(wt, ['ls-remote', 'origin', `refs/heads/${target}`]).then((r) => r.stdout.split(/\s/)[0], () => '');
+  if (SHA.test(there) && await wtGit(wt, ['cat-file', '-e', `${there}^{commit}`]).then(() => true, () => false)) known.push(there);
   const { stdout: small } = await execFile('git', ['-C', wt.base, ...QUIET, 'rev-list', '--objects', '--no-object-names', '--filter=blob:limit=1024', ref, '--not', '--remotes=origin', ...known], options);
   const reading = execFile('git', ['-C', wt.base, ...QUIET, 'cat-file', '--batch'], options);
   reading.child.stdin.on('error', () => { /* the exit code says why */ });
@@ -487,7 +490,7 @@ export async function openPullRequest(wt, title, body, run = execFile) {
   const ref = await assertOnRunBranch(wt);
   if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has no commits to propose');
   try { await wtGit(wt, ['remote', 'get-url', 'origin']); } catch { throw Error('This repository has no origin remote to push the run branch to'); }
-  await assertNoLfs(wt, ref, `git push -u origin ${wt.branch}`);
+  await assertNoLfs(wt, ref, wt.branch, `git push -u origin ${wt.branch}`);
   await wtGit(wt, ['push', '-u', 'origin', `${ref}:${ref}`]);
   // gh runs git of its own, without the flags above: from the base repository, which the agents can't write.
   const { stdout } = await run('gh', ['pr', 'create', '--draft', '--head', wt.branch, ...(BASE_BRANCH.test(wt.baseBranch ?? '') ? ['--base', wt.baseBranch] : []), '--title', title, '--body', body || title],
@@ -503,7 +506,7 @@ export async function pushToPullRequest(wt) {
   const ref = await assertOnRunBranch(wt);
   if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has nothing to push');
   if (!BASE_BRANCH.test(wt.prHead ?? '') || wt.prHead.includes('..')) throw Error('This run fixes no pull request');
-  await assertNoLfs(wt, ref, `git push origin ${wt.branch}:${wt.prHead}`);
+  await assertNoLfs(wt, ref, wt.prHead, `git push origin ${wt.branch}:${wt.prHead}`);
   try { await wtGit(wt, ['push', 'origin', `${ref}:refs/heads/${wt.prHead}`]); }
   catch (e) { throw Error(/rejected|non-fast-forward|fetch first/.test(String(e.stderr ?? e.message)) ? `${wt.prHead} moved on GitHub since the run started; nothing was pushed` : String(e.stderr || e.message).trim().slice(0, 300)); }
   return (await wtGit(wt, ['rev-parse', ref])).stdout.trim();

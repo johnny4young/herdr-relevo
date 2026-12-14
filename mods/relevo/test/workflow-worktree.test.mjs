@@ -372,6 +372,10 @@ test('a run branch with new Git LFS files is not pushed, whatever its .gitattrib
   await fix.put('new.bin', pointer('c'));
   await assert.rejects(pushToPullRequest(fix.wt), /nothing was pushed.*git push origin run\/fix-\w+:fix$/);
   assert.equal(out(remote, 'rev-parse', 'fix'), before);
+  out(root, 'push', '-q', 'origin', `${fix.wt.branch}:fix`);
+  assert.equal(await pushToPullRequest(fix.wt), out(remote, 'rev-parse', 'fix'), 'once the person pushed it, with no ref here that says so');
+  await fix.put('more.bin', pointer('d'));
+  await assert.rejects(pushToPullRequest(fix.wt), /nothing was pushed/);
 });
 
 test('refreshSnapshotReview preserves original reviewBase when the writer commits between rounds', async (t) => {

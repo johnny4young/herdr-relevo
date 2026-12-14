@@ -464,6 +464,14 @@ test('a short change never counts as whole when git hides a file or a repository
   fs.mkdirSync(path.join(f.wt.path, 'deep/inner'), { recursive: true }); out(path.join(f.wt.path, 'deep/inner'), 'init', '-q');
   for (const snapshot of [true, false]) assert.match(await seen(snapshot), /^INCOMPLETE: [^\n]*neither the change nor the commit: deep\/inner/);
 
+  fs.rmSync(path.join(f.wt.path, 'deep'), { recursive: true });
+  base(f, 'logo.png', 'a\0b'); fs.mkdirSync(path.join(f.root, 'odd and /dev'), { recursive: true }); base(f, 'odd and /dev/null', 'a\0b'); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  fs.rmSync(path.join(f.wt.path, 'logo.png'));
+  for (const snapshot of [true, false]) assert.doesNotMatch(await seen(snapshot), /INCOMPLETE/, 'a deleted file has nothing to hide');
+  write('odd and /dev/null', 'evil\0');
+  for (const snapshot of [true, false]) assert.match(await seen(snapshot), /^INCOMPLETE: [^\n]*the content of 1 files is not shown/, 'a name like the line of a deletion');
+  out(f.wt.path, 'checkout', '-q', '.'); fs.mkdirSync(path.join(f.wt.path, 'deep/inner'), { recursive: true }); out(path.join(f.wt.path, 'deep/inner'), 'init', '-q');
+
   write('big.txt', 'x\n'.repeat(60000)); write('nul.js', 'evil()\0\n');
   assert.match(await seen(), /^INCOMPLETE: [^\n]*the content of 1 files is not shown; these repositories[\s\S]*\nA \(cut\) big\.txt\n[\s\S]*A \(content not shown\) nul\.js$/);
 });
