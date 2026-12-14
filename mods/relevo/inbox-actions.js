@@ -44,7 +44,8 @@ export class ActionViews {
     const write = async () => {
       const r = await runtimeCommand(payload).catch(() => null);
       if (r?.code !== 0 || !r.stdout) {
-        const detail = r?.stderr?.trim().split("\n")[0];
+        let detail = r?.stderr?.trim().split("\n")[0];
+        try { detail = JSON.parse(r.stdout).error ?? detail; } catch { /* stderr says it */ }
         notify({ title: "Could not save snooze", ...(detail ? { body: detail } : {}), level: "warning" });
         return;
       }

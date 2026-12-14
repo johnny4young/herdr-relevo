@@ -21,7 +21,7 @@ export function privateDir(dir) {
   fs.mkdirSync(absolute, { recursive: true, mode: 0o700 });
   return absolute;
 }
-export function ensurePrivateDir(dir, boundary = null, { enforceMode = false } = {}) {
+export function ensurePrivateDir(dir, boundary = null) {
   const target = path.resolve(dir);
   const stop = boundary ? path.resolve(boundary) : null;
   if (stop) {
@@ -69,7 +69,7 @@ export function ensurePrivateDir(dir, boundary = null, { enforceMode = false } =
     err.code = 'UNSAFE_FILE';
     throw err;
   }
-  if (!existed || enforceMode) fs.chmodSync(target, 0o700);
+  if (!existed) fs.chmodSync(target, 0o700);
   return target;
 }
 function assertRegularOrMissing(target) {
@@ -221,8 +221,13 @@ export function acquireOwned(dir, name, { pid = process.pid, reclaimAbandoned = 
       try { if (!fs.lstatSync(ownerFile).isFile()) throw Error(); owner = JSON.parse(fs.readFileSync(ownerFile, 'utf8')); }
       catch { if (!reclaimAbandoned || fs.existsSync(ownerFile) || !abandoned(lock)) throw Error(errors.incomplete); }
       if (owner && alive(owner.pid) && owns(owner.pid)) throw Error(errors.held);
-      if (owner) fs.unlinkSync(ownerFile);
-      fs.rmdirSync(lock); fs.mkdirSync(lock, { mode: 0o700 });
+      try { if (owner) fs.unlinkSync(ownerFile); fs.rmdirSync(lock); }
+      catch (gone) {
+        // Its owner released it between the read and here: busy for this try, free for the next.
+        if (gone.code === 'ENOENT') throw Error(errors.guard);
+        throw gone;
+      }
+      fs.mkdirSync(lock, { mode: 0o700 });
     }
     fs.writeFileSync(path.join(lock, 'owner.json'), JSON.stringify({ pid, token }), { flag: 'wx', mode: 0o600 });
   } finally {
@@ -243,32 +248,36 @@ export const LOCK_BUSY = 'State lock is busy; retry shortly';
 const LOCK_ERRORS = { guard: LOCK_BUSY, unsafe: 'Unsafe state lock', incomplete: LOCK_BUSY, held: LOCK_BUSY };
 const heldLocks = new Set();
 
-function nextDelay(delay, remaining) {
-  const jitter = Math.floor(Math.random() * Math.min(delay, 25));
-  return Math.min(Math.max(5, delay + jitter), remaining);
+const lockBusy = () => Object.assign(Error(LOCK_BUSY), { code: 'LOCK_BUSY' });
+
+function tryFileLock(dir, name) {
+  try { return acquireOwned(dir, name, { reclaimAbandoned: true, errors: LOCK_ERRORS }); }
+  catch (e) {
+    if (e.message === LOCK_BUSY) return null;
+    if (e.message === LOCK_ERRORS.unsafe) e.code = 'UNSAFE_FILE';
+    throw e;
+  }
+}
+
+// How long each failed try waits, growing to 75 ms; throws busy once waitMs is spent.
+function lockWaits(waitMs) {
+  const deadline = Date.now() + waitMs;
+  let delay = 10;
+  return () => {
+    const left = deadline - Date.now();
+    if (left <= 0) throw lockBusy();
+    const ms = Math.min(delay + Math.floor(Math.random() * Math.min(delay, 25)), left);
+    delay = Math.min(delay * 2, 50);
+    return ms;
+  };
 }
 
 export function withFileLock(dir, name, fn, { waitMs = 5000, boundary = null } = {}) {
-  const safeDir = ensurePrivateDir(dir, boundary);
-  const key = `${safeDir}\0${name}`;
-  if (heldLocks.has(key)) {
-    const err = Error(LOCK_BUSY);
-    err.code = 'LOCK_BUSY';
-    throw err;
-  }
-  const deadline = Date.now() + waitMs;
-  let acquired, delay = 10;
-  for (;;) {
-    try { acquired = acquireOwned(safeDir, name, { reclaimAbandoned: true, errors: LOCK_ERRORS }); break; }
-    catch (e) {
-      if (e.message === LOCK_ERRORS.unsafe) e.code = 'UNSAFE_FILE';
-      if (e.message !== LOCK_BUSY) throw e;
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) { e.code = 'LOCK_BUSY'; throw e; }
-      pause(nextDelay(delay, remaining));
-      delay = Math.min(delay * 2, 50);
-    }
-  }
+  const safeDir = ensurePrivateDir(dir, boundary), key = `${safeDir}\0${name}`;
+  if (heldLocks.has(key)) throw lockBusy();
+  const wait = lockWaits(waitMs);
+  let acquired;
+  while (!(acquired = tryFileLock(safeDir, name))) pause(wait());
   heldLocks.add(key);
   try {
     const result = fn(safeDir);
@@ -280,22 +289,14 @@ export function withFileLock(dir, name, fn, { waitMs = 5000, boundary = null } =
   }
 }
 
+// Same lock, for a server that can't block its event loop while it waits.
 export async function withFileLockAsync(dir, name, fn, { waitMs = 5000, boundary = null } = {}) {
-  const safeDir = ensurePrivateDir(dir, boundary);
-  const key = `${safeDir}\0${name}`;
-  const deadline = Date.now() + waitMs;
-  let acquired, delay = 10;
-  for (;;) {
-    try { acquired = acquireOwned(safeDir, name, { reclaimAbandoned: true, errors: LOCK_ERRORS }); break; }
-    catch (e) {
-      if (e.message === LOCK_ERRORS.unsafe) e.code = 'UNSAFE_FILE';
-      if (e.message !== LOCK_BUSY) throw e;
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) { e.code = 'LOCK_BUSY'; throw e; }
-      const sleepMs = nextDelay(delay, remaining);
-      await new Promise((resolve) => setTimeout(resolve, sleepMs));
-      delay = Math.min(delay * 2, 50);
-    }
+  const safeDir = ensurePrivateDir(dir, boundary), key = `${safeDir}\0${name}`;
+  const wait = lockWaits(waitMs);
+  let acquired;
+  while (!(acquired = tryFileLock(safeDir, name))) {
+    const ms = wait();
+    await new Promise((resolve) => setTimeout(resolve, ms));
   }
   heldLocks.add(key);
   try {
@@ -306,48 +307,20 @@ export async function withFileLockAsync(dir, name, fn, { waitMs = 5000, boundary
   }
 }
 
-export function updateLocked(file, mutate, {
-  waitMs = 5000,
-  boundary = null,
-  maxBytes = 8 * 1024 * 1024,
-  defaultValue = () => ({}),
-  trailingNewline = false,
-} = {}) {
-  const target = path.resolve(file);
-  const dir = path.dirname(target);
-  const lockName = `.${path.basename(target)}`;
-  return withFileLock(dir, lockName, () => {
-    const read = readRegularJson(target, { maxBytes });
-    const current = read.status === 'ok' ? read.data : defaultValue();
-    const out = mutate(current);
-    if (out && typeof out.then === 'function') throw Error('updateLocked callback must be synchronous');
-    const next = out === undefined ? current : out;
-    const serialized = `${JSON.stringify(next, null, 2)}${trailingNewline ? '\n' : ''}`;
-    atomicText(target, serialized, { boundary });
-    return next;
-  }, { waitMs, boundary });
+function rewriteJson(target, mutate, { boundary = null, maxBytes = 8 * 1024 * 1024, trailingNewline = false }) {
+  const read = readRegularJson(target, { maxBytes });
+  const current = read.status === 'ok' ? read.data : {};
+  const next = mutate(current) ?? current;
+  if (typeof next.then === 'function') throw Error('A locked update must be synchronous');
+  const text = `${JSON.stringify(next, null, 2)}${trailingNewline ? '\n' : ''}`;
+  if (Buffer.byteLength(text) > maxBytes) throw Object.assign(Error(`State file exceeds size limit: ${target}`), { code: 'TOO_LARGE' });
+  atomicText(target, text, { boundary });
+  return next;
 }
 
-export async function updateLockedAsync(file, mutate, {
-  waitMs = 5000,
-  boundary = null,
-  maxBytes = 8 * 1024 * 1024,
-  defaultValue = () => ({}),
-  trailingNewline = false,
-} = {}) {
-  const target = path.resolve(file);
-  const dir = path.dirname(target);
-  const lockName = `.${path.basename(target)}`;
-  return withFileLockAsync(dir, lockName, async () => {
-    const read = readRegularJson(target, { maxBytes });
-    const current = read.status === 'ok' ? read.data : defaultValue();
-    const out = await mutate(current);
-    const next = out === undefined ? current : out;
-    const serialized = `${JSON.stringify(next, null, 2)}${trailingNewline ? '\n' : ''}`;
-    atomicText(target, serialized, { boundary });
-    return next;
-  }, { waitMs, boundary });
-}
+const lockArgs = (file) => [path.dirname(path.resolve(file)), `.${path.basename(file)}`];
+export const updateLocked = (file, mutate, opts = {}) => withFileLock(...lockArgs(file), () => rewriteJson(path.resolve(file), mutate, opts), opts);
+export const updateLockedAsync = (file, mutate, opts = {}) => withFileLockAsync(...lockArgs(file), () => rewriteJson(path.resolve(file), mutate, opts), opts);
 
 const WRITE_ERRORS = { guard: BUSY, unsafe: 'Unsafe workflow lock', incomplete: BUSY, held: BUSY };
 const acquireWrite = (dir) => acquireOwned(dir, 'write', { reclaimAbandoned: true, errors: WRITE_ERRORS });
