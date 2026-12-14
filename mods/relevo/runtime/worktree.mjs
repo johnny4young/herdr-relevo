@@ -321,20 +321,29 @@ export async function worktreeStatus(wt) {
 async function nestedRepos(dir, env) {
   const linked = (await git(dir, [...QUIET, 'ls-tree', '-r', '-z', 'HEAD'], env)).stdout.split('\0')
     .filter((line) => line.startsWith('160000 ')).map((line) => line.slice(line.indexOf('\t') + 1));
-  // Without --directory git names each untracked repository at any depth as `path/`, and goes no further into it.
-  const made = (await git(dir, [...QUIET, 'ls-files', '-z', '--others', '--exclude-standard'], env)).stdout.split('\0')
-    .filter((name) => name.endsWith('/') && fs.existsSync(path.join(dir, name, '.git'))).map((name) => name.slice(0, -1));
-  return [...new Set([...linked, ...made])];
+  return [...new Set([...linked, ...await untrackedRepos(dir, env)])];
 }
 
-export async function snapshotTree(dir, env, indexDir = null) {
+// Without --directory git names each untracked repository at any depth as `path/`, and goes no further into it.
+const untrackedRepos = async (dir, env) => (await git(dir, [...QUIET, 'ls-files', '-z', '--others', '--exclude-standard'], env)).stdout.split('\0')
+  .filter((name) => name.endsWith('/') && fs.existsSync(path.join(dir, name, '.git'))).map((name) => name.slice(0, -1));
+
+// The repositories in a checkout that its snapshot leaves out, and so what accepting commits does too.
+export const leftOutRepos = (dir, tree, env) => withIndex(dir, tree, env, null, (at) => untrackedRepos(dir, at));
+
+export const snapshotTree = (dir, env, indexDir = null) => withIndex(dir, 'HEAD', env, indexDir, async (at) => {
+  const skip = (await nestedRepos(dir, at)).map((name) => `:(top,literal,exclude)${name}`);
+  await git(dir, [...QUIET, 'add', '-A', '--', '.', ...skip], at);
+  return (await git(dir, [...QUIET, 'write-tree'], at)).stdout.trim();
+});
+
+// An index of its own that starts at `from`, so the checkout's stays as it is.
+async function withIndex(dir, from, env, indexDir, work) {
   const own = indexDir ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-index-'));
   const index = path.join(own ?? indexDir, `relevo-index-${randomUUID()}`), at = { ...env, GIT_INDEX_FILE: index };
   try {
-    await git(dir, [...QUIET, 'read-tree', 'HEAD'], at);
-    const skip = (await nestedRepos(dir, at)).map((name) => `:(top,literal,exclude)${name}`);
-    await git(dir, [...QUIET, 'add', '-A', '--', '.', ...skip], at);
-    return (await git(dir, [...QUIET, 'write-tree'], at)).stdout.trim();
+    await git(dir, [...QUIET, 'read-tree', from], at);
+    return await work(at);
   } finally {
     fs.rmSync(index, { force: true });
     fs.rmSync(`${index}.lock`, { force: true });
