@@ -93,7 +93,14 @@ export function validateTask(input, doc, { home, clock, allowedNewDependencies =
       throw Error(adopted ? 'An adopted worktree run needs a safe non-default branch and repository' : 'A worktree run needs its run/ branch and repository');
     }
     if (adopted) {
-      const owner = worktreeOwner(doc, fs.realpathSync(input.root));
+      const realRoot = fs.realpathSync(input.root);
+      if (!fs.existsSync(input.worktree.base) || fs.realpathSync(input.worktree.base) === realRoot) {
+        throw Error('Choose a linked worktree rather than the main repository checkout');
+      }
+      if (!BASE_BRANCH.test(input.worktree.baseBranch ?? '')) {
+        throw Error('An adopted worktree run needs its base branch');
+      }
+      const owner = worktreeOwner(doc, realRoot);
       if (owner) throw Error(`This worktree already belongs to “${owner.title}”`);
     }
   }

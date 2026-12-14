@@ -527,13 +527,19 @@ test('adoptWorktree rejects detached HEAD, default branch, main checkout, bare r
   fs.mkdirSync(plainDir);
   await assert.rejects(adoptWorktree({ path: plainDir }), /not a git worktree/);
 
-  // Unrelated repository passed as base is rejected.
+  // Unrelated repository, subdirectory, or sibling worktree passed as base is rejected.
   const otherRepo = path.join(base, 'other-repo');
   fs.mkdirSync(otherRepo);
   out(otherRepo, 'init', '-q');
   const validWt = path.join(base, 'wt-valid');
   out(root, 'worktree', 'add', '-q', '-b', 'feat/ok', validWt);
+  const siblingWt = path.join(base, 'wt-sibling');
+  out(root, 'worktree', 'add', '-q', '-b', 'feat/sibling', siblingWt);
+  const subDir = path.join(root, 'nested');
+  fs.mkdirSync(subDir);
   await assert.rejects(adoptWorktree({ path: validWt, base: otherRepo }), /does not belong/);
+  await assert.rejects(adoptWorktree({ path: validWt, base: subDir }), /does not belong/);
+  await assert.rejects(adoptWorktree({ path: validWt, base: siblingWt }), /does not belong/);
 
   // Bare repository is rejected.
   const bareRepo = path.join(base, 'bare.git');
@@ -587,6 +593,16 @@ test('coordinator adopt-worktree enforces ownership, preserves adopted flag, and
     task: { ...baseTask, worktree: { branch: 'feature-flat', base: root, baseCommit: adoptedRes.result.baseCommit, baseBranch: adoptedRes.result.baseBranch } },
   }), /run\/ branch/);
 
+  // Spoofed adopted task targeting the main checkout or a mismatched branch is rejected server-side.
+  await assert.rejects(runtime.command({
+    action: 'create',
+    task: { ...baseTask, root, worktree: { branch: 'feat/y', base: root, baseCommit: adoptedRes.result.baseCommit, baseBranch: adoptedRes.result.baseBranch, adopted: true } },
+  }), /main repository|linked worktree/);
+  await assert.rejects(runtime.command({
+    action: 'create',
+    task: { ...baseTask, worktree: { branch: 'feat/other', base: root, baseCommit: adoptedRes.result.baseCommit, baseBranch: adoptedRes.result.baseBranch, adopted: true } },
+  }), /branch or repository changed/);
+
   // Adopted task creation succeeds and persists adopted: true.
   const created = await runtime.command({
     action: 'create',
@@ -597,6 +613,11 @@ test('coordinator adopt-worktree enforces ownership, preserves adopted flag, and
   assert.equal(storedTask.worktree.adopted, true);
   assert.equal(storedTask.worktree.branch, 'feat/y');
 
+  // Seed an attempt ref to confirm worktree-remove cleans internal attempt refs while keeping the worktree & branch intact.
+  const attemptRef = `refs/relevo/attempts/${taskId}/1`;
+  out(root, 'update-ref', attemptRef, out(wtPath, 'rev-parse', 'HEAD'));
+  assert.equal(out(root, 'rev-parse', '--verify', attemptRef).length, 40);
+
   // Adopting the same worktree while an active task owns it is rejected.
   await assert.rejects(runtime.command({ action: 'adopt-worktree', path: wtPath }), /already belongs to “Finish y”/);
   await assert.rejects(runtime.command({
@@ -604,11 +625,12 @@ test('coordinator adopt-worktree enforces ownership, preserves adopted flag, and
     task: { ...baseTask, title: 'Second task', worktree: { branch: 'feat/y', base: root, baseCommit: adoptedRes.result.baseCommit, baseBranch: adoptedRes.result.baseBranch, adopted: true } },
   }), /already belongs to “Finish y”/);
 
-  // Cancel -> worktree-remove -> archive: worktree and feat/y branch remain completely untouched!
+  // Cancel -> worktree-remove -> archive: internal attempt refs are dropped, worktree and feat/y branch remain completely untouched!
   await runtime.command({ action: 'cancel', taskId });
   const rmRes = await runtime.command({ action: 'worktree-remove', taskId });
   assert.deepEqual(rmRes.result, { removed: false, branchDeleted: false, adopted: true });
   assert.equal(runtime.read().tasks.find((item) => item.id === taskId).worktree.removed, undefined);
+  assert.throws(() => out(root, 'rev-parse', '--verify', attemptRef));
   assert.equal(fs.existsSync(wtPath), true);
   assert.equal(out(root, 'rev-parse', '--verify', 'refs/heads/feat/y').length, 40);
 

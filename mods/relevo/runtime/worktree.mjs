@@ -215,24 +215,13 @@ export async function adoptWorktree({ path: wtPath, base = null }) {
   const [topRaw, commonRaw] = info.map((s) => s.trim());
   if (!topRaw || !commonRaw) throw Error('This folder is not a git worktree');
   if (fs.realpathSync(topRaw) !== realWt) throw Error('Choose the worktree root folder');
-  const realCommon = fs.realpathSync(commonRaw);
 
-  let realBase;
-  if (base != null) {
-    if (typeof base !== 'string' || !path.isAbsolute(base) || !fs.existsSync(base) || !fs.statSync(base).isDirectory()) {
-      throw Error('The repository folder does not exist');
-    }
-    realBase = fs.realpathSync(base);
-    const baseCommon = await git(realBase, [...QUIET, 'rev-parse', '--path-format=absolute', '--git-common-dir'])
-      .then((r) => fs.realpathSync(r.stdout.trim()), () => null);
-    if (!baseCommon || baseCommon !== realCommon) throw Error('This worktree does not belong to the chosen repository');
-  } else if (path.basename(realCommon) === '.git') {
-    realBase = fs.realpathSync(path.dirname(realCommon));
-  } else {
-    realBase = realCommon;
+  let listedOut;
+  try {
+    listedOut = (await git(realWt, [...QUIET, 'worktree', 'list', '--porcelain', '-z'])).stdout;
+  } catch {
+    throw Error('Could not read git worktree list for this repository');
   }
-
-  const listedOut = (await git(realBase, [...QUIET, 'worktree', 'list', '--porcelain', '-z'])).stdout;
   const entries = parseWorktreeList(listedOut);
   const matchIndex = entries.findIndex((entry) => {
     try { return fs.realpathSync(entry.path) === realWt; } catch { return false; }
@@ -240,6 +229,18 @@ export async function adoptWorktree({ path: wtPath, base = null }) {
   if (matchIndex < 0) throw Error('This folder is not listed in git worktree list for its repository');
   const entry = entries[matchIndex];
   if (entry.bare || entries[0]?.bare) throw Error('Bare repositories cannot be adopted as a run');
+  const mainRoot = entries[0]?.path ? fs.realpathSync(entries[0].path) : null;
+  if (!mainRoot) throw Error('Could not resolve the main repository checkout');
+
+  let realBase = mainRoot;
+  if (base != null) {
+    if (typeof base !== 'string' || !path.isAbsolute(base) || !fs.existsSync(base) || !fs.statSync(base).isDirectory()) {
+      throw Error('The repository folder does not exist');
+    }
+    const candidateBase = fs.realpathSync(base);
+    if (candidateBase !== mainRoot) throw Error('This worktree does not belong to the chosen repository');
+    realBase = candidateBase;
+  }
   if (matchIndex === 0 || realWt === realBase) throw Error('Choose a linked worktree rather than the main repository checkout');
   if (entry.prunable) throw Error('This worktree is prunable and cannot be adopted');
   if (entry.detached || !entry.branch) throw Error('Detached HEAD worktrees cannot be adopted; check out a branch first');

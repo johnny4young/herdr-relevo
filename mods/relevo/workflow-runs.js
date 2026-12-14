@@ -114,7 +114,7 @@ export class WorkflowRuns extends WorkflowDraftView {
   cancelLaunch(cx) {
     const l = this.launch;
     if (!l) return;
-    this.launch = null; this.launchNotice = null; this.busy = false; this.error = null; this.shareLaunch(null);
+    this.launch = null; this.launchNotice = null; this.busy = false; this.error = null; this.adoptedTarget = null; this.shareLaunch(null);
     const opened = new Set(Object.values(l.tabs ?? {}));
     for (const tab of spaces().flatMap((space) => space.tabs ?? []).filter((tab) => opened.has(tab.name))) run("tab.close", { id: tab.id, confirmed: true });
     if (l.worktree && !l.worktree.adopted) cx.spawn(async () => {
@@ -333,7 +333,7 @@ export class WorkflowRuns extends WorkflowDraftView {
       worktree: { branch: launch.worktree.branch, base: launch.worktree.base, baseCommit: launch.worktree.baseCommit, baseBranch: launch.worktree.baseBranch,
         ...(launch.worktree.adopted ? { adopted: true } : {}),
         ...(launch.worktree.prHead ? { prHead: launch.worktree.prHead, prUrl: launch.prUrl } : {}) } } }, cx, (response) => {
-      this.explicitNew = false; this.selected = response.result?.taskId ?? null; this.filter = "In progress";
+      this.explicitNew = false; this.adoptedTarget = null; this.selected = response.result?.taskId ?? null; this.filter = "In progress";
     }, (error) => {
       // The writer is open and waiting: the card says why the run did not start, and a toast says it wherever you are.
       const failure = String(error.message ?? error);

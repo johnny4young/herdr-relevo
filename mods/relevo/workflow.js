@@ -132,7 +132,7 @@ export class Workflow extends WorkflowDetail {
     } else if (task && followUp === "rerun" && ["accepted", "cancelled"].includes(task.state)) {
       this.form.decision.set_value(""); this.prepareFollowUp(task, cx);
     }
-    if (setups) { this.selected = null; this.explicitNew = true; this.tab = "Overview"; this.taskSetupOpen = true; this.setupsOpen = true; }
+    if (setups) { this.selected = null; this.explicitNew = true; this.tab = "Overview"; this.taskSetupOpen = true; this.setupsOpen = true; this.adoptedTarget = null; }
     // A run that fixes a pull request: its own worktree on a copy of the PR's branch, the prompt written from GitHub.
     if (fixPR?.root && fixPR.headRef) {
       this.selected = null; this.explicitNew = true; this.tab = "Overview"; this.prTarget = fixPR; this.adoptedTarget = null;
@@ -147,7 +147,7 @@ export class Workflow extends WorkflowDetail {
     }
     const saved = setup ? savedSetups().find((item) => item.id === setup) : null;
     if (saved) {
-      this.selected = null; this.explicitNew = true; this.tab = "Overview";
+      this.selected = null; this.explicitNew = true; this.tab = "Overview"; this.adoptedTarget = null;
       this.form.root.set_value(saved.root); this.applySavedSetup(saved.id, cx);
     }
   }

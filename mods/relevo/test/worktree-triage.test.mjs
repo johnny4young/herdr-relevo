@@ -672,6 +672,8 @@ test("Maintenance shows Adopt as run for eligible external worktrees and omits i
   assert.equal(canAdoptWorktree(worktrees.find((w) => w.name === "owned"), v.workflowTasks), false);
   assert.equal(canAdoptWorktree(worktrees.find((w) => w.name === "merged"), v.workflowTasks), false);
   assert.equal(canAdoptWorktree({ ...row("custom-default"), branch: "develop", baseBranch: "develop" }, []), false);
+  assert.equal(canAdoptWorktree({ ...row("main-path"), path: "/w/app", main: "/w/app" }, []), false);
+  assert.equal(canAdoptWorktree({ ...row("prunable"), prunable: true }, []), false);
 
   v.sel = "wt-/w/feat/x";
   const eligibleUi = draw(v, worktrees);
@@ -684,7 +686,14 @@ test("Maintenance shows Adopt as run for eligible external worktrees and omits i
     assert.equal(find(draw(v, worktrees), `wt-adopt-/w/${skip}`), null, `Adopt as run omitted for ${skip}`);
   }
 
-  // Clicking Adopt as run calls adopt-worktree and opens the New run dialog targeting the adopted worktree.
+  // Owned worktree suppresses destructive triage actions while an active task owns it.
+  v.sel = "wt-/w/owned";
+  const ownedUi = draw(v, worktrees);
+  assert.equal(find(ownedUi, "wt-rm-/w/owned"), null, "Remove worktree suppressed while owned by active run");
+  assert.equal(find(ownedUi, "wt-delete-/w/owned"), null, "Delete forever suppressed while owned by active run");
+  assert.equal(find(ownedUi, "wt-push-/w/owned"), null, "Push suppressed while owned by active run");
+
+  // Clicking Adopt as run calls adopt-worktree and opens the New run dialog in "run" mode targeting the adopted worktree.
   const adoptedPayload = { path: "/w/feat/x", branch: "feat/x", base: "/w/app", baseBranch: "main", baseCommit: "a".repeat(40), adopted: true };
   fake.exec = (cmd, args) => {
     if (args?.some((a) => String(a).includes("adopt-worktree"))) {
@@ -698,5 +707,6 @@ test("Maintenance shows Adopt as run for eligible external worktrees and omits i
   await settled();
   assert.equal(calls(/adopt-worktree/).length, 1);
   assert.equal(fake.overlays.at(-1)?.props?.role, "goal-editor");
+  assert.equal(fake.overlays.at(-1)?.props?.mode, "run");
   assert.deepEqual(fake.overlays.at(-1)?.props?.adoptWorktree, adoptedPayload);
 });

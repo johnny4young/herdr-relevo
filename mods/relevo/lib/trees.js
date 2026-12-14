@@ -122,7 +122,7 @@ export function ownedByTask(wtPath, tasks = []) {
 // External linked worktree eligible to be adopted as a Relevo run: on disk, on a safe non-default branch,
 // not merged, readable, and not already owned by an active or unarchived Relevo run task.
 export function canAdoptWorktree(w, tasks = []) {
-  if (!w || w.gone || w.merged || w.unreadable || !w.branch) return false;
+  if (!w || w.gone || w.merged || w.unreadable || w.prunable || !w.branch || !w.path || !w.main || w.path === w.main) return false;
   const branch = String(w.branch);
   if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/.test(branch)) return false;
   if (branch.includes("..") || branch.includes("//") || branch.includes("@{") || branch.endsWith("/") || branch.endsWith(".")) return false;

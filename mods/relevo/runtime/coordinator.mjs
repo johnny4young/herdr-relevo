@@ -223,6 +223,14 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'create') {
       const task = validateTask(payload.task, readState(home));
+      if (task.worktree?.adopted) {
+        // Re-verify live git worktree membership and branch on the server so forged/stale adopted flags cannot target the main checkout.
+        const verified = await adoptWorktree({ path: task.root, base: task.worktree.base });
+        if (verified.branch !== task.worktree.branch || verified.base !== task.worktree.base) {
+          throw Error('The adopted worktree branch or repository changed; adopt it again');
+        }
+        task.worktree = { ...task.worktree, baseBranch: verified.baseBranch, baseCommit: verified.baseCommit };
+      }
       await fp(task);
       if (task.executor) await getActor(task.executor, actorRoot(task, 'executor'));
       if (task.reviewer) await getActor(task.reviewer, actorRoot(task, 'reviewer'));
@@ -516,7 +524,14 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       }
       if (before.worktree.adopted) {
         const kept = await removeRunWorktree(before.worktree, { discard });
-        return { doc: readState(home), result: kept };
+        await dropAttemptRefs(before.worktree.base, before.id).catch(() => {});
+        const updated = update((doc) => {
+          const task = taskById(doc, before.id);
+          for (const attempt of task.attempts) delete attempt.snapshot;
+          log(doc, task, 'Worktree released', `${task.worktree.branch} and its worktree kept`, 'Human');
+          return kept;
+        });
+        return updated;
       }
       const removed = await removeRunWorktree(before.worktree, { discard });
       await dropAttemptRefs(before.worktree.base, before.id).catch(() => {});

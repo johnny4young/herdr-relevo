@@ -4,7 +4,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { exec, notify, run, settings } from "herdr";
 import { scanWorktrees, removeWorktree, removalCheck, treeState, treeSize, forgetWorktree } from "./worktrees.js";
-import { actionsOf, bulkPlan, canAdoptWorktree, groupOf, justUsed, laneOf, loseOf, plural, reasonOf, sizeOf, totalKb, whyOf } from "./lib/trees.js";
+import { actionsOf, bulkPlan, canAdoptWorktree, groupOf, justUsed, laneOf, loseOf, ownedByTask, plural, reasonOf, sizeOf, totalKb, whyOf } from "./lib/trees.js";
 import { openGoal } from "./goals-editor.js";
 import { workflowCommand } from "./inbox-goals.js";
 import { backupsRoot, backupsSize, deleteCheck, deleteWorktree, headOf, logRemoval, pushBackup, pushPlan, savedState, saveCommits, savePatch } from "./worktree-actions.js";
@@ -20,7 +20,7 @@ const TIPS = {
   patch: "Saves uncommitted changes outside the repo",
   commits: "Saves commits not on GitHub outside the repo",
   push: "Pushes its commits to a backup branch",
-  adopt: "Starts a Relevo run in this worktree without moving or deleting it or its branch",
+  adopt: "Run agents in this worktree; accepting commits to its branch, and Relevo will never delete the worktree or branch",
 };
 
 export class TreeViews {
@@ -114,6 +114,7 @@ export class TreeViews {
 
   adoptTree(w, cx) {
     this.treeBusy ??= new Set();
+    this.wtError ??= {};
     if (this.pathBusy(w.path)) return;
     this.treeBusy.add(w.path);
     delete this.wtError[w.path];
@@ -121,7 +122,7 @@ export class TreeViews {
     cx.spawn(async (cx) => {
       try {
         const res = await workflowCommand({ action: "adopt-worktree", path: w.path, base: w.main });
-        openGoal(null, null, "decision", { adoptWorktree: res.result });
+        openGoal(null, null, "run", { adoptWorktree: res.result });
       } catch (e) {
         this.wtError[w.path] = String(e?.message ?? e);
       } finally {
@@ -447,14 +448,15 @@ export class TreeViews {
   // What a row can do, for its buttons and its keys alike. Save, push and Delete only where there is work;
   // `direct` says Remove loses nothing here, so it can be the row's one action.
   rowMoves(w, now) {
+    const owned = ownedByTask(w.path, this.workflowTasks ?? []);
     const acts = w.group === "work" ? w.actions ?? [] : [], saved = (r) => ({ title: "Saved", body: r.file });
-    const forever = acts.includes("delete"), offers = !forever && this.offersRemove(w, now);
-    const adopt = canAdoptWorktree(w, this.workflowTasks ?? []) ? (cx) => this.adoptTree(w, cx) : null;
+    const forever = !owned && acts.includes("delete"), offers = !owned && !forever && this.offersRemove(w, now);
+    const adopt = !owned && canAdoptWorktree(w, this.workflowTasks ?? []) ? (cx) => this.adoptTree(w, cx) : null;
     return {
       adopt,
       patch: acts.includes("patch") ? (cx) => this.treeAction(w, cx, () => savePatch(w), saved) : null,
       commits: acts.includes("commits") ? (cx) => this.treeAction(w, cx, () => saveCommits(w), saved) : null,
-      push: acts.includes("push") ? (cx) => this.askPush(w, cx) : null,
+      push: !owned && acts.includes("push") ? (cx) => this.askPush(w, cx) : null,
       folder: w.gone ? null : () => exec("open", [w.path]),
       forever, offers,
       direct: Boolean(w.gone) || offers && !w.ignored?.length && !w.unreadable && w.group !== "work" && (w.merged || w.group === "safe"),
