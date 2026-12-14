@@ -39,22 +39,38 @@ const CHECK_GRACE_MS = 500;
 // What a reviewer is shown of the change: it has no shell to read the diff itself. A submodule shows by the commit it
 // points to, read from files: git starts nothing inside it.
 // `tree`: the snapshot accepting would commit. Without one, the checkout as git reads it through its own index.
-const MAX_DIFF = 24000;
+const MAX_DIFF = 24000, MAX_NEW_FILE = 6000, MAX_LISTED = 200;
 export async function changeOf(root, base, env, tree = null) {
   const git = (...args) => run(['git', '-C', root, '--no-optional-locks', ...QUIET, ...args], { timeout: 30000, limit: MAX_DIFF * 2, env: env ? { ...process.env, ...env } : undefined });
-  const cut = (text, more) => (text.length > MAX_DIFF ? `${text.slice(0, MAX_DIFF)}\n… the diff goes on; ${more}` : text);
   if (tree) {
-    const read = (...args) => git('diff', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short', ...args, base, tree, '--');
-    const [diff, names] = await Promise.all([read(), read('--name-only')]);
+    const read = (args, files = []) => git('diff', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short', '--ignore-submodules=dirty', ...args, base, tree, '--', ...files.map((name) => `:(top,literal)${name}`));
+    const diff = await read([]);
     if (diff.code !== 0 && !diff.truncated) return `Could not read the diff: ${String(diff.stderr).trim().slice(0, 300)}`;
-    return cut(diff.stdout.trim() || 'No changes.', `read the files it names, and the rest of these:\n${names.stdout.split('\n').filter(Boolean).slice(0, 200).join('\n')}`);
+    if (!diff.truncated && diff.stdout.length <= MAX_DIFF) return diff.stdout.trim() || 'No changes.';
+    return cutDiff(read);
   }
   const [diff, untracked] = await Promise.all([git('diff', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules=dirty', base, '--'), git('ls-files', '--others', '--exclude-standard')]);
   // A diff past the read limit comes back cut, not failed: the reviewer gets its start and the note below.
   if (diff.code !== 0 && !diff.truncated) return `Could not read the diff: ${String(diff.stderr).trim().slice(0, 300)}`;
   const added = untracked.stdout.split('\n').filter(Boolean);
   const text = [diff.stdout.trim() || 'No changes to tracked files.', added.length ? `New files, not in the diff:\n${added.slice(0, 50).join('\n')}` : ''].filter(Boolean).join('\n\n');
-  return cut(text, 'read the files it names.');
+  return text.length > MAX_DIFF ? `${text.slice(0, MAX_DIFF)}\n… the diff goes on; read the files it names.` : text;
+}
+// Too long to show whole: edits to files that were there come first, and one new file can't use up the room.
+async function cutDiff(read) {
+  const names = (await read(['--name-status', '-z'])).stdout.split('\0').slice(0, -1), files = [];
+  while (names.length) { const status = names.shift()[0]; files.push({ status, paths: names.splice(0, 'RC'.includes(status) ? 2 : 1) }); }
+  files.sort((a, b) => (a.status === 'A') - (b.status === 'A'));
+  const parts = [], list = [];
+  let room = MAX_DIFF;
+  for (const { status, paths } of files.slice(0, MAX_LISTED)) {
+    const text = room > 0 ? (await read([], paths)).stdout.trim() : '', part = text.slice(0, status === 'A' ? Math.min(room, MAX_NEW_FILE) : room);
+    if (part) parts.push(part.length < text.length ? `${part}\n… ${paths.at(-1)} is cut here` : part);
+    room -= part.length;
+    list.push(`${status} ${paths.join(' -> ')}${!part ? ' (not shown)' : part.length < text.length ? ' (cut)' : ''}`);
+  }
+  if (files.length > MAX_LISTED) list.push(`… and ${files.length - MAX_LISTED} more files (not shown)`);
+  return `${parts.join('\n')}\n\n… the diff goes on; read the files marked cut or not shown. All changed files (A added, M modified, D deleted, R renamed):\n${list.join('\n')}`;
 }
 
 const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs');
@@ -614,7 +630,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const recent = await run(['git', '-C', wt.base, ...QUIET, 'log', '-20', '--format=%s'], { timeout: 15000, limit: 8000 }).catch(() => null);
       const subjects = String(recent?.stdout ?? '').split('\n').filter(Boolean);
       const { subject, body } = commitMessage(task, subjects.length > 0 && subjects.filter((s) => CONVENTIONAL.test(s)).length * 2 >= subjects.length);
-      if (wt.reviewedTree === null) throw Error('No snapshot of the reviewed work could be made, so nothing was committed. Look at the worktree and commit it there yourself');
+      // Only a reviewer that was told its diff came from the working tree; older runs have no `tree` and commit as before.
+      if (!wt.reviewedTree && [...task.attempts].reverse().find((a) => a.role === 'reviewer')?.tree === null) throw Error('No snapshot of the reviewed work could be made, so nothing was committed. Look at the worktree and commit it there yourself');
       if (wt.reviewedTree) {
         if (wt.reviewedRevision !== revision) throw Error('The reviewed tree is not the accepted revision; nothing was committed');
         if (!wt.reviewedHead && await fp(task) !== revision) throw Error('The checkout changed after review; nothing was committed');
@@ -796,7 +813,9 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (waits) return;
     const revision = role === 'executor' && task.reviewSource ? await fingerprintImpl(task.reviewSource) : await fp(task);
     if (role === 'reviewer' && task.revision !== revision) { block(task.id, 'Checkout changed after checks. Start a fresh attempt.'); return; }
-    const work = role === 'reviewer' ? await workTree(task) : {}, checked = [...task.attempts].reverse().find((a) => a.role === 'executor')?.tree;
+    const { failure, ...work } = role === 'reviewer' ? await workTree(task) : {}, checked = [...task.attempts].reverse().find((a) => a.role === 'executor')?.tree;
+    // The checkout is the one the checks ran on, so their snapshot stands in for one that could not be made now.
+    if (failure && checked) work.tree = checked;
     if (work.tree && checked && work.tree !== checked) { block(task.id, 'Checkout changed after checks. Start a fresh attempt.'); return; }
     const token = uid();
     const attempt = { id: uid(), role, address: actor.address, tokenHash: tokenHash(token), delivery: 'sending', state: 'running', at: new Date(clock()).toISOString(), revision, startedTurn: observed.turn, ...('tree' in work ? { tree: work.tree } : {}) };
@@ -804,7 +823,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     const transcript = observed.labels?.['agent.transcript'];
     if (typeof transcript === 'string' && transcript && transcript.length <= 1000) attempt.transcript = transcript;
     const diff = role === 'reviewer' ? await diffImpl(task.root, task.reviewBase ?? task.worktree?.baseCommit ?? 'HEAD', await gitEnv(task), work.tree).catch((e) => `Could not read the diff: ${e.message}`) : '';
-    const change = work.failure ? `This diff was read from the working tree, because no snapshot of it could be made: ${work.failure}. Accepting will not commit it.\n\n${diff}` : diff;
+    const change = work.tree === null ? `This diff was read from the working tree, because no snapshot of it could be made: ${failure}. Accepting will not commit it.\n\n${diff}` : diff;
     const fullPrompt = prompt(task, { ...attempt, token }, preferencesFor(doc.preferences, { goalId: task.goalId, root: task.root }), change);
     const stored = fullPrompt.split(token).join('<token>');
     attempt.prompt = stored.length > MAX_STORED_PROMPT ? `${stored.slice(0, MAX_STORED_PROMPT)}…` : stored;
@@ -823,7 +842,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (checkoutBusy(next, t, actor)) return { waiting: true };
       if (role === 'executor') { if (t.round >= t.maxRounds) throw Error('Attempt budget exhausted'); t.round++; }
       t.state = 'running'; t.waitingReason = null; t.waitsFor = null; t.attempts.push(attempt); t.error = null;
-      if (work.failure) log(next, t, 'Reviewed from the working tree', `No snapshot could be made, so accepting will not commit: ${work.failure}`);
+      if (failure) log(next, t, ...(work.tree ? ['Snapshot not made', `The review uses the one made after the checks: ${failure}`] : ['Reviewed from the working tree', `No snapshot could be made, so accepting will not commit: ${failure}`]));
       log(next, t, 'Task assigned', `${role} → ${actor.label || actor.address}; attempt ${attempt.id}`);
     });
     if (taskById(readState(home), task.id).attempts.at(-1)?.id !== attempt.id) return;
@@ -913,8 +932,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       // An implementer's tree is also kept as its attempt's snapshot.
       const reviewed = attempt.role === 'reviewer' && status === 'completed', implemented = attempt.role === 'executor';
       const work = reviewed || implemented ? await workTree(task) : {}, tree = work.tree ?? null;
-      // A reviewer that was shown no snapshot approved none. An attempt from an older version has no `tree` at all.
-      const reviewedTree = reviewed && attempt.tree !== null ? tree : null;
+      // What the reviewer was shown, so a snapshot that fails now loses nothing. An attempt from an older version has no `tree`.
+      const reviewedTree = !reviewed ? null : attempt.tree === undefined ? tree : attempt.tree;
       const reviewedHead = reviewedTree ? await headOf(task.worktree).catch(() => null) : null;
       const kept = implemented && 'tree' in work ? await keepAttempt(task, work) : null;
       const afterChecks = await fp(task);
@@ -925,6 +944,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         a.endedAt = new Date(clock()).toISOString(); Object.assign(a, kept, implemented && tree ? { tree } : null);
         // Each attempt keeps its own test count; the task only holds the latest results.
         if (attempt.role === 'executor' && status === 'completed' && checks.length) a.tests = { passed: checks.filter((check) => check.code === 0).length, total: checks.length };
+        if (reviewed && work.failure && attempt.tree !== null) log(doc, t, 'Snapshot not made', `${reviewedTree ? 'The one the reviewer saw is kept' : 'Accepting commits the checkout only if it has not changed'}: ${work.failure}`);
         if (kept?.snapshotError) log(doc, t, 'Attempt snapshot not kept', kept.snapshotError);
         // The full prompt matters while the attempt runs; afterwards its opening is enough to audit it.
         if (a.prompt?.length > REPORTED_PROMPT) a.prompt = `${a.prompt.slice(0, REPORTED_PROMPT)}…`;
