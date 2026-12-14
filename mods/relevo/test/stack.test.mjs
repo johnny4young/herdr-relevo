@@ -3,13 +3,25 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFile as nodeExecFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 
-import { detectMergedBase, isPermanentBranch, isStackedPR } from "../lib/stack.js";
+import { detectMergedBase, findBranchWorktree, isPermanentBranch, isStackedPR, restackNotice } from "../lib/stack.js";
 import { restackBranch } from "../runtime/stack.mjs";
+import { QUIET } from "../runtime/worktree.mjs";
 
+const execFile = promisify(nodeExecFile);
 const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
 const git = (cwd, args) => execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
+
+async function runRealGit(cwd, args) {
+  try {
+    const res = await execFile("git", ["-C", cwd, ...QUIET, ...args], { env: GIT_ENV, encoding: "utf8" });
+    return { code: 0, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+  } catch (e) {
+    return { code: typeof e.code === "number" ? e.code : 1, stdout: e.stdout ?? "", stderr: e.stderr ?? e.message ?? "" };
+  }
+}
 
 function setupStackedRepo(dir, { conflict = false } = {}) {
   fs.mkdirSync(dir, { recursive: true });
@@ -52,6 +64,18 @@ function setupStackedRepo(dir, { conflict = false } = {}) {
   return { parentTip };
 }
 
+function setupStackedWithRemote(prefix) {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  const bareDir = path.join(root, "remote.git");
+  const repoDir = path.join(root, "repo");
+  fs.mkdirSync(bareDir, { recursive: true });
+  git(bareDir, ["init", "--bare", "-q", "-b", "main"]);
+  const { parentTip } = setupStackedRepo(repoDir, { conflict: false });
+  git(repoDir, ["remote", "add", "origin", bareDir]);
+  git(repoDir, ["push", "-q", "origin", "main", "feat/child"]);
+  return { root, bareDir, repoDir, parentTip };
+}
+
 test("detectMergedBase ignores permanent branches and still-existing remote branches", () => {
   assert.equal(isPermanentBranch("develop"), true);
   assert.equal(isPermanentBranch("release/2.0"), true);
@@ -71,59 +95,438 @@ test("detectMergedBase ignores permanent branches and still-existing remote bran
   });
 });
 
+test("findBranchWorktree matches exact branch across porcelain worktree entries", () => {
+  const porcelain = [
+    "worktree /tmp/bare-repo",
+    "bare",
+    "",
+    "worktree /tmp/repo",
+    "HEAD 1111111111111111111111111111111111111111",
+    "branch refs/heads/main",
+    "",
+    "worktree /tmp/my worktrees/child-2",
+    "HEAD 2222222222222222222222222222222222222222",
+    "branch refs/heads/feat/child-2",
+    "",
+    "worktree /tmp/my worktrees/detached",
+    "HEAD 3333333333333333333333333333333333333333",
+    "detached",
+    "",
+    "worktree /tmp/my worktrees/child",
+    "HEAD 4444444444444444444444444444444444444444",
+    "branch refs/heads/feat/child",
+  ].join("\r\n");
+
+  assert.equal(findBranchWorktree(porcelain, "feat/child"), "/tmp/my worktrees/child");
+  assert.equal(findBranchWorktree(porcelain, "feat/child-2"), "/tmp/my worktrees/child-2");
+  assert.equal(findBranchWorktree(porcelain, "main"), "/tmp/repo");
+  assert.equal(findBranchWorktree(porcelain, "feat/other"), null);
+  assert.equal(findBranchWorktree("", "feat/child"), null);
+});
+
+test("restackNotice reports distinct warnings when local branch is left unchanged", () => {
+  const move = { from: "feat/parent", into: "main" };
+  const sha = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+
+  const clean = restackNotice("app #11", move, { ok: true, rebased: sha });
+  assert.equal(clean.level, "success");
+  assert.equal(clean.body, "Rebased cleanly (a1b2c3d)");
+
+  const skippedWt = restackNotice("app #11", move, {
+    ok: true,
+    rebased: sha,
+    localSkipped: "checked-out-elsewhere",
+    localWorktree: "/tmp/wt-child",
+  });
+  assert.equal(skippedWt.level, "warning");
+  assert.match(skippedWt.body, /Rebased remotely \(a1b2c3d\)/);
+  assert.match(skippedWt.body, /local branch left unchanged/);
+  assert.match(skippedWt.body, /\/tmp\/wt-child/);
+
+  const skippedMoved = restackNotice("app #11", move, { ok: true, rebased: sha, localSkipped: "local-moved" });
+  assert.equal(skippedMoved.level, "warning");
+  assert.match(skippedMoved.body, /moved during restack/);
+
+  const skippedAndPrErr = restackNotice("app #11", move, {
+    ok: true,
+    rebased: sha,
+    localSkipped: "checked-out-elsewhere",
+    prError: "API 500",
+  });
+  assert.equal(skippedAndPrErr.level, "warning");
+  assert.match(skippedAndPrErr.body, /checked out in a worktree/);
+  assert.match(skippedAndPrErr.body, /API 500/);
+
+  const prErrOnly = restackNotice("app #11", move, { ok: true, rebased: sha, prError: "API 500" });
+  assert.equal(prErrOnly.level, "warning");
+  assert.equal(prErrOnly.body, "Rebased, but: API 500");
+
+  const skippedFallback = restackNotice("app #11", move, { ok: true, rebased: sha, localSkipped: "worktree-check-failed" });
+  assert.equal(skippedFallback.level, "warning");
+  assert.equal(skippedFallback.body, "Rebased remotely (a1b2c3d); local branch left unchanged");
+
+  const conflict = restackNotice("app #11", move, { ok: false, conflict: ["a.js", "b.js"] });
+  assert.equal(conflict.level, "warning");
+  assert.equal(conflict.title, "Restack conflict · app #11");
+  assert.match(conflict.body, /a\.js, b\.js/);
+
+  const aborted = restackNotice("app #11", move, {
+    ok: false,
+    todo: "feat/child has unpushed local commits; push them or restack manually",
+  });
+  assert.equal(aborted.level, "warning");
+  assert.equal(aborted.title, "Could not restack · app #11");
+  assert.match(aborted.body, /unpushed local commits/);
+});
+
 test("restackBranch cleanly rebases only child commits onto squash-merged main and retargets PR", async () => {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-stack-ok-")));
-  const { parentTip } = setupStackedRepo(tmp, { conflict: false });
+  try {
+    const { parentTip } = setupStackedRepo(tmp, { conflict: false });
 
-  const ghCalls = [];
-  const res = await restackBranch({
-    repoDir: tmp,
-    branch: "feat/child",
-    fromBase: "feat/parent",
-    intoBase: "main",
-    tip: parentTip,
-    prNumber: 11,
-    prRepo: "acme/app",
-    execGh: async (args) => { ghCalls.push(args); return { code: 0, stdout: "", stderr: "" }; },
-  });
+    const ghCalls = [];
+    const res = await restackBranch({
+      repoDir: tmp,
+      branch: "feat/child",
+      fromBase: "feat/parent",
+      intoBase: "main",
+      tip: parentTip,
+      prNumber: 11,
+      prRepo: "acme/app",
+      execGh: async (args) => { ghCalls.push(args); return { code: 0, stdout: "", stderr: "" }; },
+    });
 
-  assert.equal(res.ok, true);
-  assert.equal(res.retargeted, true);
-  assert.equal(res.fork, parentTip);
-  assert.equal(ghCalls.length, 1);
-  assert.deepEqual(ghCalls[0], ["pr", "edit", "11", "--repo", "acme/app", "--base", "main"]);
+    assert.equal(res.ok, true);
+    assert.equal(res.retargeted, true);
+    assert.equal(res.fork, parentTip);
+    assert.equal(res.localSkipped, undefined);
+    assert.equal(ghCalls.length, 1);
+    assert.deepEqual(ghCalls[0], ["pr", "edit", "11", "--repo", "acme/app", "--base", "main"]);
 
-  // Only the 1 child commit should sit above main (parent commits were NOT replayed).
-  const count = Number(git(tmp, ["rev-list", "--count", "main..feat/child"]));
-  assert.equal(count, 1);
-  assert.equal(git(tmp, ["log", "-1", "--format=%s", "feat/child"]), "child commit");
-
-  fs.rmSync(tmp, { recursive: true, force: true });
+    // Only the 1 child commit should sit above main (parent commits were NOT replayed).
+    const count = Number(git(tmp, ["rev-list", "--count", "main..feat/child"]));
+    assert.equal(count, 1);
+    assert.equal(git(tmp, ["log", "-1", "--format=%s", "feat/child"]), "child commit");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("restackBranch aborts cleanly on conflict without retargeting PR", async () => {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-stack-conflict-")));
-  const { parentTip } = setupStackedRepo(tmp, { conflict: true });
-  const beforeHead = git(tmp, ["rev-parse", "feat/child"]);
-  const ghCalls = [];
+  try {
+    const { parentTip } = setupStackedRepo(tmp, { conflict: true });
+    const beforeHead = git(tmp, ["rev-parse", "feat/child"]);
+    const ghCalls = [];
 
-  const res = await restackBranch({
-    repoDir: tmp,
-    branch: "feat/child",
-    fromBase: "feat/parent",
-    intoBase: "main",
-    tip: parentTip,
-    prNumber: 11,
-    prRepo: "acme/app",
-    execGh: async (args) => { ghCalls.push(args); return { code: 0, stdout: "", stderr: "" }; },
-  });
+    const res = await restackBranch({
+      repoDir: tmp,
+      branch: "feat/child",
+      fromBase: "feat/parent",
+      intoBase: "main",
+      tip: parentTip,
+      prNumber: 11,
+      prRepo: "acme/app",
+      execGh: async (args) => { ghCalls.push(args); return { code: 0, stdout: "", stderr: "" }; },
+    });
 
-  assert.equal(res.ok, false);
-  assert.equal(res.retargeted, false);
-  assert.equal(ghCalls.length, 0, "PR must not be retargeted when rebase conflicts");
-  assert.ok(res.conflict.includes("shared.txt"));
-  assert.equal(git(tmp, ["rev-parse", "feat/child"]), beforeHead, "rebase --abort must restore original HEAD");
-  assert.equal(fs.existsSync(path.join(tmp, ".git", "rebase-merge")), false);
+    assert.equal(res.ok, false);
+    assert.equal(res.retargeted, false);
+    assert.equal(ghCalls.length, 0, "PR must not be retargeted when rebase conflicts");
+    assert.ok(res.conflict.includes("shared.txt"));
+    assert.equal(git(tmp, ["rev-parse", "feat/child"]), beforeHead, "rebase --abort must restore original HEAD");
+    assert.equal(fs.existsSync(path.join(tmp, ".git", "rebase-merge")), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
 
-  fs.rmSync(tmp, { recursive: true, force: true });
+test("restackBranch aborts early without pushing when local branch has unpushed commits", async () => {
+  const { root, bareDir, repoDir, parentTip } = setupStackedWithRemote("relevo-stack-unpushed-");
+  try {
+    const remoteBefore = git(bareDir, ["rev-parse", "refs/heads/feat/child"]);
+    // Add a local unpushed commit on feat/child.
+    git(repoDir, ["checkout", "-q", "feat/child"]);
+    fs.writeFileSync(path.join(repoDir, "local-only.txt"), "unpushed work\n");
+    git(repoDir, ["add", "local-only.txt"]);
+    git(repoDir, ["commit", "--no-verify", "-q", "-m", "unpushed local commit"]);
+    const localBefore = git(repoDir, ["rev-parse", "feat/child"]);
+    git(repoDir, ["checkout", "-q", "main"]);
+
+    const gitCalls = [];
+    const ghCalls = [];
+    const res = await restackBranch({
+      repoDir,
+      branch: "feat/child",
+      fromBase: "feat/parent",
+      intoBase: "main",
+      tip: parentTip,
+      prNumber: 11,
+      prRepo: "acme/app",
+      push: true,
+      execGit: async (cwd, args) => {
+        gitCalls.push(args);
+        return runRealGit(cwd, args);
+      },
+      execGh: async (args) => { ghCalls.push(args); return { code: 0, stdout: "", stderr: "" }; },
+    });
+
+    assert.equal(res.ok, false);
+    assert.equal(res.retargeted, false);
+    assert.match(res.todo, /unpushed local commits/);
+    assert.equal(ghCalls.length, 0, "PR must not be retargeted when unpushed commits exist");
+    assert.equal(gitCalls.some((a) => a[0] === "worktree" && a[1] === "add"), false, "must abort before creating temp worktree");
+    assert.equal(gitCalls.some((a) => a[0] === "push"), false, "must not push");
+    assert.equal(git(repoDir, ["rev-parse", "refs/heads/feat/child"]), localBefore, "local commit must be preserved");
+    assert.equal(git(bareDir, ["rev-parse", "refs/heads/feat/child"]), remoteBefore, "remote branch must stay untouched");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("restackBranch pushes and retargets without moving local ref when branch is checked out in a second worktree", async () => {
+  const { root, bareDir, repoDir, parentTip } = setupStackedWithRemote("relevo-stack-wt2-");
+  try {
+    const wt2 = path.join(root, "wt-child");
+    git(repoDir, ["worktree", "add", "-q", wt2, "feat/child"]);
+    const wt2Real = fs.realpathSync(wt2);
+    const localBefore = git(repoDir, ["rev-parse", "refs/heads/feat/child"]);
+
+    const ghCalls = [];
+    const res = await restackBranch({
+      repoDir,
+      branch: "feat/child",
+      fromBase: "feat/parent",
+      intoBase: "main",
+      tip: parentTip,
+      prNumber: 11,
+      prRepo: "acme/app",
+      push: true,
+      execGit: runRealGit,
+      execGh: async (args) => { ghCalls.push(args); return { code: 0, stdout: "", stderr: "" }; },
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.retargeted, true);
+    assert.equal(res.localSkipped, "checked-out-elsewhere");
+    assert.equal(res.localWorktree, wt2Real);
+    assert.equal(ghCalls.length, 1);
+
+    // Remote received the cleanly rebased commit.
+    const remoteAfter = git(bareDir, ["rev-parse", "refs/heads/feat/child"]);
+    assert.equal(remoteAfter, res.rebased);
+    assert.notEqual(remoteAfter, localBefore);
+    assert.equal(Number(git(bareDir, ["rev-list", "--count", "refs/heads/main..refs/heads/feat/child"])), 1);
+
+    // Local ref and second worktree stayed untouched and consistent.
+    assert.equal(git(repoDir, ["rev-parse", "refs/heads/feat/child"]), localBefore);
+    assert.equal(git(wt2, ["rev-parse", "HEAD"]), localBefore);
+    assert.equal(git(wt2, ["status", "--porcelain"]), "");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("restackBranch skips moving local ref when branch is checked out in main clone with a remote", async () => {
+  const { root, bareDir, repoDir, parentTip } = setupStackedWithRemote("relevo-stack-main-wt-");
+  try {
+    git(repoDir, ["checkout", "-q", "feat/child"]);
+    const localBefore = git(repoDir, ["rev-parse", "refs/heads/feat/child"]);
+
+    const ghCalls = [];
+    const res = await restackBranch({
+      repoDir,
+      branch: "feat/child",
+      fromBase: "feat/parent",
+      intoBase: "main",
+      tip: parentTip,
+      prNumber: 11,
+      prRepo: "acme/app",
+      push: true,
+      execGit: runRealGit,
+      execGh: async (args) => { ghCalls.push(args); return { code: 0, stdout: "", stderr: "" }; },
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.retargeted, true);
+    assert.equal(res.localSkipped, "checked-out-elsewhere");
+    assert.equal(res.localWorktree, fs.realpathSync(repoDir));
+    assert.equal(ghCalls.length, 1);
+    assert.equal(git(bareDir, ["rev-parse", "refs/heads/feat/child"]), res.rebased);
+    assert.equal(git(repoDir, ["rev-parse", "refs/heads/feat/child"]), localBefore);
+    assert.equal(git(repoDir, ["status", "--porcelain"]), "");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("restackBranch moves local ref when equal to or behind remote and not checked out anywhere", async () => {
+  const { root, bareDir, repoDir, parentTip } = setupStackedWithRemote("relevo-stack-equal-");
+  try {
+    const ghCalls = [];
+    const res = await restackBranch({
+      repoDir,
+      branch: "feat/child",
+      fromBase: "feat/parent",
+      intoBase: "main",
+      tip: parentTip,
+      prNumber: 11,
+      prRepo: "acme/app",
+      push: true,
+      execGit: runRealGit,
+      execGh: async (args) => { ghCalls.push(args); return { code: 0, stdout: "", stderr: "" }; },
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.retargeted, true);
+    assert.equal(res.localSkipped, undefined);
+    assert.equal(res.localWorktree, undefined);
+    assert.equal(ghCalls.length, 1);
+    assert.equal(git(bareDir, ["rev-parse", "refs/heads/feat/child"]), res.rebased);
+    assert.equal(git(repoDir, ["rev-parse", "refs/heads/feat/child"]), res.rebased);
+    assert.equal(Number(git(repoDir, ["rev-list", "--count", "main..feat/child"])), 1);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("restackBranch moves local ref when behind remote (strict ancestor) and not checked out anywhere", async () => {
+  const { root, bareDir, repoDir, parentTip } = setupStackedWithRemote("relevo-stack-behind-");
+  try {
+    // Advance remote feat/child via a second clone so local feat/child stays behind remote.
+    const peerDir = path.join(root, "peer");
+    git(root, ["clone", "-q", bareDir, peerDir]);
+    git(peerDir, ["config", "user.email", "test@example.com"]);
+    git(peerDir, ["config", "user.name", "Test"]);
+    git(peerDir, ["checkout", "-q", "feat/child"]);
+    fs.writeFileSync(path.join(peerDir, "child-2.txt"), "remote follow-up\n");
+    git(peerDir, ["add", "child-2.txt"]);
+    git(peerDir, ["commit", "--no-verify", "-q", "-m", "remote child commit 2"]);
+    git(peerDir, ["push", "-q", "origin", "feat/child"]);
+
+    const ghCalls = [];
+    const res = await restackBranch({
+      repoDir,
+      branch: "feat/child",
+      fromBase: "feat/parent",
+      intoBase: "main",
+      tip: parentTip,
+      prNumber: 11,
+      prRepo: "acme/app",
+      push: true,
+      execGit: runRealGit,
+      execGh: async (args) => { ghCalls.push(args); return { code: 0, stdout: "", stderr: "" }; },
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.retargeted, true);
+    assert.equal(res.localSkipped, undefined);
+    assert.equal(ghCalls.length, 1);
+    assert.equal(git(bareDir, ["rev-parse", "refs/heads/feat/child"]), res.rebased);
+    assert.equal(git(repoDir, ["rev-parse", "refs/heads/feat/child"]), res.rebased);
+    assert.equal(Number(git(repoDir, ["rev-list", "--count", "main..feat/child"])), 2);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("restackBranch succeeds for remote-only branch without creating a local branch", async () => {
+  const { root, bareDir, repoDir, parentTip } = setupStackedWithRemote("relevo-stack-remote-only-");
+  try {
+    git(repoDir, ["branch", "-D", "feat/child"]);
+
+    const ghCalls = [];
+    const res = await restackBranch({
+      repoDir,
+      branch: "feat/child",
+      fromBase: "feat/parent",
+      intoBase: "main",
+      tip: parentTip,
+      prNumber: 11,
+      prRepo: "acme/app",
+      push: true,
+      execGit: runRealGit,
+      execGh: async (args) => { ghCalls.push(args); return { code: 0, stdout: "", stderr: "" }; },
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.retargeted, true);
+    assert.equal(res.localSkipped, undefined);
+    assert.equal(res.localWorktree, undefined);
+    assert.equal(ghCalls.length, 1);
+    assert.equal(git(bareDir, ["rev-parse", "refs/heads/feat/child"]), res.rebased);
+    const localCheck = await runRealGit(repoDir, ["rev-parse", "--verify", "--quiet", "refs/heads/feat/child"]);
+    assert.notEqual(localCheck.code, 0, "must not create a local branch that did not exist");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("restackBranch CAS update-ref preserves local branch if it moves concurrently during rebase", async () => {
+  const { root, bareDir, repoDir, parentTip } = setupStackedWithRemote("relevo-stack-cas-");
+  try {
+    let concurrentOid = null;
+    const res = await restackBranch({
+      repoDir,
+      branch: "feat/child",
+      fromBase: "feat/parent",
+      intoBase: "main",
+      tip: parentTip,
+      prNumber: 11,
+      prRepo: "acme/app",
+      push: true,
+      execGit: async (cwd, args) => {
+        const out = await runRealGit(cwd, args);
+        // Simulate a concurrent local commit landing on feat/child right after push.
+        if (args[0] === "push" && out.code === 0 && !concurrentOid) {
+          const oldHead = git(repoDir, ["rev-parse", "refs/heads/feat/child"]);
+          const tree = git(repoDir, ["rev-parse", `${oldHead}^{tree}`]);
+          concurrentOid = git(repoDir, ["commit-tree", tree, "-p", oldHead, "-m", "concurrent local commit"]);
+          git(repoDir, ["update-ref", "refs/heads/feat/child", concurrentOid, oldHead]);
+        }
+        return out;
+      },
+      execGh: async () => ({ code: 0, stdout: "", stderr: "" }),
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.retargeted, true);
+    assert.equal(res.localSkipped, "local-moved");
+    assert.equal(git(bareDir, ["rev-parse", "refs/heads/feat/child"]), res.rebased);
+    assert.equal(git(repoDir, ["rev-parse", "refs/heads/feat/child"]), concurrentOid, "CAS must preserve concurrent local commit");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("restackBranch disables rebase.updateRefs so checked-out worktrees stay untouched when config enables it", async () => {
+  const { root, bareDir, repoDir, parentTip } = setupStackedWithRemote("relevo-stack-updaterefs-");
+  try {
+    git(repoDir, ["config", "rebase.updateRefs", "true"]);
+    const wt2 = path.join(root, "wt-child");
+    git(repoDir, ["worktree", "add", "-q", wt2, "feat/child"]);
+    const localBefore = git(repoDir, ["rev-parse", "refs/heads/feat/child"]);
+
+    const res = await restackBranch({
+      repoDir,
+      branch: "feat/child",
+      fromBase: "feat/parent",
+      intoBase: "main",
+      tip: parentTip,
+      prNumber: 11,
+      prRepo: "acme/app",
+      push: true,
+      execGit: runRealGit,
+      execGh: async () => ({ code: 0, stdout: "", stderr: "" }),
+    });
+
+    assert.equal(res.ok, true);
+    assert.equal(res.retargeted, true);
+    assert.equal(res.localSkipped, "checked-out-elsewhere");
+    assert.equal(res.localWorktree, fs.realpathSync(wt2));
+    assert.equal(git(bareDir, ["rev-parse", "refs/heads/feat/child"]), res.rebased);
+    assert.equal(git(repoDir, ["rev-parse", "refs/heads/feat/child"]), localBefore);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

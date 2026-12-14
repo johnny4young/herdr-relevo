@@ -11,7 +11,7 @@ import { LAUNCHED, SKILLS, configuredSkill, launched, launchSkill } from "./skil
 import { spinner, withKey, icon, seg, diffRatio, openUrl } from "./ui.js";
 import { CI_WORDS, ciRunning, prName, prReason, prTurn } from "./lib/lanes.js";
 import { BASE_CACHE_MS, applySystemicHolds, baseCheckVerdict, baseKey, failingCheckNames, onlyFailingCI } from "./lib/systemic-ci.js";
-import { STACK_CACHE_MS, detectMergedBase, isStackedPR, isValidRefName } from "./lib/stack.js";
+import { STACK_CACHE_MS, detectMergedBase, isStackedPR, isValidRefName, restackNotice } from "./lib/stack.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { reviewPR } from "./review.js";
 import { scanWorktrees } from "./worktrees.js";
@@ -647,14 +647,8 @@ export class PrViews {
         try { out = JSON.parse(r.stdout || "{}"); } catch { out = null; }
         if (r.code !== 0 || out?.error) throw Error(out?.error || r.stderr?.trim() || "Restack failed");
         const res = out?.result ?? {};
-        if (res.ok) {
-          notify({ title: `Restacked ${name} onto ${move.into}`, body: res.prError ? `Rebased, but: ${res.prError}` : `Rebased cleanly (${res.rebased?.slice(0, 7)})`, level: res.prError ? "warning" : "success" });
-          this.scanPRs(cx);
-        } else if (res.conflict?.length) {
-          notify({ title: `Restack conflict · ${name}`, body: `Aborted cleanly; conflicts in ${res.conflict.slice(0, 3).join(", ")}`, level: "warning" });
-        } else {
-          notify({ title: `Could not restack · ${name}`, body: res.todo || "Checkout not ready", level: "warning" });
-        }
+        notify(restackNotice(name, move, res));
+        if (res.ok) this.scanPRs(cx);
       } catch (e) {
         notify({ title: `Restack failed · ${name}`, body: String(e?.message ?? e), level: "error" });
       } finally {
