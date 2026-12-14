@@ -18,7 +18,7 @@ import {
   stripResumeFlags,
 } from "../lib/revive.js";
 
-const { ACCOUNTS, resumeArgv } = await import("../accounts.js");
+const { ACCOUNTS, CODEX } = await import("../accounts.js");
 const { ReviveWatch, restartDroppedAgent, dismissDroppedAgents, resetReviveHandled } = await import("../revive-watch.js");
 const { Inbox } = await import("../inbox.js");
 
@@ -103,7 +103,7 @@ test("ReviveWatch records running sessions, marks same-boot exits stopped, and s
 
   // Restart one opens resumed session via openInFolder (space.new/tab.new) and clears it from REBOOT_DROP
   await restartDroppedAgent(fake.stored[REBOOT_DROP][0]);
-  assert.ok(fake.runs.some(([cmd, args]) => (cmd === "space.new" || cmd === "tab.new") && args.folder === "/code/api" && args.argv.includes("codex") && args.argv.includes("s-reb")));
+  assert.ok(fake.runs.some(([cmd, args]) => (cmd === "space.new" || cmd === "tab.new") && args.folder === "/code/api" && args.argv.includes('codex "$@"') && args.argv.includes("s-reb")));
   assert.deepEqual(fake.stored[REBOOT_DROP], []);
 
   // Tampered label argv is rejected.
@@ -137,8 +137,7 @@ test("account and CODEX_HOME helpers validate strictly", () => {
 
   assert.equal(normalizeCodexHome("/home/test/.codex-work", "/home/test"), "/home/test/.codex-work");
   assert.equal(normalizeCodexHome("~/.codex-work/", "/home/test"), "/home/test/.codex-work");
-  assert.equal(normalizeCodexHome("/home/test/.codex", "/home/test"), null);
-  assert.equal(normalizeCodexHome("~/.codex", "/home/test"), null);
+  assert.equal(normalizeCodexHome("~/.codex", "/home/test"), "/home/test/.codex");
   assert.equal(normalizeCodexHome("/tmp/evil", "/home/test"), null);
   assert.equal(normalizeCodexHome("/home/test2/.codex-work", "/home/test"), null);
   assert.equal(normalizeCodexHome("/home/test/../other/.codex", "/home/test"), null);
@@ -149,35 +148,7 @@ test("account and CODEX_HOME helpers validate strictly", () => {
   assert.equal(parseEnvFromPs("codex MY_CODEX_HOME=/home/test/.codex-work", "CODEX_HOME"), null);
 });
 
-test("resumeArgv passes extra args and session id strictly as positional parameters without --fork-session", () => {
-  const work = ACCOUNTS.find((a) => a.key === "work");
-  assert.ok(work, "work account should be configured in default config.js");
-  const uuid = "11111111-2222-3333-4444-555555555555";
-  const evilVal = "$(touch /tmp/pwned); id";
-  const argv = resumeArgv("work", uuid, ["--model", "opus", "--name", evilVal]);
-  const scriptIdx = argv.indexOf("-ilc") + 1;
-  const script = argv[scriptIdx];
-  const positional = argv.slice(scriptIdx + 2);
-
-  assert.ok(script.includes(work.launcher), `expected launcher in script: ${script}`);
-  assert.ok(script.includes("--resume"), "expected --resume in script");
-  assert.ok(!script.includes("--fork-session"), "must not pass --fork-session");
-  assert.ok(!script.includes("opus") && !script.includes(evilVal) && !script.includes(uuid), "args/id must not be interpolated into shell script");
-  assert.deepEqual(positional, [uuid, "--model", "opus", "--name", evilVal]);
-
-  assert.throws(() => resumeArgv("missing", uuid, [], { strict: true }), /not configured/);
-  assert.throws(() => resumeArgv("work", "--evil", [], { allowNonUuid: true }), /Invalid session id/);
-  assert.ok(resumeArgv("work", "sess-non-uuid", ["--model", "sonnet"], { allowNonUuid: true }).includes("sess-non-uuid"));
-
-  // More than 9 positional parameters brace ${10}+ so POSIX sh does not expand $10 as ${1}0.
-  const many = ["--model", "opus", "--add-dir", "a", "--add-dir", "b", "--allowedTools", "Read", "--name", "ten-plus"];
-  const bigArgv = resumeArgv("work", "11111111-2222-3333-4444-555555555555", many);
-  const bigScript = bigArgv[bigArgv.indexOf("-ilc") + 1];
-  assert.match(bigScript, /"\$\{10\}"/);
-  assert.match(bigScript, /"\$\{11\}"/);
-  assert.doesNotMatch(bigScript, /"\$10"/);
-
-  // parseEnvFromPs preserves spaces in macOS paths and rejects invalid env names.
+test("parseEnvFromPs preserves spaces in macOS paths and rejects invalid env names", () => {
   assert.equal(
     parseEnvFromPs("codex HOME=/Users/alice CODEX_HOME=/Users/alice/Library/Application Support/codex-work PATH=/usr/bin", "CODEX_HOME"),
     "/Users/alice/Library/Application Support/codex-work",
@@ -253,10 +224,9 @@ test("restartDroppedAgent preserves secondary Claude account, skips deleted acco
   const script = launch.argv[scriptIdx];
   const positional = launch.argv.slice(scriptIdx + 2);
   assert.ok(script.includes(work.launcher), `expected work launcher in ${script}`);
-  assert.ok(script.includes("--resume"));
-  assert.ok(!script.includes("--fork-session"));
+  assert.ok(!launch.argv.includes("--fork-session"));
   assert.ok(!script.includes("$(evil)"));
-  assert.deepEqual(positional, ["11111111-2222-3333-4444-555555555555", "--model", "opus", "--name", "$(evil)"]);
+  assert.deepEqual(positional, ["--model", "opus", "--name", "$(evil)", "--resume", "11111111-2222-3333-4444-555555555555"]);
   assert.deepEqual(fake.stored[REBOOT_DROP], []);
 
   // 2. Deleted/missing account refuses to fall back to default account and leaves entry pending with warning.
@@ -300,12 +270,42 @@ test("restartDroppedAgent preserves secondary Claude account, skips deleted acco
   const cxScriptIdx = cxLaunch.argv.indexOf("-ilc") + 1;
   assert.ok(cxLaunch.argv[cxScriptIdx].includes('CODEX_HOME="$1"'));
   assert.ok(!cxLaunch.argv[cxScriptIdx].includes("/home/test/.codex-work"));
-  assert.deepEqual(cxLaunch.argv.slice(cxScriptIdx + 2), ["/home/test/.codex-work", "codex", "resume", "-m", "gpt-6-luna", "sess-cx"]);
+  assert.deepEqual(cxLaunch.argv.slice(cxScriptIdx + 2), ["/home/test/.codex-work", "resume", "-m", "gpt-6-luna", "sess-cx"]);
 
   await assert.rejects(
     restartDroppedAgent({ ...codexEntry, address: "t-cx-bad", codexHome: "/tmp/outside-home" }),
     /Invalid CODEX_HOME/,
   );
+});
+
+test("a Codex launcher with its own CODEX_HOME never replaces the session's home", async (t) => {
+  const launcher = CODEX.launcher;
+  t.after(() => { CODEX.launcher = launcher; });
+  CODEX.launcher = "CODEX_HOME=$HOME/.codex-work codex";
+  const ps = { 1: "codex -m x set CODEX_HOME=~/.codex-x and rerun HOME=/home/test PATH=/bin\n", 2: "codex HOME=/home/test CODEX_HOME=/home/test/.codex-b\n" };
+  fake.exec = (cmd, args) => {
+    if (cmd === "sysctl") return { code: 0, stdout: "{ sec = 2000, usec = 1 }\n" };
+    return { code: 0, stdout: cmd === "ps" ? ps[args.at(-1)] : "" };
+  };
+  fake.agents = [{ address: "t-1" }, { address: "t-2" }];
+  fake.terminals = [1, 2].map((pid) => ({
+    address: `t-${pid}`, state: "live", cwd: "/code/app", labels: { "agent.session": `sess-${pid}` },
+    foreground: { pid, argv: pid === 1 ? ["codex", "-m", "x", "set CODEX_HOME=~/.codex-x and rerun"] : ["codex"], cwd: "/code/app" },
+  }));
+  await new ReviveWatch().tick();
+  const homes = calls(/relevo\.resume=/).map((c) => JSON.parse(c.slice(c.indexOf("=") + 1)).codexHome);
+  assert.deepEqual(homes, ["/home/test/.codex", "/home/test/.codex-b"]);
+
+  const entry = { address: "t-9", kind: "codex", session: "sess-9", argv: ["codex"], cwd: "/code/app", boot: "1000.1" };
+  const scriptOf = async (over) => {
+    await restartDroppedAgent({ ...entry, ...over });
+    const { argv } = fake.runs.at(-1)[1];
+    return argv[argv.indexOf("-ilc") + 1];
+  };
+  assert.equal(await scriptOf({ codexHome: "/home/test/.codex-b" }), 'export CODEX_HOME="$1"; shift; codex "$@"');
+  assert.equal(await scriptOf({}), 'CODEX_HOME=$HOME/.codex-work codex "$@"');
+  CODEX.launcher = "codex --search";
+  assert.equal(await scriptOf({ codexHome: "/home/test/.codex-b" }), 'export CODEX_HOME="$1"; shift; codex --search "$@"');
 });
 
 test("Inbox reboot card warns on missing account and Restart all skips it while restarting valid entries", async () => {

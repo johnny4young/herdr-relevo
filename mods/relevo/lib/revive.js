@@ -33,7 +33,7 @@ export function missingAccountOf(entry, accounts = []) {
   return found ? null : acct;
 }
 
-// Validates a custom CODEX_HOME strictly inside `homeDir`; returns null for the default (~/.codex) or unsafe paths.
+// Validates a custom CODEX_HOME strictly inside `homeDir`; returns null for unsafe paths.
 export function normalizeCodexHome(value, homeDir) {
   if (typeof value !== "string" || typeof homeDir !== "string") return null;
   const raw = value.trim();
@@ -45,7 +45,6 @@ export function normalizeCodexHome(value, homeDir) {
   if (!normalized.startsWith(`${base}/`)) return null;
   const segments = normalized.slice(base.length + 1).split("/");
   if (!segments.length || segments.some((seg) => !seg || seg === "." || seg === "..")) return null;
-  if (normalized === `${base}/.codex`) return null;
   return normalized;
 }
 

@@ -1,7 +1,6 @@
 // Tracks running local agents via `relevo.resume` labels and surfaces sessions dropped by a machine reboot.
 import { agents, exec, home, setShared, shared, terminals } from "herdr";
-import { CODEX, allAccounts, findAccount, openInFolder, resumeArgv, shellArgv } from "./accounts.js";
-import { providerOf } from "./lib/providers.js";
+import { CODEX, allAccounts, findAccount, openInFolder, shellArgv } from "./accounts.js";
 import {
   REBOOT_DROP,
   RESUME_LABEL,
@@ -38,6 +37,17 @@ function sessionFromTerminal(k) {
 
 // Per-PID cache of successful `ps` CODEX_HOME lookups so transient failures retry and dead PIDs don't leak.
 const codexHomeByPid = new Map();
+const setsCodexHome = (launcher) => /\bCODEX_HOME=/.test(launcher ?? "");
+
+// The CODEX_HOME in a process's `ps eww` output. Its arguments come first and a prompt can mention the variable, so they're cut.
+function codexHomeFromPs(stdout, argv, homeDir) {
+  const words = (argv ?? []).join(" ");
+  const env = words && stdout.startsWith(words) ? stdout.slice(words.length) : stdout;
+  const found = parseEnvFromPs(env, "CODEX_HOME");
+  if (found) return normalizeCodexHome(found, homeDir);
+  // Started without it: worth saying only when the launcher would set another one on restart.
+  return setsCodexHome(CODEX.launcher) && parseEnvFromPs(env, "HOME") ? `${homeDir}/.codex` : null;
+}
 
 async function codexHomeFromTerminal(k, homeDir) {
   const direct = k?.foreground?.env?.CODEX_HOME ?? k?.env?.CODEX_HOME ?? k?.labels?.["codex.home"] ?? null;
@@ -47,7 +57,7 @@ async function codexHomeFromTerminal(k, homeDir) {
   if (codexHomeByPid.has(pid)) return codexHomeByPid.get(pid);
   const proc = await exec("ps", ["eww", "-o", "command=", "-p", String(pid)]).catch(() => null);
   if (proc?.code !== 0 || !proc.stdout) return null;
-  const resolved = normalizeCodexHome(parseEnvFromPs(proc.stdout, "CODEX_HOME"), homeDir);
+  const resolved = codexHomeFromPs(proc.stdout, k.foreground.argv, homeDir);
   codexHomeByPid.set(pid, resolved);
   return resolved;
 }
@@ -139,6 +149,16 @@ export class ReviveWatch {
   }
 }
 
+// The account's own launcher, so a session resumes where it ran; the rest goes as positional parameters, never into the shell text.
+function launchOf({ kind, account, codexHome }, resumeCmd) {
+  const rest = resumeCmd.slice(1);
+  if (kind === "claude" && account) return shellArgv(`${findAccount(account).launcher} "$@"`, ...rest);
+  if (kind !== "codex") return shellArgv('exec "$@"', ...resumeCmd);
+  const launcher = CODEX.launcher?.trim() || "codex";
+  if (!codexHome) return shellArgv(`${launcher} "$@"`, ...rest);
+  return shellArgv(`export CODEX_HOME="$1"; shift; ${setsCodexHome(launcher) ? "codex" : launcher} "$@"`, codexHome, ...rest);
+}
+
 // Re-validates the untrusted label record and opens a native Herdr tab via login-shell positional argv.
 export async function restartDroppedAgent(entry) {
   const parsed = stripResumeFlags(entry?.argv);
@@ -161,39 +181,9 @@ export async function restartDroppedAgent(entry) {
   }
 
   const account = normalizeAccount(entry.account);
-  let launchCmd;
-  let validCodexHome = null;
-  if (parsed.kind === "claude" && account) {
-    const acct = findAccount(account);
-    if (!acct || providerOf(acct).key !== "claude") {
-      return {
-        status: "skipped",
-        reason: "missing-account",
-        account,
-        warning: `Account "${account}" is no longer configured — skipped resuming ${parsed.kind} (${name}) instead of falling back to the default account.`,
-      };
-    }
-    launchCmd = resumeArgv(acct.key, entry.session, parsed.argv.slice(1), { allowNonUuid: true, strict: true });
-  } else if (parsed.kind === "codex") {
-    const resumeCmd = buildResumeArgv(parsed.kind, [parsed.kind, ...parsed.argv.slice(1)], entry.session);
-    const customLauncher = CODEX.launcher && CODEX.launcher.trim() !== "codex" ? CODEX.launcher.trim() : null;
-    if (entry.codexHome != null && entry.codexHome !== "") {
-      validCodexHome = normalizeCodexHome(entry.codexHome, home());
-      if (!validCodexHome) throw Error("Invalid CODEX_HOME path");
-      if (customLauncher) {
-        launchCmd = shellArgv(`CODEX_HOME="$1"; export CODEX_HOME; shift; ${customLauncher} "$@"`, validCodexHome, ...resumeCmd.slice(1));
-      } else {
-        launchCmd = shellArgv('CODEX_HOME="$1"; export CODEX_HOME; shift; exec "$@"', validCodexHome, ...resumeCmd);
-      }
-    } else if (customLauncher) {
-      launchCmd = shellArgv(`${customLauncher} "$@"`, ...resumeCmd.slice(1));
-    } else {
-      launchCmd = shellArgv('exec "$@"', ...resumeCmd);
-    }
-  } else {
-    const resumeCmd = buildResumeArgv(parsed.kind, [parsed.kind, ...parsed.argv.slice(1)], entry.session);
-    launchCmd = shellArgv('exec "$@"', ...resumeCmd);
-  }
+  const codexHome = parsed.kind === "codex" && entry.codexHome ? normalizeCodexHome(entry.codexHome, home()) : null;
+  if (parsed.kind === "codex" && entry.codexHome && !codexHome) throw Error("Invalid CODEX_HOME path");
+  const launchCmd = launchOf({ kind: parsed.kind, account, codexHome }, buildResumeArgv(parsed.kind, parsed.argv, entry.session));
 
   // Claim before any await so a concurrent tick cannot resurrect or relaunch this entry.
   if (entry.address) handled.add(entry.address);
@@ -211,7 +201,7 @@ export async function restartDroppedAgent(entry) {
       cwd: folder,
       boot: entry.boot,
       account,
-      ...(validCodexHome ? { codexHome: validCodexHome } : {}),
+      ...(codexHome ? { codexHome } : {}),
       stopped: true,
     };
     await exec("hc", ["label", entry.address, `${RESUME_LABEL}=${JSON.stringify(marked)}`]).catch(() => null);
