@@ -8,7 +8,7 @@ import { WORKTREES } from '../lib/run-folder.js';
 import { formatRunBranch, isSafeRunBranch } from '../lib/repo-runs.js';
 
 const execFile = promisify(nodeExecFile);
-// A run's agents can edit the hooks a relative core.hooksPath (husky) names, and a commit can carry its own: none runs here.
+// A run's agents can edit the hooks a relative core.hooksPath (husky) names, and a commit can carry its own: that folder is off.
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
 const git = (cwd, args, env) => execFile('git', ['-C', cwd, ...NO_HOOKS, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) });
 // A checkout an agent writes to must not make git start a program of its own.
@@ -459,6 +459,18 @@ export async function commitWorktree(wt, title, body) {
   return commitReviewedTree(wt, await snapshotTree(wt.path, await trustedEnv(wt)), title, body);
 }
 
+const LFS_POINTER = /^[0-9a-f]{40,64} blob \d+\nversion https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1\n(?:ext-.*\n)*oid sha256:[0-9a-f]{64}$/m;
+// Git LFS uploads from the pre-push hook, which is off here: GitHub would get pointers to files nobody uploaded. Read from
+// the new commits themselves, as an agent can edit .gitattributes. A pointer is always under 1 KiB.
+async function assertNoLfs(wt, ref, command) {
+  const options = { encoding: 'utf8', timeout: 120000, maxBuffer: 512 * 1024 * 1024 }, known = wt.prHead && SHA.test(wt.baseCommit ?? '') ? [wt.baseCommit] : [];
+  const { stdout: small } = await execFile('git', ['-C', wt.base, ...QUIET, 'rev-list', '--objects', '--no-object-names', '--filter=blob:limit=1024', ref, '--not', '--remotes=origin', ...known], options);
+  const reading = execFile('git', ['-C', wt.base, ...QUIET, 'cat-file', '--batch'], options);
+  reading.child.stdin.on('error', () => { /* the exit code says why */ });
+  reading.child.stdin.end(small);
+  if (LFS_POINTER.test((await reading).stdout)) throw Error(`New Git LFS files need the pre-push hook, which Relevo leaves off, so nothing was pushed. Push it yourself from ${wt.base}: ${command}`);
+}
+
 export async function openPullRequest(wt, title, body, run = execFile) {
   const status = await worktreeStatus(wt);
   if (!status.exists || status.dirty) throw Error('Commit the worktree before opening a PR');
@@ -466,6 +478,7 @@ export async function openPullRequest(wt, title, body, run = execFile) {
   const ref = await assertOnRunBranch(wt);
   if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has no commits to propose');
   try { await wtGit(wt, ['remote', 'get-url', 'origin']); } catch { throw Error('This repository has no origin remote to push the run branch to'); }
+  await assertNoLfs(wt, ref, `git push -u origin ${wt.branch}`);
   await wtGit(wt, ['push', '-u', 'origin', `${ref}:${ref}`]);
   // gh runs git of its own, without the flags above: from the base repository, which the agents can't write.
   const { stdout } = await run('gh', ['pr', 'create', '--draft', '--head', wt.branch, ...(BASE_BRANCH.test(wt.baseBranch ?? '') ? ['--base', wt.baseBranch] : []), '--title', title, '--body', body || title],
@@ -481,6 +494,7 @@ export async function pushToPullRequest(wt) {
   const ref = await assertOnRunBranch(wt);
   if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has nothing to push');
   if (!BASE_BRANCH.test(wt.prHead ?? '') || wt.prHead.includes('..')) throw Error('This run fixes no pull request');
+  await assertNoLfs(wt, ref, `git push origin ${wt.branch}:${wt.prHead}`);
   try { await wtGit(wt, ['push', 'origin', `${ref}:refs/heads/${wt.prHead}`]); }
   catch (e) { throw Error(/rejected|non-fast-forward|fetch first/.test(String(e.stderr ?? e.message)) ? `${wt.prHead} moved on GitHub since the run started; nothing was pushed` : String(e.stderr || e.message).trim().slice(0, 300)); }
   return (await wtGit(wt, ['rev-parse', ref])).stdout.trim();
