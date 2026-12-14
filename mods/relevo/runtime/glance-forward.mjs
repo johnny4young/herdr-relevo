@@ -17,6 +17,7 @@ import {
   GLANCE_FORWARD_STATE_FILE,
   GLANCE_TOKEN_FILE,
 } from "../lib/glance.js";
+import { glanceStatus } from "./glance-server.mjs";
 import { processIdentity, sameProcessOwner } from "./process.mjs";
 import { acquireOwned, alive, atomicText, ensurePrivateDir, readRegularJson, releaseOwned } from "./store.mjs";
 
@@ -433,12 +434,25 @@ function failureReason(err) {
   return /^[A-Z0-9_]+$/.test(code ?? "") ? code : "network error";
 }
 
+// Null once this home's Glance server is known to hold the port, else why not. The token also opens /api/action, so it
+// never goes to another process that took the port. A reused pid can have the same command line, not the same start.
+function streamProblem(homeDir, port, serverStatus) {
+  const server = serverStatus({ homeDir });
+  const unsure = (pid) => `cannot confirm that pid ${pid} is this home's Glance server; restart Glance if this stays`;
+  if (server.stalePid) return unsure(server.stalePid);
+  if (!server.running) return "Glance is not running";
+  if (!server.started) return "Glance's record has no start time, as older versions wrote it; restart Glance";
+  if (processIdentity(server.pid)?.started !== server.started) return unsure(server.pid);
+  return server.port === port ? null : `Glance runs on port ${server.port}, not ${port}`;
+}
+
 export function createGlanceForwarder({
   homeDir = os.homedir(),
   config = null,
   token = null,
   port = null,
   fetchFn = globalThis.fetch,
+  serverStatus = glanceStatus,
   clock = Date.now,
   steady = steadyClock,
   timeoutMs = DEFAULT_TIMEOUT_MS,
@@ -582,6 +596,12 @@ export function createGlanceForwarder({
     const bearer = token ?? readGlanceToken(base);
     if (!bearer) {
       onError?.(Error(`Glance token missing or unreadable at ${path.join(base, GLANCE_TOKEN_FILE)}`), null);
+      scheduleReconnect();
+      return;
+    }
+    const problem = streamProblem(base, streamPort, serverStatus);
+    if (problem) {
+      onError?.(Error(`Glance stream is down: ${problem}`), null);
       scheduleReconnect();
       return;
     }
@@ -787,7 +807,7 @@ export function buildForwardDaemonArgs({
   return [scriptPath, "run", "--home", path.resolve(homeDir), "--port", String(validatePort(port))];
 }
 
-export function forwardStatus({ homeDir = os.homedir(), ps = commandOf } = {}) {
+export function forwardStatus({ homeDir = os.homedir(), ps = commandOf, serverStatus = glanceStatus } = {}) {
   const base = path.resolve(homeDir);
   const rec = readForwardPidRecord(base);
   const configFile = forwardConfigPath(base);
@@ -808,7 +828,8 @@ export function forwardStatus({ homeDir = os.homedir(), ps = commandOf } = {}) {
   if (!ours) {
     return { running: false, stalePid: rec.pid, pid: null, port: rec.port ?? null, ...common };
   }
-  return { running: true, pid: rec.pid, port: rec.port ?? GLANCE_DEFAULT_PORT, ...common };
+  const port = rec.port ?? GLANCE_DEFAULT_PORT;
+  return { running: true, pid: rec.pid, port, streamProblem: streamProblem(base, port, serverStatus), ...common };
 }
 
 export function stopForwardDaemon({ homeDir = os.homedir(), kill = process.kill, ps = commandOf } = {}) {
@@ -1006,8 +1027,9 @@ export async function runGlanceForwardCli(argv, { log = console.log, env = proce
       const res = forwardStatus({ homeDir });
       if (res.running === null) throw Error(cannotTell(res.pid));
       const failure = res.lastFailure ? `, last failure: ${res.lastFailure.reason} at ${new Date(res.lastFailure.at).toISOString()}` : "";
+      const down = res.streamProblem ? `, stream down: ${res.streamProblem}` : "";
       log(res.running
-        ? `Glance forwarder running (pid ${res.pid}, glance: http://127.0.0.1:${res.port}, target: ${res.targetOrigin ?? "unknown"}, max/min: ${res.maxPerMinute ?? "?"}, waiting: ${res.waiting}, refused: ${res.refused}${failure}, config: ${res.configFile})`
+        ? `Glance forwarder running (pid ${res.pid}, glance: http://127.0.0.1:${res.port}, target: ${res.targetOrigin ?? "unknown"}, max/min: ${res.maxPerMinute ?? "?"}, waiting: ${res.waiting}, refused: ${res.refused}${failure}${down}, config: ${res.configFile})`
         : "Glance forwarder is not running");
       return res.running ? 0 : 1;
     }

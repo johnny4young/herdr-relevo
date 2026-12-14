@@ -17,7 +17,7 @@ import {
   GLANCE_TOKEN_FILE,
   buildGlanceSnapshot,
 } from "../../mods/relevo/lib/glance.js";
-import { createGlanceServer, ensureGlanceToken, glanceStatus, stopGlanceDaemon } from "../../mods/relevo/runtime/glance-server.mjs";
+import { createGlanceServer, ensureGlanceToken, glanceStatus, startGlanceDaemon, stopGlanceDaemon } from "../../mods/relevo/runtime/glance-server.mjs";
 import {
   buildForwardDaemonArgs,
   clampMaxPerMinute,
@@ -33,7 +33,11 @@ import {
   stopForwardDaemon,
   validateWebhookUrl,
 } from "../../mods/relevo/runtime/glance-forward.mjs";
+import { selfProcessIdentity } from "../../mods/relevo/runtime/process.mjs";
 import { main as relevoMain } from "../relevo.mjs";
+
+// A server the test itself runs has no glance-server process to find.
+const servedOn = (port) => () => ({ running: true, pid: process.pid, started: selfProcessIdentity().started, port });
 
 function mkHome() {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-glance-test-")));
@@ -653,6 +657,7 @@ test("Glance forwarder end-to-end: forwards only alert:true transitions with min
 
     const forwarder = createGlanceForwarder({
       homeDir,
+      serverStatus: servedOn(glanceSrv.port),
       clock: () => now,
       steady: () => now,
       reconnectBaseMs: 50,
@@ -877,7 +882,7 @@ test("Glance forwarder persists 0600 config, refuses symlinks, never leaks secre
 
       const liveStatusLines = [];
       assert.equal(await relevoMain(["glance", "forward", "status", "--home", homeDir], { log: (l) => liveStatusLines.push(l), env: { HOME: homeDir } }), 0);
-      assert.ok(liveStatusLines.some((l) => l.includes("Glance forwarder running")));
+      assert.ok(liveStatusLines.some((l) => l.includes("Glance forwarder running") && l.includes("stream down: Glance is not running")));
       assert.ok(!liveStatusLines.join("\n").includes("LIVE_SECRET"));
     } finally {
       const stopLines = [];
@@ -916,6 +921,7 @@ test("Glance forwarder persists 0600 config, refuses symlinks, never leaks secre
       homeDir,
       token: "a".repeat(32),
       port: ssePort,
+      serverStatus: servedOn(ssePort),
       config: { url: "https://hooks.example.com/crlf", headers: {}, maxPerMinute: 10, glanceUrl: `http://127.0.0.1:${ssePort}/api/glance?stream=1` },
       fetchFn: async (_url, init) => { sentCrlf.push(JSON.parse(init.body)); return { ok: true, status: 200 }; },
     });
@@ -1254,7 +1260,7 @@ test("Glance forwarder pauses retries while Glance is down", async () => {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   let calls = 0;
   const forwarder = createGlanceForwarder({
-    homeDir, token, config: LOCAL_CONFIG, port: server.address().port, retryBaseMs: 100, retryMaxMs: 100, reconnectBaseMs: 600,
+    homeDir, token, config: LOCAL_CONFIG, port: server.address().port, serverStatus: servedOn(server.address().port), retryBaseMs: 100, retryMaxMs: 100, reconnectBaseMs: 600,
     fetchFn: async () => { calls++; return { ok: false, status: 503 }; },
   });
   try {
@@ -1268,6 +1274,67 @@ test("Glance forwarder pauses retries while Glance is down", async () => {
     await forwarder.close();
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("Glance forwarder sends its token only to this home's Glance server, and status says why the stream is down", async () => {
+  const homeDir = mkHome();
+  const pidFile = path.join(homeDir, GLANCE_PID_FILE);
+  const seen = [];
+  const other = http.createServer((req, res) => { seen.push(req.headers.authorization); res.writeHead(403).end(); });
+  await new Promise((resolve) => other.listen(0, "127.0.0.1", resolve));
+  const taken = other.address().port;
+  const errors = [];
+  let connected = false;
+  ensureGlanceToken(homeDir);
+  saveForwardConfig({ homeDir, url: "http://127.0.0.1:9/hook", port: taken });
+  const session = async (port, done) => {
+    const forwarder = createGlanceForwarder({ homeDir, port, reconnectBaseMs: 20, reconnectMaxMs: 20, onError: (err) => errors.push(err.message), onConnect: () => { connected = true; } });
+    forwarder.start();
+    try { await until(done, "the forwarder"); } finally { await forwarder.close(); }
+  };
+  const refused = async (reason) => {
+    errors.length = 0;
+    await session(taken, () => errors.length >= 3);
+    assert.deepEqual(seen, [], "nothing reached the other process");
+    assert.match(errors[0], reason);
+  };
+  try {
+    await refused(/Glance is not running/);
+    // A record whose pid now belongs to something else.
+    fs.writeFileSync(pidFile, JSON.stringify({ pid: process.pid, port: taken }), { mode: 0o600 });
+    await refused(new RegExp(`cannot confirm that pid ${process.pid} `));
+    fs.unlinkSync(pidFile);
+
+    const port = await freePort();
+    await startGlanceDaemon({ homeDir, port });
+    await refused(new RegExp(`Glance runs on port ${port}, not ${taken}`));
+    await session(port, () => connected);
+
+    // A crash left a record for the other port, and its pid came back with the same command line.
+    const record = JSON.parse(fs.readFileSync(pidFile, "utf8")), write = (fields) => fs.writeFileSync(pidFile, JSON.stringify({ ...record, port: taken, ...fields }), { mode: 0o600 });
+    assert.match(record.started, / \d{4}$/);
+    write({ started: "Mon Jan 1 00:00:00 2024" });
+    await refused(new RegExp(`cannot confirm that pid ${record.pid} `));
+    write({ started: undefined });
+    await refused(/no start time.*restart Glance/);
+    write({});
+    const { PATH } = process.env;
+    process.env.PATH = homeDir;
+    try { await refused(/cannot confirm/); } finally { process.env.PATH = PATH; }
+    fs.writeFileSync(pidFile, JSON.stringify(record), { mode: 0o600 });
+
+    const ps = () => `node ${buildForwardDaemonArgs({ homeDir, port: taken }).join(" ")}`;
+    fs.writeFileSync(path.join(homeDir, GLANCE_FORWARD_PID_FILE), JSON.stringify({ pid: 61234, port }), { mode: 0o600 });
+    assert.equal(forwardStatus({ homeDir, ps }).streamProblem, null);
+
+    assert.equal(stopGlanceDaemon({ homeDir }).stopped, true);
+    assert.equal(forwardStatus({ homeDir, ps }).streamProblem, "Glance is not running");
+  } finally {
+    stopGlanceDaemon({ homeDir });
+    other.closeAllConnections();
+    await new Promise((resolve) => other.close(resolve));
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });
