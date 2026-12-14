@@ -14,15 +14,8 @@ export const usedOf = (q) => Math.max(q?.h5?.pct ?? 0, q?.d7?.pct ?? 0);
 export const tightWindow = (q) => ((q?.h5?.pct ?? 0) >= (q?.d7?.pct ?? 0) ? "5h" : windowLabel(q?.d7, "7d"));
 export const quotaStrategy = (cfg) => (QUOTA_STRATEGIES.includes(cfg?.QUOTA_STRATEGY) ? cfg.QUOTA_STRATEGY : "least-used");
 
-export function normalizePaused(raw) {
-  if (!raw) return new Set();
-  if (raw instanceof Set) return new Set([...raw].filter((k) => typeof k === "string" && k));
-  if (Array.isArray(raw)) return new Set(raw.filter((k) => typeof k === "string" && k));
-  if (typeof raw === "object") {
-    return new Set(Object.entries(raw).filter(([k, v]) => Boolean(k && v)).map(([k]) => k));
-  }
-  return new Set();
-}
+export const normalizePaused = (raw) =>
+  new Set((Array.isArray(raw) || raw instanceof Set ? [...raw] : []).filter((k) => typeof k === "string" && k));
 
 export function togglePaused(raw, key) {
   const next = normalizePaused(raw);

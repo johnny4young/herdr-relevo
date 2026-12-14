@@ -102,7 +102,6 @@ test("temporarily disabled accounts are excluded from bestAlternate, withRoom an
   };
   assert.equal(bestAlternate("x", ["a", "b"], quotas, { disabled: new Set(["a"]), now }).key, "b");
   assert.equal(bestAlternate("x", ["a", "b"], quotas, { disabled: ["a"], now }).key, "b");
-  assert.equal(bestAlternate("x", ["a", "b"], quotas, { disabled: { a: true, b: false }, now }).key, "b");
   assert.equal(bestAlternate("x", ["a", "b"], quotas, { disabled: ["a", "b"], now }), null);
 
   // Pausing via shared state routes away from the paused account without editing config.js.

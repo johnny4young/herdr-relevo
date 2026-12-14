@@ -1,10 +1,9 @@
 import { agents, exec, panes, terminals, playSound, notify as toast, shared, setShared, window } from "herdr";
-import { accountOf, knownAccount, pausedAccounts } from "./accounts.js";
+import { accountOf, knownAccount, routing } from "./accounts.js";
 import { contextOfPath, inFocus } from "./context.js";
 import { CONTEXTS, FALLBACK } from "./config.js";
-import * as config from "./config.js";
 import { runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
-import { bestAlternate, quotaStrategy } from "./lib/quota-routing.js";
+import { bestAlternate } from "./lib/quota-routing.js";
 import { newResults } from "./lib/run-alerts.js";
 import { batchScope } from "./lib/workflow-preferences.js";
 import { VERDICT } from "./lib/run-words.js";
@@ -110,11 +109,7 @@ export class BackgroundWatch {
 // At 95% an account's alert offers to continue its agent with another account, before it stops.
 export function quotaAlerts(quotas, opts = {}) {
   const first = shared(ALERTED) == null, seen = { ...(shared(ALERTED) ?? {}) };
-  const routeOpts = {
-    strategy: opts.strategy ?? quotaStrategy(config),
-    disabled: opts.disabled !== undefined ? opts.disabled : pausedAccounts(),
-    ...(opts.now != null ? { now: opts.now } : {}),
-  };
+  const routeOpts = routing(opts);
   let changed = first;
   for (const [key, q] of Object.entries(quotas)) {
     for (const [name, w] of [["5h", q?.h5], ["7d", q?.d7]]) {
