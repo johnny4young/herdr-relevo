@@ -146,6 +146,12 @@ export { NEAR_FULL, ROUTING_PAUSED };
 export const hasRoom = (q) => !quotaRisk(q) && usedOf(q) < NEAR_FULL;
 export const pausedAccounts = () => normalizePaused(shared(ROUTING_PAUSED));
 export const isRoutingPaused = (key) => pausedAccounts().has(key);
+// QUOTA_STRATEGY and the paused accounts, for every caller that picks an alternate; tests may override either.
+export const routing = (opts = {}) => ({
+  ...opts,
+  strategy: opts.strategy ?? quotaStrategy(config),
+  disabled: opts.disabled != null ? normalizePaused(opts.disabled) : pausedAccounts(),
+});
 export function toggleRoutingPause(key) {
   const next = togglePaused(shared(ROUTING_PAUSED), key);
   setShared(ROUTING_PAUSED, next);
@@ -156,10 +162,7 @@ export function toggleRoutingPause(key) {
 export const pickAccount = (repo, quotas, opts = {}) => withRoom(accountFor(repo), quotas, opts);
 
 export function withRoom(key, quotas, opts = {}) {
-  const disabled = opts.disabled !== undefined ? normalizePaused(opts.disabled) : pausedAccounts();
-  const strategy = opts.strategy ?? quotaStrategy(config);
-  const routeOpts = { ...opts, strategy, disabled };
-  const paused = disabled.has(key);
+  const routeOpts = routing(opts), paused = routeOpts.disabled.has(key);
   const risk = paused ? null : quotaRisk(quotas?.[key], routeOpts);
   if (!paused && !risk) return { key, note: null };
   const alt = bestAlternate(key, FALLBACK, quotas, routeOpts);

@@ -2,11 +2,10 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, exec, run, home, agents, panes, terminals, notify, props, openOverlay, closeOverlay } from "herdr";
 import { resetClock } from "./lib/time.js";
-import { ACCOUNTS, accountOf, providerFor, agentAccounts, launchArgv, loadClaudeQuotas, chip, full, pausedAccounts } from "./accounts.js";
-import * as config from "./config.js";
+import { ACCOUNTS, accountOf, providerFor, agentAccounts, launchArgv, loadClaudeQuotas, chip, full, routing } from "./accounts.js";
 import { band, digit, grabFocus, held, keycap, spinner } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
-import { bestAlternate, expiringReason, quotaStrategy, rankAlternates } from "./lib/quota-routing.js";
+import { bestAlternate, expiringReason, rankAlternates } from "./lib/quota-routing.js";
 import { tightestWindow } from "./lib/account-status.js";
 import { GIT_READ } from "./lib/git.js";
 import { terminalAccount, handoffPlan, resumePrompt, notePrompt } from "./lib/handoff.js";
@@ -194,14 +193,10 @@ export class Handoff {
     });
   }
 
-  strategyMode() {
-    return this.strategy ?? props()?.strategy ?? quotaStrategy(config);
-  }
-
   // Accounts with room first, numbered; full ones after them, and the one being left last.
   rows() {
     const p = props(), plan = (to) => handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: home() });
-    const strategy = this.strategyMode(), disabled = pausedAccounts();
+    const { strategy, disabled } = routing({ strategy: p.strategy });
     const list = agentAccounts().map((acct) => {
       const q = this.quotas?.[acct.key], leaving = acct.key === p.from, isFull = Boolean(full(q));
       const paused = !leaving && !isFull && disabled.has(acct.key);
@@ -238,8 +233,7 @@ export class Handoff {
     }
     if (e.key === "enter" && !held(e)) {
       const open = this.rows().filter((r) => r.n);
-      const strategy = this.strategyMode(), disabled = pausedAccounts();
-      const best = bestAlternate(props()?.from, open.map((r) => r.acct.key), this.quotas, { strategy, disabled })?.key
+      const best = bestAlternate(props()?.from, open.map((r) => r.acct.key), this.quotas, routing({ strategy: props()?.strategy }))?.key
         ?? open.find((r) => !r.paused)?.acct.key ?? open[0]?.acct.key;
       if (!best) return;
       cx.stop_propagation();

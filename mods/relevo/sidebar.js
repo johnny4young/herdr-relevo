@@ -2,7 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, run, focused, panes, setShared, notify, agents, terminals, shared } from "herdr";
 import { AgentWatch, BackgroundWatch, quotaAlerts } from "./alerts.js";
-import { ACCOUNTS, API_QUOTAS, agentAccounts, allAccounts, launchArgv, chip, loadClaudeQuotas, pausedAccounts, providerFor } from "./accounts.js";
+import { ACCOUNTS, API_QUOTAS, agentAccounts, allAccounts, launchArgv, chip, loadClaudeQuotas, providerFor, routing } from "./accounts.js";
 import { FOCUS, focus, publishSetup, contextOfPath } from "./context.js";
 import { ago, resetText, resetClock, runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
 
@@ -15,9 +15,8 @@ const meterTip = (w, label) => {
 import { collectQuotas } from "./quota.js";
 import { syncFolders, foldFor } from "./folders.js";
 import { CONTEXTS, FALLBACK } from "./config.js";
-import * as config from "./config.js";
 import { mostMargin } from "./lib/margin.js";
-import { bestAlternate, quotaStrategy } from "./lib/quota-routing.js";
+import { bestAlternate } from "./lib/quota-routing.js";
 import { ledgerTick } from "./ledger.js";
 import { spinner, withKey, quotaTone, paced } from "./ui.js";
 import { openSettings } from "./settings.js";
@@ -147,11 +146,10 @@ export class Sidebar {
   best(folder) {
     const own = CONTEXTS.find((c) => c.key === contextOfPath(folder))?.account;
     const all = [...new Set([own, ...FALLBACK, ...ACCOUNTS.map((a) => a.key)])].filter((k) => ACCOUNTS.some((a) => a.key === k));
-    const paused = pausedAccounts(), active = all.filter((k) => !paused.has(k));
+    const { strategy, disabled: paused } = routing(), active = all.filter((k) => !paused.has(k));
     const pool = active.length ? active : all;
-    const strategy = quotaStrategy(config);
     const pick = strategy === "expiring-first"
-      ? (bestAlternate(null, pool, this.quota, { strategy, disabled: active.length ? paused : null }) ?? mostMargin(pool, this.quota))
+      ? (bestAlternate(null, pool, this.quota, { strategy }) ?? mostMargin(pool, this.quota))
       : mostMargin(pool, this.quota);
     const q = this.quota?.[pick.key];
     const used = [q?.h5 && `5h ${q.h5.pct}%`, q?.d7 && `${windowLabel(q.d7, "7d")} ${q.d7.pct}%`].filter(Boolean).join(" · ");
