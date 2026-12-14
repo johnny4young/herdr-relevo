@@ -5,10 +5,11 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { setTimeout, clearTimeout, setInterval, clearInterval } from "node:timers";
 import { URL, fileURLToPath } from "node:url";
 import { ASK_ANS_DIR, ASK_REQ_DIR, buildHookDecision, isAskFresh, parsePendingAsk } from "../lib/asks.js";
+import { processCommand, selfProcessIdentity } from "./process.mjs";
 import { updateSnoozedFile } from "./snooze-store.mjs";
 import {
   GLANCE_ACTION_MAX_BYTES,
@@ -661,9 +662,7 @@ export function createGlanceServer({
   return { server, feed, listen, close, reloadSnapshot, token: ensured.token, tokenFile: ensured.tokenFile, get port() { return boundPort; } };
 }
 
-function defaultPs(pid) {
-  return spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }).stdout ?? "";
-}
+const defaultPs = (pid) => processCommand(pid) ?? "";
 
 function readPidRecord(homeDir) {
   const pidFile = path.join(path.resolve(homeDir), GLANCE_PID_FILE);
@@ -698,6 +697,7 @@ export function glanceStatus({ homeDir = os.homedir(), ps = defaultPs } = {}) {
     port: rec.port ?? GLANCE_DEFAULT_PORT,
     host: "127.0.0.1",
     tailscale: Boolean(rec.tailscale),
+    started: typeof rec.started === "string" ? rec.started : null,
     tokenFile,
   };
 }
@@ -764,6 +764,7 @@ export async function startGlanceDaemon({
   }
   if (spawnError) throw spawnError;
   if (!child.pid || !defaultPidAlive(child.pid)) throw Error(`Glance daemon exited before binding 127.0.0.1:${port}`);
+  // No `started`: the server writes its own record once it has the port, and until then it must not get the token.
   writeAtomicPrivate(pidFile, `${JSON.stringify({ pid: child.pid, port, host: "127.0.0.1", tailscale, startedAt: Date.now() })}\n`, base);
   return { running: true, pid: child.pid, port, host: "127.0.0.1", tailscale, tokenFile };
 }
@@ -809,7 +810,7 @@ export async function runGlanceCli(argv, { log = console.log, env = process.env 
       const instance = createGlanceServer(opts);
       const info = await instance.listen();
       const pidFile = path.join(opts.homeDir, GLANCE_PID_FILE);
-      writeAtomicPrivate(pidFile, `${JSON.stringify({ pid: process.pid, port: info.port, host: info.host, tailscale: opts.tailscale, startedAt: Date.now() })}\n`, opts.homeDir);
+      writeAtomicPrivate(pidFile, `${JSON.stringify({ pid: process.pid, started: selfProcessIdentity()?.started, port: info.port, host: info.host, tailscale: opts.tailscale, startedAt: Date.now() })}\n`, opts.homeDir);
       const shutdown = () => {
         try {
           const rec = readPidRecord(opts.homeDir);
