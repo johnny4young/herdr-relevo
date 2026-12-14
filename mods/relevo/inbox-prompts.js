@@ -59,9 +59,8 @@ export class PromptViews {
       .when(Boolean(o.detail), (el) => el.child(
         div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(o.detail)));
     // The question shows whole below, so the row names only what kind of ask it is.
-    const short = shared(REASONS)?.[a.address] ?? (item.mcpWait ? MCP_WAIT_REASON : reasonOf(p, terminals().find((k) => k.address === a.address)?.report));
-    const kindOfAsk = item.mcpWait ? MCP_WAIT_REASON
-      : p.question && short && p.question.startsWith(short.replace(/…$/, "")) ? (p.options.length ? "asks you to choose" : "waits for your reply") : short;
+    const short = shared(REASONS)?.[a.address] ?? (reasonOf(p, terminals().find((k) => k.address === a.address)?.report) || (item.mcpWait ? MCP_WAIT_REASON : ""));
+    const kindOfAsk = p.question && short && p.question.startsWith(short.replace(/…$/, "")) ? (p.options.length ? "asks you to choose" : "waits for your reply") : short;
     return this.item(t, `in-${a.address}`, {
       turn: "me", kind: "agent", title: item.repo, reason: kindOfAsk, tip: a.tab_name || item.branch || null, open: true, machine: item.machine,
       age: ago(item.at, true), status: this.sending(a.address) ? "Answering…" : Date.now() - (this.nextAt.get(a.address) ?? 0) < NEXT_FOR ? "Next question" : null,

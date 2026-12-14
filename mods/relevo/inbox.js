@@ -247,7 +247,7 @@ export class Inbox {
     const report = new Map(terminals().map((k) => [k.address, k.report]));
     return Object.fromEntries((this.local ?? []).filter((i) => i.kind === "blocked" || i.kind === "stopped" || i.kind === "mcp")
       .map((i) => [i.agent.address, i.kind === "blocked"
-        ? (i.mcpWait ? MCP_WAIT_REASON : reasonOf(i.prompt, report.get(i.agent.address)))
+        ? (reasonOf(i.prompt, report.get(i.agent.address)) || (i.mcpWait ? MCP_WAIT_REASON : ""))
         : i.reason]));
   }
 
@@ -578,7 +578,7 @@ export class Inbox {
     if (item.kind === "blocked") return this.waitingCard(t, item);
     if (item.kind === "stopped" || item.kind === "mcp") {
       return this.item(t, `in-${a.address}`, {
-        turn: "me", kind: "agent", title: item.repo, reason: item.reason,
+        turn: "me", done: addressed, kind: "agent", title: item.repo, reason: item.reason,
         tip: a.tab_name || item.branch || null, age: ago(item.at, true), machine: item.machine,
         lines: [
           item.branch ? div().truncate().text_size(11).text_color(t.muted).child(item.branch) : null,

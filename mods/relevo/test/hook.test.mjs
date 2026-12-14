@@ -392,14 +392,17 @@ test("StopFailure labels agent.stop with a sanitized error token, clears asks, a
   const resetLog = () => fs.rmSync(log, { force: true });
   resetLog();
 
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit" })), { "agent.stop": "rate_limit" });
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit" })), { "agent.stop": "rate_limit", "agent.wait": "" });
   assert.equal(fs.existsSync(asksDir()), false);
 
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", stop_failure_reason: "AUTHENTICATION_FAILED" })), { "agent.stop": "authentication_failed" });
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", stop_failure_reason: "AUTHENTICATION_FAILED" })), { "agent.stop": "authentication_failed", "agent.wait": "" });
 
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", reason: "../bad; rm -rf /" })), { "agent.stop": "error" });
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", reason: "../bad; rm -rf /" })), { "agent.stop": "error", "agent.wait": "" });
+
+  resetLog();
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: { type: "rate_limit" } })), { "agent.stop": "error", "agent.wait": "" });
 
   // SessionStart, Stop and SessionEnd all clear agent.stop.
   for (const event of ["SessionStart", "Stop", "SessionEnd"]) {

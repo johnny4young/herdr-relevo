@@ -145,7 +145,7 @@ on_hook() {
       local stop_err
       stop_err=$("$jq" -r "$STOP_ERR_JQ" <<<"$input" 2>/dev/null) || stop_err=error
       [ -n "$stop_err" ] || stop_err=error
-      "$hc" label "$HC_TERMINAL_ID" "agent.stop=$stop_err" >/dev/null 2>&1
+      "$hc" label "$HC_TERMINAL_ID" "agent.stop=$stop_err" agent.wait= >/dev/null 2>&1
       return 0
       ;;
     Notification)

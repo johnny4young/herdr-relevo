@@ -18,7 +18,7 @@ const STOP_REASONS = {
 
 export function stopReason(error) {
   if (!error) return null;
-  return STOP_REASONS[error] ?? "stopped by error";
+  return Object.hasOwn(STOP_REASONS, error) ? STOP_REASONS[error] : "stopped by error";
 }
 
 function blockedReason(note) {

@@ -107,7 +107,7 @@ export class GoalViews {
     }
     for (const [list, addressed] of [[v.local, false], [v.localDone ?? [], true]]) {
       for (const item of list) {
-        const urgent = item.kind !== "diff";
+        const urgent = item.kind === "blocked" || item.kind === "stopped" || item.kind === "mcp";
         sources.push({ key: sourceKey("local", urgent ? `agent:${item.agent.address}` : item.top || item.agent.address), title: item.agent.tab_name || item.top || item.agent.address,
           revision: null, blocked: urgent, kind: "local", item, addressed });
       }
