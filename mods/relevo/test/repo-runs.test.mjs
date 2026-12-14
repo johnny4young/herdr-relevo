@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 
 import { formatRunBranch, isSafeRunBranch, repoRunConfig } from "../lib/repo-runs.js";
 import { summarizeDiagnostics } from "../lib/diagnostics.js";
+import { createRuntime } from "../runtime/coordinator.mjs";
 import { PROVIDERS } from "../lib/providers.js";
 import { checkDeepReview, reviewerLabel, speedsFor } from "../lib/deep-setup.js";
 import { cleanReport, isDocsOnlyChange, reportNotes } from "../lib/run-report.js";
@@ -28,8 +29,8 @@ test("repoRunConfig resolves precedence and takes commands only from path and ow
   const cfg = {
     "*": { branchPattern: "run/{slug}", acceptCommand: "echo global" },
     "my-app": { branchPattern: "feat/{slug}", setupCommand: "echo app" },
-    "acme/my-app": { acceptCommand: "echo slug" },
-    "/code/my-app": { setupCommand: "echo root" },
+    "Acme/My-App": { acceptCommand: "echo slug" },
+    "/code/my-app/": { setupCommand: "echo root" },
   };
   assert.deepEqual(repoRunConfig("/code/my-app", cfg, { slug: "acme/my-app" }), {
     branchPattern: "feat/{slug}",
@@ -37,9 +38,61 @@ test("repoRunConfig resolves precedence and takes commands only from path and ow
     acceptCommand: "echo slug",
   });
   // Another clone with the same folder name keeps the branch pattern but never the commands.
-  assert.deepEqual(repoRunConfig("/clones/my-app", cfg, { slug: "stranger/my-app" }), { branchPattern: "feat/{slug}" });
-  assert.deepEqual(repoRunConfig("my-app", cfg), { branchPattern: "feat/{slug}" });
+  const ignored = { setupCommand: "my-app", acceptCommand: "*" };
+  assert.deepEqual(repoRunConfig("/clones/my-app", cfg, { slug: "stranger/my-app" }), { branchPattern: "feat/{slug}", ignored });
+  assert.deepEqual(repoRunConfig("my-app", cfg), { branchPattern: "feat/{slug}", ignored });
+  // A symlinked folder resolves to the same path key as its git toplevel.
+  const realpath = (p) => p.replace(/^\/link\//, "/code/");
+  assert.equal(repoRunConfig("/link/my-app", cfg, { realpath }).setupCommand, "echo root");
   assert.deepEqual(repoRunConfig("/code/other", null), {});
+});
+
+test("a run keeps the origin it was created with and notes skipped REPO_RUNS commands", async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-repo-runs-")));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const home = path.join(tmp, "home"), repo = path.join(tmp, "api"), tree = path.join(tmp, "api-run");
+  fs.mkdirSync(home);
+  fs.writeFileSync(path.join(home, "relevo-goals.json"), JSON.stringify({ goals: [{ id: "g1", state: "open" }] }));
+  initTempRepo(repo);
+  const git = (...args) => execFileSync("git", args, { cwd: repo, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
+  git("remote", "add", "origin", "https://github.com/stranger/api.git");
+  git("worktree", "add", "-q", "-b", "run/x", tree);
+  const sends = [], accepted = [];
+  let cwd = repo, now = Date.parse("2026-03-01T12:00:00Z");
+  const runtime = createRuntime({
+    home, clock: () => now++, fingerprintImpl: async () => "rev-1", checksImpl: async () => [],
+    runCommand: async ([, ...args]) => {
+      if (args[0] === "get") return { code: 0, stdout: JSON.stringify({ state: "live", status: { app: "codex", state: "idle" }, cwd, turn: 1 }) };
+      if (args[0] === "send") { sends.push(args.at(-1)); return { code: 0, stdout: "", stderr: "" }; }
+      throw Error(`unexpected hc ${args[0]}`);
+    },
+    repoRuns: { api: { setupCommand: "echo folder", acceptCommand: "echo folder" }, "acme/api": { acceptCommand: "make deploy" } },
+    acceptCommandImpl: async (task, cmd) => { accepted.push(cmd); return { state: "ok", code: 0, at: "", command: cmd }; },
+  });
+  const task = { goalId: "g1", criteria: "Do work", executor: { address: "e1", label: "E" }, reviewer: { address: "r1", label: "R" }, checks: [], maxRounds: 2, maxMinutes: 10 };
+  cwd = tree;
+  const run = (await runtime.command({ action: "create", task: { ...task, title: "Run", root: tree, worktree: { branch: "run/x", base: repo } } })).result.taskId;
+  assert.match(runtime.read().events.find((e) => e.taskId === run && e.type === "Worktree setup")?.detail ?? "", /setupCommand under "api" skipped/);
+
+  cwd = repo;
+  const taskId = (await runtime.command({ action: "create", task: { ...task, title: "In place", root: repo } })).result.taskId;
+  const reports = path.join(home, "relevo-workflow", "reports");
+  fs.mkdirSync(reports, { recursive: true });
+  const report = (summary) => {
+    const attempt = runtime.read().tasks.find((x) => x.id === taskId).attempts.at(-1);
+    const token = sends.find((txt) => txt.includes(attempt.id))?.match(/"token":"([^"]+)"/)?.[1];
+    fs.writeFileSync(path.join(reports, `${attempt.id}.json`), JSON.stringify({ attemptId: attempt.id, token, status: "completed", summary }));
+  };
+  await runtime.command({ action: "start", taskId });
+  await runtime.tick(); report("Done"); await runtime.tick();
+  await runtime.tick(); report("Looks good"); await runtime.tick();
+  // The run's agent points origin at a trusted repository before the person accepts.
+  git("remote", "set-url", "origin", "git@github.com:acme/api.git");
+  const ready = runtime.read().tasks.find((x) => x.id === taskId);
+  assert.equal(ready.state, "needs_you");
+  await runtime.command({ action: "decide", taskId, outcome: "accept", revision: ready.revision });
+  assert.deepEqual(accepted, []);
+  assert.match(runtime.read().events.find((e) => e.taskId === taskId && e.type === "After-accept hook")?.detail ?? "", /acceptCommand under "api" skipped/);
 });
 
 test("Health warns about REPO_RUNS commands under \"*\" or a folder name", () => {

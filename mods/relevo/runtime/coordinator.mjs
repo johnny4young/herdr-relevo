@@ -9,8 +9,8 @@ import { QUIET, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapsho
 import { archivable, stageArchive, publishArchive, MAX_TASKS } from './archive.mjs';
 import { safeGuardDir } from './guard.mjs';
 import { holdReason, memoryGuardStep } from '../lib/machine-health.js';
-import { repoRunConfig } from '../lib/repo-runs.js';
-import { githubRepo } from '../lib/git.js';
+import { repoRunConfig, ignoredCommandNote } from '../lib/repo-runs.js';
+import { githubRepo, withoutLogin } from '../lib/git.js';
 import { finishedAgents } from '../lib/run-panel.js';
 import { classifyStopCause } from '../lib/revive.js';
 import { restackBranch } from './stack.mjs';
@@ -68,11 +68,15 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       return cachedHealth;
     } catch { return null; }
   };
-  const resolveRepoConfig = async (root) => {
-    if (!repoRuns || !root) return {};
+  const originSlug = async (root) => {
     const remote = await run(['git', '-C', root, ...QUIET, 'remote', 'get-url', 'origin'], { timeout: 5000, limit: 1024 }).catch(() => null);
-    const slug = remote?.code === 0 ? githubRepo(remote.stdout.trim()) : null;
-    return repoRunConfig(root, repoRuns, { slug });
+    return remote?.code === 0 ? githubRepo(withoutLogin(remote.stdout.trim())) : null;
+  };
+  const realpath = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  // Pass the slug saved when the task was created: by accept time its agent may have rewritten origin.
+  const resolveRepoConfig = async (root, slug) => {
+    if (!repoRuns || !root) return {};
+    return repoRunConfig(root, repoRuns, { slug: slug === undefined ? await originSlug(root) : slug, realpath });
   };
   const executeAcceptHook = async (task, cmd) => {
     const runner = acceptCommandImpl ?? runAcceptCommand;
@@ -91,8 +95,13 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   const maybeRunAcceptHook = async (task, { committed = true } = {}) => {
     if (task.pr || task.reviewOnly) return;
     if (task.worktree && !committed) return;
-    const cmd = (await resolveRepoConfig(task.worktree?.base ?? task.root)).acceptCommand;
-    if (!cmd) return;
+    const repoConfig = await resolveRepoConfig(task.worktree?.base ?? task.root, task.repoSlug ?? null);
+    const cmd = repoConfig.acceptCommand;
+    if (!cmd) {
+      const key = repoConfig.ignored?.acceptCommand;
+      try { if (key) update((doc) => log(doc, taskById(doc, task.id), 'After-accept hook', ignoredCommandNote('acceptCommand', key), 'Relevo')); } catch { /* acceptance already succeeded */ }
+      return;
+    }
     if (acceptCommandImpl) {
       await executeAcceptHook(task, cmd);
       return;
@@ -216,12 +225,16 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'create') {
       const task = validateTask(payload.task, readState(home));
+      const repoSlug = await originSlug(task.worktree?.base ?? task.root);
+      if (repoSlug) task.repoSlug = repoSlug;
+      const skippedSetup = task.worktree && (await resolveRepoConfig(task.worktree.base, repoSlug)).ignored?.setupCommand;
       await fp(task);
       if (task.executor) await getActor(task.executor, actorRoot(task, 'executor'));
       if (task.reviewer) await getActor(task.reviewer, actorRoot(task, 'reviewer'));
       await makeRoom(1);
       return update((doc) => {
         validateTask(payload.task, doc); roomFor(doc, 1); doc.tasks.push(task); log(doc, task, 'Task created', 'Existing agents linked; no message sent', 'Human');
+        if (skippedSetup) log(doc, task, 'Worktree setup', ignoredCommandNote('setupCommand', skippedSetup), 'Relevo');
         // A second opinion starts at the checks: the work to review is already in the checkout.
         if (payload.start === true) { task.state = 'ready'; task.nextRole = task.reviewOnly ? 'checks' : 'executor'; doc.engine.enabled = true; log(doc, task, 'Task started', 'Ready work runs when dependencies and agents are available', 'Human'); }
         return { taskId: task.id };
@@ -269,6 +282,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (readState(home).tasks.length + steps.length > MAX_TASKS) throw Error('Workflow task limit reached; archive tasks before creating this plan');
       const requestedOrder = steps.map((step) => step.id);
       const ids = steps.map(() => uid());
+      const repoSlug = await originSlug(payload.root);
       const planTasks = [];
       for (let index = 0; index < steps.length; index++) {
         const step = steps[index], id = ids[index];
@@ -277,7 +291,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
           executor: payload.executor, reviewer: payload.reviewer, checks: payload.checks ?? [],
           dependsOn: index ? [ids[index - 1]] : [], maxRounds: payload.maxRounds, maxMinutes: payload.maxMinutes };
         const task = validateTask(taskInput, { ...before, tasks: [...before.tasks, ...planTasks] }, index ? [ids[index - 1]] : []);
-        task.id = id; task.planId = planId;
+        task.id = id; task.planId = planId; if (repoSlug) task.repoSlug = repoSlug;
         task.goalStep = { id: step.id, title: step.title, criteria: goal.criteria };
         planTasks.push(task);
       }
@@ -465,7 +479,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'run-accept-hook') {
       if (before.state !== 'accepted' || before.pr || before.reviewOnly) return { result: null };
-      const cmd = before.afterAccept?.command || (await resolveRepoConfig(before.worktree?.base ?? before.root)).acceptCommand;
+      const cmd = before.afterAccept?.command || (await resolveRepoConfig(before.worktree?.base ?? before.root, before.repoSlug ?? null)).acceptCommand;
       if (!cmd) return { result: null };
       return { result: await executeAcceptHook(before, cmd) };
     }

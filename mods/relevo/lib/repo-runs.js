@@ -14,36 +14,42 @@ function validBranch(name) {
 }
 
 // Commands run outside the sandbox, so only a key naming one repository (absolute path or owner/repo) may set them.
-const isScopedKey = (k) => typeof k === "string" && (k.startsWith("/") || /^[\w.-]+\/[\w.-]+$/.test(k));
+const SLUG_KEY = /^[\w.-]+\/[\w.-]+$/;
+const isScopedKey = (k) => typeof k === "string" && (k.startsWith("/") || SLUG_KEY.test(k));
 const isEntry = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v));
-const hasCommand = (v) => ["setupCommand", "acceptCommand"].some((f) => typeof v[f] === "string" && v[f].trim());
+const filled = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+const COMMANDS = ["setupCommand", "acceptCommand"];
+
+export const ignoredCommandNote = (field, key) => `${field} under ${JSON.stringify(key)} skipped: REPO_RUNS commands need an "owner/repo" or path key`;
 
 // Resolves user config.REPO_RUNS for a repository root (exact path > owner/repo slug > repo folder name > "*");
-// setupCommand and acceptCommand come only from the path and slug keys.
-export function repoRunConfig(repoRoot, repoRuns = null, { slug = null } = {}) {
+// setupCommand and acceptCommand come only from the path and slug keys, and `ignored` names the key that lost each one.
+// Slugs match case-insensitively; `realpath` resolves path keys so a symlinked folder and its git toplevel agree.
+export function repoRunConfig(repoRoot, repoRuns = null, { slug = null, realpath = (p) => p } = {}) {
   if (!isEntry(repoRuns)) return {};
   const cleanRoot = String(repoRoot ?? "").replace(/\/+$/, "");
   const name = cleanRoot.split("/").pop() || "";
   const pick = (k) => (k && isEntry(repoRuns[k]) ? repoRuns[k] : null);
-  const scoped = (k) => (isScopedKey(k) ? pick(k) : null);
-  const merged = {
-    ...(pick("*") ?? {}),
-    ...(pick(name) ?? {}),
-    ...(pick(slug) ?? {}),
-    ...(pick(cleanRoot) ?? {}),
-  };
-  const commands = { ...(scoped(slug) ?? {}), ...(scoped(cleanRoot) ?? {}) };
+  const find = (match) => Object.entries(repoRuns).find(([k, v]) => isEntry(v) && match(k))?.[1] ?? null;
+  const wantSlug = typeof slug === "string" && SLUG_KEY.test(slug) ? slug.toLowerCase() : null;
+  const root = cleanRoot.startsWith("/") ? realpath(cleanRoot) : null;
+  const slugEntry = wantSlug && find((k) => SLUG_KEY.test(k) && k.toLowerCase() === wantSlug);
+  const pathEntry = root && find((k) => k.startsWith("/") && realpath(k.replace(/\/+$/, "") || "/") === root);
+  const loose = (field) => (filled(pick(name)?.[field]) ? name : filled(pick("*")?.[field]) ? "*" : null);
+  const merged = { ...pick("*"), ...pick(name), ...slugEntry, ...pathEntry };
+  const commands = { ...slugEntry, ...pathEntry };
+  const ignored = Object.fromEntries(COMMANDS.filter((f) => !filled(commands[f]) && loose(f)).map((f) => [f, loose(f)]));
   return {
-    ...(typeof merged.branchPattern === "string" && merged.branchPattern.trim() ? { branchPattern: merged.branchPattern.trim() } : {}),
-    ...(typeof commands.setupCommand === "string" && commands.setupCommand.trim() ? { setupCommand: commands.setupCommand.trim() } : {}),
-    ...(typeof commands.acceptCommand === "string" && commands.acceptCommand.trim() ? { acceptCommand: commands.acceptCommand.trim() } : {}),
+    ...(filled(merged.branchPattern) ? { branchPattern: filled(merged.branchPattern) } : {}),
+    ...Object.fromEntries(COMMANDS.filter((f) => filled(commands[f])).map((f) => [f, filled(commands[f])])),
+    ...(Object.keys(ignored).length ? { ignored } : {}),
   };
 }
 
 // REPO_RUNS keys whose commands repoRunConfig ignores, for the Health panel.
 export function unscopedCommandKeys(repoRuns = null) {
   if (!isEntry(repoRuns)) return [];
-  return Object.entries(repoRuns).filter(([k, v]) => !isScopedKey(k) && isEntry(v) && hasCommand(v)).map(([k]) => k);
+  return Object.entries(repoRuns).filter(([k, v]) => !isScopedKey(k) && isEntry(v) && COMMANDS.some((f) => filled(v[f]))).map(([k]) => k);
 }
 
 // Formats a run branch from a user pattern (default "run/{slug}"); invalid patterns fall back safely to run/<slug>.
