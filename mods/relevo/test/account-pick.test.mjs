@@ -7,6 +7,9 @@ import { QUOTA_STRATEGIES, bestAlternate, expiringReason, quotaStrategy, rankAlt
 
 const { pickAccount, withRoom, NEAR_FULL, ROUTING_PAUSED, isRoutingPaused, toggleRoutingPause } = await import("../accounts.js");
 const { quotaAlerts } = await import("../alerts.js");
+const { deepReviewers } = await import("../deep-review.js");
+const { runAccountsFor } = await import("../workflow-runs.js");
+const { Sidebar } = await import("../sidebar.js");
 const { accountFor } = await import("../context.js");
 const { FALLBACK } = await import("../config.js");
 
@@ -136,4 +139,19 @@ test("temporarily disabled accounts are excluded from bestAlternate, withRoom an
     { strategy: "expiring-first", disabled: [], now: liveNow },
   );
   assert.match(fake.notices.at(-1).body, /40% room · resets in 3h/);
+});
+
+test("a pause demotes an account below those with room, never past a full one or the user's own pick", () => {
+  const roomy = q(20), fullQ = { h5: { pct: 100 } };
+  toggleRoutingPause("work");
+  // A reviewer named in the Deep review setup keeps its account.
+  assert.deepEqual(deepReviewers("me/app", { work: roomy, personal: roomy }, [{ account: "work", model: "opus" }]).map((r) => r.key), ["work"]);
+  // The account picked in the Runs picker keeps the writer role.
+  fake.stored["relevo.runs.accounts"] = { executor: "work" };
+  assert.equal(runAccountsFor("/w/app", { work: roomy, personal: roomy, codex: roomy }).executor, "work");
+  // With every other account full, the paused one still takes new work.
+  fake.stored["relevo.runs.accounts"] = {};
+  assert.equal(runAccountsFor("/w/app", { work: roomy, personal: fullQ, codex: fullQ }).executor, "work");
+  const sidebar = Object.assign(Object.create(Sidebar.prototype), { quota: { work: roomy, personal: fullQ } });
+  assert.equal(sidebar.best("/nowhere"), "work");
 });

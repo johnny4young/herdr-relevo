@@ -2,7 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, run, focused, panes, setShared, notify, agents, terminals, shared } from "herdr";
 import { AgentWatch, BackgroundWatch, quotaAlerts } from "./alerts.js";
-import { ACCOUNTS, API_QUOTAS, agentAccounts, allAccounts, launchArgv, chip, loadClaudeQuotas, providerFor, routing } from "./accounts.js";
+import { ACCOUNTS, API_QUOTAS, agentAccounts, allAccounts, launchArgv, chip, full, loadClaudeQuotas, providerFor, routing } from "./accounts.js";
 import { FOCUS, focus, publishSetup, contextOfPath } from "./context.js";
 import { ago, resetText, resetClock, runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
 
@@ -147,7 +147,7 @@ export class Sidebar {
     const own = CONTEXTS.find((c) => c.key === contextOfPath(folder))?.account;
     const all = [...new Set([own, ...FALLBACK, ...ACCOUNTS.map((a) => a.key)])].filter((k) => ACCOUNTS.some((a) => a.key === k));
     const { strategy, disabled: paused } = routing(), active = all.filter((k) => !paused.has(k));
-    const pool = active.length ? active : all;
+    const pool = active.some((k) => !full(this.quota?.[k])) ? active : all;
     const pick = strategy === "expiring-first"
       ? (bestAlternate(null, pool, this.quota, { strategy }) ?? mostMargin(pool, this.quota))
       : mostMargin(pool, this.quota);

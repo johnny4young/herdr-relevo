@@ -33,13 +33,15 @@ export function runAccountsFor(root, quotas) {
   const saved = shared(RUN_ACCOUNTS) ?? {};
   const paused = pausedAccounts();
   const all = runnableAccounts().map((account) => account.key);
-  const clear = (key) => all.includes(key) && !paused.has(key) && !quotaRisk(quotas?.[key]);
-  const open = (key) => all.includes(key) && !paused.has(key) && !full(quotas?.[key]);
+  // A pause demotes an account below others with room, but not below a full one or the picker's choice.
+  const room = (key) => all.includes(key) && !quotaRisk(quotas?.[key]);
+  const clear = (key) => room(key) && !paused.has(key);
+  const open = (key) => all.includes(key) && !full(quotas?.[key]);
   const writers = [...all.filter((key) => providerFor(key).caps.writer), ...all];
-  const executor = clear(saved.executor) ? saved.executor
+  const executor = room(saved.executor) ? saved.executor
     : writers.find(clear) ?? (open(saved.executor) ? saved.executor : writers.find(open)) ?? all[0];
   const reviewers = [accountFor(root), ...all].filter((key) => key && key !== executor);
-  const reviewer = clear(saved.reviewer) && saved.reviewer !== executor ? saved.reviewer
+  const reviewer = room(saved.reviewer) && saved.reviewer !== executor ? saved.reviewer
     : reviewers.find(clear) ?? (open(saved.reviewer) && saved.reviewer !== executor ? saved.reviewer : reviewers.find(open)) ?? all.find((key) => key !== executor);
   return { executor, reviewer };
 }
