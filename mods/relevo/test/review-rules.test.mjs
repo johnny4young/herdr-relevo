@@ -112,6 +112,14 @@ test("parseReviewRules parses JSON rules and keeps ONLY approved entries matchin
   const noRepo = parseReviewRules(payload, { format: "json" });
   assert.deepEqual(noRepo.map((r) => r.id), ["no-shell", "scope-tag"], "repo-scoped rules stay out when target repo is unknown");
 
+  // Centinela shared-memory files list learnings with active/candidate/retired status.
+  const centinela = JSON.stringify({ version: 1, learnings: [
+    { id: "no-exec", scope: "global", stacks: [], rule: "Never pass interpolated shell text to exec.", status: "active" },
+    { id: "cand", scope: "stack", stacks: ["javascript"], rule: "Candidate only.", status: "candidate" },
+    { id: "old", scope: "global", rule: "Retired rule.", status: "retired" },
+  ], suppressions: [] });
+  assert.deepEqual(parseReviewRules(centinela, { repo: "acme/app" }).map((r) => r.id), ["no-exec"]);
+
   // Top-level draft/unapproved discards the entire file.
   assert.deepEqual(parseReviewRules(JSON.stringify({ status: "draft", rules: [{ id: "a", rule: "x", status: "approved" }] })), []);
   assert.deepEqual(parseReviewRules(JSON.stringify({ approved: false, rules: [{ id: "a", rule: "x", status: "approved" }] })), []);

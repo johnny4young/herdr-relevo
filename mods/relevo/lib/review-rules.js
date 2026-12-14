@@ -16,7 +16,8 @@ const GIT_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
 const HAS_CONTROL = /[\u0000-\u001f\u007f]/;
 const STRIP_UNSAFE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
 
-const APPROVED_STATUSES = new Set(["approved", "accepted"]);
+// "active" is Centinela's approved learning status (candidate and retired are not).
+const APPROVED_STATUSES = new Set(["approved", "accepted", "active"]);
 const DISALLOWED_STATUSES = new Set([
   "pending", "rejected", "draft", "drafts", "proposed", "proposals", "candidate", "candidates",
   "unapproved", "archived", "deprecated", "disabled", "declined", "inactive",
@@ -284,6 +285,7 @@ function parseJsonRules(parsed, repo) {
     if (Array.isArray(parsed.rules)) items = parsed.rules;
     else if (Array.isArray(parsed.approved)) { items = parsed.approved; implicitApproved = true; }
     else if (Array.isArray(parsed.items)) items = parsed.items;
+    else if (Array.isArray(parsed.learnings)) items = parsed.learnings;
   }
   if (!Array.isArray(items)) return [];
 
