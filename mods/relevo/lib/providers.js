@@ -240,12 +240,9 @@ function parseCodexMessage(msg) {
   const byId = root.rateLimitsByLimitId;
   if (byId && typeof byId === "object" && !Array.isArray(byId)) {
     const entries = Object.values(byId);
-    const ordered = [
-      byId.codex,
-      ...entries.filter((s) => s?.limitId === "codex" && s !== byId.codex),
-      ...entries.filter((s) => s !== byId.codex && s?.limitId !== "codex"),
-    ];
-    for (const snap of ordered) {
+    // Another limit's usage stands in only when the response has no codex entry at all.
+    const own = entries.filter((s) => s === byId.codex || s?.limitId === "codex");
+    for (const snap of own.length ? own : entries) {
       const parsed = codexWindowsFrom(snap);
       if (parsed) return parsed;
     }

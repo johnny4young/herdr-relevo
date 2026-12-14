@@ -231,6 +231,9 @@ test("parseCodexRateLimits: rateLimitsByLimitId fallback, JSONL with shell noise
   assert.deepEqual(parseCodexRateLimits(byId), {
     five_hour: { used_percentage: 12, resets_at: 1799000100, window_seconds: 18000 },
   });
+  // A codex entry without windows never borrows another limit's usage.
+  byId.result.rateLimitsByLimitId.codex.primary = null;
+  assert.equal(parseCodexRateLimits(byId), null);
 
   // Multi-line JSONL with login-shell noise and interleaved notifications.
   const jsonl = [

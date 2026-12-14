@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { setImmediate } from "node:timers";
 import { fake, resetFake } from "./fake/herdr.mjs";
 
 const { CLI_FOUND, CODEX } = await import("../accounts.js");
@@ -29,12 +30,13 @@ const SAMPLE_WHAM = {
 };
 
 function isCodexAppServerCall(cmd, args) {
-  return cmd === "/usr/bin/env" && args.includes('node -e "$1" -- "$2" "$3"');
+  return cmd === "node" && args[0] === "-e" && args[1] === CODEX_RPC_DRIVER;
 }
 
 beforeEach(() => {
   resetFake();
   resetQuotaCaches();
+  fake.stored[CLI_FOUND] = { codex: true };
 });
 
 test("quotaPollingMode defaults to direct when unset and honors passive", () => {
@@ -69,8 +71,7 @@ test("passive mode reads Codex via codex app-server and never touches Keychain, 
     });
     assert.equal(execCalls.length, 1);
     assert.equal(execCalls[0].opts.timeout, 30000);
-    // Mode and launcher travel as positional args, never interpolated into the shell script.
-    assert.deepEqual(execCalls[0].args.slice(-2), ["bin", "codex"]);
+    assert.deepEqual(execCalls[0].args.slice(-2), ["-ilc", "codex app-server"]);
     assert.equal(execCalls.some((c) => c.cmd === "security"), false);
     assert.equal(readPaths.some((p) => p.includes("auth.json")), false);
     assert.equal(fetchCalls, 0);
@@ -160,6 +161,7 @@ test("direct mode falls back to auth.json only when codex app-server is unsuppor
   for (const { name, res } of unsupportedResponses) {
     resetFake();
     resetQuotaCaches();
+    fake.stored[CLI_FOUND] = { codex: true };
     const readPaths = [];
     fake.read = (path) => {
       readPaths.push(path);
@@ -221,10 +223,10 @@ test("direct mode does NOT fall back to auth.json on non-unsupported codex app-s
   }
 });
 
-test("codexAppServer honors custom CODEX.launcher via positional args without shell interpolation", async (t) => {
+test("codex app-server runs the launcher in the interactive login shell, as sessions do", async (t) => {
   const origLauncher = CODEX.launcher;
   t.after(() => { CODEX.launcher = origLauncher; });
-  CODEX.launcher = "CODEX_HOME=$HOME/.codex-work codex";
+  CODEX.launcher = "cx";
   const seen = [];
   fake.exec = (cmd, args) => {
     if (isCodexAppServerCall(cmd, args)) {
@@ -236,9 +238,15 @@ test("codexAppServer honors custom CODEX.launcher via positional args without sh
   const out = await collectQuotas({ QUOTA_POLLING: "passive" });
   assert.equal(out.codex.rate_limits.five_hour.used_percentage, 18);
   assert.equal(seen.length, 1);
-  // The shell script itself stays static; launcher travels only in positional args.
-  assert.equal(seen[0].includes('node -e "$1" -- "$2" "$3"'), true);
-  assert.deepEqual(seen[0].slice(-2), ["sh", "CODEX_HOME=$HOME/.codex-work codex"]);
+  assert.deepEqual(seen[0].slice(-2), ["-ilc", "cx app-server"]);
+});
+
+test("passive mode starts codex app-server only once Reviews has seen the Codex CLI", async () => {
+  delete fake.stored[CLI_FOUND];
+  let calls = 0;
+  fake.exec = () => { calls += 1; return { code: 0, stdout: SAMPLE_RPC_OK, stderr: "" }; };
+  assert.deepEqual(await collectQuotas({ QUOTA_POLLING: "passive" }), {});
+  assert.equal(calls, 0);
 });
 
 test("cached codex app-server result preserves its original updated timestamp and deduplicates in-flight calls", async () => {
@@ -257,6 +265,7 @@ test("cached codex app-server result preserves its original updated timestamp an
   try {
     const p1 = collectQuotas({ QUOTA_POLLING: "passive" });
     const p2 = collectQuotas({ QUOTA_POLLING: "passive" });
+    while (!release) await new Promise(setImmediate);
     release();
     const [r1, r2] = await Promise.all([p1, p2]);
     assert.equal(calls, 1, "concurrent polls share one in-flight codex app-server process");
@@ -281,7 +290,7 @@ test("passive mode skips Codex when CLI_FOUND reports codex is not installed", a
   assert.equal(calls, 0);
 });
 
-test("direct mode falls back on exit 127/124 for default launcher, never for custom CODEX_HOME", async (t) => {
+test("direct mode falls back on exit 127/124 for the default launcher only", async (t) => {
   const origLauncher = CODEX.launcher;
   t.after(() => { CODEX.launcher = origLauncher; });
   fake.files["/home/test/.codex/auth.json"] = JSON.stringify({ tokens: { access_token: "tok" } });
@@ -298,10 +307,10 @@ test("direct mode falls back on exit 127/124 for default launcher, never for cus
     assert.equal(fetched, 1);
 
     resetQuotaCaches();
-    CODEX.launcher = "CODEX_HOME=$HOME/.codex-work codex";
+    CODEX.launcher = "codex-work";
     const custom = await collectQuotas({ QUOTA_POLLING: "direct" });
     assert.match(custom.codex.error, /command not found/);
-    assert.equal(fetched, 1, "custom CODEX_HOME never reads default ~/.codex/auth.json");
+    assert.equal(fetched, 1, "a custom launcher never reads the default ~/.codex/auth.json");
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -337,7 +346,7 @@ if (mode === "unsupported") {
 }
 `, { mode: 0o755 });
   try {
-    const ok = spawnSync(process.execPath, ["-e", CODEX_RPC_DRIVER, "--", "bin", stub], {
+    const ok = spawnSync(process.execPath, ["-e", CODEX_RPC_DRIVER, "--", stub, "app-server"], {
       env: { ...process.env, STUB_MODE: "ok" },
       encoding: "utf8",
       timeout: 5000,
@@ -345,7 +354,7 @@ if (mode === "unsupported") {
     assert.equal(ok.status, 0);
     assert.match(ok.stdout, /"usedPercent":12/);
 
-    const nullErr = spawnSync(process.execPath, ["-e", CODEX_RPC_DRIVER, "--", "bin", stub], {
+    const nullErr = spawnSync(process.execPath, ["-e", CODEX_RPC_DRIVER, "--", stub, "app-server"], {
       env: { ...process.env, STUB_MODE: "null-error" },
       encoding: "utf8",
       timeout: 5000,
@@ -353,7 +362,7 @@ if (mode === "unsupported") {
     assert.equal(nullErr.status, 0);
     assert.match(nullErr.stdout, /Invalid request/);
 
-    const unsup = spawnSync(process.execPath, ["-e", CODEX_RPC_DRIVER, "--", "bin", stub], {
+    const unsup = spawnSync(process.execPath, ["-e", CODEX_RPC_DRIVER, "--", stub, "app-server"], {
       env: { ...process.env, STUB_MODE: "unsupported" },
       encoding: "utf8",
       timeout: 5000,
