@@ -56,13 +56,13 @@ export function runCheck(argv, { cwd, timeout = 60000, maxOutput = 16384, signal
   });
 }
 
+// English dates in UTC, whatever the caller's settings. Plain C would escape the accents in a path.
+const psEnv = () => ({ ...process.env, LC_ALL: 'C.UTF-8', TZ: 'UTC' });
 const PS_IDENTITY = /^(\S+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})(?:\s+(.*))?$/s;
 
 export function processCommand(pid, { spawnImpl = spawnSync } = {}) {
   if (!Number.isSafeInteger(pid) || pid < 1) return null;
-  const ps = spawnImpl('ps', ['-ww', '-o', 'command=', '-p', String(pid)], {
-    encoding: 'utf8', timeout: 3000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
-  });
+  const ps = spawnImpl('ps', ['-ww', '-o', 'command=', '-p', String(pid)], { encoding: 'utf8', timeout: 3000, env: psEnv() });
   if (ps.error || ps.signal != null || (ps.status != null && ps.status !== 0)) return null;
   const command = String(ps.stdout ?? '').trim();
   return command || null;
@@ -72,7 +72,7 @@ export function processCommand(pid, { spawnImpl = spawnSync } = {}) {
 export function processIdentity(pid, { spawnImpl = spawnSync } = {}) {
   if (!Number.isSafeInteger(pid) || pid < 1) return null;
   const ps = spawnImpl('ps', ['-ww', '-o', 'stat=', '-o', 'lstart=', '-o', 'command=', '-p', String(pid)], {
-    encoding: 'utf8', timeout: 3000, env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+    encoding: 'utf8', timeout: 3000, env: psEnv(),
   });
   if (ps.error || ps.signal != null) return undefined;
   if (ps.status != null && ps.status !== 0) {

@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { setImmediate as immediate } from 'node:timers';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { IDLE_MS, ensureEngine, isEngine, main, parseArgs, serve, waitForStop } from '../runtime/cli.mjs';
 
 async function fixture(fn) {
@@ -163,6 +163,10 @@ test('a live pid is the coordinator only while its command line is this home\'s 
   assert.equal(isEngine(process.pid, home, { cli: '/abs/cli.mjs', spawnImpl: ps('/usr/bin/vim notes.txt') }), false, 'a reused pid');
   assert.equal(isEngine(process.pid, home, { cli: '/abs/cli.mjs', spawnImpl: ps('/abs/node /abs/cli.mjs --home /other serve') }), false, 'another home');
   assert.equal(isEngine(0, home), false);
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '/José/cli.mjs', '--home', home, 'serve'], { stdio: 'ignore' });
+  await once(child, 'spawn');
+  try { assert.equal(isEngine(child.pid, home, { cli: '/José/cli.mjs' }), true, 'a path with an accent'); }
+  finally { child.kill('SIGKILL'); }
 }));
 
 test('a lock whose pid now belongs to another program is reclaimed', async () => fixture(async (home) => {
@@ -257,4 +261,39 @@ test('a command that leaves work starts a coordinator that rested', async () => 
   await main(command, deps); assert.equal(launches, 1);
   running = true; await main(command, deps); assert.equal(launches, 1, 'a running one is only woken');
   running = false; doc.tasks[0].paused = true; await main(command, deps); assert.equal(launches, 1, 'nothing left for it');
+}));
+
+test('snooze-update sets and removes snoozes under lock without touching workflow state or starting the engine', async () => fixture(async (home) => {
+  const appHome = join(home, 'app');
+  await mkdir(appHome, { recursive: true });
+  const nowSec = 1_750_000_000;
+  const setRes = await main(['--home', appHome, 'command', JSON.stringify({
+    action: 'snooze-update',
+    homeDir: home,
+    now: nowSec,
+    set: { id: 'pr-1', entry: { until: nowSec + 1800, kind: '30m', untilCi: false, since: 0, label: 'app #1' } },
+  })], {
+    runtimeFactory: () => assert.fail('snooze-update must not initialize workflow runtime'),
+    ensureEngine: async () => assert.fail('snooze-update must not start engine'),
+  });
+  assert.equal(setRes.code, 0);
+  assert.equal(setRes.output.ok, true);
+  assert.equal(setRes.output.snoozed['pr-1'].label, 'app #1');
+  assert.equal(fs.existsSync(join(appHome, 'relevo-workflow')), false);
+
+  const snoozePath = join(home, '.local/state/relevo/snoozed.json');
+  assert.equal(fs.statSync(snoozePath).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(await readFile(snoozePath, 'utf8'))['pr-1'].until, nowSec + 1800);
+
+  const delRes = await main(['--home', appHome, 'command', JSON.stringify({
+    action: 'snooze-update',
+    homeDir: home,
+    now: nowSec,
+    del: 'pr-1',
+  })], {
+    runtimeFactory: () => assert.fail('snooze-update must not initialize workflow runtime'),
+  });
+  assert.equal(delRes.code, 0);
+  assert.deepEqual(delRes.output.snoozed, {});
+  assert.deepEqual(JSON.parse(await readFile(snoozePath, 'utf8')), {});
 }));

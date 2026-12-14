@@ -64,7 +64,7 @@ The separate run window is for planning (prompt, repository, agents, plan) and f
 
 **Files a worktree needs.** A new worktree has only tracked files. List the ignored files a run needs, such as `.env`, in a `.worktreeinclude` at the repository root, in `.gitignore` syntax; they are copied into each run's worktree.
 
-**What a run agent can touch.** Its worktree and its own report, nothing else. Codex runs with `workspace-write`; set `RUN_CODEX_MODEL` in `config.js` to choose its model. Claude runs in auto mode (or in the OS sandbox when `RUN_SANDBOX = true` in `config.js`); its file tools cannot edit Relevo's state, mods or settings, and writing its progress and report never asks. A Claude reviewer has no shell at all and starts without your hooks; a Codex reviewer never stops to ask, so what your hooks or instructions start outside its sandbox just fails.
+**What a run agent can touch.** Its worktree and its own report, nothing else. Codex runs with `workspace-write`; set `RUN_CODEX_MODEL` in `config.js` to choose its model. Claude runs in auto mode, and with `RUN_SANDBOX = true` in `config.js` its Bash also stays in the OS sandbox, where auto mode still reviews each command (Claude Code 2.1.345 and later), so a command it blocks fails the step as it would without the sandbox; its file tools cannot edit Relevo's state, mods or settings, and writing its progress and report never asks. A Claude reviewer has no shell at all and starts without your hooks; a Codex reviewer never stops to ask, so what your hooks or instructions start outside its sandbox just fails.
 
 **Starting a run.** A new worktree makes Claude, Codex and Antigravity ask whether to trust it. Runs shows that under Needs me with **Trust and continue**, which answers yes in the agent's tab; nothing is trusted without that click.
 
@@ -137,7 +137,7 @@ when the branch isn't checked out.
 ### Never stop at 100%
 
 Each quota bar says when it runs out at the current pace. Click an agent's account chip, or press `⌥⌘A`, to continue it
-with another account; an alert offers the same at 95%. Between Claude accounts the next one resumes the same conversation; to or from Codex it starts from a note
+with another account; an alert offers the same at 95%. Between Claude accounts the next one resumes the same conversation (setting `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in the resumed process environment so Claude Code's account-switch prompt doesn't stall it); to or from Codex it starts from a note
 with the last screen and the working tree. The popup shows how much room each account has left and which of the two it will do; a number key picks one. `⌥⌘N` starts a new agent on the Claude account with the most room left.
 
 ![Account usage: one account about to fill, with Continue with…](screenshots/handoff.png)
@@ -289,8 +289,9 @@ shows.
   login shell; **Update hook** runs `herdr integration install <cli>`.
 - Runs `git`, `gh`, `hc`, `cat` (the hook's notes of a permission the screen cuts), `find` (to look for repos in a worktree's ignored folders) and the launchers in `config.js`; Files runs `/usr/bin/trash`, `open -R`, `mv -n` and `mkdir`. When the optional `relevo-labels.sh` hook is installed alongside `relevo-ask.sh` and Reviews is open, `PermissionRequest` approvals can be answered directly via the hook's official decision JSON instead of terminal keypresses. Run and Deep review agents start with a small `PATH` guard (`relevo-workflow/guard/bin`) that prevents accidental `hc server stop|restart|update` or `pkill herdr-core` calls from terminating the live Herdr session.
 - Quotas (`QUOTA_POLLING` in `config.js` / Settings):
-  - **`"passive"`** (default for new installs): reads only local statusline snapshots (`~/.cache/herdr-relevo/quota-<account>.json`), live terminal reports, and the official Antigravity CLI (`agy -p /usage --output-format json`). Never reads macOS Keychain or `~/.codex/auth.json`.
+  - **`"passive"`** (default for new configs): reads only local statusline snapshots (`~/.cache/herdr-relevo/quota-<account>.json`), live terminal reports, and the official Antigravity CLI (`agy -p /usage --output-format json`). Never reads macOS Keychain or `~/.codex/auth.json`.
   - **`"direct"`** (opt-in): additionally polls Anthropic's usage endpoint using each Claude account's Keychain OAuth token and ChatGPT's usage endpoint using `~/.codex/auth.json`. It never refreshes or writes a token.
+  - Earlier configs without `QUOTA_POLLING` stay on `direct` at runtime until you explicitly choose **Passive** or **Direct** in Settings; saving unrelated changes in Settings leaves `QUOTA_POLLING` unset rather than pinning `"direct"` (if you saved Settings on an older release that already wrote `"direct"`, you can switch to **Passive** in Settings).
 - Reads each Claude account's `history.jsonl` to rank the skills a PR's menu offers (counts only), its short
   one-line prompts to suggest quick replies you keep typing, and its sessions for `⌥⌘E`, with the title, branch and
   PR from the end of each session file (in memory, never written anywhere).

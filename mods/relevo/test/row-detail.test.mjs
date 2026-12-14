@@ -12,7 +12,7 @@ const run = (name, status, conclusion = null) => ({ name, status, conclusion });
 const rollup = (nodes, state = "FAILURE") => ({ commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { pageInfo: { hasNextPage: false }, nodes } } } }] } });
 
 test("the query asks each check's name and state, and how many files changed", () => {
-  assert.match(mineQuery(), /CheckRun \{ name status conclusion startedAt \}/);
+  assert.match(mineQuery(), /CheckRun \{ name status conclusion startedAt completedAt checkSuite \{ app \{ slug \} workflowRun \{ event workflow \{ id name \} \} \} \}/);
   assert.match(mineQuery(), /StatusContext \{ context state \}/);
   assert.match(mineQuery(), /changedFiles/);
   assert.match(othersQuery(), /changedFiles/);

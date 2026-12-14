@@ -224,6 +224,15 @@ test('removeRunWorktree counts commits on the run branch so moving or detaching 
   assert.equal((await worktreeStatus(wtDetached)).ahead, 1);
   assert.deepEqual(await removeRunWorktree(wtDetached), { removed: true, branchDeleted: false });
   assert.equal(out(root, 'rev-parse', `refs/heads/${wtDetached.branch}`), shaB);
+
+  // Case 3: commits made on the detached HEAD itself stay until a branch holds them, also when discarding.
+  const wtLoose = await prepareWorktree({ root, title: 'Loose commits', home });
+  out(wtLoose.path, 'checkout', '-q', '--detach');
+  out(wtLoose.path, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'loose');
+  for (const discard of [false, true]) await assert.rejects(removeRunWorktree(wtLoose, { discard }), /commits that are on no branch/);
+  assert.equal(fs.existsSync(wtLoose.path), true);
+  out(wtLoose.path, 'branch', 'rescued');
+  assert.equal((await removeRunWorktree(wtLoose)).removed, true);
 });
 
 test('openPullRequest, pushToPullRequest, and commitReviewedTree refuse detached or switched HEAD without pushing', async (t) => {

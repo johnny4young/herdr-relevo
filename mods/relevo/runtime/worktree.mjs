@@ -375,6 +375,12 @@ export async function pushToPullRequest(wt) {
   return (await wtGit(wt, ['rev-parse', ref])).stdout.trim();
 }
 
+// Commits made on a detached HEAD go with the worktree unless a branch or a tag reaches them.
+async function assertHeadKept(wt) {
+  const refs = await wtGit(wt, ['for-each-ref', '--count=1', '--contains', 'HEAD', '--format=%(refname)', 'refs/heads', 'refs/remotes', 'refs/tags']);
+  if (!refs.stdout.trim()) throw Error('The worktree has commits that are on no branch; create a branch for them first');
+}
+
 // Uncommitted work is never removed; a branch with no commits of its own goes with its worktree.
 export async function removeRunWorktree(wt, { discard = false } = {}) {
   const status = await worktreeStatus(wt);
@@ -393,6 +399,7 @@ export async function removeRunWorktree(wt, { discard = false } = {}) {
   if (status.dirty && !discard) throw Error('The worktree has uncommitted changes');
   const listed = (await git(wt.base, ['worktree', 'list', '--porcelain'])).stdout.split('\n').includes(`worktree ${wt.path}`);
   if (!isRunBranch(wt.branch) || !listed) throw Error('This is not a run worktree of its repository');
+  await assertHeadKept(wt);
   await git(wt.base, ['worktree', 'remove', ...(discard ? ['--force'] : []), wt.path]);
   const drop = status.ahead === 0 && wt.branch !== wt.baseBranch;
   if (drop) await git(wt.base, ['branch', '-D', wt.branch]);
