@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, machines, notify, panes, run, shared, setShared, terminals, theme } from "herdr";
+import { agents, machines, notify, panes, run, settings, shared, setShared, terminals, theme } from "herdr";
 import { openReview } from "./review.js";
 import { REVIEW_VIEW } from "./toolbar.js";
 import { openDesktop } from "./desktop.js";
@@ -11,7 +11,7 @@ import { ago } from "./lib/time.js";
 import { openGoal } from "./goals-editor.js";
 import { ciOf, recent, seconds } from "./lib/github.js";
 import { prTurn } from "./lib/lanes.js";
-import { REBOOT_DROP, normalizeAccount } from "./lib/revive.js";
+import { REBOOT_DROP, formatResumeCommand, normalizeAccount, stripResumeFlags } from "./lib/revive.js";
 import { dismissDroppedAgents, missingRebootAccount, restartDroppedAgent } from "./revive-watch.js";
 import { button, foldRow, icon, joined, keycap, keysOf, LANE, laneGlyph, legend, legHeader, openUrl, saveFolds, TURN_LABEL } from "./ui.js";
 
@@ -98,7 +98,7 @@ export class NowViews {
     if (dropped.length) {
       const folderOf = (d) => (d.cwd || "").replace(/\/+$/, "").split("/").pop() || d.address;
       const missing = dropped.map((d) => ({ entry: d, account: missingRebootAccount(d) })).filter((x) => x.account);
-      const restartAll = (cx) => {
+      const runRestart = (bare) => (cx) => {
         if (this.revivingReboot) return;
         this.revivingReboot = true;
         cx.notify();
@@ -106,7 +106,7 @@ export class NowViews {
           try {
             for (const entry of [...dropped]) {
               try {
-                const res = await restartDroppedAgent(entry);
+                const res = await restartDroppedAgent(entry, { bare });
                 if (res?.status === "skipped") {
                   notify({ title: `Skipped ${entry.kind}`, body: res.warning, level: "warning" });
                 }
@@ -119,11 +119,21 @@ export class NowViews {
           }
         });
       };
+      const restartAll = runRestart(false);
+      const restartBare = runRestart(true);
       const dismissAll = (cx) => {
         cx.spawn(async (c) => { await dismissDroppedAgents(dropped); c.notify(); });
       };
       const main = { id: "reboot-restart-all", label: this.revivingReboot ? "Restarting…" : "Restart all", kind: "solid", disabled: Boolean(this.revivingReboot), run: restartAll };
+      const hasOptions = dropped.some((d) => {
+        const parsed = stripResumeFlags(d.argv);
+        return parsed.kind === d.kind && parsed.argv.length > 1;
+      });
+      const withoutOptions = hasOptions
+        ? { id: "reboot-restart-bare", label: "Resume without options", kind: "outline", tip: "Resume with session ID only", disabled: Boolean(this.revivingReboot), run: restartBare }
+        : null;
       const dismiss = { id: "reboot-dismiss-all", label: "Dismiss", kind: "ghost", disabled: Boolean(this.revivingReboot), run: dismissAll };
+      const actions = [main, withoutOptions, dismiss].filter(Boolean);
       const count = dropped.length;
       const where = dropped.map((d) => {
         const acct = normalizeAccount(d.account) ?? missingRebootAccount(d);
@@ -140,13 +150,20 @@ export class NowViews {
         missingLines.push(div().id("reboot-missing-more").text_size(11).text_color(t.blocked)
           .child(`+${missing.length - 3} more with missing account`));
       }
+      const mono = settings()?.font_family ?? "JetBrains Mono";
+      const cmds = dropped.filter((d) => !missingRebootAccount(d)).map(formatResumeCommand).filter(Boolean);
+      const lines = [
+        ...missingLines,
+        ...cmds.slice(0, 3).map((cmd, idx) => div().id(`reboot-cmd-${idx}`).min_w(0).truncate().font_family(mono).text_size(11).text_color(t.muted).tooltip(cmd).child(cmd)),
+        ...(cmds.length > 3 ? [div().id("reboot-cmd-more").text_size(11).text_color(t.muted).child(`+${cmds.length - 3} more`)] : []),
+      ];
       add({
         id: "reboot-dropped", turn: "me", text: `reboot stopped ${where}${missing.length ? " missing account" : ""}`,
         draw: () => this.item(t, "reboot-dropped", {
           turn: "me", kind: "agent", title: `${count} ${count === 1 ? "agent" : "agents"} stopped by reboot`,
-          reason: where, open: missingLines.length > 0, lines: missingLines, main, actions: [main, dismiss],
+          reason: where, open: Boolean(lines.length), lines, main, actions,
         }),
-        go: restartAll, keys: () => keysOf({ main, actions: [main, dismiss] }),
+        go: restartAll, keys: () => keysOf({ main, actions }),
       });
     }
     for (const ask of this.secretAsks?.() ?? []) {

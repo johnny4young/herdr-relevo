@@ -160,7 +160,7 @@ function launchOf({ kind, account, codexHome }, resumeCmd) {
 }
 
 // Re-validates the untrusted label record and opens a native Herdr tab via login-shell positional argv.
-export async function restartDroppedAgent(entry) {
+export async function restartDroppedAgent(entry, { bare = false } = {}) {
   const parsed = stripResumeFlags(entry?.argv);
   if (!parsed.kind || parsed.kind !== entry?.kind || baseBin(parsed.argv[0]) !== entry.kind) {
     throw Error("Refusing to restart unrecognized agent command");
@@ -183,7 +183,7 @@ export async function restartDroppedAgent(entry) {
   const account = normalizeAccount(entry.account);
   const codexHome = parsed.kind === "codex" && entry.codexHome ? normalizeCodexHome(entry.codexHome, home()) : null;
   if (parsed.kind === "codex" && entry.codexHome && !codexHome) throw Error("Invalid CODEX_HOME path");
-  const launchCmd = launchOf({ kind: parsed.kind, account, codexHome }, buildResumeArgv(parsed.kind, parsed.argv, entry.session));
+  const launchCmd = launchOf({ kind: parsed.kind, account, codexHome }, buildResumeArgv(parsed.kind, bare ? [parsed.kind] : parsed.argv, entry.session));
 
   // Claim before any await so a concurrent tick cannot resurrect or relaunch this entry.
   if (entry.address) handled.add(entry.address);

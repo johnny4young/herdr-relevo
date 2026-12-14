@@ -10,6 +10,7 @@ import {
   buildResumeArgv,
   classifyBootDrop,
   classifyStopCause,
+  formatResumeCommand,
   missingAccountOf,
   normalizeAccount,
   normalizeCodexHome,
@@ -44,6 +45,156 @@ test("stripResumeFlags and buildResumeArgv handle Claude, Codex, and Agy cleanly
   assert.deepEqual(buildResumeArgv("agy", agy.argv, "sess-99"), ["agy", "--model", "gemini-4-carbon-high", "--resume", "sess-99"]);
 
   assert.throws(() => buildResumeArgv("claude", ["claude"], "bad id/with spaces"), /Invalid session id/);
+});
+
+test("stripResumeFlags preserves unlisted, variadic, and repeated flags while dropping prompts", () => {
+  const cases = [
+    [
+      ["claude", "-n", "auth refactor", "--add-dir", "../api", "../web"],
+      ["claude", "-n", "auth refactor", "--add-dir", "../api", "../web"],
+      ["claude", "-n", "auth refactor", "--add-dir", "../api", "../web", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--channels", "plugin:mensajes", "--verbose", "fix it"],
+      ["claude", "--channels", "plugin:mensajes", "--verbose"],
+      ["claude", "--channels", "plugin:mensajes", "--verbose", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--append-system-prompt-file", "p.md", "go"],
+      ["claude", "--append-system-prompt-file", "p.md"],
+      ["claude", "--append-system-prompt-file", "p.md", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--unknown-opt", "val", "fix it"],
+      ["claude", "--unknown-opt", "val"],
+      ["claude", "--unknown-opt", "val", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--unknown-opt", "val"],
+      ["claude", "--unknown-opt", "val"],
+      ["claude", "--unknown-opt", "val", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--verbose", "fix it"],
+      ["claude", "--verbose"],
+      ["claude", "--verbose", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--dangerously-skip-permissions", "--bare", "fix it"],
+      ["claude", "--dangerously-skip-permissions", "--bare"],
+      ["claude", "--dangerously-skip-permissions", "--bare", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--channels=plugin:mensajes", "fix it"],
+      ["claude", "--channels=plugin:mensajes"],
+      ["claude", "--channels=plugin:mensajes", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--", "fix it"],
+      ["claude"],
+      ["claude", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--allowed-tools", "Bash", "Read", "Edit", "--model", "opus", "fix it"],
+      ["claude", "--allowed-tools", "Bash", "Read", "Edit", "--model", "opus"],
+      ["claude", "--allowed-tools", "Bash", "Read", "Edit", "--model", "opus", "--resume", "S1"],
+    ],
+    [
+      ["claude", "-r", "old-1", "--resume=old-2", "--session-id", "u1", "--session-id=u2", "--resume-session-at", "m1", "--fork-session", "-c", "--continue", "-n", "keep me"],
+      ["claude", "-n", "keep me"],
+      ["claude", "-n", "keep me", "--resume", "S1"],
+    ],
+    [
+      ["codex", "-c", "model_reasoning_effort=high", "-c", "sandbox_mode=workspace-write", "do task"],
+      ["codex", "-c", "model_reasoning_effort=high", "-c", "sandbox_mode=workspace-write"],
+      ["codex", "resume", "-c", "model_reasoning_effort=high", "-c", "sandbox_mode=workspace-write", "S1"],
+    ],
+    [
+      ["codex", "--oss", "do task"],
+      ["codex", "--oss"],
+      ["codex", "resume", "--oss", "S1"],
+    ],
+    [
+      ["codex", "--skip-git-repo-check", "do task"],
+      ["codex", "--skip-git-repo-check"],
+      ["codex", "resume", "--skip-git-repo-check", "S1"],
+    ],
+    [
+      ["claude", "--append-system-prompt", "- keep concise", "drop db"],
+      ["claude", "--append-system-prompt", "- keep concise"],
+      ["claude", "--append-system-prompt", "- keep concise", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--settings", "-"],
+      ["claude", "--settings", "-"],
+      ["claude", "--settings", "-", "--resume", "S1"],
+    ],
+    [
+      ["claude", "--init", "-p", "--help", "delete staging"],
+      ["claude", "--init"],
+      ["claude", "--init", "--resume", "S1"],
+    ],
+    [
+      ["agy", "--model", "gemini-4-neon-high", "-r=old-1", "-p=run this", "-i=and this"],
+      ["agy", "--model", "gemini-4-neon-high"],
+      ["agy", "--model", "gemini-4-neon-high", "--resume", "S1"],
+    ],
+  ];
+
+  for (const [input, expectedBase, expectedResume] of cases) {
+    const first = stripResumeFlags(input);
+    assert.deepEqual(first.argv, expectedBase, `failed on ${JSON.stringify(input)}`);
+    // Idempotent both on saved base argv and when re-stripping an already-resumed command across a second reboot.
+    assert.deepEqual(stripResumeFlags(first.argv).argv, expectedBase, `not idempotent on ${JSON.stringify(input)}`);
+    assert.deepEqual(buildResumeArgv(first.kind, first.argv, "S1"), expectedResume);
+    assert.deepEqual(stripResumeFlags(expectedResume).argv, expectedBase, `round-trip failed on ${JSON.stringify(expectedResume)}`);
+  }
+});
+
+test("stripResumeFlags follows each CLI's own flags", () => {
+  for (const [argv, kept] of [
+    // Optional value: the next flag is never taken as the worktree's name.
+    [["claude", "-w", "--model", "opus"], ["claude", "-w", "--model", "opus"]],
+    [["claude", "--channels", "plugin:a", "plugin:b"], ["claude", "--channels", "plugin:a", "plugin:b"]],
+    [["agy", "--prompt-interactive", "deploy prod", "--model", "m"], ["agy", "--model", "m"]],
+    [["agy", "--prompt-interactive=deploy prod"], ["agy"]],
+    [["agy", "--dangerously-skip-permissions", "fix it"], ["agy", "--dangerously-skip-permissions"]],
+    [["agy", "-c", "--conversation", "old"], ["agy"]],
+    [["codex", "-i", "a.png", "b.png", "-m", "x"], ["codex", "-m", "x"]],
+    [["codex", "--image=a.png", "look"], ["codex"]],
+    [["codex", "resume", "--env", "prod"], ["codex", "--env", "prod"]],
+  ]) assert.deepEqual(stripResumeFlags(argv).argv, kept, argv.join(" "));
+});
+
+test("formatResumeCommand quotes safely and shows only harmless values", () => {
+  const entry = {
+    kind: "claude",
+    session: "S1",
+    argv: ["claude", "-n", "auth refactor", "--add-dir", "../api", "../web"],
+  };
+  assert.equal(formatResumeCommand(entry), "claude -n 'auth refactor' --add-dir ../api ../web --resume S1");
+  assert.equal(formatResumeCommand({ kind: "claude", session: "bad id", argv: ["claude"] }), "");
+  assert.equal(
+    formatResumeCommand({ kind: "codex", session: "S2", argv: ["codex", "-m", "gpt-6-luna", "--search"] }),
+    "codex resume -m gpt-6-luna --search S2",
+  );
+  // Mixed single quote + $(...) + ! uses POSIX single-quote escaping, never double-quoted JSON.
+  const dangerous = formatResumeCommand({
+    kind: "claude",
+    session: "S3",
+    argv: ["claude", "-n", "don't run $(id) !"],
+  });
+  assert.equal(dangerous, "claude -n 'don'\\''t run $(id) !' --resume S3");
+  for (const [argv, shown] of [
+    [["claude", "--settings", '{"env":{"KEY":"sk-x"}}'], "claude --settings ... --resume S"],
+    [["claude", "--mcp-config", "a.json", '{"TOKEN":"sk-x"}', "--model", "opus"], "claude --mcp-config ... ... --model opus --resume S"],
+    [["claude", "--agents", '{"a":"sk-x"}'], "claude --agents ... --resume S"],
+    [["claude", "--append-system-prompt", "--sk-x"], "claude --append-system-prompt ... --resume S"],
+    [["claude", "--plugin-url", "https://x.test/p?token=sk-x"], "claude --plugin-url ... --resume S"],
+    [["codex", "-c", 'mcp_servers.x.env={API_KEY="sk-x"}'], "codex resume -c ... S"],
+    [["codex", "--config=api_token=sk-x"], "codex resume --config=... S"],
+    [["codex", "-capi_token=sk-x"], "codex resume -c... S"],
+  ]) assert.equal(formatResumeCommand({ kind: argv[0], session: "S", argv }), shown);
 });
 
 test("parseBootId and classifyBootDrop separate reboot drops from same-boot exits", () => {
@@ -117,6 +268,31 @@ test("ReviveWatch records running sessions, marks same-boot exits stopped, and s
   await dismissDroppedAgents(fake.stored[REBOOT_DROP]);
   assert.deepEqual(fake.stored[REBOOT_DROP], []);
   await watch.tick();
+  assert.deepEqual(fake.stored[REBOOT_DROP], []);
+});
+
+test("restartDroppedAgent supports preserving unlisted flags and bare resume without options", async () => {
+  const entry = {
+    address: "t-opts",
+    kind: "claude",
+    session: "sess-opts",
+    argv: ["claude", "-n", "auth refactor", "--add-dir", "../api", "../web"],
+    cwd: "/code/api",
+    boot: "1000.1",
+  };
+  fake.stored[REBOOT_DROP] = [entry];
+  await restartDroppedAgent(entry);
+  const fullCall = fake.runs.find(([cmd, args]) => (cmd === "space.new" || cmd === "tab.new") && args.folder === "/code/api");
+  assert.ok(fullCall);
+  assert.deepEqual(fullCall[1].argv.slice(fullCall[1].argv.indexOf("claude")), ["claude", "-n", "auth refactor", "--add-dir", "../api", "../web", "--resume", "sess-opts"]);
+
+  resetFake();
+  resetReviveHandled();
+  fake.stored[REBOOT_DROP] = [entry];
+  await restartDroppedAgent(entry, { bare: true });
+  const bareCall = fake.runs.find(([cmd, args]) => (cmd === "space.new" || cmd === "tab.new") && args.folder === "/code/api");
+  assert.ok(bareCall);
+  assert.deepEqual(bareCall[1].argv.slice(bareCall[1].argv.indexOf("claude")), ["claude", "--resume", "sess-opts"]);
   assert.deepEqual(fake.stored[REBOOT_DROP], []);
 });
 
@@ -278,6 +454,18 @@ test("restartDroppedAgent preserves secondary Claude account, skips deleted acco
   );
 });
 
+test("resuming without options keeps the account and the Codex home", async () => {
+  const rest = async (entry) => {
+    await restartDroppedAgent({ cwd: "/code/app", boot: "1000.1", ...entry }, { bare: true });
+    const { argv } = fake.runs.at(-1)[1], at = argv.indexOf("-ilc");
+    return [argv[at + 1], ...argv.slice(at + 3)];
+  };
+  const { launcher } = ACCOUNTS.find((a) => a.key === "work");
+  assert.deepEqual(await rest({ kind: "claude", session: "S1", argv: ["claude", "--model", "opus"], account: "work" }), [`${launcher} "$@"`, "--resume", "S1"]);
+  assert.deepEqual(await rest({ kind: "codex", session: "S2", argv: ["codex", "-m", "x"], codexHome: "/home/test/.codex-b" }),
+    ['export CODEX_HOME="$1"; shift; codex "$@"', "/home/test/.codex-b", "resume", "S2"]);
+});
+
 test("a Codex launcher with its own CODEX_HOME never replaces the session's home", async (t) => {
   const launcher = CODEX.launcher;
   t.after(() => { CODEX.launcher = launcher; });
@@ -333,6 +521,8 @@ test("Inbox reboot card warns on missing account and Restart all skips it while 
   assert.ok(warnRow, "expected missing-account warning row in reboot card");
   assert.match(text(warnRow), /old-work/);
   assert.match(text(warnRow), /gone-app/);
+  assert.match(text(find(tree, "reboot-cmd-0")), /^claude --model opus --resume 11111111/);
+  assert.equal(find(tree, "reboot-cmd-1"), null, "no command for an entry that won't restart");
 
   const restartBtn = find(tree, "reboot-restart-all");
   assert.ok(restartBtn, "expected Restart all button");
