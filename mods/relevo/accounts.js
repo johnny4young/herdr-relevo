@@ -19,7 +19,8 @@ export const OTHERS = (config.OTHER_CLIS ?? []).map((a) => withFile(a, a.provide
 
 // Every account the config names, on or off.
 export const allAccounts = () => [...ACCOUNTS, CODEX, ...OTHERS];
-export const accountOf = (key) => allAccounts().find((p) => p.key === key) ?? ACCOUNTS[0];
+export const findAccount = (key) => allAccounts().find((p) => p.key === key) ?? null;
+export const accountOf = (key) => findAccount(key) ?? ACCOUNTS[0];
 export const providerFor = (key) => providerOf(accountOf(key));
 export const knownAccount = (key) => allAccounts().some((a) => a.key === key);
 // The accounts whose own Claude Code files (history, transcripts) Relevo reads.
