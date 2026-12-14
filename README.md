@@ -289,8 +289,9 @@ shows.
   login shell; **Update hook** runs `herdr integration install <cli>`.
 - Runs `git`, `gh`, `hc`, `cat` (the hook's notes of a permission the screen cuts), `find` (to look for repos in a worktree's ignored folders) and the launchers in `config.js`; Files runs `/usr/bin/trash`, `open -R`, `mv -n` and `mkdir`. When the optional `relevo-labels.sh` hook is installed alongside `relevo-ask.sh` and Reviews is open, `PermissionRequest` approvals can be answered directly via the hook's official decision JSON instead of terminal keypresses. Run and Deep review agents start with a small `PATH` guard (`relevo-workflow/guard/bin`) that prevents accidental `hc server stop|restart|update` or `pkill herdr-core` calls from terminating the live Herdr session.
 - Quotas (`QUOTA_POLLING` in `config.js` / Settings):
-  - **`"passive"`** (default for new installs): reads only local statusline snapshots (`~/.cache/herdr-relevo/quota-<account>.json`), live terminal reports, and the official Antigravity CLI (`agy -p /usage --output-format json`). Never reads macOS Keychain or `~/.codex/auth.json`.
+  - **`"passive"`** (default for new configs): reads only local statusline snapshots (`~/.cache/herdr-relevo/quota-<account>.json`), live terminal reports, and the official Antigravity CLI (`agy -p /usage --output-format json`). Never reads macOS Keychain or `~/.codex/auth.json`.
   - **`"direct"`** (opt-in): additionally polls Anthropic's usage endpoint using each Claude account's Keychain OAuth token and ChatGPT's usage endpoint using `~/.codex/auth.json`. It never refreshes or writes a token.
+  - Earlier configs without `QUOTA_POLLING` stay on `direct` at runtime until you explicitly choose **Passive** or **Direct** in Settings; saving unrelated changes in Settings leaves `QUOTA_POLLING` unset rather than pinning `"direct"`.
 - Reads each Claude account's `history.jsonl` to rank the skills a PR's menu offers (counts only), its short
   one-line prompts to suggest quick replies you keep typing, and its sessions for `⌥⌘E`, with the title, branch and
   PR from the end of each session file (in memory, never written anywhere).

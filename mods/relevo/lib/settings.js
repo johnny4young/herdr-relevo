@@ -74,6 +74,7 @@ const flat = (name, v) => {
 // What Settings edits; anything else config.js exports is written back as it was.
 const EDITED = ["ACCOUNTS", "CODEX", "USE_CODEX", "OTHER_CLIS", "IGNORED_CLIS", "CONTEXTS", "FALLBACK", "REPOS_ROOT", "BACKUPS_ROOT", "SKILLS", "REPLIES", "DEEP_REVIEW", "QUOTA_POLLING", "REVIEW_OWNERS"];
 export const QUOTA_POLLING_MODES = ["passive", "direct"];
+export const configuredQuotaPolling = (c) => c?.QUOTA_POLLING ?? null;
 const NOTES = {
   RUN_CODEX_MODEL: "// The model a run's Codex agent uses.",
   RUN_CODEX_APPROVAL: "// \"approve-for-me\": Codex executors use --approve-for-me (implies workspace-write) instead of --ask-for-approval on-request.",
@@ -130,9 +131,11 @@ export function renderConfig(c) {
     "// Who reviews a PR in Deep review: an account (\"repo\" is the repo's own), its model (empty: the default) and effort.",
     list("DEEP_REVIEW", c.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW),
     "",
-    "// \"passive\": local statusline snapshots + official CLI usage only; \"direct\": opt-in provider usage endpoints.",
-    flat("QUOTA_POLLING", c.QUOTA_POLLING ?? "direct"),
-    "",
+    ...(QUOTA_POLLING_MODES.includes(c.QUOTA_POLLING) ? [
+      "// \"passive\": local statusline snapshots + official CLI usage only; \"direct\": opt-in provider usage endpoints.",
+      flat("QUOTA_POLLING", c.QUOTA_POLLING),
+      "",
+    ] : []),
     "// GitHub users or orgs whose repos' open PRs by others show in Reviews, asked or not; \"@me\" is you, [] only review requests.",
     flat("REVIEW_OWNERS", c.REVIEW_OWNERS ?? ["@me"]),
     "",
@@ -197,7 +200,7 @@ export function validate(c) {
   if (keys.sort().join() !== [...SKILL_KEYS].sort().join()) fail("skills", "Skills: review, fix and comments");
   for (const k of SKILL_KEYS) if (k in skills && !skills[k]?.trim()) fail(`skills.${k}`, `Skills: ${k} is required`);
   for (const o of c.REVIEW_OWNERS ?? []) if (!OWNER.test(o)) fail("reviewOwners", `Reviews: "${o}" is not a GitHub user or org`);
-  if (c.QUOTA_POLLING !== undefined && !QUOTA_POLLING_MODES.includes(c.QUOTA_POLLING)) {
+  if (c.QUOTA_POLLING != null && !QUOTA_POLLING_MODES.includes(c.QUOTA_POLLING)) {
     fail("quotaPolling", `Quota polling: choose ${QUOTA_POLLING_MODES.join(" or ")}`);
   }
   if (new Set(c.REPLIES ?? []).size !== (c.REPLIES ?? []).length) fail("replies", "Replies: each one once");
