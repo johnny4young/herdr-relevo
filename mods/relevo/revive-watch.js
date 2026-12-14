@@ -1,7 +1,21 @@
 // Tracks running local agents via `relevo.resume` labels and surfaces sessions dropped by a machine reboot.
-import { agents, exec, setShared, shared, terminals } from "herdr";
-import { openInFolder, shellArgv } from "./accounts.js";
-import { REBOOT_DROP, RESUME_LABEL, baseBin, buildResumeArgv, classifyBootDrop, parseBootId, stripResumeFlags } from "./lib/revive.js";
+import { agents, exec, home, setShared, shared, terminals } from "herdr";
+import { ACCOUNTS, CODEX, findAccount, openInFolder, resumeArgv, shellArgv } from "./accounts.js";
+import { providerOf } from "./lib/providers.js";
+import {
+  REBOOT_DROP,
+  RESUME_LABEL,
+  SESSION_ID,
+  baseBin,
+  buildResumeArgv,
+  classifyBootDrop,
+  missingAccountOf,
+  normalizeAccount,
+  normalizeCodexHome,
+  parseBootId,
+  parseEnvFromPs,
+  stripResumeFlags,
+} from "./lib/revive.js";
 
 const SHELLS = new Set(["zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "csh"]);
 // Shared across ticks and UI actions so an in-flight tick never resurrects a restarted or dismissed entry.
@@ -16,11 +30,26 @@ function isShellForeground(k) {
 function sessionFromTerminal(k) {
   const labels = k?.labels ?? {};
   const direct = labels["agent.session"] ?? labels["claude.session"] ?? labels["codex.session"] ?? "";
-  if (direct && /^[A-Za-z0-9._-]{1,128}$/.test(direct)) return direct;
+  if (direct && SESSION_ID.test(direct)) return direct;
   const transcript = String(labels["agent.transcript"] ?? "");
   const m = /([A-Za-z0-9][A-Za-z0-9._-]{5,127})\.jsonl$/.exec(transcript);
   return m ? m[1] : null;
 }
+
+async function codexHomeFromTerminal(k, homeDir, rec, { session, boot }) {
+  const direct = k?.foreground?.env?.CODEX_HOME ?? k?.env?.CODEX_HOME ?? k?.labels?.["codex.home"] ?? null;
+  if (typeof direct === "string" && direct.trim()) return normalizeCodexHome(direct, homeDir);
+  if (rec && rec.kind === "codex" && rec.session === session && rec.boot === boot && rec.stopped === false) {
+    return normalizeCodexHome(rec.codexHome, homeDir);
+  }
+  const pid = Number.isInteger(k?.foreground?.pid) && k.foreground.pid > 0 ? k.foreground.pid : null;
+  if (!pid) return null;
+  const proc = await exec("ps", ["eww", "-o", "command=", "-p", String(pid)]).catch(() => null);
+  if (proc?.code !== 0 || !proc.stdout) return null;
+  return normalizeCodexHome(parseEnvFromPs(proc.stdout, "CODEX_HOME"), homeDir);
+}
+
+export const missingRebootAccount = (entry) => missingAccountOf(entry, ACCOUNTS);
 
 function parseRecord(k) {
   const raw = k?.labels?.[RESUME_LABEL];
@@ -68,12 +97,18 @@ export class ReviveWatch {
           const parsed = stripResumeFlags(k.foreground?.argv ?? k.argv);
           const session = sessionFromTerminal(k);
           if (!parsed.kind || !session) continue;
+          const account = normalizeAccount(k.labels?.["agent.account"]);
+          const codexHome = parsed.kind === "codex"
+            ? await codexHomeFromTerminal(k, home(), rec, { session, boot })
+            : null;
           const next = {
             kind: parsed.kind,
             session,
             argv: parsed.argv,
             cwd: k.foreground?.cwd ?? k.cwd ?? "",
             boot,
+            account,
+            ...(codexHome ? { codexHome } : {}),
             stopped: false,
           };
           if (JSON.stringify(rec) !== JSON.stringify(next)) {
@@ -107,22 +142,75 @@ export async function restartDroppedAgent(entry) {
   }
   const folder = typeof entry.cwd === "string" && entry.cwd.startsWith("/") ? entry.cwd : "";
   if (!folder) throw Error("Agent folder is missing");
+  if (!SESSION_ID.test(String(entry?.session ?? ""))) throw Error("Invalid session id");
+
+  const name = folder.replace(/\/+$/, "").split("/").pop() || parsed.kind;
+  const missing = missingRebootAccount(entry);
+  if (missing) {
+    return {
+      status: "skipped",
+      reason: "missing-account",
+      account: missing,
+      warning: `Account "${missing}" is no longer configured — skipped resuming ${parsed.kind} (${name}) instead of falling back to the default account.`,
+    };
+  }
+
+  const account = normalizeAccount(entry.account);
+  let launchCmd;
+  let validCodexHome = null;
+  if (parsed.kind === "claude" && account) {
+    const acct = findAccount(account);
+    if (!acct || providerOf(acct).key !== "claude") {
+      return {
+        status: "skipped",
+        reason: "missing-account",
+        account,
+        warning: `Account "${account}" is no longer configured — skipped resuming ${parsed.kind} (${name}) instead of falling back to the default account.`,
+      };
+    }
+    launchCmd = resumeArgv(acct.key, entry.session, parsed.argv.slice(1), { allowNonUuid: true, strict: true });
+  } else if (parsed.kind === "codex") {
+    const resumeCmd = buildResumeArgv(parsed.kind, [parsed.kind, ...parsed.argv.slice(1)], entry.session);
+    if (entry.codexHome != null && entry.codexHome !== "") {
+      validCodexHome = normalizeCodexHome(entry.codexHome, home());
+      if (!validCodexHome) throw Error("Invalid CODEX_HOME path");
+      launchCmd = shellArgv('CODEX_HOME="$1"; export CODEX_HOME; shift; exec "$@"', validCodexHome, ...resumeCmd);
+    } else if (CODEX.launcher && CODEX.launcher.trim() !== "codex") {
+      const codexArgs = resumeCmd.slice(1);
+      const refs = codexArgs.map((_, i) => ` "$${i + 1}"`).join("");
+      launchCmd = shellArgv(`${CODEX.launcher}${refs}`, ...codexArgs);
+    } else {
+      launchCmd = shellArgv('exec "$@"', ...resumeCmd);
+    }
+  } else {
+    const resumeCmd = buildResumeArgv(parsed.kind, [parsed.kind, ...parsed.argv.slice(1)], entry.session);
+    launchCmd = shellArgv('exec "$@"', ...resumeCmd);
+  }
+
   // Claim before any await so a concurrent tick cannot resurrect or relaunch this entry.
   if (entry.address) handled.add(entry.address);
-  const resumeCmd = buildResumeArgv(parsed.kind, [parsed.kind, ...parsed.argv.slice(1)], entry.session);
-  const name = folder.replace(/\/+$/, "").split("/").pop() || parsed.kind;
   openInFolder({
     name,
     folder,
     tab: `${name} · ${parsed.kind}`,
-    argv: shellArgv('exec "$@"', ...resumeCmd),
+    argv: launchCmd,
   });
   if (entry.address) {
-    const marked = { kind: parsed.kind, session: entry.session, argv: parsed.argv, cwd: folder, boot: entry.boot, stopped: true };
+    const marked = {
+      kind: parsed.kind,
+      session: entry.session,
+      argv: parsed.argv,
+      cwd: folder,
+      boot: entry.boot,
+      account,
+      ...(validCodexHome ? { codexHome: validCodexHome } : {}),
+      stopped: true,
+    };
     await exec("hc", ["label", entry.address, `${RESUME_LABEL}=${JSON.stringify(marked)}`]).catch(() => null);
   }
   const rest = (shared(REBOOT_DROP) ?? []).filter((x) => x.address !== entry.address);
   setShared(REBOOT_DROP, rest);
+  return { status: "restarted", account };
 }
 
 // Dismisses all reboot-dropped entries by marking their resume labels stopped.
@@ -131,7 +219,16 @@ export async function dismissDroppedAgents(entries) {
   setShared(REBOOT_DROP, []);
   for (const entry of entries ?? []) {
     if (!entry?.address) continue;
-    const marked = { kind: entry.kind, session: entry.session, argv: entry.argv, cwd: entry.cwd, boot: entry.boot, stopped: true };
+    const marked = {
+      kind: entry.kind,
+      session: entry.session,
+      argv: entry.argv,
+      cwd: entry.cwd,
+      boot: entry.boot,
+      account: normalizeAccount(entry.account),
+      ...(entry.codexHome ? { codexHome: entry.codexHome } : {}),
+      stopped: true,
+    };
     await exec("hc", ["label", entry.address, `${RESUME_LABEL}=${JSON.stringify(marked)}`]).catch(() => null);
   }
 }

@@ -6,6 +6,7 @@ import { NEAR_FULL, bestAlternate, quotaRisk, usedOf } from "./lib/quota-routing
 import { accountFor } from "./context.js";
 import { shellArgv } from "./lib/session-env.js";
 import { PROVIDERS, providerOf, providerOfApp, quotaOf } from "./lib/providers.js";
+import { SESSION_ID } from "./lib/revive.js";
 
 export const API_QUOTAS = "relevo.quota.api";
 export const quotaError = (key) => shared(API_QUOTAS)?.[key]?.error ?? null;
@@ -19,7 +20,8 @@ export const OTHERS = (config.OTHER_CLIS ?? []).map((a) => withFile(a, a.provide
 
 // Every account the config names, on or off.
 export const allAccounts = () => [...ACCOUNTS, CODEX, ...OTHERS];
-export const accountOf = (key) => allAccounts().find((p) => p.key === key) ?? ACCOUNTS[0];
+export const findAccount = (key) => (typeof key === "string" && key ? allAccounts().find((p) => p.key === key) ?? null : null);
+export const accountOf = (key) => findAccount(key) ?? ACCOUNTS[0];
 export const providerFor = (key) => providerOf(accountOf(key));
 export const knownAccount = (key) => allAccounts().some((a) => a.key === key);
 // The accounts whose own Claude Code files (history, transcripts) Relevo reads.
@@ -131,10 +133,15 @@ export function withRoom(key, quotas) {
 }
 
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// The session id goes as a positional parameter, never into the shell text.
-export const resumeArgv = (key, id) => {
-  if (!SESSION_UUID.test(String(id ?? ""))) throw Error("Invalid session id");
-  return shellArgv(`${accountOf(key).launcher} --resume "$1"`, id);
+// Extra flags and the session id go as positional parameters, never into the shell text.
+export const resumeArgv = (key, id, extraArgs = [], { allowNonUuid = false, strict = false } = {}) => {
+  const pattern = allowNonUuid ? SESSION_ID : SESSION_UUID;
+  if (!pattern.test(String(id ?? ""))) throw Error("Invalid session id");
+  const acct = strict ? findAccount(key) : accountOf(key);
+  if (!acct) throw Error(`Account "${key}" is not configured`);
+  const extra = Array.isArray(extraArgs) ? extraArgs.map(String) : [];
+  const refs = extra.map((_, i) => ` "$${i + 1}"`).join("");
+  return shellArgv(`${acct.launcher}${refs} --resume "$${extra.length + 1}"`, ...extra, String(id));
 };
 
 // A tab in the folder's space, else in the repo's, else a new space.
