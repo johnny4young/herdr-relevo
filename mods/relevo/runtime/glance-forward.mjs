@@ -4,7 +4,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { setTimeout, clearTimeout } from "node:timers";
 import { URL, fileURLToPath } from "node:url";
 import {
@@ -13,9 +13,11 @@ import {
   GLANCE_FORWARD_DEFAULT_MAX_PER_MIN,
   GLANCE_FORWARD_MAX_PER_MIN_LIMIT,
   GLANCE_FORWARD_PID_FILE,
+  GLANCE_FORWARD_STATE_FILE,
   GLANCE_TOKEN_FILE,
 } from "../lib/glance.js";
-import { atomicText, ensurePrivateDir, readRegularJson } from "./store.mjs";
+import { processCommand, sameProcessOwner } from "./process.mjs";
+import { acquireOwned, atomicText, ensurePrivateDir, readRegularJson, releaseOwned } from "./store.mjs";
 
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const CTRL_RE = /[\x00-\x1f\x7f]/;
@@ -40,12 +42,22 @@ const MAX_HEADERS = 32;
 const MAX_HEADER_NAME_LENGTH = 128;
 const MAX_HEADER_VALUE_LENGTH = 4096;
 const MAX_CONFIG_BYTES = 32768;
+const MAX_STATE_BYTES = 65536;
 const MAX_SSE_BUFFER_BYTES = 256 * 1024;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_RECONNECT_BASE_MS = 500;
 const DEFAULT_RECONNECT_MAX_MS = 30_000;
-
-const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const DEFAULT_RETRY_BASE_MS = 5_000;
+const DEFAULT_RETRY_MAX_MS = 60_000;
+const START_WAIT_MS = 10_000;
+const LOST_START_WAIT_MS = 2_000;
+const STOP_WAIT_MS = DEFAULT_TIMEOUT_MS + 2_000;
+// These kinds always alert, so `alert: false` on one means the desktop already showed it.
+const ALERTING_KINDS = new Set(["needs", "ready", "machine"]);
+const LOCK_HELD = "Another Glance forwarder is already running";
+const LOCK_ERRORS = { guard: LOCK_HELD, unsafe: "Unsafe Glance forwarder lock", incomplete: LOCK_HELD, held: LOCK_HELD };
+// Only what Node needs to run and trust a private CA: `ps eww` shows a daemon's environment.
+const DAEMON_ENV = ["PATH", "NODE_EXTRA_CA_CERTS", "NODE_USE_SYSTEM_CA"];
 
 export function validateWebhookUrl(rawUrl) {
   if (typeof rawUrl !== "string" || !rawUrl || rawUrl.length > MAX_URL_LENGTH) {
@@ -170,6 +182,10 @@ export function forwardPidPath(homeDir = os.homedir()) {
   return path.join(path.resolve(homeDir), GLANCE_FORWARD_PID_FILE);
 }
 
+function forwardStatePath(homeDir) {
+  return path.join(path.resolve(homeDir), GLANCE_FORWARD_STATE_FILE);
+}
+
 function redactUrlForStatus(rawUrl) {
   try {
     const u = new URL(rawUrl);
@@ -221,6 +237,19 @@ export function readForwardConfig(homeDir = os.homedir()) {
   };
 }
 
+// An unreadable state counts as empty: repeating an alert is better than losing one.
+function readForwardState(homeDir) {
+  let data = null;
+  try { data = readRegularJson(forwardStatePath(homeDir), { maxBytes: MAX_STATE_BYTES }).data; } catch { /* start over */ }
+  const handled = data?.handled;
+  const failure = data?.lastFailure;
+  return {
+    handled: handled && typeof handled === "object" && !Array.isArray(handled) ? handled : {},
+    waiting: Number.isSafeInteger(data?.waiting) ? data.waiting : 0,
+    lastFailure: Number.isFinite(failure?.at) && typeof failure.reason === "string" ? failure : null,
+  };
+}
+
 function readGlanceToken(homeDir) {
   const tokenFile = path.join(path.resolve(homeDir), GLANCE_TOKEN_FILE);
   let fd;
@@ -245,13 +274,14 @@ function readGlanceToken(homeDir) {
 }
 
 // Strict minimal payload: never forward terminal output, raw prompts, tokens, or extra internal fields.
+// An ask's body is its raw command, path or URL, which can hold credentials, so asks go without one.
 export function buildWebhookPayload(entry, fallbackAt = Date.now()) {
   const key = String(entry?.key ?? "").trim();
   const title = String(entry?.title ?? key).trim();
   const body = String(entry?.body ?? "").trim();
   const rawAt = entry?.at;
   const at = Number.isFinite(rawAt) && rawAt > 0 ? Math.round(rawAt) : Math.round(fallbackAt);
-  return { title, body, key, at };
+  return key.startsWith("ask:") ? { title, key, at } : { title, body, key, at };
 }
 
 export function createRateLimiter({
@@ -277,32 +307,51 @@ export function createRateLimiter({
       prune(now);
       return Math.max(0, limit - timestamps.length);
     },
+    msUntilFree(now = clock()) {
+      prune(now);
+      return timestamps.length < limit ? 0 : timestamps[0] + windowMs - now;
+    },
   };
 }
 
-export function createAlertTracker() {
-  let activeAlerts = new Set();
+// `handled` maps each key an earlier forwarder delivered, or saw shown on the desktop, to the alert's `at`.
+export function createAlertTracker({ handled = {} } = {}) {
+  let active = new Map();
+  let saved = new Map(Object.entries(handled));
+  // A key that moved, or has no date, may have cleared and come back while nothing was watching: send it again.
+  const alreadyHandled = (key, at) => at !== null && Number.isFinite(saved.get(key)) && at <= saved.get(key);
+  const waiting = () => [...active.values()].filter((alert) => !alert.handled);
   return {
     processSnapshot(doc, now = Date.now()) {
       if (!doc || typeof doc !== "object" || Array.isArray(doc)) return [];
       if (!Array.isArray(doc.items) && !Array.isArray(doc.events)) return [];
       const entries = [...(Array.isArray(doc.items) ? doc.items : []), ...(Array.isArray(doc.events) ? doc.events : [])];
-      const nextActive = new Set();
+      const nextActive = new Map();
       const triggered = [];
       const fallbackAt = Number.isFinite(doc.at) && doc.at > 0 ? doc.at : now;
       for (const entry of entries) {
-        if (entry?.alert !== true) continue;
+        const muted = entry?.alert === false && ALERTING_KINDS.has(entry.kind);
+        if (entry?.alert !== true && !muted) continue;
         const key = typeof entry.key === "string" ? entry.key.trim() : "";
         if (!key || nextActive.has(key)) continue;
-        nextActive.add(key);
-        if (!activeAlerts.has(key)) {
-          triggered.push(buildWebhookPayload(entry, fallbackAt));
-        }
+        const at = Number.isFinite(entry.at) ? entry.at : null;
+        const alert = active.get(key) ?? { handled: alreadyHandled(key, at), attempts: 0, held: false };
+        // Glance forgets what the desktop showed when it restarts, so remember it here.
+        if (muted) alert.handled = true;
+        alert.at = at;
+        alert.payload = buildWebhookPayload(entry, fallbackAt);
+        nextActive.set(key, alert);
+        if (!alert.handled && !active.has(key)) triggered.push(alert.payload);
       }
-      activeAlerts = nextActive;
+      active = nextActive;
+      saved = new Map();
       return triggered;
     },
-    get activeCount() { return activeAlerts.size; },
+    waiting,
+    // Fewest attempts first, so one alert the endpoint refuses never blocks the others.
+    next: () => waiting().sort((a, b) => a.attempts - b.attempts)[0] ?? null,
+    handledKeys: () => Object.fromEntries([...active].filter(([, alert]) => alert.handled).map(([key, alert]) => [key, alert.at])),
+    get activeCount() { return active.size; },
   };
 }
 
@@ -338,6 +387,14 @@ export async function sendWebhookAlert({
   }
 }
 
+// Never the error message: it can carry the webhook host or path.
+function failureReason(err) {
+  if (err?.name === "AbortError") return "timed out";
+  if (/redirect/i.test(err?.cause?.message ?? "")) return "redirect refused";
+  const code = err?.cause?.code;
+  return /^[A-Z0-9_]+$/.test(code ?? "") ? code : "network error";
+}
+
 export function createGlanceForwarder({
   homeDir = os.homedir(),
   config = null,
@@ -348,8 +405,10 @@ export function createGlanceForwarder({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   reconnectBaseMs = DEFAULT_RECONNECT_BASE_MS,
   reconnectMaxMs = DEFAULT_RECONNECT_MAX_MS,
+  retryBaseMs = DEFAULT_RETRY_BASE_MS,
+  retryMaxMs = DEFAULT_RETRY_MAX_MS,
   onSend = null,
-  onDrop = null,
+  onHold = null,
   onError = null,
   onConnect = null,
 } = {}) {
@@ -364,17 +423,23 @@ export function createGlanceForwarder({
   };
   const streamUrl = new URL(cfg.glanceUrl);
   const streamPort = Number(streamUrl.port);
-  const tracker = createAlertTracker();
+  const previous = readForwardState(base);
+  const tracker = createAlertTracker({ handled: previous.handled });
   const limiter = createRateLimiter({ maxPerMinute: cfg.maxPerMinute, clock });
-  const inFlight = new Set();
 
   let closed = false;
   let activeReq = null;
   let activeRes = null;
   let reconnectTimer = null;
   let reconnectDelay = Math.max(10, reconnectBaseMs);
+  let sending = null;
+  let holdTimer = null;
+  let retryTimer = null;
+  let retryDelay = retryBaseMs;
+  let lastFailure = previous.lastFailure;
+  let savedState = null;
   let sentCount = 0;
-  let droppedCount = 0;
+  let heldCount = 0;
 
   const scheduleReconnect = () => {
     if (closed || reconnectTimer) return;
@@ -386,36 +451,65 @@ export function createGlanceForwarder({
     }, delay);
   };
 
-  const dispatchPayload = (payload) => {
+  const saveState = () => {
+    const text = `${JSON.stringify({ handled: tracker.handledKeys(), waiting: tracker.waiting().length, lastFailure })}\n`;
+    if (text === savedState) return;
+    try {
+      atomicText(forwardStatePath(base), text, { boundary: base });
+      savedState = text;
+    } catch (err) {
+      onError?.(err, null);
+    }
+  };
+
+  const deliver = async (alert) => {
+    const { payload } = alert;
+    let failure = null;
+    try {
+      const res = await sendWebhookAlert({ url: cfg.url, headers: cfg.headers, payload, timeoutMs, fetchFn });
+      if (!res.ok) failure = `HTTP ${res.status}`;
+    } catch (err) {
+      failure = failureReason(err);
+    }
+    sending = null;
+    if (failure) {
+      alert.attempts++;
+      lastFailure = { at: clock(), reason: failure };
+      onError?.(Error(`Webhook delivery failed (${failure}), will retry: ${payload.key}`), payload);
+      if (!closed) retryTimer = setTimeout(() => { retryTimer = null; pump(); }, retryDelay);
+      retryDelay = Math.min(retryMaxMs, retryDelay * 2);
+    } else {
+      alert.handled = true;
+      sentCount++;
+      retryDelay = retryBaseMs;
+      if (!tracker.waiting().some((a) => a.attempts > 0)) lastFailure = null;
+      onSend?.(payload);
+    }
+    saveState();
+    pump();
+  };
+
+  // One request at a time, and none while backing off, so a failing endpoint is never flooded.
+  const pump = () => {
+    if (closed || sending || retryTimer) return;
+    const alert = tracker.next();
+    if (!alert) return;
     if (!limiter.tryAcquire(clock())) {
-      droppedCount++;
-      onDrop?.(payload, "rate-limited");
+      for (const held of tracker.waiting().filter((a) => !a.held)) {
+        held.held = true;
+        heldCount++;
+        onHold?.(held.payload, "rate-limited");
+      }
+      holdTimer ??= setTimeout(() => { holdTimer = null; pump(); }, Math.max(50, limiter.msUntilFree(clock())));
       return;
     }
-    const task = sendWebhookAlert({
-      url: cfg.url,
-      headers: cfg.headers,
-      payload,
-      timeoutMs,
-      fetchFn,
-    }).then((res) => {
-      if (res.ok) {
-        sentCount++;
-        onSend?.(payload, res);
-      } else {
-        onError?.(Error(`Webhook returned HTTP ${res.status}`), payload);
-      }
-    }).catch((err) => {
-      onError?.(err, payload);
-    }).finally(() => {
-      inFlight.delete(task);
-    });
-    inFlight.add(task);
+    sending = deliver(alert);
   };
 
   const handleSnapshot = (doc) => {
     const triggered = tracker.processSnapshot(doc, clock());
-    for (const payload of triggered) dispatchPayload(payload);
+    saveState();
+    pump();
     return triggered.length;
   };
 
@@ -517,7 +611,7 @@ export function createGlanceForwarder({
   };
 
   const flush = async () => {
-    await Promise.allSettled([...inFlight]);
+    await sending;
   };
 
   const close = async () => {
@@ -526,6 +620,8 @@ export function createGlanceForwarder({
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
+    clearTimeout(holdTimer);
+    clearTimeout(retryTimer);
     try { activeRes?.destroy(); } catch { /* ignore */ }
     try { activeReq?.destroy(); } catch { /* ignore */ }
     activeRes = null;
@@ -540,21 +636,8 @@ export function createGlanceForwarder({
     close,
     handleSnapshot,
     get sentCount() { return sentCount; },
-    get droppedCount() { return droppedCount; },
+    get heldCount() { return heldCount; },
   };
-}
-
-function defaultPs(pid) {
-  return spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }).stdout ?? "";
-}
-
-function defaultPidAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return err?.code === "EPERM";
-  }
 }
 
 function readForwardPidRecord(homeDir) {
@@ -575,11 +658,39 @@ function unlinkRegularFile(file) {
   } catch { /* ignore */ }
 }
 
-function isOurForwardProcess(pid, homeDir, ps = defaultPs) {
-  const base = path.resolve(homeDir);
-  const cmd = String(ps(pid) ?? "");
-  const homeMatch = new RegExp(`--home\\s+${escapeRegex(base)}(?:\\s|$)`).test(cmd);
-  return cmd.includes("glance-forward.mjs") && /\brun\b/.test(cmd) && homeMatch;
+// The whole tail of buildForwardDaemonArgs must match, or a home of `/x/a` also claims the forwarder of `/x/a b`.
+function isOurForwardProcess(pid, homeDir, ps = processCommand) {
+  const cmd = String(ps(pid) ?? "").trim();
+  const args = ` run --home ${path.resolve(homeDir)} --port `;
+  const at = cmd.lastIndexOf(args);
+  return at > 0 && cmd.slice(0, at).endsWith("glance-forward.mjs") && /^\d+$/.test(cmd.slice(at + args.length));
+}
+
+const forwardLockDir = (homeDir) => path.dirname(forwardPidPath(homeDir));
+
+// Every mode that sends takes this lock, so two forwarders never send the same alert.
+function acquireForwardLock(homeDir) {
+  const dir = ensurePrivateDir(forwardLockDir(homeDir), path.resolve(homeDir));
+  fs.chmodSync(dir, 0o700);
+  return acquireOwned(dir, "forward", { reclaimAbandoned: true, errors: LOCK_ERRORS });
+}
+
+function forwardLockOwner(homeDir) {
+  try {
+    const owner = readRegularJson(path.join(forwardLockDir(homeDir), "forward.lock", "owner.json"), { maxBytes: 4096 }).data;
+    return sameProcessOwner(owner) ? owner.pid : null;
+  } catch {
+    return null;
+  }
+}
+
+// A stopping forwarder keeps the lock until its last request ends.
+async function waitForRelease(homeDir, pid) {
+  const deadline = Date.now() + STOP_WAIT_MS;
+  while (forwardLockOwner(homeDir) === pid) {
+    if (Date.now() >= deadline) throw Error(`Glance forwarder (pid ${pid}) has not stopped yet; retry shortly`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
 }
 
 // Daemon argv contains only the script path, --home, and --port; webhook URL and headers stay in 0600 forward.json.
@@ -591,31 +702,28 @@ export function buildForwardDaemonArgs({
   return [scriptPath, "run", "--home", path.resolve(homeDir), "--port", String(validatePort(port))];
 }
 
-export function forwardStatus({ homeDir = os.homedir(), ps = defaultPs } = {}) {
+export function forwardStatus({ homeDir = os.homedir(), ps = processCommand } = {}) {
   const base = path.resolve(homeDir);
   const rec = readForwardPidRecord(base);
   const configFile = forwardConfigPath(base);
   let cfg = null;
   try { cfg = readForwardConfig(base); } catch { cfg = null; }
-  const targetOrigin = cfg ? redactUrlForStatus(cfg.url) : null;
-  const maxPerMinute = cfg?.maxPerMinute ?? null;
-  if (!rec) {
-    return { running: false, pid: null, port: null, configFile, targetOrigin, maxPerMinute };
-  }
-  if (!isOurForwardProcess(rec.pid, base, ps)) {
-    return { running: false, stalePid: rec.pid, pid: null, port: rec.port ?? null, configFile, targetOrigin, maxPerMinute };
-  }
-  return {
-    running: true,
-    pid: rec.pid,
-    port: rec.port ?? GLANCE_DEFAULT_PORT,
+  const { waiting, lastFailure } = readForwardState(base);
+  const common = {
     configFile,
-    targetOrigin,
-    maxPerMinute,
+    targetOrigin: cfg ? redactUrlForStatus(cfg.url) : null,
+    maxPerMinute: cfg?.maxPerMinute ?? null,
+    waiting,
+    lastFailure,
   };
+  if (!rec) return { running: false, pid: null, port: null, ...common };
+  if (!isOurForwardProcess(rec.pid, base, ps)) {
+    return { running: false, stalePid: rec.pid, pid: null, port: rec.port ?? null, ...common };
+  }
+  return { running: true, pid: rec.pid, port: rec.port ?? GLANCE_DEFAULT_PORT, ...common };
 }
 
-export function stopForwardDaemon({ homeDir = os.homedir(), kill = process.kill, ps = defaultPs } = {}) {
+export function stopForwardDaemon({ homeDir = os.homedir(), kill = process.kill, ps = processCommand } = {}) {
   const base = path.resolve(homeDir);
   const pidFile = forwardPidPath(base);
   const rec = readForwardPidRecord(base);
@@ -639,7 +747,7 @@ export async function startForwardDaemon({
   restart = false,
   nodePath = process.execPath,
   env = process.env,
-  ps = defaultPs,
+  ps = processCommand,
   kill = process.kill,
   spawnFn = spawn,
 } = {}) {
@@ -654,32 +762,38 @@ export async function startForwardDaemon({
   if (current.running) {
     if (!restart) return { ...current, alreadyRunning: true };
     stopForwardDaemon({ homeDir: base, kill, ps });
+    await waitForRelease(base, current.pid);
   }
+  const holder = forwardLockOwner(base);
+  if (holder) throw Error(`${LOCK_HELD} (pid ${holder}); stop it first`);
 
   const args = buildForwardDaemonArgs({ homeDir: base, port: resolvedPort });
   let spawnError = null;
-  const child = spawnFn(nodePath, args, { detached: true, stdio: "ignore", env: { ...env, HOME: base } });
+  let exited = false;
+  const daemonEnv = Object.fromEntries(DAEMON_ENV.filter((name) => env[name]).map((name) => [name, env[name]]));
+  const child = spawnFn(nodePath, args, { detached: true, stdio: "ignore", env: { ...daemonEnv, HOME: base } });
   child.on?.("error", (err) => { spawnError = err; });
+  child.on?.("exit", () => { exited = true; });
   child.unref?.();
 
-  const pidFile = forwardPidPath(base);
   const configFile = forwardConfigPath(base);
   const targetOrigin = redactUrlForStatus(cfg.url);
-  const deadline = Date.now() + 3000;
+  let deadline = Date.now() + START_WAIT_MS;
   while (Date.now() < deadline) {
     if (spawnError) throw spawnError;
-    if (child.pid) {
-      const rec = readForwardPidRecord(base);
-      if (rec && rec.pid === child.pid) {
-        return { running: true, pid: rec.pid, port: rec.port, configFile, targetOrigin, maxPerMinute: cfg.maxPerMinute };
-      }
+    const rec = child.pid ? readForwardPidRecord(base) : null;
+    if (rec?.pid === child.pid) {
+      return { running: true, pid: rec.pid, port: rec.port, configFile, targetOrigin, maxPerMinute: cfg.maxPerMinute };
+    }
+    // Our child exits when another start took the lock first; that one may still be writing its record.
+    if (exited) {
+      const winner = forwardStatus({ homeDir: base, ps });
+      if (winner.running) return { ...winner, alreadyRunning: true };
+      deadline = Math.min(deadline, Date.now() + LOST_START_WAIT_MS);
     }
     await new Promise((r) => setTimeout(r, 50));
   }
-  if (spawnError) throw spawnError;
-  if (!child.pid || !defaultPidAlive(child.pid)) throw Error("Glance forwarder exited before starting");
-  atomicText(pidFile, `${JSON.stringify({ pid: child.pid, port: resolvedPort, startedAt: Date.now() })}\n`, { boundary: base });
-  return { running: true, pid: child.pid, port: resolvedPort, configFile, targetOrigin, maxPerMinute: cfg.maxPerMinute };
+  throw Error(exited ? "Glance forwarder exited before starting" : "Glance forwarder did not confirm its start; check `glance forward status`");
 }
 
 const FORWARD_USAGE = "Usage: relevo glance forward [--url <https://...> [--header \"Name: value\"] [--header-env Name=ENVVAR] [--max-per-minute N] [--foreground] [--port <n>]] | <stop|status> [--home <dir>]";
@@ -746,6 +860,48 @@ function awaitSignalShutdown(onShutdown) {
   });
 }
 
+async function runForwarder({ homeDir, port = null, daemon = false, log, ...callbacks }) {
+  const lock = acquireForwardLock(homeDir);
+  const pidFile = forwardPidPath(homeDir);
+  try {
+    const forwarder = createGlanceForwarder({ homeDir, port, onError: (err) => { log(`glance forward: ${err?.message ?? err}`); }, ...callbacks });
+    const { url, maxPerMinute, glanceUrl } = forwarder.config;
+    const glancePort = Number(new URL(glanceUrl).port);
+    // Only the daemon is recorded: `status` and `stop` recognize it by its command line.
+    if (daemon) atomicText(pidFile, `${JSON.stringify({ pid: process.pid, port: glancePort, startedAt: Date.now() })}\n`, { boundary: homeDir });
+    forwarder.start();
+    log(`Glance forwarder running ${daemon ? `(pid ${process.pid}, ` : "in foreground ("}glance: http://127.0.0.1:${glancePort}, target: ${redactUrlForStatus(url)}, max/min: ${maxPerMinute}, config: ${forwardConfigPath(homeDir)})`);
+    return await awaitSignalShutdown(() => forwarder.close());
+  } finally {
+    if (readForwardPidRecord(homeDir)?.pid === process.pid) unlinkRegularFile(pidFile);
+    releaseOwned(lock);
+  }
+}
+
+// Flags not given keep their saved values, so moving the webhook or the cap never resets the rest.
+function updateForwardConfig(opts, log) {
+  let existing = null;
+  try { existing = readForwardConfig(opts.homeDir); } catch (err) { if (!opts.url) throw err; }
+  if (!opts.url && !existing) throw Error("--url <https://...> is required");
+  const url = opts.url ? validateWebhookUrl(opts.url) : existing.url;
+  let headers = opts.headers;
+  if (!headers.length && existing) {
+    // A saved Authorization header belongs to the origin it was given for.
+    const sameOrigin = new URL(url).origin === new URL(existing.url).origin;
+    headers = sameOrigin ? existing.headers : [];
+    if (!sameOrigin && Object.keys(existing.headers).length) {
+      log("glance forward: the webhook origin changed, so the saved headers were removed; pass --header or --header-env again if the new one needs them");
+    }
+  }
+  return saveForwardConfig({
+    homeDir: opts.homeDir,
+    url,
+    headers,
+    maxPerMinute: opts.maxPerMinute ?? existing?.maxPerMinute,
+    port: opts.portExplicit || !existing ? opts.port : Number(new URL(existing.glanceUrl).port),
+  });
+}
+
 export async function runGlanceForwardCli(argv, { log = console.log, env = process.env } = {}) {
   let opts;
   try { opts = parseForwardArgs(argv, env); } catch (err) { log(`glance forward: ${err.message}`); return 2; }
@@ -753,16 +909,19 @@ export async function runGlanceForwardCli(argv, { log = console.log, env = proce
     log(FORWARD_USAGE);
     return 0;
   }
+  const { homeDir } = opts;
   try {
     if (opts.sub === "status") {
-      const res = forwardStatus({ homeDir: opts.homeDir });
+      const res = forwardStatus({ homeDir });
+      const failure = res.lastFailure ? `, last failure: ${res.lastFailure.reason} at ${new Date(res.lastFailure.at).toISOString()}` : "";
       log(res.running
-        ? `Glance forwarder running (pid ${res.pid}, glance: http://127.0.0.1:${res.port}, target: ${res.targetOrigin ?? "unknown"}, max/min: ${res.maxPerMinute ?? "?"}, config: ${res.configFile})`
+        ? `Glance forwarder running (pid ${res.pid}, glance: http://127.0.0.1:${res.port}, target: ${res.targetOrigin ?? "unknown"}, max/min: ${res.maxPerMinute ?? "?"}, waiting: ${res.waiting}${failure}, config: ${res.configFile})`
         : "Glance forwarder is not running");
       return res.running ? 0 : 1;
     }
     if (opts.sub === "stop") {
-      const res = stopForwardDaemon({ homeDir: opts.homeDir });
+      const res = stopForwardDaemon({ homeDir });
+      if (res.stopped) await waitForRelease(homeDir, res.pid);
       log(res.stopped ? `Glance forwarder stopped (pid ${res.pid})` : "Glance forwarder is not running");
       return 0;
     }
@@ -771,81 +930,25 @@ export async function runGlanceForwardCli(argv, { log = console.log, env = proce
       if (opts.url || opts.headers.length > 0) {
         throw Error("Internal run mode does not accept --url or --header in argv");
       }
-      const cfg = readForwardConfig(opts.homeDir);
-      if (!cfg) throw Error(`No forwarder config found at ${forwardConfigPath(opts.homeDir)}`);
-      const resolvedPort = opts.portExplicit ? validatePort(opts.port) : Number(new URL(cfg.glanceUrl).port);
-      const forwarder = createGlanceForwarder({
-        homeDir: opts.homeDir,
-        config: cfg,
-        port: resolvedPort,
-        onError: (err) => { log(`glance forward: ${err?.message ?? err}`); },
-      });
-      const pidFile = forwardPidPath(opts.homeDir);
-      const dir = ensurePrivateDir(path.dirname(pidFile), opts.homeDir);
-      fs.chmodSync(dir, 0o700);
-      atomicText(pidFile, `${JSON.stringify({ pid: process.pid, port: resolvedPort, startedAt: Date.now() })}\n`, { boundary: opts.homeDir });
-      forwarder.start();
-      log(`Glance forwarder running (pid ${process.pid}, glance: http://127.0.0.1:${resolvedPort}, target: ${redactUrlForStatus(cfg.url)}, max/min: ${cfg.maxPerMinute})`);
-      return await awaitSignalShutdown(async () => {
-        const rec = readForwardPidRecord(opts.homeDir);
-        if (rec?.pid === process.pid) unlinkRegularFile(pidFile);
-        await forwarder.close();
-      });
+      return await runForwarder({ homeDir, port: opts.portExplicit ? opts.port : null, daemon: true, log });
     }
     if (opts.sub === "start") {
       const hasConfigUpdate = Boolean(opts.url || opts.headers.length > 0 || opts.maxPerMinute !== null || opts.portExplicit);
-      let cfg;
-      let configFile = forwardConfigPath(opts.homeDir);
-      if (opts.url) {
-        const saved = saveForwardConfig({
-          homeDir: opts.homeDir,
-          url: opts.url,
-          headers: opts.headers,
-          maxPerMinute: opts.maxPerMinute ?? GLANCE_FORWARD_DEFAULT_MAX_PER_MIN,
-          port: opts.port,
-        });
-        cfg = saved.config;
-        configFile = saved.configFile;
-      } else {
-        const existing = readForwardConfig(opts.homeDir);
-        if (!existing) throw Error("--url <https://...> is required");
-        if (hasConfigUpdate) {
-          const saved = saveForwardConfig({
-            homeDir: opts.homeDir,
-            url: existing.url,
-            headers: opts.headers.length > 0 ? opts.headers : existing.headers,
-            maxPerMinute: opts.maxPerMinute ?? existing.maxPerMinute,
-            port: opts.portExplicit ? opts.port : Number(new URL(existing.glanceUrl).port),
-          });
-          cfg = saved.config;
-          configFile = saved.configFile;
-        } else {
-          cfg = existing;
-        }
-      }
+      if (hasConfigUpdate) updateForwardConfig(opts, log);
+      else if (!readForwardConfig(homeDir)) throw Error("--url <https://...> is required");
 
-      const resolvedPort = Number(new URL(cfg.glanceUrl).port);
       if (opts.foreground) {
-        stopForwardDaemon({ homeDir: opts.homeDir });
-        const forwarder = createGlanceForwarder({
-          homeDir: opts.homeDir,
-          config: cfg,
-          port: resolvedPort,
+        const stopped = stopForwardDaemon({ homeDir });
+        if (stopped.stopped) await waitForRelease(homeDir, stopped.pid);
+        return await runForwarder({
+          homeDir,
+          log,
           onSend: (payload) => { log(`glance forward: sent ${payload.key} (${payload.title})`); },
-          onDrop: (payload, reason) => { log(`glance forward: dropped ${payload.key} (${reason})`); },
-          onError: (err) => { log(`glance forward: ${err?.message ?? err}`); },
+          onHold: (payload, reason) => { log(`glance forward: holding ${payload.key} (${reason})`); },
         });
-        forwarder.start();
-        log(`Glance forwarder running in foreground (glance: http://127.0.0.1:${resolvedPort}, target: ${redactUrlForStatus(cfg.url)}, max/min: ${cfg.maxPerMinute}, config: ${configFile})`);
-        return await awaitSignalShutdown(() => forwarder.close());
       }
 
-      const res = await startForwardDaemon({
-        homeDir: opts.homeDir,
-        port: resolvedPort,
-        restart: hasConfigUpdate,
-        env,
-      });
+      const res = await startForwardDaemon({ homeDir, restart: hasConfigUpdate, env });
       log(res.alreadyRunning
         ? `Glance forwarder already running (pid ${res.pid}, target: ${res.targetOrigin ?? "unknown"}, config: ${res.configFile})`
         : `Glance forwarder started (pid ${res.pid}, glance: http://127.0.0.1:${res.port}, target: ${res.targetOrigin ?? "unknown"}, max/min: ${res.maxPerMinute}, config: ${res.configFile})`);
