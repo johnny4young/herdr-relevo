@@ -225,22 +225,33 @@ export async function prepareSnapshotReview({ root, home }) {
   const dest = worktreePath(top, `opinion-${commit.slice(0, 7)}-${randomUUID().slice(0, 6)}`, home);
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
   await git(top, [...QUIET, 'worktree', 'add', '--detach', dest, commit]);
-  await copyIncluded(top, dest);
-  return { path: fs.realpathSync(dest), head: commit, base: head, source: fs.realpathSync(top), dirty };
+  try {
+    await copyIncluded(top, dest);
+    return { path: fs.realpathSync(dest), head: commit, base: head, source: fs.realpathSync(top), dirty };
+  } catch (err) {
+    await git(top, [...QUIET, 'worktree', 'remove', '--force', dest]).catch(() => null);
+    throw err;
+  }
 }
 
 // Refreshes a detached snapshot review worktree from the writer's checkout for a follow-up review round.
-export async function refreshSnapshotReview({ source, path: wtPath }) {
+// Preserves `reviewBase` whenever it remains an ancestor of the writer's HEAD so commits between rounds stay in diff.
+export async function refreshSnapshotReview({ source, path: wtPath, reviewBase = null }) {
   if (!path.isAbsolute(source ?? '') || !path.isAbsolute(wtPath ?? '')) throw Error('Choose a repository and snapshot worktree');
   const realSource = fs.realpathSync(source), realWt = fs.realpathSync(wtPath);
   if (realSource === realWt) throw Error('Snapshot worktree must differ from source repository');
   const branch = (await git(realWt, [...QUIET, 'branch', '--show-current'])).stdout.trim();
   if (branch) throw Error('Refusing to refresh a non-detached worktree');
   const { head, commit, dirty } = await createSnapshotCommit(realSource);
+  let base = head;
+  if (SHA.test(reviewBase ?? '')) {
+    const kept = await git(realSource, [...QUIET, 'merge-base', '--is-ancestor', reviewBase, head]).then(() => true, () => false);
+    if (kept) base = reviewBase;
+  }
   await git(realWt, [...QUIET, 'checkout', '--detach', '--force', commit]);
   await git(realWt, [...QUIET, 'clean', '-fd']);
   await copyIncluded(realSource, realWt);
-  return { path: realWt, head: commit, base: head, source: realSource, dirty };
+  return { path: realWt, head: commit, base, source: realSource, dirty };
 }
 
 // Removes a disposable detached snapshot worktree; never touches the base repository or a branch checkout.

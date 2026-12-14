@@ -276,3 +276,25 @@ test('prepareSnapshotReview detaches at HEAD on a clean repo and rejects an unbo
   execFileSync('git', ['init', '-q'], { cwd: unborn });
   await assert.rejects(prepareSnapshotReview({ root: unborn, home }), /no commits yet/);
 });
+
+test('refreshSnapshotReview preserves original reviewBase when the writer commits between rounds', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const origHead = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(root, 'a.txt'), 'round 1 edit\n');
+  const snap = await prepareSnapshotReview({ root, home });
+  assert.equal(snap.base, origHead);
+
+  // Writer commits round 2 fix in the source checkout, leaving a clean working tree.
+  fs.writeFileSync(path.join(root, 'a.txt'), 'round 2 committed fix\n');
+  execFileSync('git', ['-C', root, 'add', 'a.txt']);
+  execFileSync('git', ['-C', root, 'commit', '-q', '-m', 'apply review feedback']);
+  const newHead = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  assert.notEqual(newHead, origHead);
+
+  const refreshed = await refreshSnapshotReview({ source: root, path: snap.path, reviewBase: snap.base });
+  assert.equal(refreshed.base, origHead, 'original reviewBase stays pinned so round-2 diff includes committed fixes');
+  assert.equal(refreshed.head, newHead);
+  const diffFiles = execFileSync('git', ['-C', snap.path, 'diff', '--name-only', `${refreshed.base}..HEAD`], { encoding: 'utf8' }).trim();
+  assert.equal(diffFiles, 'a.txt');
+  assert.equal(await removeSnapshotReview({ base: root, path: snap.path }), true);
+});

@@ -187,7 +187,10 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'prepare-snapshot-review') {
       const guardBin = safeGuardDir(home);
-      return { result: { ...(await prepareSnapshotReview({ root: payload.root })), ...(guardBin ? { guardBin } : {}) } };
+      return { result: { ...(await prepareSnapshotReview({ root: payload.root, home })), ...(guardBin ? { guardBin } : {}) } };
+    }
+    if (action === 'remove-snapshot-review') {
+      return { result: { removed: await removeSnapshotReview({ base: payload.base, path: payload.path }) } };
     }
     if (action === 'prepare-worktree') {
       const guardBin = safeGuardDir(home);
@@ -856,9 +859,31 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (attempt.role === 'executor' && status === 'completed') {
         let pending = checkRuns.get(attempt.id);
         if (!pending) {
-          const refreshed = task.reviewSource ? await refreshSnapshotImpl({ source: task.reviewSource, path: task.root }) : null;
-          pending = startChecks(task, attempt.id, await fp(task));
-          if (refreshed?.base) pending.reviewBase = refreshed.base;
+          if (task.reviewSource) {
+            // Reserve the attempt slot synchronously before awaiting refresh so concurrent ticks cannot race on task.root.
+            const controller = new globalThis.AbortController();
+            const holder = { taskId: task.id, controller, done: false, revision: null, checks: null, error: null, reviewBase: null, promise: null };
+            holder.promise = (async () => {
+              const refreshed = await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null });
+              if (controller.signal.aborted) return;
+              const inner = startChecks(task, attempt.id, await fp(task));
+              if (refreshed?.base) inner.reviewBase = refreshed.base;
+              await inner.promise;
+              holder.done = inner.done;
+              holder.revision = inner.revision;
+              holder.checks = inner.checks;
+              holder.error = inner.error;
+              holder.reviewBase = inner.reviewBase ?? null;
+              holder.controller = inner.controller;
+            })().catch((err) => {
+              holder.error = err;
+              holder.done = true;
+            });
+            checkRuns.set(attempt.id, holder);
+            pending = holder;
+          } else {
+            pending = startChecks(task, attempt.id, await fp(task));
+          }
         }
         if (!pending.done) await Promise.race([pending.promise, new Promise((resolve) => globalThis.setTimeout(resolve, CHECK_GRACE_MS).unref?.())]);
         // Stop/cancel is not a failed check. Keep the report available so an

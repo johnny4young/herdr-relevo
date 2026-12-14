@@ -134,7 +134,7 @@ export const PROVIDERS = {
         const settings = {
           toolPermission: "request-review",
           permissions: {
-            allow: ["read_file(*)", `write_file(${reports})`],
+            allow: ["read_file(*)", `write_file(${reports}/*.json)`, `edit_file(${reports}/*.json)`],
             deny: ["command(*)"],
           },
         };

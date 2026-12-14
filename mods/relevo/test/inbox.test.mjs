@@ -1135,7 +1135,7 @@ test("a second opinion on an agent's work opens a read-only reviewer in a snapsh
   assert.deepEqual(fake.notices.filter((n) => n.level === "error"), []);
 });
 
-test("a second opinion removes its disposable snapshot worktree if creating the task fails", async () => {
+test("a second opinion kills the spawned reviewer and removes its snapshot worktree if creating the task fails", async () => {
   const { askSecondOpinion } = await import("../second-opinion.js");
   setAgents(["t1", "done", 3, { "agent.account": "personal" }]);
   const snapPath = "/home/test/.herdr/worktrees/app/opinion-fail-123456", base = "a".repeat(40);
@@ -1146,15 +1146,19 @@ test("a second opinion removes its disposable snapshot worktree if creating the 
       if (payload.action === "prepare-snapshot-review") {
         return { code: 0, stdout: JSON.stringify({ result: { path: snapPath, head: "b".repeat(40), base, source: TOP, dirty: true } }) };
       }
+      if (payload.action === "remove-snapshot-review") {
+        removed.push(payload);
+        return { code: 0, stdout: JSON.stringify({ result: { removed: true } }) };
+      }
       if (payload.action === "create") return { code: 1, stdout: JSON.stringify({ error: "boom" }) };
     }
-    if (cmd === "git" && args.includes("worktree") && args.includes("remove")) removed.push(args);
     return repoOutput(cmd, args);
   };
   fake.agents = [...fake.agents, { ...agent("t9", "idle"), tab_name: "app · second opinion" }];
   fake.terminals = [...fake.terminals, { address: "t9", cwd: snapPath, labels: {} }];
   await assert.rejects(askSecondOpinion(agent("t1", "done"), TOP, fakeCx()), /boom/);
-  assert.deepEqual(removed, [["-C", TOP, "worktree", "remove", "--force", snapPath]]);
+  assert.ok(fake.runs.some(([name, p]) => name === "terminal.kill" && p?.terminal === "t9"));
+  assert.deepEqual(removed, [{ action: "remove-snapshot-review", base: TOP, path: snapPath }]);
 });
 
 test("a PR of yours with failing CI or open comments offers Fix with a run, which writes the prompt from GitHub and opens the run on its branch", async () => {

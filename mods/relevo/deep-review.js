@@ -121,10 +121,13 @@ export async function fixFindings(tasks, { adjust = false } = {}) {
 // worktrees always go.
 export async function dropReviewTrees(reviews) {
   for (const r of reviews) {
-    const base = r.pr?.clone ?? r.reviewSource;
-    if (!base || !r.root || base === r.root) continue;
-    const args = r.reviewSource ? ["-C", base, "worktree", "remove", "--force", r.root] : ["-C", base, "worktree", "remove", r.root];
-    await exec("git", args, { timeout: REMOVE_TIMEOUT }).catch(() => null);
+    if (r.reviewSource && r.root && r.reviewSource !== r.root) {
+      await runtimeCommand({ action: "remove-snapshot-review", base: r.reviewSource, path: r.root }).catch(() => null);
+      continue;
+    }
+    if (r.pr?.clone && r.root && r.pr.clone !== r.root) {
+      await exec("git", ["-C", r.pr.clone, "worktree", "remove", r.root], { timeout: REMOVE_TIMEOUT }).catch(() => null);
+    }
   }
 }
 

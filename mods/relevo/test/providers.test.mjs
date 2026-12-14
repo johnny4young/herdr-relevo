@@ -111,7 +111,7 @@ test("Antigravity runs writers in auto mode and reviewers in plan mode with comm
   assert.equal(agyReviewer[4], "--settings");
   assert.deepEqual(JSON.parse(agyReviewer[5]), {
     toolPermission: "request-review",
-    permissions: { allow: ["read_file(*)", "write_file(/app/relevo-workflow/reports)"], deny: ["command(*)"] },
+    permissions: { allow: ["read_file(*)", "write_file(/app/relevo-workflow/reports/*.json)", "edit_file(/app/relevo-workflow/reports/*.json)"], deny: ["command(*)"] },
   });
   assert.equal(agyReviewer.at(-1), "--sandbox");
   assert.deepEqual(PROVIDERS.agy.modelArgs({ model: "gemini-4-neon-high", effort: "high" }, ["--mode", "auto"]),
