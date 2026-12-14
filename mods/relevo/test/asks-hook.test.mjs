@@ -194,21 +194,26 @@ test("relevo-ask.sh defaults RELEVO_ASK_TIMEOUT_S to 590s, validates overrides, 
     const caseEnv = { PATH: `${home}/bin:/usr/bin:/bin`, HOME: home, HC_TERMINAL_ID: "t1", RELEVO_ASK_POLL_S: "0.05" };
     if (timeoutVal !== undefined) caseEnv.RELEVO_ASK_TIMEOUT_S = timeoutVal;
     const child = spawn("bash", [askScript], { env: caseEnv });
-    let stdout = "";
-    child.stdout.on("data", (d) => { stdout += d; });
-    child.stdin.end(JSON.stringify({ hook_event_name: "PermissionRequest", cwd: "/repo", tool_name: "Bash", tool_input: { command: "npm test" } }));
+    try {
+      let stdout = "";
+      child.stdout.on("data", (d) => { stdout += d; });
+      child.stdin.end(JSON.stringify({ hook_event_name: "PermissionRequest", cwd: "/repo", tool_name: "Bash", tool_input: { command: "npm test" } }));
 
-    const reqDir = path.join(home, ASK_REQ_DIR);
-    const reqFile = await waitFor(() => fs.existsSync(reqDir) && fs.readdirSync(reqDir).find((f) => f.startsWith("t1.") && f.endsWith(".json")));
-    assert.ok(reqFile, `req file created for timeout=${timeoutVal}`);
-    const ask = parsePendingAsk(fs.readFileSync(path.join(reqDir, reqFile), "utf8"), "t1");
-    const ansDir = path.join(home, ASK_ANS_DIR);
-    fs.mkdirSync(ansDir, { recursive: true });
-    fs.writeFileSync(path.join(ansDir, `${ask.id}.json`), JSON.stringify(buildHookDecision({ provider: "claude", behavior: "allow" })));
-    const code = await new Promise((resolve) => child.on("close", resolve));
-    assert.equal(code, 0);
-    assert.equal(JSON.parse(stdout).hookSpecificOutput.decision.behavior, "allow");
-    return ask;
+      const reqDir = path.join(home, ASK_REQ_DIR);
+      const suffix = `.${child.pid}.json`;
+      const reqFile = await waitFor(() => fs.existsSync(reqDir) && fs.readdirSync(reqDir).find((f) => f.startsWith("t1.") && f.endsWith(suffix)));
+      assert.ok(reqFile, `req file created for timeout=${timeoutVal}`);
+      const ask = parsePendingAsk(fs.readFileSync(path.join(reqDir, reqFile), "utf8"), "t1");
+      const ansDir = path.join(home, ASK_ANS_DIR);
+      fs.mkdirSync(ansDir, { recursive: true });
+      fs.writeFileSync(path.join(ansDir, `${ask.id}.json`), JSON.stringify(buildHookDecision({ provider: "claude", behavior: "allow" })));
+      const code = await new Promise((resolve) => child.on("close", resolve));
+      assert.equal(code, 0);
+      assert.equal(JSON.parse(stdout).hookSpecificOutput.decision.behavior, "allow");
+      return ask;
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    }
   };
 
   const def = await runCase(undefined);
@@ -216,6 +221,9 @@ test("relevo-ask.sh defaults RELEVO_ASK_TIMEOUT_S to 590s, validates overrides, 
 
   const custom = await runCase("120");
   assert.equal(custom.expiresAt - custom.at, 120);
+
+  const clamped = await runCase("900");
+  assert.equal(clamped.expiresAt - clamped.at, 590, "values above 590s are clamped to stay inside the 600s hook budget");
 
   for (const bad of ["0", "-5", "abc"]) {
     const fallback = await runCase(bad);

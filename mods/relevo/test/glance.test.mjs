@@ -251,3 +251,21 @@ test("GlanceExporter writes via writeTextFile (never argv), filters stale asks, 
   await exporter.writeQueue;
   assert.equal(written.length, 2);
 });
+
+test("buildGlanceSnapshot fails closed on malformed expiresAt and enforces ASK_MAX_AGE_S ceiling", () => {
+  const now = 1_750_000_000_000;
+  const nowSec = now / 1000;
+  const snap = buildGlanceSnapshot({
+    now,
+    asks: [
+      { id: "t1.1.42", terminal: "t1", provider: "claude", pid: 42, tool: "Bash", input: { command: "ls" }, at: nowSec - 10, expiresAt: "not-a-time" },
+      { id: "t2.1.43", terminal: "t2", provider: "claude", pid: 43, tool: "Bash", input: { command: "pwd" }, at: nowSec - 700 },
+    ],
+    entries: [
+      { id: "in-t1", turn: "me", title: "app", text: "Run?", at: nowSec },
+    ],
+  });
+  // Malformed ask does not emit an ask item and does not suppress the fallback local card; legacy ask >600s is omitted.
+  assert.equal(snap.items.some((i) => i.key.startsWith("ask:")), false);
+  assert.equal(snap.items.some((i) => i.key === "local:in-t1"), true);
+});

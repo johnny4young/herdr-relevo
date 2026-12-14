@@ -19,9 +19,12 @@ const SEEN_MIN = 24;
 export const ASK_HOOK_TIMEOUT_S = 600;
 export const ASK_MAX_AGE_S = ASK_HOOK_TIMEOUT_S;
 
+const ISO_TS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 function parseEpochSec(value) {
-  if (typeof value === "string" && value.trim()) {
-    const ms = Date.parse(value);
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!ISO_TS.test(trimmed)) return null;
+    const ms = Date.parse(trimmed);
     return Number.isFinite(ms) && ms > 0 ? ms / 1000 : null;
   }
   if (!Number.isFinite(value) || value <= 0) return null;

@@ -50,6 +50,7 @@ else
   timeout_s=0
 fi
 [ "$timeout_s" -gt 0 ] || timeout_s=590
+[ "$timeout_s" -le 590 ] || timeout_s=590
 
 start_ts=$(date +%s)
 expires_ts=$((start_ts + timeout_s))

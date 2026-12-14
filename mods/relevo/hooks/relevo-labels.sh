@@ -161,8 +161,8 @@ read -r -d '' MANAGE <<'JQ' || true
         | select(.a == .b) | .a | ourfile] | any);
   def mentions: test("relevo-labels\\.sh");
   def entries($e): [(.hooks // {})[$e] // [] | .[] | (.hooks // [])[] | select(generated)];
-  def entry_ok($e): .command == $cmd and ($e != "PermissionRequest" or .timeout == ask_timeout);
-  def update_entry($e): .command = $cmd | if $e == "PermissionRequest" then .timeout = ask_timeout else . end;
+  def entry_ok($e): .command == $cmd and ($e != "PermissionRequest" or ((.timeout | type) == "number" and .timeout >= ask_timeout));
+  def update_entry($e): .command = $cmd | if $e == "PermissionRequest" and (((.timeout | type) != "number") or .timeout < ask_timeout) then .timeout = ask_timeout else . end;
   def new_entry($e): {type: "command", command: $cmd} | if $e == "PermissionRequest" then .timeout = ask_timeout else . end;
   def installed: . as $s | all(events[]; . as $e | ($s | entries($e)) as $es | ($es | length) == 1 and ($es[0] | entry_ok($e)));
   def outdated: (installed | not) and (. as $s | any(events[]; . as $e | $s | entries($e) | length > 0));
