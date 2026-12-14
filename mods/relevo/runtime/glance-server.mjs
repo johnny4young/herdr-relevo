@@ -20,6 +20,7 @@ import {
   GLANCE_PID_FILE,
   GLANCE_PING_MS,
   GLANCE_SCREEN_ANS_DIR,
+  GLANCE_SCREEN_ASK_TTL_MS,
   GLANCE_TOKEN_FILE,
   GLANCE_WINDOW_SUPPRESS_MS,
   applyAlertSuppression,
@@ -568,6 +569,14 @@ export function createGlanceServer({
     );
     if (!item) return sendJson(res, 410, { error: "Pending screen ask not found or no longer active" });
 
+    const now = clock();
+    if (!Number.isFinite(current?.at) || now - current.at > GLANCE_SCREEN_ASK_TTL_MS || current.at > now + 60_000) {
+      return sendJson(res, 410, { error: "Glance snapshot expired" });
+    }
+    if (Number.isFinite(item.expiresAt) && item.expiresAt <= now) {
+      return sendJson(res, 410, { error: "Pending screen ask expired" });
+    }
+
     const parsedId = parseScreenAskId(action.askId);
     if (!parsedId || item.answer.terminal !== parsedId.terminal || item.answer.hash !== parsedId.hash) {
       return sendJson(res, 400, { error: "Screen ask metadata mismatch" });
@@ -575,8 +584,25 @@ export function createGlanceServer({
 
     const ansDir = path.resolve(baseHome, GLANCE_SCREEN_ANS_DIR);
     const ansPath = path.resolve(ansDir, `${parsedId.askId}.json`);
-    if (path.dirname(ansPath) !== ansDir) {
+    const claimedPath = path.resolve(ansDir, `${parsedId.askId}.claimed`);
+    if (path.dirname(ansPath) !== ansDir || path.dirname(claimedPath) !== ansDir) {
       return sendJson(res, 400, { error: "Invalid screen ask path" });
+    }
+
+    try {
+      ensurePrivateDir(ansDir, baseHome);
+    } catch {
+      return sendJson(res, 400, { error: "Refusing unsafe screen answer directory" });
+    }
+
+    try {
+      const st = fs.lstatSync(claimedPath);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        return sendJson(res, 400, { error: "Refusing unsafe screen answer target" });
+      }
+      return sendJson(res, 409, { error: "Screen ask already answered" });
+    } catch (err) {
+      if (err?.code !== "ENOENT") return sendJson(res, 400, { error: "Refusing unsafe screen answer target" });
     }
 
     const payload = JSON.stringify({
@@ -584,7 +610,7 @@ export function createGlanceServer({
       terminal: parsedId.terminal,
       hash: parsedId.hash,
       choice: action.choice,
-      at: Math.round(clock()),
+      at: Math.round(now),
     });
     try {
       writeExclusivePrivate(ansPath, `${payload}\n`, baseHome);

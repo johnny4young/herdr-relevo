@@ -17,6 +17,7 @@ import {
 import { unseen } from "./ui.js";
 
 const VISIBILITY_HEARTBEAT_MS = 10_000;
+const SCREEN_ASK_HEARTBEAT_MS = 30_000;
 
 export function glanceEnabled() {
   return config.GLANCE_ENABLED === true;
@@ -90,7 +91,8 @@ export class GlanceExporter {
       if (item?.kind !== "blocked") continue;
       const addr = item.agent?.address;
       if (!addr || hookTerminals.has(addr)) continue;
-      const sa = codexScreenAsk(addr, item.prompt, { repo: item.repo, at: item.at });
+      const prompt = inbox?.prompts?.get?.(addr)?.prompt ?? item.prompt;
+      const sa = codexScreenAsk(addr, prompt, { repo: item.repo, at: item.at });
       if (sa) screenAsks.push(sa);
     }
     if (screenAsks.length > 0) this.screenAskActiveUntil = now + 60_000;
@@ -128,7 +130,8 @@ export class GlanceExporter {
     });
 
     const sig = `${doc.v}|${doc.urgent}|${doc.windowVisible}|${doc.suppressAlerts}`;
-    const due = doc.windowVisible && now - this.lastWriteAt >= VISIBILITY_HEARTBEAT_MS;
+    const due = (doc.windowVisible && now - this.lastWriteAt >= VISIBILITY_HEARTBEAT_MS)
+      || (screenAsks.length > 0 && now - this.lastWriteAt >= SCREEN_ASK_HEARTBEAT_MS);
     if (sig === this.lastSig && !due) return false;
 
     const base = this.homeFn();

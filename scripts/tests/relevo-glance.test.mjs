@@ -9,10 +9,12 @@ import { setTimeout, clearTimeout } from "node:timers";
 import { URL, fileURLToPath } from "node:url";
 import { ASK_ANS_DIR, ASK_REQ_DIR } from "../../mods/relevo/lib/asks.js";
 import {
+  CLAIM_SCREEN_ANSWER_SCRIPT,
   GLANCE_ASK_BODY_MAX,
   GLANCE_FILE,
   GLANCE_PID_FILE,
   GLANCE_SCREEN_ANS_DIR,
+  GLANCE_SCREEN_ASK_TTL_MS,
   GLANCE_TOKEN_FILE,
   READ_SCREEN_ANSWERS_SCRIPT,
   REMOVE_SCREEN_ANSWER_SCRIPT,
@@ -591,7 +593,7 @@ test("POST /api/action handles screen-answer (0600 exclusive write, 409 duplicat
       assert.equal(symRes.status, 400);
       assert.equal(fs.readFileSync(outside, "utf8"), '{"untouched":true}');
 
-      // Real sh scripts read only regular non-symlink answer files and delete only regular files.
+      // Real sh scripts read only regular non-symlink answer files and atomically claim into .claimed tombstones.
       const readSh = spawnSync("sh", ["-c", READ_SCREEN_ANSWERS_SCRIPT, "sh", ansDir], { encoding: "utf8" });
       assert.equal(readSh.status, 0);
       const parsed = parseScreenAnswers(readSh.stdout);
@@ -600,18 +602,43 @@ test("POST /api/action handles screen-answer (0600 exclusive write, 409 duplicat
       assert.equal(parsed[0].askId, activeAsk.id);
       assert.equal(parsed[0].choice, "allow");
 
+      const claimSym = spawnSync("sh", ["-c", CLAIM_SCREEN_ANSWER_SCRIPT, "sh", ansDir, `${symAsk.id}.json`, `${symAsk.id}.claimed`], { encoding: "utf8" });
+      assert.notEqual(claimSym.status, 0, "CLAIM_SCREEN_ANSWER_SCRIPT refuses symlinks");
+      assert.equal(fs.lstatSync(symLinkPath).isSymbolicLink(), true);
+
+      const claimReal = spawnSync("sh", ["-c", CLAIM_SCREEN_ANSWER_SCRIPT, "sh", ansDir, `${activeAsk.id}.json`, `${activeAsk.id}.claimed`], { encoding: "utf8" });
+      assert.equal(claimReal.status, 0, "CLAIM_SCREEN_ANSWER_SCRIPT atomically claims regular file");
+      assert.equal(fs.existsSync(ansFile), false);
+      assert.equal(fs.existsSync(path.join(ansDir, `${activeAsk.id}.claimed`)), true);
+
+      // Even after .json is claimed and before snapshot refreshes, retries still receive 409 Conflict via .claimed tombstone.
+      assert.equal((await post({ type: "screen-answer", askId: activeAsk.id, choice: "deny" })).status, 409);
+
       const rmSym = spawnSync("sh", ["-c", REMOVE_SCREEN_ANSWER_SCRIPT, "sh", ansDir, `${symAsk.id}.json`], { encoding: "utf8" });
       assert.equal(rmSym.status, 0);
       assert.equal(fs.lstatSync(symLinkPath).isSymbolicLink(), true, "REMOVE_SCREEN_ANSWER_SCRIPT refuses to unlink symlinks");
 
-      const rmReal = spawnSync("sh", ["-c", REMOVE_SCREEN_ANSWER_SCRIPT, "sh", ansDir, `${activeAsk.id}.json`], { encoding: "utf8" });
-      assert.equal(rmReal.status, 0);
-      assert.equal(fs.existsSync(ansFile), false, "REMOVE_SCREEN_ANSWER_SCRIPT removes consumed regular file");
+      // Expired Glance snapshot (past GLANCE_SCREEN_ASK_TTL_MS) -> 410 Gone even while item is still listed.
+      const staleAsk = codexScreenAsk("t4", codexPrompt("git diff"), { repo: "app", at: now / 1000 });
+      const freshSnap = buildGlanceSnapshot({ now, screenAsks: [staleAsk] });
+      fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(freshSnap), { mode: 0o600 });
+      now += GLANCE_SCREEN_ASK_TTL_MS + 1000;
+      assert.equal((await post({ type: "screen-answer", askId: staleAsk.id, choice: "allow" })).status, 410);
 
       // Snapshot updated without activeAsk (cleared/expired) -> 410 Gone.
       const cleared = buildGlanceSnapshot({ now: now + 5000, screenAsks: [] });
       fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(cleared), { mode: 0o600 });
       assert.equal((await post({ type: "screen-answer", askId: symAsk.id, choice: "allow" })).status, 410);
+
+      // Symlinked screen-ans directory -> 400 (not 500).
+      const liveAsk = codexScreenAsk("t5", codexPrompt("npm run lint"), { repo: "app", at: now / 1000 });
+      const liveSnap = buildGlanceSnapshot({ now, screenAsks: [liveAsk] });
+      fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(liveSnap), { mode: 0o600 });
+      const decoyDir = path.join(homeDir, "decoy-screen-ans");
+      fs.mkdirSync(decoyDir, { mode: 0o700 });
+      fs.rmSync(ansDir, { recursive: true, force: true });
+      fs.symlinkSync(decoyDir, ansDir);
+      assert.equal((await post({ type: "screen-answer", askId: liveAsk.id, choice: "allow" })).status, 400);
     } finally {
       await srv.close();
     }

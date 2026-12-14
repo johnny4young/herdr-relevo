@@ -19,6 +19,7 @@ export const GLANCE_CALM_MS = 60_000;
 export const GLANCE_PING_MS = 25_000;
 export const GLANCE_MAX_CLIENTS = 16;
 export const GLANCE_ACTION_MAX_BYTES = 4096;
+export const GLANCE_SCREEN_ASK_TTL_MS = 2 * 60 * 1000;
 export const GLANCE_SCREEN_ANSWER_MAX_AGE_MS = 10 * 60 * 1000;
 export const GLANCE_SCREEN_EVENT_TTL_MS = 5 * 60 * 1000;
 
@@ -43,8 +44,12 @@ const CODEX_DENY_LABEL = /^(no(?:\s*\([^)]*\))?|no,\s*and\s+tell\b.*|deny|reject
 export const PREPARE_GLANCE_DIR_SCRIPT = 'umask 077; [ ! -L "$1" ] || exit 1; mkdir -p -m 700 "$1" && [ -d "$1" ] && [ ! -L "$1" ] && chmod 700 "$1"';
 export const FINALIZE_GLANCE_SNAPSHOT_SCRIPT = '[ ! -L "$1" ] && [ ! -L "$2" ] && chmod 600 "$1" && mv -f "$1" "$2" || { rm -f "$1"; exit 1; }';
 export const READ_SCREEN_ANSWERS_SCRIPT = '[ -d "$1" ] && [ ! -L "$1" ] || exit 0; '
+  + 'find "$1" -maxdepth 1 -type f -name "*.claimed" -mmin +10 -exec rm -f -- {} + 2>/dev/null || :; '
   + 'for f in "$1"/*.json; do [ -f "$f" ] && [ ! -L "$f" ] || continue; '
-  + 'b=${f##*/}; c=$(head -c 4096 "$f" 2>/dev/null | tr "\\r\\n" "  "); printf "%s\\t%s\\n" "$b" "$c"; done; :';
+  + 'b=${f##*/}; case "$b" in *[!A-Za-z0-9._-]*) continue;; esac; '
+  + 'c=$(head -c 4096 "$f" 2>/dev/null | tr "\\r\\n" "  "); printf "%s\\t%s\\n" "$b" "$c"; done; :';
+export const CLAIM_SCREEN_ANSWER_SCRIPT = '[ -d "$1" ] && [ ! -L "$1" ] || exit 1; '
+  + 'src="$1/$2"; dst="$1/$3"; [ -f "$src" ] && [ ! -L "$src" ] && [ ! -L "$dst" ] && mv -f -- "$src" "$dst"';
 export const REMOVE_SCREEN_ANSWER_SCRIPT = '[ -d "$1" ] && [ ! -L "$1" ] || exit 0; '
   + 'p="$1/$2"; [ ! -L "$p" ] && [ -f "$p" ] && rm -f -- "$p"; :';
 
@@ -98,8 +103,9 @@ function utf8Encode(str) {
   if (typeof globalThis.TextEncoder === "function") return new globalThis.TextEncoder().encode(s);
   const out = [];
   for (let i = 0; i < s.length; i++) {
-    const cp = s.codePointAt(i);
+    let cp = s.codePointAt(i);
     if (cp > 0xffff) i++;
+    else if (cp >= 0xd800 && cp <= 0xdfff) cp = 0xfffd;
     if (cp <= 0x7f) out.push(cp);
     else if (cp <= 0x7ff) out.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
     else if (cp <= 0xffff) out.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
@@ -539,7 +545,8 @@ export function buildGlanceSnapshot({
     });
   }
   const seenEventKeys = new Set(events.map((e) => e.key));
-  for (const ev of screenEvents ?? []) {
+  const sortedScreenEvents = [...(screenEvents ?? [])].sort((a, b) => (normalizeAt(b?.at) ?? 0) - (normalizeAt(a?.at) ?? 0));
+  for (const ev of sortedScreenEvents) {
     const key = cleanText(ev?.key ?? "");
     if (!key || seenEventKeys.has(key)) continue;
     seenEventKeys.add(key);

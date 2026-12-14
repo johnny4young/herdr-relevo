@@ -467,13 +467,13 @@ test("Reviews screen-answer consumer: hash mismatch presses ZERO keys and report
     return inbox;
   };
 
-  // Case 1: Live screen changed to a DIFFERENT command -> ZERO hc keys/send calls, removes answer file, surfaces stale event.
+  // Case 1: Live screen changed to a DIFFERENT command -> ZERO hc keys/send calls, claims answer file, surfaces stale event.
   fake.agents = [{ address: "t1", status: "blocked", tab_name: "codex" }];
   let currentScreen = codexScreen("rm -rf /tmp/danger", { cursor: 1, withPersistent: true });
-  const removed = [];
+  const claimed = [];
   fake.exec = (cmd, args) => {
     if (cmd === "hc" && args[0] === "read") return { code: 0, stdout: currentScreen };
-    if (cmd === "sh" && args[1]?.includes("rm -f")) { removed.push(args[4]); return { code: 0, stdout: "" }; }
+    if (cmd === "sh" && args[1]?.includes("mv -f")) { claimed.push([args[4], args[5]]); return { code: 0, stdout: "" }; }
     if (cmd === "sh" && args[1]?.includes("head -c 4096")) {
       return { code: 0, stdout: `${askIdA}.json\t${JSON.stringify({ askId: askIdA, terminal: "t1", hash: hashA, choice: "allow", at: now })}\n` };
     }
@@ -486,7 +486,7 @@ test("Reviews screen-answer consumer: hash mismatch presses ZERO keys and report
   await flush();
 
   assert.equal(calls(/^hc (keys|send)\b/).length, 0, "mismatched hash MUST NOT press any key or send any input");
-  assert.deepEqual(removed, [`${askIdA}.json`], "stale answer file is deleted");
+  assert.deepEqual(claimed, [[`${askIdA}.json`, `${askIdA}.claimed`]], "stale answer file is atomically claimed");
   assert.equal(inboxMismatch.glanceScreenEvents.length, 1);
   assert.equal(inboxMismatch.glanceScreenEvents[0].title, "Ignored stale remote answer");
   assert.match(inboxMismatch.glanceScreenEvents[0].body, /Prompt changed on t1/);
@@ -498,12 +498,12 @@ test("Reviews screen-answer consumer: hash mismatch presses ZERO keys and report
   const screenAt2 = codexScreen("npm test", { cursor: 2, withPersistent: true });
   let afterKeyScreen = "Working…";
   let pressed = false;
-  const removed2 = [];
+  const claimed2 = [];
   fake.exec = (cmd, args) => {
     if (cmd === "hc" && args[0] === "read") return { code: 0, stdout: pressed ? afterKeyScreen : screenAt2 };
     if (cmd === "hc" && args[0] === "keys") { pressed = true; return { code: 0, stdout: "" }; }
-    if (cmd === "sh" && args[1]?.includes("rm -f") && args[3]?.endsWith(GLANCE_SCREEN_ANS_DIR)) {
-      removed2.push(args[4]);
+    if (cmd === "sh" && args[1]?.includes("mv -f") && args[3]?.endsWith(GLANCE_SCREEN_ANS_DIR)) {
+      claimed2.push([args[4], args[5]]);
       return { code: 0, stdout: "" };
     }
     if (cmd === "sh" && args[1]?.includes("head -c 4096")) {
@@ -518,7 +518,7 @@ test("Reviews screen-answer consumer: hash mismatch presses ZERO keys and report
 
   assert.deepEqual(calls(/^hc keys\b/), ["hc keys t1 down enter"], "deny from cursor 2 moves down to option 3 and presses enter");
   assert.equal(calls(/^hc send\b/).length, 0, "remote screen answer never sends unrelated local draft note");
-  assert.deepEqual(removed2, [`${askIdA}.json`]);
+  assert.deepEqual(claimed2, [[`${askIdA}.json`, `${askIdA}.claimed`]]);
 
   // Case 3: Matching hash + choice "allow" when cursor sits on option 2 -> presses option 1 (up + enter), NEVER option 2 ("don't ask again").
   resetFake();
@@ -538,4 +538,82 @@ test("Reviews screen-answer consumer: hash mismatch presses ZERO keys and report
   await flush();
 
   assert.deepEqual(calls(/^hc keys\b/), ["hc keys t1 up enter"], "allow from cursor 2 moves up to option 1 (Yes, proceed) and presses enter");
+
+  // Case 4: Failed atomic claim aborts with zero keypresses (never replays an already-claimed or failed move).
+  resetFake();
+  fake.agents = [{ address: "t1", status: "blocked", tab_name: "codex" }];
+  fake.exec = (cmd, args) => {
+    if (cmd === "hc" && args[0] === "read") return { code: 0, stdout: screenAt2 };
+    if (cmd === "sh" && args[1]?.includes("mv -f")) return { code: 1, stdout: "" };
+    if (cmd === "sh" && args[1]?.includes("head -c 4096")) {
+      return { code: 0, stdout: `${askIdA}.json\t${JSON.stringify({ askId: askIdA, terminal: "t1", hash: hashA, choice: "allow", at: now })}\n` };
+    }
+    return { code: 0, stdout: "" };
+  };
+
+  const inboxClaimFail = mkInbox();
+  inboxClaimFail.consumeScreenAnswers(cx);
+  await flush();
+  assert.equal(calls(/^hc keys\b/).length, 0, "failed claim must not send any keypress");
+
+  // Case 5: Keypress failure records an alert event for Glance companions.
+  resetFake();
+  fake.agents = [{ address: "t1", status: "blocked", tab_name: "codex" }];
+  fake.exec = (cmd, args) => {
+    if (cmd === "hc" && args[0] === "read") return { code: 0, stdout: screenAt2 };
+    if (cmd === "hc" && args[0] === "keys") return { code: 1, stdout: "", stderr: "terminal closed\n" };
+    if (cmd === "sh" && args[1]?.includes("head -c 4096")) {
+      return { code: 0, stdout: `${askIdA}.json\t${JSON.stringify({ askId: askIdA, terminal: "t1", hash: hashA, choice: "allow", at: now })}\n` };
+    }
+    return { code: 0, stdout: "" };
+  };
+
+  const inboxPressFail = mkInbox();
+  inboxPressFail.consumeScreenAnswers(cx);
+  await flush();
+  assert.equal(inboxPressFail.glanceScreenEvents.length, 1);
+  assert.equal(inboxPressFail.glanceScreenEvents[0].title, "Could not send remote answer");
+});
+
+test("GlanceExporter prefers live inbox.prompts and refreshes snapshot heartbeat while a screen-ask is active in background", async () => {
+  let now = 1_750_000_000_000;
+  const written = [];
+  const exp = new GlanceExporter({
+    execFn: async () => ({ code: 0, stdout: "" }),
+    writeFileFn: async (_p, text) => { written.push(JSON.parse(text)); },
+    homeFn: () => "/tmp/fake-home",
+    sharedFn: () => null,
+    unseenFn: () => true,
+    enabledFn: () => true,
+    nowFn: () => now,
+  });
+
+  const stalePrompt = readPrompt(codexScreen("echo old"));
+  const freshPrompt = readPrompt(codexScreen("echo fresh"));
+  const inbox = {
+    local: [{ kind: "blocked", agent: { address: "t1" }, repo: "app", prompt: stalePrompt, at: now / 1000 }],
+    prompts: new Map([["t1", { prompt: freshPrompt }]]),
+    hookAsks: new Map(),
+    glanceScreenEvents: [
+      { key: "screen-answer:ignored:old", title: "Old", body: "old", at: now - 10_000 },
+      { key: "screen-answer:ignored:new", title: "New", body: "new", at: now - 1_000 },
+    ],
+  };
+
+  assert.equal(exp.publish(inbox, []), true);
+  await exp.writeQueue;
+  assert.equal(written.length, 1);
+  assert.equal(written[0].items[0].body, "echo fresh", "prefers fresher inbox.prompts entry over item.prompt");
+  assert.equal(written[0].events[0].key, "screen-answer:ignored:new", "screen events are ordered newest-first");
+
+  // Unchanged within heartbeat window -> skipped.
+  now += 10_000;
+  assert.equal(exp.publish(inbox, []), false);
+
+  // Past 30s heartbeat while backgrounded with active screen-ask -> refreshes snapshot.at on disk.
+  now += 25_000;
+  assert.equal(exp.publish(inbox, []), true);
+  await exp.writeQueue;
+  assert.equal(written.length, 2);
+  assert.equal(written[1].at, now);
 });
