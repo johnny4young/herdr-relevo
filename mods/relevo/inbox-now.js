@@ -11,7 +11,7 @@ import { ago } from "./lib/time.js";
 import { openGoal } from "./goals-editor.js";
 import { ciOf, recent, seconds } from "./lib/github.js";
 import { prTurn } from "./lib/lanes.js";
-import { REBOOT_DROP } from "./lib/revive.js";
+import { REBOOT_DROP, normalizeAccount } from "./lib/revive.js";
 import { dismissDroppedAgents, missingRebootAccount, restartDroppedAgent } from "./revive-watch.js";
 import { button, foldRow, icon, joined, keycap, keysOf, LANE, laneGlyph, legend, legHeader, openUrl, saveFolds, TURN_LABEL } from "./ui.js";
 
@@ -125,7 +125,10 @@ export class NowViews {
       const main = { id: "reboot-restart-all", label: this.revivingReboot ? "Restarting…" : "Restart all", kind: "solid", disabled: Boolean(this.revivingReboot), run: restartAll };
       const dismiss = { id: "reboot-dismiss-all", label: "Dismiss", kind: "ghost", disabled: Boolean(this.revivingReboot), run: dismissAll };
       const count = dropped.length;
-      const where = dropped.map((d) => `${d.kind}${d.account ? ` · ${d.account}` : ""} (${folderOf(d)})`).slice(0, 3).join(", ");
+      const where = dropped.map((d) => {
+        const acct = normalizeAccount(d.account) ?? missingRebootAccount(d);
+        return `${d.kind}${acct ? ` · ${acct}` : ""} (${folderOf(d)})`;
+      }).slice(0, 3).join(", ");
       const missingLines = missing.slice(0, 3).map(({ entry, account }, idx) => {
         const msg = `Account "${account}" not configured — ${entry.kind} (${folderOf(entry)}) skipped`;
         return h_flex()

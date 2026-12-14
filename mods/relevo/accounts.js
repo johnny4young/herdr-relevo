@@ -133,15 +133,16 @@ export function withRoom(key, quotas) {
 }
 
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// Extra flags and the session id go as positional parameters, never into the shell text.
+const pos = (n) => (n < 10 ? `"$${n}"` : `"\${${n}}"`);
+// Session id and extra flags go as positional parameters (braced past $9), never into the shell text.
 export const resumeArgv = (key, id, extraArgs = [], { allowNonUuid = false, strict = false } = {}) => {
   const pattern = allowNonUuid ? SESSION_ID : SESSION_UUID;
   if (!pattern.test(String(id ?? ""))) throw Error("Invalid session id");
   const acct = strict ? findAccount(key) : accountOf(key);
   if (!acct) throw Error(`Account "${key}" is not configured`);
   const extra = Array.isArray(extraArgs) ? extraArgs.map(String) : [];
-  const refs = extra.map((_, i) => ` "$${i + 1}"`).join("");
-  return shellArgv(`${acct.launcher}${refs} --resume "$${extra.length + 1}"`, ...extra, String(id));
+  const refs = extra.map((_, i) => ` ${pos(i + 2)}`).join("");
+  return shellArgv(`${acct.launcher} --resume "$1"${refs}`, String(id), ...extra);
 };
 
 // A tab in the folder's space, else in the repo's, else a new space.

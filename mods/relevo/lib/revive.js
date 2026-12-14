@@ -50,12 +50,14 @@ export function normalizeCodexHome(value, homeDir) {
 }
 
 // Extracts `NAME=VALUE` from `ps eww -o command=` output (last match wins so process env beats argv text).
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export function parseEnvFromPs(stdout, name) {
-  if (typeof stdout !== "string" || !name) return null;
-  const prefix = `${name}=`;
+  if (typeof stdout !== "string" || typeof name !== "string" || !ENV_KEY.test(name)) return null;
+  const re = new RegExp(`(?:^|\\s)${name}=([\\s\\S]*?)(?=\\s+[A-Za-z_][A-Za-z0-9_]*=|\\s*$)`, "g");
   let found = null;
-  for (const token of stdout.split(/\s+/)) {
-    if (token.startsWith(prefix)) found = token.slice(prefix.length);
+  let m;
+  while ((m = re.exec(stdout)) !== null) {
+    found = m[1];
   }
   return found || null;
 }

@@ -1,6 +1,6 @@
 // Tracks running local agents via `relevo.resume` labels and surfaces sessions dropped by a machine reboot.
 import { agents, exec, home, setShared, shared, terminals } from "herdr";
-import { ACCOUNTS, CODEX, findAccount, openInFolder, resumeArgv, shellArgv } from "./accounts.js";
+import { CODEX, allAccounts, findAccount, openInFolder, resumeArgv, shellArgv } from "./accounts.js";
 import { providerOf } from "./lib/providers.js";
 import {
   REBOOT_DROP,
@@ -36,20 +36,23 @@ function sessionFromTerminal(k) {
   return m ? m[1] : null;
 }
 
-async function codexHomeFromTerminal(k, homeDir, rec, { session, boot }) {
+// Per-PID cache of successful `ps` CODEX_HOME lookups so transient failures retry and dead PIDs don't leak.
+const codexHomeByPid = new Map();
+
+async function codexHomeFromTerminal(k, homeDir) {
   const direct = k?.foreground?.env?.CODEX_HOME ?? k?.env?.CODEX_HOME ?? k?.labels?.["codex.home"] ?? null;
   if (typeof direct === "string" && direct.trim()) return normalizeCodexHome(direct, homeDir);
-  if (rec && rec.kind === "codex" && rec.session === session && rec.boot === boot && rec.stopped === false) {
-    return normalizeCodexHome(rec.codexHome, homeDir);
-  }
   const pid = Number.isInteger(k?.foreground?.pid) && k.foreground.pid > 0 ? k.foreground.pid : null;
   if (!pid) return null;
+  if (codexHomeByPid.has(pid)) return codexHomeByPid.get(pid);
   const proc = await exec("ps", ["eww", "-o", "command=", "-p", String(pid)]).catch(() => null);
   if (proc?.code !== 0 || !proc.stdout) return null;
-  return normalizeCodexHome(parseEnvFromPs(proc.stdout, "CODEX_HOME"), homeDir);
+  const resolved = normalizeCodexHome(parseEnvFromPs(proc.stdout, "CODEX_HOME"), homeDir);
+  codexHomeByPid.set(pid, resolved);
+  return resolved;
 }
 
-export const missingRebootAccount = (entry) => missingAccountOf(entry, ACCOUNTS);
+export const missingRebootAccount = (entry) => missingAccountOf(entry, allAccounts());
 
 function parseRecord(k) {
   const raw = k?.labels?.[RESUME_LABEL];
@@ -87,9 +90,11 @@ export class ReviveWatch {
       const boot = await this.readBootId();
       if (!boot) return;
       const liveAgents = new Set(agents().map((a) => a.address));
+      const seenPids = new Set();
       const dropped = [];
       for (const k of terminals()) {
         if (!k?.address || k.address.includes("/") || k.state !== "live") continue;
+        if (Number.isInteger(k?.foreground?.pid) && k.foreground.pid > 0) seenPids.add(k.foreground.pid);
         const running = liveAgents.has(k.address);
         const rec = parseRecord(k);
         if (running) {
@@ -98,9 +103,8 @@ export class ReviveWatch {
           const session = sessionFromTerminal(k);
           if (!parsed.kind || !session) continue;
           const account = normalizeAccount(k.labels?.["agent.account"]);
-          const codexHome = parsed.kind === "codex"
-            ? await codexHomeFromTerminal(k, home(), rec, { session, boot })
-            : null;
+          const codexHome = parsed.kind === "codex" ? await codexHomeFromTerminal(k, home()) : null;
+          if (handled.has(k.address)) continue;
           const next = {
             kind: parsed.kind,
             session,
@@ -124,6 +128,7 @@ export class ReviveWatch {
           dropped.push({ address: k.address, ...rec });
         }
       }
+      for (const pid of codexHomeByPid.keys()) if (!seenPids.has(pid)) codexHomeByPid.delete(pid);
       const filtered = dropped.filter((d) => !handled.has(d.address));
       if (JSON.stringify(shared(REBOOT_DROP) ?? []) !== JSON.stringify(filtered)) {
         setShared(REBOOT_DROP, filtered);
@@ -145,7 +150,7 @@ export async function restartDroppedAgent(entry) {
   if (!SESSION_ID.test(String(entry?.session ?? ""))) throw Error("Invalid session id");
 
   const name = folder.replace(/\/+$/, "").split("/").pop() || parsed.kind;
-  const missing = missingRebootAccount(entry);
+  const missing = missingRebootAccount({ ...entry, kind: parsed.kind });
   if (missing) {
     return {
       status: "skipped",
@@ -171,14 +176,17 @@ export async function restartDroppedAgent(entry) {
     launchCmd = resumeArgv(acct.key, entry.session, parsed.argv.slice(1), { allowNonUuid: true, strict: true });
   } else if (parsed.kind === "codex") {
     const resumeCmd = buildResumeArgv(parsed.kind, [parsed.kind, ...parsed.argv.slice(1)], entry.session);
+    const customLauncher = CODEX.launcher && CODEX.launcher.trim() !== "codex" ? CODEX.launcher.trim() : null;
     if (entry.codexHome != null && entry.codexHome !== "") {
       validCodexHome = normalizeCodexHome(entry.codexHome, home());
       if (!validCodexHome) throw Error("Invalid CODEX_HOME path");
-      launchCmd = shellArgv('CODEX_HOME="$1"; export CODEX_HOME; shift; exec "$@"', validCodexHome, ...resumeCmd);
-    } else if (CODEX.launcher && CODEX.launcher.trim() !== "codex") {
-      const codexArgs = resumeCmd.slice(1);
-      const refs = codexArgs.map((_, i) => ` "$${i + 1}"`).join("");
-      launchCmd = shellArgv(`${CODEX.launcher}${refs}`, ...codexArgs);
+      if (customLauncher) {
+        launchCmd = shellArgv(`CODEX_HOME="$1"; export CODEX_HOME; shift; ${customLauncher} "$@"`, validCodexHome, ...resumeCmd.slice(1));
+      } else {
+        launchCmd = shellArgv('CODEX_HOME="$1"; export CODEX_HOME; shift; exec "$@"', validCodexHome, ...resumeCmd);
+      }
+    } else if (customLauncher) {
+      launchCmd = shellArgv(`${customLauncher} "$@"`, ...resumeCmd.slice(1));
     } else {
       launchCmd = shellArgv('exec "$@"', ...resumeCmd);
     }
@@ -219,6 +227,7 @@ export async function dismissDroppedAgents(entries) {
   setShared(REBOOT_DROP, []);
   for (const entry of entries ?? []) {
     if (!entry?.address) continue;
+    const safeCodexHome = normalizeCodexHome(entry.codexHome, home());
     const marked = {
       kind: entry.kind,
       session: entry.session,
@@ -226,7 +235,7 @@ export async function dismissDroppedAgents(entries) {
       cwd: entry.cwd,
       boot: entry.boot,
       account: normalizeAccount(entry.account),
-      ...(entry.codexHome ? { codexHome: entry.codexHome } : {}),
+      ...(safeCodexHome ? { codexHome: safeCodexHome } : {}),
       stopped: true,
     };
     await exec("hc", ["label", entry.address, `${RESUME_LABEL}=${JSON.stringify(marked)}`]).catch(() => null);
@@ -235,4 +244,5 @@ export async function dismissDroppedAgents(entries) {
 
 export function resetReviveHandled() {
   handled.clear();
+  codexHomeByPid.clear();
 }

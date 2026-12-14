@@ -163,11 +163,26 @@ test("resumeArgv passes extra args and session id strictly as positional paramet
   assert.ok(script.includes("--resume"), "expected --resume in script");
   assert.ok(!script.includes("--fork-session"), "must not pass --fork-session");
   assert.ok(!script.includes("opus") && !script.includes(evilVal) && !script.includes(uuid), "args/id must not be interpolated into shell script");
-  assert.deepEqual(positional, ["--model", "opus", "--name", evilVal, uuid]);
+  assert.deepEqual(positional, [uuid, "--model", "opus", "--name", evilVal]);
 
   assert.throws(() => resumeArgv("missing", uuid, [], { strict: true }), /not configured/);
   assert.throws(() => resumeArgv("work", "--evil", [], { allowNonUuid: true }), /Invalid session id/);
   assert.ok(resumeArgv("work", "sess-non-uuid", ["--model", "sonnet"], { allowNonUuid: true }).includes("sess-non-uuid"));
+
+  // More than 9 positional parameters brace ${10}+ so POSIX sh does not expand $10 as ${1}0.
+  const many = ["--model", "opus", "--add-dir", "a", "--add-dir", "b", "--allowedTools", "Read", "--name", "ten-plus"];
+  const bigArgv = resumeArgv("work", "11111111-2222-3333-4444-555555555555", many);
+  const bigScript = bigArgv[bigArgv.indexOf("-ilc") + 1];
+  assert.match(bigScript, /"\$\{10\}"/);
+  assert.match(bigScript, /"\$\{11\}"/);
+  assert.doesNotMatch(bigScript, /"\$10"/);
+
+  // parseEnvFromPs preserves spaces in macOS paths and rejects invalid env names.
+  assert.equal(
+    parseEnvFromPs("codex HOME=/Users/alice CODEX_HOME=/Users/alice/Library/Application Support/codex-work PATH=/usr/bin", "CODEX_HOME"),
+    "/Users/alice/Library/Application Support/codex-work",
+  );
+  assert.equal(parseEnvFromPs("CODEX_HOME=/home/test/.codex-work", "BAD-KEY"), null);
 });
 
 test("ReviveWatch saves agent.account (and null when absent) plus custom CODEX_HOME", async () => {
@@ -241,7 +256,7 @@ test("restartDroppedAgent preserves secondary Claude account, skips deleted acco
   assert.ok(script.includes("--resume"));
   assert.ok(!script.includes("--fork-session"));
   assert.ok(!script.includes("$(evil)"));
-  assert.deepEqual(positional, ["--model", "opus", "--name", "$(evil)", "11111111-2222-3333-4444-555555555555"]);
+  assert.deepEqual(positional, ["11111111-2222-3333-4444-555555555555", "--model", "opus", "--name", "$(evil)"]);
   assert.deepEqual(fake.stored[REBOOT_DROP], []);
 
   // 2. Deleted/missing account refuses to fall back to default account and leaves entry pending with warning.
