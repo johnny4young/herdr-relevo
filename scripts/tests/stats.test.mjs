@@ -22,8 +22,7 @@ test('relevo stats reads usage report and workflow state, supporting --json and 
     sessions: [],
   }));
   fs.writeFileSync(path.join(wfDir, 'state.json'), JSON.stringify({
-    goals: [{ id: 'g1', repo: '/work/dotfiles' }],
-    tasks: [{ id: 't1', goalId: 'g1', state: 'blocked', stoppedBy: 'limit', updatedAt: new Date().toISOString() }],
+    tasks: [{ id: 't1', goalId: 'g1', state: 'blocked', root: '/work/dotfiles', stoppedBy: 'limit', updatedAt: new Date().toISOString() }],
   }));
 
   const env = { HOME: root, RELEVO_USAGE_REPORT: reportFile };
@@ -31,6 +30,7 @@ test('relevo stats reads usage report and workflow state, supporting --json and 
   assert.equal(main(['stats', '--root', root, '--days', '7'], { env, log: (s) => textOut.push(s) }), 0);
   assert.match(textOut.join('\n'), /90% hit/);
   assert.match(textOut.join('\n'), /plan-limit\s+1/);
+  assert.match(textOut.join('\n'), /dotfiles\s+1 stuck/);
 
   const jsonOut = [];
   assert.equal(main(['stats', '--root', root, '--days', '7', '--json'], { env, log: (s) => jsonOut.push(s) }), 0);

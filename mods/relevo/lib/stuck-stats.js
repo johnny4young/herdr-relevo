@@ -1,4 +1,5 @@
 // Classifies stuck run tasks and formats combined prompt-cache + stuck stats. Pure, so Node tests feed fixtures.
+import { WORKTREES } from "./run-folder.js";
 import { compact } from "./usage.js";
 
 export const STUCK_CAUSES = ["plan-limit", "reviewer-rejected", "timeout", "test-fail", "git-or-ci", "delivery-lost", "other"];
@@ -49,11 +50,11 @@ export function classifyStuck(task) {
   return "other";
 }
 
-const repoOf = (task, goalsById) => {
-  const goal = goalsById.get(task.goalId);
-  const raw = task.repo ?? task.worktree?.repo ?? goal?.repo ?? goal?.cwd ?? task.cwd ?? "";
-  if (!raw) return goal?.title ? String(goal.title).slice(0, 40) : "unknown";
-  return String(raw).replace(/\/+$/, "").split("/").pop() || "unknown";
+// A run and a review work in `~/.herdr/worktrees/<repo>/<name>`; anything else is the repository's own folder.
+const repoOf = (task) => {
+  const folder = String(task.worktree?.base ?? task.reviewSource ?? task.root ?? "").replace(/\/+$/, "");
+  const mark = `/${WORKTREES.join("/")}/`, at = folder.indexOf(mark);
+  return (at < 0 ? folder.split("/").pop() : folder.slice(at + mark.length).split("/")[0]) || "unknown";
 };
 
 const normFindingKey = (f) => {
@@ -66,7 +67,6 @@ const normFindingKey = (f) => {
 /** Aggregates stuck causes, reviewer rejections, per-repo rates and recurring findings over `days`. */
 export function summarizeStuck(state, { days = 30, now = new Date() } = {}) {
   const tasks = Array.isArray(state?.tasks) ? state.tasks : [];
-  const goalsById = new Map((Array.isArray(state?.goals) ? state.goals : []).map((g) => [g.id, g]));
   const cutoff = days != null ? now.getTime() - days * 86_400_000 : -Infinity;
 
   const causes = new Map();
@@ -80,7 +80,7 @@ export function summarizeStuck(state, { days = 30, now = new Date() } = {}) {
     const ts = taskTimestamp(task);
     if (ts != null && ts < cutoff) continue;
     totalTasks += 1;
-    const repo = repoOf(task, goalsById);
+    const repo = repoOf(task);
     const repoRow = repos.get(repo) ?? { repo, total: 0, stuck: 0, rejected: 0 };
     repoRow.total += 1;
 
