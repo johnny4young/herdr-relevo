@@ -29,7 +29,7 @@ import {
 } from "../lib/glance.js";
 import { readPrompt } from "../lib/prompt.js";
 
-const { GlanceExporter } = await import("../glance-export.js");
+const { GlanceExporter, glanceCodexApprovals } = await import("../glance-export.js");
 const { Inbox } = await import("../inbox.js");
 
 test("buildGlanceSnapshot: keeps <= 15 KiB cap (even after alert suppression), deduplicates asks, supports ISO runs & normalized quotas", () => {
@@ -366,6 +366,7 @@ test("buildGlanceSnapshot emits screen-ask for Codex approvals, deduplicates loc
 
   const doc = buildGlanceSnapshot({
     now,
+    codexApprovals: true,
     screenAsks: [shortAsk, longAsk],
     screenEvents: [
       { key: "screen-answer:ignored:t3.0123456789abcdef01234567", title: "Ignored stale remote answer", body: "Prompt changed on t3; nothing was sent", at: now },
@@ -418,6 +419,7 @@ test("GlanceExporter publishes Codex screen-asks from inbox.local without touchi
     sharedFn: () => null,
     unseenFn: () => true,
     enabledFn: () => true,
+    codexApprovalsFn: () => true,
     nowFn: () => now,
   });
 
@@ -463,7 +465,7 @@ test("Reviews screen-answer consumer: hash mismatch presses ZERO keys and report
     inbox.answering = new Map();
     inbox.nextAt = new Map();
     inbox.glanceScreenEvents = [];
-    inbox.glance = { publish: () => true };
+    inbox.glance = { publish: () => true, codexApprovals: () => true };
     inbox.publish = () => {};
     inbox.scanLocal = () => {};
     return inbox;
@@ -592,6 +594,7 @@ test("GlanceExporter prefers live inbox.prompts and refreshes snapshot heartbeat
     sharedFn: () => null,
     unseenFn: () => true,
     enabledFn: () => true,
+    codexApprovalsFn: () => true,
     nowFn: () => now,
   });
 
@@ -672,7 +675,7 @@ const screenInbox = (prompt, at) => {
   inbox.answering = new Map();
   inbox.nextAt = new Map();
   inbox.glanceScreenEvents = [];
-  inbox.glance = { publish: () => true };
+  inbox.glance = { publish: () => true, codexApprovals: () => true };
   inbox.publish = () => {};
   inbox.scanLocal = () => {};
   return inbox;
@@ -737,7 +740,7 @@ test("when nothing was pressed, the claim is released so the phone can answer ag
 test("a Codex command spread over several screen lines is shown read-only", () => {
   const prompt = Object.assign(readPrompt(codexScreen("echo done").replace("  $ echo done", "  $ echo done\n  rm -rf ~/proj")), { blockedAt: 1000 });
   assert.deepEqual(prompt.ask.body, ["echo done", "rm -rf ~/proj"]);
-  const doc = buildGlanceSnapshot({ now: Date.now(), screenAsks: [codexScreenAsk("t1", prompt)] });
+  const doc = buildGlanceSnapshot({ now: Date.now(), codexApprovals: true, screenAsks: [codexScreenAsk("t1", prompt)] });
   const item = doc.items.find((i) => i.type === "screen-ask");
   assert.ok(item);
   assert.equal(item.answer, undefined);
@@ -763,4 +766,53 @@ test("GlanceExporter names a limit cutoff or MCP wait instead of a file count", 
   assert.match(body, /stopped by limit/);
   assert.match(body, /waiting for a response from an MCP server/);
   assert.doesNotMatch(body, /0 files/);
+});
+
+test("with Codex approvals off (the default), Glance carries no Codex command, screen text or approval action", async () => {
+  assert.equal(glanceCodexApprovals(), false, "off unless config.js turns it on");
+  const now = 1_750_000_000_000;
+  const prompt = boundPrompt("cat ~/.ssh/SECRET_TOKEN_42");
+  const local = [{ kind: "blocked", agent: { address: "t1" }, repo: "app", prompt, at: now / 1000 }];
+  const entries = [{ id: "in-t1", turn: "me" }];
+  const written = [];
+  const exporter = new GlanceExporter({
+    execFn: async () => ({ code: 0 }), writeFileFn: async (_p, body) => { written.push(body); }, homeFn: () => "/home/test",
+    sharedFn: () => null, unseenFn: () => true, enabledFn: () => true, nowFn: () => now,
+  });
+  const screenEvents = [{ key: "screen-answer:ignored:t1.0123456789abcdef01234567", title: "Ignored", body: "t1 SECRET_TOKEN_42", at: now }];
+  assert.equal(exporter.publish({ local, prompts: new Map([["t1", { prompt }]]), workflowTasks: [], glanceScreenEvents: screenEvents }, entries), true);
+  await exporter.writeQueue;
+  const body = written.at(-1);
+  assert.doesNotMatch(body, /SECRET_TOKEN_42|\.ssh|screen-ask|screen-answer|codexApprovals/);
+  assert.equal(exporter.shouldPollScreenAnswers(now), false, "nothing to answer, so screen-ans is never read");
+
+  // Byte for byte what Glance wrote before Codex approvals existed: the local card with the question only.
+  const doc = JSON.parse(body);
+  const main = buildGlanceSnapshot({ now, windowVisible: false, entries: [{ id: "in-t1", turn: "me", title: "app", reason: prompt.question, at: now / 1000 }] });
+  assert.deepEqual(doc.items, main.items);
+  assert.deepEqual(doc.events, main.events);
+  assert.equal(doc.v, main.v);
+
+  // The pure builder fails closed too: screen asks and events handed to it are dropped unless it is told the flag is on.
+  const sa = codexScreenAsk("t1", prompt, { repo: "app", at: now / 1000 });
+  const off = buildGlanceSnapshot({ now, screenAsks: [sa], screenEvents });
+  assert.deepEqual(off, buildGlanceSnapshot({ now }));
+  const on = buildGlanceSnapshot({ now, codexApprovals: true, screenAsks: [sa] });
+  assert.equal(on.codexApprovals, true);
+  assert.equal(on.items[0].answer?.type, "screen-answer");
+});
+
+test("with Codex approvals off, Reviews never reads screen-ans or presses a key, even for a valid answer file", async () => {
+  resetFake();
+  const now = Date.now();
+  const prompt = boundPrompt("npm test");
+  const sa = codexScreenAsk("t1", prompt);
+  fake.agents = [{ address: "t1", status: "blocked", tab_name: "codex" }];
+  fake.exec = screenExec({ screen: codexScreen("npm test"), answer: answerLine(sa.id, sa.hash, "allow", now), statusMs: 1000 });
+  const inbox = screenInbox(prompt, now);
+  inbox.glance = { publish: () => true, codexApprovals: () => false };
+  inbox.consumeScreenAnswers(fakeCx());
+  await flush();
+  assert.deepEqual(calls(/^hc keys\b/), []);
+  assert.deepEqual(calls(/screen-ans/), []);
 });

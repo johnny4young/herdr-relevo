@@ -6,6 +6,7 @@ import { MACHINE_HEALTH } from "./lib/machine-health.js";
 import { REBOOT_DROP } from "./lib/revive.js";
 import { taskAt, taskReason, taskTurn } from "./lib/run-panel.js";
 import {
+  CODEX_APPROVALS_SETTING,
   FINALIZE_GLANCE_SNAPSHOT_SCRIPT,
   GLANCE_DIR,
   GLANCE_FILE,
@@ -21,6 +22,11 @@ const SCREEN_ASK_HEARTBEAT_MS = 30_000;
 
 export function glanceEnabled() {
   return config.GLANCE_ENABLED === true;
+}
+
+// Off by default: the waiting command can hold paths or tokens, and every Glance client would see it.
+export function glanceCodexApprovals() {
+  return config[CODEX_APPROVALS_SETTING] === true;
 }
 
 function enrichEntries(inbox, entries) {
@@ -51,6 +57,7 @@ export class GlanceExporter {
     sharedFn = shared,
     unseenFn = unseen,
     enabledFn = glanceEnabled,
+    codexApprovalsFn = glanceCodexApprovals,
     nowFn = Date.now,
   } = {}) {
     this.execFn = execFn;
@@ -59,6 +66,7 @@ export class GlanceExporter {
     this.sharedFn = sharedFn;
     this.unseenFn = unseenFn;
     this.enabledFn = enabledFn;
+    this.codexApprovalsFn = codexApprovalsFn;
     this.nowFn = nowFn;
     this.lastVisibleAt = null;
     this.lastSig = null;
@@ -67,8 +75,12 @@ export class GlanceExporter {
     this.writeQueue = Promise.resolve();
   }
 
+  codexApprovals() {
+    return this.enabledFn() && this.codexApprovalsFn() === true;
+  }
+
   shouldPollScreenAnswers(now = this.nowFn()) {
-    return this.enabledFn() && now < this.screenAskActiveUntil;
+    return this.codexApprovals() && now < this.screenAskActiveUntil;
   }
 
   publish(inbox, entries = []) {
@@ -85,9 +97,10 @@ export class GlanceExporter {
         .map(([, ask]) => ask)
       : [];
 
+    const codexApprovals = this.codexApprovals();
     const hookTerminals = new Set(asks.map((a) => a.terminal));
     const screenAsks = [];
-    for (const item of inbox?.local ?? []) {
+    for (const item of codexApprovals ? inbox?.local ?? [] : []) {
       if (item?.kind !== "blocked") continue;
       const addr = item.agent?.address;
       if (!addr || hookTerminals.has(addr)) continue;
@@ -97,10 +110,10 @@ export class GlanceExporter {
     }
     if (screenAsks.length > 0) this.screenAskActiveUntil = now + 60_000;
 
-    const screenEvents = Array.isArray(inbox?.glanceScreenEvents)
+    const screenEvents = codexApprovals && Array.isArray(inbox?.glanceScreenEvents)
       ? inbox.glanceScreenEvents.filter((ev) => ev && Number.isFinite(ev.at) && now - ev.at < GLANCE_SCREEN_EVENT_TTL_MS)
       : [];
-    if (Array.isArray(inbox?.glanceScreenEvents) && screenEvents.length !== inbox.glanceScreenEvents.length) {
+    if (codexApprovals && Array.isArray(inbox?.glanceScreenEvents) && screenEvents.length !== inbox.glanceScreenEvents.length) {
       inbox.glanceScreenEvents = screenEvents;
     }
 
@@ -120,6 +133,7 @@ export class GlanceExporter {
       windowVisible: visible,
       lastVisibleAt: this.lastVisibleAt,
       asks,
+      codexApprovals,
       screenAsks,
       screenEvents,
       entries: enrichEntries(inbox, entries),

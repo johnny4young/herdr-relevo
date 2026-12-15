@@ -10,6 +10,7 @@ import { URL, fileURLToPath } from "node:url";
 import { ASK_ANS_DIR, ASK_REQ_DIR } from "../../mods/relevo/lib/asks.js";
 import {
   CLAIM_SCREEN_ANSWER_SCRIPT,
+  CODEX_APPROVALS_SETTING,
   GLANCE_ASK_BODY_MAX,
   GLANCE_FILE,
   GLANCE_FORWARD_CONFIG_FILE,
@@ -570,7 +571,7 @@ test("POST /api/action handles screen-answer (0600 exclusive write, 409 duplicat
       assert.equal((await post({ type: "screen-answer", askId: activeAsk.id, choice: "allow" })).status, 410);
 
       // Publish live snapshot containing activeAsk, truncatedAsk (read-only), and symAsk.
-      const snap = buildGlanceSnapshot({ now, screenAsks: [activeAsk, truncatedAsk, symAsk] });
+      const snap = buildGlanceSnapshot({ now, codexApprovals: true, screenAsks: [activeAsk, truncatedAsk, symAsk] });
       fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(snap), { mode: 0o600 });
 
       // Valid active screen-ask -> 200 and writes 0600 JSON file in screen-ans/ without touching ask-hook/.
@@ -642,25 +643,73 @@ test("POST /api/action handles screen-answer (0600 exclusive write, 409 duplicat
 
       // Expired Glance snapshot (past GLANCE_SCREEN_ASK_TTL_MS) -> 410 Gone even while item is still listed.
       const staleAsk = codexScreenAsk("t4", codexPrompt("git diff"), { repo: "app", at: now / 1000 });
-      const freshSnap = buildGlanceSnapshot({ now, screenAsks: [staleAsk] });
+      const freshSnap = buildGlanceSnapshot({ now, codexApprovals: true, screenAsks: [staleAsk] });
       fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(freshSnap), { mode: 0o600 });
       now += GLANCE_SCREEN_ASK_TTL_MS + 1000;
       assert.equal((await post({ type: "screen-answer", askId: staleAsk.id, choice: "allow" })).status, 410);
 
       // Snapshot updated without activeAsk (cleared/expired) -> 410 Gone.
-      const cleared = buildGlanceSnapshot({ now: now + 5000, screenAsks: [] });
+      const cleared = buildGlanceSnapshot({ now: now + 5000, codexApprovals: true, screenAsks: [] });
       fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(cleared), { mode: 0o600 });
       assert.equal((await post({ type: "screen-answer", askId: symAsk.id, choice: "allow" })).status, 410);
 
       // Symlinked screen-ans directory -> 400 (not 500).
       const liveAsk = codexScreenAsk("t5", codexPrompt("npm run lint"), { repo: "app", at: now / 1000 });
-      const liveSnap = buildGlanceSnapshot({ now, screenAsks: [liveAsk] });
+      const liveSnap = buildGlanceSnapshot({ now, codexApprovals: true, screenAsks: [liveAsk] });
       fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(liveSnap), { mode: 0o600 });
       const decoyDir = path.join(homeDir, "decoy-screen-ans");
       fs.mkdirSync(decoyDir, { mode: 0o700 });
       fs.rmSync(ansDir, { recursive: true, force: true });
       fs.symlinkSync(decoyDir, ansDir);
       assert.equal((await post({ type: "screen-answer", askId: liveAsk.id, choice: "allow" })).status, 400);
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("with Codex approvals off, the feed and stream carry no Codex command and Allow/Deny is refused", async () => {
+  const homeDir = mkHome();
+  try {
+    const now = 1_750_000_000_000;
+    const srv = createGlanceServer({ homeDir, port: 0, clock: () => now, pollMs: 0, pingMs: 0 });
+    const { port } = await srv.listen();
+    const auth = { Authorization: `Bearer ${srv.token}` };
+    const post = (body) => req(port, "/api/action", { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const prompt = Object.assign(readPrompt([
+      "  Would you like to run the following command?",
+      "  $ cat ~/.ssh/SECRET_TOKEN_42",
+      "› 1. Yes, proceed (y)",
+      "  2. No, and tell Codex what to do differently (esc)",
+    ].join("\n")), { blockedAt: 1000 });
+    const ask = codexScreenAsk("t1", prompt, { repo: "app", at: now / 1000 });
+    assert.ok(ask);
+    const writeSnap = (doc) => fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(doc), { mode: 0o600 });
+    try {
+      writeSnap(buildGlanceSnapshot({ now, screenAsks: [ask], entries: [{ id: "in-t1", turn: "me", title: "app", reason: prompt.question }] }));
+      const got = await req(port, "/api/glance", { headers: auth });
+      assert.equal(got.status, 200);
+      assert.doesNotMatch(got.text, /SECRET_TOKEN_42|screen-ask|screen-answer/);
+      const sse = await openSse(port, srv.token);
+      try {
+        const [first] = await sse.waitFor((evs) => evs.length > 0);
+        assert.doesNotMatch(JSON.stringify(first), /SECRET_TOKEN_42|screen-ask|screen-answer/);
+      } finally {
+        sse.close();
+      }
+
+      const ansDir = path.join(homeDir, GLANCE_SCREEN_ANS_DIR);
+      const refused = await post({ type: "screen-answer", askId: ask.id, choice: "allow" });
+      assert.equal(refused.status, 403);
+      assert.match(refused.json?.error ?? "", new RegExp(`${CODEX_APPROVALS_SETTING} = true`));
+      // A snapshot that lists the ask but never said approvals are on is refused the same way.
+      const listed = buildGlanceSnapshot({ now, codexApprovals: true, screenAsks: [ask] });
+      delete listed.codexApprovals;
+      writeSnap(listed);
+      assert.equal((await post({ type: "screen-answer", askId: ask.id, choice: "deny" })).status, 403);
+      assert.equal(fs.existsSync(ansDir), false, "no answer file is ever written");
     } finally {
       await srv.close();
     }

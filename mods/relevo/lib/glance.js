@@ -8,6 +8,8 @@ export const GLANCE_FILE = `${GLANCE_DIR}/snapshot.json`;
 export const GLANCE_TOKEN_FILE = `${GLANCE_DIR}/token`;
 export const GLANCE_PID_FILE = `${GLANCE_DIR}/server.pid`;
 export const GLANCE_SCREEN_ANS_DIR = `${GLANCE_DIR}/screen-ans`;
+// The config.js flag that lets Glance show and answer Codex command approvals; off unless it is exactly true.
+export const CODEX_APPROVALS_SETTING = "GLANCE_CODEX_APPROVALS";
 export const GLANCE_FORWARD_CONFIG_FILE = `${GLANCE_DIR}/forward.json`;
 export const GLANCE_FORWARD_PID_FILE = `${GLANCE_DIR}/forward.pid`;
 export const GLANCE_FORWARD_STATE_FILE = `${GLANCE_DIR}/forward-state.json`;
@@ -382,6 +384,7 @@ export function buildGlanceSnapshot({
   windowVisible = false,
   lastVisibleAt = null,
   asks = [],
+  codexApprovals = false,
   screenAsks = [],
   screenEvents = [],
   entries = [],
@@ -432,7 +435,7 @@ export function buildGlanceSnapshot({
   }
 
   // 1b. Live Codex screen approvals (hash-bound, single-turn allow/deny only, never written to ask-hook/req/).
-  for (const raw of screenAsks ?? []) {
+  for (const raw of codexApprovals === true ? screenAsks ?? [] : []) {
     const sa = raw?.prompt ? codexScreenAsk(raw.terminal, raw.prompt, { repo: raw.repo, at: raw.at }) : raw;
     if (!sa || typeof sa.terminal !== "string" || typeof sa.hash !== "string") continue;
     const askId = screenAskId(sa.terminal, sa.hash);
@@ -555,7 +558,7 @@ export function buildGlanceSnapshot({
     });
   }
   const seenEventKeys = new Set(events.map((e) => e.key));
-  const sortedScreenEvents = [...(screenEvents ?? [])].sort((a, b) => (normalizeAt(b?.at) ?? 0) - (normalizeAt(a?.at) ?? 0));
+  const sortedScreenEvents = [...(codexApprovals === true ? screenEvents ?? [] : [])].sort((a, b) => (normalizeAt(b?.at) ?? 0) - (normalizeAt(a?.at) ?? 0));
   for (const ev of sortedScreenEvents) {
     const key = cleanText(ev?.key ?? "");
     if (!key || seenEventKeys.has(key)) continue;
@@ -584,6 +587,8 @@ export function buildGlanceSnapshot({
     windowVisible: Boolean(windowVisible),
     ...(Number.isFinite(lastVisibleAt) ? { lastVisibleAt: Math.round(lastVisibleAt) } : {}),
     suppressAlerts,
+    // Tells the server, and clients, that a screen-answer may be accepted at all.
+    ...(codexApprovals === true ? { codexApprovals: true } : {}),
     counts,
     order: KIND_ORDER,
     groups,

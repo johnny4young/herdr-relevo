@@ -399,7 +399,8 @@ export class PromptViews {
   }
 
   consumeScreenAnswers(cx) {
-    if (!this.glance) return;
+    // With Codex approvals off, an answer file someone planted is never read, so no key is pressed.
+    if (!this.glance?.codexApprovals?.()) return;
     const now = Date.now();
     if (this.consumingScreenAns && now - (this.consumingScreenAnsAt ?? 0) < SCREEN_CONSUME_STALE) return;
     this.consumingScreenAns = true;

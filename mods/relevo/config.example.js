@@ -64,6 +64,10 @@ export const REVIEW_OWNERS = ["@me"];
 //   "your-org/your-repo": { branchPattern: "feat/{slug}", setupCommand: "npm ci", acceptCommand: "npm test" },
 // };
 
+// Optional, with GLANCE_ENABLED = true: Glance shows the command Codex waits to approve and lets a client answer it (y / esc).
+// The command can contain paths, tokens or private data, and it goes to every client holding the Glance token.
+// export const GLANCE_CODEX_APPROVALS = true;
+
 // Optional: PR labels watched by automated agents (warn and ask to confirm before Fix with a run).
 // Setting this replaces the default ["claude-pr-steward-watching"]; include it to keep it, or set [] to disable.
 // export const FIX_AGENT_LABELS = ["claude-pr-steward-watching"];

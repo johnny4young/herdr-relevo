@@ -12,6 +12,7 @@ import { ASK_ANS_DIR, ASK_REQ_DIR, buildHookDecision, isAskFresh, parsePendingAs
 import { processIdentity, selfProcessIdentity } from "./process.mjs";
 import { updateSnoozedFile } from "./snooze-store.mjs";
 import {
+  CODEX_APPROVALS_SETTING,
   GLANCE_ACTION_MAX_BYTES,
   GLANCE_CALM_MS,
   GLANCE_DEFAULT_PORT,
@@ -568,6 +569,10 @@ export function createGlanceServer({
   const handleScreenAnswer = (action, res) => {
     reloadSnapshot();
     const current = feed.doc;
+    // Only Reviews reads config.js, so the snapshot it wrote is what says approvals are on.
+    if (current && current.codexApprovals !== true) {
+      return sendJson(res, 403, { error: `Codex approvals from Glance are off; set ${CODEX_APPROVALS_SETTING} = true in config.js to allow them` });
+    }
     const item = current?.items?.find(
       (i) => i?.type === "screen-ask" && i?.answer?.type === "screen-answer" && i?.answer?.askId === action.askId,
     );
