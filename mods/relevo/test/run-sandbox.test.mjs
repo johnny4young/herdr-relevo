@@ -322,8 +322,11 @@ test("a file another filter wrote, unchanged since the checkout's own index, is 
   fs.writeFileSync(path.join(f.root, 'b.md'), 'b\n');
   const repo = await checkoutRepo(f.root), tree = await snapshotTree(f.root, repo.env);
   assert.equal(f.out(f.root, 'rev-parse', `${tree}:a.txt`), f.out(f.root, 'rev-parse', 'HEAD:a.txt'), 'the filtered blob, not the file on disk');
+  const objects = () => execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 });
+  assert.doesNotMatch(objects(), /one more/, 'not even read into the objects');
   f.out(f.root, 'update-index', '--assume-unchanged', 'a.txt'); fs.writeFileSync(path.join(f.root, 'a.txt'), 'one less\n');
   await assert.rejects(snapshotTree(f.root, repo.env), /can't take a\.txt as the "x" filter would/, 'an edit the index hides still counts');
+  assert.doesNotMatch(objects(), /one less/);
 });
 
 test("a submodule's checkout is trusted through the git folder that names it", mac, async (t) => {
@@ -573,6 +576,8 @@ test("a second opinion takes a file under a folder-only attribute as git does, a
   assert.equal(fs.readFileSync(path.join(snap.path, 'secret/new.md'), 'utf8'), 'new\n');
   assert.equal(fs.readFileSync(path.join(snap.path, 'b.md'), 'utf8'), 'edited\n');
   assert.equal(f.out(snap.path, 'rev-parse', 'HEAD:a.txt'), f.out(f.root, 'rev-parse', 'HEAD:a.txt'));
+  // Not read at all: the file on disk is the plaintext the filter hides.
+  assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /one secret/);
 });
 
 test("with no filter off, a second opinion's tree is git's own add of the checkout", mac, async (t) => {
