@@ -413,31 +413,74 @@ const reposIn = (dir, names) => names.filter((name) => name.endsWith('/') && fs.
 // The repositories in a checkout that its snapshot leaves out, and so what accepting commits does too.
 export const leftOutRepos = (dir, tree, env) => withIndex(dir, tree, env, null, async (at) => reposIn(dir, await untracked(dir, at)));
 
-// `mask`: a second opinion's, only ever read. A file another filter makes never reaches the add, so its content never
-// reaches the objects: one that changed shows a note that it did instead.
+// `mask`: a second opinion's, only ever read, whose index is written from one list of the checkout's paths.
 export const snapshotTree = (dir, env, indexDir = null, { mask = false } = {}) => withIndex(dir, 'HEAD', env, indexDir, async (at) => {
-  const others = await untracked(dir, at), tracked = new Set(), off = mask ? await filtersOff(dir, at) : new Set();
-  let files = [];
-  if (off.size) {
-    for (const name of (await sandboxGit(dir, [...QUIET, 'ls-files', '-z'], { env: at })).stdout.split('\0').filter(Boolean)) tracked.add(name);
-    files = [...tracked, ...others.filter((name) => !name.endsWith('/'))];
+  if (mask) await maskedIndex(dir, at);
+  else {
+    const others = await untracked(dir, at), repos = [...new Set([...await linkedRepos(dir, at), ...reposIn(dir, others)])];
+    await pathspecs(at, ['.', ...repos.map((name) => `:(top,literal,exclude)${name}`)], (specs) => sandboxGit(dir, [...QUIET, 'add', '-A', ...specs], { env: at, writes: at.writes, lfs: true }));
+    await assertFiltered(dir, at);
   }
-  const hidden = await filteredOf(dir, at, files, off), repos = new Set([...await linkedRepos(dir, at), ...reposIn(dir, others)]);
-  // One exclude per filter, as each name would make the add slow; a filter whose name git can't match by is left out by name.
-  const byAttr = [...off].filter((name) => /^[A-Za-z0-9_-]+$/.test(name)), byName = hidden.filter(([, filter]) => !byAttr.includes(filter)).map(([name]) => name);
-  const skip = [...[...repos, ...byName].map((name) => `:(top,literal,exclude)${name}`), ...byAttr.map((name) => `:(top,exclude,attr:filter=${name})`)];
-  await pathspecs(at, ['.', ...skip], (specs) => sandboxGit(dir, [...QUIET, 'add', '-A', ...specs], { env: at, writes: at.writes, lfs: true }));
-  // An excluded folder leaves out what is in it: a folder that matches a filter, or a filtered file that is a folder now.
-  // Each file in one that is neither filtered nor in a repository of its own is added by name.
-  const folders = (name) => { const out = []; for (let i = name.lastIndexOf('/'); i > 0; i = name.lastIndexOf('/', i - 1)) out.push(name.slice(0, i)); return out; };
-  const filtered = new Set(hidden.map(([name]) => name)), parents = new Set(files.flatMap(folders));
-  const pruned = new Set([...(await filteredOf(dir, at, [...parents], off)).map(([name]) => name), ...byName.filter((name) => entry(path.join(dir, name))?.isDirectory())]);
-  const missed = files.filter((name) => !filtered.has(name) && !repos.has(name) && folders(name).some((folder) => pruned.has(folder)) && !folders(name).some((folder) => repos.has(folder)))
-    .map((name) => `:(top,literal)${name}`);
-  if (missed.length) await pathspecs(at, missed, (specs) => sandboxGit(dir, [...QUIET, 'add', '-A', ...specs], { env: at, writes: at.writes, lfs: true }));
-  if (mask) await maskFiltered(dir, at, hidden, tracked, off); else await assertFiltered(dir, at);
   return (await sandboxGit(dir, [...QUIET, 'write-tree'], { env: at, writes: at.writes })).stdout.trim();
 });
+// What `add -A` would take, path by path, with the attributes git reports for each deciding alone: a file another
+// filter makes never reaches the objects, and one that is new or changed is a note that it changed instead.
+async function maskedIndex(dir, at) {
+  const git = (args, options = {}) => sandboxGit(dir, [...QUIET, ...args], { env: at, ...options });
+  const write = { writes: at.writes, lfs: true }, names = (r) => r.stdout.split('\0').filter(Boolean);
+  const tracked = new Map(names(await git(['ls-files', '-z', '-s'])).map((line) => [line.slice(line.indexOf('\t') + 1), line.slice(0, line.indexOf(' '))]));
+  const others = names(await git(['ls-files', '-z', '--others', '--exclude-standard'])), repos = new Set(reposIn(dir, others));
+  const inRepo = (name) => { for (let i = name.lastIndexOf('/'); i > 0; i = name.lastIndexOf('/', i - 1)) if (repos.has(name.slice(0, i))) return true; return false; };
+  // A submodule, and what is in a repository of its own, stay as they are, as the add leaves them.
+  const paths = [...[...tracked].filter(([name, mode]) => mode !== '160000' && !inRepo(name)).map(([name]) => name), ...others.filter((name) => !name.endsWith('/'))];
+  const off = await filtersOff(dir, at), filters = new Map(await filteredOf(dir, at, paths, off));
+  const changed = new Set((await changedOf(dir, at, [...filters].filter(([name]) => tracked.has(name)))).map(([name]) => name));
+  const bool = async (key) => (await git(['config', '--type=bool', key]).then((r) => r.stdout.trim(), () => '')) !== 'false';
+  const [fileMode, symlinks] = [await bool('core.filemode'), await bool('core.symlinks')];
+  const zero = '0'.repeat((await git(['rev-parse', 'HEAD'])).stdout.trim().length), tmp = path.dirname(at.GIT_INDEX_FILE);
+  const gone = [], filed = [], raw = [], notes = new Map();
+  const noteOf = (filter) => {
+    if (!notes.has(filter)) {
+      const file = path.join(tmp, `note-${randomUUID()}`);
+      fs.writeFileSync(file, `This file changed. Relevo doesn't show it: the "${filter}" filter makes it, and Relevo runs no filter but Git LFS's.\n`);
+      notes.set(filter, file);
+    }
+    return notes.get(filter);
+  };
+  for (const name of paths) {
+    const stat = entry(path.join(dir, name)), was = tracked.get(name), filter = filters.get(name);
+    // Gone, a folder now (its files are listed on their own), or something git doesn't take.
+    if (!stat?.isFile() && !stat?.isSymbolicLink()) { if (was) gone.push(name); continue; }
+    if (filter) { if (!was || changed.has(name)) raw.push([name, '100644', noteOf(filter)]); continue; }
+    if (stat.isSymbolicLink() || (!symlinks && was === '120000')) {
+      const file = path.join(tmp, `link-${randomUUID()}`);
+      fs.writeFileSync(file, stat.isSymbolicLink() ? fs.readlinkSync(path.join(dir, name), { encoding: 'buffer' }) : fs.readFileSync(path.join(dir, name)));
+      raw.push([name, '120000', file]);
+      continue;
+    }
+    const mode = fileMode ? (stat.mode & 0o100 ? '100755' : '100644') : (['100644', '100755'].includes(was) ? was : '100644');
+    filed.push([name, mode]);
+  }
+  try {
+    // A name hash-object would read as quoted, or as two lines, goes in quotes itself.
+    const line = (name) => (/^"|[\n\\]/.test(name) ? `"${name.replace(/[\\"]/g, '\\$&').replace(/[\x00-\x1f\x7f]/g, (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, '0')}`)}"` : name);
+    const hash = async (list, args) => (list.length ? (await git(['hash-object', '-w', ...args, '--stdin-paths'], { ...write, input: `${list.join('\n')}\n` })).stdout.trim().split('\n') : []);
+    const [byAttributes, asIs] = [await hash(filed.map(([name]) => line(name)), []), await hash(raw.map(([, , file]) => file), ['--no-filters'])];
+    const info = [...gone.map((name) => `0 ${zero}\t${name}`), ...filed.map(([name, mode], i) => `${mode} ${byAttributes[i]}\t${name}`),
+      ...raw.map(([name, mode], i) => `${mode} ${asIs[i]}\t${name}`)];
+    if (info.length) await git(['update-index', '--add', '--replace', '-z', '--index-info'], { writes: at.writes, input: `${info.join('\0')}\0` });
+  } finally { for (const [, , file] of raw) fs.rmSync(file, { force: true }); notes.clear(); }
+  // Whatever the index has from a filter that is off, by what git says now, is a note too.
+  const noted = new Set(raw.filter(([, mode]) => mode === '100644').map(([name]) => name));
+  const now = names(await git(['diff-index', '--cached', '--name-only', '--diff-filter=d', '-z', 'HEAD'])).filter((name) => !noted.has(name));
+  const late = await filteredOf(dir, at, now, off);
+  if (!late.length) return;
+  const files = late.map(([, filter]) => noteOf(filter));
+  try {
+    const blobs = (await git(['hash-object', '-w', '--no-filters', '--stdin-paths'], { writes: at.writes, input: `${files.join('\n')}\n` })).stdout.trim().split('\n');
+    await git(['update-index', '--add', '--replace', '-z', '--index-info'], { writes: at.writes, input: `${late.map(([name], i) => `100644 ${blobs[i]}\t${name}`).join('\0')}\0` });
+  } finally { for (const file of files) fs.rmSync(file, { force: true }); }
+}
 // What is at `p`, or null when nothing is: also when a folder on the way is a file now.
 const entry = (p) => { try { return fs.lstatSync(p); } catch (e) { if (['ENOENT', 'ENOTDIR'].includes(e.code)) return null; throw e; } };
 // Pathspecs from a file of the index's own folder, so that any number of them fits.
@@ -460,10 +503,9 @@ async function filteredOf(dir, at, names, off = null) {
   off ??= await filtersOff(dir, at);
   const filtered = [];
   if (!off.size) return filtered;
-  for (const group of groups(names)) {
-    const out = (await sandboxGit(dir, [...QUIET, 'check-attr', '-z', 'filter', '--', ...group], { env: at, lfs: true })).stdout.split('\0');
-    for (let j = 0; j + 2 < out.length; j += 3) if (off.has(out[j + 2])) filtered.push([out[j], out[j + 2]]);
-  }
+  if (!names.length) return filtered;
+  const out = (await sandboxGit(dir, [...QUIET, 'check-attr', '-z', '--stdin', 'filter'], { env: at, lfs: true, input: `${names.join('\0')}\0` })).stdout.split('\0');
+  for (let j = 0; j + 2 < out.length; j += 3) if (off.has(out[j + 2])) filtered.push([out[j], out[j + 2]]);
   return filtered;
 }
 // Those of `filtered` that changed since the checkout's own index, which the filter wrote; hiding bits don't count.
@@ -503,33 +545,6 @@ async function assertFiltered(dir, at) {
     await pathspecs(at, filtered.map(([name]) => `:(top,literal)${name}`), (specs) => sandboxGit(dir, [...QUIET, 'reset', '-q', '--no-refresh', 'HEAD', ...specs], { env: at, writes: at.writes }));
   }
 }
-// The filtered files a second opinion left out: a new or changed one is a note, a deleted one is gone.
-// One written after they were listed went into the add and is a note too; its content stays in the objects, unreachable,
-// until gc prunes it: another object of the same content may be one the repository needs.
-async function maskFiltered(dir, at, hidden, tracked, off) {
-  const noted = new Set(), note = async (moved) => {
-    for (const [name, filter] of moved) {
-      noted.add(name);
-      const stat = entry(path.join(dir, name));
-      // A folder now: the add took what is in it.
-      if (stat?.isDirectory()) continue;
-      if (!stat) {
-        await sandboxGit(dir, [...QUIET, 'update-index', '--force-remove', '--', name], { env: at, writes: at.writes });
-        continue;
-      }
-      const file = path.join(path.dirname(at.GIT_INDEX_FILE), `note-${randomUUID()}`);
-      fs.writeFileSync(file, `This file changed. Relevo doesn't show it: the "${filter}" filter makes it, and Relevo runs no filter but Git LFS's.\n`);
-      try {
-        const blob = (await sandboxGit(dir, [...QUIET, 'hash-object', '-w', '--no-filters', file], { env: at, writes: at.writes })).stdout.trim();
-        await sandboxGit(dir, [...QUIET, 'update-index', '--add', '--cacheinfo', `100644,${blob},${name}`], { env: at, writes: at.writes });
-      } finally { fs.rmSync(file, { force: true }); }
-    }
-  };
-  await note([...hidden.filter(([name]) => !tracked.has(name)), ...await changedOf(dir, at, hidden.filter(([name]) => tracked.has(name)))]);
-  const added = (await sandboxGit(dir, [...QUIET, 'diff-index', '--cached', '--name-only', '-z', 'HEAD'], { env: at })).stdout.split('\0').filter((name) => name && !noted.has(name));
-  await note(await filteredOf(dir, at, added, off));
-}
-
 // An index of its own that starts at `from`, so the checkout's stays as it is. `at`: its env, and `at.writes` what
 // adding files may change, in the repository the trusted git folder names (`env`), or the checkout's own.
 async function withIndex(dir, from, env, indexDir, work) {
