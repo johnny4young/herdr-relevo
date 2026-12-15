@@ -240,6 +240,7 @@ test('a worktree of a repository whose git folder is kept apart is refused', asy
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-adopt-'))), main = path.join(base, 'app'), wt = path.join(base, 'ext');
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   execFileSync('git', ['init', '-q', '-b', 'main', '--separate-git-dir', path.join(base, 'app.git'), main]);
+  git(main, 'config', 'user.email', 't@example.invalid'); git(main, 'config', 'user.name', 'T');
   git(main, 'commit', '-q', '--allow-empty', '-m', 'init'); git(main, 'worktree', 'add', '-q', '-b', 'feat/x', wt);
   await assert.rejects(adoptWorktree({ path: wt }), /not a bare repository or a separate git folder/);
 });
