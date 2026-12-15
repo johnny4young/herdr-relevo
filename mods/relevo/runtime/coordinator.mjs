@@ -188,7 +188,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     return readState(home).tasks.find((t) => t.worktree?.path && !t.worktree.removed && same(t.worktree.path))?.worktree.base ?? null;
   };
   // Read through the git folder checkoutRepo trusts, or not at all.
-  const sourceFp = async (source) => fingerprintImpl(source, (await checkoutRepo(source, recordedBase(source))).env);
+  const sourceFp = async (source) => { const repo = await checkoutRepo(source, recordedBase(source)); return fingerprintImpl(source, repo.env, repo.common); };
   const log = (doc, task, type, detail, actor) => event(doc, task, type, detail, actor, clock());
   const hc = (args) => runCommand(['hc', ...args], { timeout: 45000, limit: 65536 });
   const getActor = async (actor, root) => {

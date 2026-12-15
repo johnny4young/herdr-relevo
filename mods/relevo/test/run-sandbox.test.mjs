@@ -201,8 +201,12 @@ test("a review source's fingerprint reads only a git folder it can't claim", { .
   f.out(f.base, 'init', '-q', other); f.out(other, 'lfs', 'install', '--local');
   fs.mkdirSync(src); fs.writeFileSync(path.join(src, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
   fs.writeFileSync(path.join(src, 'new.bin'), 'big\n'); fs.writeFileSync(path.join(src, '.git'), `gitdir: ${other}/.git\n`);
-  const source = (dir, base = null) => checkoutRepo(dir, base).then((repo) => fingerprint(dir, repo.env));
+  const source = (dir, base = null) => checkoutRepo(dir, base).then((repo) => fingerprint(dir, repo.env, repo.common));
   await assert.rejects(source(src), /not one its repository lists/);
+  // A `.git` folder of its own that borrows the other's objects and refs.
+  const borrow = path.join(f.base, 'borrow');
+  f.out(f.base, 'init', '-q', borrow); fs.writeFileSync(path.join(borrow, '.git/commondir'), `${other}/.git\n`);
+  await assert.rejects(source(borrow), /borrows another repository's/);
   assert.equal(fs.existsSync(path.join(other, '.git/lfs/objects')), false, 'nothing written where the planted .git points');
   // The person's checkout, a run Relevo recorded and a worktree of their own still read.
   const wt = await prepareWorktree({ root: f.root, title: 'Fp', home: f.home });

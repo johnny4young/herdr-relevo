@@ -62,7 +62,12 @@ export async function checkoutRepo(dir, base = null) {
   if (base) { const common = await commonOf(base); return { common, env: await trustedEnv({ base, common, path: dir }) }; }
   const dotGit = path.join(dir, '.git'), stat = fs.lstatSync(dotGit, { throwIfNoEntry: false });
   if (!stat) throw Error('Choose the repository root');
-  if (stat.isDirectory()) { const common = fs.realpathSync(dotGit); return { common, env: { GIT_DIR: common, GIT_WORK_TREE: dir } }; }
+  if (stat.isDirectory()) {
+    // A `commondir` there would make git use another repository's objects, refs and config.
+    if (fs.lstatSync(path.join(dotGit, 'commondir'), { throwIfNoEntry: false })) throw Error("This checkout's git folder borrows another repository's; inspect it before continuing");
+    const common = fs.realpathSync(dotGit);
+    return { common, env: { GIT_DIR: common, GIT_WORK_TREE: dir } };
+  }
   const common = await sandboxGit(dir, [...QUIET, 'rev-parse', '--path-format=absolute', '--git-common-dir']).then((r) => fs.realpathSync(r.stdout.trim()), () => null);
   const env = common && await trustedEnv({ common, path: dir }).catch(() => null);
   if (!env) throw Error("This checkout's git folder is not one its repository lists; inspect it before continuing");
