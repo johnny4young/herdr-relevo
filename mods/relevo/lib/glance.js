@@ -634,6 +634,7 @@ export function isSnapshotStale(doc, now = Date.now()) {
 }
 
 // The same snapshot without Claude or Codex asks, so a stale one never shows a waiting command.
+// asksHidden tells a client the asks may still be waiting, so it keeps their alerts instead of clearing them.
 export function withoutAsks(doc) {
   const items = Array.isArray(doc?.items) ? doc.items : [];
   const kept = items.filter((i) => !ASK_TYPES.has(i?.type));
@@ -642,7 +643,7 @@ export function withoutAsks(doc) {
   for (const i of items) if (ASK_TYPES.has(i?.type) && counts[i.kind] > 0) counts[i.kind]--;
   const groups = Array.isArray(doc.groups) ? doc.groups.map((g) => ({ ...g, count: counts[g.kind] ?? g.count })) : doc.groups;
   const events = doc.events ?? [];
-  return { ...doc, counts, groups, items: kept, v: snapshotHash(counts, kept, events, doc.usage), urgent: urgentHash(counts, kept, events) };
+  return { ...doc, asksHidden: true, counts, groups, items: kept, v: snapshotHash(counts, kept, events, doc.usage), urgent: urgentHash(counts, kept, events) };
 }
 
 // Marks alerts that arrived while the desktop window was visible with alert: false so companions list them without buzzing.

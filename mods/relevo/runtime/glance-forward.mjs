@@ -50,6 +50,7 @@ const KEY_SECRET_RE = /^[0-9a-f]{64}$/;
 // Used when no saved secret is given; a running forwarder keeps its own in forward-state.json.
 const PROCESS_KEY_SECRET = crypto.randomBytes(32).toString("hex");
 const SCREEN_KEY_RE = /^(screen-(?:ask|answer:[a-z]+):)(.+)$/;
+const HIDDEN_ASK_KEY = /^(ask|screen-ask):/;
 const MAX_SSE_BUFFER_BYTES = 256 * 1024;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_RECONNECT_BASE_MS = 500;
@@ -384,6 +385,10 @@ export function createAlertTracker({ handled = {}, keySecret = PROCESS_KEY_SECRE
         alert.payload = buildWebhookPayload(entry, alert.seenAt, { keySecret });
         nextActive.set(key, alert);
         if (!alert.handled && !same) triggered.push(alert.payload);
+      }
+      // A stale snapshot only hides its asks: keep them active so the same ask is not sent again once Reviews is back.
+      if (doc.asksHidden === true) {
+        for (const [key, alert] of active) if (!nextActive.has(key) && HIDDEN_ASK_KEY.test(key)) nextActive.set(key, alert);
       }
       active = nextActive;
       saved = new Map();

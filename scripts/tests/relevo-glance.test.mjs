@@ -817,6 +817,46 @@ test("a Codex ask's webhook key is keyed by a secret, so a relay cannot confirm 
   assert.notDeepEqual(sentKey("cat ~/.ssh/id_ed25519", "b".repeat(64)), [real]);
 });
 
+test("after a stale window (the Mac slept), an ask that comes back is not pushed to the webhook again", async () => {
+  const homeDir = mkHome();
+  try {
+    let now = 1_750_000_000_000;
+    const askAt = now / 1000;
+    const srv = createGlanceServer({ homeDir, port: 0, clock: () => now, pollMs: 0, pingMs: 0 });
+    const { port } = await srv.listen();
+    const prompt = Object.assign(readPrompt([
+      "  Would you like to run the following command?",
+      "  $ npm test",
+      "› 1. Yes, proceed (y)",
+      "  2. No, and tell Codex what to do differently (esc)",
+    ].join("\n")), { blockedAt: 1000 });
+    const publish = () => fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(buildGlanceSnapshot({
+      now,
+      codexApprovals: true,
+      asks: [{ id: "t2.1750000000.12345", terminal: "t2", provider: "claude", pid: 12345, tool: "Bash", input: { command: "ls" }, at: askAt, expiresAt: askAt + 590 }],
+      screenAsks: [codexScreenAsk("t1", prompt, { repo: "app", at: askAt })],
+    })), { mode: 0o600 });
+    const tracker = createAlertTracker();
+    const served = async () => (await req(port, "/api/glance", { headers: { Authorization: `Bearer ${srv.token}` } })).json;
+    const sent = async () => tracker.processSnapshot(await served(), now).length;
+    try {
+      publish();
+      const counts = [await sent()];
+      now += GLANCE_ASK_STALE_MS + 1000;
+      const stale = await served();
+      assert.equal(stale.items.length, 0, "the stale snapshot still hides its asks");
+      counts.push(tracker.processSnapshot(stale, now).length);
+      publish();
+      counts.push(await sent());
+      assert.deepEqual(counts, [2, 0, 0]);
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
 test("Glance forwarder validates webhook URLs, headers, and rate-cap bounds strictly", () => {
   assert.equal(validateWebhookUrl("https://hooks.example.com/relevo?v=1"), "https://hooks.example.com/relevo?v=1");
   assert.equal(validateWebhookUrl("http://127.0.0.1:8787/hook"), "http://127.0.0.1:8787/hook");
