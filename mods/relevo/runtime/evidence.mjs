@@ -14,14 +14,15 @@ const hash = (data) => createHash('sha256').update(data).digest('hex');
 const inside = (base, path) => { const rel = relative(base, path); return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith(sep)); };
 const regular = async (path) => { const s = await lstat(path); if (!s.isFile() || s.isSymbolicLink()) throw new Error(`Expected regular file: ${path}`); return s; };
 
-// env: a run worktree's own git folder (trustedEnv), so a `.git` file its agents rewrote isn't followed.
-export async function fingerprint(root, env) {
+// env: a run worktree's own git folder (trustedEnv), so a `.git` file its agents rewrote isn't followed. `common`:
+// the repository that folder belongs to, as checkoutRepo found it, rather than as git says.
+export async function fingerprint(root, env, common = null) {
   root = await realpath(root);
   const run = (options, ...args) => sandboxGit(root, [...QUIET, ...args], { encoding: 'buffer', timeout: 10000, env, ...options });
-  const [top, common] = (await run({}, 'rev-parse', '--show-toplevel', '--git-common-dir')).stdout.toString().trim().split('\n');
+  const [top, asked] = (await run({}, 'rev-parse', '--show-toplevel', '--git-common-dir')).stdout.toString().trim().split('\n');
   if (resolve(top) !== root) throw new Error('Root must be the git checkout root');
   // A file git must hash again reads as Git LFS stores it, which may keep its copy.
-  const lfs = join(await realpath(resolve(root, common)), 'lfs'), git = (...args) => run({ writes: [lfs], lfs: true }, ...args);
+  const lfs = join(common ?? await realpath(resolve(root, asked)), 'lfs'), git = (...args) => run({ writes: [lfs], lfs: true }, ...args);
   const { stdout: head } = await git('rev-parse', '--verify', 'HEAD');
   const digest = createHash('sha256').update(head);
   const { stdout: diff } = await git('diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--binary', 'HEAD', '--'); digest.update(diff);
