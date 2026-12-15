@@ -66,6 +66,8 @@ export const REVIEW_OWNERS = ["@me"];
 
 // Optional, with GLANCE_ENABLED = true: Glance shows the command Codex waits to approve and lets a client answer it (y / esc).
 // The command can contain paths, tokens or private data, and it goes to every client holding the Glance token.
+// WARNING: any local process that can reach the port can approve, including a Codex agent with sandbox network
+// access (it can read the token). Keep this off whenever Codex agents run with network on.
 // export const GLANCE_CODEX_APPROVALS = true;
 
 // Optional: PR labels watched by automated agents (warn and ask to confirm before Fix with a run).

@@ -29,6 +29,10 @@ export const GLANCE_ACTION_MAX_BYTES = 4096;
 export const GLANCE_SCREEN_ASK_TTL_MS = 2 * 60 * 1000;
 export const GLANCE_SCREEN_ANSWER_MAX_AGE_MS = GLANCE_SCREEN_ASK_TTL_MS;
 export const GLANCE_SCREEN_EVENT_TTL_MS = 5 * 60 * 1000;
+// Reviews rewrites the snapshot at least this often while an ask is listed.
+export const GLANCE_ASK_HEARTBEAT_MS = 30_000;
+// Past a few heartbeats Reviews has stopped publishing, so its asks are neither shown nor answered.
+export const GLANCE_ASK_STALE_MS = 3 * GLANCE_ASK_HEARTBEAT_MS;
 
 const KIND_ORDER = ["needs", "ready", "working", "done"];
 const KIND_LABEL = { needs: "Needs me", ready: "Ready", working: "In flight", done: "Done" };
@@ -620,6 +624,25 @@ export function buildGlanceSnapshot({
     doc = assemble(trimmed, trimmedEvents);
   }
   return doc;
+}
+
+const ASK_TYPES = new Set(["ask", "screen-ask"]);
+
+// A snapshot Reviews stopped rewriting, or one dated in the future, can't vouch for its asks.
+export function isSnapshotStale(doc, now = Date.now()) {
+  return !Number.isFinite(doc?.at) || now - doc.at > GLANCE_ASK_STALE_MS || doc.at > now + 60_000;
+}
+
+// The same snapshot without Claude or Codex asks, so a stale one never shows a waiting command.
+export function withoutAsks(doc) {
+  const items = Array.isArray(doc?.items) ? doc.items : [];
+  const kept = items.filter((i) => !ASK_TYPES.has(i?.type));
+  if (kept.length === items.length) return doc;
+  const counts = { ...doc.counts };
+  for (const i of items) if (ASK_TYPES.has(i?.type) && counts[i.kind] > 0) counts[i.kind]--;
+  const groups = Array.isArray(doc.groups) ? doc.groups.map((g) => ({ ...g, count: counts[g.kind] ?? g.count })) : doc.groups;
+  const events = doc.events ?? [];
+  return { ...doc, counts, groups, items: kept, v: snapshotHash(counts, kept, events, doc.usage), urgent: urgentHash(counts, kept, events) };
 }
 
 // Marks alerts that arrived while the desktop window was visible with alert: false so companions list them without buzzing.

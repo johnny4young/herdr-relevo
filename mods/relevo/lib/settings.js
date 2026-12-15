@@ -88,7 +88,7 @@ const NOTES = {
   MACHINE_LIMITS: "// Optional machine health limits for holding new runs: { startLoad, startMemory, startDisk } (null disables one).",
   REPO_RUNS: "// Per-repo Run hooks (trusted local config only): { \"owner/repo\": { branchPattern, setupCommand, acceptCommand } }.\n// setupCommand and acceptCommand only apply to \"owner/repo\" or exact absolute-path keys (never \"*\" or folder names).",
   GLANCE_ENABLED: "// true: export a compact <=15 KB snapshot to ~/.local/state/relevo/glance/snapshot.json for the opt-in Glance SSE daemon.",
-  [CODEX_APPROVALS_SETTING]: "// true: Glance shows the command Codex waits to approve and lets a client answer it. The command can hold paths, tokens or private data, and every client with the Glance token sees it.",
+  [CODEX_APPROVALS_SETTING]: "// true: Glance shows the command Codex waits to approve and lets a client answer it. The command can hold paths, tokens or private data, and every client with the Glance token sees it.\n// WARNING: any local process that can reach the port can approve, including a Codex agent with sandbox network access. Keep it off whenever Codex agents run with network on.",
   FIX_AGENT_LABELS: "// Optional PR labels watched by automated agents (warn before Fix with a run; replaces default [\"claude-pr-steward-watching\"], [] disables).",
 };
 

@@ -22,15 +22,16 @@ import {
   GLANCE_PID_FILE,
   GLANCE_PING_MS,
   GLANCE_SCREEN_ANS_DIR,
-  GLANCE_SCREEN_ASK_TTL_MS,
   GLANCE_TOKEN_FILE,
   GLANCE_WINDOW_SUPPRESS_MS,
   applyAlertSuppression,
   isLoopbackAddress,
+  isSnapshotStale,
   isWindowActive,
   parseScreenAskId,
   shouldPushEvent,
   validateGlanceAction,
+  withoutAsks,
 } from "../lib/glance.js";
 
 const MAX_SNAPSHOT_READ_BYTES = 65536;
@@ -40,6 +41,7 @@ const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const START_WAIT_MS = 10_000;
 // Linux works a process's start time out from the clock, so correcting the clock can move it.
 const START_DRIFT_MS = 2000;
+const STALE_SNAPSHOT_ERROR = "Glance snapshot is missing or stale: Reviews is not publishing";
 
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -304,6 +306,7 @@ export function createGlanceFeed({
   maxClients = GLANCE_MAX_CLIENTS,
 } = {}) {
   let rawLatest = null;
+  let present = true;
   let doc = null;
   let sent = null;
   let sentAt = 0;
@@ -344,7 +347,8 @@ export function createGlanceFeed({
 
   const materialize = (rawDoc, now) => {
     const live = desktopActive(rawDoc, now);
-    const base = { ...rawDoc, windowVisible: live.windowVisible, suppressAlerts: live.suppressAlerts };
+    const listed = present && !isSnapshotStale(rawDoc, now) ? rawDoc : withoutAsks(rawDoc);
+    const base = { ...listed, windowVisible: live.windowVisible, suppressAlerts: live.suppressAlerts };
     return applyAlertSuppression(base, seenOnDesktop);
   };
 
@@ -449,8 +453,18 @@ export function createGlanceFeed({
     }
   }
 
+  // The file is gone (Glance turned off, or Herdr cleaned up): keep the rest of the last document, never its asks.
+  function setPresent(next) {
+    if (present === next) return false;
+    present = next;
+    return rawLatest ? ingest(rawLatest) : false;
+  }
+
   return {
     get doc() { return currentDoc(); },
+    get answerable() { return present && Boolean(rawLatest) && !isSnapshotStale(rawLatest, clock()); },
+    setPresent,
+    refresh: () => (rawLatest ? ingest(rawLatest) : false),
     get size() { return clients.size; },
     ingest,
     attachStream,
@@ -494,7 +508,13 @@ export function createGlanceServer({
   let lastRaw = null;
   const reloadSnapshot = () => {
     const raw = readRegularFileNoFollow(snapshotPath, MAX_SNAPSHOT_READ_BYTES);
-    if (!raw || raw === lastRaw) return false;
+    if (!raw) {
+      lastRaw = null;
+      return feed.setPresent(false);
+    }
+    feed.setPresent(true);
+    // Unchanged, but it may have aged past the limit: the stream then drops its asks too.
+    if (raw === lastRaw) return feed.refresh();
     lastRaw = raw;
     try {
       const parsed = JSON.parse(raw);
@@ -527,6 +547,8 @@ export function createGlanceServer({
   let boundPort = port;
 
   const handleAnswer = (action, res) => {
+    reloadSnapshot();
+    if (!feed.answerable) return sendJson(res, 410, { error: STALE_SNAPSHOT_ERROR });
     const reqDir = path.join(baseHome, ASK_REQ_DIR);
     const ansDir = path.join(baseHome, ASK_ANS_DIR);
     const reqPath = path.join(reqDir, `${action.askId}.json`);
@@ -568,20 +590,18 @@ export function createGlanceServer({
 
   const handleScreenAnswer = (action, res) => {
     reloadSnapshot();
+    if (!feed.answerable) return sendJson(res, 410, { error: STALE_SNAPSHOT_ERROR });
     const current = feed.doc;
     // Only Reviews reads config.js, so the snapshot it wrote is what says approvals are on.
-    if (current && current.codexApprovals !== true) {
+    if (current?.codexApprovals !== true) {
       return sendJson(res, 403, { error: `Codex approvals from Glance are off; set ${CODEX_APPROVALS_SETTING} = true in config.js to allow them` });
     }
-    const item = current?.items?.find(
+    const item = current.items?.find(
       (i) => i?.type === "screen-ask" && i?.answer?.type === "screen-answer" && i?.answer?.askId === action.askId,
     );
     if (!item) return sendJson(res, 410, { error: "Pending screen ask not found or no longer active" });
 
     const now = clock();
-    if (!Number.isFinite(current?.at) || now - current.at > GLANCE_SCREEN_ASK_TTL_MS || current.at > now + 60_000) {
-      return sendJson(res, 410, { error: "Glance snapshot expired" });
-    }
 
     const parsedId = parseScreenAskId(action.askId);
     if (!parsedId || item.answer.terminal !== parsedId.terminal || item.answer.hash !== parsedId.hash) {

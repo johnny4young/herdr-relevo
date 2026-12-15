@@ -6,6 +6,8 @@ import { fake, resetFake, calls } from "./fake/herdr.mjs";
 import { fakeCx, flush } from "./fake/ui.mjs";
 import {
   GLANCE_ASK_BODY_MAX,
+  GLANCE_ASK_HEARTBEAT_MS,
+  GLANCE_ASK_STALE_MS,
   GLANCE_CALM_MS,
   GLANCE_MAX_BYTES,
   GLANCE_SCREEN_ANS_DIR,
@@ -815,4 +817,22 @@ test("with Codex approvals off, Reviews never reads screen-ans or presses a key,
   await flush();
   assert.deepEqual(calls(/^hc keys\b/), []);
   assert.deepEqual(calls(/screen-ans/), []);
+});
+
+test("behind other apps, a listed Claude ask keeps the snapshot fresh, so the server never takes it for stale", async () => {
+  let now = 1_750_000_000_000;
+  const written = [];
+  const exporter = new GlanceExporter({
+    execFn: async () => ({ code: 0 }), writeFileFn: async (_p, body) => { written.push(JSON.parse(body)); }, homeFn: () => "/home/test",
+    sharedFn: () => null, unseenFn: () => true, enabledFn: () => true, nowFn: () => now,
+  });
+  const ask = { id: "t1.1750000000.42", terminal: "t1", provider: "claude", pid: 42, tool: "Bash", input: { command: "npm test" }, at: now / 1000, expiresAt: now / 1000 + 590 };
+  const inbox = { local: [{ kind: "blocked", agent: { address: "t1" } }], hookAsks: new Map([["t1", ask]]), workflowTasks: [] };
+  assert.equal(exporter.publish(inbox, []), true);
+  await exporter.writeQueue;
+  now += GLANCE_ASK_HEARTBEAT_MS;
+  assert.equal(exporter.publish(inbox, []), true);
+  await exporter.writeQueue;
+  assert.equal(written.at(-1).at, now);
+  assert.ok(GLANCE_ASK_HEARTBEAT_MS * 2 <= GLANCE_ASK_STALE_MS, "a missed beat is not yet stale");
 });

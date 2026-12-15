@@ -12,6 +12,7 @@ import {
   CLAIM_SCREEN_ANSWER_SCRIPT,
   CODEX_APPROVALS_SETTING,
   GLANCE_ASK_BODY_MAX,
+  GLANCE_ASK_STALE_MS,
   GLANCE_FILE,
   GLANCE_FORWARD_CONFIG_FILE,
   GLANCE_FORWARD_PID_FILE,
@@ -330,6 +331,9 @@ test("POST /api/action handles WP1 answer (live PID, no double-answer, dead PID 
       assert.equal((await post({ type: "snooze", id: "in-s1:t1" }, { Origin: "https://evil.example" })).status, 403);
       assert.equal((await post("x".repeat(5000))).status, 413);
       assert.equal((await post({ type: "send", text: "ls" })).status, 400);
+
+      // Answers need a snapshot Reviews is still rewriting.
+      fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(buildGlanceSnapshot({ now })), { mode: 0o600 });
 
       // Prepare live req file that is already 120s old but still well before its 590s expiresAt.
       const reqDir = path.join(homeDir, ASK_REQ_DIR);
@@ -716,6 +720,101 @@ test("with Codex approvals off, the feed and stream carry no Codex command and A
   } finally {
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
+});
+
+test("a missing or stale snapshot serves no Claude or Codex ask and refuses both answers", async () => {
+  const homeDir = mkHome();
+  try {
+    let now = 1_750_000_000_000;
+    const srv = createGlanceServer({ homeDir, port: 0, clock: () => now, pollMs: 0, pingMs: 0, isPidAlive: () => true });
+    const { port } = await srv.listen();
+    const auth = { Authorization: `Bearer ${srv.token}` };
+    const post = (body) => req(port, "/api/action", { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const prompt = Object.assign(readPrompt([
+      "  Would you like to run the following command?",
+      "  $ echo CODEX_SECRET_7",
+      "› 1. Yes, proceed (y)",
+      "  2. No, and tell Codex what to do differently (esc)",
+    ].join("\n")), { blockedAt: 1000 });
+    const snapFile = path.join(homeDir, GLANCE_FILE);
+    const reqDir = path.join(homeDir, ASK_REQ_DIR);
+    fs.mkdirSync(reqDir, { recursive: true, mode: 0o700 });
+    const publish = () => {
+      const hook = { id: "t2.1750000000.12345", terminal: "t2", provider: "claude", pid: 12345, tool: "Bash", input: { command: "echo HOOK_SECRET_8" }, at: now / 1000, expiresAt: now / 1000 + 590 };
+      fs.writeFileSync(path.join(reqDir, `${hook.id}.json`), JSON.stringify(hook), { mode: 0o600 });
+      const ask = codexScreenAsk("t1", prompt, { repo: "app", at: now / 1000 });
+      fs.writeFileSync(snapFile, JSON.stringify(buildGlanceSnapshot({ now, codexApprovals: true, asks: [hook], screenAsks: [ask] })), { mode: 0o600 });
+      return { hook, ask };
+    };
+    const noAsks = async () => {
+      const got = await req(port, "/api/glance", { headers: auth });
+      assert.equal(got.status, 200);
+      assert.doesNotMatch(got.text, /CODEX_SECRET_7|HOOK_SECRET_8/);
+      assert.equal(got.json.items.some((i) => i.type === "ask" || i.type === "screen-ask"), false);
+      assert.equal(got.json.counts.needs, 0);
+      const sse = await openSse(port, srv.token);
+      try {
+        const [first] = await sse.waitFor((evs) => evs.length > 0);
+        assert.doesNotMatch(JSON.stringify(first), /CODEX_SECRET_7|HOOK_SECRET_8/);
+      } finally {
+        sse.close();
+      }
+    };
+    const refused = async ({ hook, ask }) => {
+      assert.equal((await post({ type: "screen-answer", askId: ask.id, choice: "allow" })).status, 410);
+      assert.equal((await post({ type: "answer", askId: hook.id, choice: "allow" })).status, 410);
+      assert.equal(fs.existsSync(path.join(homeDir, ASK_ANS_DIR, `${hook.id}.json`)), false);
+      assert.equal(fs.existsSync(path.join(homeDir, GLANCE_SCREEN_ANS_DIR, `${ask.id}.json`)), false);
+    };
+    try {
+      // Fresh: both asks are listed.
+      let asks = publish();
+      let got = await req(port, "/api/glance", { headers: auth });
+      assert.match(got.text, /CODEX_SECRET_7/);
+      assert.match(got.text, /HOOK_SECRET_8/);
+
+      // Reviews stopped publishing: a few heartbeats later the asks go and answers are refused.
+      now += GLANCE_ASK_STALE_MS + 1000;
+      await noAsks();
+      await refused(asks);
+
+      // Glance turned off or the file removed: the last document keeps no ask either.
+      asks = publish();
+      got = await req(port, "/api/glance", { headers: auth });
+      assert.match(got.text, /CODEX_SECRET_7/);
+      fs.unlinkSync(snapFile);
+      await noAsks();
+      await refused(asks);
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("a Codex ask's webhook key is keyed by a secret, so a relay cannot confirm a guessed command", () => {
+  const at = 1_750_000_000_000;
+  const prompt = (cmd) => Object.assign(readPrompt([
+    "  Would you like to run the following command?",
+    `  $ ${cmd}`,
+    "› 1. Yes, proceed (y)",
+    "  2. No, and tell Codex what to do differently (esc)",
+  ].join("\n")), { blockedAt: 1000 });
+  const doc = (cmd) => buildGlanceSnapshot({ now: at, codexApprovals: true, screenAsks: [codexScreenAsk("t1", prompt(cmd))] });
+  const sentKey = (cmd, keySecret) => createAlertTracker({ keySecret }).processSnapshot(doc(cmd), at).map((p) => p.key);
+  const secret = "a".repeat(64);
+  const [real] = sentKey("cat ~/.ssh/id_ed25519", secret);
+  assert.match(real, /^screen-ask:[0-9a-f]{24}$/);
+  // What a relay could work out from a guess, with or without the terminal, never matches what it receives.
+  for (const guess of ["cat ~/.ssh/id_ed25519", "cat ~/.ssh/id_rsa"]) {
+    const sa = codexScreenAsk("t1", prompt(guess));
+    assert.notEqual(real, `screen-ask:${sa.id}`);
+    assert.notEqual(real, `screen-ask:${sa.hash}`);
+    assert.ok(!real.includes(sa.hash));
+  }
+  assert.deepEqual(sentKey("cat ~/.ssh/id_ed25519", secret), [real], "stable for one install, so alerts dedupe");
+  assert.notDeepEqual(sentKey("cat ~/.ssh/id_ed25519", "b".repeat(64)), [real]);
 });
 
 test("Glance forwarder validates webhook URLs, headers, and rate-cap bounds strictly", () => {

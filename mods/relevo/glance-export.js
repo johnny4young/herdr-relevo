@@ -8,6 +8,7 @@ import { taskAt, taskReason, taskTurn } from "./lib/run-panel.js";
 import {
   CODEX_APPROVALS_SETTING,
   FINALIZE_GLANCE_SNAPSHOT_SCRIPT,
+  GLANCE_ASK_HEARTBEAT_MS,
   GLANCE_DIR,
   GLANCE_FILE,
   GLANCE_SCREEN_EVENT_TTL_MS,
@@ -18,7 +19,6 @@ import {
 import { unseen } from "./ui.js";
 
 const VISIBILITY_HEARTBEAT_MS = 10_000;
-const SCREEN_ASK_HEARTBEAT_MS = 30_000;
 
 export function glanceEnabled() {
   return config.GLANCE_ENABLED === true;
@@ -145,7 +145,7 @@ export class GlanceExporter {
 
     const sig = `${doc.v}|${doc.urgent}|${doc.windowVisible}|${doc.suppressAlerts}`;
     const due = (doc.windowVisible && now - this.lastWriteAt >= VISIBILITY_HEARTBEAT_MS)
-      || (screenAsks.length > 0 && now - this.lastWriteAt >= SCREEN_ASK_HEARTBEAT_MS);
+      || (asks.length + screenAsks.length > 0 && now - this.lastWriteAt >= GLANCE_ASK_HEARTBEAT_MS);
     if (sig === this.lastSig && !due) return false;
 
     const base = this.homeFn();
