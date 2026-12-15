@@ -1701,7 +1701,8 @@ test("Glance forwarder connects to this home's server however it was started, an
       await until(() => fs.existsSync(pidFile), "the record");
       forwarder.start();
       await before(errors, () => connected);
-      await until(() => connected, `${args.join(" ")}: ${errors.at(-1)}`);
+      // On a busy machine one `ps` can time out, and the server then asks again seconds later.
+      await until(() => connected, `${args.join(" ")}: ${errors.at(-1)}`, 30_000);
     } finally {
       await forwarder.close();
       child.kill("SIGTERM");
@@ -1720,6 +1721,26 @@ test("Glance forwarder connects to this home's server however it was started, an
     } });
   } finally {
     fs.rmSync(link);
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("a Glance server completes its record when `ps` fails only the first time", async () => {
+  const homeDir = mkHome(), bin = path.join(homeDir, "bin"), asked = path.join(homeDir, "asked"), port = await freePort();
+  const server = fileURLToPath(new URL("../../mods/relevo/runtime/glance-server.mjs", import.meta.url));
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "ps"), `#!/bin/sh\nif [ -e '${asked}' ]; then exec /bin/ps "$@"; fi\n: > '${asked}'\necho failed >&2\nexit 1\n`, { mode: 0o755 });
+  ensureGlanceToken(homeDir);
+  const child = spawn(process.execPath, [server, "serve", "--home", homeDir, "--port", String(port)], { stdio: "ignore", env: { PATH: bin, HOME: homeDir } });
+  const gone = new Promise((resolve) => child.on("exit", resolve));
+  const record = () => { try { return JSON.parse(fs.readFileSync(path.join(homeDir, GLANCE_PID_FILE), "utf8")); } catch { return null; } };
+  try {
+    await until(() => record()?.started, "the start time", 15_000);
+    assert.equal(record().pid, child.pid);
+    assert.match(record().started, / \d{4}$/);
+  } finally {
+    child.kill("SIGTERM");
+    await gone;
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });

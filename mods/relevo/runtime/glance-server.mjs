@@ -938,17 +938,20 @@ export async function runGlanceCli(argv, { log = console.log, env = process.env 
       const info = await instance.listen();
       const pidFile = path.join(opts.homeDir, GLANCE_PID_FILE);
       const record = { pid: process.pid, port: info.port, host: info.host, tailscale: opts.tailscale, startedAt: Date.now() };
-      const writeRecord = () => writeAtomicPrivate(pidFile, `${JSON.stringify({ ...record, started: selfProcessIdentity()?.started })}\n`, opts.homeDir);
-      writeRecord();
+      const writeRecord = (started) => writeAtomicPrivate(pidFile, `${JSON.stringify({ ...record, started })}\n`, opts.homeDir);
+      const started = selfProcessIdentity()?.started;
+      writeRecord(started);
       // `ps` can fail once: without its start time, the forwarder would refuse this server for as long as it runs.
+      // Retrying depends on what was written, not on asking `ps` again: it may work by then, with the record still undated.
       const retryStarted = (delay) => setTimeout(() => {
         try {
           if (readPidRecord(opts.homeDir)?.pid !== process.pid) return;
-          if (selfProcessIdentity()) { writeRecord(); return; }
+          const found = selfProcessIdentity()?.started;
+          if (found) { writeRecord(found); return; }
         } catch { /* try again */ }
-        retryStarted(Math.min(60_000, delay * 2));
+        retryStarted(Math.min(10_000, delay * 2));
       }, delay).unref();
-      if (!selfProcessIdentity()) retryStarted(1000);
+      if (!started) retryStarted(1000);
       const shutdown = () => {
         try {
           const rec = readPidRecord(opts.homeDir);
