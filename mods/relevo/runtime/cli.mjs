@@ -100,15 +100,17 @@ export async function waitForStop(home, { timeoutMs = 20000, fsImpl = fs, timers
   const dir = stateDir(home), lock = path.join(dir, 'engine.lock');
   if (!fsImpl.existsSync(lock)) return;
   await new Promise((resolve, reject) => {
-    let settled = false, watcher, timer;
+    let settled = false, watcher, timer, poll;
     const finish = (error) => {
       if (settled) return; settled = true;
-      timers.clearTimeout(timer); watcher.close(); error ? reject(error) : resolve();
+      timers.clearTimeout(timer); timers.clearInterval(poll); watcher.close(); error ? reject(error) : resolve();
     };
     const gone = () => { if (!fsImpl.existsSync(lock) || !engineRunning(home, check)) finish(); };
     watcher = fsImpl.watch(dir, gone);
     watcher.on?.('error', () => {});
     timer = timers.setTimeout(() => finish(Error(`Coordinator did not stop within ${Math.ceil(timeoutMs / 1000)} seconds`)), timeoutMs);
+    // The lock's removal can go unreported; without this a finished stop would read as a timeout.
+    poll = timers.setInterval(gone, 1000);
     gone();
   });
 }

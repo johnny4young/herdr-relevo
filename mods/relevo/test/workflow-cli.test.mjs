@@ -187,6 +187,15 @@ test('pausing does not wait on a lock no live coordinator holds', async () => fi
   assert.ok(Date.now() - started < 1000);
 }));
 
+test('pausing ends when the lock goes even if its file event is lost', { timeout: 10_000 }, async () => fixture(async (home) => {
+  const lock = join(home, 'relevo-workflow', 'engine.lock'); await mkdir(lock, { recursive: true });
+  await writeFile(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'live' }));
+  const fsImpl = Object.create(fs); fsImpl.watch = () => ({ close() {} });
+  const waiting = waitForStop(home, { timeoutMs: 4000, fsImpl, check: () => true });
+  await rm(lock, { recursive: true });
+  await waiting;
+}));
+
 test('a hang-up stops the coordinator and releases its lock', async () => fixture(async (home) => {
   await mkdir(join(home, 'relevo-workflow', 'reports'), { recursive: true });
   const processRef = new EventEmitter();
