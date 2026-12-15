@@ -10,7 +10,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { URL } from 'node:url';
 import { fingerprint } from '../runtime/evidence.mjs';
 import { checkoutRepo, commitReviewedTree, commitWorktree, openPullRequest, prepareReview, prepareSnapshotReview, prepareWorktree, pushToPullRequest,
-  refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, snapshotTree, trustedEnv } from '../runtime/worktree.mjs';
+  refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, snapshotTree, trustedEnv, changedFiltered } from '../runtime/worktree.mjs';
 import { restackBranch } from '../runtime/stack.mjs';
 import { changeOf } from '../runtime/coordinator.mjs';
 import { personsPrograms } from '../runtime/run-git.mjs';
@@ -98,7 +98,7 @@ test("another run's script, by its absolute path, starts nothing", mac, async (t
 test('a filter the sandbox leaves off is refused, not skipped, for a file that uses it', mac, async (t) => {
   const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'cat']]);
   const { refused } = await everyStep(f);
-  assert.match(refused.snapshot, /can't take a\.txt as the "x" filter would/);
+  assert.match(refused.snapshot, /can't take a\.txt, b\.txt as the "x" filter would/);
 });
 
 test("the worktree's ssh config, an ext:: remote and an alternate refs command start nothing", mac, async (t) => {
@@ -495,26 +495,6 @@ test('a restack that keeps every signature it had goes through with unsigned com
   assert.equal(res.ok, true, JSON.stringify(res));
 });
 
-test("a second opinion shows that a filtered file changed, never its content, and still goes through", mac, async (t) => {
-  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
-  fs.writeFileSync(path.join(f.root, 'a.txt'), 'one secret\n'); fs.writeFileSync(path.join(f.root, 'gone.txt'), 'old\n');
-  fs.writeFileSync(path.join(f.root, 'same.txt'), 'kept\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'filtered');
-  fs.writeFileSync(path.join(f.root, 'a.txt'), 'two secret\n'); fs.writeFileSync(path.join(f.root, 'new.txt'), 'new secret\n');
-  fs.rmSync(path.join(f.root, 'gone.txt')); fs.writeFileSync(path.join(f.root, 'plain.md'), 'shown\n');
-  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
-  for (const name of ['a.txt', 'new.txt']) {
-    const seen = fs.readFileSync(path.join(snap.path, name), 'utf8');
-    assert.match(seen, /This file changed\. Relevo doesn't show it: the "x" filter makes it/);
-    assert.doesNotMatch(seen, /secret/);
-  }
-  assert.equal(fs.existsSync(path.join(snap.path, 'gone.txt')), false);
-  assert.equal(fs.readFileSync(path.join(snap.path, 'same.txt'), 'utf8'), 'kept\n');
-  assert.equal(fs.readFileSync(path.join(snap.path, 'plain.md'), 'utf8'), 'shown\n');
-  // Not even as a loose object nobody points to.
-  const objects = execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 });
-  assert.doesNotMatch(objects, /two secret|new secret/);
-});
-
 test('removing a clean run with Git LFS files whose times changed goes through', { ...mac, ...lfs }, async (t) => {
   const f = setup(t);
   f.out(f.root, 'lfs', 'install', '--local'); fs.writeFileSync(path.join(f.root, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
@@ -549,154 +529,80 @@ test("a restack whose signatures can't be read is refused", mac, async (t) => {
   assert.deepEqual([res.ok, res.todo], [false, "could not read the commits' signatures; rebase it yourself"]);
 });
 
-test('a file that a filter takes once its attributes were read is still shown only as a note', mac, async (t) => {
-  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
-  fs.writeFileSync(path.join(f.root, 'a.md'), 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'md');
-  fs.writeFileSync(path.join(f.root, 'a.md'), 'md secret\n');
-  // The attributes change after git said a.md has no filter, before its index entry is written.
-  const lstat = fs.lstatSync, file = path.join(f.root, 'a.md');
-  fs.lstatSync = (at, ...rest) => { if (at === file) fs.writeFileSync(path.join(f.root, '.gitattributes'), '*.txt filter=x\n*.md filter=x\n'); return lstat(at, ...rest); };
-  t.after(() => { fs.lstatSync = lstat; });
-  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
-  fs.lstatSync = lstat;
-  const seen = fs.readFileSync(path.join(snap.path, 'a.md'), 'utf8');
-  assert.match(seen, /This file changed\. Relevo doesn't show it: the "x" filter makes it/);
-});
-
-// Folders a filter's attributes name, as git matches them: nothing outside the filter goes missing or stops the snapshot.
-test("a second opinion shows a new file in a folder a folder-only attribute names, as accepting would", mac, async (t) => {
-  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
-  fs.writeFileSync(path.join(f.root, '.gitattributes'), 'secret/ filter=x\nvault/ filter=x\n'); fs.mkdirSync(path.join(f.root, 'vault'));
-  fs.writeFileSync(path.join(f.root, 'vault/t.md'), 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'folder');
-  for (const name of ['secret/new.md', 'secret/deep/x.md', 'vault/new.md']) { fs.mkdirSync(path.dirname(path.join(f.root, name)), { recursive: true }); fs.writeFileSync(path.join(f.root, name), 'new\n'); }
-  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
-  for (const name of ['secret/new.md', 'secret/deep/x.md', 'vault/new.md']) assert.equal(fs.readFileSync(path.join(snap.path, name), 'utf8'), 'new\n', name);
-});
-
-test('a second opinion goes through a file deleted in a filtered folder and a filtered folder that is a file now', mac, async (t) => {
-  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o'], ['filter.x.y.clean', 'tr o 0']]);
-  fs.writeFileSync(path.join(f.root, '.gitattributes'), 'secrets filter=x\n*.y filter=x.y\n');
-  for (const name of ['secrets/a.md', 'secrets/b.md', 'e.y/s.md']) { fs.mkdirSync(path.dirname(path.join(f.root, name)), { recursive: true }); fs.writeFileSync(path.join(f.root, name), 'one\n'); }
-  f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'folders');
-  fs.rmSync(path.join(f.root, 'secrets/a.md')); fs.rmSync(path.join(f.root, 'e.y'), { recursive: true }); fs.writeFileSync(path.join(f.root, 'e.y'), 'e secret\n');
-  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
-  assert.equal(fs.existsSync(path.join(snap.path, 'secrets/a.md')), false);
-  assert.equal(fs.readFileSync(path.join(snap.path, 'secrets/b.md'), 'utf8'), 'one\n');
-  assert.match(fs.readFileSync(path.join(snap.path, 'e.y'), 'utf8'), /the "x\.y" filter makes it/);
-  assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /e secret/);
-});
-
-test('a file in a filtered folder that became a folder adds no filtered file or repository it holds', mac, async (t) => {
-  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
-  fs.writeFileSync(path.join(f.root, '.gitattributes'), 'secrets filter=x\n*.txt filter=x\n'); fs.mkdirSync(path.join(f.root, 'secrets'));
-  fs.writeFileSync(path.join(f.root, 'secrets/a.md'), 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'folder');
-  fs.rmSync(path.join(f.root, 'secrets/a.md')); fs.mkdirSync(path.join(f.root, 'secrets/a.md'));
-  fs.writeFileSync(path.join(f.root, 'secrets/a.md/k.txt'), 'deep secret\n'); fs.writeFileSync(path.join(f.root, 'secrets/a.md/plain.md'), 'plain\n');
-  const repo = path.join(f.root, 'secrets/a.md/repo'); f.out(f.base, 'init', '-q', repo);
-  f.out(repo, '-c', 'user.name=r', '-c', 'user.email=r@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'r');
-  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
-  assert.equal(fs.readFileSync(path.join(snap.path, 'secrets/a.md/plain.md'), 'utf8'), 'plain\n');
-  assert.match(fs.readFileSync(path.join(snap.path, 'secrets/a.md/k.txt'), 'utf8'), /This file changed/);
-  assert.doesNotMatch(f.out(snap.path, 'ls-tree', '-r', 'HEAD'), /^160000 |a\.md\/repo/m);
-  assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /deep secret/);
-});
-
-test('a name that differs from a filtered one by a carriage return is taken as itself', mac, async (t) => {
-  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
-  fs.writeFileSync(path.join(f.root, '.gitattributes'), 'k.txt filter=x\n'); fs.writeFileSync(path.join(f.root, 'k.txt'), 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'k');
-  fs.writeFileSync(path.join(f.root, 'k.txt'), 'k secret\n'); fs.writeFileSync(path.join(f.root, 'k.txt\r'), 'harmless\n');
-  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
-  assert.match(fs.readFileSync(path.join(snap.path, 'k.txt'), 'utf8'), /This file changed/);
-  assert.equal(fs.readFileSync(path.join(snap.path, 'k.txt\r'), 'utf8'), 'harmless\n');
-  assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /k secret/);
-});
-
-test('a folder that is a link now is taken as the link, never read through', mac, async (t) => {
-  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
-  fs.writeFileSync(path.join(f.root, '.gitattributes'), 'secrets/** filter=x\n');
-  for (const name of ['secrets/k.txt', 'docs/k.txt']) { fs.mkdirSync(path.dirname(path.join(f.root, name)), { recursive: true }); fs.writeFileSync(path.join(f.root, name), 'one\n'); }
-  f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'docs');
-  fs.writeFileSync(path.join(f.root, 'secrets/k.txt'), 'linked secret\n'); fs.rmSync(path.join(f.root, 'docs'), { recursive: true }); fs.symlinkSync('secrets', path.join(f.root, 'docs'));
-  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
-  assert.equal(fs.readlinkSync(path.join(snap.path, 'docs')), 'secrets');
-  assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /linked secret/);
-});
-
-for (const [what, attributes, autocrlf] of [['text=auto', '* text=auto\n', null], ['core.autocrlf=true', '', 'true'], ['core.autocrlf=input', '', 'input']]) {
-  test(`with ${what}, a second opinion keeps the line endings accepting keeps`, mac, async (t) => {
-    const f = setup(t);
-    fs.writeFileSync(path.join(f.root, 'c.md'), 'one\r\ntwo\r\n'); fs.writeFileSync(path.join(f.root, 'u.md'), 'plain\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'crlf');
-    fs.writeFileSync(path.join(f.root, '.gitattributes'), attributes); if (autocrlf) f.out(f.root, 'config', 'core.autocrlf', autocrlf);
-    f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'eol');
-    fs.writeFileSync(path.join(f.root, 'u.md'), 'edited\n'); fs.writeFileSync(path.join(f.root, 'n.md'), 'new\r\n');
+// Checkouts where a file whose filter Relevo turns off changed, each as git reads its attributes: a second opinion and
+// accepting refuse before anything is hashed, and name the file.
+const write = (f, name, body) => { fs.mkdirSync(path.dirname(path.join(f.root, name)), { recursive: true }); fs.writeFileSync(path.join(f.root, name), body); };
+for (const [what, setup2, named] of [
+  ['a changed and a new filtered file', (f) => { write(f, 'a.txt', 'SECRET a\n'); write(f, 'n.txt', 'SECRET n\n'); }, /a\.txt, n\.txt/],
+  ['a name that differs from a filtered one by a carriage return', (f) => { write(f, 'a.txt', 'SECRET a\n'); write(f, 'a.txt\r', 'harmless\n'); }, /a\.txt/],
+  ['a filtered folder reached through a link', (f) => {
+    write(f, '.gitattributes', 'secrets/** filter=x\n'); write(f, 'secrets/k', 'one\n'); write(f, 'docs/k', 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'docs');
+    write(f, 'secrets/k', 'SECRET k\n'); fs.rmSync(path.join(f.root, 'docs'), { recursive: true }); fs.symlinkSync('secrets', path.join(f.root, 'docs'));
+  }, /secrets\/k/],
+  ["a folder's attributes deleted, or a link now", (f) => {
+    write(f, '.gitattributes', 'secrets/** filter=x\n'); write(f, 'secrets/public/.gitattributes', '* !filter\n'); write(f, 'secrets/public/x', 'one\n'); write(f, 'secrets/other/.gitattributes', '* !filter\n'); write(f, 'secrets/other/y', 'one\n');
+    f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'public');
+    fs.rmSync(path.join(f.root, 'secrets/public/.gitattributes')); write(f, 'secrets/public/x', 'SECRET x\n');
+    fs.rmSync(path.join(f.root, 'secrets/other/.gitattributes')); fs.symlinkSync('nowhere', path.join(f.root, 'secrets/other/.gitattributes')); write(f, 'secrets/other/y', 'SECRET y\n');
+  }, /secrets\/public\/x/],
+  ['a filtered folder renamed in letter case', (f) => {
+    write(f, '.gitattributes', 'secrets/** filter=x\n'); write(f, 'secrets/k', 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'k');
+    fs.renameSync(path.join(f.root, 'secrets'), path.join(f.root, 'Secrets')); write(f, 'Secrets/k', 'SECRET k\n'); write(f, 'Secrets/new', 'SECRET new\n');
+  }, /Secrets\/new/],
+  ["files a subfolder's and the repository's own attributes filter", (f) => {
+    write(f, 'sub/.gitattributes', '*.dat filter=x\n'); write(f, '.git/info/attributes', '*.bin filter=x\n'); write(f, 'sub/b.dat', 'SECRET b\n'); write(f, 'c.bin', 'SECRET c\n');
+  }, /c\.bin|sub\/b\.dat/],
+]) {
+  test(`with ${what}, a second opinion and accepting refuse before anything is hashed`, mac, async (t) => {
+    const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
+    setup2(f);
+    await assert.rejects(prepareSnapshotReview({ root: f.root, home: f.home }), (e) => named.test(e.message) && /this second opinion can't run while those files have changes/.test(e.message));
     const repo = await checkoutRepo(f.root);
-    const plain = await snapshotTree(f.root, repo.env), masked = await snapshotTree(f.root, repo.env, null, { mask: true });
-    assert.equal(masked, plain, f.out(f.root, 'diff', '--stat', plain, masked));
+    await assert.rejects(snapshotTree(f.root, repo.env), (e) => named.test(e.message) && /as the "x" filter would; commit this run yourself/.test(e.message));
+    assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /SECRET/);
   });
 }
 
-test("with no filter off, a second opinion's tree is the one accepting would commit", mac, async (t) => {
-  const f = setup(t), w = (name, body) => { fs.mkdirSync(path.dirname(path.join(f.root, name)), { recursive: true }); fs.writeFileSync(path.join(f.root, name), body); };
+test("a second opinion takes a file under a folder-only attribute as git does, and what didn't change through a filter", mac, async (t) => {
+  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
+  // A pattern for folders gives the files in them no filter, in git as here.
+  write(f, '.gitattributes', '*.txt filter=x\nsecret/ filter=x\n'); write(f, 'a.txt', 'one secret\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'k');
+  const past = new Date(Date.now() - 5000); fs.utimesSync(path.join(f.root, 'a.txt'), past, past); f.out(f.root, 'update-index', '--refresh');
+  write(f, 'secret/new.md', 'new\n'); write(f, 'b.md', 'edited\n');
+  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
+  assert.equal(fs.readFileSync(path.join(snap.path, 'secret/new.md'), 'utf8'), 'new\n');
+  assert.equal(fs.readFileSync(path.join(snap.path, 'b.md'), 'utf8'), 'edited\n');
+  assert.equal(f.out(snap.path, 'rev-parse', 'HEAD:a.txt'), f.out(f.root, 'rev-parse', 'HEAD:a.txt'));
+});
+
+test("with no filter off, a second opinion's tree is git's own add of the checkout", mac, async (t) => {
+  const f = setup(t), w = (name, body) => write(f, name, body);
   const sub = path.join(f.base, 'sub'); f.out(f.base, 'init', '-q', sub); f.out(sub, '-c', 'user.name=s', '-c', 'user.email=s@example.invalid', 'commit', '-q', '--allow-empty', '-m', 's');
-  fs.writeFileSync(path.join(f.root, '.gitattributes'), '*.crlf text eol=crlf\n'); fs.writeFileSync(path.join(f.root, '.gitignore'), '*.log\nkept.log\n');
-  for (const name of ['gone.md', 'moved.md', 'run.sh', 'link-target.md', 'dir-to-file/x.md', 'file-to-dir', 'kept.log', 'a\nb.md', '"q.md', 'back\\slash.md']) w(name, `${name}\n`);
-  w('w.crlf', 'one\r\ntwo\r\n'); fs.symlinkSync('link-target.md', path.join(f.root, 'link'));
+  fs.writeFileSync(path.join(f.root, '.gitattributes'), '*.crlf text eol=crlf\n'); fs.writeFileSync(path.join(f.root, '.gitignore'), '*.log\n');
+  for (const name of ['gone.md', 'moved.md', 'run.sh', 'dir-to-file/x.md', 'file-to-dir', 'kept.log', 'a\nb.md', '"q.md', 'c\rd.md']) w(name, `${name}\n`);
+  w('w.crlf', 'one\r\ntwo\r\n'); fs.symlinkSync('moved.md', path.join(f.root, 'link'));
   f.out(f.root, 'add', '-f', '.'); f.out(f.root, 'submodule', 'add', '-q', sub, 'mod'); f.out(f.root, 'commit', '-qm', 'all');
   fs.rmSync(path.join(f.root, 'gone.md')); fs.renameSync(path.join(f.root, 'moved.md'), path.join(f.root, 'renamed.md'));
   fs.chmodSync(path.join(f.root, 'run.sh'), 0o755); fs.rmSync(path.join(f.root, 'link')); fs.symlinkSync('renamed.md', path.join(f.root, 'link'));
-  fs.symlinkSync('nowhere', path.join(f.root, 'dangling'));
-  fs.rmSync(path.join(f.root, 'dir-to-file'), { recursive: true }); w('dir-to-file', 'file now\n');
-  fs.rmSync(path.join(f.root, 'file-to-dir')); w('file-to-dir/inner.md', 'inner\n');
-  w('kept.log', 'tracked and ignored, edited\n'); w('new.log', 'ignored\n'); w('new\nline.md', 'odd\n'); w('n.crlf', 'a\r\nb\r\n');
-  const nested = path.join(f.root, 'nested'); f.out(f.base, 'init', '-q', nested); w('nested/f.md', 'f\n');
-  const repo = await checkoutRepo(f.root);
-  const plain = await snapshotTree(f.root, repo.env), masked = await snapshotTree(f.root, repo.env, null, { mask: true });
-  assert.equal(masked, plain, f.out(f.root, 'diff', '--stat', plain, masked));
-  assert.match(f.out(f.root, 'ls-tree', '-r', masked), /^160000 commit [0-9a-f]+\tmod$/m);
+  fs.rmSync(path.join(f.root, 'dir-to-file'), { recursive: true }); w('dir-to-file', 'file now\n'); fs.rmSync(path.join(f.root, 'file-to-dir')); w('file-to-dir/inner.md', 'inner\n');
+  w('kept.log', 'edited\n'); w('new.log', 'ignored\n'); w('n.crlf', 'a\r\nb\r\n'); f.out(f.base, 'init', '-q', path.join(f.root, 'nested')); w('nested/f.md', 'f\n');
+  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
+  const index = path.join(f.base, 'plain-index'), env = { ...process.env, GIT_INDEX_FILE: index };
+  const git = (...args) => execFileSync('git', args, { cwd: f.root, env, encoding: 'utf8' }).trim();
+  git('read-tree', 'HEAD'); git('add', '-A', '--', '.', ':(exclude)nested');
+  assert.equal(f.out(snap.path, 'rev-parse', 'HEAD^{tree}'), git('write-tree'));
 });
 
-test('a second opinion of a checkout with 20,000 filtered files goes through', mac, async (t) => {
-  const f = setup(t), big = path.join(f.root, 'big/a-folder-with-a-rather-long-name');
-  fs.mkdirSync(big, { recursive: true }); fs.writeFileSync(path.join(f.root, 'big/.gitattributes'), '*.dat filter=y\n');
-  for (let i = 0; i < 20000; i++) fs.writeFileSync(path.join(big, `file-number-${String(i).padStart(5, '0')}.dat`), `${i}\n`);
+test('the check before a snapshot reads 20,000 filtered files in about a second', mac, async (t) => {
+  const f = setup(t), big = path.join(f.root, 'big');
+  fs.mkdirSync(big); fs.writeFileSync(path.join(big, '.gitattributes'), '*.dat filter=y\n');
+  for (let i = 0; i < 20000; i++) fs.writeFileSync(path.join(big, `file-${String(i).padStart(5, '0')}.dat`), `${i}\n`);
   // Committed before the filter is named, so that adding them runs no program.
-  f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'many'); f.out(f.root, 'config', 'filter.y.clean', 'cat');
-  fs.writeFileSync(path.join(big, 'file-number-00007.dat'), 'seven secret\n');
-  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
-  assert.match(fs.readFileSync(path.join(snap.path, 'big/a-folder-with-a-rather-long-name/file-number-00007.dat'), 'utf8'), /This file changed/);
-  assert.equal(fs.readFileSync(path.join(snap.path, 'big/a-folder-with-a-rather-long-name/file-number-00008.dat'), 'utf8'), '8\n');
-});
-
-test('a filtered file that became a folder shows what the folder holds, but no filtered file or repository in it', mac, async (t) => {
-  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
-  fs.writeFileSync(path.join(f.root, 'x.txt'), 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'file');
-  fs.rmSync(path.join(f.root, 'x.txt')); fs.mkdirSync(path.join(f.root, 'x.txt')); fs.writeFileSync(path.join(f.root, 'x.txt/inner.md'), 'inner\n');
-  fs.writeFileSync(path.join(f.root, 'x.txt/deep.txt'), 'folder secret\n');
-  const repo = path.join(f.root, 'x.txt/repo'); f.out(f.base, 'init', '-q', repo); fs.writeFileSync(path.join(repo, 'r.md'), 'r\n');
-  f.out(repo, '-c', 'user.name=r', '-c', 'user.email=r@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'r');
-  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
-  assert.equal(fs.readFileSync(path.join(snap.path, 'x.txt/inner.md'), 'utf8'), 'inner\n');
-  assert.match(fs.readFileSync(path.join(snap.path, 'x.txt/deep.txt'), 'utf8'), /This file changed/);
-  assert.doesNotMatch(f.out(snap.path, 'ls-tree', '-r', 'HEAD'), /^160000 |x\.txt\/repo/m);
-  assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /folder secret/);
-});
-
-test('a second opinion takes a file whose folder is a file now as gone', mac, async (t) => {
-  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
-  fs.mkdirSync(path.join(f.root, 'd')); fs.writeFileSync(path.join(f.root, 'd/s.txt'), 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'folder');
-  fs.rmSync(path.join(f.root, 'd'), { recursive: true }); fs.writeFileSync(path.join(f.root, 'd'), 'now a file\n');
-  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
-  assert.equal(fs.readFileSync(path.join(snap.path, 'd'), 'utf8'), 'now a file\n');
-});
-
-test("a second opinion leaves out files filtered by a subfolder's attributes and by the repository's own", mac, async (t) => {
-  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
-  fs.mkdirSync(path.join(f.root, 'sub')); fs.writeFileSync(path.join(f.root, 'sub/.gitattributes'), '*.dat filter=x\n');
-  fs.writeFileSync(path.join(f.root, '.git/info/attributes'), '*.bin filter=x\n');
-  fs.writeFileSync(path.join(f.root, 'sub/b.dat'), 'one\n'); fs.writeFileSync(path.join(f.root, 'c.bin'), 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'attrs');
-  fs.writeFileSync(path.join(f.root, 'sub/b.dat'), 'dat secret\n'); fs.writeFileSync(path.join(f.root, 'c.bin'), 'bin secret\n');
-  fs.writeFileSync(path.join(f.root, 'sub/n.dat'), 'new dat secret\n'); fs.writeFileSync(path.join(f.root, 'n.bin'), 'new bin secret\n');
-  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
-  for (const name of ['sub/b.dat', 'c.bin', 'sub/n.dat', 'n.bin']) assert.match(fs.readFileSync(path.join(snap.path, name), 'utf8'), /This file changed/, name);
-  assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /secret/);
+  f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'many'); f.out(f.root, 'config', 'filter.y.clean', 'cat'); write(f, 'plain.md', 'edited\n');
+  const repo = await checkoutRepo(f.root), index = path.join(f.base, 'scan-index');
+  const at = { ...repo.env, GIT_INDEX_FILE: index }; Object.defineProperties(at, { common: { value: repo.common } });
+  const started = Date.now();
+  assert.deepEqual(await changedFiltered(f.root, at), []);
+  const took = Date.now() - started;
+  assert.ok(took < 1500, `took ${took} ms`);
 });
