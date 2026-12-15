@@ -5,8 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import net from 'node:net';
 import { fingerprint } from '../runtime/evidence.mjs';
-import { commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, prepareSnapshotReview, prepareWorktree, pushToPullRequest, refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotAttempt, snapshotTree, trustedEnv, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
+import { commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, originHeads, prepareSnapshotReview, prepareWorktree, pushToPullRequest, refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotAttempt, snapshotTree, trustedEnv, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
 
 function repo() {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-wt-'))), root = path.join(base, 'app'), home = path.join(base, 'home');
@@ -430,6 +431,44 @@ test('a run push checks what origin already has at the URL it pushes to', async 
   const next = await commitWorktree(wt, 'Note', 'Body');
   assert.equal(await pushToPullRequest(fix), next);
   assert.equal(out(pushed, 'rev-parse', 'fix'), next);
+});
+
+// A local server that answers each connection with `reply`, or never.
+async function listener(t, reply = null) {
+  const seen = [], sockets = new Set(), server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.once('data', (data) => { seen.push(String(data).split('\r\n')[0]); if (reply) socket.end(reply); });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { for (const socket of sockets) socket.destroy(); server.close(); });
+  return { port: server.address().port, seen };
+}
+
+test("a push URL's login never shows, even when origin doesn't answer", async (t) => {
+  const { base, root } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const { port } = await listener(t), url = `https://relevo:s3cretTOKEN@127.0.0.1:${port}/x.git`, common = path.join(root, '.git');
+  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', url]);
+  for (const pushurl of [null, `https://other:s3cretTOKEN@127.0.0.1:${port}/y.git`]) {
+    if (pushurl) execFileSync('git', ['-C', root, 'config', 'remote.origin.pushurl', pushurl]);
+    const error = await originHeads(common, 'refs/heads/main', { timeout: 2000 }).then(() => null, (e) => e);
+    assert.equal(error?.message, "origin didn't answer within 2 s", pushurl ?? 'one URL');
+    assert.doesNotMatch(`${error.message} ${error.stderr}`, /s3cret/);
+  }
+});
+
+test("the check of what origin has keeps origin's own settings, its proxy too", async (t) => {
+  const { base, root } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const proxy = await listener(t, 'HTTP/1.1 502 Bad Gateway\r\n\r\n'), common = path.join(root, '.git');
+  const kept = { NO_PROXY: process.env.NO_PROXY, no_proxy: process.env.no_proxy };
+  delete process.env.NO_PROXY; delete process.env.no_proxy;
+  t.after(() => { for (const [key, value] of Object.entries(kept)) if (value !== undefined) process.env[key] = value; });
+  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://127.0.0.1:9/x.git']);
+  execFileSync('git', ['-C', root, 'config', 'remote.origin.proxy', `http://127.0.0.1:${proxy.port}`]);
+  await originHeads(common, 'refs/heads/main', { timeout: 10000 }).catch(() => null);
+  assert.match(proxy.seen.at(-1) ?? '', /^CONNECT 127\.0\.0\.1:9 /, 'one URL');
+  execFileSync('git', ['-C', root, 'config', 'remote.origin.pushurl', 'https://127.0.0.1:7/y.git']);
+  await originHeads(common, 'refs/heads/main', { timeout: 10000 }).catch(() => null);
+  assert.match(proxy.seen.at(-1) ?? '', /^CONNECT 127\.0\.0\.1:7 /, 'a push URL of its own');
 });
 
 test('refreshSnapshotReview preserves original reviewBase when the writer commits between rounds', async (t) => {
