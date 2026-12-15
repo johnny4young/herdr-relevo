@@ -205,8 +205,10 @@ export async function restackBranch({
     }
     const newHead = (await execGit(wtDir, ["rev-parse", "HEAD"])).stdout.trim();
     if (!SHA.test(newHead)) return { ok: false, todo: "rebase did not produce a valid commit", from: fromBase, to: intoBase };
-    const signed = async (range) => ((await execGit(wtDir, ["log", "--format=raw", range])).stdout.match(/^gpgsig(-sha256)? /gm) ?? []).length;
-    if (await signed(`${fork}..${headCommit}`) > await signed(`${targetRef}..${newHead}`)) {
+    // A commit the rebase replays was signed: each one it made must be. Merges and commits already upstream aren't replayed.
+    const signed = async (...range) => ((await execGit(wtDir, ["log", "--format=raw", ...range])).stdout.match(/^gpgsig(-sha256)? /gm) ?? []).length;
+    const made = Number((await execGit(wtDir, ["rev-list", "--count", `${targetRef}..${newHead}`])).stdout.trim());
+    if (await signed("--no-merges", "--cherry-pick", "--right-only", `${targetRef}...${headCommit}`, `^${fork}`) && await signed(`${targetRef}..${newHead}`) < made) {
       return { ok: false, todo: "restacking would drop the commits' signatures; turn on commit.gpgSign or rebase it yourself", from: fromBase, to: intoBase };
     }
 

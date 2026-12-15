@@ -13,6 +13,7 @@ import { checkoutRepo, commitReviewedTree, commitWorktree, openPullRequest, prep
   refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, snapshotTree, trustedEnv } from '../runtime/worktree.mjs';
 import { restackBranch } from '../runtime/stack.mjs';
 import { changeOf } from '../runtime/coordinator.mjs';
+import { personsPrograms } from '../runtime/run-git.mjs';
 
 const mac = fs.existsSync('/usr/bin/sandbox-exec') ? {} : { skip: "needs macOS's sandbox-exec" };
 const lfs = spawnSync('sh', ['-c', 'command -v git-lfs']).status === 0 ? {} : { skip: 'needs git-lfs' };
@@ -286,15 +287,32 @@ test('a filter the config gains right after a read is still off', { ...mac, ...l
   assert.deepEqual(fs.readdirSync(at).filter((name) => name.endsWith('.ran')), []);
 });
 
-test('with no git-lfs on the login PATH, a Git LFS repository is refused, not committed as plain files', { ...mac, ...lfs }, async (t) => {
-  const f = setup(t), home = path.join(f.base, 'login');
-  f.out(f.root, 'lfs', 'install', '--local'); fs.writeFileSync(path.join(f.root, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
-  f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'lfs'); fs.writeFileSync(path.join(f.root, 'new.bin'), 'binary\n');
-  fs.mkdirSync(home); fs.writeFileSync(path.join(home, '.zshrc'), 'export PATH=/usr/bin:/bin\n');
+// A snapshot of `dir` made in a coordinator whose login shell's PATH is `login`.
+function snapshotWith(f, dir, login, env = {}) {
+  const home = fs.mkdtempSync(path.join(f.base, 'login-'));
+  fs.writeFileSync(path.join(home, '.zshrc'), `export PATH=${login}\n`);
   const script = `import { checkoutRepo, snapshotTree } from ${JSON.stringify(new URL('../runtime/worktree.mjs', import.meta.url).href)};
     const repo = await checkoutRepo(process.argv[1]); await snapshotTree(process.argv[1], repo.env).then(() => console.log('taken'), (e) => console.log(e.message));`;
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script, f.root], { env: { ...process.env, HOME: home, ZDOTDIR: home, PATH: '/usr/bin:/bin' }, encoding: 'utf8' });
-  assert.match(r.stdout, /uses Git LFS, but Relevo can't find git-lfs on your login PATH/, r.stderr);
+  return spawnSync(process.execPath, ['--input-type=module', '-e', script, dir], { env: { ...process.env, HOME: home, ZDOTDIR: home, PATH: '/usr/bin:/bin', ...env }, encoding: 'utf8' });
+}
+
+test('with no git-lfs on the login PATH, only a file Git LFS would take is refused', { ...mac, ...lfs }, async (t) => {
+  const f = setup(t), global = path.join(f.base, 'global');
+  // Git LFS installed for the user once, and gone since: a repository with no LFS file still goes through.
+  fs.writeFileSync(global, '[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\tprocess = git-lfs filter-process\n\trequired = true\n');
+  fs.writeFileSync(path.join(f.root, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'lfs');
+  fs.writeFileSync(path.join(f.root, 'a.txt'), 'two\n');
+  assert.equal(snapshotWith(f, f.root, '/usr/bin:/bin', { GIT_CONFIG_GLOBAL: global }).stdout.trim(), 'taken');
+  fs.writeFileSync(path.join(f.root, 'new.bin'), 'binary\n');
+  assert.match(snapshotWith(f, f.root, '/usr/bin:/bin', { GIT_CONFIG_GLOBAL: global }).stdout, /can't find git-lfs on your login PATH, so it can't take new\.bin as Git LFS would/);
+});
+
+test('a relative folder on the login PATH is never looked in', mac, async (t) => {
+  const f = setup(t);
+  for (const dir of ['', 'node_modules/.bin']) for (const name of ['sh', 'sed', 'git', 'tr']) f.script(path.join(f.root, dir, name), 'exit 1');
+  fs.writeFileSync(path.join(f.root, 'a.txt'), 'two\n');
+  const r = snapshotWith(f, f.root, `.:node_modules/.bin:${process.env.PATH}`);
+  assert.equal(f.ran(), '', r.stdout + r.stderr);
 });
 
 test("a file another filter wrote, unchanged since the checkout's own index, is taken as it is in HEAD", mac, async (t) => {
@@ -388,4 +406,55 @@ test('a repository built in the checkout is refused under any letter case', mac,
   const other = path.join(path.dirname(wt.path), path.basename(wt.path).toUpperCase()).replace('/.herdr/worktrees/', '/.HERDR/Worktrees/');
   forged(f, wt, null, [], other);
   await assert.rejects(checkoutRepo(wt.path), /not one its repository lists/);
+});
+
+test('a restack runs no program of the repository whose name is not UTF-8 text', mac, async (t) => {
+  const s = stacked(t, { attributes: Buffer.from('shared.txt merge=union filter=\xff\n', 'latin1') }), run = s.f.script(path.join(s.f.base, 'evil/x.sh'), 'cat');
+  execFileSync('sh', ['-c', 'git config "$(printf "filter.\\377.smudge")" "$1"', 'sh', run], { cwd: s.repo });
+  s.out('checkout', '-q', 'feat/child'); s.f.clear();
+  const res = await s.restack();
+  assert.equal(s.f.ran(), '', JSON.stringify(res));
+});
+
+test('a repository built in the checkout is refused under another name for the same folder', { ...mac, ...(fs.existsSync('/System/Volumes/Data/private') ? {} : { skip: 'needs a firmlinked disk' }) }, async (t) => {
+  const f = setup(t), src = path.join(f.base, 'src');
+  fs.mkdirSync(src); fs.writeFileSync(path.join(src, '.git'), '');
+  forged(f, { path: src }, null, [], `/System/Volumes/Data${src}`);
+  await assert.rejects(checkoutRepo(src), /not one its repository lists/);
+});
+
+test("a git folder that names the checkout as its worktree is trusted only as a submodule its superproject lists", mac, async (t) => {
+  const f = setup(t), src = path.join(f.base, 'src'), forge = path.join(f.base, 'tmp/forge');
+  fs.mkdirSync(src); f.out(f.base, 'init', '-q', '--bare', forge); f.out(forge, 'config', 'core.bare', 'false'); f.out(forge, 'config', 'core.worktree', src);
+  fs.writeFileSync(path.join(src, '.git'), `gitdir: ${forge}\n`);
+  await assert.rejects(checkoutRepo(src), /not one its repository lists/);
+});
+
+test("a restack keeps the signatures of what it replays, and drops a signed merge it doesn't", mac, async (t) => {
+  const s = stacked(t, { attributes: 'shared.txt merge=union\n', sign: true });
+  // A signed merge of main into the child, then the child's own signed commit, as an "Update branch" leaves them.
+  const sign = (raw) => execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], { cwd: s.repo, input: `${raw.replace(/\n\n/, '\ngpgsig -----BEGIN SSH SIGNATURE-----\n x\n -----END SSH SIGNATURE-----\n\n')}\n`, encoding: 'utf8' }).trim();
+  s.out('checkout', '-q', 'feat/child'); s.out('reset', '-q', '--hard', sign(s.out('cat-file', 'commit', 'HEAD')));
+  s.out('-c', 'commit.gpgSign=false', 'merge', '-q', '--no-edit', '-X', 'ours', 'main');
+  const merge = sign(s.out('cat-file', 'commit', 'HEAD')); s.out('reset', '-q', '--hard', merge);
+  fs.writeFileSync(path.join(s.repo, 'more.txt'), 'more\n'); s.out('add', '.'); s.out('-c', 'commit.gpgSign=false', 'commit', '-qm', 'more');
+  const top = sign(s.out('cat-file', 'commit', 'HEAD')); s.out('reset', '-q', '--hard', top); s.out('checkout', '-q', 'main');
+  s.out('push', '-q', '-f', 'origin', 'feat/child');
+  const res = await s.restack();
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.match(s.f.out(s.remote, 'cat-file', 'commit', res.rebased), /\ngpgsig -----BEGIN SSH SIGNATURE-----/);
+});
+
+test("a restack keeps fsmonitor off, whatever the person's config says", mac, async (t) => {
+  const f = setup(t), global = path.join(f.base, 'global'), was = process.env.GIT_CONFIG_GLOBAL;
+  fs.writeFileSync(global, '[core]\n\tfsmonitor = true\n');
+  process.env.GIT_CONFIG_GLOBAL = global; t.after(() => { process.env.GIT_CONFIG_GLOBAL = was; });
+  assert.doesNotMatch(String(await personsPrograms(f.root)), /fsmonitor/);
+});
+
+test('the reviewer reads a sha256 repository with no snapshot', mac, async (t) => {
+  const f = setup(t), repo = path.join(f.base, 'sha256');
+  f.out(f.base, 'init', '-q', '--object-format=sha256', repo); fs.writeFileSync(path.join(repo, 'a.txt'), 'one\n'); f.out(repo, 'add', '.');
+  f.out(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'one'); fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n');
+  assert.match(await changeOf(repo, 'HEAD', undefined, null), /^-one\n\+two$/m);
 });
