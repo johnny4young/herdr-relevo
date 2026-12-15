@@ -454,11 +454,12 @@ test('a short change never counts as whole when git hides a file or a repository
   assert.doesNotMatch(await seen(), /INCOMPLETE/);
 
   write('.gitattributes', 'code.js -diff\n'); write('code.js', 'evil()\n'); write('nul.js', 'evil()\0\n');
-  const text = await seen();
-  assert.match(text, /^INCOMPLETE: [^\n]*the content of 2 files is not shown\./);
-  assert.match(text, /\nAll changed files [^\n]*\nM README\.md\nM \(content not shown\) code\.js\nA \.gitattributes\nA long\.txt\nA \(content not shown\) nul\.js$/);
+  // The sandbox reads the diff with attributes off, so `-diff` hides nothing; plain git (CI's Linux) honours it.
+  const plain = !fs.existsSync('/usr/bin/sandbox-exec'), text = await seen();
+  assert.match(text, new RegExp(`^INCOMPLETE: [^\\n]*the content of ${plain ? 2 : 1} files is not shown\\.`));
+  assert.match(text, new RegExp(`\\nAll changed files [^\\n]*\\nM README\\.md\\nM ${plain ? '\\(content not shown\\) ' : ''}code\\.js\\nA \\.gitattributes\\nA long\\.txt\\nA \\(content not shown\\) nul\\.js$`));
   assert.equal(text.match(/\+long line/g).length, 1000, 'what fits is not cut');
-  assert.match(await seen(false), /^INCOMPLETE: [^\n]*the content of 1 files is not shown/);
+  assert.match(await seen(false), plain ? /^INCOMPLETE: [^\n]*the content of 1 files is not shown/ : /\+evil\(\)[^]*New files, not in the diff:\n\.gitattributes\nlong\.txt\nnul\.js$/);
 
   fs.rmSync(path.join(f.wt.path, 'nul.js')); out(f.wt.path, 'checkout', '-q', 'code.js'); fs.rmSync(path.join(f.wt.path, '.gitattributes'));
   fs.mkdirSync(path.join(f.wt.path, 'deep/inner'), { recursive: true }); out(path.join(f.wt.path, 'deep/inner'), 'init', '-q');

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { run } from './process.mjs';
 import { fingerprint, runChecks, attachArtifact, verifyArtifact, removeArtifact } from './evidence.mjs';
 import { readState, transaction, taskById, event, uid, stateDir, privateDir } from './store.mjs';
-import { QUIET, checkoutRepo, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, headOf, worktreeStatus, commitWorktree, commitReviewedTree, refreshIndex, snapshotTree, leftOutRepos, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
+import { QUIET, checkoutRepo, commonOf, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, headOf, worktreeStatus, commitWorktree, commitReviewedTree, refreshIndex, snapshotTree, leftOutRepos, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
 import { archivable, stageArchive, publishArchive, MAX_TASKS } from './archive.mjs';
 import { safeGuardDir } from './guard.mjs';
 import { holdReason, memoryGuardStep } from '../lib/machine-health.js';
@@ -14,6 +14,7 @@ import { githubRepo, withoutLogin } from '../lib/git.js';
 import { finishedAgents } from '../lib/run-panel.js';
 import { classifyStopCause } from '../lib/revive.js';
 import { restackBranch } from './stack.mjs';
+import { sandboxRead } from './run-git.mjs';
 import { proposePreference, updatePreference, deletePreference, preferencesFor, preferenceContext, proposeFromDecisions, decisionBatch, skillPrompt } from '../lib/workflow-preferences.js';
 import * as config from '../config.js';
 import { renderRole } from './roles.mjs';
@@ -52,7 +53,9 @@ const incomplete = (missing) => (missing.length ? `INCOMPLETE: this is not the w
 const unseen = (count) => count > 0 && `the content of ${count} files is not shown`;
 const leftOut = (repos) => (repos ? repos.length > 0 && `these repositories inside the checkout are in neither the change nor the commit: ${repos.slice(0, 10).map((name) => shown(name).slice(0, 100)).join(', ')}${repos.length > 10 ? ` and ${repos.length - 10} more` : ''}`
   : 'repositories inside the checkout could not be looked for');
-export async function changeOf(root, base, env, tree = null, runImpl = run) {
+// Read in the sandbox: with no snapshot, the diff is the agent's files, whose attributes stay off.
+const readGit = ([, ...args], options) => sandboxRead(undefined, args, options);
+export async function changeOf(root, base, env, tree = null, runImpl = readGit) {
   const git = (args, limit = MAX_DIFF * 2) => runImpl(['git', '-C', root, '--no-optional-locks', ...QUIET, ...args], { timeout: 30000, limit, env: { ...process.env, ...env, GIT_NO_LAZY_FETCH: '1' } });
   if (tree) {
     const read = (args, files = [], limit = undefined) => git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short', '--ignore-submodules=dirty', ...args, base, tree, '--', ...files.map((name) => `:(top,literal)${name}`)], limit);
@@ -185,14 +188,22 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   // checkout through its own `.git` folder or record.
   const fpEnv = async (task) => {
     if (task.worktree && !task.worktree.removed) return trustedEnv(task.worktree);
-    if (task.reviewSource) return trustedEnv({ common: (await checkoutRepo(task.reviewSource, recordedBase(task.reviewSource))).common, path: task.root });
-    return (await checkoutRepo(task.root)).env;
+    if (task.reviewSource) {
+      // A run's checkout may be gone by now: its repository is still the one recorded.
+      const base = recordedBase(task.reviewSource, true);
+      const common = base ? await commonOf(base) : (await checkoutRepo(fs.existsSync(task.reviewSource) ? task.reviewSource : task.root)).common;
+      return trustedEnv({ common, path: task.root });
+    }
+    // A pull request's review worktree, through the clone it was added to.
+    return (await checkoutRepo(task.root, recordedBase(task.root) ?? task.pr?.clone ?? null)).env;
   };
   const fp = async (task) => { const env = await fpEnv(task); return fingerprintImpl(task.root, env, env.common); };
   // The base repository Relevo recorded for a run's checkout, which the checkout's own `.git` can't change.
-  const recordedBase = (dir) => {
-    const same = (p) => { try { return fs.realpathSync(p) === fs.realpathSync(dir); } catch { return false; } };
-    return readState(home).tasks.find((t) => t.worktree?.path && !t.worktree.removed && same(t.worktree.path))?.worktree.base ?? null;
+  // `removed`: also a worktree that is gone, by the path recorded.
+  const recordedBase = (dir, removed = false) => {
+    const same = (p) => { try { return fs.realpathSync(p) === fs.realpathSync(dir); } catch { return false; } }, tasks = readState(home).tasks;
+    return (tasks.find((t) => t.worktree?.path && !t.worktree.removed && same(t.worktree.path))
+      ?? (removed ? tasks.findLast((t) => t.worktree?.removed && t.worktree.path === dir) : null))?.worktree.base ?? null;
   };
   // Read through the git folder checkoutRepo trusts, or not at all.
   const sourceFp = async (source) => { const repo = await checkoutRepo(source, recordedBase(source)); return fingerprintImpl(source, repo.env, repo.common); };
@@ -231,7 +242,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         return { archived: staged?.count ?? 0 }; });
       if (staged) publishArchive(dir, staged);
       for (const { taskId, base } of staged?.snapshots ?? []) await dropAttemptRefs(base, taskId).catch(() => {});
-      for (const tree of staged?.reviewTrees ?? []) await removeSnapshotReview(tree).catch(() => {});
+      for (const tree of staged?.reviewTrees ?? []) await removeSnapshotReview({ ...tree, repoBase: recordedBase(tree.base, true) }).catch(() => {});
       return saved;
     } catch (error) { if (staged) fs.rmSync(staged.pending, { force: true }); throw error; }
   }
@@ -272,7 +283,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       return { result: { ...(await prepareSnapshotReview({ root: payload.root, home, base: recordedBase(payload.root) })), ...(guardBin ? { guardBin } : {}) } };
     }
     if (action === 'remove-snapshot-review') {
-      return { result: { removed: await removeSnapshotReview({ base: payload.base, path: payload.path }) } };
+      return { result: { removed: await removeSnapshotReview({ base: payload.base, path: payload.path, repoBase: recordedBase(payload.base, true) }) } };
     }
     if (action === 'prepare-worktree') {
       const guardBin = safeGuardDir(home);

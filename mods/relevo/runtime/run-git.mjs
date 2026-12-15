@@ -2,78 +2,113 @@
 // worktree, its `.git` and the attributes in it are the agents'. Fetch and push need the network, so they run outside,
 // from the base repository, with no hook and only the transports Relevo's remotes use.
 import fs from 'node:fs';
+import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { HOOKS, SANDBOX, hooksOff, sandbox } from '../lib/trusted-git.js';
+import { loginEnv } from './process.mjs';
 
+// git and git-lfs as the person's terminal finds them: the app's own PATH may have Apple's old git and no Homebrew.
 // A missing object is fetched on demand only by a fetch or a push: a promisor remote would start its transport.
-const exec = (cmd, args, { cwd, env, timeout = 30000, encoding = 'utf8', lazy = false } = {}) => new Promise((resolve) => {
-  execFile(cmd, args, { cwd, env: { ...process.env, ...env, ...(lazy ? {} : { GIT_NO_LAZY_FETCH: '1' }) }, encoding, timeout, maxBuffer: 512 * 1024 * 1024 },
-    (e, stdout, stderr) => resolve({ code: e ? (typeof e.code === 'number' ? e.code : 1) : 0, stdout, stderr: String(stderr || (e && typeof e.code !== 'number' ? e.message : '')) }));
-});
+const exec = async (cmd, args, { cwd, env, timeout = 30000, encoding = 'utf8', lazy = false } = {}) => {
+  const login = (await loginEnv()).PATH;
+  return new Promise((resolve) => {
+    execFile(cmd, args, { cwd, env: { ...process.env, PATH: login, ...env, ...(lazy ? {} : { GIT_NO_LAZY_FETCH: '1' }) }, encoding, timeout, maxBuffer: 512 * 1024 * 1024 },
+      (e, stdout, stderr) => resolve({ code: e ? (typeof e.code === 'number' ? e.code : 1) : 0, stdout, stderr: String(stderr || (e && typeof e.code !== 'number' ? e.message : '')) }));
+  });
+};
 const inSandbox = sandbox(exec);
 // Only node --test on a machine with no sandbox at all (CI's Linux) runs git as it is; elsewhere runs refuse.
 const bare = process.env.RELEVO_TEST_NO_SANDBOX === '1' && Boolean(process.env.NODE_TEST_CONTEXT) && !fs.existsSync(SANDBOX);
 const failed = (r, args) => Object.assign(Error(String(r.stderr).trim() || `git ${args[0]} failed`), { code: r.code, stdout: r.stdout, stderr: String(r.stderr) });
+const commandOf = (args) => args.find((a, i) => !a.startsWith('-') && args[i - 1] !== '-c');
 
-// The worktree's attributes still convert line endings, but pick no program: every filter is off but Git LFS's, which
-// stores a file as a pointer. Git starts it with the shell, so git-lfs and the shell may run, with these commands only.
-const lfsProgram = (() => {
-  let found;
-  return () => (found ??= exec('sh', ['-c', 'command -v git-lfs']).then((r) => {
-    try { return r.code === 0 ? [fs.realpathSync(r.stdout.trim()), '/bin/sh', fs.realpathSync('/private/var/select/sh')] : null; } catch { return null; }
-  }));
-})();
-const LFS = [['filter.lfs.process', 'git-lfs filter-process'], ['filter.lfs.clean', 'git-lfs clean -- %f'], ['filter.lfs.smudge', 'git-lfs smudge -- %f'],
-  ['filter.lfs.required', 'true'], ['lfs.skipdownloaderrors', 'true']];
-const quote = ([k, v]) => `'${k.replaceAll("'", "'\\''")}'='${v.replaceAll("'", "'\\''")}'`;
-// Keys that name a program. With the shell allowed for Git LFS, each one but Relevo's filter.lfs.* is blanked.
+// git-lfs and the git it starts, by real path, looked up again once the one found is gone (an upgrade moves it).
+let lfsFound = null;
+async function lfsPrograms() {
+  if (lfsFound && lfsFound.every((p) => fs.existsSync(p))) return lfsFound;
+  const r = await exec('sh', ['-c', 'command -v git-lfs && command -v git']);
+  const [lfs, git] = r.code === 0 ? r.stdout.trim().split('\n') : [];
+  try { lfsFound = lfs && git ? [fs.realpathSync(lfs), fs.realpathSync(git), '/bin/sh', fs.realpathSync('/private/var/select/sh')] : null; } catch { lfsFound = null; }
+  return lfsFound;
+}
+
+// Keys that name a program. With the worktree's attributes on, git may start a filter through the shell: each of them
+// is blanked but Git LFS's, which gets Relevo's own commands.
 const COMMANDS = ['^(filter|lfs\\.(extension|customtransfer))\\.', '^lfs\\.standalonetransferagent$', '^core\\.(sshcommand|askpass|editor|pager|fsmonitor|alternaterefscommand)$',
   '^(sequence\\.editor|uploadpack\\.packobjectshook|gpg\\.program|credential\\.helper)$',
   '^(diff\\..*\\.(textconv|command)|merge\\..*\\.driver|gpg\\..*\\.program|credential\\..*\\.helper|remote\\..*\\.(uploadpack|receivepack|vcs))$'].join('|');
-// One accept asks a few times in a row: the answer is kept for 2 s.
-const asked = new Map();
-const programKeys = (cwd, env) => {
-  const key = JSON.stringify([cwd, env?.GIT_DIR, env?.GIT_CONFIG_PARAMETERS]), seen = asked.get(key);
-  if (seen && Date.now() - seen.at < 2000) return seen.keys;
-  if (asked.size > 100) asked.clear();
-  const keys = inSandbox(['git', 'config', '--name-only', '-z', '--get-regexp', COMMANDS], { cwd, env })
-    .then((r) => String(r.stdout ?? '').split('\0').filter(Boolean));
-  asked.set(key, { at: Date.now(), keys });
-  return keys;
-};
-// The filters, Git LFS's aside, that the config gives a command: the sandbox leaves them off.
-export const filtersOff = async (cwd, env) => new Set((await programKeys(cwd, env))
-  .map((k) => /^filter\.(.+)\.(clean|smudge|process)$/.exec(k)?.[1]).filter((name) => name && name !== 'lfs'));
-async function lfsMode(cwd, env) {
-  const programs = await lfsProgram(), keys = await programKeys(cwd, env);
-  const lfs = Boolean(programs) && keys.some((k) => k.startsWith('filter.lfs.'));
-  const off = [...new Set(keys.filter((k) => !lfs || !k.startsWith('filter.lfs.')))].map((k) => [k, '']);
-  const params = [...off, ...(lfs ? LFS : [])].map(quote).join(' ');
-  return { programs: lfs ? programs : [], env: params ? { GIT_CONFIG_PARAMETERS: [env?.GIT_CONFIG_PARAMETERS, params].filter(Boolean).join(' ') } : {} };
-}
+const HOOK_KEYS = HOOKS.at(-1);
+const LFS = "'filter.lfs.process'='git-lfs filter-process' 'filter.lfs.clean'='git-lfs clean -- %f' 'filter.lfs.smudge'='git-lfs smudge -- %f' 'filter.lfs.required'='true' 'lfs.skipdownloaderrors'='true'";
+// Read and blanked in the same run as the command, so a key added in between can't be missed.
+const QUIETED = `_re=$1 _lfs=$2 _attrs=$3; shift 3; _p= _uses=0
+_esc() { printf %s "$1" | sed "s/'/'\\\\\\\\''/g"; }
+_keys=$(git config --name-only --get-regexp "$_re")
+while IFS= read -r _k; do
+  case $_k in
+    "") ;;
+    hook.*) _n=\${_k#hook.}; _p="$_p 'hook.$(_esc "\${_n%.*}").enabled'='false'";;
+    filter.lfs.*) _uses=1; [ "$_lfs" = 1 ] || _p="$_p '$(_esc "$_k")'=''";;
+    *) _p="$_p '$(_esc "$_k")'=''";;
+  esac
+done <<EOF
+$_keys
+EOF
+if [ "$_attrs" = 1 ] && [ "$_uses" = 1 ]; then
+  [ "$_lfs" = 1 ] || { echo "This repository uses Git LFS, but Relevo can't find git-lfs on your login PATH, so it changed nothing" >&2; exit 97; }
+  _p="$_p ${LFS}"
+fi
+[ -z "$_p" ] || export GIT_CONFIG_PARAMETERS="\${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }\${_p# }"
+git "$@"`;
+// Commands that change nothing a hook watches.
+const UNHOOKED = new Set(['write-tree', 'commit-tree', 'bundle', 'clean', 'status', 'diff', 'diff-index', 'diff-files', 'ls-files', 'ls-tree', 'rev-parse', 'cat-file', 'check-attr', 'config', 'merge-base']);
 
 // `writes`: what it may change, by real paths. `lfs`: the worktree's attributes and Git LFS, to add or check out files.
 export async function sandboxGit(cwd, args, { env, writes = [], encoding, timeout, lfs = false } = {}) {
   if (bare) { const r = await exec('git', args, { cwd, env, encoding, timeout }); if (r.code !== 0) throw failed(r, args); return r; }
-  const mode = lfs ? await lfsMode(cwd, env) : null;
-  const options = { cwd, writes, encoding, timeout, env: { ...env, ...mode?.env }, ...(mode ? { attributes: true, programs: mode.programs } : {}) };
-  const r = await inSandbox(['git', ...args], options);
+  const hooked = writes.length > 0 && !UNHOOKED.has(commandOf(args));
+  const programs = lfs ? await lfsPrograms() : null;
+  // The git git-lfs starts is found on PATH: the one the sandbox allows comes first.
+  const runEnv = programs ? { ...env, PATH: `${path.dirname(programs[1])}:${(await loginEnv()).PATH}` } : env;
+  const options = { cwd, writes, encoding, timeout, env: runEnv, ownHooks: true, ...(lfs ? { attributes: true, programs: programs ?? [] } : {}) };
+  const r = lfs || hooked
+    ? await inSandbox(['sh', '-c', QUIETED, 'sh', lfs ? `${HOOK_KEYS}|${COMMANDS}` : HOOK_KEYS, programs ? '1' : '0', lfs ? '1' : '0', ...args], options)
+    : await inSandbox(['git', ...args], options);
   if (r.code !== 0) throw failed(r, args);
   return r;
 }
+// The filters, Git LFS's aside, that the config gives a command: the sandbox leaves them off.
+export const filtersOff = async (cwd, env) => new Set(String((await inSandbox(['git', 'config', '--name-only', '-z', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'], { cwd, env })).stdout ?? '')
+  .split('\0').map((k) => /^filter\.(.+)\.(clean|smudge|process)$/.exec(k)?.[1]).filter((name) => name && name !== 'lfs'));
 
 // Transports Relevo's remotes use. A setting for one protocol beats protocol.allow, so each other one is named: ext::
-// and fd:: can start a program.
+// and fd:: can start a program. Submodules aren't fetched or pushed: their config isn't the base repository's.
 const PROTOCOLS = [['allow', 'never'], ['https.allow', 'always'], ['ssh.allow', 'always'], ['file.allow', 'always'],
-  ['ext.allow', 'never'], ['fd.allow', 'never'], ['git.allow', 'never'], ['http.allow', 'never']].flatMap(([k, v]) => ['-c', `protocol.${k}=${v}`]);
-// Commands that change refs or talk to a remote, and so can start a hook.
-const HOOKED = new Set(['fetch', 'push', 'update-ref', 'branch', 'worktree', 'commit-tree']);
+  ['ext.allow', 'never'], ['fd.allow', 'never'], ['git.allow', 'never'], ['http.allow', 'never']].flatMap(([k, v]) => ['-c', `protocol.${k}=${v}`])
+  .concat(['-c', 'push.recurseSubmodules=no', '-c', 'fetch.recurseSubmodules=no']);
+// Commands that change refs, check out files or talk to a remote, and so can start a hook.
+const HOOKED = new Set(['fetch', 'push', 'update-ref', 'branch', 'worktree', 'commit-tree', 'reset', 'rebase', 'checkout', 'merge', 'commit', 'cherry-pick']);
 // Outside the sandbox: no hook, neither the hooks folder nor the config's, and no alternate refs command.
 export async function outsideGit(cwd, args, { env, timeout = 120000 } = {}) {
-  const command = args.find((a, i) => !a.startsWith('-') && args[i - 1] !== '-c');
+  const command = commandOf(args);
   const off = HOOKED.has(command) ? hooksOff((await exec('git', ['-C', cwd, ...HOOKS], { cwd, env })).stdout) : '';
   const r = await exec('git', ['-C', cwd, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.alternateRefsCommand=', ...PROTOCOLS, ...args],
     { cwd, timeout, lazy: command === 'fetch' || command === 'push', env: { ...env, ...(off ? { GIT_CONFIG_PARAMETERS: [env?.GIT_CONFIG_PARAMETERS, off].filter(Boolean).join(' ') } : {}) } });
   if (r.code !== 0) throw failed(r, args);
   return r;
+}
+// The repository's own settings that name a program, set back to the person's global or system ones: for git run
+// outside the sandbox in a checkout of the agents' files, where signing still needs gpg or ssh and their agent.
+export async function personsPrograms(cwd) {
+  const r = await inSandbox(['git', 'config', '--show-scope', '-z', '--get-regexp', COMMANDS], { cwd });
+  if (r.code > 1) throw failed(r, ['config']);
+  const entries = String(r.stdout).split('\0').filter(Boolean).reduce((all, field, i, list) => (i % 2 ? all : [...all, [field, ...list[i + 1].split(/\n(.*)/s)]]), []);
+  const kept = (key) => entries.filter(([scope, k]) => k === key && (scope === 'global' || scope === 'system')).map(([, , v]) => v ?? '');
+  const own = [...new Set(entries.filter(([scope]) => scope !== 'global' && scope !== 'system').map(([, k]) => k))];
+  return own.flatMap((k) => ['', ...kept(k)].flatMap((v) => ['-c', `${k}=${v}`]));
+}
+// A read for the reviewer's diff, sandboxed, cut at `limit` like the runtime's run().
+export async function sandboxRead(cwd, args, { env, timeout, limit = Infinity } = {}) {
+  const r = bare ? await exec('git', args, { cwd, env, timeout }) : await inSandbox(['git', ...args], { cwd, env, timeout });
+  const truncated = String(r.stdout).length > limit;
+  return { ...r, stdout: truncated ? String(r.stdout).slice(0, limit) : r.stdout, truncated, ...(truncated ? { code: 124 } : {}) };
 }

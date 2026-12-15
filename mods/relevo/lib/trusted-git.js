@@ -12,7 +12,7 @@ export const FORMAT = ["rev-parse", "--show-object-format"];
 export const HOOKS = ["config", "--name-only", "-z", "--get-regexp", "^hook\\..*\\.(command|event)$"];
 // Attributes can be turned off from git 2.40 on; an older one would read them.
 export const VERSION = `v=$(git version 2>/dev/null); set -- $v; v=\${3:-}; m=\${v%%.*}; n=\${v#*.}; n=\${n%%.*}
-[ "$m" -gt 2 ] 2>/dev/null || { [ "$m" -eq 2 ] && [ "$n" -ge 40 ]; } 2>/dev/null || { echo "Relevo needs git 2.40 or later, which can turn attributes off; this git is \${v:-missing}" >&2; exit 97; }`;
+[ "$m" -gt 2 ] 2>/dev/null || { [ "$m" -eq 2 ] && [ "$n" -ge 40 ]; } 2>/dev/null || { echo "Relevo needs git 2.40 or later, which can turn attributes off; this git is \${v:-missing}, at $(command -v git || echo "no path")" >&2; exit 97; }`;
 // git's binary and its programs' folder, by the real paths the sandbox matches.
 export const FIND = `[ -x ${SANDBOX} ] || { echo "Relevo runs git only in macOS's sandbox-exec, which this machine doesn't have" >&2; exit 97; }
 ${VERSION}
@@ -70,7 +70,8 @@ export function sandbox(exec) {
     if (r) { if (formats.size > 1000) formats.clear(); formats.set(key, format); }
     return format;
   };
-  const once = async ([cmd, ...args], { writes = [], attributes = false, programs = [], ...options }) => {
+  // `ownHooks`: the script turns the config's hooks off itself.
+  const once = async ([cmd, ...args], { writes = [], attributes = false, programs = [], ownHooks = false, ...options }) => {
     // A machine that can't be reached throws, as exec does; one that can't sandbox git says why.
     const p = await paths(options.on);
     if (p.why) return refused(p.why);
@@ -81,7 +82,7 @@ export function sandbox(exec) {
     const [script, rest] = cmd === "git" ? ['git "$@"', args] : [args[1], args.slice(3)];
     if (cmd === "git" && !writes.length) return exec(SANDBOX, ["-p", rules, p.git, ...(attrs ? [`--attr-source=${attrs}`] : []), ...QUIET, ...args], options);
     // A hook that can't start would stop the change.
-    const hooks = writes.length || /\bwritable\b/.test(script) ? hooksOff((await exec(SANDBOX, ["-p", rules, p.git, ...QUIET, ...HOOKS], on)).stdout) : "";
+    const hooks = !ownHooks && (writes.length || /\bwritable\b/.test(script)) ? hooksOff((await exec(SANDBOX, ["-p", rules, p.git, ...QUIET, ...HOOKS], on)).stdout) : "";
     return exec("sh", ["-c", PRELUDE + script, "sh", rules, p.git, attrs, hooks, String(writes.length), ...writes, ...rest], options);
   };
   return async (command, options = {}) => {

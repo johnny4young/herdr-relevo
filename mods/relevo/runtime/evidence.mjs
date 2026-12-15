@@ -24,10 +24,10 @@ export async function fingerprint(root, env, common = null) {
   // A file git must hash again reads as Git LFS stores it, which may keep its copy.
   // Without the repository trust was found in, Git LFS may keep nothing.
   const lfs = common ?? env?.common ? join(common ?? env.common, 'lfs') : null, git = (...args) => run({ writes: lfs ? [lfs] : [], lfs: true }, ...args);
-  const { stdout: head } = await git('rev-parse', '--verify', 'HEAD');
+  const { stdout: head } = await run({}, 'rev-parse', '--verify', 'HEAD');
   const digest = createHash('sha256').update(head);
   const { stdout: diff } = await git('diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--binary', 'HEAD', '--'); digest.update(diff);
-  const { stdout: names } = await git('ls-files', '--others', '--exclude-standard', '-z');
+  const { stdout: names } = await run({}, 'ls-files', '--others', '--exclude-standard', '-z');
   let total = 0;
   for (const name of names.toString().split('\0').filter(Boolean).sort()) {
     // A repository an agent made inside the checkout counts by its name; looking inside would run its config.

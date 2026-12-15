@@ -7,13 +7,14 @@ import { randomUUID } from 'node:crypto';
 import { WORKTREES } from '../lib/run-folder.js';
 import { formatRunBranch, isSafeRunBranch } from '../lib/repo-runs.js';
 import { filtersOff, outsideGit, sandboxGit } from './run-git.mjs';
+import { loginEnv } from './process.mjs';
 
 const execFile = promisify(nodeExecFile);
 // A run's agents can edit the hooks a relative core.hooksPath (husky) names, and a commit can carry its own: that folder is off.
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
 // A missing object is never fetched on demand: a promisor remote would start its transport.
 const NO_LAZY = { GIT_NO_LAZY_FETCH: '1' };
-const git = (cwd, args, env) => execFile('git', ['-C', cwd, ...NO_HOOKS, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ...env, ...NO_LAZY } });
+const git = async (cwd, args, env) => execFile('git', ['-C', cwd, ...NO_HOOKS, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, PATH: (await loginEnv()).PATH, ...env, ...NO_LAZY } });
 // A checkout an agent writes to must not make git start a program of its own.
 // Nested repositories keep their own config, and git starts itself inside them to look: submodules are left alone.
 export const QUIET = [...NO_HOOKS, '-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'diff.ignoreSubmodules=all',
@@ -24,7 +25,7 @@ export const QUIET = [...NO_HOOKS, '-c', 'core.fsmonitor=false', '-c', 'diff.ext
 // repository's git folder, unlisted so that it stays out of git's environment.
 export const withCommon = (env, common) => Object.defineProperty(env, 'common', { value: common });
 export async function trustedEnv(wt) {
-  const common = wt.common ?? fs.realpathSync(path.resolve(wt.base, (await git(wt.base, ['rev-parse', '--git-common-dir'])).stdout.trim()));
+  const common = wt.common ?? await commonOf(wt.base);
   const want = fs.realpathSync(wt.path), admin = path.join(common, 'worktrees');
   if (fs.realpathSync(path.dirname(common)) === want && path.basename(common) === '.git') return withCommon({ GIT_DIR: common, GIT_WORK_TREE: want }, common);
   for (const name of fs.existsSync(admin) ? fs.readdirSync(admin) : []) {
@@ -42,7 +43,16 @@ const wtGit = async (wt, args, extra) => outsideGit(wt.base, [...QUIET, ...args]
 
 // A path by its real path, which the sandbox matches; one not made yet by its folder's.
 const real = (p) => { try { return fs.realpathSync(p); } catch { return path.join(fs.realpathSync(path.dirname(p)), path.basename(p)); } };
-const commonOf = async (base) => fs.realpathSync(path.resolve(base, (await git(base, ['rev-parse', '--git-common-dir'])).stdout.trim()));
+// A base repository is the person's, whose git folder no agent moves: it is asked once, and again only once it's gone.
+const commons = new Map();
+export async function commonOf(base) {
+  const known = commons.get(base);
+  if (known && fs.existsSync(path.join(known, 'HEAD'))) return known;
+  const common = fs.realpathSync(path.resolve(base, (await git(base, ['rev-parse', '--git-common-dir'])).stdout.trim()));
+  if (commons.size > 100) commons.clear();
+  commons.set(base, common);
+  return common;
+}
 // What a change to a repository's objects and refs may write, with `more` (a worktree, a scratch index). The git
 // folder's own entries keep their names, so the sandbox refuses one that is a link.
 const grants = (common, ...more) => [...['objects', 'refs', 'logs', 'packed-refs', 'packed-refs.lock', 'reftable', 'lfs'].map((p) => path.join(common, p)),
@@ -59,21 +69,33 @@ const removeTree = async (base, wtPath, flags = [], repo = null) => {
   const common = repo?.common ?? await commonOf(base), admin = (await trustedEnv({ base, common, path: wtPath })).GIT_DIR;
   return sandboxGit(base, [...QUIET, 'worktree', 'remove', ...flags, wtPath], { env: repo?.env, writes: admin === common ? [real(wtPath)] : [real(wtPath), admin], timeout: 600000 });
 };
+// Folders an agent can write: the checkout itself and every run's worktree.
+const RUNS = `/${WORKTREES.join('/')}/`, agentWritten = (p, top) => p === top || p.startsWith(`${top}/`) || p.includes(RUNS);
+const UNLISTED = "This checkout's git folder is not one its repository lists; inspect it before continuing";
 // The repository a checkout's git belongs to, found where the checkout can't change it: the base repository Relevo
-// recorded for a run, else a `.git` folder in it, else a repository whose own record lists it.
+// recorded for a run, else a `.git` folder in it, else a repository outside the agents' folders that lists it in a
+// record or, for a submodule or a separate git folder, names it as core.worktree.
 export async function checkoutRepo(dir, base = null) {
   if (base) { const common = await commonOf(base); return { common, env: await trustedEnv({ base, common, path: dir }) }; }
-  const dotGit = path.join(dir, '.git'), stat = fs.lstatSync(dotGit, { throwIfNoEntry: false });
+  const top = fs.realpathSync(dir), dotGit = path.join(top, '.git'), stat = fs.lstatSync(dotGit, { throwIfNoEntry: false });
   if (!stat) throw Error('Choose the repository root');
   if (stat.isDirectory()) {
-    // A `commondir` there would make git use another repository's objects, refs and config.
+    // A `commondir` there would make git use another repository's objects, refs and config. A run's worktree has a
+    // `.git` file: a folder there is one an agent made.
     if (fs.lstatSync(path.join(dotGit, 'commondir'), { throwIfNoEntry: false })) throw Error("This checkout's git folder borrows another repository's; inspect it before continuing");
+    if (top.includes(RUNS)) throw Error(UNLISTED);
     const common = fs.realpathSync(dotGit);
-    return { common, env: withCommon({ GIT_DIR: common, GIT_WORK_TREE: dir }, common) };
+    return { common, env: withCommon({ GIT_DIR: common, GIT_WORK_TREE: top }, common) };
   }
-  const common = await sandboxGit(dir, [...QUIET, 'rev-parse', '--path-format=absolute', '--git-common-dir']).then((r) => fs.realpathSync(r.stdout.trim()), () => null);
-  const env = common && await trustedEnv({ common, path: dir }).catch(() => null);
-  if (!env) throw Error("This checkout's git folder is not one its repository lists; inspect it before continuing");
+  const [own, common] = await sandboxGit(top, [...QUIET, 'rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir'])
+    .then((r) => r.stdout.trim().split('\n').map((p) => fs.realpathSync(p)), () => []);
+  if (!common || agentWritten(common, top)) throw Error(UNLISTED);
+  let env = await trustedEnv({ common, path: top }).catch(() => null);
+  if (!env && own === common && !fs.existsSync(path.join(common, 'commondir'))) {
+    const named = await sandboxGit(top, [...QUIET, 'config', '--file', path.join(common, 'config'), 'core.worktree']).then((r) => r.stdout.trim(), () => '');
+    if (named && real(path.resolve(common, named)) === top) env = withCommon({ GIT_DIR: common, GIT_WORK_TREE: top }, common);
+  }
+  if (!env) throw Error(UNLISTED);
   return { common, env };
 }
 
@@ -95,10 +117,10 @@ export function worktreePath(root, slug, home = os.homedir()) {
 }
 
 // Ignored files the repo lists in .worktreeinclude (an .env, say) follow the run, like cwt does.
-async function copyIncluded(root, dest) {
+async function copyIncluded(root, dest, env) {
   const list = path.join(root, '.worktreeinclude');
   if (!fs.existsSync(list)) return 0;
-  const { stdout } = await git(root, ['ls-files', '-z', '--others', '--ignored', `--exclude-from=${list}`]);
+  const { stdout } = await sandboxGit(root, [...QUIET, 'ls-files', '-z', '--others', '--ignored', `--exclude-from=${list}`], { env });
   return copyListed(root, dest, stdout.split('\0').filter((name) => name && !name.endsWith('/')));
 }
 
@@ -276,7 +298,7 @@ export async function prepareSnapshotReview({ root, home, base = null }) {
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
   await addTree(top, ['--detach', dest, commit], dest, { lfs: true, repo });
   try {
-    await copyIncluded(top, dest);
+    await copyIncluded(top, dest, repo.env);
     return { path: fs.realpathSync(dest), head: commit, base: head, source: fs.realpathSync(top), dirty };
   } catch (err) {
     await removeTree(top, real(dest), ['--force'], repo).catch(() => null);
@@ -299,7 +321,7 @@ export async function refreshSnapshotReview({ source, path: wtPath, reviewBase =
   const writes = grants(repo.common, env.GIT_DIR, realWt);
   await sandboxGit(realWt, [...QUIET, 'checkout', '--detach', '--force', commit], { env, writes, lfs: true });
   await sandboxGit(realWt, [...QUIET, 'clean', '-fdx'], { env, writes });
-  await copyIncluded(realSource, realWt);
+  await copyIncluded(realSource, realWt, repo.env);
   return { path: realWt, head: commit, base, source: realSource, dirty };
 }
 
@@ -317,23 +339,21 @@ export async function copyDependencies({ source, path: wtPath }) {
 }
 
 // Removes a disposable detached snapshot worktree; never touches the base repository or a branch checkout.
-export async function removeSnapshotReview({ base, path: wtPath }) {
+// `base`: the checkout it was made from. `repoBase`: the repository Relevo recorded for it, when that was a run's, so a
+// run's worktree that is gone by now still names it.
+export async function removeSnapshotReview({ base, path: wtPath, repoBase = null }) {
   if (!base || !wtPath) return false;
-  const realBase = fs.existsSync(base) ? fs.realpathSync(base) : null;
-  if (!fs.existsSync(wtPath)) {
-    if (realBase) await outsideGit(realBase, ['worktree', 'prune']).catch(() => null);
-    return false;
-  }
+  const top = [repoBase, base].find((p) => p && fs.existsSync(p)), realTop = top ? fs.realpathSync(top) : null;
+  if (!fs.existsSync(wtPath)) { if (realTop) await outsideGit(realTop, ['worktree', 'prune']).catch(() => null); return false; }
   const realWt = fs.realpathSync(wtPath);
-  if (realWt === realBase) throw Error('Refusing to remove the base repository');
-  // The writer's checkout can be a worktree that is gone by now: the snapshot still knows its repository.
-  const from = realBase ?? await sandboxGit(realWt, [...QUIET, 'rev-parse', '--path-format=absolute', '--git-common-dir']).then((r) => r.stdout.trim(), () => null);
-  if (!from) return false;
-  const listed = (await git(from, ['worktree', 'list', '--porcelain'])).stdout.split('\n').includes(`worktree ${realWt}`);
-  if (!listed) return false;
-  const branch = (await sandboxGit(realWt, [...QUIET, 'branch', '--show-current'])).stdout.trim();
+  if (realWt === realTop || (fs.existsSync(base) && realWt === fs.realpathSync(base))) throw Error('Refusing to remove the base repository');
+  // A checkout that is gone leaves the snapshot's own record, checked like any other.
+  const repo = !top ? await checkoutRepo(realWt) : top === repoBase ? { common: await commonOf(realTop) } : await checkoutRepo(realTop);
+  const env = await trustedEnv({ common: repo.common, path: realWt }).catch(() => null);
+  if (!env || env.GIT_DIR === repo.common) return false;
+  const branch = (await sandboxGit(realWt, [...QUIET, 'branch', '--show-current'], { env })).stdout.trim();
   if (branch) throw Error('Refusing to remove a non-detached worktree');
-  await removeTree(from, realWt, ['--force']);
+  await removeTree(realTop ?? repo.common, realWt, ['--force'], repo);
   return true;
 }
 
@@ -359,8 +379,8 @@ async function assertOnRunBranch(wt) {
 export async function worktreeStatus(wt) {
   if (!wt?.path || !fs.existsSync(wt.path)) return { exists: false };
   // A file git must hash again reads as Git LFS stores it, or every one would look changed.
-  const dirty = Boolean((await sandboxGit(wt.path, [...QUIET, 'status', '--porcelain', '--ignore-submodules=all'],
-    { env: await trustedEnv(wt), writes: [path.join(await commonOf(wt.base), 'lfs')], lfs: true })).stdout.trim());
+  const env = await trustedEnv(wt), dirty = Boolean((await sandboxGit(wt.path, [...QUIET, 'status', '--porcelain', '--ignore-submodules=all'],
+    { env, writes: [path.join(env.common, 'lfs')], lfs: true })).stdout.trim());
   const origin = await wtGit(wt, ['remote', 'get-url', 'origin']).then(() => true, () => false);
   return { exists: true, dirty, ahead: await ahead(wt), origin };
 }
@@ -389,16 +409,34 @@ export const snapshotTree = (dir, env, indexDir = null) => withIndex(dir, 'HEAD'
 });
 // A file whose filter is off would be taken as it is on disk, not as the filter makes it (git-crypt would commit it in
 // the clear): refused instead.
+// A filtered file git took anew, since this index has no stat data, is the one in HEAD again when the checkout's own
+// index, which the filter wrote, says it didn't change; it can't be told unchanged otherwise, so it is refused.
 async function assertFiltered(dir, at) {
   const off = await filtersOff(dir, at);
   if (!off.size) return;
   const changed = (await sandboxGit(dir, [...QUIET, 'diff-index', '--cached', '--name-only', '-z', 'HEAD'], { env: at })).stdout.split('\0').filter(Boolean);
+  const filtered = [];
   for (let i = 0; i < changed.length; i += 500) {
     const out = (await sandboxGit(dir, [...QUIET, 'check-attr', '-z', 'filter', '--', ...changed.slice(i, i + 500)], { env: at, lfs: true })).stdout.split('\0');
-    for (let j = 0; j + 2 < out.length; j += 3) {
-      if (off.has(out[j + 2])) throw Error(`Relevo runs no filter but Git LFS's, so it can't take ${out[j]} as the "${out[j + 2]}" filter would; commit this run yourself`);
-    }
+    for (let j = 0; j + 2 < out.length; j += 3) if (off.has(out[j + 2])) filtered.push([out[j], out[j + 2]]);
   }
+  if (!filtered.length) return;
+  const own = path.join(path.dirname(at.GIT_INDEX_FILE), `own-${randomUUID()}`), from = path.join(at.GIT_DIR, 'index');
+  const stat = fs.lstatSync(from, { throwIfNoEntry: false }), names = filtered.map(([name]) => `:(top,literal)${name}`);
+  let moved = filtered;
+  if (stat?.isFile() && stat.size <= 1 << 30) {
+    try {
+      // Its time stays, so that an edit made in the second it was written still counts. Hiding bits don't.
+      fs.copyFileSync(from, own); fs.utimesSync(own, stat.atime, stat.mtime);
+      const by = { ...at, GIT_INDEX_FILE: own }, writes = grants(at.common, path.dirname(own));
+      await sandboxGit(dir, [...QUIET, 'update-index', '-q', '--no-skip-worktree', '--no-assume-unchanged', '--', ...filtered.map(([name]) => name)], { env: by, writes });
+      const list = async (args) => (await sandboxGit(dir, [...QUIET, ...args, '--name-only', '-z', '--', ...names], { env: by })).stdout.split('\0');
+      const differ = new Set([...await list(['diff-files']), ...await list(['diff-index', '--cached', 'HEAD'])]);
+      moved = filtered.filter(([name]) => differ.has(name));
+    } catch { /* unreadable: every one counts as changed */ } finally { fs.rmSync(own, { force: true }); }
+  }
+  if (moved.length) throw Error(`Relevo runs no filter but Git LFS's, so it can't take ${moved[0][0]} as the "${moved[0][1]}" filter would; commit this run yourself`);
+  await sandboxGit(dir, [...QUIET, 'reset', '-q', '--no-refresh', 'HEAD', '--', ...names], { env: at, writes: at.writes });
 }
 
 // An index of its own that starts at `from`, so the checkout's stays as it is. `at`: its env, and `at.writes` what
@@ -410,7 +448,7 @@ async function withIndex(dir, from, env, indexDir, work) {
   const common = repo.common;
   if (!common) throw Error("Relevo can't tell which repository this checkout's git belongs to; inspect it before continuing");
   const at = { ...repo.env, GIT_INDEX_FILE: index };
-  Object.defineProperty(at, 'writes', { value: grants(common, path.dirname(index)) });
+  Object.defineProperties(at, { writes: { value: grants(common, path.dirname(index)) }, common: { value: common } });
   try {
     await sandboxGit(dir, [...QUIET, 'read-tree', from], { env: at, writes: at.writes });
     return await work(at);

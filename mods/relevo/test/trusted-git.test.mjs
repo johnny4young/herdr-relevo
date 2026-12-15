@@ -368,7 +368,7 @@ test("a git older than 2.40, which can't turn attributes off, runs nowhere", mac
   const env = { ...f.env, PATH: `${stub}:${process.env.PATH}` }, ran = [];
   const old = lib.sandbox((cmd, args, o) => { ran.push(cmd); const r = spawnSync(cmd, args, { cwd: o?.cwd, env, encoding: "utf8" }); return Promise.resolve({ code: r.status, stdout: r.stdout, stderr: r.stderr }); });
   const r = await old(["git", "status"], { cwd: f.tree });
-  assert.deepEqual([r.code, lib.refusal(r)], [97, "Relevo needs git 2.40 or later, which can turn attributes off; this git is 2.39.5"]);
+  assert.deepEqual([r.code, lib.refusal(r)], [97, `Relevo needs git 2.40 or later, which can turn attributes off; this git is 2.39.5, at ${path.join(stub, "git")}`]);
   assert.deepEqual(ran, ["sh"]);
   f.env.PATH = env.PATH;
   assert.match((await outsideGit(f.base)).error ?? "", /needs git 2\.40/);
