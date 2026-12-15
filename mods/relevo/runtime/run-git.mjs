@@ -90,6 +90,14 @@ export async function sandboxGit(cwd, args, { env, writes = [], encoding, timeou
   if (r.code !== 0) throw failed(r, args);
   return r;
 }
+// Objects `input` names, from the object store `from` into the repository's, by a pack git streams from one sandboxed
+// git to another: none passes through Relevo, and the one that takes them works out each id again.
+const IMPORT = `set -o pipefail 2>/dev/null; f=$1; ( GIT_OBJECT_DIRECTORY=$f; export GIT_OBJECT_DIRECTORY; git pack-objects -q --stdout --window=0 ) | git index-pack --stdin --strict >/dev/null`;
+export async function importObjects(cwd, from, input, { env, writes, timeout } = {}) {
+  const r = bare ? await exec('sh', ['-c', IMPORT, 'sh', from], { cwd, env, timeout, input })
+    : await inSandbox(['sh', '-c', IMPORT, 'sh', from], { cwd, env, writes, timeout, input });
+  if (r.code !== 0) throw failed(r, ['index-pack']);
+}
 // The filters, Git LFS's aside, that the config gives a command: the sandbox leaves them off.
 // Git LFS's too while git-lfs can't be found. Plain git (CI's Linux) runs every filter. A read that fails fails the step.
 export async function filtersOff(cwd, env) {

@@ -714,7 +714,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         return { sha: await commitReviewedTree(wt, wt.reviewedTree, subject, body, wt.reviewedHead) };
       }
       if (await fp(task) !== revision) throw Error('The checkout changed after review; nothing was committed');
-      return { sha: await commitWorktree(wt, subject, body) };
+      return { sha: await commitWorktree(wt, subject, body, privateDir(path.join(dir, 'tmp'))) };
     } catch (e) {
       const why = String(e.stderr || e.message).trim().slice(0, 500);
       return e.sha ? { sha: e.sha, warning: `The commit is on ${task.worktree.branch}, but git's index there still has the old files, and committing from it would undo the work. Before you commit there, choose Refresh git index in the run window or run git reset in the worktree. Git said: ${why}` } : { failure: why };
@@ -1084,7 +1084,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     pending.promise = Promise.resolve()
       .then(async () => {
         if (refresh) {
-          pending.reviewBase = (await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null, base: recordedBase(task.reviewSource) }))?.base ?? null;
+          pending.reviewBase = (await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null, base: recordedBase(task.reviewSource), home }))?.base ?? null;
           pending.revision = await fp(task);
         }
         if (task.reviewSource && task.checks.length && fs.existsSync(task.reviewSource)) await copyDependencies({ source: task.reviewSource, path: task.root });
