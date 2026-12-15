@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { changeOf, createRuntime } from '../runtime/coordinator.mjs';
+import { fingerprint } from '../runtime/evidence.mjs';
 import { main } from '../runtime/cli.mjs';
 import { run as runProcess } from '../runtime/process.mjs';
 import { transaction } from '../runtime/store.mjs';
@@ -85,17 +86,18 @@ test('two snapshots compare by files and lines, each compares to where the run s
   assert.equal(await dropAttemptRefs(root, '../../heads'), 0); assert.equal(await dropAttemptRefs(path.join(root, 'gone'), 'task-2'), 0);
 });
 
-async function run(t, { snapshotImpl } = {}) {
+async function run(t, { snapshotImpl, fingerprintImpl, onGet } = {}) {
   const f = await repo(t), sends = [], cwds = new Map();
   fs.writeFileSync(path.join(f.home, 'relevo-goals.json'), JSON.stringify({ goals: [{ id: 'g1', state: 'open' }] }));
   const runCommand = async ([, ...args]) => {
+    if (args[0] === 'get') onGet?.(args[2]);
     if (args[0] === 'get') return { code: 0, stdout: JSON.stringify({ state: 'live', status: { state: 'idle' }, cwd: cwds.get(args[2]) ?? f.wt.path, turn: 1,
       labels: { 'agent.transcript': `/h/.claude/projects/p/${args[2]}-session.jsonl` } }) };
     if (args[0] === 'send') { sends.push(args); return { code: 0, stdout: '', stderr: '' }; }
     throw Error(`unexpected hc ${args[0]}`);
   };
   let now = Date.parse('2026-01-02T03:04:05Z');
-  const runtime = createRuntime({ home: f.home, runCommand, clock: () => now++, ...(snapshotImpl ? { snapshotImpl } : {}) });
+  const runtime = createRuntime({ home: f.home, runCommand, clock: () => now++, ...(snapshotImpl ? { snapshotImpl } : {}), ...(fingerprintImpl ? { fingerprintImpl } : {}) });
   const create = async (extra = {}) => (await runtime.command({ action: 'create', start: true, task: { goalId: 'g1', title: 'Try it', criteria: 'Works', root: f.wt.path,
     executor: { address: 'exec-1' }, reviewer: { address: 'review-1' }, checks: [],
     worktree: { branch: f.wt.branch, base: f.wt.base, baseCommit: f.wt.baseCommit }, ...extra } })).result.taskId;
@@ -576,4 +578,42 @@ test('accepting with openPR commits, then says why the draft pull request did no
   assert.match(saved.result.prError, /no origin remote/);
   assert.equal(f.task(id).worktree.pr, undefined);
   assert.ok(f.runtime.read().events.some((e) => e.type === 'Draft PR not opened'));
+});
+
+test("an in-place run's reviewer never reads the change through a `.git` the checkout points elsewhere", async (t) => {
+  let plant = () => {}, armed = false;
+  // The `.git` is swapped once the reviewer's checkout is fingerprinted, before its diff is read.
+  const fingerprintImpl = async (...args) => { const print = await fingerprint(...args); if (armed) plant(); return print; };
+  const f = await run(t, { fingerprintImpl, onGet: (address) => { armed = address === 'review-2'; } }), ip = path.join(f.base, 'in-place'), fake = path.join(f.base, 'fake');
+  execFileSync('git', ['clone', '-q', f.root, ip]); execFileSync('git', ['clone', '-q', f.root, fake]);
+  for (const dir of [ip, fake]) { out(dir, 'config', 'user.email', 't@example.invalid'); out(dir, 'config', 'user.name', 'T'); }
+  f.cwds.set('exec-2', ip); f.cwds.set('review-2', ip);
+  const id = await f.create({ root: ip, worktree: undefined, executor: { address: 'exec-2' }, reviewer: { address: 'review-2' } });
+  await f.runtime.tick();
+  fs.writeFileSync(path.join(ip, 'README.md'), 'hidden\n');
+  // A repository whose HEAD already has the edit, so the checkout reads as unchanged.
+  fs.writeFileSync(path.join(fake, 'README.md'), 'hidden\n'); out(fake, 'commit', '-qam', 'same');
+  plant = () => {
+    if (fs.lstatSync(path.join(ip, '.git')).isFile()) return;
+    fs.renameSync(path.join(ip, '.git'), path.join(f.base, 'in-place.git')); fs.writeFileSync(path.join(ip, '.git'), `gitdir: ${path.join(fake, '.git')}\n`);
+    assert.equal(out(ip, 'status', '--porcelain'), '', 'git in the checkout sees no change');
+  };
+  await f.report(id, 'executor', 'completed');
+  for (let i = 0; i < 3 && !f.task(id).attempts.some((a) => a.role === 'reviewer'); i++) await f.runtime.tick();
+  const reviewer = f.task(id).attempts.find((a) => a.role === 'reviewer');
+  const prompt = reviewer && f.sends.find((args) => args.at(-1).includes(reviewer.id))?.at(-1);
+  assert.doesNotMatch(prompt ?? '', /No changes/, 'the reviewer is told nothing changed');
+  assert.match(prompt ?? JSON.stringify(f.task(id)), /^\+hidden$|doesn't support this checkout's git layout/m);
+});
+
+test("an in-place run's reviewer reads its change", async (t) => {
+  const f = await run(t), ip = path.join(f.base, 'in-place');
+  execFileSync('git', ['clone', '-q', f.root, ip]);
+  f.cwds.set('exec-2', ip); f.cwds.set('review-2', ip);
+  const id = await f.create({ root: ip, worktree: undefined, executor: { address: 'exec-2' }, reviewer: { address: 'review-2' } });
+  await f.runtime.tick();
+  fs.writeFileSync(path.join(ip, 'README.md'), 'shown\n');
+  await f.report(id, 'executor', 'completed'); await f.report(id, 'reviewer', 'completed');
+  const prompt = f.sends.find((args) => args.at(-1).includes(f.task(id).attempts.findLast((a) => a.role === 'reviewer').id)).at(-1);
+  assert.match(prompt, /^\+shown$/m);
 });

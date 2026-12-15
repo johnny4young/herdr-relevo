@@ -183,7 +183,6 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   };
   const update = (fn) => transaction(home, fn);
   // A run worktree is read through its own git folder in the base repository; an in-place run uses the person's own sessions.
-  const gitEnv = async (task) => (task.worktree && !task.worktree.removed ? trustedEnv(task.worktree) : undefined);
   // A run's worktree through its base repository, a second opinion's snapshot through its source's, and an in-place run's
   // checkout through its own `.git` folder or record.
   const fpEnv = async (task) => {
@@ -198,6 +197,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     return (await checkoutRepo(task.root, recordedBase(task.root) ?? task.pr?.clone ?? null)).env;
   };
   const fp = async (task) => { const env = await fpEnv(task); return fingerprintImpl(task.root, env, env.common); };
+  // Never the checkout's own `.git`, which the agent can point at another repository.
+  const gitEnv = fpEnv;
   // The base repository Relevo recorded for a run's checkout, which the checkout's own `.git` can't change.
   // `removed`: also a worktree that is gone, by the path recorded.
   const recordedBase = (dir, removed = false) => {
@@ -888,6 +889,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (waits) return;
     const revision = role === 'executor' && task.reviewSource ? await sourceFp(task.reviewSource) : await fp(task);
     if (role === 'reviewer' && task.revision !== revision) { block(task.id, 'Checkout changed after checks. Start a fresh attempt.'); return; }
+    let env;
+    if (role === 'reviewer') try { env = await gitEnv(task); } catch (e) { block(task.id, String(e.message || e).slice(0, 500)); return; }
     const { failure, ...work } = role === 'reviewer' ? await workTree(task) : {}, checked = [...task.attempts].reverse().find((a) => a.role === 'executor')?.tree;
     // The checkout is the one the checks ran on, so their snapshot stands in for one that could not be made now.
     if (failure && checked) work.tree = checked;
@@ -897,7 +900,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     // The session that does the work, for attributing its tokens later.
     const transcript = observed.labels?.['agent.transcript'];
     if (typeof transcript === 'string' && transcript && transcript.length <= 1000) attempt.transcript = transcript;
-    const diff = role === 'reviewer' ? await diffImpl(task.root, task.reviewBase ?? task.worktree?.baseCommit ?? 'HEAD', await gitEnv(task), work.tree).catch((e) => `Could not read the diff: ${e.message}`) : '';
+    const diff = role === 'reviewer' ? await diffImpl(task.root, task.reviewBase ?? task.worktree?.baseCommit ?? 'HEAD', env, work.tree).catch((e) => `Could not read the diff: ${e.message}`) : '';
     const change = work.tree === null ? `This diff was read from the working tree, because no snapshot of it could be made: ${failure}. Accepting will not commit it.\n\n${diff}` : diff;
     const fullPrompt = prompt(task, { ...attempt, token }, preferencesFor(doc.preferences, { goalId: task.goalId, root: task.root }), change);
     const stored = fullPrompt.split(token).join('<token>');
