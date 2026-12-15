@@ -37,7 +37,7 @@ async function defaultExecGit(cwd, args, writes = null) {
       return await outsideGit(path.basename(common) === ".git" ? path.dirname(common) : common, [...QUIET, ...args], { timeout: 45000, env: { GIT_DIR: common } });
     }
     if (command === "rebase" || command === "reset") {
-      const own = await personsPrograms(cwd);
+      const own = await personsPrograms(cwd, { signs: command === "rebase" });
       // A filter of the repository's own would leave the person's files unfiltered: they move it themselves.
       if (command === "reset" && /(^| )'filter\./.test(own)) return { code: 1, stdout: "", stderr: "This repository's own config names a filter; move the branch yourself" };
       return await outsideGit(cwd, [...QUIET, "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], { timeout: 45000, env: own ? { GIT_CONFIG_PARAMETERS: own } : {} });
@@ -205,12 +205,18 @@ export async function restackBranch({
     }
     const newHead = (await execGit(wtDir, ["rev-parse", "HEAD"])).stdout.trim();
     if (!SHA.test(newHead)) return { ok: false, todo: "rebase did not produce a valid commit", from: fromBase, to: intoBase };
-    // A commit the rebase replays was signed: each one it made must be. Merges and commits already upstream aren't replayed.
-    const signed = async (...range) => ((await execGit(wtDir, ["log", "--format=raw", ...range])).stdout.match(/^gpgsig(-sha256)? /gm) ?? []).length;
-    const made = Number((await execGit(wtDir, ["rev-list", "--count", `${targetRef}..${newHead}`])).stdout.trim());
-    if (await signed("--no-merges", "--cherry-pick", "--right-only", `${targetRef}...${headCommit}`, `^${fork}`) && await signed(`${targetRef}..${newHead}`) < made) {
-      return { ok: false, todo: "restacking would drop the commits' signatures; turn on commit.gpgSign or rebase it yourself", from: fromBase, to: intoBase };
-    }
+    // Each commit the rebase replays, in order, signed or not, against what it made. Merges and commits already
+    // upstream aren't replayed; when the two lists don't pair up, every new one must be signed if any old one was.
+    const signatures = async (...range) => {
+      const r = await execGit(wtDir, ["log", "--reverse", "--format=raw", ...range]);
+      if (r.code !== 0) return null;
+      return r.stdout.split(/^commit /m).filter(Boolean).map((one) => /^gpgsig(-sha256)? /m.test(one));
+    };
+    const before = await signatures("--no-merges", "--cherry-pick", "--right-only", `${targetRef}...${headCommit}`, `^${fork}`);
+    const after = await signatures(`${targetRef}..${newHead}`);
+    if (!before || !after) return { ok: false, todo: "could not read the commits' signatures; rebase it yourself", from: fromBase, to: intoBase };
+    const lost = before.length === after.length ? before.some((was, i) => was && !after[i]) : before.some(Boolean) && after.some((now) => !now);
+    if (lost) return { ok: false, todo: "restacking would drop the commits' signatures; turn on commit.gpgSign or rebase it yourself", from: fromBase, to: intoBase };
 
     const didPush = Boolean(push && hasRemote);
     if (didPush) {

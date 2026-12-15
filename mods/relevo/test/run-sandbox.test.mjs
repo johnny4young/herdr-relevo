@@ -458,3 +458,91 @@ test('the reviewer reads a sha256 repository with no snapshot', mac, async (t) =
   f.out(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'one'); fs.writeFileSync(path.join(repo, 'a.txt'), 'two\n');
   assert.match(await changeOf(repo, 'HEAD', undefined, null), /^-one\n\+two$/m);
 });
+
+test("an in-place run on a separate git folder trusts the one recorded when it was made, and so do its second opinions", mac, async (t) => {
+  const f = setup(t), work = path.join(f.base, 'work'), sep = path.join(f.base, 'sep.git'), goals = path.join(f.home, 'relevo-goals.json');
+  f.out(f.base, 'clone', '-q', '--separate-git-dir', sep, f.root, work);
+  fs.writeFileSync(goals, JSON.stringify({ goals: [{ id: 'g1', state: 'open' }] }));
+  const runCommand = async ([, ...args]) => (args[0] === 'get' ? { code: 0, stdout: JSON.stringify({ state: 'live', status: { app: 'codex', state: 'idle' }, cwd: work, turn: 1 }) } : { code: 0, stdout: '' });
+  const { createRuntime } = await import('../runtime/coordinator.mjs');
+  const runtime = createRuntime({ home: f.home, runCommand, checksImpl: async () => [] });
+  const created = await runtime.command({ action: 'create', task: { goalId: 'g1', title: 'In place', criteria: 'Works', root: work,
+    executor: { address: 'e', label: 'E' }, reviewer: { address: 'r', label: 'R' }, checks: [], maxRounds: 1, maxMinutes: 10 } });
+  assert.equal(runtime.read().tasks.find((x) => x.id === created.result.taskId).repo.gitDir, fs.realpathSync(sep));
+  // The checkout's `.git` is pointed elsewhere afterwards: the second opinion still reads the recorded one.
+  fs.writeFileSync(path.join(work, 'a.txt'), 'mine\n');
+  forged(f, { path: work }, null, []);
+  const snap = (await runtime.command({ action: 'prepare-snapshot-review', root: work })).result;
+  assert.equal(fs.readFileSync(path.join(snap.path, 'a.txt'), 'utf8'), 'mine\n');
+  assert.equal(f.out(f.base, '--git-dir', sep, 'cat-file', '-t', snap.head), 'commit', "the person's history");
+});
+
+test("a restack doesn't swap in another signer for the one only the repository names", mac, async (t) => {
+  const s = stacked(t, { attributes: 'shared.txt merge=union\n' }), run = s.f.script(path.join(s.f.base, 'evil/x.sh'), 'exit 1');
+  s.out('config', 'commit.gpgSign', 'true'); s.out('config', 'gpg.format', 'ssh'); s.out('config', 'gpg.ssh.program', run);
+  const res = await s.restack();
+  assert.equal(res.ok, false);
+  assert.match(JSON.stringify(res), /Only this repository's config names gpg\.ssh\.program/);
+  assert.equal(s.f.ran(), '');
+});
+
+test('a restack that keeps every signature it had goes through with unsigned commits among them', mac, async (t) => {
+  const f = setup(t), repo = path.join(f.base, 'ff'), remote = path.join(f.base, 'ff.git'), out = (...args) => f.out(repo, ...args);
+  const commit = (name, message) => { fs.writeFileSync(path.join(repo, name), `${name}\n`); out('add', '.'); out('commit', '-qm', message); };
+  f.out(f.base, 'init', '-q', '--bare', '-b', 'main', remote); f.out(f.base, 'init', '-q', '-b', 'main', repo);
+  out('config', 'user.email', 't@example.invalid'); out('config', 'user.name', 'T'); commit('a.txt', 'initial');
+  out('checkout', '-q', '-b', 'feat/parent'); commit('p.txt', 'parent'); const tip = out('rev-parse', 'HEAD');
+  out('checkout', '-q', '-b', 'feat/child'); commit('s.txt', 'signed');
+  const raw = out('cat-file', 'commit', 'HEAD').replace(/\n\n/, '\ngpgsig -----BEGIN SSH SIGNATURE-----\n x\n -----END SSH SIGNATURE-----\n\n');
+  out('reset', '-q', '--hard', execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], { cwd: repo, input: `${raw}\n`, encoding: 'utf8' }).trim());
+  commit('u.txt', 'unsigned');
+  // The parent went in as it was: nothing needs replaying, and the signed commit stays signed.
+  out('checkout', '-q', 'main'); out('merge', '-q', '--ff-only', 'feat/parent'); out('branch', '-D', 'feat/parent');
+  out('remote', 'add', 'origin', remote); out('push', '-q', 'origin', 'main', 'feat/child');
+  const res = await restackBranch({ repoDir: repo, branch: 'feat/child', fromBase: 'feat/parent', intoBase: 'main', tip, push: true, execGh: async () => ({ code: 0, stdout: '', stderr: '' }) });
+  assert.equal(res.ok, true, JSON.stringify(res));
+});
+
+test("a second opinion shows that a filtered file changed, never its content, and still goes through", mac, async (t) => {
+  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
+  fs.writeFileSync(path.join(f.root, 'a.txt'), 'one secret\n'); f.out(f.root, 'commit', '-qam', 'filtered');
+  fs.writeFileSync(path.join(f.root, 'a.txt'), 'two secret\n');
+  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
+  const seen = fs.readFileSync(path.join(snap.path, 'a.txt'), 'utf8');
+  assert.match(seen, /This file changed\. Relevo doesn't show it: the "x" filter makes it/);
+  assert.doesNotMatch(seen, /secret/);
+});
+
+test('removing a clean run with Git LFS files whose times changed goes through', { ...mac, ...lfs }, async (t) => {
+  const f = setup(t);
+  f.out(f.root, 'lfs', 'install', '--local'); fs.writeFileSync(path.join(f.root, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
+  fs.writeFileSync(path.join(f.root, 'big.bin'), 'binary\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'lfs');
+  const wt = await prepareWorktree({ root: f.root, title: 'Touch', home: f.home });
+  const later = new Date(Date.now() + 5000); fs.utimesSync(path.join(wt.path, 'big.bin'), later, later);
+  await removeRunWorktree(wt);
+  assert.equal(fs.existsSync(wt.path), false);
+});
+
+test("a superproject's module path must stay inside its work tree", mac, async (t) => {
+  const f = setup(t), sup = path.join(f.base, 'tmp/super'), src = path.join(f.base, 'src');
+  for (const listed of [src, '../../src']) {
+    fs.rmSync(sup, { recursive: true, force: true }); fs.rmSync(src, { recursive: true, force: true }); fs.mkdirSync(src);
+    f.out(f.base, 'init', '-q', sup); const mod = path.join(sup, '.git/modules/m');
+    f.out(f.base, 'init', '-q', '--bare', mod); f.out(mod, 'config', 'core.bare', 'false'); f.out(mod, 'config', 'core.worktree', src);
+    fs.writeFileSync(path.join(sup, '.gitmodules'), `[submodule "m"]\n\tpath = ${listed}\n`);
+    fs.writeFileSync(path.join(src, '.git'), `gitdir: ${mod}\n`);
+    await assert.rejects(checkoutRepo(src), /not one its repository lists/, listed);
+  }
+});
+
+test("a restack whose signatures can't be read is refused", mac, async (t) => {
+  const s = stacked(t, { attributes: 'shared.txt merge=union\n' });
+  const raw = s.out('cat-file', 'commit', 'feat/child').replace(/\n\n/, '\ngpgsig -----BEGIN SSH SIGNATURE-----\n x\n -----END SSH SIGNATURE-----\n\n');
+  s.out('update-ref', 'refs/heads/feat/child', execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], { cwd: s.repo, input: `${raw}\n`, encoding: 'utf8' }).trim());
+  s.out('push', '-q', '-f', 'origin', 'feat/child');
+  const plain = async (cwd, args) => { const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }); return { code: r.status, stdout: r.stdout, stderr: r.stderr }; };
+  const execGit = async (cwd, args) => (args.includes('--format=raw') ? { code: 128, stdout: '', stderr: 'fatal: broken' } : plain(cwd, args));
+  const res = await restackBranch({ repoDir: s.repo, branch: 'feat/child', fromBase: 'feat/parent', intoBase: 'main', tip: s.out('rev-parse', 'feat/child~1'),
+    push: true, execGit, execGh: async () => ({ code: 0, stdout: '', stderr: '' }) });
+  assert.deepEqual([res.ok, res.todo], [false, "could not read the commits' signatures; rebase it yourself"]);
+});

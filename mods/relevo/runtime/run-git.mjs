@@ -89,9 +89,13 @@ export async function sandboxGit(cwd, args, { env, writes = [], encoding, timeou
   return r;
 }
 // The filters, Git LFS's aside, that the config gives a command: the sandbox leaves them off.
-// Git LFS's too while git-lfs can't be found.
-export const filtersOff = async (cwd, env) => { const lfs = Boolean(await lfsPrograms()); return new Set(String((await inSandbox(['git', 'config', '--name-only', '-z', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'], { cwd, env: { ...env, ...BYTES } })).stdout ?? '')
-  .split('\0').map((k) => /^filter\.(.+)\.(clean|smudge|process)$/.exec(k)?.[1]).filter((name) => name && !(lfs && name === 'lfs'))); };
+// Git LFS's too while git-lfs can't be found. Plain git (CI's Linux) runs every filter. A read that fails fails the step.
+export async function filtersOff(cwd, env) {
+  if (bare) return new Set();
+  const lfs = Boolean(await lfsPrograms());
+  const read = await inSandbox(['git', 'config', '--name-only', '-z', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'], { cwd, env: { ...env, ...BYTES }, encoding: 'buffer' });
+  return new Set(listed(read, 'config').split('\0').map((k) => /^filter\.(.+)\.(clean|smudge|process)$/.exec(k)?.[1]).filter((name) => name && !(lfs && name === 'lfs')));
+}
 
 // Transports Relevo's remotes use. A setting for one protocol beats protocol.allow, so each other one is named: ext::
 // and fd:: can start a program. Submodules aren't fetched or pushed: their config isn't the base repository's.
@@ -112,12 +116,17 @@ export async function outsideGit(cwd, args, { env, timeout = 120000 } = {}) {
 // The repository's own settings that name a program, set back to the person's global or system ones: for git run
 // outside the sandbox in a checkout of the agents' files, where signing still needs gpg or ssh and their agent. Quoted
 // for GIT_CONFIG_PARAMETERS, so a name with `=` in it stays whole.
-export async function personsPrograms(cwd) {
-  const args = ['config', '--show-scope', '-z', '--get-regexp', COMMANDS], options = { cwd, env: BYTES, encoding: 'buffer' };
-  const entries = listed(bare ? await exec('git', args, options) : await inSandbox(['git', ...args], options), 'config').split('\0').filter(Boolean).reduce((all, field, i, list) => (i % 2 ? all : [...all, [field, ...list[i + 1].split(/\n(.*)/s)]]), []);
+// `signs`: the command signs commits when commit.gpgSign says so; a signer only the repository names stops it.
+export async function personsPrograms(cwd, { signs = false } = {}) {
+  const args = ['config', '--show-scope', '-z', '--get-regexp', `${COMMANDS}|^commit\\.gpgsign$`], options = { cwd, env: BYTES, encoding: 'buffer' };
+  const all = listed(bare ? await exec('git', args, options) : await inSandbox(['git', ...args], options), 'config').split('\0').filter(Boolean).reduce((found, field, i, list) => (i % 2 ? found : [...found, [field, ...list[i + 1].split(/\n(.*)/s)]]), []);
+  const entries = all.filter(([, k]) => k !== 'commit.gpgsign');
   const kept = (key) => entries.filter(([scope, k]) => k === key && (scope === 'global' || scope === 'system')).map(([, , v]) => v ?? '');
   // The repository's own: the command line's are Relevo's (fsmonitor off).
   const own = [...new Set(entries.filter(([scope]) => scope === 'local' || scope === 'worktree').map(([, k]) => k))];
+  const signing = signs && /^(true|yes|on|1)$/i.test(all.filter(([, k]) => k === 'commit.gpgsign').at(-1)?.[2] ?? '');
+  const signer = signing && own.find((k) => /^gpg\.([^.]+\.)?program$/.test(k) && !kept(k).length);
+  if (signer) throw Error(`Only this repository's config names ${signer}, and Relevo signs only with the programs your global config names; set it there or restack yourself`);
   const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
   return own.flatMap((k) => ['', ...kept(k)].map((v) => `${quote(k)}=${quote(v)}`)).join(' ');
 }
