@@ -276,7 +276,7 @@ export async function assertAdoptable(wt, indexDir = null) {
 }
 
 // Adopts an existing linked worktree created outside Relevo. Never modifies the checkout or deletes it later. Its
-// repository is the one checkoutRepo trusts, and its main checkout must hold that repository's `.git` folder.
+// repository is the one checkoutRepo trusts, and its base is the folder that holds that repository's `.git` folder.
 export async function adoptWorktree({ path: wtPath, base = null }) {
   if (typeof wtPath !== 'string' || !path.isAbsolute(wtPath)) throw Error('Choose an existing worktree directory');
   if (!fs.existsSync(wtPath) || !fs.statSync(wtPath).isDirectory()) throw Error('This worktree folder does not exist');
@@ -289,8 +289,11 @@ export async function adoptWorktree({ path: wtPath, base = null }) {
   if (repo.env.GIT_DIR === repo.common) throw Error('Choose a linked worktree rather than the main repository checkout');
   const mainRoot = path.dirname(common);
   const own = fs.lstatSync(path.join(mainRoot, '.git'), { throwIfNoEntry: false })?.isDirectory() ? fs.realpathSync(path.join(mainRoot, '.git')) : null;
-  if (path.basename(common) !== '.git' || own !== common || await commonOf(mainRoot) !== common) {
-    throw Error("Relevo adopts only worktrees of a repository whose main checkout has its .git folder (not a bare repository or a separate git folder)");
+  // core.worktree puts the main checkout elsewhere. A git folder named .git with no checkout of its own (a bare clone
+  // into proj/.git, or --separate-git-dir) is one git itself takes the folder around it for, and so does Relevo.
+  const worktreeKey = await sandboxGit(mainRoot, [...QUIET, 'config', '--file', path.join(common, 'config'), 'core.worktree']).then((r) => r.stdout.trim(), () => '');
+  if (path.basename(common) !== '.git' || own !== common || worktreeKey || await commonOf(mainRoot) !== common) {
+    throw Error("Relevo adopts a worktree only when its repository's git folder is named .git and its main checkout is the folder holding it (no core.worktree)");
   }
   if (base != null) {
     if (typeof base !== 'string' || !path.isAbsolute(base) || !fs.existsSync(base) || !fs.statSync(base).isDirectory()) throw Error('The repository folder does not exist');

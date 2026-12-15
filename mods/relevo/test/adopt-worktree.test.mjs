@@ -9,7 +9,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRuntime } from '../runtime/coordinator.mjs';
 import { transaction } from '../runtime/store.mjs';
-import { adoptWorktree } from '../runtime/worktree.mjs';
+import { adoptWorktree, commitReviewedTree, snapshotTree } from '../runtime/worktree.mjs';
 
 const mac = fs.existsSync('/usr/bin/sandbox-exec') ? {} : { skip: "needs macOS's sandbox-exec" };
 
@@ -236,11 +236,43 @@ test('a changed file whose filter the sandbox leaves off is refused before the r
   assert.equal((await f.adopt()).branch, 'feat/x');
 });
 
-test('a worktree of a repository whose git folder is kept apart is refused', async (t) => {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-adopt-'))), main = path.join(base, 'app'), wt = path.join(base, 'ext');
+const scratch = (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-adopt-')));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
-  execFileSync('git', ['init', '-q', '-b', 'main', '--separate-git-dir', path.join(base, 'app.git'), main]);
-  git(main, 'config', 'user.email', 't@example.invalid'); git(main, 'config', 'user.name', 'T');
-  git(main, 'commit', '-q', '--allow-empty', '-m', 'init'); git(main, 'worktree', 'add', '-q', '-b', 'feat/x', wt);
-  await assert.rejects(adoptWorktree({ path: wt }), /not a bare repository or a separate git folder/);
+  return base;
+};
+const identity = (dir) => { git(dir, 'config', 'user.email', 't@example.invalid'); git(dir, 'config', 'user.name', 'T'); };
+const REFUSED_LAYOUT = /git folder is named \.git and its main checkout is the folder holding it/;
+
+test('a bare repository cloned into proj/.git adopts with proj as its repository, and accepting commits to the branch', async (t) => {
+  const base = scratch(t), src = path.join(base, 'src'), proj = path.join(base, 'proj'), wt = path.join(proj, 'feat'), home = path.join(base, 'home');
+  fs.mkdirSync(src); fs.mkdirSync(proj); fs.mkdirSync(home);
+  git(src, 'init', '-q', '-b', 'main'); identity(src); fs.writeFileSync(path.join(src, 'a.txt'), 'a\n'); git(src, 'add', '.'); git(src, 'commit', '-qm', 'init');
+  execFileSync('git', ['clone', '-q', '--bare', src, path.join(proj, '.git')]); identity(path.join(proj, '.git'));
+  git(path.join(proj, '.git'), 'worktree', 'add', '-q', '-b', 'feat/x', wt);
+  fs.writeFileSync(path.join(home, 'relevo-goals.json'), JSON.stringify({ goals: [{ id: 'g1', state: 'open' }] }));
+  const runtime = createRuntime({ home, runCommand: async () => ({ code: 0, stdout: '', stderr: '' }) });
+  const adopted = (await runtime.command({ action: 'adopt-worktree', path: wt, base: proj })).result;
+  assert.deepEqual([adopted.base, adopted.branch, adopted.baseBranch], [proj, 'feat/x', 'main']);
+  fs.writeFileSync(path.join(wt, 'b.txt'), 'b\n');
+  const sha = await commitReviewedTree(adopted, await snapshotTree(wt), 'feat: b', '');
+  assert.equal(git(wt, 'rev-parse', 'feat/x'), sha);
+  assert.equal(git(wt, 'show', '--name-only', '--format=', 'HEAD'), 'b.txt');
+});
+
+test('a git folder kept apart is refused unless git itself takes the folder around it for the main checkout', async (t) => {
+  const base = scratch(t), app = path.join(base, 'app'), store = path.join(base, 'store');
+  const make = (gitDir, wt) => {
+    execFileSync('git', ['init', '-q', '-b', 'main', '--separate-git-dir', gitDir, app]); identity(app);
+    git(app, 'commit', '-q', '--allow-empty', '-m', 'init'); git(app, 'worktree', 'add', '-q', '-b', 'feat/x', wt);
+  };
+  make(path.join(base, 'app.git'), path.join(base, 'ext'));
+  await assert.rejects(adoptWorktree({ path: path.join(base, 'ext') }), REFUSED_LAYOUT);
+  fs.rmSync(app, { recursive: true, force: true }); fs.mkdirSync(store);
+  // Named .git, it records nothing of the checkout: git lists store as the main one, and so does Relevo.
+  make(path.join(store, '.git'), path.join(base, 'ext2'));
+  assert.equal((await adoptWorktree({ path: path.join(base, 'ext2') })).base, store);
+  await assert.rejects(adoptWorktree({ path: path.join(base, 'ext2'), base: app }), /does not belong/);
+  git(path.join(store, '.git'), 'config', 'core.worktree', app);
+  await assert.rejects(adoptWorktree({ path: path.join(base, 'ext2') }), REFUSED_LAYOUT);
 });

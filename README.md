@@ -62,8 +62,10 @@ Already started a branch in a linked git worktree outside Relevo (manually or wi
 - Never moves, recreates, or deletes the adopted worktree or its branch when the run is accepted, fails, is cancelled, closed, archived, or deleted. Once the run ends, **Maintenance** and **Land** treat it like any other worktree; while it is open, they leave it alone.
 - Never commits over commits you made after the review, and never changes the branch's upstream.
 
+A git folder named `.git` makes the folder holding it the repository, as git itself does: a bare clone into `proj/.git` with worktrees under `proj/` adopts with `proj` as its repository. So does `--separate-git-dir /store/.git`, with `/store` rather than the checkout, which is what the after-accept hook runs in and `REPO_RUNS` path keys match.
+
 Adopting is refused, with the reason on the row, when a run could lose your work or review something other than what it commits:
-- a detached HEAD, the main checkout, a bare repository or one whose git folder is kept apart (`--separate-git-dir`), a default branch (`main`, `master`, `develop`, `dev` or the one origin names), or a branch with no commit in common with it;
+- a detached HEAD, the main checkout, a repository whose git folder isn't named `.git` (a bare `proj.git`, or `--separate-git-dir` to another name) or sets `core.worktree`, a default branch (`main`, `master`, `develop`, `dev` or the one origin names), or a branch with no commit in common with it;
 - a merge, cherry-pick, revert or conflicts in progress;
 - staged content that differs from the file on disk;
 - local changes in files you told git to skip (`skip-worktree`, `assume-unchanged`), ignored files added by force, or a staged submodule change;
