@@ -553,17 +553,46 @@ test("runs whose checks a stop ended free their slots, survive a closed terminal
   assert.equal(c.task("b").paused, true); assert.equal(runs.b, 1);
 });
 
-test("stopped checks wait for a run that took their checkout, and its agent is left alone", { timeout: 20_000 }, async (t) => {
+test("a stopped run keeps its checkout until it is resumed, so another run's work never joins its review", { timeout: 20_000 }, async (t) => {
   const { runs, checksImpl } = hangOnce(), c = await crew(t, checksImpl, ["a"]);
   await c.add("a"); await c.runtime.tick(); c.report("a"); await c.runtime.tick();
+  // Started at once: its checks may still be ending.
   await c.command("stop"); await c.add("next", "a"); await c.runtime.tick();
-  assert.equal(c.task("next").state, "running", c.task("next").waitsFor);
-  c.working.add("exec-a");
+  assert.equal(c.task("next").attempts.length, 0);
+  assert.match(c.task("next").waitsFor, /^Waits for “Run a”, whose checks were stopped.*Resume or cancel/);
   await c.command("resume", "a"); await c.runtime.tick();
-  assert.equal(runs.a, 1, "another agent is writing there");
+  assert.equal(runs.a, 2); assert.equal(c.task("a").attempts[0].state, "reported");
+});
+
+test("cancelling a stopped run frees its checkout once its checks have ended, with no interrupt", { timeout: 20_000 }, async (t) => {
+  let end;
+  const c = await crew(t, async () => { await new Promise((resolve) => { end = resolve; }); return passing; }, ["a"]);
+  await c.add("a"); await c.runtime.tick(); c.report("a"); await c.runtime.tick();
+  await c.command("stop"); await c.command("cancel", "a"); await c.add("next", "a"); await c.runtime.tick();
+  assert.deepEqual([c.task("a").state, c.task("a").error, c.interrupts.length], ["cancelled", null, 0]);
+  assert.equal(c.task("next").attempts.length, 0); assert.match(c.task("next").waitsFor, /^Waits for the checks of “Run a” to end/);
+  end(); await new Promise((resolve) => setTimeout(resolve, 20)); await c.runtime.tick();
+  assert.equal(c.task("next").state, "running", c.task("next").waitsFor);
+});
+
+test("a resumed run waits while its agent does more work for it, but not for another run", { timeout: 20_000 }, async (t) => {
+  const { runs, checksImpl } = hangOnce(), c = await crew(t, checksImpl, ["a"]);
+  await c.add("a"); await c.runtime.tick(); c.report("a"); await c.runtime.tick(); await c.command("stop");
+  transaction(c.f.home, (doc) => { doc.tasks.find((x) => x.id === c.task("a").id).attempts[0].at = "2020-01-01T00:00:00.000Z"; });
+  c.working.add("exec-a"); await c.command("resume", "a"); await c.runtime.tick();
+  assert.equal(runs.a, 1, "its agent is writing the checkout");
+  assert.deepEqual([c.task("a").error, c.interrupts.length], [null, 0], "more work is not the old attempt running late");
   await c.command("cancel", "a");
-  assert.deepEqual(c.interrupts, []); assert.equal(c.task("a").state, "cancelled"); assert.equal(c.task("a").error, null);
-  assert.equal(c.task("next").attempts[0].state, "running");
+  assert.equal(c.task("a").attempts[0].delivery, "uncertain", "a working agent is not proof it stopped");
+  await c.add("next", "a"); await c.runtime.tick();
+  assert.match(c.task("next").waitsFor, /^Waits for “Run a”, cancelled.*Reconcile/);
+
+  const d = hangOnce(), other = await crew(t, d.checksImpl, ["a"]);
+  await other.add("a"); await other.runtime.tick(); other.report("a"); await other.runtime.tick(); await other.command("stop");
+  transaction(other.f.home, (doc) => { doc.tasks.push({ ...doc.tasks.find((x) => x.id === other.task("a").id), id: "elsewhere", root: other.f.root, paused: false,
+    attempts: [{ ...other.task("a").attempts[0], id: "its-attempt", checksRun: undefined }] }); });
+  other.working.add("exec-a"); await other.command("resume", "a"); await other.runtime.tick();
+  assert.equal(d.runs.a, 2);
 });
 
 for (const action of ["pause", "stop"]) test(`a run past its limit after a ${action} doesn't keep the coordinator ticking`, { timeout: 20_000 }, async (t) => {
@@ -623,6 +652,25 @@ test("a coordinator that would start again leaves the work to one that already t
   assert.ok(taken, "the state must be read again after the release");
   assert.equal(coordinators, 1);
   assert.equal(JSON.parse(fs.readFileSync(path.join(lock, "owner.json"), "utf8")).token, taken.token);
+});
+
+test("the coordinator's timer picks up a resume whose wake was lost, and then rests", { timeout: 20_000 }, async (t) => {
+  const f = await fixture(); let checks = 0, ticks = 0;
+  const id = await opinion(f), processRef = new EventEmitter(), originalWatch = fs.watch;
+  await f.runtime.command({ action: "pause", taskId: id });
+  fs.watch = () => ({ close() {}, on() {} });
+  const serving = serve(f.home, { processRef, eventWatch: () => ({ close() {} }), intervalMs: 30, runtimeFactory: ({ home, wake }) => {
+    const runtime = createRuntime({ home, wake, checksImpl: async () => { checks++; return passing; }, fingerprintImpl: async () => "checkout-r1",
+      runCommand: async () => ({ code: 0, stdout: JSON.stringify({ state: "live", status: "working", cwd: f.root, turn: 1 }) }) });
+    return { ...runtime, tick: () => { ticks++; return runtime.tick(); } };
+  } });
+  t.after(async () => { fs.watch = originalWatch; processRef.emit("SIGTERM"); await serving; fs.rmSync(f.base, { recursive: true, force: true }); });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await f.runtime.command({ action: "resume", taskId: id });
+  assert.ok(await until(() => checks === 1, 3000), "the checks must start");
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  const before = ticks; await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(ticks, before, "a wait that changes nothing causes no ticks");
 });
 
 for (const borrowed of [false, true]) test(`a second opinion goes to its reviewer once its ${borrowed ? "borrowed results are read" : "one-second checks end"}`, { timeout: 20_000 }, async (t) => {
@@ -1219,6 +1267,10 @@ test("a task that can't start says what it waits for", () => {
   const doc = { engine: { maxConcurrent: 2 }, tasks: [holder("a", "Fix search", "/r1", "e1")] };
   assert.equal(slotWait(doc, { id: "c", root: "/r1" }, { address: "e3" }), "Waits for “Fix search”, which works in the same checkout.");
   assert.equal(slotWait(doc, { id: "c", root: "/r3" }, { address: "e1", label: "Luna" }), "Waits for Luna, which works on “Fix search”.");
+  const held = (fields, attempt) => ({ ...doc, tasks: [{ ...doc.tasks[0], ...fields, attempts: [{ state: "running", ...attempt }] }] });
+  assert.equal(slotWait(held({ state: "cancelled" }), { id: "c", root: "/r1" }, { address: "e3" }), "Waits for “Fix search”, cancelled in the same checkout. Reconcile its attempt to free it.");
+  assert.equal(slotWait(held({ paused: true }, { checksRun: "stopped" }), { id: "c", root: "/r1" }, { address: "e3" }), "Waits for “Fix search”, whose checks were stopped in the same checkout. Resume or cancel it.");
+  assert.equal(slotWait(held({ paused: true }, { checksRun: "stopped" }), { id: "c", root: "/r3" }, { address: "e1" }), null);
   assert.equal(slotWait(doc, { id: "c", root: "/r3" }, { address: "e3" }), null);
   // A second opinion's writer changes its own checkout, not the snapshot its reviewer reads.
   const opinion = { id: "c", root: "/snap", reviewSource: "/r1", executor: { address: "e3" }, reviewer: { address: "e4" } };

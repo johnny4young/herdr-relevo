@@ -16,8 +16,8 @@ export const recipient = (actor) => actor && /^[a-zA-Z0-9][-a-zA-Z0-9_/]*$/.test
 export const tokenHash = (token) => createHash('sha256').update(String(token)).digest('hex');
 export const statusOf = (actor) => typeof actor.status === 'string' ? actor.status : actor.status?.state;
 // An unreported attempt keeps its checkout and agents until it reports or a human reconciles it. One whose checks a
-// Stop ended keeps neither: its agent is done.
-export const holdsCheckout = (task) => task.attempts.at(-1)?.state === 'running' && !checksStopped(task);
+// Stop ended keeps only the checkout: its work is there, not checked yet.
+export const holdsCheckout = (task) => task.attempts.at(-1)?.state === 'running';
 export const agentName = (actor) => actor.label || actor.address;
 
 // A second opinion's writer works in its own checkout; its reviewer and checks, in the snapshot.
@@ -29,17 +29,16 @@ export function slotWait(doc, task, actor) {
   const active = doc.tasks.filter((other) => other.id !== task.id && holdsCheckout(other));
   const root = actorRoot(task, task.executor?.address === actor.address ? 'executor' : 'reviewer');
   const same = active.find((other) => actorRoot(other, other.attempts.at(-1).role) === root);
-  if (same) return `Waits for “${same.title}”, which works in the same checkout.`;
-  const busy = active.find((other) => [other.executor?.address, other.reviewer?.address].includes(actor.address));
+  if (same) return `Waits for “${same.title}”, ${same.state === 'cancelled' ? 'cancelled in the same checkout. Reconcile its attempt to free it.'
+    : same.paused && checksStopped(same) ? 'whose checks were stopped in the same checkout. Resume or cancel it.' : 'which works in the same checkout.'}`;
+  const working = active.filter((other) => !checksStopped(other));
+  const busy = working.find((other) => [other.executor?.address, other.reviewer?.address].includes(actor.address));
   if (busy) return `Waits for ${agentName(actor)}, which works on “${busy.title}”.`;
   const max = doc.engine.maxConcurrent;
-  if (active.filter((other) => !terminalStates.has(other.state)).length < max) return null;
+  if (working.filter((other) => !terminalStates.has(other.state)).length < max) return null;
   return `Waits for a free slot: ${max} ${max === 1 ? 'task runs' : 'tasks run'} at once.`;
 }
 
-// Whether another attempt works in a folder this task's checks read.
-export const checksMustWait = (doc, task) => doc.tasks.some((other) => other.id !== task.id && holdsCheckout(other) &&
-  [task.root, task.reviewSource].includes(actorRoot(other, other.attempts.at(-1).role)));
 export const checkoutBusy = (doc, task, actor) => Boolean(slotWait(doc, task, actor));
 // When an attempt's limit falls: its start plus the time the machine slept (`pausedMs`), which no agent works through.
 export const attemptDue = (attempt, maxMinutes) => Date.parse(attempt.at) + (attempt.pausedMs ?? 0) + maxMinutes * 60000;

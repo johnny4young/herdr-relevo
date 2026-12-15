@@ -221,7 +221,7 @@ async function serveOnce(home, { runtimeFactory = createRuntime, fsImpl = fs, ti
     wakeWatcher = fsImpl.watch(stateDir(home), onWake); wakeWatcher.on?.('error', () => {});
     for (const signal of SIGNALS) processRef.on?.(signal, onSignal);
     refreshAgentWatch();
-    let beat = clock(), idleSince = clock(), healthTickAt = clock();
+    let beat = clock(), idleSince = clock(), healthTickAt = clock(), seenRevision;
     timer = timers.setInterval(() => {
       // A machine that slept (the gap between beats) ran no agent: that time is added to running attempts' limits.
       const slept = clock() - beat - intervalMs;
@@ -242,7 +242,10 @@ async function serveOnce(home, { runtimeFactory = createRuntime, fsImpl = fs, ti
       const healthDue = now - healthTickAt >= 15000 && doc.tasks.some((task) => !task.paused && (
         (task.state === 'ready' && typeof task.waitsFor === 'string' && task.waitsFor.startsWith('Machine busy:'))
         || task.attempts.at(-1)?.state === 'running'));
-      if (deadlineDue || healthDue) {
+      // A start or resume whose wake was lost. Only after a change, so work that can't start yet causes no ticks.
+      const changed = doc.revision !== seenRevision && doc.tasks.some((task) => !task.paused && (['ready', 'needs_review'].includes(task.state) || checksStopped(task)));
+      seenRevision = doc.revision;
+      if (deadlineDue || healthDue || changed) {
         if (healthDue) healthTickAt = now;
         void tick();
       }
