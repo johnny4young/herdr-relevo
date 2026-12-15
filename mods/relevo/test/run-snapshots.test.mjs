@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { changeOf, createRuntime } from '../runtime/coordinator.mjs';
 import { fingerprint } from '../runtime/evidence.mjs';
 import { main } from '../runtime/cli.mjs';
@@ -616,4 +617,35 @@ test("an in-place run's reviewer reads its change", async (t) => {
   await f.report(id, 'executor', 'completed'); await f.report(id, 'reviewer', 'completed');
   const prompt = f.sends.find((args) => args.at(-1).includes(f.task(id).attempts.findLast((a) => a.role === 'reviewer').id)).at(-1);
   assert.match(prompt, /^\+shown$/m);
+});
+
+test('what the repository already holds that git would flag never stops a snapshot', async (t) => {
+  const { wt, indexDir } = await repo(t);
+  fs.writeFileSync(path.join(wt.path, '.gitmodules'), '[submodule "x"]\n\tpath = x\n\turl = https://example.invalid/x\n\tupdate = !make\n');
+  out(wt.path, 'add', '.gitmodules'); out(wt.path, 'commit', '-qm', 'modules');
+  fs.writeFileSync(path.join(wt.path, 'README.md'), 'changed\n');
+  fs.writeFileSync(path.join(wt.path, '.gitattributes'), `*.md ${'a'.repeat(2100)}\n`);
+  const tree = await snapshotTree(wt.path, await trustedEnv(wt), indexDir);
+  assert.equal(out(wt.path, 'cat-file', 'blob', `${tree}:README.md`), 'changed');
+});
+
+test("a repack while nothing refers to a snapshot's tree yet keeps its objects", async (t) => {
+  const { root, wt, indexDir } = await repo(t);
+  fs.writeFileSync(path.join(wt.path, 'new.md'), 'new\n');
+  const tree = await snapshotTree(wt.path, await trustedEnv(wt), indexDir);
+  out(root, 'repack', '-adq');
+  assert.deepEqual(out(root, 'rev-list', '--objects', '--missing=print', tree).split('\n').filter((line) => line.startsWith('?')), []);
+});
+
+test("a snapshot clears the stores a crashed one left, and only Relevo's own folders an hour old", async (t) => {
+  const { base, wt, indexDir } = await repo(t);
+  const id = () => `objects-${randomUUID()}`, old = (Date.now() - 2 * 3600000) / 1000, outside = path.join(base, 'outside');
+  const stale = path.join(indexDir, id()), fresh = path.join(indexDir, id()), link = path.join(indexDir, id()), other = path.join(indexDir, 'objects-mine');
+  for (const dir of [stale, fresh, other, outside]) fs.mkdirSync(path.join(dir, 'info'), { recursive: true });
+  fs.symlinkSync(outside, link);
+  for (const dir of [stale, other, outside]) fs.utimesSync(dir, old, old);
+  fs.lutimesSync(link, old, old);
+  await snapshotTree(wt.path, await trustedEnv(wt), indexDir);
+  assert.deepEqual([stale, fresh, link, other, outside].map((p) => fs.existsSync(p)), [false, true, true, true, true]);
+  assert.ok(fs.existsSync(path.join(outside, 'info')));
 });

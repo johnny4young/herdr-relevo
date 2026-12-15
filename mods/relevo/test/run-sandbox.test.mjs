@@ -9,12 +9,13 @@ import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { URL } from 'node:url';
 import zlib from 'node:zlib';
+import { randomBytes } from 'node:crypto';
 import { fingerprint } from '../runtime/evidence.mjs';
 import { checkoutRepo, commitReviewedTree, commitWorktree, openPullRequest, prepareReview, prepareSnapshotReview, prepareWorktree, pushToPullRequest,
   refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, snapshotTree, trustedEnv, changedFiltered, moveObjects } from '../runtime/worktree.mjs';
 import { restackBranch } from '../runtime/stack.mjs';
 import { changeOf } from '../runtime/coordinator.mjs';
-import { personsPrograms } from '../runtime/run-git.mjs';
+import { importObjects, personsPrograms } from '../runtime/run-git.mjs';
 
 const mac = fs.existsSync('/usr/bin/sandbox-exec') ? {} : { skip: "needs macOS's sandbox-exec" };
 const lfs = spawnSync('sh', ['-c', 'command -v git-lfs']).status === 0 ? {} : { skip: 'needs git-lfs' };
@@ -655,18 +656,19 @@ test("a snapshot's objects reach the repository only through git, never through 
   fs.mkdirSync(outside);
   do { write(f, 'new.md', `new ${n++}\n`); id = f.out(f.root, 'hash-object', 'new.md'); } while (fs.existsSync(path.join(objects, id.slice(0, 2))));
   const fan = path.join(objects, id.slice(0, 2)); fs.symlinkSync(outside, fan);
-  const repo = await checkoutRepo(f.root), tree = await snapshotTree(f.root, repo.env);
-  assert.equal(f.out(f.root, 'cat-file', 'blob', `${tree}:new.md`), `new ${n - 1}`);
+  // git's sandbox can't write through the link, so the snapshot stops.
+  const repo = await checkoutRepo(f.root);
+  await assert.rejects(snapshotTree(f.root, repo.env), /Operation not permitted/);
   assert.deepEqual(fs.readdirSync(outside), []);
-  // The pack folder as a link: git's sandbox can't write through it, so the snapshot stops.
-  fs.rmSync(fan); write(f, 'other.md', 'other\n');
+  // The pack folder as a link: the objects arrive loose, and nothing reaches it.
+  fs.rmSync(fan);
   const pack = path.join(objects, 'pack'); fs.cpSync(pack, outside, { recursive: true }); fs.rmSync(pack, { recursive: true }); fs.symlinkSync(outside, pack);
-  const before = fs.readdirSync(outside).sort();
-  await assert.rejects(snapshotTree(f.root, repo.env));
+  const before = fs.readdirSync(outside).sort(), tree = await snapshotTree(f.root, repo.env);
+  assert.equal(f.out(f.root, 'cat-file', 'blob', `${tree}:new.md`), `new ${n - 1}`);
   assert.deepEqual(fs.readdirSync(outside).sort(), before);
 });
 
-test("an object changed in a snapshot's own store is refused, and the repository doesn't get it", mac, async (t) => {
+test("an object changed in a snapshot's own store is refused, and nothing in the repository takes its id", mac, async (t) => {
   const f = setup(t), store = path.join(f.base, 'store'), repo = await checkoutRepo(f.root);
   fs.mkdirSync(path.join(store, 'info'), { recursive: true }); fs.writeFileSync(path.join(store, 'info/alternates'), `${path.join(repo.common, 'objects')}\n`);
   const env = { ...process.env, GIT_DIR: repo.env.GIT_DIR, GIT_OBJECT_DIRECTORY: store };
@@ -675,9 +677,8 @@ test("an object changed in a snapshot's own store is refused, and the repository
   const file = path.join(store, blob.slice(0, 2), blob.slice(2)); fs.chmodSync(file, 0o644);
   fs.writeFileSync(file, zlib.deflateSync(Buffer.from('blob 15\0swapped content\n')));
   const at = { ...repo.env, GIT_OBJECT_DIRECTORY: store }; Object.defineProperties(at, { common: { value: repo.common } });
-  await assert.rejects(moveObjects(f.root, at, repo.env, tree));
-  assert.throws(() => f.out(f.root, 'cat-file', '-e', tree));
-  assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /swapped content/);
+  await assert.rejects(moveObjects(f.root, at, repo.env, tree), new RegExp(`didn't reach the repository \\(${blob}\\)`));
+  assert.throws(() => f.out(f.root, 'cat-file', '-e', blob));
 });
 
 test('a one-file change moves only its own objects into a packed repository', mac, async (t) => {
@@ -691,4 +692,15 @@ test('a one-file change moves only its own objects into a packed repository', ma
   // The blob, its folder's tree and the root tree.
   assert.equal(after['in-pack'] + after.count - before['in-pack'] - before.count, 3);
   assert.ok(after['size-pack'] - before['size-pack'] < 16, `${before['size-pack']} KB to ${after['size-pack']} KB`);
+});
+
+test('an import that runs out of time leaves no git of its own running', { ...mac, timeout: 60000 }, async (t) => {
+  const f = setup(t), repo = await checkoutRepo(f.root), store = path.join(f.base, 'store');
+  fs.mkdirSync(path.join(store, 'info'), { recursive: true });
+  // Enough to pack and unpack well past the timeout.
+  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: f.root, env: { ...process.env, GIT_OBJECT_DIRECTORY: store }, input: randomBytes(128 << 20), encoding: 'utf8' }).trim();
+  await assert.rejects(importObjects(f.root, store, `${blob}\n`, { env: repo.env, writes: [path.join(repo.common, 'objects')], timeout: 300 }));
+  const running = () => spawnSync('lsof', ['-t', '+d', f.root], { encoding: 'utf8' }).stdout.trim();
+  for (let i = 0; i < 5 && running(); i++) await new Promise((resolve) => globalThis.setTimeout(resolve, 50));
+  assert.equal(running(), '');
 });

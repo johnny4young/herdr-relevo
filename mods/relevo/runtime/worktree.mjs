@@ -416,8 +416,17 @@ const reposIn = (dir, names) => names.filter((name) => name.endsWith('/') && fs.
 // The repositories in a checkout that its snapshot leaves out, and so what accepting commits does too.
 export const leftOutRepos = (dir, tree, env) => withIndex(dir, tree, env, null, async (at) => reposIn(dir, await untracked(dir, at)));
 
+// Stores a crashed snapshot left behind: only Relevo's own names, only real folders, only once an hour old.
+const STORE = /^objects-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function sweepStores(indexDir) {
+  for (const name of fs.readdirSync(indexDir).filter((n) => STORE.test(n))) {
+    const stat = fs.lstatSync(path.join(indexDir, name), { throwIfNoEntry: false });
+    if (stat?.isDirectory() && Date.now() - stat.mtimeMs > 3600000) fs.rmSync(path.join(indexDir, name), { recursive: true, force: true });
+  }
+}
 // `opinion`: a second opinion's, which says so when it refuses.
 export const snapshotTree = (dir, env, indexDir = null, { opinion = false } = {}) => withIndex(dir, 'HEAD', env, indexDir, async (real) => {
+  if (indexDir) sweepStores(indexDir);
   refuseFiltered(await changedFiltered(dir, real), opinion);
   // The add reads every file anew, an unchanged one whose filter is off too, as it is on disk: what it writes goes to a
   // store of the snapshot's own, and only what the final tree needs moves to the repository's, once the checks passed.
@@ -427,7 +436,8 @@ export const snapshotTree = (dir, env, indexDir = null, { opinion = false } = {}
   fs.mkdirSync(path.join(store, 'info'), { recursive: true }); fs.writeFileSync(path.join(store, 'info', 'alternates'), `${path.join(real.common, 'objects')}\n`);
   try {
     const others = await untracked(dir, at), repos = [...new Set([...await linkedRepos(dir, at), ...reposIn(dir, others)])];
-    await pathspecs(at, ['.', ...repos.map((name) => `:(top,literal,exclude)${name}`)], (specs) => sandboxGit(dir, [...QUIET, 'add', '-A', ...specs], { env: at, writes: at.writes, lfs: true }));
+    // The store is thrown away: its objects are compressed once, as they reach the repository.
+    await pathspecs(at, ['.', ...repos.map((name) => `:(top,literal,exclude)${name}`)], (specs) => sandboxGit(dir, [...QUIET, '-c', 'core.looseCompression=0', '-c', 'pack.compression=0', 'add', '-A', ...specs], { env: at, writes: at.writes, lfs: true }));
     await assertFiltered(dir, at, opinion);
     const tree = (await sandboxGit(dir, [...QUIET, 'write-tree'], { env: at, writes: at.writes })).stdout.trim();
     await moveObjects(dir, at, real, tree);

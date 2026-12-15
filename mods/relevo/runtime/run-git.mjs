@@ -3,7 +3,7 @@
 // from the base repository, with no hook and only the transports Relevo's remotes use.
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { TextDecoder } from 'node:util';
 import { HOOKS, SANDBOX, hooksOff, sandbox } from '../lib/trusted-git.js';
 import { loginEnv } from './process.mjs';
@@ -12,11 +12,23 @@ import { WORKTREES } from '../lib/run-folder.js';
 // git and git-lfs as the person's terminal finds them: the app's own PATH may have Apple's old git and no Homebrew.
 // Only its absolute folders outside the runs' count: a relative one would be looked up in the agent's checkout.
 export const toolPath = async () => (await loginEnv()).PATH.split(':').filter((d) => d.startsWith('/') && !`${d}/`.includes(`/${WORKTREES.join('/')}/`)).join(':');
+// `group`: a process group of its own, which a timeout stops whole, not just the shell that started a pipeline.
+const grouped = (file, args, { cwd, env, timeout, encoding, input }) => new Promise((resolve) => {
+  const child = spawn(file, args, { cwd, env, detached: true }), out = [], err = [];
+  let late = false;
+  const timer = globalThis.setTimeout(() => { late = true; try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } }, timeout);
+  const text = (parts) => (encoding === 'buffer' ? Buffer.concat(parts) : Buffer.concat(parts).toString(encoding));
+  child.stdout.on('data', (d) => out.push(d)); child.stderr.on('data', (d) => err.push(d)); child.stdin.on('error', () => {});
+  child.on('error', (e) => { globalThis.clearTimeout(timer); resolve({ code: 1, stdout: text(out), stderr: e.message }); });
+  child.on('close', (code) => { globalThis.clearTimeout(timer); resolve({ code: late || code === null ? 124 : code, stdout: text(out), stderr: text(err) }); });
+  if (input !== undefined) child.stdin.end(input);
+});
 // A missing object is fetched on demand only by a fetch or a push: a promisor remote would start its transport.
-const exec = async (cmd, args, { cwd, env, timeout = 30000, encoding = 'utf8', lazy = false, input } = {}) => {
-  const tools = await toolPath();
+const exec = async (cmd, args, { cwd, env, timeout = 30000, encoding = 'utf8', lazy = false, input, group = false } = {}) => {
+  const tools = await toolPath(), file = cmd === 'sh' ? '/bin/sh' : cmd, runEnv = { ...process.env, ...env, PATH: env?.PATH ?? tools, ...(lazy ? {} : { GIT_NO_LAZY_FETCH: '1' }) };
+  if (group) return grouped(file, args, { cwd, env: runEnv, timeout, encoding, input });
   return new Promise((resolve) => {
-    const child = execFile(cmd === 'sh' ? '/bin/sh' : cmd, args, { cwd, env: { ...process.env, ...env, PATH: env?.PATH ?? tools, ...(lazy ? {} : { GIT_NO_LAZY_FETCH: '1' }) }, encoding, timeout, maxBuffer: 512 * 1024 * 1024 },
+    const child = execFile(file, args, { cwd, env: runEnv, encoding, timeout, maxBuffer: 512 * 1024 * 1024 },
       // Killed or out of time reads as 124, never as git's own "nothing found".
       (e, stdout, stderr) => resolve({ code: e ? (typeof e.code === 'number' ? e.code : e.killed || e.signal ? 124 : 1) : 0, stdout, stderr: String(stderr || (e && typeof e.code !== 'number' ? e.message : '')) }));
     // What a command reads on --stdin; one that exits first just doesn't read it.
@@ -91,12 +103,13 @@ export async function sandboxGit(cwd, args, { env, writes = [], encoding, timeou
   return r;
 }
 // Objects `input` names, from the object store `from` into the repository's, by a pack git streams from one sandboxed
-// git to another: none passes through Relevo, and the one that takes them works out each id again.
-const IMPORT = `set -o pipefail 2>/dev/null; f=$1; ( GIT_OBJECT_DIRECTORY=$f; export GIT_OBJECT_DIRECTORY; git pack-objects -q --stdout --window=0 ) | git index-pack --stdin --strict >/dev/null`;
+// git to another: none passes through Relevo, and the one that takes them works out each id again. They land loose, so
+// a repack running meanwhile can't drop them before a ref holds them; the pack is only a pipe, so it isn't compressed.
+const IMPORT = `set -o pipefail 2>/dev/null; f=$1; ( GIT_OBJECT_DIRECTORY=$f; export GIT_OBJECT_DIRECTORY; git -c pack.compression=0 pack-objects -q --stdout --window=0 ) | git unpack-objects -q`;
 export async function importObjects(cwd, from, input, { env, writes, timeout } = {}) {
-  const r = bare ? await exec('sh', ['-c', IMPORT, 'sh', from], { cwd, env, timeout, input })
-    : await inSandbox(['sh', '-c', IMPORT, 'sh', from], { cwd, env, writes, timeout, input });
-  if (r.code !== 0) throw failed(r, ['index-pack']);
+  const r = bare ? await exec('sh', ['-c', IMPORT, 'sh', from], { cwd, env, timeout, input, group: true })
+    : await inSandbox(['sh', '-c', IMPORT, 'sh', from], { cwd, env, writes, timeout, input, group: true });
+  if (r.code !== 0) throw failed(r, ['unpack-objects']);
 }
 // The filters, Git LFS's aside, that the config gives a command: the sandbox leaves them off.
 // Git LFS's too while git-lfs can't be found. Plain git (CI's Linux) runs every filter. A read that fails fails the step.
