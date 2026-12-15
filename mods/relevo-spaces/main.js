@@ -143,7 +143,7 @@ export default class Spaces extends View {
         batch.forEach((key) => this.pending.delete(key));
         await Promise.all(batch.map((key) => this.check(key, cx)));
       }
-      const used = new Set(Object.values(this.git).filter((g) => g && !JSON.parse(g.repo)[0]).map((g) => g.gitDir));
+      const used = new Set(Object.values(this.git).filter((g) => g?.gitDir && !JSON.parse(g.repo)[0]).map((g) => g.gitDir));
       for (const dir of [...this.watching.keys()]) if (!used.has(dir)) this.unwatch(dir);
       this.refreshing = false;
       cx.notify();
@@ -158,7 +158,7 @@ export default class Spaces extends View {
       const g = await readGit(cwd, on, this.git[key]);
       this.git[key] = g;
       this.gone.delete(key);
-      if (g && !on) this.watch(g.gitDir, cx);
+      if (g?.gitDir && !on) this.watch(g.gitDir, cx);
     } catch {
       // Couldn't ask (a machine away, a busy disk): keep what it showed and look again later, unless the folder is gone.
       const there = cwd ? await exec("test", ["-d", cwd], { on }).then((r) => r.code === 0, () => null) : null;
@@ -430,7 +430,7 @@ export default class Spaces extends View {
     const target = { space: w.id };
     const hot = this.pressed !== null && this.pressed !== w.id && this.over === JSON.stringify(target);
     const gone = this.gone.has(JSON.stringify([w.machine ?? null, r.path])), look = this.look(w.machine);
-    const tip = [w.machine && `${w.machine}${look.away ? ` (${look.word})` : ""}`, r.path, gone ? "folder moved or deleted" : g?.branch && `on ${g.branch}`].filter(Boolean).join(" · ");
+    const tip = [w.machine && `${w.machine}${look.away ? ` (${look.word})` : ""}`, r.path, gone ? "folder moved or deleted" : g?.refused ?? (g?.branch && `on ${g.branch}`)].filter(Boolean).join(" · ");
     return this.dragHandlers(h_flex().id(`space-${w.id}`).relative().h(tree ? 26 : 30).px(6).gap(8).flex_none().items_center().rounded(6)
       .when(w.active, (el) => el.bg(t.selected))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
@@ -446,6 +446,7 @@ export default class Spaces extends View {
       .child(div().flex_shrink(0).max_w(tree ? 120 : 130).truncate().font_medium().text_color(t.foreground).child(tree && g?.branch ? g.branch : w.name))
       .child(h_flex().flex_1().min_w(0).gap(5).justify_end().items_center().text_size(11).text_color(t.dim)
         .when(gone, (el) => el.child(div().flex_none().text_color(t.blocked).child("folder gone")))
+        .when(Boolean(g?.refused) && !gone, (el) => el.child(div().flex_none().text_color(t.blocked).child("git not run")))
         .when(Boolean(branch) && !tree, (el) => el.child(div().min_w(0).truncate().child(branch)))
         .when(g?.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`↑${g.ahead}`)))
         .when(g?.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`↓${g.behind}`)))

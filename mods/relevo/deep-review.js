@@ -10,7 +10,7 @@ import * as config from "./config.js";
 import { DEFAULT_DEEP_REVIEW, reviewerLabel } from "./lib/deep-setup.js";
 import { RUN_LAUNCH, openAgent, repoChecks } from "./run-launch.js";
 import { runAgentArgs } from "./workflow-runs.js";
-import { REMOVE_TIMEOUT } from "./worktrees.js";
+import { removeTree } from "./worktrees.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { newGoal } from "./lib/goals.js";
 import { readGoals, writeGoal } from "./goals-store.js";
@@ -128,7 +128,7 @@ export async function dropReviewTrees(reviews) {
       continue;
     }
     if (r.pr?.clone && r.root && r.pr.clone !== r.root) {
-      await exec("git", ["-C", r.pr.clone, "worktree", "remove", r.root], { timeout: REMOVE_TIMEOUT }).catch(() => null);
+      await removeTree(r.pr.clone, r.root);
     }
   }
 }

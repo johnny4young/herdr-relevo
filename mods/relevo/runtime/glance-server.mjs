@@ -5,10 +5,11 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { setTimeout, clearTimeout, setInterval, clearInterval } from "node:timers";
 import { URL, fileURLToPath } from "node:url";
 import { ASK_ANS_DIR, ASK_REQ_DIR, buildHookDecision, isAskFresh, parsePendingAsk } from "../lib/asks.js";
+import { processIdentity, selfProcessIdentity } from "./process.mjs";
 import { updateSnoozedFile } from "./snooze-store.mjs";
 import {
   GLANCE_ACTION_MAX_BYTES,
@@ -32,6 +33,9 @@ const MAX_SNAPSHOT_READ_BYTES = 65536;
 const SSE_MAX_BUFFER_BYTES = 256 * 1024;
 const POLL_FALLBACK_MS = 2000;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+const START_WAIT_MS = 10_000;
+// Linux works a process's start time out from the clock, so correcting the clock can move it.
+const START_DRIFT_MS = 2000;
 
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -661,11 +665,16 @@ export function createGlanceServer({
   return { server, feed, listen, close, reloadSnapshot, token: ensured.token, tokenFile: ensured.tokenFile, get port() { return boundPort; } };
 }
 
-function defaultPs(pid) {
-  return spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }).stdout ?? "";
+// A pid's command line: "" once it is gone, undefined when `ps` cannot tell.
+export function commandOf(pid) {
+  if (!defaultPidAlive(pid)) return "";
+  const identity = processIdentity(pid);
+  return identity === null ? "" : identity?.command;
 }
 
-function readPidRecord(homeDir) {
+const cannotTell = (pid) => `Cannot tell whether pid ${pid} is the Glance server because \`ps\` failed; retry shortly`;
+
+export function readPidRecord(homeDir) {
   const pidFile = path.join(path.resolve(homeDir), GLANCE_PID_FILE);
   const raw = readRegularFileNoFollow(pidFile, 4096);
   if (!raw) return null;
@@ -677,19 +686,33 @@ function readPidRecord(homeDir) {
   }
 }
 
-function isOurGlanceProcess(pid, homeDir, ps = defaultPs) {
+// Whether the live process wrote the record, whatever its command line: only a server writes in its home's private folder.
+// Null when `ps` cannot tell.
+export function wroteRecord(rec) {
+  const live = processIdentity(rec.pid);
+  if (live === undefined) return null;
+  const at = (started) => Date.parse(`${started} UTC`);
+  return Math.abs(at(rec.started) - at(live?.started)) <= START_DRIFT_MS;
+}
+
+// Null when `ps` cannot tell.
+function isOurGlanceProcess(pid, homeDir, ps = commandOf) {
   const base = path.resolve(homeDir);
-  const cmd = String(ps(pid) ?? "");
+  const output = ps(pid);
+  if (output === undefined) return null;
+  const cmd = String(output);
   const homeMatch = new RegExp(`--home\\s+${escapeRegex(base)}(?:\\s|$)`).test(cmd);
   return cmd.includes("glance-server.mjs") && /\bserve\b/.test(cmd) && homeMatch;
 }
 
-export function glanceStatus({ homeDir = os.homedir(), ps = defaultPs } = {}) {
+export function glanceStatus({ homeDir = os.homedir(), ps = commandOf } = {}) {
   const base = path.resolve(homeDir);
   const rec = readPidRecord(base);
   const tokenFile = path.join(base, GLANCE_TOKEN_FILE);
   if (!rec) return { running: false, pid: null, port: null, host: "127.0.0.1", tokenFile };
-  if (!isOurGlanceProcess(rec.pid, base, ps)) {
+  const ours = isOurGlanceProcess(rec.pid, base, ps);
+  if (ours === null) return { running: null, pid: rec.pid, port: rec.port ?? null, host: "127.0.0.1", tokenFile };
+  if (!ours) {
     return { running: false, stalePid: rec.pid, pid: null, port: rec.port ?? null, host: "127.0.0.1", tokenFile };
   }
   return {
@@ -702,12 +725,16 @@ export function glanceStatus({ homeDir = os.homedir(), ps = defaultPs } = {}) {
   };
 }
 
-export function stopGlanceDaemon({ homeDir = os.homedir(), kill = process.kill, ps = defaultPs } = {}) {
+export function stopGlanceDaemon({ homeDir = os.homedir(), kill = process.kill, ps = commandOf } = {}) {
   const base = path.resolve(homeDir);
   const pidFile = path.join(base, GLANCE_PID_FILE);
   const rec = readPidRecord(base);
   if (!rec) return { stopped: false, reason: "not-running" };
-  if (!isOurGlanceProcess(rec.pid, base, ps)) {
+  const ours = isOurGlanceProcess(rec.pid, base, ps);
+  const wrote = ours === false && rec.started ? wroteRecord(rec) : false;
+  if (ours === null || wrote === null) throw Error(cannotTell(rec.pid));
+  if (wrote) throw Error(`Glance (pid ${rec.pid}) was not started with \`glance start\` for this --home; stop it where it runs`);
+  if (!ours) {
     try { fs.unlinkSync(pidFile); } catch { /* ignore */ }
     return { stopped: false, reason: "stale-pid" };
   }
@@ -728,10 +755,11 @@ export async function startGlanceDaemon({
   tailscaleHost = "",
   nodePath = process.execPath,
   env = process.env,
-  ps = defaultPs,
+  ps = commandOf,
 } = {}) {
   const base = path.resolve(homeDir);
   const current = glanceStatus({ homeDir: base, ps });
+  if (current.running === null) throw Error(cannotTell(current.pid));
   if (current.running) return { ...current, alreadyRunning: true };
   if (!Number.isInteger(port) || port < 1024 || port > 65535) {
     throw Error(`Invalid port: ${port} (expected 1024..65535)`);
@@ -746,13 +774,15 @@ export async function startGlanceDaemon({
   if (tailscaleHost) args.push("--tailscale-host", tailscaleHost.trim());
 
   let spawnError = null;
+  let exited = false;
   const child = spawn(nodePath, args, { detached: true, stdio: "ignore", env: { ...env, HOME: base } });
   child.on("error", (err) => { spawnError = err; });
+  child.on("exit", () => { exited = true; });
   child.unref();
 
-  const pidFile = path.join(base, GLANCE_PID_FILE);
-  const deadline = Date.now() + 3000;
-  while (Date.now() < deadline) {
+  // Only the server writes its record: one written from here could replace it.
+  const deadline = Date.now() + START_WAIT_MS;
+  while (!exited && Date.now() < deadline) {
     if (spawnError) throw spawnError;
     if (child.pid) {
       const rec = readPidRecord(base);
@@ -763,9 +793,7 @@ export async function startGlanceDaemon({
     await new Promise((r) => setTimeout(r, 50));
   }
   if (spawnError) throw spawnError;
-  if (!child.pid || !defaultPidAlive(child.pid)) throw Error(`Glance daemon exited before binding 127.0.0.1:${port}`);
-  writeAtomicPrivate(pidFile, `${JSON.stringify({ pid: child.pid, port, host: "127.0.0.1", tailscale, startedAt: Date.now() })}\n`, base);
-  return { running: true, pid: child.pid, port, host: "127.0.0.1", tailscale, tokenFile };
+  throw Error(exited ? `Glance daemon exited before binding 127.0.0.1:${port}` : "Glance did not confirm its start; check `glance status`");
 }
 
 const USAGE = "Usage: relevo-glance <start|stop|status|serve|forward> [--port <n>] [--tailscale --tailscale-user <login> [--tailscale-host <host>]] [--home <dir>]";
@@ -809,7 +837,18 @@ export async function runGlanceCli(argv, { log = console.log, env = process.env 
       const instance = createGlanceServer(opts);
       const info = await instance.listen();
       const pidFile = path.join(opts.homeDir, GLANCE_PID_FILE);
-      writeAtomicPrivate(pidFile, `${JSON.stringify({ pid: process.pid, port: info.port, host: info.host, tailscale: opts.tailscale, startedAt: Date.now() })}\n`, opts.homeDir);
+      const record = { pid: process.pid, port: info.port, host: info.host, tailscale: opts.tailscale, startedAt: Date.now() };
+      const writeRecord = () => writeAtomicPrivate(pidFile, `${JSON.stringify({ ...record, started: selfProcessIdentity()?.started })}\n`, opts.homeDir);
+      writeRecord();
+      // `ps` can fail once: without its start time, the forwarder would refuse this server for as long as it runs.
+      const retryStarted = (delay) => setTimeout(() => {
+        try {
+          if (readPidRecord(opts.homeDir)?.pid !== process.pid) return;
+          if (selfProcessIdentity()) { writeRecord(); return; }
+        } catch { /* try again */ }
+        retryStarted(Math.min(60_000, delay * 2));
+      }, delay).unref();
+      if (!selfProcessIdentity()) retryStarted(1000);
       const shutdown = () => {
         try {
           const rec = readPidRecord(opts.homeDir);
@@ -836,6 +875,7 @@ export async function runGlanceCli(argv, { log = console.log, env = process.env 
     }
     if (opts.sub === "status") {
       const res = glanceStatus({ homeDir: opts.homeDir });
+      if (res.running === null) throw Error(cannotTell(res.pid));
       log(res.running
         ? `Glance running on http://${res.host}:${res.port} (pid ${res.pid}, tailscale: ${res.tailscale ? "on" : "off"}, token: ${res.tokenFile})`
         : "Glance is not running");

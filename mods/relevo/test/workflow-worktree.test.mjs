@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { adoptWorktree, assertAdoptable, commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, prepareSnapshotReview, prepareWorktree, pushToPullRequest, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotTree, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
+import { fingerprint } from '../runtime/evidence.mjs';
+import { adoptWorktree, assertAdoptable, commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, prepareSnapshotReview, prepareWorktree, pushToPullRequest, refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotAttempt, snapshotTree, trustedEnv, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
 
 function repo() {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-wt-'))), root = path.join(base, 'app'), home = path.join(base, 'home');
@@ -223,9 +224,12 @@ test('prepareSnapshotReview captures tracked, modified, staged and untracked fil
 
   const statusBefore = out(root, 'status', '--porcelain');
   const cachedBefore = out(root, 'diff', '--cached');
-  const tmpBefore = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('relevo-index-')));
-
+  // A temporary folder of its own, as other test files make scratch indexes at the same time.
+  const tmp = fs.mkdtempSync(path.join(base, 'tmp-')), before = process.env.TMPDIR;
+  process.env.TMPDIR = tmp; t.after(() => { if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before; });
   const snap = await prepareSnapshotReview({ root, home });
+  process.env.TMPDIR = before ?? '';
+  if (before === undefined) delete process.env.TMPDIR;
   assert.equal(snap.base, head);
   assert.equal(snap.source, root);
   assert.equal(snap.dirty, true);
@@ -247,8 +251,7 @@ test('prepareSnapshotReview captures tracked, modified, staged and untracked fil
   assert.equal(out(root, 'rev-parse', 'HEAD').trim(), head);
 
   // No stray temporary index dirs left behind.
-  const tmpAfter = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('relevo-index-') && !tmpBefore.has(n));
-  assert.deepEqual(tmpAfter, []);
+  assert.deepEqual(fs.readdirSync(tmp).filter((n) => n.startsWith('relevo-index-')), []);
 
   // Writer keeps editing: refreshSnapshotReview picks up the new change without touching writer's index.
   fs.writeFileSync(path.join(root, 'untracked.txt'), 'updated-in-round-2\n');
@@ -296,6 +299,85 @@ test('a review worktree never runs the hooks its commit carries', async (t) => {
   assert.equal(fs.existsSync(ran), false, 'refreshing it');
   await prepareReview({ root, pr: { number: 3, head, base: 'main' }, who: 'first', home });
   assert.equal(fs.existsSync(ran), false, "a pull request's head");
+  await prepareWorktree({ root, title: 'Fix it', home, pr: { headRef: 'main' } });
+  assert.equal(fs.existsSync(ran), false, "a run on a pull request's branch");
+});
+
+test('git never runs the hooks an agent left in its worktree, from the snapshot to the push', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const remote = path.join(base, 'remote.git'), ran = path.join(base, 'ran');
+  out(base, 'init', '-q', '--bare', remote); out(root, 'remote', 'add', 'origin', remote);
+  // As husky sets it up: a relative folder that git ignores, so the worktree stays clean with the hooks in it.
+  fs.appendFileSync(path.join(root, '.gitignore'), '.husky/_/\n'); out(root, 'commit', '-qam', 'hooks'); out(root, 'config', 'core.hooksPath', '.husky/_');
+  const wt = await prepareWorktree({ root, title: 'Hooks', home }), hooks = path.join(wt.path, '.husky/_');
+  fs.mkdirSync(hooks, { recursive: true });
+  for (const name of ['post-index-change', 'reference-transaction', 'post-checkout', 'pre-push']) {
+    fs.writeFileSync(path.join(hooks, name), `#!/bin/sh\necho ${name} >> '${ran}'\n`, { mode: 0o755 });
+  }
+  out(wt.path, 'update-index', '--refresh', '--force-write-index');
+  assert.match(fs.readFileSync(ran, 'utf8'), /post-index-change/, 'the planted hooks work');
+  fs.rmSync(ran);
+  const quiet = async (what, work) => {
+    const result = await work();
+    assert.equal(fs.existsSync(ran) ? fs.readFileSync(ran, 'utf8') : '', '', what);
+    return result;
+  };
+  fs.writeFileSync(path.join(wt.path, 'NOTE.md'), 'note\n');
+  const env = await trustedEnv(wt);
+  await quiet('the fingerprint', () => fingerprint(wt.path, env));
+  const tree = await quiet('the snapshot', () => snapshotTree(wt.path, env));
+  await quiet('keeping the attempt', () => snapshotAttempt(wt, { taskId: 'T1', number: 1, tree }));
+  const sha = await quiet('accepting', () => commitReviewedTree(wt, tree, 'Add a note', 'Body', wt.baseCommit));
+  await quiet('refreshing the index', () => refreshIndex(wt, sha));
+  // gh starts git where it runs, and that git has none of Relevo's settings.
+  await quiet('the draft pull request', () => openPullRequest(wt, 't', 'b', async (_cmd, _args, { cwd }) => {
+    out(cwd, 'update-index', '--refresh', '--force-write-index');
+    return { stdout: 'https://github.com/o/r/pull/7\n' };
+  }));
+  fs.writeFileSync(path.join(wt.path, 'NOTE.md'), 'more\n');
+  await quiet('accepting without a reviewed tree', () => commitWorktree(wt, 'More', 'Body'));
+  await quiet('pushing to a pull request', () => pushToPullRequest({ ...wt, prHead: 'fix' }));
+  await quiet('removing the worktree', () => removeRunWorktree(wt));
+});
+
+test('a run branch with new Git LFS files is not pushed, whatever its .gitattributes say, and the rest is', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim(), remote = path.join(base, 'remote.git');
+  const pointer = (word) => `version https://git-lfs.github.com/spec/v1\noid sha256:${word.repeat(64)}\nsize 5\n`;
+  out(base, 'init', '-q', '--bare', remote); out(root, 'remote', 'add', 'origin', remote);
+  fs.writeFileSync(path.join(root, 'old.bin'), pointer('a')); out(root, 'add', '.'); out(root, 'commit', '-qm', 'lfs'); out(root, 'push', '-q', 'origin', 'HEAD:refs/heads/main', 'HEAD:refs/heads/fix');
+  const gh = async () => ({ stdout: 'https://github.com/o/r/pull/7\n' }), heads = () => out(remote, 'for-each-ref', '--format=%(refname:short)');
+  const start = async (title, pr) => {
+    const wt = await prepareWorktree({ root, title, home, pr });
+    return { wt, put: async (name, text) => { fs.writeFileSync(path.join(wt.path, name), text); return commitWorktree(wt, title, 'Body'); } };
+  };
+  const plain = await start('Plain');
+  await plain.put('NOTE.md', 'version https://git-lfs.github.com/spec/v1 is the pointer format\n');
+  assert.equal(await openPullRequest(plain.wt, 't', 'b', gh), 'https://github.com/o/r/pull/7');
+  out(remote, 'update-ref', '-d', `refs/heads/${plain.wt.branch}`);
+
+  const changed = await start('Changed pointer');
+  await changed.put('old.bin', pointer('b')); await changed.put('old.bin', 'no longer a pointer\n');
+  const refusal = await openPullRequest(changed.wt, 't', 'b', gh).then(() => null, (e) => e.message);
+  assert.match(refusal ?? 'pushed', /nothing was pushed/); assert.ok(refusal.endsWith(`Push it yourself from ${root}: git push -u origin ${changed.wt.branch}`));
+  assert.equal(heads(), 'fix\nmain');
+  out(root, 'push', '-q', 'origin', changed.wt.branch);
+  assert.equal(await openPullRequest(changed.wt, 't', 'b', gh), 'https://github.com/o/r/pull/7', 'once the person pushed it');
+
+  // A clone that doesn't track the pull request's branch: what that branch already had is not new.
+  out(root, 'config', 'remote.origin.fetch', '+refs/heads/none:refs/remotes/origin/none'); out(root, 'update-ref', '-d', 'refs/remotes/origin/main'); out(root, 'update-ref', '-d', 'refs/remotes/origin/fix');
+  const fix = await start('Fix', { headRef: 'fix' }), was = out(remote, 'rev-parse', 'fix');
+  await fix.put('NOTE.md', 'note\n');
+  assert.notEqual(await pushToPullRequest(fix.wt), was);
+  const before = out(remote, 'rev-parse', 'fix');
+  await fix.put('new.bin', pointer('c'));
+  await assert.rejects(pushToPullRequest(fix.wt), /nothing was pushed.*git push origin run\/fix-\w+:fix$/);
+  assert.equal(out(remote, 'rev-parse', 'fix'), before);
+  out(root, 'push', '-q', 'origin', `${fix.wt.branch}:fix`);
+  assert.equal(await pushToPullRequest(fix.wt), out(remote, 'rev-parse', 'fix'), 'once the person pushed it, with no ref here that says so');
+  await fix.put('more.bin', pointer('d'));
+  await assert.rejects(pushToPullRequest(fix.wt), /nothing was pushed/);
 });
 
 test('refreshSnapshotReview preserves original reviewBase when the writer commits between rounds', async (t) => {

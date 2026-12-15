@@ -6,8 +6,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { changeOf, createRuntime } from '../runtime/coordinator.mjs';
+import { fingerprint } from '../runtime/evidence.mjs';
 import { main } from '../runtime/cli.mjs';
+import { run as runProcess } from '../runtime/process.mjs';
 import { transaction } from '../runtime/store.mjs';
 import { attemptDiff, diffCounts, diffStat, dropAttemptRefs, prepareWorktree, snapshotAttempt, snapshotTree, trustedEnv } from '../runtime/worktree.mjs';
 
@@ -84,17 +87,18 @@ test('two snapshots compare by files and lines, each compares to where the run s
   assert.equal(await dropAttemptRefs(root, '../../heads'), 0); assert.equal(await dropAttemptRefs(path.join(root, 'gone'), 'task-2'), 0);
 });
 
-async function run(t, { snapshotImpl } = {}) {
+async function run(t, { snapshotImpl, fingerprintImpl, onGet } = {}) {
   const f = await repo(t), sends = [], cwds = new Map();
   fs.writeFileSync(path.join(f.home, 'relevo-goals.json'), JSON.stringify({ goals: [{ id: 'g1', state: 'open' }] }));
   const runCommand = async ([, ...args]) => {
+    if (args[0] === 'get') onGet?.(args[2]);
     if (args[0] === 'get') return { code: 0, stdout: JSON.stringify({ state: 'live', status: { state: 'idle' }, cwd: cwds.get(args[2]) ?? f.wt.path, turn: 1,
       labels: { 'agent.transcript': `/h/.claude/projects/p/${args[2]}-session.jsonl` } }) };
     if (args[0] === 'send') { sends.push(args); return { code: 0, stdout: '', stderr: '' }; }
     throw Error(`unexpected hc ${args[0]}`);
   };
   let now = Date.parse('2026-01-02T03:04:05Z');
-  const runtime = createRuntime({ home: f.home, runCommand, clock: () => now++, ...(snapshotImpl ? { snapshotImpl } : {}) });
+  const runtime = createRuntime({ home: f.home, runCommand, clock: () => now++, ...(snapshotImpl ? { snapshotImpl } : {}), ...(fingerprintImpl ? { fingerprintImpl } : {}) });
   const create = async (extra = {}) => (await runtime.command({ action: 'create', start: true, task: { goalId: 'g1', title: 'Try it', criteria: 'Works', root: f.wt.path,
     executor: { address: 'exec-1' }, reviewer: { address: 'review-1' }, checks: [],
     worktree: { branch: f.wt.branch, base: f.wt.base, baseCommit: f.wt.baseCommit }, ...extra } })).result.taskId;
@@ -342,7 +346,7 @@ test('with no snapshot the review says where its diff came from, and accepting c
   // The snapshot works again by the time the reviewer reports, but it is not what the reviewer was shown.
   await f.report(id, 'reviewer', 'completed');
   assert.equal(f.task(id).state, 'needs_you', f.task(id).error);
-  assert.match(f.sends.at(-1).at(-1), /This diff was read from the working tree, because no snapshot of it could be made: .*permission.* Accepting will not commit it\.[\s\S]*\+changed/);
+  assert.match(f.sends.at(-1).at(-1), /This diff was read from the working tree, because no snapshot of it could be made: .*[Pp]ermission.* Accepting will not commit it\.[\s\S]*\+changed/);
   assert.ok(f.runtime.read().events.some((e) => e.taskId === id && e.type === 'Reviewed from the working tree'));
   const tip = out(f.wt.path, 'rev-parse', 'HEAD');
   assert.match((await accept(f, id)).result.commitError, /No snapshot of the reviewed work/);
@@ -399,9 +403,81 @@ test('a long diff shows edits to existing files first, cuts a big new one, and s
   const text = await seen();
   for (const line of ['+edited', '-old', '+small', '… aaa.json is cut here']) assert.ok(text.includes(`\n${line}\n`), line);
   assert.ok(text.indexOf('+edited') < text.indexOf('+fixture 0'));
-  assert.match(text, /\nM README\.md\nD old\.txt\nA aaa\.json \(cut\)\nA small\.txt$/); assert.ok(text.length < 10000);
+  assert.match(text, /\nM README\.md\nD old\.txt\nA \(cut\) aaa\.json\nA small\.txt$/); assert.ok(text.length < 10000);
   write('README.md', big('edit'));
-  assert.match(await seen(), /… README\.md is cut here[\s\S]*\nM README\.md \(cut\)\nD old\.txt \(not shown\)\nA aaa\.json \(not shown\)/);
+  assert.match(await seen(), /… README\.md is cut here[\s\S]*\nM \(cut\) README\.md\nD \(not shown\) old\.txt\nA \(not shown\) aaa\.json/);
+});
+
+test('a change with very many files lists every edit before the new files, and says when something is missing', async (t) => {
+  const f = await run(t), write = (name, text) => fs.writeFileSync(path.join(f.wt.path, name), text), edits = Array.from({ length: 260 }, (_, i) => `z${i}.txt`);
+  for (const name of edits) fs.writeFileSync(path.join(f.root, name), 'old\n');
+  out(f.root, 'add', '.'); out(f.root, 'commit', '-qm', 'base'); out(f.wt.path, 'reset', '-q', '--hard', out(f.root, 'rev-parse', 'HEAD')); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  for (const name of edits) write(name, `${name} edited\n`);
+  for (let i = 0; i < 500; i++) write(`a${i}-${'n'.repeat(120)}`, 'new\n');
+  const env = await trustedEnv(f.wt), tree = await snapshotTree(f.wt.path, env, f.indexDir);
+  const seen = (broken = () => null) => changeOf(f.wt.path, f.wt.baseCommit, env, tree, async (argv, options) => broken(argv) ?? runProcess(argv, options));
+  const text = await seen(), list = text.slice(text.indexOf('(A added')).split('\n').slice(1);
+  assert.deepEqual(list.slice(0, 260).map((line) => line.split(' ').at(-1)).sort(), [...edits].sort());
+  assert.ok(list.slice(260).every((line) => line.startsWith('A ')));
+  assert.match(text, /^INCOMPLETE: [^\n]* 300 more new files are not listed\./); assert.doesNotMatch(text, /All changed files/);
+
+  const names = (argv) => argv.includes('--name-status');
+  assert.match(await seen((argv) => names(argv) ? { code: 128, stdout: '', stderr: 'fatal: broken' } : null), /^INCOMPLETE: [^\n]*could not be read \(fatal: broken\)[\s\S]*\+new/);
+  assert.match(await seen((argv) => names(argv) ? { code: 124, stdout: 'M\0z1.txt\0R100\0z2.txt\0z', stderr: '', truncated: true } : null), /^INCOMPLETE: [^\n]*stopped before its end[\s\S]*Some of the changed files[^\n]*\nM z1\.txt/);
+  const unread = await seen((argv) => argv.at(-1) === ':(top,literal)z10.txt' ? { code: 128, stdout: '', stderr: 'fatal: broken' } : null);
+  assert.match(unread, /^INCOMPLETE: [^\n]*1 files could not be read/); assert.match(unread, /\nM \(could not be read\) z10\.txt\n/);
+  const many = Array.from({ length: 6000 }, (_, i) => `M\0dir/file-${i}.txt\0`).join('');
+  const huge = await seen((argv) => names(argv) ? { code: 0, stdout: many, stderr: '' } : null);
+  assert.match(huge, /^INCOMPLETE: [^\n]*\d+ more modified, deleted or renamed files are not listed/); assert.ok(Buffer.byteLength(huge) <= 76000);
+  // Three bytes a character: what counts is what goes into the argument.
+  const wide = Array.from({ length: 2000 }, (_, i) => `M\0${'字'.repeat(40)}${i}\0`).join('');
+  const bytes = await seen((argv) => names(argv) ? { code: 0, stdout: wide, stderr: '' } : null);
+  assert.match(bytes, /^INCOMPLETE: [^\n]*\d+ more modified/); assert.ok(Buffer.byteLength(bytes) <= 76000, `${Buffer.byteLength(bytes)} bytes`);
+  const split = await runProcess([process.execPath, '-e', "process.stdout.write('a' + '字'.repeat(100000))"], { limit: 1e6 });
+  assert.equal(split.stdout, `a${'字'.repeat(100000)}`);
+});
+
+test('a file name never passes for another line of the list', async (t) => {
+  const f = await run(t), write = (name, text) => fs.writeFileSync(path.join(f.wt.path, name), text), big = 'x\n'.repeat(30000);
+  const evil = 'evil.js\nM safe.js', moved = 'a -> b.js';
+  base(f, evil, 'old\n'); base(f, 'was.js', Array.from({ length: 50 }, (_, i) => `line ${i}`).join('\n')); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  write('README.md', 'edited\n'); write(evil, big); fs.renameSync(path.join(f.wt.path, 'was.js'), path.join(f.wt.path, moved)); write('(not shown) \u2028.js', 'new\n');
+  const env = await trustedEnv(f.wt), text = await changeOf(f.wt.path, f.wt.baseCommit, env, await snapshotTree(f.wt.path, env, f.indexDir));
+  assert.doesNotMatch(text, /^M safe\.js/m);
+  assert.ok(text.includes('\n… "evil.js\\nM safe.js" is cut here\n'));
+  const list = text.slice(text.indexOf('(A added')).split('\n').slice(1);
+  assert.deepEqual(list.sort(), ['A (not shown) "(not shown) \\u2028.js"', 'M (cut) "evil.js\\nM safe.js"', 'M README.md', 'R was.js -> "a -> b.js"'].sort());
+});
+
+test('a short change never counts as whole when git hides a file or a repository is left out', async (t) => {
+  const f = await run(t), write = (name, text) => fs.writeFileSync(path.join(f.wt.path, name), text), env = await trustedEnv(f.wt);
+  const seen = async (snapshot = true) => changeOf(f.wt.path, f.wt.baseCommit, env, snapshot ? await snapshotTree(f.wt.path, env, f.indexDir) : null);
+  base(f, 'code.js', 'old\n'); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  write('README.md', '+edited\nBinary files a and b differ\n'); write('long.txt', 'long line\n'.repeat(1000));
+  assert.doesNotMatch(await seen(), /INCOMPLETE/);
+
+  write('.gitattributes', 'code.js -diff\n'); write('code.js', 'evil()\n'); write('nul.js', 'evil()\0\n');
+  // The sandbox reads the diff with attributes off, so `-diff` hides nothing; plain git (CI's Linux) honours it.
+  const plain = !fs.existsSync('/usr/bin/sandbox-exec'), text = await seen();
+  assert.match(text, new RegExp(`^INCOMPLETE: [^\\n]*the content of ${plain ? 2 : 1} files is not shown\\.`));
+  assert.match(text, new RegExp(`\\nAll changed files [^\\n]*\\nM README\\.md\\nM ${plain ? '\\(content not shown\\) ' : ''}code\\.js\\nA \\.gitattributes\\nA long\\.txt\\nA \\(content not shown\\) nul\\.js$`));
+  assert.equal(text.match(/\+long line/g).length, 1000, 'what fits is not cut');
+  assert.match(await seen(false), plain ? /^INCOMPLETE: [^\n]*the content of 1 files is not shown/ : /\+evil\(\)[^]*New files, not in the diff:\n\.gitattributes\nlong\.txt\nnul\.js$/);
+
+  fs.rmSync(path.join(f.wt.path, 'nul.js')); out(f.wt.path, 'checkout', '-q', 'code.js'); fs.rmSync(path.join(f.wt.path, '.gitattributes'));
+  fs.mkdirSync(path.join(f.wt.path, 'deep/inner'), { recursive: true }); out(path.join(f.wt.path, 'deep/inner'), 'init', '-q');
+  for (const snapshot of [true, false]) assert.match(await seen(snapshot), /^INCOMPLETE: [^\n]*neither the change nor the commit: deep\/inner/);
+
+  fs.rmSync(path.join(f.wt.path, 'deep'), { recursive: true });
+  base(f, 'logo.png', 'a\0b'); fs.mkdirSync(path.join(f.root, 'odd and /dev'), { recursive: true }); base(f, 'odd and /dev/null', 'a\0b'); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  fs.rmSync(path.join(f.wt.path, 'logo.png'));
+  for (const snapshot of [true, false]) assert.doesNotMatch(await seen(snapshot), /INCOMPLETE/, 'a deleted file has nothing to hide');
+  write('odd and /dev/null', 'evil\0');
+  for (const snapshot of [true, false]) assert.match(await seen(snapshot), /^INCOMPLETE: [^\n]*the content of 1 files is not shown/, 'a name like the line of a deletion');
+  out(f.wt.path, 'checkout', '-q', '.'); fs.mkdirSync(path.join(f.wt.path, 'deep/inner'), { recursive: true }); out(path.join(f.wt.path, 'deep/inner'), 'init', '-q');
+
+  write('big.txt', 'x\n'.repeat(60000)); write('nul.js', 'evil()\0\n');
+  assert.match(await seen(), /^INCOMPLETE: [^\n]*the content of 1 files is not shown; these repositories[\s\S]*\nA \(cut\) big\.txt\n[\s\S]*A \(content not shown\) nul\.js$/);
 });
 
 test('a run on existing sessions keeps no snapshot', async (t) => {
@@ -503,4 +579,73 @@ test('accepting with openPR commits, then says why the draft pull request did no
   assert.match(saved.result.prError, /no origin remote/);
   assert.equal(f.task(id).worktree.pr, undefined);
   assert.ok(f.runtime.read().events.some((e) => e.type === 'Draft PR not opened'));
+});
+
+test("an in-place run's reviewer never reads the change through a `.git` the checkout points elsewhere", async (t) => {
+  let plant = () => {}, armed = false;
+  // The `.git` is swapped once the reviewer's checkout is fingerprinted, before its diff is read.
+  const fingerprintImpl = async (...args) => { const print = await fingerprint(...args); if (armed) plant(); return print; };
+  const f = await run(t, { fingerprintImpl, onGet: (address) => { armed = address === 'review-2'; } }), ip = path.join(f.base, 'in-place'), fake = path.join(f.base, 'fake');
+  execFileSync('git', ['clone', '-q', f.root, ip]); execFileSync('git', ['clone', '-q', f.root, fake]);
+  for (const dir of [ip, fake]) { out(dir, 'config', 'user.email', 't@example.invalid'); out(dir, 'config', 'user.name', 'T'); }
+  f.cwds.set('exec-2', ip); f.cwds.set('review-2', ip);
+  const id = await f.create({ root: ip, worktree: undefined, executor: { address: 'exec-2' }, reviewer: { address: 'review-2' } });
+  await f.runtime.tick();
+  fs.writeFileSync(path.join(ip, 'README.md'), 'hidden\n');
+  // A repository whose HEAD already has the edit, so the checkout reads as unchanged.
+  fs.writeFileSync(path.join(fake, 'README.md'), 'hidden\n'); out(fake, 'commit', '-qam', 'same');
+  plant = () => {
+    if (fs.lstatSync(path.join(ip, '.git')).isFile()) return;
+    fs.renameSync(path.join(ip, '.git'), path.join(f.base, 'in-place.git')); fs.writeFileSync(path.join(ip, '.git'), `gitdir: ${path.join(fake, '.git')}\n`);
+    assert.equal(out(ip, 'status', '--porcelain'), '', 'git in the checkout sees no change');
+  };
+  await f.report(id, 'executor', 'completed');
+  for (let i = 0; i < 3 && !f.task(id).attempts.some((a) => a.role === 'reviewer'); i++) await f.runtime.tick();
+  const reviewer = f.task(id).attempts.find((a) => a.role === 'reviewer');
+  const prompt = reviewer && f.sends.find((args) => args.at(-1).includes(reviewer.id))?.at(-1);
+  assert.doesNotMatch(prompt ?? '', /No changes/, 'the reviewer is told nothing changed');
+  assert.match(prompt ?? JSON.stringify(f.task(id)), /^\+hidden$|doesn't support this checkout's git layout/m);
+});
+
+test("an in-place run's reviewer reads its change", async (t) => {
+  const f = await run(t), ip = path.join(f.base, 'in-place');
+  execFileSync('git', ['clone', '-q', f.root, ip]);
+  f.cwds.set('exec-2', ip); f.cwds.set('review-2', ip);
+  const id = await f.create({ root: ip, worktree: undefined, executor: { address: 'exec-2' }, reviewer: { address: 'review-2' } });
+  await f.runtime.tick();
+  fs.writeFileSync(path.join(ip, 'README.md'), 'shown\n');
+  await f.report(id, 'executor', 'completed'); await f.report(id, 'reviewer', 'completed');
+  const prompt = f.sends.find((args) => args.at(-1).includes(f.task(id).attempts.findLast((a) => a.role === 'reviewer').id)).at(-1);
+  assert.match(prompt, /^\+shown$/m);
+});
+
+test('what the repository already holds that git would flag never stops a snapshot', async (t) => {
+  const { wt, indexDir } = await repo(t);
+  fs.writeFileSync(path.join(wt.path, '.gitmodules'), '[submodule "x"]\n\tpath = x\n\turl = https://example.invalid/x\n\tupdate = !make\n');
+  out(wt.path, 'add', '.gitmodules'); out(wt.path, 'commit', '-qm', 'modules');
+  fs.writeFileSync(path.join(wt.path, 'README.md'), 'changed\n');
+  fs.writeFileSync(path.join(wt.path, '.gitattributes'), `*.md ${'a'.repeat(2100)}\n`);
+  const tree = await snapshotTree(wt.path, await trustedEnv(wt), indexDir);
+  assert.equal(out(wt.path, 'cat-file', 'blob', `${tree}:README.md`), 'changed');
+});
+
+test("a repack while nothing refers to a snapshot's tree yet keeps its objects", async (t) => {
+  const { root, wt, indexDir } = await repo(t);
+  fs.writeFileSync(path.join(wt.path, 'new.md'), 'new\n');
+  const tree = await snapshotTree(wt.path, await trustedEnv(wt), indexDir);
+  out(root, 'repack', '-adq');
+  assert.deepEqual(out(root, 'rev-list', '--objects', '--missing=print', tree).split('\n').filter((line) => line.startsWith('?')), []);
+});
+
+test("a snapshot clears the stores a crashed one left, and only Relevo's own folders an hour old", async (t) => {
+  const { base, wt, indexDir } = await repo(t);
+  const id = () => `objects-${randomUUID()}`, old = (Date.now() - 2 * 3600000) / 1000, outside = path.join(base, 'outside');
+  const stale = path.join(indexDir, id()), fresh = path.join(indexDir, id()), link = path.join(indexDir, id()), other = path.join(indexDir, 'objects-mine');
+  for (const dir of [stale, fresh, other, outside]) fs.mkdirSync(path.join(dir, 'info'), { recursive: true });
+  fs.symlinkSync(outside, link);
+  for (const dir of [stale, other, outside]) fs.utimesSync(dir, old, old);
+  fs.lutimesSync(link, old, old);
+  await snapshotTree(wt.path, await trustedEnv(wt), indexDir);
+  assert.deepEqual([stale, fresh, link, other, outside].map((p) => fs.existsSync(p)), [false, true, true, true, true]);
+  assert.ok(fs.existsSync(path.join(outside, 'info')));
 });

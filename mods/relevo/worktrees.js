@@ -2,6 +2,7 @@ import { exec, home, notify, spaces, panes } from "herdr";
 import { REPOS_ROOT as ROOT } from "./config.js";
 import { mergedByHead } from "./lib/github.js";
 import { GIT_READ, githubRepo, originDefault, withoutLogin } from "./lib/git.js";
+import { HOOKS, NO_ATTRS, VERSION, refusal, sandbox } from "./lib/trusted-git.js";
 import { openTaskIn } from "./lib/run-folder.js";
 import { groupOf, justUsed } from "./lib/trees.js";
 import { readRunState } from "./runtime-cli.js";
@@ -82,7 +83,7 @@ export async function scanWorktrees(force = false) {
     const b = await baseBranch(main);
     if (b) bases[main] = b.replace(/^origin\//, "");
   }
-  const touched = new Map((await exec("sh", ["-c", TOUCHED, "sh", ...list.filter((w) => !w.gone).map((w) => w.path)])).stdout
+  const touched = new Map((await inSandbox(["sh", "-c", TOUCHED, "sh", ...list.filter((w) => !w.gone).map((w) => w.path)])).stdout
     .split("\n").filter(Boolean).map((l) => l.split("\t")));
   for (const w of list) {
     w.at = Number(touched.get(w.path)) || 0;
@@ -95,7 +96,9 @@ export async function scanWorktrees(force = false) {
     if (w.merged) w.pr = merged[w.main].get(w.branch);
     if (w.merged && !w.gone) {
       try {
-        w.dirty = (await statusOf(w)).stdout.trim() !== "";
+        const status = await statusOf(w);
+        w.unreadable = status.code !== 0 && (refusal(status) ?? true);
+        w.dirty = Boolean(w.unreadable) || status.stdout.trim() !== "";
         w.ignored = worthKeeping((await ignoredFiles(w)).paths);
       } catch {
         w.gone = "folder is gone";
@@ -107,14 +110,18 @@ export async function scanWorktrees(force = false) {
 
 // Only what an install or a tool always brings back. "build" or "out" can hold someone's work, so those get named.
 const REBUILT = new Set(["node_modules", ".build", "SourcePackages", "__pycache__", ".pytest_cache", ".next", ".nuxt", ".turbo", ".gradle", ".venv", "DerivedData", ".DS_Store"]);
+// Git in a folder an agent can write to, sandboxed: its config, hooks and `.git` are the agent's.
+export const inSandbox = sandbox(exec);
+export const inFolder = (cwd, ...command) => inSandbox(command, { cwd });
+export const inTree = (w, ...command) => inFolder(w.path, ...command);
 const ignoredFiles = async (w) => {
-  const r = await exec("git", [...GIT_READ, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], { cwd: w.path });
+  const r = await inTree(w, "git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory");
   return { ...r, paths: r.stdout.split("\0").filter(Boolean).map((l) => l.replace(/\/$/, "")) };
 };
 // git also lists the folders holding ignored entries; only the entries themselves count.
 const worthKeeping = (paths) => paths.filter((l) => !REBUILT.has(l.split("/").pop()) && !paths.some((o) => o.startsWith(`${l}/`)));
 // showUntrackedFiles=no would hide new files from this check and from git's own refusal.
-const statusOf = (w) => exec("git", [...GIT_READ, "status", "--porcelain", "--untracked-files=normal"], { cwd: w.path });
+const statusOf = (w) => inTree(w, "git", "status", "--porcelain", "--untracked-files=normal");
 
 const baseOf = new Map();
 export async function baseBranch(main) {
@@ -130,10 +137,11 @@ export async function baseBranch(main) {
 // What removing this worktree would lose. Anything unreadable counts as work.
 export async function treeState(w) {
   try {
-    const git = (args) => exec("git", [...GIT_READ, ...args], { cwd: w.path });
+    const git = (args) => inTree(w, "git", ...args);
     const base = await baseBranch(w.main);
     const status = await statusOf(w), pushed = await git(["rev-list", "--count", "HEAD", "--not", "--remotes"]);
     const cherry = base ? await git(["cherry", base, "HEAD"]) : { code: 1 }, ignored = await ignoredFiles(w);
+    if (refusal(status)) return { unreadable: refusal(status) };
     if (!base || [status, pushed, cherry, ignored].some((r) => r.code !== 0)) return { unreadable: true };
     return {
       branch: w.branch ?? null, locked: Boolean(w.locked),
@@ -156,9 +164,10 @@ export async function treeSize(w) {
 // local tip that holds it and that GitHub still has.
 async function onGitHub(w) {
   const [head, holding, remote] = await Promise.all([
-    exec("git", [...GIT_READ, "rev-parse", "HEAD"], { cwd: w.path }),
-    exec("git", [...GIT_READ, "branch", "-r", "--contains", "HEAD", "--format=%(objectname)"], { cwd: w.path }),
-    exec("git", [...GIT_READ, "ls-remote", "--heads", "origin"], { cwd: w.path }),
+    inTree(w, "git", "rev-parse", "HEAD"),
+    inTree(w, "git", "branch", "-r", "--contains", "HEAD", "--format=%(objectname)"),
+    // The network is out of the sandbox: origin as the main checkout has it.
+    exec("git", [...GIT_READ, "-C", w.main, "ls-remote", "--heads", "origin"]),
   ]);
   if (head.code !== 0 || remote.code !== 0) return false;
   const tips = new Set([head.stdout.trim(), ...(holding.code === 0 ? holding.stdout.split("\n").filter(Boolean) : [])]);
@@ -172,7 +181,7 @@ export async function ignoredPaths(w) {
 
 // A repo inside ignored or untracked folders, not a tool's clones: "" for none, null if the search can't finish.
 export async function nestedRepo(w, paths) {
-  const status = await exec("git", [...GIT_READ, "status", "--porcelain=v1", "-z", "--untracked-files=normal"], { cwd: w.path });
+  const status = await inTree(w, "git", "status", "--porcelain=v1", "-z", "--untracked-files=normal");
   if (status.code !== 0) return null;
   const untracked = status.stdout.split("\0").filter((l) => l.startsWith("?? ") && l.endsWith("/")).map((l) => l.slice(3, -1));
   const dirs = [...paths.filter((p) => !REBUILT.has(p.split("/").pop())), ...untracked].map((p) => `./${p}`);
@@ -213,9 +222,8 @@ export async function removalCheck(w) {
       if (groupOf(await treeState(w), at, Date.now() / 1000) !== w.group) return { error: "changed, look again" };
       if (w.group === "pushed" && !await onGitHub(w)) return { error: "not on GitHub anymore" };
     }
-    const git = (args) => exec("git", [...GIT_READ, ...args], { cwd: w.path });
-    const tracked = await git(["ls-files", "--stage", "-v"]);
-    if (tracked.code !== 0) return { error: "could not check its files" };
+    const tracked = await inTree(w, "git", "ls-files", "--stage", "-v");
+    if (tracked.code !== 0) return { error: refusal(tracked) ?? "could not check its files" };
     const rows = tracked.stdout.split("\n").filter(Boolean);
     // git refuses a worktree with submodules, and only after the space would have closed.
     if (rows.some((l) => /^\S+ 160000 /.test(l))) return { error: "has submodules" };
@@ -262,10 +270,67 @@ export const deleteLocalBranch = (main, name, force = false) => {
 // A build folder of many GB takes git longer than exec's 30 s default to delete.
 export const REMOVE_TIMEOUT = 600_000;
 
+// A worktree record's path to its `.git`, absolute: a relative one is from the record's own folder.
+const RECORD = 'g=$(head -c 4096 "$f"); case $g in /*) ;; *) g=${f%/gitdir}/$g;; esac; ';
+// The repository a checkout's git may write to, and its git folder, where the worktree can't claim them: its own `.git`
+// folder, the repository whose record lists it, or a git folder whose core.worktree names it (a submodule). Not a git
+// folder its `.git` file merely points at, which may be another checkout's. Paths compare as strings: a hard-linked
+// `.git` would be the same file as another checkout's. null too when its refs or objects are links.
+const COMMON = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) && g=$(git -C "$1" rev-parse --absolute-git-dir) && cd -P "$c" || exit 1; c=$PWD; '
+  + 'for p in refs objects reftable packed-refs; do [ ! -L "$c/$p" ] || exit 1; done; [ -d "$c/refs" ] && [ -d "$c/objects" ] && [ -f "$c/HEAD" ] || exit 1; '
+  + 'ok() { printf "%s\\0%s" "$c" "$1"; exit 0; }; canon() { (cd -P "${1%/*}/" 2>/dev/null && printf %s/%s "${PWD%/}" "${1##*/}"); }; t=$g; '
+  + 'if [ -d "$1/.git" ] && [ ! -L "$1/.git" ]; then [ "$1/.git" -ef "$c" ] && [ "$t" -ef "$c" ] && ok "$c"; exit 1; fi; [ -f "$1/.git" ] && [ ! -L "$1/.git" ] && [ -n "$(find "$1/.git" -prune -links 1)" ] || exit 1; d=$(canon "$1/.git"); t=$(cd -P "$t" && pwd) || exit 1; '
+  + `for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] || continue; ${RECORD}a=$(cd -P "\${f%/gitdir}" && pwd) && [ "$(canon "$g")" = "$d" ] && [ "$a" = "$t" ] && ok "$a"; done; `
+  + '[ "$t" -ef "$c" ] && w=$(git config -f "$c/config" core.worktree) || exit 1; case $w in /*) ;; *) w=$c/$w;; esac; [ "$w" -ef "$1" ] && ok "$c"; exit 1';
+// { common, gitDir } by their real paths, or null.
+export async function repoOf(root) {
+  const r = await inSandbox(["sh", "-c", COMMON, "sh", root], { cwd: root });
+  const fields = r.code === 0 ? r.stdout.split("\0") : [], [common, gitDir] = fields;
+  return fields.length === 2 && fields.every((p) => p.startsWith("/")) ? { common, gitDir } : null;
+}
+// A copy of the index in git folder $1 at $2, keeping its time, which git needs to notice a same-size edit made in the
+// second it was written. Only a regular file of up to 1 GB; else none, and git builds it again.
+export const COPY_INDEX = 'f=$1/index; if [ -n "$1" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ "$(wc -c < "$f")" -le 1073741824 ]; then head -c 1073741824 "$f" > "$2" && touch -r "$f" "$2"; else rm -f "$2"; fi';
+// A worktree's own git folder, from its repository's record, which agents can't write. null: not listed there.
+const ADMIN = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) && c=$(cd -P "$c" && pwd) || exit 1; for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] || continue; '
+  + `${RECORD}[ "\${g%/.git}" = "$2" ] || [ "\${g%/.git}" -ef "$2" ] || continue; printf %s "\${f%/gitdir}"; exit 0; done; `
+  + 'echo "Relevo can\'t find $2 in its repository\'s records, so it changed nothing" >&2; exit 1';
+// Sandboxed too, allowed to change only the worktree and its git folder: without them git would delete the files and
+// fail on the record, so it doesn't start.
+// A folder Relevo chose, by its real path but for its last part: the sandbox matches real paths, and a link above it
+// (a ~/.herdr kept elsewhere) is the person's. The last part stays, so a link there is still refused.
+export async function realParent(path) {
+  const r = await exec("sh", ["-c", 'd=$(cd -P "${1%/*}/" 2>/dev/null && pwd) && printf %s "${d%/}/${1##*/}"', "sh", path]);
+  return r.code === 0 && r.stdout.startsWith("/") ? r.stdout : path;
+}
+export async function removeTree(main, path, ...flags) {
+  try {
+    path = await realParent(path);
+    const admin = await inSandbox(["sh", "-c", ADMIN, "sh", main, path], { cwd: main });
+    if (admin.code !== 0) return { code: 1, stdout: "", stderr: admin.stderr };
+    const writes = [path, ...(admin.stdout ? [admin.stdout] : [])];
+    return await inSandbox(["git", "worktree", "remove", ...flags, path], { cwd: main, writes, timeout: REMOVE_TIMEOUT });
+  } catch (e) {
+    return { code: 1, stdout: "", stderr: String(e?.message ?? e) };
+  }
+}
+// For git a program starts outside the sandbox (gh): no hook, from a folder or the config, and no attributes, whose
+// filters could run what it checks out.
+// { env } for `env`, or { error } with a git that would read attributes anyway.
+export async function outsideGit(clone) {
+  const old = await exec("sh", ["-c", VERSION]);
+  if (old.code !== 0) return { error: old.stderr.trim() || "Relevo could not read git's version" };
+  const [keys, format] = await Promise.all([exec("git", ["-C", clone, ...HOOKS]), exec("git", ["-C", clone, "rev-parse", "--show-object-format"])]);
+  const names = new Set(keys.stdout.split("\0").filter(Boolean).map((k) => k.slice(5, k.lastIndexOf("."))));
+  const pairs = [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"], ...[...names].map((n) => [`hook.${n}.enabled`, "false"])];
+  const attrs = NO_ATTRS[format.stdout.trim() === "sha256" ? "sha256" : "sha1"];
+  return { env: [`GIT_CONFIG_COUNT=${pairs.length}`, ...pairs.flatMap(([k, v], i) => [`GIT_CONFIG_KEY_${i}=${k}`, `GIT_CONFIG_VALUE_${i}=${v}`]), `GIT_ATTR_SOURCE=${attrs}`] };
+}
+
 // Never forced: git keeps a worktree with changes, and -d keeps a branch with unmerged commits. A branch whose
 // tip is the PR head that merged goes with -D, since a squash or rebase merge leaves it looking unmerged.
 export async function removeWorktree(w, merged = null) {
-  const r = await exec("git", ["-C", w.main, "worktree", "remove", w.path], { timeout: REMOVE_TIMEOUT });
+  const r = await removeTree(w.main, w.path);
   if (r.code !== 0) return r.stderr.trim().split("\n")[0] || "git worktree remove failed";
   if (w.branch) {
     const tip = merged ? (await exec("git", ["-C", w.main, "rev-parse", `refs/heads/${w.branch}`])).stdout.trim() : "";
@@ -289,7 +354,7 @@ export async function checkoutOf(clone, branch) {
 // When each checkout was last used: path -> seconds (newest of its last commit, index and HEAD).
 export async function touchedAt(paths) {
   if (!paths.length) return new Map();
-  const out = (await exec("sh", ["-c", TOUCHED, "sh", ...paths])).stdout;
+  const out = (await inSandbox(["sh", "-c", TOUCHED, "sh", ...paths])).stdout;
   return new Map(out.split("\n").filter(Boolean).map((l) => {
     const [path, at] = l.split("\t");
     return [path, Number(at) || 0];

@@ -2,8 +2,9 @@
 import { exec, home, panes, readTextFile, spaces } from "herdr";
 import * as config from "./config.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
+import { refusal } from "./lib/trusted-git.js";
 import { RECENT_AFTER, plural, sizeOf } from "./lib/trees.js";
-import { REMOVE_TIMEOUT, baseBranch, deleteLocalBranch, ignoredPaths, isLocked, nestedRepo, runIn, touchedAt, treeSize, treeState } from "./worktrees.js";
+import { COPY_INDEX, baseBranch, deleteLocalBranch, ignoredPaths, inSandbox, isLocked, nestedRepo, removeTree, repoOf, runIn, touchedAt, treeSize, treeState } from "./worktrees.js";
 
 export const backupsRoot = () => `${home()}/${config.BACKUPS_ROOT ?? "relevo-backups"}`;
 
@@ -19,30 +20,34 @@ function nameOf(w) {
   return (last === w.repo ? parts.at(-2) : last).replace(/[^\w.-]+/g, "-");
 }
 const folderOf = (w, root) => `${root}/${w.repo}/${nameOf(w)}`;
-const git = (w, args) => exec("git", [...GIT_READ, ...args], { cwd: w.path });
-const withIndex = (w, index, args) => exec("env", [`GIT_INDEX_FILE=${index}`, "git", ...GIT_READ, ...args], { cwd: w.path });
+const git = (w, args, writes = []) => inSandbox(["git", ...args], { cwd: w.path, writes });
+// Adding files runs filters and starts git in submodules, so it is sandboxed: through a scratch index, allowed to
+// change only `writes` and the repository's objects.
+const withIndex = (w, index, args, writes = []) => inSandbox(["sh", "-c", 'export GIT_INDEX_FILE="$1"; shift; git "$@"', "sh", index, ...args],
+  { cwd: w.path, writes: [index.replace(/\/[^/]*$/, ""), ...(w.objects ? [w.objects] : []), ...writes] });
 const line = (r) => (r.code === 0 ? r.stdout.trim() : "");
 const failure = (r, fallback) => r.stderr?.trim().split("\n")[0] || fallback;
 const writePrivate = (path, text) => exec("sh", ["-c", 'umask 077; printf %s "$2" > "$1"', "sh", path, text]);
 
 async function tempDir() {
-  return line(await exec("sh", ["-c", 'mktemp -d "${TMPDIR:-/tmp}/relevo-tree.XXXXXX"']));
+  return line(await exec("sh", ["-c", 'd=$(mktemp -d "${TMPDIR:-/tmp}/relevo-tree.XXXXXX") && cd -P "$d" && pwd']));
 }
 const dropDir = (dir) => (dir ? exec("rm", ["-rf", "--", dir]) : null);
 
 // The tree this worktree would commit to, through a copy of its index so the real one isn't touched.
 async function workingTree(w, dir) {
-  const gitDir = line(await git(w, ["rev-parse", "--absolute-git-dir"]));
-  if (!gitDir) return { error: "could not check its files" };
-  const index = `${dir}/index`;
-  await exec("sh", ["-c", '[ ! -e "$1" ] || cp "$1" "$2"', "sh", `${gitDir}/index`, index]);
+  const found = await git(w, ["rev-parse", "--absolute-git-dir"]);
+  if (!line(found)) return { error: refusal(found) ?? "could not check its files" };
+  const repo = await repoOf(w.path), index = `${dir}/index`;
+  w = { ...w, objects: repo && `${repo.common}/objects` };
+  await exec("sh", ["-c", COPY_INDEX, "sh", repo?.gitDir ?? "", index]);
   if ((await withIndex(w, index, ["add", "-A"])).code !== 0) return { error: "could not read its files" };
   const stage = await withIndex(w, index, ["ls-files", "--stage", "-v"]);
   const rows = stage.stdout.split("\n").filter(Boolean);
   if (rows.some((l) => /^\S+ 160000 /.test(l))) return { error: "holds a repo" };
   if (rows.some((l) => /^[Sa-z]/.test(l))) return { error: "has files git skips" };
   const tree = line(await withIndex(w, index, ["write-tree"]));
-  return tree ? { tree, index } : { error: "could not read its files" };
+  return tree ? { tree, index, w } : { error: "could not read its files" };
 }
 
 async function readLatest(w, root) {
@@ -62,8 +67,9 @@ async function remember(w, root, fields) {
 async function newBackupDir(w, root) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const dir = `${folderOf(w, root)}/${stamp}`;
-  const made = await exec("sh", ["-c", 'umask 077; mkdir -p "$1"', "sh", dir]);
-  return made.code === 0 ? dir : null;
+  // By its real path, which the sandbox matches when git writes there.
+  const made = await exec("sh", ["-c", 'umask 077; mkdir -p "$1" && cd -P "$1" && pwd', "sh", dir]);
+  return made.code === 0 && line(made).startsWith("/") ? line(made) : null;
 }
 
 // Whether what's here now is what was saved: a later edit or commit means it isn't.
@@ -94,13 +100,13 @@ export async function savePatch(w, root = backupsRoot()) {
     const dest = await newBackupDir(w, root);
     if (!dest) return { error: `could not write to ${root}` };
     const file = `${dest}/changes.patch`;
-    const diff = await withIndex(w, now.index, ["diff", "--cached", "--binary", "--no-renames", `--output=${file}`, "HEAD"]);
+    const diff = await withIndex(now.w, now.index, ["diff", "--cached", "--binary", "--no-renames", `--output=${file}`, "HEAD"], [file]);
     if (diff.code !== 0) return { error: failure(diff, "could not write the patch") };
     await exec("chmod", ["600", file]);
     const check = `${dir}/check`;
-    await withIndex(w, check, ["read-tree", "HEAD"]);
-    const applied = await withIndex(w, check, ["apply", "--cached", file]);
-    if (applied.code !== 0 || line(await withIndex(w, check, ["write-tree"])) !== now.tree) {
+    await withIndex(now.w, check, ["read-tree", "HEAD"]);
+    const applied = await withIndex(now.w, check, ["apply", "--cached", file]);
+    if (applied.code !== 0 || line(await withIndex(now.w, check, ["write-tree"])) !== now.tree) {
       await dropDir(dest);
       return { error: "the patch didn't rebuild these files, nothing saved" };
     }
@@ -117,7 +123,7 @@ export async function saveCommits(w, root = backupsRoot()) {
   const dest = head && await newBackupDir(w, root);
   if (!dest) return { error: `could not write to ${root}` };
   const file = `${dest}/commits.bundle`;
-  const made = await git(w, ["bundle", "create", "-q", file, "HEAD", "--not", "--remotes"]);
+  const made = await git(w, ["bundle", "create", "-q", file, "HEAD", "--not", "--remotes"], [dest]);
   if (made.code !== 0) {
     await dropDir(dest);
     return { error: failure(made, "could not write the bundle") };
@@ -155,7 +161,8 @@ export async function pushBackup(w, head) {
   const ref = `refs/heads/backup/${nameOf(w)}`;
   const pushed = await exec("git", ["push", "origin", `${head}:${ref}`], { cwd: w.path });
   if (pushed.code !== 0) return { error: withoutLogin(failure(pushed, "push failed")) };
-  const remote = await git(w, ["ls-remote", "origin", ref]);
+  // The network is out of the sandbox: origin as the main checkout has it.
+  const remote = await exec("git", [...GIT_READ, "-C", w.main, "ls-remote", "origin", ref]);
   if (remote.stdout.split(/\s/)[0] !== head) return { error: "GitHub doesn't show the commit" };
   return { ref: `backup/${nameOf(w)}` };
 }
@@ -171,7 +178,7 @@ export async function deleteCheck(w, root = backupsRoot()) {
     if (here.length) return { error: "open in a terminal" };
     if (await isLocked(w)) return { error: "locked" };
     const state = await treeState(w);
-    if (state.unreadable) return { error: "could not check its files" };
+    if (state.unreadable) return { error: typeof state.unreadable === "string" ? state.unreadable : "could not check its files" };
     const at = (await touchedAt([w.path])).get(w.path) ?? 0;
     if (!at || Date.now() / 1000 - at < RECENT_AFTER) return { error: "used in the last 7 days" };
     const paths = await ignoredPaths(w);
@@ -208,7 +215,7 @@ export async function deleteCheck(w, root = backupsRoot()) {
 
 // The one forced removal, and only after deleteCheck. GitHub, the main checkout and backups stay.
 export async function deleteWorktree(w) {
-  const removed = await exec("git", ["-C", w.main, "worktree", "remove", "--force", w.path], { timeout: REMOVE_TIMEOUT });
+  const removed = await removeTree(w.main, w.path, "--force");
   if (removed.code !== 0) return failure(removed, "git worktree remove failed");
   if (w.path.includes("/.codex/worktrees/")) await exec("rmdir", [w.path.split("/").slice(0, -1).join("/")]);
   const base = (await baseBranch(w.main)).replace(/^origin\//, "");

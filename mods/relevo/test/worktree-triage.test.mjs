@@ -195,6 +195,7 @@ function realTree(t) {
   git(main, "commit", "-qm", "i");
   git(main, "push", "-q", "-u", "origin", "main");
   git(main, "worktree", "add", "-q", path, "-b", "feat");
+  fake.whole = true;
   fake.exec = (cmd, args, options) => {
     const r = spawnSync(cmd, args, { cwd: options?.cwd, encoding: "utf8" });
     return { code: r.status, stdout: r.stdout, stderr: r.stderr };
@@ -475,6 +476,7 @@ test("real git: Delete says what goes, refuses what's in use, then takes everyth
 
 test("Delete gives a big checkout longer than exec's default", async () => {
   const seen = [];
+  fake.whole = true;
   fake.exec = (cmd, args, options) => {
     if (args.includes("remove")) seen.push(options?.timeout);
     return null;

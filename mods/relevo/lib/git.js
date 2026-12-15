@@ -1,5 +1,6 @@
 // Reads that write nothing under .git (index refresh, lock, fsmonitor cookie), which a folder watch would wake on.
-export const GIT_READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
+// No hook either: with a relative core.hooksPath (husky) they are files an agent in that worktree can edit.
+export const GIT_READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", "-c", "core.hooksPath=/dev/null"];
 
 // Only a URL whose host is exactly github.com names a GitHub repo.
 export function githubRepo(url) {

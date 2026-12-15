@@ -19,6 +19,8 @@ import { AGENT_PRS, agentPRs, seconds } from "./lib/github.js";
 import { isAddressed } from "./lib/addressed.js";
 import { capMap } from "./lib/cache.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
+import { refusal } from "./lib/trusted-git.js";
+import { inFolder } from "./worktrees.js";
 import { STATS_FOR } from "./lib/refresh.js";
 import { freeOption, lastMessage, reasonOf } from "./lib/prompt.js";
 import { COUNT, RUNS_COUNT, RUNS_FLIGHT, showPanel } from "./toolbar.js";
@@ -349,19 +351,23 @@ export class Inbox {
           let cached = this.stats.get(top);
           if (!cached || this.dirty.delete(top) || cached.status !== a.status || Date.now() - cached.at > STATS_FOR) {
             try {
-              const stat = (await exec("git", [...GIT_READ, "diff", "HEAD", "--shortstat"], { cwd: top })).stdout;
-              const untracked = (await exec("git", [...GIT_READ, "ls-files", "--others", "--exclude-standard"], { cwd: top }))
+              const diff = await inFolder(top, "git", "diff", "HEAD", "--shortstat"), stat = diff.stdout;
+              const untracked = (await inFolder(top, "git", "ls-files", "--others", "--exclude-standard"))
                 .stdout.split("\n").filter(Boolean).length;
               // What the agent said last, so the card tells whether to review or to answer it.
               const said = lastMessage((await hc(["read", a.address, "--lines", "20"])).stdout);
-              this.stats.set(top, cached = { status: a.status, at: Date.now(), stat, untracked, said });
+              this.stats.set(top, cached = { status: a.status, at: Date.now(), stat, untracked, said, refused: refusal(diff) });
             } catch {
               // Its checkout went away since it was found: forget it and leave that card out.
               this.tops.delete(pane.cwd); this.stats.delete(top);
               continue;
             }
           }
-          const { stat, untracked, said } = cached;
+          const { stat, untracked, said, refused } = cached;
+          if (refused) {
+            items.push({ kind: "untrusted", agent: a, top, repo, branch: pane.branch, reason: refused });
+            continue;
+          }
           const files = Number(/(\d+) files? changed/.exec(stat)?.[1] ?? 0) + untracked;
           if (!files) continue;
           items.push({
@@ -372,11 +378,11 @@ export class Inbox {
         this.prAgents = prAgents;
         this.today = await today();
         for (const i of items) i.at = since[`${i.agent.address}:${i.agent.status}`];
-        const rank = (k) => (k === "blocked" ? 0 : k === "stopped" || k === "mcp" ? 1 : 2);
+        const rank = (k) => (k === "blocked" ? 0 : k !== "diff" ? 1 : 2);
         const local = items.sort((x, y) => rank(x.kind) - rank(y.kind) || y.at - x.at);
         // Redraw only when a card or today's time changed, not on every scan.
         const sign = JSON.stringify([
-          local.map((i) => [i.agent.address, i.kind, i.stopError ?? null, i.mcpWait ?? false, i.machine?.color, i.files, i.add, i.del, i.said, Math.floor(i.at / 60), this.addressedLabel(i.agent.address)]),
+          local.map((i) => [i.agent.address, i.kind, i.stopError ?? null, i.reason ?? null, i.mcpWait ?? false, i.machine?.color, i.files, i.add, i.del, i.said, Math.floor(i.at / 60), this.addressedLabel(i.agent.address)]),
           this.today,
         ]);
         this.local = local;
@@ -508,7 +514,7 @@ export class Inbox {
       const go = { ...goAgent, id: `go-${a.address}`, label: "Agent", kind: isLimit ? "outline" : "go" };
       return isLimit ? { main: handoff, actions: [handoff, go] } : { main: go, actions: [go, handoff] };
     }
-    if (item.kind === "mcp") {
+    if (item.kind === "mcp" || item.kind === "untrusted") {
       const go = { ...goAgent, id: `go-${a.address}`, label: "Agent", kind: "go" };
       return {
         main: go,
@@ -576,7 +582,7 @@ export class Inbox {
   localCard(t, item, addressed = false) {
     const a = item.agent;
     if (item.kind === "blocked") return this.waitingCard(t, item);
-    if (item.kind === "stopped" || item.kind === "mcp") {
+    if (["stopped", "mcp", "untrusted"].includes(item.kind)) {
       return this.item(t, `in-${a.address}`, {
         turn: "me", done: addressed, kind: "agent", title: item.repo, reason: item.reason,
         tip: a.tab_name || item.branch || null, age: ago(item.at, true), machine: item.machine,

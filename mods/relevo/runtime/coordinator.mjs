@@ -5,15 +5,16 @@ import { fileURLToPath } from 'node:url';
 import { run } from './process.mjs';
 import { fingerprint, runChecks, attachArtifact, verifyArtifact, removeArtifact } from './evidence.mjs';
 import { readState, transaction, taskById, event, uid, stateDir, privateDir } from './store.mjs';
-import { QUIET, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, adoptWorktree, adoptedPullRequest, assertAdoptable, headOf, worktreeStatus, commitWorktree, commitReviewedTree, refreshIndex, snapshotTree, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
+import { QUIET, checkoutRepo, commonOf, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, adoptWorktree, adoptedPullRequest, assertAdoptable, headOf, worktreeStatus, commitWorktree, commitReviewedTree, refreshIndex, snapshotTree, leftOutRepos, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
 import { archivable, stageArchive, publishArchive, MAX_TASKS } from './archive.mjs';
 import { safeGuardDir } from './guard.mjs';
 import { holdReason, memoryGuardStep } from '../lib/machine-health.js';
-import { repoRunConfig } from '../lib/repo-runs.js';
-import { githubRepo } from '../lib/git.js';
+import { repoRunConfig, ignoredCommandNote } from '../lib/repo-runs.js';
+import { githubRepo, withoutLogin } from '../lib/git.js';
 import { finishedAgents } from '../lib/run-panel.js';
 import { classifyStopCause } from '../lib/revive.js';
 import { restackBranch } from './stack.mjs';
+import { sandboxRead } from './run-git.mjs';
 import { proposePreference, updatePreference, deletePreference, preferencesFor, preferenceContext, proposeFromDecisions, decisionBatch, skillPrompt } from '../lib/workflow-preferences.js';
 import * as config from '../config.js';
 import { renderRole } from './roles.mjs';
@@ -39,38 +40,76 @@ const CHECK_GRACE_MS = 500;
 // What a reviewer is shown of the change: it has no shell to read the diff itself. A submodule shows by the commit it
 // points to, read from files: git starts nothing inside it.
 // `tree`: the snapshot accepting would commit. Without one, the checkout as git reads it through its own index.
-const MAX_DIFF = 24000, MAX_NEW_FILE = 6000, MAX_LISTED = 200;
-export async function changeOf(root, base, env, tree = null) {
-  const git = (...args) => run(['git', '-C', root, '--no-optional-locks', ...QUIET, ...args], { timeout: 30000, limit: MAX_DIFF * 2, env: env ? { ...process.env, ...env } : undefined });
+const MAX_DIFF = 24000, MAX_NEW_FILE = 6000, MAX_LISTED = 200, MAX_NAMES = 8 * 1024 * 1024;
+// Bytes, not characters: the prompt travels as one argument of `hc send`, at most 128 KiB on Linux, and the rest of it
+// (expected outcome, check output, feedback, preferences) can take some 50 KB.
+const MAX_SECTION = 76000, SECTION_NOTES = 5000;
+// A file name can hold a newline and pass for a line of the list, so such a name is quoted and escaped.
+const shown = (name) => (/^\(|[\p{Cc}"\\\u2028\u2029]| -> /u.test(name)
+  ? JSON.stringify(name).replace(/[\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`) : name);
+// Git's own line for a file it takes as binary: a NUL byte or a `-diff` attribute is enough. Lines of content start with +, - or a space.
+const HIDDEN = /(?:^|\n)Binary files [^\n]* differ(?=\n|$)/g;
+const incomplete = (missing) => (missing.length ? `INCOMPLETE: this is not the whole change. ${missing.join('; ')}. Say in your report what you could not review.` : '');
+const unseen = (count) => count > 0 && `the content of ${count} files is not shown`;
+const leftOut = (repos) => (repos ? repos.length > 0 && `these repositories inside the checkout are in neither the change nor the commit: ${repos.slice(0, 10).map((name) => shown(name).slice(0, 100)).join(', ')}${repos.length > 10 ? ` and ${repos.length - 10} more` : ''}`
+  : 'repositories inside the checkout could not be looked for');
+// Read in the sandbox: with no snapshot, the diff is the agent's files, whose attributes stay off.
+const readGit = ([, ...args], options) => sandboxRead(args[0] === '-C' ? args[1] : undefined, args, options);
+export async function changeOf(root, base, env, tree = null, runImpl = readGit) {
+  const git = (args, limit = MAX_DIFF * 2) => runImpl(['git', '-C', root, '--no-optional-locks', ...QUIET, ...args], { timeout: 30000, limit, env: { ...process.env, ...env, GIT_NO_LAZY_FETCH: '1' } });
   if (tree) {
-    const read = (args, files = []) => git('diff', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short', '--ignore-submodules=dirty', ...args, base, tree, '--', ...files.map((name) => `:(top,literal)${name}`));
-    const diff = await read([]);
+    const read = (args, files = [], limit = undefined) => git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short', '--ignore-submodules=dirty', ...args, base, tree, '--', ...files.map((name) => `:(top,literal)${name}`)], limit);
+    const [diff, repos] = await Promise.all([read([]), leftOutRepos(root, tree, env).catch(() => null)]);
     if (diff.code !== 0 && !diff.truncated) return `Could not read the diff: ${String(diff.stderr).trim().slice(0, 300)}`;
-    if (!diff.truncated && diff.stdout.length <= MAX_DIFF) return diff.stdout.trim() || 'No changes.';
-    return cutDiff(read);
+    const fits = !diff.truncated && diff.stdout.length <= MAX_DIFF;
+    if (fits && repos?.length === 0 && !diff.stdout.match(HIDDEN)) return diff.stdout.trim() || 'No changes.';
+    return listedDiff(read, diff.stdout, { fits, repos });
   }
-  const [diff, untracked] = await Promise.all([git('diff', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules=dirty', base, '--'), git('ls-files', '--others', '--exclude-standard')]);
+  const tracked = (...only) => git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules=dirty', ...only, base, '--']);
+  const [diff, untracked] = await Promise.all([tracked(), git(['ls-files', '--others', '--exclude-standard'])]);
   // A diff past the read limit comes back cut, not failed: the reviewer gets its start and the note below.
   if (diff.code !== 0 && !diff.truncated) return `Could not read the diff: ${String(diff.stderr).trim().slice(0, 300)}`;
   const added = untracked.stdout.split('\n').filter(Boolean);
-  const text = [diff.stdout.trim() || 'No changes to tracked files.', added.length ? `New files, not in the diff:\n${added.slice(0, 50).join('\n')}` : ''].filter(Boolean).join('\n\n');
-  return text.length > MAX_DIFF ? `${text.slice(0, MAX_DIFF)}\n… the diff goes on; read the files it names.` : text;
+  const text = diff.stdout.trim() || 'No changes to tracked files.', repos = added.filter((name) => /\/"?$/.test(name));
+  // A deleted binary file has no content left to miss. Git picks them: a name can end like its line for one.
+  const binary = diff.stdout.match(HIDDEN)?.length ?? 0, deleted = binary ? (await tracked('--diff-filter=D')).stdout.match(HIDDEN)?.length ?? 0 : 0;
+  return [incomplete([unseen(binary - deleted), leftOut(repos), untracked.code !== 0 && 'the list of new files could not be read whole',
+    added.length > 50 && `${added.length - 50} more new files are not listed`].filter(Boolean)),
+  text.length > MAX_DIFF ? `${text.slice(0, MAX_DIFF)}\n… the diff goes on; read the files it names.` : text,
+  added.length ? `New files, not in the diff:\n${added.slice(0, 50).join('\n')}` : ''].filter(Boolean).join('\n\n');
 }
-// Too long to show whole: edits to files that were there come first, and one new file can't use up the room.
-async function cutDiff(read) {
-  const names = (await read(['--name-status', '-z'])).stdout.split('\0').slice(0, -1), files = [];
-  while (names.length) { const status = names.shift()[0]; files.push({ status, paths: names.splice(0, 'RC'.includes(status) ? 2 : 1) }); }
-  files.sort((a, b) => (a.status === 'A') - (b.status === 'A'));
-  const parts = [], list = [];
-  let room = MAX_DIFF;
-  for (const { status, paths } of files.slice(0, MAX_LISTED)) {
-    const text = room > 0 ? (await read([], paths)).stdout.trim() : '', part = text.slice(0, status === 'A' ? Math.min(room, MAX_NEW_FILE) : room);
-    if (part) parts.push(part.length < text.length ? `${part}\n… ${paths.at(-1)} is cut here` : part);
-    room -= part.length;
-    list.push(`${status} ${paths.join(' -> ')}${!part ? ' (not shown)' : part.length < text.length ? ' (cut)' : ''}`);
+// Not shown whole: edits to files that were there come first, and one new file can't use up the room. What is
+// missing is said at the top: an edit must never hide behind many new files.
+async function listedDiff(read, start, { fits, repos }) {
+  const named = await read(['--name-status', '-z'], [], MAX_NAMES), names = named.stdout.split('\0').slice(0, -1), edits = [], added = [];
+  for (let i = 0; i < names.length;) {
+    const status = names[i][0], paths = names.slice(i + 1, i += 'RC'.includes(status) ? 3 : 2);
+    if (paths.length) (status === 'A' ? added : edits).push({ status, paths });
   }
-  if (files.length > MAX_LISTED) list.push(`… and ${files.length - MAX_LISTED} more files (not shown)`);
-  return `${parts.join('\n')}\n\n… the diff goes on; read the files marked cut or not shown. All changed files (A added, M modified, D deleted, R renamed):\n${list.join('\n')}`;
+  const parts = [], lines = [], files = [...edits, ...added.slice(0, fits ? added.length : MAX_LISTED)];
+  let room = MAX_DIFF, unread = 0, hidden = 0;
+  for (const { status, paths } of files) {
+    // The note goes before the name, which could hold one of its own.
+    const note = (said) => lines.push(`${status} ${said}${paths.map(shown).join(' -> ')}`);
+    if (!fits && (room <= 0 || lines.length >= MAX_LISTED)) { note('(not shown) '); continue; }
+    const got = await read([], paths), text = got.stdout.trim();
+    if (got.code !== 0 && !got.truncated) { unread++; note('(could not be read) '); continue; }
+    const part = text.slice(0, fits ? text.length : status === 'A' ? Math.min(room, MAX_NEW_FILE) : room), whole = !got.truncated && part.length === text.length;
+    if (part) parts.push(whole ? part : `${part}\n… ${shown(paths.at(-1))} is cut here`);
+    room -= part.length;
+    const binary = status !== 'D' && Boolean(text.match(HIDDEN));
+    if (binary) hidden++;
+    note(binary ? '(content not shown) ' : !part ? '(not shown) ' : whole ? '' : '(cut) ');
+  }
+  const body = parts.join('\n') || start.slice(0, MAX_DIFF) || 'No changes.';
+  let left = MAX_SECTION - SECTION_NOTES - Buffer.byteLength(body);
+  const end = lines.findIndex((line) => (left -= Buffer.byteLength(line) + 1) < 0), list = end < 0 ? lines : lines.slice(0, end);
+  const unlistedEdits = Math.max(0, edits.length - list.length), unlistedNew = edits.length + added.length - unlistedEdits - list.length;
+  const unlisted = [named.truncated ? 'reading the list of changed files stopped before its end' : named.code !== 0 && `the list of changed files could not be read (${shown(String(named.stderr).trim().slice(0, 300))})`,
+    unlistedEdits && `${unlistedEdits} more modified, deleted or renamed files are not listed`, unlistedNew && `${unlistedNew} more new files are not listed`].filter(Boolean);
+  return [incomplete([...unlisted, unread && `${unread} files could not be read`, unseen(hidden), leftOut(repos)].filter(Boolean)),
+    body,
+    list.length && `${fits ? '' : '… the diff goes on; read the files marked cut or not shown. '}${unlisted.length ? 'Some of the' : 'All'} changed files (A added, M modified, D deleted, R renamed):\n${list.join('\n')}`].filter(Boolean).join('\n\n');
 }
 
 const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs');
@@ -93,11 +132,15 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       return cachedHealth;
     } catch { return null; }
   };
-  const resolveRepoConfig = async (root) => {
-    if (!repoRuns || !root) return {};
+  const originSlug = async (root) => {
     const remote = await run(['git', '-C', root, ...QUIET, 'remote', 'get-url', 'origin'], { timeout: 5000, limit: 1024 }).catch(() => null);
-    const slug = remote?.code === 0 ? githubRepo(remote.stdout.trim()) : null;
-    return repoRunConfig(root, repoRuns, { slug });
+    return remote?.code === 0 ? githubRepo(withoutLogin(remote.stdout.trim())) : null;
+  };
+  const realpath = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  // Pass the slug saved when the task was created: by accept time its agent may have rewritten origin.
+  const resolveRepoConfig = async (root, slug) => {
+    if (!repoRuns || !root) return {};
+    return repoRunConfig(root, repoRuns, { slug: slug === undefined ? await originSlug(root) : slug, realpath });
   };
   const executeAcceptHook = async (task, cmd) => {
     const runner = acceptCommandImpl ?? runAcceptCommand;
@@ -116,8 +159,13 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   const maybeRunAcceptHook = async (task, { committed = true } = {}) => {
     if (task.pr || task.reviewOnly) return;
     if (task.worktree && !committed) return;
-    const cmd = (await resolveRepoConfig(task.worktree?.base ?? task.root)).acceptCommand;
-    if (!cmd) return;
+    const repoConfig = await resolveRepoConfig(task.worktree?.base ?? task.root, task.repoSlug ?? null);
+    const cmd = repoConfig.acceptCommand;
+    if (!cmd) {
+      const key = repoConfig.ignored?.acceptCommand;
+      try { if (key) update((doc) => log(doc, taskById(doc, task.id), 'After-accept hook', ignoredCommandNote('acceptCommand', key), 'Relevo')); } catch { /* acceptance already succeeded */ }
+      return;
+    }
     if (acceptCommandImpl) {
       await executeAcceptHook(task, cmd);
       return;
@@ -135,8 +183,31 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   };
   const update = (fn) => transaction(home, fn);
   // A run worktree is read through its own git folder in the base repository; an in-place run uses the person's own sessions.
-  const gitEnv = async (task) => (task.worktree && !task.worktree.removed ? trustedEnv(task.worktree) : undefined);
-  const fp = async (task) => fingerprintImpl(task.root, await gitEnv(task));
+  // A run's worktree through its base repository, a second opinion's snapshot through its source's, and an in-place run's
+  // checkout through its own `.git` folder or record.
+  const fpEnv = async (task) => {
+    if (task.worktree && !task.worktree.removed) return trustedEnv(task.worktree);
+    if (task.reviewSource) {
+      // A run's checkout may be gone by now: its repository is still the one recorded.
+      const base = recordedBase(task.reviewSource, true);
+      const common = base ? await commonOf(base) : (await checkoutRepo(fs.existsSync(task.reviewSource) ? task.reviewSource : task.root)).common;
+      return trustedEnv({ common, path: task.root });
+    }
+    // A pull request's review worktree, through the clone it was added to.
+    return (await checkoutRepo(task.root, recordedBase(task.root) ?? task.pr?.clone ?? null)).env;
+  };
+  const fp = async (task) => { const env = await fpEnv(task); return fingerprintImpl(task.root, env, env.common); };
+  // Never the checkout's own `.git`, which the agent can point at another repository.
+  const gitEnv = fpEnv;
+  // The base repository Relevo recorded for a run's checkout, which the checkout's own `.git` can't change.
+  // `removed`: also a worktree that is gone, by the path recorded.
+  const recordedBase = (dir, removed = false) => {
+    const same = (p) => { try { return fs.realpathSync(p) === fs.realpathSync(dir); } catch { return false; } }, tasks = readState(home).tasks;
+    return (tasks.find((t) => t.worktree?.path && !t.worktree.removed && same(t.worktree.path))
+      ?? (removed ? tasks.findLast((t) => t.worktree?.removed && t.worktree.path === dir) : null))?.worktree.base ?? null;
+  };
+  // Read through the git folder checkoutRepo trusts, or not at all.
+  const sourceFp = async (source) => { const repo = await checkoutRepo(source, recordedBase(source)); return fingerprintImpl(source, repo.env, repo.common); };
   const indexDir = () => privateDir(path.join(dir, 'tmp'));
   // Everything that would stop a run in a tree it did not make is said here, before an agent opens in it. The fingerprint
   // goes first: it also refuses a tree too big to snapshot.
@@ -182,7 +253,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         return { archived: staged?.count ?? 0 }; });
       if (staged) publishArchive(dir, staged);
       for (const { taskId, base } of staged?.snapshots ?? []) await dropAttemptRefs(base, taskId).catch(() => {});
-      for (const tree of staged?.reviewTrees ?? []) await removeSnapshotReview(tree).catch(() => {});
+      for (const tree of staged?.reviewTrees ?? []) await removeSnapshotReview({ ...tree, repoBase: recordedBase(tree.base, true) }).catch(() => {});
       return saved;
     } catch (error) { if (staged) fs.rmSync(staged.pending, { force: true }); throw error; }
   }
@@ -220,10 +291,10 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'prepare-snapshot-review') {
       const guardBin = safeGuardDir(home);
-      return { result: { ...(await prepareSnapshotReview({ root: payload.root, home })), ...(guardBin ? { guardBin } : {}) } };
+      return { result: { ...(await prepareSnapshotReview({ root: payload.root, home, base: recordedBase(payload.root) })), ...(guardBin ? { guardBin } : {}) } };
     }
     if (action === 'remove-snapshot-review') {
-      return { result: { removed: await removeSnapshotReview({ base: payload.base, path: payload.path }) } };
+      return { result: { removed: await removeSnapshotReview({ base: payload.base, path: payload.path, repoBase: recordedBase(payload.base, true) }) } };
     }
     if (action === 'prepare-worktree') {
       const guardBin = safeGuardDir(home);
@@ -264,6 +335,9 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         }
         task.worktree = { ...task.worktree, baseBranch: verified.baseBranch, baseCommit: verified.baseCommit };
       }
+      const repoSlug = await originSlug(task.worktree?.base ?? task.root);
+      if (repoSlug) task.repoSlug = repoSlug;
+      const skippedSetup = task.worktree && !task.worktree.adopted && (await resolveRepoConfig(task.worktree.base, repoSlug)).ignored?.setupCommand;
       await fp(task);
       if (task.executor) await getActor(task.executor, actorRoot(task, 'executor'));
       if (task.reviewer) await getActor(task.reviewer, actorRoot(task, 'reviewer'));
@@ -271,6 +345,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const start = (doc) => {
         validateTask(payload.task, doc); roomFor(doc, 1); doc.tasks.push(task); log(doc, task, 'Task created', 'Existing agents linked; no message sent', 'Human');
         if (task.worktree?.before) log(doc, task, 'Work before the run kept', task.worktree.before.ref);
+        if (skippedSetup) log(doc, task, 'Worktree setup', ignoredCommandNote('setupCommand', skippedSetup), 'Relevo');
         // A second opinion starts at the checks: the work to review is already in the checkout.
         if (payload.start === true) { task.state = 'ready'; task.nextRole = task.reviewOnly ? 'checks' : 'executor'; doc.engine.enabled = true; log(doc, task, 'Task started', 'Ready work runs when dependencies and agents are available', 'Human'); }
         return { taskId: task.id };
@@ -323,6 +398,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (readState(home).tasks.length + steps.length > MAX_TASKS) throw Error('Workflow task limit reached; archive tasks before creating this plan');
       const requestedOrder = steps.map((step) => step.id);
       const ids = steps.map(() => uid());
+      const repoSlug = await originSlug(payload.root);
       const planTasks = [];
       for (let index = 0; index < steps.length; index++) {
         const step = steps[index], id = ids[index];
@@ -331,7 +407,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
           executor: payload.executor, reviewer: payload.reviewer, checks: payload.checks ?? [],
           dependsOn: index ? [ids[index - 1]] : [], maxRounds: payload.maxRounds, maxMinutes: payload.maxMinutes };
         const task = validateTask(taskInput, { ...before, tasks: [...before.tasks, ...planTasks] }, index ? [ids[index - 1]] : []);
-        task.id = id; task.planId = planId;
+        task.id = id; task.planId = planId; if (repoSlug) task.repoSlug = repoSlug;
         task.goalStep = { id: step.id, title: step.title, criteria: goal.criteria };
         planTasks.push(task);
       }
@@ -519,7 +595,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'run-accept-hook') {
       if (before.state !== 'accepted' || before.pr || before.reviewOnly) return { result: null };
-      const cmd = before.afterAccept?.command || (await resolveRepoConfig(before.worktree?.base ?? before.root)).acceptCommand;
+      const cmd = before.afterAccept?.command || (await resolveRepoConfig(before.worktree?.base ?? before.root, before.repoSlug ?? null)).acceptCommand;
       if (!cmd) return { result: null };
       return { result: await executeAcceptHook(before, cmd) };
     }
@@ -684,7 +760,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         return { sha: await commitReviewedTree(wt, wt.reviewedTree, subject, body, wt.reviewedHead) };
       }
       if (await fp(task) !== revision) throw Error('The checkout changed after review; nothing was committed');
-      return { sha: await commitWorktree(wt, subject, body) };
+      return { sha: await commitWorktree(wt, subject, body, indexDir()) };
     } catch (e) {
       const why = String(e.stderr || e.message).trim().slice(0, 500);
       return e.sha ? { sha: e.sha, warning: `The commit is on ${task.worktree.branch}, but git's index there still has the old files, and committing from it would undo the work. Before you commit there, choose Refresh git index in the run window or run git reset in the worktree. Git said: ${why}` } : { failure: why, final: e.final === true };
@@ -858,8 +934,10 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (['ready', 'needs_review'].includes(t.state) && !t.paused) t.waitsFor = waits;
     });
     if (waits) return;
-    const revision = role === 'executor' && task.reviewSource ? await fingerprintImpl(task.reviewSource) : await fp(task);
+    const revision = role === 'executor' && task.reviewSource ? await sourceFp(task.reviewSource) : await fp(task);
     if (role === 'reviewer' && task.revision !== revision) { block(task.id, 'Checkout changed after checks. Start a fresh attempt.'); return; }
+    let env;
+    if (role === 'reviewer') try { env = await gitEnv(task); } catch (e) { block(task.id, String(e.message || e).slice(0, 500)); return; }
     const { failure, ...work } = role === 'reviewer' ? await workTree(task) : {}, checked = [...task.attempts].reverse().find((a) => a.role === 'executor')?.tree;
     // The checkout is the one the checks ran on, so their snapshot stands in for one that could not be made now.
     if (failure && checked) work.tree = checked;
@@ -869,7 +947,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     // The session that does the work, for attributing its tokens later.
     const transcript = observed.labels?.['agent.transcript'];
     if (typeof transcript === 'string' && transcript && transcript.length <= 1000) attempt.transcript = transcript;
-    const diff = role === 'reviewer' ? await diffImpl(task.root, task.reviewBase ?? task.worktree?.baseCommit ?? 'HEAD', await gitEnv(task), work.tree).catch((e) => `Could not read the diff: ${e.message}`) : '';
+    const diff = role === 'reviewer' ? await diffImpl(task.root, task.reviewBase ?? task.worktree?.baseCommit ?? 'HEAD', env, work.tree).catch((e) => `Could not read the diff: ${e.message}`) : '';
     const change = work.tree === null ? `This diff was read from the working tree, because no snapshot of it could be made: ${failure}. Accepting will not commit it.\n\n${diff}` : diff;
     const fullPrompt = prompt(task, { ...attempt, token }, preferencesFor(doc.preferences, { goalId: task.goalId, root: task.root }), change);
     const stored = fullPrompt.split(token).join('<token>');
@@ -945,7 +1023,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       // A writer that changed the checkout but couldn't verify it in its sandbox goes on to the checks and the review,
       // which run outside it: stopping there would leave its work untested and unreviewed.
       const unverified = attempt.role === 'executor' && report.status === 'blocked' && (extra.details?.length ?? 0) > 0
-        && (task.reviewSource ? await fingerprintImpl(task.reviewSource) : await fp(task)) !== attempt.revision;
+        && (task.reviewSource ? await sourceFp(task.reviewSource) : await fp(task)) !== attempt.revision;
       // A reviewer's own findings decide between changes and completion; only an implementer's status is taken as said.
       const status = attempt.role === 'reviewer' ? reviewStatus(report.status, extra.findings, MUST_FIX) : unverified ? 'completed' : report.status;
       const actor = await hc(['get', '--json', attempt.address]);
@@ -1053,7 +1131,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     pending.promise = Promise.resolve()
       .then(async () => {
         if (refresh) {
-          pending.reviewBase = (await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null }))?.base ?? null;
+          pending.reviewBase = (await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null, base: recordedBase(task.reviewSource), home }))?.base ?? null;
           pending.revision = await fp(task);
         }
         if (task.reviewSource && task.checks.length && fs.existsSync(task.reviewSource)) await copyDependencies({ source: task.reviewSource, path: task.root });

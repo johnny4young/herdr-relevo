@@ -9,6 +9,9 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRuntime } from '../runtime/coordinator.mjs';
 import { transaction } from '../runtime/store.mjs';
+import { adoptWorktree } from '../runtime/worktree.mjs';
+
+const mac = fs.existsSync('/usr/bin/sandbox-exec') ? {} : { skip: "needs macOS's sandbox-exec" };
 
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 
@@ -28,7 +31,7 @@ async function setup(t, options = {}, adopted = true) {
     if (args[0] === 'send') sends.push(args.at(-1));
     return { code: 0, stdout: '', stderr: '' };
   };
-  const runtime = createRuntime({ home, runCommand, ...options });
+  const runtime = createRuntime({ home, runCommand, ...(typeof options === 'function' ? options({ root }) : options) });
   const write = (name, words) => fs.writeFileSync(path.join(wt, name), words);
   const adopt = async () => (await runtime.command({ action: 'adopt-worktree', path: wt, base: root })).result;
   const task = (id) => runtime.read().tasks.find((item) => item.id === id);
@@ -113,7 +116,7 @@ for (const adopted of [true, false]) {
   });
 
   test(`${kind} worktree: with nothing to commit the run is done, and the draft pull request still opens`, async (t) => {
-    const hooks = [], f = await setup(t, { repoRuns: { '*': { acceptCommand: 'echo' } }, acceptCommandImpl: async (task) => { hooks.push(task.id); return { state: 'ok', code: 0 }; } }, adopted);
+    const hooks = [], f = await setup(t, ({ root }) => ({ repoRuns: { [root]: { acceptCommand: 'echo' } }, acceptCommandImpl: async (task) => { hooks.push(task.id); return { state: 'ok', code: 0 }; } }), adopted);
     const { origin, ghCalls } = publish(t, f);
     const id = await f.reviewed(() => { f.write('a.txt', 'a\n'); f.git('add', '.'); f.git('commit', '-qm', 'a'); });
     const { result } = await f.accept(id, { openPR: true }), { commit, settled } = f.task(id).worktree;
@@ -221,4 +224,22 @@ test("a branch's own upstream is never changed, and one that pushes elsewhere is
   await f.runtime.command({ action: 'worktree-pr', taskId: id });
   assert.equal(git(origin, 'rev-parse', 'feat/x'), f.git('rev-parse', 'HEAD'));
   assert.equal(f.git('rev-parse', '--abbrev-ref', 'feat/x@{upstream}'), 'origin/main');
+});
+
+test('a changed file whose filter the sandbox leaves off is refused before the run, and adopts once committed', mac, async (t) => {
+  const f = await setup(t);
+  git(f.root, 'config', 'filter.x.clean', 'cat');
+  f.write('.gitattributes', '*.txt filter=x\n'); f.git('add', '.gitattributes'); f.git('commit', '-qm', 'attributes');
+  f.write('a.txt', 'a\n');
+  await assert.rejects(f.adopt(), /a\.txt looks changed, and Relevo can't check or take it as the "x" filter would.*commit or undo it yourself before adopting this worktree/);
+  f.git('add', 'a.txt'); f.git('commit', '-qm', 'a');
+  assert.equal((await f.adopt()).branch, 'feat/x');
+});
+
+test('a worktree of a repository whose git folder is kept apart is refused', async (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-adopt-'))), main = path.join(base, 'app'), wt = path.join(base, 'ext');
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', '-b', 'main', '--separate-git-dir', path.join(base, 'app.git'), main]);
+  git(main, 'commit', '-q', '--allow-empty', '-m', 'init'); git(main, 'worktree', 'add', '-q', '-b', 'feat/x', wt);
+  await assert.rejects(adoptWorktree({ path: wt }), /not a bare repository or a separate git folder/);
 });

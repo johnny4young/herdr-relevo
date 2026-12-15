@@ -49,7 +49,7 @@ The panel has two views. **Reviews** is described below. Besides review requests
 Already started a branch in a linked git worktree outside Relevo (manually or with another tool)? You can hand it off to Relevo without recreating the checkout or losing uncommitted work:
 
 1. Open **Maintenance** and select the linked worktree.
-2. Click **Adopt as run**. Relevo validates the worktree against `git worktree list --porcelain` and opens **New run** targeted at that worktree and branch while leaving uncommitted files and commits untouched.
+2. Click **Adopt as run**. Relevo checks that the worktree is one its repository records, reading its git in macOS's `sandbox-exec` like every run, and opens **New run** targeted at that worktree and branch while leaving uncommitted files and commits untouched.
 3. Enter your prompt and click **Start run** (or **Choose agents →** to adjust accounts or tests).
 
 **What Relevo will do:**
@@ -63,11 +63,12 @@ Already started a branch in a linked git worktree outside Relevo (manually or wi
 - Never commits over commits you made after the review, and never changes the branch's upstream.
 
 Adopting is refused, with the reason on the row, when a run could lose your work or review something other than what it commits:
-- a detached HEAD, the main checkout, a bare repository, a default branch (`main`, `master`, `develop`, `dev` or the one origin names), or a branch with no commit in common with it;
+- a detached HEAD, the main checkout, a bare repository or one whose git folder is kept apart (`--separate-git-dir`), a default branch (`main`, `master`, `develop`, `dev` or the one origin names), or a branch with no commit in common with it;
 - a merge, cherry-pick, revert or conflicts in progress;
 - staged content that differs from the file on disk;
 - local changes in files you told git to skip (`skip-worktree`, `assume-unchanged`), ignored files added by force, or a staged submodule change;
 - an untracked symlink, or over 32 MiB of untracked files;
+- a changed file whose filter Relevo can't run (any but Git LFS's, or Git LFS's without `git-lfs` on your login PATH): commit or undo it first. One changed during the run is refused on accept;
 - a worktree another run has, or where a cancelled run's last attempt was never reconciled.
 
 **Runs at a glance.** Each run is one row that answers three questions: what it is, what it is doing or wants **Now** ("3 results wait for your review", "stuck: the reviewer rejected it twice", "an agent is writing …", "needs a plan before agents start") and what it **Shipped** ("2 pull requests merged: #38, #42", "nothing yet"). Runs are grouped Needs me, In flight, Ready and Not started, with the counts as a legend and one action at the edge: **Review 3**, **See why**, **Open** or **Plan**. A click selects a run and shows **Edit**, **Close** and **Plan** (`e`, `c`, `p`); a second click or Enter opens it. A fix run sits under the deep review it came from, and a finished run says when it finished, newest first. Closed runs fold under "N older finished runs": **Archive** (`a`) or **Delete** one, or **Archive all**; runs closed over a week ago archive themselves, and **Saved setups** opens in place with one row per setup (name, repository, agents, attempts): **Start** fills a new task in the run window with it, and **×** removes it.
@@ -86,7 +87,7 @@ Adopting is refused, with the reason on the row, when a run could lose your work
 
 The separate run window is for planning (prompt, repository, agents, plan) and for the deep views a task links to: **More** opens its full report, evidence and activity, where you can also defer or add a note.
 
-**What accepting does.** In a worktree run, acceptance commits exactly the tree the reviewer saw to the run branch, without running hooks. Anything changed after the review stays uncommitted. The button says **Accept and open draft PR**: it also pushes the run branch and opens a draft pull request whose description is the expected outcome, what the writer changed, the checks, the review and what nobody verified. A repository without an origin, or a failing `gh`, keeps the commit and says why; set `RUN_DRAFT_PR = false` in `config.js` to only commit. A run that fixes a pull request pushes onto it instead. **Remove worktree** keeps a branch that has commits. A cancelled run offers **Discard worktree**. Accepting never approves, merges or pushes anything by itself.
+**What accepting does.** In a worktree run, acceptance commits exactly the tree the reviewer saw to the run branch, with the hooks of the repository's hooks folder off. Anything changed after the review stays uncommitted. The button says **Accept and open draft PR**: it also pushes the run branch and opens a draft pull request whose description is the expected outcome, what the writer changed, the checks, the review and what nobody verified. A repository without an origin, or a failing `gh`, keeps the commit and says why; set `RUN_DRAFT_PR = false` in `config.js` to only commit. A run that fixes a pull request pushes onto it instead. These pushes leave that hooks folder off too, because agents can edit the hooks a repository keeps in its files. New Git LFS files need its `pre-push` hook, so a branch that has some is not pushed: Relevo says so and you push it yourself. **Remove worktree** keeps a branch that has commits. A cancelled run offers **Discard worktree**. Accepting never approves, merges or pushes anything by itself.
 
 **Files a worktree needs.** A new worktree has only tracked files. List the ignored files a run needs, such as `.env`, in a `.worktreeinclude` at the repository root, in `.gitignore` syntax; they are copied into each run's worktree.
 
@@ -308,6 +309,25 @@ shows.
 
 - Spaces runs `git rev-parse` once on discovery and `git status --porcelain=v2 --branch` on refresh in each space's folder, with optional locks
   off so it never holds `index.lock` while an agent commits.
+- The panels' git (Spaces, Files, Reviews, the review pane, Maintenance and Save patch) runs in macOS's `sandbox-exec`:
+  it can start only git's own programs, reach no network and write only the files that action needs, so a folder an agent
+  changed can't make it run anything. They need git 2.40 or later (the Command Line Tools for macOS 14 ship 2.39) and show
+  "git not run" without it or without `sandbox-exec`. Attributes are off in these reads, so
+  files that Git LFS, nbstripout or another filter changes on checkout may show as modified there.
+  A pull request session's worktree is checked out the same way, without filters or the config's hooks: Git LFS files
+  arrive as pointers until `git lfs pull`.
+- A run's git runs in the same sandbox, from making its worktree to removing it, with no hook. The worktree's attributes
+  still apply, but the only filter that runs is Git LFS's. A run that changes a file another filter handles (git-crypt,
+  nbstripout) isn't committed for you: Relevo says which file. Git and git-lfs are the ones your login shell finds, from
+  its absolute folders; while git-lfs isn't there, a run that changes a Git LFS file is refused. A run's new worktree gets Git LFS files whose objects are
+  already in the repository; the others arrive as pointers until `git lfs pull`. Fetch and push run outside the
+  sandbox, from the base repository, over https, ssh or a local path only, without submodules. Restacking a pull
+  request rebases outside the sandbox too, with no hook and only your global or system config's programs, so that it
+  merges by the attributes and signs as you do; it stops rather than drop a commit's signature. In-place runs and
+  second opinions work in a checkout with its own `.git` folder, a worktree or a submodule; a separate git folder, a
+  `.git` link or a nested submodule isn't supported. A second opinion can't run while a file another filter handles
+  looks changed or is new, and isn't committed for you: Relevo names the files before it reads any of them into the
+  repository. Deleting one needs no filter and goes through.
 - Every 10 seconds while the window is in front it runs `lsof -iTCP -sTCP:LISTEN`, `ps -ax -o pid,ppid,comm` and
   `lsof -d cwd` for the listening processes, to show each terminal's ports and servers started in other apps under
   your home folder. Nothing is written.
