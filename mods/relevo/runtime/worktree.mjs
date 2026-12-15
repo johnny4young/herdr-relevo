@@ -20,16 +20,19 @@ export const QUIET = [...NO_HOOKS, '-c', 'core.fsmonitor=false', '-c', 'diff.ext
   '-c', 'submodule.recurse=false', '-c', 'status.submoduleSummary=false'];
 
 // A run's agents can rewrite its worktree, the `.git` file in it too, and point it at a config of theirs. Git reads the
-// worktree's own folder, found from the base repository, which the agents can't write.
+// worktree's own folder, found from the base repository, which the agents can't write. The env carries `common`, that
+// repository's git folder, unlisted so that it stays out of git's environment.
+export const withCommon = (env, common) => Object.defineProperty(env, 'common', { value: common });
 export async function trustedEnv(wt) {
   const common = wt.common ?? fs.realpathSync(path.resolve(wt.base, (await git(wt.base, ['rev-parse', '--git-common-dir'])).stdout.trim()));
   const want = fs.realpathSync(wt.path), admin = path.join(common, 'worktrees');
-  if (fs.realpathSync(path.dirname(common)) === want && path.basename(common) === '.git') return { GIT_DIR: common, GIT_WORK_TREE: want };
+  if (fs.realpathSync(path.dirname(common)) === want && path.basename(common) === '.git') return withCommon({ GIT_DIR: common, GIT_WORK_TREE: want }, common);
   for (const name of fs.existsSync(admin) ? fs.readdirSync(admin) : []) {
     try {
-      // A record can be relative to its own folder (worktree.useRelativePaths).
-      const pointer = path.resolve(admin, name, fs.readFileSync(path.join(admin, name, 'gitdir'), 'utf8').trim());
-      if (fs.realpathSync(path.dirname(pointer)) === want) return { GIT_DIR: path.join(admin, name), GIT_WORK_TREE: want };
+      // A record can be relative to its own folder (worktree.useRelativePaths), and must belong to this repository.
+      const record = path.join(admin, name), read = (file) => path.resolve(record, fs.readFileSync(path.join(record, file), 'utf8').trim());
+      if (fs.realpathSync(read('commondir')) !== common) continue;
+      if (fs.realpathSync(path.dirname(read('gitdir'))) === want) return withCommon({ GIT_DIR: record, GIT_WORK_TREE: want }, common);
     } catch { /* another worktree, gone */ }
   }
   throw Error("This run's worktree is not registered in its repository; inspect it before continuing");
@@ -66,7 +69,7 @@ export async function checkoutRepo(dir, base = null) {
     // A `commondir` there would make git use another repository's objects, refs and config.
     if (fs.lstatSync(path.join(dotGit, 'commondir'), { throwIfNoEntry: false })) throw Error("This checkout's git folder borrows another repository's; inspect it before continuing");
     const common = fs.realpathSync(dotGit);
-    return { common, env: { GIT_DIR: common, GIT_WORK_TREE: dir } };
+    return { common, env: withCommon({ GIT_DIR: common, GIT_WORK_TREE: dir }, common) };
   }
   const common = await sandboxGit(dir, [...QUIET, 'rev-parse', '--path-format=absolute', '--git-common-dir']).then((r) => fs.realpathSync(r.stdout.trim()), () => null);
   const env = common && await trustedEnv({ common, path: dir }).catch(() => null);
@@ -402,8 +405,10 @@ async function assertFiltered(dir, at) {
 // adding files may change, in the repository the trusted git folder names (`env`), or the checkout's own.
 async function withIndex(dir, from, env, indexDir, work) {
   const own = indexDir ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-index-'));
-  const index = path.join(own ?? indexDir, `relevo-index-${randomUUID()}`), repo = env?.GIT_DIR ? { env } : await checkoutRepo(dir);
-  const common = fs.realpathSync(path.resolve(dir, (await git(dir, ['rev-parse', '--git-common-dir'], repo.env)).stdout.trim()));
+  const index = path.join(own ?? indexDir, `relevo-index-${randomUUID()}`), repo = env?.GIT_DIR ? { env, common: env.common } : await checkoutRepo(dir);
+  // Grants come from the repository trust was found in, never from git, which follows the folder's own pointers.
+  const common = repo.common;
+  if (!common) throw Error("Relevo can't tell which repository this checkout's git belongs to; inspect it before continuing");
   const at = { ...repo.env, GIT_INDEX_FILE: index };
   Object.defineProperty(at, 'writes', { value: grants(common, path.dirname(index)) });
   try {

@@ -19,10 +19,11 @@ const regular = async (path) => { const s = await lstat(path); if (!s.isFile() |
 export async function fingerprint(root, env, common = null) {
   root = await realpath(root);
   const run = (options, ...args) => sandboxGit(root, [...QUIET, ...args], { encoding: 'buffer', timeout: 10000, env, ...options });
-  const [top, asked] = (await run({}, 'rev-parse', '--show-toplevel', '--git-common-dir')).stdout.toString().trim().split('\n');
+  const top = (await run({}, 'rev-parse', '--show-toplevel')).stdout.toString().trim();
   if (resolve(top) !== root) throw new Error('Root must be the git checkout root');
   // A file git must hash again reads as Git LFS stores it, which may keep its copy.
-  const lfs = join(common ?? await realpath(resolve(root, asked)), 'lfs'), git = (...args) => run({ writes: [lfs], lfs: true }, ...args);
+  // Without the repository trust was found in, Git LFS may keep nothing.
+  const lfs = common ?? env?.common ? join(common ?? env.common, 'lfs') : null, git = (...args) => run({ writes: lfs ? [lfs] : [], lfs: true }, ...args);
   const { stdout: head } = await git('rev-parse', '--verify', 'HEAD');
   const digest = createHash('sha256').update(head);
   const { stdout: diff } = await git('diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--binary', 'HEAD', '--'); digest.update(diff);

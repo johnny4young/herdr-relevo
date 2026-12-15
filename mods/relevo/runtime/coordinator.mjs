@@ -181,7 +181,14 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   const update = (fn) => transaction(home, fn);
   // A run worktree is read through its own git folder in the base repository; an in-place run uses the person's own sessions.
   const gitEnv = async (task) => (task.worktree && !task.worktree.removed ? trustedEnv(task.worktree) : undefined);
-  const fp = async (task) => fingerprintImpl(task.root, await gitEnv(task));
+  // A run's worktree through its base repository, a second opinion's snapshot through its source's, and an in-place run's
+  // checkout through its own `.git` folder or record.
+  const fpEnv = async (task) => {
+    if (task.worktree && !task.worktree.removed) return trustedEnv(task.worktree);
+    if (task.reviewSource) return trustedEnv({ common: (await checkoutRepo(task.reviewSource, recordedBase(task.reviewSource))).common, path: task.root });
+    return (await checkoutRepo(task.root)).env;
+  };
+  const fp = async (task) => { const env = await fpEnv(task); return fingerprintImpl(task.root, env, env.common); };
   // The base repository Relevo recorded for a run's checkout, which the checkout's own `.git` can't change.
   const recordedBase = (dir) => {
     const same = (p) => { try { return fs.realpathSync(p) === fs.realpathSync(dir); } catch { return false; } };

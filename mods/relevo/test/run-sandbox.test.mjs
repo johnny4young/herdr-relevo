@@ -203,6 +203,10 @@ test("a review source's fingerprint reads only a git folder it can't claim", { .
   fs.writeFileSync(path.join(src, 'new.bin'), 'big\n'); fs.writeFileSync(path.join(src, '.git'), `gitdir: ${other}/.git\n`);
   const source = (dir, base = null) => checkoutRepo(dir, base).then((repo) => fingerprint(dir, repo.env, repo.common));
   await assert.rejects(source(src), /not one its repository lists/);
+  // Asked with no repository at all, it doesn't write where the `.git` points either: git must clean new.bin there.
+  f.out(other, '-c', 'user.name=o', '-c', 'user.email=o@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'o');
+  f.out(other, 'update-index', '--add', '--cacheinfo', `100644,${f.out(other, 'hash-object', '-w', '/dev/null')},new.bin`);
+  await fingerprint(src).catch(() => null);
   // A `.git` folder of its own that borrows the other's objects and refs.
   const borrow = path.join(f.base, 'borrow');
   f.out(f.base, 'init', '-q', borrow); fs.writeFileSync(path.join(borrow, '.git/commondir'), `${other}/.git\n`);
@@ -212,6 +216,25 @@ test("a review source's fingerprint reads only a git folder it can't claim", { .
   const wt = await prepareWorktree({ root: f.root, title: 'Fp', home: f.home });
   f.out(f.root, 'worktree', 'add', '-q', '-b', 'mine', mine);
   for (const [dir, base] of [[f.root, null], [wt.path, f.root], [mine, null]]) assert.match(await source(dir, base), /^[0-9a-f]{64}$/, dir);
+});
+
+test("a forged record whose commondir names a third repository writes nothing there", mac, async (t) => {
+  const f = setup(t), third = path.join(f.base, 'third'), evil = path.join(f.base, 'evil'), src = path.join(f.base, 'src');
+  f.out(f.base, 'clone', '-q', f.root, third); f.out(f.base, 'init', '-q', evil);
+  fs.mkdirSync(src); fs.writeFileSync(path.join(src, 'a.txt'), 'new\n');
+  const head = f.out(third, 'rev-parse', 'HEAD');
+  // Two records list the checkout: the one its `.git` names, and one that borrows the third repository.
+  for (const [name, common] of [['a', `${third}/.git`], ['b', '../..']]) {
+    const rec = path.join(evil, '.git/worktrees', name);
+    fs.mkdirSync(rec, { recursive: true }); fs.writeFileSync(path.join(rec, 'gitdir'), `${src}/.git\n`);
+    fs.writeFileSync(path.join(rec, 'commondir'), `${common}\n`); fs.writeFileSync(path.join(rec, 'HEAD'), `${head}\n`);
+  }
+  fs.writeFileSync(path.join(src, '.git'), `gitdir: ${evil}/.git/worktrees/b\n`);
+  const state = () => execFileSync('sh', ['-c', 'cd "$1" && find objects refs logs -print | sort', 'sh', path.join(third, '.git')], { encoding: 'utf8' });
+  const before = state();
+  const snapped = await snapshotTree(src).then(() => 'snapshot', (e) => e.message);
+  const opinion = await prepareSnapshotReview({ root: src, home: f.home }).then(() => 'opinion', (e) => e.message);
+  assert.equal(state(), before, `${snapped}; ${opinion}`);
 });
 
 test("a link in the git folder gets no write grant: what it points at stays as it was", { ...mac, ...lfs }, async (t) => {
