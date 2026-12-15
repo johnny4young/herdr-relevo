@@ -1,6 +1,7 @@
 // A deep review's findings, from each reviewer's report: merged where they agree, as a GitHub draft review, and as
 // the prompt of a run that fixes them. Pure, so tests feed it tasks.
 import { LEVELS, TEXT_MAX } from "./run-report.js";
+import { reviewRulesSummary } from "./review-rules.js";
 
 const reportOf = (task) => [...(task.attempts ?? [])].reverse().find((a) => a.role === "reviewer" && a.report)?.report ?? null;
 const who = (task) => task.reviewer?.label ?? task.reviewer?.address ?? "Reviewer";
@@ -134,6 +135,10 @@ export const unchecked = (tasks) => [...new Set(tasks.flatMap((t) => {
   const r = reportOf(t);
   return [...(r?.notRun ?? []).map((x) => `Not run: ${x}`), ...(r?.notProven ?? []).map((x) => `Not proven: ${x}`)];
 }))];
+
+// Approved repository review rules applied across a deep review's tasks, once each. For Relevo's views only: a private
+// source's rules must not reach the PR.
+export const appliedReviewRules = (tasks) => [...new Set((tasks ?? []).flatMap((t) => reviewRulesSummary(t.reviewRules)))];
 
 const OUTCOMES = ["Needs your call", "Fixed", "Changed", "False positive", "Won't fix", "Not touched"];
 const fileName = (where) => String(where ?? "").trim().replace(/:\d.*$/, "").split("/").pop();
