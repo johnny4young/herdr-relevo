@@ -58,7 +58,7 @@ const removeTree = async (base, wtPath, flags = [], repo = null) => {
 };
 // The repository a checkout's git belongs to, found where the checkout can't change it: the base repository Relevo
 // recorded for a run, else a `.git` folder in it, else a repository whose own record lists it.
-async function checkoutRepo(dir, base = null) {
+export async function checkoutRepo(dir, base = null) {
   if (base) { const common = await commonOf(base); return { common, env: await trustedEnv({ base, common, path: dir }) }; }
   const dotGit = path.join(dir, '.git'), stat = fs.lstatSync(dotGit, { throwIfNoEntry: false });
   if (!stat) throw Error('Choose the repository root');
