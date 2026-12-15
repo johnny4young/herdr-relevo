@@ -414,12 +414,26 @@ const reposIn = (dir, names) => names.filter((name) => name.endsWith('/') && fs.
 export const leftOutRepos = (dir, tree, env) => withIndex(dir, tree, env, null, async (at) => reposIn(dir, await untracked(dir, at)));
 
 // `opinion`: a second opinion's, which says so when it refuses.
-export const snapshotTree = (dir, env, indexDir = null, { opinion = false } = {}) => withIndex(dir, 'HEAD', env, indexDir, async (at) => {
-  refuseFiltered(await changedFiltered(dir, at), opinion);
-  const others = await untracked(dir, at), repos = [...new Set([...await linkedRepos(dir, at), ...reposIn(dir, others)])];
-  await pathspecs(at, ['.', ...repos.map((name) => `:(top,literal,exclude)${name}`)], (specs) => sandboxGit(dir, [...QUIET, 'add', '-A', ...specs], { env: at, writes: at.writes, lfs: true }));
-  await assertFiltered(dir, at, opinion);
-  return (await sandboxGit(dir, [...QUIET, 'write-tree'], { env: at, writes: at.writes })).stdout.trim();
+export const snapshotTree = (dir, env, indexDir = null, { opinion = false } = {}) => withIndex(dir, 'HEAD', env, indexDir, async (real) => {
+  refuseFiltered(await changedFiltered(dir, real), opinion);
+  // The add reads every file anew, an unchanged one whose filter is off too, as it is on disk: what it writes goes to a
+  // store of the snapshot's own, and only what the final tree needs moves to the repository's, once the checks passed.
+  const store = path.join(path.dirname(real.GIT_INDEX_FILE), `objects-${randomUUID()}`);
+  const at = { ...real, GIT_OBJECT_DIRECTORY: store, GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(real.common, 'objects') };
+  Object.defineProperties(at, { writes: { value: real.writes }, common: { value: real.common } });
+  fs.mkdirSync(store);
+  try {
+    const others = await untracked(dir, at), repos = [...new Set([...await linkedRepos(dir, at), ...reposIn(dir, others)])];
+    await pathspecs(at, ['.', ...repos.map((name) => `:(top,literal,exclude)${name}`)], (specs) => sandboxGit(dir, [...QUIET, 'add', '-A', ...specs], { env: at, writes: at.writes, lfs: true }));
+    await assertFiltered(dir, at, opinion);
+    const tree = (await sandboxGit(dir, [...QUIET, 'write-tree'], { env: at, writes: at.writes })).stdout.trim();
+    const wanted = (await sandboxGit(dir, [...QUIET, 'rev-list', '--objects', tree, '--not', 'HEAD'], { env: at })).stdout;
+    if (wanted.trim()) {
+      const pack = (await sandboxGit(dir, [...QUIET, 'pack-objects', '-q', '--stdout'], { env: at, encoding: 'buffer', input: wanted })).stdout;
+      await sandboxGit(dir, [...QUIET, 'unpack-objects', '-q'], { env: real, writes: real.writes, input: pack });
+    }
+    return tree;
+  } finally { fs.rmSync(store, { recursive: true, force: true }); }
 });
 // [name, filter] for each file changed, new or gone since the checkout's own index or HEAD whose filter Relevo leaves
 // off, read before anything is hashed. Its attributes as git reads them, HEAD's and the work tree's alone each count,
@@ -506,8 +520,8 @@ async function changedOf(dir, at, filtered) {
   } catch { return filtered; } finally { fs.rmSync(own, { force: true }); }
 }
 // A file whose filter is off would be taken as it is on disk, not as the filter makes it (git-crypt would commit it in
-// the clear). Checked again after the add, for one changed since the check before it: its blob stays in the objects,
-// unreachable, until gc prunes it. One that didn't change is the one in HEAD again, as git took it with no stat data.
+// the clear). Checked again after the add, for one changed since the check before it, while what the add wrote is
+// still in the snapshot's own store. One that didn't change is the one in HEAD again, as git took it anew.
 async function assertFiltered(dir, at, opinion = false) {
   const changed = (await sandboxGit(dir, [...QUIET, 'diff-index', '--cached', '--name-only', '-z', 'HEAD'], { env: at })).stdout.split('\0').filter(Boolean);
   const filtered = await filteredOf(dir, at, changed);
