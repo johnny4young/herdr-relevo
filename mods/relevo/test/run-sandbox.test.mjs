@@ -549,20 +549,76 @@ test("a restack whose signatures can't be read is refused", mac, async (t) => {
   assert.deepEqual([res.ok, res.todo], [false, "could not read the commits' signatures; rebase it yourself"]);
 });
 
-test("a filtered file that appears after a second opinion lists the checkout is still shown only as a note", mac, async (t) => {
-  // A filter whose name git can't match by attribute, so the add itself doesn't leave the file out.
-  const f = setup(t); configs(f, [['filter.x.y.clean', 'tr o 0'], ['filter.x.y.smudge', 'tr 0 o']]);
-  fs.writeFileSync(path.join(f.root, '.gitattributes'), '*.txt filter=x.y\n'); f.out(f.root, 'commit', '-qam', 'x.y');
-  f.out(f.root, 'init', '-q', 'inner');
-  // Written once the filtered files are listed, as the nested repository is looked for, before the add.
-  const exists = fs.existsSync;
-  fs.existsSync = (at) => { if (String(at).endsWith('/inner/.git')) fs.writeFileSync(path.join(f.root, 'late.txt'), 'late secret\n'); return exists(at); };
-  t.after(() => { fs.existsSync = exists; });
+test('a file that a filter takes once its attributes were read is still shown only as a note', mac, async (t) => {
+  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
+  fs.writeFileSync(path.join(f.root, 'a.md'), 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'md');
+  fs.writeFileSync(path.join(f.root, 'a.md'), 'md secret\n');
+  // The attributes change after git said a.md has no filter, before its index entry is written.
+  const lstat = fs.lstatSync, file = path.join(f.root, 'a.md');
+  fs.lstatSync = (at, ...rest) => { if (at === file) fs.writeFileSync(path.join(f.root, '.gitattributes'), '*.txt filter=x\n*.md filter=x\n'); return lstat(at, ...rest); };
+  t.after(() => { fs.lstatSync = lstat; });
   const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
-  fs.existsSync = exists;
-  const seen = fs.readFileSync(path.join(snap.path, 'late.txt'), 'utf8');
-  assert.match(seen, /This file changed\. Relevo doesn't show it: the "x\.y" filter makes it/);
-  assert.doesNotMatch(seen, /secret/);
+  fs.lstatSync = lstat;
+  const seen = fs.readFileSync(path.join(snap.path, 'a.md'), 'utf8');
+  assert.match(seen, /This file changed\. Relevo doesn't show it: the "x" filter makes it/);
+});
+
+// Folders a filter's attributes name, as git matches them: nothing outside the filter goes missing or stops the snapshot.
+test("a second opinion shows a new file in a folder a folder-only attribute names, as accepting would", mac, async (t) => {
+  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
+  fs.writeFileSync(path.join(f.root, '.gitattributes'), 'secret/ filter=x\nvault/ filter=x\n'); fs.mkdirSync(path.join(f.root, 'vault'));
+  fs.writeFileSync(path.join(f.root, 'vault/t.md'), 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'folder');
+  for (const name of ['secret/new.md', 'secret/deep/x.md', 'vault/new.md']) { fs.mkdirSync(path.dirname(path.join(f.root, name)), { recursive: true }); fs.writeFileSync(path.join(f.root, name), 'new\n'); }
+  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
+  for (const name of ['secret/new.md', 'secret/deep/x.md', 'vault/new.md']) assert.equal(fs.readFileSync(path.join(snap.path, name), 'utf8'), 'new\n', name);
+});
+
+test('a second opinion goes through a file deleted in a filtered folder and a filtered folder that is a file now', mac, async (t) => {
+  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o'], ['filter.x.y.clean', 'tr o 0']]);
+  fs.writeFileSync(path.join(f.root, '.gitattributes'), 'secrets filter=x\n*.y filter=x.y\n');
+  for (const name of ['secrets/a.md', 'secrets/b.md', 'e.y/s.md']) { fs.mkdirSync(path.dirname(path.join(f.root, name)), { recursive: true }); fs.writeFileSync(path.join(f.root, name), 'one\n'); }
+  f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'folders');
+  fs.rmSync(path.join(f.root, 'secrets/a.md')); fs.rmSync(path.join(f.root, 'e.y'), { recursive: true }); fs.writeFileSync(path.join(f.root, 'e.y'), 'e secret\n');
+  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
+  assert.equal(fs.existsSync(path.join(snap.path, 'secrets/a.md')), false);
+  assert.equal(fs.readFileSync(path.join(snap.path, 'secrets/b.md'), 'utf8'), 'one\n');
+  assert.match(fs.readFileSync(path.join(snap.path, 'e.y'), 'utf8'), /the "x\.y" filter makes it/);
+  assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /e secret/);
+});
+
+test('a file in a filtered folder that became a folder adds no filtered file or repository it holds', mac, async (t) => {
+  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
+  fs.writeFileSync(path.join(f.root, '.gitattributes'), 'secrets filter=x\n*.txt filter=x\n'); fs.mkdirSync(path.join(f.root, 'secrets'));
+  fs.writeFileSync(path.join(f.root, 'secrets/a.md'), 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'folder');
+  fs.rmSync(path.join(f.root, 'secrets/a.md')); fs.mkdirSync(path.join(f.root, 'secrets/a.md'));
+  fs.writeFileSync(path.join(f.root, 'secrets/a.md/k.txt'), 'deep secret\n'); fs.writeFileSync(path.join(f.root, 'secrets/a.md/plain.md'), 'plain\n');
+  const repo = path.join(f.root, 'secrets/a.md/repo'); f.out(f.base, 'init', '-q', repo);
+  f.out(repo, '-c', 'user.name=r', '-c', 'user.email=r@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'r');
+  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
+  assert.equal(fs.readFileSync(path.join(snap.path, 'secrets/a.md/plain.md'), 'utf8'), 'plain\n');
+  assert.match(fs.readFileSync(path.join(snap.path, 'secrets/a.md/k.txt'), 'utf8'), /This file changed/);
+  assert.doesNotMatch(f.out(snap.path, 'ls-tree', '-r', 'HEAD'), /^160000 |a\.md\/repo/m);
+  assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /deep secret/);
+});
+
+test("with no filter off, a second opinion's tree is the one accepting would commit", mac, async (t) => {
+  const f = setup(t), w = (name, body) => { fs.mkdirSync(path.dirname(path.join(f.root, name)), { recursive: true }); fs.writeFileSync(path.join(f.root, name), body); };
+  const sub = path.join(f.base, 'sub'); f.out(f.base, 'init', '-q', sub); f.out(sub, '-c', 'user.name=s', '-c', 'user.email=s@example.invalid', 'commit', '-q', '--allow-empty', '-m', 's');
+  fs.writeFileSync(path.join(f.root, '.gitattributes'), '*.crlf text eol=crlf\n'); fs.writeFileSync(path.join(f.root, '.gitignore'), '*.log\nkept.log\n');
+  for (const name of ['gone.md', 'moved.md', 'run.sh', 'link-target.md', 'dir-to-file/x.md', 'file-to-dir', 'kept.log', 'a\nb.md', '"q.md', 'back\\slash.md']) w(name, `${name}\n`);
+  w('w.crlf', 'one\r\ntwo\r\n'); fs.symlinkSync('link-target.md', path.join(f.root, 'link'));
+  f.out(f.root, 'add', '-f', '.'); f.out(f.root, 'submodule', 'add', '-q', sub, 'mod'); f.out(f.root, 'commit', '-qm', 'all');
+  fs.rmSync(path.join(f.root, 'gone.md')); fs.renameSync(path.join(f.root, 'moved.md'), path.join(f.root, 'renamed.md'));
+  fs.chmodSync(path.join(f.root, 'run.sh'), 0o755); fs.rmSync(path.join(f.root, 'link')); fs.symlinkSync('renamed.md', path.join(f.root, 'link'));
+  fs.symlinkSync('nowhere', path.join(f.root, 'dangling'));
+  fs.rmSync(path.join(f.root, 'dir-to-file'), { recursive: true }); w('dir-to-file', 'file now\n');
+  fs.rmSync(path.join(f.root, 'file-to-dir')); w('file-to-dir/inner.md', 'inner\n');
+  w('kept.log', 'tracked and ignored, edited\n'); w('new.log', 'ignored\n'); w('new\nline.md', 'odd\n'); w('n.crlf', 'a\r\nb\r\n');
+  const nested = path.join(f.root, 'nested'); f.out(f.base, 'init', '-q', nested); w('nested/f.md', 'f\n');
+  const repo = await checkoutRepo(f.root);
+  const plain = await snapshotTree(f.root, repo.env), masked = await snapshotTree(f.root, repo.env, null, { mask: true });
+  assert.equal(masked, plain, f.out(f.root, 'diff', '--stat', plain, masked));
+  assert.match(f.out(f.root, 'ls-tree', '-r', masked), /^160000 commit [0-9a-f]+\tmod$/m);
 });
 
 test('a second opinion of a checkout with 20,000 filtered files goes through', mac, async (t) => {

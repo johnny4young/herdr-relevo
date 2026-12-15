@@ -13,12 +13,14 @@ import { WORKTREES } from '../lib/run-folder.js';
 // Only its absolute folders outside the runs' count: a relative one would be looked up in the agent's checkout.
 export const toolPath = async () => (await loginEnv()).PATH.split(':').filter((d) => d.startsWith('/') && !`${d}/`.includes(`/${WORKTREES.join('/')}/`)).join(':');
 // A missing object is fetched on demand only by a fetch or a push: a promisor remote would start its transport.
-const exec = async (cmd, args, { cwd, env, timeout = 30000, encoding = 'utf8', lazy = false } = {}) => {
+const exec = async (cmd, args, { cwd, env, timeout = 30000, encoding = 'utf8', lazy = false, input } = {}) => {
   const tools = await toolPath();
   return new Promise((resolve) => {
-    execFile(cmd === 'sh' ? '/bin/sh' : cmd, args, { cwd, env: { ...process.env, ...env, PATH: env?.PATH ?? tools, ...(lazy ? {} : { GIT_NO_LAZY_FETCH: '1' }) }, encoding, timeout, maxBuffer: 512 * 1024 * 1024 },
+    const child = execFile(cmd === 'sh' ? '/bin/sh' : cmd, args, { cwd, env: { ...process.env, ...env, PATH: env?.PATH ?? tools, ...(lazy ? {} : { GIT_NO_LAZY_FETCH: '1' }) }, encoding, timeout, maxBuffer: 512 * 1024 * 1024 },
       // Killed or out of time reads as 124, never as git's own "nothing found".
       (e, stdout, stderr) => resolve({ code: e ? (typeof e.code === 'number' ? e.code : e.killed || e.signal ? 124 : 1) : 0, stdout, stderr: String(stderr || (e && typeof e.code !== 'number' ? e.message : '')) }));
+    // What a command reads on --stdin; one that exits first just doesn't read it.
+    if (input !== undefined) { child.stdin.on('error', () => {}); child.stdin.end(input); }
   });
 };
 const inSandbox = sandbox(exec);
@@ -75,13 +77,13 @@ git "$@"`;
 const UNHOOKED = new Set(['write-tree', 'commit-tree', 'bundle', 'clean', 'status', 'diff', 'diff-index', 'diff-files', 'ls-files', 'ls-tree', 'rev-parse', 'cat-file', 'check-attr', 'config', 'merge-base']);
 
 // `writes`: what it may change, by real paths. `lfs`: the worktree's attributes and Git LFS, to add or check out files.
-export async function sandboxGit(cwd, args, { env, writes = [], encoding, timeout, lfs = false } = {}) {
-  if (bare) { const r = await exec('git', args, { cwd, env, encoding, timeout }); if (r.code !== 0) throw failed(r, args); return r; }
+export async function sandboxGit(cwd, args, { env, writes = [], encoding, timeout, lfs = false, input } = {}) {
+  if (bare) { const r = await exec('git', args, { cwd, env, encoding, timeout, input }); if (r.code !== 0) throw failed(r, args); return r; }
   const hooked = writes.length > 0 && !UNHOOKED.has(commandOf(args));
   const programs = lfs ? await lfsPrograms() : null;
   // The git git-lfs starts is found on PATH: the one the sandbox allows comes first.
   const runEnv = programs ? { ...env, PATH: `${path.dirname(programs[1])}:${await toolPath()}` } : env;
-  const options = { cwd, writes, encoding, timeout, env: runEnv, ownHooks: true, ...(lfs ? { attributes: true, programs: programs ?? [] } : {}) };
+  const options = { cwd, writes, encoding, timeout, input, env: runEnv, ownHooks: true, ...(lfs ? { attributes: true, programs: programs ?? [] } : {}) };
   const r = lfs || hooked
     ? await inSandbox(['sh', '-c', QUIETED, 'sh', lfs ? `${HOOK_KEYS}|${COMMANDS}` : HOOK_KEYS, programs ? '1' : '0', ...args], options)
     : await inSandbox(['git', ...args], options);
