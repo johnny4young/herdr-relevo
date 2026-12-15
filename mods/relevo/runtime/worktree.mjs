@@ -6,15 +6,14 @@ import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { WORKTREES } from '../lib/run-folder.js';
 import { formatRunBranch, isSafeRunBranch } from '../lib/repo-runs.js';
-import { filtersOff, outsideGit, sandboxGit } from './run-git.mjs';
-import { loginEnv } from './process.mjs';
+import { filtersOff, outsideGit, sandboxGit, toolPath } from './run-git.mjs';
 
 const execFile = promisify(nodeExecFile);
 // A run's agents can edit the hooks a relative core.hooksPath (husky) names, and a commit can carry its own: that folder is off.
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
 // A missing object is never fetched on demand: a promisor remote would start its transport.
 const NO_LAZY = { GIT_NO_LAZY_FETCH: '1' };
-const git = async (cwd, args, env) => execFile('git', ['-C', cwd, ...NO_HOOKS, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, PATH: (await loginEnv()).PATH, ...env, ...NO_LAZY } });
+const git = async (cwd, args, env) => execFile('git', ['-C', cwd, ...NO_HOOKS, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ...env, PATH: await toolPath(), ...NO_LAZY } });
 // A checkout an agent writes to must not make git start a program of its own.
 // Nested repositories keep their own config, and git starts itself inside them to look: submodules are left alone.
 export const QUIET = [...NO_HOOKS, '-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'diff.ignoreSubmodules=all',
@@ -70,7 +69,16 @@ const removeTree = async (base, wtPath, flags = [], repo = null) => {
   return sandboxGit(base, [...QUIET, 'worktree', 'remove', ...flags, wtPath], { env: repo?.env, writes: admin === common ? [real(wtPath)] : [real(wtPath), admin], timeout: 600000 });
 };
 // Folders an agent can write: the checkout itself and every run's worktree.
-const RUNS = `/${WORKTREES.join('/')}/`, agentWritten = (p, top) => p === top || p.startsWith(`${top}/`) || p.includes(RUNS);
+// `top` or a folder in it, by the folder itself: another name for it (letter case, /System/Volumes/Data) is no way out.
+const within = (p, top) => {
+  const t = fs.statSync(top);
+  for (let d = p; ; d = path.dirname(d)) {
+    const s = fs.statSync(d, { throwIfNoEntry: false });
+    if (s && s.dev === t.dev && s.ino === t.ino) return true;
+    if (d === path.dirname(d)) return false;
+  }
+};
+const RUNS = `/${WORKTREES.join('/')}/`, agentWritten = (p, top) => within(p, top) || p.includes(RUNS);
 const UNLISTED = "This checkout's git folder is not one its repository lists; inspect it before continuing";
 // The repository a checkout's git belongs to, found where the checkout can't change it: the base repository Relevo
 // recorded for a run, else a `.git` folder in it, else a repository outside the agents' folders that lists it in a
@@ -92,9 +100,12 @@ export async function checkoutRepo(dir, base = null) {
     .then((r) => r.stdout.trim().split('\n').map((p) => fs.realpathSync.native(p)), () => []);
   if (!common || agentWritten(common, top)) throw Error(UNLISTED);
   let env = await trustedEnv({ common, path: top }).catch(() => null);
-  if (!env && own === common && !fs.existsSync(path.join(common, 'commondir'))) {
-    const named = await sandboxGit(top, [...QUIET, 'config', '--file', path.join(common, 'config'), 'core.worktree']).then((r) => r.stdout.trim(), () => '');
-    if (named && real(path.resolve(common, named)) === top) env = withCommon({ GIT_DIR: common, GIT_WORK_TREE: top }, common);
+  // A submodule: its git folder is in its superproject's, under the name whose path is this folder, and names it too.
+  const module = /^(.+?)\/\.git\/modules\/(.+)$/.exec(common), superGit = module && fs.lstatSync(path.join(module[1], '.git'), { throwIfNoEntry: false });
+  if (!env && own === common && superGit?.isDirectory() && !fs.existsSync(path.join(common, 'commondir'))) {
+    const read = (file, key) => sandboxGit(module[1], [...QUIET, 'config', '--file', file, key]).then((r) => r.stdout.trim(), () => '');
+    const [named, listed] = [await read(path.join(common, 'config'), 'core.worktree'), await read(path.join(module[1], '.gitmodules'), `submodule.${module[2]}.path`)];
+    if (named && listed && real(path.resolve(common, named)) === top && real(path.resolve(module[1], listed)) === top) env = withCommon({ GIT_DIR: common, GIT_WORK_TREE: top }, common);
   }
   if (!env) throw Error(UNLISTED);
   return { common, env };
@@ -436,7 +447,10 @@ async function assertFiltered(dir, at) {
       moved = filtered.filter(([name]) => differ.has(name));
     } catch { /* unreadable: every one counts as changed */ } finally { fs.rmSync(own, { force: true }); }
   }
-  if (moved.length) throw Error(`Relevo runs no filter but Git LFS's, so it can't take ${moved[0][0]} as the "${moved[0][1]}" filter would; commit this run yourself`);
+  if (moved.length) {
+    throw Error(moved[0][1] === 'lfs' ? `Relevo can't find git-lfs on your login PATH, so it can't take ${moved[0][0]} as Git LFS would; install it or commit this run yourself`
+      : `Relevo runs no filter but Git LFS's, so it can't take ${moved[0][0]} as the "${moved[0][1]}" filter would; commit this run yourself`);
+  }
   await sandboxGit(dir, [...QUIET, 'reset', '-q', '--no-refresh', 'HEAD', '--', ...names], { env: at, writes: at.writes });
 }
 

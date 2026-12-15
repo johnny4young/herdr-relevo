@@ -54,7 +54,7 @@ const unseen = (count) => count > 0 && `the content of ${count} files is not sho
 const leftOut = (repos) => (repos ? repos.length > 0 && `these repositories inside the checkout are in neither the change nor the commit: ${repos.slice(0, 10).map((name) => shown(name).slice(0, 100)).join(', ')}${repos.length > 10 ? ` and ${repos.length - 10} more` : ''}`
   : 'repositories inside the checkout could not be looked for');
 // Read in the sandbox: with no snapshot, the diff is the agent's files, whose attributes stay off.
-const readGit = ([, ...args], options) => sandboxRead(undefined, args, options);
+const readGit = ([, ...args], options) => sandboxRead(args[0] === '-C' ? args[1] : undefined, args, options);
 export async function changeOf(root, base, env, tree = null, runImpl = readGit) {
   const git = (args, limit = MAX_DIFF * 2) => runImpl(['git', '-C', root, '--no-optional-locks', ...QUIET, ...args], { timeout: 30000, limit, env: { ...process.env, ...env, GIT_NO_LAZY_FETCH: '1' } });
   if (tree) {
