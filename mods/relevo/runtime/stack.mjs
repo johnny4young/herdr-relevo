@@ -5,6 +5,7 @@ import path from "node:path";
 import { execFile as nodeExecFile } from "node:child_process";
 import { promisify } from "node:util";
 import { QUIET } from "./worktree.mjs";
+import { outsideGit, personsPrograms, sandboxGit } from "./run-git.mjs";
 import { isValidRefName, rebasePlan } from "../lib/stack.js";
 
 const execFile = promisify(nodeExecFile);
@@ -24,11 +25,26 @@ async function branchUse(repoDir, branch, execGit) {
   return { free: false, path: /'(\/[^\n]*)'\s*$/.exec(r.stderr)?.[1] ?? null };
 }
 
-async function defaultExecGit(cwd, args) {
+const commonOf = async (cwd) => fs.realpathSync(path.resolve(cwd, (await sandboxGit(cwd, [...QUIET, "rev-parse", "--git-common-dir"])).stdout.trim()));
+// The temporary worktree holds the agents' files: git runs sandboxed there, and `writes` (with the repository's objects,
+// refs and worktree records) is what a step may change. Fetch and push run outside, from the main checkout, which a
+// relative remote is relative to. The rebase runs outside too, with no hook and only the person's own programs, so
+// that it merges by the attributes and signs as they would; and so does moving the person's own checkout.
+async function defaultExecGit(cwd, args, writes = null) {
   try {
-    const res = await execFile("git", ["-C", cwd, ...QUIET, ...args], {
-      encoding: "utf8", timeout: 45000, maxBuffer: 8 * 1024 * 1024,
-    });
+    const common = await commonOf(cwd), command = args.find((a, i) => !a.startsWith("-") && args[i - 1] !== "-c");
+    if (command === "fetch" || command === "push") {
+      return await outsideGit(path.basename(common) === ".git" ? path.dirname(common) : common, [...QUIET, ...args], { timeout: 45000, env: { GIT_DIR: common } });
+    }
+    if (command === "rebase" || command === "reset") {
+      const own = await personsPrograms(cwd, { signs: command === "rebase" });
+      // A filter of the repository's own would leave the person's files unfiltered: they move it themselves.
+      if (command === "reset" && /(^| )'filter\./.test(own)) return { code: 1, stdout: "", stderr: "This repository's own config names a filter; move the branch yourself" };
+      return await outsideGit(cwd, [...QUIET, "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], { timeout: 45000, env: own ? { GIT_CONFIG_PARAMETERS: own } : {} });
+    }
+    const grant = writes && ["objects", "refs", "logs", "packed-refs", "packed-refs.lock", "reftable", "worktrees", "config", "config.lock"]
+      .map((p) => path.join(common, p)).concat(writes);
+    const res = await sandboxGit(cwd, [...QUIET, ...args], { timeout: 45000, writes: grant ?? [] });
     return { code: 0, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
   } catch (e) {
     return { code: typeof e.code === "number" ? e.code : 1, stdout: e.stdout ?? "", stderr: e.stderr ?? e.message ?? "" };
@@ -166,17 +182,17 @@ export async function restackBranch({
   const wtDir = path.join(tmpDir, "wt");
   let added = false;
   try {
-    const add = await execGit(repoDir, ["worktree", "add", "--detach", wtDir, headCommit]);
+    const add = await execGit(repoDir, ["worktree", "add", "--detach", wtDir, headCommit], [tmpDir]);
     if (add.code !== 0) {
       return { ok: false, todo: `could not create temporary worktree: ${add.stderr.trim().split("\n")[0]}`, from: fromBase, to: intoBase };
     }
     added = true;
     // Keep rebase isolated to the detached HEAD even when the user enables rebase.updateRefs.
-    const rebased = await execGit(wtDir, ["-c", "rebase.updateRefs=false", ...plan.argv]);
+    const rebased = await execGit(wtDir, ["-c", "rebase.updateRefs=false", ...plan.argv], [tmpDir]);
     if (rebased.code !== 0) {
       const diff = await execGit(wtDir, ["diff", "--name-only", "--diff-filter=U"]);
       const files = diff.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
-      await execGit(wtDir, ["rebase", "--abort"]);
+      await execGit(wtDir, ["rebase", "--abort"], [tmpDir]);
       return {
         ok: false,
         retargeted: false,
@@ -189,6 +205,18 @@ export async function restackBranch({
     }
     const newHead = (await execGit(wtDir, ["rev-parse", "HEAD"])).stdout.trim();
     if (!SHA.test(newHead)) return { ok: false, todo: "rebase did not produce a valid commit", from: fromBase, to: intoBase };
+    // Each commit the rebase replays, in order, signed or not, against what it made. Merges and commits already
+    // upstream aren't replayed; when the two lists don't pair up, every new one must be signed if any old one was.
+    const signatures = async (...range) => {
+      const r = await execGit(wtDir, ["log", "--reverse", "--format=raw", ...range]);
+      if (r.code !== 0) return null;
+      return r.stdout.split(/^commit /m).filter(Boolean).map((one) => /^gpgsig(-sha256)? /m.test(one));
+    };
+    const before = await signatures("--no-merges", "--cherry-pick", "--right-only", `${targetRef}...${headCommit}`, `^${fork}`);
+    const after = await signatures(`${targetRef}..${newHead}`);
+    if (!before || !after) return { ok: false, todo: "could not read the commits' signatures; rebase it yourself", from: fromBase, to: intoBase };
+    const lost = before.length === after.length ? before.some((was, i) => was && !after[i]) : before.some(Boolean) && after.some((now) => !now);
+    if (lost) return { ok: false, todo: "restacking would drop the commits' signatures; turn on commit.gpgSign or rebase it yourself", from: fromBase, to: intoBase };
 
     const didPush = Boolean(push && hasRemote);
     if (didPush) {
@@ -223,7 +251,7 @@ export async function restackBranch({
               localSkipped = "local-moved";
             } else {
               // reset --keep refuses to overwrite local modifications or colliding untracked files.
-              const reset = await execGit(repoDir, ["reset", "--keep", newHead]);
+              const reset = await execGit(repoDir, ["reset", "--keep", newHead], [resolvedRepo]);
               if (reset.code === 0) localUpdated = true;
               else {
                 localSkipped = "reset-failed";
@@ -235,7 +263,7 @@ export async function restackBranch({
             localWorktree = resolvedWt;
           }
         } else {
-          const updated = await execGit(repoDir, ["update-ref", "--no-deref", `refs/heads/${branch}`, newHead, initialLocalOid]);
+          const updated = await execGit(repoDir, ["update-ref", "--no-deref", `refs/heads/${branch}`, newHead, initialLocalOid], []);
           if (updated.code === 0) {
             localUpdated = true;
           } else {
@@ -290,7 +318,7 @@ export async function restackBranch({
       ...(prError ? { prError } : {}),
     };
   } finally {
-    if (added) await execGit(repoDir, ["worktree", "remove", "--force", wtDir]).catch(() => null);
+    if (added) await execGit(repoDir, ["worktree", "remove", "--force", wtDir], [tmpDir]).catch(() => null);
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }

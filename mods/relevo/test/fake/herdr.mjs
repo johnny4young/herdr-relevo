@@ -1,10 +1,20 @@
 // The app's API over state a test sets. Unknown exec calls succeed with no output.
+import { spawnSync } from "node:child_process";
+import { URL, fileURLToPath } from "node:url";
+import { FIND, FORMAT, HOOKS, PRELUDE, QUIET, SANDBOX } from "../../lib/trusted-git.js";
+
+// This machine's git, found once: the sandbox remembers it for every test after. Without sandbox-exec (Linux, or
+// RELEVO_TEST_NO_SANDBOX) git runs unwrapped even for real-git tests, and the sandbox's own tests skip.
+const real = process.env.RELEVO_TEST_NO_SANDBOX ? { status: 97 } : spawnSync("sh", ["-c", FIND], { encoding: "utf8" });
+export const SANDBOXED = real.status === 0;
+const FOUND = SANDBOXED ? real : { status: 0, stdout: "/usr/bin/git\n/usr/libexec/git-core\n", stderr: "" };
+
 const never = new Promise(() => {});
 const blank = () => ({
   agents: [], terminals: [], panes: [], spaces: [], layout: { id: "root", children: [] }, focused: null, props: {},
   window: { platform: "macos", titlebar: "none", active: true }, stored: {}, files: {},
   read: null, write: null, exec: () => null, execs: [], runs: [], notices: [], overlays: [], closedOverlays: [], orders: [], badges: [], folderChanges: new Map(), folderWaits: new Map(), cancelledWatches: [], sharedWrites: [], sharedReads: {},
-  reads: { panes: 0, terminals: 0 },
+  reads: { panes: 0, terminals: 0 }, whole: false, home: null,
 });
 
 export const fake = blank();
@@ -32,8 +42,11 @@ export const props = () => fake.props;
 export const window = () => fake.window;
 export const theme = () => palette;
 export const settings = () => ({ zoom: 1 });
-export const home = () => "/home/test";
+export const home = () => fake.home ?? "/home/test";
 export const appHome = () => "/home/test/.config/herdr-app";
+// The runtime CLI a mod starts in the app folder, as this checkout's: a real-git test runs it for real.
+const CLI = fileURLToPath(new URL("../../runtime/cli.mjs", import.meta.url));
+export const runtimeCli = (cmd, args) => (args?.[0] === `${appHome()}/mods/relevo/runtime/cli.mjs` ? [process.execPath, [CLI, ...args.slice(1)]] : [cmd, args]);
 export const checking = () => fake.checking === true;
 export const shared = (key) => { fake.sharedReads[key] = (fake.sharedReads[key] ?? 0) + 1; return fake.stored[key]; };
 export const setShared = (key, value) => { fake.stored[key] = value; fake.sharedWrites.push(key); return null; };
@@ -54,8 +67,24 @@ export const writeTextFile = async (path, body, expected) => {
   if (fake.write) return fake.write(path, body, expected);
   fake.files[path] = body;
 };
+// A test sees git as if no sandbox were there; one that runs real git sets `fake.whole` to sandbox it too.
 export const exec = async (cmd, args = [], options = {}) => {
+  if (cmd === "sh" && args[1] === FIND) return { code: FOUND.status, stdout: FOUND.stdout, stderr: FOUND.stderr };
+  const unwrap = !fake.whole || !SANDBOXED;
+  if (unwrap && cmd === SANDBOX) {
+    [cmd, ...args] = ["git", ...args.slice(3 + (args[3]?.startsWith("--attr-source=") ? 1 : 0) + QUIET.length)];
+    // What the sandbox asks for itself: an ordinary repository with no hooks.
+    if ([FORMAT, HOOKS].some((q) => q.join(" ") === args.join(" "))) return { code: 0, stdout: "", stderr: "" };
+  }
+  let body = null;
+  if (unwrap && cmd === "sh" && args[1]?.startsWith(PRELUDE)) {
+    const writes = Number(args[7]);
+    body = args[1].slice(PRELUDE.length);
+    args = body === 'git "$@"' ? args.slice(8 + writes) : ["-c", body, "sh", ...args.slice(8 + writes)];
+    if (body === 'git "$@"') cmd = "git";
+  }
   fake.execs.push([cmd, ...args].join(" "));
+  if (body && cmd === "sh") args = ["-c", `writable() { :; }; ${body}`, ...args.slice(2)];
   return { code: 0, stdout: "", stderr: "", ...(await fake.exec(cmd, args, options)) };
 };
 export const watchFolder = (path) => {

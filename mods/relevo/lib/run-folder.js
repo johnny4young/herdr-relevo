@@ -9,3 +9,9 @@ export function runFolder(cwd) {
   const [repo, slug] = cwd.slice(at + mark.length).split("/");
   return repo && RUN_SLUG.test(slug ?? "") ? `${cwd.slice(0, at + mark.length)}${repo}/${slug}` : null;
 }
+
+const FINISHED = new Set(["accepted", "cancelled"]);
+
+// The task still open in a folder, or null. A second opinion reads a snapshot, but its folder is where the work goes on.
+export const openTaskIn = (tasks, folder) => (tasks ?? []).find((task) => !FINISHED.has(task.state) && !task.worktree?.removed &&
+  [task.worktree?.path, task.root, task.reviewSource].includes(folder)) ?? null;

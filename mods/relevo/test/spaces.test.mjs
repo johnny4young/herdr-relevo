@@ -71,7 +71,7 @@ test("the branch shows only when unusual", () => {
   assert.equal(branchNote(null, "x"), null);
 });
 
-test("git is read without optional locks or the repo's own programs, and its counts and changed files come back", async () => {
+test("git's counts and changed files come back in three reads, then one", async () => {
   fake.exec = (cmd, args) => {
     const a = args.join(" ");
     if (a.includes("--show-toplevel")) return { stdout: "/home/test/code/acme-api\n" };
@@ -82,7 +82,7 @@ test("git is read without optional locks or the repo's own programs, and its cou
   const g = await readGit("/home/test/code/acme-api");
   assert.deepEqual({ name: g.name, branch: g.branch, ahead: g.ahead, behind: g.behind, changed: g.changed, linked: g.linked }, { name: "acme-api", branch: "feat/limits", ahead: 2, behind: 1, changed: 2, linked: false });
   const reads = calls(/^git /);
-  assert.ok(reads.length === 3 && reads.every((line) => line.startsWith("git --no-optional-locks -c core.fsmonitor=false -c diff.autoRefreshIndex=false -c diff.external= ")), reads.join("\n"));
+  assert.ok(reads.length === 3 && reads.every((line) => /^git (rev-parse|status) /.test(line)), reads.join("\n"));
   assert.match(reads.find((line) => line.includes(" status ")), /--porcelain=v2 --branch.*--ignore-submodules=all/);
   const before = calls(/^git /).length;
   const refreshed = await readGit("/home/test/code/acme-api", null, g);

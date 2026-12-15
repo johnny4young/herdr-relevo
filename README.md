@@ -60,7 +60,7 @@ The panel has two views. **Reviews** is described below. Besides review requests
 
 The separate run window is for planning (prompt, repository, agents, plan) and for the deep views a task links to: **More** opens its full report, evidence and activity, where you can also defer or add a note.
 
-**What accepting does.** In a worktree run, acceptance commits exactly the tree the reviewer saw to the run branch, without running hooks. Anything changed after the review stays uncommitted. The button says **Accept and open draft PR**: it also pushes the run branch and opens a draft pull request whose description is the expected outcome, what the writer changed, the checks, the review and what nobody verified. A repository without an origin, or a failing `gh`, keeps the commit and says why; set `RUN_DRAFT_PR = false` in `config.js` to only commit. A run that fixes a pull request pushes onto it instead. **Remove worktree** keeps a branch that has commits. A cancelled run offers **Discard worktree**. Accepting never approves, merges or pushes anything by itself.
+**What accepting does.** In a worktree run, acceptance commits exactly the tree the reviewer saw to the run branch, with the hooks of the repository's hooks folder off. Anything changed after the review stays uncommitted. The button says **Accept and open draft PR**: it also pushes the run branch and opens a draft pull request whose description is the expected outcome, what the writer changed, the checks, the review and what nobody verified. A repository without an origin, or a failing `gh`, keeps the commit and says why; set `RUN_DRAFT_PR = false` in `config.js` to only commit. A run that fixes a pull request pushes onto it instead. These pushes leave that hooks folder off too, because agents can edit the hooks a repository keeps in its files. New Git LFS files need its `pre-push` hook, so a branch that has some is not pushed: Relevo says so and you push it yourself. **Remove worktree** keeps a branch that has commits. A cancelled run offers **Discard worktree**. Accepting never approves, merges or pushes anything by itself.
 
 **Files a worktree needs.** A new worktree has only tracked files. List the ignored files a run needs, such as `.env`, in a `.worktreeinclude` at the repository root, in `.gitignore` syntax; they are copied into each run's worktree.
 
@@ -294,6 +294,27 @@ shows.
 
 - Spaces runs `git rev-parse` once on discovery and `git status --porcelain=v2 --branch` on refresh in each space's folder, with optional locks
   off so it never holds `index.lock` while an agent commits.
+- The panels' git (Spaces, Files, Reviews, the review pane, Maintenance and Save patch) runs in macOS's `sandbox-exec`:
+  it can start only git's own programs, reach no network and write only the files that action needs, so a folder an agent
+  changed can't make it run anything. They need git 2.40 or later (the Command Line Tools for macOS 14 ship 2.39) and show
+  "git not run" without it or without `sandbox-exec`. Attributes are off in these reads, so
+  files that Git LFS, nbstripout or another filter changes on checkout may show as modified there.
+  A pull request session's worktree is checked out the same way, without filters or the config's hooks: Git LFS files
+  arrive as pointers until `git lfs pull`.
+- A run's git runs in the same sandbox, from making its worktree to removing it, with no hook. The worktree's attributes
+  still apply, but the only filter that runs is Git LFS's. A run that changes a file another filter handles (git-crypt,
+  nbstripout) isn't committed for you: Relevo says which file. Git and git-lfs are the ones your login shell finds, from
+  its absolute folders; while git-lfs isn't there, a run that changes a Git LFS file is refused. A run's new worktree gets Git LFS files whose objects are
+  already in the repository; the others arrive as pointers until `git lfs pull`. Fetch and push run outside the
+  sandbox, from the base repository, over https, ssh or a local path only, without submodules. Maintenance's **Push
+  backup** pushes the same way, with no hook, and reads the remote it names from there: a backup whose commits add Git
+  LFS files isn't pushed, and Relevo gives you the command to push it yourself. Restacking a pull
+  request rebases outside the sandbox too, with no hook and only your global or system config's programs, so that it
+  merges by the attributes and signs as you do; it stops rather than drop a commit's signature. In-place runs and
+  second opinions work in a checkout with its own `.git` folder, a worktree or a submodule; a separate git folder, a
+  `.git` link or a nested submodule isn't supported. A second opinion can't run while a file another filter handles
+  looks changed or is new, and isn't committed for you: Relevo names the files before it reads any of them into the
+  repository. Deleting one needs no filter and goes through.
 - Every 10 seconds while the window is in front it runs `lsof -iTCP -sTCP:LISTEN`, `ps -ax -o pid,ppid,comm` and
   `lsof -d cwd` for the listening processes, to show each terminal's ports and servers started in other apps under
   your home folder. Nothing is written.

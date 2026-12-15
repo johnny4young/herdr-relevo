@@ -86,7 +86,7 @@ const NOTES = {
   RUN_DRAFT_PR: "// false: accepting a run in its own worktree only commits to its branch, without opening the draft pull request.",
   RUN_SANDBOX: "// true: a run's agents also keep Bash in the OS sandbox, where builds that need the network fail. Claude's auto mode still reviews each command.",
   MACHINE_LIMITS: "// Optional machine health limits for holding new runs: { startLoad, startMemory, startDisk } (null disables one).",
-  REPO_RUNS: "// Optional per-repo Run hooks (trusted local config only): { \"repo\": { branchPattern, setupCommand, acceptCommand } }.",
+  REPO_RUNS: "// Per-repo Run hooks (trusted local config only): { \"owner/repo\": { branchPattern, setupCommand, acceptCommand } }.\n// setupCommand and acceptCommand only apply to \"owner/repo\" or exact absolute-path keys (never \"*\" or folder names).",
   REVIEW_RULES_SOURCE: "// Optional approved repository review rules (read-only data): local path, \"owner/repo:path\", or { repo, path, ref }.",
   GLANCE_ENABLED: "// true: export a compact <=15 KB snapshot to ~/.local/state/relevo/glance/snapshot.json for the opt-in Glance SSE daemon.",
   FIX_AGENT_LABELS: "// Optional PR labels watched by automated agents (warn before Fix with a run; replaces default [\"claude-pr-steward-watching\"], [] disables).",

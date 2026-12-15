@@ -95,7 +95,7 @@ export class Settings {
         if (this.closed) return;
         let state = null;
         try { state = rawState ? JSON.parse(rawState) : null; } catch { state = null; }
-        this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(), quotaMode: quotaPollingMode(this.cfg), rules });
+        this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(), quotaMode: quotaPollingMode(this.cfg), repoRuns: this.cfg.REPO_RUNS, rules });
       } finally {
         this.healthBusy = false;
         if (!this.closed) cx.notify();

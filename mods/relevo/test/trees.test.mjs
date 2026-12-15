@@ -308,6 +308,7 @@ function realTree(t, ignore = ".env\nbuild/\nnode_modules/\n") {
   git(main, "add", ".");
   git(main, "commit", "-qm", "i");
   git(main, "worktree", "add", "-q", path, "-b", "feat");
+  fake.whole = true;
   fake.exec = (cmd, args, options) => {
     const r = spawnSync(cmd, args, { cwd: options?.cwd, encoding: "utf8" });
     return { code: r.status, stdout: r.stdout, stderr: r.stderr };

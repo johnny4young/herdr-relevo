@@ -3,11 +3,11 @@ import "./fake/register.mjs";
 import { test, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync, rmSync, realpathSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync, rmSync, realpathSync } from "node:fs";
 import { Buffer } from "node:buffer";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fake, resetFake, calls, theme } from "./fake/herdr.mjs";
+import { fake, resetFake, calls, runtimeCli, theme } from "./fake/herdr.mjs";
 import { fakeCx, find, flush, text } from "./fake/ui.mjs";
 import { actionsOf, groupOf, whyOf, sizeOf } from "../lib/trees.js";
 import { githubRepo, withoutLogin } from "../lib/git.js";
@@ -195,8 +195,9 @@ function realTree(t) {
   git(main, "commit", "-qm", "i");
   git(main, "push", "-q", "-u", "origin", "main");
   git(main, "worktree", "add", "-q", path, "-b", "feat");
+  fake.whole = true;
   fake.exec = (cmd, args, options) => {
-    const r = spawnSync(cmd, args, { cwd: options?.cwd, encoding: "utf8" });
+    const r = spawnSync(...runtimeCli(cmd, args), { cwd: options?.cwd, encoding: "utf8" });
     return { code: r.status, stdout: r.stdout, stderr: r.stderr };
   };
   fake.read = (file) => { try { return readFileSync(file, "utf8"); } catch { return null; } };
@@ -373,6 +374,65 @@ test("real git: Push backup lands on GitHub and never overwrites", async (t) => 
   assert.equal(originGit("rev-parse", "refs/heads/backup/wt").trim(), head);
 });
 
+test("real git: Push backup starts no hook or program the worktree names, and still lands", async (t) => {
+  const { w, path, commit, git, originGit, originPath } = realTree(t), tree = { ...w, repo: "app" };
+  const ran = join(path, "..", "ran"), evil = join(path, "..", "evil.sh"), hooks = join(path, ".husky");
+  writeFileSync(evil, `#!/bin/sh\necho "$0 $*" >> '${ran}'\ncat >/dev/null 2>&1\nexit 0\n`);
+  chmodSync(evil, 0o755);
+  const hook = (dir, name) => { mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, name), readFileSync(evil)); chmodSync(join(dir, name), 0o755); };
+  commit("b.txt");
+  execFileSync("git", ["config", "extensions.worktreeConfig", "true"], { cwd: w.main });
+  for (const name of ["pre-push", "reference-transaction", "post-update"]) hook(hooks, name);
+  git("config", "--worktree", "core.hooksPath", hooks);
+  git("config", "--worktree", "core.fsmonitor", evil);
+  git("config", "--worktree", "remote.origin.pushurl", "https://elsewhere.example/x.git");
+  const plan = await pushPlan(tree, { unpushed: 1 });
+  assert.equal(plan.text, `Publishes 1 commit to ${originPath}`, "the question names the base repository's origin");
+  assert.deepEqual(await pushBackup(tree, plan.head), { ref: "backup/wt" });
+  assert.equal(originGit("rev-parse", "refs/heads/backup/wt").trim(), plan.head);
+  assert.equal(existsSync(ran), false, "config.worktree's hooks and fsmonitor");
+  // The hooks folder git uses when the config names none.
+  git("config", "--worktree", "--unset", "core.hooksPath");
+  writeFileSync(join(path, "c.txt"), "x\n");
+  git("-c", "core.fsmonitor=false", "add", ".");
+  git("-c", "core.fsmonitor=false", "commit", "-qm", "c");
+  hook(join(w.main, ".git", "hooks"), "pre-push");
+  const head = git("rev-parse", "HEAD").trim();
+  assert.deepEqual(await pushBackup(tree, head), { ref: "backup/wt" });
+  assert.equal(originGit("rev-parse", "refs/heads/backup/wt").trim(), head);
+  assert.equal(existsSync(ran), false, "the repository's pre-push hook");
+});
+
+test("real git: Push backup refuses new Git LFS files, which only the pre-push hook uploads", async (t) => {
+  const { w, path, git, originGit } = realTree(t), tree = { ...w, repo: "app" };
+  writeFileSync(join(path, "big.bin"), `version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize 123\n`);
+  git("add", ".");
+  git("commit", "-qm", "lfs");
+  const head = git("rev-parse", "HEAD").trim(), r = await pushBackup(tree, head);
+  assert.match(r.error ?? "", /^New Git LFS files need the pre-push hook/);
+  assert.ok(r.error.endsWith(`git push origin ${head}:refs/heads/backup/wt`), r.error);
+  assert.throws(() => originGit("rev-parse", "-q", "--verify", "refs/heads/backup/wt"));
+});
+
+test("real git: Push backup checks the URL origin pushes to, not the one it fetches from", async (t) => {
+  const { w, commit, git, originPath } = realTree(t), tree = { ...w, repo: "app" }, pushed = join(w.path, "..", "push.git");
+  execFileSync("git", ["clone", "-q", "--bare", originPath, pushed]);
+  execFileSync("git", ["config", "remote.origin.pushurl", pushed], { cwd: w.main });
+  commit("b.txt");
+  const head = git("rev-parse", "HEAD").trim();
+  assert.deepEqual(await pushBackup(tree, head), { ref: "backup/wt" });
+  assert.equal(execFileSync("git", ["rev-parse", "refs/heads/backup/wt"], { cwd: pushed, encoding: "utf8" }).trim(), head);
+});
+
+test("real git: Push backup refuses a git-media pointer, which Git LFS still reads", async (t) => {
+  const { w, path, git, originGit } = realTree(t), tree = { ...w, repo: "app" };
+  writeFileSync(join(path, "old.bin"), `version http://git-media.io/v/2\noid sha256:${"e".repeat(64)}\nsize 5\n`);
+  git("add", ".");
+  git("commit", "-qm", "old pointer");
+  assert.match((await pushBackup(tree, git("rev-parse", "HEAD").trim())).error ?? "", /^New Git LFS files need the pre-push hook/);
+  assert.throws(() => originGit("rev-parse", "-q", "--verify", "refs/heads/backup/wt"));
+});
+
 test("githubRepo: only github.com itself", () => {
   assert.equal(githubRepo("git@github.com:me/app.git"), "me/app");
   assert.equal(githubRepo("https://github.com/me/app"), "me/app");
@@ -384,7 +444,8 @@ test("githubRepo: only github.com itself", () => {
 
 const remoteIs = (url, seen = "PRIVATE") => (cmd, args) => {
   if (cmd === "gh") return seen === null ? { code: 1, stderr: "no" } : { code: 0, stdout: `${seen}\n` };
-  return { code: 0, stdout: args.includes("rev-parse") ? "abc\n" : `${url}\n` };
+  if (args?.[3] === "command") return { code: 0, stdout: JSON.stringify({ ok: true, urls: [url] }) };
+  return { code: 0, stdout: "abc\n" };
 };
 
 test("pushPlan names where a push really goes, and only a known private repo isn't public", async () => {
@@ -475,6 +536,7 @@ test("real git: Delete says what goes, refuses what's in use, then takes everyth
 
 test("Delete gives a big checkout longer than exec's default", async () => {
   const seen = [];
+  fake.whole = true;
   fake.exec = (cmd, args, options) => {
     if (args.includes("remove")) seen.push(options?.timeout);
     return null;
@@ -651,4 +713,26 @@ test("merged worktrees that are clean sit under Safe to remove with Remove N; on
   assert.equal(v.bulkAsk, null, "one that is not safe stops the question");
   await settled();
   assert.equal(calls(/worktree remove/).length, 0);
+});
+
+test("Remove, Remove N and Delete leave the worktree of an open run alone, as the runs are right then", async () => {
+  const { v } = view({}), w = { ...row("a"), merged: true, group: "safe" };
+  v.workflowTasks = [{ id: "t", state: "accepted", root: w.path, worktree: { path: w.path, branch: "run/a" } }];
+  assert.deepEqual(v.removable([w]), [w], "a finished run holds nothing");
+  v.workflowTasks[0].state = "running";
+  assert.deepEqual(v.removable([w]), []);
+  // The list can be older than the run, so both checks read the runs again.
+  fake.files["/home/test/.config/herdr-app/relevo-workflow/state.json"] = JSON.stringify({ tasks: v.workflowTasks });
+  assert.equal((await removalCheck(w)).error, "a run is open here");
+  assert.equal((await deleteCheck(w)).error, "a run is open here");
+  // A second opinion reads a snapshot elsewhere, of the work in this worktree.
+  const opinion = { id: "o", state: "needs_review", root: "/snap", reviewOnly: true, reviewSource: w.path };
+  fake.files = { "/home/test/.config/herdr-app/relevo-workflow/state.json": JSON.stringify({ tasks: [opinion] }) };
+  v.workflowTasks = [opinion];
+  assert.deepEqual([v.removable([w]), (await removalCheck(w)).error, (await deleteCheck(w)).error], [[], "a run is open here", "a run is open here"]);
+  // Past 1 MiB the state is read by cat; when that fails too, nobody knows whether a run is open.
+  const { read, exec } = fake;
+  fake.read = () => { throw Error("over 1 MiB"); }; fake.exec = (cmd, ...rest) => (cmd === "cat" ? { code: 1 } : exec(cmd, ...rest));
+  assert.deepEqual([(await removalCheck(w)).error, Boolean((await deleteCheck(w)).error)], ["could not check its files", true]);
+  Object.assign(fake, { read, exec, files: {} });
 });

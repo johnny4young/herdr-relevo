@@ -23,6 +23,7 @@ import { counted, findingKey, fixChecklist, fixOutcome, fixRequest, mergedFindin
 import { RUN_GROUPS, TASK_GROUPS, bucketTasks, emptyBucket, changesPlan, runRow, runShipped, runSummary, taskTurn, taskReason, taskAt, stuckFindings, followUpAvailable, canTryAgain, taskLegs,
   taskSummary, taskNotes, isMerged, finishedAgents, statusWords, finishedAt, finishedWords, parentRun } from "./lib/run-panel.js";
 import { canCompare, diffFiles, tookWords } from "./lib/run-compare.js";
+import { commitTrouble } from "./lib/run-words.js";
 import { filterArchive, parseArchiveLines } from "./lib/archive-view.js";
 
 const ARCHIVE_CHUNK = 7 * 1024 * 1024, ARCHIVE_BUDGET = 32 * 1024 * 1024;
@@ -238,6 +239,7 @@ export class RunViews {
     if (this.runBusy || this.workflowError || !decideGuard(task, this.workflowTasks)) return;
     if (outcome === "changes" && !text.trim()) return;
     this.acceptIntent = null; this.runBusy = true; this.runError = null; cx.notify();
+    let trouble = null;
     cx.spawn(async (cx) => {
       try {
         const response = await workflowCommand(decidePayload(task, outcome, text, { draft: config.RUN_DRAFT_PR !== false }));
@@ -246,8 +248,10 @@ export class RunViews {
         this.runChange.set_value(""); this.runChangeFor = null;
         if (outcome === "changes") this.clearPicks();
         const kept = outcome === "accept" && Boolean(task.worktree);
+        trouble = commitTrouble(response.result);
         this.runNotice = outcome !== "accept" ? "Feedback saved. The next result will return for your review."
           : !kept ? "Acceptance saved."
+          : trouble ? trouble
           : task.worktree.prHead ? `Accepted and committed. Push to ${task.worktree.prHead} adds it to the pull request.`
           : response.result?.pr ? `Accepted, and the draft pull request is open: ${response.result.pr}`
           : response.result?.prError ? `Accepted and committed; the draft pull request didn't open: ${response.result.prError}` : "Accepted and committed to its run branch.";
@@ -263,7 +267,7 @@ export class RunViews {
       this.loadGoals(cx);
       this.h.focus(); cx.notify();
       // A run that fixes a pull request goes onto it with the same click.
-      if (!this.runError && outcome === "accept" && task.worktree?.prHead) this.pushRun(task, cx);
+      if (!this.runError && !trouble && outcome === "accept" && task.worktree?.prHead) this.pushRun(task, cx);
     });
   }
 

@@ -26,6 +26,7 @@ const HELP = `Usage: relevo.mjs <install|doctor|smoke|uninstall|glance|stats> [o
   smoke       Load each installed mod in Herdr and try the hc calls Relevo reads. Run it after Herdr updates.
   uninstall   Remove the files install wrote and you did not change. Your config.js, keys and data stay.
   glance      Manage the opt-in loopback Glance SSE feed: glance <start|stop|status> [--port <n>] [--tailscale --tailscale-user <login>]
+              and its webhook alert forwarder: glance forward [--url <https://...>|stop|status]
   stats       Show prompt-cache hit ratios and stuck/rejected run causes: stats [--days <n>] [--account <key>] [--json]
 
   --dry-run        Say what would change and write nothing
@@ -42,7 +43,8 @@ const skipped = (rel) => rel.split('/').some((part) => part.startsWith('.') || p
 function walk(dir, base = dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
-    return entry.isDirectory() ? walk(full, base) : entry.isFile() ? [path.relative(base, full)] : [];
+    // A link to another mod's file (they can't import from each other) is installed as a copy of it.
+    return entry.isDirectory() ? walk(full, base) : entry.isFile() || (entry.isSymbolicLink() && fs.realpathSync(full).startsWith(`${fs.realpathSync(path.dirname(base))}${path.sep}`)) ? [path.relative(base, full)] : [];
   });
 }
 
