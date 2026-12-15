@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Opt-in Glance webhook alert forwarder: subscribes to the local Glance SSE stream and forwards alert transitions.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -45,6 +46,11 @@ const MAX_HEADER_NAME_LENGTH = 128;
 const MAX_HEADER_VALUE_LENGTH = 4096;
 const MAX_CONFIG_BYTES = 32768;
 const MAX_STATE_BYTES = 65536;
+const KEY_SECRET_RE = /^[0-9a-f]{64}$/;
+// Used when no saved secret is given; a running forwarder keeps its own in forward-state.json.
+const PROCESS_KEY_SECRET = crypto.randomBytes(32).toString("hex");
+const SCREEN_KEY_RE = /^(screen-(?:ask|answer:[a-z]+):)(.+)$/;
+const HIDDEN_ASK_KEY = /^(ask|screen-ask):/;
 const MAX_SSE_BUFFER_BYTES = 256 * 1024;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_RECONNECT_BASE_MS = 500;
@@ -255,6 +261,7 @@ function readForwardState(homeDir) {
     waiting: Number.isSafeInteger(data?.waiting) ? data.waiting : 0,
     refused: Number.isSafeInteger(data?.refused) ? data.refused : 0,
     lastFailure: Number.isFinite(failure?.at) && typeof failure.reason === "string" ? failure : null,
+    keySecret: typeof data?.keySecret === "string" && KEY_SECRET_RE.test(data.keySecret) ? data.keySecret : null,
   };
 }
 
@@ -291,9 +298,15 @@ function genericTitle(type, kind, key) {
   return `${TYPE_LABEL[type] ?? "Relevo"}${terminal} ${kind === "ready" ? "is ready" : "needs you"}`;
 }
 
+// A Codex ask's id hashes its command, which a relay could guess and check, so it gets a keyed hash instead.
+function sharedKey(key, keySecret) {
+  const m = SCREEN_KEY_RE.exec(key);
+  return m ? `${m[1]}${crypto.createHmac("sha256", keySecret).update(m[2]).digest("hex").slice(0, 24)}` : key;
+}
+
 // Strict minimal payload: a type not listed in SHARED_TEXT, such as a new one, sends a generic title and no body.
-export function buildWebhookPayload(entry, fallbackAt = Date.now()) {
-  const key = String(entry?.key ?? "").trim();
+export function buildWebhookPayload(entry, fallbackAt = Date.now(), { keySecret = PROCESS_KEY_SECRET } = {}) {
+  const key = sharedKey(String(entry?.key ?? "").trim(), keySecret);
   const type = entry?.type ?? (entry?.kind === "machine" ? "machine" : "");
   const shared = Object.hasOwn(SHARED_TEXT, type) ? SHARED_TEXT[type] : [];
   const title = shared.includes("title") ? String(entry.title ?? key).trim() : genericTitle(type, entry?.kind, key);
@@ -333,7 +346,7 @@ export function createRateLimiter({
 }
 
 // `handled` maps each key an earlier forwarder delivered, or saw shown on the desktop, to the alert's `at`.
-export function createAlertTracker({ handled = {} } = {}) {
+export function createAlertTracker({ handled = {}, keySecret = PROCESS_KEY_SECRET } = {}) {
   let active = new Map();
   let saved = new Map(Object.entries(handled));
   let snapshotAt = null;
@@ -369,9 +382,13 @@ export function createAlertTracker({ handled = {} } = {}) {
         if (muted) alert.handled = true;
         alert.at = at;
         alert.expiresAt = entry.expiresAt;
-        alert.payload = buildWebhookPayload(entry, alert.seenAt);
+        alert.payload = buildWebhookPayload(entry, alert.seenAt, { keySecret });
         nextActive.set(key, alert);
         if (!alert.handled && !same) triggered.push(alert.payload);
+      }
+      // A stale snapshot only hides its asks: keep them active so the same ask is not sent again once Reviews is back.
+      if (doc.asksHidden === true) {
+        for (const [key, alert] of active) if (!nextActive.has(key) && HIDDEN_ASK_KEY.test(key)) nextActive.set(key, alert);
       }
       active = nextActive;
       saved = new Map();
@@ -478,7 +495,8 @@ export function createGlanceForwarder({
   const streamUrl = new URL(cfg.glanceUrl);
   const streamPort = Number(streamUrl.port);
   const previous = readForwardState(base);
-  const tracker = createAlertTracker({ handled: previous.handled });
+  const keySecret = previous.keySecret ?? crypto.randomBytes(32).toString("hex");
+  const tracker = createAlertTracker({ handled: previous.handled, keySecret });
   const limiter = createRateLimiter({ maxPerMinute: cfg.maxPerMinute, clock: steady });
 
   let closed = false;
@@ -506,7 +524,7 @@ export function createGlanceForwarder({
   };
 
   const saveState = () => {
-    const text = `${JSON.stringify({ handled: tracker.handledKeys(), waiting: tracker.waiting(clock()).length, refused: tracker.refusedCount(), lastFailure })}\n`;
+    const text = `${JSON.stringify({ handled: tracker.handledKeys(), waiting: tracker.waiting(clock()).length, refused: tracker.refusedCount(), lastFailure, keySecret })}\n`;
     if (text === savedState) return;
     try {
       atomicText(forwardStatePath(base), text, { boundary: base });
