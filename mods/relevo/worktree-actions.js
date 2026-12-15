@@ -30,7 +30,7 @@ const failure = (r, fallback) => r.stderr?.trim().split("\n")[0] || fallback;
 const writePrivate = (path, text) => exec("sh", ["-c", 'umask 077; printf %s "$2" > "$1"', "sh", path, text]);
 
 async function tempDir() {
-  return line(await exec("sh", ["-c", 'mktemp -d "${TMPDIR:-/tmp}/relevo-tree.XXXXXX"']));
+  return line(await exec("sh", ["-c", 'd=$(mktemp -d "${TMPDIR:-/tmp}/relevo-tree.XXXXXX") && cd -P "$d" && pwd']));
 }
 const dropDir = (dir) => (dir ? exec("rm", ["-rf", "--", dir]) : null);
 

@@ -18,13 +18,15 @@ export const FIND = `[ -x ${SANDBOX} ] || { echo "Relevo runs git only in macOS'
 ${VERSION}
 e=$(git --exec-path) && cd -P "$e" && e=$PWD && cd -P ../../bin && [ -x git ] && printf '%s\\n%s\\n' "$PWD/git" "$e" && exit
 echo "Relevo could not find git's own programs to allow in its sandbox" >&2; exit 97`;
-// A script's \`git\` runs sandboxed, with the hooks it is given off. \`writable\` lets it change a path that isn't a link,
-// by the real path the sandbox matches. Its names start with _relevo_ so that the script's own variables stay the script's.
+// A script's `git` runs sandboxed, with the hooks it is given off. `writable` lets it change a path by its real path,
+// which the sandbox matches: one with a link in it is refused. Its names start with _relevo_ so that the script's own
+// variables stay the script's.
 export const PRELUDE = `_relevo_P=$1 _relevo_G=$2 _relevo_A=$3 _relevo_n=$5; [ -z "$4" ] || export GIT_CONFIG_PARAMETERS="\${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }$4"; shift 5
 writable() { for _relevo_p; do
   _relevo_d=$_relevo_p _relevo_b=; [ -d "$_relevo_d" ] || { _relevo_b=/\${_relevo_d##*/}; _relevo_d=\${_relevo_d%/*}; }; _relevo_o=$PWD
-  case $_relevo_p in /*) [ ! -L "$_relevo_p" ] && cd -P "\${_relevo_d:-/}" 2>/dev/null && _relevo_d=$PWD && cd "$_relevo_o";; *) false;; esac &&
-    case $_relevo_d$_relevo_b in *[\\"\\\\]*) false;; esac || { echo "Relevo can't let git change $_relevo_p" >&2; exit 97; }
+  case $_relevo_p in /*) [ ! -L "$_relevo_p" ] && cd -P "\${_relevo_d:-/}" 2>/dev/null && [ "$PWD" = "\${_relevo_d:-/}" ] && cd "$_relevo_o";; *) false;; esac &&
+    case $_relevo_d$_relevo_b in *[\\"\\\\]*|*"
+"*) false;; esac || { echo "Relevo can't let git change $_relevo_p" >&2; exit 97; }
   _relevo_P="$_relevo_P(allow file-write* (subpath \\"$_relevo_d$_relevo_b\\"))"
 done; }
 git() { ${SANDBOX} -p "$_relevo_P" "$_relevo_G" --attr-source="$_relevo_A" ${QUIET.join(" ")} "$@"; }

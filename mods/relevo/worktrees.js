@@ -269,26 +269,26 @@ export const REMOVE_TIMEOUT = 600_000;
 
 // A worktree record's path to its `.git`, absolute: a relative one is from the record's own folder.
 const RECORD = 'g=$(head -c 4096 "$f"); case $g in /*) ;; *) g=${f%/gitdir}/$g;; esac; ';
-// The repository a checkout's git may write to, and its git folder: its own `.git` folder, or the one whose record lists
-// this worktree, or one that names it as its work tree (a submodule). A separate git folder is named only by the `.git`
-// file, so it must be a whole repository that is no worktree's. null when they disagree or its refs or objects are links.
+// The repository a checkout's git may write to, and its git folder, where the worktree can't claim them: its own `.git`
+// folder, the repository whose record lists it, or a git folder whose core.worktree names it (a submodule). Not a git
+// folder its `.git` file merely points at, which may be another checkout's. null too when its refs or objects are links.
 const COMMON = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) && g=$(git -C "$1" rev-parse --absolute-git-dir) && cd -P "$c" || exit 1; c=$PWD; '
   + 'for p in refs objects reftable packed-refs; do [ ! -L "$c/$p" ] || exit 1; done; [ -d "$c/refs" ] && [ -d "$c/objects" ] && [ -f "$c/HEAD" ] || exit 1; '
-  + 'ok() { printf "%s\n%s" "$c" "$1"; exit 0; }; t=$g; '
+  + 'ok() { printf "%s\\0%s" "$c" "$1"; exit 0; }; t=$g; '
   + 'if [ -d "$1/.git" ] && [ ! -L "$1/.git" ]; then [ "$1/.git" -ef "$c" ] && [ "$t" -ef "$c" ] && ok "$c"; exit 1; fi; [ -f "$1/.git" ] && [ ! -L "$1/.git" ] || exit 1; '
   + `for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] || continue; ${RECORD}[ "$g" -ef "$1/.git" ] && [ "\${f%/gitdir}" -ef "$t" ] && ok "$(cd -P "\${f%/gitdir}" && pwd)"; done; `
-  + '[ "$t" -ef "$c" ] || exit 1; w=$(git config -f "$c/config" core.worktree) || ok "$c"; case $w in /*) ;; *) w=$c/$w;; esac; [ "$w" -ef "$1" ] && ok "$c"; exit 1';
+  + '[ "$t" -ef "$c" ] && w=$(git config -f "$c/config" core.worktree) || exit 1; case $w in /*) ;; *) w=$c/$w;; esac; [ "$w" -ef "$1" ] && ok "$c"; exit 1';
 // { common, gitDir } by their real paths, or null.
 export async function repoOf(root) {
   const r = await inSandbox(["sh", "-c", COMMON, "sh", root], { cwd: root });
-  const [common, gitDir] = r.code === 0 ? r.stdout.split("\n") : [];
-  return common?.startsWith("/") && gitDir?.startsWith("/") ? { common, gitDir } : null;
+  const fields = r.code === 0 ? r.stdout.split("\0") : [], [common, gitDir] = fields;
+  return fields.length === 2 && fields.every((p) => p.startsWith("/")) ? { common, gitDir } : null;
 }
 // A copy of the index in git folder $1 at $2, keeping its time, which git needs to notice a same-size edit made in the
 // second it was written. Only a regular file of up to 1 GB; else none, and git builds it again.
 export const COPY_INDEX = 'f=$1/index; if [ -n "$1" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ "$(wc -c < "$f")" -le 1073741824 ]; then head -c 1073741824 "$f" > "$2" && touch -r "$f" "$2"; else rm -f "$2"; fi';
 // A worktree's own git folder, from its repository's record, which agents can't write. null: not listed there.
-const ADMIN = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) || exit 1; for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] || continue; '
+const ADMIN = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) && c=$(cd -P "$c" && pwd) || exit 1; for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] || continue; '
   + `${RECORD}[ "\${g%/.git}" = "$2" ] || [ "\${g%/.git}" -ef "$2" ] || continue; printf %s "\${f%/gitdir}"; exit 0; done; `
   + 'echo "Relevo can\'t find $2 in its repository\'s records, so it changed nothing" >&2; exit 1';
 // Sandboxed too, allowed to change only the worktree and its git folder: without them git would delete the files and
