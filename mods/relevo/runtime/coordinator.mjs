@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { run } from './process.mjs';
 import { fingerprint, runChecks, attachArtifact, verifyArtifact, removeArtifact } from './evidence.mjs';
 import { readState, transaction, taskById, event, uid, stateDir, privateDir } from './store.mjs';
-import { QUIET, checkoutRepo, commonOf, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, headOf, worktreeStatus, commitWorktree, commitReviewedTree, refreshIndex, snapshotTree, leftOutRepos, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
+import { QUIET, checkoutRepo, commonOf, recordRepo, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, headOf, worktreeStatus, commitWorktree, commitReviewedTree, refreshIndex, snapshotTree, leftOutRepos, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
 import { archivable, stageArchive, publishArchive, MAX_TASKS } from './archive.mjs';
 import { safeGuardDir } from './guard.mjs';
 import { holdReason, memoryGuardStep } from '../lib/machine-health.js';
@@ -183,7 +183,10 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   };
   const update = (fn) => transaction(home, fn);
   // A run worktree is read through its own git folder in the base repository; an in-place run uses the person's own sessions.
-  const gitEnv = async (task) => (task.worktree && !task.worktree.removed ? trustedEnv(task.worktree) : undefined);
+  const gitEnv = async (task) => (task.worktree && !task.worktree.removed ? trustedEnv(task.worktree) : task.repo ? (await checkoutRepo(task.root, task.repo)).env : undefined);
+  // An in-place run's git folder, recorded when it was made.
+  const inPlace = (dir) => { try { const top = fs.realpathSync(dir); return readState(home).tasks.findLast((t) => t.repo && t.root === top)?.repo ?? null; } catch { return null; } };
+  const recordFor = async (task) => { if (!task.worktree && !task.pr && !task.reviewSource) task.repo = await recordRepo(task.root); };
   // A run's worktree through its base repository, a second opinion's snapshot through its source's, and an in-place run's
   // checkout through its own `.git` folder or record.
   const fpEnv = async (task) => {
@@ -191,11 +194,11 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (task.reviewSource) {
       // A run's checkout may be gone by now: its repository is still the one recorded.
       const base = recordedBase(task.reviewSource, true);
-      const common = base ? await commonOf(base) : (await checkoutRepo(fs.existsSync(task.reviewSource) ? task.reviewSource : task.root)).common;
+      const common = base ? await commonOf(base) : inPlace(task.reviewSource)?.common ?? (await checkoutRepo(fs.existsSync(task.reviewSource) ? task.reviewSource : task.root)).common;
       return trustedEnv({ common, path: task.root });
     }
     // A pull request's review worktree, through the clone it was added to.
-    return (await checkoutRepo(task.root, recordedBase(task.root) ?? task.pr?.clone ?? null)).env;
+    return (await checkoutRepo(task.root, recordedBase(task.root) ?? task.pr?.clone ?? task.repo ?? null)).env;
   };
   const fp = async (task) => { const env = await fpEnv(task); return fingerprintImpl(task.root, env, env.common); };
   // The base repository Relevo recorded for a run's checkout, which the checkout's own `.git` can't change.
@@ -206,7 +209,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       ?? (removed ? tasks.findLast((t) => t.worktree?.removed && t.worktree.path === dir) : null))?.worktree.base ?? null;
   };
   // Read through the git folder checkoutRepo trusts, or not at all.
-  const sourceFp = async (source) => { const repo = await checkoutRepo(source, recordedBase(source)); return fingerprintImpl(source, repo.env, repo.common); };
+  const sourceFp = async (source) => { const repo = await checkoutRepo(source, recordedBase(source) ?? inPlace(source)); return fingerprintImpl(source, repo.env, repo.common); };
   const log = (doc, task, type, detail, actor) => event(doc, task, type, detail, actor, clock());
   const hc = (args) => runCommand(['hc', ...args], { timeout: 45000, limit: 65536 });
   const getActor = async (actor, root) => {
@@ -242,7 +245,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         return { archived: staged?.count ?? 0 }; });
       if (staged) publishArchive(dir, staged);
       for (const { taskId, base } of staged?.snapshots ?? []) await dropAttemptRefs(base, taskId).catch(() => {});
-      for (const tree of staged?.reviewTrees ?? []) await removeSnapshotReview({ ...tree, repoBase: recordedBase(tree.base, true) }).catch(() => {});
+      for (const tree of staged?.reviewTrees ?? []) await removeSnapshotReview({ ...tree, repoBase: recordedBase(tree.base, true), recorded: inPlace(tree.base) }).catch(() => {});
       return saved;
     } catch (error) { if (staged) fs.rmSync(staged.pending, { force: true }); throw error; }
   }
@@ -280,10 +283,10 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'prepare-snapshot-review') {
       const guardBin = safeGuardDir(home);
-      return { result: { ...(await prepareSnapshotReview({ root: payload.root, home, base: recordedBase(payload.root) })), ...(guardBin ? { guardBin } : {}) } };
+      return { result: { ...(await prepareSnapshotReview({ root: payload.root, home, base: recordedBase(payload.root) ?? inPlace(payload.root) })), ...(guardBin ? { guardBin } : {}) } };
     }
     if (action === 'remove-snapshot-review') {
-      return { result: { removed: await removeSnapshotReview({ base: payload.base, path: payload.path, repoBase: recordedBase(payload.base, true) }) } };
+      return { result: { removed: await removeSnapshotReview({ base: payload.base, path: payload.path, repoBase: recordedBase(payload.base, true), recorded: inPlace(payload.base) }) } };
     }
     if (action === 'prepare-worktree') {
       const guardBin = safeGuardDir(home);
@@ -314,6 +317,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const repoSlug = await originSlug(task.worktree?.base ?? task.root);
       if (repoSlug) task.repoSlug = repoSlug;
       const skippedSetup = task.worktree && (await resolveRepoConfig(task.worktree.base, repoSlug)).ignored?.setupCommand;
+      await recordFor(task);
       await fp(task);
       if (task.executor) await getActor(task.executor, actorRoot(task, 'executor'));
       if (task.reviewer) await getActor(task.reviewer, actorRoot(task, 'reviewer'));
@@ -381,6 +385,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         task.goalStep = { id: step.id, title: step.title, criteria: goal.criteria };
         planTasks.push(task);
       }
+      for (const task of planTasks) await recordFor(task);
       await fp(planTasks[0]);
       await getActor(planTasks[0].executor, planTasks[0].root); await getActor(planTasks[0].reviewer, planTasks[0].root);
       return update((doc) => {
@@ -1081,7 +1086,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     pending.promise = Promise.resolve()
       .then(async () => {
         if (refresh) {
-          pending.reviewBase = (await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null, base: recordedBase(task.reviewSource) }))?.base ?? null;
+          pending.reviewBase = (await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null, base: recordedBase(task.reviewSource) ?? inPlace(task.reviewSource) }))?.base ?? null;
           pending.revision = await fp(task);
         }
         if (task.reviewSource && task.checks.length && fs.existsSync(task.reviewSource)) await copyDependencies({ source: task.reviewSource, path: task.root });

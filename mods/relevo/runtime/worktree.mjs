@@ -66,8 +66,18 @@ const addTree = async (top, args, dest, { repo = null, ...options } = {}) => {
 // Git removes a worktree and its record, never the main checkout.
 const removeTree = async (base, wtPath, flags = [], repo = null) => {
   const common = repo?.common ?? await commonOf(base), admin = (await trustedEnv({ base, common, path: wtPath })).GIT_DIR;
-  return sandboxGit(base, [...QUIET, 'worktree', 'remove', ...flags, wtPath], { env: repo?.env, writes: admin === common ? [real(wtPath)] : [real(wtPath), admin], timeout: 600000 });
+  return sandboxGit(base, [...QUIET, 'worktree', 'remove', ...flags, wtPath], { env: repo?.env, writes: [real(wtPath), ...(admin === common ? [] : [admin]), path.join(common, 'lfs')], timeout: 600000, lfs: true });
 };
+// The git folder an in-place run's checkout uses, as git finds it when the run is made, before an agent works there.
+// Recorded with the run, it is the only one trusted for that checkout afterwards: a separate git folder, a `.git` link
+// or a submodule's, which nothing else could vouch for.
+export async function recordRepo(dir) {
+  const top = fs.realpathSync.native(dir);
+  const [shown, gitDir, common] = await sandboxGit(top, [...QUIET, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'])
+    .then((r) => r.stdout.trim().split('\n'), () => []);
+  if (!common || fs.realpathSync.native(shown) !== top) throw Error('Choose the repository root');
+  return { gitDir: fs.realpathSync.native(gitDir), common: fs.realpathSync.native(common) };
+}
 // Folders an agent can write: the checkout itself and every run's worktree.
 // `top` or a folder in it, by the folder itself: another name for it (letter case, /System/Volumes/Data) is no way out.
 const within = (p, top) => {
@@ -84,6 +94,10 @@ const UNLISTED = "This checkout's git folder is not one its repository lists; in
 // recorded for a run, else a `.git` folder in it, else a repository outside the agents' folders that lists it in a
 // record or, for a submodule or a separate git folder, names it as core.worktree.
 export async function checkoutRepo(dir, base = null) {
+  if (base?.gitDir) {
+    if (!fs.existsSync(path.join(base.gitDir, 'HEAD'))) throw Error(UNLISTED);
+    return { common: base.common, env: withCommon({ GIT_DIR: base.gitDir, GIT_WORK_TREE: fs.realpathSync(dir) }, base.common) };
+  }
   if (base) { const common = await commonOf(base); return { common, env: await trustedEnv({ base, common, path: dir }) }; }
   // Each path as the disk spells it, so a name in other letter case is still the same folder.
   const top = fs.realpathSync.native(dir), dotGit = path.join(top, '.git'), stat = fs.lstatSync(dotGit, { throwIfNoEntry: false });
@@ -105,7 +119,9 @@ export async function checkoutRepo(dir, base = null) {
   if (!env && own === common && superGit?.isDirectory() && !fs.existsSync(path.join(common, 'commondir'))) {
     const read = (file, key) => sandboxGit(module[1], [...QUIET, 'config', '--file', file, key]).then((r) => r.stdout.trim(), () => '');
     const [named, listed] = [await read(path.join(common, 'config'), 'core.worktree'), await read(path.join(module[1], '.gitmodules'), `submodule.${module[2]}.path`)];
-    if (named && listed && real(path.resolve(common, named)) === top && real(path.resolve(module[1], listed)) === top) env = withCommon({ GIT_DIR: common, GIT_WORK_TREE: top }, common);
+    // Inside the superproject's work tree, by a relative path that doesn't climb out of it.
+    const inside = listed && !path.isAbsolute(listed) && !listed.split('/').includes('..') && top !== module[1] && within(top, module[1]);
+    if (named && inside && real(path.resolve(common, named)) === top && real(path.resolve(module[1], listed)) === top) env = withCommon({ GIT_DIR: common, GIT_WORK_TREE: top }, common);
   }
   if (!env) throw Error(UNLISTED);
   return { common, env };
@@ -290,7 +306,7 @@ async function createSnapshotCommit(top, repo) {
   try { head = (await read(['rev-parse', '--verify', 'HEAD'])).stdout.trim(); }
   catch { throw Error('This repository has no commits yet'); }
   const headTree = (await read(['rev-parse', 'HEAD^{tree}'])).stdout.trim();
-  const tree = await snapshotTree(top, repo.env);
+  const tree = await snapshotTree(top, repo.env, null, { mask: true });
   let commit = head;
   if (tree !== headTree) {
     const when = new Date().toISOString();
@@ -353,14 +369,14 @@ export async function copyDependencies({ source, path: wtPath }) {
 // Removes a disposable detached snapshot worktree; never touches the base repository or a branch checkout.
 // `base`: the checkout it was made from. `repoBase`: the repository Relevo recorded for it, when that was a run's, so a
 // run's worktree that is gone by now still names it.
-export async function removeSnapshotReview({ base, path: wtPath, repoBase = null }) {
+export async function removeSnapshotReview({ base, path: wtPath, repoBase = null, recorded = null }) {
   if (!base || !wtPath) return false;
   const top = [repoBase, base].find((p) => p && fs.existsSync(p)), realTop = top ? fs.realpathSync(top) : null;
   if (!fs.existsSync(wtPath)) { if (realTop) await outsideGit(realTop, ['worktree', 'prune']).catch(() => null); return false; }
   const realWt = fs.realpathSync(wtPath);
   if (realWt === realTop || (fs.existsSync(base) && realWt === fs.realpathSync(base))) throw Error('Refusing to remove the base repository');
   // A checkout that is gone leaves the snapshot's own record, checked like any other.
-  const repo = !top ? await checkoutRepo(realWt) : top === repoBase ? { common: await commonOf(realTop) } : await checkoutRepo(realTop);
+  const repo = !top ? await checkoutRepo(realWt) : top === repoBase ? { common: await commonOf(realTop) } : await checkoutRepo(realTop, recorded);
   const env = await trustedEnv({ common: repo.common, path: realWt }).catch(() => null);
   if (!env || env.GIT_DIR === repo.common) return false;
   const branch = (await sandboxGit(realWt, [...QUIET, 'branch', '--show-current'], { env })).stdout.trim();
@@ -413,17 +429,18 @@ const untrackedRepos = async (dir, env) => (await sandboxGit(dir, [...QUIET, 'ls
 // The repositories in a checkout that its snapshot leaves out, and so what accepting commits does too.
 export const leftOutRepos = (dir, tree, env) => withIndex(dir, tree, env, null, (at) => untrackedRepos(dir, at));
 
-export const snapshotTree = (dir, env, indexDir = null) => withIndex(dir, 'HEAD', env, indexDir, async (at) => {
+// `mask`: a second opinion's, only ever read, so a filtered file that changed shows that it did, without its content.
+export const snapshotTree = (dir, env, indexDir = null, { mask = false } = {}) => withIndex(dir, 'HEAD', env, indexDir, async (at) => {
   const skip = (await nestedRepos(dir, at)).map((name) => `:(top,literal,exclude)${name}`);
   await sandboxGit(dir, [...QUIET, 'add', '-A', '--', '.', ...skip], { env: at, writes: at.writes, lfs: true });
-  await assertFiltered(dir, at);
+  await assertFiltered(dir, at, mask);
   return (await sandboxGit(dir, [...QUIET, 'write-tree'], { env: at, writes: at.writes })).stdout.trim();
 });
 // A file whose filter is off would be taken as it is on disk, not as the filter makes it (git-crypt would commit it in
 // the clear): refused instead.
 // A filtered file git took anew, since this index has no stat data, is the one in HEAD again when the checkout's own
 // index, which the filter wrote, says it didn't change; it can't be told unchanged otherwise, so it is refused.
-async function assertFiltered(dir, at) {
+async function assertFiltered(dir, at, mask = false) {
   const off = await filtersOff(dir, at);
   if (!off.size) return;
   const changed = (await sandboxGit(dir, [...QUIET, 'diff-index', '--cached', '--name-only', '-z', 'HEAD'], { env: at })).stdout.split('\0').filter(Boolean);
@@ -447,11 +464,24 @@ async function assertFiltered(dir, at) {
       moved = filtered.filter(([name]) => differ.has(name));
     } catch { /* unreadable: every one counts as changed */ } finally { fs.rmSync(own, { force: true }); }
   }
+  const masked = new Set(mask ? moved.map(([name]) => name) : []);
+  if (moved.length && mask) {
+    for (const [name, filter] of moved) {
+      if (!fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })) continue;
+      const note = path.join(path.dirname(at.GIT_INDEX_FILE), `note-${randomUUID()}`);
+      fs.writeFileSync(note, `This file changed. Relevo doesn't show it: the "${filter}" filter makes it, and Relevo runs no filter but Git LFS's.\n`);
+      const blob = (await sandboxGit(dir, [...QUIET, 'hash-object', '-w', '--no-filters', note], { env: at, writes: at.writes })).stdout.trim();
+      fs.rmSync(note, { force: true });
+      await sandboxGit(dir, [...QUIET, 'update-index', '--add', '--cacheinfo', `100644,${blob},${name}`], { env: at, writes: at.writes });
+    }
+    moved = [];
+  }
   if (moved.length) {
     throw Error(moved[0][1] === 'lfs' ? `Relevo can't find git-lfs on your login PATH, so it can't take ${moved[0][0]} as Git LFS would; install it or commit this run yourself`
       : `Relevo runs no filter but Git LFS's, so it can't take ${moved[0][0]} as the "${moved[0][1]}" filter would; commit this run yourself`);
   }
-  await sandboxGit(dir, [...QUIET, 'reset', '-q', '--no-refresh', 'HEAD', '--', ...names], { env: at, writes: at.writes });
+  const kept = filtered.filter(([name]) => !masked.has(name)).map(([name]) => `:(top,literal)${name}`);
+  if (kept.length) await sandboxGit(dir, [...QUIET, 'reset', '-q', '--no-refresh', 'HEAD', '--', ...kept], { env: at, writes: at.writes });
 }
 
 // An index of its own that starts at `from`, so the checkout's stays as it is. `at`: its env, and `at.writes` what
