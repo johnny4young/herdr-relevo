@@ -435,10 +435,17 @@ async function maskedIndex(dir, at) {
   const paths = [...[...tracked].filter(([name, mode]) => mode !== '160000' && !inRepo(name)).map(([name]) => name), ...others.filter((name) => !name.endsWith('/'))];
   const off = await filtersOff(dir, at), filters = new Map(await filteredOf(dir, at, paths, off));
   const changed = new Set((await changedOf(dir, at, [...filters].filter(([name]) => tracked.has(name)))).map(([name]) => name));
-  const bool = async (key) => (await git(['config', '--type=bool', key]).then((r) => r.stdout.trim(), () => '')) !== 'false';
-  const [fileMode, symlinks] = [await bool('core.filemode'), await bool('core.symlinks')];
   const zero = '0'.repeat((await git(['rev-parse', 'HEAD'])).stdout.trim().length), tmp = path.dirname(at.GIT_INDEX_FILE);
-  const gone = [], filed = [], raw = [], notes = new Map();
+  const gone = [], filed = [], raw = [], notes = new Map(), folders = new Map();
+  // As git's has_symlink_leading_path: a path under a link or a file is gone, never read through it.
+  const inFolder = (name) => {
+    for (let i = name.indexOf('/'); i > 0; i = name.indexOf('/', i + 1)) {
+      const folder = name.slice(0, i);
+      if (!folders.has(folder)) folders.set(folder, Boolean(entry(path.join(dir, folder))?.isDirectory()));
+      if (!folders.get(folder)) return false;
+    }
+    return true;
+  };
   const noteOf = (filter) => {
     if (!notes.has(filter)) {
       const file = path.join(tmp, `note-${randomUUID()}`);
@@ -448,30 +455,22 @@ async function maskedIndex(dir, at) {
     return notes.get(filter);
   };
   for (const name of paths) {
-    const stat = entry(path.join(dir, name)), was = tracked.get(name), filter = filters.get(name);
+    const stat = inFolder(name) ? entry(path.join(dir, name)) : null, was = tracked.get(name), filter = filters.get(name);
     // Gone, a folder now (its files are listed on their own), or something git doesn't take.
     if (!stat?.isFile() && !stat?.isSymbolicLink()) { if (was) gone.push(name); continue; }
     if (filter) { if (!was || changed.has(name)) raw.push([name, '100644', noteOf(filter)]); continue; }
-    if (stat.isSymbolicLink() || (!symlinks && was === '120000')) {
-      const file = path.join(tmp, `link-${randomUUID()}`);
-      fs.writeFileSync(file, stat.isSymbolicLink() ? fs.readlinkSync(path.join(dir, name), { encoding: 'buffer' }) : fs.readFileSync(path.join(dir, name)));
-      raw.push([name, '120000', file]);
-      continue;
-    }
-    const mode = fileMode ? (stat.mode & 0o100 ? '100755' : '100644') : (['100644', '100755'].includes(was) ? was : '100644');
-    filed.push([name, mode]);
+    filed.push(name);
   }
   try {
-    // A name hash-object would read as quoted, or as two lines, goes in quotes itself.
-    const line = (name) => (/^"|[\n\\]/.test(name) ? `"${name.replace(/[\\"]/g, '\\$&').replace(/[\x00-\x1f\x7f]/g, (c) => `\\${c.charCodeAt(0).toString(8).padStart(3, '0')}`)}"` : name);
-    const hash = async (list, args) => (list.length ? (await git(['hash-object', '-w', ...args, '--stdin-paths'], { ...write, input: `${list.join('\n')}\n` })).stdout.trim().split('\n') : []);
-    const [byAttributes, asIs] = [await hash(filed.map(([name]) => line(name)), []), await hash(raw.map(([, , file]) => file), ['--no-filters'])];
-    const info = [...gone.map((name) => `0 ${zero}\t${name}`), ...filed.map(([name, mode], i) => `${mode} ${byAttributes[i]}\t${name}`),
-      ...raw.map(([name, mode], i) => `${mode} ${asIs[i]}\t${name}`)];
-    if (info.length) await git(['update-index', '--add', '--replace', '-z', '--index-info'], { writes: at.writes, input: `${info.join('\0')}\0` });
+    if (gone.length) await git(['update-index', '--add', '--replace', '-z', '--index-info'], { writes: at.writes, input: `${gone.map((name) => `0 ${zero}\t${name}`).join('\0')}\0` });
+    // Git takes these as add does: modes, links, the line endings the index has, and no path beyond a link.
+    if (filed.length) await git(['update-index', '--add', '--remove', '--replace', '-z', '--stdin'], { ...write, input: `${filed.join('\0')}\0` });
+    // Note files are Relevo's own, so their names are plain.
+    const blobs = raw.length ? (await git(['hash-object', '-w', '--no-filters', '--stdin-paths'], { writes: at.writes, input: `${raw.map(([, , file]) => file).join('\n')}\n` })).stdout.trim().split('\n') : [];
+    if (raw.length) await git(['update-index', '--add', '--replace', '-z', '--index-info'], { writes: at.writes, input: `${raw.map(([name, mode], i) => `${mode} ${blobs[i]}\t${name}`).join('\0')}\0` });
   } finally { for (const [, , file] of raw) fs.rmSync(file, { force: true }); notes.clear(); }
   // Whatever the index has from a filter that is off, by what git says now, is a note too.
-  const noted = new Set(raw.filter(([, mode]) => mode === '100644').map(([name]) => name));
+  const noted = new Set(raw.map(([name]) => name));
   const now = names(await git(['diff-index', '--cached', '--name-only', '--diff-filter=d', '-z', 'HEAD'])).filter((name) => !noted.has(name));
   const late = await filteredOf(dir, at, now, off);
   if (!late.length) return;
