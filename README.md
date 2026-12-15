@@ -299,7 +299,8 @@ shows.
   merges by the attributes and signs as you do; it stops rather than drop a commit's signature. In-place runs and
   second opinions work in a checkout with its own `.git` folder, a worktree or a submodule; a separate git folder, a
   `.git` link or a nested submodule isn't supported. A second opinion can't run while a file another filter handles
-  has changes: Relevo names the files before it reads any of them into the repository.
+  looks changed or is new, and isn't committed for you: Relevo names the files before it reads any of them into the
+  repository. Deleting one needs no filter and goes through.
 - Every 10 seconds while the window is in front it runs `lsof -iTCP -sTCP:LISTEN`, `ps -ax -o pid,ppid,comm` and
   `lsof -d cwd` for the listening processes, to show each terminal's ports and servers started in other apps under
   your home folder. Nothing is written.

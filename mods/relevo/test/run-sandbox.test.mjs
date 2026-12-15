@@ -98,7 +98,7 @@ test("another run's script, by its absolute path, starts nothing", mac, async (t
 test('a filter the sandbox leaves off is refused, not skipped, for a file that uses it', mac, async (t) => {
   const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'cat']]);
   const { refused } = await everyStep(f);
-  assert.match(refused.snapshot, /can't take a\.txt, b\.txt as the "x" filter would/);
+  assert.match(refused.snapshot, /a\.txt, b\.txt look changed, and Relevo can't check or take them as the "x" filter would/);
 });
 
 test("the worktree's ssh config, an ext:: remote and an alternate refs command start nothing", mac, async (t) => {
@@ -304,7 +304,7 @@ test('with no git-lfs on the login PATH, only a file Git LFS would take is refus
   fs.writeFileSync(path.join(f.root, 'a.txt'), 'two\n');
   assert.equal(snapshotWith(f, f.root, '/usr/bin:/bin', { GIT_CONFIG_GLOBAL: global }).stdout.trim(), 'taken');
   fs.writeFileSync(path.join(f.root, 'new.bin'), 'binary\n');
-  assert.match(snapshotWith(f, f.root, '/usr/bin:/bin', { GIT_CONFIG_GLOBAL: global }).stdout, /can't find git-lfs on your login PATH, so it can't take new\.bin as Git LFS would/);
+  assert.match(snapshotWith(f, f.root, '/usr/bin:/bin', { GIT_CONFIG_GLOBAL: global }).stdout, /new\.bin looks changed, and Relevo can't check or take it as Git LFS would: it can't find git-lfs on your login PATH/);
 });
 
 test('a relative folder on the login PATH is never looked in', mac, async (t) => {
@@ -325,7 +325,7 @@ test("a file another filter wrote, unchanged since the checkout's own index, is 
   const objects = () => execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 });
   assert.doesNotMatch(objects(), /one more/, 'not even read into the objects');
   f.out(f.root, 'update-index', '--assume-unchanged', 'a.txt'); fs.writeFileSync(path.join(f.root, 'a.txt'), 'one less\n');
-  await assert.rejects(snapshotTree(f.root, repo.env), /can't take a\.txt as the "x" filter would/, 'an edit the index hides still counts');
+  await assert.rejects(snapshotTree(f.root, repo.env), /a\.txt looks changed, and Relevo can't check or take it as the "x" filter would/, 'an edit the index hides still counts');
   assert.doesNotMatch(objects(), /one less/);
 });
 
@@ -559,9 +559,9 @@ for (const [what, setup2, named] of [
   test(`with ${what}, a second opinion and accepting refuse before anything is hashed`, mac, async (t) => {
     const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
     setup2(f);
-    await assert.rejects(prepareSnapshotReview({ root: f.root, home: f.home }), (e) => named.test(e.message) && /this second opinion can't run while those files have changes/.test(e.message));
+    await assert.rejects(prepareSnapshotReview({ root: f.root, home: f.home }), (e) => named.test(e.message) && /this second opinion can't run while (it looks|they look) changed/.test(e.message));
     const repo = await checkoutRepo(f.root);
-    await assert.rejects(snapshotTree(f.root, repo.env), (e) => named.test(e.message) && /as the "x" filter would; commit this run yourself/.test(e.message));
+    await assert.rejects(snapshotTree(f.root, repo.env), (e) => named.test(e.message) && /as the "x" filter would: it runs no filter but Git LFS's; commit this run yourself/.test(e.message));
     assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /SECRET/);
   });
 }
@@ -610,4 +610,39 @@ test('the check before a snapshot reads 20,000 filtered files in about a second'
   assert.deepEqual(await changedFiltered(f.root, at), []);
   const took = Date.now() - started;
   assert.ok(took < 1500, `took ${took} ms`);
+});
+
+for (const [what, attributes] of [['a filter taken out of the attributes', '# none\n'], ['a filter unset for the file', 'a.key -filter\n']]) {
+  test(`with ${what}, an unchanged file is the one in HEAD and a changed one is refused`, mac, async (t) => {
+    const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
+    write(f, '.gitattributes', '*.key filter=x\n'); write(f, 'a.key', 'one key\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'key');
+    const past = new Date(Date.now() - 5000); fs.utimesSync(path.join(f.root, 'a.key'), past, past); f.out(f.root, 'update-index', '--refresh');
+    write(f, '.gitattributes', attributes);
+    const repo = await checkoutRepo(f.root), tree = await snapshotTree(f.root, repo.env);
+    assert.equal(f.out(f.root, 'rev-parse', `${tree}:a.key`), f.out(f.root, 'rev-parse', 'HEAD:a.key'));
+    assert.equal(f.out(f.root, 'rev-parse', `${tree}:.gitattributes`), f.out(f.root, 'hash-object', '--no-filters', '.gitattributes'));
+    write(f, 'a.key', 'two key\n');
+    await assert.rejects(snapshotTree(f.root, repo.env), /a\.key looks changed/);
+    await assert.rejects(prepareSnapshotReview({ root: f.root, home: f.home }), /a\.key looks changed/);
+    assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /one key|two key/);
+  });
+}
+
+test('a deleted filtered file needs no filter: a second opinion and accepting take the deletion', mac, async (t) => {
+  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
+  fs.rmSync(path.join(f.root, 'a.txt')); write(f, 'b.md', 'edited\n');
+  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
+  assert.equal(fs.existsSync(path.join(snap.path, 'a.txt')), false);
+  const repo = await checkoutRepo(f.root);
+  const tree = await snapshotTree(f.root, repo.env);
+  assert.throws(() => f.out(f.root, 'rev-parse', `${tree}:a.txt`));
+});
+
+test("a checkout whose path has a colon, and a file git packs as it adds it, still snapshot", mac, async (t) => {
+  const f = setup(t), odd = path.join(f.base, 'with:colon');
+  f.out(f.base, 'clone', '-q', f.root, odd); f.out(odd, 'config', 'core.bigFileThreshold', '1k');
+  fs.writeFileSync(path.join(odd, 'big.bin'), Buffer.alloc(4096, 7)); fs.writeFileSync(path.join(odd, 'small.md'), 'small\n');
+  const repo = await checkoutRepo(odd), tree = await snapshotTree(odd, repo.env);
+  assert.equal(f.out(odd, 'cat-file', '-s', `${tree}:big.bin`), '4096');
+  assert.equal(f.out(odd, 'cat-file', 'blob', `${tree}:small.md`), 'small');
 });

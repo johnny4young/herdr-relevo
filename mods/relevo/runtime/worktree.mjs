@@ -419,23 +419,36 @@ export const snapshotTree = (dir, env, indexDir = null, { opinion = false } = {}
   // The add reads every file anew, an unchanged one whose filter is off too, as it is on disk: what it writes goes to a
   // store of the snapshot's own, and only what the final tree needs moves to the repository's, once the checks passed.
   const store = path.join(path.dirname(real.GIT_INDEX_FILE), `objects-${randomUUID()}`);
-  const at = { ...real, GIT_OBJECT_DIRECTORY: store, GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(real.common, 'objects') };
+  const at = { ...real, GIT_OBJECT_DIRECTORY: store }, objects = path.join(real.common, 'objects');
   Object.defineProperties(at, { writes: { value: real.writes }, common: { value: real.common } });
-  fs.mkdirSync(store);
+  fs.mkdirSync(path.join(store, 'info'), { recursive: true }); fs.writeFileSync(path.join(store, 'info', 'alternates'), `${objects}\n`);
   try {
     const others = await untracked(dir, at), repos = [...new Set([...await linkedRepos(dir, at), ...reposIn(dir, others)])];
     await pathspecs(at, ['.', ...repos.map((name) => `:(top,literal,exclude)${name}`)], (specs) => sandboxGit(dir, [...QUIET, 'add', '-A', ...specs], { env: at, writes: at.writes, lfs: true }));
     await assertFiltered(dir, at, opinion);
     const tree = (await sandboxGit(dir, [...QUIET, 'write-tree'], { env: at, writes: at.writes })).stdout.trim();
-    const wanted = (await sandboxGit(dir, [...QUIET, 'rev-list', '--objects', tree, '--not', 'HEAD'], { env: at })).stdout;
-    if (wanted.trim()) {
-      const pack = (await sandboxGit(dir, [...QUIET, 'pack-objects', '-q', '--stdout'], { env: at, encoding: 'buffer', input: wanted })).stdout;
-      await sandboxGit(dir, [...QUIET, 'unpack-objects', '-q'], { env: real, writes: real.writes, input: pack });
-    }
+    await moveObjects(dir, at, store, objects, tree);
     return tree;
   } finally { fs.rmSync(store, { recursive: true, force: true }); }
 });
-// [name, filter] for each file changed, new or gone since the checkout's own index or HEAD whose filter Relevo leaves
+// The objects `tree` needs that HEAD doesn't, from the snapshot's store to the repository's: loose ones as git laid
+// them out, those git packed (a file past core.bigFileThreshold) as a pack of their own, without a delta search.
+async function moveObjects(dir, at, store, objects, tree) {
+  const wanted = (await sandboxGit(dir, [...QUIET, 'rev-list', '--objects', tree, '--not', 'HEAD'], { env: at })).stdout.split('\n').map((line) => line.split(' ')[0]).filter(Boolean);
+  const packed = [];
+  for (const id of wanted) {
+    const from = path.join(store, id.slice(0, 2), id.slice(2)), to = path.join(objects, id.slice(0, 2), id.slice(2));
+    if (!fs.existsSync(from)) { if (!fs.existsSync(to)) packed.push(id); continue; }
+    if (fs.existsSync(to)) continue;
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    const part = `${to}.${randomUUID()}.tmp`;
+    fs.copyFileSync(from, part); fs.chmodSync(part, 0o444); fs.renameSync(part, to);
+  }
+  if (packed.length) {
+    await sandboxGit(dir, [...QUIET, 'pack-objects', '-q', '--window=0', path.join(objects, 'pack', 'pack')], { env: at, writes: at.writes, input: `${packed.join('\n')}\n` });
+  }
+}
+// [name, filter] for each file changed or new since the checkout's own index or HEAD whose filter Relevo leaves
 // off, read before anything is hashed. Its attributes as git reads them, HEAD's and the work tree's alone each count,
 // so that one deleted or turned into a link doesn't hide them.
 export async function changedFiltered(dir, at) {
@@ -450,7 +463,8 @@ export async function changedFiltered(dir, at) {
     if (stat?.isFile()) { fs.copyFileSync(from, own); fs.utimesSync(own, stat.atime, stat.mtime); }
     const marked = (await read(['ls-files', '-v', '-z'], by)).filter((line) => /^([a-z]|S) /.test(line)).map((line) => line.slice(2));
     for (const group of groups(marked)) await sandboxGit(dir, [...QUIET, 'update-index', '-q', '--no-skip-worktree', '--no-assume-unchanged', '--', ...group], { env: by, writes: grants(at.common, path.dirname(own)) });
-    for (const args of [['diff-files', '--name-only', '-z'], ['diff-index', '--cached', '--name-only', '-z', 'HEAD'], ['ls-files', '-z', '--others', '--exclude-standard']]) {
+    // A deletion needs no filter.
+    for (const args of [['diff-files', '--name-only', '--diff-filter=d', '-z'], ['diff-index', '--cached', '--name-only', '--diff-filter=d', '-z', 'HEAD'], ['ls-files', '-z', '--others', '--exclude-standard']]) {
       for (const name of await read(args, by)) if (!name.endsWith('/')) names.add(name);
     }
     const input = `${[...names].join('\0')}\0`;
@@ -466,9 +480,10 @@ function refuseFiltered(moved, opinion) {
   if (!moved.length) return;
   const filter = moved[0][1], files = moved.filter(([, f]) => f === filter).map(([name]) => name);
   const named = `${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}`;
-  const why = filter === 'lfs' ? `Relevo can't find git-lfs on your login PATH, so it can't take ${named} as Git LFS would`
-    : `Relevo runs no filter but Git LFS's, so it can't take ${named} as the "${filter}" filter would`;
-  throw Error(`${why}; ${opinion ? "this second opinion can't run while those files have changes" : `${filter === 'lfs' ? 'install it or ' : ''}commit this run yourself`}`);
+  const [looks, it] = files.length > 1 ? ['look', 'them'] : ['looks', 'it'];
+  const why = filter === 'lfs' ? `as Git LFS would: it can't find git-lfs on your login PATH` : `as the "${filter}" filter would: it runs no filter but Git LFS's`;
+  const then = opinion ? `this second opinion can't run while ${files.length > 1 ? 'they look' : 'it looks'} changed` : `${filter === 'lfs' ? 'install it or ' : ''}commit this run yourself`;
+  throw Error(`${named} ${looks} changed, and Relevo can't check or take ${it} ${why}; ${then}`);
 }
 // Pathspecs from a file of the index's own folder, so that any number of them fits.
 async function pathspecs(at, specs, work) {
@@ -486,12 +501,12 @@ function groups(names) {
   return out;
 }
 // [name, filter] for each of the names whose filter the sandbox leaves off (`off`, else read).
-async function filteredOf(dir, at, names, off = null) {
+async function filteredOf(dir, at, names, off = null, source = []) {
   off ??= await filtersOff(dir, at);
   const filtered = [];
   if (!off.size) return filtered;
   if (!names.length) return filtered;
-  const out = (await sandboxGit(dir, [...QUIET, 'check-attr', '-z', '--stdin', 'filter'], { env: at, lfs: true, input: `${names.join('\0')}\0` })).stdout.split('\0');
+  const out = (await sandboxGit(dir, [...QUIET, 'check-attr', '-z', ...source, '--stdin', 'filter'], { env: at, lfs: true, input: `${names.join('\0')}\0` })).stdout.split('\0');
   for (let j = 0; j + 2 < out.length; j += 3) if (off.has(out[j + 2])) filtered.push([out[j], out[j + 2]]);
   return filtered;
 }
@@ -523,8 +538,10 @@ async function changedOf(dir, at, filtered) {
 // the clear). Checked again after the add, for one changed since the check before it, while what the add wrote is
 // still in the snapshot's own store. One that didn't change is the one in HEAD again, as git took it anew.
 async function assertFiltered(dir, at, opinion = false) {
-  const changed = (await sandboxGit(dir, [...QUIET, 'diff-index', '--cached', '--name-only', '-z', 'HEAD'], { env: at })).stdout.split('\0').filter(Boolean);
-  const filtered = await filteredOf(dir, at, changed);
+  const changed = (await sandboxGit(dir, [...QUIET, 'diff-index', '--cached', '--name-only', '--diff-filter=d', '-z', 'HEAD'], { env: at })).stdout.split('\0').filter(Boolean);
+  // HEAD's attributes too: one edited to drop a filter would have git take the file as it is on disk.
+  const off = await filtersOff(dir, at), byName = new Map([...await filteredOf(dir, at, changed, off, ['--source=HEAD']), ...await filteredOf(dir, at, changed, off)]);
+  const filtered = [...byName];
   refuseFiltered(await changedOf(dir, at, filtered), opinion);
   if (filtered.length) {
     await pathspecs(at, filtered.map(([name]) => `:(top,literal)${name}`), (specs) => sandboxGit(dir, [...QUIET, 'reset', '-q', '--no-refresh', 'HEAD', ...specs], { env: at, writes: at.writes }));
