@@ -61,10 +61,11 @@ export async function originHeads(common, ref, { timeout = 30000 } = {}) {
   const settings = listed.split('\0').filter(Boolean).map((entry) => /^remote\.origin\.([^\n]+)(?:\n([\s\S]*))?$/.exec(entry)).filter((m) => m && !IGNORED.has(m[1]));
   const name = `relevo-${randomUUID()}`;
   return Promise.all(pushes.map(async (url) => {
-    // A key with no value is true, as it is in the config.
-    const env = { GIT_CONFIG_PARAMETERS: [[`remote.${name}.url`, url], ...settings.map(([, key, value]) => [`remote.${name}.${key}`, value])].map(([k, v]) => (v === undefined ? quote(k) : `${quote(k)}=${quote(v)}`)).join(' ') };
-    // insteadOf applies to a remote's URL: one pushInsteadOf already rewrote could be rewritten again.
-    if ((await run(['ls-remote', '--get-url', name], env)).stdout.trim() !== url) throw Error("An insteadOf rewrites origin's push URL again, so Relevo can't check it; check the push yourself");
+    // The remote's URL is a name only an insteadOf of its own turns into the push URL: git rewrites a URL once, by the
+    // longest match, so one a pushInsteadOf already rewrote isn't rewritten again. A key with no value is true.
+    const env = { GIT_CONFIG_PARAMETERS: [[`remote.${name}.url`, `${name}:`], [`url.${url}.insteadOf`, `${name}:`], ...settings.map(([, key, value]) => [`remote.${name}.${key}`, value])]
+      .map(([k, v]) => (v === undefined ? quote(k) : `${quote(k)}=${quote(v)}`)).join(' ') };
+    if ((await run(['ls-remote', '--get-url', name], env)).stdout.trim() !== url) throw Error("Relevo couldn't ask origin's push URL what it holds; check the push yourself");
     return first(await run(['ls-remote', name, ref], env));
   }));
 }

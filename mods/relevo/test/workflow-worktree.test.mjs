@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import net from 'node:net';
 import { fingerprint } from '../runtime/evidence.mjs';
-import { commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, originHeads, prepareSnapshotReview, prepareWorktree, pushToPullRequest, refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotAttempt, snapshotTree, trustedEnv, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
+import { commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, originHeads, prepareSnapshotReview, pushBackup, prepareWorktree, pushToPullRequest, refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotAttempt, snapshotTree, trustedEnv, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
 
 function repo() {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-wt-'))), root = path.join(base, 'app'), home = path.join(base, 'home');
@@ -469,6 +469,25 @@ test("the check of what origin has keeps origin's own settings, its proxy too", 
   execFileSync('git', ['-C', root, 'config', 'remote.origin.pushurl', 'https://127.0.0.1:7/y.git']);
   await originHeads(common, 'refs/heads/main', { timeout: 10000 }).catch(() => null);
   assert.match(proxy.seen.at(-1) ?? '', /^CONNECT 127\.0\.0\.1:7 /, 'a push URL of its own');
+});
+
+test('a backup that fetches over https and pushes over ssh is checked where it went', async (t) => {
+  const { base, root } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  // github.com over ssh is a bare repository here: the stand-in ssh runs the command it is given in that folder.
+  const served = path.join(base, 'ssh'), ssh = path.join(base, 'ssh.sh'), wt = path.join(base, 'wt'), bare = path.join(served, 'o', 'r.git');
+  fs.mkdirSync(path.dirname(bare), { recursive: true }); out(base, 'init', '-q', '--bare', bare);
+  fs.writeFileSync(ssh, `#!/bin/sh\nfor a; do last=$a; done\ncd '${served}' && eval "git \${last#git-}"\n`, { mode: 0o755 });
+  const kept = process.env.GIT_SSH_COMMAND; process.env.GIT_SSH_COMMAND = ssh;
+  t.after(() => { if (kept === undefined) delete process.env.GIT_SSH_COMMAND; else process.env.GIT_SSH_COMMAND = kept; });
+  out(root, 'remote', 'add', 'origin', 'https://github.com/o/r.git');
+  out(root, 'config', 'url.https://github.com/.insteadOf', 'git@github.com:');
+  out(root, 'config', 'url.git@github.com:.pushInsteadOf', 'https://github.com/');
+  out(root, 'worktree', 'add', '-q', wt, '-b', 'feat');
+  fs.writeFileSync(path.join(wt, 'NOTE.md'), 'note\n'); out(wt, 'add', '.'); out(wt, 'commit', '-qm', 'note');
+  const head = out(wt, 'rev-parse', 'HEAD');
+  assert.deepEqual(await pushBackup({ base: root, path: wt, head, name: 'wt' }), { ref: 'backup/wt' });
+  assert.equal(out(bare, 'rev-parse', 'refs/heads/backup/wt'), head);
 });
 
 test('refreshSnapshotReview preserves original reviewBase when the writer commits between rounds', async (t) => {
