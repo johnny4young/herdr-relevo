@@ -29,7 +29,7 @@ writable() { for _relevo_p; do
 "*) false;; esac || { echo "Relevo can't let git change $_relevo_p" >&2; exit 97; }
   _relevo_P="$_relevo_P(allow file-write* (subpath \\"$_relevo_d$_relevo_b\\"))"
 done; }
-git() { ${SANDBOX} -p "$_relevo_P" "$_relevo_G" --attr-source="$_relevo_A" ${QUIET.join(" ")} "$@"; }
+git() { ${SANDBOX} -p "$_relevo_P" "$_relevo_G" \${_relevo_A:+"--attr-source=$_relevo_A"} ${QUIET.join(" ")} "$@"; }
 while [ "$_relevo_n" -gt 0 ]; do writable "$1"; shift; _relevo_n=$((_relevo_n - 1)); done
 `;
 
@@ -38,8 +38,8 @@ const quoted = (path) => {
   return `"${path}"`;
 };
 // A pipe the agent put where git reads (an index, a pointer) fails the read instead of hanging it.
-const profile = ({ git, programs }) => `(version 1)(allow default)(deny network*)(deny process-exec*)`
-  + `(allow process-exec* (literal ${quoted(git)}) (subpath ${quoted(programs)}))(deny file-read* (vnode-type FIFO))`
+const profile = ({ git, programs }, more = []) => `(version 1)(allow default)(deny network*)(deny process-exec*)`
+  + `(allow process-exec* (literal ${quoted(git)}) (subpath ${quoted(programs)})${more.map((p) => ` (literal ${quoted(p)})`).join("")})(deny file-read* (vnode-type FIFO))`
   + `(deny file-write*)(allow file-write* (literal "/dev/null"))`;
 const refused = (why) => ({ code: 97, stdout: "", stderr: why });
 // Each hook the config names, off, in the form GIT_CONFIG_PARAMETERS takes.
@@ -47,7 +47,8 @@ export const hooksOff = (out) => [...new Set(String(out ?? "").split("\0").filte
   .map((name) => `'hook.${name.replaceAll("'", "'\\''")}.enabled'='false'`).join(" ");
 
 // `exec` as the mod has it. The result runs ["git", ...args] or ["sh", "-c", script, name, ...args] like exec, with
-// `writes` the paths git may change. Without the sandbox nothing runs: the result says why.
+// `writes` the paths git may change. `attributes` keeps the repository's, for `programs` (by real path) to filter.
+// Without the sandbox nothing runs: the result says why.
 export function sandbox(exec) {
   const found = new Map(), formats = new Map();
   const paths = (on) => {
@@ -69,16 +70,16 @@ export function sandbox(exec) {
     if (r) { if (formats.size > 1000) formats.clear(); formats.set(key, format); }
     return format;
   };
-  const once = async ([cmd, ...args], { writes = [], ...options }) => {
+  const once = async ([cmd, ...args], { writes = [], attributes = false, programs = [], ...options }) => {
     // A machine that can't be reached throws, as exec does; one that can't sandbox git says why.
     const p = await paths(options.on);
     if (p.why) return refused(p.why);
     let rules;
-    try { rules = profile(p); } catch (e) { return refused(String(e?.message ?? e)); }
-    const on = { cwd: options.cwd, on: options.on };
-    const attrs = NO_ATTRS[await formatOf(p, rules, on)];
+    try { rules = profile(p, programs); } catch (e) { return refused(String(e?.message ?? e)); }
+    const on = { cwd: options.cwd, on: options.on, ...(options.env ? { env: options.env } : {}) };
+    const attrs = attributes ? "" : NO_ATTRS[await formatOf(p, rules, on)];
     const [script, rest] = cmd === "git" ? ['git "$@"', args] : [args[1], args.slice(3)];
-    if (cmd === "git" && !writes.length) return exec(SANDBOX, ["-p", rules, p.git, `--attr-source=${attrs}`, ...QUIET, ...args], options);
+    if (cmd === "git" && !writes.length) return exec(SANDBOX, ["-p", rules, p.git, ...(attrs ? [`--attr-source=${attrs}`] : []), ...QUIET, ...args], options);
     // A hook that can't start would stop the change.
     const hooks = writes.length || /\bwritable\b/.test(script) ? hooksOff((await exec(SANDBOX, ["-p", rules, p.git, ...QUIET, ...HOOKS], on)).stdout) : "";
     return exec("sh", ["-c", PRELUDE + script, "sh", rules, p.git, attrs, hooks, String(writes.length), ...writes, ...rest], options);

@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { createReadStream as fileStream } from 'node:fs';
 import { runCheck, loginEnv } from './process.mjs';
 import { QUIET } from './worktree.mjs';
+import { sandboxGit } from './run-git.mjs';
 
 const execFile = promisify(nodeExecFile);
 const hash = (data) => createHash('sha256').update(data).digest('hex');
@@ -16,9 +17,11 @@ const regular = async (path) => { const s = await lstat(path); if (!s.isFile() |
 // env: a run worktree's own git folder (trustedEnv), so a `.git` file its agents rewrote isn't followed.
 export async function fingerprint(root, env) {
   root = await realpath(root);
-  const git = (...args) => execFile('git', [...QUIET, ...args], { cwd: root, encoding: 'buffer', timeout: 10000, maxBuffer: 64 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) });
-  const { stdout: top } = await git('rev-parse', '--show-toplevel');
-  if (resolve(top.toString().trim()) !== root) throw new Error('Root must be the git checkout root');
+  const run = (options, ...args) => sandboxGit(root, [...QUIET, ...args], { encoding: 'buffer', timeout: 10000, env, ...options });
+  const [top, common] = (await run({}, 'rev-parse', '--show-toplevel', '--git-common-dir')).stdout.toString().trim().split('\n');
+  if (resolve(top) !== root) throw new Error('Root must be the git checkout root');
+  // A file git must hash again reads as Git LFS stores it, which may keep its copy.
+  const lfs = join(await realpath(resolve(root, common)), 'lfs'), git = (...args) => run({ writes: [lfs], lfs: true }, ...args);
   const { stdout: head } = await git('rev-parse', '--verify', 'HEAD');
   const digest = createHash('sha256').update(head);
   const { stdout: diff } = await git('diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=all', '--binary', 'HEAD', '--'); digest.update(diff);
