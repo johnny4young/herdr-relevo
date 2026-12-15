@@ -410,6 +410,33 @@ test("a worktree whose `.git` points at another clone writes nothing into that c
   assert.deepEqual([seen.note, Boolean(patch.error), state()], ["Could not save a review checkpoint", true, before]);
 });
 
+test("a `.git` hard-linked to another repository's worktree writes nothing into that repository", mac, async (t) => {
+  const f = fixture(t), other = f.repo(path.join(f.home, "code/other")), w2 = path.join(f.home, "code/other-w2");
+  write(path.join(other, "a.txt"), "o\n"); f.git(other, "add", "."); f.git(other, "commit", "-qm", "o"); f.git(other, "worktree", "add", "-q", "-b", "w2", w2);
+  const state = () => execFileSync("sh", ["-c", 'cd "$1" && find objects refs logs -print | sort; cat packed-refs 2>/dev/null; true', "sh", path.join(other, ".git")], { encoding: "utf8" });
+  const before = state();
+  fs.rmSync(path.join(f.tree, ".git")); fs.linkSync(path.join(w2, ".git"), path.join(f.tree, ".git"));
+  edit(f.tree);
+  const repo = await repoOf(f.tree), seen = await reviewOf(f.tree);
+  const patch = await savePatch({ main: f.base, path: f.tree, branch: "run/fix-abc123", repo: "app" }, path.join(f.home, "backups"));
+  assert.deepEqual([repo, seen.note, Boolean(patch.error), state()], [null, "Could not save a review checkpoint", true, before]);
+});
+
+test("a ~/.herdr or backups folder kept elsewhere through a link still works", mac, async (t) => {
+  const f = fixture(t), { git, base } = f, away = path.join(f.dir, "away");
+  fs.mkdirSync(path.join(away, "worktrees"), { recursive: true }); fs.mkdirSync(path.join(away, "backups"));
+  fs.symlinkSync(path.join(away, "backups"), path.join(f.home, "backups"));
+  fs.symlinkSync(path.join(away, "worktrees"), path.join(f.home, ".herdr/worktrees/elsewhere"));
+  edit(f.tree);
+  const patch = await savePatch({ main: base, path: f.tree, branch: "run/fix-abc123", repo: "app" }, path.join(f.home, "backups"));
+  const real2 = fake.exec;
+  fake.exec = (cmd, args, options) => (cmd === "env" && args.includes("gh") ? real2(cmd, [...args.slice(0, args.indexOf("gh")), "git", "checkout", "-q", "-b", "pr-7"], options) : real2(cmd, args, options));
+  const session = await openPrSession({ repo: "me/elsewhere", number: 7, headRefName: "feat", url: "u" }, base, "personal");
+  const made = git(base, "worktree", "list", "--porcelain").split("\n").find((l) => l.startsWith("worktree ") && l.includes("/away/"))?.slice(9);
+  const removed = made && await removeWorktree({ main: base, path: path.join(f.home, ".herdr/worktrees/elsewhere", path.basename(made)) });
+  assert.deepEqual([patch.error ?? null, session, Boolean(made), removed, made && fs.existsSync(made)], [null, null, true, null, false]);
+});
+
 test("a path with a line break, or a link on the way, gets no write grant", mac, async (t) => {
   const f = fixture(t), odd = path.join(f.home, "code/a\n/b");
   f.git(f.home, "init", "-q", "-b", "main", odd); write(path.join(odd, "a.txt"), "a\n"); f.git(odd, "add", "."); f.git(odd, "commit", "-qm", "a");

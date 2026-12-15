@@ -1,7 +1,7 @@
 // A new agent on a PR in its own worktree, and the skill usage the PR menu ranks by.
 import { exec, home, run, spaces, notify } from "herdr";
 import { accountOf, claudeAccounts, launchArgv } from "./accounts.js";
-import { checkoutOf, inSandbox, outsideGit, removeTree, repoOf } from "./worktrees.js";
+import { checkoutOf, inSandbox, outsideGit, realParent, removeTree, repoOf } from "./worktrees.js";
 import { parseUses, worktreePath, localBranch, checkoutArgs, sessionPrompt, sessionSpaceName } from "./lib/prmenu.js";
 
 const HOUR = 3600 * 1000;
@@ -30,6 +30,7 @@ export async function openPrSession(pr, clone, account, { prompt = null, tab: na
     const outside = await outsideGit(clone);
     if (outside.error) return outside.error;
     await exec("mkdir", ["-p", path.replace(/\/[^/]*$/, "")]);
+    path = await realParent(path);
     // Relative worktree paths are a setting git records in the repository's config.
     const common = (await repoOf(clone))?.common, admin = common ? ["worktrees", "config", "config.lock"].map((p) => `${common}/${p}`) : [];
     const add = await inSandbox(["git", "worktree", "add", "--detach", path], { cwd: clone, writes: [path, ...admin] });

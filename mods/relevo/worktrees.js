@@ -271,12 +271,13 @@ export const REMOVE_TIMEOUT = 600_000;
 const RECORD = 'g=$(head -c 4096 "$f"); case $g in /*) ;; *) g=${f%/gitdir}/$g;; esac; ';
 // The repository a checkout's git may write to, and its git folder, where the worktree can't claim them: its own `.git`
 // folder, the repository whose record lists it, or a git folder whose core.worktree names it (a submodule). Not a git
-// folder its `.git` file merely points at, which may be another checkout's. null too when its refs or objects are links.
+// folder its `.git` file merely points at, which may be another checkout's. Paths compare as strings: a hard-linked
+// `.git` would be the same file as another checkout's. null too when its refs or objects are links.
 const COMMON = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) && g=$(git -C "$1" rev-parse --absolute-git-dir) && cd -P "$c" || exit 1; c=$PWD; '
   + 'for p in refs objects reftable packed-refs; do [ ! -L "$c/$p" ] || exit 1; done; [ -d "$c/refs" ] && [ -d "$c/objects" ] && [ -f "$c/HEAD" ] || exit 1; '
-  + 'ok() { printf "%s\\0%s" "$c" "$1"; exit 0; }; t=$g; '
-  + 'if [ -d "$1/.git" ] && [ ! -L "$1/.git" ]; then [ "$1/.git" -ef "$c" ] && [ "$t" -ef "$c" ] && ok "$c"; exit 1; fi; [ -f "$1/.git" ] && [ ! -L "$1/.git" ] || exit 1; '
-  + `for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] || continue; ${RECORD}[ "$g" -ef "$1/.git" ] && [ "\${f%/gitdir}" -ef "$t" ] && ok "$(cd -P "\${f%/gitdir}" && pwd)"; done; `
+  + 'ok() { printf "%s\\0%s" "$c" "$1"; exit 0; }; canon() { (cd -P "${1%/*}/" 2>/dev/null && printf %s/%s "${PWD%/}" "${1##*/}"); }; t=$g; '
+  + 'if [ -d "$1/.git" ] && [ ! -L "$1/.git" ]; then [ "$1/.git" -ef "$c" ] && [ "$t" -ef "$c" ] && ok "$c"; exit 1; fi; [ -f "$1/.git" ] && [ ! -L "$1/.git" ] && [ -n "$(find "$1/.git" -prune -links 1)" ] || exit 1; d=$(canon "$1/.git"); t=$(cd -P "$t" && pwd) || exit 1; '
+  + `for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] || continue; ${RECORD}a=$(cd -P "\${f%/gitdir}" && pwd) && [ "$(canon "$g")" = "$d" ] && [ "$a" = "$t" ] && ok "$a"; done; `
   + '[ "$t" -ef "$c" ] && w=$(git config -f "$c/config" core.worktree) || exit 1; case $w in /*) ;; *) w=$c/$w;; esac; [ "$w" -ef "$1" ] && ok "$c"; exit 1';
 // { common, gitDir } by their real paths, or null.
 export async function repoOf(root) {
@@ -293,8 +294,15 @@ const ADMIN = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir
   + 'echo "Relevo can\'t find $2 in its repository\'s records, so it changed nothing" >&2; exit 1';
 // Sandboxed too, allowed to change only the worktree and its git folder: without them git would delete the files and
 // fail on the record, so it doesn't start.
+// A folder Relevo chose, by its real path but for its last part: the sandbox matches real paths, and a link above it
+// (a ~/.herdr kept elsewhere) is the person's. The last part stays, so a link there is still refused.
+export async function realParent(path) {
+  const r = await exec("sh", ["-c", 'd=$(cd -P "${1%/*}/" 2>/dev/null && pwd) && printf %s "${d%/}/${1##*/}"', "sh", path]);
+  return r.code === 0 && r.stdout.startsWith("/") ? r.stdout : path;
+}
 export async function removeTree(main, path, ...flags) {
   try {
+    path = await realParent(path);
     const admin = await inSandbox(["sh", "-c", ADMIN, "sh", main, path], { cwd: main });
     if (admin.code !== 0) return { code: 1, stdout: "", stderr: admin.stderr };
     const writes = [path, ...(admin.stdout ? [admin.stdout] : [])];
