@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fingerprint } from '../runtime/evidence.mjs';
-import { commitReviewedTree, commitWorktree, openPullRequest, prepareReview, prepareSnapshotReview, prepareWorktree, pushToPullRequest,
+import { checkoutRepo, commitReviewedTree, commitWorktree, openPullRequest, prepareReview, prepareSnapshotReview, prepareWorktree, pushToPullRequest,
   refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, snapshotTree, trustedEnv } from '../runtime/worktree.mjs';
 import { restackBranch } from '../runtime/stack.mjs';
 
@@ -194,6 +194,20 @@ test("a second opinion of a run's checkout reads the repository Relevo recorded,
   }
   assert.deepEqual(started, []);
   assert.deepEqual(seen, ['two\n', 'two\n'], 'the run as it stands');
+});
+
+test("a review source's fingerprint reads only a git folder it can't claim", { ...mac, ...lfs }, async (t) => {
+  const f = setup(t), other = path.join(f.base, 'other'), src = path.join(f.base, 'src'), mine = path.join(f.base, 'mine');
+  f.out(f.base, 'init', '-q', other); f.out(other, 'lfs', 'install', '--local');
+  fs.mkdirSync(src); fs.writeFileSync(path.join(src, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
+  fs.writeFileSync(path.join(src, 'new.bin'), 'big\n'); fs.writeFileSync(path.join(src, '.git'), `gitdir: ${other}/.git\n`);
+  const source = (dir, base = null) => checkoutRepo(dir, base).then((repo) => fingerprint(dir, repo.env));
+  await assert.rejects(source(src), /not one its repository lists/);
+  assert.equal(fs.existsSync(path.join(other, '.git/lfs/objects')), false, 'nothing written where the planted .git points');
+  // The person's checkout, a run Relevo recorded and a worktree of their own still read.
+  const wt = await prepareWorktree({ root: f.root, title: 'Fp', home: f.home });
+  f.out(f.root, 'worktree', 'add', '-q', '-b', 'mine', mine);
+  for (const [dir, base] of [[f.root, null], [wt.path, f.root], [mine, null]]) assert.match(await source(dir, base), /^[0-9a-f]{64}$/, dir);
 });
 
 test("a link in the git folder gets no write grant: what it points at stays as it was", { ...mac, ...lfs }, async (t) => {
