@@ -1,5 +1,6 @@
 // The app's API over state a test sets. Unknown exec calls succeed with no output.
 import { spawnSync } from "node:child_process";
+import { URL, fileURLToPath } from "node:url";
 import { FIND, FORMAT, HOOKS, PRELUDE, QUIET, SANDBOX } from "../../lib/trusted-git.js";
 
 // This machine's git, found once: the sandbox remembers it for every test after. Without sandbox-exec (Linux, or
@@ -43,6 +44,9 @@ export const theme = () => palette;
 export const settings = () => ({ zoom: 1 });
 export const home = () => fake.home ?? "/home/test";
 export const appHome = () => "/home/test/.config/herdr-app";
+// The runtime CLI a mod starts in the app folder, as this checkout's: a real-git test runs it for real.
+const CLI = fileURLToPath(new URL("../../runtime/cli.mjs", import.meta.url));
+export const runtimeCli = (cmd, args) => (args?.[0] === `${appHome()}/mods/relevo/runtime/cli.mjs` ? [process.execPath, [CLI, ...args.slice(1)]] : [cmd, args]);
 export const checking = () => fake.checking === true;
 export const shared = (key) => { fake.sharedReads[key] = (fake.sharedReads[key] ?? 0) + 1; return fake.stored[key]; };
 export const setShared = (key, value) => { fake.stored[key] = value; fake.sharedWrites.push(key); return null; };
