@@ -206,9 +206,11 @@ runs the review skills you use most, such as `/code-review`, on the PR. Codex is
 **Approved repository review rules (`REVIEW_RULES_SOURCE`).** Optionally set `REVIEW_RULES_SOURCE` in `config.js` to load
 approved review rules from a local file (`"~/rules.md"` or `"/path/rules.json"`) or a GitHub repository
 (`"owner/repo:path/to/rules.json"` or `{ repo, path, ref }`) into Deep review and Second opinion. When unset or `null`,
-nothing is read. Only approved entries are kept, and only where their scope says so: `global` or no scope applies
-everywhere, `owner/repo` only there, `repo` only when the file belongs to the reviewed repository, and any other scope
-nowhere. From a Centinela `learnings` file only `active` learnings count; stack and suppressed ones are left out. A GitHub
+nothing is read. In a Markdown file every top-level bullet (`-`, `*` or a numbered item) is an approved rule, with its
+nested bullets as part of it; headings, prose and fenced code are not rules. A rule applies only where its scope says so:
+`global` or no scope applies everywhere, `owner/repo` only there, `repo` only when the file belongs to the reviewed
+repository, and any other scope nowhere. From a Centinela `learnings` file only `active` learnings count; stack and
+suppressed ones are left out, and a learning's `paths` tell reviewers which changed files it is for. A GitHub
 file is cached for 24 hours, and the old copy is used if GitHub can't be reached. The rules go to reviewers fenced as
 read-only data, up to 6 KB, and one over 400 characters is left out, not cut. The review in Relevo lists the applied rules,
 how many were left out and why, and any error reading them, which **Settings → Health** shows too. Relevo does not add that

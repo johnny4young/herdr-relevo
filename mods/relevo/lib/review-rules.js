@@ -7,6 +7,8 @@ export const MAX_RULE_ID = 80;
 export const MAX_RULE_TITLE = 120;
 export const MAX_RULE_TEXT = 400;
 export const MAX_RULES_BLOCK = 6144;
+export const MAX_RULE_PATHS = 10;
+const MAX_RULE_PATH = 120;
 export const RULES_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const MAX_LOCAL_PATH = 1024;
@@ -22,17 +24,6 @@ const DISALLOWED_STATUSES = new Set([
   "pending", "rejected", "draft", "drafts", "proposed", "proposals", "candidate", "candidates",
   "unapproved", "archived", "deprecated", "disabled", "declined", "inactive",
   "superseded", "wip", "todo", "ignored", "retired",
-]);
-const TRUTHY = new Set(["true", "yes", "1"]);
-// Whole headings, beyond the status words themselves, that mark a section as not approved.
-const EXCLUDED_HEADINGS = new Set([
-  "ideas", "backlog", "under review", "awaiting approval", "awaiting review", "pending approval", "pending review",
-  "needs approval", "needs discussion", "needs review", "not approved", "not accepted", "not yet approved",
-  "not yet accepted", "approved? no",
-]);
-const GENERIC_HEADINGS = new Set([
-  "approved", "approved rules", "accepted", "accepted rules", "review rules",
-  "repository review rules", "rules", "conventions", "guidelines", "general",
 ]);
 const MAX_LINE_LENGTH = 4096;
 
@@ -172,12 +163,24 @@ function deriveTitle(text) {
   return sanitizeRuleText(firstClause, Math.min(80, MAX_RULE_TITLE));
 }
 
+// Centinela's globs for the files a learning is about; none means every file.
+const rulePaths = (value) => [...new Set((Array.isArray(value) ? value : []).map((p) => sanitizeRuleText(p, Infinity)))];
+
+// Why a rule's paths can't be kept whole, or null: a cut list would change which files the rule is for.
+function pathsProblem(value) {
+  if (value == null) return null;
+  if (!Array.isArray(value) || value.some((p) => !sanitizeRuleText(p))) return "scope";
+  const paths = rulePaths(value);
+  return paths.length > MAX_RULE_PATHS || paths.some((p) => p.length > MAX_RULE_PATH) ? "size" : null;
+}
+
 function normalizeRule(raw, index) {
   const text = sanitizeRuleText(raw.text || raw.title || "", MAX_RULE_TEXT);
   if (!text) return null;
   const title = sanitizeRuleText(raw.title || "", MAX_RULE_TITLE) || deriveTitle(text);
   const id = sanitizeRuleText(raw.id || "", MAX_RULE_ID) || makeSlug(title) || `rule-${index + 1}`;
-  return { id, title, text };
+  const paths = rulePaths(raw.paths);
+  return paths.length ? { id, title, text, paths } : { id, title, text };
 }
 
 const SCOPE_KEYS = ["scope", "repo", "repos", "repository", "repositories"];
@@ -241,13 +244,6 @@ function extractInlineStatus(raw) {
   return { text: `${id}${text}`.replace(/\s{2,}/g, " ").trim(), approved };
 }
 
-// The same three answers for a section's or front matter's "Status:", "State:" and "Approved:" lines.
-function metaApproval({ status, state, approved }) {
-  const words = [status, state].filter(Boolean).map((w) => w.toLowerCase());
-  if ((approved !== undefined && !TRUTHY.has(approved.toLowerCase())) || words.some((w) => !APPROVED_STATUSES.has(w))) return false;
-  return approved !== undefined || words.length ? true : null;
-}
-
 // The cap keeps it linear; a longer scope stays in the text, which is then over MAX_RULE_TEXT and left out.
 function extractInlineScope(raw) {
   let scope = null;
@@ -296,7 +292,7 @@ function parseJsonRules(parsed, target) {
     }
     if (!item || typeof item !== "object" || Array.isArray(item)) return { text: "" };
     const title = str(item.title);
-    return { id: str(item.id), title, text: str(item.rule) || str(item.text) || str(item.description) || title, approved: jsonApproval(item), source: item };
+    return { id: str(item.id), title, text: str(item.rule) || str(item.text) || str(item.description) || title, paths: item.paths, approved: jsonApproval(item), source: item };
   });
 
   const omitted = noneOmitted(), candidates = [];
@@ -306,27 +302,19 @@ function parseJsonRules(parsed, target) {
     const why = !e.text ? "unreadable"
       : e.approved === false || (marked && !e.approved) ? "approval"
       : suppressed.has(e.id) ? "suppressed"
-      : !matchesRepoScope(doc, target) || !matchesRepoScope(e.source, target) ? "scope" : null;
+      : !matchesRepoScope(doc, target) || !matchesRepoScope(e.source, target) ? "scope" : pathsProblem(e.paths);
     if (why) omitted[why] += 1;
     else candidates.push(e);
   }
   return finalizeRules(candidates, omitted);
 }
 
-function headingClassification(headingText) {
-  const clean = headingText.replace(/[*_`~]/g, "").replace(/\s+/g, " ").trim().toLowerCase()
-    .replace(/^(?:review )?rules /, "").replace(/(?: review)? rules$/, "");
-  if (DISALLOWED_STATUSES.has(clean) || EXCLUDED_HEADINGS.has(clean)) return "excluded";
-  return APPROVED_STATUSES.has(clean) ? "approved" : "neutral";
-}
-
-function parseBulletItem(rawBullet, sectionApproved, target) {
+// Every top-level bullet is an approved rule, so the file needs no status markers.
+function parseBulletItem(rawBullet, target) {
   const { text: unscoped, scope } = extractInlineScope(rawBullet);
   if (!matchesRepoScope({ scope }, target)) return { omit: "scope" };
-  const { text, approved } = extractInlineStatus(unscoped);
-  if (approved === false) return { omit: "approval" };
 
-  let rest = text;
+  let rest = unscoped.replace(/^\[[ xX]\]\s+/, "");
   let id = "";
   let title = "";
 
@@ -355,7 +343,7 @@ function parseBulletItem(rawBullet, sectionApproved, target) {
   }
 
   if (!rest && !title) return null;
-  return { id, title, text: rest || title, explicitlyApproved: sectionApproved || approved === true };
+  return { id, title, text: rest || title };
 }
 
 function parseMarkdownHeading(line) {
@@ -373,51 +361,47 @@ function parseMarkdownHeading(line) {
   return heading ? { level: m[1].length, heading } : null;
 }
 
-// A section's metadata lines ("Status:", "Scope:"...), prose and bullets, with fenced code left out.
+// A section's scope lines and its bullets; headings, prose and fenced code are never rules.
 function parseSectionBody(lines) {
-  const meta = {}, prose = [], bullets = [];
-  let inBullet = false, fenceChar = "", overlong = 0;
+  const meta = {}, bullets = [];
+  let inBullet = false, base = 0, afterBlank = false, fenceChar = "", overlong = 0;
   for (const line of lines) {
     if (line.length > MAX_LINE_LENGTH) { overlong += 1; continue; }
     const fence = /^\s*(`{3,}|~{3,})/.exec(line);
     if (fence) {
       if (!fenceChar) fenceChar = fence[1][0];
       else if (fence[1][0] === fenceChar) fenceChar = "";
+      afterBlank = true;
       continue;
     }
     if (fenceChar) continue;
     const trimmed = line.trim();
-    if (!trimmed) { inBullet = false; continue; }
+    if (!trimmed) { afterBlank = true; continue; }
 
-    const bullet = /^\s*(?:[-*+]|\d+\.)\s+(.+)$/.exec(line);
-    // Indented lines and sub-bullets join their bullet, so they share its status.
-    if (inBullet && /^(?: {2,}|\t)/.test(line)) {
+    const divider = /^([-*_])(?:\s*\1){2,}$/.test(trimmed);
+    const bullet = divider ? null : /^(?:[-*+]|\d+\.)\s+(.+)$/.exec(trimmed);
+    const indent = /^\s*/.exec(line)[0].replace(/\t/g, "    ").length;
+    const wrapped = !bullet && !divider && !afterBlank;
+    afterBlank = false;
+    // Indented lines, after a blank one too, and wrapped ones belong to the bullet above.
+    if (inBullet && (indent >= base + 2 || wrapped)) {
       bullets[bullets.length - 1] += ` ${bullet ? bullet[1].trim() : trimmed}`;
       continue;
     }
     inBullet = Boolean(bullet);
-    if (bullet) { bullets.push(bullet[1].trim()); continue; }
+    if (bullet) { base = indent; bullets.push(bullet[1].trim()); continue; }
 
-    // Also under the prose: a "Status: pending" there must not let the rule through.
-    const field = bullets.length ? null : /^\*{0,2}(id|status|state|approved|scope|repos?|rule|description)\*{0,2}\s*:\s*(.+)$/i.exec(trimmed);
+    const field = bullets.length ? null : /^\*{0,2}(scope|repos?)\*{0,2}\s*:\s*(.+)$/i.exec(trimmed);
     if (field) meta[field[1].toLowerCase()] = field[2].replace(/^\*{1,2}|\*{1,2}$/g, "").trim();
-    else prose.push(trimmed);
   }
-  return { meta, prose, bullets, overlong };
+  return { meta, bullets, overlong };
 }
 
 function parseMarkdownRules(raw, target) {
   let body = raw.replace(/^\uFEFF/, "");
-  const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(body);
-  if (fm) {
-    const meta = {};
-    for (const line of fm[1].split(/\r?\n/)) {
-      const m = /^(status|state|approved)\s*:\s*(.+)$/i.exec(line.trim());
-      if (m) meta[m[1].toLowerCase()] = m[2].replace(/^['"]|['"]$/g, "").trim();
-    }
-    if (metaApproval(meta) === false) return noRules(NOT_APPROVED);
-    body = body.slice(fm[0].length);
-  }
+  // Only "key:" lines make it front matter: a file can also open with a rule line.
+  const fm = /^---\r?\n(?=[\w-]+[ \t]*:)[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(body);
+  if (fm) body = body.slice(fm[0].length);
 
   const lines = body.split(/\r?\n/);
   const sections = [];
@@ -446,58 +430,26 @@ function parseMarkdownRules(raw, target) {
   sections.push(current);
 
   let excludedLevel = Infinity;
-  let approvedLevel = Infinity;
-  let excludedFor = "approval";
   const candidates = [], omitted = noneOmitted();
 
   for (const sec of sections) {
     if (sec.level <= excludedLevel) excludedLevel = Infinity;
-    if (sec.level <= approvedLevel) approvedLevel = Infinity;
-
-    const { meta, prose, bullets, overlong } = parseSectionBody(sec.lines);
-    const held = bullets.length || (sec.level >= 2 && (prose.length || Object.keys(meta).length) ? 1 : 0);
+    const { meta, bullets, overlong } = parseSectionBody(sec.lines);
     omitted.size += overlong;
-    if (sec.level > excludedLevel) { omitted[excludedFor] += held; continue; }
-    const { text: unscoped, scope } = extractInlineScope(sec.heading);
-    const { text: heading, approved: headingApproved } = extractInlineStatus(unscoped);
-    const cls = headingClassification(heading);
-    const metaApproved = metaApproval(meta);
-    const unapproved = cls === "excluded" || headingApproved === false || metaApproved === false;
-    if (unapproved || !matchesRepoScope({ scope }, target) || !matchesRepoScope({ repo: meta.repo, repos: meta.repos, scope: meta.scope }, target)) {
+    if (sec.level > excludedLevel) { omitted.scope += bullets.length; continue; }
+    const { scope } = extractInlineScope(sec.heading);
+    if (!matchesRepoScope({ scope }, target) || !matchesRepoScope({ repo: meta.repo, repos: meta.repos, scope: meta.scope }, target)) {
       excludedLevel = sec.level;
-      excludedFor = unapproved ? "approval" : "scope";
-      omitted[excludedFor] += held;
+      omitted.scope += bullets.length;
       continue;
     }
-    if (cls === "approved" || headingApproved) approvedLevel = Math.min(approvedLevel, sec.level);
-    const sectionApproved = sec.level >= approvedLevel || metaApproved === true;
-
-    if (bullets.length) {
-      for (const b of bullets) {
-        const parsed = parseBulletItem(b, sectionApproved, target);
-        if (parsed?.omit) omitted[parsed.omit] += 1;
-        else if (parsed) candidates.push(parsed);
-      }
-      continue;
+    for (const b of bullets) {
+      const parsed = parseBulletItem(b, target);
+      if (parsed?.omit) omitted[parsed.omit] += 1;
+      else if (parsed) candidates.push(parsed);
     }
-
-    // One rule per heading: its metadata and prose, unless the heading is only a container.
-    const hasMeta = Object.keys(meta).length > 0;
-    const container = GENERIC_HEADINGS.has(heading.replace(/[*_`~]/g, "").trim().toLowerCase());
-    if (sec.level < 2 || !(hasMeta || (prose.length && !container))) continue;
-    const { text: cleanProse, approved: proseApproved } = extractInlineStatus(prose.join(" "));
-    if (proseApproved === false) { omitted.approval += 1; continue; }
-    const prefixId = hasMeta && !meta.id ? /^([A-Za-z0-9][A-Za-z0-9._-]{0,40})\s*[:—-]\s+(.+)$/.exec(heading) : null;
-    const title = prefixId ? prefixId[2].trim() : heading;
-    const text = [meta.rule, meta.description, cleanProse].filter(Boolean).join(" ") || title;
-    if (text) candidates.push({ id: meta.id ?? prefixId?.[1] ?? "", title, text, explicitlyApproved: sectionApproved || proseApproved === true });
   }
-
-  // If the file uses explicit approval markers on any entry, fail closed and keep only explicitly approved entries.
-  const hasExplicit = candidates.some((c) => c.explicitlyApproved);
-  const kept = hasExplicit ? candidates.filter((c) => c.explicitlyApproved) : candidates;
-  omitted.approval += candidates.length - kept.length;
-  return finalizeRules(kept, omitted);
+  return finalizeRules(candidates, omitted);
 }
 
 const RULES_HEADER = [
@@ -515,7 +467,8 @@ function formatRuleLine(clean) {
   const prefix = showId ? `[${clean.id}] ` : "";
   const redundantTitle = !clean.title || clean.text.toLowerCase().startsWith(clean.title.toLowerCase().replace(/…$/, ""));
   const body = redundantTitle ? clean.text : `${clean.title}: ${clean.text}`;
-  return `\n- ${prefix}${body}`;
+  const where = clean.paths?.length ? ` (only for changed files matching ${clean.paths.join(", ")})` : "";
+  return `\n- ${prefix}${body}${where}`;
 }
 
 // A rule is kept whole or left out: a cut one could lose its exception.
@@ -527,7 +480,7 @@ function finalizeRules(candidates, omitted) {
     const rule = normalizeRule(item, rules.length);
     if (!rule) { omitted.unreadable += 1; continue; }
     const overlong = sanitizeRuleText(item.text, Infinity).length > MAX_RULE_TEXT || sanitizeRuleText(item.title, Infinity).length > MAX_RULE_TITLE;
-    const dedupeKey = `${rule.id.toLowerCase()}\0${rule.text.toLowerCase()}`;
+    const dedupeKey = `${rule.id.toLowerCase()}\0${rule.text.toLowerCase()}\0${rule.paths ?? ""}`;
     if (!overlong && seen.has(dedupeKey)) continue;
     const lineLen = formatRuleLine(rule).length;
     if (overlong || rules.length >= MAX_RULES_COUNT || used + lineLen > MAX_RULES_BLOCK) { omitted.size += 1; continue; }
@@ -576,7 +529,8 @@ export function cleanReviewRules(rules) {
     if (typeof item.text !== "string" || !item.text.trim()) throw new TypeError("Each review rule needs non-empty text");
     if (item.id !== undefined && typeof item.id !== "string") throw new TypeError("Review rule id must be a string");
     if (item.title !== undefined && typeof item.title !== "string") throw new TypeError("Review rule title must be a string");
-    const clean = normalizeRule({ id: item.id ?? "", title: item.title ?? "", text: item.text }, i);
+    if (pathsProblem(item.paths)) throw new TypeError("Review rule paths must be a short list of globs");
+    const clean = normalizeRule({ id: item.id ?? "", title: item.title ?? "", text: item.text, paths: item.paths }, i);
     if (!clean) throw new TypeError("Each review rule needs non-empty text");
     const lineLen = formatRuleLine(clean).length;
     if (used + lineLen > MAX_RULES_BLOCK) break;
@@ -594,7 +548,7 @@ export function formatReviewRulesBlock(rules) {
   for (let i = 0; i < rules.length && lines.length < MAX_RULES_COUNT; i++) {
     const item = rules[i];
     if (!item || typeof item !== "object") continue;
-    const clean = normalizeRule({ id: item.id ?? "", title: item.title ?? "", text: item.text ?? item.title ?? "" }, i);
+    const clean = normalizeRule({ id: item.id ?? "", title: item.title ?? "", text: item.text ?? item.title ?? "", paths: item.paths }, i);
     if (!clean) continue;
     const line = formatRuleLine(clean);
     if (used + line.length > MAX_RULES_BLOCK) break;

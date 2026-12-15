@@ -130,68 +130,34 @@ test("parseReviewRules parses JSON rules and keeps ONLY approved entries matchin
   assert.deepEqual(parseReviewRules(JSON.stringify({ approved: false, rules: [{ id: "a", rule: "x", status: "approved" }] })), []);
 });
 
-test("parseReviewRules parses Markdown sections, inline markers, checkboxes, and heading-per-rule files keeping ONLY approved rules", () => {
+test("parseReviewRules reads Markdown bullets with ids, titles, checkboxes and scopes, and prose is not a rule", () => {
   const sectioned = [
     "# Repository Review Rules",
     "",
     "## Approved",
     "- [no-bars] **No left accent bars**: Use tint or icon instead of border-left.",
     "- [x] Validate all external paths (repo: acme/app)",
-    "- [ ] Unchecked pending item",
-    "- [pending] Inline pending inside approved section",
-    "- Something (rejected)",
-    "- Another [draft]",
+    "- [ ] Unchecked item",
+    "- Naming: Use nouns for types.",
     "- [other-repo] Scoped elsewhere (repos: acme/other)",
     "",
     "## Pending",
-    "- Should never be included from pending section",
-    "",
-    "## Rejected",
-    "- Should never be included from rejected section",
-    "",
-    "## Drafts",
-    "- Should never be included from draft section",
+    "- A pending section is still a rule.",
   ].join("\n");
 
-  const parsed = parseReviewRules(sectioned, { repo: "acme/app", format: "markdown" });
-  assert.deepEqual(parsed.map((r) => r.title), ["No left accent bars", "Validate all external paths"]);
-  assert.equal(parsed[0].id, "no-bars");
+  const { rules: parsed, omitted } = readRules(sectioned, { repo: "acme/app", format: "markdown" });
+  assert.deepEqual(parsed.map((r) => r.title), ["No left accent bars", "Validate all external paths", "Unchecked item", "Naming", "A pending section is still a rule."]);
+  assert.deepEqual([parsed[0].id, parsed[0].text, parsed[3].text, omitted.scope], ["no-bars", "Use tint or icon instead of border-left.", "Use nouns for types.", 1]);
 
-  // Heading-per-rule format (e.g. shared review memory).
-  const headingRules = [
-    "# Shared Memory",
-    "",
-    "## R-01: Bound external reads",
-    "Status: approved",
-    "Scope: acme/app",
-    "Always enforce explicit byte limits on external files.",
-    "",
-    "## R-02: Missing status fails closed",
-    "This rule has no approval status and must be dropped because others declare status.",
-    "",
-    "## R-03: Pending check",
-    "Status: pending",
-    "Never include pending rules.",
-    "",
-    "## R-04: Global approved",
-    "Status: approved",
-    "Scope: *",
-    "Prefer pure helper functions.",
-  ].join("\n");
+  // A heading with prose under it is not a rule, whatever its status lines say.
+  const headingRules = ["# Shared Memory", "", "## R-01: Bound external reads", "Status: approved", "Always enforce explicit byte limits."].join("\n");
+  assert.deepEqual(parseReviewRules(headingRules, { repo: "acme/app", format: "markdown" }), []);
 
-  const parsedHeadings = parseReviewRules(headingRules, { repo: "acme/app", format: "markdown" });
-  assert.deepEqual(parsedHeadings.map((r) => [r.id, r.title]), [
-    ["R-01", "Bound external reads"],
-    ["R-04", "Global approved"],
-  ]);
-
-  // Plain approved-only bullet list with no status markers.
   const plain = "# Review Rules\n- Keep functions focused.\n- Add regression tests for bug fixes.\n";
   assert.equal(parseReviewRules(plain, { format: "markdown" }).length, 2);
 
-  // Frontmatter status: draft discards the file.
-  const draftDoc = "---\nstatus: draft\n---\n# Approved\n- Never load this.\n";
-  assert.deepEqual(parseReviewRules(draftDoc, { format: "markdown" }), []);
+  // Front matter is skipped and its status decides nothing.
+  assert.deepEqual(parseReviewRules("---\nstatus: draft\n---\n# Approved\n- Load this.\n", { format: "markdown" }).map((r) => r.text), ["Load this."]);
 });
 
 test("size caps, count caps, and untrusted-data delimiter sanitization hold", () => {
@@ -263,7 +229,7 @@ test("loadReviewRules supports local files, refuses symlinks, enforces 24h cache
   const userHome = path.join(dir, "user");
   fs.mkdirSync(userHome, { recursive: true });
   const localPath = path.join(userHome, "rules.md");
-  fs.writeFileSync(localPath, "## Approved\n- [no-bars] Avoid left accent bars.\n## Pending\n- Skip me.\n");
+  fs.writeFileSync(localPath, "## Rules\n- [no-bars] Avoid left accent bars.\nProse is not a rule.\n");
   let now = Date.parse("2026-05-01T10:00:00Z");
 
   const firstLocal = await loadReviewRules({ source: "~/rules.md", home, userHome, clock: () => now });
@@ -518,7 +484,7 @@ test("loadConfiguredReviewRules skips runtime calls when unset and forwards when
   assert.deepEqual(row(failed), { id: "review-rules", label: "Review rules", status: "warn", detail: failed.error });
 });
 
-test("review-rules parser resists heading ReDoS, adjacent tags, negated headings, metadata collisions, BOM, sub-bullets, and GitHub directories", async (t) => {
+test("review-rules parser resists heading ReDoS, keeps sub-bullets with their rule, skips front matter, and refuses GitHub directories", async (t) => {
   // 1. Heading ReDoS resistance: 25 KB of spaces between tokens completes linearly in milliseconds.
   const t0 = Date.now();
   const redosInput = `# a${" ".repeat(25000)}b\n- Validate inputs.\n`;
@@ -531,51 +497,30 @@ test("review-rules parser resists heading ReDoS, adjacent tags, negated headings
   parseReviewRules(JSON.stringify([`( repo:${" ".repeat(60000)}`]));
   assert.ok(Date.now() - t1 < 1000, "a long run of tags stays linear");
 
-  // 2. Adjacent bracketed status tokens ([R-1] [pending], [approved] [draft]) are never bypassed.
-  const adjacent = [
-    "- [R-1] [pending] Must be ignored.",
-    "- [approved] [draft] Must also be ignored.",
-    "- [R-2] [approved] Keep this rule.",
-  ].join("\n");
-  assert.deepEqual(parseReviewRules(adjacent, { format: "md" }).map((r) => r.id), ["R-2"]);
+  // 2. A heading that names a status still holds rules.
+  assert.deepEqual(parseReviewRules("## Not yet approved\n- Apply this too.\n", { format: "md" }).map((r) => r.text), ["Apply this too."]);
 
-  // 3. Negated headings are excluded; ordinary rule titles containing words like "deprecated" or "TODO" stay included.
-  const headings = [
-    "## Not yet approved",
-    "- Never apply this draft.",
-    "## Avoid deprecated APIs",
-    "Use modern replacements for legacy endpoints.",
-    "## Never leave TODO comments",
-    "Resolve or link every TODO before merging.",
-  ].join("\n");
-  const parsedHeadings = parseReviewRules(headings, { format: "md" });
-  assert.equal(parsedHeadings.some((r) => /Never apply/.test(r.text)), false);
-  assert.equal(parsedHeadings.some((r) => /modern replacements/.test(r.text)), true);
-  assert.equal(parsedHeadings.some((r) => /Resolve or link/.test(r.text)), true);
-
-  // 4. "- Status: ..." inside a bullet list does not drop the section; repo-scoped heading filters bullets; indented sub-bullets inherit parent status.
+  // 3. "- Status: ..." is a rule; a repo-scoped heading filters its bullets; an indented sub-bullet joins its parent.
   const mixed = [
     "## API Rules [repo: acme/app]",
     "- Validate all inputs.",
     "- Status: return 404 when unauthorized.",
-    "- [draft] Pending parent rule.",
-    "  - Child detail that must not escape as approved.",
+    "- [draft] Parent rule.",
+    "  - Child detail of the parent.",
     "## Frontend Rules [repo: acme/web]",
     "- Keep bundle under 100 KB.",
   ].join("\n");
   const apiRules = parseReviewRules(mixed, { repo: "acme/app", format: "md" });
-  assert.equal(apiRules.length, 2);
-  assert.equal(apiRules.some((r) => /Child detail/.test(r.text)), false);
-  assert.equal(apiRules.some((r) => /100 KB/.test(r.text)), false);
+  assert.deepEqual(apiRules.map((r) => r.text), ["Validate all inputs.", "return 404 when unauthorized.", "Parent rule. Child detail of the parent."]);
 
-  // 5. UTF-8 BOM front matter and top-level falsy approved fail closed; extensionless Markdown starting with "[" falls back from JSON cleanly.
-  assert.deepEqual(parseReviewRules("\uFEFF---\napproved: no\n---\n- Do not apply.\n", { format: "md" }), []);
-  assert.deepEqual(parseReviewRules("---\nstatus: approved\nstate: draft\n---\n- Do not apply.\n", { format: "md" }), []);
-  assert.deepEqual(parseReviewRules("---\napproved: \"\"\n---\n- Do not apply.\n", { format: "md" }), []);
+  // 4. Front matter, after a UTF-8 BOM too, is skipped; a falsy JSON approval still fails closed; extensionless Markdown starting with "[" falls back from JSON cleanly.
+  for (const fm of ["\uFEFF---\napproved: no\n---\n", "---\nstatus: approved\nstate: draft\n---\n", "---\napproved: \"\"\n---\n"]) {
+    assert.deepEqual(parseReviewRules(`${fm}- Apply.\n`, { format: "md" }).map((r) => r.text), ["Apply."], fm);
+  }
   assert.deepEqual(parseReviewRules(JSON.stringify({ approved: "false", rules: [{ text: "Nope" }] }), { format: "json" }), []);
   assert.equal(parseReviewRules("[See guide](https://example.com)\n- [x] Keep extensionless checkbox rule.\n").length, 1);
 
-  // 6. GitHub directory listing JSON array is rejected instead of turning filenames into rules, and future fetchedAt is not treated as fresh.
+  // 5. GitHub directory listing JSON array is rejected instead of turning filenames into rules, and future fetchedAt is not treated as fresh.
   const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-rules-dir-"));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const dirRes = await loadReviewRules({
@@ -590,42 +535,36 @@ test("review-rules parser resists heading ReDoS, adjacent tags, negated headings
 
 const texts = (lines, repo = "acme/app") => parseReviewRules(lines.join("\n"), { repo, format: "markdown" }).map((r) => r.text);
 
-test("a section's status and scope lines apply to its bullets and subsections", () => {
+test("a section's scope lines apply to its bullets and subsections, and its status lines do not", () => {
   const section = (...meta) => ["## R-3: Logging", ...meta, "- Never log request bodies.", "### Detail", "- Nor headers."];
   const all = ["Never log request bodies.", "Nor headers."];
   assert.deepEqual(texts(section()), all);
   assert.deepEqual(texts(section("Status: pending", "Scope: acme/other")), []);
-  assert.deepEqual(texts(section("Status: pending")), []);
+  assert.deepEqual(texts(section("Status: pending")), all);
   assert.deepEqual(texts(section("Scope: acme/other")), []);
-  assert.deepEqual(texts(section("Approved: no")), []);
+  assert.deepEqual(texts(section("Approved: no")), all);
   assert.deepEqual(texts(section("Scope: acme/app")), all);
-  assert.deepEqual(texts(["# Rules", "Status: draft", "## Naming", "- Use nouns."]), []);
-  assert.deepEqual(texts(["## A", "Status: approved", "- Keep me.", "## B", "- No status beside one that has it."]), ["Keep me."]);
+  assert.deepEqual(texts(["## A", "Status: approved", "- Keep me.", "## B", "- And me."]), ["Keep me.", "And me."]);
 });
 
-test("a first bullet that reads like metadata stays a rule, and a status under the rule's text still counts", () => {
+test("a bullet that reads like metadata stays a rule, and prose under a heading is not one", () => {
   assert.deepEqual(texts(["## API", "- Status: return 404 when unauthorized.", "- Validate inputs."]), ["return 404 when unauthorized.", "Validate inputs."]);
-  assert.deepEqual(texts(["## Logging", "Never log request bodies.", "Status: pending", "## Naming", "Use nouns for types."]), ["Use nouns for types."]);
+  assert.deepEqual(texts(["## Logging", "Never log request bodies.", "Status: approved", "## Naming", "Use nouns for types."]), []);
 });
 
-test("only a whole heading that names a status excludes its section", () => {
-  for (const heading of ["Never review your own PR", "No approval bypass for hotfixes", "Needs review from security", "Replace legacy APIs (deprecated) with v2"]) {
-    assert.deepEqual(texts([`## ${heading}`, "- Keep me."]), ["Keep me."], heading);
+test("no heading keeps its bullets out", () => {
+  for (const heading of ["Never review your own PR", "Pending", "Retired rules", "Not yet approved", "Awaiting approval", "Approved? No", "Logging (pending)", "[draft] Logging"]) {
+    assert.deepEqual(texts([`## ${heading}`, "- Keep me.", "### Child", "- Keep me too."]), ["Keep me.", "Keep me too."], heading);
   }
-  for (const heading of ["Pending", "Retired rules", "Not yet approved", "Not approved rules", "Rules not yet approved", "Awaiting approval", "Needs review", "Approved? No", "Logging (pending)", "[draft] Logging"]) {
-    assert.deepEqual(texts([`## ${heading}`, "- Skip me.", "### Child", "- Skip me too."]), [], heading);
-  }
-  assert.deepEqual(texts(["## Approved review rules", "- Keep me.", "## Other", "- Unmarked."]), ["Keep me."]);
 });
 
-test("a status word inside a rule's text is not a marker", () => {
+test("a status word on a bullet does not keep it out", () => {
   const rules = ["Prefer soft-delete (archived) instead of removing rows.", "`moment` (deprecated) must not come back.", "Never call setState(pending)"];
   assert.deepEqual(texts(["## Data", ...rules.map((r) => `- ${r}`)]), rules);
   assert.deepEqual(texts(["## API", "- HTTP status: pending requests get 202"]), ["pending requests get 202"]);
-  for (const marked of ["[pending] No.", "(draft) No.", "[R-1] [retired] No.", "`R-1`: [pending] No.", "No. (status: pending)", "No. [approved: false]", "No. [pending] (repo: acme/app)", "status: pending No.", "[approved] No. (rejected)", "[x] No. (draft)"]) {
-    assert.deepEqual(texts(["## Data", `- ${marked}`]), [], marked);
+  for (const marked of ["[pending] Yes.", "(draft) Yes.", "No. (status: pending)", "status: pending Yes.", "[x] Yes. (draft)"]) {
+    assert.equal(texts(["## Data", `- ${marked}`]).length, 1, marked);
   }
-  assert.deepEqual(texts(["- [R-2] [approved] Yes.", "- Yes too. (status: approved)", "- Unmarked."]), ["Yes.", "Yes too."]);
 });
 
 test("stack learnings stay out, since a repository's stack is unknown", () => {
@@ -729,9 +668,9 @@ test("what is left out is counted, and no rule is cut", () => {
   assert.equal(formatReviewRulesBlock(kept).split("\n- ").length - 1, kept.length);
 
   const md = readRules(["## Pending", "- A", "- B", "### Child", "- C", "## Scoped", "Scope: acme/other", "- D", "## Open", "- E", "- [draft] F", `- ${"g".repeat(5000)}`].join("\n"), { repo: "acme/app" });
-  assert.deepEqual([md.rules.map((r) => r.text), md.omitted.approval, md.omitted.scope, md.omitted.size], [["E"], 4, 1, 1]);
+  assert.deepEqual([md.rules.map((r) => r.text), md.omitted.approval, md.omitted.scope, md.omitted.size], [["A", "B", "C", "E", "F"], 0, 1, 1]);
 
-  for (const [raw, format, why] of [["{", "json", /not valid JSON/], ['{"items":[]}', "json", /no "rules"/], ['{"status":"draft","rules":["A"]}', "json", /not approved/], ["---\nstatus: draft\n---\n- A", "md", /not approved/], [" ", "md", /empty/]]) {
+  for (const [raw, format, why] of [["{", "json", /not valid JSON/], ['{"items":[]}', "json", /no "rules"/], ['{"status":"draft","rules":["A"]}', "json", /not approved/], [" ", "md", /empty/]]) {
     assert.match(readRules(raw, { format }).error, why);
   }
 });
@@ -757,4 +696,80 @@ test("an offline fetch uses the old copy and says so; a file that is gone does n
     assert.ok(none.error);
   }
   assert.deepEqual((await load(Error("offline"), later)).rules, [], "nor does it come back on a later offline fetch");
+});
+
+test("every top-level bullet in rules.md is an approved rule; headings, prose and code are not", () => {
+  const raw = [
+    "---",
+    "title: My rules",
+    "---",
+    "# Review rules",
+    "Intro prose that only explains the file.",
+    "",
+    "## Pending ideas",
+    "- Pass argv arrays, never shell strings.",
+    "  - Covers execFile and spawn too.",
+    "  Continued detail of the same rule.",
+    "",
+    "    - Nested after a blank line still belongs to it.",
+    "* Keep functions focused.",
+    "1. Add a regression test for each bug fix.",
+    "   1. Run it red first.",
+    "2. [ ] Name the PR after the user-facing change.",
+    "",
+    "Prose between lists is not a rule.",
+    "",
+    "```md",
+    "- A bullet inside a fence is not a rule.",
+    "```",
+    "~~~",
+    "## Not a heading inside a fence",
+    "- Nor this.",
+    "~~~",
+    "---",
+    "### Status: draft",
+    "Status: pending",
+    "- [draft] Marked bullets count as well.",
+  ].join("\n");
+  assert.deepEqual(texts(raw.split("\n")), [
+    "Pass argv arrays, never shell strings. Covers execFile and spawn too. Continued detail of the same rule. Nested after a blank line still belongs to it.",
+    "Keep functions focused.",
+    "Add a regression test for each bug fix. Run it red first.",
+    "Name the PR after the user-facing change.",
+    "Marked bullets count as well.",
+  ]);
+  const { omitted } = readRules(raw, { repo: "acme/app", format: "markdown" });
+  assert.equal(omitted.approval, 0);
+});
+
+test("a Centinela learnings file keeps active learnings and each one's paths", () => {
+  const raw = JSON.stringify({ version: 1, learnings: [
+    { id: "no-hollow", scope: "global", stacks: [], paths: ["**/*.test.*", "**/*_test.go"], rule: "Assert on structured values, not short substrings.", status: "active" },
+    { id: "no-refs", scope: "global", stacks: [], paths: [], rule: "No ticket numbers in comments.", status: "active" },
+    { id: "cand", scope: "global", stacks: [], paths: [], rule: "Candidate only.", status: "candidate" },
+  ], suppressions: [] });
+  const rules = parseReviewRules(raw, { repo: "acme/app" });
+  assert.deepEqual(rules.map((r) => [r.id, r.paths]), [["no-hollow", ["**/*.test.*", "**/*_test.go"]], ["no-refs", undefined]]);
+  assert.deepEqual(cleanReviewRules(rules), rules, "paths survive the task's validation");
+  const block = formatReviewRulesBlock(rules);
+  assert.match(block, /\n- \[no-hollow\] Assert on structured values, not short substrings\. \(only for changed files matching \*\*\/\*\.test\.\*, \*\*\/\*_test\.go\)/);
+  assert.match(block, /\n- \[no-refs\] No ticket numbers in comments\.\n/);
+  assert.throws(() => cleanReviewRules([{ text: "x", paths: "src/**" }]), /paths/);
+});
+
+test("an indented list, a wrapped line and a leading rule line lose no bullet and cut none", () => {
+  assert.deepEqual(texts(["Intro.", "", "  - A.", "    - Part of A.", "  - B.", "", "  Prose."]), ["A. Part of A.", "B."]);
+  assert.deepEqual(texts(["- Never use eval,", "except in tests.", "", "Prose.", "- B."]), ["Never use eval, except in tests.", "B."]);
+  assert.deepEqual(texts(["---", "- A.", "---", "- B.", "* * *", "- C."]), ["A.", "B.", "C."]);
+});
+
+test("a learning whose paths can't be kept whole is left out, not widened or narrowed", () => {
+  const one = (paths) => readRules(JSON.stringify({ learnings: [{ id: "a", scope: "global", rule: "Check it.", status: "active", paths }] }));
+  assert.deepEqual(one(["app/(shop)/**"]).rules[0].paths, ["app/(shop)/**"]);
+  assert.equal(one(null).rules.length, 1);
+  for (const paths of ["src/**", [3], [""]]) assert.deepEqual([one(paths).rules.length, one(paths).omitted.scope], [0, 1], JSON.stringify(paths));
+  for (const paths of [Array.from({ length: 11 }, (_, i) => `src/${i}/**`), [`${"a".repeat(130)}/**`]]) {
+    assert.deepEqual([one(paths).rules.length, one(paths).omitted.size], [0, 1]);
+    assert.throws(() => cleanReviewRules([{ text: "x", paths }]), /paths/);
+  }
 });
