@@ -773,3 +773,120 @@ test("a learning whose paths can't be kept whole is left out, not widened or nar
     assert.throws(() => cleanReviewRules([{ text: "x", paths }]), /paths/);
   }
 });
+
+const sentLines = (raw, options) => formatReviewRulesBlock(parseReviewRules(raw, { repo: "acme/app", format: "md", ...options })).split("\n").filter((l) => l.startsWith("- ")).map((l) => l.slice(2));
+const FENCE = "```";
+
+test("a title is left out only when the text repeats all of it, so no rule is turned around", () => {
+  assert.deepEqual(sentLines("- **No** non-null assertions"), ["No non-null assertions"]);
+  assert.deepEqual(sentLines("- **Never**: nevertheless is banned"), ["Never: nevertheless is banned"]);
+  assert.deepEqual(sentLines("- **No**-op handlers need a comment"), ["No-op handlers need a comment"]);
+  const json = (title, rule) => sentLines(JSON.stringify([{ id: "x", title, rule }]), { format: "json" });
+  assert.deepEqual(json("No", "non-null assertions"), ["[x] No: non-null assertions"]);
+  assert.deepEqual(json("No", "no-op handlers"), ["[x] No: no-op handlers"]);
+  assert.deepEqual(json("Avoid eval", "Avoid eval, always."), ["[x] Avoid eval, always."]);
+  const long = `Keep ${"word ".repeat(30)}short.`;
+  assert.deepEqual(sentLines(`- ${long}`), [long], "a cut title made from the text is not sent twice");
+});
+
+test("items numbered 1) are rules like 1., and a number that wraps in prose is not", () => {
+  assert.deepEqual(texts(["1) A.", "   - Part of A.", "2) B.", "10. C."]), ["A. Part of A.", "B.", "C."]);
+  assert.deepEqual(texts(["This file dates from", "2021) and later.", "", "- A."]), ["A."]);
+});
+
+test("a fence closes as CommonMark says, and no rule after it is lost", () => {
+  assert.deepEqual(texts(["~~~", FENCE, "- code", "~~~", "- A."]), ["A."], "another character does not close it");
+  assert.deepEqual(texts([`${FENCE}${FENCE}`, FENCE, "- code", `${FENCE}${FENCE}`, "- A."]), ["A."], "a shorter one does not close it");
+  assert.deepEqual(texts([FENCE, `${FENCE}js`, "- code", `${FENCE}\`\``, "- A."]), ["A."], "one with an info string does not close it, a longer one does");
+  assert.deepEqual(texts(["Prose.", "", `${FENCE}eval${FENCE} is banned`, "", "- A."]), ["A."], "inline code is not a fence");
+  assert.deepEqual(texts([`- ${FENCE}eval${FENCE} is banned`, "- B."]), ["'''eval''' is banned", "B."]);
+  assert.deepEqual(texts(["- A:", `  ${FENCE}js`, "  x()", "- B.", "# H", "- C."]), ["A: '''js ⏎ x()", "B.", "C."], "it ends with its list item");
+  const open = readRules(["- A.", "", FENCE, "- B.", "- C."].join("\n"), { format: "md" });
+  assert.deepEqual([open.rules.length, open.omitted.unreadable], [1, 2], "what an unclosed fence hides is counted");
+});
+
+test("bullets in an HTML comment are not rules, and code that shows one hides nothing", () => {
+  assert.deepEqual(texts(["<!--", "- Hidden.", "-->", "- A.", "<!-- - Hidden. -->", "- B. <!-- why -->"]), ["A.", "B."]);
+  assert.deepEqual(texts(["- A.", "  <!--", "  - Hidden.", "  -->", "  Rest of A.", "- B."]), ["A. Rest of A.", "B."]);
+  assert.deepEqual(texts(["- No `<!--` in templates.", "- No <!-- here.", "- C.", "Text -->"]), ["No `<!--` in templates.", "No <!-- here.", "C. Text -->"]);
+  assert.deepEqual(texts([FENCE, "<!--", FENCE, "- A."]), ["A."]);
+  const open = readRules("- A.\n\n<!-- Old\n- B.", { format: "md" });
+  assert.deepEqual([open.rules.length, open.omitted.unreadable], [1, 1]);
+});
+
+test("a rule keeps its fenced example, or is left out whole", () => {
+  const shown = ["Never write this: '''js ⏎ # (repo: acme/other) ⏎ - eval(x) ⏎ '''", "B."];
+  const code = [`${FENCE}js`, "# (repo: acme/other)", "", "- eval(x)", FENCE];
+  assert.deepEqual(sentLines(["- Never write this:", ...code.map((l) => `  ${l}`), "- B."].join("\n")), shown);
+  assert.deepEqual(sentLines(["- Never write this:", ...code, "- B."].join("\n")), shown, "also when it is not indented");
+  assert.deepEqual(sentLines(["- Never write this:", "", ...code, "", "- B."].join("\n")), shown, "also after a blank line");
+  assert.deepEqual(sentLines([`- ${FENCE}js`, "  eval(x)", `  ${FENCE}`, "  is banned.", "- B."].join("\n")), ["'''js ⏎ eval(x) ⏎ ''' is banned.", "B."]);
+  const long = readRules(["- Never write this:", `  ${FENCE}`, `  ${"x".repeat(MAX_RULE_TEXT)}`, `  ${FENCE}`, "- B."].join("\n"), { format: "md" });
+  assert.deepEqual([long.rules.map((r) => r.text), long.omitted.size], [["B."], 1]);
+  const broken = readRules(["- Never write this:", `  ${FENCE}`, "eval(x)", `  ${FENCE}`].join("\n"), { format: "md" });
+  assert.deepEqual([broken.rules.length, broken.omitted.unreadable], [0, 1], "code that leaves its list item cuts the rule");
+});
+
+test("front matter limits the whole file, and what only looks like it is Markdown", () => {
+  const read = (...lines) => { const r = readRules([...lines, "# H", "- A.", "## Sub", "- B."].join("\n"), { repo: "acme/app", format: "md" }); return [r.rules.map((x) => x.text), r.omitted.scope]; };
+  const all = [["A.", "B."], 0], none = [[], 2];
+  for (const meta of ["repo: acme/app", "Scope: global", "repos: [acme/other, 'acme/app'] # two", "repos:\n  - acme/other\n  - \"acme/app\"", "repos:\n- acme/app", "repos: []", "title: Rules\ntags:\n- x\nstatus: draft"]) {
+    assert.deepEqual(read("---", meta, "---"), all, meta);
+  }
+  for (const meta of ["repo: acme/other", "scope: stack", "scope: repo", "repos: [acme/other]", "repos:\n- acme/other", "repository: acme/other", "stacks: [swift]", "scope:\n  team: web"]) {
+    assert.deepEqual(read("---", meta, "---"), none, meta);
+  }
+  assert.deepEqual(read("---", "repo: acme/other", "..."), none);
+  assert.deepEqual(texts(["---", "note: hi", "- A.", "", "# H", "- B.", "", "---", "- C."]), ["A.", "B.", "C."]);
+  assert.deepEqual(texts(["---", "Rules:", "- A.", "---", "- B."]), ["A.", "B."]);
+  assert.deepEqual(texts(["---", "note: hi", "", "- A."]), ["A."], "no closing line");
+});
+
+test("the limits are the stated ones: 400 characters for a bold rule, 6 KB in bytes, globs unchanged", () => {
+  const bold = "b".repeat(150);
+  assert.deepEqual(sentLines(`- **${bold}**`), [bold]);
+  assert.deepEqual(sentLines(`- **${bold}**: Why.`), [`${bold}: Why.`]);
+  assert.equal(readRules(`- **${"b".repeat(401)}**`, { format: "md" }).omitted.size, 1);
+
+  const { rules, omitted } = readRules(JSON.stringify(Array.from({ length: 40 }, (_, i) => `${i} ${"é".repeat(150)}`)));
+  assert.ok(Buffer.byteLength(formatReviewRulesBlock(rules)) <= MAX_RULES_BLOCK);
+  assert.equal(rules.length + omitted.size, 40);
+  assert.deepEqual(cleanReviewRules(rules), rules);
+
+  const glob = "{src,{app,lib}}/**/*.{ts,tsx}", [rule] = parseReviewRules(JSON.stringify([{ rule: "Check it.", paths: [glob, "{{a,b},c}/*"] }]));
+  assert.deepEqual(rule.paths, [glob, "{{a,b},c}/*"]);
+  assert.ok(formatReviewRulesBlock([rule]).includes(`matching ${glob}, {{a,b},c}/*)`));
+  assert.equal(readRules(JSON.stringify([{ rule: "Check it.", paths: ["a\n>>>b"] }])).omitted.scope, 1, "a glob that can't be kept as written leaves its rule out");
+});
+
+test("a file that gives no rules says so, in the review and in Settings", async () => {
+  assert.equal(reviewRulesNote(readRules("# Rules\nOnly prose.\n", { format: "md" })), "no rules found in the file");
+  assert.equal(reviewRulesNote(readRules('{"rules":[]}')), "no rules found in the file");
+  assert.equal(reviewRulesNote(readRules("- A. (repo: acme/other)", { repo: "acme/app" })), "no rule applies here · left out 1 for another or an unknown scope");
+  const load = (result) => { fake.exec = () => ({ code: 0, stdout: JSON.stringify({ result }) }); return loadConfiguredReviewRules({ source: "~/rules.md" }); };
+  const row = (rules) => { const { status, detail } = summarizeDiagnostics({ rules }).find((r) => r.id === "review-rules"); return [status, detail]; };
+  const empty = await load(readRules("Only prose."));
+  assert.equal(empty.note, "no rules found in the file");
+  assert.deepEqual(row(empty), ["warn", "no rules found in the file"]);
+  // Settings looks at no repository, so rules for named ones are not a problem there.
+  assert.deepEqual(row(await load(readRules("- A. (repo: acme/other)"))), ["ok", "no rule applies here · left out 1 for another or an unknown scope"]);
+  assert.deepEqual(row(await load(readRules("- A."))), ["ok", "readable"]);
+});
+
+test("a login in origin's address does not hide the repository from its rules", async (t) => {
+  const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-rules-login-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const root = path.join(base, "app"), source = path.join(base, "rules.md");
+  fs.mkdirSync(root);
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  execFileSync("git", ["remote", "add", "origin", "https://user:example@github.com/acme/app.git"], { cwd: root });
+  fs.writeFileSync(source, "- Check it. (repo: acme/app)\n");
+  const runtime = createRuntime({ home: path.join(base, "home") });
+  assert.equal((await runtime.command({ action: "load-review-rules", source, root })).result.rules.length, 1);
+});
+
+test("hostile Markdown is read in linear time", () => {
+  const start = Date.now(), n = 60000;
+  for (const raw of ["`".repeat(n), "` `` ".repeat(n / 5), "<!--".repeat(n / 4), `- ${"<!--".repeat(n / 4)}`, `- ${"* ".repeat(n / 2)}x`, `---\nscope: a${" ".repeat(n)}b\n---\n- A.`, "- \n".repeat(n / 3), `- **${"a ".repeat(n / 2)}`, `${"1) ".repeat(n / 3)}`]) readRules(raw, { format: "md" });
+  assert.ok(Date.now() - start < 2000, `${Date.now() - start} ms`);
+});

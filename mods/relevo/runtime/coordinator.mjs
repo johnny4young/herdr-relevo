@@ -297,10 +297,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (action === 'machine-health') return { result: await readHealth(true) };
     if (action === 'load-review-rules') {
       let repo = typeof payload.repo === 'string' && payload.repo.trim() ? payload.repo.trim() : null;
-      if (!repo && typeof payload.root === 'string' && path.isAbsolute(payload.root)) {
-        const remote = await run(['git', '-C', payload.root, ...QUIET, 'remote', 'get-url', 'origin'], { timeout: 5000, limit: 1024 }).catch(() => null);
-        if (remote?.code === 0) repo = githubRepo(remote.stdout.trim());
-      }
+      if (!repo && typeof payload.root === 'string' && path.isAbsolute(payload.root)) repo = await originSlug(payload.root);
       const source = payload.source !== undefined ? payload.source : (config.REVIEW_RULES_SOURCE ?? null);
       return { result: await loadReviewRulesImpl({ source, repo, root: typeof payload.root === 'string' && path.isAbsolute(payload.root) ? payload.root : null, home, clock }) };
     }

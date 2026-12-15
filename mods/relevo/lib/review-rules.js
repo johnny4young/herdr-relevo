@@ -25,7 +25,6 @@ const DISALLOWED_STATUSES = new Set([
   "unapproved", "archived", "deprecated", "disabled", "declined", "inactive",
   "superseded", "wip", "todo", "ignored", "retired",
 ]);
-const MAX_LINE_LENGTH = 4096;
 
 function byteLength(str) {
   let bytes = 0;
@@ -132,9 +131,7 @@ export function validateReviewRulesSource(source) {
   }
 }
 
-export function sanitizeRuleText(value, max = MAX_RULE_TEXT) {
-  if (typeof value !== "string") return "";
-  const cleaned = value
+const neutralize = (value) => (typeof value !== "string" ? "" : value
     .replace(STRIP_UNSAFE, "")
     .replace(/[\r\n\t]+/g, " ")
     .replace(/\s{2,}/g, " ")
@@ -143,9 +140,10 @@ export function sanitizeRuleText(value, max = MAX_RULE_TEXT) {
     .replace(/~{3,}/g, "---")
     .replace(/<<<+/g, "«««")
     .replace(/>>>+/g, "»»»")
-    .replace(/REPOSITORY_RULES_DATA/gi, "repository-rules-data")
-    .replace(/\{(?=\{)/g, "{ ")
-    .replace(/\}(?=\})/g, "} ");
+    .replace(/REPOSITORY_RULES_DATA/gi, "repository-rules-data"));
+
+export function sanitizeRuleText(value, max = MAX_RULE_TEXT) {
+  const cleaned = neutralize(value).replace(/\{(?=\{)/g, "{ ").replace(/\}(?=\})/g, "} ");
   if (!cleaned) return "";
   return cleaned.length > max ? `${cleaned.slice(0, Math.max(0, max - 1)).trimEnd()}…` : cleaned;
 }
@@ -163,13 +161,14 @@ function deriveTitle(text) {
   return sanitizeRuleText(firstClause, Math.min(80, MAX_RULE_TITLE));
 }
 
-// Centinela's globs for the files a learning is about; none means every file.
-const rulePaths = (value) => [...new Set((Array.isArray(value) ? value : []).map((p) => sanitizeRuleText(p, Infinity)))];
+// Centinela's globs for the files a learning is about; none means every file. Braces are theirs, so they get no spaces.
+const rulePath = (value) => neutralize(value).trim();
+const rulePaths = (value) => [...new Set((Array.isArray(value) ? value : []).map(rulePath))];
 
 // Why a rule's paths can't be kept whole, or null: a cut list would change which files the rule is for.
 function pathsProblem(value) {
   if (value == null) return null;
-  if (!Array.isArray(value) || value.some((p) => !sanitizeRuleText(p))) return "scope";
+  if (!Array.isArray(value) || value.some((p) => !rulePath(p) || rulePath(p) !== p.trim())) return "scope";
   const paths = rulePaths(value);
   return paths.length > MAX_RULE_PATHS || paths.some((p) => p.length > MAX_RULE_PATH) ? "size" : null;
 }
@@ -310,11 +309,13 @@ function parseJsonRules(parsed, target) {
 }
 
 // Every top-level bullet is an approved rule, so the file needs no status markers.
-function parseBulletItem(rawBullet, target) {
-  const { text: unscoped, scope } = extractInlineScope(rawBullet);
-  if (!matchesRepoScope({ scope }, target)) return { omit: "scope" };
+function parseBulletItem({ parts, cut }, target) {
+  if (cut) return { omit: "unreadable" };
+  // A scope is read from the rule's words, never from its example code.
+  const texts = parts.map(({ code, lines }) => (code ? { text: lines.join(CODE_BREAK) } : extractInlineScope(lines.join(" "))));
+  if (!texts.every(({ scope }) => matchesRepoScope({ scope }, target))) return { omit: "scope" };
 
-  let rest = unscoped.replace(/^\[[ xX]\]\s+/, "");
+  let rest = texts.map(({ text }) => text).filter(Boolean).join(" ").replace(/^\[[ xX]\]\s+/, "");
   let id = "";
   let title = "";
 
@@ -330,24 +331,28 @@ function parseBulletItem(rawBullet, target) {
     }
   }
 
-  const boldTitle = /^\*\*([^*]+)\*\*\s*(?:[:—-]\s*)?(.*)$/.exec(rest);
-  if (boldTitle) {
-    title = boldTitle[1].trim();
-    rest = boldTitle[2].trim() || title;
+  // Bold is a title only when something sets it apart: "**No** non-null assertions" is one sentence.
+  const bold = /^\*\*([^*]+)\*\*(\s*(?:[:—]|-(?=\s))\s*)?(.*)$/.exec(rest);
+  if (bold?.[3].trim() && (bold[2] || /[.:!?]\s*$/.test(bold[1]))) {
+    title = bold[1].trim();
+    rest = bold[3].trim();
   } else {
+    if (bold) rest = `${bold[1]}${bold[2] ?? ""}${bold[3]}`.trim();
     const colonTitle = /^([^:]{2,70}):\s+(.+)$/.exec(rest);
     if (colonTitle && !/https?$/i.test(colonTitle[1])) {
       title = colonTitle[1].trim();
       rest = colonTitle[2].trim();
     }
   }
+  if (title.length > MAX_RULE_TITLE) {
+    rest = titled(title, rest);
+    title = "";
+  }
 
-  if (!rest && !title) return null;
-  return { id, title, text: rest || title };
+  return rest ? { id, title, text: rest } : null;
 }
 
 function parseMarkdownHeading(line) {
-  if (line.length > MAX_LINE_LENGTH) return null;
   const m = /^(#{1,6})[ \t]+(.*)$/.exec(line);
   if (!m) return null;
   let heading = m[2].trimEnd();
@@ -361,90 +366,169 @@ function parseMarkdownHeading(line) {
   return heading ? { level: m[1].length, heading } : null;
 }
 
-// A section's scope lines and its bullets; headings, prose and fenced code are never rules.
-function parseSectionBody(lines) {
-  const meta = {}, bullets = [];
-  let inBullet = false, base = 0, afterBlank = false, fenceChar = "", overlong = 0;
-  for (const line of lines) {
-    if (line.length > MAX_LINE_LENGTH) { overlong += 1; continue; }
-    const fence = /^\s*(`{3,}|~{3,})/.exec(line);
-    if (fence) {
-      if (!fenceChar) fenceChar = fence[1][0];
-      else if (fence[1][0] === fenceChar) fenceChar = "";
-      afterBlank = true;
-      continue;
-    }
-    if (fenceChar) continue;
-    const trimmed = line.trim();
-    if (!trimmed) { afterBlank = true; continue; }
+const CODE_BREAK = " ⏎ ";
+const LIST_ITEM = /^(?:[-*+]|(\d{1,9})[.)])(?:\s+(.*))?$/;
+const DIVIDER = /^([-*_])(?:\s*\1){2,}$/;
 
-    const divider = /^([-*_])(?:\s*\1){2,}$/.test(trimmed);
-    const bullet = divider ? null : /^(?:[-*+]|\d+\.)\s+(.+)$/.exec(trimmed);
-    const indent = /^\s*/.exec(line)[0].replace(/\t/g, "    ").length;
-    const wrapped = !bullet && !divider && !afterBlank;
-    afterBlank = false;
-    // Indented lines, after a blank one too, and wrapped ones belong to the bullet above.
-    if (inBullet && (indent >= base + 2 || wrapped)) {
-      bullets[bullets.length - 1] += ` ${bullet ? bullet[1].trim() : trimmed}`;
-      continue;
-    }
-    inBullet = Boolean(bullet);
-    if (bullet) { base = indent; bullets.push(bullet[1].trim()); continue; }
+// After backticks, another backtick on the line makes it inline code, not a fence.
+function openFence(text) {
+  const run = /^(?:(`{3,})[^`]*$|(~{3,}))/.exec(text);
+  return run ? run[1] ?? run[2] : null;
+}
+const closesFence = (text, fence) => /^(?:`+|~+)$/.test(text) && text[0] === fence[0] && text.length >= fence.length;
 
-    const field = bullets.length ? null : /^\*{0,2}(scope|repos?)\*{0,2}\s*:\s*(.+)$/i.exec(trimmed);
-    if (field) meta[field[1].toLowerCase()] = field[2].replace(/^\*{1,2}|\*{1,2}$/g, "").trim();
+// Leaves out the comments that end on their line, except in inline code.
+function dropComments(line) {
+  let out = "", from = 0, closed = true;
+  for (let i = 0; i < line.length;) {
+    if (line[i] === "`") {
+      let end = i;
+      while (line[end] === "`") end += 1;
+      const run = line.slice(i, end);
+      let close = line.indexOf(run, end);
+      while (close >= 0) {
+        let stop = close;
+        while (line[stop] === "`") stop += 1;
+        if (stop - close === run.length) break;
+        close = line.indexOf(run, stop);
+      }
+      i = close < 0 ? end : close + run.length;
+    } else if (closed && line.startsWith("<!--", i)) {
+      const end = line.indexOf("-->", i + 4);
+      closed = end >= 0;
+      if (closed) { out += line.slice(from, i); from = i = end + 3; } else i += 4;
+    } else i += 1;
   }
-  return { meta, bullets, overlong };
+  return `${out}${line.slice(from)}`.trim();
+}
+
+// One pass over the lines, with CommonMark's rules for what ends a list item, a fence or a comment. Each section gets its
+// heading, its scope lines and its bullets; `hidden` counts the bullets after a fence or comment that never closes.
+function scanMarkdown(body) {
+  const sections = [{ level: 0, heading: "", meta: {}, items: [] }];
+  let item = null, block = null, blank = true, prose = false;
+  const add = (to, text, code = false) => {
+    if (!text) return;
+    if (to.parts.at(-1)?.code !== code) to.parts.push({ code, lines: [] });
+    to.parts.at(-1).lines.push(text);
+  };
+  const addText = (text) => {
+    const fence = openFence(text);
+    if (fence) block = { fence, into: item, nested: true, hidden: 0 };
+    add(item, text, Boolean(fence));
+  };
+
+  for (const line of body.split(/\r?\n/)) {
+    const trimmed = line.trim(), indent = /^\s*/.exec(line)[0].replace(/\t/g, "    ").length;
+    const nested = Boolean(item) && indent >= item.base + 2;
+
+    if (block && trimmed && block.nested && !nested) {
+      // Code that goes on outside its list item would leave the rule without part of its example.
+      if (block.fence && !LIST_ITEM.test(trimmed) && !parseMarkdownHeading(trimmed)) block.into.cut = true;
+      block = null;
+    }
+    if (block) {
+      const end = block.fence ? -1 : trimmed.indexOf("-->");
+      if (block.into) add(block.into, block.fence ? trimmed : end < 0 ? "" : trimmed.slice(end + 3).trim(), Boolean(block.fence));
+      if (!block.nested && LIST_ITEM.test(trimmed)) block.hidden += 1;
+      if (block.fence ? closesFence(trimmed, block.fence) : end >= 0) block = null;
+      blank = !block?.nested;
+      continue;
+    }
+    if (!trimmed) { blank = true; prose = false; continue; }
+
+    if (trimmed.startsWith("<!--")) {
+      if (trimmed.indexOf("-->", 4) < 0) block = { into: nested ? item : null, nested, hidden: 0 };
+      else if (nested) add(item, dropComments(trimmed));
+      blank = true; prose = false;
+      continue;
+    }
+    const text = dropComments(trimmed), fence = !nested && indent <= 3 ? openFence(text) : null;
+    if (fence) {
+      // An example right under its rule, or after its colon, belongs to it even when it is not indented.
+      if (blank && !item?.parts.at(-1)?.lines.at(-1).endsWith(":")) item = null;
+      if (item) add(item, text, true);
+      block = { fence, into: item, nested: false, hidden: 0 };
+      prose = false;
+      continue;
+    }
+    const heading = !nested && indent <= 3 ? parseMarkdownHeading(text) : null;
+    if (heading) {
+      sections.push({ ...heading, meta: {}, items: [] });
+      item = null; prose = false;
+      continue;
+    }
+    if (DIVIDER.test(text)) {
+      if (!nested) item = null;
+      blank = true; prose = false;
+      continue;
+    }
+
+    const bullet = LIST_ITEM.exec(text), { meta, items } = sections.at(-1);
+    const joins = nested || (item && !bullet && !blank);
+    blank = false;
+    if (joins) { addText(nested && bullet ? bullet[2] ?? "" : text); continue; }
+    // Inside a paragraph a number other than 1 is part of its words.
+    if (bullet && !(prose && bullet[1] && Number(bullet[1]) !== 1)) {
+      item = { base: indent, parts: [], cut: false };
+      items.push(item);
+      addText(bullet[2] ?? "");
+      prose = false;
+      continue;
+    }
+    item = null;
+    const field = items.length ? null : /^\*{0,2}(scope|repos?)\*{0,2}\s*:\s*(.+)$/i.exec(text);
+    if (field) meta[field[1].toLowerCase()] = field[2].replace(/^\*{1,2}|\*{1,2}$/g, "").trim();
+    prose = !field;
+  }
+  return { sections, hidden: block?.hidden ?? 0 };
+}
+
+const unquoted = (value) => value.replace(/(?:^|\s)#.*$/, "").trim().replace(/^(['"])(.*)\1$/, "$2");
+
+// A YAML scalar or list, as the JSON rules would have it; a map stays text, which is no known scope.
+function yamlValue({ value, items }) {
+  if (items.length) return items.map(unquoted);
+  const text = unquoted(value);
+  if (["", "~", "null"].includes(text)) return null;
+  return text.startsWith("[") && text.endsWith("]") ? text.slice(1, -1).split(",").map(unquoted).filter(Boolean) : text;
+}
+
+// Front matter has a closing line and only YAML keys inside. Anything else is Markdown, so no rule in it is lost.
+function splitFrontMatter(body) {
+  const lines = body.split(/\r?\n/), none = { scope: {}, body };
+  const end = /^---\s*$/.test(lines[0]) ? lines.findIndex((line, i) => i > 0 && /^(?:---|\.\.\.)\s*$/.test(line)) : -1;
+  if (end < 0) return none;
+  const keys = new Map();
+  let last = null;
+  for (const line of lines.slice(1, end)) {
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    const key = /^([\w-]+)\s*:(?:\s+(.*))?$/.exec(line), entry = /^\s*-\s+(.*)$/.exec(line);
+    if (key) {
+      last = { name: key[1].toLowerCase(), value: (key[2] ?? "").trim(), items: [] };
+      keys.set(last.name, last);
+    } else if (entry && last && !last.value && !last.name.includes("rule")) last.items.push(entry[1]);
+    else if (!entry && last && /^\s/.test(line)) last.value += ` ${line.trim()}`;
+    else return none;
+  }
+  if (!keys.size) return none;
+  const scope = Object.fromEntries([...SCOPE_KEYS, "stacks"].filter((name) => keys.has(name)).map((name) => [name, yamlValue(keys.get(name))]));
+  return { scope, body: lines.slice(end + 1).join("\n") };
 }
 
 function parseMarkdownRules(raw, target) {
-  let body = raw.replace(/^\uFEFF/, "");
-  // Only "key:" lines make it front matter: a file can also open with a rule line.
-  const fm = /^---\r?\n(?=[\w-]+[ \t]*:)[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(body);
-  if (fm) body = body.slice(fm[0].length);
-
-  const lines = body.split(/\r?\n/);
-  const sections = [];
-  let current = { level: 0, heading: "", lines: [] };
-  let inFence = false;
-  let fenceChar = "";
-
-  for (const line of lines) {
-    const fenceMatch = line.length <= MAX_LINE_LENGTH ? /^\s*(`{3,}|~{3,})/.exec(line) : null;
-    if (fenceMatch) {
-      if (!inFence) { inFence = true; fenceChar = fenceMatch[1][0]; }
-      else if (fenceMatch[1][0] === fenceChar) { inFence = false; fenceChar = ""; }
-      current.lines.push(line);
-      continue;
-    }
-    if (!inFence) {
-      const headingMatch = parseMarkdownHeading(line);
-      if (headingMatch) {
-        sections.push(current);
-        current = { level: headingMatch.level, heading: headingMatch.heading, lines: [] };
-        continue;
-      }
-    }
-    current.lines.push(line);
-  }
-  sections.push(current);
-
-  let excludedLevel = Infinity;
+  const { scope: fileScope, body } = splitFrontMatter(raw.replace(/^\uFEFF/, ""));
+  const { sections, hidden } = scanMarkdown(body);
   const candidates = [], omitted = noneOmitted();
+  omitted.unreadable += hidden;
 
-  for (const sec of sections) {
-    if (sec.level <= excludedLevel) excludedLevel = Infinity;
-    const { meta, bullets, overlong } = parseSectionBody(sec.lines);
-    omitted.size += overlong;
-    if (sec.level > excludedLevel) { omitted.scope += bullets.length; continue; }
-    const { scope } = extractInlineScope(sec.heading);
-    if (!matchesRepoScope({ scope }, target) || !matchesRepoScope({ repo: meta.repo, repos: meta.repos, scope: meta.scope }, target)) {
-      excludedLevel = sec.level;
-      omitted.scope += bullets.length;
-      continue;
-    }
-    for (const b of bullets) {
-      const parsed = parseBulletItem(b, target);
+  let excludedLevel = matchesRepoScope(fileScope, target) ? Infinity : -1;
+  for (const { level, heading, meta, items } of sections) {
+    if (level <= excludedLevel) excludedLevel = Infinity;
+    if (level < excludedLevel && !(matchesRepoScope({ scope: extractInlineScope(heading).scope }, target) && matchesRepoScope(meta, target))) excludedLevel = level;
+    if (level >= excludedLevel) { omitted.scope += items.length; continue; }
+    for (const item of items) {
+      const parsed = parseBulletItem(item, target);
       if (parsed?.omit) omitted[parsed.omit] += 1;
       else if (parsed) candidates.push(parsed);
     }
@@ -460,13 +544,20 @@ const RULES_HEADER = [
 ].join("\n");
 const RULES_FOOTER = "\nREPOSITORY_RULES_DATA>>>";
 
+const titled = (title, text) => `${title}${/[.:;!?]$/.test(title) ? "" : ":"} ${text}`;
+
+// Only a text that repeats the whole title can go without it: "No" and "non-null assertions" need each other.
+function repeatsTitle(title, text) {
+  if (title === deriveTitle(text)) return true;
+  return text.slice(0, title.length).toLowerCase() === title.toLowerCase() && /^(?:$|[\s.,;:!?])/.test(text.slice(title.length));
+}
+
 function formatRuleLine(clean) {
   const showId = Boolean(clean.id)
     && !/^rule-\d+$/.test(clean.id)
     && (!clean.title || (makeSlug(clean.title) !== clean.id.toLowerCase() && !clean.title.toLowerCase().startsWith(clean.id.toLowerCase())));
   const prefix = showId ? `[${clean.id}] ` : "";
-  const redundantTitle = !clean.title || clean.text.toLowerCase().startsWith(clean.title.toLowerCase().replace(/…$/, ""));
-  const body = redundantTitle ? clean.text : `${clean.title}: ${clean.text}`;
+  const body = !clean.title || repeatsTitle(clean.title, clean.text) ? clean.text : titled(clean.title, clean.text);
   const where = clean.paths?.length ? ` (only for changed files matching ${clean.paths.join(", ")})` : "";
   return `\n- ${prefix}${body}${where}`;
 }
@@ -475,14 +566,14 @@ function formatRuleLine(clean) {
 function finalizeRules(candidates, omitted) {
   const rules = [];
   const seen = new Set();
-  let used = RULES_HEADER.length + RULES_FOOTER.length;
+  let used = byteLength(RULES_HEADER + RULES_FOOTER);
   for (const item of candidates) {
     const rule = normalizeRule(item, rules.length);
     if (!rule) { omitted.unreadable += 1; continue; }
     const overlong = sanitizeRuleText(item.text, Infinity).length > MAX_RULE_TEXT || sanitizeRuleText(item.title, Infinity).length > MAX_RULE_TITLE;
     const dedupeKey = `${rule.id.toLowerCase()}\0${rule.text.toLowerCase()}\0${rule.paths ?? ""}`;
     if (!overlong && seen.has(dedupeKey)) continue;
-    const lineLen = formatRuleLine(rule).length;
+    const lineLen = byteLength(formatRuleLine(rule));
     if (overlong || rules.length >= MAX_RULES_COUNT || used + lineLen > MAX_RULES_BLOCK) { omitted.size += 1; continue; }
     seen.add(dedupeKey);
     used += lineLen;
@@ -511,9 +602,10 @@ export function parseReviewRules(raw, { repo = null, own = false, format = null 
 }
 
 // One line for the review and Settings: why rules are missing or old, or "" when every rule applied.
-export function reviewRulesNote({ omitted, error } = {}) {
+export function reviewRulesNote({ rules, omitted, error } = {}) {
   const parts = Object.entries(OMITTED_WORDS).filter(([why]) => omitted?.[why] > 0).map(([why, words]) => `${omitted[why]} ${words}`);
-  return [error, parts.length ? `left out ${parts.join(", ")}` : ""].filter(Boolean).join(" · ");
+  const none = error || rules?.length !== 0 ? "" : parts.length ? "no rule applies here" : "no rules found in the file";
+  return [error, none, parts.length ? `left out ${parts.join(", ")}` : ""].filter(Boolean).join(" · ");
 }
 
 // Validates and sanitizes an array of review rules before storing on a task.
@@ -522,7 +614,7 @@ export function cleanReviewRules(rules) {
   if (!Array.isArray(rules)) throw new TypeError("Review rules must be an array");
   if (rules.length > MAX_RULES_COUNT) throw new RangeError(`At most ${MAX_RULES_COUNT} review rules are allowed`);
   const out = [];
-  let used = RULES_HEADER.length + RULES_FOOTER.length;
+  let used = byteLength(RULES_HEADER + RULES_FOOTER);
   for (let i = 0; i < rules.length; i++) {
     const item = rules[i];
     if (!item || typeof item !== "object" || Array.isArray(item)) throw new TypeError("Each review rule must be an object");
@@ -532,7 +624,7 @@ export function cleanReviewRules(rules) {
     if (pathsProblem(item.paths)) throw new TypeError("Review rule paths must be a short list of globs");
     const clean = normalizeRule({ id: item.id ?? "", title: item.title ?? "", text: item.text, paths: item.paths }, i);
     if (!clean) throw new TypeError("Each review rule needs non-empty text");
-    const lineLen = formatRuleLine(clean).length;
+    const lineLen = byteLength(formatRuleLine(clean));
     if (used + lineLen > MAX_RULES_BLOCK) break;
     used += lineLen;
     out.push(clean);
@@ -544,16 +636,16 @@ export function cleanReviewRules(rules) {
 export function formatReviewRulesBlock(rules) {
   if (!Array.isArray(rules) || !rules.length) return "";
   const lines = [];
-  let used = RULES_HEADER.length + RULES_FOOTER.length;
+  let used = byteLength(RULES_HEADER + RULES_FOOTER);
   for (let i = 0; i < rules.length && lines.length < MAX_RULES_COUNT; i++) {
     const item = rules[i];
     if (!item || typeof item !== "object") continue;
     const clean = normalizeRule({ id: item.id ?? "", title: item.title ?? "", text: item.text ?? item.title ?? "", paths: item.paths }, i);
     if (!clean) continue;
     const line = formatRuleLine(clean);
-    if (used + line.length > MAX_RULES_BLOCK) break;
+    if (used + byteLength(line) > MAX_RULES_BLOCK) break;
     lines.push(line);
-    used += line.length;
+    used += byteLength(line);
   }
   if (!lines.length) return "";
   return `${RULES_HEADER}${lines.join("")}${RULES_FOOTER}`;
