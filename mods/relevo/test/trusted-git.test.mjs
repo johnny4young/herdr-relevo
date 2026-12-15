@@ -16,7 +16,7 @@ const { Files } = await import("../../relevo-files/main.js");
 const { CheckoutMenu } = await import("../panelbar.js");
 const { ReviewDiff } = await import("../review.js");
 const { Inbox } = await import("../inbox.js");
-const { treeState, nestedRepo, touchedAt, removeWorktree, removeTree, outsideGit } = await import("../worktrees.js");
+const { treeState, nestedRepo, touchedAt, removeWorktree, removeTree, outsideGit, repoOf } = await import("../worktrees.js");
 const { savePatch, saveCommits, pushPlan, deleteWorktree } = await import("../worktree-actions.js");
 const { openPrSession } = await import("../prsession.js");
 const { dropReviewTrees } = await import("../deep-review.js");
@@ -344,7 +344,7 @@ test("worktrees with relative paths are removed whole, and a pull request sessio
   assert.equal(fs.existsSync(path.join(loose, "keep.txt")), true);
 });
 
-test("a separate git folder and a SHA-256 repository keep their diffs, checkpoints and patches", mac, async (t) => {
+test("SHA-256 repositories keep their diffs, checkpoints and patches; a separate git folder only its diff", mac, async (t) => {
   const f = fixture(t), { git, home } = f, results = {};
   const apart = path.join(home, "code/apart"); fs.mkdirSync(path.join(home, "gits"), { recursive: true }); git(home, "init", "-q", "-b", "main", "--separate-git-dir", path.join(home, "gits/apart"), apart);
   const wide = path.join(home, "code/wide"); git(home, "init", "-q", "-b", "main", "--object-format=sha256", wide);
@@ -357,7 +357,9 @@ test("a separate git folder and a SHA-256 repository keep their diffs, checkpoin
     results[name] = { changed: g.changed, rows: seen.rows > 0, note: seen.note ?? null, seen: refsOf(f, at).startsWith("refs/relevo/seen/"), patch: patch.error ?? "saved" };
   }
   const ok = { changed: 1, rows: true, note: null, seen: true, patch: "saved" };
-  assert.deepEqual(results, { separate: ok, sha256: ok, "sha256 worktree": ok });
+  // Nothing in a separate git folder names its checkout, which could be any other: Relevo writes nothing there.
+  const apartOnly = { changed: 1, rows: true, note: "Could not save a review checkpoint", seen: false, patch: "could not read its files" };
+  assert.deepEqual(results, { separate: apartOnly, sha256: ok, "sha256 worktree": ok });
 });
 
 test("a git older than 2.40, which can't turn attributes off, runs nowhere", mac, async (t) => {
@@ -393,6 +395,32 @@ test("hooks with any name are turned off for a change", mac, async (t) => {
   edit(f.tree); f.clear();
   const seen = await reviewOf(f.tree);
   assert.deepEqual([seen.note ?? null, refsOf(f, f.base).startsWith("refs/relevo/seen/"), f.ran()], [null, true, false]);
+});
+
+test("a worktree whose `.git` points at another clone writes nothing into that clone", mac, async (t) => {
+  const f = fixture(t), other = path.join(f.home, "code/other");
+  f.git(f.home, "clone", "-q", f.base, other);
+  const state = () => execFileSync("sh", ["-c", 'cd "$1" && find objects refs logs -print | sort; cat packed-refs 2>/dev/null', "sh", path.join(other, ".git")], { encoding: "utf8" });
+  const before = state();
+  fs.rmSync(path.join(f.tree, ".git")); write(path.join(f.tree, ".git"), `gitdir: ${other}/.git\n`);
+  edit(f.tree);
+  const seen = await reviewOf(f.tree);
+  const patch = await savePatch({ main: f.base, path: f.tree, branch: "run/fix-abc123", repo: "app" }, path.join(f.home, "backups"));
+  await removeWorktree({ main: f.base, path: f.tree });
+  assert.deepEqual([seen.note, Boolean(patch.error), state()], ["Could not save a review checkpoint", true, before]);
+});
+
+test("a path with a line break, or a link on the way, gets no write grant", mac, async (t) => {
+  const f = fixture(t), odd = path.join(f.home, "code/a\n/b");
+  f.git(f.home, "init", "-q", "-b", "main", odd); write(path.join(odd, "a.txt"), "a\n"); f.git(odd, "add", "."); f.git(odd, "commit", "-qm", "a");
+  const repo = await repoOf(odd);
+  assert.ok(repo === null || (repo.common === path.join(odd, ".git") && repo.gitDir === repo.common), JSON.stringify(repo));
+  const elsewhere = path.join(f.dir, "elsewhere"), link = path.join(f.dir, "link");
+  fs.mkdirSync(elsewhere); fs.symlinkSync(elsewhere, link);
+  const run = lib.sandbox((cmd, args, o) => Promise.resolve(fake.exec(cmd, args, o)));
+  const r = await run(["sh", "-c", 'echo x > "$1/sub/x" 2>/dev/null; git rev-parse --git-dir', "sh", link], { cwd: f.base, writes: [path.join(link, "sub")] });
+  assert.deepEqual([r.code, fs.readdirSync(elsewhere)], [97, []]);
+  assert.match(lib.refusal(r), /can't let git change/);
 });
 
 test("an index that is a pipe or a link to a device hangs nothing and copies nothing", mac, async (t) => {

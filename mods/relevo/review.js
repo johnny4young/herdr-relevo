@@ -38,7 +38,7 @@ const signOf = (text) => {
 };
 // The working tree as a git tree, untracked files in and ignored ones out, built in a copy of the index of the git
 // folder $2, adding to the objects of repository $1.
-const SNAPSHOT = `copy() { ${COPY_INDEX}; }; d=$(mktemp -d) || exit 1; i="$d/index"; copy "$2" "$i"; `
+const SNAPSHOT = `copy() { ${COPY_INDEX}; }; d=$(mktemp -d) && d=$(cd -P "$d" && pwd) || exit 1; i="$d/index"; copy "$2" "$i"; `
   + 'writable "$d"; [ -z "$1" ] || writable "$1/objects"; '
   + 'export GIT_INDEX_FILE="$i"; git add -A . >/dev/null 2>&1 && git write-tree; s=$?; rm -rf "$d"; exit $s';
 // Each file's content hash in one git call: from a tree or commit when given (ls-tree), else from the working
