@@ -282,6 +282,11 @@ shows.
 
 - Spaces runs `git rev-parse` once on discovery and `git status --porcelain=v2 --branch` on refresh in each space's folder, with optional locks
   off so it never holds `index.lock` while an agent commits.
+- The panels' git (Spaces, Files, Reviews, the review pane, Maintenance and Save patch) runs in macOS's `sandbox-exec`:
+  it can start only git's own programs, reach no network and write only the files that action needs, so a folder an agent
+  changed can't make it run anything. Without `sandbox-exec` they show "git not run". Attributes are off in these reads, so
+  files that Git LFS, nbstripout or another filter changes on checkout may show as modified there; accepting, pushing and
+  committing still use them.
 - Every 10 seconds while the window is in front it runs `lsof -iTCP -sTCP:LISTEN`, `ps -ax -o pid,ppid,comm` and
   `lsof -d cwd` for the listening processes, to show each terminal's ports and servers started in other apps under
   your home folder. Nothing is written.
