@@ -209,7 +209,7 @@ test("a review source's fingerprint reads only a git folder it can't claim", { .
   fs.mkdirSync(src); fs.writeFileSync(path.join(src, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
   fs.writeFileSync(path.join(src, 'new.bin'), 'big\n'); fs.writeFileSync(path.join(src, '.git'), `gitdir: ${other}/.git\n`);
   const source = (dir, base = null) => checkoutRepo(dir, base).then((repo) => fingerprint(dir, repo.env, repo.common));
-  await assert.rejects(source(src), /not one its repository lists/);
+  await assert.rejects(source(src), /doesn't support this checkout's git layout/);
   // Asked with no repository at all, it doesn't write where the `.git` points either: git must clean new.bin there.
   f.out(other, '-c', 'user.name=o', '-c', 'user.email=o@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'o');
   f.out(other, 'update-index', '--add', '--cacheinfo', `100644,${f.out(other, 'hash-object', '-w', '/dev/null')},new.bin`);
@@ -337,7 +337,7 @@ test("a submodule's checkout is trusted through the git folder that names it", m
   assert.match(await snapshotTree(sub, repo.env), /^[0-9a-f]{40}$/);
   // A `.git` file naming a git folder whose core.worktree is elsewhere is still refused.
   f.out(path.join(f.root, '.git/modules/lib'), 'config', 'core.worktree', f.base);
-  await assert.rejects(checkoutRepo(sub), /not one its repository lists/);
+  await assert.rejects(checkoutRepo(sub), /doesn't support this checkout's git layout/);
 });
 
 // A child branch on a parent that was squashed into main, pushed to a remote named by a relative path.
@@ -427,7 +427,7 @@ test("a git folder that names the checkout as its worktree is trusted only as a 
   const f = setup(t), src = path.join(f.base, 'src'), forge = path.join(f.base, 'tmp/forge');
   fs.mkdirSync(src); f.out(f.base, 'init', '-q', '--bare', forge); f.out(forge, 'config', 'core.bare', 'false'); f.out(forge, 'config', 'core.worktree', src);
   fs.writeFileSync(path.join(src, '.git'), `gitdir: ${forge}\n`);
-  await assert.rejects(checkoutRepo(src), /not one its repository lists/);
+  await assert.rejects(checkoutRepo(src), /doesn't support this checkout's git layout/);
 });
 
 test("a restack keeps the signatures of what it replays, and drops a signed merge it doesn't", mac, async (t) => {
@@ -459,22 +459,14 @@ test('the reviewer reads a sha256 repository with no snapshot', mac, async (t) =
   assert.match(await changeOf(repo, 'HEAD', undefined, null), /^-one\n\+two$/m);
 });
 
-test("an in-place run on a separate git folder trusts the one recorded when it was made, and so do its second opinions", mac, async (t) => {
-  const f = setup(t), work = path.join(f.base, 'work'), sep = path.join(f.base, 'sep.git'), goals = path.join(f.home, 'relevo-goals.json');
-  f.out(f.base, 'clone', '-q', '--separate-git-dir', sep, f.root, work);
-  fs.writeFileSync(goals, JSON.stringify({ goals: [{ id: 'g1', state: 'open' }] }));
-  const runCommand = async ([, ...args]) => (args[0] === 'get' ? { code: 0, stdout: JSON.stringify({ state: 'live', status: { app: 'codex', state: 'idle' }, cwd: work, turn: 1 }) } : { code: 0, stdout: '' });
-  const { createRuntime } = await import('../runtime/coordinator.mjs');
-  const runtime = createRuntime({ home: f.home, runCommand, checksImpl: async () => [] });
-  const created = await runtime.command({ action: 'create', task: { goalId: 'g1', title: 'In place', criteria: 'Works', root: work,
-    executor: { address: 'e', label: 'E' }, reviewer: { address: 'r', label: 'R' }, checks: [], maxRounds: 1, maxMinutes: 10 } });
-  assert.equal(runtime.read().tasks.find((x) => x.id === created.result.taskId).repo.gitDir, fs.realpathSync(sep));
-  // The checkout's `.git` is pointed elsewhere afterwards: the second opinion still reads the recorded one.
-  fs.writeFileSync(path.join(work, 'a.txt'), 'mine\n');
-  forged(f, { path: work }, null, []);
-  const snap = (await runtime.command({ action: 'prepare-snapshot-review', root: work })).result;
-  assert.equal(fs.readFileSync(path.join(snap.path, 'a.txt'), 'utf8'), 'mine\n');
-  assert.equal(f.out(f.base, '--git-dir', sep, 'cat-file', '-t', snap.head), 'commit', "the person's history");
+test("a separate git folder, a `.git` link and a nested submodule are refused as layouts Relevo doesn't support", mac, async (t) => {
+  const f = setup(t), sep = path.join(f.base, 'sep'), link = path.join(f.base, 'link'), lib = path.join(f.base, 'lib');
+  f.out(f.base, 'clone', '-q', '--separate-git-dir', path.join(f.base, 'sep.git'), f.root, sep);
+  f.out(f.base, 'clone', '-q', f.root, link); fs.renameSync(path.join(link, '.git'), path.join(f.base, 'link.git')); fs.symlinkSync(path.join(f.base, 'link.git'), path.join(link, '.git'));
+  f.out(f.base, 'init', '-q', '-b', 'main', lib); fs.writeFileSync(path.join(lib, 'l.txt'), 'l\n'); f.out(lib, 'add', '.');
+  f.out(lib, '-c', 'user.name=l', '-c', 'user.email=l@example.invalid', 'commit', '-qm', 'l');
+  f.out(f.root, 'submodule', 'add', '-q', lib, 'lib'); f.out(path.join(f.root, 'lib'), 'submodule', 'add', '-q', lib, 'inner');
+  for (const dir of [sep, link, path.join(f.root, 'lib/inner')]) await assert.rejects(checkoutRepo(dir), /doesn't support this checkout's git layout/, dir);
 });
 
 test("a restack doesn't swap in another signer for the one only the repository names", mac, async (t) => {
@@ -505,12 +497,22 @@ test('a restack that keeps every signature it had goes through with unsigned com
 
 test("a second opinion shows that a filtered file changed, never its content, and still goes through", mac, async (t) => {
   const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
-  fs.writeFileSync(path.join(f.root, 'a.txt'), 'one secret\n'); f.out(f.root, 'commit', '-qam', 'filtered');
-  fs.writeFileSync(path.join(f.root, 'a.txt'), 'two secret\n');
+  fs.writeFileSync(path.join(f.root, 'a.txt'), 'one secret\n'); fs.writeFileSync(path.join(f.root, 'gone.txt'), 'old\n');
+  fs.writeFileSync(path.join(f.root, 'same.txt'), 'kept\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'filtered');
+  fs.writeFileSync(path.join(f.root, 'a.txt'), 'two secret\n'); fs.writeFileSync(path.join(f.root, 'new.txt'), 'new secret\n');
+  fs.rmSync(path.join(f.root, 'gone.txt')); fs.writeFileSync(path.join(f.root, 'plain.md'), 'shown\n');
   const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
-  const seen = fs.readFileSync(path.join(snap.path, 'a.txt'), 'utf8');
-  assert.match(seen, /This file changed\. Relevo doesn't show it: the "x" filter makes it/);
-  assert.doesNotMatch(seen, /secret/);
+  for (const name of ['a.txt', 'new.txt']) {
+    const seen = fs.readFileSync(path.join(snap.path, name), 'utf8');
+    assert.match(seen, /This file changed\. Relevo doesn't show it: the "x" filter makes it/);
+    assert.doesNotMatch(seen, /secret/);
+  }
+  assert.equal(fs.existsSync(path.join(snap.path, 'gone.txt')), false);
+  assert.equal(fs.readFileSync(path.join(snap.path, 'same.txt'), 'utf8'), 'kept\n');
+  assert.equal(fs.readFileSync(path.join(snap.path, 'plain.md'), 'utf8'), 'shown\n');
+  // Not even as a loose object nobody points to.
+  const objects = execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 });
+  assert.doesNotMatch(objects, /two secret|new secret/);
 });
 
 test('removing a clean run with Git LFS files whose times changed goes through', { ...mac, ...lfs }, async (t) => {
@@ -531,7 +533,7 @@ test("a superproject's module path must stay inside its work tree", mac, async (
     f.out(f.base, 'init', '-q', '--bare', mod); f.out(mod, 'config', 'core.bare', 'false'); f.out(mod, 'config', 'core.worktree', src);
     fs.writeFileSync(path.join(sup, '.gitmodules'), `[submodule "m"]\n\tpath = ${listed}\n`);
     fs.writeFileSync(path.join(src, '.git'), `gitdir: ${mod}\n`);
-    await assert.rejects(checkoutRepo(src), /not one its repository lists/, listed);
+    await assert.rejects(checkoutRepo(src), /doesn't support this checkout's git layout/, listed);
   }
 });
 

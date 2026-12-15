@@ -68,16 +68,6 @@ const removeTree = async (base, wtPath, flags = [], repo = null) => {
   const common = repo?.common ?? await commonOf(base), admin = (await trustedEnv({ base, common, path: wtPath })).GIT_DIR;
   return sandboxGit(base, [...QUIET, 'worktree', 'remove', ...flags, wtPath], { env: repo?.env, writes: [real(wtPath), ...(admin === common ? [] : [admin]), path.join(common, 'lfs')], timeout: 600000, lfs: true });
 };
-// The git folder an in-place run's checkout uses, as git finds it when the run is made, before an agent works there.
-// Recorded with the run, it is the only one trusted for that checkout afterwards: a separate git folder, a `.git` link
-// or a submodule's, which nothing else could vouch for.
-export async function recordRepo(dir) {
-  const top = fs.realpathSync.native(dir);
-  const [shown, gitDir, common] = await sandboxGit(top, [...QUIET, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'])
-    .then((r) => r.stdout.trim().split('\n'), () => []);
-  if (!common || fs.realpathSync.native(shown) !== top) throw Error('Choose the repository root');
-  return { gitDir: fs.realpathSync.native(gitDir), common: fs.realpathSync.native(common) };
-}
 // Folders an agent can write: the checkout itself and every run's worktree.
 // `top` or a folder in it, by the folder itself: another name for it (letter case, /System/Volumes/Data) is no way out.
 const within = (p, top) => {
@@ -90,18 +80,16 @@ const within = (p, top) => {
 };
 const RUNS = `/${WORKTREES.join('/')}/`, agentWritten = (p, top) => within(p, top) || p.includes(RUNS);
 const UNLISTED = "This checkout's git folder is not one its repository lists; inspect it before continuing";
+const LAYOUT = "Relevo doesn't support this checkout's git layout (a separate git folder, a .git link or a nested submodule): only a .git folder, a worktree or a submodule its superproject lists";
 // The repository a checkout's git belongs to, found where the checkout can't change it: the base repository Relevo
 // recorded for a run, else a `.git` folder in it, else a repository outside the agents' folders that lists it in a
-// record or, for a submodule or a separate git folder, names it as core.worktree.
+// record, or a submodule's that its superproject lists.
 export async function checkoutRepo(dir, base = null) {
-  if (base?.gitDir) {
-    if (!fs.existsSync(path.join(base.gitDir, 'HEAD'))) throw Error(UNLISTED);
-    return { common: base.common, env: withCommon({ GIT_DIR: base.gitDir, GIT_WORK_TREE: fs.realpathSync(dir) }, base.common) };
-  }
   if (base) { const common = await commonOf(base); return { common, env: await trustedEnv({ base, common, path: dir }) }; }
   // Each path as the disk spells it, so a name in other letter case is still the same folder.
   const top = fs.realpathSync.native(dir), dotGit = path.join(top, '.git'), stat = fs.lstatSync(dotGit, { throwIfNoEntry: false });
   if (!stat) throw Error('Choose the repository root');
+  if (stat.isSymbolicLink()) throw Error(LAYOUT);
   if (stat.isDirectory()) {
     // A `commondir` there would make git use another repository's objects, refs and config. A run's worktree has a
     // `.git` file: a folder there is one an agent made.
@@ -123,7 +111,7 @@ export async function checkoutRepo(dir, base = null) {
     const inside = listed && !path.isAbsolute(listed) && !listed.split('/').includes('..') && top !== module[1] && within(top, module[1]);
     if (named && inside && real(path.resolve(common, named)) === top && real(path.resolve(module[1], listed)) === top) env = withCommon({ GIT_DIR: common, GIT_WORK_TREE: top }, common);
   }
-  if (!env) throw Error(UNLISTED);
+  if (!env) throw Error(own === common ? LAYOUT : UNLISTED);
   return { common, env };
 }
 
@@ -369,14 +357,14 @@ export async function copyDependencies({ source, path: wtPath }) {
 // Removes a disposable detached snapshot worktree; never touches the base repository or a branch checkout.
 // `base`: the checkout it was made from. `repoBase`: the repository Relevo recorded for it, when that was a run's, so a
 // run's worktree that is gone by now still names it.
-export async function removeSnapshotReview({ base, path: wtPath, repoBase = null, recorded = null }) {
+export async function removeSnapshotReview({ base, path: wtPath, repoBase = null }) {
   if (!base || !wtPath) return false;
   const top = [repoBase, base].find((p) => p && fs.existsSync(p)), realTop = top ? fs.realpathSync(top) : null;
   if (!fs.existsSync(wtPath)) { if (realTop) await outsideGit(realTop, ['worktree', 'prune']).catch(() => null); return false; }
   const realWt = fs.realpathSync(wtPath);
   if (realWt === realTop || (fs.existsSync(base) && realWt === fs.realpathSync(base))) throw Error('Refusing to remove the base repository');
   // A checkout that is gone leaves the snapshot's own record, checked like any other.
-  const repo = !top ? await checkoutRepo(realWt) : top === repoBase ? { common: await commonOf(realTop) } : await checkoutRepo(realTop, recorded);
+  const repo = !top ? await checkoutRepo(realWt) : top === repoBase ? { common: await commonOf(realTop) } : await checkoutRepo(realTop);
   const env = await trustedEnv({ common: repo.common, path: realWt }).catch(() => null);
   if (!env || env.GIT_DIR === repo.common) return false;
   const branch = (await sandboxGit(realWt, [...QUIET, 'branch', '--show-current'], { env })).stdout.trim();
@@ -429,59 +417,73 @@ const untrackedRepos = async (dir, env) => (await sandboxGit(dir, [...QUIET, 'ls
 // The repositories in a checkout that its snapshot leaves out, and so what accepting commits does too.
 export const leftOutRepos = (dir, tree, env) => withIndex(dir, tree, env, null, (at) => untrackedRepos(dir, at));
 
-// `mask`: a second opinion's, only ever read, so a filtered file that changed shows that it did, without its content.
+// `mask`: a second opinion's, only ever read. A file another filter makes never reaches the add, so its content never
+// reaches the objects: one that changed shows a note that it did instead.
 export const snapshotTree = (dir, env, indexDir = null, { mask = false } = {}) => withIndex(dir, 'HEAD', env, indexDir, async (at) => {
   const skip = (await nestedRepos(dir, at)).map((name) => `:(top,literal,exclude)${name}`);
-  await sandboxGit(dir, [...QUIET, 'add', '-A', '--', '.', ...skip], { env: at, writes: at.writes, lfs: true });
-  await assertFiltered(dir, at, mask);
+  const list = async (...args) => (await sandboxGit(dir, [...QUIET, 'ls-files', '-z', ...args], { env: at })).stdout.split('\0').filter((n) => n && !n.endsWith('/'));
+  const tracked = new Set(), hidden = mask ? await filteredOf(dir, at, async () => {
+    for (const name of await list()) tracked.add(name);
+    return [...tracked, ...await list('--others', '--exclude-standard')];
+  }) : [];
+  await sandboxGit(dir, [...QUIET, 'add', '-A', '--', '.', ...skip, ...hidden.map(([name]) => `:(top,literal,exclude)${name}`)], { env: at, writes: at.writes, lfs: true });
+  if (mask) await maskFiltered(dir, at, hidden, tracked); else await assertFiltered(dir, at);
   return (await sandboxGit(dir, [...QUIET, 'write-tree'], { env: at, writes: at.writes })).stdout.trim();
 });
-// A file whose filter is off would be taken as it is on disk, not as the filter makes it (git-crypt would commit it in
-// the clear): refused instead.
-// A filtered file git took anew, since this index has no stat data, is the one in HEAD again when the checkout's own
-// index, which the filter wrote, says it didn't change; it can't be told unchanged otherwise, so it is refused.
-async function assertFiltered(dir, at, mask = false) {
-  const off = await filtersOff(dir, at);
-  if (!off.size) return;
-  const changed = (await sandboxGit(dir, [...QUIET, 'diff-index', '--cached', '--name-only', '-z', 'HEAD'], { env: at })).stdout.split('\0').filter(Boolean);
-  const filtered = [];
-  for (let i = 0; i < changed.length; i += 500) {
-    const out = (await sandboxGit(dir, [...QUIET, 'check-attr', '-z', 'filter', '--', ...changed.slice(i, i + 500)], { env: at, lfs: true })).stdout.split('\0');
+// [name, filter] for each of the names whose filter the sandbox leaves off; `names` is read only when one is.
+async function filteredOf(dir, at, names) {
+  const off = await filtersOff(dir, at), filtered = [];
+  if (!off.size) return filtered;
+  if (typeof names === 'function') names = await names();
+  for (let i = 0; i < names.length; i += 500) {
+    const out = (await sandboxGit(dir, [...QUIET, 'check-attr', '-z', 'filter', '--', ...names.slice(i, i + 500)], { env: at, lfs: true })).stdout.split('\0');
     for (let j = 0; j + 2 < out.length; j += 3) if (off.has(out[j + 2])) filtered.push([out[j], out[j + 2]]);
   }
-  if (!filtered.length) return;
+  return filtered;
+}
+// Those of `filtered` that changed since the checkout's own index, which the filter wrote; hiding bits don't count.
+// All of them when it can't be read.
+async function changedOf(dir, at, filtered) {
+  if (!filtered.length) return [];
   const own = path.join(path.dirname(at.GIT_INDEX_FILE), `own-${randomUUID()}`), from = path.join(at.GIT_DIR, 'index');
   const stat = fs.lstatSync(from, { throwIfNoEntry: false }), names = filtered.map(([name]) => `:(top,literal)${name}`);
-  let moved = filtered;
-  if (stat?.isFile() && stat.size <= 1 << 30) {
-    try {
-      // Its time stays, so that an edit made in the second it was written still counts. Hiding bits don't.
-      fs.copyFileSync(from, own); fs.utimesSync(own, stat.atime, stat.mtime);
-      const by = { ...at, GIT_INDEX_FILE: own }, writes = grants(at.common, path.dirname(own));
-      await sandboxGit(dir, [...QUIET, 'update-index', '-q', '--no-skip-worktree', '--no-assume-unchanged', '--', ...filtered.map(([name]) => name)], { env: by, writes });
-      const list = async (args) => (await sandboxGit(dir, [...QUIET, ...args, '--name-only', '-z', '--', ...names], { env: by })).stdout.split('\0');
-      const differ = new Set([...await list(['diff-files']), ...await list(['diff-index', '--cached', 'HEAD'])]);
-      moved = filtered.filter(([name]) => differ.has(name));
-    } catch { /* unreadable: every one counts as changed */ } finally { fs.rmSync(own, { force: true }); }
-  }
-  const masked = new Set(mask ? moved.map(([name]) => name) : []);
-  if (moved.length && mask) {
-    for (const [name, filter] of moved) {
-      if (!fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })) continue;
-      const note = path.join(path.dirname(at.GIT_INDEX_FILE), `note-${randomUUID()}`);
-      fs.writeFileSync(note, `This file changed. Relevo doesn't show it: the "${filter}" filter makes it, and Relevo runs no filter but Git LFS's.\n`);
-      const blob = (await sandboxGit(dir, [...QUIET, 'hash-object', '-w', '--no-filters', note], { env: at, writes: at.writes })).stdout.trim();
-      fs.rmSync(note, { force: true });
-      await sandboxGit(dir, [...QUIET, 'update-index', '--add', '--cacheinfo', `100644,${blob},${name}`], { env: at, writes: at.writes });
-    }
-    moved = [];
-  }
+  if (!stat?.isFile() || stat.size > 1 << 30) return filtered;
+  try {
+    // Its time stays, so that an edit made in the second it was written still counts.
+    fs.copyFileSync(from, own); fs.utimesSync(own, stat.atime, stat.mtime);
+    const by = { ...at, GIT_INDEX_FILE: own }, writes = grants(at.common, path.dirname(own));
+    await sandboxGit(dir, [...QUIET, 'update-index', '-q', '--no-skip-worktree', '--no-assume-unchanged', '--', ...filtered.map(([name]) => name)], { env: by, writes });
+    const list = async (args) => (await sandboxGit(dir, [...QUIET, ...args, '--name-only', '-z', '--', ...names], { env: by })).stdout.split('\0');
+    const differ = new Set([...await list(['diff-files']), ...await list(['diff-index', '--cached', 'HEAD'])]);
+    return filtered.filter(([name]) => differ.has(name));
+  } catch { return filtered; } finally { fs.rmSync(own, { force: true }); }
+}
+// A file whose filter is off would be taken as it is on disk, not as the filter makes it (git-crypt would commit it in
+// the clear): refused when it changed, else the one in HEAD again, since git took it anew with no stat data.
+async function assertFiltered(dir, at) {
+  const changed = (await sandboxGit(dir, [...QUIET, 'diff-index', '--cached', '--name-only', '-z', 'HEAD'], { env: at })).stdout.split('\0').filter(Boolean);
+  const filtered = await filteredOf(dir, at, changed), moved = await changedOf(dir, at, filtered);
   if (moved.length) {
     throw Error(moved[0][1] === 'lfs' ? `Relevo can't find git-lfs on your login PATH, so it can't take ${moved[0][0]} as Git LFS would; install it or commit this run yourself`
       : `Relevo runs no filter but Git LFS's, so it can't take ${moved[0][0]} as the "${moved[0][1]}" filter would; commit this run yourself`);
   }
-  const kept = filtered.filter(([name]) => !masked.has(name)).map(([name]) => `:(top,literal)${name}`);
-  if (kept.length) await sandboxGit(dir, [...QUIET, 'reset', '-q', '--no-refresh', 'HEAD', '--', ...kept], { env: at, writes: at.writes });
+  if (filtered.length) await sandboxGit(dir, [...QUIET, 'reset', '-q', '--no-refresh', 'HEAD', '--', ...filtered.map(([name]) => `:(top,literal)${name}`)], { env: at, writes: at.writes });
+}
+// The filtered files a second opinion left out: a new or changed one is a note, a deleted one is gone.
+async function maskFiltered(dir, at, hidden, tracked) {
+  const moved = [...hidden.filter(([name]) => !tracked.has(name)), ...await changedOf(dir, at, hidden.filter(([name]) => tracked.has(name)))];
+  for (const [name, filter] of moved) {
+    if (!fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })) {
+      await sandboxGit(dir, [...QUIET, 'update-index', '--force-remove', '--', name], { env: at, writes: at.writes });
+      continue;
+    }
+    const note = path.join(path.dirname(at.GIT_INDEX_FILE), `note-${randomUUID()}`);
+    fs.writeFileSync(note, `This file changed. Relevo doesn't show it: the "${filter}" filter makes it, and Relevo runs no filter but Git LFS's.\n`);
+    try {
+      const blob = (await sandboxGit(dir, [...QUIET, 'hash-object', '-w', '--no-filters', note], { env: at, writes: at.writes })).stdout.trim();
+      await sandboxGit(dir, [...QUIET, 'update-index', '--add', '--cacheinfo', `100644,${blob},${name}`], { env: at, writes: at.writes });
+    } finally { fs.rmSync(note, { force: true }); }
+  }
 }
 
 // An index of its own that starts at `from`, so the checkout's stays as it is. `at`: its env, and `at.writes` what
