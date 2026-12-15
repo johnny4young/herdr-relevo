@@ -416,19 +416,30 @@ export const leftOutRepos = (dir, tree, env) => withIndex(dir, tree, env, null, 
 // `mask`: a second opinion's, only ever read. A file another filter makes never reaches the add, so its content never
 // reaches the objects: one that changed shows a note that it did instead.
 export const snapshotTree = (dir, env, indexDir = null, { mask = false } = {}) => withIndex(dir, 'HEAD', env, indexDir, async (at) => {
-  const others = await untracked(dir, at), tracked = new Set();
-  const hidden = mask ? await filteredOf(dir, at, async () => {
+  const others = await untracked(dir, at), tracked = new Set(), off = mask ? await filtersOff(dir, at) : new Set();
+  let files = [];
+  if (off.size) {
     for (const name of (await sandboxGit(dir, [...QUIET, 'ls-files', '-z'], { env: at })).stdout.split('\0').filter(Boolean)) tracked.add(name);
-    return [...tracked, ...others.filter((name) => !name.endsWith('/'))];
-  }) : [];
-  const skip = [...new Set([...await linkedRepos(dir, at), ...reposIn(dir, others)]), ...hidden.map(([name]) => name)].map((name) => `:(top,literal,exclude)${name}`);
+    files = [...tracked, ...others.filter((name) => !name.endsWith('/'))];
+  }
+  const hidden = await filteredOf(dir, at, files, off), repos = new Set([...await linkedRepos(dir, at), ...reposIn(dir, others)]);
+  // One exclude per filter, as each name would make the add slow; a filter whose name git can't match by is left out by name.
+  const byAttr = [...off].filter((name) => /^[A-Za-z0-9_-]+$/.test(name)), byName = hidden.filter(([, filter]) => !byAttr.includes(filter)).map(([name]) => name);
+  const skip = [...[...repos, ...byName].map((name) => `:(top,literal,exclude)${name}`), ...byAttr.map((name) => `:(top,exclude,attr:filter=${name})`)];
   await pathspecs(at, ['.', ...skip], (specs) => sandboxGit(dir, [...QUIET, 'add', '-A', ...specs], { env: at, writes: at.writes, lfs: true }));
-  // An excluded name leaves out what is under it too: a filtered file that is a folder now is taken as one.
-  const folders = hidden.filter(([name]) => fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })?.isDirectory()).map(([name]) => `:(top,literal)${name}`);
-  if (folders.length) await pathspecs(at, folders, (specs) => sandboxGit(dir, [...QUIET, 'add', '-A', ...specs], { env: at, writes: at.writes, lfs: true }));
-  if (mask) await maskFiltered(dir, at, hidden, tracked); else await assertFiltered(dir, at);
+  // An excluded folder leaves out what is in it: a folder that matches a filter, or a filtered file that is a folder now.
+  // Each file in one that is neither filtered nor in a repository of its own is added by name.
+  const folders = (name) => { const out = []; for (let i = name.lastIndexOf('/'); i > 0; i = name.lastIndexOf('/', i - 1)) out.push(name.slice(0, i)); return out; };
+  const filtered = new Set(hidden.map(([name]) => name)), parents = new Set(files.flatMap(folders));
+  const pruned = new Set([...(await filteredOf(dir, at, [...parents], off)).map(([name]) => name), ...byName.filter((name) => entry(path.join(dir, name))?.isDirectory())]);
+  const missed = files.filter((name) => !filtered.has(name) && !repos.has(name) && folders(name).some((folder) => pruned.has(folder)) && !folders(name).some((folder) => repos.has(folder)))
+    .map((name) => `:(top,literal)${name}`);
+  if (missed.length) await pathspecs(at, missed, (specs) => sandboxGit(dir, [...QUIET, 'add', '-A', ...specs], { env: at, writes: at.writes, lfs: true }));
+  if (mask) await maskFiltered(dir, at, hidden, tracked, off); else await assertFiltered(dir, at);
   return (await sandboxGit(dir, [...QUIET, 'write-tree'], { env: at, writes: at.writes })).stdout.trim();
 });
+// What is at `p`, or null when nothing is: also when a folder on the way is a file now.
+const entry = (p) => { try { return fs.lstatSync(p); } catch (e) { if (['ENOENT', 'ENOTDIR'].includes(e.code)) return null; throw e; } };
 // Pathspecs from a file of the index's own folder, so that any number of them fits.
 async function pathspecs(at, specs, work) {
   const file = path.join(path.dirname(at.GIT_INDEX_FILE), `paths-${randomUUID()}`);
@@ -439,16 +450,16 @@ async function pathspecs(at, specs, work) {
 function groups(names) {
   const out = [];
   for (let i = 0, size = 0; i < names.length; i++) {
-    if (!out.length || out.at(-1).length >= 500 || size + names[i].length > 100000) { out.push([]); size = 0; }
+    if (!out.length || out.at(-1).length >= 4000 || size + names[i].length > 200000) { out.push([]); size = 0; }
     out.at(-1).push(names[i]); size += names[i].length + 1;
   }
   return out;
 }
-// [name, filter] for each of the names whose filter the sandbox leaves off; `names` is read only when one is.
-async function filteredOf(dir, at, names) {
-  const off = await filtersOff(dir, at), filtered = [];
+// [name, filter] for each of the names whose filter the sandbox leaves off (`off`, else read).
+async function filteredOf(dir, at, names, off = null) {
+  off ??= await filtersOff(dir, at);
+  const filtered = [];
   if (!off.size) return filtered;
-  if (typeof names === 'function') names = await names();
   for (const group of groups(names)) {
     const out = (await sandboxGit(dir, [...QUIET, 'check-attr', '-z', 'filter', '--', ...group], { env: at, lfs: true })).stdout.split('\0');
     for (let j = 0; j + 2 < out.length; j += 3) if (off.has(out[j + 2])) filtered.push([out[j], out[j + 2]]);
@@ -465,13 +476,16 @@ async function changedOf(dir, at, filtered) {
   try {
     // Its time stays, so that an edit made in the second it was written still counts.
     fs.copyFileSync(from, own); fs.utimesSync(own, stat.atime, stat.mtime);
-    const by = { ...at, GIT_INDEX_FILE: own }, writes = grants(at.common, path.dirname(own)), differ = new Set();
-    for (const group of groups(filtered.map(([name]) => name))) {
-      await sandboxGit(dir, [...QUIET, 'update-index', '-q', '--no-skip-worktree', '--no-assume-unchanged', '--', ...group], { env: by, writes });
-      const names = group.map((name) => `:(top,literal)${name}`);
-      for (const args of [['diff-files'], ['diff-index', '--cached', 'HEAD']]) {
-        for (const name of (await sandboxGit(dir, [...QUIET, ...args, '--name-only', '-z', '--', ...names], { env: by })).stdout.split('\0')) differ.add(name);
-      }
+    const by = { ...at, GIT_INDEX_FILE: own }, writes = grants(at.common, path.dirname(own)), differ = new Set(), wanted = new Set(filtered.map(([name]) => name));
+    // Whole-index reads, so that the number of files costs no more calls.
+    const lines = (await sandboxGit(dir, [...QUIET, 'ls-files', '-v', '-z'], { env: by })).stdout.split('\0').filter(Boolean);
+    const marked = lines.filter((line) => /^([a-z]|S) /.test(line) && wanted.has(line.slice(2)));
+    // One the checkout's own index doesn't have is new.
+    const known = new Set(lines.map((line) => line.slice(2)));
+    for (const name of wanted) if (!known.has(name)) differ.add(name);
+    for (const group of groups(marked.map((line) => line.slice(2)))) await sandboxGit(dir, [...QUIET, 'update-index', '-q', '--no-skip-worktree', '--no-assume-unchanged', '--', ...group], { env: by, writes });
+    for (const args of [['diff-files'], ['diff-index', '--cached', 'HEAD']]) {
+      for (const name of (await sandboxGit(dir, [...QUIET, ...args, '--name-only', '-z'], { env: by })).stdout.split('\0')) differ.add(name);
     }
     return filtered.filter(([name]) => differ.has(name));
   } catch { return filtered; } finally { fs.rmSync(own, { force: true }); }
@@ -492,11 +506,11 @@ async function assertFiltered(dir, at) {
 // The filtered files a second opinion left out: a new or changed one is a note, a deleted one is gone.
 // One written after they were listed went into the add and is a note too; its content stays in the objects, unreachable,
 // until gc prunes it: another object of the same content may be one the repository needs.
-async function maskFiltered(dir, at, hidden, tracked) {
+async function maskFiltered(dir, at, hidden, tracked, off) {
   const noted = new Set(), note = async (moved) => {
     for (const [name, filter] of moved) {
       noted.add(name);
-      const stat = fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false });
+      const stat = entry(path.join(dir, name));
       // A folder now: the add took what is in it.
       if (stat?.isDirectory()) continue;
       if (!stat) {
@@ -513,7 +527,7 @@ async function maskFiltered(dir, at, hidden, tracked) {
   };
   await note([...hidden.filter(([name]) => !tracked.has(name)), ...await changedOf(dir, at, hidden.filter(([name]) => tracked.has(name)))]);
   const added = (await sandboxGit(dir, [...QUIET, 'diff-index', '--cached', '--name-only', '-z', 'HEAD'], { env: at })).stdout.split('\0').filter((name) => name && !noted.has(name));
-  await note(await filteredOf(dir, at, added));
+  await note(await filteredOf(dir, at, added, off));
 }
 
 // An index of its own that starts at `from`, so the checkout's stays as it is. `at`: its env, and `at.writes` what

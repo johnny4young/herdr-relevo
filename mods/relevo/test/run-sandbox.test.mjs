@@ -550,7 +550,9 @@ test("a restack whose signatures can't be read is refused", mac, async (t) => {
 });
 
 test("a filtered file that appears after a second opinion lists the checkout is still shown only as a note", mac, async (t) => {
-  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
+  // A filter whose name git can't match by attribute, so the add itself doesn't leave the file out.
+  const f = setup(t); configs(f, [['filter.x.y.clean', 'tr o 0'], ['filter.x.y.smudge', 'tr 0 o']]);
+  fs.writeFileSync(path.join(f.root, '.gitattributes'), '*.txt filter=x.y\n'); f.out(f.root, 'commit', '-qam', 'x.y');
   f.out(f.root, 'init', '-q', 'inner');
   // Written once the filtered files are listed, as the nested repository is looked for, before the add.
   const exists = fs.existsSync;
@@ -559,7 +561,7 @@ test("a filtered file that appears after a second opinion lists the checkout is 
   const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
   fs.existsSync = exists;
   const seen = fs.readFileSync(path.join(snap.path, 'late.txt'), 'utf8');
-  assert.match(seen, /This file changed\. Relevo doesn't show it: the "x" filter makes it/);
+  assert.match(seen, /This file changed\. Relevo doesn't show it: the "x\.y" filter makes it/);
   assert.doesNotMatch(seen, /secret/);
 });
 
@@ -575,10 +577,36 @@ test('a second opinion of a checkout with 20,000 filtered files goes through', m
   assert.equal(fs.readFileSync(path.join(snap.path, 'big/a-folder-with-a-rather-long-name/file-number-00008.dat'), 'utf8'), '8\n');
 });
 
-test('a filtered file that became a folder shows what the folder holds', mac, async (t) => {
+test('a filtered file that became a folder shows what the folder holds, but no filtered file or repository in it', mac, async (t) => {
   const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
   fs.writeFileSync(path.join(f.root, 'x.txt'), 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'file');
   fs.rmSync(path.join(f.root, 'x.txt')); fs.mkdirSync(path.join(f.root, 'x.txt')); fs.writeFileSync(path.join(f.root, 'x.txt/inner.md'), 'inner\n');
+  fs.writeFileSync(path.join(f.root, 'x.txt/deep.txt'), 'folder secret\n');
+  const repo = path.join(f.root, 'x.txt/repo'); f.out(f.base, 'init', '-q', repo); fs.writeFileSync(path.join(repo, 'r.md'), 'r\n');
+  f.out(repo, '-c', 'user.name=r', '-c', 'user.email=r@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'r');
   const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
   assert.equal(fs.readFileSync(path.join(snap.path, 'x.txt/inner.md'), 'utf8'), 'inner\n');
+  assert.match(fs.readFileSync(path.join(snap.path, 'x.txt/deep.txt'), 'utf8'), /This file changed/);
+  assert.doesNotMatch(f.out(snap.path, 'ls-tree', '-r', 'HEAD'), /^160000 |x\.txt\/repo/m);
+  assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /folder secret/);
+});
+
+test('a second opinion takes a file whose folder is a file now as gone', mac, async (t) => {
+  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
+  fs.mkdirSync(path.join(f.root, 'd')); fs.writeFileSync(path.join(f.root, 'd/s.txt'), 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'folder');
+  fs.rmSync(path.join(f.root, 'd'), { recursive: true }); fs.writeFileSync(path.join(f.root, 'd'), 'now a file\n');
+  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
+  assert.equal(fs.readFileSync(path.join(snap.path, 'd'), 'utf8'), 'now a file\n');
+});
+
+test("a second opinion leaves out files filtered by a subfolder's attributes and by the repository's own", mac, async (t) => {
+  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
+  fs.mkdirSync(path.join(f.root, 'sub')); fs.writeFileSync(path.join(f.root, 'sub/.gitattributes'), '*.dat filter=x\n');
+  fs.writeFileSync(path.join(f.root, '.git/info/attributes'), '*.bin filter=x\n');
+  fs.writeFileSync(path.join(f.root, 'sub/b.dat'), 'one\n'); fs.writeFileSync(path.join(f.root, 'c.bin'), 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'attrs');
+  fs.writeFileSync(path.join(f.root, 'sub/b.dat'), 'dat secret\n'); fs.writeFileSync(path.join(f.root, 'c.bin'), 'bin secret\n');
+  fs.writeFileSync(path.join(f.root, 'sub/n.dat'), 'new dat secret\n'); fs.writeFileSync(path.join(f.root, 'n.bin'), 'new bin secret\n');
+  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
+  for (const name of ['sub/b.dat', 'c.bin', 'sub/n.dat', 'n.bin']) assert.match(fs.readFileSync(path.join(snap.path, name), 'utf8'), /This file changed/, name);
+  assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /secret/);
 });
