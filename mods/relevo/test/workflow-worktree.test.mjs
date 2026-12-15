@@ -224,9 +224,12 @@ test('prepareSnapshotReview captures tracked, modified, staged and untracked fil
 
   const statusBefore = out(root, 'status', '--porcelain');
   const cachedBefore = out(root, 'diff', '--cached');
-  const tmpBefore = new Set(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('relevo-index-')));
-
+  // A temporary folder of its own, as other test files make scratch indexes at the same time.
+  const tmp = fs.mkdtempSync(path.join(base, 'tmp-')), before = process.env.TMPDIR;
+  process.env.TMPDIR = tmp; t.after(() => { if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before; });
   const snap = await prepareSnapshotReview({ root, home });
+  process.env.TMPDIR = before ?? '';
+  if (before === undefined) delete process.env.TMPDIR;
   assert.equal(snap.base, head);
   assert.equal(snap.source, root);
   assert.equal(snap.dirty, true);
@@ -248,8 +251,7 @@ test('prepareSnapshotReview captures tracked, modified, staged and untracked fil
   assert.equal(out(root, 'rev-parse', 'HEAD').trim(), head);
 
   // No stray temporary index dirs left behind.
-  const tmpAfter = fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('relevo-index-') && !tmpBefore.has(n));
-  assert.deepEqual(tmpAfter, []);
+  assert.deepEqual(fs.readdirSync(tmp).filter((n) => n.startsWith('relevo-index-')), []);
 
   // Writer keeps editing: refreshSnapshotReview picks up the new change without touching writer's index.
   fs.writeFileSync(path.join(root, 'untracked.txt'), 'updated-in-round-2\n');
