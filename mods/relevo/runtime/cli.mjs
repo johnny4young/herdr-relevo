@@ -8,8 +8,9 @@ import { processCommand, run } from './process.mjs';
 import { attemptDue, createRuntime } from './coordinator.mjs';
 import { sampleHealth } from './health.mjs';
 import { updateSnoozedFile } from './snooze-store.mjs';
+import { backupRemote, pushBackup } from './worktree.mjs';
 import { acquireOwned, alive, privateDir, releaseOwned, stateDir, transaction } from './store.mjs';
-import { needsEngine } from '../lib/engine.js';
+import { checksStopped, needsEngine } from '../lib/engine.js';
 
 const cliPath = fileURLToPath(import.meta.url);
 const liveTerminal = (value) => ['live', 'idle', 'working'].includes(value?.state) || ['live', 'idle', 'working'].includes(value?.status);
@@ -36,9 +37,10 @@ export function isEngine(pid, home, { cli = cliPath, spawnImpl = spawnSync } = {
   const command = processCommand(pid, { spawnImpl }) ?? '';
   return command.includes(cli) && command.includes(`--home ${path.resolve(home)} serve`);
 }
-const ownerPid = (home) => {
-  try { return JSON.parse(fs.readFileSync(path.join(stateDir(home), 'engine.lock', 'owner.json'), 'utf8')).pid; } catch { return null; }
+const ownerOf = (home) => {
+  try { return JSON.parse(fs.readFileSync(path.join(stateDir(home), 'engine.lock', 'owner.json'), 'utf8')); } catch { return null; }
 };
+const ownerPid = (home) => ownerOf(home)?.pid;
 export const engineRunning = (home, check = isEngine) => { const pid = ownerPid(home); return pid != null && check(pid, home); };
 
 const ENGINE_ERRORS = { guard: 'Coordinator startup is already being resolved', unsafe: 'Coordinator lock path is unsafe',
@@ -94,20 +96,23 @@ function wakeEngine(home) {
   } catch { /* The command can complete while the coordinator is starting. */ }
 }
 
-// Done when the lock goes, or when no live coordinator holds it any more (one killed without its cleanup).
+// Done when the lock goes or passes to another coordinator, or when no live one holds it any more (killed without its cleanup).
 export async function waitForStop(home, { timeoutMs = 20000, fsImpl = fs, timers = globalThis, check = isEngine } = {}) {
   const dir = stateDir(home), lock = path.join(dir, 'engine.lock');
   if (!fsImpl.existsSync(lock)) return;
+  const token = ownerOf(home)?.token;
   await new Promise((resolve, reject) => {
-    let settled = false, watcher, timer;
+    let settled = false, watcher, timer, poll;
     const finish = (error) => {
       if (settled) return; settled = true;
-      timers.clearTimeout(timer); watcher.close(); error ? reject(error) : resolve();
+      timers.clearTimeout(timer); timers.clearInterval(poll); watcher.close(); error ? reject(error) : resolve();
     };
-    const gone = () => { if (!fsImpl.existsSync(lock) || !engineRunning(home, check)) finish(); };
+    const gone = () => { if (!fsImpl.existsSync(lock) || ownerOf(home)?.token !== token || !engineRunning(home, check)) finish(); };
     watcher = fsImpl.watch(dir, gone);
     watcher.on?.('error', () => {});
     timer = timers.setTimeout(() => finish(Error(`Coordinator did not stop within ${Math.ceil(timeoutMs / 1000)} seconds`)), timeoutMs);
+    // The lock's removal can go unreported; without this a finished stop would read as a timeout.
+    poll = timers.setInterval(gone, 1000);
     gone();
   });
 }
@@ -125,12 +130,25 @@ const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 export const IDLE_MS = 10 * 60000;
 // A watch that ended (its terminal restarted, hc quit) is opened again, at most this often.
 const REWATCH_MS = 30000;
+// How long a stopping coordinator waits for its checks to end; less than waitForStop allows it.
+const CHECKS_END_MS = 10000;
 
-export async function serve(home, { runtimeFactory = createRuntime, fsImpl = fs, timers = globalThis, pid = process.pid, processRef = process,
-  spawnImpl = spawn, eventWatch = watchAgents, intervalMs = 3000, debounceMs = 150, check = isEngine, idleMs = IDLE_MS, clock = Date.now } = {}) {
+// A resume that came while the last round was ending saw a live coordinator and started none: this one goes on.
+// When another already took the lock, the work is that one's.
+export async function serve(home, options = {}) {
+  let again = await serveOnce(home, options);
+  while (again) {
+    try { again = await serveOnce(home, options); }
+    catch (error) { if ([ENGINE_ERRORS.held, ENGINE_ERRORS.guard].includes(error.message)) return; throw error; }
+  }
+}
+
+// Resolves to whether the state asks for a coordinator again after this one released its lock.
+async function serveOnce(home, { runtimeFactory = createRuntime, fsImpl = fs, timers = globalThis, pid = process.pid, processRef = process,
+  spawnImpl = spawn, eventWatch = watchAgents, intervalMs = 3000, debounceMs = 150, check = isEngine, idleMs = IDLE_MS, checksEndMs = CHECKS_END_MS, clock = Date.now } = {}) {
   const lock = acquireOwned(privateDir(stateDir(home)), 'engine', { pid, reclaimAbandoned: true, errors: ENGINE_ERRORS, owns: (owner) => check(owner, home) });
   let runtime, stopped = false, released = false, running = false, queued = false, timer, debounce, watcher, wakeWatcher, agentWatcher, settle;
-  let watchedAddresses = '', watchedAt = 0;
+  let watchedAddresses = '', watchedAt = 0, checksEnded = null, resumable = false, again = false;
   const reports = path.join(stateDir(home), 'reports');
   const done = new Promise((resolve) => { settle = resolve; });
   const schedule = () => {
@@ -162,22 +180,37 @@ export async function serve(home, { runtimeFactory = createRuntime, fsImpl = fs,
     }
   };
   const finish = () => {
-    if (!stopped || released || running) return;
+    if (!stopped || released || running || checksEnded === false) return;
+    // The lock also says the checkout is in use: it stays until the stopped checks end, or the limit.
+    const ending = checksEnded ? null : runtime?.stopChecks?.();
+    if (ending) {
+      checksEnded = false;
+      let limit;
+      void Promise.race([ending, new Promise((resolve) => { limit = timers.setTimeout(resolve, checksEndMs); })])
+        .then(() => { timers.clearTimeout(limit); checksEnded = true; finish(); });
+      return;
+    }
     released = true;
     watcher?.close(); wakeWatcher?.close(); agentWatcher?.close();
-    for (const signal of SIGNALS) processRef.removeListener?.(signal, stop);
-    releaseOwned(lock); settle();
+    for (const signal of SIGNALS) processRef.removeListener?.(signal, onSignal);
+    releaseOwned(lock);
+    // Read after the release: a resume either wrote before this, or finds no lock and starts a coordinator itself.
+    if (resumable) try { const doc = runtime.read(); again = doc.engine.enabled && needsEngine(doc.tasks); } catch { /* the app starts one when it can be read */ }
+    settle();
   };
   const stop = () => {
     if (stopped) return;
     stopped = true; timers.clearInterval(timer); timers.clearTimeout(debounce);
-    // Checks outlive the tick; without this they would keep the checkout busy after the lock is released.
+    // At once, even if a tick is still running: finish waits for it, then for them.
     runtime?.stopChecks?.();
     finish();
   };
+  // Stopped by the state, so the state can start it again; a signal or an error ends it for good.
+  const rest = () => { resumable ||= !stopped; stop(); };
+  const onSignal = () => { resumable = false; stop(); };
   const onWake = (_event, filename) => {
     if (filename?.toString() !== 'engine.wake') return;
-    try { if (!runtime.read().engine.enabled) { stop(); return; } } catch { /* Repairable state errors should not kill the daemon. */ }
+    try { if (!runtime.read().engine.enabled) { rest(); return; } } catch { /* Repairable state errors should not kill the daemon. */ }
     schedule();
   };
   try {
@@ -186,9 +219,9 @@ export async function serve(home, { runtimeFactory = createRuntime, fsImpl = fs,
     if (runtime.read().engine.error) transaction(home, (doc) => { delete doc.engine.error; });
     watcher = fsImpl.watch(reports, schedule); watcher.on?.('error', () => {});
     wakeWatcher = fsImpl.watch(stateDir(home), onWake); wakeWatcher.on?.('error', () => {});
-    for (const signal of SIGNALS) processRef.on?.(signal, stop);
+    for (const signal of SIGNALS) processRef.on?.(signal, onSignal);
     refreshAgentWatch();
-    let beat = clock(), idleSince = clock(), healthTickAt = clock();
+    let beat = clock(), idleSince = clock(), healthTickAt = clock(), seenRevision;
     timer = timers.setInterval(() => {
       // A machine that slept (the gap between beats) ran no agent: that time is added to running attempts' limits.
       const slept = clock() - beat - intervalMs;
@@ -198,26 +231,30 @@ export async function serve(home, { runtimeFactory = createRuntime, fsImpl = fs,
       }
       let doc;
       try { doc = runtime.read(); } catch { return; }
-      if (!doc.engine.enabled) { stop(); return; }
+      if (!doc.engine.enabled) { rest(); return; }
       const now = clock();
       if (needsEngine(doc.tasks)) idleSince = now;
-      else if (now - idleSince >= idleMs) { stop(); return; }
+      else if (now - idleSince >= idleMs) { rest(); return; }
       if (agentWatcher?.broken) refreshAgentWatch(doc);
       // Periodic work handles attempt deadlines, machine-busy dispatch holds, and memory-guard checks.
-      const deadlineDue = doc.tasks.some((task) => ['running', 'blocked'].includes(task.state) && task.attempts.at(-1)?.state === 'running' && !task.attempts.at(-1).timedOut &&
+      const deadlineDue = doc.tasks.some((task) => ['running', 'blocked'].includes(task.state) && !checksStopped(task) && task.attempts.at(-1)?.state === 'running' && !task.attempts.at(-1).timedOut &&
         now >= attemptDue(task.attempts.at(-1), task.maxMinutes));
       const healthDue = now - healthTickAt >= 15000 && doc.tasks.some((task) => !task.paused && (
         (task.state === 'ready' && typeof task.waitsFor === 'string' && task.waitsFor.startsWith('Machine busy:'))
         || task.attempts.at(-1)?.state === 'running'));
-      if (deadlineDue || healthDue) {
+      // A start or resume whose wake was lost. Only after a change, so work that can't start yet causes no ticks.
+      const changed = doc.revision !== seenRevision && doc.tasks.some((task) => !task.paused && (['ready', 'needs_review'].includes(task.state) || checksStopped(task)));
+      seenRevision = doc.revision;
+      if (deadlineDue || healthDue || changed) {
         if (healthDue) healthTickAt = now;
         void tick();
       }
     }, intervalMs);
     let enabled = false;
     try { enabled = runtime.read().engine.enabled; } catch { /* surfaced by the next tick/read */ }
-    if (enabled) await tick(); else stop();
+    if (enabled) await tick(); else rest();
     await done;
+    return again;
   } finally { if (!stopped) stop(); }
 }
 
@@ -239,6 +276,9 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       }, { nowSec });
       return { code: 0, output: { ok: true, snoozed } };
     }
+    // Maintenance's worktree backups touch no run state.
+    if (parsed.payload.action === 'backup-remote') return { code: 0, output: { ok: true, urls: await backupRemote(parsed.payload) } };
+    if (parsed.payload.action === 'backup-push') return { code: 0, output: { ok: true, ...(await pushBackup(parsed.payload)) } };
     const runtime = (deps.runtimeFactory ?? createRuntime)({ home: parsed.home, ...(deps.healthImpl !== undefined ? { healthImpl: deps.healthImpl } : parsed.payload.action === 'machine-health' ? { healthImpl: sampleHealth } : {}) });
     // The app asks now and then while runs are open: a coordinator that died with work left is started again.
     if (parsed.payload.action === 'wake') {
@@ -257,7 +297,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     const continuesWork = (doc.tasks ?? []).some((task) => task.state === 'ready' && !task.paused &&
       task.dependsOn?.some((id) => acceptedIds.includes(id)) && task.dependsOn.every((id) => doc.tasks.some((parent) => parent.id === id && parent.state === 'accepted')));
     const keepsEngineBusy = ['message', 'skill'].includes(action);
-    const passive = ['read', 'archive', 'create', 'refresh', 'suggest-preferences', 'prepare-worktree', 'adopt-worktree', 'prepare-review', 'prepare-snapshot-review', 'remove-snapshot-review', 'ensure-guard', 'machine-health', 'run-accept-hook', 'task-file', 'restack-pr', 'attempt-diff', 'task-diff', 'worktree-status', 'worktree-commit', 'worktree-pr', 'worktree-push', 'worktree-remove'].includes(action);
+    const passive = ['read', 'archive', 'create', 'refresh', 'suggest-preferences', 'prepare-worktree', 'adopt-worktree', 'prepare-review', 'prepare-snapshot-review', 'remove-snapshot-review', 'ensure-guard', 'machine-health', 'load-review-rules', 'run-accept-hook', 'task-file', 'restack-pr', 'attempt-diff', 'task-diff', 'worktree-status', 'worktree-commit', 'worktree-pr', 'worktree-push', 'worktree-remove'].includes(action);
     const response = result ?? { doc };
     if (doc?.engine?.enabled && (startsWork || keepsEngineBusy || continuesWork)) {
       try { await (deps.ensureEngine ?? ensureEngine)(parsed.home, deps.engineOptions); }

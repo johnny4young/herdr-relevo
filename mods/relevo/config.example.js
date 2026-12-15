@@ -64,6 +64,17 @@ export const REVIEW_OWNERS = ["@me"];
 //   "your-org/your-repo": { branchPattern: "feat/{slug}", setupCommand: "npm ci", acceptCommand: "npm test" },
 // };
 
+// Optional, with GLANCE_ENABLED = true: Glance shows the command Codex waits to approve and lets a client answer it (y / esc).
+// The command can contain paths, tokens or private data, and it goes to every client holding the Glance token.
+// WARNING: any local process that can reach the port can approve, including a Codex agent with sandbox network
+// access (it can read the token). Keep this off whenever Codex agents run with network on.
+// export const GLANCE_CODEX_APPROVALS = true;
+
+// Optional opt-in source of approved repository review rules for Deep review and Second opinion (strictly read-only data).
+// Unset or null disables it with zero disk or network reads. Accepts a local path ("~/rules.md" or "/path/rules.json"),
+// a GitHub shorthand ("owner/repo:path/to/rules.json"), or { repo: "owner/repo", path: "rules.md", ref: "main" }.
+// export const REVIEW_RULES_SOURCE = null;
+
 // Optional: PR labels watched by automated agents (warn and ask to confirm before Fix with a run).
 // Setting this replaces the default ["claude-pr-steward-watching"]; include it to keep it, or set [] to disable.
 // export const FIX_AGENT_LABELS = ["claude-pr-steward-watching"];

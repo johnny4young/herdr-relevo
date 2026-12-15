@@ -31,6 +31,7 @@ export const loginEnv = () => (found ??= readLoginEnv());
 
 // Checks keep the tail of their output (where failures print) and run in their own
 // process group so a timeout or cancel also stops the processes they started.
+// A stopped check answers within two seconds, even if a process that left the group holds its output open.
 export function runCheck(argv, { cwd, timeout = 60000, maxOutput = 16384, signal, env } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(argv[0], argv.slice(1), { cwd, env: env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
@@ -39,7 +40,7 @@ export function runCheck(argv, { cwd, timeout = 60000, maxOutput = 16384, signal
     const stop = (reason) => {
       if (stopped) return;
       stopped = reason; group('SIGTERM');
-      hard = setTimeout(() => group('SIGKILL'), 1000);
+      hard = setTimeout(() => { group('SIGKILL'); hard = setTimeout(abandon, 1000); }, 1000);
     };
     const timer = setTimeout(() => stop('timeout'), timeout);
     const onAbort = () => stop('cancelled');
@@ -48,6 +49,7 @@ export function runCheck(argv, { cwd, timeout = 60000, maxOutput = 16384, signal
     child.stdout.on('data', (chunk) => { stdout = tail(stdout, chunk.toString()); });
     child.stderr.on('data', (chunk) => { stderr = tail(stderr, chunk.toString()); });
     const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
+    const abandon = () => { done(); child.stdout.destroy(); child.stderr.destroy(); child.unref(); resolve({ code: stopped, stdout, stderr }); };
     child.on('error', (error) => { done(); clearTimeout(hard); reject(error); });
     child.on('close', (code) => {
       done();

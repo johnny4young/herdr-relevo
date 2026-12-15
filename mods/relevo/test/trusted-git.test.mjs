@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { SANDBOXED, fake, resetFake } from "./fake/herdr.mjs";
+import { SANDBOXED, fake, resetFake, runtimeCli } from "./fake/herdr.mjs";
 import { fakeCx } from "./fake/ui.mjs";
 import { setTimeout } from "node:timers";
 
@@ -51,7 +51,7 @@ function fixture(t) {
   fake.home = home;
   fake.exec = (cmd, args, options) => {
     if (cmd === "hc" || cmd === "gh") return null;
-    const r = spawnSync(cmd, args, { cwd: options?.cwd, env, encoding: "utf8", timeout: 20000 });
+    const r = spawnSync(...runtimeCli(cmd, args), { cwd: options?.cwd, env, encoding: "utf8", timeout: 20000 });
     return { code: r.status, stdout: r.stdout, stderr: r.stderr };
   };
   // A repository of the agent's own whose config starts programs.

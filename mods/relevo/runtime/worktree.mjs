@@ -41,6 +41,34 @@ export async function trustedEnv(wt) {
 }
 // Objects and refs only, from the base repository: no file of the worktree is read, and no hook runs.
 const wtGit = async (wt, args, extra) => outsideGit(wt.base, [...QUIET, ...args], { env: { ...(await trustedEnv(wt)), ...extra } });
+// Remotes are read and pushed from the repository's own git folder: a worktree's adds its config.worktree, which agents
+// can write, and a pushurl or receivepack there would choose where a push goes or start a program.
+// Its errors never carry a URL's login, and a timeout says so.
+const commonGit = (common, args, { env, timeout = 120000 } = {}) => outsideGit(path.basename(common) === '.git' ? path.dirname(common) : common, [...QUIET, ...args], { env: { ...env, GIT_DIR: common }, timeout })
+  .catch((e) => { throw Object.assign(Error(e?.code === 124 ? `origin didn't answer within ${Math.round(timeout / 1000)} s` : withoutLogin(e?.message ?? e)), { code: e?.code, stderr: withoutLogin(e?.stderr) }); });
+const remoteGit = async (wt, args) => commonGit((await trustedEnv(wt)).common, args);
+const quote = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
+const IGNORED = new Set(['url', 'pushurl', 'fetch', 'push', 'mirror']);
+// What origin holds at `ref` where it pushes. When a pushurl or pushInsteadOf sends pushes elsewhere, each push URL is
+// asked as a remote of its own with origin's other settings (proxy, uploadpack), set in the environment: never a
+// command line, which a timeout's message would show with the URL's login in it.
+export async function originHeads(common, ref, { timeout = 30000 } = {}) {
+  const run = (args, env) => commonGit(common, args, { env, timeout });
+  const urls = async (...flags) => (await run(['remote', 'get-url', ...flags, '--all', 'origin'])).stdout.split('\n').filter(Boolean);
+  const first = (r) => r.stdout.split(/\s/)[0], pushes = await urls('--push'), fetches = await urls();
+  if (pushes.length === 1 && fetches.length === 1 && pushes[0] === fetches[0]) return [first(await run(['ls-remote', 'origin', ref]))];
+  const listed = await run(['config', '-z', '--get-regexp', '^remote\\.origin\\.']).then((r) => r.stdout, () => '');
+  const settings = listed.split('\0').filter(Boolean).map((entry) => /^remote\.origin\.([^\n]+)(?:\n([\s\S]*))?$/.exec(entry)).filter((m) => m && !IGNORED.has(m[1]));
+  const name = `relevo-${randomUUID()}`;
+  return Promise.all(pushes.map(async (url) => {
+    // The remote's URL is a name only an insteadOf of its own turns into the push URL: git rewrites a URL once, by the
+    // longest match, so one a pushInsteadOf already rewrote isn't rewritten again. A key with no value is true.
+    const env = { GIT_CONFIG_PARAMETERS: [[`remote.${name}.url`, `${name}:`], [`url.${url}.insteadOf`, `${name}:`], ...settings.map(([, key, value]) => [`remote.${name}.${key}`, value])]
+      .map(([k, v]) => (v === undefined ? quote(k) : `${quote(k)}=${quote(v)}`)).join(' ') };
+    if ((await run(['ls-remote', '--get-url', name], env)).stdout.trim() !== url) throw Error("Relevo couldn't ask origin's push URL what it holds; check the push yourself");
+    return first(await run(['ls-remote', name, ref], env));
+  }));
+}
 
 // A path by its real path, which the sandbox matches; one not made yet by its folder's.
 const real = (p) => { try { return fs.realpathSync(p); } catch { return path.join(fs.realpathSync(path.dirname(p)), path.basename(p)); } };
@@ -493,7 +521,7 @@ export async function worktreeStatus(wt) {
   // A file git must hash again reads as Git LFS stores it, or every one would look changed.
   const env = await trustedEnv(wt), dirty = Boolean((await sandboxGit(wt.path, [...QUIET, 'status', '--porcelain', '--ignore-submodules=all'],
     { env, writes: [path.join(env.common, 'lfs')], lfs: true })).stdout.trim());
-  const origin = await wtGit(wt, ['remote', 'get-url', 'origin']).then(() => true, () => false);
+  const origin = await remoteGit(wt, ['remote', 'get-url', 'origin']).then(() => true, () => false);
   return { exists: true, dirty, ahead: await ahead(wt), origin };
 }
 
@@ -775,14 +803,16 @@ export async function commitWorktree(wt, title, body, scratch = null) {
   return commitReviewedTree(wt, await snapshotTree(wt.path, await trustedEnv(wt), scratch), title, body);
 }
 
-const LFS_POINTER = /^[0-9a-f]{40,64} blob \d+\nversion https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1\n(?:ext-.*\n)*oid sha256:[0-9a-f]{64}$/m;
+// Git LFS still reads git-media's pointers.
+const LFS_POINTER = /^[0-9a-f]{40,64} blob \d+\nversion (?:https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1|http:\/\/git-media\.io\/v\/2)\n(?:ext-.*\n)*oid sha256:[0-9a-f]{64}$/m;
 // Git LFS uploads from the pre-push hook, which is off here: GitHub would get pointers to files nobody uploaded. Read from
 // the new commits themselves, as an agent can edit .gitattributes. A pointer is always under 1 KiB.
-async function assertNoLfs(wt, ref, target, command) {
+async function assertNoLfs(wt, ref, target, command, common = null) {
+  common ??= (await trustedEnv(wt)).common;
   const options = { encoding: 'utf8', timeout: 120000, maxBuffer: 512 * 1024 * 1024, env: { ...process.env, ...NO_LAZY } }, known = wt.prHead && SHA.test(wt.baseCommit ?? '') ? [wt.baseCommit] : [];
   // A single-branch clone has no tracking ref for what the person pushed by hand: origin says what it has.
-  const there = await wtGit(wt, ['ls-remote', 'origin', `refs/heads/${target}`]).then((r) => r.stdout.split(/\s/)[0], () => '');
-  if (SHA.test(there) && await wtGit(wt, ['cat-file', '-e', `${there}^{commit}`]).then(() => true, () => false)) known.push(there);
+  const at = await originHeads(common, `refs/heads/${target}`).catch(() => []), there = at.every((sha) => sha === at[0]) ? at[0] ?? '' : '';
+  if (SHA.test(there) && await commonGit(common, ['cat-file', '-e', `${there}^{commit}`]).then(() => true, () => false)) known.push(there);
   const { stdout: small } = await execFile('git', ['-C', wt.base, ...QUIET, 'rev-list', '--objects', '--no-object-names', '--filter=blob:limit=1024', ref, '--not', '--remotes=origin', ...known], options);
   const reading = execFile('git', ['-C', wt.base, ...QUIET, 'cat-file', '--batch'], options);
   reading.child.stdin.on('error', () => { /* the exit code says why */ });
@@ -791,9 +821,9 @@ async function assertNoLfs(wt, ref, target, command) {
 }
 
 // Where git pushes an adopted branch is the person's own setup: anywhere but origin under the same name is refused.
-// Tracking origin's default branch is how git leaves a branch cut from it, and it is kept.
+// Tracking origin's default branch is how git leaves a branch cut from it, and it is kept. Read as the push reads it.
 async function upstreamOf(wt, ref) {
-  const [upstream, remote] = (await wtGit(wt, ['for-each-ref', '--format=%(upstream)%00%(push:remotename)', ref])).stdout.trim().split('\0');
+  const [upstream, remote] = (await remoteGit(wt, ['for-each-ref', '--format=%(upstream)%00%(push:remotename)', ref])).stdout.trim().split('\0');
   const own = [wt.branch, wt.baseBranch].map((name) => `refs/remotes/origin/${name}`);
   if ((upstream && !own.includes(upstream)) || (remote && remote !== 'origin')) throw Error(`${wt.branch} is set to push somewhere other than origin/${wt.branch}; open its pull request yourself`);
   return upstream;
@@ -802,7 +832,7 @@ async function upstreamOf(wt, ref) {
 // The pull request already open for an adopted branch, or null. Nothing is pushed.
 export async function adoptedPullRequest(wt, run = execFile) {
   await upstreamOf(wt, await assertOnRunBranch(wt));
-  const origin = await wtGit(wt, ['remote', 'get-url', 'origin']).then((r) => r.stdout, () => { throw Error('This repository has no origin remote to push the branch to'); });
+  const origin = await remoteGit(wt, ['remote', 'get-url', 'origin']).then((r) => r.stdout, () => { throw Error('This repository has no origin remote to push the branch to'); });
   // gh runs git of its own: from the base repository, which the agents can't write.
   const { stdout } = await run('gh', ['pr', 'list', '--head', wt.branch, '--state', 'open', '--json', 'url,headRepositoryOwner'], { cwd: wt.base, encoding: 'utf8', timeout: 60000 });
   // A fork can have a branch of the same name.
@@ -816,10 +846,10 @@ export async function openPullRequest(wt, title, body, run = execFile) {
   if (!isTaskBranch(wt)) throw Error(wt?.adopted ? 'Only a safe non-default branch can be proposed' : 'Only a run branch can be proposed');
   const ref = await assertOnRunBranch(wt);
   if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has no commits to propose');
-  try { await wtGit(wt, ['remote', 'get-url', 'origin']); } catch { throw Error('This repository has no origin remote to push the run branch to'); }
+  try { await remoteGit(wt, ['remote', 'get-url', 'origin']); } catch { throw Error('This repository has no origin remote to push the run branch to'); }
   const tracked = wt.adopted && await upstreamOf(wt, ref);
   await assertNoLfs(wt, ref, wt.branch, `git push ${tracked ? '' : '-u '}origin ${wt.branch}`);
-  await wtGit(wt, ['push', ...(tracked ? [] : ['-u']), 'origin', `${ref}:${ref}`]);
+  await remoteGit(wt, ['push', ...(tracked ? [] : ['-u']), 'origin', `${ref}:${ref}`]);
   // gh runs git of its own, without the flags above: from the base repository, which the agents can't write.
   const { stdout } = await run('gh', ['pr', 'create', '--draft', '--head', wt.branch, ...(BASE_BRANCH.test(wt.baseBranch ?? '') ? ['--base', wt.baseBranch] : []), '--title', title, '--body', body || title],
     { cwd: wt.base, encoding: 'utf8', timeout: 60000 });
@@ -835,9 +865,33 @@ export async function pushToPullRequest(wt) {
   if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has nothing to push');
   if (!BASE_BRANCH.test(wt.prHead ?? '') || wt.prHead.includes('..')) throw Error('This run fixes no pull request');
   await assertNoLfs(wt, ref, wt.prHead, `git push origin ${wt.branch}:${wt.prHead}`);
-  try { await wtGit(wt, ['push', 'origin', `${ref}:refs/heads/${wt.prHead}`]); }
+  try { await remoteGit(wt, ['push', 'origin', `${ref}:refs/heads/${wt.prHead}`]); }
   catch (e) { throw Error(/rejected|non-fast-forward|fetch first/.test(String(e.stderr ?? e.message)) ? `${wt.prHead} moved on GitHub since the run started; nothing was pushed` : String(e.stderr || e.message).trim().slice(0, 300)); }
   return (await wtGit(wt, ['rev-parse', ref])).stdout.trim();
+}
+
+// Maintenance's backup of any worktree of `base`, read and pushed from base's git folder: the worktree's `.git`, hooks
+// and config.worktree are an agent's to write, so none of them is read.
+async function backupRepo(base, wtPath) {
+  if (typeof base !== 'string' || typeof wtPath !== 'string' || !path.isAbsolute(base) || !path.isAbsolute(wtPath)) throw Error('Choose an existing worktree');
+  const { common } = await checkoutRepo(base);
+  await trustedEnv({ common, path: wtPath });
+  return { common, top: path.basename(common) === '.git' ? path.dirname(common) : common, run: (args) => commonGit(common, args) };
+}
+export async function backupRemote({ base, path: wtPath }) {
+  const { run } = await backupRepo(base, wtPath);
+  return run(['remote', 'get-url', '--push', '--all', 'origin']).then((r) => r.stdout.split('\n').filter(Boolean), () => []);
+}
+// Never forced: a backup branch that already holds other commits stops it.
+export async function pushBackup({ base, path: wtPath, head, name }) {
+  if (!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(head ?? '')) throw Error('could not read its commit');
+  if (!/^[\w.-]{1,200}$/.test(name ?? '')) throw Error('this worktree has no name a branch can take');
+  const { common, top, run } = await backupRepo(base, wtPath), ref = `refs/heads/backup/${name}`;
+  await assertNoLfs({ base: top }, head, `backup/${name}`, `git push origin ${head}:${ref}`, common);
+  await run(['push', 'origin', `${head}:${ref}`]);
+  const at = await originHeads(common, ref);
+  if (!at.length || at.some((sha) => sha !== head)) throw Error("GitHub doesn't show the commit");
+  return { ref: `backup/${name}` };
 }
 
 // Commits made on a detached HEAD go with the worktree unless a branch or a tag reaches them.

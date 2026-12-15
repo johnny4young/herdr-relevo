@@ -6,6 +6,17 @@ import { ago } from "./lib/time.js";
 import { ASKS_DIR, ASK_REQ_DIR, ASK_ANS_DIR, ASK_SEEN_DIR, ASK_UI_ACTIVE, READ_ASKS_SCRIPT, WRITE_ASK_ANSWER_SCRIPT, TOUCH_ASK_FILE_SCRIPT,
   parseNotes, isAskFresh, singlePendingAsk, askMatchesPrompt, decisionForOption, buildHookDecision } from "./lib/asks.js";
 import { SECRET_ASK_PREFIX, extractSecretAsks, isValidSecretName } from "./lib/secrets.js";
+import {
+  CLAIM_SCREEN_ANSWER_SCRIPT,
+  GLANCE_SCREEN_ANS_DIR,
+  GLANCE_SCREEN_ANSWER_MAX_AGE_MS,
+  GLANCE_SCREEN_EVENT_TTL_MS,
+  READ_SCREEN_ANSWERS_SCRIPT,
+  REMOVE_SCREEN_ANSWER_SCRIPT,
+  codexApprovalOptions,
+  matchScreenAnswer,
+  parseScreenAnswers,
+} from "./lib/glance.js";
 import { nodeBin } from "./runtime-cli.js";
 import { readPrompt, samePrompt, sameChoicesBut, submitKeys, freeOption, moveKeys, reasonOf } from "./lib/prompt.js";
 import { MCP_WAIT_REASON } from "./lib/elsewhere.js";
@@ -13,6 +24,7 @@ import { button, checkbox, icon, keycap } from "./ui.js";
 
 const SETTLE_TRIES = 8;
 const SEND_STALE = 20000;
+const SCREEN_CONSUME_STALE = 15000;
 const NEXT_FOR = 8000;
 const ASK_LINES = 8;
 const REASONS = "relevo.reasons";
@@ -263,22 +275,151 @@ export class PromptViews {
     }
   }
 
-  async press(a, keys, label, cx) {
+  async press(a, keys, label, cx, { withNote = true } = {}) {
     const before = this.prompts.get(a.address)?.prompt;
     const r = await hc(["keys", a.address, ...keys]);
     if (r.code !== 0) {
       notify({ title: "Could not answer", body: r.stderr.trim().split("\n")[0], level: "warning" });
-      return;
+      return false;
     }
     await this.settle(a.address, before, cx);
     const after = this.prompts.get(a.address)?.prompt;
     if (after?.options.length && before && !samePrompt(before, after)) this.nextAt.set(a.address, Date.now());
     cx.notify();
-    await this.sendNote(a);
+    if (withNote) await this.sendNote(a);
     if (!this.prompts.get(a.address)?.prompt.multi) {
       notify({ title: `Answered ${a.tab_name || a.address}`, body: label, level: "success", timeout: 2000 });
     }
     this.scanLocal(cx);
+    return true;
+  }
+
+  recordGlanceScreenEvent(event) {
+    const now = Date.now();
+    const list = (this.glanceScreenEvents ?? []).filter(
+      (e) => e && Number.isFinite(e.at) && now - e.at < GLANCE_SCREEN_EVENT_TTL_MS && e.key !== event.key,
+    );
+    list.unshift({ ...event, at: event.at ?? now });
+    this.glanceScreenEvents = list.slice(0, 6);
+  }
+
+  async removeScreenAnswerFile(file) {
+    const r = await exec("sh", ["-c", REMOVE_SCREEN_ANSWER_SCRIPT, "sh", `${home()}/${GLANCE_SCREEN_ANS_DIR}`, file]).catch(() => ({ code: 1 }));
+    return r?.code === 0;
+  }
+
+  // Atomically claims <askId>.json -> <askId>.claimed before sending keys so retries hit 409 and failed moves never press.
+  async claimScreenAnswerFile(ans) {
+    if (!ans?.file || !ans?.askId) return false;
+    const r = await exec(
+      "sh",
+      ["-c", CLAIM_SCREEN_ANSWER_SCRIPT, "sh", `${home()}/${GLANCE_SCREEN_ANS_DIR}`, ans.file, `${ans.askId}.claimed`],
+    ).catch(() => ({ code: 1 }));
+    return r?.code === 0;
+  }
+
+  discardStaleScreenAnswer(ans, reason, cx) {
+    const body = reason === "hash-mismatch"
+      ? `Prompt changed on ${ans.terminal}; nothing was sent`
+      : reason === "expired"
+        ? `Remote answer expired for ${ans.terminal}; nothing was sent`
+        : reason === "unreadable"
+          ? `Could not read screen for ${ans.terminal}; nothing was sent`
+          : `Prompt cleared on ${ans.terminal}; nothing was sent`;
+    this.recordGlanceScreenEvent({
+      key: `screen-answer:ignored:${ans.askId}`,
+      title: "Ignored stale remote answer",
+      body,
+      alert: true,
+    });
+    notify({ title: "Ignored stale remote answer", body, level: "warning" });
+    this.publish?.();
+    cx?.notify?.();
+  }
+
+  // Re-reads the live terminal screen and verifies the prompt hash before pressing any single-turn Codex option.
+  async applyScreenAnswer(ans, cx) {
+    if (!ans?.valid) {
+      if (ans?.file) await this.removeScreenAnswerFile(ans.file);
+      return false;
+    }
+    const now = Date.now();
+    if (!Number.isFinite(ans.at) || ans.at > now + 60_000 || now - ans.at > GLANCE_SCREEN_ANSWER_MAX_AGE_MS) {
+      if (await this.claimScreenAnswerFile(ans)) this.discardStaleScreenAnswer(ans, "expired", cx);
+      return false;
+    }
+    if (this.sending(ans.terminal)) return false;
+
+    const agent = agents().find((a) => a.address === ans.terminal);
+    if (!agent || agent.status !== "blocked") {
+      if (await this.claimScreenAnswerFile(ans)) this.discardStaleScreenAnswer(ans, "prompt-gone", cx);
+      return false;
+    }
+
+    let done;
+    const turn = new Promise((resolve) => { done = resolve; });
+    const mine = { turn, at: Date.now() };
+    this.answering.set(ans.terminal, mine);
+    cx?.notify?.();
+    try {
+      // Claimed before the read so nothing runs between the hash check and the key.
+      if (!await this.claimScreenAnswerFile(ans)) return false;
+      const readOk = await this.rereadPrompt(ans.terminal);
+      const livePrompt = readOk ? this.prompts.get(ans.terminal)?.prompt : null;
+      const liveAgent = agents().find((a) => a.address === ans.terminal);
+      if (!readOk) {
+        await this.removeScreenAnswerFile(`${ans.askId}.claimed`);
+        this.discardStaleScreenAnswer(ans, "unreadable", cx);
+        return false;
+      }
+      const matched = livePrompt && liveAgent?.status === "blocked" ? matchScreenAnswer(ans, livePrompt) : { ok: false, reason: "prompt-gone" };
+      if (!matched.ok) {
+        this.discardStaleScreenAnswer(ans, matched.reason, cx);
+        return false;
+      }
+
+      const ok = await this.press(liveAgent, matched.keys, matched.option.label, cx, { withNote: false });
+      if (!ok) {
+        await this.removeScreenAnswerFile(`${ans.askId}.claimed`);
+        this.recordGlanceScreenEvent({
+          key: `screen-answer:failed:${ans.askId}`,
+          title: "Could not send remote answer",
+          body: `Failed to send keystrokes to ${ans.terminal}`,
+          alert: true,
+        });
+        this.publish?.();
+        return false;
+      }
+      return true;
+    } finally {
+      if (this.answering.get(ans.terminal) === mine) this.answering.delete(ans.terminal);
+      done();
+      cx?.notify?.();
+    }
+  }
+
+  consumeScreenAnswers(cx) {
+    // With Codex approvals off, an answer file someone planted is never read, so no key is pressed.
+    if (!this.glance?.codexApprovals?.()) return;
+    const now = Date.now();
+    if (this.consumingScreenAns && now - (this.consumingScreenAnsAt ?? 0) < SCREEN_CONSUME_STALE) return;
+    this.consumingScreenAns = true;
+    this.consumingScreenAnsAt = now;
+    try {
+      cx.spawn(async (cx) => {
+        try {
+          const r = await exec("sh", ["-c", READ_SCREEN_ANSWERS_SCRIPT, "sh", `${home()}/${GLANCE_SCREEN_ANS_DIR}`]).catch(() => null);
+          const pending = parseScreenAnswers(r?.stdout ?? "");
+          for (const ans of pending) {
+            await this.applyScreenAnswer(ans, cx);
+          }
+        } finally {
+          this.consumingScreenAns = false;
+        }
+      });
+    } catch {
+      this.consumingScreenAns = false;
+    }
   }
 
   async sendNote(a) {
@@ -322,6 +463,10 @@ export class PromptViews {
       let since = null;
       try { since = JSON.parse(state.stdout).status_ms / 1000; } catch { /* unknown: nothing is filled */ }
       prompt = readPrompt(screen, parseNotes(notes.stdout, address), since);
+    }
+    // Herdr's time the agent became blocked tells a repeat of the same command from the one a remote answer was for.
+    if (this.glance && codexApprovalOptions(prompt)) {
+      try { prompt.blockedAt = JSON.parse((await hc(["get", address, "--json"])).stdout).status_ms; } catch { /* unbound: not answerable remotely */ }
     }
     await this.readHookAsk(address, prompt);
     return prompt;

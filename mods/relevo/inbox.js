@@ -134,6 +134,7 @@ export class Inbox {
     this.labelling = {};
     this.terms = new Map();
     this.glance = glanceEnabled() ? new GlanceExporter() : null;
+    this.glanceScreenEvents = [];
     this.startGoals(cx);
     this.startRuns();
     this.startLive(cx);
@@ -151,6 +152,7 @@ export class Inbox {
       this.touchAskActive();
       if (this.glance) {
         this.loadSnoozed(cx);
+        this.consumeScreenAnswers?.(cx);
         this.glance.publish(this, this.nowEntries(theme(), this.shown()));
       }
     });

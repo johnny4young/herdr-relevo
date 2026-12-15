@@ -7,7 +7,7 @@ const hookProblem = (hook) => {
   return (lines.find((l) => !/: (installed|no such folder, skipped)$/.test(l)) ?? lines[0] ?? "missing or outdated").slice(0, 80);
 };
 
-export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts = [], quotaMode = null, repoRuns = null }) {
+export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts = [], quotaMode = null, repoRuns = null, rules = null }) {
   const rows = [];
   const gitVer = /\d+\.\d+\.\d+/.exec(git?.stdout ?? "")?.[0];
   rows.push({
@@ -72,5 +72,6 @@ export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, acc
       detail: `commands need an "owner/repo" or path key, ignored under ${unscoped.map((k) => JSON.stringify(k)).join(", ")}`.slice(0, 120),
     });
   }
+  if (rules) rows.push({ id: "review-rules", label: "Review rules", status: rules.error || rules.problem ? "warn" : "ok", detail: rules.error || ((rules.problem || !rules.rules?.length) && rules.note) || "readable" });
   return rows;
 }

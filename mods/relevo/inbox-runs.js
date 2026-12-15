@@ -930,7 +930,7 @@ export class RunViews {
         .child(left ? `${status.text} · ${left} ${left === 1 ? "major" : "majors"} from the deep review left` : status.text),
       ...(summary ? [div().id("task-summary").px(8).pb(6).text_size(13).child(summary)] : []),
       ...this.fixSummary(t, task, ui, outcome),
-      ...(notes && (notes.findings.length || notes.unchecked.length || (notes.decided?.length ?? 0)) ? [div().id("task-notes").px(8).pt(2).child(notesView(t, `notes-${task.id}`, notes, ui))] : []),
+      ...(notes && (notes.findings.length || notes.unchecked.length || (notes.decided?.length ?? 0) || (notes.rules?.length ?? 0) || notes.rulesNote) ? [div().id("task-notes").px(8).pt(2).child(notesView(t, `notes-${task.id}`, notes, ui))] : []),
       ...(linked ? [line(`Also resolves: ${caption(goal.decision, 120)}`, t)] : []),
       ...this.taskFiles(t, task),
       v_flex().id("task-how").px(8).pt(10).gap(3)

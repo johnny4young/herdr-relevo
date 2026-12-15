@@ -276,3 +276,49 @@ test('a git folder kept apart is refused unless git itself takes the folder arou
   git(path.join(store, '.git'), 'config', 'core.worktree', app);
   await assert.rejects(adoptWorktree({ path: path.join(base, 'ext2') }), REFUSED_LAYOUT);
 });
+
+for (const end of ['resume', 'cancel']) {
+  test(`a stopped run keeps its adopted worktree until ${end}: another run there waits and names it`, async (t) => {
+    let hold = true;
+    const checksImpl = (_root, _checks, { signal }) => (hold ? new Promise((resolve) => { signal.addEventListener('abort', () => resolve([]), { once: true }); }) : []);
+    const f = await setup(t, { checksImpl }), id = await f.create('First');
+    await f.runtime.tick(); f.write('a.txt', 'a\n');
+    await f.report(id, 'executor');
+    await f.runtime.command({ action: 'stop' });
+    assert.equal(f.task(id).attempts.at(-1).checksRun, 'stopped');
+    hold = false;
+
+    await assert.rejects(f.adopt(), /already belongs to “First”/);
+    const { result } = await f.runtime.command({ action: 'create', start: true, task: { goalId: 'g1', title: 'Second', criteria: 'Works', root: f.wt, checks: [], executor: { address: 'w2' }, reviewer: { address: 'r2' } } });
+    await f.runtime.tick(); await f.runtime.tick();
+    const second = () => f.task(result.taskId);
+    assert.deepEqual([second().attempts.length, second().waitsFor], [0, 'Waits for “First”, whose checks were stopped in the same checkout. Resume or cancel it.']);
+
+    await f.runtime.command({ action: end, taskId: id });
+    // Resumed, its checks pass and its reviewer takes the checkout first.
+    if (end === 'resume') {
+      for (let i = 0; i < 5 && f.task(id).attempts.length < 2; i++) await f.runtime.tick();
+      await f.runtime.tick();
+      assert.deepEqual([second().attempts.length, second().waitsFor], [0, 'Waits for “First”, which works in the same checkout.']);
+      await f.report(id, 'reviewer');
+    }
+    for (let i = 0; i < 5 && !second().attempts.length; i++) await f.runtime.tick();
+    assert.equal(f.task(id).attempts[0].state, end === 'resume' ? 'reported' : 'abandoned');
+    assert.equal(second().attempts.length, 1);
+    assert.deepEqual([fs.readFileSync(path.join(f.wt, 'a.txt'), 'utf8'), f.git('branch', '--show-current')], ['a\n', 'feat/x']);
+  });
+}
+
+test("an adopted branch is pushed as its repository says, whatever the worktree's own config adds", async (t) => {
+  const f = await setup(t), { origin, ghCalls } = publish(t, f), elsewhere = path.join(f.base, 'elsewhere.git');
+  git(f.base, 'init', '-q', '--bare', elsewhere); git(f.root, 'config', 'extensions.worktreeConfig', 'true');
+  const id = await f.reviewed(() => {
+    f.write('a.txt', 'a\n');
+    f.git('config', '--worktree', 'remote.origin.pushurl', elsewhere); f.git('config', '--worktree', 'branch.feat/x.pushRemote', 'fork');
+  });
+  const { result } = await f.accept(id, { openPR: true });
+  assert.equal(result.pr, 'https://github.com/me/app/pull/9');
+  assert.deepEqual(ghCalls(), ['pr list', 'pr create']);
+  assert.equal(git(origin, 'rev-parse', 'feat/x'), f.git('rev-parse', 'HEAD'));
+  assert.equal(git(elsewhere, 'for-each-ref'), '');
+});

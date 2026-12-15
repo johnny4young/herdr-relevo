@@ -2,7 +2,7 @@
 // nobody checked folded under a count, a deep review's verdicts, and a fix run's verdict on each finding.
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { findingKey, mergedFindings, unchecked, verdicts } from "./lib/deep-review.js";
+import { appliedReviewRules, findingKey, mergedFindings, unchecked, verdicts } from "./lib/deep-review.js";
 import { LEVELS } from "./lib/run-report.js";
 import { icon } from "./ui.js";
 
@@ -61,21 +61,30 @@ export function foldList(t, key, label, items, ui) {
       .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(n)))));
 }
 
+// The repository rules a review got, and in sight what kept others out.
+function rulesView(t, id, rules, note, ui) {
+  return v_flex().id(`${id}-repo-rules`).w_full().min_w(0).gap(3)
+    .when(rules.length > 0, (el) => el.child(foldList(t, `${id}-rules`, "Repository rules", rules, ui)))
+    .when(Boolean(note), (el) => el.child(div().id(`${id}-rules-note`).w_full().text_size(11).text_color(t.ansi3).child(`Repository rules: ${note}`)));
+}
+
 // What a person weighs before accepting a run: the reviewer's findings, autonomous choices, then what nobody checked.
 export function notesView(t, id, notes, ui) {
   const findings = [...notes.findings].sort((a, b) => LEVELS.indexOf(a.level) - LEVELS.indexOf(b.level));
-  const decided = notes.decided ?? [];
+  const decided = notes.decided ?? [], rules = notes.rules ?? [], rulesNote = notes.rulesNote;
   return v_flex().id(id).w_full().min_w(0).gap(8)
     .when(findings.length > 0, (el) => el.child(h_flex().w_full().gap(6).items_center()
       .child(div().flex_1().text_size(11).font_semibold().text_color(t.muted).child("The reviewer found"))
       .when(Boolean(ui.pick) && findings.length > 1, (h) => h.child(pickChip(t, `${id}-ask-all`, findings, ui, `Ask to fix all (${findings.length})`)))))
     .children(findings.map((f, i) => findingCard(t, `${id}-f-${i}`, f, ui)))
     .when(decided.length > 0, (el) => el.child(foldList(t, `${id}-decided`, "Decided on my own", decided, ui)))
-    .when(notes.unchecked.length > 0, (el) => el.child(foldList(t, `${id}-unchecked`, "Not checked", notes.unchecked, ui)));
+    .when(notes.unchecked.length > 0, (el) => el.child(foldList(t, `${id}-unchecked`, "Not checked", notes.unchecked, ui)))
+    .when(rules.length > 0 || Boolean(rulesNote), (el) => el.child(rulesView(t, id, rules, rulesNote, ui)));
 }
 
 export function deepReviewView(t, id, reviews, ui) {
-  const findings = mergedFindings(reviews), nobody = unchecked(reviews);
+  const findings = mergedFindings(reviews), nobody = unchecked(reviews), rules = appliedReviewRules(reviews);
+  const rulesNote = [...new Set(reviews.map((r) => r.reviewRulesNote).filter(Boolean))].join(" · ");
   return v_flex().id(id).w_full().min_w(0).gap(10)
     .child(v_flex().id(`${id}-verdicts`).w_full().min_w(0).gap(4).children(verdicts(reviews).map((v) => {
       const [glyph, tone] = mark[v.state];
@@ -94,7 +103,8 @@ export function deepReviewView(t, id, reviews, ui) {
           .child(icon(open ? "chevron-down" : "chevron-right", t.dim, 10)).child(div().text_size(11).text_color(t.dim).child(`Minor notes · ${minors.length}`)))
         .when(open, (inner) => inner.children(minors.map(([f, i]) => findingCard(t, `${id}-f-${i}`, f, ui)))));
     })
-    .when(nobody.length > 0, (el) => el.child(foldList(t, `${id}-unchecked`, "What nobody checked", nobody, ui)));
+    .when(nobody.length > 0, (el) => el.child(foldList(t, `${id}-unchecked`, "What nobody checked", nobody, ui)))
+    .when(rules.length > 0 || Boolean(rulesNote), (el) => el.child(rulesView(t, id, rules, rulesNote, ui)));
 }
 
 const VERDICT_MARK = { "Needs your call": ["ask", "blocked"], Fixed: ["check", "done"], "False positive": ["x", "muted"], "Won't fix": ["note", "muted"] };

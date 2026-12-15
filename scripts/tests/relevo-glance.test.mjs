@@ -4,19 +4,30 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { setTimeout, clearTimeout } from "node:timers";
 import { URL, fileURLToPath } from "node:url";
 import { ASK_ANS_DIR, ASK_REQ_DIR } from "../../mods/relevo/lib/asks.js";
 import {
+  CLAIM_SCREEN_ANSWER_SCRIPT,
+  CODEX_APPROVALS_SETTING,
+  GLANCE_ASK_BODY_MAX,
+  GLANCE_ASK_STALE_MS,
   GLANCE_FILE,
   GLANCE_FORWARD_CONFIG_FILE,
   GLANCE_FORWARD_PID_FILE,
   GLANCE_FORWARD_STATE_FILE,
   GLANCE_PID_FILE,
+  GLANCE_SCREEN_ANS_DIR,
+  GLANCE_SCREEN_ASK_TTL_MS,
   GLANCE_TOKEN_FILE,
+  READ_SCREEN_ANSWERS_SCRIPT,
+  REMOVE_SCREEN_ANSWER_SCRIPT,
   buildGlanceSnapshot,
+  codexScreenAsk,
+  parseScreenAnswers,
 } from "../../mods/relevo/lib/glance.js";
+import { readPrompt } from "../../mods/relevo/lib/prompt.js";
 import { createGlanceServer, ensureGlanceToken, glanceStatus, startGlanceDaemon, stopGlanceDaemon } from "../../mods/relevo/runtime/glance-server.mjs";
 import {
   buildForwardDaemonArgs,
@@ -321,6 +332,9 @@ test("POST /api/action handles WP1 answer (live PID, no double-answer, dead PID 
       assert.equal((await post("x".repeat(5000))).status, 413);
       assert.equal((await post({ type: "send", text: "ls" })).status, 400);
 
+      // Answers need a snapshot Reviews is still rewriting.
+      fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(buildGlanceSnapshot({ now })), { mode: 0o600 });
+
       // Prepare live req file that is already 120s old but still well before its 590s expiresAt.
       const reqDir = path.join(homeDir, ASK_REQ_DIR);
       fs.mkdirSync(reqDir, { recursive: true, mode: 0o700 });
@@ -523,6 +537,322 @@ test("concurrent Glance snoozes and runtime CLI snooze-update serialize with zer
     assert.equal(fs.readFileSync(outside, "utf8"), '{"keep":true}');
   } finally {
     await srv.close();
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("POST /api/action handles screen-answer (0600 exclusive write, 409 duplicate, 410 unknown/expired/truncated, symlink reject)", async () => {
+  const homeDir = mkHome();
+  try {
+    let now = 1_750_000_000_000;
+    const srv = createGlanceServer({ homeDir, port: 0, clock: () => now, pollMs: 0, pingMs: 0 });
+    const { port } = await srv.listen();
+    const post = (body) => req(port, "/api/action", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${srv.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+
+    const codexPrompt = (cmd) => Object.assign(readPrompt([
+      "  Would you like to run the following command?",
+      "  Reason: check",
+      `  $ ${cmd}`,
+      "› 1. Yes, proceed (y)",
+      "  2. Yes, and don't ask again for commands that start with npm test (p)",
+      "  3. No, and tell Codex what to do differently (esc)",
+    ].join("\n")), { blockedAt: 1000 });
+
+    try {
+      const activeAsk = codexScreenAsk("t1", codexPrompt("npm test"), { repo: "app", at: now / 1000 });
+      const truncatedAsk = codexScreenAsk("t2", codexPrompt(`echo ${"x".repeat(GLANCE_ASK_BODY_MAX + 50)}`), { repo: "app", at: now / 1000 });
+      const symAsk = codexScreenAsk("t3", codexPrompt("git status"), { repo: "app", at: now / 1000 });
+      assert.ok(activeAsk && truncatedAsk && symAsk);
+
+      // Before snapshot exists -> 410 Gone.
+      assert.equal((await post({ type: "screen-answer", askId: activeAsk.id, choice: "allow" })).status, 410);
+
+      // Publish live snapshot containing activeAsk, truncatedAsk (read-only), and symAsk.
+      const snap = buildGlanceSnapshot({ now, codexApprovals: true, screenAsks: [activeAsk, truncatedAsk, symAsk] });
+      fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(snap), { mode: 0o600 });
+
+      // Valid active screen-ask -> 200 and writes 0600 JSON file in screen-ans/ without touching ask-hook/.
+      const ok = await post({ type: "screen-answer", askId: activeAsk.id, choice: "allow" });
+      assert.equal(ok.status, 200);
+      assert.equal(ok.json.ok, true);
+      assert.equal(ok.json.type, "screen-answer");
+      assert.equal(ok.json.askId, activeAsk.id);
+      assert.equal(ok.json.choice, "allow");
+
+      const ansDir = path.join(homeDir, GLANCE_SCREEN_ANS_DIR);
+      const ansFile = path.join(ansDir, `${activeAsk.id}.json`);
+      assert.equal(fs.statSync(ansDir).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(ansFile).mode & 0o777, 0o600);
+      const saved = JSON.parse(fs.readFileSync(ansFile, "utf8"));
+      assert.deepEqual(saved, {
+        askId: activeAsk.id,
+        terminal: "t1",
+        hash: activeAsk.hash,
+        choice: "allow",
+        at: now,
+      });
+      assert.equal(fs.existsSync(path.join(homeDir, ASK_REQ_DIR)), false, "never writes to ask-hook/req/");
+
+      // Duplicate answer -> 409 Conflict; original file untouched.
+      const dup = await post({ type: "screen-answer", askId: activeAsk.id, choice: "deny" });
+      assert.equal(dup.status, 409);
+      assert.equal(JSON.parse(fs.readFileSync(ansFile, "utf8")).choice, "allow");
+
+      // Truncated screen-ask (no answer object in snapshot) -> 410 Gone.
+      assert.equal((await post({ type: "screen-answer", askId: truncatedAsk.id, choice: "allow" })).status, 410);
+
+      // Unknown askId -> 410 Gone.
+      assert.equal((await post({ type: "screen-answer", askId: "t9.0123456789abcdef01234567", choice: "allow" })).status, 410);
+
+      // Pre-planted symlink at screen-ans/<askId>.json -> rejected (400), target file untouched.
+      const outside = path.join(homeDir, "outside-screen-ans.json");
+      fs.writeFileSync(outside, '{"untouched":true}');
+      const symLinkPath = path.join(ansDir, `${symAsk.id}.json`);
+      fs.symlinkSync(outside, symLinkPath);
+      const symRes = await post({ type: "screen-answer", askId: symAsk.id, choice: "deny" });
+      assert.equal(symRes.status, 400);
+      assert.equal(fs.readFileSync(outside, "utf8"), '{"untouched":true}');
+
+      // Real sh scripts read only regular non-symlink answer files and atomically claim into .claimed tombstones.
+      const readSh = spawnSync("sh", ["-c", READ_SCREEN_ANSWERS_SCRIPT, "sh", ansDir], { encoding: "utf8" });
+      assert.equal(readSh.status, 0);
+      const parsed = parseScreenAnswers(readSh.stdout);
+      assert.equal(parsed.length, 1, "symlinked json file is skipped by READ_SCREEN_ANSWERS_SCRIPT");
+      assert.equal(parsed[0].valid, true);
+      assert.equal(parsed[0].askId, activeAsk.id);
+      assert.equal(parsed[0].choice, "allow");
+
+      const claimSym = spawnSync("sh", ["-c", CLAIM_SCREEN_ANSWER_SCRIPT, "sh", ansDir, `${symAsk.id}.json`, `${symAsk.id}.claimed`], { encoding: "utf8" });
+      assert.notEqual(claimSym.status, 0, "CLAIM_SCREEN_ANSWER_SCRIPT refuses symlinks");
+      assert.equal(fs.lstatSync(symLinkPath).isSymbolicLink(), true);
+
+      const claimReal = spawnSync("sh", ["-c", CLAIM_SCREEN_ANSWER_SCRIPT, "sh", ansDir, `${activeAsk.id}.json`, `${activeAsk.id}.claimed`], { encoding: "utf8" });
+      assert.equal(claimReal.status, 0, "CLAIM_SCREEN_ANSWER_SCRIPT atomically claims regular file");
+      assert.equal(fs.existsSync(ansFile), false);
+      assert.equal(fs.existsSync(path.join(ansDir, `${activeAsk.id}.claimed`)), true);
+
+      // Even after .json is claimed and before snapshot refreshes, retries still receive 409 Conflict via .claimed tombstone.
+      assert.equal((await post({ type: "screen-answer", askId: activeAsk.id, choice: "deny" })).status, 409);
+
+      const rmSym = spawnSync("sh", ["-c", REMOVE_SCREEN_ANSWER_SCRIPT, "sh", ansDir, `${symAsk.id}.json`], { encoding: "utf8" });
+      assert.equal(rmSym.status, 0);
+      assert.equal(fs.lstatSync(symLinkPath).isSymbolicLink(), true, "REMOVE_SCREEN_ANSWER_SCRIPT refuses to unlink symlinks");
+
+      // Expired Glance snapshot (past GLANCE_SCREEN_ASK_TTL_MS) -> 410 Gone even while item is still listed.
+      const staleAsk = codexScreenAsk("t4", codexPrompt("git diff"), { repo: "app", at: now / 1000 });
+      const freshSnap = buildGlanceSnapshot({ now, codexApprovals: true, screenAsks: [staleAsk] });
+      fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(freshSnap), { mode: 0o600 });
+      now += GLANCE_SCREEN_ASK_TTL_MS + 1000;
+      assert.equal((await post({ type: "screen-answer", askId: staleAsk.id, choice: "allow" })).status, 410);
+
+      // Snapshot updated without activeAsk (cleared/expired) -> 410 Gone.
+      const cleared = buildGlanceSnapshot({ now: now + 5000, codexApprovals: true, screenAsks: [] });
+      fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(cleared), { mode: 0o600 });
+      assert.equal((await post({ type: "screen-answer", askId: symAsk.id, choice: "allow" })).status, 410);
+
+      // Symlinked screen-ans directory -> 400 (not 500).
+      const liveAsk = codexScreenAsk("t5", codexPrompt("npm run lint"), { repo: "app", at: now / 1000 });
+      const liveSnap = buildGlanceSnapshot({ now, codexApprovals: true, screenAsks: [liveAsk] });
+      fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(liveSnap), { mode: 0o600 });
+      const decoyDir = path.join(homeDir, "decoy-screen-ans");
+      fs.mkdirSync(decoyDir, { mode: 0o700 });
+      fs.rmSync(ansDir, { recursive: true, force: true });
+      fs.symlinkSync(decoyDir, ansDir);
+      assert.equal((await post({ type: "screen-answer", askId: liveAsk.id, choice: "allow" })).status, 400);
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("with Codex approvals off, the feed and stream carry no Codex command and Allow/Deny is refused", async () => {
+  const homeDir = mkHome();
+  try {
+    const now = 1_750_000_000_000;
+    const srv = createGlanceServer({ homeDir, port: 0, clock: () => now, pollMs: 0, pingMs: 0 });
+    const { port } = await srv.listen();
+    const auth = { Authorization: `Bearer ${srv.token}` };
+    const post = (body) => req(port, "/api/action", { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const prompt = Object.assign(readPrompt([
+      "  Would you like to run the following command?",
+      "  $ cat ~/.ssh/SECRET_TOKEN_42",
+      "› 1. Yes, proceed (y)",
+      "  2. No, and tell Codex what to do differently (esc)",
+    ].join("\n")), { blockedAt: 1000 });
+    const ask = codexScreenAsk("t1", prompt, { repo: "app", at: now / 1000 });
+    assert.ok(ask);
+    const writeSnap = (doc) => fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(doc), { mode: 0o600 });
+    try {
+      writeSnap(buildGlanceSnapshot({ now, screenAsks: [ask], entries: [{ id: "in-t1", turn: "me", title: "app", reason: prompt.question }] }));
+      const got = await req(port, "/api/glance", { headers: auth });
+      assert.equal(got.status, 200);
+      assert.doesNotMatch(got.text, /SECRET_TOKEN_42|screen-ask|screen-answer/);
+      const sse = await openSse(port, srv.token);
+      try {
+        const [first] = await sse.waitFor((evs) => evs.length > 0);
+        assert.doesNotMatch(JSON.stringify(first), /SECRET_TOKEN_42|screen-ask|screen-answer/);
+      } finally {
+        sse.close();
+      }
+
+      const ansDir = path.join(homeDir, GLANCE_SCREEN_ANS_DIR);
+      const refused = await post({ type: "screen-answer", askId: ask.id, choice: "allow" });
+      assert.equal(refused.status, 403);
+      assert.match(refused.json?.error ?? "", new RegExp(`${CODEX_APPROVALS_SETTING} = true`));
+      // A snapshot that lists the ask but never said approvals are on is refused the same way.
+      const listed = buildGlanceSnapshot({ now, codexApprovals: true, screenAsks: [ask] });
+      delete listed.codexApprovals;
+      writeSnap(listed);
+      assert.equal((await post({ type: "screen-answer", askId: ask.id, choice: "deny" })).status, 403);
+      assert.equal(fs.existsSync(ansDir), false, "no answer file is ever written");
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("a missing or stale snapshot serves no Claude or Codex ask and refuses both answers", async () => {
+  const homeDir = mkHome();
+  try {
+    let now = 1_750_000_000_000;
+    const srv = createGlanceServer({ homeDir, port: 0, clock: () => now, pollMs: 0, pingMs: 0, isPidAlive: () => true });
+    const { port } = await srv.listen();
+    const auth = { Authorization: `Bearer ${srv.token}` };
+    const post = (body) => req(port, "/api/action", { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const prompt = Object.assign(readPrompt([
+      "  Would you like to run the following command?",
+      "  $ echo CODEX_SECRET_7",
+      "› 1. Yes, proceed (y)",
+      "  2. No, and tell Codex what to do differently (esc)",
+    ].join("\n")), { blockedAt: 1000 });
+    const snapFile = path.join(homeDir, GLANCE_FILE);
+    const reqDir = path.join(homeDir, ASK_REQ_DIR);
+    fs.mkdirSync(reqDir, { recursive: true, mode: 0o700 });
+    const publish = () => {
+      const hook = { id: "t2.1750000000.12345", terminal: "t2", provider: "claude", pid: 12345, tool: "Bash", input: { command: "echo HOOK_SECRET_8" }, at: now / 1000, expiresAt: now / 1000 + 590 };
+      fs.writeFileSync(path.join(reqDir, `${hook.id}.json`), JSON.stringify(hook), { mode: 0o600 });
+      const ask = codexScreenAsk("t1", prompt, { repo: "app", at: now / 1000 });
+      fs.writeFileSync(snapFile, JSON.stringify(buildGlanceSnapshot({ now, codexApprovals: true, asks: [hook], screenAsks: [ask] })), { mode: 0o600 });
+      return { hook, ask };
+    };
+    const noAsks = async () => {
+      const got = await req(port, "/api/glance", { headers: auth });
+      assert.equal(got.status, 200);
+      assert.doesNotMatch(got.text, /CODEX_SECRET_7|HOOK_SECRET_8/);
+      assert.equal(got.json.items.some((i) => i.type === "ask" || i.type === "screen-ask"), false);
+      assert.equal(got.json.counts.needs, 0);
+      const sse = await openSse(port, srv.token);
+      try {
+        const [first] = await sse.waitFor((evs) => evs.length > 0);
+        assert.doesNotMatch(JSON.stringify(first), /CODEX_SECRET_7|HOOK_SECRET_8/);
+      } finally {
+        sse.close();
+      }
+    };
+    const refused = async ({ hook, ask }) => {
+      assert.equal((await post({ type: "screen-answer", askId: ask.id, choice: "allow" })).status, 410);
+      assert.equal((await post({ type: "answer", askId: hook.id, choice: "allow" })).status, 410);
+      assert.equal(fs.existsSync(path.join(homeDir, ASK_ANS_DIR, `${hook.id}.json`)), false);
+      assert.equal(fs.existsSync(path.join(homeDir, GLANCE_SCREEN_ANS_DIR, `${ask.id}.json`)), false);
+    };
+    try {
+      // Fresh: both asks are listed.
+      let asks = publish();
+      let got = await req(port, "/api/glance", { headers: auth });
+      assert.match(got.text, /CODEX_SECRET_7/);
+      assert.match(got.text, /HOOK_SECRET_8/);
+
+      // Reviews stopped publishing: a few heartbeats later the asks go and answers are refused.
+      now += GLANCE_ASK_STALE_MS + 1000;
+      await noAsks();
+      await refused(asks);
+
+      // Glance turned off or the file removed: the last document keeps no ask either.
+      asks = publish();
+      got = await req(port, "/api/glance", { headers: auth });
+      assert.match(got.text, /CODEX_SECRET_7/);
+      fs.unlinkSync(snapFile);
+      await noAsks();
+      await refused(asks);
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("a Codex ask's webhook key is keyed by a secret, so a relay cannot confirm a guessed command", () => {
+  const at = 1_750_000_000_000;
+  const prompt = (cmd) => Object.assign(readPrompt([
+    "  Would you like to run the following command?",
+    `  $ ${cmd}`,
+    "› 1. Yes, proceed (y)",
+    "  2. No, and tell Codex what to do differently (esc)",
+  ].join("\n")), { blockedAt: 1000 });
+  const doc = (cmd) => buildGlanceSnapshot({ now: at, codexApprovals: true, screenAsks: [codexScreenAsk("t1", prompt(cmd))] });
+  const sentKey = (cmd, keySecret) => createAlertTracker({ keySecret }).processSnapshot(doc(cmd), at).map((p) => p.key);
+  const secret = "a".repeat(64);
+  const [real] = sentKey("cat ~/.ssh/id_ed25519", secret);
+  assert.match(real, /^screen-ask:[0-9a-f]{24}$/);
+  // What a relay could work out from a guess, with or without the terminal, never matches what it receives.
+  for (const guess of ["cat ~/.ssh/id_ed25519", "cat ~/.ssh/id_rsa"]) {
+    const sa = codexScreenAsk("t1", prompt(guess));
+    assert.notEqual(real, `screen-ask:${sa.id}`);
+    assert.notEqual(real, `screen-ask:${sa.hash}`);
+    assert.ok(!real.includes(sa.hash));
+  }
+  assert.deepEqual(sentKey("cat ~/.ssh/id_ed25519", secret), [real], "stable for one install, so alerts dedupe");
+  assert.notDeepEqual(sentKey("cat ~/.ssh/id_ed25519", "b".repeat(64)), [real]);
+});
+
+test("after a stale window (the Mac slept), an ask that comes back is not pushed to the webhook again", async () => {
+  const homeDir = mkHome();
+  try {
+    let now = 1_750_000_000_000;
+    const askAt = now / 1000;
+    const srv = createGlanceServer({ homeDir, port: 0, clock: () => now, pollMs: 0, pingMs: 0 });
+    const { port } = await srv.listen();
+    const prompt = Object.assign(readPrompt([
+      "  Would you like to run the following command?",
+      "  $ npm test",
+      "› 1. Yes, proceed (y)",
+      "  2. No, and tell Codex what to do differently (esc)",
+    ].join("\n")), { blockedAt: 1000 });
+    const publish = () => fs.writeFileSync(path.join(homeDir, GLANCE_FILE), JSON.stringify(buildGlanceSnapshot({
+      now,
+      codexApprovals: true,
+      asks: [{ id: "t2.1750000000.12345", terminal: "t2", provider: "claude", pid: 12345, tool: "Bash", input: { command: "ls" }, at: askAt, expiresAt: askAt + 590 }],
+      screenAsks: [codexScreenAsk("t1", prompt, { repo: "app", at: askAt })],
+    })), { mode: 0o600 });
+    const tracker = createAlertTracker();
+    const served = async () => (await req(port, "/api/glance", { headers: { Authorization: `Bearer ${srv.token}` } })).json;
+    const sent = async () => tracker.processSnapshot(await served(), now).length;
+    try {
+      publish();
+      const counts = [await sent()];
+      now += GLANCE_ASK_STALE_MS + 1000;
+      const stale = await served();
+      assert.equal(stale.items.length, 0, "the stale snapshot still hides its asks");
+      counts.push(tracker.processSnapshot(stale, now).length);
+      publish();
+      counts.push(await sent());
+      assert.deepEqual(counts, [2, 0, 0]);
+    } finally {
+      await srv.close();
+    }
+  } finally {
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });
@@ -1371,7 +1701,8 @@ test("Glance forwarder connects to this home's server however it was started, an
       await until(() => fs.existsSync(pidFile), "the record");
       forwarder.start();
       await before(errors, () => connected);
-      await until(() => connected, `${args.join(" ")}: ${errors.at(-1)}`);
+      // On a busy machine one `ps` can time out, and the server then asks again seconds later.
+      await until(() => connected, `${args.join(" ")}: ${errors.at(-1)}`, 30_000);
     } finally {
       await forwarder.close();
       child.kill("SIGTERM");
@@ -1390,6 +1721,26 @@ test("Glance forwarder connects to this home's server however it was started, an
     } });
   } finally {
     fs.rmSync(link);
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("a Glance server completes its record when `ps` fails only the first time", async () => {
+  const homeDir = mkHome(), bin = path.join(homeDir, "bin"), asked = path.join(homeDir, "asked"), port = await freePort();
+  const server = fileURLToPath(new URL("../../mods/relevo/runtime/glance-server.mjs", import.meta.url));
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, "ps"), `#!/bin/sh\nif [ -e '${asked}' ]; then exec /bin/ps "$@"; fi\n: > '${asked}'\necho failed >&2\nexit 1\n`, { mode: 0o755 });
+  ensureGlanceToken(homeDir);
+  const child = spawn(process.execPath, [server, "serve", "--home", homeDir, "--port", String(port)], { stdio: "ignore", env: { PATH: bin, HOME: homeDir } });
+  const gone = new Promise((resolve) => child.on("exit", resolve));
+  const record = () => { try { return JSON.parse(fs.readFileSync(path.join(homeDir, GLANCE_PID_FILE), "utf8")); } catch { return null; } };
+  try {
+    await until(() => record()?.started, "the start time", 15_000);
+    assert.equal(record().pid, child.pid);
+    assert.match(record().started, / \d{4}$/);
+  } finally {
+    child.kill("SIGTERM");
+    await gone;
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });

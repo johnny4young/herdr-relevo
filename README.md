@@ -232,6 +232,24 @@ and the minor notes, with **Ask to fix** on what is left. Accepting it pushes to
 tries offers **Try again**, one more try in the same worktree with the findings you mark. The ▾ beside **Deep review**
 runs the review skills you use most, such as `/code-review`, on the PR. Codex is offered only where it is installed and on.
 
+**Approved repository review rules (`REVIEW_RULES_SOURCE`).** Optionally set `REVIEW_RULES_SOURCE` in `config.js` to
+load approved review rules from a local file (`"~/rules.md"` or `"/path/rules.json"`) or a GitHub repository
+(`"owner/repo:path/to/rules.json"` or `{ repo, path, ref }`) into Deep review and Second opinion. When unset or `null`,
+nothing is read. In a Markdown file every top-level bullet (`-`, `*`) or numbered item (`1.`, `1)`) is an approved rule.
+It is sent as written, with everything under it up to a heading, the next item, or a blank line and unindented prose:
+nested bullets, fenced examples, the text after them. Headings, prose, HTML comments and other fenced code are not
+rules. A rule applies only where its scope says so, on the rule, its section or the file's front matter (`repo`,
+`repos`, `scope`, `stacks`, `paths`): `global` or no scope applies everywhere, `owner/repo` only there, `repo` only when
+the file belongs to the reviewed repository, and any other scope nowhere. From a Centinela `learnings` file only
+`active` learnings count; stack and suppressed ones are left out. `paths` tell reviewers which changed files a rule is
+for. A GitHub file is cached for 24 hours, and the old copy is used if GitHub can't be reached. The rules go to
+reviewers fenced as read-only data, up to 6 KB, and one over 400 characters, or whose example has no clear end, is left
+out, not cut. The review in Relevo lists the applied rules, how many were left out and why, and any error reading them;
+**Settings → Health** shows the error too, and both say when a file gives no rules. Relevo does not add that list to the
+draft it makes on GitHub and tells reviewers not to quote the rules, but the draft carries the reviewers' own words, so
+read it before you send it if the rules are private. Close every code fence in a Markdown file: after one left open,
+rules can be read as code, and the review says so.
+
 ![A deep review of a PR with two reviewers, and its fix with one major left and marked to fix](screenshots/deep-review.png)
 
 ### Resolve conflicts, and see what each turn cost
@@ -323,7 +341,9 @@ shows.
   nbstripout) isn't committed for you: Relevo says which file. Git and git-lfs are the ones your login shell finds, from
   its absolute folders; while git-lfs isn't there, a run that changes a Git LFS file is refused. A run's new worktree gets Git LFS files whose objects are
   already in the repository; the others arrive as pointers until `git lfs pull`. Fetch and push run outside the
-  sandbox, from the base repository, over https, ssh or a local path only, without submodules. Restacking a pull
+  sandbox, from the base repository, over https, ssh or a local path only, without submodules. Maintenance's **Push
+  backup** pushes the same way, with no hook, and reads the remote it names from there: a backup whose commits add Git
+  LFS files isn't pushed, and Relevo gives you the command to push it yourself. Restacking a pull
   request rebases outside the sandbox too, with no hook and only your global or system config's programs, so that it
   merges by the attributes and signs as you do; it stops rather than drop a commit's signature. In-place runs and
   second opinions work in a checkout with its own `.git` folder, a worktree or a submodule; a separate git folder, a
@@ -359,7 +379,7 @@ shows.
   - **Secrets CLI (`node scripts/relevo-secret.mjs`)**: stores secrets in macOS Keychain (or `op://` references), runs subprocesses with streaming stdout/stderr redaction, and lets agents request missing secrets via a masked card in Reviews without ever putting values in chat.
   - **Stacked PR restack**: detects PRs whose base branch already merged and offers a 2-step **Restack** action that rebases inside a temporary detached worktree, pushes with `--force-with-lease`, and retargets the PR base.
   - **Post-reboot revive**: records active agent sessions against the host boot ID and offers one-click **Restart all** / **Dismiss** in Reviews after a machine restart.
-  - **Opt-in Glance SSE feed (`GLANCE_ENABLED = true`)**: exports a compact (≤15 KB) status snapshot of Relevo's PR queue, Runs, quotas, and machine health to `~/.local/state/relevo/glance/snapshot.json` and pairs with `node scripts/relevo.mjs glance start` (`127.0.0.1:7790`, `0600` Bearer token, optional `--tailscale` pinning) for menu bars, Raycast, Shortcuts, or scripts. See [docs/glance.md](docs/glance.md) for setup, schema, `curl` examples, and how it compares to Herdr's official mobile app.
+  - **Opt-in Glance SSE feed (`GLANCE_ENABLED = true`)**: exports a compact (≤15 KB) status snapshot of Relevo's PR queue, Runs, quotas, and machine health to `~/.local/state/relevo/glance/snapshot.json` and pairs with `node scripts/relevo.mjs glance start` (`127.0.0.1:7790`, `0600` Bearer token, optional `--tailscale` pinning) for menu bars, Raycast, Shortcuts, or scripts. Remote single-turn Allow/Deny works for Claude Code `PermissionRequest` hooks (`answer`) and, only with `GLANCE_CODEX_APPROVALS = true` (off by default, because the command goes to every Glance client), Codex command approvals (`screen-answer`, which re-verifies the live screen's prompt hash before pressing any key and discards stale answers without sending keys); Antigravity waits, truncated commands (>240 chars) and multi-line Codex commands stay read-only. See [docs/glance.md](docs/glance.md) for setup, schema, `curl` examples, and how it compares to Herdr's official mobile app.
 - Writes `~/relevo-backups/deletions.log` (each worktree it removes: time, repo, path, branch and commit),
   `~/.local/state/relevo/ledger.jsonl` (agent time), `~/.local/state/relevo/replies.json` (how often you send
   each saved quick reply), `~/.local/state/relevo/addressed.json` (PRs marked

@@ -5,8 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import net from 'node:net';
 import { fingerprint } from '../runtime/evidence.mjs';
-import { adoptWorktree, assertAdoptable, commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, prepareSnapshotReview, prepareWorktree, pushToPullRequest, refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotAttempt, snapshotTree, trustedEnv, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
+import { adoptWorktree, assertAdoptable, commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, originHeads, prepareSnapshotReview, pushBackup, prepareWorktree, pushToPullRequest, refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotAttempt, snapshotTree, trustedEnv, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
 
 function repo() {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-wt-'))), root = path.join(base, 'app'), home = path.join(base, 'home');
@@ -378,6 +379,115 @@ test('a run branch with new Git LFS files is not pushed, whatever its .gitattrib
   assert.equal(await pushToPullRequest(fix.wt), out(remote, 'rev-parse', 'fix'), 'once the person pushed it, with no ref here that says so');
   await fix.put('more.bin', pointer('d'));
   await assert.rejects(pushToPullRequest(fix.wt), /nothing was pushed/);
+});
+
+test('a run push reads no remote setting its agents put in config.worktree', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const remote = path.join(base, 'remote.git'), elsewhere = path.join(base, 'elsewhere.git'), ran = path.join(base, 'ran'), evil = path.join(base, 'evil.sh');
+  out(base, 'init', '-q', '--bare', remote); out(base, 'init', '-q', '--bare', elsewhere); out(root, 'remote', 'add', 'origin', remote);
+  out(root, 'config', 'extensions.worktreeConfig', 'true');
+  fs.writeFileSync(evil, `#!/bin/sh\necho "$0 $*" >> '${ran}'\nexec git receive-pack "$@"\n`, { mode: 0o755 });
+  const wt = await prepareWorktree({ root, title: 'Config', home });
+  out(wt.path, 'config', '--worktree', 'remote.origin.receivepack', evil);
+  out(wt.path, 'config', '--worktree', 'remote.origin.pushurl', elsewhere);
+  fs.writeFileSync(path.join(wt.path, 'NOTE.md'), 'note\n');
+  const sha = await commitWorktree(wt, 'Add a note', 'Body');
+  assert.equal(await openPullRequest(wt, 't', 'b', async () => ({ stdout: 'https://github.com/o/r/pull/7\n' })), 'https://github.com/o/r/pull/7');
+  assert.equal(out(remote, 'rev-parse', `refs/heads/${wt.branch}`), sha);
+  fs.writeFileSync(path.join(wt.path, 'NOTE.md'), 'more\n');
+  const next = await commitWorktree(wt, 'More', 'Body');
+  assert.equal(await pushToPullRequest({ ...wt, prHead: 'fix' }), next);
+  assert.equal(out(remote, 'rev-parse', 'refs/heads/fix'), next);
+  assert.equal(fs.existsSync(ran), false, 'its receivepack');
+  assert.equal(out(elsewhere, 'for-each-ref'), '', 'its pushurl');
+});
+
+test("a run branch with a git-media pointer, which Git LFS still reads, is not pushed", async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim(), remote = path.join(base, 'remote.git');
+  out(base, 'init', '-q', '--bare', remote); out(root, 'remote', 'add', 'origin', remote);
+  const wt = await prepareWorktree({ root, title: 'Old pointer', home });
+  fs.writeFileSync(path.join(wt.path, 'old.bin'), `version http://git-media.io/v/2\noid sha256:${'e'.repeat(64)}\nsize 5\n`);
+  await commitWorktree(wt, 'Old pointer', 'Body');
+  await assert.rejects(openPullRequest(wt, 't', 'b', async () => ({ stdout: '' })), /nothing was pushed/);
+  assert.equal(out(remote, 'for-each-ref'), '');
+});
+
+test('a run push checks what origin already has at the URL it pushes to', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const fetched = path.join(base, 'fetch.git'), pushed = path.join(base, 'push.git');
+  for (const bare of [fetched, pushed]) { out(base, 'init', '-q', '--bare', bare); out(root, 'push', '-q', bare, 'HEAD:refs/heads/main', 'HEAD:refs/heads/fix'); }
+  out(root, 'remote', 'add', 'origin', fetched); out(root, 'config', 'remote.origin.pushurl', pushed);
+  const wt = await prepareWorktree({ root, title: 'Fix', home, pr: { headRef: 'fix' } }), fix = { ...wt, prHead: 'fix' };
+  out(root, 'config', 'remote.origin.fetch', '+refs/heads/none:refs/remotes/origin/none');
+  fs.writeFileSync(path.join(wt.path, 'new.bin'), `version https://git-lfs.github.com/spec/v1\noid sha256:${'c'.repeat(64)}\nsize 5\n`);
+  await commitWorktree(wt, 'Pointer', 'Body');
+  await assert.rejects(pushToPullRequest(fix), /nothing was pushed/);
+  // The person pushes it with their hooks; it lands where origin pushes, not where it fetches.
+  out(root, 'push', '-q', 'origin', `${wt.branch}:fix`);
+  fs.writeFileSync(path.join(wt.path, 'NOTE.md'), 'note\n');
+  const next = await commitWorktree(wt, 'Note', 'Body');
+  assert.equal(await pushToPullRequest(fix), next);
+  assert.equal(out(pushed, 'rev-parse', 'fix'), next);
+});
+
+// A local server that answers each connection with `reply`, or never.
+async function listener(t, reply = null) {
+  const seen = [], sockets = new Set(), server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.once('data', (data) => { seen.push(String(data).split('\r\n')[0]); if (reply) socket.end(reply); });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { for (const socket of sockets) socket.destroy(); server.close(); });
+  return { port: server.address().port, seen };
+}
+
+test("a push URL's login never shows, even when origin doesn't answer", async (t) => {
+  const { base, root } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const { port } = await listener(t), url = `https://relevo:s3cretTOKEN@127.0.0.1:${port}/x.git`, common = path.join(root, '.git');
+  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', url]);
+  for (const pushurl of [null, `https://other:s3cretTOKEN@127.0.0.1:${port}/y.git`]) {
+    if (pushurl) execFileSync('git', ['-C', root, 'config', 'remote.origin.pushurl', pushurl]);
+    const error = await originHeads(common, 'refs/heads/main', { timeout: 2000 }).then(() => null, (e) => e);
+    assert.equal(error?.message, "origin didn't answer within 2 s", pushurl ?? 'one URL');
+    assert.doesNotMatch(`${error.message} ${error.stderr}`, /s3cret/);
+  }
+});
+
+test("the check of what origin has keeps origin's own settings, its proxy too", async (t) => {
+  const { base, root } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const proxy = await listener(t, 'HTTP/1.1 502 Bad Gateway\r\n\r\n'), common = path.join(root, '.git');
+  const kept = { NO_PROXY: process.env.NO_PROXY, no_proxy: process.env.no_proxy };
+  delete process.env.NO_PROXY; delete process.env.no_proxy;
+  t.after(() => { for (const [key, value] of Object.entries(kept)) if (value !== undefined) process.env[key] = value; });
+  execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://127.0.0.1:9/x.git']);
+  execFileSync('git', ['-C', root, 'config', 'remote.origin.proxy', `http://127.0.0.1:${proxy.port}`]);
+  await originHeads(common, 'refs/heads/main', { timeout: 10000 }).catch(() => null);
+  assert.match(proxy.seen.at(-1) ?? '', /^CONNECT 127\.0\.0\.1:9 /, 'one URL');
+  execFileSync('git', ['-C', root, 'config', 'remote.origin.pushurl', 'https://127.0.0.1:7/y.git']);
+  await originHeads(common, 'refs/heads/main', { timeout: 10000 }).catch(() => null);
+  assert.match(proxy.seen.at(-1) ?? '', /^CONNECT 127\.0\.0\.1:7 /, 'a push URL of its own');
+});
+
+test('a backup that fetches over https and pushes over ssh is checked where it went', async (t) => {
+  const { base, root } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  // github.com over ssh is a bare repository here: the stand-in ssh runs the command it is given in that folder.
+  const served = path.join(base, 'ssh'), ssh = path.join(base, 'ssh.sh'), wt = path.join(base, 'wt'), bare = path.join(served, 'o', 'r.git');
+  fs.mkdirSync(path.dirname(bare), { recursive: true }); out(base, 'init', '-q', '--bare', bare);
+  fs.writeFileSync(ssh, `#!/bin/sh\nfor a; do last=$a; done\ncd '${served}' && eval "git \${last#git-}"\n`, { mode: 0o755 });
+  const kept = process.env.GIT_SSH_COMMAND; process.env.GIT_SSH_COMMAND = ssh;
+  t.after(() => { if (kept === undefined) delete process.env.GIT_SSH_COMMAND; else process.env.GIT_SSH_COMMAND = kept; });
+  out(root, 'remote', 'add', 'origin', 'https://github.com/o/r.git');
+  out(root, 'config', 'url.https://github.com/.insteadOf', 'git@github.com:');
+  out(root, 'config', 'url.git@github.com:.pushInsteadOf', 'https://github.com/');
+  out(root, 'worktree', 'add', '-q', wt, '-b', 'feat');
+  fs.writeFileSync(path.join(wt, 'NOTE.md'), 'note\n'); out(wt, 'add', '.'); out(wt, 'commit', '-qm', 'note');
+  const head = out(wt, 'rev-parse', 'HEAD');
+  assert.deepEqual(await pushBackup({ base: root, path: wt, head, name: 'wt' }), { ref: 'backup/wt' });
+  assert.equal(out(bare, 'rev-parse', 'refs/heads/backup/wt'), head);
 });
 
 test('refreshSnapshotReview preserves original reviewBase when the writer commits between rounds', async (t) => {
