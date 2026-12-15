@@ -404,39 +404,53 @@ export async function worktreeStatus(wt) {
 // The accepted result becomes one commit on the run branch; ignored files (.env) stay out.
 // `git add` looks inside a nested repository whatever the config says, so those (submodules, or one an agent made)
 // stay as HEAD has them. `env` names an index that starts at HEAD: in the agents' own, a repository they staged is not new.
-async function nestedRepos(dir, env) {
-  const linked = (await sandboxGit(dir, [...QUIET, 'ls-tree', '-r', '-z', 'HEAD'], { env })).stdout.split('\0')
-    .filter((line) => line.startsWith('160000 ')).map((line) => line.slice(line.indexOf('\t') + 1));
-  return [...new Set([...linked, ...await untrackedRepos(dir, env)])];
-}
-
+const linkedRepos = async (dir, env) => (await sandboxGit(dir, [...QUIET, 'ls-tree', '-r', '-z', 'HEAD'], { env })).stdout.split('\0')
+  .filter((line) => line.startsWith('160000 ')).map((line) => line.slice(line.indexOf('\t') + 1));
+const untracked = async (dir, env) => (await sandboxGit(dir, [...QUIET, 'ls-files', '-z', '--others', '--exclude-standard'], { env })).stdout.split('\0').filter(Boolean);
 // Without --directory git names each untracked repository at any depth as `path/`, and goes no further into it.
-const untrackedRepos = async (dir, env) => (await sandboxGit(dir, [...QUIET, 'ls-files', '-z', '--others', '--exclude-standard'], { env })).stdout.split('\0')
-  .filter((name) => name.endsWith('/') && fs.existsSync(path.join(dir, name, '.git'))).map((name) => name.slice(0, -1));
+const reposIn = (dir, names) => names.filter((name) => name.endsWith('/') && fs.existsSync(path.join(dir, name, '.git'))).map((name) => name.slice(0, -1));
 
 // The repositories in a checkout that its snapshot leaves out, and so what accepting commits does too.
-export const leftOutRepos = (dir, tree, env) => withIndex(dir, tree, env, null, (at) => untrackedRepos(dir, at));
+export const leftOutRepos = (dir, tree, env) => withIndex(dir, tree, env, null, async (at) => reposIn(dir, await untracked(dir, at)));
 
 // `mask`: a second opinion's, only ever read. A file another filter makes never reaches the add, so its content never
 // reaches the objects: one that changed shows a note that it did instead.
 export const snapshotTree = (dir, env, indexDir = null, { mask = false } = {}) => withIndex(dir, 'HEAD', env, indexDir, async (at) => {
-  const skip = (await nestedRepos(dir, at)).map((name) => `:(top,literal,exclude)${name}`);
-  const list = async (...args) => (await sandboxGit(dir, [...QUIET, 'ls-files', '-z', ...args], { env: at })).stdout.split('\0').filter((n) => n && !n.endsWith('/'));
-  const tracked = new Set(), hidden = mask ? await filteredOf(dir, at, async () => {
-    for (const name of await list()) tracked.add(name);
-    return [...tracked, ...await list('--others', '--exclude-standard')];
+  const others = await untracked(dir, at), tracked = new Set();
+  const hidden = mask ? await filteredOf(dir, at, async () => {
+    for (const name of (await sandboxGit(dir, [...QUIET, 'ls-files', '-z'], { env: at })).stdout.split('\0').filter(Boolean)) tracked.add(name);
+    return [...tracked, ...others.filter((name) => !name.endsWith('/'))];
   }) : [];
-  await sandboxGit(dir, [...QUIET, 'add', '-A', '--', '.', ...skip, ...hidden.map(([name]) => `:(top,literal,exclude)${name}`)], { env: at, writes: at.writes, lfs: true });
+  const skip = [...new Set([...await linkedRepos(dir, at), ...reposIn(dir, others)]), ...hidden.map(([name]) => name)].map((name) => `:(top,literal,exclude)${name}`);
+  await pathspecs(at, ['.', ...skip], (specs) => sandboxGit(dir, [...QUIET, 'add', '-A', ...specs], { env: at, writes: at.writes, lfs: true }));
+  // An excluded name leaves out what is under it too: a filtered file that is a folder now is taken as one.
+  const folders = hidden.filter(([name]) => fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })?.isDirectory()).map(([name]) => `:(top,literal)${name}`);
+  if (folders.length) await pathspecs(at, folders, (specs) => sandboxGit(dir, [...QUIET, 'add', '-A', ...specs], { env: at, writes: at.writes, lfs: true }));
   if (mask) await maskFiltered(dir, at, hidden, tracked); else await assertFiltered(dir, at);
   return (await sandboxGit(dir, [...QUIET, 'write-tree'], { env: at, writes: at.writes })).stdout.trim();
 });
+// Pathspecs from a file of the index's own folder, so that any number of them fits.
+async function pathspecs(at, specs, work) {
+  const file = path.join(path.dirname(at.GIT_INDEX_FILE), `paths-${randomUUID()}`);
+  fs.writeFileSync(file, specs.join('\0'));
+  try { return await work([`--pathspec-from-file=${file}`, '--pathspec-file-nul']); } finally { fs.rmSync(file, { force: true }); }
+}
+// Names in groups whose arguments stay well under the system's limit.
+function groups(names) {
+  const out = [];
+  for (let i = 0, size = 0; i < names.length; i++) {
+    if (!out.length || out.at(-1).length >= 500 || size + names[i].length > 100000) { out.push([]); size = 0; }
+    out.at(-1).push(names[i]); size += names[i].length + 1;
+  }
+  return out;
+}
 // [name, filter] for each of the names whose filter the sandbox leaves off; `names` is read only when one is.
 async function filteredOf(dir, at, names) {
   const off = await filtersOff(dir, at), filtered = [];
   if (!off.size) return filtered;
   if (typeof names === 'function') names = await names();
-  for (let i = 0; i < names.length; i += 500) {
-    const out = (await sandboxGit(dir, [...QUIET, 'check-attr', '-z', 'filter', '--', ...names.slice(i, i + 500)], { env: at, lfs: true })).stdout.split('\0');
+  for (const group of groups(names)) {
+    const out = (await sandboxGit(dir, [...QUIET, 'check-attr', '-z', 'filter', '--', ...group], { env: at, lfs: true })).stdout.split('\0');
     for (let j = 0; j + 2 < out.length; j += 3) if (off.has(out[j + 2])) filtered.push([out[j], out[j + 2]]);
   }
   return filtered;
@@ -446,15 +460,19 @@ async function filteredOf(dir, at, names) {
 async function changedOf(dir, at, filtered) {
   if (!filtered.length) return [];
   const own = path.join(path.dirname(at.GIT_INDEX_FILE), `own-${randomUUID()}`), from = path.join(at.GIT_DIR, 'index');
-  const stat = fs.lstatSync(from, { throwIfNoEntry: false }), names = filtered.map(([name]) => `:(top,literal)${name}`);
+  const stat = fs.lstatSync(from, { throwIfNoEntry: false });
   if (!stat?.isFile() || stat.size > 1 << 30) return filtered;
   try {
     // Its time stays, so that an edit made in the second it was written still counts.
     fs.copyFileSync(from, own); fs.utimesSync(own, stat.atime, stat.mtime);
-    const by = { ...at, GIT_INDEX_FILE: own }, writes = grants(at.common, path.dirname(own));
-    await sandboxGit(dir, [...QUIET, 'update-index', '-q', '--no-skip-worktree', '--no-assume-unchanged', '--', ...filtered.map(([name]) => name)], { env: by, writes });
-    const list = async (args) => (await sandboxGit(dir, [...QUIET, ...args, '--name-only', '-z', '--', ...names], { env: by })).stdout.split('\0');
-    const differ = new Set([...await list(['diff-files']), ...await list(['diff-index', '--cached', 'HEAD'])]);
+    const by = { ...at, GIT_INDEX_FILE: own }, writes = grants(at.common, path.dirname(own)), differ = new Set();
+    for (const group of groups(filtered.map(([name]) => name))) {
+      await sandboxGit(dir, [...QUIET, 'update-index', '-q', '--no-skip-worktree', '--no-assume-unchanged', '--', ...group], { env: by, writes });
+      const names = group.map((name) => `:(top,literal)${name}`);
+      for (const args of [['diff-files'], ['diff-index', '--cached', 'HEAD']]) {
+        for (const name of (await sandboxGit(dir, [...QUIET, ...args, '--name-only', '-z', '--', ...names], { env: by })).stdout.split('\0')) differ.add(name);
+      }
+    }
     return filtered.filter(([name]) => differ.has(name));
   } catch { return filtered; } finally { fs.rmSync(own, { force: true }); }
 }
@@ -467,23 +485,35 @@ async function assertFiltered(dir, at) {
     throw Error(moved[0][1] === 'lfs' ? `Relevo can't find git-lfs on your login PATH, so it can't take ${moved[0][0]} as Git LFS would; install it or commit this run yourself`
       : `Relevo runs no filter but Git LFS's, so it can't take ${moved[0][0]} as the "${moved[0][1]}" filter would; commit this run yourself`);
   }
-  if (filtered.length) await sandboxGit(dir, [...QUIET, 'reset', '-q', '--no-refresh', 'HEAD', '--', ...filtered.map(([name]) => `:(top,literal)${name}`)], { env: at, writes: at.writes });
+  if (filtered.length) {
+    await pathspecs(at, filtered.map(([name]) => `:(top,literal)${name}`), (specs) => sandboxGit(dir, [...QUIET, 'reset', '-q', '--no-refresh', 'HEAD', ...specs], { env: at, writes: at.writes }));
+  }
 }
 // The filtered files a second opinion left out: a new or changed one is a note, a deleted one is gone.
+// One written after they were listed went into the add and is a note too; its content stays in the objects, unreachable,
+// until gc prunes it: another object of the same content may be one the repository needs.
 async function maskFiltered(dir, at, hidden, tracked) {
-  const moved = [...hidden.filter(([name]) => !tracked.has(name)), ...await changedOf(dir, at, hidden.filter(([name]) => tracked.has(name)))];
-  for (const [name, filter] of moved) {
-    if (!fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false })) {
-      await sandboxGit(dir, [...QUIET, 'update-index', '--force-remove', '--', name], { env: at, writes: at.writes });
-      continue;
+  const noted = new Set(), note = async (moved) => {
+    for (const [name, filter] of moved) {
+      noted.add(name);
+      const stat = fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false });
+      // A folder now: the add took what is in it.
+      if (stat?.isDirectory()) continue;
+      if (!stat) {
+        await sandboxGit(dir, [...QUIET, 'update-index', '--force-remove', '--', name], { env: at, writes: at.writes });
+        continue;
+      }
+      const file = path.join(path.dirname(at.GIT_INDEX_FILE), `note-${randomUUID()}`);
+      fs.writeFileSync(file, `This file changed. Relevo doesn't show it: the "${filter}" filter makes it, and Relevo runs no filter but Git LFS's.\n`);
+      try {
+        const blob = (await sandboxGit(dir, [...QUIET, 'hash-object', '-w', '--no-filters', file], { env: at, writes: at.writes })).stdout.trim();
+        await sandboxGit(dir, [...QUIET, 'update-index', '--add', '--cacheinfo', `100644,${blob},${name}`], { env: at, writes: at.writes });
+      } finally { fs.rmSync(file, { force: true }); }
     }
-    const note = path.join(path.dirname(at.GIT_INDEX_FILE), `note-${randomUUID()}`);
-    fs.writeFileSync(note, `This file changed. Relevo doesn't show it: the "${filter}" filter makes it, and Relevo runs no filter but Git LFS's.\n`);
-    try {
-      const blob = (await sandboxGit(dir, [...QUIET, 'hash-object', '-w', '--no-filters', note], { env: at, writes: at.writes })).stdout.trim();
-      await sandboxGit(dir, [...QUIET, 'update-index', '--add', '--cacheinfo', `100644,${blob},${name}`], { env: at, writes: at.writes });
-    } finally { fs.rmSync(note, { force: true }); }
-  }
+  };
+  await note([...hidden.filter(([name]) => !tracked.has(name)), ...await changedOf(dir, at, hidden.filter(([name]) => tracked.has(name)))]);
+  const added = (await sandboxGit(dir, [...QUIET, 'diff-index', '--cached', '--name-only', '-z', 'HEAD'], { env: at })).stdout.split('\0').filter((name) => name && !noted.has(name));
+  await note(await filteredOf(dir, at, added));
 }
 
 // An index of its own that starts at `from`, so the checkout's stays as it is. `at`: its env, and `at.writes` what

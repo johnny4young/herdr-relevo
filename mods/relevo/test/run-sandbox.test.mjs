@@ -548,3 +548,37 @@ test("a restack whose signatures can't be read is refused", mac, async (t) => {
     push: true, execGit, execGh: async () => ({ code: 0, stdout: '', stderr: '' }) });
   assert.deepEqual([res.ok, res.todo], [false, "could not read the commits' signatures; rebase it yourself"]);
 });
+
+test("a filtered file that appears after a second opinion lists the checkout is still shown only as a note", mac, async (t) => {
+  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
+  f.out(f.root, 'init', '-q', 'inner');
+  // Written once the filtered files are listed, as the nested repository is looked for, before the add.
+  const exists = fs.existsSync;
+  fs.existsSync = (at) => { if (String(at).endsWith('/inner/.git')) fs.writeFileSync(path.join(f.root, 'late.txt'), 'late secret\n'); return exists(at); };
+  t.after(() => { fs.existsSync = exists; });
+  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
+  fs.existsSync = exists;
+  const seen = fs.readFileSync(path.join(snap.path, 'late.txt'), 'utf8');
+  assert.match(seen, /This file changed\. Relevo doesn't show it: the "x" filter makes it/);
+  assert.doesNotMatch(seen, /secret/);
+});
+
+test('a second opinion of a checkout with 20,000 filtered files goes through', mac, async (t) => {
+  const f = setup(t), big = path.join(f.root, 'big/a-folder-with-a-rather-long-name');
+  fs.mkdirSync(big, { recursive: true }); fs.writeFileSync(path.join(f.root, 'big/.gitattributes'), '*.dat filter=y\n');
+  for (let i = 0; i < 20000; i++) fs.writeFileSync(path.join(big, `file-number-${String(i).padStart(5, '0')}.dat`), `${i}\n`);
+  // Committed before the filter is named, so that adding them runs no program.
+  f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'many'); f.out(f.root, 'config', 'filter.y.clean', 'cat');
+  fs.writeFileSync(path.join(big, 'file-number-00007.dat'), 'seven secret\n');
+  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
+  assert.match(fs.readFileSync(path.join(snap.path, 'big/a-folder-with-a-rather-long-name/file-number-00007.dat'), 'utf8'), /This file changed/);
+  assert.equal(fs.readFileSync(path.join(snap.path, 'big/a-folder-with-a-rather-long-name/file-number-00008.dat'), 'utf8'), '8\n');
+});
+
+test('a filtered file that became a folder shows what the folder holds', mac, async (t) => {
+  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
+  fs.writeFileSync(path.join(f.root, 'x.txt'), 'one\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'file');
+  fs.rmSync(path.join(f.root, 'x.txt')); fs.mkdirSync(path.join(f.root, 'x.txt')); fs.writeFileSync(path.join(f.root, 'x.txt/inner.md'), 'inner\n');
+  const snap = await prepareSnapshotReview({ root: f.root, home: f.home });
+  assert.equal(fs.readFileSync(path.join(snap.path, 'x.txt/inner.md'), 'utf8'), 'inner\n');
+});
