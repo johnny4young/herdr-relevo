@@ -91,6 +91,18 @@ test('a timed-out check also stops the processes it started', async () => fixtur
   assert.throws(() => process.kill(pid, 0));
 }));
 
+test('a stopped check answers even when a process that left its group holds its output open', { timeout: 20_000 }, async () => fixture(async (dir) => {
+  const pidFile = join(dir, 'escaped.pid');
+  const script = `const c = require('node:child_process').spawn('sleep', ['8'], { detached: true, stdio: 'inherit' });
+    require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); setInterval(() => {}, 1000);`;
+  const started = Date.now();
+  const [result] = await runChecks(dir, [[process.execPath, '-e', script]], { timeoutMs: 1500, env: process.env });
+  const took = Date.now() - started;
+  try { process.kill(Number(await readFile(pidFile, 'utf8')), 'SIGKILL'); } catch { /* it ended by itself */ }
+  assert.equal(result.code, 'timeout');
+  assert.ok(took < 6000, `answered after ${took} ms`);
+}));
+
 test('checks get the login shell\'s PATH, and the running node when the shell gives nothing', async () => {
   const { readLoginEnv } = await import('../runtime/process.mjs');
   const { dirname } = await import('node:path');

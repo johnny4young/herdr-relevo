@@ -199,7 +199,7 @@ export class WorkflowDetail extends WorkflowRuns {
     if (task.state === "ready" && this.engine?.enabled) return task.waitsFor ?? "Queued. Starts when its agent is free.";
     if (task.state === "planned" || task.state === "ready") return "Choose Start to assign this task.";
     if (task.state === "needs_review") return task.waitsFor ?? "Review in progress.";
-    return "In progress. Tests and review follow.";
+    return task.waitsFor ?? "In progress. Tests and review follow.";
   }
 
   statusChips(t, task, review) {
