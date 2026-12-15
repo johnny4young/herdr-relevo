@@ -1,7 +1,7 @@
 // A new agent on a PR in its own worktree, and the skill usage the PR menu ranks by.
 import { exec, home, run, spaces, notify } from "herdr";
 import { accountOf, claudeAccounts, launchArgv } from "./accounts.js";
-import { checkoutOf, commonOf, inSandbox, outsideGit, removeTree } from "./worktrees.js";
+import { checkoutOf, inSandbox, outsideGit, removeTree, repoOf } from "./worktrees.js";
 import { parseUses, worktreePath, localBranch, checkoutArgs, sessionPrompt, sessionSpaceName } from "./lib/prmenu.js";
 
 const HOUR = 3600 * 1000;
@@ -27,12 +27,15 @@ export async function openPrSession(pr, clone, account, { prompt = null, tab: na
   if (!path) {
     path = worktreePath(home(), pr.repo, branch);
     if ((await exec("test", ["-e", path])).code === 0) return `${path} already exists`;
+    const outside = await outsideGit(clone);
+    if (outside.error) return outside.error;
     await exec("mkdir", ["-p", path.replace(/\/[^/]*$/, "")]);
-    const common = await commonOf(clone);
-    const add = await inSandbox(["git", "worktree", "add", "--detach", path], { cwd: clone, writes: [path, ...(common ? [`${common}/worktrees`] : [])] });
+    // Relative worktree paths are a setting git records in the repository's config.
+    const common = (await repoOf(clone))?.common, admin = common ? ["worktrees", "config", "config.lock"].map((p) => `${common}/${p}`) : [];
+    const add = await inSandbox(["git", "worktree", "add", "--detach", path], { cwd: clone, writes: [path, ...admin] });
     if (add.code !== 0) return add.stderr.trim().split("\n").pop() || "git worktree add failed";
     // Files come without filters, as the pull request's attributes could point one at its own code.
-    const co = await exec("env", [...await outsideGit(clone), "gh", ...checkoutArgs(pr)], { cwd: path });
+    const co = await exec("env", [...outside.env, "gh", ...checkoutArgs(pr)], { cwd: path });
     if (co.code !== 0) {
       await removeTree(clone, path, "--force");
       return co.stderr.trim().split("\n").pop() || "gh pr checkout failed";

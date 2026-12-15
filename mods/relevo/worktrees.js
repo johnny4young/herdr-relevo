@@ -2,7 +2,7 @@ import { exec, home, notify, spaces, panes } from "herdr";
 import { REPOS_ROOT as ROOT } from "./config.js";
 import { mergedByHead } from "./lib/github.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
-import { NO_ATTRS, refusal, sandbox } from "./lib/trusted-git.js";
+import { HOOKS, NO_ATTRS, VERSION, refusal, sandbox } from "./lib/trusted-git.js";
 import { openTaskIn } from "./lib/run-folder.js";
 import { groupOf, justUsed } from "./lib/trees.js";
 import { readRunState } from "./runtime-cli.js";
@@ -267,36 +267,53 @@ export const deleteLocalBranch = (main, name, force = false) => {
 // A build folder of many GB takes git longer than exec's 30 s default to delete.
 export const REMOVE_TIMEOUT = 600_000;
 
-// The repository a checkout's git may write to: its own `.git` folder, or the one whose record lists this worktree
-// (a submodule's names it as its work tree). null when they disagree or its refs or objects are links.
+// A worktree record's path to its `.git`, absolute: a relative one is from the record's own folder.
+const RECORD = 'g=$(head -c 4096 "$f"); case $g in /*) ;; *) g=${f%/gitdir}/$g;; esac; ';
+// The repository a checkout's git may write to, and its git folder: its own `.git` folder, or the one whose record lists
+// this worktree, or one that names it as its work tree (a submodule). A separate git folder is named only by the `.git`
+// file, so it must be a whole repository that is no worktree's. null when they disagree or its refs or objects are links.
 const COMMON = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) && g=$(git -C "$1" rev-parse --absolute-git-dir) && cd -P "$c" || exit 1; c=$PWD; '
-  + 'for p in refs objects reftable packed-refs; do [ ! -L "$c/$p" ] || exit 1; done; [ -d "$c/refs" ] && [ -d "$c/objects" ] || exit 1; '
-  + 'if [ -d "$1/.git" ] && [ ! -L "$1/.git" ]; then [ "$1/.git" -ef "$c" ] && [ "$g" -ef "$c" ] && printf %s "$c"; exit; fi; '
-  + 'for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] && [ "$(head -c 4096 "$f")" -ef "$1/.git" ] && [ "${f%/gitdir}" -ef "$g" ] && { printf %s "$c"; exit; }; done; '
-  + 'w=$(git config -f "$c/config" core.worktree) && [ "$g" -ef "$c" ] && case $w in /*) ;; *) w=$c/$w;; esac && [ "$w" -ef "$1" ] && printf %s "$c"';
-export async function commonOf(root) {
+  + 'for p in refs objects reftable packed-refs; do [ ! -L "$c/$p" ] || exit 1; done; [ -d "$c/refs" ] && [ -d "$c/objects" ] && [ -f "$c/HEAD" ] || exit 1; '
+  + 'ok() { printf "%s\n%s" "$c" "$1"; exit 0; }; t=$g; '
+  + 'if [ -d "$1/.git" ] && [ ! -L "$1/.git" ]; then [ "$1/.git" -ef "$c" ] && [ "$t" -ef "$c" ] && ok "$c"; exit 1; fi; [ -f "$1/.git" ] && [ ! -L "$1/.git" ] || exit 1; '
+  + `for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] || continue; ${RECORD}[ "$g" -ef "$1/.git" ] && [ "\${f%/gitdir}" -ef "$t" ] && ok "$(cd -P "\${f%/gitdir}" && pwd)"; done; `
+  + '[ "$t" -ef "$c" ] || exit 1; w=$(git config -f "$c/config" core.worktree) || ok "$c"; case $w in /*) ;; *) w=$c/$w;; esac; [ "$w" -ef "$1" ] && ok "$c"; exit 1';
+// { common, gitDir } by their real paths, or null.
+export async function repoOf(root) {
   const r = await inSandbox(["sh", "-c", COMMON, "sh", root], { cwd: root });
-  return r.code === 0 && r.stdout.startsWith("/") ? r.stdout : null;
+  const [common, gitDir] = r.code === 0 ? r.stdout.split("\n") : [];
+  return common?.startsWith("/") && gitDir?.startsWith("/") ? { common, gitDir } : null;
 }
+// A copy of the index in git folder $1 at $2, keeping its time, which git needs to notice a same-size edit made in the
+// second it was written. Only a regular file of up to 1 GB; else none, and git builds it again.
+export const COPY_INDEX = 'f=$1/index; if [ -n "$1" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ "$(wc -c < "$f")" -le 1073741824 ]; then head -c 1073741824 "$f" > "$2" && touch -r "$f" "$2"; else rm -f "$2"; fi';
 // A worktree's own git folder, from its repository's record, which agents can't write. null: not listed there.
 const ADMIN = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) || exit 1; for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] || continue; '
-  + 'g=$(head -c 4096 "$f"); [ "${g%/.git}" = "$2" ] || [ "${g%/.git}" -ef "$2" ] || continue; printf %s "${f%/gitdir}"; exit 0; done; exit 1';
-const adminOf = async (main, path) => {
-  const r = await inSandbox(["sh", "-c", ADMIN, "sh", main, path], { cwd: main });
-  return r.code === 0 && r.stdout ? r.stdout : null;
-};
-// Sandboxed too, allowed to change only the worktree and its git folder.
+  + `${RECORD}[ "\${g%/.git}" = "$2" ] || [ "\${g%/.git}" -ef "$2" ] || continue; printf %s "\${f%/gitdir}"; exit 0; done; `
+  + 'echo "Relevo can\'t find $2 in its repository\'s records, so it changed nothing" >&2; exit 1';
+// Sandboxed too, allowed to change only the worktree and its git folder: without them git would delete the files and
+// fail on the record, so it doesn't start.
 export async function removeTree(main, path, ...flags) {
-  const writes = [path, await adminOf(main, path)].filter(Boolean);
-  return inSandbox(["git", "worktree", "remove", ...flags, path], { cwd: main, writes, timeout: REMOVE_TIMEOUT })
-    .catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+  try {
+    const admin = await inSandbox(["sh", "-c", ADMIN, "sh", main, path], { cwd: main });
+    if (admin.code !== 0) return { code: 1, stdout: "", stderr: admin.stderr };
+    const writes = [path, ...(admin.stdout ? [admin.stdout] : [])];
+    return await inSandbox(["git", "worktree", "remove", ...flags, path], { cwd: main, writes, timeout: REMOVE_TIMEOUT });
+  } catch (e) {
+    return { code: 1, stdout: "", stderr: String(e?.message ?? e) };
+  }
 }
 // For git a program starts outside the sandbox (gh): no hook, from a folder or the config, and no attributes, whose
 // filters could run what it checks out.
+// { env } for `env`, or { error } with a git that would read attributes anyway.
 export async function outsideGit(clone) {
-  const keys = (await exec("git", ["-C", clone, "config", "--name-only", "--get-regexp", "^hook\\..*\\.(command|event)$"])).stdout.split("\n").filter(Boolean);
-  const pairs = [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"], ...new Set(keys.map((k) => k.slice(5, k.lastIndexOf("."))))].map((p) => (Array.isArray(p) ? p : [`hook.${p}.enabled`, "false"]));
-  return [`GIT_CONFIG_COUNT=${pairs.length}`, ...pairs.flatMap(([k, v], i) => [`GIT_CONFIG_KEY_${i}=${k}`, `GIT_CONFIG_VALUE_${i}=${v}`]), `GIT_ATTR_SOURCE=${NO_ATTRS}`];
+  const old = await exec("sh", ["-c", VERSION]);
+  if (old.code !== 0) return { error: old.stderr.trim() || "Relevo could not read git's version" };
+  const [keys, format] = await Promise.all([exec("git", ["-C", clone, ...HOOKS]), exec("git", ["-C", clone, "rev-parse", "--show-object-format"])]);
+  const names = new Set(keys.stdout.split("\0").filter(Boolean).map((k) => k.slice(5, k.lastIndexOf("."))));
+  const pairs = [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"], ...[...names].map((n) => [`hook.${n}.enabled`, "false"])];
+  const attrs = NO_ATTRS[format.stdout.trim() === "sha256" ? "sha256" : "sha1"];
+  return { env: [`GIT_CONFIG_COUNT=${pairs.length}`, ...pairs.flatMap(([k, v], i) => [`GIT_CONFIG_KEY_${i}=${k}`, `GIT_CONFIG_VALUE_${i}=${v}`]), `GIT_ATTR_SOURCE=${attrs}`] };
 }
 
 // Never forced: git keeps a worktree with changes, and -d keeps a branch with unmerged commits. A branch whose

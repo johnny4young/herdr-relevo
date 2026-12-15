@@ -139,11 +139,12 @@ export class Files {
           if (!this.current(context)) return;
           await this.loadFolder(path, context);
         }
-        const top = await git(["git", "rev-parse", "--show-toplevel"], { cwd, on });
-        const marks = {}; let refused = null;
+        // A git call that fails shows no marks; the folder and its watch go on.
+        const top = await git(["git", "rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
+        const marks = {}; let refused = refusal(top);
         if (top?.code === 0) {
           // Writes nothing under .git (index lock, fsmonitor cookie): the folder watch would refresh again.
-          const status = await git(["git", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd, on });
+          const status = await git(["git", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd, on }).catch(() => null);
           refused = refusal(status);
           if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) {
             const xy = entry.slice(0, 2);

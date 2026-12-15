@@ -16,7 +16,7 @@ const { Files } = await import("../../relevo-files/main.js");
 const { CheckoutMenu } = await import("../panelbar.js");
 const { ReviewDiff } = await import("../review.js");
 const { Inbox } = await import("../inbox.js");
-const { treeState, nestedRepo, touchedAt, removeWorktree } = await import("../worktrees.js");
+const { treeState, nestedRepo, touchedAt, removeWorktree, removeTree, outsideGit } = await import("../worktrees.js");
 const { savePatch, saveCommits, pushPlan, deleteWorktree } = await import("../worktree-actions.js");
 const { openPrSession } = await import("../prsession.js");
 const { dropReviewTrees } = await import("../deep-review.js");
@@ -199,6 +199,14 @@ test("without the sandbox git doesn't run at all", async () => {
   assert.ok(!ran.some((l) => /^git |sandbox-exec -p/.test(l)), ran.join("\n"));
 });
 
+test("a machine that can't be reached is an error to try again, not git that won't run", async () => {
+  let up = false;
+  const git = lib.sandbox((cmd, args) => (up ? Promise.resolve({ code: 0, stdout: "/x/git\n/x/core\n", stderr: "" }) : Promise.reject(Error("machine away"))));
+  await assert.rejects(git(["git", "status"], { cwd: "/w", on: "m1" }), /machine away/);
+  up = true;
+  assert.equal(lib.refusal(await git(["git", "status"], { cwd: "/w", on: "m1" })), null, "found once it answers");
+});
+
 test("with a profile the sandbox won't take, or a path it can't hold, git doesn't run either", mac, async () => {
   const broken = lib.sandbox((cmd, args, options) => real(cmd, cmd === lib.SANDBOX ? ["-p", "(version 1)(deny", ...args.slice(2)] : args, options));
   const r = await broken(["git", "status"], { cwd: os.tmpdir() });
@@ -305,4 +313,113 @@ test("ordinary checkouts, worktrees, bare repositories, submodules, nested clone
     const g = await readGit(at).catch(() => "asked again");
     assert.equal(g?.refused, undefined, at);
   }
+});
+
+// Ordinary setups the sandbox must keep working.
+const reviewOf = async (root) => {
+  fake.props = { root };
+  const review = new ReviewDiff(), cx = fakeCx(); review.init({}, cx);
+  await settled(() => review.readOnce);
+  const file = review.files?.find((x) => x.path === "a.txt");
+  if (file) await review.pick(file, cx);
+  const rows = review.rows?.length ?? 0;
+  await review.markSeen(cx); review.close();
+  return { rows, note: review.note };
+};
+const refsOf = (f, at) => f.git(at, "for-each-ref", "--format=%(refname)", "refs/relevo");
+
+test("worktrees with relative paths are removed whole, and a pull request session can make one", mac, async (t) => {
+  const f = fixture(t), { git, base } = f, at = path.join(f.home, "code/rel");
+  git(base, "-c", "worktree.useRelativePaths=true", "worktree", "add", "-q", "-b", "rel", at);
+  assert.equal(await removeWorktree({ main: base, path: at }), null);
+  assert.deepEqual([fs.existsSync(at), git(base, "worktree", "list").includes("code/rel")], [false, false], "files and record go together");
+  fs.writeFileSync(f.env.GIT_CONFIG_GLOBAL, "[worktree]\n\tuseRelativePaths = true\n");
+  const real2 = fake.exec;
+  fake.exec = (cmd, args, options) => (cmd === "env" && args.includes("gh") ? real2(cmd, [...args.slice(0, args.indexOf("gh")), "git", "checkout", "-q", "-b", "pr-7"], options) : real2(cmd, args, options));
+  assert.equal(await openPrSession({ repo: "me/app", number: 7, headRefName: "feat", url: "u" }, base, "personal"), null);
+  // Not listed: nothing is deleted.
+  const loose = path.join(f.home, "code/loose"); write(path.join(loose, "keep.txt"), "k\n"); write(path.join(loose, ".git"), `gitdir: ${base}/.git/worktrees/x\n`);
+  const r = await removeTree(base, loose, "--force");
+  assert.equal(r.code, 1); assert.match(r.stderr, /changed nothing/);
+  assert.equal(fs.existsSync(path.join(loose, "keep.txt")), true);
+});
+
+test("a separate git folder and a SHA-256 repository keep their diffs, checkpoints and patches", mac, async (t) => {
+  const f = fixture(t), { git, home } = f, results = {};
+  const apart = path.join(home, "code/apart"); fs.mkdirSync(path.join(home, "gits"), { recursive: true }); git(home, "init", "-q", "-b", "main", "--separate-git-dir", path.join(home, "gits/apart"), apart);
+  const wide = path.join(home, "code/wide"); git(home, "init", "-q", "-b", "main", "--object-format=sha256", wide);
+  const wideTree = path.join(home, ".herdr/worktrees/wide/one");
+  for (const at of [apart, wide]) { write(path.join(at, "a.txt"), "one\n"); git(at, "add", "."); git(at, "commit", "-qm", "a"); }
+  git(wide, "worktree", "add", "-q", "-b", "one", wideTree);
+  for (const [name, at, main] of [["separate", apart, apart], ["sha256", wide, wide], ["sha256 worktree", wideTree, wide]]) {
+    write(path.join(at, "a.txt"), "two\n");
+    const g = await readGit(at), seen = await reviewOf(at), patch = await savePatch({ main, path: at, branch: "main", repo: name.replace(/ /g, "-") }, path.join(home, "backups"));
+    results[name] = { changed: g.changed, rows: seen.rows > 0, note: seen.note ?? null, seen: refsOf(f, at).startsWith("refs/relevo/seen/"), patch: patch.error ?? "saved" };
+  }
+  const ok = { changed: 1, rows: true, note: null, seen: true, patch: "saved" };
+  assert.deepEqual(results, { separate: ok, sha256: ok, "sha256 worktree": ok });
+});
+
+test("a git older than 2.40, which can't turn attributes off, runs nowhere", mac, async (t) => {
+  const f = fixture(t), stub = path.join(f.dir, "old");
+  write(path.join(stub, "git"), "#!/bin/sh\necho 'git version 2.39.5 (Apple Git-154)'\n"); fs.chmodSync(path.join(stub, "git"), 0o755);
+  const env = { ...f.env, PATH: `${stub}:${process.env.PATH}` }, ran = [];
+  const old = lib.sandbox((cmd, args, o) => { ran.push(cmd); const r = spawnSync(cmd, args, { cwd: o?.cwd, env, encoding: "utf8" }); return Promise.resolve({ code: r.status, stdout: r.stdout, stderr: r.stderr }); });
+  const r = await old(["git", "status"], { cwd: f.tree });
+  assert.deepEqual([r.code, lib.refusal(r)], [97, "Relevo needs git 2.40 or later, which can turn attributes off; this git is 2.39.5"]);
+  assert.deepEqual(ran, ["sh"]);
+  f.env.PATH = env.PATH;
+  assert.match((await outsideGit(f.base)).error ?? "", /needs git 2\.40/);
+});
+
+test("git is found again after an upgrade moves it", mac, async (t) => {
+  const f = fixture(t), copy = path.join(f.dir, "moved/git");
+  const run = (cmd, args, o) => { const r = spawnSync(cmd, args, { cwd: o?.cwd, env: f.env, encoding: "utf8" }); return Promise.resolve({ code: r.status, stdout: r.stdout, stderr: r.stderr }); };
+  const real = spawnSync("sh", ["-c", lib.FIND], { env: f.env, encoding: "utf8" }).stdout.split("\n");
+  fs.mkdirSync(path.dirname(copy)); fs.copyFileSync(real[0], copy); fs.chmodSync(copy, 0o755);
+  let finds = 0;
+  const git = lib.sandbox((cmd, args, o) => (args[1] === lib.FIND && !finds++ ? Promise.resolve({ code: 0, stdout: `${copy}\n${real[1]}\n`, stderr: "" }) : run(cmd, args, o)));
+  assert.equal((await git(["git", "rev-parse", "--show-toplevel"], { cwd: f.tree })).code, 0);
+  fs.rmSync(copy);
+  const again = await git(["git", "rev-parse", "--show-toplevel"], { cwd: f.tree });
+  assert.deepEqual([again.code, again.stdout.trim(), finds], [0, f.tree, 2]);
+});
+
+test("hooks with any name are turned off for a change", mac, async (t) => {
+  const f = fixture(t);
+  for (const name of ["my hook", "it's", "a\"b"]) {
+    f.git(f.base, "config", `hook.${name}.command`, f.evil); f.git(f.base, "config", `hook.${name}.event`, "reference-transaction");
+  }
+  edit(f.tree); f.clear();
+  const seen = await reviewOf(f.tree);
+  assert.deepEqual([seen.note ?? null, refsOf(f, f.base).startsWith("refs/relevo/seen/"), f.ran()], [null, true, false]);
+});
+
+test("an index that is a pipe or a link to a device hangs nothing and copies nothing", mac, async (t) => {
+  const f = fixture(t), started = {};
+  for (const [how, make] of [["pipe", (at) => execFileSync("mkfifo", [at])], ["device", (at) => fs.symlinkSync("/dev/zero", at)]]) {
+    const gitDir = f.own(path.join(f.dir, `own-${how}`));
+    fs.rmSync(path.join(gitDir, "index")); make(path.join(gitDir, "index"));
+    fs.rmSync(path.join(f.tree, ".git"), { recursive: true, force: true }); write(path.join(f.tree, ".git"), `gitdir: ${gitDir}\n`);
+    edit(f.tree);
+    started[how] = await panels(f, f.tree);
+  }
+  assert.deepEqual(started, { pipe: [], device: [] });
+});
+
+test("one failed git call leaves Files reading its folder, and a failed removal is a result", async () => {
+  resetFake();
+  fake.spaces = [{ id: "sp1", active: true, folder: "/work/app" }];
+  fake.exec = (cmd, args) => {
+    if (cmd === "git" && args[0] === "status") throw Error("git went away");
+    if (cmd === "git" && args.includes("--show-toplevel")) return { stdout: "/work/app\n" };
+    return null;
+  };
+  const files = new Files(); files.init({}, fakeCx());
+  await settled(() => files.loading === false);
+  assert.deepEqual([files.error, files.marks], [null, {}]);
+  files.close?.();
+  fake.exec = (cmd, args) => { if (cmd === "sh" && /worktrees\/\*\/gitdir/.test(args[1] ?? "")) throw Error("no record"); return null; };
+  const r = await removeTree("/work/app", "/work/tree");
+  assert.deepEqual([r.code, r.stderr], [1, "no record"]);
 });
