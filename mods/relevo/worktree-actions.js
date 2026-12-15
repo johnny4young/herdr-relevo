@@ -67,8 +67,9 @@ async function remember(w, root, fields) {
 async function newBackupDir(w, root) {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   const dir = `${folderOf(w, root)}/${stamp}`;
-  const made = await exec("sh", ["-c", 'umask 077; mkdir -p "$1"', "sh", dir]);
-  return made.code === 0 ? dir : null;
+  // By its real path, which the sandbox matches when git writes there.
+  const made = await exec("sh", ["-c", 'umask 077; mkdir -p "$1" && cd -P "$1" && pwd', "sh", dir]);
+  return made.code === 0 && line(made).startsWith("/") ? line(made) : null;
 }
 
 // Whether what's here now is what was saved: a later edit or commit means it isn't.

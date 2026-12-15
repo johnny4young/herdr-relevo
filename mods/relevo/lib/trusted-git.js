@@ -65,7 +65,8 @@ export function sandbox(exec) {
     if (formats.has(key)) return formats.get(key);
     const r = await exec(SANDBOX, ["-p", rules, p.git, ...QUIET, ...FORMAT], options).catch(() => null);
     const format = r?.code === 0 && r.stdout.trim() === "sha256" ? "sha256" : "sha1";
-    if (r?.code === 0) { if (formats.size > 1000) formats.clear(); formats.set(key, format); }
+    // A folder that isn't a repository is asked once too; a wrong guess fails as "bad --attr-source", which forgets it.
+    if (r) { if (formats.size > 1000) formats.clear(); formats.set(key, format); }
     return format;
   };
   const once = async ([cmd, ...args], { writes = [], ...options }) => {
