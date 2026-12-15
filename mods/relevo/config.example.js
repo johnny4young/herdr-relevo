@@ -70,6 +70,11 @@ export const REVIEW_OWNERS = ["@me"];
 // access (it can read the token). Keep this off whenever Codex agents run with network on.
 // export const GLANCE_CODEX_APPROVALS = true;
 
+// Optional opt-in source of approved repository review rules for Deep review and Second opinion (strictly read-only data).
+// Unset or null disables it with zero disk or network reads. Accepts a local path ("~/rules.md" or "/path/rules.json"),
+// a GitHub shorthand ("owner/repo:path/to/rules.json"), or { repo: "owner/repo", path: "rules.md", ref: "main" }.
+// export const REVIEW_RULES_SOURCE = null;
+
 // Optional: PR labels watched by automated agents (warn and ask to confirm before Fix with a run).
 // Setting this replaces the default ["claude-pr-steward-watching"]; include it to keep it, or set [] to disable.
 // export const FIX_AGENT_LABELS = ["claude-pr-steward-watching"];
