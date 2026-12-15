@@ -7,7 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { attemptDue, changeOf, checkoutBusy, createRuntime, slotWait } from "../runtime/coordinator.mjs";
-import { creditSleep } from "../runtime/cli.mjs";
+import { EventEmitter } from "node:events";
+import { creditSleep, serve } from "../runtime/cli.mjs";
 import { linkedDecision } from "../lib/goal-workflow.js";
 import { transaction } from "../runtime/store.mjs";
 import { runChecks } from "../runtime/evidence.mjs";
@@ -415,6 +416,100 @@ test("a stop whose file event comes after the resume still ends the old checks b
   assert.equal(task.attempts[0].state, "reported");
   assert.equal(task.error, null);
 });
+
+// The coordinator's loop around a fixture's state, with no timer of its own to notice what a lost event hides.
+function serveFixture(t, f, checksImpl, options = {}) {
+  const processRef = new EventEmitter();
+  const serving = serve(f.home, { processRef, eventWatch: () => ({ close() {} }), intervalMs: 60_000, ...options,
+    runtimeFactory: ({ home, wake }) => createRuntime({ home, wake, checksImpl, fingerprintImpl: async () => "checkout-r1",
+      runCommand: async () => ({ code: 0, stdout: JSON.stringify({ state: "live", status: { app: "codex", state: "idle" }, cwd: f.root, turn: 1 }) }) }) });
+  t.after(async () => { processRef.emit("SIGTERM"); await serving; fs.rmSync(f.base, { recursive: true, force: true }); });
+  return { processRef, serving, lock: path.join(f.home, "relevo-workflow", "engine.lock") };
+}
+const opinion = async (f) => (await f.runtime.command({ action: "create", start: true, task: { goalId: "g1", title: "Second opinion", criteria: "Is it right?", root: f.root,
+  executor: { address: "exec-agent" }, reviewer: { address: "review-agent" }, checks: [["npm", "test"]], reviewOnly: true } })).result.taskId;
+
+test("with every file event lost, a second opinion's checks run again after a stop and a resume", { timeout: 20_000 }, async (t) => {
+  const originalWatch = fs.watch;
+  fs.watch = () => ({ close() {}, on() {} }); t.after(() => { fs.watch = originalWatch; });
+  const f = await fixture(); let runs = 0;
+  const id = await opinion(f), task = () => f.runtime.read().tasks.find((x) => x.id === id);
+  serveFixture(t, f, async (_root, _checks, { signal }) => {
+    if (++runs > 1) return [{ argv: ["npm", "test"], code: 0, stdout: "", stderr: "" }];
+    await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    return [{ code: "cancelled" }];
+  });
+  assert.ok(await until(() => runs === 1, 5000), "the checks must start");
+  await f.runtime.command({ action: "stop" });
+  await f.runtime.command({ action: "resume", taskId: id });
+  assert.ok(await until(() => task().state === "needs_review", 5000), `still ${task().state}/${task().nextRole} after ${runs} run(s)`);
+  assert.equal(runs, 2); assert.equal(task().checksResult[0].code, 0);
+});
+
+test("one failed read of the state doesn't stop healthy checks", { timeout: 20_000 }, async (t) => {
+  holdStateEvents(t);
+  let signal, finish;
+  const f = await fixture({ checksImpl: (_root, _checks, options) => new Promise((resolve) => {
+    signal = options.signal; finish = () => resolve([{ argv: ["npm", "test"], code: 0, stdout: "", stderr: "" }]);
+    signal.addEventListener("abort", () => resolve([{ code: "cancelled" }]), { once: true });
+  }) });
+  const originalRead = fs.readFileSync;
+  t.after(() => { fs.readFileSync = originalRead; f.runtime.stopChecks(); fs.rmSync(f.base, { recursive: true, force: true }); });
+  await f.runtime.command({ action: "start", taskId: f.taskId }); await f.runtime.tick();
+  f.report("executor", "completed", "Implementation complete"); await f.runtime.tick();
+  let failures = 0, later = 0;
+  fs.readFileSync = (file, ...rest) => {
+    if (path.basename(String(file)) === "state.json" && failures++ === 0) throw Object.assign(Error("too many open files"), { code: "EMFILE" });
+    if (path.basename(String(file)) === "state.json") later++;
+    return originalRead(file, ...rest);
+  };
+  assert.ok(await until(() => signal.aborted || later > 0, 6000), "the state must be read again");
+  fs.readFileSync = originalRead;
+  assert.equal(signal.aborted, false);
+  finish(); await f.runtime.tick();
+  assert.equal(f.runtime.read().tasks[0].attempts[0].state, "reported");
+});
+
+test("starting another task doesn't restart the checks of a stopped one", { timeout: 20_000 }, async (t) => {
+  let runs = 0;
+  const f = await fixture({ checksImpl: async (_root, _checks, { signal }) => {
+    if (++runs > 1) return [{ argv: ["npm", "test"], code: 0, stdout: "", stderr: "" }];
+    await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    return [{ code: "cancelled" }];
+  } });
+  t.after(() => { f.runtime.stopChecks(); fs.rmSync(f.base, { recursive: true, force: true }); });
+  await f.runtime.command({ action: "start", taskId: f.taskId }); await f.runtime.tick();
+  f.report("executor", "completed", "Implementation complete"); await f.runtime.tick();
+  const other = (await f.runtime.command({ action: "create", task: { goalId: "g1", title: "Other", criteria: "x", root: f.root,
+    executor: { address: "exec-agent" }, reviewer: { address: "review-agent" } } })).result.taskId;
+  await f.runtime.command({ action: "stop" });
+  await f.runtime.command({ action: "start", taskId: other });
+  await f.runtime.tick(); await f.runtime.tick();
+  assert.equal(runs, 1); assert.equal(f.runtime.read().tasks[0].paused, true);
+  await f.runtime.command({ action: "resume", taskId: f.taskId }); await f.runtime.tick();
+  assert.equal(runs, 2); assert.equal(f.runtime.read().tasks[0].attempts[0].state, "reported");
+});
+
+for (const [name, stuck] of [["until its stopped checks have ended", false], ["no longer than its limit when they never end", true]])
+  test(`a stopping coordinator holds its lock ${name}`, { timeout: 20_000 }, async (t) => {
+    const f = await fixture(); let ended = false, started = false;
+    await opinion(f);
+    const { processRef, serving, lock } = serveFixture(t, f, async (_root, _checks, { signal }) => {
+      started = true;
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      await new Promise((resolve) => stuck || setTimeout(resolve, 400));
+      ended = true;
+      return [{ code: "cancelled" }];
+    }, { checksEndMs: stuck ? 600 : 10_000 });
+    assert.ok(await until(() => started, 5000), "the checks must start");
+    // Past the tick that started them, so only the checks can hold the lock.
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const at = Date.now(); processRef.emit("SIGTERM");
+    assert.equal(fs.existsSync(lock), true, "the checkout is still in use");
+    await serving;
+    assert.equal(ended, !stuck); assert.equal(fs.existsSync(lock), false);
+    assert.ok(Date.now() - at < 3000);
+  });
 
 test("cancelling while required checks run aborts the in-flight check work", { timeout: 20_000 }, async (t) => {
   let started;

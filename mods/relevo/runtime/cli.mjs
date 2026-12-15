@@ -128,12 +128,14 @@ const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
 export const IDLE_MS = 10 * 60000;
 // A watch that ended (its terminal restarted, hc quit) is opened again, at most this often.
 const REWATCH_MS = 30000;
+// How long a stopping coordinator waits for its checks to end; less than waitForStop allows it.
+const CHECKS_END_MS = 10000;
 
 export async function serve(home, { runtimeFactory = createRuntime, fsImpl = fs, timers = globalThis, pid = process.pid, processRef = process,
-  spawnImpl = spawn, eventWatch = watchAgents, intervalMs = 3000, debounceMs = 150, check = isEngine, idleMs = IDLE_MS, clock = Date.now } = {}) {
+  spawnImpl = spawn, eventWatch = watchAgents, intervalMs = 3000, debounceMs = 150, check = isEngine, idleMs = IDLE_MS, checksEndMs = CHECKS_END_MS, clock = Date.now } = {}) {
   const lock = acquireOwned(privateDir(stateDir(home)), 'engine', { pid, reclaimAbandoned: true, errors: ENGINE_ERRORS, owns: (owner) => check(owner, home) });
   let runtime, stopped = false, released = false, running = false, queued = false, timer, debounce, watcher, wakeWatcher, agentWatcher, settle;
-  let watchedAddresses = '', watchedAt = 0;
+  let watchedAddresses = '', watchedAt = 0, checksEnded = null;
   const reports = path.join(stateDir(home), 'reports');
   const done = new Promise((resolve) => { settle = resolve; });
   const schedule = () => {
@@ -165,7 +167,16 @@ export async function serve(home, { runtimeFactory = createRuntime, fsImpl = fs,
     }
   };
   const finish = () => {
-    if (!stopped || released || running) return;
+    if (!stopped || released || running || checksEnded === false) return;
+    // The lock also says the checkout is in use: it stays until the stopped checks end, or the limit.
+    const ending = checksEnded ? null : runtime?.stopChecks?.();
+    if (ending) {
+      checksEnded = false;
+      let limit;
+      void Promise.race([ending, new Promise((resolve) => { limit = timers.setTimeout(resolve, checksEndMs); })])
+        .then(() => { timers.clearTimeout(limit); checksEnded = true; finish(); });
+      return;
+    }
     released = true;
     watcher?.close(); wakeWatcher?.close(); agentWatcher?.close();
     for (const signal of SIGNALS) processRef.removeListener?.(signal, stop);
@@ -174,7 +185,7 @@ export async function serve(home, { runtimeFactory = createRuntime, fsImpl = fs,
   const stop = () => {
     if (stopped) return;
     stopped = true; timers.clearInterval(timer); timers.clearTimeout(debounce);
-    // Checks outlive the tick; without this they would keep the checkout busy after the lock is released.
+    // At once, even if a tick is still running: finish waits for it, then for them.
     runtime?.stopChecks?.();
     finish();
   };

@@ -820,7 +820,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (task.checksFrom) return borrowChecks(task);
     const key = `pre-${task.id}`, pending = liveChecks(key) ?? startChecks(task, key, await fp(task));
     if (!pending.done) await Promise.race([pending.promise, new Promise((resolve) => globalThis.setTimeout(resolve, CHECK_GRACE_MS).unref?.())]);
-    if (!pending.done || pending.stopped()) return;
+    if (!usable(pending)) return;
     checkRuns.delete(key);
     if (pending.error) throw pending.error;
     const revision = await fp(task);
@@ -1000,11 +1000,14 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       }
       let revision, checks = task.checksResult, refreshedBase = null;
       if (attempt.role === 'executor' && status === 'completed') {
-        const pending = liveChecks(attempt.id) ?? startChecks(task, attempt.id, task.reviewSource ? null : await fp(task), { refresh: Boolean(task.reviewSource) });
+        // A stop pauses every task: starting another one must not bring this one's checks back.
+        let pending = liveChecks(attempt.id);
+        if (!pending && task.paused) return;
+        pending ??= startChecks(task, attempt.id, task.reviewSource ? null : await fp(task), { refresh: Boolean(task.reviewSource) });
         if (!pending.done) await Promise.race([pending.promise, new Promise((resolve) => globalThis.setTimeout(resolve, CHECK_GRACE_MS).unref?.())]);
         // Stop/cancel is not a failed check. Keep the report available so an
         // explicit resume validates this same attempt without another round.
-        if (!pending.done || pending.stopped()) return;
+        if (!usable(pending)) return;
         checkRuns.delete(attempt.id);
         if (pending.error) throw pending.error;
         ({ revision, checks } = pending);
@@ -1073,6 +1076,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   }
   // Stopped checks are never reused; they stay in the map so the run that replaces them waits for them.
   const liveChecks = (key) => { const pending = checkRuns.get(key); return pending?.stopped() ? undefined : pending; };
+  // When a stop got in before finished checks were used, or the state can't be read, another tick decides.
+  const usable = (pending) => { if (!pending.done) return false; if (pending.stopped() === false) return true; wake(); return false; };
   // Stop or cancel reaches this process only through the state file: the watcher is fast, the poll can't miss it.
   // `refresh`: a second opinion's next round, whose snapshot first takes what the writer changed.
   function startChecks(task, attemptId, revision, { refresh = false } = {}) {
@@ -1083,11 +1088,12 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     let stops, watcher;
     const stopped = () => {
       if (controller.signal.aborted) return true;
-      try {
-        const doc = readState(home), seen = doc.engine.stops ?? 0;
-        stops ??= seen;
-        if (!doc.engine.enabled || seen !== stops || taskById(doc, task.id).state === 'cancelled') controller.abort();
-      } catch { controller.abort(); }
+      let doc;
+      // One failed read is no reason to stop healthy checks: null, and the poll asks again.
+      try { doc = readState(home); } catch { return null; }
+      const seen = doc.engine.stops ?? 0, current = doc.tasks.find((item) => item.id === task.id);
+      stops ??= seen;
+      if (!doc.engine.enabled || seen !== stops || !current || current.state === 'cancelled') controller.abort();
       return controller.signal.aborted;
     };
     const poll = globalThis.setInterval(stopped, STOP_POLL_MS);
@@ -1098,7 +1104,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       watcher.on?.('error', () => {});
     } catch { /* no watcher left to open: the poll is enough */ }
     controller.signal.addEventListener('abort', unwatch, { once: true });
-    stopped();
+    // Without a first read there is no count to compare a later stop with: these checks don't start, and a tick tries again.
+    if (stopped() === null) controller.abort();
     const pending = { revision, done: false, taskId: task.id, controller, stopped };
     // Checks get their own budget: a report near the attempt deadline must not fail them.
     pending.promise = Promise.resolve()
@@ -1117,7 +1124,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       .then((checks) => { pending.checks = checks; }, (error) => { pending.error = error; })
       .finally(() => { unwatch(); pending.done = true;
         if (controller.signal.aborted && checkRuns.get(attemptId) === pending) checkRuns.delete(attemptId);
-        else wake(); });
+        // Also after a stop: if its resume went unnoticed, this is what starts the checks again.
+        wake(); });
     checkRuns.set(attemptId, pending);
     return pending;
   }
@@ -1181,6 +1189,11 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       }
     });
   }
-  const stopChecks = () => { for (const pending of checkRuns.values()) pending.controller.abort(); };
+  // Null when nothing was running, else a promise for the end of what was.
+  const stopChecks = () => {
+    const running = [...checkRuns.values()].filter((pending) => !pending.done);
+    for (const pending of running) pending.controller.abort();
+    return running.length ? Promise.all(running.map((pending) => pending.promise)) : null;
+  };
   return { command, tick, recover, dispatch, stopChecks, read: () => readState(home) };
 }
