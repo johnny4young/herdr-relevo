@@ -43,8 +43,8 @@ test("resolve conflicts opens a session in a worktree of the PR's branch with th
   fake.exec = (cmd, args) => (cmd === "test" ? { code: 1 } : null);
   launchSkill(PR, "conflicts", "personal", "/work/app");
   await flush();
-  assert.equal(calls(/^git worktree add --detach /).length, 1);
-  assert.equal(calls(/^gh pr checkout 7 -R me\/app$/).length, 1);
+  assert.equal(calls(/^git -C \/work\/app -c core.hooksPath=\/dev\/null worktree add --detach /).length, 1);
+  assert.equal(calls(/^env GIT_CONFIG_COUNT=2 .*GIT_CONFIG_VALUE_0=\/dev\/null .* gh pr checkout 7 -R me\/app$/).length, 1);
   const [name, args] = fake.runs.at(-1);
   assert.equal(name, "space.new");
   assert.equal(args.tab, "app#7 · conflicts");

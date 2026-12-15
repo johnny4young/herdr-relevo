@@ -1,6 +1,8 @@
 // One folder's git: its repo, branch, ahead/behind and how many files changed. null: not a repo.
-import { exec, setShared, shared } from "herdr";
-import { REPOS, refusal, trusted, withRepo } from "./trusted-git.js";
+import { exec } from "herdr";
+import { refusal, sandbox } from "./trusted-git.js";
+
+const run = sandbox(exec);
 
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 const lines = (r) => r.stdout.replace(/\n$/, "");
@@ -24,7 +26,7 @@ export function parsePorcelainV2(stdout) {
 }
 
 export async function readGit(cwd, on = null, known = null) {
-  const git = (...args) => exec(...trusted(["git", ...args], { repos: shared(REPOS)?.[on ?? ""] }), { cwd, on });
+  const git = (...args) => run(["git", ...args], { cwd, on });
   const untrusted = (why) => ({ name: null, top: cwd, repo: JSON.stringify([on, cwd]), gitDir: null, linked: false, ...known, branch: null, ahead: 0, behind: 0, changed: 0, refused: why });
   const statusArgs = ["status", "--porcelain=v2", "--branch", "--untracked-files=normal", "--ignore-submodules=all"];
   // Known repo refreshes run a single git status call instead of 5 subprocesses.
@@ -49,8 +51,7 @@ export async function readGit(cwd, on = null, known = null) {
     if (/not a git repository/i.test(top.code !== 0 ? top.stderr : common.stderr)) return null;
     throw Error("git did not answer");
   }
-  const root = lines(top), repo = lines(common), seen = withRepo(shared(REPOS), on, repo);
-  if (seen) setShared(REPOS, seen);
+  const root = lines(top), repo = lines(common);
   const parsed = status.code === 0 ? parsePorcelainV2(status.stdout) : { branch: null, ahead: 0, behind: 0, changed: 0 };
   return {
     name: repo.endsWith("/.git") ? base(repo.slice(0, -5)) : base(repo).replace(/\.git$/, ""),

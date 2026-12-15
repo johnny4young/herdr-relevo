@@ -1,8 +1,8 @@
-import { exec, home, notify, setShared, shared, spaces, panes } from "herdr";
+import { exec, home, notify, spaces, panes } from "herdr";
 import { REPOS_ROOT as ROOT } from "./config.js";
 import { mergedByHead } from "./lib/github.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
-import { REPOS, refusal, trusted, withRepo } from "./lib/trusted-git.js";
+import { refusal, sandbox } from "./lib/trusted-git.js";
 import { openTaskIn } from "./lib/run-folder.js";
 import { groupOf, justUsed } from "./lib/trees.js";
 import { readRunState } from "./runtime-cli.js";
@@ -32,7 +32,7 @@ function parse(out) {
 }
 
 // "<path>\t<newest of last commit, index and HEAD>": the index moves with any git use there.
-const TOUCHED = 'for w; do g=$(git -C "$w" rev-parse --absolute-git-dir 2>/dev/null) || continue; c=$(GIT_NO_LAZY_FETCH=1 git -C "$w" -c log.showSignature=false log -1 --format=%ct 2>/dev/null); m=$(stat -f %m "$g/index" "$g/HEAD" 2>/dev/null | sort -n | tail -1); printf "%s\t%s\n" "$w" "$(printf "%s\n%s\n" "${c:-0}" "${m:-0}" | sort -n | tail -1)"; done';
+const TOUCHED = 'for w; do g=$(git -C "$w" rev-parse --absolute-git-dir 2>/dev/null) || continue; c=$(git -C "$w" log -1 --format=%ct 2>/dev/null); m=$(stat -f %m "$g/index" "$g/HEAD" 2>/dev/null | sort -n | tail -1); printf "%s\t%s\n" "$w" "$(printf "%s\n%s\n" "${c:-0}" "${m:-0}" | sort -n | tail -1)"; done';
 
 // GitHub's merged PRs per repo, asked again after MERGED_TTL or on a forced refresh;
 // scans also run on every space change, and this is the network call in them.
@@ -75,15 +75,11 @@ export async function scanWorktrees(force = false) {
   const list = parse((await exec("sh", ["-c", LIST, "sh", `${home()}/${ROOT}`])).stdout);
   // macOS keeps the Trash unreadable, so a worktree there can only be forgotten, like one whose folder is gone.
   for (const w of list) w.gone = w.missing ? "folder is gone" : w.path.startsWith(`${home()}/.Trash/`) ? "in the Trash" : null;
-  for (const main of new Set(list.map((w) => w.main))) {
-    const seen = withRepo(shared(REPOS), null, `${main}/.git`);
-    if (seen) setShared(REPOS, seen);
-  }
   const spaceList = spaces();
   const open = new Set([...spaceList.map((s) => s.folder), ...panes().map((p) => p.cwd)].filter(Boolean));
   const merged = {};
   for (const main of new Set(list.map((w) => w.main))) merged[main] = await mergedBranches(main, force);
-  const touched = new Map((await exec("sh", ["-c", TOUCHED, "sh", ...list.filter((w) => !w.gone).map((w) => w.path)])).stdout
+  const touched = new Map((await inSandbox(["sh", "-c", TOUCHED, "sh", ...list.filter((w) => !w.gone).map((w) => w.path)])).stdout
     .split("\n").filter(Boolean).map((l) => l.split("\t")));
   for (const w of list) {
     w.at = Number(touched.get(w.path)) || 0;
@@ -109,10 +105,10 @@ export async function scanWorktrees(force = false) {
 
 // Only what an install or a tool always brings back. "build" or "out" can hold someone's work, so those get named.
 const REBUILT = new Set(["node_modules", ".build", "SourcePackages", "__pycache__", ".pytest_cache", ".next", ".nuxt", ".turbo", ".gradle", ".venv", "DerivedData", ".DS_Store"]);
-// Git in a worktree, by the repository that lists it: an agent there can rewrite its `.git` file.
-export const inTree = (w, ...command) => exec(...trusted(command, { base: w.main }), { cwd: w.path });
-// The same where only the folder is known: a repository seen before may still list it.
-export const inFolder = (cwd, ...command) => exec(...trusted(command, { repos: shared(REPOS)?.[""] }), { cwd });
+// Git in a folder an agent can write to, sandboxed: its config, hooks and `.git` are the agent's.
+export const inSandbox = sandbox(exec);
+export const inFolder = (cwd, ...command) => inSandbox(command, { cwd });
+export const inTree = (w, ...command) => inFolder(w.path, ...command);
 const ignoredFiles = async (w) => {
   const r = await inTree(w, "git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory");
   return { ...r, paths: r.stdout.split("\0").filter(Boolean).map((l) => l.replace(/\/$/, "")) };
@@ -167,7 +163,8 @@ async function onGitHub(w) {
   const [head, holding, remote] = await Promise.all([
     inTree(w, "git", "rev-parse", "HEAD"),
     inTree(w, "git", "branch", "-r", "--contains", "HEAD", "--format=%(objectname)"),
-    inTree(w, "git", "ls-remote", "--heads", "origin"),
+    // The network is out of the sandbox: origin as the main checkout has it.
+    exec("git", [...GIT_READ, "-C", w.main, "ls-remote", "--heads", "origin"]),
   ]);
   if (head.code !== 0 || remote.code !== 0) return false;
   const tips = new Set([head.stdout.trim(), ...(holding.code === 0 ? holding.stdout.split("\n").filter(Boolean) : [])]);
@@ -270,9 +267,21 @@ export const deleteLocalBranch = (main, name, force = false) => {
 // A build folder of many GB takes git longer than exec's 30 s default to delete.
 export const REMOVE_TIMEOUT = 600_000;
 
-// From the repository, with no hook or script of the worktree.
-export const removeTree = (main, path, ...flags) => exec(...trusted(["git", "worktree", "remove", ...flags, path], { tree: path }), { cwd: main, timeout: REMOVE_TIMEOUT })
-  .catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+// A worktree's own git folder, from its repository's record, which agents can't write. null: not listed there.
+const ADMIN = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) || exit 1; for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] || continue; '
+  + 'g=$(head -c 4096 "$f"); [ "${g%/.git}" = "$2" ] || [ "${g%/.git}" -ef "$2" ] || continue; printf %s "${f%/gitdir}"; exit 0; done; exit 1';
+const adminOf = async (main, path) => {
+  const r = await inSandbox(["sh", "-c", ADMIN, "sh", main, path]);
+  return r.code === 0 && r.stdout ? r.stdout : null;
+};
+// Sandboxed too, allowed to change only the worktree and its git folder.
+export async function removeTree(main, path, ...flags) {
+  const writes = [path, await adminOf(main, path)].filter(Boolean);
+  return inSandbox(["git", "worktree", "remove", ...flags, path], { cwd: main, writes, timeout: REMOVE_TIMEOUT })
+    .catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+}
+// For git a program starts outside the sandbox (gh): hooks off, as they come with what it checks out.
+export const HOOKS_OFF = ["GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=/dev/null", "GIT_CONFIG_KEY_1=core.fsmonitor", "GIT_CONFIG_VALUE_1=false"];
 
 // Never forced: git keeps a worktree with changes, and -d keeps a branch with unmerged commits. A branch whose
 // tip is the PR head that merged goes with -D, since a squash or rebase merge leaves it looking unmerged.
@@ -301,7 +310,7 @@ export async function checkoutOf(clone, branch) {
 // When each checkout was last used: path -> seconds (newest of its last commit, index and HEAD).
 export async function touchedAt(paths) {
   if (!paths.length) return new Map();
-  const out = (await exec("sh", ["-c", TOUCHED, "sh", ...paths])).stdout;
+  const out = (await inSandbox(["sh", "-c", TOUCHED, "sh", ...paths])).stdout;
   return new Map(out.split("\n").filter(Boolean).map((l) => {
     const [path, at] = l.split("\t");
     return [path, Number(at) || 0];

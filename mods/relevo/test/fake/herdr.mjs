@@ -1,7 +1,10 @@
 // The app's API over state a test sets. Unknown exec calls succeed with no output.
-import { trusted } from "../../lib/trusted-git.js";
+import { spawnSync } from "node:child_process";
+import { FIND, PRELUDE, QUIET, SANDBOX } from "../../lib/trusted-git.js";
 
-const WRAPPER = trusted([])[1][1];
+// This machine's git, found once: the sandbox remembers it for every test after.
+const FOUND = spawnSync("sh", ["-c", FIND], { encoding: "utf8" });
+
 const never = new Promise(() => {});
 const blank = () => ({
   agents: [], terminals: [], panes: [], spaces: [], layout: { id: "root", children: [] }, focused: null, props: {},
@@ -57,9 +60,15 @@ export const writeTextFile = async (path, body, expected) => {
   if (fake.write) return fake.write(path, body, expected);
   fake.files[path] = body;
 };
-// A test sees the command inside trusted-git's script; one that runs real git sets `fake.whole` to run the script too.
+// A test sees git as if no sandbox were there; one that runs real git sets `fake.whole` to sandbox it too.
 export const exec = async (cmd, args = [], options = {}) => {
-  if (args[1] === WRAPPER && !fake.whole) [cmd, ...args] = args.slice(6);
+  if (cmd === "sh" && args[1] === FIND) return { code: FOUND.status, stdout: FOUND.stdout, stderr: FOUND.stderr };
+  if (!fake.whole && cmd === SANDBOX) [cmd, ...args] = ["git", ...args.slice(3 + QUIET.length)];
+  if (!fake.whole && cmd === "sh" && args[1]?.startsWith(PRELUDE)) {
+    const writes = Number(args[5]), body = args[1].slice(PRELUDE.length);
+    args = body === 'git "$@"' ? args.slice(6 + writes) : ["-c", body, "sh", ...args.slice(6 + writes)];
+    if (body === 'git "$@"') cmd = "git";
+  }
   fake.execs.push([cmd, ...args].join(" "));
   return { code: 0, stdout: "", stderr: "", ...(await fake.exec(cmd, args, options)) };
 };

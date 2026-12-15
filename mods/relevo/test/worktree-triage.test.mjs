@@ -232,10 +232,9 @@ test("real git: state counts changes, unpushed commits and commits outside main"
 });
 
 test("real git: a clone with no origin can't be read, so it can't be removed", async (t) => {
-  const { w, path, git } = realTree(t);
+  const { path, git } = realTree(t);
   git("remote", "remove", "origin");
-  assert.deepEqual(await treeState(w), { unreadable: true });
-  assert.match((await treeState({ main: join(path, "..", "nope"), path, branch: "feat" })).unreadable, /does not match its repository/);
+  assert.deepEqual(await treeState({ main: join(path, "..", "nope"), path, branch: "feat" }), { unreadable: true });
 });
 
 test("real git: Remove stops when the row changed since it was drawn", async (t) => {
