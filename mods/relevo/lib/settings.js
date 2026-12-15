@@ -1,5 +1,6 @@
 // config.js as data: rendering it back to source and checking a setup before it is written.
 import { ATOMIC_WRITE_SCRIPT } from "./atomic-write.js";
+import { CODEX_APPROVALS_SETTING } from "./glance.js";
 import { DEFAULT_DEEP_REVIEW, checkDeepReview } from "./deep-setup.js";
 import { OWNER } from "./github.js";
 import { PROVIDERS, providerOf } from "./providers.js";
@@ -89,6 +90,7 @@ const NOTES = {
   REPO_RUNS: "// Per-repo Run hooks (trusted local config only): { \"owner/repo\": { branchPattern, setupCommand, acceptCommand } }.\n// setupCommand and acceptCommand only apply to \"owner/repo\" or exact absolute-path keys (never \"*\" or folder names).",
   REVIEW_RULES_SOURCE: "// Optional approved repository review rules (read-only data): local path, \"owner/repo:path\", or { repo, path, ref }.",
   GLANCE_ENABLED: "// true: export a compact <=15 KB snapshot to ~/.local/state/relevo/glance/snapshot.json for the opt-in Glance SSE daemon.",
+  [CODEX_APPROVALS_SETTING]: "// true: Glance shows the command Codex waits to approve and lets a client answer it. The command can hold paths, tokens or private data, and every client with the Glance token sees it.\n// WARNING: any local process that can reach the port can approve, including a Codex agent with sandbox network access. Keep it off whenever Codex agents run with network on.",
   FIX_AGENT_LABELS: "// Optional PR labels watched by automated agents (warn before Fix with a run; replaces default [\"claude-pr-steward-watching\"], [] disables).",
 };
 

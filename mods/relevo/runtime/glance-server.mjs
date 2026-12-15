@@ -12,6 +12,7 @@ import { ASK_ANS_DIR, ASK_REQ_DIR, buildHookDecision, isAskFresh, parsePendingAs
 import { processIdentity, selfProcessIdentity } from "./process.mjs";
 import { updateSnoozedFile } from "./snooze-store.mjs";
 import {
+  CODEX_APPROVALS_SETTING,
   GLANCE_ACTION_MAX_BYTES,
   GLANCE_CALM_MS,
   GLANCE_DEFAULT_PORT,
@@ -20,13 +21,17 @@ import {
   GLANCE_MAX_CLIENTS,
   GLANCE_PID_FILE,
   GLANCE_PING_MS,
+  GLANCE_SCREEN_ANS_DIR,
   GLANCE_TOKEN_FILE,
   GLANCE_WINDOW_SUPPRESS_MS,
   applyAlertSuppression,
   isLoopbackAddress,
+  isSnapshotStale,
   isWindowActive,
+  parseScreenAskId,
   shouldPushEvent,
   validateGlanceAction,
+  withoutAsks,
 } from "../lib/glance.js";
 
 const MAX_SNAPSHOT_READ_BYTES = 65536;
@@ -36,6 +41,7 @@ const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 const START_WAIT_MS = 10_000;
 // Linux works a process's start time out from the clock, so correcting the clock can move it.
 const START_DRIFT_MS = 2000;
+const STALE_SNAPSHOT_ERROR = "Glance snapshot is missing or stale: Reviews is not publishing";
 
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -300,6 +306,7 @@ export function createGlanceFeed({
   maxClients = GLANCE_MAX_CLIENTS,
 } = {}) {
   let rawLatest = null;
+  let present = true;
   let doc = null;
   let sent = null;
   let sentAt = 0;
@@ -340,7 +347,8 @@ export function createGlanceFeed({
 
   const materialize = (rawDoc, now) => {
     const live = desktopActive(rawDoc, now);
-    const base = { ...rawDoc, windowVisible: live.windowVisible, suppressAlerts: live.suppressAlerts };
+    const listed = present && !isSnapshotStale(rawDoc, now) ? rawDoc : withoutAsks(rawDoc);
+    const base = { ...listed, windowVisible: live.windowVisible, suppressAlerts: live.suppressAlerts };
     return applyAlertSuppression(base, seenOnDesktop);
   };
 
@@ -445,8 +453,18 @@ export function createGlanceFeed({
     }
   }
 
+  // The file is gone (Glance turned off, or Herdr cleaned up): keep the rest of the last document, never its asks.
+  function setPresent(next) {
+    if (present === next) return false;
+    present = next;
+    return rawLatest ? ingest(rawLatest) : false;
+  }
+
   return {
     get doc() { return currentDoc(); },
+    get answerable() { return present && Boolean(rawLatest) && !isSnapshotStale(rawLatest, clock()); },
+    setPresent,
+    refresh: () => (rawLatest ? ingest(rawLatest) : false),
     get size() { return clients.size; },
     ingest,
     attachStream,
@@ -490,7 +508,13 @@ export function createGlanceServer({
   let lastRaw = null;
   const reloadSnapshot = () => {
     const raw = readRegularFileNoFollow(snapshotPath, MAX_SNAPSHOT_READ_BYTES);
-    if (!raw || raw === lastRaw) return false;
+    if (!raw) {
+      lastRaw = null;
+      return feed.setPresent(false);
+    }
+    feed.setPresent(true);
+    // Unchanged, but it may have aged past the limit: the stream then drops its asks too.
+    if (raw === lastRaw) return feed.refresh();
     lastRaw = raw;
     try {
       const parsed = JSON.parse(raw);
@@ -523,6 +547,8 @@ export function createGlanceServer({
   let boundPort = port;
 
   const handleAnswer = (action, res) => {
+    reloadSnapshot();
+    if (!feed.answerable) return sendJson(res, 410, { error: STALE_SNAPSHOT_ERROR });
     const reqDir = path.join(baseHome, ASK_REQ_DIR);
     const ansDir = path.join(baseHome, ASK_ANS_DIR);
     const reqPath = path.join(reqDir, `${action.askId}.json`);
@@ -560,6 +586,79 @@ export function createGlanceServer({
       throw err;
     }
     return sendJson(res, 200, { ok: true, type: "answer", askId: ask.id, behavior: action.choice });
+  };
+
+  const handleScreenAnswer = (action, res) => {
+    reloadSnapshot();
+    if (!feed.answerable) return sendJson(res, 410, { error: STALE_SNAPSHOT_ERROR });
+    const current = feed.doc;
+    // Only Reviews reads config.js, so the snapshot it wrote is what says approvals are on.
+    if (current?.codexApprovals !== true) {
+      return sendJson(res, 403, { error: `Codex approvals from Glance are off; set ${CODEX_APPROVALS_SETTING} = true in config.js to allow them` });
+    }
+    const item = current.items?.find(
+      (i) => i?.type === "screen-ask" && i?.answer?.type === "screen-answer" && i?.answer?.askId === action.askId,
+    );
+    if (!item) return sendJson(res, 410, { error: "Pending screen ask not found or no longer active" });
+
+    const now = clock();
+
+    const parsedId = parseScreenAskId(action.askId);
+    if (!parsedId || item.answer.terminal !== parsedId.terminal || item.answer.hash !== parsedId.hash) {
+      return sendJson(res, 400, { error: "Screen ask metadata mismatch" });
+    }
+
+    const ansDir = path.resolve(baseHome, GLANCE_SCREEN_ANS_DIR);
+    const ansPath = path.resolve(ansDir, `${parsedId.askId}.json`);
+    const claimedPath = path.resolve(ansDir, `${parsedId.askId}.claimed`);
+    if (path.dirname(ansPath) !== ansDir || path.dirname(claimedPath) !== ansDir) {
+      return sendJson(res, 400, { error: "Invalid screen ask path" });
+    }
+
+    try {
+      ensurePrivateDir(ansDir, baseHome);
+    } catch {
+      return sendJson(res, 400, { error: "Refusing unsafe screen answer directory" });
+    }
+
+    try {
+      const st = fs.lstatSync(claimedPath);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        return sendJson(res, 400, { error: "Refusing unsafe screen answer target" });
+      }
+      return sendJson(res, 409, { error: "Screen ask already answered" });
+    } catch (err) {
+      if (err?.code !== "ENOENT") return sendJson(res, 400, { error: "Refusing unsafe screen answer target" });
+    }
+
+    const payload = JSON.stringify({
+      askId: parsedId.askId,
+      terminal: parsedId.terminal,
+      hash: parsedId.hash,
+      choice: action.choice,
+      at: Math.round(now),
+    });
+    try {
+      writeExclusivePrivate(ansPath, `${payload}\n`, baseHome);
+    } catch (err) {
+      if (err?.code === "EEXIST") {
+        try {
+          const st = fs.lstatSync(ansPath);
+          if (st.isSymbolicLink() || !st.isFile()) {
+            return sendJson(res, 400, { error: "Refusing unsafe screen answer target" });
+          }
+        } catch { /* fall through to conflict */ }
+        return sendJson(res, 409, { error: "Screen ask already answered" });
+      }
+      throw err;
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      type: "screen-answer",
+      askId: parsedId.askId,
+      terminal: parsedId.terminal,
+      choice: action.choice,
+    });
   };
 
   const handleSnooze = async (action, res) => {
@@ -634,6 +733,7 @@ export function createGlanceServer({
         const checked = validateGlanceAction(body);
         if (!checked.ok) return sendJson(res, 400, { error: checked.error });
         if (checked.action.type === "answer") return handleAnswer(checked.action, res);
+        if (checked.action.type === "screen-answer") return handleScreenAnswer(checked.action, res);
         if (checked.action.type === "snooze") return await handleSnooze(checked.action, res);
       }
 
