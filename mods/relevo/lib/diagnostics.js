@@ -72,6 +72,6 @@ export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, acc
       detail: `commands need an "owner/repo" or path key, ignored under ${unscoped.map((k) => JSON.stringify(k)).join(", ")}`.slice(0, 120),
     });
   }
-  if (rules) rows.push({ id: "review-rules", label: "Review rules", status: rules.error || rules.empty ? "warn" : "ok", detail: rules.error || (!rules.rules?.length && rules.note) || "readable" });
+  if (rules) rows.push({ id: "review-rules", label: "Review rules", status: rules.error || rules.problem ? "warn" : "ok", detail: rules.error || ((rules.problem || !rules.rules?.length) && rules.note) || "readable" });
   return rows;
 }

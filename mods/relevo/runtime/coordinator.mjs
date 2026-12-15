@@ -774,7 +774,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   function prompt(task, attempt, preferences, change = '') {
     const proof = { attemptId: attempt.id, token: attempt.token }, reviewer = attempt.role === 'reviewer';
     const prefText = preferenceContext(preferences);
-    const rulesBlock = reviewer ? formatReviewRulesBlock(task.reviewRules) : '';
+    const rulesBlock = reviewer ? formatReviewRulesBlock(task.reviewRules, uid()) : '';
     const combinedPreferences = [prefText, rulesBlock].filter(Boolean).join('\n\n');
     return renderRole(reviewer && task.pr ? 'pr-reviewer' : attempt.role, {
       ci: task.prChecks ?? '', pr: task.pr?.url ?? '',

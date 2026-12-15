@@ -218,7 +218,8 @@ reviewers fenced as read-only data, up to 6 KB, and one over 400 characters, or 
 out, not cut. The review in Relevo lists the applied rules, how many were left out and why, and any error reading them;
 **Settings → Health** shows the error too, and both say when a file gives no rules. Relevo does not add that list to the
 draft it makes on GitHub and tells reviewers not to quote the rules, but the draft carries the reviewers' own words, so
-read it before you send it if the rules are private.
+read it before you send it if the rules are private. Close every code fence in a Markdown file: after one left open,
+rules can be read as code, and the review says so.
 
 ![A deep review of a PR with two reviewers, and its fix with one major left and marked to fix](screenshots/deep-review.png)
 
