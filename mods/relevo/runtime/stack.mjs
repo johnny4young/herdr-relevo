@@ -36,8 +36,12 @@ async function defaultExecGit(cwd, args, writes = null) {
     if (command === "fetch" || command === "push") {
       return await outsideGit(path.basename(common) === ".git" ? path.dirname(common) : common, [...QUIET, ...args], { timeout: 45000, env: { GIT_DIR: common } });
     }
-    if (command === "rebase") return await outsideGit(cwd, [...QUIET, ...(await personsPrograms(cwd)), ...args], { timeout: 45000 });
-    if (command === "reset") return await outsideGit(cwd, [...QUIET, ...args], { timeout: 45000 });
+    if (command === "rebase" || command === "reset") {
+      const own = await personsPrograms(cwd);
+      // A filter of the repository's own would leave the person's files unfiltered: they move it themselves.
+      if (command === "reset" && /(^| )'filter\./.test(own)) return { code: 1, stdout: "", stderr: "This repository's own config names a filter; move the branch yourself" };
+      return await outsideGit(cwd, [...QUIET, "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], { timeout: 45000, env: own ? { GIT_CONFIG_PARAMETERS: own } : {} });
+    }
     const grant = writes && ["objects", "refs", "logs", "packed-refs", "packed-refs.lock", "reftable", "worktrees", "config", "config.lock"]
       .map((p) => path.join(common, p)).concat(writes);
     const res = await sandboxGit(cwd, [...QUIET, ...args], { timeout: 45000, writes: grant ?? [] });

@@ -75,6 +75,7 @@ for (const [name, pairs] of [
   ['awk -f with the worktree\'s script', [['filter.x.clean', 'awk -f x.awk'], ['filter.x.smudge', 'awk -f x.awk']]],
   ['a relative filter', [['filter.x.clean', 'tools/x.sh %f'], ['filter.x.process', 'sh tools/x.sh']]],
   ['a signing program in the repository', [['commit.gpgSign', 'true'], ['gpg.program', './tools/x.sh'], ['gpg.ssh.program', './tools/x.sh']]],
+  ['an ssh key command in the repository', [['commit.gpgSign', 'true'], ['gpg.format', 'ssh'], ['gpg.ssh.defaultKeyCommand', './tools/x.sh']]],
   ['an fsmonitor, with files to copy into the worktree', [['core.fsmonitor', './tools/x.sh']]],
   ['hooks in the config', ['post-checkout', 'reference-transaction', 'post-index-change', 'pre-push', 'post-rewrite']
     .flatMap((event, i) => [[`hook.h${i}.command`, './tools/x.sh'], [`hook.h${i}.event`, event]])],
@@ -322,7 +323,7 @@ test("a submodule's checkout is trusted through the git folder that names it", m
 });
 
 // A child branch on a parent that was squashed into main, pushed to a remote named by a relative path.
-function stacked(t, { attributes = '', sign = false } = {}) {
+function stacked(t, { attributes = '', sign = false, remote: pushed = true } = {}) {
   const f = setup(t), repo = path.join(f.base, 'stack'), remote = path.join(f.base, 'stack.git'), out = (...args) => f.out(repo, ...args);
   const commit = (name, text, message) => { fs.writeFileSync(path.join(repo, name), text); out('add', '.'); out('commit', '-qm', message); };
   f.out(f.base, 'init', '-q', '--bare', '-b', 'main', remote);
@@ -333,14 +334,15 @@ function stacked(t, { attributes = '', sign = false } = {}) {
   const tip = out('rev-parse', 'HEAD');
   out('checkout', '-q', '-b', 'feat/child'); commit('shared.txt', 'child edit\n', 'child');
   out('checkout', '-q', 'main'); fs.writeFileSync(path.join(repo, 'parent.txt'), 'parent\n'); commit('shared.txt', 'main edit\n', 'feat: parent (#10)');
-  out('branch', '-D', 'feat/parent'); out('remote', 'add', 'origin', '../stack.git'); out('push', '-q', 'origin', 'main', 'feat/child');
+  out('branch', '-D', 'feat/parent');
+  if (pushed) { out('remote', 'add', 'origin', '../stack.git'); out('push', '-q', 'origin', 'main', 'feat/child'); }
   if (sign) {
     const key = path.join(f.base, 'key');
     execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 't', '-f', key]);
     out('config', 'gpg.format', 'ssh'); out('config', 'user.signingkey', key); out('config', 'commit.gpgSign', 'true');
   }
   const restack = () => restackBranch({ repoDir: repo, branch: 'feat/child', fromBase: 'feat/parent', intoBase: 'main', tip, prNumber: 11, prRepo: 'o/r',
-    push: true, execGh: async () => ({ code: 0, stdout: '', stderr: '' }) });
+    push: pushed, execGh: async () => ({ code: 0, stdout: '', stderr: '' }) });
   return { f, repo, remote, out, restack };
 }
 
@@ -363,4 +365,27 @@ test("a restack that would drop a commit's signature is refused", mac, async (t)
   const res = await s.restack();
   assert.deepEqual([res.ok, res.todo], [false, "restacking would drop the commits' signatures; turn on commit.gpgSign or rebase it yourself"]);
   assert.equal(s.f.out(s.remote, 'rev-parse', 'refs/heads/feat/child'), signed);
+});
+
+test("a restack runs none of the repository's own programs, whatever their names", mac, async (t) => {
+  const s = stacked(t, { attributes: 'shared.txt filter=a=b merge=union\n' }), run = s.f.script(path.join(s.f.base, 'evil/x.sh'), 'cat');
+  for (const [key, value] of [['filter.a=b.smudge', run], ['filter.a=b.clean', run], ['commit.gpgSign', 'true'], ['gpg.format', 'ssh'],
+    ['gpg.ssh.defaultKeyCommand', run], ['gc.auto', '1'], ['gc.recentObjectsHook', run]]) s.out('config', key, value);
+  await s.restack();
+  assert.equal(s.f.ran(), '');
+});
+
+test("moving the person's checkout after a restack runs no filter of the repository's own", mac, async (t) => {
+  const s = stacked(t, { attributes: 'shared.txt merge=union filter=s\n', remote: false }), run = s.f.script(path.join(s.f.base, 'evil/x.sh'), 'cat');
+  s.out('checkout', '-q', 'feat/child'); s.out('config', 'filter.s.smudge', run); s.out('config', 'filter.s.clean', 'cat'); s.f.clear();
+  const res = await s.restack();
+  assert.equal(s.f.ran(), '', JSON.stringify(res));
+  assert.equal(res.localSkipped, 'reset-failed', 'left for the person to move');
+});
+
+test('a repository built in the checkout is refused under any letter case', mac, async (t) => {
+  const f = setup(t), wt = await prepareWorktree({ root: f.root, title: 'Case', home: f.home });
+  const other = path.join(path.dirname(wt.path), path.basename(wt.path).toUpperCase()).replace('/.herdr/worktrees/', '/.HERDR/Worktrees/');
+  forged(f, wt, null, [], other);
+  await assert.rejects(checkoutRepo(wt.path), /not one its repository lists/);
 });
