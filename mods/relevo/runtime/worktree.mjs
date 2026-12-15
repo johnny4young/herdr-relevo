@@ -6,7 +6,8 @@ import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { WORKTREES } from '../lib/run-folder.js';
 import { formatRunBranch, isSafeRunBranch } from '../lib/repo-runs.js';
-import { filtersOff, outsideGit, sandboxGit, toolPath } from './run-git.mjs';
+import { filtersOff, importObjects, outsideGit, sandboxGit, toolPath } from './run-git.mjs';
+import { privateDir, stateDir } from './store.mjs';
 
 const execFile = promisify(nodeExecFile);
 // A run's agents can edit the hooks a relative core.hooksPath (husky) names, and a commit can carry its own: that folder is off.
@@ -287,14 +288,16 @@ export async function prepareReview({ root, pr, who, home }) {
   return { path: fs.realpathSync(dest), head: pr.head, base };
 }
 
+// Relevo's own folder for a snapshot's index and objects, which no agent writes; the system's temporary one without a home.
+const scratchOf = (home) => (home ? privateDir(path.join(stateDir(home), 'tmp')) : null);
 // `repo` from checkoutRepo: every git here reads its git folder, not the one the checkout's `.git` names.
-async function createSnapshotCommit(top, repo) {
+async function createSnapshotCommit(top, repo, scratch) {
   const read = (args, options = {}) => sandboxGit(top, [...QUIET, ...args], { env: repo.env, ...options });
   let head;
   try { head = (await read(['rev-parse', '--verify', 'HEAD'])).stdout.trim(); }
   catch { throw Error('This repository has no commits yet'); }
   const headTree = (await read(['rev-parse', 'HEAD^{tree}'])).stdout.trim();
-  const tree = await snapshotTree(top, repo.env, null, { opinion: true });
+  const tree = await snapshotTree(top, repo.env, scratch, { opinion: true });
   let commit = head;
   if (tree !== headTree) {
     const when = new Date().toISOString();
@@ -309,7 +312,7 @@ async function createSnapshotCommit(top, repo) {
 export async function prepareSnapshotReview({ root, home, base = null }) {
   if (!path.isAbsolute(root ?? '')) throw Error('Choose a repository');
   const top = fs.realpathSync(root), repo = await checkoutRepo(top, base);
-  const { head, commit, dirty } = await createSnapshotCommit(top, repo);
+  const { head, commit, dirty } = await createSnapshotCommit(top, repo, scratchOf(home));
   const dest = worktreePath(top, `opinion-${commit.slice(0, 7)}-${randomUUID().slice(0, 6)}`, home);
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
   await addTree(top, ['--detach', dest, commit], dest, { lfs: true, repo });
@@ -324,14 +327,14 @@ export async function prepareSnapshotReview({ root, home, base = null }) {
 
 // Refreshes a detached snapshot review worktree from the writer's checkout for a follow-up review round.
 // The diff keeps starting at `reviewBase`, or where it meets the writer's HEAD after an amend or a rebase.
-export async function refreshSnapshotReview({ source, path: wtPath, reviewBase = null, base: recorded = null }) {
+export async function refreshSnapshotReview({ source, path: wtPath, reviewBase = null, base: recorded = null, home }) {
   if (!path.isAbsolute(source ?? '') || !path.isAbsolute(wtPath ?? '')) throw Error('Choose a repository and snapshot worktree');
   const realSource = fs.realpathSync(source), realWt = fs.realpathSync(wtPath);
   if (realSource === realWt) throw Error('Snapshot worktree must differ from source repository');
   const repo = await checkoutRepo(realSource, recorded), env = await trustedEnv({ common: repo.common, path: realWt });
   const branch = (await sandboxGit(realWt, [...QUIET, 'branch', '--show-current'], { env })).stdout.trim();
   if (branch) throw Error('Refusing to refresh a non-detached worktree');
-  const { head, commit, dirty } = await createSnapshotCommit(realSource, repo);
+  const { head, commit, dirty } = await createSnapshotCommit(realSource, repo, scratchOf(home));
   const base = !SHA.test(reviewBase ?? '') ? head
     : await sandboxGit(realSource, [...QUIET, 'merge-base', reviewBase, head], { env: repo.env }).then((r) => r.stdout.trim() || head, () => head);
   const writes = grants(repo.common, env.GIT_DIR, realWt);
@@ -419,34 +422,27 @@ export const snapshotTree = (dir, env, indexDir = null, { opinion = false } = {}
   // The add reads every file anew, an unchanged one whose filter is off too, as it is on disk: what it writes goes to a
   // store of the snapshot's own, and only what the final tree needs moves to the repository's, once the checks passed.
   const store = path.join(path.dirname(real.GIT_INDEX_FILE), `objects-${randomUUID()}`);
-  const at = { ...real, GIT_OBJECT_DIRECTORY: store }, objects = path.join(real.common, 'objects');
+  const at = { ...real, GIT_OBJECT_DIRECTORY: store };
   Object.defineProperties(at, { writes: { value: real.writes }, common: { value: real.common } });
-  fs.mkdirSync(path.join(store, 'info'), { recursive: true }); fs.writeFileSync(path.join(store, 'info', 'alternates'), `${objects}\n`);
+  fs.mkdirSync(path.join(store, 'info'), { recursive: true }); fs.writeFileSync(path.join(store, 'info', 'alternates'), `${path.join(real.common, 'objects')}\n`);
   try {
     const others = await untracked(dir, at), repos = [...new Set([...await linkedRepos(dir, at), ...reposIn(dir, others)])];
     await pathspecs(at, ['.', ...repos.map((name) => `:(top,literal,exclude)${name}`)], (specs) => sandboxGit(dir, [...QUIET, 'add', '-A', ...specs], { env: at, writes: at.writes, lfs: true }));
     await assertFiltered(dir, at, opinion);
     const tree = (await sandboxGit(dir, [...QUIET, 'write-tree'], { env: at, writes: at.writes })).stdout.trim();
-    await moveObjects(dir, at, store, objects, tree);
+    await moveObjects(dir, at, real, tree);
     return tree;
   } finally { fs.rmSync(store, { recursive: true, force: true }); }
 });
-// The objects `tree` needs that HEAD doesn't, from the snapshot's store to the repository's: loose ones as git laid
-// them out, those git packed (a file past core.bigFileThreshold) as a pack of their own, without a delta search.
-async function moveObjects(dir, at, store, objects, tree) {
-  const wanted = (await sandboxGit(dir, [...QUIET, 'rev-list', '--objects', tree, '--not', 'HEAD'], { env: at })).stdout.split('\n').map((line) => line.split(' ')[0]).filter(Boolean);
-  const packed = [];
-  for (const id of wanted) {
-    const from = path.join(store, id.slice(0, 2), id.slice(2)), to = path.join(objects, id.slice(0, 2), id.slice(2));
-    if (!fs.existsSync(from)) { if (!fs.existsSync(to)) packed.push(id); continue; }
-    if (fs.existsSync(to)) continue;
-    fs.mkdirSync(path.dirname(to), { recursive: true });
-    const part = `${to}.${randomUUID()}.tmp`;
-    fs.copyFileSync(from, part); fs.chmodSync(part, 0o444); fs.renameSync(part, to);
-  }
-  if (packed.length) {
-    await sandboxGit(dir, [...QUIET, 'pack-objects', '-q', '--window=0', path.join(objects, 'pack', 'pack')], { env: at, writes: at.writes, input: `${packed.join('\n')}\n` });
-  }
+// The objects `tree` needs that HEAD and its tree don't, from the snapshot's store to the repository's, which must
+// then have each.
+export async function moveObjects(dir, at, real, tree) {
+  const wanted = (await sandboxGit(dir, [...QUIET, 'rev-list', '--objects', tree, '--not', 'HEAD', 'HEAD^{tree}'], { env: at })).stdout.split('\n').map((line) => line.split(' ')[0]).filter(Boolean);
+  if (!wanted.length) return;
+  const input = `${wanted.join('\n')}\n`;
+  await importObjects(dir, at.GIT_OBJECT_DIRECTORY, input, { env: real, writes: [path.join(real.common, 'objects')], timeout: 300000 });
+  const missing = (await sandboxGit(dir, [...QUIET, 'cat-file', '--batch-check=%(objectname)'], { env: real, input })).stdout.split('\n').filter((line) => / missing$/.test(line));
+  if (missing.length) throw Error(`The snapshot's objects didn't reach the repository (${missing[0].split(' ')[0]}); take it again`);
 }
 // [name, filter] for each file changed or new since the checkout's own index or HEAD whose filter Relevo leaves
 // off, read before anything is hashed. Its attributes as git reads them, HEAD's and the work tree's alone each count,
@@ -681,9 +677,9 @@ export async function commitReviewedTree(wt, tree, title, body, reviewedHead = n
 }
 
 // Without a reviewed tree, the worktree as it stands, by the same path: no `git commit`, so no hook and no status run.
-export async function commitWorktree(wt, title, body) {
+export async function commitWorktree(wt, title, body, scratch = null) {
   if (!(await worktreeStatus(wt)).dirty) return null;
-  return commitReviewedTree(wt, await snapshotTree(wt.path, await trustedEnv(wt)), title, body);
+  return commitReviewedTree(wt, await snapshotTree(wt.path, await trustedEnv(wt), scratch), title, body);
 }
 
 const LFS_POINTER = /^[0-9a-f]{40,64} blob \d+\nversion https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1\n(?:ext-.*\n)*oid sha256:[0-9a-f]{64}$/m;

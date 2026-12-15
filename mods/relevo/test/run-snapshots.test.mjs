@@ -345,7 +345,7 @@ test('with no snapshot the review says where its diff came from, and accepting c
   // The snapshot works again by the time the reviewer reports, but it is not what the reviewer was shown.
   await f.report(id, 'reviewer', 'completed');
   assert.equal(f.task(id).state, 'needs_you', f.task(id).error);
-  assert.match(f.sends.at(-1).at(-1), /This diff was read from the working tree, because no snapshot of it could be made: .*permission.* Accepting will not commit it\.[\s\S]*\+changed/);
+  assert.match(f.sends.at(-1).at(-1), /This diff was read from the working tree, because no snapshot of it could be made: .*[Pp]ermission.* Accepting will not commit it\.[\s\S]*\+changed/);
   assert.ok(f.runtime.read().events.some((e) => e.taskId === id && e.type === 'Reviewed from the working tree'));
   const tip = out(f.wt.path, 'rev-parse', 'HEAD');
   assert.match((await accept(f, id)).result.commitError, /No snapshot of the reviewed work/);

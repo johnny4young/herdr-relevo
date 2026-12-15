@@ -8,9 +8,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { URL } from 'node:url';
+import zlib from 'node:zlib';
 import { fingerprint } from '../runtime/evidence.mjs';
 import { checkoutRepo, commitReviewedTree, commitWorktree, openPullRequest, prepareReview, prepareSnapshotReview, prepareWorktree, pushToPullRequest,
-  refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, snapshotTree, trustedEnv, changedFiltered } from '../runtime/worktree.mjs';
+  refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, snapshotTree, trustedEnv, changedFiltered, moveObjects } from '../runtime/worktree.mjs';
 import { restackBranch } from '../runtime/stack.mjs';
 import { changeOf } from '../runtime/coordinator.mjs';
 import { personsPrograms } from '../runtime/run-git.mjs';
@@ -645,4 +646,49 @@ test("a checkout whose path has a colon, and a file git packs as it adds it, sti
   const repo = await checkoutRepo(odd), tree = await snapshotTree(odd, repo.env);
   assert.equal(f.out(odd, 'cat-file', '-s', `${tree}:big.bin`), '4096');
   assert.equal(f.out(odd, 'cat-file', 'blob', `${tree}:small.md`), 'small');
+});
+
+test("a snapshot's objects reach the repository only through git, never through a link in its objects folder", mac, async (t) => {
+  const f = setup(t), outside = path.join(f.base, 'outside'), objects = path.join(f.root, '.git/objects');
+  // A fan folder the repository doesn't use yet, so the link hides none of its objects.
+  let id, n = 0;
+  fs.mkdirSync(outside);
+  do { write(f, 'new.md', `new ${n++}\n`); id = f.out(f.root, 'hash-object', 'new.md'); } while (fs.existsSync(path.join(objects, id.slice(0, 2))));
+  const fan = path.join(objects, id.slice(0, 2)); fs.symlinkSync(outside, fan);
+  const repo = await checkoutRepo(f.root), tree = await snapshotTree(f.root, repo.env);
+  assert.equal(f.out(f.root, 'cat-file', 'blob', `${tree}:new.md`), `new ${n - 1}`);
+  assert.deepEqual(fs.readdirSync(outside), []);
+  // The pack folder as a link: git's sandbox can't write through it, so the snapshot stops.
+  fs.rmSync(fan); write(f, 'other.md', 'other\n');
+  const pack = path.join(objects, 'pack'); fs.cpSync(pack, outside, { recursive: true }); fs.rmSync(pack, { recursive: true }); fs.symlinkSync(outside, pack);
+  const before = fs.readdirSync(outside).sort();
+  await assert.rejects(snapshotTree(f.root, repo.env));
+  assert.deepEqual(fs.readdirSync(outside).sort(), before);
+});
+
+test("an object changed in a snapshot's own store is refused, and the repository doesn't get it", mac, async (t) => {
+  const f = setup(t), store = path.join(f.base, 'store'), repo = await checkoutRepo(f.root);
+  fs.mkdirSync(path.join(store, 'info'), { recursive: true }); fs.writeFileSync(path.join(store, 'info/alternates'), `${path.join(repo.common, 'objects')}\n`);
+  const env = { ...process.env, GIT_DIR: repo.env.GIT_DIR, GIT_OBJECT_DIRECTORY: store };
+  const git = (args, input) => execFileSync('git', args, { cwd: f.root, env, input, encoding: 'utf8' }).trim();
+  const blob = git(['hash-object', '-w', '--stdin'], 'kept content\n'), tree = git(['mktree'], `100644 blob ${blob}\tkept.md\n`);
+  const file = path.join(store, blob.slice(0, 2), blob.slice(2)); fs.chmodSync(file, 0o644);
+  fs.writeFileSync(file, zlib.deflateSync(Buffer.from('blob 15\0swapped content\n')));
+  const at = { ...repo.env, GIT_OBJECT_DIRECTORY: store }; Object.defineProperties(at, { common: { value: repo.common } });
+  await assert.rejects(moveObjects(f.root, at, repo.env, tree));
+  assert.throws(() => f.out(f.root, 'cat-file', '-e', tree));
+  assert.doesNotMatch(execFileSync('git', ['cat-file', '--batch-all-objects', '--batch', '--unordered'], { cwd: f.root, encoding: 'latin1', maxBuffer: 1 << 28 }), /swapped content/);
+});
+
+test('a one-file change moves only its own objects into a packed repository', mac, async (t) => {
+  const f = setup(t);
+  for (let i = 0; i < 200; i++) write(f, `d${i % 10}/f${i}.md`, `${i}\n`);
+  f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'many'); f.out(f.root, 'repack', '-adq'); f.out(f.root, 'prune-packed');
+  const count = () => Object.fromEntries(f.out(f.root, 'count-objects', '-v').split('\n').map((line) => line.split(': ')).map(([k, v]) => [k, Number(v)]));
+  const before = count(); write(f, 'd3/f13.md', 'changed\n');
+  const repo = await checkoutRepo(f.root); await snapshotTree(f.root, repo.env);
+  const after = count();
+  // The blob, its folder's tree and the root tree.
+  assert.equal(after['in-pack'] + after.count - before['in-pack'] - before.count, 3);
+  assert.ok(after['size-pack'] - before['size-pack'] < 16, `${before['size-pack']} KB to ${after['size-pack']} KB`);
 });
