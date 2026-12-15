@@ -4,7 +4,7 @@ import * as config from "./config.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
 import { refusal } from "./lib/trusted-git.js";
 import { RECENT_AFTER, plural, sizeOf } from "./lib/trees.js";
-import { baseBranch, deleteLocalBranch, ignoredPaths, inSandbox, isLocked, nestedRepo, removeTree, runIn, touchedAt, treeSize, treeState } from "./worktrees.js";
+import { baseBranch, commonOf, deleteLocalBranch, ignoredPaths, inSandbox, isLocked, nestedRepo, removeTree, runIn, touchedAt, treeSize, treeState } from "./worktrees.js";
 
 export const backupsRoot = () => `${home()}/${config.BACKUPS_ROOT ?? "relevo-backups"}`;
 
@@ -20,7 +20,7 @@ function nameOf(w) {
   return (last === w.repo ? parts.at(-2) : last).replace(/[^\w.-]+/g, "-");
 }
 const folderOf = (w, root) => `${root}/${w.repo}/${nameOf(w)}`;
-const git = (w, args) => exec("git", [...GIT_READ, ...args], { cwd: w.path });
+const git = (w, args, writes = []) => inSandbox(["git", ...args], { cwd: w.path, writes });
 // Adding files runs filters and starts git in submodules, so it is sandboxed: through a scratch index, allowed to
 // change only `writes` and the repository's objects.
 const withIndex = (w, index, args, writes = []) => inSandbox(["sh", "-c", 'export GIT_INDEX_FILE="$1"; shift; git "$@"', "sh", index, ...args],
@@ -36,9 +36,9 @@ const dropDir = (dir) => (dir ? exec("rm", ["-rf", "--", dir]) : null);
 
 // The tree this worktree would commit to, through a copy of its index so the real one isn't touched.
 async function workingTree(w, dir) {
-  const found = await git(w, ["rev-parse", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir"]), [gitDir, common] = line(found).split("\n");
-  if (!gitDir || !common) return { error: refusal(found) ?? "could not check its files" };
-  w = { ...w, objects: `${common}/objects` };
+  const found = await git(w, ["rev-parse", "--absolute-git-dir"]), gitDir = line(found), common = await commonOf(w.path);
+  if (!gitDir) return { error: refusal(found) ?? "could not check its files" };
+  w = { ...w, objects: common && `${common}/objects` };
   const index = `${dir}/index`;
   await exec("sh", ["-c", '[ ! -e "$1" ] || cp "$1" "$2"', "sh", `${gitDir}/index`, index]);
   if ((await withIndex(w, index, ["add", "-A"])).code !== 0) return { error: "could not read its files" };
@@ -122,7 +122,7 @@ export async function saveCommits(w, root = backupsRoot()) {
   const dest = head && await newBackupDir(w, root);
   if (!dest) return { error: `could not write to ${root}` };
   const file = `${dest}/commits.bundle`;
-  const made = await git(w, ["bundle", "create", "-q", file, "HEAD", "--not", "--remotes"]);
+  const made = await git(w, ["bundle", "create", "-q", file, "HEAD", "--not", "--remotes"], [dest]);
   if (made.code !== 0) {
     await dropDir(dest);
     return { error: failure(made, "could not write the bundle") };
@@ -160,7 +160,8 @@ export async function pushBackup(w, head) {
   const ref = `refs/heads/backup/${nameOf(w)}`;
   const pushed = await exec("git", ["push", "origin", `${head}:${ref}`], { cwd: w.path });
   if (pushed.code !== 0) return { error: withoutLogin(failure(pushed, "push failed")) };
-  const remote = await git(w, ["ls-remote", "origin", ref]);
+  // The network is out of the sandbox: origin as the main checkout has it.
+  const remote = await exec("git", [...GIT_READ, "-C", w.main, "ls-remote", "origin", ref]);
   if (remote.stdout.split(/\s/)[0] !== head) return { error: "GitHub doesn't show the commit" };
   return { ref: `backup/${nameOf(w)}` };
 }

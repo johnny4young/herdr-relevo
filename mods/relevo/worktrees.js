@@ -2,7 +2,7 @@ import { exec, home, notify, spaces, panes } from "herdr";
 import { REPOS_ROOT as ROOT } from "./config.js";
 import { mergedByHead } from "./lib/github.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
-import { refusal, sandbox } from "./lib/trusted-git.js";
+import { NO_ATTRS, refusal, sandbox } from "./lib/trusted-git.js";
 import { openTaskIn } from "./lib/run-folder.js";
 import { groupOf, justUsed } from "./lib/trees.js";
 import { readRunState } from "./runtime-cli.js";
@@ -267,11 +267,22 @@ export const deleteLocalBranch = (main, name, force = false) => {
 // A build folder of many GB takes git longer than exec's 30 s default to delete.
 export const REMOVE_TIMEOUT = 600_000;
 
+// The repository a checkout's git may write to: its own `.git` folder, or the one whose record lists this worktree
+// (a submodule's names it as its work tree). null when they disagree or its refs or objects are links.
+const COMMON = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) && g=$(git -C "$1" rev-parse --absolute-git-dir) && cd -P "$c" || exit 1; c=$PWD; '
+  + 'for p in refs objects reftable packed-refs; do [ ! -L "$c/$p" ] || exit 1; done; [ -d "$c/refs" ] && [ -d "$c/objects" ] || exit 1; '
+  + 'if [ -d "$1/.git" ] && [ ! -L "$1/.git" ]; then [ "$1/.git" -ef "$c" ] && [ "$g" -ef "$c" ] && printf %s "$c"; exit; fi; '
+  + 'for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] && [ "$(head -c 4096 "$f")" -ef "$1/.git" ] && [ "${f%/gitdir}" -ef "$g" ] && { printf %s "$c"; exit; }; done; '
+  + 'w=$(git config -f "$c/config" core.worktree) && [ "$g" -ef "$c" ] && case $w in /*) ;; *) w=$c/$w;; esac && [ "$w" -ef "$1" ] && printf %s "$c"';
+export async function commonOf(root) {
+  const r = await inSandbox(["sh", "-c", COMMON, "sh", root], { cwd: root });
+  return r.code === 0 && r.stdout.startsWith("/") ? r.stdout : null;
+}
 // A worktree's own git folder, from its repository's record, which agents can't write. null: not listed there.
 const ADMIN = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) || exit 1; for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] || continue; '
   + 'g=$(head -c 4096 "$f"); [ "${g%/.git}" = "$2" ] || [ "${g%/.git}" -ef "$2" ] || continue; printf %s "${f%/gitdir}"; exit 0; done; exit 1';
 const adminOf = async (main, path) => {
-  const r = await inSandbox(["sh", "-c", ADMIN, "sh", main, path]);
+  const r = await inSandbox(["sh", "-c", ADMIN, "sh", main, path], { cwd: main });
   return r.code === 0 && r.stdout ? r.stdout : null;
 };
 // Sandboxed too, allowed to change only the worktree and its git folder.
@@ -280,8 +291,13 @@ export async function removeTree(main, path, ...flags) {
   return inSandbox(["git", "worktree", "remove", ...flags, path], { cwd: main, writes, timeout: REMOVE_TIMEOUT })
     .catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
 }
-// For git a program starts outside the sandbox (gh): hooks off, as they come with what it checks out.
-export const HOOKS_OFF = ["GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=/dev/null", "GIT_CONFIG_KEY_1=core.fsmonitor", "GIT_CONFIG_VALUE_1=false"];
+// For git a program starts outside the sandbox (gh): no hook, from a folder or the config, and no attributes, whose
+// filters could run what it checks out.
+export async function outsideGit(clone) {
+  const keys = (await exec("git", ["-C", clone, "config", "--name-only", "--get-regexp", "^hook\\..*\\.(command|event)$"])).stdout.split("\n").filter(Boolean);
+  const pairs = [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"], ...new Set(keys.map((k) => k.slice(5, k.lastIndexOf("."))))].map((p) => (Array.isArray(p) ? p : [`hook.${p}.enabled`, "false"]));
+  return [`GIT_CONFIG_COUNT=${pairs.length}`, ...pairs.flatMap(([k, v], i) => [`GIT_CONFIG_KEY_${i}=${k}`, `GIT_CONFIG_VALUE_${i}=${v}`]), `GIT_ATTR_SOURCE=${NO_ATTRS}`];
+}
 
 // Never forced: git keeps a worktree with changes, and -d keeps a branch with unmerged commits. A branch whose
 // tip is the PR head that merged goes with -D, since a squash or rebase merge leaves it looking unmerged.

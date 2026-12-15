@@ -2,8 +2,11 @@
 import { spawnSync } from "node:child_process";
 import { FIND, PRELUDE, QUIET, SANDBOX } from "../../lib/trusted-git.js";
 
-// This machine's git, found once: the sandbox remembers it for every test after.
-const FOUND = spawnSync("sh", ["-c", FIND], { encoding: "utf8" });
+// This machine's git, found once: the sandbox remembers it for every test after. Without sandbox-exec (Linux, or
+// RELEVO_TEST_NO_SANDBOX) git runs unwrapped even for real-git tests, and the sandbox's own tests skip.
+const real = process.env.RELEVO_TEST_NO_SANDBOX ? { status: 97 } : spawnSync("sh", ["-c", FIND], { encoding: "utf8" });
+export const SANDBOXED = real.status === 0;
+const FOUND = SANDBOXED ? real : { status: 0, stdout: "/usr/bin/git\n/usr/libexec/git-core\n", stderr: "" };
 
 const never = new Promise(() => {});
 const blank = () => ({
@@ -63,13 +66,17 @@ export const writeTextFile = async (path, body, expected) => {
 // A test sees git as if no sandbox were there; one that runs real git sets `fake.whole` to sandbox it too.
 export const exec = async (cmd, args = [], options = {}) => {
   if (cmd === "sh" && args[1] === FIND) return { code: FOUND.status, stdout: FOUND.stdout, stderr: FOUND.stderr };
-  if (!fake.whole && cmd === SANDBOX) [cmd, ...args] = ["git", ...args.slice(3 + QUIET.length)];
-  if (!fake.whole && cmd === "sh" && args[1]?.startsWith(PRELUDE)) {
-    const writes = Number(args[5]), body = args[1].slice(PRELUDE.length);
+  const unwrap = !fake.whole || !SANDBOXED;
+  if (unwrap && cmd === SANDBOX) [cmd, ...args] = ["git", ...args.slice(3 + QUIET.length)];
+  let body = null;
+  if (unwrap && cmd === "sh" && args[1]?.startsWith(PRELUDE)) {
+    const writes = Number(args[5]);
+    body = args[1].slice(PRELUDE.length);
     args = body === 'git "$@"' ? args.slice(6 + writes) : ["-c", body, "sh", ...args.slice(6 + writes)];
     if (body === 'git "$@"') cmd = "git";
   }
   fake.execs.push([cmd, ...args].join(" "));
+  if (body && cmd === "sh") args = ["-c", `writable() { :; }; ${body}`, ...args.slice(2)];
   return { code: 0, stdout: "", stderr: "", ...(await fake.exec(cmd, args, options)) };
 };
 export const watchFolder = (path) => {

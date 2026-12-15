@@ -1,7 +1,7 @@
 // A new agent on a PR in its own worktree, and the skill usage the PR menu ranks by.
 import { exec, home, run, spaces, notify } from "herdr";
 import { accountOf, claudeAccounts, launchArgv } from "./accounts.js";
-import { HOOKS_OFF, checkoutOf, removeTree } from "./worktrees.js";
+import { checkoutOf, commonOf, inSandbox, outsideGit, removeTree } from "./worktrees.js";
 import { parseUses, worktreePath, localBranch, checkoutArgs, sessionPrompt, sessionSpaceName } from "./lib/prmenu.js";
 
 const HOUR = 3600 * 1000;
@@ -27,10 +27,12 @@ export async function openPrSession(pr, clone, account, { prompt = null, tab: na
   if (!path) {
     path = worktreePath(home(), pr.repo, branch);
     if ((await exec("test", ["-e", path])).code === 0) return `${path} already exists`;
-    const add = await exec("git", ["-C", clone, "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", path]);
+    await exec("mkdir", ["-p", path.replace(/\/[^/]*$/, "")]);
+    const common = await commonOf(clone);
+    const add = await inSandbox(["git", "worktree", "add", "--detach", path], { cwd: clone, writes: [path, ...(common ? [`${common}/worktrees`] : [])] });
     if (add.code !== 0) return add.stderr.trim().split("\n").pop() || "git worktree add failed";
-    // The worktree's .git is the one just made, and gh's own git starts no hook the pull request brings.
-    const co = await exec("env", [...HOOKS_OFF, "gh", ...checkoutArgs(pr)], { cwd: path });
+    // Files come without filters, as the pull request's attributes could point one at its own code.
+    const co = await exec("env", [...await outsideGit(clone), "gh", ...checkoutArgs(pr)], { cwd: path });
     if (co.code !== 0) {
       await removeTree(clone, path, "--force");
       return co.stderr.trim().split("\n").pop() || "gh pr checkout failed";

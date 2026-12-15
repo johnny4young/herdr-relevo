@@ -2,19 +2,25 @@
 // in macOS's sandbox: it can start only git's own programs, write only where it is told, and reach no network.
 // A mod can't import from another mod's folder: Spaces and Files link to this file, and the installer copies it there.
 export const SANDBOX = "/usr/bin/sandbox-exec";
-// No attributes either: the filters and diff drivers they name couldn't start, and a required one would fail the read.
-export const QUIET = ["--no-optional-locks", "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-c", "core.fsmonitor=false",
+// No attributes either (the empty tree's): the filters and diff drivers they name couldn't start, and a required one
+// would fail the read.
+export const NO_ATTRS = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+export const QUIET = ["--no-optional-locks", `--attr-source=${NO_ATTRS}`, "-c", "core.fsmonitor=false",
   "-c", "diff.autoRefreshIndex=false", "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false"];
 // git's binary and its programs' folder, by the real paths the sandbox matches.
 export const FIND = `[ -x ${SANDBOX} ] || { echo "Relevo runs git only in macOS's sandbox-exec, which this machine doesn't have" >&2; exit 97; }
 e=$(git --exec-path) && cd -P "$e" && e=$PWD && cd -P ../../bin && [ -x git ] && printf '%s\\n%s\\n' "$PWD/git" "$e" && exit
 echo "Relevo could not find git's own programs to allow in its sandbox" >&2; exit 97`;
-// A script's `git` runs sandboxed. `writable` lets it change a path, by the real path the sandbox matches. Its
-// names start with _relevo_ so that the script's own variables stay the script's.
-export const PRELUDE = `_relevo_P=$1 _relevo_G=$2 _relevo_n=$3; shift 3
-writable() { for _relevo_p; do
+// A script's `git` runs sandboxed. `writable` lets it change a path that isn't a link, by the real path the sandbox
+// matches, and turns off the config's hooks: one that can't start would stop the change. Its names start with _relevo_
+// so that the script's own variables stay the script's.
+export const PRELUDE = `_relevo_P=$1 _relevo_G=$2 _relevo_n=$3 _relevo_h=; shift 3
+writable() { [ -n "$_relevo_h" ] || { _relevo_h=1; for _relevo_k in $(git config --name-only --get-regexp '^hook\\..*\\.(command|event)$'); do
+  _relevo_k=\${_relevo_k#hook.}; case $_relevo_k in *"'"*) echo "Relevo can't turn off the hook $_relevo_k" >&2; exit 97;; esac
+  export GIT_CONFIG_PARAMETERS="\${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'hook.\${_relevo_k%.*}.enabled'='false'"; done; }
+  for _relevo_p; do
   _relevo_d=$_relevo_p _relevo_b=; [ -d "$_relevo_d" ] || { _relevo_b=/\${_relevo_d##*/}; _relevo_d=\${_relevo_d%/*}; }; _relevo_o=$PWD
-  case $_relevo_p in /*) cd -P "\${_relevo_d:-/}" 2>/dev/null && _relevo_d=$PWD && cd "$_relevo_o";; *) false;; esac &&
+  case $_relevo_p in /*) [ ! -L "$_relevo_p" ] && cd -P "\${_relevo_d:-/}" 2>/dev/null && _relevo_d=$PWD && cd "$_relevo_o";; *) false;; esac &&
     case $_relevo_d$_relevo_b in *[\\"\\\\]*) false;; esac || { echo "Relevo can't let git change $_relevo_p" >&2; exit 97; }
   _relevo_P="$_relevo_P(allow file-write* (subpath \\"$_relevo_d$_relevo_b\\"))"
 done; }

@@ -287,6 +287,8 @@ shows.
   changed can't make it run anything. Without `sandbox-exec` they show "git not run". Attributes are off in these reads, so
   files that Git LFS, nbstripout or another filter changes on checkout may show as modified there; accepting, pushing and
   committing still use them.
+  A pull request session's worktree is checked out the same way, without filters or the config's hooks: Git LFS files
+  arrive as pointers until `git lfs pull`.
 - Every 10 seconds while the window is in front it runs `lsof -iTCP -sTCP:LISTEN`, `ps -ax -o pid,ppid,comm` and
   `lsof -d cwd` for the listening processes, to show each terminal's ports and servers started in other apps under
   your home folder. Nothing is written.

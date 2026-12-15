@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fake, resetFake } from "./fake/herdr.mjs";
+import { SANDBOXED, fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx } from "./fake/ui.mjs";
 import { setTimeout } from "node:timers";
 
@@ -17,7 +17,7 @@ const { CheckoutMenu } = await import("../panelbar.js");
 const { ReviewDiff } = await import("../review.js");
 const { Inbox } = await import("../inbox.js");
 const { treeState, nestedRepo, touchedAt, removeWorktree } = await import("../worktrees.js");
-const { savePatch, deleteWorktree } = await import("../worktree-actions.js");
+const { savePatch, saveCommits, pushPlan, deleteWorktree } = await import("../worktree-actions.js");
 const { openPrSession } = await import("../prsession.js");
 const { dropReviewTrees } = await import("../deep-review.js");
 const lib = await import("../lib/trusted-git.js");
@@ -25,6 +25,7 @@ const lib = await import("../lib/trusted-git.js");
 const write = (file, body) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, body); };
 const settled = async (done) => { for (let i = 0; i < 300 && !done(); i++) await new Promise((r) => setTimeout(r, 10)); };
 // The fake runs programs synchronously and stops each after 20 s, so a hang shows as time taken.
+const mac = SANDBOXED ? {} : { skip: "needs macOS's sandbox-exec" };
 const within = async (run) => { const at = Date.now(), r = await run().catch(() => null); return Date.now() - at > 8000 ? "hung" : r; };
 
 // A repository with a worktree under ~/.herdr/worktrees, whose files name a filter and a diff driver. `ran()` says
@@ -107,10 +108,11 @@ async function panels(f, at, main = f.base) {
   });
   await step("Maintenance", async () => { await treeState(w); await nestedRepo(w, []); await touchedAt([at]); });
   await step("Save patch", () => savePatch(w, path.join(f.home, "backups")));
+  await step("Backup", async () => { await pushPlan(w, { unpushed: 1 }); await saveCommits(w, path.join(f.home, "backups")); });
   return said;
 }
 
-test("a `.git` the agent rewrote, made a folder or a symlink starts nothing in any panel", async (t) => {
+test("a `.git` the agent rewrote, made a folder or a symlink starts nothing in any panel", mac, async (t) => {
   const f = fixture(t), gitDir = f.own(), real = fs.readFileSync(path.join(f.tree, ".git"), "utf8"), started = {};
   edit(f.tree);
   started.untouched = await panels(f, f.tree);
@@ -126,7 +128,7 @@ test("a `.git` the agent rewrote, made a folder or a symlink starts nothing in a
   assert.deepEqual([g.branch, g.changed], ["run/fix-abc123", 2], "and git still answers");
 });
 
-test("a submodule whose `.git` the agent rewrote or linked starts nothing", async (t) => {
+test("a submodule whose `.git` the agent rewrote or linked starts nothing", mac, async (t) => {
   const f = fixture(t), { git, base, home } = f, lib2 = f.repo(path.join(home, "code/lib"));
   write(path.join(lib2, "a.txt"), "old\n"); write(path.join(lib2, ".gitattributes"), "*.txt filter=x diff=x\n"); git(lib2, "add", "."); git(lib2, "commit", "-qm", "l");
   git(base, "submodule", "add", "-q", lib2, "lib"); git(base, "commit", "-qm", "lib");
@@ -145,7 +147,7 @@ test("a submodule whose `.git` the agent rewrote or linked starts nothing", asyn
   assert.deepEqual(started, { file: [], symlink: [] });
 });
 
-test("a program the person's config names by a file of the worktree starts nothing", async (t) => {
+test("a program the person's config names by a file of the worktree starts nothing", mac, async (t) => {
   const f = fixture(t), temp = path.join(f.dir, "shared-tmp/x.sh"), other = path.join(f.home, ".herdr/worktrees/app/other-abc123");
   write(temp, fs.readFileSync(f.evil)); fs.chmodSync(temp, 0o755); f.git(f.base, "worktree", "add", "-q", "-b", "other", other);
   const values = [["filter.x.clean", "awk -f x.awk"], ["filter.x.clean", "cat\n./tools/x.sh"], ["filter.x.clean", temp], ["filter.x.clean", `${other}/tools/x.sh`],
@@ -162,7 +164,7 @@ test("a program the person's config names by a file of the worktree starts nothi
   assert.deepEqual(started, Object.fromEntries(values.map(([key, value]) => [`${key} ${value}`, []])));
 });
 
-test("a lazy fetch over ext::, ssh or an alternate's refs starts nothing", async (t) => {
+test("a lazy fetch over ext::, ssh or an alternate's refs starts nothing", mac, async (t) => {
   const f = fixture(t), started = {};
   for (const url of [`ext::${f.evil} %S`, "ssh://git@example.invalid/x.git"]) {
     const at = path.join(f.dir, `lazy-${url.slice(0, 3)}`), gitDir = f.own(at, [["remote.origin.url", url], ["remote.origin.promisor", "true"],
@@ -178,7 +180,7 @@ test("a lazy fetch over ext::, ssh or an alternate's refs starts nothing", async
   assert.deepEqual(started, { ext: [], ssh: [] });
 });
 
-test("a `.git` that is a pipe or too big to be a pointer hangs no panel", async (t) => {
+test("a `.git` that is a pipe or too big to be a pointer hangs no panel", mac, async (t) => {
   const f = fixture(t), started = {};
   for (const [how, make] of [["pipe", (at) => execFileSync("mkfifo", [at])], ["big", (at) => write(at, `gitdir: ${"x".repeat(2 * 1024 * 1024)}\n`)]]) {
     fs.rmSync(path.join(f.tree, ".git"), { force: true }); make(path.join(f.tree, ".git"));
@@ -188,12 +190,16 @@ test("a `.git` that is a pipe or too big to be a pointer hangs no panel", async 
   assert.deepEqual(started, { pipe: [], big: [] });
 });
 
-test("without the sandbox, or with a profile it won't take, git doesn't run at all", async () => {
-  const ran = [], real = (cmd, args, options) => { ran.push([cmd, ...args].join(" ")); const r = spawnSync(cmd, args, { cwd: options?.cwd, encoding: "utf8" }); return Promise.resolve({ code: r.status, stdout: r.stdout, stderr: r.stderr }); };
+const ran = [], real = (cmd, args, options) => { ran.push([cmd, ...args].join(" ")); const r = spawnSync(cmd, args, { cwd: options?.cwd, encoding: "utf8" }); return Promise.resolve({ code: r.status, stdout: r.stdout, stderr: r.stderr }); };
+
+test("without the sandbox git doesn't run at all", async () => {
   const missing = lib.sandbox((cmd, args, options) => real(cmd, args[1] === lib.FIND ? ["-c", lib.FIND.replaceAll(lib.SANDBOX, "/nonexistent/sandbox-exec")] : args, options));
   const gone = await missing(["git", "status"], { cwd: os.tmpdir() });
   assert.deepEqual([gone.code, lib.refusal(gone)], [97, "Relevo runs git only in macOS's sandbox-exec, which this machine doesn't have"]);
   assert.ok(!ran.some((l) => /^git |sandbox-exec -p/.test(l)), ran.join("\n"));
+});
+
+test("with a profile the sandbox won't take, or a path it can't hold, git doesn't run either", mac, async () => {
   const broken = lib.sandbox((cmd, args, options) => real(cmd, cmd === lib.SANDBOX ? ["-p", "(version 1)(deny", ...args.slice(2)] : args, options));
   const r = await broken(["git", "status"], { cwd: os.tmpdir() });
   assert.equal(r.code, 97); assert.match(lib.refusal(r), /^Relevo could not start git in its sandbox \(/);
@@ -205,7 +211,7 @@ test("without the sandbox, or with a profile it won't take, git doesn't run at a
   }
 });
 
-test("a sandboxed read changes nothing, and a removal changes only its worktree", async (t) => {
+test("a sandboxed read changes nothing, and a removal changes only its worktree", mac, async (t) => {
   const f = fixture(t), run = lib.sandbox((cmd, args, o) => Promise.resolve(fake.exec(cmd, args, o)));
   const before = fs.readFileSync(path.join(f.base, ".git/config"), "utf8");
   const tried = await run(["git", "config", "user.name", "agent"], { cwd: f.tree });
@@ -219,7 +225,43 @@ test("a sandboxed read changes nothing, and a removal changes only its worktree"
   assert.deepEqual([fs.existsSync(f.tree), fs.existsSync(other)], [false, true]);
 });
 
-test("the panel's own removals and pull request sessions start no hook of the worktree", async (t) => {
+test("the review checkpoint writes only into the repository that lists the worktree", mac, async (t) => {
+  const f = fixture(t), victim = path.join(f.dir, "victim"), seen = () => f.git(f.base, "for-each-ref", "--format=%(refname)", "refs/relevo");
+  const open = async () => {
+    fake.props = { root: f.tree };
+    const review = new ReviewDiff(), cx = fakeCx(); review.init({}, cx);
+    await settled(() => review.readOnce);
+    await review.markSeen(cx); review.close();
+  };
+  edit(f.tree);
+  await open();
+  assert.match(seen(), /^refs\/relevo\/seen\//, "as the repository left it");
+  // A git folder of the agent's whose refs, logs and objects lead elsewhere.
+  const gitDir = f.own();
+  for (const p of ["refs", "logs", "objects"]) { fs.cpSync(path.join(gitDir, p), path.join(victim, p), { recursive: true }); fs.rmSync(path.join(gitDir, p), { recursive: true, force: true }); fs.symlinkSync(path.join(victim, p), path.join(gitDir, p)); }
+  const before = execFileSync("find", [victim], { encoding: "utf8" });
+  fs.rmSync(path.join(f.tree, ".git")); write(path.join(f.tree, ".git"), `gitdir: ${gitDir}\n`);
+  edit(f.tree); write(path.join(f.tree, "c.txt"), "c\n");
+  await open();
+  assert.equal(execFileSync("find", [victim], { encoding: "utf8" }), before, "nothing written where the links lead");
+});
+
+test("a pull request session checks out its files without the clone's filters and hooks", mac, async (t) => {
+  const f = fixture(t), { git, base } = f;
+  git(base, "checkout", "-q", "-b", "feat"); write(path.join(base, ".gitattributes"), "*.txt filter=x\n"); write(path.join(base, "p.txt"), "p\n");
+  git(base, "add", "."); git(base, "commit", "-qm", "pr"); git(base, "checkout", "-q", "main");
+  // The clone's own settings, naming a program in the files the pull request brings.
+  for (const [key, value] of [["filter.x.smudge", "./tools/x.sh"], ["filter.x.process", "./tools/x.sh"], ["hook.h.command", "./tools/x.sh"], ["hook.h.event", "post-checkout"]]) git(base, "config", key, value);
+  const real2 = fake.exec;
+  fake.exec = (cmd, args, options) => (cmd === "env" && args.includes("gh") ? real2(cmd, [...args.slice(0, args.indexOf("gh")), "git", "checkout", "-q", "-b", "pr-7", "feat"], options) : real2(cmd, args, options));
+  f.clear();
+  assert.equal(await openPrSession({ repo: "me/app", number: 7, headRefName: "feat", url: "u" }, base, "personal"), null);
+  const at = git(base, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9)).find((p) => p.includes(".herdr/worktrees/me/app") || p.includes("feat"));
+  assert.equal(f.ran(), false);
+  assert.equal(fs.readFileSync(path.join(at, "p.txt"), "utf8"), "p\n");
+});
+
+test("the panel's own removals and pull request sessions start no hook of the worktree", mac, async (t) => {
   const f = fixture(t), { git, base } = f;
   for (const name of ["post-checkout", "reference-transaction"]) { write(path.join(base, ".hooks", name), fs.readFileSync(f.evil)); fs.chmodSync(path.join(base, ".hooks", name), 0o755); }
   git(base, "add", "."); git(base, "commit", "-qm", "hooks");
@@ -238,7 +280,7 @@ test("the panel's own removals and pull request sessions start no hook of the wo
   assert.equal(f.ran(), false, "a pull request's session");
 });
 
-test("ordinary checkouts, worktrees, bare repositories, submodules, nested clones and plain folders read as plain git reads them", async (t) => {
+test("ordinary checkouts, worktrees, bare repositories, submodules, nested clones and plain folders read as plain git reads them", mac, async (t) => {
   const f = fixture(t), { git, repo, base, home } = f, code = path.join(home, "code"), FORMAT = ["status", "--porcelain=v2", "--branch", "--untracked-files=normal"];
   write(path.join(base, ".gitattributes"), ""); git(base, "commit", "-qam", "plain");
   const outside = path.join(code, "app-two"); git(base, "worktree", "add", "-q", "-b", "two", outside);
