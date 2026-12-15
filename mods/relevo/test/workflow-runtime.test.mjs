@@ -493,7 +493,7 @@ test("starting another task doesn't restart the checks of a stopped one", { time
 
 // Runs in checkouts of their own, each with its two agents: `exec-<name>` and `review-<name>`.
 async function crew(t, checksImpl, names = ["a", "b", "c"]) {
-  const f = await fixture(), ids = {}, roots = {}, sends = [], interrupts = [], closed = new Set(), working = new Set();
+  const f = await fixture(), ids = {}, roots = {}, sends = [], interrupts = [], closed = new Set(), working = new Set(), answers = new Map();
   for (const name of names) {
     roots[name] = path.join(f.base, `repo-${name}`);
     execFileSync("git", ["clone", "-q", f.root, roots[name]]);
@@ -501,6 +501,7 @@ async function crew(t, checksImpl, names = ["a", "b", "c"]) {
   const runCommand = async ([, ...args]) => {
     if (args[0] === "send") { sends.push(args); return { code: 0, stdout: "" }; }
     if (args[0] === "interrupt") { interrupts.push(args[1]); return { code: 0, stdout: "" }; }
+    if (answers.has(args[2])) return answers.get(args[2]);
     if (closed.has(args[2])) return { code: 3, stdout: JSON.stringify({ error: { kind: "not_found" } }) };
     return { code: 0, stdout: JSON.stringify({ state: "live", status: { app: "codex", state: working.has(args[2]) ? "working" : "idle" }, cwd: roots[args[2].split("-")[1]], turn: 1 }) };
   };
@@ -516,7 +517,7 @@ async function crew(t, checksImpl, names = ["a", "b", "c"]) {
     fs.writeFileSync(path.join(reports, `${id}.json`), JSON.stringify({ attemptId: id, token, status: "completed", summary: "Done" }));
   };
   t.after(() => { runtime.stopChecks(); fs.rmSync(f.base, { recursive: true, force: true }); });
-  return { f, runtime, runCommand, task, add, report, interrupts, closed, working, command: (action, name) => runtime.command({ action, ...(name ? { taskId: ids[name] } : {}) }) };
+  return { f, runtime, runCommand, task, add, report, interrupts, closed, working, answers, command: (action, name) => runtime.command({ action, ...(name ? { taskId: ids[name] } : {}) }) };
 }
 const passing = [{ argv: ["npm", "test"], code: 0, stdout: "", stderr: "" }];
 // Checks of each checkout hang until aborted the first time, and pass after that.
@@ -652,6 +653,30 @@ test("a coordinator that would start again leaves the work to one that already t
   assert.ok(taken, "the state must be read again after the release");
   assert.equal(coordinators, 1);
   assert.equal(JSON.parse(fs.readFileSync(path.join(lock, "owner.json"), "utf8")).token, taken.token);
+});
+
+test("a resumed run checks its work when its agent's terminal has finished", { timeout: 20_000 }, async (t) => {
+  const { runs, checksImpl } = hangOnce(), c = await crew(t, checksImpl, ["a"]);
+  await c.add("a"); await c.runtime.tick(); c.report("a"); await c.runtime.tick(); await c.command("stop");
+  c.answers.set("exec-a", { code: 0, stdout: JSON.stringify({ state: "finished", exit: 0 }) });
+  await c.command("resume", "a"); await c.runtime.tick();
+  assert.equal(runs.a, 2); assert.equal(c.task("a").attempts[0].state, "reported");
+});
+
+const live = (status) => ({ code: 0, stdout: JSON.stringify({ state: "live", status: { app: "codex", state: status } }) });
+for (const [name, answer, reason] of [
+  ["waits for a permission answer", live("blocked"), "Waits for exec-a, which needs a permission answer."],
+  ["got more work", live("working"), "Waits for exec-a to finish more work."],
+  ["shows another state", live("starting"), "Waits for exec-a, which is starting."],
+  ["can't be read", { code: 1, stdout: "", stderr: "timed out" }, "Waits for exec-a: its terminal could not be read."],
+]) test(`a resumed run says why it waits when its agent ${name}, then goes on`, { timeout: 20_000 }, async (t) => {
+  const { runs, checksImpl } = hangOnce(), c = await crew(t, checksImpl, ["a"]);
+  await c.add("a"); await c.runtime.tick(); c.report("a"); await c.runtime.tick(); await c.command("stop");
+  c.answers.set("exec-a", answer);
+  await c.command("resume", "a"); await c.runtime.tick();
+  assert.equal(runs.a, 1); assert.equal(c.task("a").state, "running"); assert.equal(c.task("a").waitsFor, reason);
+  c.answers.clear(); await c.runtime.tick();
+  assert.equal(runs.a, 2); assert.equal(c.task("a").attempts[0].state, "reported"); assert.notEqual(c.task("a").waitsFor, reason);
 });
 
 test("the coordinator's timer picks up a resume whose wake was lost, and then rests", { timeout: 20_000 }, async (t) => {

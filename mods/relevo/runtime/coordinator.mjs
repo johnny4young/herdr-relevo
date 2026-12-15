@@ -225,12 +225,15 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (!cwd || fs.realpathSync(cwd) !== root) throw Error(`Agent ${actor.address} is in a different checkout. Select or move it explicitly.`);
     return found;
   };
-  // Whether the agent of a run whose checks a Stop ended has nothing left to do for it: idle, closed, or on another run.
-  const agentLeft = async (task, attempt) => {
-    if (readState(home).tasks.some((other) => other.id !== task.id && holdsCheckout(other) && !checksStopped(other) && other.attempts.at(-1).address === attempt.address)) return true;
-    const got = await hc(['get', '--json', attempt.address]);
-    if (got.code !== 0) return /"kind":\s*"not_found"/.test(`${got.stdout}${got.stderr}`);
-    return ['idle', 'done'].includes(statusOf(JSON.parse(got.stdout)));
+  // Why a run whose checks a Stop ended still waits for its agent. Null when the agent is idle, gone or on another run.
+  const agentWait = async (task, attempt) => {
+    if (readState(home).tasks.some((other) => other.id !== task.id && holdsCheckout(other) && !checksStopped(other) && other.attempts.at(-1).address === attempt.address)) return null;
+    const got = await hc(['get', '--json', attempt.address]), name = `Waits for ${agentName(task[attempt.role] ?? attempt)}`;
+    if (got.code !== 0) return /"kind":\s*"not_found"/.test(`${got.stdout}${got.stderr}`) ? null : `${name}: its terminal could not be read.`;
+    const seen = JSON.parse(got.stdout), status = statusOf(seen);
+    if (seen.state !== 'live' || ['idle', 'done'].includes(status)) return null;
+    if (status === 'working') return `${name} to finish more work.`;
+    return status === 'blocked' ? `${name}, which needs a permission answer.` : `${name}, which is ${status ?? 'in an unknown state'}.`.slice(0, 500);
   };
   const interruptAttempt = async (task, attempt) => {
     try {
@@ -672,7 +675,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (action === 'cancel') {
       const active = before.attempts.at(-1);
       let interruption;
-      const left = active?.state === 'running' && ['stopped', 'restarted'].includes(active.checksRun) && await agentLeft(before, active);
+      const left = active?.state === 'running' && ['stopped', 'restarted'].includes(active.checksRun) && await agentWait(before, active) === null;
       if (active?.delivery === 'acknowledged' && active.state === 'running' && !left) interruption = await interruptAttempt(before, active);
       return update((doc) => { const task = taskById(doc, before.id); task.state = 'cancelled'; task.paused = true;
         const attempt = task.attempts.at(-1);
@@ -1025,7 +1028,9 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const status = attempt.role === 'reviewer' ? reviewStatus(report.status, extra.findings, MUST_FIX) : unverified ? 'completed' : report.status;
       // Since a Stop its terminal may have closed or gone on to another run. Work it got for this one isn't the old attempt
       // running late, so it waits here, not at the deadline.
-      if (agentDone && !await agentLeft(task, attempt)) return;
+      const waits = agentDone ? await agentWait(task, attempt) : null;
+      if (agentDone && (task.waitsFor ?? null) !== waits) update((doc) => { const t = taskById(doc, task.id); if (t.attempts.at(-1)?.id === attempt.id) t.waitsFor = waits; });
+      if (waits) return;
       const actor = agentDone ? { code: 0, stdout: '{"status":"done"}' } : await hc(['get', '--json', attempt.address]);
       if (actor.code !== 0) {
         block(task.id, 'Agent disconnected before its report could be verified', { stoppedBy: 'error', stoppedWhy: 'Agent disconnected' });
