@@ -8,6 +8,7 @@ import { processCommand, run } from './process.mjs';
 import { attemptDue, createRuntime } from './coordinator.mjs';
 import { sampleHealth } from './health.mjs';
 import { updateSnoozedFile } from './snooze-store.mjs';
+import { backupRemote, pushBackup } from './worktree.mjs';
 import { acquireOwned, alive, privateDir, releaseOwned, stateDir, transaction } from './store.mjs';
 import { needsEngine } from '../lib/engine.js';
 
@@ -239,6 +240,9 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       }, { nowSec });
       return { code: 0, output: { ok: true, snoozed } };
     }
+    // Maintenance's worktree backups touch no run state.
+    if (parsed.payload.action === 'backup-remote') return { code: 0, output: { ok: true, urls: await backupRemote(parsed.payload) } };
+    if (parsed.payload.action === 'backup-push') return { code: 0, output: { ok: true, ...(await pushBackup(parsed.payload)) } };
     const runtime = (deps.runtimeFactory ?? createRuntime)({ home: parsed.home, ...(deps.healthImpl !== undefined ? { healthImpl: deps.healthImpl } : parsed.payload.action === 'machine-health' ? { healthImpl: sampleHealth } : {}) });
     // The app asks now and then while runs are open: a coordinator that died with work left is started again.
     if (parsed.payload.action === 'wake') {

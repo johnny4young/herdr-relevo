@@ -2,6 +2,7 @@
 import { exec, home, panes, readTextFile, spaces } from "herdr";
 import * as config from "./config.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
+import { runtimeCommand } from "./runtime-cli.js";
 import { refusal } from "./lib/trusted-git.js";
 import { RECENT_AFTER, plural, sizeOf } from "./lib/trees.js";
 import { COPY_INDEX, baseBranch, deleteLocalBranch, ignoredPaths, inSandbox, isLocked, nestedRepo, removeTree, repoOf, runIn, touchedAt, treeSize, treeState } from "./worktrees.js";
@@ -138,9 +139,23 @@ export async function saveCommits(w, root = backupsRoot()) {
   return { file };
 }
 
+// The runtime reads and pushes from the base repository's git folder, as a run's push does: an agent can write the
+// worktree's hooks and config, and git outside the sandbox would start what they name.
+async function backupCommand(payload) {
+  const r = await runtimeCommand(payload, { timeout: 150000 }).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
+  let out = null;
+  try { out = JSON.parse(r.stdout || "null"); } catch { /* said below */ }
+  if (r.code === 0 && out?.ok) return out;
+  // git's own reason, not the "To <remote>" line before it.
+  const said = String(out?.error ?? r.stderr ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+  return { error: withoutLogin(said.find((l) => /^(fatal|error):|\[(remote )?rejected\]/.test(l)) ?? said[0] ?? "push failed") };
+}
+
 // Where a push would really go. Anything but a GitHub repo known to be private counts as public.
 export async function pushPlan(w, state) {
-  const urls = line(await git(w, ["remote", "get-url", "--push", "--all", "origin"])).split("\n").filter(Boolean);
+  const remote = await backupCommand({ action: "backup-remote", base: w.main, path: w.path });
+  if (remote.error) return remote;
+  const urls = Array.isArray(remote.urls) ? remote.urls : [];
   if (urls.length > 1) return { error: `origin pushes to ${urls.length} places` };
   const url = urls[0] ?? "";
   const head = line(await git(w, ["rev-parse", "HEAD"]));
@@ -155,16 +170,12 @@ export async function pushPlan(w, state) {
   };
 }
 
-// The commit shown in the question, never forced, with the repo's hooks: a name already taken stops it.
+// The commit shown in the question, never forced and with no hook: a name already taken stops it, and so do new Git LFS
+// files, which only the pre-push hook would upload.
 export async function pushBackup(w, head) {
   if (!head) return { error: "could not read its commit" };
-  const ref = `refs/heads/backup/${nameOf(w)}`;
-  const pushed = await exec("git", ["push", "origin", `${head}:${ref}`], { cwd: w.path });
-  if (pushed.code !== 0) return { error: withoutLogin(failure(pushed, "push failed")) };
-  // The network is out of the sandbox: origin as the main checkout has it.
-  const remote = await exec("git", [...GIT_READ, "-C", w.main, "ls-remote", "origin", ref]);
-  if (remote.stdout.split(/\s/)[0] !== head) return { error: "GitHub doesn't show the commit" };
-  return { ref: `backup/${nameOf(w)}` };
+  const pushed = await backupCommand({ action: "backup-push", base: w.main, path: w.path, head, name: nameOf(w) });
+  return pushed.error ? pushed : { ref: pushed.ref };
 }
 
 // What deleting would lose, read again each time. `sign` changes if anything does.

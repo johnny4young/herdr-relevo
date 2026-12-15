@@ -294,7 +294,9 @@ shows.
   nbstripout) isn't committed for you: Relevo says which file. Git and git-lfs are the ones your login shell finds, from
   its absolute folders; while git-lfs isn't there, a run that changes a Git LFS file is refused. A run's new worktree gets Git LFS files whose objects are
   already in the repository; the others arrive as pointers until `git lfs pull`. Fetch and push run outside the
-  sandbox, from the base repository, over https, ssh or a local path only, without submodules. Restacking a pull
+  sandbox, from the base repository, over https, ssh or a local path only, without submodules. Maintenance's **Push
+  backup** pushes the same way, with no hook, and reads the remote it names from there: a backup whose commits add Git
+  LFS files isn't pushed, and Relevo gives you the command to push it yourself. Restacking a pull
   request rebases outside the sandbox too, with no hook and only your global or system config's programs, so that it
   merges by the attributes and signs as you do; it stops rather than drop a commit's signature. In-place runs and
   second opinions work in a checkout with its own `.git` folder, a worktree or a submodule; a separate git folder, a

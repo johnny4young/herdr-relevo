@@ -695,11 +695,11 @@ export async function commitWorktree(wt, title, body, scratch = null) {
 const LFS_POINTER = /^[0-9a-f]{40,64} blob \d+\nversion https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1\n(?:ext-.*\n)*oid sha256:[0-9a-f]{64}$/m;
 // Git LFS uploads from the pre-push hook, which is off here: GitHub would get pointers to files nobody uploaded. Read from
 // the new commits themselves, as an agent can edit .gitattributes. A pointer is always under 1 KiB.
-async function assertNoLfs(wt, ref, target, command) {
+async function assertNoLfs(wt, ref, target, command, run = (args) => wtGit(wt, args)) {
   const options = { encoding: 'utf8', timeout: 120000, maxBuffer: 512 * 1024 * 1024, env: { ...process.env, ...NO_LAZY } }, known = wt.prHead && SHA.test(wt.baseCommit ?? '') ? [wt.baseCommit] : [];
   // A single-branch clone has no tracking ref for what the person pushed by hand: origin says what it has.
-  const there = await wtGit(wt, ['ls-remote', 'origin', `refs/heads/${target}`]).then((r) => r.stdout.split(/\s/)[0], () => '');
-  if (SHA.test(there) && await wtGit(wt, ['cat-file', '-e', `${there}^{commit}`]).then(() => true, () => false)) known.push(there);
+  const there = await run(['ls-remote', 'origin', `refs/heads/${target}`]).then((r) => r.stdout.split(/\s/)[0], () => '');
+  if (SHA.test(there) && await run(['cat-file', '-e', `${there}^{commit}`]).then(() => true, () => false)) known.push(there);
   const { stdout: small } = await execFile('git', ['-C', wt.base, ...QUIET, 'rev-list', '--objects', '--no-object-names', '--filter=blob:limit=1024', ref, '--not', '--remotes=origin', ...known], options);
   const reading = execFile('git', ['-C', wt.base, ...QUIET, 'cat-file', '--batch'], options);
   reading.child.stdin.on('error', () => { /* the exit code says why */ });
@@ -734,6 +734,30 @@ export async function pushToPullRequest(wt) {
   try { await wtGit(wt, ['push', 'origin', `${ref}:refs/heads/${wt.prHead}`]); }
   catch (e) { throw Error(/rejected|non-fast-forward|fetch first/.test(String(e.stderr ?? e.message)) ? `${wt.prHead} moved on GitHub since the run started; nothing was pushed` : String(e.stderr || e.message).trim().slice(0, 300)); }
   return (await wtGit(wt, ['rev-parse', ref])).stdout.trim();
+}
+
+// Maintenance's backup of any worktree of `base`, read and pushed from base's git folder: the worktree's `.git`, hooks
+// and config.worktree are an agent's to write, so none of them is read.
+async function backupRepo(base, wtPath) {
+  if (typeof base !== 'string' || typeof wtPath !== 'string' || !path.isAbsolute(base) || !path.isAbsolute(wtPath)) throw Error('Choose an existing worktree');
+  const { common } = await checkoutRepo(base);
+  await trustedEnv({ common, path: wtPath });
+  const top = path.basename(common) === '.git' ? path.dirname(common) : common, env = { GIT_DIR: common };
+  return { top, run: (args) => outsideGit(top, [...QUIET, ...args], { env }) };
+}
+export async function backupRemote({ base, path: wtPath }) {
+  const { run } = await backupRepo(base, wtPath);
+  return run(['remote', 'get-url', '--push', '--all', 'origin']).then((r) => r.stdout.split('\n').filter(Boolean), () => []);
+}
+// Never forced: a backup branch that already holds other commits stops it.
+export async function pushBackup({ base, path: wtPath, head, name }) {
+  if (!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(head ?? '')) throw Error('could not read its commit');
+  if (!/^[\w.-]{1,200}$/.test(name ?? '')) throw Error('this worktree has no name a branch can take');
+  const { top, run } = await backupRepo(base, wtPath), ref = `refs/heads/backup/${name}`;
+  await assertNoLfs({ base: top }, head, `backup/${name}`, `git push origin ${head}:${ref}`, run);
+  await run(['push', 'origin', `${head}:${ref}`]);
+  if ((await run(['ls-remote', 'origin', ref])).stdout.split(/\s/)[0] !== head) throw Error("GitHub doesn't show the commit");
+  return { ref: `backup/${name}` };
 }
 
 // Commits made on a detached HEAD go with the worktree unless a branch or a tag reaches them.
