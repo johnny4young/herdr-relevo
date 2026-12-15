@@ -446,7 +446,7 @@ export default class Spaces extends View {
       .child(div().flex_shrink(0).max_w(tree ? 120 : 130).truncate().font_medium().text_color(t.foreground).child(tree && g?.branch ? g.branch : w.name))
       .child(h_flex().flex_1().min_w(0).gap(5).justify_end().items_center().text_size(11).text_color(t.dim)
         .when(gone, (el) => el.child(div().flex_none().text_color(t.blocked).child("folder gone")))
-        .when(Boolean(g?.refused) && !gone, (el) => el.child(div().flex_none().text_color(t.blocked).child("git not trusted")))
+        .when(Boolean(g?.refused) && !gone, (el) => el.child(div().flex_none().text_color(t.blocked).child("git not run")))
         .when(Boolean(branch) && !tree, (el) => el.child(div().min_w(0).truncate().child(branch)))
         .when(g?.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`↑${g.ahead}`)))
         .when(g?.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`↓${g.behind}`)))

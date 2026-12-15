@@ -4,7 +4,7 @@ import * as config from "./config.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
 import { refusal } from "./lib/trusted-git.js";
 import { RECENT_AFTER, plural, sizeOf } from "./lib/trees.js";
-import { baseBranch, deleteLocalBranch, ignoredPaths, inTree, isLocked, nestedRepo, removeTree, runIn, touchedAt, treeSize, treeState } from "./worktrees.js";
+import { baseBranch, deleteLocalBranch, ignoredPaths, inSandbox, isLocked, nestedRepo, removeTree, runIn, touchedAt, treeSize, treeState } from "./worktrees.js";
 
 export const backupsRoot = () => `${home()}/${config.BACKUPS_ROOT ?? "relevo-backups"}`;
 
@@ -20,8 +20,11 @@ function nameOf(w) {
   return (last === w.repo ? parts.at(-2) : last).replace(/[^\w.-]+/g, "-");
 }
 const folderOf = (w, root) => `${root}/${w.repo}/${nameOf(w)}`;
-const git = (w, args) => inTree(w, "git", ...args);
-const withIndex = (w, index, args) => inTree(w, "env", `GIT_INDEX_FILE=${index}`, "git", ...args);
+const git = (w, args) => exec("git", [...GIT_READ, ...args], { cwd: w.path });
+// Adding files runs filters and starts git in submodules, so it is sandboxed: through a scratch index, allowed to
+// change only `writes` and the repository's objects.
+const withIndex = (w, index, args, writes = []) => inSandbox(["sh", "-c", 'export GIT_INDEX_FILE="$1"; shift; git "$@"', "sh", index, ...args],
+  { cwd: w.path, writes: [index.replace(/\/[^/]*$/, ""), ...(w.objects ? [w.objects] : []), ...writes] });
 const line = (r) => (r.code === 0 ? r.stdout.trim() : "");
 const failure = (r, fallback) => r.stderr?.trim().split("\n")[0] || fallback;
 const writePrivate = (path, text) => exec("sh", ["-c", 'umask 077; printf %s "$2" > "$1"', "sh", path, text]);
@@ -33,20 +36,18 @@ const dropDir = (dir) => (dir ? exec("rm", ["-rf", "--", dir]) : null);
 
 // The tree this worktree would commit to, through a copy of its index so the real one isn't touched.
 async function workingTree(w, dir) {
-  const found = await git(w, ["rev-parse", "--absolute-git-dir"]), gitDir = line(found);
-  if (!gitDir) return { error: refusal(found) ?? "could not check its files" };
+  const found = await git(w, ["rev-parse", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir"]), [gitDir, common] = line(found).split("\n");
+  if (!gitDir || !common) return { error: refusal(found) ?? "could not check its files" };
+  w = { ...w, objects: `${common}/objects` };
   const index = `${dir}/index`;
   await exec("sh", ["-c", '[ ! -e "$1" ] || cp "$1" "$2"', "sh", `${gitDir}/index`, index]);
-  const staged = async () => (await withIndex(w, index, ["ls-files", "--stage", "-v"])).stdout.split("\n").filter(Boolean);
-  const holds = (list) => list.some((l) => /^\S+ 160000 /.test(l));
-  // Before adding too: git starts itself in a submodule, on a .git file the agent can write.
-  if (holds(await staged())) return { error: "holds a repo" };
   if ((await withIndex(w, index, ["add", "-A"])).code !== 0) return { error: "could not read its files" };
-  const rows = await staged();
-  if (holds(rows)) return { error: "holds a repo" };
+  const stage = await withIndex(w, index, ["ls-files", "--stage", "-v"]);
+  const rows = stage.stdout.split("\n").filter(Boolean);
+  if (rows.some((l) => /^\S+ 160000 /.test(l))) return { error: "holds a repo" };
   if (rows.some((l) => /^[Sa-z]/.test(l))) return { error: "has files git skips" };
   const tree = line(await withIndex(w, index, ["write-tree"]));
-  return tree ? { tree, index } : { error: "could not read its files" };
+  return tree ? { tree, index, w } : { error: "could not read its files" };
 }
 
 async function readLatest(w, root) {
@@ -98,13 +99,13 @@ export async function savePatch(w, root = backupsRoot()) {
     const dest = await newBackupDir(w, root);
     if (!dest) return { error: `could not write to ${root}` };
     const file = `${dest}/changes.patch`;
-    const diff = await withIndex(w, now.index, ["diff", "--cached", "--binary", "--no-renames", `--output=${file}`, "HEAD"]);
+    const diff = await withIndex(now.w, now.index, ["diff", "--cached", "--binary", "--no-renames", `--output=${file}`, "HEAD"], [file]);
     if (diff.code !== 0) return { error: failure(diff, "could not write the patch") };
     await exec("chmod", ["600", file]);
     const check = `${dir}/check`;
-    await withIndex(w, check, ["read-tree", "HEAD"]);
-    const applied = await withIndex(w, check, ["apply", "--cached", file]);
-    if (applied.code !== 0 || line(await withIndex(w, check, ["write-tree"])) !== now.tree) {
+    await withIndex(now.w, check, ["read-tree", "HEAD"]);
+    const applied = await withIndex(now.w, check, ["apply", "--cached", file]);
+    if (applied.code !== 0 || line(await withIndex(now.w, check, ["write-tree"])) !== now.tree) {
       await dropDir(dest);
       return { error: "the patch didn't rebuild these files, nothing saved" };
     }

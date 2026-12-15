@@ -276,7 +276,7 @@ export class CheckoutMenu {
           .child(div().truncate().text_size(13).text_color(t.foreground).child(c.branch ?? c.path.split("/").pop()))
           .when(Boolean(c.branch) && c.path.split("/").pop() !== c.branch, (el) => el.child(
             div().truncate().text_size(11).text_color(t.dim).child(c.path.split("/").pop()))))
-        .when(Boolean(c.refused), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child("git not trusted")))
+        .when(Boolean(c.refused), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child("git not run")))
         .when(c.dirty > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi3).child(`● ${c.dirty}`)))
         .when(c.ahead > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`↑${c.ahead}`)))
         .when(c.behind > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`↓${c.behind}`)))

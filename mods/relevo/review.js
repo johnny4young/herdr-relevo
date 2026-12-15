@@ -6,7 +6,7 @@ import { button, checkbox, icon, tag, diffRatio, keycap, openUrl } from "./ui.js
 import { ago } from "./lib/time.js";
 import { launchInRepo } from "./accounts.js";
 import { accountFor } from "./context.js";
-import { baseBranch, checkoutOf, inFolder } from "./worktrees.js";
+import { baseBranch, checkoutOf, inFolder, inSandbox } from "./worktrees.js";
 import { localBranch, pullRef, pullRefspec } from "./lib/prmenu.js";
 import { openWorkflow } from "./workflow-window.js";
 import { refusal } from "./lib/trusted-git.js";
@@ -39,9 +39,8 @@ const signOf = (text) => {
 // The working tree as a git tree, untracked files in and ignored ones out, built in a scratch index. cp -p keeps
 // the index's time, which git needs to notice a same-size edit made in the second the index was written.
 const SNAPSHOT = 'd=$(mktemp -d) || exit 1; i="$d/index"; cp -p "$(git rev-parse --git-path index)" "$i" 2>/dev/null || rm -f "$i"; '
-  // In a worktree a submodule stays as the index has it: git would start itself there, on a .git file the agent can write.
-  + 'export GIT_INDEX_FILE="$i"; [ -z "$GIT_DIR" ] || git ls-files -s | sed -n "s/^160000 [^\t]*\t//p" | git update-index --skip-worktree --stdin; '
-  + 'git add -A . >/dev/null 2>&1 && git write-tree; s=$?; rm -rf "$d"; exit $s';
+  + 'writable "$d" "$(git rev-parse --path-format=absolute --git-common-dir)/objects"; '
+  + 'export GIT_INDEX_FILE="$i"; git add -A . >/dev/null 2>&1 && git write-tree; s=$?; rm -rf "$d"; exit $s';
 // Each file's content hash in one git call: from a tree or commit when given (ls-tree), else from the working
 // tree (hash-object on the files that exist, listed first so the hashes can be matched to them).
 const HASHES = 'r=$1; shift; if [ -n "$r" ]; then git ls-tree -r -z "$r" -- "$@"; else '
@@ -486,7 +485,10 @@ export class ReviewDiff {
       this.note = "Could not save a review checkpoint";
       return cx.notify();
     }
-    const result = await this.inTree("git", "update-ref", seenRef(this.key), tree);
+    const common = (await this.inTree("git", "rev-parse", "--path-format=absolute", "--git-common-dir")).stdout.trim();
+    // Only the repository's refs may change; without them the sandbox refuses the write.
+    const writes = common ? ["refs", "logs", "packed-refs", "reftable"].map((p) => `${common}/${p}`) : [];
+    const result = await inSandbox(["git", "update-ref", seenRef(this.key), tree], { cwd: this.root, writes });
     if (result.code !== 0) { this.note = "Could not save a review checkpoint"; return cx.notify(); }
     setShared(SEEN, keepLatest(shared(SEEN), this.key, { tree, at: Math.round(Date.now() / 1000) }));
     cx.notify();

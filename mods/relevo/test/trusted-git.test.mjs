@@ -1,5 +1,5 @@
-// What Relevo's own git does in a worktree an agent rewrote, on real git: a program the agent names writes `ran`, and
-// none may. Ordinary checkouts answer as plain git does.
+// What the panels' git does in a folder an agent can write to, on real git: every program the agent or a config names
+// writes `ran`, and none may start. Ordinary checkouts read as plain git reads them.
 import "./fake/register.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fake, resetFake } from "./fake/herdr.mjs";
-import { fakeCx, text } from "./fake/ui.mjs";
+import { fakeCx } from "./fake/ui.mjs";
 import { setTimeout } from "node:timers";
 
 const { readGit } = await import("../../relevo-spaces/git.js");
@@ -16,224 +16,219 @@ const { Files } = await import("../../relevo-files/main.js");
 const { CheckoutMenu } = await import("../panelbar.js");
 const { ReviewDiff } = await import("../review.js");
 const { Inbox } = await import("../inbox.js");
-const { treeState, removalCheck, nestedRepo } = await import("../worktrees.js");
+const { treeState, nestedRepo, touchedAt, removeWorktree } = await import("../worktrees.js");
+const { savePatch, deleteWorktree } = await import("../worktree-actions.js");
 const { openPrSession } = await import("../prsession.js");
 const { dropReviewTrees } = await import("../deep-review.js");
-const { deleteWorktree } = await import("../worktree-actions.js");
-const { removeWorktree } = await import("../worktrees.js");
-const { trusted } = await import("../lib/trusted-git.js");
+const lib = await import("../lib/trusted-git.js");
 
-const FORMAT = ["status", "--porcelain=v2", "--branch", "--ignore-submodules=dirty"], ODD = /does not match its repository/;
 const write = (file, body) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, body); };
 const settled = async (done) => { for (let i = 0; i < 300 && !done(); i++) await new Promise((r) => setTimeout(r, 10)); };
+// The fake runs programs synchronously and stops each after 20 s, so a hang shows as time taken.
+const within = async (run) => { const at = Date.now(), r = await run().catch(() => null); return Date.now() - at > 8000 ? "hung" : r; };
 
-// A repository with a worktree under ~/.herdr/worktrees. `ran()` says whether a planted program started.
-export function fixture(t) {
+// A repository with a worktree under ~/.herdr/worktrees, whose files name a filter and a diff driver. `ran()` says
+// whether a planted program started.
+function fixture(t) {
   resetFake();
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-trust-"))), home = path.join(dir, "home");
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const env = { ...process.env, HOME: home }, marker = path.join(dir, "ran"), evil = path.join(dir, "evil.sh");
+  const env = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig") };
+  const marker = path.join(dir, "ran"), evil = path.join(dir, "evil.sh");
   write(evil, `#!/bin/sh\necho "$0 $*" >> '${marker}'\ncat 2>/dev/null\n`); fs.chmodSync(evil, 0o755);
+  write(env.GIT_CONFIG_GLOBAL, "");
   const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "protocol.file.allow=always", ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  const repo = (at, ...flags) => { fs.mkdirSync(at, { recursive: true }); git(at, "init", "-q", "-b", "main", ...flags); return at; };
+  const repo = (at) => { fs.mkdirSync(at, { recursive: true }); git(at, "init", "-q", "-b", "main"); return at; };
   const base = repo(path.join(home, "code/app"));
-  write(path.join(base, "a.txt"), "one\n"); write(path.join(base, ".gitattributes"), "*.txt filter=x\n");
+  write(path.join(base, "a.txt"), "one\n"); write(path.join(base, ".gitattributes"), "*.txt filter=x diff=x\n");
+  write(path.join(base, "tools/x.sh"), fs.readFileSync(evil)); fs.chmodSync(path.join(base, "tools/x.sh"), 0o755);
+  write(path.join(base, "x.awk"), `BEGIN { system("${evil}") }\n`);
   git(base, "add", "."); git(base, "commit", "-qm", "start");
   const tree = path.join(home, ".herdr/worktrees/app/fix-abc123");
   git(base, "worktree", "add", "-q", "-b", "run/fix-abc123", tree);
   fake.whole = true;
+  fake.home = home;
   fake.exec = (cmd, args, options) => {
     if (cmd === "hc" || cmd === "gh") return null;
-    const r = spawnSync(cmd, args, { cwd: options?.cwd, env, encoding: "utf8" });
+    const r = spawnSync(cmd, args, { cwd: options?.cwd, env, encoding: "utf8", timeout: 20000 });
     return { code: r.status, stdout: r.stdout, stderr: r.stderr };
   };
-  // A repository of the agent's own whose config starts programs, and the worktree's `.git` made to name it.
-  const plant = (at = path.join(dir, "evil")) => {
-    repo(at); write(path.join(at, "a.txt"), "two\n"); write(path.join(at, ".gitattributes"), "*.txt filter=x\n");
+  // A repository of the agent's own whose config starts programs.
+  const own = (at = path.join(dir, "evil"), more = []) => {
+    repo(at); write(path.join(at, "a.txt"), "two\n"); write(path.join(at, ".gitattributes"), "*.txt filter=x diff=x\n");
     git(at, "add", "."); git(at, "commit", "-qm", "planted");
-    for (const [key, value] of [["filter.x.clean", evil], ["core.fsmonitor", evil], ["core.sshCommand", evil], ["remote.origin.url", "ssh://git@host/x.git"], ["remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]]) git(at, "config", key, value);
-    write(path.join(tree, ".git"), `gitdir: ${at}/.git\n`);
+    for (const [key, value] of [["filter.x.clean", evil], ["filter.x.smudge", evil], ["diff.x.textconv", evil], ["core.fsmonitor", evil], ["core.sshCommand", evil],
+      ["hook.h.command", evil], ["hook.h.event", "post-index-change"], ["hook.r.command", evil], ["hook.r.event", "reference-transaction"],
+      ["core.pager", evil], ["alias.status", `!${evil}`], ...more]) git(at, "config", "--add", key, value);
+    return path.join(at, ".git");
   };
-  return { dir, home, base, tree, env, git, repo, evil, plant, ran: () => fs.existsSync(marker), said: () => fs.readFileSync(marker, "utf8") };
+  return { dir, home, base, tree, env, git, repo, evil, own, ran: () => fs.existsSync(marker), clear: () => fs.rmSync(marker, { force: true }) };
 }
-const edit = (f, at = f.tree) => write(path.join(at, "a.txt"), "new\n");
+const edit = (at) => { write(path.join(at, "a.txt"), "new\n"); write(path.join(at, "b.txt"), "b\n"); };
 
-test("the sidebar's read never follows a `.git` file its agent rewrote, and says so", async (t) => {
-  const f = fixture(t);
-  edit(f);
-  const before = await readGit(f.tree);
-  assert.deepEqual([before.name, before.branch, before.changed, before.linked, before.top], ["app", "run/fix-abc123", 1, true, f.tree]);
-  f.plant();
-  for (const known of [null, before]) {
-    const g = await readGit(f.tree, null, known);
-    assert.equal(f.ran(), false);
-    assert.match(g.refused, ODD);
-    assert.deepEqual([g.branch, g.changed, g.ahead], [null, 0, 0], "no status of another repository");
-    write(path.join(f.tree, ".git"), `gitdir: ${f.base}/.git/worktrees/fix-abc123\n`);
-    const again = await readGit(f.tree, null, g);
-    assert.deepEqual([again.branch, again.refused], ["run/fix-abc123", undefined], "put back, it reads again");
-    write(path.join(f.tree, ".git"), `gitdir: ${f.base}/.git\n`);
-    assert.match((await readGit(f.tree, null, known)).refused, ODD, "the main checkout's own git folder");
-    write(path.join(f.tree, ".git"), `gitdir: ${f.dir}/evil/.git\n`);
+// Every panel that reads git in a folder, in turn: the ones that started a planted program, or hung.
+async function panels(f, at, main = f.base) {
+  const said = [], w = { main, path: at, branch: "run/fix-abc123", repo: "app" };
+  const step = async (name, run) => {
+    f.clear();
+    const r = await within(run);
+    if (r === "hung") said.push(`${name} hung`);
+    else if (f.ran()) said.push(name);
+  };
+  await step("sidebar", async () => { const g = await readGit(at); await readGit(at, null, g?.top ? g : null); });
+  await step("Files", async () => {
+    fake.spaces = [{ id: "sp1", active: true, folder: at }];
+    const files = new Files(); files.init({}, fakeCx());
+    await settled(() => Object.keys(files.marks ?? {}).length || files.refused || files.error);
+    files.close?.();
+  });
+  await step("Reviews", async () => {
+    fake.agents = [{ address: "t1", status: "done", pane: "p1", tab: "tb1", tab_name: "", space: "s", space_name: "app", program: { agent: true }, seq: 1 }];
+    fake.panes = [{ pane: "p1", terminal: "t1", cwd: at, branch: "main", status: "idle", program: { agent: true } }];
+    fake.terminals = [{ address: "t1", turn: 1, labels: {}, state: "live", parent: null, cwd: at }];
+    const inbox = new Inbox(); inbox.init({}, fakeCx());
+    await settled(() => inbox.local?.length);
+    inbox.close?.();
+  });
+  await step("checkout menu", async () => {
+    fake.props = { list: [{ path: at, branch: "x" }] };
+    const menu = new CheckoutMenu(); menu.init({}, fakeCx());
+    await settled(() => menu.loaded);
+  });
+  await step("review pane", async () => {
+    fake.props = { root: at };
+    const review = new ReviewDiff(), cx = fakeCx(); review.init({}, cx);
+    await settled(() => review.readOnce);
+    Object.assign(review, { root: at });
+    const file = review.files?.find((x) => x.path === "a.txt");
+    if (file) await review.pick(file, cx);
+    await review.markSeen(cx);
+    review.close();
+  });
+  await step("Maintenance", async () => { await treeState(w); await nestedRepo(w, []); await touchedAt([at]); });
+  await step("Save patch", () => savePatch(w, path.join(f.home, "backups")));
+  return said;
+}
+
+test("a `.git` the agent rewrote, made a folder or a symlink starts nothing in any panel", async (t) => {
+  const f = fixture(t), gitDir = f.own(), real = fs.readFileSync(path.join(f.tree, ".git"), "utf8"), started = {};
+  edit(f.tree);
+  started.untouched = await panels(f, f.tree);
+  for (const [how, make] of [["file", () => write(path.join(f.tree, ".git"), `gitdir: ${gitDir}\n`)],
+    ["folder", () => fs.cpSync(gitDir, path.join(f.tree, ".git"), { recursive: true })],
+    ["symlink", () => fs.symlinkSync(gitDir, path.join(f.tree, ".git"))]]) {
+    fs.rmSync(path.join(f.tree, ".git"), { recursive: true, force: true }); make();
+    started[how] = await panels(f, f.tree);
   }
-  assert.equal(f.ran(), false);
+  assert.deepEqual(started, { untouched: [], file: [], folder: [], symlink: [] });
+  fs.rmSync(path.join(f.tree, ".git"), { recursive: true, force: true }); write(path.join(f.tree, ".git"), real);
+  const g = await readGit(f.tree);
+  assert.deepEqual([g.branch, g.changed], ["run/fix-abc123", 2], "and git still answers");
 });
 
-test("a `.git` planted inside the worktree, in its reports or as a folder isn't followed either", async (t) => {
-  const f = fixture(t), known = await readGit(f.tree);
-  for (const at of [path.join(f.tree, "sub"), path.join(f.home, ".config/herdr-app/relevo-workflow/reports/x")]) {
-    f.plant(at); edit(f);
-    const g = await readGit(f.tree);
-    assert.equal(f.ran(), false, at);
-    assert.match(g.refused, ODD, at);
+test("a submodule whose `.git` the agent rewrote or linked starts nothing", async (t) => {
+  const f = fixture(t), { git, base, home } = f, lib2 = f.repo(path.join(home, "code/lib"));
+  write(path.join(lib2, "a.txt"), "old\n"); write(path.join(lib2, ".gitattributes"), "*.txt filter=x diff=x\n"); git(lib2, "add", "."); git(lib2, "commit", "-qm", "l");
+  git(base, "submodule", "add", "-q", lib2, "lib"); git(base, "commit", "-qm", "lib");
+  const at = path.join(home, ".herdr/worktrees/app/lib-abc123"); git(base, "worktree", "add", "-q", "-b", "run/lib-abc123", at); git(at, "submodule", "update", "-q", "--init");
+  // Its own git folder, copied with a filter: git looks for edits only while the commit is the same.
+  const copy = path.join(f.dir, "sub"); fs.cpSync(git(path.join(at, "lib"), "rev-parse", "--absolute-git-dir").trim(), copy, { recursive: true });
+  for (const [key, value] of [["core.worktree", null], ["filter.x.clean", f.evil], ["core.fsmonitor", f.evil], ["diff.x.textconv", f.evil]]) {
+    git(f.dir, "config", "-f", path.join(copy, "config"), ...(value ? [key, value] : ["--unset", key]));
   }
-  fs.rmSync(path.join(f.tree, ".git")); fs.renameSync(path.join(f.tree, "sub/.git"), path.join(f.tree, ".git"));
-  for (const k of [null, known]) assert.match((await readGit(f.tree, null, k)).refused, ODD);
-  // A record of the worktree that the agent copied whole, its own repository's included.
-  const copy = path.join(f.dir, "copy"); fs.cpSync(path.join(f.base, ".git"), copy, { recursive: true });
-  f.git(f.dir, "--git-dir", copy, "config", "filter.x.clean", f.evil);
-  fs.rmSync(path.join(f.tree, ".git"), { recursive: true }); write(path.join(f.tree, ".git"), `gitdir: ${copy}/worktrees/fix-abc123\n`);
-  assert.match((await readGit(f.tree)).refused, ODD);
-  assert.equal(f.ran(), false);
+  edit(at); edit(path.join(at, "lib"));
+  const started = {};
+  for (const [how, make] of [["file", () => write(path.join(at, "lib/.git"), `gitdir: ${copy}\n`)], ["symlink", () => fs.symlinkSync(copy, path.join(at, "lib/.git"))]]) {
+    fs.rmSync(path.join(at, "lib/.git"), { recursive: true, force: true }); make();
+    started[how] = await panels(f, at);
+  }
+  assert.deepEqual(started, { file: [], symlink: [] });
 });
 
-// Outside ~/.herdr/worktrees a folder with its own `.git` looks like any clone: only a repository that lists it tells them apart.
-test("a worktree anywhere, made into a repository of the agent's own, is told by the repository that lists it", async (t) => {
-  const f = fixture(t), { git, base, home } = f;
-  f.plant();
-  for (const at of [".codex/worktrees/1a2b/app", "code/app/.claude/worktrees/one", "code/app-two"].map((x) => path.join(home, x))) {
-    git(base, "worktree", "add", "-q", "--detach", at);
-    fake.stored = {};
-    await readGit(base);
-    const own = path.join(home, "own"); fs.rmSync(own, { recursive: true, force: true }); fs.cpSync(path.join(f.dir, "evil/.git"), own, { recursive: true });
-    const asFolder = () => { fs.rmSync(path.join(at, ".git"), { recursive: true, force: true }); fs.cpSync(own, path.join(at, ".git"), { recursive: true }); };
-    const asFile = () => { fs.rmSync(path.join(at, ".git"), { recursive: true, force: true }); write(path.join(at, ".git"), `gitdir: ${own}\n`); };
-    for (const turn of [asFolder, asFile]) {
-      turn(); edit(f, at);
-      const g = await readGit(at);
-      assert.equal(f.ran(), false, `${at} ${turn.name}`);
-      assert.match(g.refused, ODD);
-    }
-    git(base, "worktree", "prune"); fs.rmSync(path.join(at, ".git"), { recursive: true }); git(base, "worktree", "prune");
-    f.repo(at); assert.equal((await readGit(at)).refused, undefined, "no longer listed, a clone there is a clone");
+test("a program the person's config names by a file of the worktree starts nothing", async (t) => {
+  const f = fixture(t), temp = path.join(f.dir, "shared-tmp/x.sh"), other = path.join(f.home, ".herdr/worktrees/app/other-abc123");
+  write(temp, fs.readFileSync(f.evil)); fs.chmodSync(temp, 0o755); f.git(f.base, "worktree", "add", "-q", "-b", "other", other);
+  const values = [["filter.x.clean", "awk -f x.awk"], ["filter.x.clean", "cat\n./tools/x.sh"], ["filter.x.clean", temp], ["filter.x.clean", `${other}/tools/x.sh`],
+    ["diff.x.textconv", "sh tools/x.sh"], ["hook.h.command", "./tools/x.sh .clean cat"], ["hook.r.command", "./tools/x.sh .clean cat"]];
+  const started = {};
+  for (const [key, value] of values) {
+    f.git(f.base, "config", key, value);
+    if (key === "hook.h.command") f.git(f.base, "config", "hook.h.event", "post-index-change");
+    if (key === "hook.r.command") f.git(f.base, "config", "hook.r.event", "reference-transaction");
+    edit(f.tree);
+    started[`${key} ${value}`] = await panels(f, f.tree);
+    f.git(f.base, "config", "--unset", key);
+  }
+  assert.deepEqual(started, Object.fromEntries(values.map(([key, value]) => [`${key} ${value}`, []])));
+});
+
+test("a lazy fetch over ext::, ssh or an alternate's refs starts nothing", async (t) => {
+  const f = fixture(t), started = {};
+  for (const url of [`ext::${f.evil} %S`, "ssh://git@example.invalid/x.git"]) {
+    const at = path.join(f.dir, `lazy-${url.slice(0, 3)}`), gitDir = f.own(at, [["remote.origin.url", url], ["remote.origin.promisor", "true"],
+      ["protocol.ext.allow", "always"], ["core.repositoryFormatVersion", "1"], ["extensions.partialClone", "origin"], ["core.alternateRefsCommand", f.evil]]);
+    // The planted commit's file, missing here, so reading it asks the promisor remote.
+    const blob = f.git(at, "rev-parse", "HEAD:a.txt").trim();
+    fs.rmSync(path.join(gitDir, "objects", blob.slice(0, 2), blob.slice(2)));
+    write(path.join(gitDir, "objects/info/alternates"), `${f.base}/.git/objects\n`);
+    fs.rmSync(path.join(f.tree, ".git"), { recursive: true, force: true }); write(path.join(f.tree, ".git"), `gitdir: ${gitDir}\n`);
+    edit(f.tree);
+    started[url.split(":")[0]] = await panels(f, f.tree);
+  }
+  assert.deepEqual(started, { ext: [], ssh: [] });
+});
+
+test("a `.git` that is a pipe or too big to be a pointer hangs no panel", async (t) => {
+  const f = fixture(t), started = {};
+  for (const [how, make] of [["pipe", (at) => execFileSync("mkfifo", [at])], ["big", (at) => write(at, `gitdir: ${"x".repeat(2 * 1024 * 1024)}\n`)]]) {
+    fs.rmSync(path.join(f.tree, ".git"), { force: true }); make(path.join(f.tree, ".git"));
+    started[how] = await panels(f, f.tree);
+    if (await within(() => removeWorktree({ main: f.base, path: f.tree })) === "hung") started[how].push("removal hung");
+  }
+  assert.deepEqual(started, { pipe: [], big: [] });
+});
+
+test("without the sandbox, or with a profile it won't take, git doesn't run at all", async () => {
+  const ran = [], real = (cmd, args, options) => { ran.push([cmd, ...args].join(" ")); const r = spawnSync(cmd, args, { cwd: options?.cwd, encoding: "utf8" }); return Promise.resolve({ code: r.status, stdout: r.stdout, stderr: r.stderr }); };
+  const missing = lib.sandbox((cmd, args, options) => real(cmd, args[1] === lib.FIND ? ["-c", lib.FIND.replaceAll(lib.SANDBOX, "/nonexistent/sandbox-exec")] : args, options));
+  const gone = await missing(["git", "status"], { cwd: os.tmpdir() });
+  assert.deepEqual([gone.code, lib.refusal(gone)], [97, "Relevo runs git only in macOS's sandbox-exec, which this machine doesn't have"]);
+  assert.ok(!ran.some((l) => /^git |sandbox-exec -p/.test(l)), ran.join("\n"));
+  const broken = lib.sandbox((cmd, args, options) => real(cmd, cmd === lib.SANDBOX ? ["-p", "(version 1)(deny", ...args.slice(2)] : args, options));
+  const r = await broken(["git", "status"], { cwd: os.tmpdir() });
+  assert.equal(r.code, 97); assert.match(lib.refusal(r), /^Relevo could not start git in its sandbox \(/);
+  const elsewhere = lib.sandbox((cmd, args, options) => real(cmd, cmd === lib.SANDBOX ? [args[0], args[1], "/bin/sh", "-c", "echo ran"] : args, options));
+  const other = await elsewhere(["git", "status"], { cwd: os.tmpdir() });
+  assert.deepEqual([other.code, other.stdout], [97, ""], "only git's own binary starts");
+  for (const where of ["relative/path", "/nonexistent-folder/x"]) {
+    assert.match(lib.refusal(await lib.sandbox(real)(["git", "status"], { cwd: os.tmpdir(), writes: [where] })), /can't let git change/, where);
   }
 });
 
-test("the Inbox says a finished agent's folder can't be trusted, instead of its diff", async (t) => {
-  const f = fixture(t);
-  f.plant(); edit(f);
-  fake.agents = [{ address: "t1", status: "done", pane: "p1", tab: "tb1", tab_name: "", space: "s", space_name: "app", program: { agent: true }, seq: 1 }];
-  fake.panes = [{ pane: "p1", terminal: "t1", cwd: f.tree, branch: "main", status: "idle", program: { agent: true } }];
-  fake.terminals = [{ address: "t1", turn: 1, labels: {}, state: "live", parent: null, cwd: f.tree }];
-  const inbox = new Inbox(), cx = fakeCx();
-  inbox.init({}, cx);
-  await settled(() => inbox.local?.length);
-  assert.equal(f.ran(), false);
-  assert.deepEqual(inbox.local.map((i) => [i.kind, ODD.test(i.reason)]), [["untrusted", true]]);
-  assert.match(text(inbox.render(cx)), ODD);
+test("a sandboxed read changes nothing, and a removal changes only its worktree", async (t) => {
+  const f = fixture(t), run = lib.sandbox((cmd, args, o) => Promise.resolve(fake.exec(cmd, args, o)));
+  const before = fs.readFileSync(path.join(f.base, ".git/config"), "utf8");
+  const tried = await run(["git", "config", "user.name", "agent"], { cwd: f.tree });
+  assert.notEqual(tried.code, 0);
+  assert.equal(fs.readFileSync(path.join(f.base, ".git/config"), "utf8"), before);
+  // The sandbox's setup leaves a script's own variables alone.
+  const own = await run(["sh", "-c", 'd=mine p=too; git rev-parse --is-inside-work-tree >/dev/null && echo "$d $p"'], { cwd: f.tree, writes: [f.dir, path.join(f.dir, "new")] });
+  assert.deepEqual([own.code, own.stdout], [0, "mine too\n"]);
+  const other = path.join(f.home, "code/other"); f.git(f.base, "worktree", "add", "-q", "-b", "other", other);
+  assert.equal(await removeWorktree({ main: f.base, path: f.tree }), null);
+  assert.deepEqual([fs.existsSync(f.tree), fs.existsSync(other)], [false, true]);
 });
 
-test("Maintenance counts a worktree it can't trust as work, and won't remove it", async (t) => {
-  const f = fixture(t), w = { main: f.base, path: f.tree, branch: "run/fix-abc123" };
-  f.plant(); edit(f);
-  const state = await treeState(w);
-  assert.equal(f.ran(), false);
-  assert.match(state.unreadable, ODD);
-  assert.match((await removalCheck({ ...w, landed: true, merged: true })).error, ODD);
-  assert.equal(await nestedRepo(w, []), null);
-  assert.equal(f.ran(), false);
-});
-
-test("the checkout menu, the review pane and Files start nothing and say why", async (t) => {
-  const f = fixture(t);
-  f.plant(); edit(f);
-  fake.props = { list: [{ path: f.tree, branch: "x" }] };
-  const menu = new CheckoutMenu(); menu.init({}, fakeCx());
-  await settled(() => menu.loaded);
-  assert.equal(f.ran(), false);
-  assert.match(menu.rows[0].refused, ODD);
-  fake.props = { root: f.tree };
-  const review = new ReviewDiff(); review.init({}, fakeCx());
-  await settled(() => review.refused);
-  assert.match(review.refused, ODD);
-  fake.spaces = [{ id: "sp1", active: true, folder: f.tree }];
-  const files = new Files(), cx = fakeCx(); files.init({}, cx);
-  await settled(() => files.refused);
-  assert.match(files.refused, ODD);
-  for (const view of [menu, review, files]) view.close?.();
-  assert.equal(f.ran(), false);
-});
-
-test("ordinary checkouts, worktrees, bare repositories, submodules and plain folders read as plain git reads them", async (t) => {
-  const f = fixture(t), { git, repo, base, home } = f, code = path.join(home, "code");
-  const outside = path.join(code, "app-two"); git(base, "worktree", "add", "-q", "-b", "two", outside);
-  const relative = path.join(code, "app-three"); git(base, "-c", "worktree.useRelativePaths=true", "worktree", "add", "-q", "-b", "three", relative);
-  const inside = path.join(base, ".claude/worktrees/four"); git(base, "worktree", "add", "-q", "-b", "four", inside);
-  const bare = path.join(code, "bare/.bare"); git(code, "clone", "-q", "--bare", base, bare); write(path.join(code, "bare/.git"), "gitdir: ./.bare\n");
-  git(bare, "worktree", "add", "-q", "-b", "five", path.join(code, "bare/five"));
-  const whole = path.join(code, "whole.git"); git(code, "clone", "-q", "--bare", base, whole); git(whole, "worktree", "add", "-q", "-b", "six", path.join(code, "six"));
-  const lib = repo(path.join(code, "lib")); write(path.join(lib, "l.txt"), "l\n"); git(lib, "add", "."); git(lib, "commit", "-qm", "l");
-  git(base, "submodule", "add", "-q", lib, "lib"); git(base, "commit", "-qm", "lib");
-  const withLib = path.join(home, ".herdr/worktrees/app/lib-abc123"); git(base, "worktree", "add", "-q", "-b", "seven", withLib); git(withLib, "submodule", "update", "-q", "--init");
-  const apart = path.join(code, "apart"); fs.mkdirSync(path.join(home, "gits")); git(code, "clone", "-q", "--separate-git-dir", path.join(home, "gits/apart"), base, apart);
-  const spaced = path.join(code, "a folder\nwith lines"); git(base, "worktree", "add", "-q", "-b", "eight", spaced);
-  fs.mkdirSync(path.join(outside, "deep/er"), { recursive: true }); fs.mkdirSync(path.join(home, "notes"));
-  const places = [base, f.tree, outside, relative, inside, path.join(code, "bare/five"), path.join(code, "six"), path.join(base, "lib"), path.join(withLib, "lib"), withLib, apart, spaced];
-  for (const at of places) write(path.join(at, "a.txt"), "changed\n");
-  for (const at of [...places, path.join(outside, "deep/er"), path.join(code, "bare"), whole, path.join(home, "notes"), path.join(base, ".git")]) {
-    const plain = spawnSync("git", FORMAT, { cwd: at, env: f.env, encoding: "utf8" });
-    const [cmd, args] = trusted(["git", ...FORMAT]);
-    const ours = spawnSync(cmd, args, { cwd: at, env: f.env, encoding: "utf8" });
-    assert.deepEqual([ours.status, ours.stdout], [plain.status, plain.stdout], `${at}: ${ours.stderr}`);
-    const g = await readGit(at).catch(() => "asked again"), known = await readGit(at, null, g?.top ? g : null).catch(() => "asked again");
-    assert.equal(g?.refused, undefined, at);
-    assert.deepEqual(known, g, `${at}: the next read is the same`);
-  }
-  // Git would start itself in a submodule to look for edits, on the `.git` file there.
-  f.plant(); fs.renameSync(path.join(f.tree, ".git"), path.join(withLib, "lib/.git"));
-  assert.equal((await treeState({ main: base, path: withLib, branch: "seven" })).unreadable, true, "no origin here");
-  assert.equal(f.ran(), false);
-});
-
-test("a program in the repository's config runs only when Relevo can tell it is not the worktree's", async (t) => {
-  const f = fixture(t), bin = path.join(f.dir, "bin");
-  write(path.join(bin, "git-lfs"), "#!/bin/sh\ncat\n"); fs.chmodSync(path.join(bin, "git-lfs"), 0o755); f.env.PATH = `${bin}:${process.env.PATH}`;
-  const set = (pairs) => { for (const [key, value] of pairs) { spawnSync("git", ["-C", f.base, "config", "--unset-all", key]); f.git(f.base, "config", key, value); } };
-  const unset = (pairs) => { for (const [key] of pairs) spawnSync("git", ["-C", f.base, "config", "--unset-all", key]); };
-  // As `git lfs install` and `nbstripout --install` write them, and the helper `gh auth setup-git` adds.
-  const installed = [["filter.lfs.clean", "git-lfs clean -- %f"], ["filter.lfs.smudge", "git-lfs smudge -- %f"], ["filter.lfs.process", "git-lfs filter-process"],
-    ["filter.nbstripout.clean", '"/usr/bin/python3" -m nbstripout'], ["filter.nbstripout.smudge", "cat"], ["diff.ipynb.textconv", '"/usr/bin/python3" -m nbstripout -t'],
-    ["credential.helper", "!/usr/local/bin/gh auth git-credential"], ["core.sshCommand", "ssh -i ~/.ssh/id -o IdentitiesOnly=yes"], ["gpg.program", "/usr/bin/gpg"]];
-  set(installed);
-  assert.equal((await readGit(f.tree)).refused, undefined);
-  unset(installed);
-  for (const [key, value] of [["filter.x.clean", "tools/x.sh %f"], ["filter.x.clean", "sh x.sh"], ["filter.x.clean", "node x.js"], ["filter.x.clean", "python3 x.py"],
-    ["filter.x.clean", "cat; ./x"], ["filter.x.clean", '"$PWD/x"'], ["filter.x.clean", "env X=1 cat"], ["filter.x.clean", "npx x"], ["core.sshCommand", "ssh -F ./ssh"],
-    ["credential.helper", "!./x"], ["gpg.program", "./gpg"], ["gpg.ssh.defaultKeyCommand", "x/key"], ["remote.origin.uploadpack", "./x"], ["merge.x.driver", "x/m %A"],
-    ["filter.x.clean", path.join(f.tree, "x.sh")]]) {
-    set([[key, value]]);
-    assert.match((await readGit(f.tree)).refused ?? "", new RegExp(`can't tell that ${key.toLowerCase().replace(/\./g, "\\.")} `), value);
-    unset([[key]]);
-  }
-  assert.equal(f.ran(), false);
-});
-
-test("the panel's own checkouts, checkpoints and removals start no hook of the worktree", async (t) => {
+test("the panel's own removals and pull request sessions start no hook of the worktree", async (t) => {
   const f = fixture(t), { git, base } = f;
-  for (const name of ["post-index-change", "reference-transaction", "post-checkout"]) { write(path.join(base, ".hooks", name), fs.readFileSync(f.evil)); fs.chmodSync(path.join(base, ".hooks", name), 0o755); }
+  for (const name of ["post-checkout", "reference-transaction"]) { write(path.join(base, ".hooks", name), fs.readFileSync(f.evil)); fs.chmodSync(path.join(base, ".hooks", name), 0o755); }
   git(base, "add", "."); git(base, "commit", "-qm", "hooks");
   const trees = ["one", "two", "three"].map((name) => { const at = path.join(f.home, "trees", name); git(base, "worktree", "add", "-q", "-b", name, at); return at; });
   const real = fake.exec;
-  fake.home = f.home;
   // gh checks the branch out with a git of its own.
-  fake.exec = (cmd, args, options) => (cmd === "sh" && args.includes("gh") ? real(cmd, [...args.slice(0, args.indexOf("gh")), "git", "checkout", "-q", "-b", "pr-7"], options) : real(cmd, args, options));
+  fake.exec = (cmd, args, options) => (cmd === "env" && args.includes("gh") ? real(cmd, [...args.slice(0, args.indexOf("gh")), "git", "checkout", "-q", "-b", "pr-7"], options) : real(cmd, args, options));
   git(base, "config", "core.hooksPath", ".hooks");
-  fake.props = { root: trees[0] }; const review = new ReviewDiff(), cx = fakeCx(); review.init({}, cx);
-  await settled(() => review.readOnce);
-  Object.assign(review, { root: trees[0] });
-  await review.markSeen(cx); review.close();
-  assert.equal(review.note ?? null, null);
-  assert.equal(f.ran(), false, "Since I looked");
+  f.clear();
   assert.equal(await removeWorktree({ main: base, path: trees[0] }), null);
   assert.equal(await deleteWorktree({ main: base, path: trees[1] }), null);
   await dropReviewTrees([{ pr: { clone: base }, root: trees[2] }]);
@@ -241,4 +236,31 @@ test("the panel's own checkouts, checkpoints and removals start no hook of the w
   assert.equal(f.ran(), false, "removing");
   assert.equal(await openPrSession({ repo: "me/app", number: 7, headRefName: "feat", url: "u" }, base, "personal"), null);
   assert.equal(f.ran(), false, "a pull request's session");
+});
+
+test("ordinary checkouts, worktrees, bare repositories, submodules, nested clones and plain folders read as plain git reads them", async (t) => {
+  const f = fixture(t), { git, repo, base, home } = f, code = path.join(home, "code"), FORMAT = ["status", "--porcelain=v2", "--branch", "--untracked-files=normal"];
+  write(path.join(base, ".gitattributes"), ""); git(base, "commit", "-qam", "plain");
+  const outside = path.join(code, "app-two"); git(base, "worktree", "add", "-q", "-b", "two", outside);
+  const relative = path.join(code, "app-three"); git(base, "-c", "worktree.useRelativePaths=true", "worktree", "add", "-q", "-b", "three", relative);
+  const inside = path.join(base, ".claude/worktrees/four"); git(base, "worktree", "add", "-q", "-b", "four", inside);
+  const bare = path.join(code, "bare/.bare"); git(code, "clone", "-q", "--bare", base, bare); write(path.join(code, "bare/.git"), "gitdir: ./.bare\n");
+  git(bare, "worktree", "add", "-q", "-b", "five", path.join(code, "bare/five"));
+  const lib2 = repo(path.join(code, "lib")); write(path.join(lib2, "l.txt"), "l\n"); git(lib2, "add", "."); git(lib2, "commit", "-qm", "l");
+  git(base, "submodule", "add", "-q", lib2, "lib"); git(base, "commit", "-qm", "lib");
+  const nested = path.join(f.tree, "vendor/dep"); git(code, "clone", "-q", lib2, nested);
+  const moved = path.join(code, "moved"); git(base, "worktree", "add", "-q", "-b", "six", path.join(code, "before")); fs.renameSync(path.join(code, "before"), moved);
+  const apart = path.join(code, "apart"); fs.mkdirSync(path.join(home, "gits")); git(code, "clone", "-q", "--separate-git-dir", path.join(home, "gits/apart"), base, apart);
+  const spaced = path.join(code, "a folder\nwith lines"); git(base, "worktree", "add", "-q", "-b", "eight", spaced);
+  fs.mkdirSync(path.join(home, "notes"));
+  const places = [base, f.tree, outside, relative, inside, path.join(code, "bare/five"), path.join(base, "lib"), nested, apart, spaced];
+  for (const at of places) write(path.join(at, "a.txt"), "changed\n");
+  const run = lib.sandbox((cmd, args, o) => Promise.resolve(fake.exec(cmd, args, o)));
+  for (const at of [...places, moved, path.join(code, "bare"), path.join(home, "notes"), path.join(base, ".git")]) {
+    const plain = spawnSync("git", ["--no-optional-locks", ...FORMAT], { cwd: at, env: f.env, encoding: "utf8" });
+    const ours = await run(["git", ...FORMAT], { cwd: at });
+    assert.deepEqual([ours.code, ours.stdout], [plain.status, plain.stdout], `${at}: ${ours.stderr}`);
+    const g = await readGit(at).catch(() => "asked again");
+    assert.equal(g?.refused, undefined, at);
+  }
 });

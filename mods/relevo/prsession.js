@@ -1,8 +1,7 @@
 // A new agent on a PR in its own worktree, and the skill usage the PR menu ranks by.
 import { exec, home, run, spaces, notify } from "herdr";
 import { accountOf, claudeAccounts, launchArgv } from "./accounts.js";
-import { checkoutOf, inTree, removeTree } from "./worktrees.js";
-import { trusted } from "./lib/trusted-git.js";
+import { HOOKS_OFF, checkoutOf, removeTree } from "./worktrees.js";
 import { parseUses, worktreePath, localBranch, checkoutArgs, sessionPrompt, sessionSpaceName } from "./lib/prmenu.js";
 
 const HOUR = 3600 * 1000;
@@ -28,10 +27,10 @@ export async function openPrSession(pr, clone, account, { prompt = null, tab: na
   if (!path) {
     path = worktreePath(home(), pr.repo, branch);
     if ((await exec("test", ["-e", path])).code === 0) return `${path} already exists`;
-    const add = await exec(...trusted(["git", "worktree", "add", "--detach", path], { tree: path }), { cwd: clone });
+    const add = await exec("git", ["-C", clone, "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", path]);
     if (add.code !== 0) return add.stderr.trim().split("\n").pop() || "git worktree add failed";
-    // gh's own git starts no hook the pull request brings.
-    const co = await inTree({ main: clone, path }, "gh", ...checkoutArgs(pr));
+    // The worktree's .git is the one just made, and gh's own git starts no hook the pull request brings.
+    const co = await exec("env", [...HOOKS_OFF, "gh", ...checkoutArgs(pr)], { cwd: path });
     if (co.code !== 0) {
       await removeTree(clone, path, "--force");
       return co.stderr.trim().split("\n").pop() || "gh pr checkout failed";

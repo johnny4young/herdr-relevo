@@ -6,8 +6,10 @@ import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, props, 
 import { FileEditor } from "./editor.js";
 import { FileMenu, NameDialog, openMenu } from "./actions.js";
 import { FileView } from "./view.js";
-import { REPOS, refusal, trusted } from "./lib/trusted-git.js";
+import { refusal, sandbox } from "./lib/trusted-git.js";
 import { moved, isUnder, parentOf } from "./lib/paths.js";
+
+const git = sandbox(exec);
 
 function findNode(node, id) {
   if (!node || typeof node !== "object") return null;
@@ -137,11 +139,11 @@ export class Files {
           if (!this.current(context)) return;
           await this.loadFolder(path, context);
         }
-        const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
+        const top = await git(["git", "rev-parse", "--show-toplevel"], { cwd, on });
         const marks = {}; let refused = null;
         if (top?.code === 0) {
           // Writes nothing under .git (index lock, fsmonitor cookie): the folder watch would refresh again.
-          const status = await exec(...trusted(["git", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { repos: shared(REPOS)?.[on ?? ""] }), { cwd, on }).catch(() => null);
+          const status = await git(["git", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd, on });
           refused = refusal(status);
           if (status?.code === 0) for (const entry of status.stdout.split("\0").filter(Boolean).slice(0, TOTAL)) {
             const xy = entry.slice(0, 2);
