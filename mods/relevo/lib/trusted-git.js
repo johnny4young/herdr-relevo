@@ -2,29 +2,32 @@
 // in macOS's sandbox: it can start only git's own programs, write only where it is told, and reach no network.
 // A mod can't import from another mod's folder: Spaces and Files link to this file, and the installer copies it there.
 export const SANDBOX = "/usr/bin/sandbox-exec";
-// No attributes either (the empty tree's): the filters and diff drivers they name couldn't start, and a required one
-// would fail the read.
-export const NO_ATTRS = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-export const QUIET = ["--no-optional-locks", `--attr-source=${NO_ATTRS}`, "-c", "core.fsmonitor=false",
-  "-c", "diff.autoRefreshIndex=false", "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false"];
+// No attributes either: they come from the empty tree of the repository's object format. The filters and diff drivers
+// they name couldn't start, and a required one would fail the read.
+export const NO_ATTRS = { sha1: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", sha256: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321" };
+export const QUIET = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false",
+  "-c", "core.hooksPath=/dev/null", "-c", "log.showSignature=false"];
+// What sandbox() asks git itself: the folder's object format, and the config's hooks before a change.
+export const FORMAT = ["rev-parse", "--show-object-format"];
+export const HOOKS = ["config", "--name-only", "-z", "--get-regexp", "^hook\\..*\\.(command|event)$"];
+// Attributes can be turned off from git 2.40 on; an older one would read them.
+export const VERSION = `v=$(git version 2>/dev/null); set -- $v; v=\${3:-}; m=\${v%%.*}; n=\${v#*.}; n=\${n%%.*}
+[ "$m" -gt 2 ] 2>/dev/null || { [ "$m" -eq 2 ] && [ "$n" -ge 40 ]; } 2>/dev/null || { echo "Relevo needs git 2.40 or later, which can turn attributes off; this git is \${v:-missing}" >&2; exit 97; }`;
 // git's binary and its programs' folder, by the real paths the sandbox matches.
 export const FIND = `[ -x ${SANDBOX} ] || { echo "Relevo runs git only in macOS's sandbox-exec, which this machine doesn't have" >&2; exit 97; }
+${VERSION}
 e=$(git --exec-path) && cd -P "$e" && e=$PWD && cd -P ../../bin && [ -x git ] && printf '%s\\n%s\\n' "$PWD/git" "$e" && exit
 echo "Relevo could not find git's own programs to allow in its sandbox" >&2; exit 97`;
-// A script's `git` runs sandboxed. `writable` lets it change a path that isn't a link, by the real path the sandbox
-// matches, and turns off the config's hooks: one that can't start would stop the change. Its names start with _relevo_
-// so that the script's own variables stay the script's.
-export const PRELUDE = `_relevo_P=$1 _relevo_G=$2 _relevo_n=$3 _relevo_h=; shift 3
-writable() { [ -n "$_relevo_h" ] || { _relevo_h=1; for _relevo_k in $(git config --name-only --get-regexp '^hook\\..*\\.(command|event)$'); do
-  _relevo_k=\${_relevo_k#hook.}; case $_relevo_k in *"'"*) echo "Relevo can't turn off the hook $_relevo_k" >&2; exit 97;; esac
-  export GIT_CONFIG_PARAMETERS="\${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'hook.\${_relevo_k%.*}.enabled'='false'"; done; }
-  for _relevo_p; do
+// A script's \`git\` runs sandboxed, with the hooks it is given off. \`writable\` lets it change a path that isn't a link,
+// by the real path the sandbox matches. Its names start with _relevo_ so that the script's own variables stay the script's.
+export const PRELUDE = `_relevo_P=$1 _relevo_G=$2 _relevo_A=$3 _relevo_n=$5; [ -z "$4" ] || export GIT_CONFIG_PARAMETERS="\${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }$4"; shift 5
+writable() { for _relevo_p; do
   _relevo_d=$_relevo_p _relevo_b=; [ -d "$_relevo_d" ] || { _relevo_b=/\${_relevo_d##*/}; _relevo_d=\${_relevo_d%/*}; }; _relevo_o=$PWD
   case $_relevo_p in /*) [ ! -L "$_relevo_p" ] && cd -P "\${_relevo_d:-/}" 2>/dev/null && _relevo_d=$PWD && cd "$_relevo_o";; *) false;; esac &&
     case $_relevo_d$_relevo_b in *[\\"\\\\]*) false;; esac || { echo "Relevo can't let git change $_relevo_p" >&2; exit 97; }
   _relevo_P="$_relevo_P(allow file-write* (subpath \\"$_relevo_d$_relevo_b\\"))"
 done; }
-git() { ${SANDBOX} -p "$_relevo_P" "$_relevo_G" ${QUIET.join(" ")} "$@"; }
+git() { ${SANDBOX} -p "$_relevo_P" "$_relevo_G" --attr-source="$_relevo_A" ${QUIET.join(" ")} "$@"; }
 while [ "$_relevo_n" -gt 0 ]; do writable "$1"; shift; _relevo_n=$((_relevo_n - 1)); done
 `;
 
@@ -32,32 +35,61 @@ const quoted = (path) => {
   if (!/^\//.test(path) || /["\\\n]/.test(path)) throw Error(`Relevo can't give git's sandbox the path ${JSON.stringify(path)}`);
   return `"${path}"`;
 };
+// A pipe the agent put where git reads (an index, a pointer) fails the read instead of hanging it.
 const profile = ({ git, programs }) => `(version 1)(allow default)(deny network*)(deny process-exec*)`
-  + `(allow process-exec* (literal ${quoted(git)}) (subpath ${quoted(programs)}))(deny file-write*)(allow file-write* (literal "/dev/null"))`;
+  + `(allow process-exec* (literal ${quoted(git)}) (subpath ${quoted(programs)}))(deny file-read* (vnode-type FIFO))`
+  + `(deny file-write*)(allow file-write* (literal "/dev/null"))`;
 const refused = (why) => ({ code: 97, stdout: "", stderr: why });
+// Each hook the config names, off, in the form GIT_CONFIG_PARAMETERS takes.
+export const hooksOff = (out) => [...new Set(String(out ?? "").split("\0").filter(Boolean).map((k) => k.slice(5, k.lastIndexOf("."))))]
+  .map((name) => `'hook.${name.replaceAll("'", "'\\''")}.enabled'='false'`).join(" ");
 
 // `exec` as the mod has it. The result runs ["git", ...args] or ["sh", "-c", script, name, ...args] like exec, with
 // `writes` the paths git may change. Without the sandbox nothing runs: the result says why.
 export function sandbox(exec) {
-  const found = new Map();
+  const found = new Map(), formats = new Map();
   const paths = (on) => {
     const key = on ?? "";
     if (!found.has(key)) found.set(key, exec("sh", ["-c", FIND], { on }).then((r) => {
       const [git, programs] = String(r.stdout ?? "").split("\n");
-      if (r.code !== 0 || !git || !programs) throw Error(String(r.stderr ?? "").trim().split("\n").pop() || "Relevo could not find git");
+      if (r.code !== 0 || !git || !programs) return { why: String(r.stderr ?? "").trim().split("\n").pop() || "Relevo could not find git" };
       return { git, programs };
-    }).catch((e) => { found.delete(key); throw e; }));
+    }).then((p) => { if (p.why) found.delete(key); return p; }, (e) => { found.delete(key); throw e; }));
     return found.get(key);
   };
-  return async ([cmd, ...args], { writes = [], ...options } = {}) => {
-    let p, rules;
-    try { p = await paths(options.on); rules = profile(p); } catch (e) { return refused(String(e?.message ?? e)); }
+  // Asked once per folder that is a repository; a plain folder is asked again, as it may become one.
+  const formatOf = async (p, rules, options) => {
+    const key = `${options.on ?? ""}\0${options.cwd ?? ""}`;
+    if (formats.has(key)) return formats.get(key);
+    const r = await exec(SANDBOX, ["-p", rules, p.git, ...QUIET, ...FORMAT], options).catch(() => null);
+    const format = r?.code === 0 && r.stdout.trim() === "sha256" ? "sha256" : "sha1";
+    if (r?.code === 0) { if (formats.size > 1000) formats.clear(); formats.set(key, format); }
+    return format;
+  };
+  const once = async ([cmd, ...args], { writes = [], ...options }) => {
+    // A machine that can't be reached throws, as exec does; one that can't sandbox git says why.
+    const p = await paths(options.on);
+    if (p.why) return refused(p.why);
+    let rules;
+    try { rules = profile(p); } catch (e) { return refused(String(e?.message ?? e)); }
+    const on = { cwd: options.cwd, on: options.on };
+    const attrs = NO_ATTRS[await formatOf(p, rules, on)];
     const [script, rest] = cmd === "git" ? ['git "$@"', args] : [args[1], args.slice(3)];
-    const run = cmd === "git" && !writes.length ? exec(SANDBOX, ["-p", rules, p.git, ...QUIET, ...args], options)
-      : exec("sh", ["-c", PRELUDE + script, "sh", rules, p.git, String(writes.length), ...writes, ...rest], options);
-    const r = await run;
-    const said = r.code !== 0 && String(r.stderr ?? "").split("\n").find((l) => l.startsWith("sandbox-exec: "));
-    return said ? refused(`Relevo could not start git in its sandbox (${said.slice(14)})`) : r;
+    if (cmd === "git" && !writes.length) return exec(SANDBOX, ["-p", rules, p.git, `--attr-source=${attrs}`, ...QUIET, ...args], options);
+    // A hook that can't start would stop the change.
+    const hooks = writes.length || /\bwritable\b/.test(script) ? hooksOff((await exec(SANDBOX, ["-p", rules, p.git, ...QUIET, ...HOOKS], on)).stdout) : "";
+    return exec("sh", ["-c", PRELUDE + script, "sh", rules, p.git, attrs, hooks, String(writes.length), ...writes, ...rest], options);
+  };
+  return async (command, options = {}) => {
+    for (let tries = 0; ; tries++) {
+      const r = await once(command, options);
+      if (/bad --attr-source/.test(r.stderr ?? "")) formats.delete(`${options.on ?? ""}\0${options.cwd ?? ""}`);
+      const said = r.code !== 0 && String(r.stderr ?? "").split("\n").find((l) => l.startsWith("sandbox-exec: "));
+      if (!said) return r;
+      // git moved, as an upgrade does: found again once.
+      found.delete(options.on ?? "");
+      if (tries) return refused(`Relevo could not start git in its sandbox (${said.slice(14)})`);
+    }
   };
 }
 

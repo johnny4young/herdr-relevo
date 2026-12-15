@@ -6,7 +6,7 @@ import { button, checkbox, icon, tag, diffRatio, keycap, openUrl } from "./ui.js
 import { ago } from "./lib/time.js";
 import { launchInRepo } from "./accounts.js";
 import { accountFor } from "./context.js";
-import { baseBranch, checkoutOf, commonOf, inFolder, inSandbox } from "./worktrees.js";
+import { COPY_INDEX, baseBranch, checkoutOf, inFolder, inSandbox, repoOf } from "./worktrees.js";
 import { localBranch, pullRef, pullRefspec } from "./lib/prmenu.js";
 import { openWorkflow } from "./workflow-window.js";
 import { refusal } from "./lib/trusted-git.js";
@@ -36,9 +36,9 @@ const signOf = (text) => {
   for (let i = 0; i < text.length; i += 1) h = (h * 31 + text.charCodeAt(i)) | 0;
   return `${text.length}:${h}`;
 };
-// The working tree as a git tree, untracked files in and ignored ones out, built in a scratch index. cp -p keeps
-// the index's time, which git needs to notice a same-size edit made in the second the index was written.
-const SNAPSHOT = 'd=$(mktemp -d) || exit 1; i="$d/index"; cp -p "$(git rev-parse --git-path index)" "$i" 2>/dev/null || rm -f "$i"; '
+// The working tree as a git tree, untracked files in and ignored ones out, built in a copy of the index of the git
+// folder $2, adding to the objects of repository $1.
+const SNAPSHOT = `copy() { ${COPY_INDEX}; }; d=$(mktemp -d) || exit 1; i="$d/index"; copy "$2" "$i"; `
   + 'writable "$d"; [ -z "$1" ] || writable "$1/objects"; '
   + 'export GIT_INDEX_FILE="$i"; git add -A . >/dev/null 2>&1 && git write-tree; s=$?; rm -rf "$d"; exit $s';
 // Each file's content hash in one git call: from a tree or commit when given (ls-tree), else from the working
@@ -474,7 +474,8 @@ export class ReviewDiff {
 
   async snapshot() {
     if (this.pr?.ref) return (await this.inTree("git", "rev-parse", this.pr.ref)).stdout.trim();
-    const r = await this.inTree("sh", "-c", SNAPSHOT, "sh", await commonOf(this.root) ?? "");
+    const repo = await repoOf(this.root);
+    const r = await this.inTree("sh", "-c", SNAPSHOT, "sh", repo?.common ?? "", repo?.gitDir ?? "");
     return r.code === 0 ? r.stdout.trim() : "";
   }
 
@@ -486,7 +487,7 @@ export class ReviewDiff {
       return cx.notify();
     }
     // Only the repository's refs may change; without them the sandbox refuses the write.
-    const common = await commonOf(this.root), writes = common ? [`${common}/refs`, `${common}/reftable`] : [];
+    const common = (await repoOf(this.root))?.common, writes = common ? [`${common}/refs`, `${common}/reftable`] : [];
     const result = await inSandbox(["git", "-c", "core.logAllRefUpdates=false", "update-ref", seenRef(this.key), tree], { cwd: this.root, writes });
     if (result.code !== 0) { this.note = "Could not save a review checkpoint"; return cx.notify(); }
     setShared(SEEN, keepLatest(shared(SEEN), this.key, { tree, at: Math.round(Date.now() / 1000) }));

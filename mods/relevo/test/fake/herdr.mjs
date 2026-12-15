@@ -1,6 +1,6 @@
 // The app's API over state a test sets. Unknown exec calls succeed with no output.
 import { spawnSync } from "node:child_process";
-import { FIND, PRELUDE, QUIET, SANDBOX } from "../../lib/trusted-git.js";
+import { FIND, FORMAT, HOOKS, PRELUDE, QUIET, SANDBOX } from "../../lib/trusted-git.js";
 
 // This machine's git, found once: the sandbox remembers it for every test after. Without sandbox-exec (Linux, or
 // RELEVO_TEST_NO_SANDBOX) git runs unwrapped even for real-git tests, and the sandbox's own tests skip.
@@ -67,12 +67,16 @@ export const writeTextFile = async (path, body, expected) => {
 export const exec = async (cmd, args = [], options = {}) => {
   if (cmd === "sh" && args[1] === FIND) return { code: FOUND.status, stdout: FOUND.stdout, stderr: FOUND.stderr };
   const unwrap = !fake.whole || !SANDBOXED;
-  if (unwrap && cmd === SANDBOX) [cmd, ...args] = ["git", ...args.slice(3 + QUIET.length)];
+  if (unwrap && cmd === SANDBOX) {
+    [cmd, ...args] = ["git", ...args.slice(3 + (args[3]?.startsWith("--attr-source=") ? 1 : 0) + QUIET.length)];
+    // What the sandbox asks for itself: an ordinary repository with no hooks.
+    if ([FORMAT, HOOKS].some((q) => q.join(" ") === args.join(" "))) return { code: 0, stdout: "", stderr: "" };
+  }
   let body = null;
   if (unwrap && cmd === "sh" && args[1]?.startsWith(PRELUDE)) {
-    const writes = Number(args[5]);
+    const writes = Number(args[7]);
     body = args[1].slice(PRELUDE.length);
-    args = body === 'git "$@"' ? args.slice(6 + writes) : ["-c", body, "sh", ...args.slice(6 + writes)];
+    args = body === 'git "$@"' ? args.slice(8 + writes) : ["-c", body, "sh", ...args.slice(8 + writes)];
     if (body === 'git "$@"') cmd = "git";
   }
   fake.execs.push([cmd, ...args].join(" "));

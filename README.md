@@ -284,7 +284,8 @@ shows.
   off so it never holds `index.lock` while an agent commits.
 - The panels' git (Spaces, Files, Reviews, the review pane, Maintenance and Save patch) runs in macOS's `sandbox-exec`:
   it can start only git's own programs, reach no network and write only the files that action needs, so a folder an agent
-  changed can't make it run anything. Without `sandbox-exec` they show "git not run". Attributes are off in these reads, so
+  changed can't make it run anything. They need git 2.40 or later (the Command Line Tools for macOS 14 ship 2.39) and show
+  "git not run" without it or without `sandbox-exec`. Attributes are off in these reads, so
   files that Git LFS, nbstripout or another filter changes on checkout may show as modified there; accepting, pushing and
   committing still use them.
   A pull request session's worktree is checked out the same way, without filters or the config's hooks: Git LFS files

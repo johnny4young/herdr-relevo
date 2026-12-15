@@ -4,7 +4,7 @@ import * as config from "./config.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
 import { refusal } from "./lib/trusted-git.js";
 import { RECENT_AFTER, plural, sizeOf } from "./lib/trees.js";
-import { baseBranch, commonOf, deleteLocalBranch, ignoredPaths, inSandbox, isLocked, nestedRepo, removeTree, runIn, touchedAt, treeSize, treeState } from "./worktrees.js";
+import { COPY_INDEX, baseBranch, deleteLocalBranch, ignoredPaths, inSandbox, isLocked, nestedRepo, removeTree, repoOf, runIn, touchedAt, treeSize, treeState } from "./worktrees.js";
 
 export const backupsRoot = () => `${home()}/${config.BACKUPS_ROOT ?? "relevo-backups"}`;
 
@@ -36,11 +36,11 @@ const dropDir = (dir) => (dir ? exec("rm", ["-rf", "--", dir]) : null);
 
 // The tree this worktree would commit to, through a copy of its index so the real one isn't touched.
 async function workingTree(w, dir) {
-  const found = await git(w, ["rev-parse", "--absolute-git-dir"]), gitDir = line(found), common = await commonOf(w.path);
-  if (!gitDir) return { error: refusal(found) ?? "could not check its files" };
-  w = { ...w, objects: common && `${common}/objects` };
-  const index = `${dir}/index`;
-  await exec("sh", ["-c", '[ ! -e "$1" ] || cp "$1" "$2"', "sh", `${gitDir}/index`, index]);
+  const found = await git(w, ["rev-parse", "--absolute-git-dir"]);
+  if (!line(found)) return { error: refusal(found) ?? "could not check its files" };
+  const repo = await repoOf(w.path), index = `${dir}/index`;
+  w = { ...w, objects: repo && `${repo.common}/objects` };
+  await exec("sh", ["-c", COPY_INDEX, "sh", repo?.gitDir ?? "", index]);
   if ((await withIndex(w, index, ["add", "-A"])).code !== 0) return { error: "could not read its files" };
   const stage = await withIndex(w, index, ["ls-files", "--stage", "-v"]);
   const rows = stage.stdout.split("\n").filter(Boolean);
