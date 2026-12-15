@@ -29,6 +29,8 @@ test("work needs the coordinator while an attempt is out or work waits to start"
   assert.equal(needsEngine([{ state: "ready", paused: true }]), false);
   assert.equal(needsEngine([{ state: "cancelled", attempts: [{ state: "running" }] }]), false);
   assert.equal(needsEngine([{ state: "planned", messages: [{ status: "queued" }] }]), true);
+  const stopped = { state: "running", attempts: [{ state: "running", checksRun: "stopped" }] };
+  assert.deepEqual([needsEngine([{ ...stopped, paused: true }]), needsEngine([stopped])], [false, true]);
   assert.equal(needsEngine([]), false);
 });
 

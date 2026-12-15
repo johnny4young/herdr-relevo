@@ -19,10 +19,11 @@ import { proposePreference, updatePreference, deletePreference, preferencesFor, 
 import * as config from '../config.js';
 import { renderRole } from './roles.mjs';
 import { openTaskIn } from '../lib/run-folder.js';
+import { checksStopped } from '../lib/engine.js';
 import { draftBody } from '../lib/workflow-navigation.js';
 import { LEVELS, TEXT_MAX, DEFAULT_MAX_MINUTES, CONVENTIONAL, cleanReport, commitMessage, reviewStatus, feedbackOf, cleanProgress } from '../lib/run-report.js';
 import {
-  terminalStates, text, recipient, tokenHash, statusOf, holdsCheckout, agentName, slotWait, checkoutBusy, attemptDue,
+  terminalStates, text, recipient, tokenHash, statusOf, holdsCheckout, agentName, slotWait, checkoutBusy, checksMustWait, attemptDue,
   actorRoot, roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
 } from './validation.mjs';
 
@@ -471,7 +472,11 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       doc.engine.enabled = false;
       // Counted, so checks learn of a stop even when a resume has already enabled the engine again.
       doc.engine.stops = (doc.engine.stops ?? 0) + 1;
-      for (const task of doc.tasks.filter((t) => !terminalStates.has(t.state))) task.paused = true;
+      for (const task of doc.tasks.filter((t) => !terminalStates.has(t.state))) {
+        task.paused = true;
+        const attempt = task.attempts.at(-1);
+        if (attempt?.state === 'running' && attempt.checksRun) attempt.checksRun = 'stopped';
+      }
       log(doc, null, 'Coordinator stopped', 'No new dispatches. Running agents keep their sessions.', 'Human');
     });
     if (action === 'preference-propose' || action === 'preference-update' || action === 'preference-delete') return update((doc) => {
@@ -652,9 +657,12 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (action === 'cancel') {
       const active = before.attempts.at(-1);
       let interruption;
-      if (active?.delivery === 'acknowledged' && active.state === 'running') interruption = await interruptAttempt(before, active);
+      // After a Stop its agent may already work on another run: only an attempt still with its agent is interrupted.
+      const agentDone = ['stopped', 'restarted'].includes(active?.checksRun);
+      if (active?.delivery === 'acknowledged' && active.state === 'running' && !agentDone) interruption = await interruptAttempt(before, active);
       return update((doc) => { const task = taskById(doc, before.id); task.state = 'cancelled'; task.paused = true;
         const attempt = task.attempts.at(-1);
+        if (checksStopped(task)) { attempt.state = 'abandoned'; attempt.endedAt ??= new Date(clock()).toISOString(); }
         // A cancelled task is no longer collected, so its attempt's window ends here rather than at a later reconcile.
         if (attempt?.state === 'running') { attempt.delivery = 'uncertain'; attempt.endedAt ??= new Date(clock()).toISOString(); }
         task.error = interruption?.code ? 'Task cancelled, but interrupt was not confirmed. Inspect the agent session.' : attempt?.state === 'running' ? 'Inspect and reconcile the stopped attempt to release its checkout.' : null;
@@ -684,6 +692,12 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (!['start', 'resume'].includes(action)) throw Error('Unknown workflow action');
       if (task.planId && (doc.plans ?? []).some((plan) => plan.id === task.planId && plan.state === 'planned')) throw Error('Start this work through Start plan');
       if (terminalStates.has(task.state)) throw Error('Create a new task after acceptance or cancellation');
+      // Its report is in and its agent done: only the checks are left, whatever the attempt's delivery or state said before.
+      if (checksStopped(task)) {
+        task.paused = false; task.error = null; task.state = 'running'; delete task.stoppedBy; delete task.stoppedWhy; doc.engine.enabled = true;
+        log(doc, task, 'Task resumed', 'Its stopped checks start again', 'Human');
+        return;
+      }
       if (task.attempts.at(-1)?.delivery === 'uncertain') throw Error('Delivery is uncertain. Inspect the agent and reconcile this attempt before resuming.');
       if (task.state === 'blocked' && task.attempts.at(-1)?.state === 'running') throw Error('This attempt may still be running. Await its report or cancel and inspect the session.');
       task.paused = false; task.error = null; delete task.stoppedBy; delete task.stoppedWhy; doc.engine.enabled = true;
@@ -834,6 +848,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       t.state = 'needs_review'; t.nextRole = 'reviewer';
       log(doc, t, 'Checks observed', pending.checks.length ? `${pending.checks.filter((check) => check.code === 0).length} of ${pending.checks.length} checks passed` : 'No checks configured');
     });
+    // Only another tick sends it to its reviewer, and no event may come to cause one.
+    wake();
   }
   // Another reviewer of the same pull request ran the tests in its own worktree: this one reads their results.
   async function borrowChecks(task) {
@@ -846,6 +862,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       t.checksResult = from?.checksResult ?? []; t.revision = revision; t.state = 'needs_review'; t.nextRole = 'reviewer';
       log(doc, t, 'Checks observed', `From ${from?.reviewer?.label ?? 'the other review'}: ${t.checksResult.filter((c) => c.code === 0).length} of ${t.checksResult.length} passed`);
     });
+    wake();
   }
   async function dispatch(taskId) {
     const doc = readState(home), task = taskById(doc, taskId), role = task.nextRole || (task.state === 'needs_review' ? 'reviewer' : 'executor'), actor = task[role];
@@ -967,6 +984,9 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   async function collect(task) {
     const attempt = task.attempts.at(-1);
     if (!attempt || attempt.state !== 'running' || !['running', 'blocked'].includes(task.state)) return;
+    // A Stop ended its checks: they wait for a resume, and then for any run that took the checkout meanwhile.
+    if (checksStopped(task) && (task.paused || checksMustWait(readState(home), task))) return;
+    const agentDone = ['stopped', 'restarted'].includes(attempt.checksRun);
     const file = path.join(dir, 'reports', `${attempt.id}.json`);
     noteProgress(task, attempt);
     // A half-written report or an agent still working falls through to the deadline check.
@@ -983,7 +1003,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         && (task.reviewSource ? await sourceFp(task.reviewSource) : await fp(task)) !== attempt.revision;
       // A reviewer's own findings decide between changes and completion; only an implementer's status is taken as said.
       const status = attempt.role === 'reviewer' ? reviewStatus(report.status, extra.findings, MUST_FIX) : unverified ? 'completed' : report.status;
-      const actor = await hc(['get', '--json', attempt.address]);
+      // Seen idle before its checks first started: since a Stop, its terminal may have closed or gone on to other work.
+      const actor = agentDone ? { code: 0, stdout: '{"status":"done"}' } : await hc(['get', '--json', attempt.address]);
       if (actor.code !== 0) {
         block(task.id, 'Agent disconnected before its report could be verified', { stoppedBy: 'error', stoppedWhy: 'Agent disconnected' });
         return;
@@ -1000,9 +1021,14 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       }
       let revision, checks = task.checksResult, refreshedBase = null;
       if (attempt.role === 'executor' && status === 'completed') {
-        // A stop pauses every task: starting another one must not bring this one's checks back.
         let pending = liveChecks(attempt.id);
-        if (!pending && task.paused) return;
+        // Written before they start, so a Stop knows which attempts had checks to end.
+        if (!pending && !update((doc) => {
+          const a = taskById(doc, task.id).attempts.at(-1);
+          if (!doc.engine.enabled || a?.id !== attempt.id) return false;
+          a.checksRun = agentDone ? 'restarted' : 'running';
+          return true;
+        }).result) return;
         pending ??= startChecks(task, attempt.id, task.reviewSource ? null : await fp(task), { refresh: Boolean(task.reviewSource) });
         if (!pending.done) await Promise.race([pending.promise, new Promise((resolve) => globalThis.setTimeout(resolve, CHECK_GRACE_MS).unref?.())]);
         // Stop/cancel is not a failed check. Keep the report available so an
@@ -1025,7 +1051,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const saved = update((doc) => {
         const t = taskById(doc, task.id), a = t.attempts.at(-1);
         if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
-        a.state = 'reported'; a.report = { status, summary: report.summary, ...extra }; a.summary = report.summary; delete a.progress;
+        a.state = 'reported'; a.report = { status, summary: report.summary, ...extra }; a.summary = report.summary; delete a.progress; delete a.checksRun;
         a.endedAt = new Date(clock()).toISOString(); Object.assign(a, kept, implemented && tree ? { tree } : null);
         // Each attempt keeps its own test count; the task only holds the latest results.
         if (attempt.role === 'executor' && status === 'completed' && checks.length) a.tests = { passed: checks.filter((check) => check.code === 0).length, total: checks.length };

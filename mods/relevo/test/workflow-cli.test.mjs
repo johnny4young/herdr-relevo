@@ -196,6 +196,14 @@ test('pausing ends when the lock goes even if its file event is lost', { timeout
   await waiting;
 }));
 
+test('a stop ends when a resume has already given the lock to another coordinator', { timeout: 10_000 }, async () => fixture(async (home) => {
+  const lock = join(home, 'relevo-workflow', 'engine.lock'), owner = join(lock, 'owner.json'); await mkdir(lock, { recursive: true });
+  await writeFile(owner, JSON.stringify({ pid: process.pid, token: 'old' }));
+  const waiting = waitForStop(home, { timeoutMs: 4000, check: () => true });
+  await writeFile(owner, JSON.stringify({ pid: process.pid, token: 'new' }));
+  await waiting;
+}));
+
 test('a hang-up stops the coordinator and releases its lock', async () => fixture(async (home) => {
   await mkdir(join(home, 'relevo-workflow', 'reports'), { recursive: true });
   const processRef = new EventEmitter();

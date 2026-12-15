@@ -5,6 +5,7 @@ import { taskById, uid } from './store.mjs';
 import { isRunBranch, BASE_BRANCH } from './worktree.mjs';
 import { MAX_TASKS } from './archive.mjs';
 import { TEXT_MAX, DEFAULT_MAX_MINUTES } from '../lib/run-report.js';
+import { checksStopped } from '../lib/engine.js';
 
 export const terminalStates = new Set(['accepted', 'cancelled']);
 export const text = (value, max = 4000) => typeof value === 'string' && value.trim() && value.length <= max;
@@ -13,8 +14,9 @@ export const recipient = (actor) => actor && /^[a-zA-Z0-9][-a-zA-Z0-9_/]*$/.test
 // Reports prove their attempt with a token only the prompt carries; state keeps its hash.
 export const tokenHash = (token) => createHash('sha256').update(String(token)).digest('hex');
 export const statusOf = (actor) => typeof actor.status === 'string' ? actor.status : actor.status?.state;
-// An unreported attempt keeps its checkout and agents until it reports or a human reconciles it.
-export const holdsCheckout = (task) => task.attempts.at(-1)?.state === 'running';
+// An unreported attempt keeps its checkout and agents until it reports or a human reconciles it. One whose checks a
+// Stop ended keeps neither: its agent is done.
+export const holdsCheckout = (task) => task.attempts.at(-1)?.state === 'running' && !checksStopped(task);
 export const agentName = (actor) => actor.label || actor.address;
 
 // A second opinion's writer works in its own checkout; its reviewer and checks, in the snapshot.
@@ -34,6 +36,9 @@ export function slotWait(doc, task, actor) {
   return `Waits for a free slot: ${max} ${max === 1 ? 'task runs' : 'tasks run'} at once.`;
 }
 
+// Whether another attempt works in a folder this task's checks read.
+export const checksMustWait = (doc, task) => doc.tasks.some((other) => other.id !== task.id && holdsCheckout(other) &&
+  [task.root, task.reviewSource].includes(actorRoot(other, other.attempts.at(-1).role)));
 export const checkoutBusy = (doc, task, actor) => Boolean(slotWait(doc, task, actor));
 // When an attempt's limit falls: its start plus the time the machine slept (`pausedMs`), which no agent works through.
 export const attemptDue = (attempt, maxMinutes) => Date.parse(attempt.at) + (attempt.pausedMs ?? 0) + maxMinutes * 60000;
