@@ -5,6 +5,8 @@ import { shellArgv } from '../lib/session-env.js';
 export function run(argv, { cwd, timeout = 60000, limit = 65536, env } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(argv[0], argv.slice(1), { cwd, env: env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    // A character split between two chunks stays whole.
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     let stdout = '', stderr = '', stopped = false;
     const timer = setTimeout(() => { stopped = true; child.kill('SIGTERM'); }, timeout);
     const kill = setTimeout(() => { if (stopped) child.kill('SIGKILL'); }, timeout + 1000);

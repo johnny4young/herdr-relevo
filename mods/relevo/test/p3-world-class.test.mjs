@@ -301,6 +301,11 @@ test("Runs Archive parses, filters, and renders searchable archived tasks on dem
   inbox.archiveRuns([{ id: "g1", title: "Done" }], cx);
   await flush();
   assert.equal(reads, 1, "archiving a run reloads an archive that was already read");
+  inbox.workflowTasks = [{ id: "t", goalId: "g1", state: "accepted", root: "/wt", worktree: { path: "/wt", branch: "run/a" } }];
+  fake.exec = (cmd, args) => (/"worktree-remove"/.test(args.at(-1)) ? { code: 1, stdout: '{"error":"“Second” is open in this worktree; finish it first"}' } : archiveExec(cmd, args));
+  inbox.archiveRuns([{ id: "g1", title: "Done" }], cx, { remove: true });
+  await flush();
+  assert.equal(inbox.runNotice, "Deleted “Done”; kept run/a (“Second” is open in this worktree; finish it first).");
   inbox.close();
 });
 

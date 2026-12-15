@@ -6,8 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createRuntime } from '../runtime/coordinator.mjs';
+import { changeOf, createRuntime } from '../runtime/coordinator.mjs';
 import { main } from '../runtime/cli.mjs';
+import { run as runProcess } from '../runtime/process.mjs';
 import { transaction } from '../runtime/store.mjs';
 import { attemptDiff, diffCounts, diffStat, dropAttemptRefs, prepareWorktree, snapshotAttempt, snapshotTree, trustedEnv } from '../runtime/worktree.mjs';
 
@@ -109,7 +110,7 @@ async function run(t, { snapshotImpl } = {}) {
     for (let i = 0; i < 5 && task(id).attempts.find((a) => a.id === attempt.id).state === 'running'; i++) await runtime.tick();
     return task(id).attempts.find((a) => a.id === attempt.id);
   };
-  return { ...f, runtime, create, task, report, cwds, setNow(value) { now = value; } };
+  return { ...f, runtime, create, task, report, cwds, sends, setNow(value) { now = value; } };
 }
 
 test('each implementer report keeps a snapshot and the size of its change; the diff command reads them as JSON', async (t) => {
@@ -157,6 +158,322 @@ test('a cancelled attempt ends when it is cancelled, not when it is reconciled l
   f.setNow(Date.parse('2026-01-05T00:00:00Z'));
   await f.runtime.command({ action: 'reconcile', taskId: id, attemptId: running.id, confirmStopped: true });
   assert.equal(f.task(id).attempts.at(-1).endedAt, cancelled);
+});
+
+// A reviewed run; `work` is what its writer does before it reports.
+async function reviewed(f, work) {
+  const id = await f.create();
+  await f.runtime.tick(); work();
+  await f.report(id, 'executor', 'completed'); await f.report(id, 'reviewer', 'completed');
+  return id;
+}
+// What an interrupted acceptance leaves: accepted and decided, with no commit recorded.
+const interrupted = (f, id) => transaction(f.home, (doc) => { const task = doc.tasks.find((item) => item.id === id); task.state = 'accepted';
+  task.decisions.push({ id: 'd1', outcome: 'accept', text: '', revision: task.revision, at: '2026-01-02T03:04:05Z' }); });
+const commitIn = (f, name) => { fs.writeFileSync(path.join(f.wt.path, name), name); out(f.wt.path, 'add', '.'); out(f.wt.path, 'commit', '-qm', name); };
+
+test('an accepted run with nothing to commit is done, and never undoes the commits that come later', async (t) => {
+  const f = await run(t), id = await reviewed(f, () => commitIn(f, 'a.txt'));
+  await f.runtime.command({ action: 'decide', taskId: id, outcome: 'accept', revision: f.task(id).revision });
+  commitIn(f, 'later.txt'); fs.writeFileSync(path.join(f.wt.path, 'wip.txt'), 'wip');
+  const tip = out(f.wt.path, 'rev-parse', 'HEAD');
+  await assert.rejects(f.runtime.command({ action: 'worktree-commit', taskId: id }), /nothing left to commit/);
+  assert.deepEqual([out(f.wt.path, 'rev-parse', 'HEAD'), f.task(id).worktree.settled, f.task(id).worktree.commit], [tip, true, undefined]);
+});
+
+test('a commit that did not land is refused over later commits, and while another run is open in the worktree', async (t) => {
+  const f = await run(t), id = await reviewed(f, () => fs.writeFileSync(path.join(f.wt.path, 'a.txt'), 'a'));
+  interrupted(f, id);
+  const second = await f.create({ title: 'Second' }), start = out(f.wt.path, 'rev-parse', 'HEAD');
+  await assert.rejects(f.runtime.command({ action: 'worktree-commit', taskId: id }), /“Second” is open in this worktree/);
+  assert.equal(out(f.wt.path, 'rev-parse', 'HEAD'), start);
+  await f.runtime.command({ action: 'cancel', taskId: second });
+  commitIn(f, 'later.txt');
+  const tip = out(f.wt.path, 'rev-parse', 'HEAD');
+  fs.writeFileSync(path.join(f.wt.path, 'wip.txt'), 'wip');
+  await assert.rejects(f.runtime.command({ action: 'worktree-commit', taskId: id }), /commits made after the review/);
+  assert.equal(out(f.wt.path, 'rev-parse', 'HEAD'), tip);
+  assert.equal(f.task(id).worktree.settled, undefined, 'what was accepted is still not on the branch');
+});
+
+test('an older run with no reviewed commit recorded commits only an unchanged checkout', async (t) => {
+  const f = await run(t), id = await reviewed(f, () => fs.writeFileSync(path.join(f.wt.path, 'a.txt'), 'a'));
+  interrupted(f, id);
+  transaction(f.home, (doc) => { delete doc.tasks.find((item) => item.id === id).worktree.reviewedHead; });
+  fs.writeFileSync(path.join(f.wt.path, 'wip.txt'), 'wip');
+  await assert.rejects(f.runtime.command({ action: 'worktree-commit', taskId: id }), /changed after review/);
+  fs.rmSync(path.join(f.wt.path, 'wip.txt'));
+  await f.runtime.command({ action: 'worktree-commit', taskId: id });
+  assert.equal(out(f.wt.path, 'show', '--name-only', '--format=', 'HEAD'), 'a.txt');
+});
+
+const accept = (f, id, extra = {}) => f.runtime.command({ action: 'decide', taskId: id, outcome: 'accept', revision: f.task(id).revision, ...extra });
+const merging = (f, ...how) => { out(f.root, 'commit', '-q', '--allow-empty', '-m', 'theirs'); out(f.wt.path, 'merge', '-q', '--no-ff', '--no-commit', ...how, out(f.root, 'rev-parse', 'HEAD')); };
+
+test('accepting during a merge keeps the merge; aborting it lets the same acceptance commit', async (t) => {
+  const f = await run(t), id = await reviewed(f, () => fs.writeFileSync(path.join(f.wt.path, 'a.txt'), 'a')), tip = out(f.wt.path, 'rev-parse', 'HEAD');
+  merging(f);
+  const { result } = await accept(f, id);
+  assert.match(result?.commitError ?? '', /A merge is in progress.*Abort it \(git merge --abort\).*finish it and the result needs a new review/);
+  assert.deepEqual([out(f.wt.path, 'rev-parse', 'HEAD'), out(f.wt.path, 'rev-parse', 'MERGE_HEAD')], [tip, out(f.root, 'rev-parse', 'HEAD')]);
+  out(f.wt.path, 'merge', '--abort');
+  await f.runtime.command({ action: 'worktree-commit', taskId: id });
+  assert.deepEqual([out(f.wt.path, 'rev-parse', 'HEAD'), out(f.wt.path, 'rev-parse', 'HEAD^')], [f.task(id).worktree.commit, tip]);
+});
+
+test('finishing the merge refuses the acceptance, each time with the reason', async (t) => {
+  const f = await run(t), id = await reviewed(f, () => fs.writeFileSync(path.join(f.wt.path, 'a.txt'), 'a'));
+  merging(f); await accept(f, id); out(f.wt.path, 'commit', '-qm', 'merged');
+  const tip = out(f.wt.path, 'rev-parse', 'HEAD');
+  for (let i = 0; i < 2; i++) await assert.rejects(f.runtime.command({ action: 'worktree-commit', taskId: id }), /has commits made after the review, so what you accepted was not committed/);
+  assert.deepEqual([out(f.wt.path, 'rev-parse', 'HEAD'), f.task(id).worktree.settled], [tip, undefined]);
+});
+
+test('a merge that changes no file is still in progress, not a run with nothing to commit', async (t) => {
+  const f = await run(t), id = await reviewed(f, () => merging(f, '-s', 'ours'));
+  assert.match((await accept(f, id)).result?.commitError ?? '', /A merge is in progress/);
+  assert.equal(f.task(id).worktree.settled, undefined);
+});
+
+test('a commit that landed with the index locked is recorded, and only the index is retried', async (t) => {
+  const f = await run(t), id = await reviewed(f, () => fs.writeFileSync(path.join(f.wt.path, 'README.md'), 'changed\n'));
+  const lock = path.join(out(f.wt.path, 'rev-parse', '--absolute-git-dir'), 'index.lock'), retry = () => f.runtime.command({ action: 'worktree-commit', taskId: id });
+  fs.writeFileSync(lock, '');
+  const { result } = await accept(f, id, { openPR: true }), tip = out(f.wt.path, 'rev-parse', 'HEAD');
+  assert.equal(f.task(id).worktree.commit, tip); assert.equal(out(f.root, 'show', `${tip}:README.md`), 'changed');
+  assert.deepEqual(Object.keys(result), ['commitWarning']); assert.match(result.commitWarning, /committing from it would undo the work.*index\.lock/s);
+  await assert.rejects(retry(), /^Error: fatal: Unable to create .*index\.lock.*$/);
+  assert.equal(f.task(id).worktree.indexStale, true);
+  fs.rmSync(lock); await retry();
+  assert.deepEqual([out(f.wt.path, 'status', '--porcelain'), out(f.wt.path, 'rev-parse', 'HEAD'), f.task(id).worktree.settled], ['', tip, undefined]);
+  await assert.rejects(retry(), /already committed/);
+});
+
+test('an index left behind is not reset over work that came after the commit', async (t) => {
+  const f = await run(t), id = await reviewed(f, () => fs.writeFileSync(path.join(f.wt.path, 'README.md'), 'changed\n'));
+  const lock = path.join(out(f.wt.path, 'rev-parse', '--absolute-git-dir'), 'index.lock');
+  fs.writeFileSync(lock, ''); await accept(f, id); fs.rmSync(lock);
+  out(f.wt.path, 'add', '-A'); commitIn(f, 'later.txt'); fs.writeFileSync(path.join(f.wt.path, 'staged.txt'), 's'); out(f.wt.path, 'add', 'staged.txt');
+  await assert.rejects(f.runtime.command({ action: 'worktree-commit', taskId: id }), /has moved since/);
+  assert.equal(out(f.wt.path, 'diff', '--cached', '--name-only'), 'staged.txt');
+});
+
+for (const [state, outcome] of [['accepted', 'accept'], ['cancelled', null]]) {
+  test(`removing the worktree of a run that is ${state} is refused while another run works there`, async (t) => {
+    const f = await run(t), id = await reviewed(f, () => commitIn(f, 'a.txt'));
+    await (outcome ? accept(f, id) : f.runtime.command({ action: 'cancel', taskId: id }));
+    const second = await f.create({ title: 'Second' }), unsaved = path.join(f.wt.path, 'unsaved.txt');
+    if (!outcome) fs.writeFileSync(unsaved, 'mine');
+    await assert.rejects(f.runtime.command({ action: 'worktree-remove', taskId: id }), /“Second” is open in this worktree/);
+    assert.equal(fs.existsSync(outcome ? f.wt.path : unsaved), true);
+    await f.runtime.command({ action: 'cancel', taskId: second });
+    await f.runtime.command({ action: 'worktree-remove', taskId: id });
+    assert.equal(fs.existsSync(f.wt.path), false);
+  });
+}
+
+// What the reviewer was sent of the change, and what the branch got: the same text of the same diff.
+const sameChange = (f, id) => {
+  const prompt = f.sends.find((args) => args.at(-1).includes(f.task(id).attempts.findLast((a) => a.role === 'reviewer').id)).at(-1);
+  const committed = out(f.root, 'diff', '--no-ext-diff', f.wt.baseCommit, `refs/heads/${f.wt.branch}`);
+  assert.ok(prompt.includes(committed || 'No changes.'), `the reviewer saw:\n${prompt.slice(prompt.indexOf('diff --git'))}\nand the branch got:\n${committed}`);
+  return committed;
+};
+
+for (const flag of ['skip-worktree', 'assume-unchanged']) {
+  test(`an edit the writer hides with ${flag} reaches the reviewer's diff, and is what gets committed`, async (t) => {
+    const f = await run(t), id = await reviewed(f, () => { out(f.wt.path, 'update-index', `--${flag}`, 'README.md'); fs.writeFileSync(path.join(f.wt.path, 'README.md'), 'hidden\n'); });
+    assert.equal(f.task(id).state, 'needs_you', f.task(id).error); await accept(f, id);
+    assert.match(sameChange(f, id), /\+hidden/);
+  });
+}
+
+test('a hidden edit made after the checks, or while the reviewer reads, needs a new round', async (t) => {
+  const hide = (f) => fs.writeFileSync(path.join(f.wt.path, 'README.md'), 'hidden\n');
+  const start = async (extra) => { const f = await run(t), id = await f.create(extra); await f.runtime.tick(); out(f.wt.path, 'update-index', '--skip-worktree', 'README.md'); await f.report(id, 'executor', 'completed'); return { f, id }; };
+  const late = await start({ reviewer: undefined, reviewLater: { account: 'a' } });
+  hide(late.f);
+  await late.f.runtime.command({ action: 'assign-reviewer', taskId: late.id, reviewer: { address: 'review-1' } }); await late.f.runtime.tick();
+  assert.match(late.f.task(late.id).error ?? '', /Checkout changed after checks/);
+  const reading = await start();
+  await reading.f.runtime.tick(); hide(reading.f); await reading.f.report(reading.id, 'reviewer', 'completed');
+  assert.match(reading.f.task(reading.id).error ?? '', /checkout changed during review/);
+});
+
+const base = (f, name, text) => { fs.writeFileSync(path.join(f.root, name), text); out(f.root, 'add', '-f', name); out(f.root, '-c', 'core.autocrlf=false', 'commit', '-qm', name); out(f.wt.path, 'reset', '-q', '--hard', out(f.root, 'rev-parse', 'HEAD')); };
+for (const [what, before, work, expected] of [
+  ['a CRLF file committed before .gitattributes said text', (f) => base(f, 'dos.txt', 'a\r\nb\r\n'), (f) => fs.writeFileSync(path.join(f.wt.path, '.gitattributes'), '*.txt text\n'), /dos\.txt/],
+  ['a file untracked and ignored, but still there', (f) => base(f, 'local.cfg', 'x\n'), (f) => { out(f.wt.path, 'rm', '-q', '--cached', 'local.cfg'); fs.writeFileSync(path.join(f.wt.path, '.gitignore'), '.env\nlocal.cfg\n'); }, /\+local\.cfg/],
+  ['a rename that only changes case', () => {}, (f) => { out(f.wt.path, 'mv', 'README.md', 'readme.md'); fs.writeFileSync(path.join(f.wt.path, 'a.txt'), 'a\n'); }, /a\.txt/],
+  ['an ignored file added by force', () => {}, (f) => { fs.writeFileSync(path.join(f.wt.path, '.env'), 'TOKEN=x\n'); out(f.wt.path, 'add', '-f', '.env'); fs.writeFileSync(path.join(f.wt.path, 'a.txt'), 'a\n'); }, /^(?![\s\S]*TOKEN)[\s\S]*a\.txt/],
+  ['a sparse checkout', () => {}, (f) => { out(f.wt.path, 'sparse-checkout', 'set', '--no-cone', '/README.md'); fs.writeFileSync(path.join(f.wt.path, 'README.md'), 'sparse\n'); }, /^(?![\s\S]*deleted file)[\s\S]*\+sparse/],
+  ['a merge whose other side tracks an ignored file', () => {}, (f) => { fs.writeFileSync(path.join(f.root, '.env'), 'theirs\n'); out(f.root, 'add', '-f', '.env'); merging(f); fs.writeFileSync(path.join(f.wt.path, 'a.txt'), 'a\n'); }, /a\.txt/],
+]) {
+  test(`${what} goes through, and the branch gets what the reviewer saw`, async (t) => {
+    const f = await run(t); before(f);
+    f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+    const id = await reviewed(f, () => work(f));
+    assert.equal(f.task(id).state, 'needs_you', f.task(id).error);
+    let { result } = await accept(f, id);
+    if (result?.commitError && out(f.wt.path, 'status').includes('merg')) { out(f.wt.path, 'merge', '--abort'); ({ result } = await f.runtime.command({ action: 'worktree-commit', taskId: id })); }
+    assert.equal(result?.commitError, undefined);
+    assert.match(sameChange(f, id), expected);
+  });
+}
+
+test('a repository the writer makes inside the worktree and stages never runs its own config, and stays out', async (t) => {
+  const f = await run(t), ran = path.join(f.base, 'ran'), sub = path.join(f.wt.path, 'sub');
+  const id = await reviewed(f, () => {
+    fs.mkdirSync(sub); out(sub, 'init', '-q'); fs.writeFileSync(path.join(sub, '.gitattributes'), '*.txt filter=evil\n'); fs.writeFileSync(path.join(sub, 'x.txt'), 'x\n');
+    out(sub, 'add', '.'); out(sub, '-c', 'user.name=T', '-c', 'user.email=t@e.invalid', 'commit', '-qm', 'one'); out(f.wt.path, '-c', 'advice.addEmbeddedRepo=false', 'add', 'sub');
+    out(sub, 'config', 'core.fsmonitor', `touch ${ran}; false`); out(sub, 'config', 'filter.evil.clean', `touch ${ran}; cat`);
+    fs.writeFileSync(path.join(sub, 'x.txt'), 'y\n'); fs.writeFileSync(path.join(f.wt.path, 'a.txt'), 'a\n');
+  });
+  assert.equal(f.task(id).state, 'needs_you', f.task(id).error);
+  await accept(f, id);
+  assert.equal(fs.existsSync(ran), false, 'nothing of the nested repository ran');
+  assert.equal(out(f.root, 'diff', '--name-only', f.wt.baseCommit, `refs/heads/${f.wt.branch}`), 'a.txt'); sameChange(f, id);
+});
+
+test('with no snapshot the review says where its diff came from, and accepting commits nothing', async (t) => {
+  const f = await run(t), objects = path.join(f.root, '.git', 'objects'), mode = (m) => execFileSync('chmod', ['-R', m, objects]);
+  const id = await f.create(); await f.runtime.tick();
+  fs.writeFileSync(path.join(f.wt.path, 'README.md'), 'changed\n'); mode('a-w');
+  try { await f.report(id, 'executor', 'completed'); await f.runtime.tick(); } finally { mode('u+w'); }
+  // The snapshot works again by the time the reviewer reports, but it is not what the reviewer was shown.
+  await f.report(id, 'reviewer', 'completed');
+  assert.equal(f.task(id).state, 'needs_you', f.task(id).error);
+  assert.match(f.sends.at(-1).at(-1), /This diff was read from the working tree, because no snapshot of it could be made: .*permission.* Accepting will not commit it\.[\s\S]*\+changed/);
+  assert.ok(f.runtime.read().events.some((e) => e.taskId === id && e.type === 'Reviewed from the working tree'));
+  const tip = out(f.wt.path, 'rev-parse', 'HEAD');
+  assert.match((await accept(f, id)).result.commitError, /No snapshot of the reviewed work/);
+  assert.equal(out(f.wt.path, 'rev-parse', 'HEAD'), tip);
+});
+
+// Every snapshot fails while something else sits where its temporary index goes.
+const breakSnapshots = (f) => { const tmp = path.join(f.home, 'relevo-workflow', 'tmp'); fs.rmSync(tmp, { recursive: true, force: true }); fs.writeFileSync(tmp, ''); return () => fs.rmSync(tmp); };
+const inState = (f, id, change) => transaction(f.home, (doc) => change(doc.tasks.find((item) => item.id === id)));
+
+for (const when of ['the reviewer starts', 'the reviewer reports']) {
+  test(`a snapshot that fails as ${when} is noted, and what the reviewer saw is still committed`, async (t) => {
+    const f = await run(t), late = when === 'the reviewer starts', id = await f.create(late ? { reviewer: undefined, reviewLater: { account: 'a' } } : {});
+    await f.runtime.tick(); fs.writeFileSync(path.join(f.wt.path, 'a.txt'), 'a\n');
+    await f.report(id, 'executor', 'completed');
+    if (late) { const mend = breakSnapshots(f); await f.runtime.command({ action: 'assign-reviewer', taskId: id, reviewer: { address: 'review-1' } }); await f.runtime.tick(); mend(); }
+    else await f.runtime.tick();
+    const mend = late ? () => {} : breakSnapshots(f);
+    await f.report(id, 'reviewer', 'completed'); mend();
+    assert.equal(f.task(id).state, 'needs_you', f.task(id).error);
+    assert.ok(f.runtime.read().events.some((e) => e.taskId === id && e.type === 'Snapshot not made'));
+    assert.deepEqual((await accept(f, id)).result, {});
+    assert.match(sameChange(f, id), /a\.txt/);
+  });
+}
+
+test('a run saved by the version before commits its unchanged checkout, as it did', async (t) => {
+  const old = (task) => { for (const attempt of task.attempts) delete attempt.tree; };
+  const saved = await run(t), first = await reviewed(saved, () => fs.writeFileSync(path.join(saved.wt.path, 'a.txt'), 'a'));
+  inState(saved, first, (task) => { old(task); task.worktree.reviewedTree = null; delete task.worktree.reviewedHead; });
+  assert.equal((await accept(saved, first)).result?.commitError, undefined);
+  // The same when the update comes during the review and the snapshot fails.
+  const during = await run(t), second = await during.create();
+  await during.runtime.tick(); fs.writeFileSync(path.join(during.wt.path, 'a.txt'), 'a'); await during.report(second, 'executor', 'completed'); await during.runtime.tick();
+  inState(during, second, old);
+  const mend = breakSnapshots(during); await during.report(second, 'reviewer', 'completed'); mend();
+  assert.deepEqual([during.task(second).state, during.task(second).worktree.reviewedTree, (await accept(during, second)).result?.commitError], ['needs_you', null, undefined]);
+  for (const f of [saved, during]) assert.equal(out(f.root, 'diff', '--name-only', f.wt.baseCommit, `refs/heads/${f.wt.branch}`), 'a.txt');
+});
+
+test('a submodule pointer the writer commits, moved or new, is in the reviewer\'s diff', async (t) => {
+  const f = await run(t), point = (dir, name, sha) => { out(dir, 'update-index', '--add', '--cacheinfo', `160000,${sha},${name}`); out(dir, 'commit', '-qm', `${name} at ${sha.slice(0, 7)}`); };
+  point(f.root, 'lib', '1'.repeat(40)); out(f.wt.path, 'reset', '-q', '--hard', out(f.root, 'rev-parse', 'HEAD')); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  const id = await reviewed(f, () => { point(f.wt.path, 'lib', '2'.repeat(40)); point(f.wt.path, 'more', '3'.repeat(40)); });
+  assert.equal(f.task(id).state, 'needs_you', f.task(id).error); await accept(f, id);
+  assert.match(sameChange(f, id), /-Subproject commit 1{40}\n\+Subproject commit 2{40}[\s\S]*\+Subproject commit 3{40}/);
+});
+
+test('a long diff shows edits to existing files first, cuts a big new one, and says what was left out', async (t) => {
+  const f = await run(t), write = (name, text) => fs.writeFileSync(path.join(f.wt.path, name), text), big = (word) => Array.from({ length: 4000 }, (_, i) => `${word} ${i}`).join('\n');
+  base(f, 'old.txt', 'old\n'); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  write('aaa.json', big('fixture')); write('README.md', 'edited\n'); write('small.txt', 'small\n'); fs.rmSync(path.join(f.wt.path, 'old.txt'));
+  const seen = async () => { const env = await trustedEnv(f.wt); return changeOf(f.wt.path, f.wt.baseCommit, env, await snapshotTree(f.wt.path, env, f.indexDir)); };
+  const text = await seen();
+  for (const line of ['+edited', '-old', '+small', '… aaa.json is cut here']) assert.ok(text.includes(`\n${line}\n`), line);
+  assert.ok(text.indexOf('+edited') < text.indexOf('+fixture 0'));
+  assert.match(text, /\nM README\.md\nD old\.txt\nA \(cut\) aaa\.json\nA small\.txt$/); assert.ok(text.length < 10000);
+  write('README.md', big('edit'));
+  assert.match(await seen(), /… README\.md is cut here[\s\S]*\nM \(cut\) README\.md\nD \(not shown\) old\.txt\nA \(not shown\) aaa\.json/);
+});
+
+test('a change with very many files lists every edit before the new files, and says when something is missing', async (t) => {
+  const f = await run(t), write = (name, text) => fs.writeFileSync(path.join(f.wt.path, name), text), edits = Array.from({ length: 260 }, (_, i) => `z${i}.txt`);
+  for (const name of edits) fs.writeFileSync(path.join(f.root, name), 'old\n');
+  out(f.root, 'add', '.'); out(f.root, 'commit', '-qm', 'base'); out(f.wt.path, 'reset', '-q', '--hard', out(f.root, 'rev-parse', 'HEAD')); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  for (const name of edits) write(name, `${name} edited\n`);
+  for (let i = 0; i < 500; i++) write(`a${i}-${'n'.repeat(120)}`, 'new\n');
+  const env = await trustedEnv(f.wt), tree = await snapshotTree(f.wt.path, env, f.indexDir);
+  const seen = (broken = () => null) => changeOf(f.wt.path, f.wt.baseCommit, env, tree, async (argv, options) => broken(argv) ?? runProcess(argv, options));
+  const text = await seen(), list = text.slice(text.indexOf('(A added')).split('\n').slice(1);
+  assert.deepEqual(list.slice(0, 260).map((line) => line.split(' ').at(-1)).sort(), [...edits].sort());
+  assert.ok(list.slice(260).every((line) => line.startsWith('A ')));
+  assert.match(text, /^INCOMPLETE: [^\n]* 300 more new files are not listed\./); assert.doesNotMatch(text, /All changed files/);
+
+  const names = (argv) => argv.includes('--name-status');
+  assert.match(await seen((argv) => names(argv) ? { code: 128, stdout: '', stderr: 'fatal: broken' } : null), /^INCOMPLETE: [^\n]*could not be read \(fatal: broken\)[\s\S]*\+new/);
+  assert.match(await seen((argv) => names(argv) ? { code: 124, stdout: 'M\0z1.txt\0R100\0z2.txt\0z', stderr: '', truncated: true } : null), /^INCOMPLETE: [^\n]*stopped before its end[\s\S]*Some of the changed files[^\n]*\nM z1\.txt/);
+  const unread = await seen((argv) => argv.at(-1) === ':(top,literal)z10.txt' ? { code: 128, stdout: '', stderr: 'fatal: broken' } : null);
+  assert.match(unread, /^INCOMPLETE: [^\n]*1 files could not be read/); assert.match(unread, /\nM \(could not be read\) z10\.txt\n/);
+  const many = Array.from({ length: 6000 }, (_, i) => `M\0dir/file-${i}.txt\0`).join('');
+  const huge = await seen((argv) => names(argv) ? { code: 0, stdout: many, stderr: '' } : null);
+  assert.match(huge, /^INCOMPLETE: [^\n]*\d+ more modified, deleted or renamed files are not listed/); assert.ok(Buffer.byteLength(huge) <= 76000);
+  // Three bytes a character: what counts is what goes into the argument.
+  const wide = Array.from({ length: 2000 }, (_, i) => `M\0${'字'.repeat(40)}${i}\0`).join('');
+  const bytes = await seen((argv) => names(argv) ? { code: 0, stdout: wide, stderr: '' } : null);
+  assert.match(bytes, /^INCOMPLETE: [^\n]*\d+ more modified/); assert.ok(Buffer.byteLength(bytes) <= 76000, `${Buffer.byteLength(bytes)} bytes`);
+  const split = await runProcess([process.execPath, '-e', "process.stdout.write('a' + '字'.repeat(100000))"], { limit: 1e6 });
+  assert.equal(split.stdout, `a${'字'.repeat(100000)}`);
+});
+
+test('a file name never passes for another line of the list', async (t) => {
+  const f = await run(t), write = (name, text) => fs.writeFileSync(path.join(f.wt.path, name), text), big = 'x\n'.repeat(30000);
+  const evil = 'evil.js\nM safe.js', moved = 'a -> b.js';
+  base(f, evil, 'old\n'); base(f, 'was.js', Array.from({ length: 50 }, (_, i) => `line ${i}`).join('\n')); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  write('README.md', 'edited\n'); write(evil, big); fs.renameSync(path.join(f.wt.path, 'was.js'), path.join(f.wt.path, moved)); write('(not shown) \u2028.js', 'new\n');
+  const env = await trustedEnv(f.wt), text = await changeOf(f.wt.path, f.wt.baseCommit, env, await snapshotTree(f.wt.path, env, f.indexDir));
+  assert.doesNotMatch(text, /^M safe\.js/m);
+  assert.ok(text.includes('\n… "evil.js\\nM safe.js" is cut here\n'));
+  const list = text.slice(text.indexOf('(A added')).split('\n').slice(1);
+  assert.deepEqual(list.sort(), ['A (not shown) "(not shown) \\u2028.js"', 'M (cut) "evil.js\\nM safe.js"', 'M README.md', 'R was.js -> "a -> b.js"'].sort());
+});
+
+test('a short change never counts as whole when git hides a file or a repository is left out', async (t) => {
+  const f = await run(t), write = (name, text) => fs.writeFileSync(path.join(f.wt.path, name), text), env = await trustedEnv(f.wt);
+  const seen = async (snapshot = true) => changeOf(f.wt.path, f.wt.baseCommit, env, snapshot ? await snapshotTree(f.wt.path, env, f.indexDir) : null);
+  base(f, 'code.js', 'old\n'); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  write('README.md', '+edited\nBinary files a and b differ\n'); write('long.txt', 'long line\n'.repeat(1000));
+  assert.doesNotMatch(await seen(), /INCOMPLETE/);
+
+  write('.gitattributes', 'code.js -diff\n'); write('code.js', 'evil()\n'); write('nul.js', 'evil()\0\n');
+  const text = await seen();
+  assert.match(text, /^INCOMPLETE: [^\n]*the content of 2 files is not shown\./);
+  assert.match(text, /\nAll changed files [^\n]*\nM README\.md\nM \(content not shown\) code\.js\nA \.gitattributes\nA long\.txt\nA \(content not shown\) nul\.js$/);
+  assert.equal(text.match(/\+long line/g).length, 1000, 'what fits is not cut');
+  assert.match(await seen(false), /^INCOMPLETE: [^\n]*the content of 1 files is not shown/);
+
+  fs.rmSync(path.join(f.wt.path, 'nul.js')); out(f.wt.path, 'checkout', '-q', 'code.js'); fs.rmSync(path.join(f.wt.path, '.gitattributes'));
+  fs.mkdirSync(path.join(f.wt.path, 'deep/inner'), { recursive: true }); out(path.join(f.wt.path, 'deep/inner'), 'init', '-q');
+  for (const snapshot of [true, false]) assert.match(await seen(snapshot), /^INCOMPLETE: [^\n]*neither the change nor the commit: deep\/inner/);
+
+  fs.rmSync(path.join(f.wt.path, 'deep'), { recursive: true });
+  base(f, 'logo.png', 'a\0b'); fs.mkdirSync(path.join(f.root, 'odd and /dev'), { recursive: true }); base(f, 'odd and /dev/null', 'a\0b'); f.wt.baseCommit = out(f.wt.path, 'rev-parse', 'HEAD');
+  fs.rmSync(path.join(f.wt.path, 'logo.png'));
+  for (const snapshot of [true, false]) assert.doesNotMatch(await seen(snapshot), /INCOMPLETE/, 'a deleted file has nothing to hide');
+  write('odd and /dev/null', 'evil\0');
+  for (const snapshot of [true, false]) assert.match(await seen(snapshot), /^INCOMPLETE: [^\n]*the content of 1 files is not shown/, 'a name like the line of a deletion');
+  out(f.wt.path, 'checkout', '-q', '.'); fs.mkdirSync(path.join(f.wt.path, 'deep/inner'), { recursive: true }); out(path.join(f.wt.path, 'deep/inner'), 'init', '-q');
+
+  write('big.txt', 'x\n'.repeat(60000)); write('nul.js', 'evil()\0\n');
+  assert.match(await seen(), /^INCOMPLETE: [^\n]*the content of 1 files is not shown; these repositories[\s\S]*\nA \(cut\) big\.txt\n[\s\S]*A \(content not shown\) nul\.js$/);
 });
 
 test('a run on existing sessions keeps no snapshot', async (t) => {

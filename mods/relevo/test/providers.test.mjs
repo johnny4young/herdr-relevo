@@ -74,25 +74,30 @@ test("each provider says how to run, log and label its agents", () => {
 });
 
 test("a run's flags come from its provider", () => {
-  const claude = PROVIDERS.claude.runArgs({ role: "reviewer", home: "/app", sandboxed: false });
+  const launch = { role: "reviewer", home: "/app", sandboxed: false, root: "/wt", userHome: "/me" };
+  const claude = PROVIDERS.claude.runArgs(launch);
   assert.deepEqual(claude.slice(0, 4), ["--add-dir", "/app/relevo-workflow/reports", "--permission-mode", "dontAsk"]);
   const claudeSettings = JSON.parse(claude[5]);
   assert.equal(claudeSettings.disableAllHooks, true);
-  assert.deepEqual(claudeSettings.permissions.allow, ["Read", "Grep", "Glob", "Write(//app/relevo-workflow/reports/*.json)", "Edit(//app/relevo-workflow/reports/*.json)"]);
+  assert.deepEqual(claudeSettings.permissions.allow, ["Edit(//app/relevo-workflow/reports/*.json)"], "dontAsk reads only its checkout without a rule");
+  for (const rule of ["Read(~/.ssh)", "Read(~/.aws)", "Read(~/.config/gh)", "Read(**/.env)"]) assert.ok(claudeSettings.permissions.deny.includes(rule), rule);
   assert.deepEqual(claude.slice(-2), ["--tools", "Read,Write,Grep,Glob"]);
   assert.deepEqual(PROVIDERS.claude.runArgs({ role: "executor", home: "/app", sandboxed: false }).slice(0, 4),
     ["--add-dir", "/app/relevo-workflow/reports", "--permission-mode", "auto"]);
 
   assert.deepEqual(PROVIDERS.codex.runArgs({ role: "executor", home: "/app", sandboxed: false, config: { RUN_CODEX_MODEL: "gpt-x" } }),
     ["-m", "gpt-x", "--sandbox", "danger-full-access", "--ask-for-approval", "on-request", "--add-dir", "/app/relevo-workflow/reports"]);
-  const codexReviewer = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", sandboxed: false, config: { RUN_CODEX_MODEL: "gpt-x" } });
+  const codexReviewer = PROVIDERS.codex.runArgs({ ...launch, config: { RUN_CODEX_MODEL: "gpt-x" } });
+  const profile = codexReviewer[7];
   assert.deepEqual(codexReviewer, [
     "-m", "gpt-x",
     "--ask-for-approval", "never",
     "-c", 'default_permissions="relevo_reviewer"',
-    "-c", 'permissions.relevo_reviewer.filesystem={"/"="read","/app/relevo-workflow/reports"="write"}',
+    "-c", profile,
     "--add-dir", "/app/relevo-workflow/reports",
   ]);
+  assert.ok(profile.startsWith('permissions.relevo_reviewer.filesystem={"/"="read","~"="deny",'), "nothing in the home folder");
+  assert.ok(profile.endsWith('":workspace_roots"={"."="read","**/.env"="deny","**/.env.local"="deny","**/.env.*.local"="deny"},"/app/relevo-workflow/reports"="write"}'), "but its checkout");
   assert.equal(codexReviewer.includes("workspace-write"), false);
 });
 
@@ -113,17 +118,18 @@ test("an app alone names the account only for a provider with one", () => {
   assert.equal(accountOfApp(undefined), null);
 });
 
-test("Antigravity runs writers in auto mode and reviewers in plan mode with commands denied and reports writable", async () => {
+test("Antigravity runs writers in auto mode; its reviewers write only their report and read no credentials", async () => {
   const { quotaOf } = await import("../lib/providers.js");
   assert.equal(PROVIDERS.agy.caps.runs, true);
   assert.deepEqual(PROVIDERS.agy.runArgs({ role: "executor", home: "/app", sandboxed: false }), ["--mode", "auto", "--add-dir", "/app/relevo-workflow/reports"]);
-  const agyReviewer = PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", sandboxed: true });
-  assert.deepEqual(agyReviewer.slice(0, 4), ["--mode", "plan", "--add-dir", "/app/relevo-workflow/reports"]);
-  assert.equal(agyReviewer[4], "--settings");
-  assert.deepEqual(JSON.parse(agyReviewer[5]), {
-    toolPermission: "request-review",
-    permissions: { allow: ["read_file(*)", "write_file(/app/relevo-workflow/reports/*.json)", "edit_file(/app/relevo-workflow/reports/*.json)"], deny: ["command(*)"] },
-  });
+  const agyReviewer = PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", sandboxed: true, root: "/wt", userHome: "/me" });
+  assert.deepEqual(agyReviewer.slice(0, 3), ["--add-dir", "/app/relevo-workflow/reports", "--settings"], "plan mode would ask before the report");
+  const { toolPermission, permissions } = JSON.parse(agyReviewer[3]);
+  assert.equal(toolPermission, "request-review");
+  assert.deepEqual(permissions.allow, ["write_file(/app/relevo-workflow/reports)", "edit_file(/app/relevo-workflow/reports)"]);
+  for (const rule of ["command(*)", "write_file(/wt)", "edit_file(/wt)", "read_file(/me/.ssh)", "read_file(/me/.config/gh)", "read_file(/wt/.env)"]) {
+    assert.ok(permissions.deny.includes(rule), rule);
+  }
   assert.equal(agyReviewer.at(-1), "--sandbox");
   assert.deepEqual(PROVIDERS.agy.modelArgs({ model: "gemini-4-neon-high", effort: "high" }, ["--mode", "auto"]),
     ["--mode", "auto", "--model", "gemini-4-neon-high", "--effort", "high"]);

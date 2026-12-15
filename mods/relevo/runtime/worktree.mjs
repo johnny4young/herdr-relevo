@@ -8,10 +8,12 @@ import { WORKTREES } from '../lib/run-folder.js';
 import { formatRunBranch, isSafeRunBranch } from '../lib/repo-runs.js';
 
 const execFile = promisify(nodeExecFile);
-const git = (cwd, args, env) => execFile('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) });
+// A run's agents can edit the hooks a relative core.hooksPath (husky) names, and a commit can carry its own: that folder is off.
+const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
+const git = (cwd, args, env) => execFile('git', ['-C', cwd, ...NO_HOOKS, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) });
 // A checkout an agent writes to must not make git start a program of its own.
 // Nested repositories keep their own config, and git starts itself inside them to look: submodules are left alone.
-export const QUIET = ['-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'diff.ignoreSubmodules=all',
+export const QUIET = [...NO_HOOKS, '-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'diff.ignoreSubmodules=all',
   '-c', 'submodule.recurse=false', '-c', 'status.submoduleSummary=false'];
 
 // A run's agents can rewrite its worktree, the `.git` file in it too, and point it at a config of theirs. Git reads the
@@ -29,6 +31,8 @@ export async function trustedEnv(wt) {
   throw Error("This run's worktree is not registered in its repository; inspect it before continuing");
 }
 const wtGit = async (wt, args, extra) => git(wt.path, [...QUIET, ...args], { ...(await trustedEnv(wt)), ...extra });
+
+export const headOf = async (wt) => (await wtGit(wt, ['rev-parse', 'HEAD'])).stdout.trim();
 
 export const RUN_BRANCH = /^run\/[a-z0-9][a-z0-9-]{0,80}$/;
 export const isRunBranch = (branch) => RUN_BRANCH.test(branch ?? '') || isSafeRunBranch(branch ?? '');
@@ -194,7 +198,7 @@ export async function prepareReview({ root, pr, who, home }) {
     if ((await git(dest, ['rev-parse', 'HEAD'])).stdout.trim() !== pr.head) throw Error(`${dest} holds other work; remove it first`);
   } else {
     fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
-    await git(top, ['worktree', 'add', '--detach', dest, pr.head]);
+    await git(top, [...QUIET, 'worktree', 'add', '--detach', dest, pr.head]);
     if (!pr.untrusted) await copyIncluded(top, dest);
   }
   return { path: fs.realpathSync(dest), head: pr.head, base };
@@ -313,24 +317,33 @@ export async function worktreeStatus(wt) {
 
 // The accepted result becomes one commit on the run branch; ignored files (.env) stay out.
 // `git add` looks inside a nested repository whatever the config says, so those (submodules, or one an agent made)
-// stay as HEAD has them.
+// stay as HEAD has them. `env` names an index that starts at HEAD: in the agents' own, a repository they staged is not new.
 async function nestedRepos(dir, env) {
   const linked = (await git(dir, [...QUIET, 'ls-tree', '-r', '-z', 'HEAD'], env)).stdout.split('\0')
     .filter((line) => line.startsWith('160000 ')).map((line) => line.slice(line.indexOf('\t') + 1));
-  // Without --directory git names each untracked repository at any depth as `path/`, and goes no further into it.
-  const made = (await git(dir, [...QUIET, 'ls-files', '-z', '--others', '--exclude-standard'], env)).stdout.split('\0')
-    .filter((name) => name.endsWith('/') && fs.existsSync(path.join(dir, name, '.git'))).map((name) => name.slice(0, -1));
-  return [...new Set([...linked, ...made])];
+  return [...new Set([...linked, ...await untrackedRepos(dir, env)])];
 }
 
-export async function snapshotTree(dir, env, indexDir = null) {
+// Without --directory git names each untracked repository at any depth as `path/`, and goes no further into it.
+const untrackedRepos = async (dir, env) => (await git(dir, [...QUIET, 'ls-files', '-z', '--others', '--exclude-standard'], env)).stdout.split('\0')
+  .filter((name) => name.endsWith('/') && fs.existsSync(path.join(dir, name, '.git'))).map((name) => name.slice(0, -1));
+
+// The repositories in a checkout that its snapshot leaves out, and so what accepting commits does too.
+export const leftOutRepos = (dir, tree, env) => withIndex(dir, tree, env, null, (at) => untrackedRepos(dir, at));
+
+export const snapshotTree = (dir, env, indexDir = null) => withIndex(dir, 'HEAD', env, indexDir, async (at) => {
+  const skip = (await nestedRepos(dir, at)).map((name) => `:(top,literal,exclude)${name}`);
+  await git(dir, [...QUIET, 'add', '-A', '--', '.', ...skip], at);
+  return (await git(dir, [...QUIET, 'write-tree'], at)).stdout.trim();
+});
+
+// An index of its own that starts at `from`, so the checkout's stays as it is.
+async function withIndex(dir, from, env, indexDir, work) {
   const own = indexDir ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-index-'));
-  const index = path.join(own ?? indexDir, `relevo-index-${randomUUID()}`);
+  const index = path.join(own ?? indexDir, `relevo-index-${randomUUID()}`), at = { ...env, GIT_INDEX_FILE: index };
   try {
-    const skip = (await nestedRepos(dir, env)).map((name) => `:(top,literal,exclude)${name}`);
-    await git(dir, [...QUIET, 'read-tree', 'HEAD'], { ...env, GIT_INDEX_FILE: index });
-    await git(dir, [...QUIET, 'add', '-A', '--', '.', ...skip], { ...env, GIT_INDEX_FILE: index });
-    return (await git(dir, [...QUIET, 'write-tree'], { ...env, GIT_INDEX_FILE: index })).stdout.trim();
+    await git(dir, [...QUIET, 'read-tree', from], at);
+    return await work(at);
   } finally {
     fs.rmSync(index, { force: true });
     fs.rmSync(`${index}.lock`, { force: true });
@@ -342,28 +355,27 @@ export async function snapshotTree(dir, env, indexDir = null) {
 // and the agents' index stay as they are, no hook runs, and nothing pushes it.
 export const ATTEMPT_REF = /^refs\/relevo\/attempts\/[A-Za-z0-9-]{1,100}\/[1-9][0-9]{0,3}$/;
 const SNAPSHOT_AUTHOR = { GIT_AUTHOR_NAME: 'Relevo', GIT_AUTHOR_EMAIL: 'relevo@localhost', GIT_COMMITTER_NAME: 'Relevo', GIT_COMMITTER_EMAIL: 'relevo@localhost' };
-const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
 
 export async function snapshotAttempt(wt, { taskId, number, tree, at = Date.now() }) {
   const ref = `refs/relevo/attempts/${taskId}/${number}`;
   if (!ATTEMPT_REF.test(ref) || !SHA.test(tree ?? '')) throw Error('This attempt cannot be named as a snapshot');
   const when = new Date(at).toISOString(), head = (await wtGit(wt, ['rev-parse', 'HEAD'])).stdout.trim();
   const commit = await commitTree(wt, tree, head, [`Relevo attempt ${number}`], { ...SNAPSHOT_AUTHOR, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when });
-  await wtGit(wt, [...NO_HOOKS, 'update-ref', '--no-deref', ref, commit]);
+  await wtGit(wt, ['update-ref', '--no-deref', ref, commit]);
   return { ref, commit, at: when };
 }
 
 // One snapshot ref, only while it still points at that commit.
 export async function dropAttemptRef(base, { ref, commit }) {
   if (!ATTEMPT_REF.test(ref ?? '') || !SHA.test(commit ?? '')) return;
-  await git(base, [...NO_HOOKS, 'update-ref', '--no-deref', '-d', ref, commit]);
+  await git(base, ['update-ref', '--no-deref', '-d', ref, commit]);
 }
 
 // Every snapshot ref of a task goes; the commits go with git's next gc.
 export async function dropAttemptRefs(base, taskId) {
   if (!TASK_ID.test(taskId ?? '') || !fs.existsSync(base ?? '')) return 0;
   const refs = (await git(base, ['for-each-ref', '--format=%(refname)', `refs/relevo/attempts/${taskId}/`])).stdout.split('\n').filter((ref) => ATTEMPT_REF.test(ref));
-  for (const ref of refs) await git(base, [...NO_HOOKS, 'update-ref', '--no-deref', '-d', ref]);
+  for (const ref of refs) await git(base, ['update-ref', '--no-deref', '-d', ref]);
   return refs.length;
 }
 
@@ -416,15 +428,37 @@ export async function taskDiff(wt, attempts = []) {
 const commitTree = async (wt, tree, parent, messages, env) =>
   (await wtGit(wt, ['commit-tree', tree, '-p', parent, ...messages.flatMap((message) => ['-m', message])], env)).stdout.trim();
 
-// Commits the reviewed tree itself: later edits stay uncommitted and no hook runs.
-export async function commitReviewedTree(wt, tree, title, body) {
+// Accepting makes a commit with one parent and resets the index: a merge in progress would lose its other parent and
+// its list of conflicts.
+async function assertNothingInProgress(wt) {
+  for (const [ref, name, abort] of [['MERGE_HEAD', 'merge', 'git merge --abort'], ['CHERRY_PICK_HEAD', 'cherry-pick', 'git cherry-pick --abort'], ['REVERT_HEAD', 'revert', 'git revert --abort']]) {
+    if (await wtGit(wt, ['rev-parse', '-q', '--verify', ref]).then(() => true, () => false)) {
+      throw Error(`A ${name} is in progress in this worktree. Abort it (${abort}) and what you accepted can still be committed; finish it and the result needs a new review`);
+    }
+  }
+  if ((await wtGit(wt, ['ls-files', '--unmerged'])).stdout) throw Error('Resolve the conflicts in this worktree first');
+}
+
+// The branch moves without the index, which still says what was there before: committing from it undoes the new commit.
+export async function refreshIndex(wt, sha) {
+  const ref = await assertOnRunBranch(wt);
+  await assertNothingInProgress(wt);
+  if ((await wtGit(wt, ['rev-parse', ref])).stdout.trim() !== sha) throw Error(`${wt.branch} has moved since; look at git status in the worktree before committing there`);
+  try { await wtGit(wt, ['reset', '-q']); } catch (e) { throw Error(String(e.stderr || e.message).trim().split('\n')[0]); }
+}
+
+// Commits the reviewed tree itself: later edits stay uncommitted and no hook runs. `reviewedHead` is the commit it was
+// reviewed on: over a later one, the old tree would undo what came in between. An error with `sha` came after the commit.
+export async function commitReviewedTree(wt, tree, title, body, reviewedHead = null) {
   if (!isRunBranch(wt.branch) || !SHA.test(tree ?? '')) throw Error('This run has no reviewed tree to commit');
   const ref = await assertOnRunBranch(wt);
+  await assertNothingInProgress(wt);
   const head = (await wtGit(wt, ['rev-parse', ref])).stdout.trim();
   if ((await wtGit(wt, ['rev-parse', `${ref}^{tree}`])).stdout.trim() === tree) return null;
+  if (reviewedHead && head !== reviewedHead) throw Error(`${wt.branch} has commits made after the review, so what you accepted was not committed. Commit what is left in the worktree yourself, or start a new run to review it`);
   const sha = await commitTree(wt, tree, head, body ? [title, body] : [title]);
   await wtGit(wt, ['update-ref', ref, sha, head]);
-  await wtGit(wt, ['reset', '-q']);
+  try { await refreshIndex(wt, sha); } catch (e) { throw Object.assign(e, { sha }); }
   return sha;
 }
 
@@ -434,6 +468,21 @@ export async function commitWorktree(wt, title, body) {
   return commitReviewedTree(wt, await snapshotTree(wt.path, await trustedEnv(wt)), title, body);
 }
 
+const LFS_POINTER = /^[0-9a-f]{40,64} blob \d+\nversion https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1\n(?:ext-.*\n)*oid sha256:[0-9a-f]{64}$/m;
+// Git LFS uploads from the pre-push hook, which is off here: GitHub would get pointers to files nobody uploaded. Read from
+// the new commits themselves, as an agent can edit .gitattributes. A pointer is always under 1 KiB.
+async function assertNoLfs(wt, ref, target, command) {
+  const options = { encoding: 'utf8', timeout: 120000, maxBuffer: 512 * 1024 * 1024 }, known = wt.prHead && SHA.test(wt.baseCommit ?? '') ? [wt.baseCommit] : [];
+  // A single-branch clone has no tracking ref for what the person pushed by hand: origin says what it has.
+  const there = await wtGit(wt, ['ls-remote', 'origin', `refs/heads/${target}`]).then((r) => r.stdout.split(/\s/)[0], () => '');
+  if (SHA.test(there) && await wtGit(wt, ['cat-file', '-e', `${there}^{commit}`]).then(() => true, () => false)) known.push(there);
+  const { stdout: small } = await execFile('git', ['-C', wt.base, ...QUIET, 'rev-list', '--objects', '--no-object-names', '--filter=blob:limit=1024', ref, '--not', '--remotes=origin', ...known], options);
+  const reading = execFile('git', ['-C', wt.base, ...QUIET, 'cat-file', '--batch'], options);
+  reading.child.stdin.on('error', () => { /* the exit code says why */ });
+  reading.child.stdin.end(small);
+  if (LFS_POINTER.test((await reading).stdout)) throw Error(`New Git LFS files need the pre-push hook, which Relevo leaves off, so nothing was pushed. Push it yourself from ${wt.base}: ${command}`);
+}
+
 export async function openPullRequest(wt, title, body, run = execFile) {
   const status = await worktreeStatus(wt);
   if (!status.exists || status.dirty) throw Error('Commit the worktree before opening a PR');
@@ -441,9 +490,11 @@ export async function openPullRequest(wt, title, body, run = execFile) {
   const ref = await assertOnRunBranch(wt);
   if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has no commits to propose');
   try { await wtGit(wt, ['remote', 'get-url', 'origin']); } catch { throw Error('This repository has no origin remote to push the run branch to'); }
+  await assertNoLfs(wt, ref, wt.branch, `git push -u origin ${wt.branch}`);
   await wtGit(wt, ['push', '-u', 'origin', `${ref}:${ref}`]);
+  // gh runs git of its own, without the flags above: from the base repository, which the agents can't write.
   const { stdout } = await run('gh', ['pr', 'create', '--draft', '--head', wt.branch, ...(BASE_BRANCH.test(wt.baseBranch ?? '') ? ['--base', wt.baseBranch] : []), '--title', title, '--body', body || title],
-    { cwd: wt.path, encoding: 'utf8', timeout: 60000 });
+    { cwd: wt.base, encoding: 'utf8', timeout: 60000 });
   return stdout.trim().split('\n').at(-1);
 }
 
@@ -455,6 +506,7 @@ export async function pushToPullRequest(wt) {
   const ref = await assertOnRunBranch(wt);
   if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has nothing to push');
   if (!BASE_BRANCH.test(wt.prHead ?? '') || wt.prHead.includes('..')) throw Error('This run fixes no pull request');
+  await assertNoLfs(wt, ref, wt.prHead, `git push origin ${wt.branch}:${wt.prHead}`);
   try { await wtGit(wt, ['push', 'origin', `${ref}:refs/heads/${wt.prHead}`]); }
   catch (e) { throw Error(/rejected|non-fast-forward|fetch first/.test(String(e.stderr ?? e.message)) ? `${wt.prHead} moved on GitHub since the run started; nothing was pushed` : String(e.stderr || e.message).trim().slice(0, 300)); }
   return (await wtGit(wt, ['rev-parse', ref])).stdout.trim();

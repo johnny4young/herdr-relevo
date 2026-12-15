@@ -3,7 +3,7 @@ import { exec, home, panes, readTextFile, spaces } from "herdr";
 import * as config from "./config.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
 import { RECENT_AFTER, plural, sizeOf } from "./lib/trees.js";
-import { REMOVE_TIMEOUT, baseBranch, deleteLocalBranch, ignoredPaths, isLocked, nestedRepo, touchedAt, treeSize, treeState } from "./worktrees.js";
+import { REMOVE_TIMEOUT, baseBranch, deleteLocalBranch, ignoredPaths, isLocked, nestedRepo, runIn, touchedAt, treeSize, treeState } from "./worktrees.js";
 
 export const backupsRoot = () => `${home()}/${config.BACKUPS_ROOT ?? "relevo-backups"}`;
 
@@ -163,6 +163,7 @@ export async function pushBackup(w, head) {
 // What deleting would lose, read again each time. `sign` changes if anything does.
 export async function deleteCheck(w, root = backupsRoot()) {
   try {
+    if (await runIn(w.path)) return { error: "a run is open here" };
     const inside = (p) => p === w.path || p?.startsWith(`${w.path}/`);
     if (spaces().some((s) => !s.machine && s.folder === w.path)) return { error: "close its space first" };
     const here = panes().filter((p) => inside(p.cwd));

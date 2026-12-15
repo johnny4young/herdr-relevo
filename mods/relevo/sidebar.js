@@ -2,7 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme, run, focused, panes, setShared, notify, agents, terminals, shared } from "herdr";
 import { AgentWatch, BackgroundWatch, quotaAlerts } from "./alerts.js";
-import { ACCOUNTS, API_QUOTAS, agentAccounts, allAccounts, launchArgv, chip, loadClaudeQuotas, providerFor } from "./accounts.js";
+import { ACCOUNTS, API_QUOTAS, agentAccounts, allAccounts, launchArgv, chip, full, loadClaudeQuotas, providerFor, routing } from "./accounts.js";
 import { FOCUS, focus, publishSetup, contextOfPath } from "./context.js";
 import { ago, resetText, resetClock, runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
 
@@ -16,6 +16,7 @@ import { collectQuotas } from "./quota.js";
 import { syncFolders, foldFor } from "./folders.js";
 import { CONTEXTS, FALLBACK } from "./config.js";
 import { mostMargin } from "./lib/margin.js";
+import { bestAlternate } from "./lib/quota-routing.js";
 import { ledgerTick } from "./ledger.js";
 import { spinner, withKey, quotaTone, paced } from "./ui.js";
 import { openSettings } from "./settings.js";
@@ -141,15 +142,29 @@ export class Sidebar {
     run("tab.new", { folder: pane?.cwd ?? f?.cwd ?? undefined, argv });
   }
 
-  // The Claude account with the most room left; ties go to the folder's account, then the fallback order.
+  // The Claude account with the most room left (or expiring soonest under expiring-first); skips paused accounts.
   best(folder) {
     const own = CONTEXTS.find((c) => c.key === contextOfPath(folder))?.account;
-    const keys = [...new Set([own, ...FALLBACK, ...ACCOUNTS.map((a) => a.key)])].filter((k) => ACCOUNTS.some((a) => a.key === k));
-    const pick = mostMargin(keys, this.quota), q = this.quota?.[pick.key];
+    const all = [...new Set([own, ...FALLBACK, ...ACCOUNTS.map((a) => a.key)])].filter((k) => ACCOUNTS.some((a) => a.key === k));
+    const { strategy, disabled: paused } = routing(), active = all.filter((k) => !paused.has(k));
+    const pool = active.some((k) => !full(this.quota?.[k])) ? active : all;
+    const pick = strategy === "expiring-first"
+      ? (bestAlternate(null, pool, this.quota, { strategy }) ?? mostMargin(pool, this.quota))
+      : mostMargin(pool, this.quota);
+    const q = this.quota?.[pick.key];
     const used = [q?.h5 && `5h ${q.h5.pct}%`, q?.d7 && `${windowLabel(q.d7, "7d")} ${q.d7.pct}%`].filter(Boolean).join(" · ");
+    const margin = pick.margin ?? pick.room ?? null;
+    const ownLabel = ACCOUNTS.find((a) => a.key === own)?.label ?? own;
+    const body = margin === null
+      ? (pick.key === own
+        ? "No quota data yet: the folder's account"
+        : `No quota data yet · ${paused.has(own) ? `${ownLabel} paused` : "fallback account"}`)
+      : pick.reason
+        ? `${pick.reason} · ${used}`
+        : `${strategy === "expiring-first" ? "Expiring first" : "Most room left"} · ${used}`;
     notify({
       title: `Starting ${ACCOUNTS.find((a) => a.key === pick.key).label}`,
-      body: pick.margin === null ? "No quota data yet: the folder's account" : `Most room left · ${used}`,
+      body,
       level: "info", timeout: 2500,
     });
     return pick.key;

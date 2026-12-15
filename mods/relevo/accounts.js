@@ -1,8 +1,8 @@
-import { home, readTextFile, run, spaces, shared, terminals } from "herdr";
+import { home, readTextFile, run, setShared, spaces, shared, terminals } from "herdr";
 import { ACCOUNTS as CONFIGURED, CODEX as CODEX_ACCOUNT, FALLBACK } from "./config.js";
 import * as config from "./config.js";
 import { FIVE_HOURS, WEEK, windowOf, windowLabel } from "./lib/time.js";
-import { NEAR_FULL, bestAlternate, quotaRisk, usedOf } from "./lib/quota-routing.js";
+import { NEAR_FULL, ROUTING_PAUSED, bestAlternate, normalizePaused, quotaRisk, quotaStrategy, togglePaused, usedOf } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import { shellArgv } from "./lib/session-env.js";
 import { PROVIDERS, providerOf, providerOfApp, quotaOf } from "./lib/providers.js";
@@ -142,19 +142,34 @@ export function reportedQuota(provider, list) {
 export const full = (q) => (q?.h5?.pct >= 100 ? "5h" : q?.d7?.pct >= 100 ? windowLabel(q.d7, "7d") : null);
 
 // Past this share of either window (or filling within 15 min) a new agent starts on another account.
-export { NEAR_FULL };
+export { NEAR_FULL, ROUTING_PAUSED };
 export const hasRoom = (q) => !quotaRisk(q) && usedOf(q) < NEAR_FULL;
+export const pausedAccounts = () => normalizePaused(shared(ROUTING_PAUSED));
+export const isRoutingPaused = (key) => pausedAccounts().has(key);
+// QUOTA_STRATEGY and the paused accounts, for every caller that picks an alternate; tests may override either.
+export const routing = (opts = {}) => ({
+  ...opts,
+  strategy: opts.strategy ?? quotaStrategy(config),
+  disabled: opts.disabled != null ? normalizePaused(opts.disabled) : pausedAccounts(),
+});
+export function toggleRoutingPause(key) {
+  const next = togglePaused(shared(ROUTING_PAUSED), key);
+  setShared(ROUTING_PAUSED, next);
+  return next.includes(key);
+}
 
-// The repo's account unless it is full or filling soon; then the fallback with the most left, known before unknown.
-export const pickAccount = (repo, quotas) => withRoom(accountFor(repo), quotas);
+// The repo's account unless it is full, filling soon or paused; then the best fallback per QUOTA_STRATEGY.
+export const pickAccount = (repo, quotas, opts = {}) => withRoom(accountFor(repo), quotas, opts);
 
-export function withRoom(key, quotas) {
-  const risk = quotaRisk(quotas?.[key]);
-  if (!risk) return { key, note: null };
-  const alt = bestAlternate(key, FALLBACK, quotas)?.key;
-  return alt
-    ? { key: alt, note: `${accountOf(key).label} ${risk.reason} — using ${accountOf(alt).label}` }
-    : { key, note: null };
+export function withRoom(key, quotas, opts = {}) {
+  const routeOpts = routing(opts), paused = routeOpts.disabled.has(key);
+  const risk = paused ? null : quotaRisk(quotas?.[key], routeOpts);
+  if (!paused && !risk) return { key, note: null };
+  const alt = bestAlternate(key, FALLBACK, quotas, routeOpts);
+  if (!alt) return { key, note: paused ? `${accountOf(key).label} routing paused — no alternate with room` : null };
+  const why = alt.reason ? ` (${alt.reason})` : "";
+  const trigger = paused ? "routing paused" : risk.reason;
+  return { key: alt.key, note: `${accountOf(key).label} ${trigger} — using ${accountOf(alt.key).label}${why}` };
 }
 
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

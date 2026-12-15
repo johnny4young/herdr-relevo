@@ -18,7 +18,8 @@ const CONFIG = `export const ACCOUNTS = [
 ];
 export const CODEX = { key: "codex", label: "Codex", letter: "X", launcher: "codex", bg: "#000", fg: "#fff" };
 `;
-const EVENTS = ["SessionStart", "Stop", "SessionEnd", "PermissionRequest"];
+const EVENTS = ["SessionStart", "Stop", "SessionEnd", "PermissionRequest", "StopFailure", "Notification", "UserPromptSubmit"];
+const NOTIFY_MATCHER = "elicitation_dialog|elicitation_url_dialog|elicitation_response|elicitation_complete|quota_auto_resume_fired|quota_auto_resume_stale";
 
 let home, script, settingsPath, log;
 beforeEach(() => {
@@ -64,14 +65,15 @@ test("a stop sets every label, background work counted most first", () => {
   assert.deepEqual(got.slice(0, 2), ["label", "t1"]);
   assert.deepEqual(labels(got), {
     "agent.wait": "watch", "agent.bg": "⧗ 2 shells · 1 agent · 1 task", "agent.account": "work",
-    "agent.jira": "ABC-12", "agent.transcript": "/t.jsonl",
+    "agent.jira": "ABC-12", "agent.transcript": "/t.jsonl", "agent.stop": "", "agent.mcp": "",
   });
 });
 
 test("wakeups alone, the default account and a branch without a ticket", () => {
   const cwd = repo("feat/trim-ABC-12x");
   assert.deepEqual(labels(hook({ hook_event_name: "Stop", cwd, session_crons: [{}, {}] })), {
-    "agent.wait": "timer", "agent.bg": "⏰ 2 wakeups", "agent.account": "personal", "agent.jira": "", "agent.transcript": "",
+    "agent.wait": "timer", "agent.bg": "⏰ 2 wakeups", "agent.account": "personal", "agent.jira": "", "agent.transcript": "", "agent.stop": "",
+    "agent.mcp": "",
   });
 });
 
@@ -81,7 +83,7 @@ test("an account folder that isn't in config.js leaves the account empty", () =>
 
 test("session end clears every label", () => {
   const got = labels(hook({ hook_event_name: "SessionEnd", transcript_path: "/t.jsonl", background_tasks: [{}] }));
-  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript"]);
+  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.mcp"]);;
   assert.deepEqual(new Set(Object.values(got)), new Set([""]));
 });
 
@@ -105,6 +107,10 @@ test("install keeps everything else, and running it again changes nothing", () =
   assert.equal(settings.hooks.SessionEnd[0].hooks[0].timeout, undefined);
   assert.equal(settings.hooks.PermissionRequest[0].hooks[0].command, installedCommand());
   assert.equal(settings.hooks.PermissionRequest[0].hooks[0].timeout, 600);
+  assert.equal(settings.hooks.StopFailure[0].hooks[0].command, installedCommand());
+  assert.equal(settings.hooks.StopFailure[0].matcher, undefined);
+  assert.equal(settings.hooks.Notification[0].matcher, NOTIFY_MATCHER);
+  assert.equal(settings.hooks.Notification[0].hooks[0].command, installedCommand());
   assert.equal(backups().length, 1);
   assert.equal(run(["--check"]).status, 0);
   run(["--install"]);
@@ -114,11 +120,14 @@ test("install keeps everything else, and running it again changes nothing", () =
 
 test("PermissionRequest without timeout 600 is detected as outdated and migrated cleanly", () => {
   const entry = (extra = {}) => ({ hooks: [{ type: "command", command: installedCommand(), ...extra }] });
+  const notif = () => ({ matcher: NOTIFY_MATCHER, hooks: [{ type: "command", command: installedCommand() }] });
   write({ hooks: {
     SessionStart: [entry()],
     Stop: [entry()],
     SessionEnd: [entry()],
     PermissionRequest: [entry()],
+    StopFailure: [entry()],
+    Notification: [notif()],
   } });
   const missingTimeout = run(["--check"]);
   assert.equal(missingTimeout.status, 1);
@@ -133,6 +142,8 @@ test("PermissionRequest without timeout 600 is detected as outdated and migrated
     Stop: [entry()],
     SessionEnd: [entry()],
     PermissionRequest: [entry({ timeout: 60 })],
+    StopFailure: [entry()],
+    Notification: [notif()],
   } });
   const shortTimeout = run(["--check"]);
   assert.equal(shortTimeout.status, 1);
@@ -140,6 +151,52 @@ test("PermissionRequest without timeout 600 is detected as outdated and migrated
   assert.equal(run(["--install"]).status, 0);
   assert.equal(run(["--check"]).status, 0);
   assert.equal(read().hooks.PermissionRequest[0].hooks[0].timeout, 600);
+});
+
+test("older 4-event install and wrong Notification matcher are outdated and upgraded without touching third-party hooks", () => {
+  const entry = (extra = {}) => ({ hooks: [{ type: "command", command: installedCommand(), ...extra }] });
+  const thirdParty = { matcher: "idle_prompt", hooks: [{ type: "command", command: "notify-send idle" }] };
+  write({ hooks: {
+    SessionStart: [entry()],
+    Stop: [entry()],
+    SessionEnd: [entry()],
+    PermissionRequest: [entry({ timeout: 600 })],
+    Notification: [thirdParty],
+  } });
+  const check = run(["--check"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /personal \(\.claude\): outdated/);
+  assert.equal(run(["--install"]).status, 0);
+  assert.equal(run(["--check"]).status, 0);
+  const after = read().hooks;
+  assert.deepEqual(Object.keys(after).sort(), [...EVENTS].sort());
+  assert.equal(after.StopFailure.length, 1);
+  assert.equal(after.Notification.length, 2);
+  assert.deepEqual(after.Notification[0], thirdParty);
+  assert.equal(after.Notification[1].matcher, NOTIFY_MATCHER);
+  assert.equal(after.Notification[1].hooks[0].command, installedCommand());
+
+  // Our hook sitting in a group with a different matcher beside a third-party hook moves cleanly to its own group.
+  write({ hooks: {
+    SessionStart: [entry()],
+    Stop: [entry()],
+    SessionEnd: [entry()],
+    PermissionRequest: [entry({ timeout: 600 })],
+    StopFailure: [entry()],
+    Notification: [{ matcher: "elicitation_dialog", hooks: [{ type: "command", command: "other-notify" }, { type: "command", command: installedCommand() }] }],
+  } });
+  assert.equal(run(["--check"]).status, 1);
+  assert.equal(run(["--install"]).status, 0);
+  assert.equal(run(["--check"]).status, 0);
+  const migrated = read().hooks.Notification;
+  assert.equal(migrated.length, 2);
+  assert.deepEqual(migrated[0], { matcher: "elicitation_dialog", hooks: [{ type: "command", command: "other-notify" }] });
+  assert.equal(migrated[1].matcher, NOTIFY_MATCHER);
+  assert.equal(migrated[1].hooks[0].command, installedCommand());
+
+  // Uninstall removes only Relevo's hooks across all 6 events, preserving third-party hooks.
+  assert.equal(run(["--uninstall"]).status, 0);
+  assert.deepEqual(read(), { hooks: { Notification: [{ matcher: "elicitation_dialog", hooks: [{ type: "command", command: "other-notify" }] }] } });
 });
 
 test("the command exits 0 when the script is gone", () => {
@@ -328,4 +385,87 @@ test("outside Herdr a terminal session is noted for Elsewhere, and its end remov
 test("inside Herdr nothing is noted for Elsewhere", () => {
   hook({ hook_event_name: "SessionStart", session_id: "s-2", cwd: home });
   assert.equal(fs.existsSync(path.join(home, ".local/state/relevo/elsewhere")), false);
+});
+
+test("StopFailure labels agent.stop with a sanitized error token, clears asks, and writes Elsewhere notes outside Herdr", () => {
+  hook(request());
+  assert.equal(files().length, 1);
+  const resetLog = () => fs.rmSync(log, { force: true });
+  resetLog();
+
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit" })), { "agent.stop": "rate_limit", "agent.mcp": "" });
+  assert.equal(fs.existsSync(asksDir()), false);
+
+  resetLog();
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "AUTHENTICATION_FAILED" })), { "agent.stop": "authentication_failed", "agent.mcp": "" });
+
+  resetLog();
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "../bad; rm -rf /" })), { "agent.stop": "error", "agent.mcp": "" });
+
+  resetLog();
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: { type: "rate_limit" } })), { "agent.stop": "error", "agent.mcp": "" });
+
+  // SessionStart, Stop and SessionEnd all clear agent.stop.
+  for (const event of ["SessionStart", "Stop", "SessionEnd"]) {
+    resetLog();
+    assert.equal(labels(hook({ hook_event_name: event }))["agent.stop"], "", event);
+  }
+
+  // Outside Herdr: writes StopFailure with sanitized error into Elsewhere note.
+  resetLog();
+  const outside = (data) => {
+    const r = spawnSync("bash", [script], { env: env({ TERM_PROGRAM: "Apple_Terminal", __CFBundleIdentifier: "com.apple.Terminal" }), input: JSON.stringify(data), encoding: "utf8" });
+    assert.equal(r.status, 0);
+  };
+  const notePath = path.join(home, ".local/state/relevo/elsewhere/s-stop.json");
+  outside({ hook_event_name: "StopFailure", session_id: "s-stop", cwd: "/w/app", transcript_path: "/w/t.jsonl", error: "rate_limit" });
+  const saved = JSON.parse(fs.readFileSync(notePath, "utf8"));
+  assert.equal(saved.event, "StopFailure");
+  assert.equal(saved.error, "rate_limit");
+  assert.equal(fs.existsSync(log), false);
+});
+
+test("Notification handles MCP elicitation and quota auto-resume events inside and outside Herdr", () => {
+  const resetLog = () => fs.rmSync(log, { force: true });
+
+  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "elicitation_dialog" })), { "agent.mcp": "wait", "agent.stop": "" });
+  resetLog();
+  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "elicitation_url_dialog" })), { "agent.mcp": "wait", "agent.stop": "" });
+  resetLog();
+  for (const notification_type of ["elicitation_response", "elicitation_complete"]) {
+    resetLog();
+    assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type })), { "agent.mcp": "" }, notification_type);
+  }
+  resetLog();
+  // A new prompt means the agent moved on from a limit cutoff or an MCP wait.
+  assert.deepEqual(labels(hook({ hook_event_name: "UserPromptSubmit", prompt: "go on" })), { "agent.stop": "", "agent.mcp": "" });
+  resetLog();
+  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_fired" })), { "agent.stop": "" });
+  resetLog();
+  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_stale" })), { "agent.stop": "rate_limit" });
+  resetLog();
+  // Unrelated notifications are ignored cleanly and exit 0.
+  assert.deepEqual(hook({ hook_event_name: "Notification", notification_type: "idle_prompt" }), []);
+
+  // SessionStart / Stop / SessionEnd clear agent.mcp.
+  for (const event of ["SessionStart", "Stop", "SessionEnd"]) {
+    resetLog();
+    assert.equal(labels(hook({ hook_event_name: event }))["agent.mcp"], "", event);
+  }
+
+  // Outside Herdr: handled notifications update the Elsewhere note, unrelated ones do not clobber it.
+  const outside = (data) => {
+    const r = spawnSync("bash", [script], { env: env({ TERM_PROGRAM: "ghostty", __CFBundleIdentifier: "com.mitchellh.ghostty" }), input: JSON.stringify(data), encoding: "utf8" });
+    assert.equal(r.status, 0);
+  };
+  const notePath = path.join(home, ".local/state/relevo/elsewhere/s-notif.json");
+  const base = { session_id: "s-notif", cwd: "/w/app", transcript_path: "/w/t.jsonl" };
+  outside({ hook_event_name: "Notification", notification_type: "elicitation_dialog", ...base });
+  assert.equal(JSON.parse(fs.readFileSync(notePath, "utf8")).notification_type, "elicitation_dialog");
+  outside({ hook_event_name: "Notification", notification_type: "idle_prompt", ...base });
+  assert.equal(JSON.parse(fs.readFileSync(notePath, "utf8")).notification_type, "elicitation_dialog");
+  outside({ hook_event_name: "Notification", notification_type: "quota_auto_resume_fired", ...base });
+  assert.equal(JSON.parse(fs.readFileSync(notePath, "utf8")).notification_type, "quota_auto_resume_fired");
+  outside({ hook_event_name: "UserPromptSubmit", prompt: "go on", ...base });
+  assert.equal(JSON.parse(fs.readFileSync(notePath, "utf8")).event, "UserPromptSubmit");
 });

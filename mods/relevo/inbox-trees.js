@@ -5,6 +5,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { exec, notify, run, settings } from "herdr";
 import { scanWorktrees, removeWorktree, removalCheck, treeState, treeSize, forgetWorktree } from "./worktrees.js";
 import { actionsOf, bulkPlan, groupOf, justUsed, laneOf, loseOf, plural, reasonOf, sizeOf, totalKb, whyOf } from "./lib/trees.js";
+import { openTaskIn } from "./lib/run-folder.js";
 import { backupsRoot, backupsSize, deleteCheck, deleteWorktree, headOf, logRemoval, pushBackup, pushPlan, savedState, saveCommits, savePatch } from "./worktree-actions.js";
 import { button, checkbox, foldRow, joined, keycap, legHeader, row, spinner, LANE } from "./ui.js";
 
@@ -266,7 +267,7 @@ export class TreeViews {
   // Merged, clean, unlocked and not open anywhere: safe to remove together. One with a space stays for its own
   // Remove, because closing several spaces at once is easy to regret.
   removable(merged) {
-    return merged.filter((w) => !w.gone && !w.dirty && !w.locked && !w.space && !w.open && !w.ignored?.length && !this.removing.has(w.path)
+    return merged.filter((w) => !openTaskIn(this.workflowTasks, w.path) && !w.gone && !w.dirty && !w.locked && !w.space && !w.open && !w.ignored?.length && !this.removing.has(w.path)
       && !(w.merged && justUsed(w.at, Date.now() / 1000)));
   }
 

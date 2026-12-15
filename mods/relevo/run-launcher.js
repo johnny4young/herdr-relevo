@@ -17,7 +17,7 @@ export async function openReviewer(task, cx) {
   try {
     say(`Opening ${label} to review…`);
     const agent = await openAgent({ name: task.root.split("/").pop(), folder: task.root, tab: runTab("reviewer", branch), label, cx,
-      argv: launchArgv(key, null, runAgentArgs(key, "reviewer", appHome()), { guardBin: `${appHome()}/relevo-workflow/guard/bin` }),
+      argv: launchArgv(key, null, runAgentArgs(key, "reviewer", appHome(), task.root), { guardBin: `${appHome()}/relevo-workflow/guard/bin` }),
       ask: (trust) => say(trust ? `${label} asks whether to trust the run's worktree.` : `Opening ${label} to review…`, trust) });
     await command({ action: "assign-reviewer", taskId: task.id, reviewer: { address: agent.address, label } });
   } finally {

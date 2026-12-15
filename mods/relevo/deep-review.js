@@ -4,7 +4,7 @@
 import { appHome, exec, notify, run, setShared } from "herdr";
 import { RUN_START } from "./run-launcher.js";
 import { GOAL_MODE, GOAL_SCOPE } from "./inbox-goals.js";
-import { accountOf, runnableAccounts, full, hasRoom, launchArgv, loadClaudeQuotas, providerFor, withRoom } from "./accounts.js";
+import { accountOf, runnableAccounts, full, hasRoom, launchArgv, loadClaudeQuotas, pausedAccounts, providerFor, withRoom } from "./accounts.js";
 import { accountFor } from "./context.js";
 import * as config from "./config.js";
 import { DEFAULT_DEEP_REVIEW, reviewerLabel } from "./lib/deep-setup.js";
@@ -27,7 +27,9 @@ export function deepReviewers(repo, quotas, setup = deepSetup()) {
     if (r.account !== "repo" && !providerFor(r.account).caps.accounts) {
       return runnableAccounts().some((a) => a.key === r.account) && hasRoom(quotas?.[r.account]) ? [{ ...r, key: r.account, note: null }] : [];
     }
-    const pick = withRoom(r.account === "repo" ? accountFor(repo) : r.account, quotas);
+    // A pause moves only the repo's reviewer; one named in the setup keeps its account.
+    const key = r.account === "repo" ? accountFor(repo) : r.account;
+    const pick = withRoom(key, quotas, r.account === "repo" ? {} : { disabled: [...pausedAccounts()].filter((k) => k !== key) });
     return full(quotas?.[pick.key]) ? [] : [{ ...r, key: pick.key, note: pick.note }];
   });
 }
@@ -70,7 +72,7 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
       // The tests run once, in the first reviewer's worktree; the other reviewer reads their results there.
       const checks = i === 0 ? await repoChecks(tree.path) : [];
       const agent = await openAgent({ name, folder: tree.path, tab: `${name}#${pr.number} · review ${i + 1} ${label}`, label, cx,
-        argv: launchArgv(r.key, null, provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome())), { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
+        argv: launchArgv(r.key, null, provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome(), tree.path)), { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
         ask: (trust) => say(trust ? `${label} asks whether to trust ${name} before it reviews.` : `Opening ${label} on #${pr.number}…`, trust) });
       const made = await command({ action: "create", start: true, task: { goalId: goal.id, title: `${label} · #${pr.number} ${pr.title}`.slice(0, 240), criteria: goal.criteria,
         root: tree.path, reviewer: { address: agent.address, label }, checks, maxRounds: 1, maxMinutes: 30, reviewOnly: true, reviewBase: tree.base,
