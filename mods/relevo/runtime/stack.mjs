@@ -5,7 +5,7 @@ import path from "node:path";
 import { execFile as nodeExecFile } from "node:child_process";
 import { promisify } from "node:util";
 import { QUIET } from "./worktree.mjs";
-import { outsideGit, sandboxGit } from "./run-git.mjs";
+import { outsideGit, personsPrograms, sandboxGit } from "./run-git.mjs";
 import { isValidRefName, rebasePlan } from "../lib/stack.js";
 
 const execFile = promisify(nodeExecFile);
@@ -27,14 +27,20 @@ async function branchUse(repoDir, branch, execGit) {
 
 const commonOf = async (cwd) => fs.realpathSync(path.resolve(cwd, (await sandboxGit(cwd, [...QUIET, "rev-parse", "--git-common-dir"])).stdout.trim()));
 // The temporary worktree holds the agents' files: git runs sandboxed there, and `writes` (with the repository's objects,
-// refs and worktree records) is what a step may change. Fetch and push run outside, from the git folder.
+// refs and worktree records) is what a step may change. Fetch and push run outside, from the main checkout, which a
+// relative remote is relative to. The rebase runs outside too, with no hook and only the person's own programs, so
+// that it merges by the attributes and signs as they would; and so does moving the person's own checkout.
 async function defaultExecGit(cwd, args, writes = null) {
   try {
-    const common = await commonOf(cwd);
-    if (args[0] === "fetch" || args[0] === "push") return await outsideGit(common, [...QUIET, ...args], { timeout: 45000 });
+    const common = await commonOf(cwd), command = args.find((a, i) => !a.startsWith("-") && args[i - 1] !== "-c");
+    if (command === "fetch" || command === "push") {
+      return await outsideGit(path.basename(common) === ".git" ? path.dirname(common) : common, [...QUIET, ...args], { timeout: 45000, env: { GIT_DIR: common } });
+    }
+    if (command === "rebase") return await outsideGit(cwd, [...QUIET, ...(await personsPrograms(cwd)), ...args], { timeout: 45000 });
+    if (command === "reset") return await outsideGit(cwd, [...QUIET, ...args], { timeout: 45000 });
     const grant = writes && ["objects", "refs", "logs", "packed-refs", "packed-refs.lock", "reftable", "worktrees", "config", "config.lock"]
       .map((p) => path.join(common, p)).concat(writes);
-    const res = await sandboxGit(cwd, [...QUIET, ...args], { timeout: 45000, writes: grant ?? [], lfs: Boolean(writes?.length) && args[0] === "reset" });
+    const res = await sandboxGit(cwd, [...QUIET, ...args], { timeout: 45000, writes: grant ?? [] });
     return { code: 0, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
   } catch (e) {
     return { code: typeof e.code === "number" ? e.code : 1, stdout: e.stdout ?? "", stderr: e.stderr ?? e.message ?? "" };
@@ -195,6 +201,10 @@ export async function restackBranch({
     }
     const newHead = (await execGit(wtDir, ["rev-parse", "HEAD"])).stdout.trim();
     if (!SHA.test(newHead)) return { ok: false, todo: "rebase did not produce a valid commit", from: fromBase, to: intoBase };
+    const signed = async (range) => ((await execGit(wtDir, ["log", "--format=raw", range])).stdout.match(/^gpgsig(-sha256)? /gm) ?? []).length;
+    if (await signed(`${fork}..${headCommit}`) > await signed(`${targetRef}..${newHead}`)) {
+      return { ok: false, todo: "restacking would drop the commits' signatures; turn on commit.gpgSign or rebase it yourself", from: fromBase, to: intoBase };
+    }
 
     const didPush = Boolean(push && hasRemote);
     if (didPush) {

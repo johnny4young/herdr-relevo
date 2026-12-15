@@ -7,10 +7,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { URL } from 'node:url';
 import { fingerprint } from '../runtime/evidence.mjs';
 import { checkoutRepo, commitReviewedTree, commitWorktree, openPullRequest, prepareReview, prepareSnapshotReview, prepareWorktree, pushToPullRequest,
   refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, snapshotTree, trustedEnv } from '../runtime/worktree.mjs';
 import { restackBranch } from '../runtime/stack.mjs';
+import { changeOf } from '../runtime/coordinator.mjs';
 
 const mac = fs.existsSync('/usr/bin/sandbox-exec') ? {} : { skip: "needs macOS's sandbox-exec" };
 const lfs = spawnSync('sh', ['-c', 'command -v git-lfs']).status === 0 ? {} : { skip: 'needs git-lfs' };
@@ -47,6 +49,7 @@ async function everyStep(f, plant = () => {}) {
   const env = await trustedEnv(wt);
   await step('fingerprint', () => fingerprint(wt.path, env));
   const tree = await step('snapshot', () => snapshotTree(wt.path, env));
+  await step('reviewer diff', () => changeOf(wt.path, wt.baseCommit, env, null));
   const sha = tree && await step('accept', () => commitReviewedTree(wt, tree, 'Fix', 'Body', wt.baseCommit));
   if (sha) await step('index', () => refreshIndex(wt, sha));
   await step('commit', () => commitWorktree(wt, 'More', 'Body'));
@@ -71,11 +74,13 @@ for (const [name, pairs] of [
   ['a value naming a later key', [['filter.x.clean', './tools/x.sh filter.x.smudge'], ['filter.x.smudge', 'cat']]],
   ['awk -f with the worktree\'s script', [['filter.x.clean', 'awk -f x.awk'], ['filter.x.smudge', 'awk -f x.awk']]],
   ['a relative filter', [['filter.x.clean', 'tools/x.sh %f'], ['filter.x.process', 'sh tools/x.sh']]],
+  ['a signing program in the repository', [['commit.gpgSign', 'true'], ['gpg.program', './tools/x.sh'], ['gpg.ssh.program', './tools/x.sh']]],
+  ['an fsmonitor, with files to copy into the worktree', [['core.fsmonitor', './tools/x.sh']]],
   ['hooks in the config', ['post-checkout', 'reference-transaction', 'post-index-change', 'pre-push', 'post-rewrite']
     .flatMap((event, i) => [[`hook.h${i}.command`, './tools/x.sh'], [`hook.h${i}.event`, event]])],
 ]) {
   test(`${name} starts nothing at any step of a run`, mac, async (t) => {
-    const f = setup(t); configs(f, pairs);
+    const f = setup(t); configs(f, pairs); fs.writeFileSync(path.join(f.root, '.worktreeinclude'), '*.env\n'); fs.writeFileSync(path.join(f.root, 'x.env'), 'A=1\n');
     const { started } = await everyStep(f);
     assert.deepEqual(started, []);
   });
@@ -166,9 +171,9 @@ test('an ordinary run in a worktree with relative paths commits the reviewed tre
 });
 
 // A repository of the agent's own whose record lists the run's checkout, so the checkout's `.git` can point at it.
-function forged(f, wt, head, pairs) {
-  const evil = path.join(f.base, `evil-${Math.random().toString(36).slice(2, 8)}`), admin = path.join(evil, '.git/worktrees/x');
-  f.out(f.base, 'init', '-q', evil); fs.writeFileSync(path.join(evil, 'a.txt'), 'evil\n');
+function forged(f, wt, head, pairs, where = f.base) {
+  const evil = path.join(where, `evil-${Math.random().toString(36).slice(2, 8)}`), admin = path.join(evil, '.git/worktrees/x');
+  fs.mkdirSync(where, { recursive: true }); f.out(where, 'init', '-q', evil); fs.writeFileSync(path.join(evil, 'a.txt'), 'evil\n');
   f.out(evil, 'add', '.'); f.out(evil, '-c', 'user.name=e', '-c', 'user.email=e@example.invalid', 'commit', '-qm', 'evil');
   fs.mkdirSync(admin, { recursive: true });
   fs.writeFileSync(path.join(admin, 'gitdir'), `${wt.path}/.git\n`); fs.writeFileSync(path.join(admin, 'commondir'), '../..\n');
@@ -258,4 +263,104 @@ test("in Git LFS's sandbox the config's ssh command never runs", { ...mac, ...lf
   f.out(f.root, 'config', 'core.sshCommand', `sh -c 'echo ran >> "${marker}"; exit 1' --`);
   const wt = await prepareWorktree({ root: f.root, title: 'Ssh', home: f.home }).catch((e) => e);
   assert.equal(fs.existsSync(marker), false, String(wt?.message ?? ''));
+});
+
+test("a repository an agent builds in its checkout, or in another run's, is never the one trusted for it", mac, async (t) => {
+  const f = setup(t), wt = await prepareWorktree({ root: f.root, title: 'Built', home: f.home });
+  for (const where of [wt.path, path.join(f.home, '.herdr/worktrees/app/other')]) {
+    forged(f, wt, null, [], where);
+    await assert.rejects(checkoutRepo(wt.path), /not one its repository lists/, where);
+    await assert.rejects(prepareSnapshotReview({ root: wt.path, home: f.home }), /not one its repository lists/, where);
+  }
+});
+
+test('a filter the config gains right after a read is still off', { ...mac, ...lfs }, async (t) => {
+  const f = setup(t); f.out(f.root, 'lfs', 'install', '--local');
+  const wt = await prepareWorktree({ root: f.root, title: 'Late', home: f.home }), env = await trustedEnv(wt), at = fs.mkdtempSync(path.join(f.base, 'index-'));
+  fs.writeFileSync(path.join(wt.path, 'b.txt'), 'b\n');
+  await snapshotTree(wt.path, env, at);
+  f.out(f.root, 'config', 'filter.x.clean', ': > "$GIT_INDEX_FILE.ran"; while IFS= read -r l; do printf "%s\\n" "$l"; done');
+  fs.writeFileSync(path.join(wt.path, 'c.txt'), 'c\n');
+  await snapshotTree(wt.path, env, at).catch(() => null);
+  assert.deepEqual(fs.readdirSync(at).filter((name) => name.endsWith('.ran')), []);
+});
+
+test('with no git-lfs on the login PATH, a Git LFS repository is refused, not committed as plain files', { ...mac, ...lfs }, async (t) => {
+  const f = setup(t), home = path.join(f.base, 'login');
+  f.out(f.root, 'lfs', 'install', '--local'); fs.writeFileSync(path.join(f.root, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
+  f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'lfs'); fs.writeFileSync(path.join(f.root, 'new.bin'), 'binary\n');
+  fs.mkdirSync(home); fs.writeFileSync(path.join(home, '.zshrc'), 'export PATH=/usr/bin:/bin\n');
+  const script = `import { checkoutRepo, snapshotTree } from ${JSON.stringify(new URL('../runtime/worktree.mjs', import.meta.url).href)};
+    const repo = await checkoutRepo(process.argv[1]); await snapshotTree(process.argv[1], repo.env).then(() => console.log('taken'), (e) => console.log(e.message));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script, f.root], { env: { ...process.env, HOME: home, ZDOTDIR: home, PATH: '/usr/bin:/bin' }, encoding: 'utf8' });
+  assert.match(r.stdout, /uses Git LFS, but Relevo can't find git-lfs on your login PATH/, r.stderr);
+});
+
+test("a file another filter wrote, unchanged since the checkout's own index, is taken as it is in HEAD", mac, async (t) => {
+  const f = setup(t); configs(f, [['filter.x.clean', 'tr o 0'], ['filter.x.smudge', 'tr 0 o']]);
+  fs.writeFileSync(path.join(f.root, 'a.txt'), 'one more\n'); f.out(f.root, 'commit', '-qam', 'filtered');
+  const past = new Date(Date.now() - 5000); fs.utimesSync(path.join(f.root, 'a.txt'), past, past); f.out(f.root, 'update-index', '--refresh');
+  fs.writeFileSync(path.join(f.root, 'b.md'), 'b\n');
+  const repo = await checkoutRepo(f.root), tree = await snapshotTree(f.root, repo.env);
+  assert.equal(f.out(f.root, 'rev-parse', `${tree}:a.txt`), f.out(f.root, 'rev-parse', 'HEAD:a.txt'), 'the filtered blob, not the file on disk');
+  f.out(f.root, 'update-index', '--assume-unchanged', 'a.txt'); fs.writeFileSync(path.join(f.root, 'a.txt'), 'one less\n');
+  await assert.rejects(snapshotTree(f.root, repo.env), /can't take a\.txt as the "x" filter would/, 'an edit the index hides still counts');
+});
+
+test("a submodule's checkout is trusted through the git folder that names it", mac, async (t) => {
+  const f = setup(t), lib = path.join(f.base, 'lib');
+  f.out(f.base, 'init', '-q', '-b', 'main', lib); fs.writeFileSync(path.join(lib, 'l.txt'), 'l\n'); f.out(lib, 'add', '.');
+  f.out(lib, '-c', 'user.name=l', '-c', 'user.email=l@example.invalid', 'commit', '-qm', 'l');
+  f.out(f.root, 'submodule', 'add', '-q', lib, 'lib');
+  const sub = path.join(f.root, 'lib'), repo = await checkoutRepo(sub);
+  assert.equal(repo.common, fs.realpathSync(path.join(f.root, '.git/modules/lib')));
+  fs.writeFileSync(path.join(sub, 'l.txt'), 'changed\n');
+  assert.match(await snapshotTree(sub, repo.env), /^[0-9a-f]{40}$/);
+  // A `.git` file naming a git folder whose core.worktree is elsewhere is still refused.
+  f.out(path.join(f.root, '.git/modules/lib'), 'config', 'core.worktree', f.base);
+  await assert.rejects(checkoutRepo(sub), /not one its repository lists/);
+});
+
+// A child branch on a parent that was squashed into main, pushed to a remote named by a relative path.
+function stacked(t, { attributes = '', sign = false } = {}) {
+  const f = setup(t), repo = path.join(f.base, 'stack'), remote = path.join(f.base, 'stack.git'), out = (...args) => f.out(repo, ...args);
+  const commit = (name, text, message) => { fs.writeFileSync(path.join(repo, name), text); out('add', '.'); out('commit', '-qm', message); };
+  f.out(f.base, 'init', '-q', '--bare', '-b', 'main', remote);
+  f.out(f.base, 'init', '-q', '-b', 'main', repo); out('config', 'user.email', 't@example.invalid'); out('config', 'user.name', 'T');
+  if (attributes) fs.writeFileSync(path.join(repo, '.gitattributes'), attributes);
+  commit('shared.txt', 'line1\n', 'initial');
+  out('checkout', '-q', '-b', 'feat/parent'); commit('parent.txt', 'parent\n', 'parent');
+  const tip = out('rev-parse', 'HEAD');
+  out('checkout', '-q', '-b', 'feat/child'); commit('shared.txt', 'child edit\n', 'child');
+  out('checkout', '-q', 'main'); fs.writeFileSync(path.join(repo, 'parent.txt'), 'parent\n'); commit('shared.txt', 'main edit\n', 'feat: parent (#10)');
+  out('branch', '-D', 'feat/parent'); out('remote', 'add', 'origin', '../stack.git'); out('push', '-q', 'origin', 'main', 'feat/child');
+  if (sign) {
+    const key = path.join(f.base, 'key');
+    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 't', '-f', key]);
+    out('config', 'gpg.format', 'ssh'); out('config', 'user.signingkey', key); out('config', 'commit.gpgSign', 'true');
+  }
+  const restack = () => restackBranch({ repoDir: repo, branch: 'feat/child', fromBase: 'feat/parent', intoBase: 'main', tip, prNumber: 11, prRepo: 'o/r',
+    push: true, execGh: async () => ({ code: 0, stdout: '', stderr: '' }) });
+  return { f, repo, remote, out, restack };
+}
+
+test('a restack merges by the attributes, pushes to a relative remote and signs as the person does', mac, async (t) => {
+  const s = stacked(t, { attributes: 'shared.txt merge=union\n', sign: true });
+  const res = await s.restack();
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(s.f.out(s.remote, 'rev-parse', 'refs/heads/feat/child'), res.rebased, 'pushed through ../stack.git');
+  assert.equal(s.f.out(s.remote, 'show', `${res.rebased}:shared.txt`), 'main edit\nchild edit');
+  assert.match(s.f.out(s.remote, 'cat-file', 'commit', res.rebased), /\ngpgsig -----BEGIN SSH SIGNATURE-----/);
+  assert.equal(s.f.ran(), '');
+});
+
+test("a restack that would drop a commit's signature is refused", mac, async (t) => {
+  const s = stacked(t, { attributes: 'shared.txt merge=union\n' }), before = s.out('rev-parse', 'feat/child');
+  // The child commit again, signed, as if by a key the restack can't use.
+  const raw = s.out('cat-file', 'commit', before).replace(/\n\n/, '\ngpgsig -----BEGIN SSH SIGNATURE-----\n x\n -----END SSH SIGNATURE-----\n\n');
+  const signed = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], { cwd: s.repo, input: `${raw}\n`, encoding: 'utf8' }).trim();
+  s.out('update-ref', 'refs/heads/feat/child', signed); s.out('push', '-q', '-f', 'origin', 'feat/child');
+  const res = await s.restack();
+  assert.deepEqual([res.ok, res.todo], [false, "restacking would drop the commits' signatures; turn on commit.gpgSign or rebase it yourself"]);
+  assert.equal(s.f.out(s.remote, 'rev-parse', 'refs/heads/feat/child'), signed);
 });

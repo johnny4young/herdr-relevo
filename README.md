@@ -291,8 +291,12 @@ shows.
   arrive as pointers until `git lfs pull`.
 - A run's git runs in the same sandbox, from making its worktree to removing it, with no hook. The worktree's attributes
   still apply, but the only filter that runs is Git LFS's. A run that changes a file another filter handles (git-crypt,
-  nbstripout) isn't committed for you: Relevo says which file. Fetch and push run outside the sandbox, from the base
-  repository, over https, ssh or a local path only.
+  nbstripout) isn't committed for you: Relevo says which file. Git and git-lfs are the ones your login shell finds; a
+  Git LFS repository is refused while git-lfs isn't there. A run's new worktree gets Git LFS files whose objects are
+  already in the repository; the others arrive as pointers until `git lfs pull`. Fetch and push run outside the
+  sandbox, from the base repository, over https, ssh or a local path only, without submodules. Restacking a pull
+  request rebases outside the sandbox too, with no hook and only your global or system config's programs, so that it
+  merges by the attributes and signs as you do; it stops rather than drop a commit's signature.
 - Every 10 seconds while the window is in front it runs `lsof -iTCP -sTCP:LISTEN`, `ps -ax -o pid,ppid,comm` and
   `lsof -d cwd` for the listening processes, to show each terminal's ports and servers started in other apps under
   your home folder. Nothing is written.
