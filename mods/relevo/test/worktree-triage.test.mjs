@@ -414,6 +414,25 @@ test("real git: Push backup refuses new Git LFS files, which only the pre-push h
   assert.throws(() => originGit("rev-parse", "-q", "--verify", "refs/heads/backup/wt"));
 });
 
+test("real git: Push backup checks the URL origin pushes to, not the one it fetches from", async (t) => {
+  const { w, commit, git, originPath } = realTree(t), tree = { ...w, repo: "app" }, pushed = join(w.path, "..", "push.git");
+  execFileSync("git", ["clone", "-q", "--bare", originPath, pushed]);
+  execFileSync("git", ["config", "remote.origin.pushurl", pushed], { cwd: w.main });
+  commit("b.txt");
+  const head = git("rev-parse", "HEAD").trim();
+  assert.deepEqual(await pushBackup(tree, head), { ref: "backup/wt" });
+  assert.equal(execFileSync("git", ["rev-parse", "refs/heads/backup/wt"], { cwd: pushed, encoding: "utf8" }).trim(), head);
+});
+
+test("real git: Push backup refuses a git-media pointer, which Git LFS still reads", async (t) => {
+  const { w, path, git, originGit } = realTree(t), tree = { ...w, repo: "app" };
+  writeFileSync(join(path, "old.bin"), `version http://git-media.io/v/2\noid sha256:${"e".repeat(64)}\nsize 5\n`);
+  git("add", ".");
+  git("commit", "-qm", "old pointer");
+  assert.match((await pushBackup(tree, git("rev-parse", "HEAD").trim())).error ?? "", /^New Git LFS files need the pre-push hook/);
+  assert.throws(() => originGit("rev-parse", "-q", "--verify", "refs/heads/backup/wt"));
+});
+
 test("githubRepo: only github.com itself", () => {
   assert.equal(githubRepo("git@github.com:me/app.git"), "me/app");
   assert.equal(githubRepo("https://github.com/me/app"), "me/app");

@@ -380,6 +380,58 @@ test('a run branch with new Git LFS files is not pushed, whatever its .gitattrib
   await assert.rejects(pushToPullRequest(fix.wt), /nothing was pushed/);
 });
 
+test('a run push reads no remote setting its agents put in config.worktree', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const remote = path.join(base, 'remote.git'), elsewhere = path.join(base, 'elsewhere.git'), ran = path.join(base, 'ran'), evil = path.join(base, 'evil.sh');
+  out(base, 'init', '-q', '--bare', remote); out(base, 'init', '-q', '--bare', elsewhere); out(root, 'remote', 'add', 'origin', remote);
+  out(root, 'config', 'extensions.worktreeConfig', 'true');
+  fs.writeFileSync(evil, `#!/bin/sh\necho "$0 $*" >> '${ran}'\nexec git receive-pack "$@"\n`, { mode: 0o755 });
+  const wt = await prepareWorktree({ root, title: 'Config', home });
+  out(wt.path, 'config', '--worktree', 'remote.origin.receivepack', evil);
+  out(wt.path, 'config', '--worktree', 'remote.origin.pushurl', elsewhere);
+  fs.writeFileSync(path.join(wt.path, 'NOTE.md'), 'note\n');
+  const sha = await commitWorktree(wt, 'Add a note', 'Body');
+  assert.equal(await openPullRequest(wt, 't', 'b', async () => ({ stdout: 'https://github.com/o/r/pull/7\n' })), 'https://github.com/o/r/pull/7');
+  assert.equal(out(remote, 'rev-parse', `refs/heads/${wt.branch}`), sha);
+  fs.writeFileSync(path.join(wt.path, 'NOTE.md'), 'more\n');
+  const next = await commitWorktree(wt, 'More', 'Body');
+  assert.equal(await pushToPullRequest({ ...wt, prHead: 'fix' }), next);
+  assert.equal(out(remote, 'rev-parse', 'refs/heads/fix'), next);
+  assert.equal(fs.existsSync(ran), false, 'its receivepack');
+  assert.equal(out(elsewhere, 'for-each-ref'), '', 'its pushurl');
+});
+
+test("a run branch with a git-media pointer, which Git LFS still reads, is not pushed", async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim(), remote = path.join(base, 'remote.git');
+  out(base, 'init', '-q', '--bare', remote); out(root, 'remote', 'add', 'origin', remote);
+  const wt = await prepareWorktree({ root, title: 'Old pointer', home });
+  fs.writeFileSync(path.join(wt.path, 'old.bin'), `version http://git-media.io/v/2\noid sha256:${'e'.repeat(64)}\nsize 5\n`);
+  await commitWorktree(wt, 'Old pointer', 'Body');
+  await assert.rejects(openPullRequest(wt, 't', 'b', async () => ({ stdout: '' })), /nothing was pushed/);
+  assert.equal(out(remote, 'for-each-ref'), '');
+});
+
+test('a run push checks what origin already has at the URL it pushes to', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const fetched = path.join(base, 'fetch.git'), pushed = path.join(base, 'push.git');
+  for (const bare of [fetched, pushed]) { out(base, 'init', '-q', '--bare', bare); out(root, 'push', '-q', bare, 'HEAD:refs/heads/main', 'HEAD:refs/heads/fix'); }
+  out(root, 'remote', 'add', 'origin', fetched); out(root, 'config', 'remote.origin.pushurl', pushed);
+  const wt = await prepareWorktree({ root, title: 'Fix', home, pr: { headRef: 'fix' } }), fix = { ...wt, prHead: 'fix' };
+  out(root, 'config', 'remote.origin.fetch', '+refs/heads/none:refs/remotes/origin/none');
+  fs.writeFileSync(path.join(wt.path, 'new.bin'), `version https://git-lfs.github.com/spec/v1\noid sha256:${'c'.repeat(64)}\nsize 5\n`);
+  await commitWorktree(wt, 'Pointer', 'Body');
+  await assert.rejects(pushToPullRequest(fix), /nothing was pushed/);
+  // The person pushes it with their hooks; it lands where origin pushes, not where it fetches.
+  out(root, 'push', '-q', 'origin', `${wt.branch}:fix`);
+  fs.writeFileSync(path.join(wt.path, 'NOTE.md'), 'note\n');
+  const next = await commitWorktree(wt, 'Note', 'Body');
+  assert.equal(await pushToPullRequest(fix), next);
+  assert.equal(out(pushed, 'rev-parse', 'fix'), next);
+});
+
 test('refreshSnapshotReview preserves original reviewBase when the writer commits between rounds', async (t) => {
   const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const origHead = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
