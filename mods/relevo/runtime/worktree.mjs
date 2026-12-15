@@ -77,7 +77,8 @@ const UNLISTED = "This checkout's git folder is not one its repository lists; in
 // record or, for a submodule or a separate git folder, names it as core.worktree.
 export async function checkoutRepo(dir, base = null) {
   if (base) { const common = await commonOf(base); return { common, env: await trustedEnv({ base, common, path: dir }) }; }
-  const top = fs.realpathSync(dir), dotGit = path.join(top, '.git'), stat = fs.lstatSync(dotGit, { throwIfNoEntry: false });
+  // Each path as the disk spells it, so a name in other letter case is still the same folder.
+  const top = fs.realpathSync.native(dir), dotGit = path.join(top, '.git'), stat = fs.lstatSync(dotGit, { throwIfNoEntry: false });
   if (!stat) throw Error('Choose the repository root');
   if (stat.isDirectory()) {
     // A `commondir` there would make git use another repository's objects, refs and config. A run's worktree has a
@@ -88,7 +89,7 @@ export async function checkoutRepo(dir, base = null) {
     return { common, env: withCommon({ GIT_DIR: common, GIT_WORK_TREE: top }, common) };
   }
   const [own, common] = await sandboxGit(top, [...QUIET, 'rev-parse', '--path-format=absolute', '--absolute-git-dir', '--git-common-dir'])
-    .then((r) => r.stdout.trim().split('\n').map((p) => fs.realpathSync(p)), () => []);
+    .then((r) => r.stdout.trim().split('\n').map((p) => fs.realpathSync.native(p)), () => []);
   if (!common || agentWritten(common, top)) throw Error(UNLISTED);
   let env = await trustedEnv({ common, path: top }).catch(() => null);
   if (!env && own === common && !fs.existsSync(path.join(common, 'commondir'))) {

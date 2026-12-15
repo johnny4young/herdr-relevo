@@ -34,8 +34,9 @@ async function lfsPrograms() {
 
 // Keys that name a program. With the worktree's attributes on, git may start a filter through the shell: each of them
 // is blanked but Git LFS's, which gets Relevo's own commands.
-const COMMANDS = ['^(filter|lfs\\.(extension|customtransfer))\\.', '^lfs\\.standalonetransferagent$', '^core\\.(sshcommand|askpass|editor|pager|fsmonitor|alternaterefscommand)$',
-  '^(sequence\\.editor|uploadpack\\.packobjectshook|gpg\\.program|credential\\.helper)$',
+const COMMANDS = ['^(filter|lfs\\.(extension|customtransfer)|pager)\\.', '^lfs\\.standalonetransferagent$', '^core\\.(sshcommand|askpass|editor|pager|fsmonitor|alternaterefscommand|gitproxy)$',
+  '^(sequence\\.editor|uploadpack\\.packobjectshook|gpg\\.program|gpg\\.ssh\\.defaultkeycommand|gc\\.recentobjectshook|credential\\.helper|diff\\.external|interactive\\.difffilter)$',
+  '^((difftool|mergetool|man|browser)\\..*\\.(cmd|path)|trailer\\..*\\.(cmd|command))$',
   '^(diff\\..*\\.(textconv|command)|merge\\..*\\.driver|gpg\\..*\\.program|credential\\..*\\.helper|remote\\..*\\.(uploadpack|receivepack|vcs))$'].join('|');
 const HOOK_KEYS = HOOKS.at(-1);
 const LFS = "'filter.lfs.process'='git-lfs filter-process' 'filter.lfs.clean'='git-lfs clean -- %f' 'filter.lfs.smudge'='git-lfs smudge -- %f' 'filter.lfs.required'='true' 'lfs.skipdownloaderrors'='true'";
@@ -97,14 +98,16 @@ export async function outsideGit(cwd, args, { env, timeout = 120000 } = {}) {
   return r;
 }
 // The repository's own settings that name a program, set back to the person's global or system ones: for git run
-// outside the sandbox in a checkout of the agents' files, where signing still needs gpg or ssh and their agent.
+// outside the sandbox in a checkout of the agents' files, where signing still needs gpg or ssh and their agent. Quoted
+// for GIT_CONFIG_PARAMETERS, so a name with `=` in it stays whole.
 export async function personsPrograms(cwd) {
-  const r = await inSandbox(['git', 'config', '--show-scope', '-z', '--get-regexp', COMMANDS], { cwd });
+  const args = ['config', '--show-scope', '-z', '--get-regexp', COMMANDS], r = bare ? await exec('git', args, { cwd }) : await inSandbox(['git', ...args], { cwd });
   if (r.code > 1) throw failed(r, ['config']);
   const entries = String(r.stdout).split('\0').filter(Boolean).reduce((all, field, i, list) => (i % 2 ? all : [...all, [field, ...list[i + 1].split(/\n(.*)/s)]]), []);
   const kept = (key) => entries.filter(([scope, k]) => k === key && (scope === 'global' || scope === 'system')).map(([, , v]) => v ?? '');
   const own = [...new Set(entries.filter(([scope]) => scope !== 'global' && scope !== 'system').map(([, k]) => k))];
-  return own.flatMap((k) => ['', ...kept(k)].flatMap((v) => ['-c', `${k}=${v}`]));
+  const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+  return own.flatMap((k) => ['', ...kept(k)].map((v) => `${quote(k)}=${quote(v)}`)).join(' ');
 }
 // A read for the reviewer's diff, sandboxed, cut at `limit` like the runtime's run().
 export async function sandboxRead(cwd, args, { env, timeout, limit = Infinity } = {}) {
