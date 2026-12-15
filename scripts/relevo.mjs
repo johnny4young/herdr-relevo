@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { needsEngine } from '../mods/relevo/lib/engine.js';
 import { RELEVO_MODS, SMOKE_FILE, smoke, smokeDue, smokeRecord } from '../mods/relevo/lib/smoke.js';
 import { PANELS_FILE, PANEL_KEYS, applyPanels, panelsText, parsePanels, readPanels } from '../mods/relevo/lib/panels.js';
+import { summarize as summarizeUsage } from '../mods/relevo/lib/usage.js';
+import { formatStats, summarizeStuck } from '../mods/relevo/lib/stuck-stats.js';
 
 const MODS = RELEVO_MODS;
 const LAYOUTS = ['layouts/relevo.json', 'layouts/relevo.svg'];
@@ -17,13 +19,15 @@ const LAYOUTS = ['layouts/relevo.json', 'layouts/relevo.svg'];
 const CONFIG = 'mods/relevo/config.js';
 const STATE = 'relevo-install';
 const COMMUNITY = ['issues'];
-const HELP = `Usage: relevo.mjs <install|doctor|smoke|uninstall|glance> [options]
+const HELP = `Usage: relevo.mjs <install|doctor|smoke|uninstall|glance|stats> [options]
 
   install     Install Relevo, or update it. A file you changed is kept, with the new one beside it as <file>.new.
   doctor      Check the installed files, the keys and the programs Relevo runs. Exits 1 when something is wrong.
   smoke       Load each installed mod in Herdr and try the hc calls Relevo reads. Run it after Herdr updates.
   uninstall   Remove the files install wrote and you did not change. Your config.js, keys and data stay.
   glance      Manage the opt-in loopback Glance SSE feed: glance <start|stop|status> [--port <n>] [--tailscale --tailscale-user <login>]
+              and its webhook alert forwarder: glance forward [--url <https://...>|stop|status]
+  stats       Show prompt-cache hit ratios and stuck/rejected run causes: stats [--days <n>] [--account <key>] [--json]
 
   --dry-run        Say what would change and write nothing
   --root <dir>     The Herdr app folder (default: $HERDR_APP_HOME, else ~/.config/herdr-app)
@@ -39,7 +43,8 @@ const skipped = (rel) => rel.split('/').some((part) => part.startsWith('.') || p
 function walk(dir, base = dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
-    return entry.isDirectory() ? walk(full, base) : entry.isFile() ? [path.relative(base, full)] : [];
+    // A link to another mod's file (they can't import from each other) is installed as a copy of it.
+    return entry.isDirectory() ? walk(full, base) : entry.isFile() || (entry.isSymbolicLink() && fs.realpathSync(full).startsWith(`${fs.realpathSync(path.dirname(base))}${path.sep}`)) ? [path.relative(base, full)] : [];
   });
 }
 
@@ -316,6 +321,22 @@ export function doctor({ source, root, filesOnly = false, env = process.env, log
   return { failed };
 }
 
+export function stats({ root, days = 7, account = null, json = false, env = process.env, now = new Date(), log = () => {} }) {
+  const home = env.HOME ?? os.homedir();
+  const reportFile = env.RELEVO_USAGE_REPORT || path.join(home, '.local/state/relevo/usage/report.json');
+  const stateFile = path.join(root, 'relevo-workflow', 'state.json');
+  const readJson = (file) => {
+    try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+  };
+  const report = readJson(reportFile);
+  const state = readJson(stateFile);
+  const usage = report ? summarizeUsage(report, days, account, now) : null;
+  const stuck = state ? summarizeStuck(state, { days, now }) : null;
+  const payload = { days, account, usage, stuck };
+  log(json ? JSON.stringify(payload, null, 2) : formatStats(payload));
+  return payload;
+}
+
 export function main(argv, { log = console.log, env = process.env } = {}) {
   const [command, ...rest] = argv, options = { source: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
     root: env.HERDR_APP_HOME || path.join(env.HOME ?? os.homedir(), '.config/herdr-app') };
@@ -327,6 +348,12 @@ export function main(argv, { log = console.log, env = process.env } = {}) {
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--dry-run') options.dry = true;
     else if (rest[i] === '--files-only') options.filesOnly = true;
+    else if (rest[i] === '--json') options.json = true;
+    else if (rest[i] === '--days' && rest[i + 1]) {
+      const n = Number(rest[++i]);
+      if (!Number.isInteger(n) || n < 1 || n > 365) { log(`relevo: --days must be an integer between 1 and 365 (got ${rest[i]})`); return 2; }
+      options.days = n;
+    } else if (rest[i] === '--account' && rest[i + 1]) options.account = rest[++i];
     else if (rest[i] === '--only' && rest[i + 1]) { try { options.panels = parsePanels(rest[++i]); } catch (error) { log(`relevo: ${error.message}`); return 2; } }
     else if ((rest[i] === '--root' || rest[i] === '--source') && rest[i + 1]) options[rest[i].slice(2)] = path.resolve(rest[++i]);
     else { log(`Unknown option: ${rest[i]}\n\n${HELP}`); return 2; }
@@ -336,6 +363,7 @@ export function main(argv, { log = console.log, env = process.env } = {}) {
     else if (command === 'uninstall') uninstall({ ...options, log });
     else if (command === 'doctor') return doctor({ ...options, env, log }).failed ? 1 : 0;
     else if (command === 'smoke') return smokeTest({ root: options.root, env, log }).then((r) => (r.failed ? 1 : 0), (error) => { log(`relevo: ${error.message}`); return 1; });
+    else if (command === 'stats') { stats({ ...options, env, log }); return 0; }
     else { log(HELP); return command === 'help' || command === '--help' || command === '-h' ? 0 : 2; }
     return 0;
   } catch (error) { log(`relevo: ${error.message}`); return 1; }

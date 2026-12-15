@@ -29,10 +29,11 @@ beforeEach(() => {
   writeFileSync(join(repo, ".gitignore"), "secret.env\n");
   git("add", "-A");
   git("commit", "-qm", "start");
+  fake.whole = true;
   fake.exec = (cmd, args, options = {}) => {
     // Git integration is real; agent messages and all other programs stay simulated.
     if (cmd === "hc") return { code: 0, stdout: "", stderr: "" };
-    assert.ok(["git", "sh"].includes(cmd), `Unexpected integration command: ${cmd}`);
+    assert.ok(["git", "sh", "/usr/bin/sandbox-exec"].includes(cmd), `Unexpected integration command: ${cmd}`);
     assert.equal(options.cwd, repo, "Integration commands must stay in the temporary repository");
     try {
       return { code: 0, stdout: execFileSync(cmd, args, { cwd: options.cwd }).toString() };

@@ -742,3 +742,25 @@ test("a Codex command spread over several screen lines is shown read-only", () =
   assert.ok(item);
   assert.equal(item.answer, undefined);
 });
+
+test("GlanceExporter names a limit cutoff or MCP wait instead of a file count", async () => {
+  const written = [];
+  const now = 1_750_000_000_000;
+  const exporter = new GlanceExporter({
+    execFn: async () => ({ code: 0 }), writeFileFn: async (p, body) => { written.push(body); }, homeFn: () => "/home/test",
+    sharedFn: () => null, unseenFn: () => false, enabledFn: () => true, nowFn: () => now,
+  });
+  const inbox = {
+    local: [
+      { kind: "stopped", agent: { address: "t1" }, repo: "app", reason: "stopped by limit", at: now / 1000 },
+      { kind: "mcp", agent: { address: "t2" }, repo: "api", reason: "waiting for a response from an MCP server", at: now / 1000 },
+    ],
+    workflowTasks: [],
+  };
+  assert.equal(exporter.publish(inbox, [{ id: "in-t1", turn: "me" }, { id: "in-t2", turn: "me" }]), true);
+  await exporter.writeQueue;
+  const body = written.at(-1);
+  assert.match(body, /stopped by limit/);
+  assert.match(body, /waiting for a response from an MCP server/);
+  assert.doesNotMatch(body, /0 files/);
+});

@@ -27,7 +27,7 @@ function pane(hash = () => "hashA") {
   Object.assign(v, { key: "/repo", root: "/repo" });
   return { v, cx };
 }
-const fileDiffs = () => calls(/^git .* diff HEAD --no-color --no-ext-diff -- /).length;
+const fileDiffs = () => calls(/^git diff HEAD --no-color --no-ext-diff -- /).length;
 
 test("the review pane's poll reads the open file's diff again only when the file changed", async () => {
   let h = "hashA";

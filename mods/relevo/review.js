@@ -6,10 +6,10 @@ import { button, checkbox, icon, tag, diffRatio, keycap, openUrl } from "./ui.js
 import { ago } from "./lib/time.js";
 import { launchInRepo } from "./accounts.js";
 import { accountFor } from "./context.js";
-import { baseBranch, checkoutOf } from "./worktrees.js";
+import { COPY_INDEX, baseBranch, checkoutOf, inFolder, inSandbox, repoOf } from "./worktrees.js";
 import { localBranch, pullRef, pullRefspec } from "./lib/prmenu.js";
 import { openWorkflow } from "./workflow-window.js";
-import { GIT_READ as READ } from "./lib/git.js";
+import { refusal } from "./lib/trusted-git.js";
 import { AGENT_PRS } from "./lib/github.js";
 import { diffRows, lineKey, selectRange, lineComment, fileComment, commentId, commentLabel, rangeRows, reviewMessage, hunkIndices, searchMatches, githubDraftReview } from "./lib/diff.js";
 import { highlightRows, languageFor } from "./lib/highlight.js";
@@ -36,10 +36,11 @@ const signOf = (text) => {
   for (let i = 0; i < text.length; i += 1) h = (h * 31 + text.charCodeAt(i)) | 0;
   return `${text.length}:${h}`;
 };
-// The working tree as a git tree, untracked files in and ignored ones out, built in a scratch index. cp -p keeps
-// the index's time, which git needs to notice a same-size edit made in the second the index was written.
-const SNAPSHOT = 'd=$(mktemp -d) || exit 1; i="$d/index"; cp -p "$(git rev-parse --git-path index)" "$i" 2>/dev/null || rm -f "$i"; '
-  + 'GIT_INDEX_FILE="$i" git add -A . >/dev/null 2>&1 && GIT_INDEX_FILE="$i" git write-tree; s=$?; rm -rf "$d"; exit $s';
+// The working tree as a git tree, untracked files in and ignored ones out, built in a copy of the index of the git
+// folder $2, adding to the objects of repository $1.
+const SNAPSHOT = `copy() { ${COPY_INDEX}; }; d=$(mktemp -d) && d=$(cd -P "$d" && pwd) || exit 1; i="$d/index"; copy "$2" "$i"; `
+  + 'writable "$d"; [ -z "$1" ] || writable "$1/objects"; '
+  + 'export GIT_INDEX_FILE="$i"; git add -A . >/dev/null 2>&1 && git write-tree; s=$?; rm -rf "$d"; exit $s';
 // Each file's content hash in one git call: from a tree or commit when given (ls-tree), else from the working
 // tree (hash-object on the files that exist, listed first so the hashes can be matched to them).
 const HASHES = 'r=$1; shift; if [ -n "$r" ]; then git ls-tree -r -z "$r" -- "$@"; else '
@@ -263,8 +264,13 @@ export class ReviewDiff {
     return tree || null;
   }
 
+  // Every git call here: the checkout may be an agent's.
+  inTree(...command) {
+    return inFolder(this.root, ...command);
+  }
+
   async read(cx) {
-    const git = (args) => exec("git", [...READ, ...args], { cwd: this.root }), scope = this.scope;
+    const git = (args) => this.inTree("git", ...args), scope = this.scope;
     const from = await this.since(git);
     if (scope !== this.scope) return;
     this.from = from;
@@ -272,7 +278,10 @@ export class ReviewDiff {
     this.to = scope === "range" ? this.range.to : scope === "seen" ? await this.seenSnapshot(git)
       : scope === "branch" ? "HEAD" : this.pr?.ref ?? null;
     const range = this.to ? [this.from, this.to] : [this.from];
-    const stat = (await git(["diff", ...range, "--numstat", "--summary", "--no-renames"])).stdout.split("\n").filter(Boolean);
+    const counts = await git(["diff", ...range, "--numstat", "--summary", "--no-renames"]);
+    this.refused = refusal(counts);
+    if (this.refused) return Object.assign(this, { files: [], rows: [], open: null, filesSign: null, diffSign: null, openKey: null }) && cx.notify();
+    const stat = counts.stdout.split("\n").filter(Boolean);
     // --summary names the files the diff creates, after the counts.
     const created = new Set(stat.flatMap((l) => /^ create mode \d+ (.+)$/.exec(l)?.[1] ?? []));
     const tracked = stat.filter((l) => !l.startsWith(" ")).map((l) => {
@@ -294,7 +303,7 @@ export class ReviewDiff {
       return this.read(cx);
     }
     const hashed = files.slice(0, MAX_HASHED).map((f) => f.path);
-    const found = hashed.length ? parseHashes((await exec("sh", ["-c", HASHES, "sh", this.to ?? "", ...hashed], { cwd: this.root })).stdout, this.to) : new Map();
+    const found = hashed.length ? parseHashes((await this.inTree("sh", "-c", HASHES, "sh", this.to ?? "", ...hashed)).stdout, this.to) : new Map();
     this.hashes = new Map(hashed.map((p) => [p, found.get(p) ?? "-"]));
     const sign = JSON.stringify([files, [...this.hashes.values()]]);
     if (sign !== this.filesSign) {
@@ -350,7 +359,7 @@ export class ReviewDiff {
     const args = file.untracked
       ? ["diff", "--no-index", "--no-color", "--no-ext-diff", "--", "/dev/null", file.path]
       : ["diff", this.from ?? "HEAD", ...(this.to ? [this.to] : []), "--no-color", "--no-ext-diff", "--", file.path];
-    const out = (await exec("git", [...READ, ...args], { cwd: this.root })).stdout;
+    const out = (await this.inTree("git", ...args)).stdout;
     // A later pick (another file, or the next read) owns the pane now; this diff is no longer the open file's.
     if (picked !== this.picked) return;
     this.openKey = key;
@@ -464,8 +473,9 @@ export class ReviewDiff {
   }
 
   async snapshot() {
-    if (this.pr?.ref) return (await exec("git", [...READ, "rev-parse", this.pr.ref], { cwd: this.root })).stdout.trim();
-    const r = await exec("sh", ["-c", SNAPSHOT], { cwd: this.root });
+    if (this.pr?.ref) return (await this.inTree("git", "rev-parse", this.pr.ref)).stdout.trim();
+    const repo = await repoOf(this.root);
+    const r = await this.inTree("sh", "-c", SNAPSHOT, "sh", repo?.common ?? "", repo?.gitDir ?? "");
     return r.code === 0 ? r.stdout.trim() : "";
   }
 
@@ -476,7 +486,9 @@ export class ReviewDiff {
       this.note = "Could not save a review checkpoint";
       return cx.notify();
     }
-    const result = await exec("git", ["update-ref", seenRef(this.key), tree], { cwd: this.root });
+    // Only the repository's refs may change; without them the sandbox refuses the write.
+    const common = (await repoOf(this.root))?.common, writes = common ? [`${common}/refs`, `${common}/reftable`] : [];
+    const result = await inSandbox(["git", "-c", "core.logAllRefUpdates=false", "update-ref", seenRef(this.key), tree], { cwd: this.root, writes });
     if (result.code !== 0) { this.note = "Could not save a review checkpoint"; return cx.notify(); }
     setShared(SEEN, keepLatest(shared(SEEN), this.key, { tree, at: Math.round(Date.now() / 1000) }));
     cx.notify();
@@ -573,7 +585,7 @@ export class ReviewDiff {
     cx.spawn(async (cx) => {
       try {
         // Line numbers come from this checkout: GitHub must anchor them to the same commit, with nothing uncommitted on top.
-        const git = (args) => exec("git", [...READ, ...args], { cwd: this.root });
+        const git = (args) => this.inTree("git", ...args);
         if (!this.pr.ref && (await git(["diff", "--quiet", "HEAD", "--", ...new Set(this.comments.map((c) => c.file))])).code !== 0) {
           this.note = "Commit and push the commented files first, or send the comments to the agent";
           return;
@@ -835,7 +847,7 @@ export class ReviewDiff {
         .on_click((_e, cx) => this.showAbout(cx))
         .child(icon("note", this.reading ? t.foreground : t.muted, 14))
         .child(div().flex_1().min_w(0).truncate().text_size(13).child("Description"))))
-      .when(!this.files.length, (el) => el.child(div().p(8).text_color(t.dim).child(this.pr ? "No changes" : this.empty())))
+      .when(!this.files.length, (el) => el.child(div().p(8).text_color(t.dim).child(this.refused ?? (this.pr ? "No changes" : this.empty()))))
       .children(this.files.slice(0, FILES_SHOWN).map((f) => {
         const count = counts.get(f.path) ?? 0;
         const seen = this.viewed(f.path), cut = f.path.lastIndexOf("/") + 1;

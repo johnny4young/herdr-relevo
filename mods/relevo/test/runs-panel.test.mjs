@@ -508,6 +508,18 @@ test('a draft pull request opens as a run from scratch is accepted, says why whe
   assert.match(v.runNotice, /Accepted and committed; the draft pull request didn't open: no origin remote/);
 });
 
+test('accepting says when the commit did not land', async () => {
+  const own = { worktree: { path: '/wt/app-run', base: '/work/app', branch: 'run/a', prHead: 'feat/x' }, revision: 'r1' };
+  answers([{ ...ready('a', own), state: 'accepted' }]); fake.execs = [];
+  fake.exec = ((answer) => (cmd, args) => { const out = answer(cmd, args); if (!out) return out;
+    return JSON.parse(args.at(-1)).action === 'decide' ? { stdout: JSON.stringify({ ...JSON.parse(out.stdout), result: { commitError: 'Finish or abort the merge' } }) } : out; })(fake.exec);
+  const { v, cx } = await runs([ready('a', own)]);
+  v.navKey({ key: 'j' }, cx); v.navKey({ key: 'enter' }, cx); v.render(cx); v.navKey({ key: 'enter' }, cx); v.render(cx);
+  v.navKey({ key: 'a' }, cx); v.navKey({ key: 'enter' }, cx); await flush();
+  assert.equal(v.runNotice, 'Accepted, but not committed: Finish or abort the merge');
+  assert.ok(!fake.execs.some((line) => line.includes('worktree-push')), 'what was not committed is not pushed');
+});
+
 test('a run whose tasks were all cancelled says so, not that it needs a plan, and a second opinion counts its review', async () => {
   const { runCostLine } = await import('../lib/run-compare.js');
   const row = (tasks) => runRow(goal, runBucket(tasks, 'g'), { engine: { enabled: true } });

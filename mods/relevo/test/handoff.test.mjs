@@ -11,7 +11,7 @@ import { fakeCx, find, flush, text } from "./fake/ui.mjs";
 
 const { Handoff, openHandoff, handoffFrom, closeHandedOff } = await import("../handoff.js");
 const { default: Relevo } = await import("../main.js");
-const { ACCOUNTS, CODEX, accountOf, launchArgv, resumeArgv } = await import("../accounts.js");
+const { ACCOUNTS, CODEX, accountOf, launchArgv, resumeArgv, toggleRoutingPause } = await import("../accounts.js");
 const { resetClock } = await import("../lib/time.js");
 
 const FROM = ACCOUNTS[0], TO = ACCOUNTS[1], TAB = `work · ${TO.letter}`, INTERRUPT = /^hc interrupt t1/;
@@ -495,4 +495,42 @@ test("a spawned agent that disappears while blocked reports it hasn't reported y
   assert.match(notice.title, /hasn't reported/);
   assert.equal(notice.level, "warning");
   assert.equal(notice.action, undefined);
+});
+
+test("handoff under expiring-first ranks soon-resetting account first, shows its reset hint, and Enter picks it", () => {
+  const now = Date.now() / 1000;
+  fake.props = { ...PROPS, strategy: "expiring-first" };
+  const part = new Handoff(), picked = [];
+  part.go = (key) => picked.push(key);
+  part.quotas = {
+    [FROM.key]: { h5: { pct: 100 } },
+    [TO.key]: { h5: { pct: 10 }, d7: { pct: 30, resets: now + 6 * 86400 } },
+    [CODEX.key]: { h5: { pct: 20 }, d7: { pct: 60, resets: now + 3 * 3600 } },
+  };
+  const tree = part.render();
+  const ids = tree.items.map((item) => item.key).filter((key) => key?.startsWith("handoff-row-"));
+  assert.deepEqual(ids, [`handoff-row-${CODEX.key}`, `handoff-row-${TO.key}`, `handoff-row-${FROM.key}`]);
+  assert.match(text(row(part, CODEX)), /^1 .*40% room · resets in 3h/);
+  assert.doesNotMatch(text(row(part, TO)), /resets in/);
+  find(tree, "handoff").handlers.on_key_down({ key: "enter", modifiers: {} }, fakeCx());
+  assert.deepEqual(picked, [CODEX.key]);
+});
+
+test("handoff excludes a temporarily paused account from Enter recommendation and marks it paused", () => {
+  const now = Date.now() / 1000;
+  toggleRoutingPause(TO.key);
+  fake.props = { ...PROPS, strategy: "expiring-first" };
+  const part = new Handoff(), picked = [];
+  part.go = (key) => picked.push(key);
+  part.quotas = {
+    [FROM.key]: { h5: { pct: 100 } },
+    [TO.key]: { h5: { pct: 10 }, d7: { pct: 60, resets: now + 2 * 3600 } },
+    [CODEX.key]: { h5: { pct: 20 }, d7: { pct: 40, resets: now + 5 * 86400 } },
+  };
+  const tree = part.render();
+  const ids = tree.items.map((item) => item.key).filter((key) => key?.startsWith("handoff-row-"));
+  assert.deepEqual(ids, [`handoff-row-${CODEX.key}`, `handoff-row-${TO.key}`, `handoff-row-${FROM.key}`]);
+  assert.match(text(row(part, TO)), /paused · from a note/);
+  find(tree, "handoff").handlers.on_key_down({ key: "enter", modifiers: {} }, fakeCx());
+  assert.deepEqual(picked, [CODEX.key]);
 });

@@ -51,6 +51,17 @@ test("a first install writes the files, config.js and the keys of the accounts t
   assert.match(lines.at(-1), /^Installed Relevo 1\.2\.3 in .*: 14 new, 2 keys\.$/);
 });
 
+test("a file one mod links from another is installed as a copy; a link out of the mods is left out", () => {
+  put(base, "elsewhere.js", "not ours\n");
+  fs.symlinkSync("../relevo/lib/a.js", path.join(source, "mods/relevo-spaces/a.js"));
+  fs.symlinkSync(path.join(base, "elsewhere.js"), path.join(source, "mods/relevo-spaces/b.js"));
+  install({ source, root, log });
+  assert.equal(get("mods/relevo-spaces/a.js"), "a1\n");
+  assert.ok(fs.lstatSync(path.join(root, "mods/relevo-spaces/a.js")).isFile());
+  assert.equal(has("mods/relevo-spaces/b.js"), false);
+  for (const link of ["relevo-spaces/trusted-git.js", "relevo-files/lib/trusted-git.js"]) assert.ok(fs.realpathSync(path.join(REPO, "mods", link)).endsWith("mods/relevo/lib/trusted-git.js"));
+});
+
 test("running it again changes nothing, and a dry run writes nothing at all", () => {
   install({ source, root, dry: true, log });
   assert.deepEqual(fs.readdirSync(root), []);

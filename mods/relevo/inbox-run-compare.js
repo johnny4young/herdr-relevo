@@ -9,7 +9,7 @@ import { savedSetups, removeSetup } from "./workflow-setups.js";
 import { USAGE, readReport } from "./usage-scan.js";
 import { batchAlert } from "./alerts.js";
 import { goalCost } from "./lib/run-cost.js";
-import { count } from "./lib/run-words.js";
+import { batchTrouble, count } from "./lib/run-words.js";
 import { shippedPRs } from "./lib/run-panel.js";
 import { decideGuard } from "./lib/workflow-navigation.js";
 import { plusMinus } from "./ui.js";
@@ -171,7 +171,7 @@ export class RunCompareViews {
         this.takeDoc(response);
         batchAlert(picked, goal.id);
         this.runPicked = [];
-        this.runNotice = `${count(ids.length, "result")} accepted: ${picked.map((task) => task.title).join(", ")}.`;
+        this.runNotice = `${count(ids.length, "result")} accepted: ${picked.map((task) => task.title).join(", ")}. ${batchTrouble(response.result)}`.trim();
         const next = this.orderedTasks(goal, false)[0];
         this.sel = next ? `task-${next.id}` : null;
       } catch (e) { this.runError = `Action needs attention: ${e.message ?? e}`; }

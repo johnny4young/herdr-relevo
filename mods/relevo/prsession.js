@@ -1,7 +1,7 @@
 // A new agent on a PR in its own worktree, and the skill usage the PR menu ranks by.
 import { exec, home, run, spaces, notify } from "herdr";
 import { accountOf, claudeAccounts, launchArgv } from "./accounts.js";
-import { REMOVE_TIMEOUT, checkoutOf } from "./worktrees.js";
+import { checkoutOf, inSandbox, outsideGit, realParent, removeTree, repoOf } from "./worktrees.js";
 import { parseUses, worktreePath, localBranch, checkoutArgs, sessionPrompt, sessionSpaceName } from "./lib/prmenu.js";
 
 const HOUR = 3600 * 1000;
@@ -27,11 +27,18 @@ export async function openPrSession(pr, clone, account, { prompt = null, tab: na
   if (!path) {
     path = worktreePath(home(), pr.repo, branch);
     if ((await exec("test", ["-e", path])).code === 0) return `${path} already exists`;
-    const add = await exec("git", ["-C", clone, "worktree", "add", "--detach", path]);
+    const outside = await outsideGit(clone);
+    if (outside.error) return outside.error;
+    await exec("mkdir", ["-p", path.replace(/\/[^/]*$/, "")]);
+    path = await realParent(path);
+    // Relative worktree paths are a setting git records in the repository's config.
+    const common = (await repoOf(clone))?.common, admin = common ? ["worktrees", "config", "config.lock"].map((p) => `${common}/${p}`) : [];
+    const add = await inSandbox(["git", "worktree", "add", "--detach", path], { cwd: clone, writes: [path, ...admin] });
     if (add.code !== 0) return add.stderr.trim().split("\n").pop() || "git worktree add failed";
-    const co = await exec("gh", checkoutArgs(pr), { cwd: path });
+    // Files come without filters, as the pull request's attributes could point one at its own code.
+    const co = await exec("env", [...outside.env, "gh", ...checkoutArgs(pr)], { cwd: path });
     if (co.code !== 0) {
-      await exec("git", ["-C", clone, "worktree", "remove", "--force", path], { timeout: REMOVE_TIMEOUT });
+      await removeTree(clone, path, "--force");
       return co.stderr.trim().split("\n").pop() || "gh pr checkout failed";
     }
   } else notify({ title: `${branch} is already checked out`, body: path, level: "info", timeout: 3000 });

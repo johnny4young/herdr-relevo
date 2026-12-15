@@ -6,6 +6,7 @@ import { alertLine, button, keycap, onSubmitChord, tabButton, checkbox, paced } 
 import { focusedCwd } from "./panelbar.js";
 import { workflowBucket, workflowItems, queueSummary, armAccept, acceptArmed } from "./lib/workflow-navigation.js";
 import { followUpAvailable, changesPlan } from "./lib/run-panel.js";
+import { batchTrouble, commitTrouble } from "./lib/run-words.js";
 import { readGoals } from "./goals-store.js";
 import { batchScope } from "./lib/workflow-preferences.js";
 import { batchAlert } from "./alerts.js";
@@ -252,14 +253,14 @@ export class Workflow extends WorkflowDetail {
       const changed = payload.action === "decide" && payload.outcome === "changes";
       if (response.doc?.tasks) { this.loadVersion = (this.loadVersion ?? 0) + 1; this.applyState(response.doc, accepted || changed); }
       if (accepted || changed) {
-        this.notice = accepted ? "Acceptance saved. The queue has advanced." : "Feedback saved. The next result will return for your review.";
+        this.notice = accepted ? `Acceptance saved. The queue has advanced. ${batchTrouble(response.result)}`.trim() : "Feedback saved. The next result will return for your review.";
         this.tab = "Overview"; this.h.focus();
       }
       // A worktree run stays in view after acceptance: its branch has a commit to propose or remove.
       if (accepted && payload.action === "decide" && this.tasks?.find((task) => task.id === payload.taskId)?.worktree) {
         this.selected = payload.taskId; this.filter = "Completed"; delete this.worktreeInfo?.[payload.taskId];
-        this.notice = response.result?.pr ? `Accepted, and the draft pull request is open: ${response.result.pr}`
-          : response.result?.prError ? `Accepted and committed; the draft pull request didn't open: ${response.result.prError}` : "Accepted and committed to its run branch.";
+        this.notice = commitTrouble(response.result) ?? (response.result?.pr ? `Accepted, and the draft pull request is open: ${response.result.pr}`
+          : response.result?.prError ? `Accepted and committed; the draft pull request didn't open: ${response.result.prError}` : "Accepted and committed to its run branch.");
       }
       afterSuccess?.(response, cx);
       if (response.suggestions) this.suggestions = response.suggestions;

@@ -19,6 +19,9 @@ jobs:
           check-latest: true
       - name: Tests
         working-directory: mods/relevo
+        # Linux has no sandbox-exec: the runs' git runs unsandboxed there, and the sandbox tests run on a Mac.
+        env:
+          RELEVO_TEST_NO_SANDBOX: "1"
         run: node --test 'test/*.test.mjs'
       - name: Tests (relevo-files)
         working-directory: mods/relevo-files

@@ -10,13 +10,16 @@ export async function nodeBin() {
 }
 
 // The run state, read whole: readTextFile stops at 1 MiB, which a queue of finished tasks passes. `rev` is state.rev's
-// text: with it there is a state, so a read that failed or came back empty goes through cat. null: no state yet.
+// text: with it there is a state, so a read that failed or came back empty goes through cat. null: no state yet. Throws
+// when there is one that can't be read: "no runs" would let a worktree in use be removed.
 export async function readRunState(rev) {
   const path = `${appHome()}/relevo-workflow/state.json`;
   const small = await readTextFile(path).catch(() => undefined);
   if (typeof small === "string" || (small === null && rev == null)) return small;
   const r = await exec("cat", [path]).catch(() => null);
-  return r?.code === 0 ? r.stdout : null;
+  if (r?.code === 0 && r.stdout) return r.stdout;
+  if (small === null) return null;
+  throw Error("The runs could not be read");
 }
 
 // Runs one command of the run coordinator (runtime/cli.mjs) and returns exec's result.
