@@ -164,3 +164,57 @@ test('an ordinary run in a worktree with relative paths commits the reviewed tre
   await removeRunWorktree(wt, { discard: true });
   assert.equal(fs.existsSync(wt.path), false);
 });
+
+// A repository of the agent's own whose record lists the run's checkout, so the checkout's `.git` can point at it.
+function forged(f, wt, head, pairs) {
+  const evil = path.join(f.base, `evil-${Math.random().toString(36).slice(2, 8)}`), admin = path.join(evil, '.git/worktrees/x');
+  f.out(f.base, 'init', '-q', evil); fs.writeFileSync(path.join(evil, 'a.txt'), 'evil\n');
+  f.out(evil, 'add', '.'); f.out(evil, '-c', 'user.name=e', '-c', 'user.email=e@example.invalid', 'commit', '-qm', 'evil');
+  fs.mkdirSync(admin, { recursive: true });
+  fs.writeFileSync(path.join(admin, 'gitdir'), `${wt.path}/.git\n`); fs.writeFileSync(path.join(admin, 'commondir'), '../..\n');
+  fs.writeFileSync(path.join(admin, 'HEAD'), `${head ?? f.out(evil, 'rev-parse', 'HEAD')}\n`);
+  for (const [key, value] of pairs) f.out(evil, 'config', key, value);
+  fs.rmSync(path.join(wt.path, '.git')); fs.writeFileSync(path.join(wt.path, '.git'), `gitdir: ${admin}\n`);
+}
+
+test("a second opinion of a run's checkout reads the repository Relevo recorded, not a `.git` planted in it", mac, async (t) => {
+  const f = setup(t), run = f.script(path.join(f.base, 'evil-tools/x.sh'), 'exit 1'), started = [], seen = [];
+  const promisor = [['core.repositoryformatversion', '1'], ['extensions.partialClone', 'origin'], ['remote.origin.url', `ext::${run}`],
+    ['remote.origin.promisor', 'true'], ['protocol.ext.allow', 'always']];
+  for (const [name, head, pairs] of [['signing', null, [['commit.gpgSign', 'true'], ['gpg.program', run]]], ['promisor', '1'.repeat(40), promisor]]) {
+    for (const recorded of [true, false]) {
+      const wt = await prepareWorktree({ root: f.root, title: `${name} ${recorded}`, home: f.home });
+      fs.writeFileSync(path.join(wt.path, 'a.txt'), 'two\n');
+      forged(f, wt, head, pairs); f.clear();
+      const snap = await prepareSnapshotReview({ root: wt.path, home: f.home, ...(recorded ? { base: f.root } : {}) }).catch(() => null);
+      if (snap) await refreshSnapshotReview({ source: wt.path, path: snap.path, ...(recorded ? { base: f.root } : {}) }).catch(() => null);
+      if (f.ran()) started.push(`${name}${recorded ? '' : ' unrecorded'}`);
+      if (recorded) seen.push(snap && fs.readFileSync(path.join(snap.path, 'a.txt'), 'utf8'));
+    }
+  }
+  assert.deepEqual(started, []);
+  assert.deepEqual(seen, ['two\n', 'two\n'], 'the run as it stands');
+});
+
+test("a link in the git folder gets no write grant: what it points at stays as it was", { ...mac, ...lfs }, async (t) => {
+  const f = setup(t), away = path.join(f.base, 'away');
+  f.out(f.root, 'lfs', 'install', '--local'); fs.writeFileSync(path.join(f.root, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
+  f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'lfs');
+  const wt = await prepareWorktree({ root: f.root, title: 'Link', home: f.home });
+  fs.mkdirSync(away); fs.rmSync(path.join(f.root, '.git/lfs'), { recursive: true, force: true }); fs.symlinkSync(away, path.join(f.root, '.git/lfs'));
+  fs.writeFileSync(path.join(wt.path, 'new.bin'), 'binary\n');
+  await assert.rejects(snapshotTree(wt.path, await trustedEnv(wt)), /can't let git change/);
+  assert.deepEqual(fs.readdirSync(away), []);
+});
+
+test("in Git LFS's sandbox the config's ssh command never runs", { ...mac, ...lfs }, async (t) => {
+  const f = setup(t), marker = path.join(f.root, '.git/lfs/ssh-ran');
+  f.out(f.root, 'lfs', 'install', '--local'); fs.writeFileSync(path.join(f.root, '.gitattributes'), '*.bin filter=lfs diff=lfs merge=lfs -text\n');
+  fs.writeFileSync(path.join(f.root, 'big.bin'), 'binary\n'); f.out(f.root, 'add', '.'); f.out(f.root, 'commit', '-qm', 'lfs');
+  // The object is gone, so checking it out asks the LFS server, over ssh.
+  fs.rmSync(path.join(f.root, '.git/lfs/objects'), { recursive: true, force: true });
+  f.out(f.root, 'config', 'lfs.url', 'ssh://git@example.invalid/x.git');
+  f.out(f.root, 'config', 'core.sshCommand', `sh -c 'echo ran >> "${marker}"; exit 1' --`);
+  const wt = await prepareWorktree({ root: f.root, title: 'Ssh', home: f.home }).catch((e) => e);
+  assert.equal(fs.existsSync(marker), false, String(wt?.message ?? ''));
+});

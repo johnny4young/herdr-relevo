@@ -11,7 +11,9 @@ import { filtersOff, outsideGit, sandboxGit } from './run-git.mjs';
 const execFile = promisify(nodeExecFile);
 // A run's agents can edit the hooks a relative core.hooksPath (husky) names, and a commit can carry its own: that folder is off.
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
-const git = (cwd, args, env) => execFile('git', ['-C', cwd, ...NO_HOOKS, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) });
+// A missing object is never fetched on demand: a promisor remote would start its transport.
+const NO_LAZY = { GIT_NO_LAZY_FETCH: '1' };
+const git = (cwd, args, env) => execFile('git', ['-C', cwd, ...NO_HOOKS, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ...env, ...NO_LAZY } });
 // A checkout an agent writes to must not make git start a program of its own.
 // Nested repositories keep their own config, and git starts itself inside them to look: submodules are left alone.
 export const QUIET = [...NO_HOOKS, '-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'diff.ignoreSubmodules=all',
@@ -20,7 +22,7 @@ export const QUIET = [...NO_HOOKS, '-c', 'core.fsmonitor=false', '-c', 'diff.ext
 // A run's agents can rewrite its worktree, the `.git` file in it too, and point it at a config of theirs. Git reads the
 // worktree's own folder, found from the base repository, which the agents can't write.
 export async function trustedEnv(wt) {
-  const common = path.resolve(wt.base, (await git(wt.base, ['rev-parse', '--git-common-dir'])).stdout.trim());
+  const common = wt.common ?? fs.realpathSync(path.resolve(wt.base, (await git(wt.base, ['rev-parse', '--git-common-dir'])).stdout.trim()));
   const want = fs.realpathSync(wt.path), admin = path.join(common, 'worktrees');
   if (fs.realpathSync(path.dirname(common)) === want && path.basename(common) === '.git') return { GIT_DIR: common, GIT_WORK_TREE: want };
   for (const name of fs.existsSync(admin) ? fs.readdirSync(admin) : []) {
@@ -38,26 +40,31 @@ const wtGit = async (wt, args, extra) => outsideGit(wt.base, [...QUIET, ...args]
 // A path by its real path, which the sandbox matches; one not made yet by its folder's.
 const real = (p) => { try { return fs.realpathSync(p); } catch { return path.join(fs.realpathSync(path.dirname(p)), path.basename(p)); } };
 const commonOf = async (base) => fs.realpathSync(path.resolve(base, (await git(base, ['rev-parse', '--git-common-dir'])).stdout.trim()));
-// What a change to a repository's objects and refs may write, with `more` (a worktree, a scratch index).
-const grants = (common, ...more) => [...['objects', 'refs', 'logs', 'packed-refs', 'packed-refs.lock', 'reftable', 'lfs'].map((p) => path.join(common, p)), ...more].map(real);
+// What a change to a repository's objects and refs may write, with `more` (a worktree, a scratch index). The git
+// folder's own entries keep their names, so the sandbox refuses one that is a link.
+const grants = (common, ...more) => [...['objects', 'refs', 'logs', 'packed-refs', 'packed-refs.lock', 'reftable', 'lfs'].map((p) => path.join(common, p)),
+  ...more.map((p) => (p.startsWith(`${common}${path.sep}`) ? p : real(p)))];
 // Adding or removing a worktree changes its record too, and relative paths are a setting of the repository.
 const records = (common) => ['worktrees', 'config', 'config.lock'].map((p) => path.join(common, p));
-const addTree = async (top, args, dest, options = {}) => {
-  const common = await commonOf(top);
-  return sandboxGit(top, [...QUIET, 'worktree', 'add', ...args], { writes: grants(common, ...records(common), dest), ...options });
+// `repo`: the repository to add it to, when the checkout git runs in isn't trusted to say.
+const addTree = async (top, args, dest, { repo = null, ...options } = {}) => {
+  const common = repo?.common ?? await commonOf(top);
+  return sandboxGit(top, [...QUIET, 'worktree', 'add', ...args], { env: repo?.env, writes: grants(common, ...records(common), dest), ...options });
 };
 // Git removes a worktree and its record, never the main checkout.
-const removeTree = async (base, wtPath, flags = []) => {
-  const admin = (await trustedEnv({ base, path: wtPath })).GIT_DIR, own = admin === await commonOf(base);
-  return sandboxGit(base, [...QUIET, 'worktree', 'remove', ...flags, wtPath], { writes: (own ? [wtPath] : [wtPath, admin]).map(real), timeout: 600000 });
+const removeTree = async (base, wtPath, flags = [], repo = null) => {
+  const common = repo?.common ?? await commonOf(base), admin = (await trustedEnv({ base, common, path: wtPath })).GIT_DIR;
+  return sandboxGit(base, [...QUIET, 'worktree', 'remove', ...flags, wtPath], { env: repo?.env, writes: admin === common ? [real(wtPath)] : [real(wtPath), admin], timeout: 600000 });
 };
-// A checkout's own git folder, where it can't be claimed from inside: `.git` a folder in it, or a worktree its
-// repository's record lists. Else the checkout's git isn't trusted with a write.
-async function ownRepo(dir) {
+// The repository a checkout's git belongs to, found where the checkout can't change it: the base repository Relevo
+// recorded for a run, else a `.git` folder in it, else a repository whose own record lists it.
+async function checkoutRepo(dir, base = null) {
+  if (base) { const common = await commonOf(base); return { common, env: await trustedEnv({ base, common, path: dir }) }; }
   const dotGit = path.join(dir, '.git'), stat = fs.lstatSync(dotGit, { throwIfNoEntry: false });
-  if (stat?.isDirectory()) return { common: fs.realpathSync(dotGit), env: {} };
+  if (!stat) throw Error('Choose the repository root');
+  if (stat.isDirectory()) { const common = fs.realpathSync(dotGit); return { common, env: { GIT_DIR: common, GIT_WORK_TREE: dir } }; }
   const common = await sandboxGit(dir, [...QUIET, 'rev-parse', '--path-format=absolute', '--git-common-dir']).then((r) => fs.realpathSync(r.stdout.trim()), () => null);
-  const env = common && await trustedEnv({ base: path.dirname(common), path: dir }).catch(() => null);
+  const env = common && await trustedEnv({ common, path: dir }).catch(() => null);
   if (!env) throw Error("This checkout's git folder is not one its repository lists; inspect it before continuing");
   return { common, env };
 }
@@ -234,52 +241,54 @@ export async function prepareReview({ root, pr, who, home }) {
   return { path: fs.realpathSync(dest), head: pr.head, base };
 }
 
-async function createSnapshotCommit(top) {
+// `repo` from checkoutRepo: every git here reads its git folder, not the one the checkout's `.git` names.
+async function createSnapshotCommit(top, repo) {
+  const read = (args, options = {}) => sandboxGit(top, [...QUIET, ...args], { env: repo.env, ...options });
   let head;
-  try { head = (await git(top, [...QUIET, 'rev-parse', '--verify', 'HEAD'])).stdout.trim(); }
+  try { head = (await read(['rev-parse', '--verify', 'HEAD'])).stdout.trim(); }
   catch { throw Error('This repository has no commits yet'); }
-  const headTree = (await git(top, [...QUIET, 'rev-parse', 'HEAD^{tree}'])).stdout.trim();
-  const tree = await snapshotTree(top, (await ownRepo(top)).env);
+  const headTree = (await read(['rev-parse', 'HEAD^{tree}'])).stdout.trim();
+  const tree = await snapshotTree(top, repo.env);
   let commit = head;
   if (tree !== headTree) {
     const when = new Date().toISOString();
-    commit = (await outsideGit(top, [...QUIET, 'commit-tree', tree, '-p', head, '-m', 'relevo: second-opinion snapshot'],
-      { env: { ...SNAPSHOT_AUTHOR, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when } })).stdout.trim();
+    commit = (await sandboxGit(top, [...QUIET, '-c', 'commit.gpgSign=false', 'commit-tree', tree, '-p', head, '-m', 'relevo: second-opinion snapshot'],
+      { env: { ...repo.env, ...SNAPSHOT_AUTHOR, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when }, writes: [path.join(repo.common, 'objects')] })).stdout.trim();
   }
   return { head, commit, dirty: tree !== headTree };
 }
 
 // A detached worktree at a commit capturing the checkout's current working tree (tracked, staged and untracked)
-// without touching its real index or working tree.
-export async function prepareSnapshotReview({ root, home }) {
+// without touching its real index or working tree. `base`: the repository Relevo recorded for a run's checkout.
+export async function prepareSnapshotReview({ root, home, base = null }) {
   if (!path.isAbsolute(root ?? '')) throw Error('Choose a repository');
-  const top = (await git(root, ['rev-parse', '--show-toplevel'])).stdout.trim();
-  if (fs.realpathSync(top) !== fs.realpathSync(root)) throw Error('Choose the repository root');
-  const { head, commit, dirty } = await createSnapshotCommit(top);
+  const top = fs.realpathSync(root), repo = await checkoutRepo(top, base);
+  const { head, commit, dirty } = await createSnapshotCommit(top, repo);
   const dest = worktreePath(top, `opinion-${commit.slice(0, 7)}-${randomUUID().slice(0, 6)}`, home);
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
-  await addTree(top, ['--detach', dest, commit], dest, { lfs: true });
+  await addTree(top, ['--detach', dest, commit], dest, { lfs: true, repo });
   try {
     await copyIncluded(top, dest);
     return { path: fs.realpathSync(dest), head: commit, base: head, source: fs.realpathSync(top), dirty };
   } catch (err) {
-    await removeTree(top, real(dest), ['--force']).catch(() => null);
+    await removeTree(top, real(dest), ['--force'], repo).catch(() => null);
     throw err;
   }
 }
 
 // Refreshes a detached snapshot review worktree from the writer's checkout for a follow-up review round.
 // The diff keeps starting at `reviewBase`, or where it meets the writer's HEAD after an amend or a rebase.
-export async function refreshSnapshotReview({ source, path: wtPath, reviewBase = null }) {
+export async function refreshSnapshotReview({ source, path: wtPath, reviewBase = null, base: recorded = null }) {
   if (!path.isAbsolute(source ?? '') || !path.isAbsolute(wtPath ?? '')) throw Error('Choose a repository and snapshot worktree');
   const realSource = fs.realpathSync(source), realWt = fs.realpathSync(wtPath);
   if (realSource === realWt) throw Error('Snapshot worktree must differ from source repository');
-  const branch = (await sandboxGit(realWt, [...QUIET, 'branch', '--show-current'])).stdout.trim();
+  const repo = await checkoutRepo(realSource, recorded), env = await trustedEnv({ common: repo.common, path: realWt });
+  const branch = (await sandboxGit(realWt, [...QUIET, 'branch', '--show-current'], { env })).stdout.trim();
   if (branch) throw Error('Refusing to refresh a non-detached worktree');
-  const { head, commit, dirty } = await createSnapshotCommit(realSource);
+  const { head, commit, dirty } = await createSnapshotCommit(realSource, repo);
   const base = !SHA.test(reviewBase ?? '') ? head
-    : await git(realSource, [...QUIET, 'merge-base', reviewBase, head]).then((r) => r.stdout.trim() || head, () => head);
-  const env = await trustedEnv({ base: path.dirname(await commonOf(realSource)), path: realWt }), writes = grants(await commonOf(realSource), env.GIT_DIR, realWt);
+    : await sandboxGit(realSource, [...QUIET, 'merge-base', reviewBase, head], { env: repo.env }).then((r) => r.stdout.trim() || head, () => head);
+  const writes = grants(repo.common, env.GIT_DIR, realWt);
   await sandboxGit(realWt, [...QUIET, 'checkout', '--detach', '--force', commit], { env, writes, lfs: true });
   await sandboxGit(realWt, [...QUIET, 'clean', '-fdx'], { env, writes });
   await copyIncluded(realSource, realWt);
@@ -343,7 +352,7 @@ export async function worktreeStatus(wt) {
   if (!wt?.path || !fs.existsSync(wt.path)) return { exists: false };
   // A file git must hash again reads as Git LFS stores it, or every one would look changed.
   const dirty = Boolean((await sandboxGit(wt.path, [...QUIET, 'status', '--porcelain', '--ignore-submodules=all'],
-    { env: await trustedEnv(wt), writes: [real(path.join(await commonOf(wt.base), 'lfs'))], lfs: true })).stdout.trim());
+    { env: await trustedEnv(wt), writes: [path.join(await commonOf(wt.base), 'lfs')], lfs: true })).stdout.trim());
   const origin = await wtGit(wt, ['remote', 'get-url', 'origin']).then(() => true, () => false);
   return { exists: true, dirty, ahead: await ahead(wt), origin };
 }
@@ -388,7 +397,7 @@ async function assertFiltered(dir, at) {
 // adding files may change, in the repository the trusted git folder names (`env`), or the checkout's own.
 async function withIndex(dir, from, env, indexDir, work) {
   const own = indexDir ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-index-'));
-  const index = path.join(own ?? indexDir, `relevo-index-${randomUUID()}`), repo = env?.GIT_DIR ? { env } : await ownRepo(dir);
+  const index = path.join(own ?? indexDir, `relevo-index-${randomUUID()}`), repo = env?.GIT_DIR ? { env } : await checkoutRepo(dir);
   const common = fs.realpathSync(path.resolve(dir, (await git(dir, ['rev-parse', '--git-common-dir'], repo.env)).stdout.trim()));
   const at = { ...repo.env, GIT_INDEX_FILE: index };
   Object.defineProperty(at, 'writes', { value: grants(common, path.dirname(index)) });
@@ -525,7 +534,7 @@ const LFS_POINTER = /^[0-9a-f]{40,64} blob \d+\nversion https:\/\/(?:git-lfs|haw
 // Git LFS uploads from the pre-push hook, which is off here: GitHub would get pointers to files nobody uploaded. Read from
 // the new commits themselves, as an agent can edit .gitattributes. A pointer is always under 1 KiB.
 async function assertNoLfs(wt, ref, target, command) {
-  const options = { encoding: 'utf8', timeout: 120000, maxBuffer: 512 * 1024 * 1024 }, known = wt.prHead && SHA.test(wt.baseCommit ?? '') ? [wt.baseCommit] : [];
+  const options = { encoding: 'utf8', timeout: 120000, maxBuffer: 512 * 1024 * 1024, env: { ...process.env, ...NO_LAZY } }, known = wt.prHead && SHA.test(wt.baseCommit ?? '') ? [wt.baseCommit] : [];
   // A single-branch clone has no tracking ref for what the person pushed by hand: origin says what it has.
   const there = await wtGit(wt, ['ls-remote', 'origin', `refs/heads/${target}`]).then((r) => r.stdout.split(/\s/)[0], () => '');
   if (SHA.test(there) && await wtGit(wt, ['cat-file', '-e', `${there}^{commit}`]).then(() => true, () => false)) known.push(there);

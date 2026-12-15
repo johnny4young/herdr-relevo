@@ -53,7 +53,7 @@ const unseen = (count) => count > 0 && `the content of ${count} files is not sho
 const leftOut = (repos) => (repos ? repos.length > 0 && `these repositories inside the checkout are in neither the change nor the commit: ${repos.slice(0, 10).map((name) => shown(name).slice(0, 100)).join(', ')}${repos.length > 10 ? ` and ${repos.length - 10} more` : ''}`
   : 'repositories inside the checkout could not be looked for');
 export async function changeOf(root, base, env, tree = null, runImpl = run) {
-  const git = (args, limit = MAX_DIFF * 2) => runImpl(['git', '-C', root, '--no-optional-locks', ...QUIET, ...args], { timeout: 30000, limit, env: env ? { ...process.env, ...env } : undefined });
+  const git = (args, limit = MAX_DIFF * 2) => runImpl(['git', '-C', root, '--no-optional-locks', ...QUIET, ...args], { timeout: 30000, limit, env: { ...process.env, ...env, GIT_NO_LAZY_FETCH: '1' } });
   if (tree) {
     const read = (args, files = [], limit = undefined) => git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short', '--ignore-submodules=dirty', ...args, base, tree, '--', ...files.map((name) => `:(top,literal)${name}`)], limit);
     const [diff, repos] = await Promise.all([read([]), leftOutRepos(root, tree, env).catch(() => null)]);
@@ -182,6 +182,12 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   // A run worktree is read through its own git folder in the base repository; an in-place run uses the person's own sessions.
   const gitEnv = async (task) => (task.worktree && !task.worktree.removed ? trustedEnv(task.worktree) : undefined);
   const fp = async (task) => fingerprintImpl(task.root, await gitEnv(task));
+  // The base repository Relevo recorded for a run's checkout, which the checkout's own `.git` can't change.
+  const recordedBase = (dir) => {
+    const same = (p) => { try { return fs.realpathSync(p) === fs.realpathSync(dir); } catch { return false; } };
+    return readState(home).tasks.find((t) => t.worktree?.path && !t.worktree.removed && same(t.worktree.path))?.worktree.base ?? null;
+  };
+  const sourceFp = async (source) => { const base = recordedBase(source); return fingerprintImpl(source, base ? await trustedEnv({ base, path: source }) : undefined); };
   const log = (doc, task, type, detail, actor) => event(doc, task, type, detail, actor, clock());
   const hc = (args) => runCommand(['hc', ...args], { timeout: 45000, limit: 65536 });
   const getActor = async (actor, root) => {
@@ -255,7 +261,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'prepare-snapshot-review') {
       const guardBin = safeGuardDir(home);
-      return { result: { ...(await prepareSnapshotReview({ root: payload.root, home })), ...(guardBin ? { guardBin } : {}) } };
+      return { result: { ...(await prepareSnapshotReview({ root: payload.root, home, base: recordedBase(payload.root) })), ...(guardBin ? { guardBin } : {}) } };
     }
     if (action === 'remove-snapshot-review') {
       return { result: { removed: await removeSnapshotReview({ base: payload.base, path: payload.path }) } };
@@ -861,7 +867,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (['ready', 'needs_review'].includes(t.state) && !t.paused) t.waitsFor = waits;
     });
     if (waits) return;
-    const revision = role === 'executor' && task.reviewSource ? await fingerprintImpl(task.reviewSource) : await fp(task);
+    const revision = role === 'executor' && task.reviewSource ? await sourceFp(task.reviewSource) : await fp(task);
     if (role === 'reviewer' && task.revision !== revision) { block(task.id, 'Checkout changed after checks. Start a fresh attempt.'); return; }
     const { failure, ...work } = role === 'reviewer' ? await workTree(task) : {}, checked = [...task.attempts].reverse().find((a) => a.role === 'executor')?.tree;
     // The checkout is the one the checks ran on, so their snapshot stands in for one that could not be made now.
@@ -948,7 +954,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       // A writer that changed the checkout but couldn't verify it in its sandbox goes on to the checks and the review,
       // which run outside it: stopping there would leave its work untested and unreviewed.
       const unverified = attempt.role === 'executor' && report.status === 'blocked' && (extra.details?.length ?? 0) > 0
-        && (task.reviewSource ? await fingerprintImpl(task.reviewSource) : await fp(task)) !== attempt.revision;
+        && (task.reviewSource ? await sourceFp(task.reviewSource) : await fp(task)) !== attempt.revision;
       // A reviewer's own findings decide between changes and completion; only an implementer's status is taken as said.
       const status = attempt.role === 'reviewer' ? reviewStatus(report.status, extra.findings, MUST_FIX) : unverified ? 'completed' : report.status;
       const actor = await hc(['get', '--json', attempt.address]);
@@ -1056,7 +1062,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     pending.promise = Promise.resolve()
       .then(async () => {
         if (refresh) {
-          pending.reviewBase = (await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null }))?.base ?? null;
+          pending.reviewBase = (await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null, base: recordedBase(task.reviewSource) }))?.base ?? null;
           pending.revision = await fp(task);
         }
         if (task.reviewSource && task.checks.length && fs.existsSync(task.reviewSource)) await copyDependencies({ source: task.reviewSource, path: task.root });

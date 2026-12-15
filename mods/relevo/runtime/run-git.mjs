@@ -5,13 +5,14 @@ import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import { HOOKS, SANDBOX, hooksOff, sandbox } from '../lib/trusted-git.js';
 
-const exec = (cmd, args, { cwd, env, timeout = 30000, encoding = 'utf8' } = {}) => new Promise((resolve) => {
-  execFile(cmd, args, { cwd, env: env ? { ...process.env, ...env } : process.env, encoding, timeout, maxBuffer: 512 * 1024 * 1024 },
+// A missing object is fetched on demand only by a fetch or a push: a promisor remote would start its transport.
+const exec = (cmd, args, { cwd, env, timeout = 30000, encoding = 'utf8', lazy = false } = {}) => new Promise((resolve) => {
+  execFile(cmd, args, { cwd, env: { ...process.env, ...env, ...(lazy ? {} : { GIT_NO_LAZY_FETCH: '1' }) }, encoding, timeout, maxBuffer: 512 * 1024 * 1024 },
     (e, stdout, stderr) => resolve({ code: e ? (typeof e.code === 'number' ? e.code : 1) : 0, stdout, stderr: String(stderr || (e && typeof e.code !== 'number' ? e.message : '')) }));
 });
 const inSandbox = sandbox(exec);
-// Tests on a machine with no sandbox at all (CI's Linux) run git as it is.
-const bare = process.env.RELEVO_TEST_NO_SANDBOX === '1' && !fs.existsSync(SANDBOX);
+// Only node --test on a machine with no sandbox at all (CI's Linux) runs git as it is; elsewhere runs refuse.
+const bare = process.env.RELEVO_TEST_NO_SANDBOX === '1' && Boolean(process.env.NODE_TEST_CONTEXT) && !fs.existsSync(SANDBOX);
 const failed = (r, args) => Object.assign(Error(String(r.stderr).trim() || `git ${args[0]} failed`), { code: r.code, stdout: r.stdout, stderr: String(r.stderr) });
 
 // The worktree's attributes still convert line endings, but pick no program: every filter is off but Git LFS's, which
@@ -25,13 +26,17 @@ const lfsProgram = (() => {
 const LFS = [['filter.lfs.process', 'git-lfs filter-process'], ['filter.lfs.clean', 'git-lfs clean -- %f'], ['filter.lfs.smudge', 'git-lfs smudge -- %f'],
   ['filter.lfs.required', 'true'], ['lfs.skipdownloaderrors', 'true']];
 const quote = ([k, v]) => `'${k.replaceAll("'", "'\\''")}'='${v.replaceAll("'", "'\\''")}'`;
+// Keys that name a program. With the shell allowed for Git LFS, each one but Relevo's filter.lfs.* is blanked.
+const COMMANDS = ['^(filter|lfs\\.(extension|customtransfer))\\.', '^lfs\\.standalonetransferagent$', '^core\\.(sshcommand|askpass|editor|pager|fsmonitor|alternaterefscommand)$',
+  '^(sequence\\.editor|uploadpack\\.packobjectshook|gpg\\.program|credential\\.helper)$',
+  '^(diff\\..*\\.(textconv|command)|merge\\..*\\.driver|gpg\\..*\\.program|credential\\..*\\.helper|remote\\..*\\.(uploadpack|receivepack|vcs))$'].join('|');
 // One accept asks a few times in a row: the answer is kept for 2 s.
 const asked = new Map();
 const programKeys = (cwd, env) => {
   const key = JSON.stringify([cwd, env?.GIT_DIR, env?.GIT_CONFIG_PARAMETERS]), seen = asked.get(key);
   if (seen && Date.now() - seen.at < 2000) return seen.keys;
   if (asked.size > 100) asked.clear();
-  const keys = inSandbox(['git', 'config', '--name-only', '-z', '--get-regexp', '^(filter|lfs\\.(extension|customtransfer))\\.|^lfs\\.standalonetransferagent$'], { cwd, env })
+  const keys = inSandbox(['git', 'config', '--name-only', '-z', '--get-regexp', COMMANDS], { cwd, env })
     .then((r) => String(r.stdout ?? '').split('\0').filter(Boolean));
   asked.set(key, { at: Date.now(), keys });
   return keys;
@@ -68,7 +73,7 @@ export async function outsideGit(cwd, args, { env, timeout = 120000 } = {}) {
   const command = args.find((a, i) => !a.startsWith('-') && args[i - 1] !== '-c');
   const off = HOOKED.has(command) ? hooksOff((await exec('git', ['-C', cwd, ...HOOKS], { cwd, env })).stdout) : '';
   const r = await exec('git', ['-C', cwd, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.alternateRefsCommand=', ...PROTOCOLS, ...args],
-    { cwd, timeout, env: { ...env, ...(off ? { GIT_CONFIG_PARAMETERS: [env?.GIT_CONFIG_PARAMETERS, off].filter(Boolean).join(' ') } : {}) } });
+    { cwd, timeout, lazy: command === 'fetch' || command === 'push', env: { ...env, ...(off ? { GIT_CONFIG_PARAMETERS: [env?.GIT_CONFIG_PARAMETERS, off].filter(Boolean).join(' ') } : {}) } });
   if (r.code !== 0) throw failed(r, args);
   return r;
 }
