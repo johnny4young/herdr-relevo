@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { WORKTREES } from '../lib/run-folder.js';
 import { formatRunBranch, isSafeRunBranch } from '../lib/repo-runs.js';
+import { filtersOff, outsideGit, sandboxGit } from './run-git.mjs';
 
 const execFile = promisify(nodeExecFile);
 // A run's agents can edit the hooks a relative core.hooksPath (husky) names, and a commit can carry its own: that folder is off.
@@ -24,13 +25,42 @@ export async function trustedEnv(wt) {
   if (fs.realpathSync(path.dirname(common)) === want && path.basename(common) === '.git') return { GIT_DIR: common, GIT_WORK_TREE: want };
   for (const name of fs.existsSync(admin) ? fs.readdirSync(admin) : []) {
     try {
-      const pointer = fs.readFileSync(path.join(admin, name, 'gitdir'), 'utf8').trim();
+      // A record can be relative to its own folder (worktree.useRelativePaths).
+      const pointer = path.resolve(admin, name, fs.readFileSync(path.join(admin, name, 'gitdir'), 'utf8').trim());
       if (fs.realpathSync(path.dirname(pointer)) === want) return { GIT_DIR: path.join(admin, name), GIT_WORK_TREE: want };
     } catch { /* another worktree, gone */ }
   }
   throw Error("This run's worktree is not registered in its repository; inspect it before continuing");
 }
-const wtGit = async (wt, args, extra) => git(wt.path, [...QUIET, ...args], { ...(await trustedEnv(wt)), ...extra });
+// Objects and refs only, from the base repository: no file of the worktree is read, and no hook runs.
+const wtGit = async (wt, args, extra) => outsideGit(wt.base, [...QUIET, ...args], { env: { ...(await trustedEnv(wt)), ...extra } });
+
+// A path by its real path, which the sandbox matches; one not made yet by its folder's.
+const real = (p) => { try { return fs.realpathSync(p); } catch { return path.join(fs.realpathSync(path.dirname(p)), path.basename(p)); } };
+const commonOf = async (base) => fs.realpathSync(path.resolve(base, (await git(base, ['rev-parse', '--git-common-dir'])).stdout.trim()));
+// What a change to a repository's objects and refs may write, with `more` (a worktree, a scratch index).
+const grants = (common, ...more) => [...['objects', 'refs', 'logs', 'packed-refs', 'packed-refs.lock', 'reftable', 'lfs'].map((p) => path.join(common, p)), ...more].map(real);
+// Adding or removing a worktree changes its record too, and relative paths are a setting of the repository.
+const records = (common) => ['worktrees', 'config', 'config.lock'].map((p) => path.join(common, p));
+const addTree = async (top, args, dest, options = {}) => {
+  const common = await commonOf(top);
+  return sandboxGit(top, [...QUIET, 'worktree', 'add', ...args], { writes: grants(common, ...records(common), dest), ...options });
+};
+// Git removes a worktree and its record, never the main checkout.
+const removeTree = async (base, wtPath, flags = []) => {
+  const admin = (await trustedEnv({ base, path: wtPath })).GIT_DIR, own = admin === await commonOf(base);
+  return sandboxGit(base, [...QUIET, 'worktree', 'remove', ...flags, wtPath], { writes: (own ? [wtPath] : [wtPath, admin]).map(real), timeout: 600000 });
+};
+// A checkout's own git folder, where it can't be claimed from inside: `.git` a folder in it, or a worktree its
+// repository's record lists. Else the checkout's git isn't trusted with a write.
+async function ownRepo(dir) {
+  const dotGit = path.join(dir, '.git'), stat = fs.lstatSync(dotGit, { throwIfNoEntry: false });
+  if (stat?.isDirectory()) return { common: fs.realpathSync(dotGit), env: {} };
+  const common = await sandboxGit(dir, [...QUIET, 'rev-parse', '--path-format=absolute', '--git-common-dir']).then((r) => fs.realpathSync(r.stdout.trim()), () => null);
+  const env = common && await trustedEnv({ base: path.dirname(common), path: dir }).catch(() => null);
+  if (!env) throw Error("This checkout's git folder is not one its repository lists; inspect it before continuing");
+  return { common, env };
+}
 
 export const headOf = async (wt) => (await wtGit(wt, ['rev-parse', 'HEAD'])).stdout.trim();
 
@@ -119,10 +149,10 @@ export async function prepareWorktree({ root, title, home, pr = null, repoConfig
   if (fs.existsSync(dest)) throw Error('A worktree already exists for this run');
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
   if (pr && (!BASE_BRANCH.test(pr.headRef ?? '') || pr.headRef.includes('..'))) throw Error("This pull request's branch can't be used");
-  if (pr) await git(top, [...QUIET, 'fetch', '--no-tags', 'origin', `refs/heads/${pr.headRef}`]);
+  if (pr) await outsideGit(top, [...QUIET, 'fetch', '--no-tags', 'origin', `refs/heads/${pr.headRef}`]);
   const baseCommit = (await git(top, ['rev-parse', pr ? 'FETCH_HEAD' : 'HEAD'])).stdout.trim();
   const current = (await git(top, ['branch', '--show-current'])).stdout.trim(), baseBranch = pr ? pr.headRef : BASE_BRANCH.test(current) ? current : '';
-  await git(top, ['worktree', 'add', '-b', branch, dest, baseCommit]);
+  await addTree(top, ['-b', branch, dest, baseCommit], dest, { lfs: true });
   const realDest = fs.realpathSync(dest);
   const copied = await copyIncluded(top, dest);
   if (repoConfig?.setupCommand) {
@@ -131,8 +161,8 @@ export async function prepareWorktree({ root, title, home, pr = null, repoConfig
       env: { ...process.env, RELEVO_WORKTREE: realDest, RELEVO_BASE_REPO: top, RELEVO_BRANCH: branch, RELEVO_TASK_TITLE: String(title ?? '') },
     });
     if (res.code !== 0) {
-      await git(top, ['worktree', 'remove', '--force', realDest]).catch(() => null);
-      await git(top, ['branch', '-D', branch]).catch(() => null);
+      await removeTree(top, realDest, ['--force']).catch(() => null);
+      await outsideGit(top, ['branch', '-D', branch]).catch(() => null);
       const detail = (res.timedOut ? 'timed out after 180s' : String(res.stderr || res.stdout || `exit ${res.code}`).trim().split('\n').pop())?.slice(0, 240);
       throw Error(`Worktree setupCommand failed${detail ? `: ${detail}` : ''}`);
     }
@@ -190,15 +220,15 @@ export async function prepareReview({ root, pr, who, home }) {
   if (!Number.isInteger(pr?.number) || pr.number < 1 || !SHA.test(pr.head ?? '') || !BASE_BRANCH.test(pr.base ?? '') || pr.base.includes('..')
     || !/^[a-z]{1,20}$/.test(who ?? '')) throw Error("This pull request can't be reviewed here");
   const ref = `refs/relevo/pr/${pr.number}`, baseRef = `refs/remotes/origin/${pr.base}`;
-  await git(top, [...QUIET, 'fetch', '--no-tags', 'origin', `+refs/pull/${pr.number}/head:${ref}`, `+refs/heads/${pr.base}:${baseRef}`]);
+  await outsideGit(top, [...QUIET, 'fetch', '--no-tags', 'origin', `+refs/pull/${pr.number}/head:${ref}`, `+refs/heads/${pr.base}:${baseRef}`]);
   if ((await git(top, ['rev-parse', ref])).stdout.trim() !== pr.head) throw Error('The pull request has new commits; refresh and review again');
   const base = (await git(top, ['merge-base', baseRef, pr.head])).stdout.trim();
   const dest = worktreePath(top, `review-${pr.number}-${pr.head.slice(0, 7)}-${who}`, home);
   if (fs.existsSync(dest)) {
-    if ((await git(dest, ['rev-parse', 'HEAD'])).stdout.trim() !== pr.head) throw Error(`${dest} holds other work; remove it first`);
+    if ((await sandboxGit(dest, [...QUIET, 'rev-parse', 'HEAD'])).stdout.trim() !== pr.head) throw Error(`${dest} holds other work; remove it first`);
   } else {
     fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
-    await git(top, [...QUIET, 'worktree', 'add', '--detach', dest, pr.head]);
+    await addTree(top, ['--detach', dest, pr.head], dest, { lfs: !pr.untrusted });
     if (!pr.untrusted) await copyIncluded(top, dest);
   }
   return { path: fs.realpathSync(dest), head: pr.head, base };
@@ -209,12 +239,12 @@ async function createSnapshotCommit(top) {
   try { head = (await git(top, [...QUIET, 'rev-parse', '--verify', 'HEAD'])).stdout.trim(); }
   catch { throw Error('This repository has no commits yet'); }
   const headTree = (await git(top, [...QUIET, 'rev-parse', 'HEAD^{tree}'])).stdout.trim();
-  const tree = await snapshotTree(top);
+  const tree = await snapshotTree(top, (await ownRepo(top)).env);
   let commit = head;
   if (tree !== headTree) {
     const when = new Date().toISOString();
-    commit = (await git(top, [...QUIET, 'commit-tree', tree, '-p', head, '-m', 'relevo: second-opinion snapshot'],
-      { ...SNAPSHOT_AUTHOR, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when })).stdout.trim();
+    commit = (await outsideGit(top, [...QUIET, 'commit-tree', tree, '-p', head, '-m', 'relevo: second-opinion snapshot'],
+      { env: { ...SNAPSHOT_AUTHOR, GIT_AUTHOR_DATE: when, GIT_COMMITTER_DATE: when } })).stdout.trim();
   }
   return { head, commit, dirty: tree !== headTree };
 }
@@ -228,12 +258,12 @@ export async function prepareSnapshotReview({ root, home }) {
   const { head, commit, dirty } = await createSnapshotCommit(top);
   const dest = worktreePath(top, `opinion-${commit.slice(0, 7)}-${randomUUID().slice(0, 6)}`, home);
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
-  await git(top, [...QUIET, 'worktree', 'add', '--detach', dest, commit]);
+  await addTree(top, ['--detach', dest, commit], dest, { lfs: true });
   try {
     await copyIncluded(top, dest);
     return { path: fs.realpathSync(dest), head: commit, base: head, source: fs.realpathSync(top), dirty };
   } catch (err) {
-    await git(top, [...QUIET, 'worktree', 'remove', '--force', dest]).catch(() => null);
+    await removeTree(top, real(dest), ['--force']).catch(() => null);
     throw err;
   }
 }
@@ -244,13 +274,14 @@ export async function refreshSnapshotReview({ source, path: wtPath, reviewBase =
   if (!path.isAbsolute(source ?? '') || !path.isAbsolute(wtPath ?? '')) throw Error('Choose a repository and snapshot worktree');
   const realSource = fs.realpathSync(source), realWt = fs.realpathSync(wtPath);
   if (realSource === realWt) throw Error('Snapshot worktree must differ from source repository');
-  const branch = (await git(realWt, [...QUIET, 'branch', '--show-current'])).stdout.trim();
+  const branch = (await sandboxGit(realWt, [...QUIET, 'branch', '--show-current'])).stdout.trim();
   if (branch) throw Error('Refusing to refresh a non-detached worktree');
   const { head, commit, dirty } = await createSnapshotCommit(realSource);
   const base = !SHA.test(reviewBase ?? '') ? head
     : await git(realSource, [...QUIET, 'merge-base', reviewBase, head]).then((r) => r.stdout.trim() || head, () => head);
-  await git(realWt, [...QUIET, 'checkout', '--detach', '--force', commit]);
-  await git(realWt, [...QUIET, 'clean', '-fdx']);
+  const env = await trustedEnv({ base: path.dirname(await commonOf(realSource)), path: realWt }), writes = grants(await commonOf(realSource), env.GIT_DIR, realWt);
+  await sandboxGit(realWt, [...QUIET, 'checkout', '--detach', '--force', commit], { env, writes, lfs: true });
+  await sandboxGit(realWt, [...QUIET, 'clean', '-fdx'], { env, writes });
   await copyIncluded(realSource, realWt);
   return { path: realWt, head: commit, base, source: realSource, dirty };
 }
@@ -259,7 +290,7 @@ const DEPENDENCIES = new Set(['node_modules', '.venv', 'venv', 'vendor']);
 // What the writer installed and git ignores, so the checks run in the snapshot. Copied, not linked: a link inside
 // node_modules to a package of the same repository must reach the snapshot's. Cloned where the disk can.
 export async function copyDependencies({ source, path: wtPath }) {
-  const { stdout } = await git(source, [...QUIET, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']);
+  const { stdout } = await sandboxGit(source, [...QUIET, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']);
   const clone = process.platform === 'darwin' ? ['-cR'] : ['-R', '--reflink=auto'];
   for (const name of stdout.split('\0').filter((item) => item.endsWith('/')).map((item) => item.slice(0, -1))) {
     const from = path.join(source, name), to = path.join(wtPath, name);
@@ -273,19 +304,19 @@ export async function removeSnapshotReview({ base, path: wtPath }) {
   if (!base || !wtPath) return false;
   const realBase = fs.existsSync(base) ? fs.realpathSync(base) : null;
   if (!fs.existsSync(wtPath)) {
-    if (realBase) await git(realBase, ['worktree', 'prune']).catch(() => null);
+    if (realBase) await outsideGit(realBase, ['worktree', 'prune']).catch(() => null);
     return false;
   }
   const realWt = fs.realpathSync(wtPath);
   if (realWt === realBase) throw Error('Refusing to remove the base repository');
   // The writer's checkout can be a worktree that is gone by now: the snapshot still knows its repository.
-  const from = realBase ?? await git(realWt, [...QUIET, 'rev-parse', '--path-format=absolute', '--git-common-dir']).then((r) => r.stdout.trim(), () => null);
+  const from = realBase ?? await sandboxGit(realWt, [...QUIET, 'rev-parse', '--path-format=absolute', '--git-common-dir']).then((r) => r.stdout.trim(), () => null);
   if (!from) return false;
   const listed = (await git(from, ['worktree', 'list', '--porcelain'])).stdout.split('\n').includes(`worktree ${realWt}`);
   if (!listed) return false;
-  const branch = (await git(realWt, [...QUIET, 'branch', '--show-current'])).stdout.trim();
+  const branch = (await sandboxGit(realWt, [...QUIET, 'branch', '--show-current'])).stdout.trim();
   if (branch) throw Error('Refusing to remove a non-detached worktree');
-  await git(from, ['worktree', 'remove', '--force', realWt]);
+  await removeTree(from, realWt, ['--force']);
   return true;
 }
 
@@ -310,7 +341,9 @@ async function assertOnRunBranch(wt) {
 
 export async function worktreeStatus(wt) {
   if (!wt?.path || !fs.existsSync(wt.path)) return { exists: false };
-  const dirty = Boolean((await wtGit(wt, ['status', '--porcelain', '--ignore-submodules=all'])).stdout.trim());
+  // A file git must hash again reads as Git LFS stores it, or every one would look changed.
+  const dirty = Boolean((await sandboxGit(wt.path, [...QUIET, 'status', '--porcelain', '--ignore-submodules=all'],
+    { env: await trustedEnv(wt), writes: [real(path.join(await commonOf(wt.base), 'lfs'))], lfs: true })).stdout.trim());
   const origin = await wtGit(wt, ['remote', 'get-url', 'origin']).then(() => true, () => false);
   return { exists: true, dirty, ahead: await ahead(wt), origin };
 }
@@ -319,13 +352,13 @@ export async function worktreeStatus(wt) {
 // `git add` looks inside a nested repository whatever the config says, so those (submodules, or one an agent made)
 // stay as HEAD has them. `env` names an index that starts at HEAD: in the agents' own, a repository they staged is not new.
 async function nestedRepos(dir, env) {
-  const linked = (await git(dir, [...QUIET, 'ls-tree', '-r', '-z', 'HEAD'], env)).stdout.split('\0')
+  const linked = (await sandboxGit(dir, [...QUIET, 'ls-tree', '-r', '-z', 'HEAD'], { env })).stdout.split('\0')
     .filter((line) => line.startsWith('160000 ')).map((line) => line.slice(line.indexOf('\t') + 1));
   return [...new Set([...linked, ...await untrackedRepos(dir, env)])];
 }
 
 // Without --directory git names each untracked repository at any depth as `path/`, and goes no further into it.
-const untrackedRepos = async (dir, env) => (await git(dir, [...QUIET, 'ls-files', '-z', '--others', '--exclude-standard'], env)).stdout.split('\0')
+const untrackedRepos = async (dir, env) => (await sandboxGit(dir, [...QUIET, 'ls-files', '-z', '--others', '--exclude-standard'], { env })).stdout.split('\0')
   .filter((name) => name.endsWith('/') && fs.existsSync(path.join(dir, name, '.git'))).map((name) => name.slice(0, -1));
 
 // The repositories in a checkout that its snapshot leaves out, and so what accepting commits does too.
@@ -333,16 +366,34 @@ export const leftOutRepos = (dir, tree, env) => withIndex(dir, tree, env, null, 
 
 export const snapshotTree = (dir, env, indexDir = null) => withIndex(dir, 'HEAD', env, indexDir, async (at) => {
   const skip = (await nestedRepos(dir, at)).map((name) => `:(top,literal,exclude)${name}`);
-  await git(dir, [...QUIET, 'add', '-A', '--', '.', ...skip], at);
-  return (await git(dir, [...QUIET, 'write-tree'], at)).stdout.trim();
+  await sandboxGit(dir, [...QUIET, 'add', '-A', '--', '.', ...skip], { env: at, writes: at.writes, lfs: true });
+  await assertFiltered(dir, at);
+  return (await sandboxGit(dir, [...QUIET, 'write-tree'], { env: at, writes: at.writes })).stdout.trim();
 });
+// A file whose filter is off would be taken as it is on disk, not as the filter makes it (git-crypt would commit it in
+// the clear): refused instead.
+async function assertFiltered(dir, at) {
+  const off = await filtersOff(dir, at);
+  if (!off.size) return;
+  const changed = (await sandboxGit(dir, [...QUIET, 'diff-index', '--cached', '--name-only', '-z', 'HEAD'], { env: at })).stdout.split('\0').filter(Boolean);
+  for (let i = 0; i < changed.length; i += 500) {
+    const out = (await sandboxGit(dir, [...QUIET, 'check-attr', '-z', 'filter', '--', ...changed.slice(i, i + 500)], { env: at, lfs: true })).stdout.split('\0');
+    for (let j = 0; j + 2 < out.length; j += 3) {
+      if (off.has(out[j + 2])) throw Error(`Relevo runs no filter but Git LFS's, so it can't take ${out[j]} as the "${out[j + 2]}" filter would; commit this run yourself`);
+    }
+  }
+}
 
-// An index of its own that starts at `from`, so the checkout's stays as it is.
+// An index of its own that starts at `from`, so the checkout's stays as it is. `at`: its env, and `at.writes` what
+// adding files may change, in the repository the trusted git folder names (`env`), or the checkout's own.
 async function withIndex(dir, from, env, indexDir, work) {
   const own = indexDir ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-index-'));
-  const index = path.join(own ?? indexDir, `relevo-index-${randomUUID()}`), at = { ...env, GIT_INDEX_FILE: index };
+  const index = path.join(own ?? indexDir, `relevo-index-${randomUUID()}`), repo = env?.GIT_DIR ? { env } : await ownRepo(dir);
+  const common = fs.realpathSync(path.resolve(dir, (await git(dir, ['rev-parse', '--git-common-dir'], repo.env)).stdout.trim()));
+  const at = { ...repo.env, GIT_INDEX_FILE: index };
+  Object.defineProperty(at, 'writes', { value: grants(common, path.dirname(index)) });
   try {
-    await git(dir, [...QUIET, 'read-tree', from], at);
+    await sandboxGit(dir, [...QUIET, 'read-tree', from], { env: at, writes: at.writes });
     return await work(at);
   } finally {
     fs.rmSync(index, { force: true });
@@ -368,14 +419,14 @@ export async function snapshotAttempt(wt, { taskId, number, tree, at = Date.now(
 // One snapshot ref, only while it still points at that commit.
 export async function dropAttemptRef(base, { ref, commit }) {
   if (!ATTEMPT_REF.test(ref ?? '') || !SHA.test(commit ?? '')) return;
-  await git(base, ['update-ref', '--no-deref', '-d', ref, commit]);
+  await outsideGit(base, ['update-ref', '--no-deref', '-d', ref, commit]);
 }
 
 // Every snapshot ref of a task goes; the commits go with git's next gc.
 export async function dropAttemptRefs(base, taskId) {
   if (!TASK_ID.test(taskId ?? '') || !fs.existsSync(base ?? '')) return 0;
   const refs = (await git(base, ['for-each-ref', '--format=%(refname)', `refs/relevo/attempts/${taskId}/`])).stdout.split('\n').filter((ref) => ATTEMPT_REF.test(ref));
-  for (const ref of refs) await git(base, ['update-ref', '--no-deref', '-d', ref]);
+  for (const ref of refs) await outsideGit(base, ['update-ref', '--no-deref', '-d', ref]);
   return refs.length;
 }
 
@@ -444,7 +495,9 @@ export async function refreshIndex(wt, sha) {
   const ref = await assertOnRunBranch(wt);
   await assertNothingInProgress(wt);
   if ((await wtGit(wt, ['rev-parse', ref])).stdout.trim() !== sha) throw Error(`${wt.branch} has moved since; look at git status in the worktree before committing there`);
-  try { await wtGit(wt, ['reset', '-q']); } catch (e) { throw Error(String(e.stderr || e.message).trim().split('\n')[0]); }
+  const env = await trustedEnv(wt);
+  try { await sandboxGit(wt.path, [...QUIET, 'reset', '-q'], { env, writes: grants(await commonOf(wt.base), env.GIT_DIR), lfs: true }); }
+  catch (e) { throw Error(String(e.stderr || e.message).trim().split('\n')[0]); }
 }
 
 // Commits the reviewed tree itself: later edits stay uncommitted and no hook runs. `reviewedHead` is the commit it was
@@ -524,11 +577,11 @@ export async function removeRunWorktree(wt, { discard = false } = {}) {
   if (!status.exists) {
     let branchDeleted = false;
     if (wt?.base && fs.existsSync(wt.base)) {
-      await git(wt.base, ['worktree', 'prune']).catch(() => null);
+      await outsideGit(wt.base, ['worktree', 'prune']).catch(() => null);
       const ref = branchRef(wt);
       if (ref && wt.branch !== wt.baseBranch) {
         const count = await countAhead((args) => git(wt.base, [...QUIET, ...args]), wt.baseCommit, ref);
-        if (count === 0) branchDeleted = await git(wt.base, ['branch', '-D', wt.branch]).then(() => true, () => false);
+        if (count === 0) branchDeleted = await outsideGit(wt.base, ['branch', '-D', wt.branch]).then(() => true, () => false);
       }
     }
     return { removed: false, branchDeleted };
@@ -537,8 +590,8 @@ export async function removeRunWorktree(wt, { discard = false } = {}) {
   const listed = (await git(wt.base, ['worktree', 'list', '--porcelain'])).stdout.split('\n').includes(`worktree ${wt.path}`);
   if (!isRunBranch(wt.branch) || !listed) throw Error('This is not a run worktree of its repository');
   await assertHeadKept(wt);
-  await git(wt.base, ['worktree', 'remove', ...(discard ? ['--force'] : []), wt.path]);
+  await removeTree(wt.base, wt.path, discard ? ['--force'] : []);
   const drop = status.ahead === 0 && wt.branch !== wt.baseBranch;
-  if (drop) await git(wt.base, ['branch', '-D', wt.branch]);
+  if (drop) await outsideGit(wt.base, ['branch', '-D', wt.branch]);
   return { removed: true, branchDeleted: drop };
 }

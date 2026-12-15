@@ -286,10 +286,13 @@ shows.
   it can start only git's own programs, reach no network and write only the files that action needs, so a folder an agent
   changed can't make it run anything. They need git 2.40 or later (the Command Line Tools for macOS 14 ship 2.39) and show
   "git not run" without it or without `sandbox-exec`. Attributes are off in these reads, so
-  files that Git LFS, nbstripout or another filter changes on checkout may show as modified there; accepting, pushing and
-  committing still use them.
+  files that Git LFS, nbstripout or another filter changes on checkout may show as modified there.
   A pull request session's worktree is checked out the same way, without filters or the config's hooks: Git LFS files
   arrive as pointers until `git lfs pull`.
+- A run's git runs in the same sandbox, from making its worktree to removing it, with no hook. The worktree's attributes
+  still apply, but the only filter that runs is Git LFS's. A run that changes a file another filter handles (git-crypt,
+  nbstripout) isn't committed for you: Relevo says which file. Fetch and push run outside the sandbox, from the base
+  repository, over https, ssh or a local path only.
 - Every 10 seconds while the window is in front it runs `lsof -iTCP -sTCP:LISTEN`, `ps -ax -o pid,ppid,comm` and
   `lsof -d cwd` for the listening processes, to show each terminal's ports and servers started in other apps under
   your home folder. Nothing is written.
