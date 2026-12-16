@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.27.0 · 2026-12-15
+
+- **Before you update: git 2.40 or later.** Relevo's panels and runs now need it, plus macOS's `sandbox-exec`; without them the panels show "git not run". The Command Line Tools for macOS 14 ship 2.39. After updating, restart Herdr once, and Glance with `glance stop` and `glance start` if you use it.
+- **Relevo's git runs in a sandbox.** The panels' and runs' local git works inside macOS's sandbox, without network or hooks, and the only file filter it runs is Git LFS's. Push, **Push backup** and **Restack** stay outside the sandbox, and run no hooks either. A run that changes a file another filter handles (git-crypt, nbstripout) isn't committed for you, and a branch that adds Git LFS files isn't pushed for you: Relevo says why.
+- **Adopt a worktree as a run.** Maintenance's **Adopt as run** hands a linked worktree you already started to a run, with its commits and uncommitted work. Relevo never moves or deletes that worktree or its branch, and refuses with the reason when a run could lose work.
+- **Accept commits exactly what was reviewed.** Later edits stay uncommitted, and a push never overwrites commits made after the review. The reviewer is told which files a diff leaves out.
+- **Stopping a run stops its checks.** A stopped run keeps its checkout until you resume or cancel it, and a run waiting for it says which one it waits for.
+- **Codex quota from Codex itself.** Relevo asks `codex app-server` at most every five minutes, so **Passive** shows Codex quota too, without reading `~/.codex/auth.json`. Codex may refresh its own login during a read. When Relevo can't tell which account a launcher uses, **Direct** shows the quota as unavailable instead of another account's.
+- **Choose how accounts are picked.** `QUOTA_STRATEGY = "expiring-first"` uses the weekly quota that resets soonest first, and a Claude account can be paused from automatic routing until Herdr restarts.
+- **Your own review rules.** `REVIEW_RULES_SOURCE` gives Deep review and Second opinion the approved rules in a local file or a GitHub repository. The review lists the rules it applied and how many it left out.
+- **Glance: webhooks and Codex approvals.** `relevo.mjs glance forward` sends alerts to an HTTPS webhook, without commands, prompts or screen text. `GLANCE_CODEX_APPROVALS` (off by default) lets Glance answer a Codex command; keep it off while any Codex agent has network access, because that agent could approve its own commands.
+- **Limits and MCP questions are labelled.** The Claude Code hook now notes when a session stops on an error such as a usage limit, and when an MCP server waits for an answer. Run `bash ~/.config/herdr-app/mods/relevo/hooks/relevo-labels.sh --install` and restart open agents: until then the hook reads as outdated.
+- **Fix with a run asks first when another agent is on it.** A pull request with the `claude-pr-steward-watching` label, or one from `FIX_AGENT_LABELS`, needs a confirmation.
+- **`REPO_RUNS` commands need an exact key.** `setupCommand` and `acceptCommand` run only for `owner/repo` or an absolute path, no longer for `*` or a folder name. Check your `config.js` if you use them.
+
 ## 0.26.0 · 2026-12-14
 
 - **Second opinions work on a copy.** The reviewer and the tests run in a snapshot of the agent's uncommitted work, with its installed dependencies, so the agent can go on working. Reviewers of every provider write only their report.
