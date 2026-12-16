@@ -1,4 +1,4 @@
-import { exec, home, readTextFile, shared } from "herdr";
+import { appHome, exec, home, readTextFile, shared } from "herdr";
 import * as config from "./config.js";
 import { CLI_FOUND, agentAccounts } from "./accounts.js";
 import { agyUsage, parseCodexRateLimits, providerOf } from "./lib/providers.js";
@@ -6,56 +6,64 @@ import { shellArgv } from "./lib/session-env.js";
 import { nodeBin } from "./runtime-cli.js";
 
 // Asks each provider's usage endpoint with that account's own login. Expired tokens are
-// skipped, never refreshed: refreshing would rotate the login Claude Code or Codex keep.
+// skipped, never refreshed: refreshing would rotate the login Claude Code or Codex keep. Codex may refresh its own when asked.
 
 const epoch = (v) => (v == null || typeof v === "number" ? v : Date.parse(v) / 1000);
 const FETCH_TIMEOUT_MS = 15000;
+// The helper stops its server 5 s earlier: killed by this timeout, it would leave it running.
 const CODEX_TIMEOUT_MS = 30000;
 // Each app-server read starts a codex process, so one every five minutes is enough.
 const CODEX_EVERY_MS = 5 * 60_000;
-const CODEX_ERROR_EVERY_MS = 2 * 60_000;
 const UNSUPPORTED_SUBCOMMAND_RE = /(?:unrecognized|unknown|invalid|no such)\s+(?:sub)?command/i;
+const SIGN_IN_RE = /auth|log(?:ged)? ?in|sign(?:ed)? ?in/i;
 const dirHashes = new Map();
 
-// Drives `codex app-server` (argv after `--`) over stdio JSON-RPC (JSONL) and exits as soon as the response arrives.
-// Its own timeout stays under exec's, so a hung server is always killed by the driver.
-export const CODEX_RPC_DRIVER = [
-  'const { spawn } = require("child_process");',
-  'const [cmd, ...args] = process.argv.slice(1);',
-  'const detached = process.platform !== "win32";',
-  'const child = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"], detached });',
-  'let buf = "", err = "", done = false;',
-  'const finish = (code, out, sig = "SIGTERM") => { if (done) return; done = true; try { child.stdin.end(); } catch {} if (detached && child.pid) { try { process.kill(-child.pid, sig); } catch {} } try { child.kill(sig); } catch {} if (out) { process.stdout.write(out + "\\n", () => process.exit(code)); } else if (err) { process.stderr.write(err, () => process.exit(code)); } else { process.exit(code); } };',
-  'const handle = (line) => { if (!line) return; let msg; try { msg = JSON.parse(line); } catch { return; } if (!msg || typeof msg !== "object" || "method" in msg) return; const isResp = "result" in msg || "error" in msg; if (!isResp) return; if (msg.error && msg.id == null) return finish(0, line); if (msg.id === 1) { if (msg.error) return finish(0, line); child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "initialized" }) + "\\n"); child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "account/rateLimits/read" }) + "\\n"); } else if (msg.id === 2) finish(0, line); };',
-  `AbortSignal.timeout(${CODEX_TIMEOUT_MS - 5000}).addEventListener("abort", () => { err = err || "codex app-server timed out\\n"; finish(124, "", "SIGKILL"); });`,
-  'child.stdin.on("error", () => {});',
-  'child.stderr.on("data", (d) => { if (err.length < 4096) err += d.toString(); });',
-  'child.on("error", (e) => { err += `${e.message}\\n`; finish(e.code === "ENOENT" ? 127 : 1); });',
-  'child.on("close", (code) => { handle(buf.trim()); finish(code || 1); });',
-  'child.stdout.on("data", (chunk) => { buf += chunk.toString(); for (let i; (i = buf.indexOf("\\n")) >= 0; ) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); handle(line); } });',
-  'child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "herdr-relevo", version: "1.0.0" } } }) + "\\n");',
-].join("\n");
+// Prints the folder a plain codex keeps its login in. Silent for an alias, a function, a version manager's shim or a
+// shell wrapper: any of them can choose another one.
+const HOME_MARK = "relevo-codex-home=";
+const CODEX_HOME_SCRIPT = [
+  '[[ "$(builtin whence -w codex)" == "codex: command" ]]',
+  'p=$(builtin whence -p codex) && [[ ${p:A:t} == codex* ]]',
+  'h=$(command head -c 128 -- "$p" | LC_ALL=C command tr -d "\\0" | command head -n 1) && [[ $h != "#!"* || $h == *[/\\ ]node ]]',
+  `builtin print -r -- "${HOME_MARK}\${CODEX_HOME:-$HOME/.codex}"`,
+].join(" && ");
 
 const codexCache = new Map();
 const codexInFlight = new Map();
 
-function rpcErrorMessage(text) {
+function rpcError(text) {
   for (const raw of String(text ?? "").split(/\r?\n/)) {
     const line = raw.trim();
     if (!line.startsWith("{")) continue;
     try {
       const msg = JSON.parse(line);
-      if (msg?.error?.message) return String(msg.error.message);
+      if (msg?.error) return msg.error;
     } catch { /* ignore non-JSON lines */ }
   }
   return null;
 }
 
+// The reason shown beside the account: never the server's or the shell's own words, which can name an account or a token.
+function codexFailure(code, rpc, lastLine) {
+  if (code === 124) return "codex app-server timed out";
+  if (SIGN_IN_RE.test(rpc ? String(rpc.message ?? "") : lastLine)) return "Codex needs a ChatGPT sign-in";
+  if (rpc) return `codex app-server error ${Number(rpc.code) || "unknown"}`;
+  if (code === 127) return "codex not found";
+  return code ? `codex app-server exited ${code}` : "no rate limits";
+}
+
+// A parse error quotes the text it failed on, here a login.
+function parseLogin(text) {
+  try { return JSON.parse(text ?? "{}") ?? {}; } catch { throw new Error("unreadable login"); }
+}
+
+// Neither error repeats the request or the answer: a header or a body in it could carry the login.
 async function getJSON(url, headers) {
   const signal = typeof globalThis.AbortSignal?.timeout === "function" ? globalThis.AbortSignal.timeout(FETCH_TIMEOUT_MS) : undefined;
-  const r = await fetch(url, { headers: { "User-Agent": "herdr-relevo/1.0", ...headers }, ...(signal ? { signal } : {}) });
+  const r = await fetch(url, { headers: { "User-Agent": "herdr-relevo/1.0", ...headers }, ...(signal ? { signal } : {}) })
+    .catch(() => { throw new Error("usage endpoint unreachable"); });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  return r.json();
+  return r.json().catch(() => { throw new Error("unreadable usage answer"); });
 }
 
 // Claude Code names each profile's Keychain item after a hash of its config dir.
@@ -69,7 +77,7 @@ async function claudeToken(dir) {
   }
   const r = await exec("security", ["find-generic-password", "-s", `Claude Code-credentials-${hash}`, "-w"], { timeout: FETCH_TIMEOUT_MS });
   if (r.code !== 0) throw new Error("no Keychain item");
-  const oauth = JSON.parse(r.stdout).claudeAiOauth ?? {};
+  const oauth = parseLogin(r.stdout).claudeAiOauth ?? {};
   if (oauth.expiresAt && oauth.expiresAt < Date.now()) throw new Error("token expired");
   if (!oauth.accessToken) throw new Error("missing access token");
   return oauth.accessToken;
@@ -89,7 +97,7 @@ async function claude(dir) {
 }
 
 async function codexDirect() {
-  const tokens = JSON.parse(await readTextFile(`${home()}/.codex/auth.json`) ?? "{}").tokens ?? {};
+  const tokens = parseLogin(await readTextFile(`${home()}/.codex/auth.json`)).tokens ?? {};
   if (!tokens.access_token) throw new Error("not signed in");
   const headers = { Authorization: `Bearer ${tokens.access_token}` };
   if (tokens.account_id) headers["ChatGPT-Account-Id"] = tokens.account_id;
@@ -98,46 +106,30 @@ async function codexDirect() {
 
 export async function codexAppServer(account) {
   const launcher = account?.launcher?.trim() || "codex";
-  const now = Date.now();
-  const cached = codexCache.get(launcher);
-  if (cached) {
-    const ttl = cached.result.error && !cached.result.unsupported ? CODEX_ERROR_EVERY_MS : CODEX_EVERY_MS;
-    if (now - cached.at < ttl) return { ...cached.result, at: cached.at };
-  }
+  const at = Date.now(), cached = codexCache.get(launcher);
+  if (cached && at - cached.at < CODEX_EVERY_MS) return cached;
   const inFlight = codexInFlight.get(launcher);
   if (inFlight) return inFlight;
 
-  const run = (async () => {
-    let r;
-    try {
-      // The launcher runs in the interactive login shell, as sessions do, so aliases and functions pick its login.
-      r = await exec(await nodeBin(), ["-e", CODEX_RPC_DRIVER, "--", ...shellArgv(`${launcher} app-server`)], { timeout: CODEX_TIMEOUT_MS });
-    } catch (e) {
-      const result = { error: String(e?.message ?? e), fallback: true };
-      const at = Date.now();
-      codexCache.set(launcher, { at, result });
-      return { ...result, at };
+  const read = async () => {
+    // The launcher runs in the interactive login shell, as sessions do, so aliases and functions pick its login; the
+    // shell files can change folder, so it goes back to / (-q: without their cd hooks).
+    const r = await exec(await nodeBin(), [`${appHome()}/mods/relevo/runtime/codex-quota.mjs`, String(CODEX_TIMEOUT_MS - 5000),
+      ...shellArgv(`builtin cd -q / && ${launcher} app-server`)], { timeout: CODEX_TIMEOUT_MS }).catch(() => null);
+    if (!r) return { error: "codex app-server did not start", fallback: true };
+    const parsed = parseCodexRateLimits(r.stdout), rpc = rpcError(r.stdout);
+    const tail = String(r.stderr ?? "").trim().split(/\r?\n/).slice(-10);
+    if (parsed?.unsupported || (r.code !== 0 && UNSUPPORTED_SUBCOMMAND_RE.test(tail.join("\n")))) {
+      return { error: "codex app-server unsupported", fallback: true };
     }
-    const parsed = parseCodexRateLimits(r.stdout);
-    const rpcErr = rpcErrorMessage(r.stdout);
-    const stderrLines = String(r.stderr ?? "").trim().split(/\r?\n/).filter(Boolean);
-    const stderrTail = stderrLines.slice(-10).join("\n");
-    let result;
-    if (parsed?.unsupported || (r.code !== 0 && UNSUPPORTED_SUBCOMMAND_RE.test(stderrTail))) {
-      result = { unsupported: true };
-    } else if (r.code === 0 && parsed) {
-      result = { limits: parsed };
-    } else {
-      const lastErrLine = stderrLines.at(-1);
-      const detail = rpcErr || (r.code !== 0 ? (lastErrLine || `codex app-server exited ${r.code}`) : "no rate limits");
-      const fallback = !rpcErr && (r.code === 127 || r.code === 124 || !parsed);
-      result = { error: detail, ...(fallback ? { fallback: true } : {}) };
-    }
-    const at = Date.now();
-    codexCache.set(launcher, { at, result });
-    return { ...result, at };
-  })();
-
+    if (r.code === 0 && parsed) return { limits: parsed };
+    return { error: codexFailure(r.code, rpc, tail.at(-1)), fallback: !rpc };
+  };
+  const run = read().then((result) => {
+    const entry = { ...result, at };
+    codexCache.set(launcher, entry);
+    return entry;
+  });
   codexInFlight.set(launcher, run);
   try {
     return await run;
@@ -146,17 +138,20 @@ export async function codexAppServer(account) {
   }
 }
 
+// Whether ~/.codex/auth.json is this launcher's login. Anything it can't tell counts as another account's.
+async function usesDefaultLogin(account) {
+  if ((account?.launcher?.trim() || "codex") !== "codex") return false;
+  const [cmd, ...args] = shellArgv(CODEX_HOME_SCRIPT);
+  const r = await exec(cmd, args, { timeout: FETCH_TIMEOUT_MS }).catch(() => null);
+  return String(r?.stdout ?? "").split(/\r?\n/).includes(`${HOME_MARK}${home()}/.codex`);
+}
+
 async function codex(account, mode) {
   const res = await codexAppServer(account);
-  if (res.limits) return { rate_limits: res.limits, updated: Math.floor((res.at ?? Date.now()) / 1000) };
-  // ~/.codex/auth.json is only the plain launcher's login; any other launcher may use another account.
-  const fallback = mode === "direct" && (account?.launcher?.trim() || "codex") === "codex";
-  if (res.unsupported) {
-    if (fallback) return codexDirect();
-    throw new Error("codex app-server unsupported");
-  }
-  if (res.fallback && fallback) return codexDirect();
-  throw new Error(res.error || "codex app-server failed");
+  if (res.limits) return { rate_limits: res.limits, updated: Math.floor(res.at / 1000) };
+  if (mode !== "direct" || !res.fallback) throw new Error(res.error);
+  if (!await usesDefaultLogin(account)) throw new Error(`${res.error}; the launcher may use another account`);
+  return codexDirect();
 }
 
 // agy's own usage report, in the login shell where it is installed: in a temp folder, without updating itself, and

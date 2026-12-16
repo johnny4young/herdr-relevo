@@ -5,11 +5,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { URL, fileURLToPath } from "node:url";
 import { setImmediate } from "node:timers";
 import { fake, resetFake } from "./fake/herdr.mjs";
 
 const { CLI_FOUND, CODEX } = await import("../accounts.js");
-const { CODEX_RPC_DRIVER, collectQuotas, quotaPollingMode, resetQuotaCaches } = await import("../quota.js");
+const { collectQuotas, quotaPollingMode, resetQuotaCaches } = await import("../quota.js");
+const HELPER = fileURLToPath(new URL("../runtime/codex-quota.mjs", import.meta.url));
 
 const SAMPLE_RPC_OK = JSON.stringify({
   id: 2,
@@ -30,8 +32,11 @@ const SAMPLE_WHAM = {
 };
 
 function isCodexAppServerCall(cmd, args) {
-  return cmd === "node" && args[0] === "-e" && args[1] === CODEX_RPC_DRIVER;
+  return cmd === "node" && args[0] === "/home/test/.config/herdr-app/mods/relevo/runtime/codex-quota.mjs";
 }
+
+// What the login shell answers when codex is a plain executable and keeps its login in ~/.codex.
+const plainCodex = (cmd, args) => (args.at(-1).includes("whence") ? { code: 0, stdout: "welcome\nrelevo-codex-home=/home/test/.codex\n" } : null);
 
 beforeEach(() => {
   resetFake();
@@ -71,7 +76,7 @@ test("passive mode reads Codex via codex app-server and never touches Keychain, 
     });
     assert.equal(execCalls.length, 1);
     assert.equal(execCalls[0].opts.timeout, 30000);
-    assert.deepEqual(execCalls[0].args.slice(-2), ["-ilc", "codex app-server"]);
+    assert.deepEqual(execCalls[0].args.slice(-2), ["-ilc", "builtin cd -q / && codex app-server"]);
     assert.equal(execCalls.some((c) => c.cmd === "security"), false);
     assert.equal(readPaths.some((p) => p.includes("auth.json")), false);
     assert.equal(fetchCalls, 0);
@@ -114,12 +119,12 @@ test("codex app-server reads are throttled to at most once every 5 minutes (succ
     };
     const third = await collectQuotas({ QUOTA_POLLING: "passive" });
     assert.equal(calls, 2);
-    assert.match(third.codex.error, /not logged in/);
+    assert.match(third.codex.error, /sign-in/);
 
-    now += 60_000;
+    now += 4 * 60_000;
     const fourth = await collectQuotas({ QUOTA_POLLING: "passive" });
     assert.equal(calls, 2);
-    assert.match(fourth.codex.error, /not logged in/);
+    assert.match(fourth.codex.error, /sign-in/);
   } finally {
     Date.now = origNow;
   }
@@ -170,7 +175,7 @@ test("direct mode falls back to auth.json only when codex app-server is unsuppor
     fake.files["/home/test/.codex/auth.json"] = JSON.stringify({ tokens: { access_token: "tok", account_id: "acc-1" } });
     fake.exec = (cmd, args) => {
       if (isCodexAppServerCall(cmd, args)) return res;
-      return { code: 1, stdout: "", stderr: "no keychain" };
+      return plainCodex(cmd, args) ?? { code: 1, stdout: "", stderr: "no keychain" };
     };
     const fetched = [];
     const origFetch = globalThis.fetch;
@@ -215,7 +220,7 @@ test("direct mode does NOT fall back to auth.json on non-unsupported codex app-s
   globalThis.fetch = async () => { fetched += 1; return { ok: true, json: async () => SAMPLE_WHAM }; };
   try {
     const out = await collectQuotas({ QUOTA_POLLING: "direct" });
-    assert.match(out.codex.error, /Not signed in/);
+    assert.match(out.codex.error, /sign-in/);
     assert.equal(readPaths.some((p) => p.includes("auth.json")), false);
     assert.equal(fetched, 0);
   } finally {
@@ -238,7 +243,7 @@ test("codex app-server runs the launcher in the interactive login shell, as sess
   const out = await collectQuotas({ QUOTA_POLLING: "passive" });
   assert.equal(out.codex.rate_limits.five_hour.used_percentage, 18);
   assert.equal(seen.length, 1);
-  assert.deepEqual(seen[0].slice(-2), ["-ilc", "cx app-server"]);
+  assert.deepEqual(seen[0].slice(-2), ["-ilc", "builtin cd -q / && cx app-server"]);
 });
 
 test("passive mode starts codex app-server only once Reviews has seen the Codex CLI", async () => {
@@ -296,7 +301,7 @@ test("direct mode falls back on exit 127/124 for the default launcher only", asy
   fake.files["/home/test/.codex/auth.json"] = JSON.stringify({ tokens: { access_token: "tok" } });
   fake.exec = (cmd, args) => {
     if (isCodexAppServerCall(cmd, args)) return { code: 127, stdout: "", stderr: "command not found: node" };
-    return { code: 1, stdout: "", stderr: "no keychain" };
+    return plainCodex(cmd, args) ?? { code: 1, stdout: "", stderr: "no keychain" };
   };
   let fetched = 0;
   const origFetch = globalThis.fetch;
@@ -309,14 +314,14 @@ test("direct mode falls back on exit 127/124 for the default launcher only", asy
     resetQuotaCaches();
     CODEX.launcher = "codex-work";
     const custom = await collectQuotas({ QUOTA_POLLING: "direct" });
-    assert.match(custom.codex.error, /command not found/);
+    assert.equal(custom.codex.error, "codex not found; the launcher may use another account");
     assert.equal(fetched, 1, "a custom launcher never reads the default ~/.codex/auth.json");
   } finally {
     globalThis.fetch = origFetch;
   }
 });
 
-test("CODEX_RPC_DRIVER ignores server requests with colliding id, handles id:null errors, and flushes stderr", () => {
+test("the helper ignores server requests with colliding id, handles id:null errors, and flushes stderr", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "relevo-codex-rpc-"));
   const stub = path.join(dir, "stub-codex");
   fs.writeFileSync(stub, `#!/usr/bin/env node
@@ -346,7 +351,7 @@ if (mode === "unsupported") {
 }
 `, { mode: 0o755 });
   try {
-    const ok = spawnSync(process.execPath, ["-e", CODEX_RPC_DRIVER, "--", stub, "app-server"], {
+    const ok = spawnSync(process.execPath, [HELPER, "4000", stub, "app-server"], {
       env: { ...process.env, STUB_MODE: "ok" },
       encoding: "utf8",
       timeout: 5000,
@@ -354,7 +359,7 @@ if (mode === "unsupported") {
     assert.equal(ok.status, 0);
     assert.match(ok.stdout, /"usedPercent":12/);
 
-    const nullErr = spawnSync(process.execPath, ["-e", CODEX_RPC_DRIVER, "--", stub, "app-server"], {
+    const nullErr = spawnSync(process.execPath, [HELPER, "4000", stub, "app-server"], {
       env: { ...process.env, STUB_MODE: "null-error" },
       encoding: "utf8",
       timeout: 5000,
@@ -362,7 +367,7 @@ if (mode === "unsupported") {
     assert.equal(nullErr.status, 0);
     assert.match(nullErr.stdout, /Invalid request/);
 
-    const unsup = spawnSync(process.execPath, ["-e", CODEX_RPC_DRIVER, "--", stub, "app-server"], {
+    const unsup = spawnSync(process.execPath, [HELPER, "4000", stub, "app-server"], {
       env: { ...process.env, STUB_MODE: "unsupported" },
       encoding: "utf8",
       timeout: 5000,
