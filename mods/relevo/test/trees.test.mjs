@@ -425,7 +425,7 @@ test("real git: Forget drops git's record of a worktree whose folder is gone, an
   const { w, path } = realTree(t);
   rmSync(path, { recursive: true, force: true });
   assert.equal(await forgetWorktree(w), null);
-  assert.doesNotMatch(execFileSync("git", ["worktree", "list"], { cwd: w.main, encoding: "utf8" }), /wt/);
+  assert.doesNotMatch(execFileSync("git", ["worktree", "list"], { cwd: w.main, encoding: "utf8" }), /\/wt\s/);
   assert.equal(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/heads/feat"], { cwd: w.main }).status, 1);
 });
 
