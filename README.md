@@ -44,6 +44,35 @@ The panel has two views. **Reviews** is described below. Besides review requests
 
 **A second opinion.** On an agent's row in Reviews with uncommitted work, **Second opinion** opens a reviewer of another provider beside it (Codex for Claude's work, Claude for Codex's), runs the repository's tests on a copy of the work as it is and sends the reviewer the diff. The reviewer opens in that copy and can write only its report, so the agent can go on working. The agent whose work it is gets nothing; the verdict waits in Runs under Needs me, and only if you ask for changes do they go to that agent.
 
+### Bringing existing work into Relevo
+
+Already started a branch in a linked git worktree outside Relevo (manually or with another tool)? You can hand it off to Relevo without recreating the checkout or losing uncommitted work:
+
+1. Open **Maintenance** and select the linked worktree.
+2. Click **Adopt as run**. Relevo checks that the worktree is one its repository records, reading its git in macOS's `sandbox-exec` like every run, and opens **New run** targeted at that worktree and branch while leaving uncommitted files and commits untouched.
+3. Enter your prompt and click **Start run** (or **Choose agents →** to adjust accounts or tests).
+
+**What Relevo will do:**
+- Open the writer agent in that worktree, run your configured checks, and hand the diff (from the merge-base with the repository's default branch) to an independent reviewer.
+- Keep a copy of your uncommitted work from before the writer starts, until the run is archived: `git show refs/relevo/attempts/<task id>/0` (files git ignores are not in it).
+- Commit the reviewed tree directly onto the adopted branch when you accept (without running git hooks), and optionally push that branch to open a draft pull request. If the branch already has one open, nothing is pushed until you click **Push to <branch>**.
+- Allow archiving the finished task once accepted or cancelled.
+
+**What Relevo will not do:**
+- Never moves, recreates, or deletes the adopted worktree or its branch when the run is accepted, fails, is cancelled, closed, archived, or deleted. Once the run ends, **Maintenance** and **Land** treat it like any other worktree; while it is open, they leave it alone.
+- Never commits over commits you made after the review, and never changes the branch's upstream.
+
+A git folder named `.git` makes the folder holding it the repository, as git itself does: a bare clone into `proj/.git` with worktrees under `proj/` adopts with `proj` as its repository. So does `--separate-git-dir /store/.git`, with `/store` rather than the checkout, which is what the after-accept hook runs in and `REPO_RUNS` path keys match.
+
+Adopting is refused, with the reason on the row, when a run could lose your work or review something other than what it commits:
+- a detached HEAD, the main checkout, a repository whose git folder isn't named `.git` (a bare `proj.git`, or `--separate-git-dir` to another name) or sets `core.worktree`, a default branch (`main`, `master`, `develop`, `dev` or the one origin names), or a branch with no commit in common with it;
+- a merge, cherry-pick, revert or conflicts in progress;
+- staged content that differs from the file on disk;
+- local changes in files you told git to skip (`skip-worktree`, `assume-unchanged`), ignored files added by force, or a staged submodule change;
+- an untracked symlink, or over 32 MiB of untracked files;
+- a changed file whose filter Relevo can't run (any but Git LFS's, or Git LFS's without `git-lfs` on your login PATH): commit or undo it first. One changed during the run is refused on accept;
+- a worktree another run has, or where a cancelled run's last attempt was never reconciled.
+
 **Runs at a glance.** Each run is one row that answers three questions: what it is, what it is doing or wants **Now** ("3 results wait for your review", "stuck: the reviewer rejected it twice", "an agent is writing …", "needs a plan before agents start") and what it **Shipped** ("2 pull requests merged: #38, #42", "nothing yet"). Runs are grouped Needs me, In flight, Ready and Not started, with the counts as a legend and one action at the edge: **Review 3**, **See why**, **Open** or **Plan**. A click selects a run and shows **Edit**, **Close** and **Plan** (`e`, `c`, `p`); a second click or Enter opens it. A fix run sits under the deep review it came from, and a finished run says when it finished, newest first. Closed runs fold under "N older finished runs": **Archive** (`a`) or **Delete** one, or **Archive all**; runs closed over a week ago archive themselves, and **Saved setups** opens in place with one row per setup (name, repository, agents, attempts): **Start** fills a new task in the run window with it, and **×** removes it.
 
 **A run opens in the panel.** Enter or a click shows its tasks under Needs me, Stuck and In flight, with the ones not started or done folded. A stuck task, selected, says **Why** in the reviewer's words. One whose writer is still its own offers **Try again**: one more try in the same worktree, with the findings you mark (all of them if you mark none) and a note. **Prepare a follow-up** starts a new task from the repository instead. Enter on a task shows the summary, each step with its check (who wrote it, the tests, who reviewed it, then you) and the decision, with one line on what accepting does. Esc goes back a level.

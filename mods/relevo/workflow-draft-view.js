@@ -18,7 +18,8 @@ export class WorkflowDraftView extends WorkflowSetup {
 
   taskDraftSnapshot() {
     return { ...Object.fromEntries(FIELDS.map((key) => [key, this.form[key].value()])), checkPreset: this.checkPreset ?? "none",
-      executor: this.executor ?? "", reviewer: this.reviewer ?? "", dependsOn: [...(this.dependsOn ?? [])] };
+      executor: this.executor ?? "", reviewer: this.reviewer ?? "", dependsOn: [...(this.dependsOn ?? [])],
+      ...(this.adoptedTarget ? { adopted: { path: this.adoptedTarget.path, base: this.adoptedTarget.base, branch: this.adoptedTarget.branch ?? "" } } : {}) };
   }
 
   // `now`: close, create and the run window's 1 s tick write what is waiting; anything else waits its turn.
@@ -27,7 +28,7 @@ export class WorkflowDraftView extends WorkflowSetup {
     const draft = this.taskDraftSnapshot(), serialized = JSON.stringify(draft);
     if (serialized === this.draftSnapshot) { this.draftWaiting = false; return; }
     // A plan's shared setup by itself is not an unsent task brief.
-    if (!draft.title.trim() && !draft.criteria.trim() && !this.draftSaved) { this.draftWaiting = false; return; }
+    if (!draft.title.trim() && !draft.criteria.trim() && !draft.adopted && !this.draftSaved) { this.draftWaiting = false; return; }
     if (!now && Date.now() - (this.draftAt ?? 0) < DRAFT_EVERY_MS) { this.draftWaiting = true; return; }
     this.draftWaiting = false;
     this.draftAt = Date.now();
@@ -40,7 +41,7 @@ export class WorkflowDraftView extends WorkflowSetup {
     const draft = this.drafts.load(this.goalId);
     if (!draft || this.busy) return;
     for (const key of FIELDS) this.form[key].set_value(draft[key]);
-    this.checkPreset = draft.checkPreset;
+    this.checkPreset = draft.checkPreset; this.adoptedTarget = draft.adopted ?? null;
     const restored = restoreWorkflowDraftAgents(draft);
     this.executor = restored.executor; this.reviewer = restored.reviewer;
     const existing = new Set((this.tasks ?? []).map((task) => task.id));
@@ -59,7 +60,7 @@ export class WorkflowDraftView extends WorkflowSetup {
     this.drafts.clear(this.goalId); this.pendingDraft = null;
     for (const key of ["title", "root", "criteria", "checks"]) this.form[key].set_value("");
     this.form.maxRounds.set_value("2"); this.form.maxMinutes.set_value("20");
-    this.executor = ""; this.reviewer = ""; this.checkPreset = "none"; this.checksPicked = false; this.checksFor = null; this.dependsOn = [];
+    this.executor = ""; this.reviewer = ""; this.checkPreset = "none"; this.checksPicked = false; this.checksFor = null; this.dependsOn = []; this.adoptedTarget = null;
     this.draftSnapshot = JSON.stringify(this.taskDraftSnapshot()); this.draftSaved = false; this.draftError = null;
     this.setupReuseNotice = null; this.setupReuseWarning = null; cx.notify();
   }

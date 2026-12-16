@@ -2,8 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { taskById, uid } from './store.mjs';
-import { isRunBranch, BASE_BRANCH } from './worktree.mjs';
+import { isRunBranch, isTaskBranch, BASE_BRANCH } from './worktree.mjs';
 import { MAX_TASKS } from './archive.mjs';
+import { worktreeOwner } from '../lib/run-folder.js';
 import { TEXT_MAX, DEFAULT_MAX_MINUTES } from '../lib/run-report.js';
 import { checksStopped } from '../lib/engine.js';
 import { cleanReviewRules, sanitizeRuleText } from '../lib/review-rules.js';
@@ -42,6 +43,14 @@ export function slotWait(doc, task, actor) {
 export const checkoutBusy = (doc, task, actor) => Boolean(slotWait(doc, task, actor));
 // When an attempt's limit falls: its start plus the time the machine slept (`pausedMs`), which no agent works through.
 export const attemptDue = (attempt, maxMinutes) => Date.parse(attempt.at) + (attempt.pausedMs ?? 0) + maxMinutes * 60000;
+// A worktree to adopt must be nobody's: no run is open in it, none was made for it, and no cancelled run still has an
+// attempt there, which would hold the checkout for good.
+export function assertFree(doc, root) {
+  const owner = worktreeOwner(doc.tasks, root);
+  if (owner) throw Error(`This worktree already belongs to “${owner.title}”`);
+  const held = doc.tasks.find((task) => holdsCheckout(task) && actorRoot(task, task.attempts.at(-1).role) === root);
+  if (held) throw Error(`Reconcile “${held.title}” first: its last attempt may still be working in this worktree`);
+}
 export const roomFor = (doc, count) => { if (doc.tasks.length + count > MAX_TASKS) throw Error(`The queue holds ${MAX_TASKS} tasks; archive finished ones before adding more`); };
 
 export function validateTask(input, doc, { home, clock, allowedNewDependencies = [] }) {
@@ -76,7 +85,23 @@ export function validateTask(input, doc, { home, clock, allowedNewDependencies =
     !doc.tasks.some((t) => t.id === id && t.goalId === input.goalId) && !allowedNewDependencies.includes(id))) throw Error('Dependencies must be existing tasks in this goal');
   const maxRounds = input.maxRounds ?? 2, maxMinutes = input.maxMinutes ?? DEFAULT_MAX_MINUTES;
   const reviewRules = input.reviewRules !== undefined ? cleanReviewRules(input.reviewRules) : [];
-  if (input.worktree && (!isRunBranch(input.worktree.branch) || !path.isAbsolute(input.worktree.base ?? ''))) throw Error('A worktree run needs its run/ branch and repository');
+  if (input.worktree) {
+    const adopted = input.worktree.adopted === true;
+    const okBranch = adopted ? isTaskBranch(input.worktree) : isRunBranch(input.worktree.branch);
+    if (!okBranch || !path.isAbsolute(input.worktree.base ?? '')) {
+      throw Error(adopted ? 'An adopted worktree run needs a safe non-default branch and repository' : 'A worktree run needs its run/ branch and repository');
+    }
+    if (adopted) {
+      const realRoot = fs.realpathSync(input.root);
+      if (!fs.existsSync(input.worktree.base) || fs.realpathSync(input.worktree.base) === realRoot) {
+        throw Error('Choose a linked worktree rather than the main repository checkout');
+      }
+      if (!BASE_BRANCH.test(input.worktree.baseBranch ?? '')) {
+        throw Error('An adopted worktree run needs its base branch');
+      }
+      assertFree(doc, realRoot);
+    }
+  }
   if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > 5 || !Number.isInteger(maxMinutes) || maxMinutes < 1 || maxMinutes > 120) throw Error('Use 1–5 attempts and a 1–120 minute limit');
   return { id: uid(), goalId: input.goalId, title: input.title.trim(), criteria: input.criteria.trim(), root: fs.realpathSync(input.root),
     executor: prReview ? null : { address: input.executor.address, label: input.executor.label || input.executor.address },
@@ -89,6 +114,7 @@ export function validateTask(input, doc, { home, clock, allowedNewDependencies =
     ...(prReview ? { reviewBase: input.reviewBase, pr: { url: input.pr.url, number: input.pr.number, headRef: input.pr.headRef, clone: input.pr.clone, ...(/^[0-9a-f]{40}$/.test(input.pr.head ?? '') ? { head: input.pr.head } : {}) },
       ...(input.prChecks ? { prChecks: input.prChecks } : {}), ...(input.checksFrom ? { checksFrom: input.checksFrom } : {}) } : {}),
     ...(input.worktree ? { worktree: { path: fs.realpathSync(input.root), branch: String(input.worktree.branch ?? ''), base: fs.realpathSync(input.worktree.base),
+      ...(input.worktree.adopted === true ? { adopted: true } : {}),
       ...(/^[0-9a-f]{40}$/.test(input.worktree.baseCommit ?? '') ? { baseCommit: input.worktree.baseCommit } : {}),
       ...(BASE_BRANCH.test(input.worktree.baseBranch ?? '') ? { baseBranch: input.worktree.baseBranch } : {}),
       ...(BASE_BRANCH.test(input.worktree.prHead ?? '') && !input.worktree.prHead.includes('..') ? { prHead: input.worktree.prHead } : {}),

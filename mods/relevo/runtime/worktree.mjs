@@ -5,9 +5,9 @@ import { execFile as nodeExecFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { WORKTREES } from '../lib/run-folder.js';
-import { formatRunBranch, isSafeRunBranch } from '../lib/repo-runs.js';
+import { githubRepo, originDefault, withoutLogin } from '../lib/git.js';
+import { formatRunBranch, isSafeAdoptedBranch, isSafeRunBranch } from '../lib/repo-runs.js';
 import { filtersOff, importObjects, outsideGit, sandboxGit, toolPath } from './run-git.mjs';
-import { withoutLogin } from '../lib/git.js';
 import { privateDir, stateDir } from './store.mjs';
 
 const execFile = promisify(nodeExecFile);
@@ -151,6 +151,7 @@ export const RUN_BRANCH = /^run\/[a-z0-9][a-z0-9-]{0,80}$/;
 export const isRunBranch = (branch) => RUN_BRANCH.test(branch ?? '') || isSafeRunBranch(branch ?? '');
 export const BASE_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
 const SHA = /^[0-9a-f]{40}$/, TASK_ID = /^[A-Za-z0-9-]{1,100}$/;
+export const isTaskBranch = (wt) => (wt?.adopted === true ? isSafeAdoptedBranch(wt.branch, wt.baseBranch) : isRunBranch(wt?.branch));
 
 export const runSlug = (title) => {
   const words = String(title ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32).replace(/-+$/, '');
@@ -251,6 +252,97 @@ export async function prepareWorktree({ root, title, home, pr = null, repoConfig
     }
   }
   return { path: realDest, branch, base: top, baseCommit, baseBranch, copied, ...(pr ? { prHead: pr.headRef } : {}) };
+}
+
+// The branch an adopted one left. It decides what gets reviewed, so it is never guessed from what is checked out.
+async function detectBaseBranch(base) {
+  const read = (args) => git(base, [...QUIET, ...args]).then((r) => r.stdout, () => null);
+  const remote = (await originDefault(read)).replace(/^origin\//, '');
+  if (BASE_BRANCH.test(remote)) return remote;
+  if (await read(['for-each-ref', '--count=1', 'refs/remotes/origin'])) throw Error("Could not tell origin's default branch. Run: git remote set-head origin --auto");
+  for (const name of ['main', 'master']) if (await read(['rev-parse', '-q', '--verify', `refs/heads/${name}`])) return name;
+  throw Error("Could not tell this repository's default branch");
+}
+
+// Accepting makes a commit with one parent and resets the index: a merge in progress would lose its other parent and
+// its list of conflicts.
+async function assertNothingInProgress(wt, why = (abort) => `Abort it (${abort}) and what you accepted can still be committed; finish it and the result needs a new review`) {
+  for (const [ref, name, abort] of [['MERGE_HEAD', 'merge', 'git merge --abort'], ['CHERRY_PICK_HEAD', 'cherry-pick', 'git cherry-pick --abort'], ['REVERT_HEAD', 'revert', 'git revert --abort']]) {
+    if (await wtGit(wt, ['rev-parse', '-q', '--verify', ref]).then(() => true, () => false)) throw Error(`A ${name} is in progress in this worktree. ${why(abort)}`);
+  }
+  if ((await wtGit(wt, ['ls-files', '--unmerged'])).stdout) throw Error('Resolve the conflicts in this worktree first');
+}
+
+// Reads the worktree's files and .gitignore, so it runs sandboxed; `lfs` hashes a file again as Git LFS stores it.
+const listed = async (wt, args, lfs = false) => {
+  const env = await trustedEnv(wt);
+  return (await sandboxGit(wt.path, [...QUIET, ...args], { env, ...(lfs ? { writes: [path.join(env.common, 'lfs')], lfs } : {}) })).stdout.split('\0').filter(Boolean);
+};
+const some = (names) => names.slice(0, 3).map((name) => `“${name}”`).join(', ') + (names.length > 3 ? ` and ${names.length - 3} more` : '');
+
+// What accepting would do to the person's own index and files, said before a run starts: it resets the index, and commits
+// what is on disk whatever git was told to skip.
+export async function assertAdoptable(wt, indexDir = null) {
+  await assertNothingInProgress(wt, () => 'Finish or abort it first');
+  const staged = ['diff', '--cached', '--name-only', '--no-renames', '-z'], edited = new Set(await listed(wt, ['diff', '--name-only', '--no-renames', '-z'], true));
+  const lost = [...(await listed(wt, staged)).filter((name) => edited.has(name)),
+    ...(await listed(wt, [...staged, '--diff-filter=D'])).filter((name) => fs.existsSync(path.join(wt.path, name)))];
+  if (lost.length) throw Error(`What is staged for ${some(lost)} differs from the file on disk, and a run would lose it. Commit or unstage it first`);
+  const modules = (await listed(wt, ['diff', '--cached', '--raw', '--no-renames', '--ignore-submodules=dirty', '-z'])).reduce((names, field, i, all) => (/^:(160000 |\d+ 160000 )/.test(field) ? [...names, all[i + 1]] : names), []);
+  if (modules.length) throw Error(`A run never commits a submodule change, and would unstage the one for ${some(modules)}. Commit or unstage it first`);
+  const added = new Set(await listed(wt, [...staged, '--diff-filter=A'])), forced = (await listed(wt, ['ls-files', '--cached', '--ignored', '--exclude-standard', '-z'])).filter((name) => added.has(name));
+  if (forced.length) throw Error(`${some(forced)} is ignored by git and was added by force; a run would unstage it and leave it out. Commit or unstage it first`);
+  // A run could never take a changed file whose filter the sandbox leaves off: said now rather than on accept.
+  const env = await trustedEnv(wt);
+  await withIndex(wt.path, 'HEAD', env, indexDir, async (at) => refuseFiltered(await changedFiltered(wt.path, at), 'adopt'));
+  // S is skip-worktree and a lower case letter is assume-unchanged. A sparse checkout has S on files that aren't there.
+  const flagged = (await listed(wt, ['ls-files', '-v', '-z'])).filter((line) => /^[Sa-z] /.test(line)).map((line) => line.slice(2));
+  if (!flagged.length) return;
+  const changed = new Set(await listed(wt, ['diff-tree', '-r', '--name-only', '--no-renames', '-z', 'HEAD', await snapshotTree(wt.path, env, indexDir)]));
+  const hidden = flagged.filter((name) => changed.has(name));
+  if (hidden.length) throw Error(`${some(hidden)} has changes you told git to skip, and a run would commit them. Undo them, or clear it with git update-index --no-skip-worktree or --no-assume-unchanged`);
+}
+
+// Adopts an existing linked worktree created outside Relevo. Never modifies the checkout or deletes it later. Its
+// repository is the one checkoutRepo trusts, and its base is the folder that holds that repository's `.git` folder.
+export async function adoptWorktree({ path: wtPath, base = null }) {
+  if (typeof wtPath !== 'string' || !path.isAbsolute(wtPath)) throw Error('Choose an existing worktree directory');
+  if (!fs.existsSync(wtPath) || !fs.statSync(wtPath).isDirectory()) throw Error('This worktree folder does not exist');
+  const realWt = fs.realpathSync(wtPath);
+  if (!fs.lstatSync(path.join(realWt, '.git'), { throwIfNoEntry: false })) {
+    const bare = await sandboxGit(realWt, [...QUIET, 'rev-parse', '--is-bare-repository']).then((r) => r.stdout.trim(), () => null);
+    throw Error(bare === 'true' ? 'Bare repositories cannot be adopted as a run' : bare ? 'Choose the worktree root folder' : 'This folder is not a git worktree');
+  }
+  const repo = await checkoutRepo(realWt), common = fs.realpathSync(repo.common);
+  if (repo.env.GIT_DIR === repo.common) throw Error('Choose a linked worktree rather than the main repository checkout');
+  const mainRoot = path.dirname(common);
+  const own = fs.lstatSync(path.join(mainRoot, '.git'), { throwIfNoEntry: false })?.isDirectory() ? fs.realpathSync(path.join(mainRoot, '.git')) : null;
+  // core.worktree puts the main checkout elsewhere. A git folder named .git with no checkout of its own (a bare clone
+  // into proj/.git, or --separate-git-dir) is one git itself takes the folder around it for, and so does Relevo.
+  const worktreeKey = await sandboxGit(mainRoot, [...QUIET, 'config', '--file', path.join(common, 'config'), 'core.worktree']).then((r) => r.stdout.trim(), () => '');
+  if (path.basename(common) !== '.git' || own !== common || worktreeKey || await commonOf(mainRoot) !== common) {
+    throw Error("Relevo adopts a worktree only when its repository's git folder is named .git and its main checkout is the folder holding it (no core.worktree)");
+  }
+  if (base != null) {
+    if (typeof base !== 'string' || !path.isAbsolute(base) || !fs.existsSync(base) || !fs.statSync(base).isDirectory()) throw Error('The repository folder does not exist');
+    if (fs.realpathSync(base) !== mainRoot) throw Error('This worktree does not belong to the chosen repository');
+  }
+  if (realWt === mainRoot) throw Error('Choose a linked worktree rather than the main repository checkout');
+  const wt = { path: realWt, base: mainRoot, common };
+  const head = await wtGit(wt, ['symbolic-ref', '-q', 'HEAD']).then((r) => r.stdout.trim(), () => '');
+  if (!head.startsWith('refs/heads/')) throw Error('Detached HEAD worktrees cannot be adopted; check out a branch first');
+  const branch = head.slice('refs/heads/'.length);
+
+  const baseBranch = await detectBaseBranch(mainRoot);
+  if (!isSafeAdoptedBranch(branch, baseBranch)) throw Error(`“${branch}” is a default branch or has a name a run can't use; check out a feature branch first`);
+
+  const sha = await wtGit(wt, ['rev-parse', '--verify', 'HEAD']).then((r) => r.stdout.trim(), () => '');
+  if (!SHA.test(sha)) throw Error('This worktree has no commits yet');
+  // Against both at once: a local default branch behind origin would put other people's commits in the run's diff.
+  const refs = (await wtGit(wt, ['for-each-ref', '--format=%(refname)', `refs/heads/${baseBranch}`, `refs/remotes/origin/${baseBranch}`])).stdout.split('\n').filter(Boolean);
+  const baseCommit = refs.length ? await wtGit(wt, ['merge-base', 'HEAD', ...refs]).then((r) => r.stdout.trim(), () => '') : '';
+  if (!SHA.test(baseCommit)) throw Error(`“${branch}” shares no commit with ${baseBranch}, so there is nothing to review it against`);
+  return { path: realWt, branch, base: mainRoot, baseBranch, baseCommit, adopted: true };
 }
 
 // Runs a user-configured post-accept cleanup command in the base repo; never throws or undoes acceptance.
@@ -405,7 +497,7 @@ export async function removeSnapshotReview({ base, path: wtPath, repoBase = null
   return true;
 }
 
-const branchRef = (wt) => (isRunBranch(wt?.branch) ? `refs/heads/${wt.branch}` : null);
+const branchRef = (wt) => (isTaskBranch(wt) ? `refs/heads/${wt.branch}` : null);
 
 const countAhead = async (runGit, baseCommit, ref) => {
   if (!ref || !SHA.test(baseCommit ?? '')) return null;
@@ -418,9 +510,9 @@ const ahead = async (wt) => countAhead((args) => wtGit(wt, args), wt?.baseCommit
 
 async function assertOnRunBranch(wt) {
   const ref = branchRef(wt);
-  if (!ref) throw Error('Only a run branch can be used');
+  if (!ref) throw Error(wt?.adopted ? 'Only a safe non-default branch can be used' : 'Only a run branch can be used');
   const head = await wtGit(wt, ['symbolic-ref', '-q', 'HEAD']).then((r) => r.stdout.trim(), () => '');
-  if (head !== ref) throw Error(`The worktree is not on the run branch (${wt.branch})`);
+  if (head !== ref) throw Error(`The worktree is not on the ${wt?.adopted ? 'adopted' : 'run'} branch (${wt.branch})`);
   return ref;
 }
 
@@ -510,14 +602,15 @@ export async function changedFiltered(dir, at) {
   } finally { fs.rmSync(own, { force: true }); }
   return [...found];
 }
-// The same words before the add and after it.
+// The same words before the add and after it. `opinion`: true for a second opinion, 'adopt' for a worktree to adopt.
 function refuseFiltered(moved, opinion) {
   if (!moved.length) return;
   const filter = moved[0][1], files = moved.filter(([, f]) => f === filter).map(([name]) => name);
   const named = `${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}`;
   const [looks, it] = files.length > 1 ? ['look', 'them'] : ['looks', 'it'];
   const why = filter === 'lfs' ? `as Git LFS would: it can't find git-lfs on your login PATH` : `as the "${filter}" filter would: it runs no filter but Git LFS's`;
-  const then = opinion ? `this second opinion can't run while ${files.length > 1 ? 'they look' : 'it looks'} changed` : `${filter === 'lfs' ? 'install it or ' : ''}commit this run yourself`;
+  const then = opinion === 'adopt' ? `${filter === 'lfs' ? 'install it, or ' : ''}commit or undo ${it} yourself before adopting this worktree`
+    : opinion ? `this second opinion can't run while ${files.length > 1 ? 'they look' : 'it looks'} changed` : `${filter === 'lfs' ? 'install it or ' : ''}commit this run yourself`;
   throw Error(`${named} ${looks} changed, and Relevo can't check or take ${it} ${why}; ${then}`);
 }
 // Pathspecs from a file of the index's own folder, so that any number of them fits.
@@ -603,8 +696,8 @@ async function withIndex(dir, from, env, indexDir, work) {
 }
 
 // An implementer attempt's tree, kept as a commit on a ref of its own in the base repository. The run branch, HEAD
-// and the agents' index stay as they are, no hook runs, and nothing pushes it.
-export const ATTEMPT_REF = /^refs\/relevo\/attempts\/[A-Za-z0-9-]{1,100}\/[1-9][0-9]{0,3}$/;
+// and the agents' index stay as they are, no hook runs, and nothing pushes it. 0 is an adopted tree before its run.
+export const ATTEMPT_REF = /^refs\/relevo\/attempts\/[A-Za-z0-9-]{1,100}\/(?:0|[1-9][0-9]{0,3})$/;
 const SNAPSHOT_AUTHOR = { GIT_AUTHOR_NAME: 'Relevo', GIT_AUTHOR_EMAIL: 'relevo@localhost', GIT_COMMITTER_NAME: 'Relevo', GIT_COMMITTER_EMAIL: 'relevo@localhost' };
 
 export async function snapshotAttempt(wt, { taskId, number, tree, at = Date.now() }) {
@@ -679,17 +772,6 @@ export async function taskDiff(wt, attempts = []) {
 const commitTree = async (wt, tree, parent, messages, env) =>
   (await wtGit(wt, ['commit-tree', tree, '-p', parent, ...messages.flatMap((message) => ['-m', message])], env)).stdout.trim();
 
-// Accepting makes a commit with one parent and resets the index: a merge in progress would lose its other parent and
-// its list of conflicts.
-async function assertNothingInProgress(wt) {
-  for (const [ref, name, abort] of [['MERGE_HEAD', 'merge', 'git merge --abort'], ['CHERRY_PICK_HEAD', 'cherry-pick', 'git cherry-pick --abort'], ['REVERT_HEAD', 'revert', 'git revert --abort']]) {
-    if (await wtGit(wt, ['rev-parse', '-q', '--verify', ref]).then(() => true, () => false)) {
-      throw Error(`A ${name} is in progress in this worktree. Abort it (${abort}) and what you accepted can still be committed; finish it and the result needs a new review`);
-    }
-  }
-  if ((await wtGit(wt, ['ls-files', '--unmerged'])).stdout) throw Error('Resolve the conflicts in this worktree first');
-}
-
 // The branch moves without the index, which still says what was there before: committing from it undoes the new commit.
 export async function refreshIndex(wt, sha) {
   const ref = await assertOnRunBranch(wt);
@@ -703,12 +785,12 @@ export async function refreshIndex(wt, sha) {
 // Commits the reviewed tree itself: later edits stay uncommitted and no hook runs. `reviewedHead` is the commit it was
 // reviewed on: over a later one, the old tree would undo what came in between. An error with `sha` came after the commit.
 export async function commitReviewedTree(wt, tree, title, body, reviewedHead = null) {
-  if (!isRunBranch(wt.branch) || !SHA.test(tree ?? '')) throw Error('This run has no reviewed tree to commit');
+  if (!isTaskBranch(wt) || !SHA.test(tree ?? '')) throw Error('This run has no reviewed tree to commit');
   const ref = await assertOnRunBranch(wt);
   await assertNothingInProgress(wt);
   const head = (await wtGit(wt, ['rev-parse', ref])).stdout.trim();
   if ((await wtGit(wt, ['rev-parse', `${ref}^{tree}`])).stdout.trim() === tree) return null;
-  if (reviewedHead && head !== reviewedHead) throw Error(`${wt.branch} has commits made after the review, so what you accepted was not committed. Commit what is left in the worktree yourself, or start a new run to review it`);
+  if (reviewedHead && head !== reviewedHead) throw Object.assign(Error(`${wt.branch} has commits made after the review, so what you accepted was not committed. Commit what is left in the worktree yourself, or start a new run to review it`), { final: true });
   const sha = await commitTree(wt, tree, head, body ? [title, body] : [title]);
   await wtGit(wt, ['update-ref', ref, sha, head]);
   try { await refreshIndex(wt, sha); } catch (e) { throw Object.assign(e, { sha }); }
@@ -738,15 +820,36 @@ async function assertNoLfs(wt, ref, target, command, common = null) {
   if (LFS_POINTER.test((await reading).stdout)) throw Error(`New Git LFS files need the pre-push hook, which Relevo leaves off, so nothing was pushed. Push it yourself from ${wt.base}: ${command}`);
 }
 
+// Where git pushes an adopted branch is the person's own setup: anywhere but origin under the same name is refused.
+// Tracking origin's default branch is how git leaves a branch cut from it, and it is kept. Read as the push reads it.
+async function upstreamOf(wt, ref) {
+  const [upstream, remote] = (await remoteGit(wt, ['for-each-ref', '--format=%(upstream)%00%(push:remotename)', ref])).stdout.trim().split('\0');
+  const own = [wt.branch, wt.baseBranch].map((name) => `refs/remotes/origin/${name}`);
+  if ((upstream && !own.includes(upstream)) || (remote && remote !== 'origin')) throw Error(`${wt.branch} is set to push somewhere other than origin/${wt.branch}; open its pull request yourself`);
+  return upstream;
+}
+
+// The pull request already open for an adopted branch, or null. Nothing is pushed.
+export async function adoptedPullRequest(wt, run = execFile) {
+  await upstreamOf(wt, await assertOnRunBranch(wt));
+  const origin = await remoteGit(wt, ['remote', 'get-url', 'origin']).then((r) => r.stdout, () => { throw Error('This repository has no origin remote to push the branch to'); });
+  // gh runs git of its own: from the base repository, which the agents can't write.
+  const { stdout } = await run('gh', ['pr', 'list', '--head', wt.branch, '--state', 'open', '--json', 'url,headRepositoryOwner'], { cwd: wt.base, encoding: 'utf8', timeout: 60000 });
+  // A fork can have a branch of the same name.
+  const owner = githubRepo(withoutLogin(origin))?.split('/')[0].toLowerCase();
+  return JSON.parse(stdout || '[]').find((pr) => !owner || pr.headRepositoryOwner?.login?.toLowerCase() === owner)?.url ?? null;
+}
+
 export async function openPullRequest(wt, title, body, run = execFile) {
   const status = await worktreeStatus(wt);
   if (!status.exists || status.dirty) throw Error('Commit the worktree before opening a PR');
-  if (!isRunBranch(wt.branch)) throw Error('Only a run branch can be proposed');
+  if (!isTaskBranch(wt)) throw Error(wt?.adopted ? 'Only a safe non-default branch can be proposed' : 'Only a run branch can be proposed');
   const ref = await assertOnRunBranch(wt);
   if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has no commits to propose');
   try { await remoteGit(wt, ['remote', 'get-url', 'origin']); } catch { throw Error('This repository has no origin remote to push the run branch to'); }
-  await assertNoLfs(wt, ref, wt.branch, `git push -u origin ${wt.branch}`);
-  await remoteGit(wt, ['push', '-u', 'origin', `${ref}:${ref}`]);
+  const tracked = wt.adopted && await upstreamOf(wt, ref);
+  await assertNoLfs(wt, ref, wt.branch, `git push ${tracked ? '' : '-u '}origin ${wt.branch}`);
+  await remoteGit(wt, ['push', ...(tracked ? [] : ['-u']), 'origin', `${ref}:${ref}`]);
   // gh runs git of its own, without the flags above: from the base repository, which the agents can't write.
   const { stdout } = await run('gh', ['pr', 'create', '--draft', '--head', wt.branch, ...(BASE_BRANCH.test(wt.baseBranch ?? '') ? ['--base', wt.baseBranch] : []), '--title', title, '--body', body || title],
     { cwd: wt.base, encoding: 'utf8', timeout: 60000 });
@@ -757,7 +860,7 @@ export async function openPullRequest(wt, title, body, run = execFile) {
 export async function pushToPullRequest(wt) {
   const status = await worktreeStatus(wt);
   if (!status.exists || status.dirty) throw Error('Commit the worktree before pushing');
-  if (!isRunBranch(wt.branch)) throw Error('Only a run branch can be pushed');
+  if (!isTaskBranch(wt)) throw Error(wt?.adopted ? 'Only a safe non-default branch can be pushed' : 'Only a run branch can be pushed');
   const ref = await assertOnRunBranch(wt);
   if (status.ahead === 0 || (wt.baseCommit && status.ahead == null)) throw Error('The run branch has nothing to push');
   if (!BASE_BRANCH.test(wt.prHead ?? '') || wt.prHead.includes('..')) throw Error('This run fixes no pull request');
@@ -798,7 +901,9 @@ async function assertHeadKept(wt) {
 }
 
 // Uncommitted work is never removed; a branch with no commits of its own goes with its worktree.
+// An adopted worktree and its branch were there before the run, so they stay.
 export async function removeRunWorktree(wt, { discard = false } = {}) {
+  if (wt?.adopted === true) throw Error('An adopted worktree was not made by this run, so it stays');
   const status = await worktreeStatus(wt);
   if (!status.exists) {
     let branchDeleted = false;

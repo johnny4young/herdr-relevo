@@ -9,6 +9,15 @@ export function githubRepo(url) {
   return m?.[1] ?? null;
 }
 
+// A repository's default branch as origin has it ("origin/main"), or "" when origin doesn't say. `read` runs git with
+// those arguments and gives its output, or null when it fails.
+export async function originDefault(read) {
+  const head = (await read(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]))?.trim();
+  if (head) return head;
+  for (const name of ["origin/main", "origin/master"]) if (await read(["rev-parse", "-q", "--verify", name]) !== null) return name;
+  return "";
+}
+
 // A URL can carry a token, so what's shown never has its login. Only inside the real authority:
 // in evil.example?@github.com the host is evil.example, and it must stay what's shown.
 export const withoutLogin = (text) => String(text ?? "").replace(/(\w+:\/\/)[^/?#\\\s]*@/g, "$1");

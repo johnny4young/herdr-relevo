@@ -33,19 +33,22 @@ async function command(payload, opts = undefined) {
 }
 
 // `fields`: { goalId, title, root, criteria, maxRounds?, maxMinutes?, checks? }; `pr`: { url, headRef } for a fix.
-export async function launchRun(fields, pr, cx) {
+// `adopted`: optional { path, base } from adopt-worktree to run in an existing external worktree without creating or deleting it.
+export async function launchRun(fields, pr, cx, adopted = null) {
   const accounts = runAccountsFor(fields.root, await loadClaudeQuotas().catch(() => ({}))), at = Date.now();
   const name = fields.root.split("/").pop(), writer = accountOf(accounts.executor).label, reviewer = accountOf(accounts.reviewer).label;
-  let labels = [["Worktree", name], ["Writer", writer], ["Reviewer", reviewer], ["Tests", "reading"]];
+  let labels = [["Worktree", adopted?.branch ? `${adopted.branch} (adopted)` : name], ["Writer", writer], ["Reviewer", reviewer], ["Tests", "reading"]];
   const say = (step, words, trust = null) => setShared(RUN_LAUNCH, { goalId: fields.goalId, words, trust, at, steps: launchSteps(labels, step, Boolean(trust)) });
   try {
-    say(0, `Creating the worktree for ${fields.title}…`);
-    const tree = await command({ action: "prepare-worktree", root: fields.root, title: fields.title, ...(pr ? { pr: { headRef: pr.headRef } } : {}) }, { timeout: 210000 });
+    say(0, adopted ? `Adopting ${adopted.branch ?? name} for ${fields.title}…` : `Creating the worktree for ${fields.title}…`);
+    const tree = adopted
+      ? await command({ action: "adopt-worktree", path: adopted.path, base: adopted.base ?? fields.root })
+      : await command({ action: "prepare-worktree", root: fields.root, title: fields.title, ...(pr ? { pr: { headRef: pr.headRef } } : {}) }, { timeout: 210000 });
     const checks = fields.checks ?? await repoChecks(tree.path);
     // The reviewer opens once the writing is done (openReviewer), so a run starts with one tab.
-    labels = [["Worktree", tree.branch], ["Writer", writer], ["Tests", checks.length ? checks.map((c) => c.join(" ")).join("; ") : "none declared"], ["Reviewer", `${reviewer} · opens to review`]];
+    labels = [["Worktree", tree.adopted ? `${tree.branch} (adopted)` : tree.branch], ["Writer", writer], ["Tests", checks.length ? checks.map((c) => c.join(" ")).join("; ") : "none declared"], ["Reviewer", `${reviewer} · opens to review`]];
     say(1, `Opening ${writer}…`);
-    const executor = await openAgent({ name, folder: tree.path, tab: runTab("executor", tree.branch), label: writer, cx,
+    const executor = await openAgent({ name, folder: tree.path, tab: runTab("executor", tree.branch), label: writer, cx, fresh: Boolean(adopted),
       argv: launchArgv(accounts.executor, null, runAgentArgs(accounts.executor, "executor", appHome()), { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
       ask: (trust) => say(1, trust ? `${writer} asks whether to trust the run's worktree.` : `Opening ${writer}…`, trust) });
     say(2, "Starting the run…");
@@ -53,6 +56,7 @@ export async function launchRun(fields, pr, cx) {
       checks, maxRounds: fields.maxRounds ?? 2, maxMinutes: fields.maxMinutes ?? 20,
       executor: { address: executor.address, label: writer }, reviewLater: { account: accounts.reviewer, label: reviewer },
       worktree: { branch: tree.branch, base: tree.base, baseCommit: tree.baseCommit, baseBranch: tree.baseBranch,
+        ...(tree.adopted ? { adopted: true } : {}),
         ...(tree.prHead ? { prHead: tree.prHead, prUrl: pr?.url } : {}) } } });
   } finally {
     setShared(RUN_LAUNCH, null);

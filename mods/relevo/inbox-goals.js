@@ -294,7 +294,7 @@ export class GoalViews {
         for (const goal of goals) {
           const tasks = (this.workflowTasks ?? []).filter((task) => task.goalId === goal.id);
           if (remove) {
-            for (const task of tasks.filter((x) => x.worktree && !x.worktree.removed && ["accepted", "cancelled"].includes(x.state))) {
+            for (const task of tasks.filter((x) => x.worktree && !x.worktree.removed && !x.worktree.adopted && ["accepted", "cancelled"].includes(x.state))) {
               await workflowCommand({ action: "worktree-remove", taskId: task.id }).catch((e) => kept.push(`${task.worktree.branch} (${e.message ?? e})`));
             }
             await dropReviewTrees(tasks.filter((x) => x.pr || x.reviewSource));

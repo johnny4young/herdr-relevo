@@ -1,7 +1,7 @@
 import { exec, home, notify, spaces, panes } from "herdr";
 import { REPOS_ROOT as ROOT } from "./config.js";
 import { mergedByHead } from "./lib/github.js";
-import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
+import { GIT_READ, githubRepo, originDefault, withoutLogin } from "./lib/git.js";
 import { HOOKS, NO_ATTRS, VERSION, refusal, sandbox } from "./lib/trusted-git.js";
 import { openTaskIn } from "./lib/run-folder.js";
 import { groupOf, justUsed } from "./lib/trees.js";
@@ -77,8 +77,12 @@ export async function scanWorktrees(force = false) {
   for (const w of list) w.gone = w.missing ? "folder is gone" : w.path.startsWith(`${home()}/.Trash/`) ? "in the Trash" : null;
   const spaceList = spaces();
   const open = new Set([...spaceList.map((s) => s.folder), ...panes().map((p) => p.cwd)].filter(Boolean));
-  const merged = {};
-  for (const main of new Set(list.map((w) => w.main))) merged[main] = await mergedBranches(main, force);
+  const merged = {}, bases = {};
+  for (const main of new Set(list.map((w) => w.main))) {
+    merged[main] = await mergedBranches(main, force);
+    const b = await baseBranch(main);
+    if (b) bases[main] = b.replace(/^origin\//, "");
+  }
   const touched = new Map((await inSandbox(["sh", "-c", TOUCHED, "sh", ...list.filter((w) => !w.gone).map((w) => w.path)])).stdout
     .split("\n").filter(Boolean).map((l) => l.split("\t")));
   for (const w of list) {
@@ -88,6 +92,7 @@ export async function scanWorktrees(force = false) {
     w.space = spaceList.find((s) => !s.machine && s.folder === w.path)?.id ?? null;
     w.open = [...open].some((p) => p === w.path || p.startsWith(`${w.path}/`));
     w.merged = Boolean(w.branch && merged[w.main].has(w.branch));
+    if (bases[w.main]) w.baseBranch = bases[w.main];
     if (w.merged) w.pr = merged[w.main].get(w.branch);
     if (w.merged && !w.gone) {
       try {
@@ -121,12 +126,10 @@ const statusOf = (w) => inTree(w, "git", "status", "--porcelain", "--untracked-f
 const baseOf = new Map();
 export async function baseBranch(main) {
   if (baseOf.has(main)) return baseOf.get(main);
-  const head = await exec("git", [...GIT_READ, "-C", main, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-  let base = head.code === 0 ? head.stdout.trim() : "";
-  for (const name of ["origin/main", "origin/master"]) {
-    if (base) break;
-    if ((await exec("git", [...GIT_READ, "-C", main, "rev-parse", "-q", "--verify", name])).code === 0) base = name;
-  }
+  const base = await originDefault(async (args) => {
+    const r = await exec("git", [...GIT_READ, "-C", main, ...args]);
+    return r.code === 0 ? r.stdout : null;
+  });
   if (base) baseOf.set(main, base);
   return base;
 }

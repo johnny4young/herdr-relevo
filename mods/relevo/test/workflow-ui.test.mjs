@@ -1,7 +1,7 @@
 import './fake/register.mjs';
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { fake, resetFake } from './fake/herdr.mjs';
+import { calls, fake, resetFake } from './fake/herdr.mjs';
 import { fakeCx, flush, find, click, text } from './fake/ui.mjs';
 const { Workflow, openWorkflow } = await import('../workflow.js');
 beforeEach(() => { resetFake(); fake.stored['relevo.runs.mode'] = 'sessions'; });
@@ -949,6 +949,63 @@ test('a run asked to fix a pull request starts on a copy of its branch and its t
   const created = payloads.find((p) => p.action === 'create').task;
   assert.deepEqual([created.worktree.prHead, created.worktree.prUrl], ['fix/search', fixPR.url]);
   v.close();
+});
+
+test('a run on an adopted worktree starts there, a cancelled start leaves it, and a follow-up goes back to the repository', async () => {
+  const { v, cx } = await setup();
+  const adoptWorktree = { path: '/ext/x', branch: 'feat/x', base: '/work/app', baseBranch: 'main', baseCommit: 'c'.repeat(40), adopted: true };
+  const ask = (at) => v.applyRequest({ adoptWorktree, at }, cx);
+  ask(Date.now() + 5);
+  assert.match(text(find(v.render(), 'workflow-task-setup')), /app · feat\/x \(adopted\) · /);
+  const payloads = [];
+  fake.exec = async (cmd, args) => {
+    if (!/cli\.mjs$/.test(args?.[0] ?? '')) return null;
+    const p = JSON.parse(args.at(-1)); payloads.push(p);
+    return { code: 0, stdout: JSON.stringify({ result: p.action === 'adopt-worktree' ? adoptWorktree : { taskId: 't' } }) };
+  };
+  const fields = { goalId: 'g', title: 'Finish x', root: '/work/app', criteria: 'Finish it', checks: [], dependsOn: [], maxRounds: 2, maxMinutes: 20 };
+  v.launchWorktreeRun(fields, cx); await flush();
+  assert.deepEqual(payloads[0], { action: 'adopt-worktree', path: '/ext/x', base: '/work/app' });
+  const tab_name = v.launch.tabs.executor;
+  v.cancelLaunch(cx); await flush();
+  assert.equal(calls(/worktree remove|branch -D/).length, 0);
+
+  // Started again from the same form, it is still that worktree, and the first start's writer is not taken for the new one.
+  fake.agents = [{ address: 'old', tab_name, status: 'idle' }];
+  v.launchWorktreeRun(fields, cx); await flush();
+  assert.equal(payloads.at(-1).action, 'adopt-worktree');
+  v.launchTick(cx); await flush();
+  assert.ok(!payloads.some((p) => p.action === 'create'));
+  fake.agents.push({ address: 'w1', tab_name, status: 'idle' });
+  v.launchTick(cx); await flush();
+  const { root, worktree, executor } = payloads.find((p) => p.action === 'create').task;
+  assert.deepEqual([root, worktree.branch, worktree.adopted, executor.address], ['/ext/x', 'feat/x', true, 'w1']);
+
+  ask(Date.now() + 15);
+  v.followUpFrom({ worktree: { base: '/work/app' } });
+  v.launchWorktreeRun(fields, cx); await flush();
+  assert.equal(payloads.at(-1).action, 'prepare-worktree');
+  v.close();
+});
+
+test("a worktree to adopt brings its own tests and the default limits, and comes back with the draft", async () => {
+  const adoptWorktree = { path: '/ext/x', branch: 'feat/x', base: '/work/app' };
+  const { v, cx } = await setup();
+  // What the last setup of another repository left in the form.
+  v.useChecks([['make', 'other']]); v.checksPicked = true; v.form.maxRounds.set_value('5'); v.form.maxMinutes.set_value('90');
+  fake.exec = async (cmd, args, options) => (cmd === 'sh' && options?.cwd === '/ext/x' ? { code: 0, stdout: 'go.mod\n' } : null);
+  v.applyRequest({ adoptWorktree, at: Date.now() + 5 }, cx);
+  v.detectChecks(cx); await flush();
+  assert.deepEqual([v.checksNow(), v.form.maxRounds.value(), v.form.maxMinutes.value()], [[['go', 'test', './...']], '2', '20']);
+  v.close();
+
+  const again = (await setup()).v;
+  assert.equal(again.adoptedFor(), null);
+  again.resumeDraft(cx);
+  assert.deepEqual(again.adoptedFor(), { path: '/ext/x', base: '/work/app', branch: 'feat/x' });
+  again.discardDraft(cx);
+  assert.equal(again.adoptedTarget, null);
+  again.close();
 });
 
 test('a new task shows saved setups and prerequisites only when there are some, and counts what is opened', async () => {
