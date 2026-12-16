@@ -5,23 +5,28 @@ import { fileURLToPath } from 'node:url';
 import { run } from './process.mjs';
 import { fingerprint, runChecks, attachArtifact, verifyArtifact, removeArtifact } from './evidence.mjs';
 import { readState, transaction, taskById, event, uid, stateDir, privateDir } from './store.mjs';
-import { QUIET, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, worktreeStatus, commitWorktree, commitReviewedTree, snapshotTree, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
+import { QUIET, checkoutRepo, commonOf, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, adoptWorktree, adoptedPullRequest, assertAdoptable, headOf, worktreeStatus, commitWorktree, commitReviewedTree, refreshIndex, snapshotTree, leftOutRepos, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
 import { archivable, stageArchive, publishArchive, MAX_TASKS } from './archive.mjs';
 import { safeGuardDir } from './guard.mjs';
 import { holdReason, memoryGuardStep } from '../lib/machine-health.js';
-import { repoRunConfig } from '../lib/repo-runs.js';
-import { githubRepo } from '../lib/git.js';
+import { repoRunConfig, ignoredCommandNote } from '../lib/repo-runs.js';
+import { githubRepo, withoutLogin } from '../lib/git.js';
 import { finishedAgents } from '../lib/run-panel.js';
 import { classifyStopCause } from '../lib/revive.js';
 import { restackBranch } from './stack.mjs';
+import { sandboxRead } from './run-git.mjs';
 import { proposePreference, updatePreference, deletePreference, preferencesFor, preferenceContext, proposeFromDecisions, decisionBatch, skillPrompt } from '../lib/workflow-preferences.js';
+import { formatReviewRulesBlock } from '../lib/review-rules.js';
+import { loadReviewRules } from './review-rules.mjs';
 import * as config from '../config.js';
 import { renderRole } from './roles.mjs';
+import { openTaskIn } from '../lib/run-folder.js';
+import { checksStopped } from '../lib/engine.js';
 import { draftBody } from '../lib/workflow-navigation.js';
 import { LEVELS, TEXT_MAX, DEFAULT_MAX_MINUTES, CONVENTIONAL, cleanReport, commitMessage, reviewStatus, feedbackOf, cleanProgress } from '../lib/run-report.js';
 import {
   terminalStates, text, recipient, tokenHash, statusOf, holdsCheckout, agentName, slotWait, checkoutBusy, attemptDue,
-  actorRoot, roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
+  actorRoot, assertFree, roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
 } from './validation.mjs';
 
 export { slotWait, checkoutBusy, attemptDue };
@@ -35,22 +40,86 @@ const failedChecks = (checks) => `Checks failed: ${JSON.stringify(checks.filter(
   argv: check.argv, code: check.code, stdout: String(check.stdout ?? '').slice(-2000), stderr: String(check.stderr ?? '').slice(-2000) })))}`.slice(0, MAX_FEEDBACK);
 // Checks shorter than this finish inside the tick; longer ones finish in the background and wake the coordinator.
 const CHECK_GRACE_MS = 500;
+// A file event can come late or never, so running checks also look for a stop this often.
+const STOP_POLL_MS = 1000;
 // What a reviewer is shown of the change: it has no shell to read the diff itself. A submodule shows by the commit it
 // points to, read from files: git starts nothing inside it.
-const MAX_DIFF = 24000;
-export async function changeOf(root, base, env) {
-  const git = (...args) => run(['git', '-C', root, '--no-optional-locks', ...QUIET, ...args], { timeout: 30000, limit: MAX_DIFF * 2, env: env ? { ...process.env, ...env } : undefined });
-  const [diff, untracked] = await Promise.all([git('diff', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules=dirty', base, '--'), git('ls-files', '--others', '--exclude-standard')]);
+// `tree`: the snapshot accepting would commit. Without one, the checkout as git reads it through its own index.
+const MAX_DIFF = 24000, MAX_NEW_FILE = 6000, MAX_LISTED = 200, MAX_NAMES = 8 * 1024 * 1024;
+// Bytes, not characters: the prompt travels as one argument of `hc send`, at most 128 KiB on Linux, and the rest of it
+// (expected outcome, check output, feedback, preferences) can take some 50 KB.
+const MAX_SECTION = 76000, SECTION_NOTES = 5000;
+// A file name can hold a newline and pass for a line of the list, so such a name is quoted and escaped.
+const shown = (name) => (/^\(|[\p{Cc}"\\\u2028\u2029]| -> /u.test(name)
+  ? JSON.stringify(name).replace(/[\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`) : name);
+// Git's own line for a file it takes as binary: a NUL byte or a `-diff` attribute is enough. Lines of content start with +, - or a space.
+const HIDDEN = /(?:^|\n)Binary files [^\n]* differ(?=\n|$)/g;
+const incomplete = (missing) => (missing.length ? `INCOMPLETE: this is not the whole change. ${missing.join('; ')}. Say in your report what you could not review.` : '');
+const unseen = (count) => count > 0 && `the content of ${count} files is not shown`;
+const leftOut = (repos) => (repos ? repos.length > 0 && `these repositories inside the checkout are in neither the change nor the commit: ${repos.slice(0, 10).map((name) => shown(name).slice(0, 100)).join(', ')}${repos.length > 10 ? ` and ${repos.length - 10} more` : ''}`
+  : 'repositories inside the checkout could not be looked for');
+// Read in the sandbox: with no snapshot, the diff is the agent's files, whose attributes stay off.
+const readGit = ([, ...args], options) => sandboxRead(args[0] === '-C' ? args[1] : undefined, args, options);
+export async function changeOf(root, base, env, tree = null, runImpl = readGit) {
+  const git = (args, limit = MAX_DIFF * 2) => runImpl(['git', '-C', root, '--no-optional-locks', ...QUIET, ...args], { timeout: 30000, limit, env: { ...process.env, ...env, GIT_NO_LAZY_FETCH: '1' } });
+  if (tree) {
+    const read = (args, files = [], limit = undefined) => git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short', '--ignore-submodules=dirty', ...args, base, tree, '--', ...files.map((name) => `:(top,literal)${name}`)], limit);
+    const [diff, repos] = await Promise.all([read([]), leftOutRepos(root, tree, env).catch(() => null)]);
+    if (diff.code !== 0 && !diff.truncated) return `Could not read the diff: ${String(diff.stderr).trim().slice(0, 300)}`;
+    const fits = !diff.truncated && diff.stdout.length <= MAX_DIFF;
+    if (fits && repos?.length === 0 && !diff.stdout.match(HIDDEN)) return diff.stdout.trim() || 'No changes.';
+    return listedDiff(read, diff.stdout, { fits, repos });
+  }
+  const tracked = (...only) => git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules=dirty', ...only, base, '--']);
+  const [diff, untracked] = await Promise.all([tracked(), git(['ls-files', '--others', '--exclude-standard'])]);
   // A diff past the read limit comes back cut, not failed: the reviewer gets its start and the note below.
   if (diff.code !== 0 && !diff.truncated) return `Could not read the diff: ${String(diff.stderr).trim().slice(0, 300)}`;
   const added = untracked.stdout.split('\n').filter(Boolean);
-  const text = [diff.stdout.trim() || 'No changes to tracked files.', added.length ? `New files, not in the diff:\n${added.slice(0, 50).join('\n')}` : ''].filter(Boolean).join('\n\n');
-  return text.length > MAX_DIFF ? `${text.slice(0, MAX_DIFF)}\n… the diff goes on; read the files it names.` : text;
+  const text = diff.stdout.trim() || 'No changes to tracked files.', repos = added.filter((name) => /\/"?$/.test(name));
+  // A deleted binary file has no content left to miss. Git picks them: a name can end like its line for one.
+  const binary = diff.stdout.match(HIDDEN)?.length ?? 0, deleted = binary ? (await tracked('--diff-filter=D')).stdout.match(HIDDEN)?.length ?? 0 : 0;
+  return [incomplete([unseen(binary - deleted), leftOut(repos), untracked.code !== 0 && 'the list of new files could not be read whole',
+    added.length > 50 && `${added.length - 50} more new files are not listed`].filter(Boolean)),
+  text.length > MAX_DIFF ? `${text.slice(0, MAX_DIFF)}\n… the diff goes on; read the files it names.` : text,
+  added.length ? `New files, not in the diff:\n${added.slice(0, 50).join('\n')}` : ''].filter(Boolean).join('\n\n');
+}
+// Not shown whole: edits to files that were there come first, and one new file can't use up the room. What is
+// missing is said at the top: an edit must never hide behind many new files.
+async function listedDiff(read, start, { fits, repos }) {
+  const named = await read(['--name-status', '-z'], [], MAX_NAMES), names = named.stdout.split('\0').slice(0, -1), edits = [], added = [];
+  for (let i = 0; i < names.length;) {
+    const status = names[i][0], paths = names.slice(i + 1, i += 'RC'.includes(status) ? 3 : 2);
+    if (paths.length) (status === 'A' ? added : edits).push({ status, paths });
+  }
+  const parts = [], lines = [], files = [...edits, ...added.slice(0, fits ? added.length : MAX_LISTED)];
+  let room = MAX_DIFF, unread = 0, hidden = 0;
+  for (const { status, paths } of files) {
+    // The note goes before the name, which could hold one of its own.
+    const note = (said) => lines.push(`${status} ${said}${paths.map(shown).join(' -> ')}`);
+    if (!fits && (room <= 0 || lines.length >= MAX_LISTED)) { note('(not shown) '); continue; }
+    const got = await read([], paths), text = got.stdout.trim();
+    if (got.code !== 0 && !got.truncated) { unread++; note('(could not be read) '); continue; }
+    const part = text.slice(0, fits ? text.length : status === 'A' ? Math.min(room, MAX_NEW_FILE) : room), whole = !got.truncated && part.length === text.length;
+    if (part) parts.push(whole ? part : `${part}\n… ${shown(paths.at(-1))} is cut here`);
+    room -= part.length;
+    const binary = status !== 'D' && Boolean(text.match(HIDDEN));
+    if (binary) hidden++;
+    note(binary ? '(content not shown) ' : !part ? '(not shown) ' : whole ? '' : '(cut) ');
+  }
+  const body = parts.join('\n') || start.slice(0, MAX_DIFF) || 'No changes.';
+  let left = MAX_SECTION - SECTION_NOTES - Buffer.byteLength(body);
+  const end = lines.findIndex((line) => (left -= Buffer.byteLength(line) + 1) < 0), list = end < 0 ? lines : lines.slice(0, end);
+  const unlistedEdits = Math.max(0, edits.length - list.length), unlistedNew = edits.length + added.length - unlistedEdits - list.length;
+  const unlisted = [named.truncated ? 'reading the list of changed files stopped before its end' : named.code !== 0 && `the list of changed files could not be read (${shown(String(named.stderr).trim().slice(0, 300))})`,
+    unlistedEdits && `${unlistedEdits} more modified, deleted or renamed files are not listed`, unlistedNew && `${unlistedNew} more new files are not listed`].filter(Boolean);
+  return [incomplete([...unlisted, unread && `${unread} files could not be read`, unseen(hidden), leftOut(repos)].filter(Boolean)),
+    body,
+    list.length && `${fits ? '' : '… the diff goes on; read the files marked cut or not shown. '}${unlisted.length ? 'Some of the' : 'All'} changed files (A added, M modified, D deleted, R renamed):\n${list.join('\n')}`].filter(Boolean).join('\n\n');
 }
 
 const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs');
 
-export function createRuntime({ home, runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, acceptCommandImpl = null, wake = () => {} } = {}) {
+export function createRuntime({ home, runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, acceptCommandImpl = null, loadReviewRulesImpl = loadReviewRules, wake = () => {} } = {}) {
   const dir = privateDir(stateDir(home));
   const checkRuns = new Map();
   let memoryGuard = { active: false, lastAlertAt: 0 };
@@ -68,11 +137,15 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       return cachedHealth;
     } catch { return null; }
   };
-  const resolveRepoConfig = async (root) => {
-    if (!repoRuns || !root) return {};
+  const originSlug = async (root) => {
     const remote = await run(['git', '-C', root, ...QUIET, 'remote', 'get-url', 'origin'], { timeout: 5000, limit: 1024 }).catch(() => null);
-    const slug = remote?.code === 0 ? githubRepo(remote.stdout.trim()) : null;
-    return repoRunConfig(root, repoRuns, { slug });
+    return remote?.code === 0 ? githubRepo(withoutLogin(remote.stdout.trim())) : null;
+  };
+  const realpath = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  // Pass the slug saved when the task was created: by accept time its agent may have rewritten origin.
+  const resolveRepoConfig = async (root, slug) => {
+    if (!repoRuns || !root) return {};
+    return repoRunConfig(root, repoRuns, { slug: slug === undefined ? await originSlug(root) : slug, realpath });
   };
   const executeAcceptHook = async (task, cmd) => {
     const runner = acceptCommandImpl ?? runAcceptCommand;
@@ -91,8 +164,13 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   const maybeRunAcceptHook = async (task, { committed = true } = {}) => {
     if (task.pr || task.reviewOnly) return;
     if (task.worktree && !committed) return;
-    const cmd = (await resolveRepoConfig(task.worktree?.base ?? task.root)).acceptCommand;
-    if (!cmd) return;
+    const repoConfig = await resolveRepoConfig(task.worktree?.base ?? task.root, task.repoSlug ?? null);
+    const cmd = repoConfig.acceptCommand;
+    if (!cmd) {
+      const key = repoConfig.ignored?.acceptCommand;
+      try { if (key) update((doc) => log(doc, taskById(doc, task.id), 'After-accept hook', ignoredCommandNote('acceptCommand', key), 'Relevo')); } catch { /* acceptance already succeeded */ }
+      return;
+    }
     if (acceptCommandImpl) {
       await executeAcceptHook(task, cmd);
       return;
@@ -110,8 +188,41 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   };
   const update = (fn) => transaction(home, fn);
   // A run worktree is read through its own git folder in the base repository; an in-place run uses the person's own sessions.
-  const gitEnv = async (task) => (task.worktree && !task.worktree.removed ? trustedEnv(task.worktree) : undefined);
-  const fp = async (task) => fingerprintImpl(task.root, await gitEnv(task));
+  // A run's worktree through its base repository, a second opinion's snapshot through its source's, and an in-place run's
+  // checkout through its own `.git` folder or record.
+  const fpEnv = async (task) => {
+    if (task.worktree && !task.worktree.removed) return trustedEnv(task.worktree);
+    if (task.reviewSource) {
+      // A run's checkout may be gone by now: its repository is still the one recorded.
+      const base = recordedBase(task.reviewSource, true);
+      const common = base ? await commonOf(base) : (await checkoutRepo(fs.existsSync(task.reviewSource) ? task.reviewSource : task.root)).common;
+      return trustedEnv({ common, path: task.root });
+    }
+    // A pull request's review worktree, through the clone it was added to.
+    return (await checkoutRepo(task.root, recordedBase(task.root) ?? task.pr?.clone ?? null)).env;
+  };
+  const fp = async (task) => { const env = await fpEnv(task); return fingerprintImpl(task.root, env, env.common); };
+  // Never the checkout's own `.git`, which the agent can point at another repository.
+  const gitEnv = fpEnv;
+  // The base repository Relevo recorded for a run's checkout, which the checkout's own `.git` can't change.
+  // `removed`: also a worktree that is gone, by the path recorded.
+  const recordedBase = (dir, removed = false) => {
+    const same = (p) => { try { return fs.realpathSync(p) === fs.realpathSync(dir); } catch { return false; } }, tasks = readState(home).tasks;
+    return (tasks.find((t) => t.worktree?.path && !t.worktree.removed && same(t.worktree.path))
+      ?? (removed ? tasks.findLast((t) => t.worktree?.removed && t.worktree.path === dir) : null))?.worktree.base ?? null;
+  };
+  // Read through the git folder checkoutRepo trusts, or not at all.
+  const sourceFp = async (source) => { const repo = await checkoutRepo(source, recordedBase(source)); return fingerprintImpl(source, repo.env, repo.common); };
+  const indexDir = () => privateDir(path.join(dir, 'tmp'));
+  // Everything that would stop a run in a tree it did not make is said here, before an agent opens in it. The fingerprint
+  // goes first: it also refuses a tree too big to snapshot.
+  const adopt = async (request) => {
+    const wt = await adoptWorktree(request);
+    assertFree(readState(home), wt.path);
+    await fp({ root: wt.path, worktree: wt });
+    await assertAdoptable(wt, indexDir());
+    return wt;
+  };
   const log = (doc, task, type, detail, actor) => event(doc, task, type, detail, actor, clock());
   const hc = (args) => runCommand(['hc', ...args], { timeout: 45000, limit: 65536 });
   const getActor = async (actor, root) => {
@@ -123,6 +234,16 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     const cwd = found.foreground?.cwd ?? found.cwd;
     if (!cwd || fs.realpathSync(cwd) !== root) throw Error(`Agent ${actor.address} is in a different checkout. Select or move it explicitly.`);
     return found;
+  };
+  // Why a run whose checks a Stop ended still waits for its agent. Null when the agent is idle, gone or on another run.
+  const agentWait = async (task, attempt) => {
+    if (readState(home).tasks.some((other) => other.id !== task.id && holdsCheckout(other) && !checksStopped(other) && other.attempts.at(-1).address === attempt.address)) return null;
+    const got = await hc(['get', '--json', attempt.address]), name = `Waits for ${agentName(task[attempt.role] ?? attempt)}`;
+    if (got.code !== 0) return /"kind":\s*"not_found"/.test(`${got.stdout}${got.stderr}`) ? null : `${name}: its terminal could not be read.`;
+    const seen = JSON.parse(got.stdout), status = statusOf(seen);
+    if (seen.state !== 'live' || ['idle', 'done'].includes(status)) return null;
+    if (status === 'working') return `${name} to finish more work.`;
+    return status === 'blocked' ? `${name}, which needs a permission answer.` : `${name}, which is ${status ?? 'in an unknown state'}.`.slice(0, 500);
   };
   const interruptAttempt = async (task, attempt) => {
     try {
@@ -147,7 +268,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         return { archived: staged?.count ?? 0 }; });
       if (staged) publishArchive(dir, staged);
       for (const { taskId, base } of staged?.snapshots ?? []) await dropAttemptRefs(base, taskId).catch(() => {});
-      for (const tree of staged?.reviewTrees ?? []) await removeSnapshotReview(tree).catch(() => {});
+      for (const tree of staged?.reviewTrees ?? []) await removeSnapshotReview({ ...tree, repoBase: recordedBase(tree.base, true) }).catch(() => {});
       return saved;
     } catch (error) { if (staged) fs.rmSync(staged.pending, { force: true }); throw error; }
   }
@@ -185,18 +306,29 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'prepare-snapshot-review') {
       const guardBin = safeGuardDir(home);
-      return { result: { ...(await prepareSnapshotReview({ root: payload.root, home })), ...(guardBin ? { guardBin } : {}) } };
+      return { result: { ...(await prepareSnapshotReview({ root: payload.root, home, base: recordedBase(payload.root) })), ...(guardBin ? { guardBin } : {}) } };
     }
     if (action === 'remove-snapshot-review') {
-      return { result: { removed: await removeSnapshotReview({ base: payload.base, path: payload.path }) } };
+      return { result: { removed: await removeSnapshotReview({ base: payload.base, path: payload.path, repoBase: recordedBase(payload.base, true) }) } };
     }
     if (action === 'prepare-worktree') {
       const guardBin = safeGuardDir(home);
       const repoConfig = await resolveRepoConfig(payload.root);
       return { result: { ...(await prepareWorktree({ root: payload.root, title: payload.title, pr: payload.pr ?? null, repoConfig })), ...(guardBin ? { guardBin } : {}) } };
     }
+    if (action === 'adopt-worktree') {
+      const adopted = await adopt({ path: payload.path, base: payload.base ?? null });
+      const guardBin = safeGuardDir(home);
+      return { result: { ...adopted, ...(guardBin ? { guardBin } : {}) } };
+    }
     if (action === 'ensure-guard') return { result: { guardBin: safeGuardDir(home) } };
     if (action === 'machine-health') return { result: await readHealth(true) };
+    if (action === 'load-review-rules') {
+      let repo = typeof payload.repo === 'string' && payload.repo.trim() ? payload.repo.trim() : null;
+      if (!repo && typeof payload.root === 'string' && path.isAbsolute(payload.root)) repo = await originSlug(payload.root);
+      const source = payload.source !== undefined ? payload.source : (config.REVIEW_RULES_SOURCE ?? null);
+      return { result: await loadReviewRulesImpl({ source, repo, root: typeof payload.root === 'string' && path.isAbsolute(payload.root) ? payload.root : null, home, clock }) };
+    }
     if (action === 'restack-pr') {
       if (!path.isAbsolute(payload.repoDir ?? '') || !fs.existsSync(payload.repoDir)) throw Error('Choose an existing repository');
       return {
@@ -216,16 +348,34 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'create') {
       const task = validateTask(payload.task, readState(home));
+      if (task.worktree?.adopted) {
+        // Re-verify live git worktree membership and branch on the server so forged/stale adopted flags cannot target the main checkout.
+        const verified = await adopt({ path: task.root, base: task.worktree.base });
+        if (verified.branch !== task.worktree.branch || verified.base !== task.worktree.base) {
+          throw Error('The adopted worktree branch or repository changed; adopt it again');
+        }
+        task.worktree = { ...task.worktree, baseBranch: verified.baseBranch, baseCommit: verified.baseCommit };
+      }
+      const repoSlug = await originSlug(task.worktree?.base ?? task.root);
+      if (repoSlug) task.repoSlug = repoSlug;
+      const skippedSetup = task.worktree && !task.worktree.adopted && (await resolveRepoConfig(task.worktree.base, repoSlug)).ignored?.setupCommand;
       await fp(task);
       if (task.executor) await getActor(task.executor, actorRoot(task, 'executor'));
       if (task.reviewer) await getActor(task.reviewer, actorRoot(task, 'reviewer'));
       await makeRoom(1);
-      return update((doc) => {
+      const start = (doc) => {
         validateTask(payload.task, doc); roomFor(doc, 1); doc.tasks.push(task); log(doc, task, 'Task created', 'Existing agents linked; no message sent', 'Human');
+        if (task.worktree?.before) log(doc, task, 'Work before the run kept', task.worktree.before.ref);
+        if (skippedSetup) log(doc, task, 'Worktree setup', ignoredCommandNote('setupCommand', skippedSetup), 'Relevo');
         // A second opinion starts at the checks: the work to review is already in the checkout.
         if (payload.start === true) { task.state = 'ready'; task.nextRole = task.reviewOnly ? 'checks' : 'executor'; doc.engine.enabled = true; log(doc, task, 'Task started', 'Ready work runs when dependencies and agents are available', 'Human'); }
         return { taskId: task.id };
-      });
+      };
+      if (!task.worktree?.adopted) return update(start);
+      // The person's uncommitted work is nowhere else: a copy stays as long as the attempts' do, whatever the writer does.
+      task.worktree.before = await snapshotAttempt(task.worktree, { taskId: task.id, number: 0, tree: await snapshotTree(task.root, await gitEnv(task), indexDir()), at: clock() });
+      try { return update(start); }
+      catch (error) { await dropAttemptRef(task.worktree.base, task.worktree.before).catch(() => {}); throw error; }
     }
     if (action === 'create-plan') {
       const planId = payload.planId;
@@ -269,6 +419,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (readState(home).tasks.length + steps.length > MAX_TASKS) throw Error('Workflow task limit reached; archive tasks before creating this plan');
       const requestedOrder = steps.map((step) => step.id);
       const ids = steps.map(() => uid());
+      const repoSlug = await originSlug(payload.root);
       const planTasks = [];
       for (let index = 0; index < steps.length; index++) {
         const step = steps[index], id = ids[index];
@@ -277,7 +428,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
           executor: payload.executor, reviewer: payload.reviewer, checks: payload.checks ?? [],
           dependsOn: index ? [ids[index - 1]] : [], maxRounds: payload.maxRounds, maxMinutes: payload.maxMinutes };
         const task = validateTask(taskInput, { ...before, tasks: [...before.tasks, ...planTasks] }, index ? [ids[index - 1]] : []);
-        task.id = id; task.planId = planId;
+        task.id = id; task.planId = planId; if (repoSlug) task.repoSlug = repoSlug;
         task.goalStep = { id: step.id, title: step.title, criteria: goal.criteria };
         planTasks.push(task);
       }
@@ -366,7 +517,13 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'stop') return update((doc) => {
       doc.engine.enabled = false;
-      for (const task of doc.tasks.filter((t) => !terminalStates.has(t.state))) task.paused = true;
+      // Counted, so checks learn of a stop even when a resume has already enabled the engine again.
+      doc.engine.stops = (doc.engine.stops ?? 0) + 1;
+      for (const task of doc.tasks.filter((t) => !terminalStates.has(t.state))) {
+        task.paused = true;
+        const attempt = task.attempts.at(-1);
+        if (attempt?.state === 'running' && attempt.checksRun) attempt.checksRun = 'stopped';
+      }
       log(doc, null, 'Coordinator stopped', 'No new dispatches. Running agents keep their sessions.', 'Human');
     });
     if (action === 'preference-propose' || action === 'preference-update' || action === 'preference-delete') return update((doc) => {
@@ -386,14 +543,15 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       });
       if (payload.outcome !== 'accept') return decided;
       const acceptedTasks = selected.map((item) => taskById(before, item.taskId));
-      const committed = new Map();
+      const committed = new Map(), commits = [];
       for (const task of acceptedTasks.filter((t) => t.worktree)) {
         const result = await commitAccepted(task, payload.revisions[task.id]);
-        committed.set(task.id, Boolean(result.sha));
+        committed.set(task.id, await landed(task, result));
+        if (result.failure || result.warning) commits.push({ taskId: task.id, title: task.title, ...commitNote(result) });
         try { update((doc) => logCommit(doc, taskById(doc, task.id), result)); } catch { /* the branch keeps the commit; the next run is still recorded */ }
       }
       for (const task of acceptedTasks) await maybeRunAcceptHook(task, { committed: task.worktree ? committed.get(task.id) === true : true });
-      return { doc: readState(home) };
+      return { doc: readState(home), ...(commits.length ? { result: { commits } } : {}) };
     }
     const before = taskById(readState(home), payload.taskId);
     if (action === 'refresh') {
@@ -444,16 +602,15 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       }
       const result = await commitAccepted(before, payload.revision);
       const committed = update((doc) => logCommit(doc, taskById(doc, before.id), result));
-      const didCommit = Boolean(result.sha);
+      const didCommit = await landed(before, result);
       // Asked for and not turned off: the draft pull request opens now. If it can't, the acceptance and commit stand.
-      if (!payload.openPR || !didCommit || config.RUN_DRAFT_PR === false || before.worktree.prHead || before.worktree.pr) {
+      if (!payload.openPR || !didCommit || result.warning || config.RUN_DRAFT_PR === false || before.worktree.prHead || before.worktree.pr) {
         await maybeRunAcceptHook(before, { committed: didCommit });
-        return { ...committed, doc: readState(home) };
+        return { ...committed, result: commitNote(result), doc: readState(home) };
       }
       const task = taskById(readState(home), before.id);
       try {
-        const url = await openPullRequest(task.worktree, task.title, draftBody(task));
-        const opened = update((doc) => { const t = taskById(doc, before.id); t.worktree.pr = url.slice(0, 500); log(doc, t, 'Draft PR opened', url, 'Human'); return { pr: t.worktree.pr }; });
+        const opened = await propose(task, draftBody(task));
         await maybeRunAcceptHook(before, { committed: true });
         return { ...opened, doc: readState(home) };
       } catch (e) {
@@ -465,7 +622,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'run-accept-hook') {
       if (before.state !== 'accepted' || before.pr || before.reviewOnly) return { result: null };
-      const cmd = before.afterAccept?.command || (await resolveRepoConfig(before.worktree?.base ?? before.root)).acceptCommand;
+      const cmd = before.afterAccept?.command || (await resolveRepoConfig(before.worktree?.base ?? before.root, before.repoSlug ?? null)).acceptCommand;
       if (!cmd) return { result: null };
       return { result: await executeAcceptHook(before, cmd) };
     }
@@ -488,14 +645,22 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (action === 'worktree-commit') {
       const accepted = before.decisions.at(-1);
       if (!before.worktree || before.state !== 'accepted' || accepted?.outcome !== 'accept') throw Error('Only an accepted worktree run can do this');
-      if (before.worktree.commit) throw Error('This run is already committed');
+      const { commit, indexStale, settled } = before.worktree;
+      if (commit && !indexStale) throw Error('This run is already committed');
+      if (settled) throw Error('This run had nothing left to commit');
+      assertAlone(before);
+      if (commit) {
+        await refreshIndex(before.worktree, commit);
+        return update((doc) => { const task = taskById(doc, before.id); delete task.worktree.indexStale; log(doc, task, 'Git index refreshed', task.worktree.branch, 'Human'); });
+      }
       const result = await commitAccepted(before, accepted.revision);
       const saved = update((doc) => logCommit(doc, taskById(doc, before.id), result));
-      if (result.failure) throw Error(result.failure);
+      if (result.failure || result.warning) throw Error(result.failure ?? result.warning);
       return saved;
     }
     if (action === 'worktree-push') {
       if (!before.worktree?.prHead || before.state !== 'accepted') throw Error('Only an accepted run that fixes a pull request can push to it');
+      if (before.worktree.adopted) assertAlone(before);
       const sha = await pushToPullRequest(before.worktree);
       return update((doc) => { const task = taskById(doc, before.id); task.worktree.pushed = sha; log(doc, task, 'Pushed to the pull request', `${task.worktree.prHead} · ${sha.slice(0, 7)}`, 'Human'); });
     }
@@ -504,9 +669,10 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const discard = action === 'worktree-remove' && before.state === 'cancelled';
       if (!before.worktree || (before.state !== 'accepted' && !discard)) throw Error('Only an accepted worktree run can do this');
       if (action === 'worktree-pr') {
-        const url = await openPullRequest(before.worktree, before.title, before.criteria.slice(0, 4000));
-        return update((doc) => { const task = taskById(doc, before.id); task.worktree.pr = url.slice(0, 500); log(doc, task, 'Draft PR opened', url, 'Human'); });
+        if (before.worktree.adopted) assertAlone(before);
+        return propose(before, before.criteria.slice(0, 4000));
       }
+      assertAlone(before);
       const removed = await removeRunWorktree(before.worktree, { discard });
       await dropAttemptRefs(before.worktree.base, before.id).catch(() => {});
       // The size of each attempt's change stays as history; its snapshot went with the worktree.
@@ -538,9 +704,12 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (action === 'cancel') {
       const active = before.attempts.at(-1);
       let interruption;
-      if (active?.delivery === 'acknowledged' && active.state === 'running') interruption = await interruptAttempt(before, active);
+      const left = active?.state === 'running' && ['stopped', 'restarted'].includes(active.checksRun) && await agentWait(before, active) === null;
+      if (active?.delivery === 'acknowledged' && active.state === 'running' && !left) interruption = await interruptAttempt(before, active);
       return update((doc) => { const task = taskById(doc, before.id); task.state = 'cancelled'; task.paused = true;
         const attempt = task.attempts.at(-1);
+        if (left && attempt.id === active.id) { attempt.state = 'abandoned'; attempt.endedAt ??= new Date(clock()).toISOString(); }
+        if (attempt) delete attempt.checksRun;
         // A cancelled task is no longer collected, so its attempt's window ends here rather than at a later reconcile.
         if (attempt?.state === 'running') { attempt.delivery = 'uncertain'; attempt.endedAt ??= new Date(clock()).toISOString(); }
         task.error = interruption?.code ? 'Task cancelled, but interrupt was not confirmed. Inspect the agent session.' : attempt?.state === 'running' ? 'Inspect and reconcile the stopped attempt to release its checkout.' : null;
@@ -570,6 +739,12 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (!['start', 'resume'].includes(action)) throw Error('Unknown workflow action');
       if (task.planId && (doc.plans ?? []).some((plan) => plan.id === task.planId && plan.state === 'planned')) throw Error('Start this work through Start plan');
       if (terminalStates.has(task.state)) throw Error('Create a new task after acceptance or cancellation');
+      // Its report is in and its agent done: only the checks are left, whatever the attempt's delivery or state said before.
+      if (checksStopped(task)) {
+        task.paused = false; task.error = null; task.state = 'running'; delete task.stoppedBy; delete task.stoppedWhy; doc.engine.enabled = true;
+        log(doc, task, 'Task resumed', 'Its stopped checks start again', 'Human');
+        return;
+      }
       if (task.attempts.at(-1)?.delivery === 'uncertain') throw Error('Delivery is uncertain. Inspect the agent and reconcile this attempt before resuming.');
       if (task.state === 'blocked' && task.attempts.at(-1)?.state === 'running') throw Error('This attempt may still be running. Await its report or cancel and inspect the session.');
       task.paused = false; task.error = null; delete task.stoppedBy; delete task.stoppedWhy; doc.engine.enabled = true;
@@ -581,6 +756,30 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       log(doc, task, action === 'start' ? 'Task started' : 'Task resumed', 'Ready work runs when dependencies and agents are available', 'Human');
     });
   }
+  // Another open task's files are in the same worktree: committing or removing it would take them along.
+  function assertAlone(task) {
+    const other = openTaskIn(readState(home).tasks.filter((item) => item.id !== task.id), task.root);
+    if (other) throw Error(`“${other.title}” is open in this worktree; finish it first`);
+  }
+  // The branch can hold the whole result already, with nothing left for the acceptance to commit.
+  async function landed(task, { sha, failure }) {
+    if (sha || failure) return Boolean(sha);
+    return (await worktreeStatus(task.worktree).catch(() => null))?.ahead > 0;
+  }
+  // Opens the draft pull request. An adopted branch that has one open gets no push: the person is offered it instead.
+  async function propose(task, body) {
+    const open = task.worktree.adopted ? await adoptedPullRequest(task.worktree) : null;
+    const url = (open ?? await openPullRequest(task.worktree, task.title, body)).slice(0, 500);
+    return update((doc) => {
+      const t = taskById(doc, task.id); t.worktree.pr = url;
+      log(doc, t, open ? 'Pull request already open' : 'Draft PR opened', url, 'Human');
+      if (!open) return { pr: url };
+      Object.assign(t.worktree, { prHead: t.worktree.branch, prUrl: url });
+      return { prHead: t.worktree.branch };
+    });
+  }
+  // What the person hears of an acceptance whose commit did not land, or landed without its index.
+  const commitNote = ({ failure, warning }) => ({ ...(failure ? { commitError: failure } : {}), ...(warning ? { commitWarning: warning } : {}) });
   // Acceptance commits only the reviewed revision; a failed commit is reported and the acceptance stands.
   async function commitAccepted(task, revision) {
     try {
@@ -589,17 +788,27 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const recent = await run(['git', '-C', wt.base, ...QUIET, 'log', '-20', '--format=%s'], { timeout: 15000, limit: 8000 }).catch(() => null);
       const subjects = String(recent?.stdout ?? '').split('\n').filter(Boolean);
       const { subject, body } = commitMessage(task, subjects.length > 0 && subjects.filter((s) => CONVENTIONAL.test(s)).length * 2 >= subjects.length);
+      // Only a reviewer that was told its diff came from the working tree; older runs have no `tree` and commit as before.
+      if (!wt.reviewedTree && [...task.attempts].reverse().find((a) => a.role === 'reviewer')?.tree === null) throw Object.assign(Error('No snapshot of the reviewed work could be made, so nothing was committed. Look at the worktree and commit it there yourself'), { final: true });
       if (wt.reviewedTree) {
         if (wt.reviewedRevision !== revision) throw Error('The reviewed tree is not the accepted revision; nothing was committed');
-        return { sha: await commitReviewedTree(wt, wt.reviewedTree, subject, body) };
+        if (!wt.reviewedHead && await fp(task) !== revision) throw Error('The checkout changed after review; nothing was committed');
+        return { sha: await commitReviewedTree(wt, wt.reviewedTree, subject, body, wt.reviewedHead) };
       }
       if (await fp(task) !== revision) throw Error('The checkout changed after review; nothing was committed');
-      return { sha: await commitWorktree(wt, subject, body) };
-    } catch (e) { return { failure: String(e.stderr || e.message).slice(0, 500) }; }
+      return { sha: await commitWorktree(wt, subject, body, indexDir()) };
+    } catch (e) {
+      const why = String(e.stderr || e.message).trim().slice(0, 500);
+      return e.sha ? { sha: e.sha, warning: `The commit is on ${task.worktree.branch}, but git's index there still has the old files, and committing from it would undo the work. Before you commit there, choose Refresh git index in the run window or run git reset in the worktree. Git said: ${why}` } : { failure: why, final: e.final === true };
+    }
   }
 
-  function logCommit(doc, task, { sha, failure }) {
+  // `settled`: the branch already had what was accepted. `cantLand`: a retry is refused for good, so the run can be archived.
+  function logCommit(doc, task, { sha, failure, warning, final }) {
+    if (!sha && !failure) task.worktree.settled = true;
     if (sha) { task.worktree.commit = sha; log(doc, task, 'Changes committed', `${task.worktree.branch} · ${sha.slice(0, 7)}`, 'Human'); }
+    if (warning) { task.worktree.indexStale = true; log(doc, task, 'Git index not refreshed', warning, 'Human'); }
+    if (final) task.worktree.cantLand = true;
     if (failure) log(doc, task, 'Commit failed', failure, 'Human');
   }
 
@@ -639,13 +848,16 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   // The words of each role live in roles/<role>.md; this only fills them in.
   function prompt(task, attempt, preferences, change = '') {
     const proof = { attemptId: attempt.id, token: attempt.token }, reviewer = attempt.role === 'reviewer';
+    const prefText = preferenceContext(preferences);
+    const rulesBlock = reviewer ? formatReviewRulesBlock(task.reviewRules, uid()) : '';
+    const combinedPreferences = [prefText, rulesBlock].filter(Boolean).join('\n\n');
     return renderRole(reviewer && task.pr ? 'pr-reviewer' : attempt.role, {
       ci: task.prChecks ?? '', pr: task.pr?.url ?? '',
       taskId: task.id, attemptId: attempt.id, title: task.title, criteria: task.criteria, root: actorRoot(task, attempt.role),
       feedback: task.feedback ?? '', change, base: (task.reviewBase ?? task.worktree?.baseCommit)?.slice(0, 12) ?? 'HEAD', maxMinutes: String(task.maxMinutes), mustFix: MUST_FIX,
       checks: task.checks.length ? `Configured checks: ${JSON.stringify(task.checks)}` : 'No automated check command was configured; report that limitation.',
       checkResults: JSON.stringify(task.checksResult.map((check) => ({ argv: check.argv, code: check.code, stdout: check.stdout?.slice(-2000), stderr: check.stderr?.slice(-2000) }))).slice(0, 16000),
-      preferences: preferenceContext(preferences),
+      preferences: combinedPreferences,
       statusFile: statusFile(attempt.id), statusExample: JSON.stringify({ ...proof, line: 'Fixing the two failing tests', done: 40, left: 15 }),
       reportFile: path.join(dir, 'reports', `${attempt.id}.json`),
       reportExample: JSON.stringify(reviewer
@@ -654,11 +866,18 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
           commit: { subject: 'fix(settings): open the practice step on the Dictation tab', body: 'Why the change, in a few plain lines.' } }),
     });
   }
+  // A run's work as the tree accepting it would commit: what the reviewer is shown and what is committed both come from it.
+  async function workTree(task) {
+    if (!task.worktree || task.worktree.removed) return {};
+    try { return { tree: await snapshotTree(task.root, await gitEnv(task), indexDir()) }; }
+    catch (e) { return { tree: null, failure: String(e.stderr || e.message || e).trim().split('\n')[0].slice(0, 500) }; }
+  }
   // Kept for comparing attempts and sizing the change. Failing to keep it is recorded and never holds the run.
-  async function keepAttempt(task, tree) {
+  async function keepAttempt(task, { tree, failure }) {
     try {
+      if (failure) throw Error(failure);
       const wt = task.worktree, number = task.attempts.filter((a) => a.role === 'executor').length;
-      const snapshot = await snapshotImpl(wt, { taskId: task.id, number, tree: await tree, at: clock() });
+      const snapshot = await snapshotImpl(wt, { taskId: task.id, number, tree, at: clock() });
       const change = wt.baseCommit ? await diffCounts(wt.base, wt.baseCommit, snapshot.commit).catch(() => null) : null;
       return { snapshot, ...(change ? { change } : {}) };
     } catch (e) { return { snapshotError: String(e.stderr || e.message || e).trim().slice(0, 500) }; }
@@ -681,9 +900,9 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   // A second opinion's checks run on the work as it is, then the reviewer gets it whatever they say: failures are evidence.
   async function precheck(task) {
     if (task.checksFrom) return borrowChecks(task);
-    const key = `pre-${task.id}`, pending = checkRuns.get(key) ?? startChecks(task, key, await fp(task));
+    const key = `pre-${task.id}`, pending = liveChecks(key) ?? startChecks(task, key, await fp(task));
     if (!pending.done) await Promise.race([pending.promise, new Promise((resolve) => globalThis.setTimeout(resolve, CHECK_GRACE_MS).unref?.())]);
-    if (!pending.done || pending.controller.signal.aborted) return;
+    if (!usable(pending)) return;
     checkRuns.delete(key);
     if (pending.error) throw pending.error;
     const revision = await fp(task);
@@ -697,6 +916,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       t.state = 'needs_review'; t.nextRole = 'reviewer';
       log(doc, t, 'Checks observed', pending.checks.length ? `${pending.checks.filter((check) => check.code === 0).length} of ${pending.checks.length} checks passed` : 'No checks configured');
     });
+    // Only another tick sends it to its reviewer, and no event may come to cause one.
+    wake();
   }
   // Another reviewer of the same pull request ran the tests in its own worktree: this one reads their results.
   async function borrowChecks(task) {
@@ -709,6 +930,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       t.checksResult = from?.checksResult ?? []; t.revision = revision; t.state = 'needs_review'; t.nextRole = 'reviewer';
       log(doc, t, 'Checks observed', `From ${from?.reviewer?.label ?? 'the other review'}: ${t.checksResult.filter((c) => c.code === 0).length} of ${t.checksResult.length} passed`);
     });
+    wake();
   }
   async function dispatch(taskId) {
     const doc = readState(home), task = taskById(doc, taskId), role = task.nextRole || (task.state === 'needs_review' ? 'reviewer' : 'executor'), actor = task[role];
@@ -736,6 +958,9 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       });
     }
     let waits = slotWait(doc, task, actor), observed;
+    // A cancel frees the checkout before the checks it stops have ended; their end wakes this again.
+    const ending = [...checkRuns.values()].find((run) => !run.done && run.taskId !== task.id && run.root === actorRoot(task, role) && run.stopped());
+    if (!waits && ending) waits = `Waits for the checks of “${doc.tasks.find((t) => t.id === ending.taskId)?.title ?? 'a finished run'}” to end.`;
     if (!waits && role === 'executor') {
       const busyReason = holdReason(await readHealth(), machineLimits);
       if (busyReason) waits = `Machine busy: ${busyReason}.`;
@@ -754,14 +979,21 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (['ready', 'needs_review'].includes(t.state) && !t.paused) t.waitsFor = waits;
     });
     if (waits) return;
-    const revision = role === 'executor' && task.reviewSource ? await fingerprintImpl(task.reviewSource) : await fp(task);
+    const revision = role === 'executor' && task.reviewSource ? await sourceFp(task.reviewSource) : await fp(task);
     if (role === 'reviewer' && task.revision !== revision) { block(task.id, 'Checkout changed after checks. Start a fresh attempt.'); return; }
+    let env;
+    if (role === 'reviewer') try { env = await gitEnv(task); } catch (e) { block(task.id, String(e.message || e).slice(0, 500)); return; }
+    const { failure, ...work } = role === 'reviewer' ? await workTree(task) : {}, checked = [...task.attempts].reverse().find((a) => a.role === 'executor')?.tree;
+    // The checkout is the one the checks ran on, so their snapshot stands in for one that could not be made now.
+    if (failure && checked) work.tree = checked;
+    if (work.tree && checked && work.tree !== checked) { block(task.id, 'Checkout changed after checks. Start a fresh attempt.'); return; }
     const token = uid();
-    const attempt = { id: uid(), role, address: actor.address, tokenHash: tokenHash(token), delivery: 'sending', state: 'running', at: new Date(clock()).toISOString(), revision, startedTurn: observed.turn };
+    const attempt = { id: uid(), role, address: actor.address, tokenHash: tokenHash(token), delivery: 'sending', state: 'running', at: new Date(clock()).toISOString(), revision, startedTurn: observed.turn, ...('tree' in work ? { tree: work.tree } : {}) };
     // The session that does the work, for attributing its tokens later.
     const transcript = observed.labels?.['agent.transcript'];
     if (typeof transcript === 'string' && transcript && transcript.length <= 1000) attempt.transcript = transcript;
-    const change = role === 'reviewer' ? await diffImpl(task.root, task.reviewBase ?? task.worktree?.baseCommit ?? 'HEAD', await gitEnv(task)).catch((e) => `Could not read the diff: ${e.message}`) : '';
+    const diff = role === 'reviewer' ? await diffImpl(task.root, task.reviewBase ?? task.worktree?.baseCommit ?? 'HEAD', env, work.tree).catch((e) => `Could not read the diff: ${e.message}`) : '';
+    const change = work.tree === null ? `This diff was read from the working tree, because no snapshot of it could be made: ${failure}. Accepting will not commit it.\n\n${diff}` : diff;
     const fullPrompt = prompt(task, { ...attempt, token }, preferencesFor(doc.preferences, { goalId: task.goalId, root: task.root }), change);
     const stored = fullPrompt.split(token).join('<token>');
     attempt.prompt = stored.length > MAX_STORED_PROMPT ? `${stored.slice(0, MAX_STORED_PROMPT)}…` : stored;
@@ -780,6 +1012,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (checkoutBusy(next, t, actor)) return { waiting: true };
       if (role === 'executor') { if (t.round >= t.maxRounds) throw Error('Attempt budget exhausted'); t.round++; }
       t.state = 'running'; t.waitingReason = null; t.waitsFor = null; t.attempts.push(attempt); t.error = null;
+      if (failure) log(next, t, ...(work.tree ? ['Snapshot not made', `The review uses the one made after the checks: ${failure}`] : ['Reviewed from the working tree', `No snapshot could be made, so accepting will not commit: ${failure}`]));
       log(next, t, 'Task assigned', `${role} → ${actor.label || actor.address}; attempt ${attempt.id}`);
     });
     if (taskById(readState(home), task.id).attempts.at(-1)?.id !== attempt.id) return;
@@ -822,6 +1055,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   async function collect(task) {
     const attempt = task.attempts.at(-1);
     if (!attempt || attempt.state !== 'running' || !['running', 'blocked'].includes(task.state)) return;
+    if (checksStopped(task) && task.paused) return;
+    const agentDone = ['stopped', 'restarted'].includes(attempt.checksRun);
     const file = path.join(dir, 'reports', `${attempt.id}.json`);
     noteProgress(task, attempt);
     // A half-written report or an agent still working falls through to the deadline check.
@@ -835,10 +1070,15 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       // A writer that changed the checkout but couldn't verify it in its sandbox goes on to the checks and the review,
       // which run outside it: stopping there would leave its work untested and unreviewed.
       const unverified = attempt.role === 'executor' && report.status === 'blocked' && (extra.details?.length ?? 0) > 0
-        && (task.reviewSource ? await fingerprintImpl(task.reviewSource) : await fp(task)) !== attempt.revision;
+        && (task.reviewSource ? await sourceFp(task.reviewSource) : await fp(task)) !== attempt.revision;
       // A reviewer's own findings decide between changes and completion; only an implementer's status is taken as said.
       const status = attempt.role === 'reviewer' ? reviewStatus(report.status, extra.findings, MUST_FIX) : unverified ? 'completed' : report.status;
-      const actor = await hc(['get', '--json', attempt.address]);
+      // Since a Stop its terminal may have closed or gone on to another run. Work it got for this one isn't the old attempt
+      // running late, so it waits here, not at the deadline.
+      const waits = agentDone ? await agentWait(task, attempt) : null;
+      if (agentDone && (task.waitsFor ?? null) !== waits) update((doc) => { const t = taskById(doc, task.id); if (t.attempts.at(-1)?.id === attempt.id) t.waitsFor = waits; });
+      if (waits) return;
+      const actor = agentDone ? { code: 0, stdout: '{"status":"done"}' } : await hc(['get', '--json', attempt.address]);
       if (actor.code !== 0) {
         block(task.id, 'Agent disconnected before its report could be verified', { stoppedBy: 'error', stoppedWhy: 'Agent disconnected' });
         return;
@@ -855,11 +1095,19 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       }
       let revision, checks = task.checksResult, refreshedBase = null;
       if (attempt.role === 'executor' && status === 'completed') {
-        const pending = checkRuns.get(attempt.id) ?? startChecks(task, attempt.id, task.reviewSource ? null : await fp(task), { refresh: Boolean(task.reviewSource) });
+        let pending = liveChecks(attempt.id);
+        // Written before they start, so a Stop knows which attempts had checks to end.
+        if (!pending && !update((doc) => {
+          const a = taskById(doc, task.id).attempts.at(-1);
+          if (!doc.engine.enabled || a?.id !== attempt.id) return false;
+          a.checksRun = agentDone ? 'restarted' : 'running';
+          return true;
+        }).result) return;
+        pending ??= startChecks(task, attempt.id, task.reviewSource ? null : await fp(task), { refresh: Boolean(task.reviewSource) });
         if (!pending.done) await Promise.race([pending.promise, new Promise((resolve) => globalThis.setTimeout(resolve, CHECK_GRACE_MS).unref?.())]);
         // Stop/cancel is not a failed check. Keep the report available so an
         // explicit resume validates this same attempt without another round.
-        if (!pending.done || pending.controller.signal.aborted) return;
+        if (!usable(pending)) return;
         checkRuns.delete(attempt.id);
         if (pending.error) throw pending.error;
         ({ revision, checks } = pending);
@@ -868,17 +1116,20 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       // The reviewed tree is read between the two fingerprints, so it is stored only for an unchanged checkout.
       // An implementer's tree is also kept as its attempt's snapshot.
       const reviewed = attempt.role === 'reviewer' && status === 'completed', implemented = attempt.role === 'executor';
-      const tree = task.worktree && !task.worktree.removed && (reviewed || implemented) ? snapshotTree(task.root, await gitEnv(task), privateDir(path.join(dir, 'tmp'))) : null;
-      const reviewedTree = reviewed && tree ? await tree.catch(() => null) : null;
-      const kept = implemented && tree ? await keepAttempt(task, tree) : null;
+      const work = reviewed || implemented ? await workTree(task) : {}, tree = work.tree ?? null;
+      // What the reviewer was shown, so a snapshot that fails now loses nothing. An attempt from an older version has no `tree`.
+      const reviewedTree = !reviewed ? null : attempt.tree === undefined ? tree : attempt.tree;
+      const reviewedHead = reviewedTree ? await headOf(task.worktree).catch(() => null) : null;
+      const kept = implemented && 'tree' in work ? await keepAttempt(task, work) : null;
       const afterChecks = await fp(task);
       const saved = update((doc) => {
         const t = taskById(doc, task.id), a = t.attempts.at(-1);
         if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
-        a.state = 'reported'; a.report = { status, summary: report.summary, ...extra }; a.summary = report.summary; delete a.progress;
-        a.endedAt = new Date(clock()).toISOString(); Object.assign(a, kept);
+        a.state = 'reported'; a.report = { status, summary: report.summary, ...extra }; a.summary = report.summary; delete a.progress; delete a.checksRun;
+        a.endedAt = new Date(clock()).toISOString(); Object.assign(a, kept, implemented && tree ? { tree } : null);
         // Each attempt keeps its own test count; the task only holds the latest results.
         if (attempt.role === 'executor' && status === 'completed' && checks.length) a.tests = { passed: checks.filter((check) => check.code === 0).length, total: checks.length };
+        if (reviewed && work.failure && attempt.tree !== null) log(doc, t, 'Snapshot not made', `${reviewedTree ? 'The one the reviewer saw is kept' : 'Accepting commits the checkout only if it has not changed'}: ${work.failure}`);
         if (kept?.snapshotError) log(doc, t, 'Attempt snapshot not kept', kept.snapshotError);
         // The full prompt matters while the attempt runs; afterwards its opening is enough to audit it.
         if (a.prompt?.length > REPORTED_PROMPT) a.prompt = `${a.prompt.slice(0, REPORTED_PROMPT)}…`;
@@ -887,7 +1138,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         log(doc, t, 'Agent reported', `${attempt.role}: ${report.summary}`, attempt.address);
         // A PR's reviewer that couldn't decide still says what it saw: that is the person's to weigh, not a stuck task.
         if (status === 'blocked' && !t.pr) { t.state = 'blocked'; t.error = report.summary; return; }
-        if (attempt.role === 'reviewer' && (revision !== attempt.revision || afterChecks !== revision)) { t.state = 'blocked'; t.error = 'Review is stale: checkout changed during review'; return; }
+        if (attempt.role === 'reviewer' && (revision !== attempt.revision || afterChecks !== revision || (attempt.tree && tree && tree !== attempt.tree))) { t.state = 'blocked'; t.error = 'Review is stale: checkout changed during review'; return; }
         if (attempt.role === 'executor' && afterChecks !== revision) { t.state = 'blocked'; t.error = 'Checks changed the checkout. Review the changes before retrying.'; return; }
         // A check that couldn't start says nothing about the code: the person fixes the command, not the agent.
         const broken = attempt.role === 'executor' && checks.find((check) => typeof check.code === 'string' && !['timeout', 'cancelled'].includes(check.code));
@@ -908,7 +1159,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         t.revision = afterChecks;
         if (refreshedBase) t.reviewBase = refreshedBase;
         if (attempt.role === 'executor') { t.checksResult = checks; t.state = 'needs_review'; t.nextRole = 'reviewer'; log(doc, t, 'Checks observed', checks.length ? `${checks.length} checks passed` : 'No checks configured'); }
-        else { t.state = 'needs_you'; if (t.worktree) { t.worktree.reviewedTree = reviewedTree; t.worktree.reviewedRevision = afterChecks; } log(doc, t, 'Human review requested', 'Inspect changes and evidence, then accept, request changes or defer'); }
+        else { t.state = 'needs_you'; if (t.worktree) Object.assign(t.worktree, { reviewedTree, reviewedHead, reviewedRevision: afterChecks }); log(doc, t, 'Human review requested', 'Inspect changes and evidence, then accept, request changes or defer'); }
       });
       // A report the state no longer takes (cancelled meanwhile) leaves no snapshot behind.
       if (kept?.snapshot && !saved.doc.tasks.some((t) => t.attempts.some((a) => a.snapshot?.commit === kept.snapshot.commit))) {
@@ -923,33 +1174,58 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         a.timedOut = true; a.endedAt = new Date(clock()).toISOString(); a.delivery = 'uncertain'; t.state = 'blocked'; t.error = 'Attempt time limit reached; inspect and reconcile the agent before continuing'; log(doc, t, 'Attempt timed out', t.error); });
     }
   }
-  // Stop or cancel reaches this process only through the state file, so the watcher aborts the run.
+  // Stopped checks are never reused; they stay in the map so the run that replaces them waits for them.
+  const liveChecks = (key) => { const pending = checkRuns.get(key); return pending?.stopped() ? undefined : pending; };
+  // When a stop got in before finished checks were used, or the state can't be read, another tick decides.
+  const usable = (pending) => { if (!pending.done) return false; if (pending.stopped() === false) return true; wake(); return false; };
+  // Stop or cancel reaches this process only through the state file: the watcher is fast, the poll can't miss it.
   // `refresh`: a second opinion's next round, whose snapshot first takes what the writer changed.
   function startChecks(task, attemptId, revision, { refresh = false } = {}) {
     // An older attempt of this task must not keep running checks in the checkout.
-    for (const other of checkRuns.values()) if (other.taskId === task.id) other.controller.abort();
+    const older = [...checkRuns.values()].filter((other) => other.taskId === task.id && !other.done);
+    for (const other of older) other.controller.abort();
     const controller = new globalThis.AbortController();
-    const checkCancellation = () => {
-      try { const doc = readState(home); if (!doc.engine.enabled || taskById(doc, task.id).state === 'cancelled') controller.abort(); }
-      catch { controller.abort(); }
+    let stops, watcher;
+    const stopped = () => {
+      if (controller.signal.aborted) return true;
+      let doc;
+      // One failed read is no reason to stop healthy checks: null, and the poll asks again.
+      try { doc = readState(home); } catch { return null; }
+      const seen = doc.engine.stops ?? 0, current = doc.tasks.find((item) => item.id === task.id);
+      stops ??= seen;
+      if (!doc.engine.enabled || seen !== stops || !current || current.state === 'cancelled') controller.abort();
+      return controller.signal.aborted;
     };
-    const watcher = fs.watch(dir, (_event, name) => { if (String(name) === 'state.json') checkCancellation(); });
-    checkCancellation();
-    const pending = { revision, done: false, taskId: task.id, controller };
+    const poll = globalThis.setInterval(stopped, STOP_POLL_MS);
+    poll.unref?.();
+    const unwatch = () => { globalThis.clearInterval(poll); watcher?.close(); };
+    try {
+      watcher = fs.watch(dir, (_event, name) => { if (String(name) === 'state.json') stopped(); });
+      watcher.on?.('error', () => {});
+    } catch { /* no watcher left to open: the poll is enough */ }
+    controller.signal.addEventListener('abort', unwatch, { once: true });
+    // Without a first read there is no count to compare a later stop with: these checks don't start, and a tick tries again.
+    if (stopped() === null) controller.abort();
+    const pending = { revision, done: false, taskId: task.id, root: task.root, controller, stopped };
     // Checks get their own budget: a report near the attempt deadline must not fail them.
     pending.promise = Promise.resolve()
       .then(async () => {
+        // Two runs never share the checkout, and what the older one wrote counts in this one's revision.
+        await Promise.all(older.map((other) => other.promise));
+        if (controller.signal.aborted) return;
+        if (older.length && !refresh) pending.revision = await fp(task);
         if (refresh) {
-          pending.reviewBase = (await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null }))?.base ?? null;
+          pending.reviewBase = (await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null, base: recordedBase(task.reviewSource), home }))?.base ?? null;
           pending.revision = await fp(task);
         }
         if (task.reviewSource && task.checks.length && fs.existsSync(task.reviewSource)) await copyDependencies({ source: task.reviewSource, path: task.root });
       })
-      .then(() => checksImpl(task.root, task.checks, { signal: controller.signal, timeoutMs: Math.min(task.maxMinutes, 10) * 60000 }))
+      .then(() => controller.signal.aborted ? [] : checksImpl(task.root, task.checks, { signal: controller.signal, timeoutMs: Math.min(task.maxMinutes, 10) * 60000 }))
       .then((checks) => { pending.checks = checks; }, (error) => { pending.error = error; })
-      .finally(() => { watcher.close(); pending.done = true;
+      .finally(() => { unwatch(); pending.done = true;
         if (controller.signal.aborted && checkRuns.get(attemptId) === pending) checkRuns.delete(attemptId);
-        else wake(); });
+        // Also after a stop: if its resume went unnoticed, this is what starts the checks again.
+        wake(); });
     checkRuns.set(attemptId, pending);
     return pending;
   }
@@ -1013,6 +1289,11 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       }
     });
   }
-  const stopChecks = () => { for (const pending of checkRuns.values()) pending.controller.abort(); };
+  // Null when nothing was running, else a promise for the end of what was.
+  const stopChecks = () => {
+    const running = [...checkRuns.values()].filter((pending) => !pending.done);
+    for (const pending of running) pending.controller.abort();
+    return running.length ? Promise.all(running.map((pending) => pending.promise)) : null;
+  };
   return { command, tick, recover, dispatch, stopChecks, read: () => readState(home) };
 }

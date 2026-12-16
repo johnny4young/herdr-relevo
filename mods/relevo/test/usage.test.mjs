@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cacheLeft, compact, dayKey, lastDays, modelName, summarize } from "../lib/usage.js";
+import { cacheHitRatio, cacheLeft, compact, dayKey, lastDays, modelName, summarize } from "../lib/usage.js";
 
 const NOW = new Date(2026, 10, 5, 12);
 const TODAY = dayKey(NOW);
@@ -72,4 +72,21 @@ test("cacheLeft runs out at the message's age plus its lifetime", () => {
   assert.equal(cacheLeft({ at: 1000, ttl: 300 }, 1100), 200);
   assert.equal(cacheLeft({ at: 1000, ttl: 300 }, 2000), 0);
   assert.equal(cacheLeft(null, 2000), 0);
+});
+
+test("cacheHitRatio and summarize expose cache hit across total, surfaces and projects", () => {
+  assert.equal(cacheHitRatio(0, 0, 0), null);
+  assert.equal(cacheHitRatio(100, 100, 800), 0.8);
+  const s = summarize({
+    rows: [
+      row({ surface: "desktop", project: "a", input: 100, write: 100, read: 800, output: 10 }),
+      row({ surface: "terminal", project: "b", input: 0, write: 500, read: 500, output: 10 }),
+    ],
+  }, 1, null, NOW);
+  assert.equal(s.total.input, 100);
+  assert.equal(s.total.cacheHit, 1300 / 2000);
+  assert.equal(s.surfaces.find((x) => x.key === "desktop").cacheHit, 0.8);
+  assert.equal(s.surfaces.find((x) => x.key === "terminal").cacheHit, 0.5);
+  assert.equal(s.projects.find((p) => p.key === "a").cacheHit, 0.8);
+  assert.equal(s.projects.find((p) => p.key === "b").cacheHit, 0.5);
 });

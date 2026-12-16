@@ -9,6 +9,7 @@ import { writeGoal } from "./goals-store.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { runAgentArgs } from "./workflow-runs.js";
 import { noteUse } from "./run-usage.js";
+import { loadConfiguredReviewRules } from "./review-rules.js";
 
 const parseJson = (text) => { try { return JSON.parse(text || "{}"); } catch { return {}; } };
 
@@ -36,7 +37,10 @@ export async function askSecondOpinion(agent, cwd, cx) {
   launch(`Opening ${label} to review ${repo}…`);
   let tree = null, found = null, saved = false;
   try {
-    const prep = await runtimeCommand({ action: "prepare-snapshot-review", root: cwd });
+    const [prep, { rules, note }] = await Promise.all([
+      runtimeCommand({ action: "prepare-snapshot-review", root: cwd }),
+      loadConfiguredReviewRules({ root: cwd }),
+    ]);
     const prepOut = parseJson(prep.stdout);
     if (prep.code !== 0 || prepOut.error || !prepOut.result?.path) {
       throw Error(prepOut.error || prep.stderr || "Could not snapshot the checkout for review");
@@ -45,12 +49,12 @@ export async function askSecondOpinion(agent, cwd, cx) {
     const checks = await repoChecks(tree.path);
     // Not an agent yet: it may be asking to trust the snapshot worktree, which the person answers from Runs.
     found = await openAgent({ name: repo, folder: tree.path, tab, label, cx,
-      argv: launchArgv(reviewer, null, runAgentArgs(reviewer, "reviewer", appHome()), { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
+      argv: launchArgv(reviewer, null, runAgentArgs(reviewer, "reviewer", appHome(), tree.path), { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
       ask: (trust) => launch(trust ? `${label} asks whether to trust ${repo} before it reviews.` : `Opening ${label} to review ${repo}…`, trust) });
     const result = await runtimeCommand({ action: "create", start: true, task: { goalId: goal.id, title: goal.title, criteria: goal.criteria,
       root: tree.path, reviewBase: tree.base, reviewSource: tree.source,
       executor: { address: agent.address, label: writer ? accountOf(writer).label : agent.name ?? agent.address }, reviewer: { address: found.address, label },
-      checks, maxRounds: 2, maxMinutes: 20, reviewOnly: true } });
+      checks, maxRounds: 2, maxMinutes: 20, reviewOnly: true, ...(rules.length ? { reviewRules: rules } : {}), ...(note ? { reviewRulesNote: note } : {}) } });
     const response = parseJson(result.stdout);
     saved = Boolean(response.saved);
     if (result.code !== 0 || response.error) throw Error(response.error || result.stderr || "Could not start the review");

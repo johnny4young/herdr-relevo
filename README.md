@@ -40,9 +40,38 @@ The panel has two views. **Reviews** is described below. Besides review requests
 3. **Start**. By default the run gets its own worktree, `run/<slug>` under `~/.herdr/worktrees/<repo>/`, and its writer opens there in a tab. The reviewer opens in a second tab when the writing is done and its tests have run. If an agent asks whether to trust the new folder, Runs shows it under Needs me with **Trust and continue**. **Existing sessions** uses agents you already have open in the repository instead.
 4. The result appears under **Needs me**, in Reviews with its agents, attempt, tests, verdict and age, and in Runs on its run. Open it to read where it stands in one line, the writer's summary, the files it changed and who did what. **Review** (**D**, or a click on a file) opens the change beside the panel. Then accept (**A**, then Enter: **Accept and open draft PR**) or ask for changes (**R**). **Ask to fix** on a reviewer's finding marks it, and **Send feedback** asks the writer for every marked finding, whole, with your note. Accepting the last open task takes you back to Runs, on that run. A run the agents could not finish shows as **Stuck**; **See why** opens it on the reviewer's finding.
 
-**Fix a pull request with a run.** On a PR of yours with failing CI, changes requested or unresolved comments, **Fix with a run** writes the prompt from GitHub (the failing checks and each unresolved comment with its file and line, since the agents work offline) and opens the run window on a copy of the PR's branch. You check it and press Start. **Accept and push to <branch>** commits the result and adds it to the pull request in one click; the push is never forced, so a branch that moved on GitHub refuses it and **Push to <branch>** stays to try again.
+**Fix a pull request with a run.** On a PR of yours with failing CI, changes requested or unresolved comments, **Fix with a run** writes the prompt from GitHub (the failing checks and each unresolved comment with its file and line, since the agents work offline) and opens the run window on a copy of the PR's branch. You check it and press Start. **Accept and push to <branch>** commits the result and adds it to the pull request in one click; the push is never forced, so a branch that moved on GitHub refuses it and **Push to <branch>** stays to try again. When a PR carries `claude-pr-steward-watching` (or a label configured in `FIX_AGENT_LABELS` in `config.js`, which replaces the default — include it to keep it, or set `[]` to disable), Reviews notes that an automated agent is watching it, asks for confirmation before launching **Fix with a run**, and tells the run to inspect recent commits on the checked-out head first.
 
 **A second opinion.** On an agent's row in Reviews with uncommitted work, **Second opinion** opens a reviewer of another provider beside it (Codex for Claude's work, Claude for Codex's), runs the repository's tests on a copy of the work as it is and sends the reviewer the diff. The reviewer opens in that copy and can write only its report, so the agent can go on working. The agent whose work it is gets nothing; the verdict waits in Runs under Needs me, and only if you ask for changes do they go to that agent.
+
+### Bringing existing work into Relevo
+
+Already started a branch in a linked git worktree outside Relevo (manually or with another tool)? You can hand it off to Relevo without recreating the checkout or losing uncommitted work:
+
+1. Open **Maintenance** and select the linked worktree.
+2. Click **Adopt as run**. Relevo checks that the worktree is one its repository records, reading its git in macOS's `sandbox-exec` like every run, and opens **New run** targeted at that worktree and branch while leaving uncommitted files and commits untouched.
+3. Enter your prompt and click **Start run** (or **Choose agents →** to adjust accounts or tests).
+
+**What Relevo will do:**
+- Open the writer agent in that worktree, run your configured checks, and hand the diff (from the merge-base with the repository's default branch) to an independent reviewer.
+- Keep a copy of your uncommitted work from before the writer starts, until the run is archived: `git show refs/relevo/attempts/<task id>/0` (files git ignores are not in it).
+- Commit the reviewed tree directly onto the adopted branch when you accept (without running git hooks), and optionally push that branch to open a draft pull request. If the branch already has one open, nothing is pushed until you click **Push to <branch>**.
+- Allow archiving the finished task once accepted or cancelled.
+
+**What Relevo will not do:**
+- Never moves, recreates, or deletes the adopted worktree or its branch when the run is accepted, fails, is cancelled, closed, archived, or deleted. Once the run ends, **Maintenance** and **Land** treat it like any other worktree; while it is open, they leave it alone.
+- Never commits over commits you made after the review, and never changes the branch's upstream.
+
+A git folder named `.git` makes the folder holding it the repository, as git itself does: a bare clone into `proj/.git` with worktrees under `proj/` adopts with `proj` as its repository. So does `--separate-git-dir /store/.git`, with `/store` rather than the checkout, which is what the after-accept hook runs in and `REPO_RUNS` path keys match.
+
+Adopting is refused, with the reason on the row, when a run could lose your work or review something other than what it commits:
+- a detached HEAD, the main checkout, a repository whose git folder isn't named `.git` (a bare `proj.git`, or `--separate-git-dir` to another name) or sets `core.worktree`, a default branch (`main`, `master`, `develop`, `dev` or the one origin names), or a branch with no commit in common with it;
+- a merge, cherry-pick, revert or conflicts in progress;
+- staged content that differs from the file on disk;
+- local changes in files you told git to skip (`skip-worktree`, `assume-unchanged`), ignored files added by force, or a staged submodule change;
+- an untracked symlink, or over 32 MiB of untracked files;
+- a changed file whose filter Relevo can't run (any but Git LFS's, or Git LFS's without `git-lfs` on your login PATH): commit or undo it first. One changed during the run is refused on accept;
+- a worktree another run has, or where a cancelled run's last attempt was never reconciled.
 
 **Runs at a glance.** Each run is one row that answers three questions: what it is, what it is doing or wants **Now** ("3 results wait for your review", "stuck: the reviewer rejected it twice", "an agent is writing …", "needs a plan before agents start") and what it **Shipped** ("2 pull requests merged: #38, #42", "nothing yet"). Runs are grouped Needs me, In flight, Ready and Not started, with the counts as a legend and one action at the edge: **Review 3**, **See why**, **Open** or **Plan**. A click selects a run and shows **Edit**, **Close** and **Plan** (`e`, `c`, `p`); a second click or Enter opens it. A fix run sits under the deep review it came from, and a finished run says when it finished, newest first. Closed runs fold under "N older finished runs": **Archive** (`a`) or **Delete** one, or **Archive all**; runs closed over a week ago archive themselves, and **Saved setups** opens in place with one row per setup (name, repository, agents, attempts): **Start** fills a new task in the run window with it, and **×** removes it.
 
@@ -60,11 +89,11 @@ The panel has two views. **Reviews** is described below. Besides review requests
 
 The separate run window is for planning (prompt, repository, agents, plan) and for the deep views a task links to: **More** opens its full report, evidence and activity, where you can also defer or add a note.
 
-**What accepting does.** In a worktree run, acceptance commits exactly the tree the reviewer saw to the run branch, without running hooks. Anything changed after the review stays uncommitted. The button says **Accept and open draft PR**: it also pushes the run branch and opens a draft pull request whose description is the expected outcome, what the writer changed, the checks, the review and what nobody verified. A repository without an origin, or a failing `gh`, keeps the commit and says why; set `RUN_DRAFT_PR = false` in `config.js` to only commit. A run that fixes a pull request pushes onto it instead. **Remove worktree** keeps a branch that has commits. A cancelled run offers **Discard worktree**. Accepting never approves, merges or pushes anything by itself.
+**What accepting does.** In a worktree run, acceptance commits exactly the tree the reviewer saw to the run branch, with the hooks of the repository's hooks folder off. Anything changed after the review stays uncommitted. The button says **Accept and open draft PR**: it also pushes the run branch and opens a draft pull request whose description is the expected outcome, what the writer changed, the checks, the review and what nobody verified. A repository without an origin, or a failing `gh`, keeps the commit and says why; set `RUN_DRAFT_PR = false` in `config.js` to only commit. A run that fixes a pull request pushes onto it instead. These pushes leave that hooks folder off too, because agents can edit the hooks a repository keeps in its files. New Git LFS files need its `pre-push` hook, so a branch that has some is not pushed: Relevo says so and you push it yourself. **Remove worktree** keeps a branch that has commits. A cancelled run offers **Discard worktree**. Accepting never approves, merges or pushes anything by itself.
 
 **Files a worktree needs.** A new worktree has only tracked files. List the ignored files a run needs, such as `.env`, in a `.worktreeinclude` at the repository root, in `.gitignore` syntax; they are copied into each run's worktree.
 
-**What a run agent can touch.** Its worktree and its own report, nothing else. Codex runs with `workspace-write`; set `RUN_CODEX_MODEL` in `config.js` to choose its model. Claude runs in auto mode, and with `RUN_SANDBOX = true` in `config.js` its Bash also stays in the OS sandbox, where auto mode still reviews each command (Claude Code 2.1.345 and later), so a command it blocks fails the step as it would without the sandbox; its file tools cannot edit Relevo's state, mods or settings, and writing its progress and report never asks. A Claude reviewer has no shell at all and starts without your hooks; a Codex reviewer never stops to ask, so what your hooks or instructions start outside its sandbox just fails.
+**What a run agent can touch.** Its worktree and its own report, nothing else. Codex runs with `workspace-write`; set `RUN_CODEX_MODEL` in `config.js` to choose its model. Claude runs in auto mode, and with `RUN_SANDBOX = true` in `config.js` its Bash also stays in the OS sandbox, where auto mode still reviews each command (Claude Code 2.1.345 and later), so a command it blocks fails the step as it would without the sandbox; its file tools cannot edit Relevo's state, mods or settings, and writing its progress and report never asks. A reviewer also can't read credentials such as `~/.ssh`, `~/.aws` or the `.env` in its checkout: Claude's reads nothing outside its checkout unless your own rules allow it, Codex's nothing else in your home folder, and Antigravity's is only kept from those credentials. A Claude reviewer has no shell at all and starts without your hooks; a Codex reviewer never stops to ask, so what your hooks or instructions start outside its sandbox just fails.
 
 **Starting a run.** A new worktree makes Claude, Codex and Antigravity ask whether to trust it. Runs shows that under Needs me with **Trust and continue**, which answers yes in the agent's tab; nothing is trusted without that click.
 
@@ -174,7 +203,7 @@ Reviews looks for the agent CLIs Relevo knows (Claude Code, Codex, Antigravity C
 finds that is not in `config.js` shows in Now under **AGENT CLIS** with **Activate**, which adds its account, or **Ignore**.
 One in use whose Herdr hook is outdated or missing offers **Update hook** (`herdr integration install`). An activated
 CLI gets a chip, a tab from the accounts list and handoffs, and writes or reviews in Runs, Deep review and second
-opinions. Antigravity runs in auto mode, which approves edits and safe commands and asks for the rest; its reviewers, in plan mode without commands. Its quota is agy's
+opinions. Antigravity runs in auto mode, which approves edits and safe commands and asks for the rest; its reviewers run no commands and write only their report. Its quota is agy's
 own usage report, every five minutes: the sidebar shows a row for each model group (Gemini, Claude/GPT), and the group
 of the model in its settings decides when the account is full. While one of its agents reports "quota reached", the
 account counts as full until the reset time it gives. Settings turns each one on or off.
@@ -202,6 +231,24 @@ or Needs your call). The fix sits under its review and reads against it: "1 of 2
 and the minor notes, with **Ask to fix** on what is left. Accepting it pushes to the PR's branch. A fix that runs out of
 tries offers **Try again**, one more try in the same worktree with the findings you mark. The ▾ beside **Deep review**
 runs the review skills you use most, such as `/code-review`, on the PR. Codex is offered only where it is installed and on.
+
+**Approved repository review rules (`REVIEW_RULES_SOURCE`).** Optionally set `REVIEW_RULES_SOURCE` in `config.js` to
+load approved review rules from a local file (`"~/rules.md"` or `"/path/rules.json"`) or a GitHub repository
+(`"owner/repo:path/to/rules.json"` or `{ repo, path, ref }`) into Deep review and Second opinion. When unset or `null`,
+nothing is read. In a Markdown file every top-level bullet (`-`, `*`) or numbered item (`1.`, `1)`) is an approved rule.
+It is sent as written, with everything under it up to a heading, the next item, or a blank line and unindented prose:
+nested bullets, fenced examples, the text after them. Headings, prose, HTML comments and other fenced code are not
+rules. A rule applies only where its scope says so, on the rule, its section or the file's front matter (`repo`,
+`repos`, `scope`, `stacks`, `paths`): `global` or no scope applies everywhere, `owner/repo` only there, `repo` only when
+the file belongs to the reviewed repository, and any other scope nowhere. From a Centinela `learnings` file only
+`active` learnings count; stack and suppressed ones are left out. `paths` tell reviewers which changed files a rule is
+for. A GitHub file is cached for 24 hours, and the old copy is used if GitHub can't be reached. The rules go to
+reviewers fenced as read-only data, up to 6 KB, and one over 400 characters, or whose example has no clear end, is left
+out, not cut. The review in Relevo lists the applied rules, how many were left out and why, and any error reading them;
+**Settings → Health** shows the error too, and both say when a file gives no rules. Relevo does not add that list to the
+draft it makes on GitHub and tells reviewers not to quote the rules, but the draft carries the reviewers' own words, so
+read it before you send it if the rules are private. Close every code fence in a Markdown file: after one left open,
+rules can be read as code, and the review says so.
 
 ![A deep review of a PR with two reviewers, and its fix with one major left and marked to fix](screenshots/deep-review.png)
 
@@ -282,16 +329,38 @@ shows.
 
 - Spaces runs `git rev-parse` once on discovery and `git status --porcelain=v2 --branch` on refresh in each space's folder, with optional locks
   off so it never holds `index.lock` while an agent commits.
+- The panels' git (Spaces, Files, Reviews, the review pane, Maintenance and Save patch) runs in macOS's `sandbox-exec`:
+  it can start only git's own programs, reach no network and write only the files that action needs, so a folder an agent
+  changed can't make it run anything. They need git 2.40 or later (the Command Line Tools for macOS 14 ship 2.39) and show
+  "git not run" without it or without `sandbox-exec`. Attributes are off in these reads, so
+  files that Git LFS, nbstripout or another filter changes on checkout may show as modified there.
+  A pull request session's worktree is checked out the same way, without filters or the config's hooks: Git LFS files
+  arrive as pointers until `git lfs pull`.
+- A run's git runs in the same sandbox, from making its worktree to removing it, with no hook. The worktree's attributes
+  still apply, but the only filter that runs is Git LFS's. A run that changes a file another filter handles (git-crypt,
+  nbstripout) isn't committed for you: Relevo says which file. Git and git-lfs are the ones your login shell finds, from
+  its absolute folders; while git-lfs isn't there, a run that changes a Git LFS file is refused. A run's new worktree gets Git LFS files whose objects are
+  already in the repository; the others arrive as pointers until `git lfs pull`. Fetch and push run outside the
+  sandbox, from the base repository, over https, ssh or a local path only, without submodules. Maintenance's **Push
+  backup** pushes the same way, with no hook, and reads the remote it names from there: a backup whose commits add Git
+  LFS files isn't pushed, and Relevo gives you the command to push it yourself. Restacking a pull
+  request rebases outside the sandbox too, with no hook and only your global or system config's programs, so that it
+  merges by the attributes and signs as you do; it stops rather than drop a commit's signature. In-place runs and
+  second opinions work in a checkout with its own `.git` folder, a worktree or a submodule; a separate git folder, a
+  `.git` link or a nested submodule isn't supported. A second opinion can't run while a file another filter handles
+  looks changed or is new, and isn't committed for you: Relevo names the files before it reads any of them into the
+  repository. Deleting one needs no filter and goes through.
 - Every 10 seconds while the window is in front it runs `lsof -iTCP -sTCP:LISTEN`, `ps -ax -o pid,ppid,comm` and
   `lsof -d cwd` for the listening processes, to show each terminal's ports and servers started in other apps under
   your home folder. Nothing is written.
 - Once when Reviews opens, and on its refresh, runs `command -v` for each known agent CLI and `herdr integration status` in your
   login shell; **Update hook** runs `herdr integration install <cli>`.
 - Runs `git`, `gh`, `hc`, `node` (for `codex app-server` quota reads and the Runs coordinator), `cat` (the hook's notes of a permission the screen cuts), `find` (to look for repos in a worktree's ignored folders) and the launchers in `config.js`; Files runs `/usr/bin/trash`, `open -R`, `mv -n` and `mkdir`. When the optional `relevo-labels.sh` hook is installed alongside `relevo-ask.sh` and Reviews is open, `PermissionRequest` approvals can be answered directly via the hook's official decision JSON instead of terminal keypresses. Run and Deep review agents start with a small `PATH` guard (`relevo-workflow/guard/bin`) that prevents accidental `hc server stop|restart|update` or `pkill herdr-core` calls from terminating the live Herdr session.
-- Quotas (`QUOTA_POLLING` in `config.js` / Settings):
+- Quotas (`QUOTA_POLLING` and `QUOTA_STRATEGY` in `config.js` / Settings):
   - **`"passive"`** (default for new configs): Relevo itself never reads macOS Keychain or `~/.codex/auth.json`; it reads local statusline snapshots (`~/.cache/herdr-relevo/quota-<account>.json`), live terminal reports, and official CLI usage (`agy -p /usage --output-format json` for Antigravity and `codex app-server` `account/rateLimits/read` for Codex, where each official CLI manages its own login, when enabled and installed: every five minutes, or two after a failed Codex read; Codex only once Reviews has found its CLI).
   - **`"direct"`** (opt-in): additionally polls Anthropic's usage endpoint using each Claude account's Keychain OAuth token (read-only; Relevo never refreshes or writes it), and falls back to ChatGPT's usage endpoint using `~/.codex/auth.json` (read-only) when `codex app-server` is unavailable and the Codex launcher is plain `codex`.
   - Earlier configs without `QUOTA_POLLING` stay on `direct` at runtime until you explicitly choose **Passive** or **Direct** in Settings; saving unrelated changes in Settings leaves `QUOTA_POLLING` unset rather than pinning `"direct"` (if you saved Settings on an older release that already wrote `"direct"`, you can switch to **Passive** in Settings).
+  - **Quota routing (`QUOTA_STRATEGY`)**: `"least-used"` (default) picks the alternate with the most quota left; `"expiring-first"` prefers the alternate whose weekly quota resets soonest when rerouting or picking the best account (showing its reset hint in handoffs and alerts). Any Claude account can also be temporarily paused from automatic routing (including runs and Deep review defaults) in the accounts menu or Account usage popup until Herdr restarts or you resume it, without editing `config.js`.
 - Reads each Claude account's `history.jsonl` to rank the skills a PR's menu offers (counts only), its short
   one-line prompts to suggest quick replies you keep typing, and its sessions for `⌥⌘E`, with the title, branch and
   PR from the end of each session file (in memory, never written anywhere).
@@ -310,7 +379,7 @@ shows.
   - **Secrets CLI (`node scripts/relevo-secret.mjs`)**: stores secrets in macOS Keychain (or `op://` references), runs subprocesses with streaming stdout/stderr redaction, and lets agents request missing secrets via a masked card in Reviews without ever putting values in chat.
   - **Stacked PR restack**: detects PRs whose base branch already merged and offers a 2-step **Restack** action that rebases inside a temporary detached worktree, pushes with `--force-with-lease`, and retargets the PR base.
   - **Post-reboot revive**: records active agent sessions against the host boot ID and offers one-click **Restart all** / **Dismiss** in Reviews after a machine restart.
-  - **Opt-in Glance SSE feed (`GLANCE_ENABLED = true`)**: exports a compact (≤15 KB) status snapshot of Relevo's PR queue, Runs, quotas, and machine health to `~/.local/state/relevo/glance/snapshot.json` and pairs with `node scripts/relevo.mjs glance start` (`127.0.0.1:7790`, `0600` Bearer token, optional `--tailscale` pinning) for menu bars, Raycast, Shortcuts, or scripts. See [docs/glance.md](docs/glance.md) for setup, schema, `curl` examples, and how it compares to Herdr's official mobile app.
+  - **Opt-in Glance SSE feed (`GLANCE_ENABLED = true`)**: exports a compact (≤15 KB) status snapshot of Relevo's PR queue, Runs, quotas, and machine health to `~/.local/state/relevo/glance/snapshot.json` and pairs with `node scripts/relevo.mjs glance start` (`127.0.0.1:7790`, `0600` Bearer token, optional `--tailscale` pinning) for menu bars, Raycast, Shortcuts, or scripts. Remote single-turn Allow/Deny works for Claude Code `PermissionRequest` hooks (`answer`) and, only with `GLANCE_CODEX_APPROVALS = true` (off by default, because the command goes to every Glance client), Codex command approvals (`screen-answer`, which re-verifies the live screen's prompt hash before pressing any key and discards stale answers without sending keys); Antigravity waits, truncated commands (>240 chars) and multi-line Codex commands stay read-only. See [docs/glance.md](docs/glance.md) for setup, schema, `curl` examples, and how it compares to Herdr's official mobile app.
 - Writes `~/relevo-backups/deletions.log` (each worktree it removes: time, repo, path, branch and commit),
   `~/.local/state/relevo/ledger.jsonl` (agent time), `~/.local/state/relevo/replies.json` (how often you send
   each saved quick reply), `~/.local/state/relevo/addressed.json` (PRs marked

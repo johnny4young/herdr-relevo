@@ -83,6 +83,7 @@ test('task words: turn, short state, summary line, who did what and why it is st
   assert.equal(taskReason(task('q', 'ready', { waitsFor: slot })), 'waits for a free slot: 2 tasks run at once');
   assert.equal(taskReason(task('w', 'needs_review', { attempts: [wrote()], waitsFor: 'Waits for Team Haiku to be free.' })), 'waits for Team Haiku to be free');
   assert.equal(taskReason(task('q', 'ready', { waitsFor: slot, paused: true })), 'not started');
+  assert.equal(taskReason(task('r', 'running', { attempts: [{ ...wrote(), state: 'running' }], waitsFor: 'Waits for Luna, which needs a permission answer.' })), 'waits for Luna, which needs a permission answer');
   const summary = runSummary(runBucket([ready('a'), ready('b'), ready('c'), stuck('d'), writing('e'), task('p', 'planned'), task('x', 'accepted'), task('y', 'accepted'), task('z', 'cancelled')], 'g'));
   assert.equal(`${summary.head} ${summary.parts.map((part) => part.text).join(' · ')}`, '9 tasks: 3 need you · 1 stuck · 1 in flight · 1 not started · 3 done');
   assert.deepEqual(summary.parts.map((part) => part.hot), [true, true, false, false, false]);
@@ -506,6 +507,18 @@ test('a draft pull request opens as a run from scratch is accepted, says why whe
   v.navKey({ key: 'a' }, cx); v.navKey({ key: 'enter' }, cx); await flush();
   assert.equal(decided().at(-1).openPR, true);
   assert.match(v.runNotice, /Accepted and committed; the draft pull request didn't open: no origin remote/);
+});
+
+test('accepting says when the commit did not land', async () => {
+  const own = { worktree: { path: '/wt/app-run', base: '/work/app', branch: 'run/a', prHead: 'feat/x' }, revision: 'r1' };
+  answers([{ ...ready('a', own), state: 'accepted' }]); fake.execs = [];
+  fake.exec = ((answer) => (cmd, args) => { const out = answer(cmd, args); if (!out) return out;
+    return JSON.parse(args.at(-1)).action === 'decide' ? { stdout: JSON.stringify({ ...JSON.parse(out.stdout), result: { commitError: 'Finish or abort the merge' } }) } : out; })(fake.exec);
+  const { v, cx } = await runs([ready('a', own)]);
+  v.navKey({ key: 'j' }, cx); v.navKey({ key: 'enter' }, cx); v.render(cx); v.navKey({ key: 'enter' }, cx); v.render(cx);
+  v.navKey({ key: 'a' }, cx); v.navKey({ key: 'enter' }, cx); await flush();
+  assert.equal(v.runNotice, 'Accepted, but not committed: Finish or abort the merge');
+  assert.ok(!fake.execs.some((line) => line.includes('worktree-push')), 'what was not committed is not pushed');
 });
 
 test('a run whose tasks were all cancelled says so, not that it needs a plan, and a second opinion counts its review', async () => {

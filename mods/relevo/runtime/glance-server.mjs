@@ -5,12 +5,14 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { setTimeout, clearTimeout, setInterval, clearInterval } from "node:timers";
 import { URL, fileURLToPath } from "node:url";
 import { ASK_ANS_DIR, ASK_REQ_DIR, buildHookDecision, isAskFresh, parsePendingAsk } from "../lib/asks.js";
+import { processIdentity, selfProcessIdentity } from "./process.mjs";
 import { updateSnoozedFile } from "./snooze-store.mjs";
 import {
+  CODEX_APPROVALS_SETTING,
   GLANCE_ACTION_MAX_BYTES,
   GLANCE_CALM_MS,
   GLANCE_DEFAULT_PORT,
@@ -19,19 +21,27 @@ import {
   GLANCE_MAX_CLIENTS,
   GLANCE_PID_FILE,
   GLANCE_PING_MS,
+  GLANCE_SCREEN_ANS_DIR,
   GLANCE_TOKEN_FILE,
   GLANCE_WINDOW_SUPPRESS_MS,
   applyAlertSuppression,
   isLoopbackAddress,
+  isSnapshotStale,
   isWindowActive,
+  parseScreenAskId,
   shouldPushEvent,
   validateGlanceAction,
+  withoutAsks,
 } from "../lib/glance.js";
 
 const MAX_SNAPSHOT_READ_BYTES = 65536;
 const SSE_MAX_BUFFER_BYTES = 256 * 1024;
 const POLL_FALLBACK_MS = 2000;
 const O_NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
+const START_WAIT_MS = 10_000;
+// Linux works a process's start time out from the clock, so correcting the clock can move it.
+const START_DRIFT_MS = 2000;
+const STALE_SNAPSHOT_ERROR = "Glance snapshot is missing or stale: Reviews is not publishing";
 
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -296,6 +306,7 @@ export function createGlanceFeed({
   maxClients = GLANCE_MAX_CLIENTS,
 } = {}) {
   let rawLatest = null;
+  let present = true;
   let doc = null;
   let sent = null;
   let sentAt = 0;
@@ -336,7 +347,8 @@ export function createGlanceFeed({
 
   const materialize = (rawDoc, now) => {
     const live = desktopActive(rawDoc, now);
-    const base = { ...rawDoc, windowVisible: live.windowVisible, suppressAlerts: live.suppressAlerts };
+    const listed = present && !isSnapshotStale(rawDoc, now) ? rawDoc : withoutAsks(rawDoc);
+    const base = { ...listed, windowVisible: live.windowVisible, suppressAlerts: live.suppressAlerts };
     return applyAlertSuppression(base, seenOnDesktop);
   };
 
@@ -441,8 +453,18 @@ export function createGlanceFeed({
     }
   }
 
+  // The file is gone (Glance turned off, or Herdr cleaned up): keep the rest of the last document, never its asks.
+  function setPresent(next) {
+    if (present === next) return false;
+    present = next;
+    return rawLatest ? ingest(rawLatest) : false;
+  }
+
   return {
     get doc() { return currentDoc(); },
+    get answerable() { return present && Boolean(rawLatest) && !isSnapshotStale(rawLatest, clock()); },
+    setPresent,
+    refresh: () => (rawLatest ? ingest(rawLatest) : false),
     get size() { return clients.size; },
     ingest,
     attachStream,
@@ -486,7 +508,13 @@ export function createGlanceServer({
   let lastRaw = null;
   const reloadSnapshot = () => {
     const raw = readRegularFileNoFollow(snapshotPath, MAX_SNAPSHOT_READ_BYTES);
-    if (!raw || raw === lastRaw) return false;
+    if (!raw) {
+      lastRaw = null;
+      return feed.setPresent(false);
+    }
+    feed.setPresent(true);
+    // Unchanged, but it may have aged past the limit: the stream then drops its asks too.
+    if (raw === lastRaw) return feed.refresh();
     lastRaw = raw;
     try {
       const parsed = JSON.parse(raw);
@@ -519,6 +547,8 @@ export function createGlanceServer({
   let boundPort = port;
 
   const handleAnswer = (action, res) => {
+    reloadSnapshot();
+    if (!feed.answerable) return sendJson(res, 410, { error: STALE_SNAPSHOT_ERROR });
     const reqDir = path.join(baseHome, ASK_REQ_DIR);
     const ansDir = path.join(baseHome, ASK_ANS_DIR);
     const reqPath = path.join(reqDir, `${action.askId}.json`);
@@ -556,6 +586,79 @@ export function createGlanceServer({
       throw err;
     }
     return sendJson(res, 200, { ok: true, type: "answer", askId: ask.id, behavior: action.choice });
+  };
+
+  const handleScreenAnswer = (action, res) => {
+    reloadSnapshot();
+    if (!feed.answerable) return sendJson(res, 410, { error: STALE_SNAPSHOT_ERROR });
+    const current = feed.doc;
+    // Only Reviews reads config.js, so the snapshot it wrote is what says approvals are on.
+    if (current?.codexApprovals !== true) {
+      return sendJson(res, 403, { error: `Codex approvals from Glance are off; set ${CODEX_APPROVALS_SETTING} = true in config.js to allow them` });
+    }
+    const item = current.items?.find(
+      (i) => i?.type === "screen-ask" && i?.answer?.type === "screen-answer" && i?.answer?.askId === action.askId,
+    );
+    if (!item) return sendJson(res, 410, { error: "Pending screen ask not found or no longer active" });
+
+    const now = clock();
+
+    const parsedId = parseScreenAskId(action.askId);
+    if (!parsedId || item.answer.terminal !== parsedId.terminal || item.answer.hash !== parsedId.hash) {
+      return sendJson(res, 400, { error: "Screen ask metadata mismatch" });
+    }
+
+    const ansDir = path.resolve(baseHome, GLANCE_SCREEN_ANS_DIR);
+    const ansPath = path.resolve(ansDir, `${parsedId.askId}.json`);
+    const claimedPath = path.resolve(ansDir, `${parsedId.askId}.claimed`);
+    if (path.dirname(ansPath) !== ansDir || path.dirname(claimedPath) !== ansDir) {
+      return sendJson(res, 400, { error: "Invalid screen ask path" });
+    }
+
+    try {
+      ensurePrivateDir(ansDir, baseHome);
+    } catch {
+      return sendJson(res, 400, { error: "Refusing unsafe screen answer directory" });
+    }
+
+    try {
+      const st = fs.lstatSync(claimedPath);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        return sendJson(res, 400, { error: "Refusing unsafe screen answer target" });
+      }
+      return sendJson(res, 409, { error: "Screen ask already answered" });
+    } catch (err) {
+      if (err?.code !== "ENOENT") return sendJson(res, 400, { error: "Refusing unsafe screen answer target" });
+    }
+
+    const payload = JSON.stringify({
+      askId: parsedId.askId,
+      terminal: parsedId.terminal,
+      hash: parsedId.hash,
+      choice: action.choice,
+      at: Math.round(now),
+    });
+    try {
+      writeExclusivePrivate(ansPath, `${payload}\n`, baseHome);
+    } catch (err) {
+      if (err?.code === "EEXIST") {
+        try {
+          const st = fs.lstatSync(ansPath);
+          if (st.isSymbolicLink() || !st.isFile()) {
+            return sendJson(res, 400, { error: "Refusing unsafe screen answer target" });
+          }
+        } catch { /* fall through to conflict */ }
+        return sendJson(res, 409, { error: "Screen ask already answered" });
+      }
+      throw err;
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      type: "screen-answer",
+      askId: parsedId.askId,
+      terminal: parsedId.terminal,
+      choice: action.choice,
+    });
   };
 
   const handleSnooze = async (action, res) => {
@@ -630,6 +733,7 @@ export function createGlanceServer({
         const checked = validateGlanceAction(body);
         if (!checked.ok) return sendJson(res, 400, { error: checked.error });
         if (checked.action.type === "answer") return handleAnswer(checked.action, res);
+        if (checked.action.type === "screen-answer") return handleScreenAnswer(checked.action, res);
         if (checked.action.type === "snooze") return await handleSnooze(checked.action, res);
       }
 
@@ -661,11 +765,16 @@ export function createGlanceServer({
   return { server, feed, listen, close, reloadSnapshot, token: ensured.token, tokenFile: ensured.tokenFile, get port() { return boundPort; } };
 }
 
-function defaultPs(pid) {
-  return spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }).stdout ?? "";
+// A pid's command line: "" once it is gone, undefined when `ps` cannot tell.
+export function commandOf(pid) {
+  if (!defaultPidAlive(pid)) return "";
+  const identity = processIdentity(pid);
+  return identity === null ? "" : identity?.command;
 }
 
-function readPidRecord(homeDir) {
+const cannotTell = (pid) => `Cannot tell whether pid ${pid} is the Glance server because \`ps\` failed; retry shortly`;
+
+export function readPidRecord(homeDir) {
   const pidFile = path.join(path.resolve(homeDir), GLANCE_PID_FILE);
   const raw = readRegularFileNoFollow(pidFile, 4096);
   if (!raw) return null;
@@ -677,19 +786,33 @@ function readPidRecord(homeDir) {
   }
 }
 
-function isOurGlanceProcess(pid, homeDir, ps = defaultPs) {
+// Whether the live process wrote the record, whatever its command line: only a server writes in its home's private folder.
+// Null when `ps` cannot tell.
+export function wroteRecord(rec) {
+  const live = processIdentity(rec.pid);
+  if (live === undefined) return null;
+  const at = (started) => Date.parse(`${started} UTC`);
+  return Math.abs(at(rec.started) - at(live?.started)) <= START_DRIFT_MS;
+}
+
+// Null when `ps` cannot tell.
+function isOurGlanceProcess(pid, homeDir, ps = commandOf) {
   const base = path.resolve(homeDir);
-  const cmd = String(ps(pid) ?? "");
+  const output = ps(pid);
+  if (output === undefined) return null;
+  const cmd = String(output);
   const homeMatch = new RegExp(`--home\\s+${escapeRegex(base)}(?:\\s|$)`).test(cmd);
   return cmd.includes("glance-server.mjs") && /\bserve\b/.test(cmd) && homeMatch;
 }
 
-export function glanceStatus({ homeDir = os.homedir(), ps = defaultPs } = {}) {
+export function glanceStatus({ homeDir = os.homedir(), ps = commandOf } = {}) {
   const base = path.resolve(homeDir);
   const rec = readPidRecord(base);
   const tokenFile = path.join(base, GLANCE_TOKEN_FILE);
   if (!rec) return { running: false, pid: null, port: null, host: "127.0.0.1", tokenFile };
-  if (!isOurGlanceProcess(rec.pid, base, ps)) {
+  const ours = isOurGlanceProcess(rec.pid, base, ps);
+  if (ours === null) return { running: null, pid: rec.pid, port: rec.port ?? null, host: "127.0.0.1", tokenFile };
+  if (!ours) {
     return { running: false, stalePid: rec.pid, pid: null, port: rec.port ?? null, host: "127.0.0.1", tokenFile };
   }
   return {
@@ -702,12 +825,16 @@ export function glanceStatus({ homeDir = os.homedir(), ps = defaultPs } = {}) {
   };
 }
 
-export function stopGlanceDaemon({ homeDir = os.homedir(), kill = process.kill, ps = defaultPs } = {}) {
+export function stopGlanceDaemon({ homeDir = os.homedir(), kill = process.kill, ps = commandOf } = {}) {
   const base = path.resolve(homeDir);
   const pidFile = path.join(base, GLANCE_PID_FILE);
   const rec = readPidRecord(base);
   if (!rec) return { stopped: false, reason: "not-running" };
-  if (!isOurGlanceProcess(rec.pid, base, ps)) {
+  const ours = isOurGlanceProcess(rec.pid, base, ps);
+  const wrote = ours === false && rec.started ? wroteRecord(rec) : false;
+  if (ours === null || wrote === null) throw Error(cannotTell(rec.pid));
+  if (wrote) throw Error(`Glance (pid ${rec.pid}) was not started with \`glance start\` for this --home; stop it where it runs`);
+  if (!ours) {
     try { fs.unlinkSync(pidFile); } catch { /* ignore */ }
     return { stopped: false, reason: "stale-pid" };
   }
@@ -728,10 +855,11 @@ export async function startGlanceDaemon({
   tailscaleHost = "",
   nodePath = process.execPath,
   env = process.env,
-  ps = defaultPs,
+  ps = commandOf,
 } = {}) {
   const base = path.resolve(homeDir);
   const current = glanceStatus({ homeDir: base, ps });
+  if (current.running === null) throw Error(cannotTell(current.pid));
   if (current.running) return { ...current, alreadyRunning: true };
   if (!Number.isInteger(port) || port < 1024 || port > 65535) {
     throw Error(`Invalid port: ${port} (expected 1024..65535)`);
@@ -746,13 +874,15 @@ export async function startGlanceDaemon({
   if (tailscaleHost) args.push("--tailscale-host", tailscaleHost.trim());
 
   let spawnError = null;
+  let exited = false;
   const child = spawn(nodePath, args, { detached: true, stdio: "ignore", env: { ...env, HOME: base } });
   child.on("error", (err) => { spawnError = err; });
+  child.on("exit", () => { exited = true; });
   child.unref();
 
-  const pidFile = path.join(base, GLANCE_PID_FILE);
-  const deadline = Date.now() + 3000;
-  while (Date.now() < deadline) {
+  // Only the server writes its record: one written from here could replace it.
+  const deadline = Date.now() + START_WAIT_MS;
+  while (!exited && Date.now() < deadline) {
     if (spawnError) throw spawnError;
     if (child.pid) {
       const rec = readPidRecord(base);
@@ -763,12 +893,10 @@ export async function startGlanceDaemon({
     await new Promise((r) => setTimeout(r, 50));
   }
   if (spawnError) throw spawnError;
-  if (!child.pid || !defaultPidAlive(child.pid)) throw Error(`Glance daemon exited before binding 127.0.0.1:${port}`);
-  writeAtomicPrivate(pidFile, `${JSON.stringify({ pid: child.pid, port, host: "127.0.0.1", tailscale, startedAt: Date.now() })}\n`, base);
-  return { running: true, pid: child.pid, port, host: "127.0.0.1", tailscale, tokenFile };
+  throw Error(exited ? `Glance daemon exited before binding 127.0.0.1:${port}` : "Glance did not confirm its start; check `glance status`");
 }
 
-const USAGE = "Usage: relevo-glance <start|stop|status|serve> [--port <n>] [--tailscale --tailscale-user <login> [--tailscale-host <host>]] [--home <dir>]";
+const USAGE = "Usage: relevo-glance <start|stop|status|serve|forward> [--port <n>] [--tailscale --tailscale-user <login> [--tailscale-host <host>]] [--home <dir>]";
 
 function parseArgs(argv, env = process.env) {
   const [sub = "status", ...rest] = argv;
@@ -794,6 +922,10 @@ function parseArgs(argv, env = process.env) {
 }
 
 export async function runGlanceCli(argv, { log = console.log, env = process.env } = {}) {
+  if (argv[0] === "forward") {
+    const { runGlanceForwardCli } = await import("./glance-forward.mjs");
+    return runGlanceForwardCli(argv.slice(1), { log, env });
+  }
   let opts;
   try { opts = parseArgs(argv, env); } catch (err) { log(`glance: ${err.message}`); return 2; }
   if (opts.sub === "help" || opts.sub === "--help" || opts.sub === "-h") {
@@ -805,7 +937,21 @@ export async function runGlanceCli(argv, { log = console.log, env = process.env 
       const instance = createGlanceServer(opts);
       const info = await instance.listen();
       const pidFile = path.join(opts.homeDir, GLANCE_PID_FILE);
-      writeAtomicPrivate(pidFile, `${JSON.stringify({ pid: process.pid, port: info.port, host: info.host, tailscale: opts.tailscale, startedAt: Date.now() })}\n`, opts.homeDir);
+      const record = { pid: process.pid, port: info.port, host: info.host, tailscale: opts.tailscale, startedAt: Date.now() };
+      const writeRecord = (started) => writeAtomicPrivate(pidFile, `${JSON.stringify({ ...record, started })}\n`, opts.homeDir);
+      const started = selfProcessIdentity()?.started;
+      writeRecord(started);
+      // `ps` can fail once: without its start time, the forwarder would refuse this server for as long as it runs.
+      // Retrying depends on what was written, not on asking `ps` again: it may work by then, with the record still undated.
+      const retryStarted = (delay) => setTimeout(() => {
+        try {
+          if (readPidRecord(opts.homeDir)?.pid !== process.pid) return;
+          const found = selfProcessIdentity()?.started;
+          if (found) { writeRecord(found); return; }
+        } catch { /* try again */ }
+        retryStarted(Math.min(10_000, delay * 2));
+      }, delay).unref();
+      if (!started) retryStarted(1000);
       const shutdown = () => {
         try {
           const rec = readPidRecord(opts.homeDir);
@@ -832,6 +978,7 @@ export async function runGlanceCli(argv, { log = console.log, env = process.env 
     }
     if (opts.sub === "status") {
       const res = glanceStatus({ homeDir: opts.homeDir });
+      if (res.running === null) throw Error(cannotTell(res.pid));
       log(res.running
         ? `Glance running on http://${res.host}:${res.port} (pid ${res.pid}, tailscale: ${res.tailscale ? "on" : "off"}, token: ${res.tokenFile})`
         : "Glance is not running");

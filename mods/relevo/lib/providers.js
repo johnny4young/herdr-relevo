@@ -5,6 +5,12 @@
 // match the reports folder: app files all carry an extension, folders are listed.
 const APP_DIRS = ["mods", "data", "layouts", "themes", "icons", "frame", "telemetry", "relevo-workflow/artifacts", "relevo-workflow/archive"];
 
+// Under the home folder. A reviewer can read hostile text, and its report reaches a writer that has the network.
+const SECRETS = [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gh", ".config/gcloud", ".netrc", ".npmrc", ".codex/auth.json", ".local/state/relevo/secrets"];
+const ENV_FILES = [".env", ".env.local", ".env.*.local"];
+// Codex starts itself again inside its sandbox, so the folders a home install lives in stay readable.
+const CODEX_INSTALLS = [".local/bin", ".local/share/fnm", ".nvm", ".volta", ".bun", ".npm-global", ".codex/packages"];
+
 export const PROVIDERS = {
   claude: {
     key: "claude",
@@ -45,20 +51,18 @@ export const PROVIDERS = {
       return [...args, ...(r.model ? ["--model", r.model] : []), ...(r.effort ? ["--effort", r.effort] : [])];
     },
     // Auto mode in its own worktree; RUN_SANDBOX also keeps Bash in the OS sandbox, where auto mode ignores
-    // `autoAllowBashIfSandboxed` and still reviews each command. A reviewer gets dontAsk, which denies any write but its
-    // report without a prompt, and starts without the person's hooks, since one of them can pull it off the review.
+    // `autoAllowBashIfSandboxed` and still reviews each command. A reviewer gets dontAsk, which denies what
+    // no rule allows, reads outside its checkout too, and starts without the person's hooks, which can pull it off the review.
     runArgs({ role, home, sandboxed }) {
       const reports = `${home}/relevo-workflow/reports`;
       const reviewer = role === "reviewer";
       const deny = [
         ...["*.*", "relevo-workflow/*.*", ...APP_DIRS.map((dir) => `${dir}/**`)].map((glob) => `Edit(/${home}/${glob})`),
         "Bash(hc server stop:*)", "Bash(hc server restart:*)", "Bash(hc update:*)",
+        ...(reviewer ? [...SECRETS.map((name) => `Read(~/${name})`), ...ENV_FILES.map((name) => `Read(**/${name})`)] : []),
       ];
-      const allow = reviewer
-        ? ["Read", "Grep", "Glob", `Write(/${reports}/*.json)`, `Edit(/${reports}/*.json)`]
-        : [`Edit(/${reports}/*.json)`];
       const settings = { ...(sandboxed ? { sandbox: { enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true } } : {}),
-        permissions: { allow, deny }, ...(reviewer ? { disableAllHooks: true } : {}) };
+        permissions: { allow: [`Edit(/${reports}/*.json)`], deny }, ...(reviewer ? { disableAllHooks: true } : {}) };
       return ["--add-dir", reports, "--permission-mode", reviewer ? "dontAsk" : "auto", "--settings", JSON.stringify(settings), ...(reviewer ? ["--tools", "Read,Write,Grep,Glob"] : [])];
     },
   },
@@ -86,17 +90,19 @@ export const PROVIDERS = {
       if (r.speed === "fast" || r.speed === "ultrafast") args.push("-c", `service_tier="${r.speed}"`);
       return args;
     },
-    // Reviewers use a filesystem permission profile (read-only everywhere, write only in reports) because legacy
-    // --sandbox read-only blocks --add-dir too. Hooks stay on: turning them off restarts Codex's shared server.
+    // Reviewers use a filesystem permission profile (no home folder but their checkout, write only in reports) because
+    // legacy --sandbox read-only blocks --add-dir too. Hooks stay on: turning them off restarts Codex's shared server.
     // Codex rejects --sandbox alongside --approve-for-me (which implies workspace-write).
     runArgs({ role, home, sandboxed, config }) {
       const reports = `${home}/relevo-workflow/reports`;
       if (role === "reviewer") {
+        const entries = (paths, access) => paths.map((name) => `"${name}"="${access}"`).join(",");
+        const checkout = `{"."="read",${entries(ENV_FILES.map((name) => `**/${name}`), "deny")}}`;
         return [
           "-m", this.defaultModel(config),
           "--ask-for-approval", "never",
           "-c", 'default_permissions="relevo_reviewer"',
-          "-c", `permissions.relevo_reviewer.filesystem={"/"="read",${JSON.stringify(reports)}="write"}`,
+          "-c", `permissions.relevo_reviewer.filesystem={"/"="read","~"="deny",${entries(CODEX_INSTALLS.map((name) => `~/${name}`), "read")},":workspace_roots"=${checkout},${JSON.stringify(reports)}="write"}`,
           "--add-dir", reports,
         ];
       }
@@ -127,19 +133,20 @@ export const PROVIDERS = {
     defaultModel: () => "",
     usageDirs: (_a, home) => [`${home}/.gemini/antigravity/brain`],
     modelArgs: (r, base) => [...base, ...(r.model ? ["--model", r.model] : []), ...(r.effort ? ["--effort", r.effort] : [])],
-    // Auto mode approves edits and safe commands for writers. Reviewers run in plan mode with commands denied and only
-    // reads + the reports folder auto-allowed (agy deny overrides allow, so repo writes pause rather than auto-applying).
-    runArgs({ role, home, sandboxed }) {
+    // Auto mode approves edits and safe commands for writers. Not plan mode for reviewers: it asks before writing the
+    // report. agy reads anywhere unless denied, a deny beats any allow, and its rules take absolute paths, not ~ or **.
+    runArgs({ role, home, sandboxed, root, userHome }) {
       const reports = `${home}/relevo-workflow/reports`;
       if (role === "reviewer") {
         const settings = {
           toolPermission: "request-review",
           permissions: {
-            allow: ["read_file(*)", `write_file(${reports}/*.json)`, `edit_file(${reports}/*.json)`],
-            deny: ["command(*)"],
+            allow: [`write_file(${reports})`, `edit_file(${reports})`],
+            deny: ["command(*)", `write_file(${root})`, `edit_file(${root})`,
+              ...[...SECRETS.map((name) => `${userHome}/${name}`), `${root}/.env`, `${root}/.env.local`].map((name) => `read_file(${name})`)],
           },
         };
-        return ["--mode", "plan", "--add-dir", reports, "--settings", JSON.stringify(settings), ...(sandboxed ? ["--sandbox"] : [])];
+        return ["--add-dir", reports, "--settings", JSON.stringify(settings), ...(sandboxed ? ["--sandbox"] : [])];
       }
       return ["--mode", "auto", "--add-dir", reports, ...(sandboxed ? ["--sandbox"] : [])];
     },

@@ -106,8 +106,11 @@ export class GoalViews {
         pr: { ...pr, reasons: [pr.isDraft ? "draft" : "linked objective"], skills: [], threads: 0, hot: false } });
     }
     for (const [list, addressed] of [[v.local, false], [v.localDone ?? [], true]]) {
-      for (const item of list) sources.push({ key: sourceKey("local", item.kind === "blocked" ? `agent:${item.agent.address}` : item.top || item.agent.address), title: item.agent.tab_name || item.top || item.agent.address,
-        revision: null, blocked: item.kind === "blocked", kind: "local", item, addressed });
+      for (const item of list) {
+        const urgent = item.kind === "blocked" || item.kind === "stopped" || item.kind === "mcp";
+        sources.push({ key: sourceKey("local", urgent ? `agent:${item.agent.address}` : item.top || item.agent.address), title: item.agent.tab_name || item.top || item.agent.address,
+          revision: null, blocked: urgent, kind: "local", item, addressed });
+      }
     }
     const unique = new Map();
     for (const source of sources) if (!unique.has(source.key)) unique.set(source.key, source);
@@ -291,8 +294,8 @@ export class GoalViews {
         for (const goal of goals) {
           const tasks = (this.workflowTasks ?? []).filter((task) => task.goalId === goal.id);
           if (remove) {
-            for (const task of tasks.filter((x) => x.worktree && !x.worktree.removed && ["accepted", "cancelled"].includes(x.state))) {
-              await workflowCommand({ action: "worktree-remove", taskId: task.id }).catch(() => kept.push(task.worktree.branch));
+            for (const task of tasks.filter((x) => x.worktree && !x.worktree.removed && !x.worktree.adopted && ["accepted", "cancelled"].includes(x.state))) {
+              await workflowCommand({ action: "worktree-remove", taskId: task.id }).catch((e) => kept.push(`${task.worktree.branch} (${e.message ?? e})`));
             }
             await dropReviewTrees(tasks.filter((x) => x.pr || x.reviewSource));
           }
@@ -300,7 +303,7 @@ export class GoalViews {
         }
         await dropGoalRecords(goals.map((g) => g.id), remove ? "deleted" : "archived");
         this.confirmDelete = null;
-        if (!quiet) this.runNotice = `${remove ? "Deleted" : "Archived"} ${goals.length === 1 ? `“${goals[0].title}”` : `${goals.length} runs`}${kept.length ? `; kept ${kept.join(", ")}: it has uncommitted work` : ""}.`;
+        if (!quiet) this.runNotice = `${remove ? "Deleted" : "Archived"} ${goals.length === 1 ? `“${goals[0].title}”` : `${goals.length} runs`}${kept.length ? `; kept ${kept.join(", ")}` : ""}.`;
       } catch (e) { this.runCloseError = `Could not ${remove ? "delete" : "archive"}: ${e.message ?? e}`; }
       this.archivingRuns = false;
       this.loadGoals(cx);

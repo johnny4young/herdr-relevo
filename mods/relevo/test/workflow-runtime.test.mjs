@@ -7,9 +7,10 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { attemptDue, changeOf, checkoutBusy, createRuntime, slotWait } from "../runtime/coordinator.mjs";
-import { creditSleep } from "../runtime/cli.mjs";
+import { EventEmitter } from "node:events";
+import { creditSleep, serve } from "../runtime/cli.mjs";
 import { linkedDecision } from "../lib/goal-workflow.js";
-import { transaction } from "../runtime/store.mjs";
+import { acquireOwned, transaction } from "../runtime/store.mjs";
 import { runChecks } from "../runtime/evidence.mjs";
 
 async function fixture({ sendCode = 0, checkCode = 0, maxRounds = 3, checksImpl: injectedChecks, fingerprintImpl: injectedFingerprint, onSend, wake } = {}) {
@@ -314,7 +315,7 @@ for (const action of ['pause', 'stop']) test(`${action} during dispatch preparat
   assert.equal(f.runtime.read().tasks[0].round, 1);
 });
 
-test('stopping required checks preserves the report and resumes validation without another implementation round', async (t) => {
+test('stopping required checks preserves the report and resumes validation without another implementation round', { timeout: 20_000 }, async (t) => {
   let started, runs = 0;
   const checking = new Promise((resolve) => { started = resolve; });
   const f = await fixture({ maxRounds: 1, checksImpl: async (_root, _checks, { signal }) => {
@@ -323,7 +324,8 @@ test('stopping required checks preserves the report and resumes validation witho
     started();
     return await new Promise((resolve) => signal.addEventListener('abort', () => resolve([{ code: 'cancelled' }]), { once: true }));
   } });
-  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  // A failed assertion must not leave a file watcher keeping this process alive.
+  t.after(() => { f.runtime.stopChecks(); fs.rmSync(f.base, { recursive: true, force: true }); });
   await f.runtime.command({ action: 'start', taskId: f.taskId }); await f.runtime.tick();
   const attempt = f.report('executor', 'completed', 'Implementation complete');
   const collecting = f.runtime.tick(); await checking;
@@ -347,7 +349,388 @@ test('stopping required checks preserves the report and resumes validation witho
   assert.equal(f.sends.length, 2, 'one executor and one reviewer, with no implementation retry');
 });
 
-test("cancelling while required checks run aborts the in-flight check work", async (t) => {
+// Holds back the state folder's file events; the returned function delivers them, and an uncalled one loses them.
+function holdStateEvents(t) {
+  const originalWatch = fs.watch, held = [];
+  fs.watch = (directory, ...rest) => {
+    if (path.basename(String(directory)) !== "relevo-workflow") return originalWatch(directory, ...rest);
+    const watcher = originalWatch(directory, (...event) => { held.push(() => rest.at(-1)(...event)); });
+    watcher.unref();
+    return watcher;
+  };
+  t.after(() => { fs.watch = originalWatch; });
+  return () => { for (const deliver of held.splice(0)) deliver(); };
+}
+const gone = (pid) => { try { process.kill(pid, 0); return false; } catch { return true; } };
+const until = async (done, ms) => {
+  for (const end = Date.now() + ms; Date.now() < end;) { if (done()) return true; await new Promise((resolve) => setTimeout(resolve, 25)); }
+  return done();
+};
+
+for (const action of ["cancel", "stop"]) test(`a ${action} whose file event is lost still stops the processes of the checks`, { timeout: 30_000 }, async (t) => {
+  holdStateEvents(t);
+  let pids = [], settled = false;
+  const checksImpl = (root, checks, options) => runChecks(root, checks, { ...options, env: process.env }).finally(() => { settled = true; });
+  const f = await fixture({ checksImpl });
+  t.after(() => { f.runtime.stopChecks(); for (const pid of pids) if (!gone(pid)) process.kill(pid, "SIGKILL"); fs.rmSync(f.base, { recursive: true, force: true }); });
+  const pidFile = path.join(f.base, "pids");
+  // Both ignore SIGTERM, so only the group's SIGKILL ends them.
+  transaction(f.home, (doc) => { doc.tasks[0].checks = [["sh", "-c", `trap '' TERM; sleep 60 & echo $$ $! > "${pidFile}"; wait`]]; });
+  const other = createRuntime({ home: f.home, runCommand: async () => ({ code: 0, stdout: "" }), fingerprintImpl: async () => "checkout-r1" });
+  await f.runtime.command({ action: "start", taskId: f.taskId }); await f.runtime.tick();
+  f.report("executor", "completed", "Implementation complete");
+  const collecting = f.runtime.tick();
+  assert.ok(await until(() => fs.existsSync(pidFile) && fs.readFileSync(pidFile, "utf8").endsWith("\n"), 10_000), "the check must start");
+  pids = fs.readFileSync(pidFile, "utf8").trim().split(" ").map(Number);
+  assert.equal(pids.length, 2); await collecting;
+
+  await other.command({ action, taskId: f.taskId });
+  assert.ok(await until(() => settled && pids.every(gone), 6000), "the check's whole process group must end");
+});
+
+test("a stop whose file event comes after the resume still ends the old checks before new ones start", { timeout: 20_000 }, async (t) => {
+  const deliver = holdStateEvents(t), order = [];
+  let started;
+  const checking = new Promise((resolve) => { started = resolve; });
+  const f = await fixture({ maxRounds: 1, checksImpl: async (_root, _checks, { signal }) => {
+    order.push("start");
+    if (order.length > 1) return [{ code: 0, stdout: "", stderr: "" }];
+    started();
+    await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    order.push("end");
+    return [{ code: "cancelled" }];
+  } });
+  t.after(() => { f.runtime.stopChecks(); fs.rmSync(f.base, { recursive: true, force: true }); });
+  await f.runtime.command({ action: "start", taskId: f.taskId }); await f.runtime.tick();
+  f.report("executor", "completed", "Implementation complete");
+  const collecting = f.runtime.tick(); await checking;
+  // With no event yet, only this timer keeps the process alive until the tick answers.
+  const alive = setTimeout(() => {}, 15_000); t.after(() => clearTimeout(alive));
+  await f.runtime.command({ action: "stop" });
+  await f.runtime.command({ action: "resume", taskId: f.taskId });
+  await collecting; await f.runtime.tick(); deliver();
+
+  assert.deepEqual(order, ["start", "end", "start"]);
+  const task = f.runtime.read().tasks[0];
+  assert.equal(task.attempts[0].state, "reported");
+  assert.equal(task.error, null);
+});
+
+// The coordinator's loop around a fixture's state, with no timer of its own to notice what a lost event hides.
+function serveFixture(t, f, checksImpl, options = {}) {
+  const processRef = new EventEmitter();
+  const serving = serve(f.home, { processRef, eventWatch: () => ({ close() {} }), intervalMs: 60_000, ...options,
+    runtimeFactory: ({ home, wake }) => createRuntime({ home, wake, checksImpl, fingerprintImpl: async () => "checkout-r1",
+      runCommand: async () => ({ code: 0, stdout: JSON.stringify({ state: "live", status: { app: "codex", state: "idle" }, cwd: f.root, turn: 1 }) }) }) });
+  t.after(async () => { processRef.emit("SIGTERM"); await serving; fs.rmSync(f.base, { recursive: true, force: true }); });
+  return { processRef, serving, lock: path.join(f.home, "relevo-workflow", "engine.lock") };
+}
+const opinion = async (f) => (await f.runtime.command({ action: "create", start: true, task: { goalId: "g1", title: "Second opinion", criteria: "Is it right?", root: f.root,
+  executor: { address: "exec-agent" }, reviewer: { address: "review-agent" }, checks: [["npm", "test"]], reviewOnly: true } })).result.taskId;
+
+test("with every file event lost, a second opinion's checks run again after a stop and a resume", { timeout: 20_000 }, async (t) => {
+  const originalWatch = fs.watch;
+  fs.watch = () => ({ close() {}, on() {} }); t.after(() => { fs.watch = originalWatch; });
+  const f = await fixture(); let runs = 0;
+  const id = await opinion(f), task = () => f.runtime.read().tasks.find((x) => x.id === id);
+  serveFixture(t, f, async (_root, _checks, { signal }) => {
+    if (++runs > 1) return [{ argv: ["npm", "test"], code: 0, stdout: "", stderr: "" }];
+    await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    return [{ code: "cancelled" }];
+  });
+  assert.ok(await until(() => runs === 1, 5000), "the checks must start");
+  await f.runtime.command({ action: "stop" });
+  await f.runtime.command({ action: "resume", taskId: id });
+  assert.ok(await until(() => task().state !== "ready", 5000), `still ${task().state}/${task().nextRole} after ${runs} run(s)`);
+  assert.equal(runs, 2); assert.equal(task().checksResult[0].code, 0);
+  assert.ok(f.runtime.read().events.some((event) => event.taskId === id && event.type === "Checks observed"));
+});
+
+test("one failed read of the state doesn't stop healthy checks", { timeout: 20_000 }, async (t) => {
+  holdStateEvents(t);
+  let signal, finish;
+  const f = await fixture({ checksImpl: (_root, _checks, options) => new Promise((resolve) => {
+    signal = options.signal; finish = () => resolve([{ argv: ["npm", "test"], code: 0, stdout: "", stderr: "" }]);
+    signal.addEventListener("abort", () => resolve([{ code: "cancelled" }]), { once: true });
+  }) });
+  const originalRead = fs.readFileSync;
+  t.after(() => { fs.readFileSync = originalRead; f.runtime.stopChecks(); fs.rmSync(f.base, { recursive: true, force: true }); });
+  await f.runtime.command({ action: "start", taskId: f.taskId }); await f.runtime.tick();
+  f.report("executor", "completed", "Implementation complete"); await f.runtime.tick();
+  let failures = 0, later = 0;
+  fs.readFileSync = (file, ...rest) => {
+    if (path.basename(String(file)) === "state.json" && failures++ === 0) throw Object.assign(Error("too many open files"), { code: "EMFILE" });
+    if (path.basename(String(file)) === "state.json") later++;
+    return originalRead(file, ...rest);
+  };
+  assert.ok(await until(() => signal.aborted || later > 0, 6000), "the state must be read again");
+  fs.readFileSync = originalRead;
+  assert.equal(signal.aborted, false);
+  finish(); await f.runtime.tick();
+  assert.equal(f.runtime.read().tasks[0].attempts[0].state, "reported");
+});
+
+test("starting another task doesn't restart the checks of a stopped one", { timeout: 20_000 }, async (t) => {
+  let runs = 0;
+  const f = await fixture({ checksImpl: async (_root, _checks, { signal }) => {
+    if (++runs > 1) return [{ argv: ["npm", "test"], code: 0, stdout: "", stderr: "" }];
+    await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    return [{ code: "cancelled" }];
+  } });
+  t.after(() => { f.runtime.stopChecks(); fs.rmSync(f.base, { recursive: true, force: true }); });
+  await f.runtime.command({ action: "start", taskId: f.taskId }); await f.runtime.tick();
+  f.report("executor", "completed", "Implementation complete"); await f.runtime.tick();
+  const other = (await f.runtime.command({ action: "create", task: { goalId: "g1", title: "Other", criteria: "x", root: f.root,
+    executor: { address: "exec-agent" }, reviewer: { address: "review-agent" }, dependsOn: [f.taskId] } })).result.taskId;
+  await f.runtime.command({ action: "stop" });
+  await f.runtime.command({ action: "start", taskId: other });
+  await f.runtime.tick(); await f.runtime.tick();
+  assert.equal(runs, 1); assert.equal(f.runtime.read().tasks[0].paused, true);
+  await f.runtime.command({ action: "resume", taskId: f.taskId }); await f.runtime.tick();
+  assert.equal(runs, 2); assert.equal(f.runtime.read().tasks[0].attempts[0].state, "reported");
+});
+
+// Runs in checkouts of their own, each with its two agents: `exec-<name>` and `review-<name>`.
+async function crew(t, checksImpl, names = ["a", "b", "c"]) {
+  const f = await fixture(), ids = {}, roots = {}, sends = [], interrupts = [], closed = new Set(), working = new Set(), answers = new Map();
+  for (const name of names) {
+    roots[name] = path.join(f.base, `repo-${name}`);
+    execFileSync("git", ["clone", "-q", f.root, roots[name]]);
+  }
+  const runCommand = async ([, ...args]) => {
+    if (args[0] === "send") { sends.push(args); return { code: 0, stdout: "" }; }
+    if (args[0] === "interrupt") { interrupts.push(args[1]); return { code: 0, stdout: "" }; }
+    if (answers.has(args[2])) return answers.get(args[2]);
+    if (closed.has(args[2])) return { code: 3, stdout: JSON.stringify({ error: { kind: "not_found" } }) };
+    return { code: 0, stdout: JSON.stringify({ state: "live", status: { app: "codex", state: working.has(args[2]) ? "working" : "idle" }, cwd: roots[args[2].split("-")[1]], turn: 1 }) };
+  };
+  const runtime = createRuntime({ home: f.home, runCommand, checksImpl, fingerprintImpl: async () => "checkout-r1" });
+  const task = (name) => runtime.read().tasks.find((x) => x.id === ids[name]);
+  const add = async (name, agents = name) => {
+    ids[name] = (await runtime.command({ action: "create", start: true, task: { goalId: "g1", title: `Run ${name}`, criteria: "x", root: roots[agents],
+      executor: { address: `exec-${agents}` }, reviewer: { address: `review-${agents}` }, checks: [["npm", "test"]], maxMinutes: 10 } })).result.taskId;
+  };
+  const report = (name) => {
+    const { id } = task(name).attempts.at(-1), token = sends.map((args) => args.at(-1)).find((text) => text.includes(id)).match(/"token":"([^"]+)"/)[1];
+    const reports = path.join(f.home, "relevo-workflow", "reports"); fs.mkdirSync(reports, { recursive: true });
+    fs.writeFileSync(path.join(reports, `${id}.json`), JSON.stringify({ attemptId: id, token, status: "completed", summary: "Done" }));
+  };
+  t.after(() => { runtime.stopChecks(); fs.rmSync(f.base, { recursive: true, force: true }); });
+  return { f, runtime, runCommand, task, add, report, interrupts, closed, working, answers, command: (action, name) => runtime.command({ action, ...(name ? { taskId: ids[name] } : {}) }) };
+}
+const passing = [{ argv: ["npm", "test"], code: 0, stdout: "", stderr: "" }];
+// Checks of each checkout hang until aborted the first time, and pass after that.
+const hangOnce = (runs = {}) => ({ runs, checksImpl: async (root, _checks, { signal }) => {
+  const name = path.basename(root).split("-")[1];
+  runs[name] = (runs[name] ?? 0) + 1;
+  if (runs[name] > 1) return passing;
+  await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+  return [{ code: "cancelled" }];
+} });
+
+test("paused runs whose agents finish still run their checks and free their slots", { timeout: 20_000 }, async (t) => {
+  const c = await crew(t, async () => passing);
+  await c.add("a"); await c.add("b"); await c.runtime.tick(); await c.add("c"); await c.runtime.tick();
+  assert.match(c.task("c").waitsFor, /free slot/);
+  await c.command("pause", "a"); await c.command("pause", "b"); c.report("a"); c.report("b");
+  await c.runtime.tick(); await c.runtime.tick();
+  assert.deepEqual(["a", "b", "c"].map((name) => c.task(name).state), ["needs_review", "needs_review", "running"]);
+  c.closed.add("exec-a"); await c.runtime.tick();
+  assert.equal(c.task("a").error, null);
+  await c.command("resume", "a"); assert.equal(c.task("a").paused, false);
+});
+
+test("runs whose checks a stop ended free their slots, survive a closed terminal and check again on resume", { timeout: 20_000 }, async (t) => {
+  const { runs, checksImpl } = hangOnce(), c = await crew(t, checksImpl);
+  await c.add("a"); await c.add("b"); await c.runtime.tick(); c.report("a"); c.report("b"); await c.runtime.tick();
+  assert.deepEqual(runs, { a: 1, b: 1 });
+  await c.command("stop"); await c.add("c"); await c.runtime.tick();
+  assert.equal(c.task("c").state, "running", c.task("c").waitsFor);
+  c.closed.add("exec-a"); await c.runtime.tick();
+  assert.equal(c.task("a").error, null); assert.deepEqual(runs, { a: 1, b: 1 });
+  await c.command("resume", "a"); await c.runtime.tick();
+  assert.equal(runs.a, 2); assert.equal(c.task("a").attempts[0].state, "reported"); assert.equal(c.task("a").attempts.length, 2);
+  assert.equal(c.task("b").paused, true); assert.equal(runs.b, 1);
+});
+
+test("a stopped run keeps its checkout until it is resumed, so another run's work never joins its review", { timeout: 20_000 }, async (t) => {
+  const { runs, checksImpl } = hangOnce(), c = await crew(t, checksImpl, ["a"]);
+  await c.add("a"); await c.runtime.tick(); c.report("a"); await c.runtime.tick();
+  // Started at once: its checks may still be ending.
+  await c.command("stop"); await c.add("next", "a"); await c.runtime.tick();
+  assert.equal(c.task("next").attempts.length, 0);
+  assert.match(c.task("next").waitsFor, /^Waits for “Run a”, whose checks were stopped.*Resume or cancel/);
+  await c.command("resume", "a"); await c.runtime.tick();
+  assert.equal(runs.a, 2); assert.equal(c.task("a").attempts[0].state, "reported");
+});
+
+test("cancelling a stopped run frees its checkout once its checks have ended, with no interrupt", { timeout: 20_000 }, async (t) => {
+  let end;
+  const c = await crew(t, async () => { await new Promise((resolve) => { end = resolve; }); return passing; }, ["a"]);
+  await c.add("a"); await c.runtime.tick(); c.report("a"); await c.runtime.tick();
+  await c.command("stop"); await c.command("cancel", "a"); await c.add("next", "a"); await c.runtime.tick();
+  assert.deepEqual([c.task("a").state, c.task("a").error, c.interrupts.length], ["cancelled", null, 0]);
+  assert.equal(c.task("next").attempts.length, 0); assert.match(c.task("next").waitsFor, /^Waits for the checks of “Run a” to end/);
+  end(); await new Promise((resolve) => setTimeout(resolve, 20)); await c.runtime.tick();
+  assert.equal(c.task("next").state, "running", c.task("next").waitsFor);
+});
+
+test("a resumed run waits while its agent does more work for it, but not for another run", { timeout: 20_000 }, async (t) => {
+  const { runs, checksImpl } = hangOnce(), c = await crew(t, checksImpl, ["a"]);
+  await c.add("a"); await c.runtime.tick(); c.report("a"); await c.runtime.tick(); await c.command("stop");
+  transaction(c.f.home, (doc) => { doc.tasks.find((x) => x.id === c.task("a").id).attempts[0].at = "2020-01-01T00:00:00.000Z"; });
+  c.working.add("exec-a"); await c.command("resume", "a"); await c.runtime.tick();
+  assert.equal(runs.a, 1, "its agent is writing the checkout");
+  assert.deepEqual([c.task("a").error, c.interrupts.length], [null, 0], "more work is not the old attempt running late");
+  await c.command("cancel", "a");
+  assert.equal(c.task("a").attempts[0].delivery, "uncertain", "a working agent is not proof it stopped");
+  await c.add("next", "a"); await c.runtime.tick();
+  assert.match(c.task("next").waitsFor, /^Waits for “Run a”, cancelled.*Reconcile/);
+
+  const d = hangOnce(), other = await crew(t, d.checksImpl, ["a"]);
+  await other.add("a"); await other.runtime.tick(); other.report("a"); await other.runtime.tick(); await other.command("stop");
+  transaction(other.f.home, (doc) => { doc.tasks.push({ ...doc.tasks.find((x) => x.id === other.task("a").id), id: "elsewhere", root: other.f.root, paused: false,
+    attempts: [{ ...other.task("a").attempts[0], id: "its-attempt", checksRun: undefined }] }); });
+  other.working.add("exec-a"); await other.command("resume", "a"); await other.runtime.tick();
+  assert.equal(d.runs.a, 2);
+});
+
+for (const action of ["pause", "stop"]) test(`a run past its limit after a ${action} doesn't keep the coordinator ticking`, { timeout: 20_000 }, async (t) => {
+  const { checksImpl } = hangOnce(), c = await crew(t, action === "stop" ? checksImpl : async () => passing);
+  await c.add("a"); await c.runtime.tick();
+  if (action === "pause") await c.command("pause", "a");
+  c.report("a"); if (action === "stop") { await c.runtime.tick(); await c.command("stop"); }
+  transaction(c.f.home, (doc) => { doc.engine.enabled = true; doc.tasks.find((x) => x.id === c.task("a").id).attempts[0].at = new Date(Date.now() - 3600_000).toISOString(); });
+  let ticks = 0;
+  const processRef = new EventEmitter();
+  const serving = serve(c.f.home, { processRef, eventWatch: () => ({ close() {} }), intervalMs: 20, runtimeFactory: ({ home, wake }) => {
+    const runtime = createRuntime({ home, wake, checksImpl: async () => passing, fingerprintImpl: async () => "checkout-r1", runCommand: c.runCommand });
+    return { ...runtime, tick: () => { ticks++; return runtime.tick(); } };
+  } });
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  processRef.emit("SIGTERM"); await serving;
+  assert.ok(ticks <= 5, `${ticks} ticks in 1.5 s`);
+  assert.equal(c.task("a").error, null);
+});
+
+test("a resume that comes while the coordinator ends its checks starts the work again", { timeout: 20_000 }, async (t) => {
+  const f = await fixture(); let runs = 0, aborted = false;
+  const id = await opinion(f), task = () => f.runtime.read().tasks.find((x) => x.id === id);
+  const { serving, lock } = serveFixture(t, f, async (_root, _checks, { signal }) => {
+    if (++runs > 1) return passing;
+    await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    aborted = true; await new Promise((resolve) => setTimeout(resolve, 600));
+    return [{ code: "cancelled" }];
+  }, { intervalMs: 50 });
+  let over = false; void serving.then(() => { over = true; });
+  assert.ok(await until(() => runs === 1, 5000), "the checks must start");
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  await f.runtime.command({ action: "stop" });
+  assert.ok(await until(() => aborted, 5000)); await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(fs.existsSync(lock), true);
+  await f.runtime.command({ action: "resume", taskId: id });
+  assert.ok(await until(() => task().state !== "ready", 5000), `still ${task().state} after ${runs} run(s)`);
+  assert.deepEqual([runs, over, fs.existsSync(lock)], [2, false, true]);
+});
+
+test("a coordinator that would start again leaves the work to one that already took the lock", { timeout: 20_000 }, async (t) => {
+  const f = await fixture(); t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  const id = await opinion(f), dir = path.join(f.home, "relevo-workflow"), lock = path.join(dir, "engine.lock");
+  fs.mkdirSync(path.join(dir, "reports"), { recursive: true });
+  let coordinators = 0, taken = null;
+  const work = { engine: { enabled: true }, tasks: [{ id, state: "ready", attempts: [] }] };
+  const errors = { guard: "guard", unsafe: "unsafe", incomplete: "incomplete", held: "held" };
+  await serve(f.home, { processRef: new EventEmitter(), eventWatch: () => ({ close() {} }), check: () => true, runtimeFactory: () => {
+    coordinators++;
+    return { recover() {}, tick: async () => {}, read: () => {
+      if (fs.existsSync(lock) && !taken) return { engine: { enabled: false }, tasks: [] };
+      // The old one has just released it, and the command that resumed the run starts another first.
+      taken ??= acquireOwned(dir, "engine", { errors });
+      return work;
+    } };
+  } });
+  assert.ok(taken, "the state must be read again after the release");
+  assert.equal(coordinators, 1);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(lock, "owner.json"), "utf8")).token, taken.token);
+});
+
+test("a resumed run checks its work when its agent's terminal has finished", { timeout: 20_000 }, async (t) => {
+  const { runs, checksImpl } = hangOnce(), c = await crew(t, checksImpl, ["a"]);
+  await c.add("a"); await c.runtime.tick(); c.report("a"); await c.runtime.tick(); await c.command("stop");
+  c.answers.set("exec-a", { code: 0, stdout: JSON.stringify({ state: "finished", exit: 0 }) });
+  await c.command("resume", "a"); await c.runtime.tick();
+  assert.equal(runs.a, 2); assert.equal(c.task("a").attempts[0].state, "reported");
+});
+
+const live = (status) => ({ code: 0, stdout: JSON.stringify({ state: "live", status: { app: "codex", state: status } }) });
+for (const [name, answer, reason] of [
+  ["waits for a permission answer", live("blocked"), "Waits for exec-a, which needs a permission answer."],
+  ["got more work", live("working"), "Waits for exec-a to finish more work."],
+  ["shows another state", live("starting"), "Waits for exec-a, which is starting."],
+  ["can't be read", { code: 1, stdout: "", stderr: "timed out" }, "Waits for exec-a: its terminal could not be read."],
+]) test(`a resumed run says why it waits when its agent ${name}, then goes on`, { timeout: 20_000 }, async (t) => {
+  const { runs, checksImpl } = hangOnce(), c = await crew(t, checksImpl, ["a"]);
+  await c.add("a"); await c.runtime.tick(); c.report("a"); await c.runtime.tick(); await c.command("stop");
+  c.answers.set("exec-a", answer);
+  await c.command("resume", "a"); await c.runtime.tick();
+  assert.equal(runs.a, 1); assert.equal(c.task("a").state, "running"); assert.equal(c.task("a").waitsFor, reason);
+  c.answers.clear(); await c.runtime.tick();
+  assert.equal(runs.a, 2); assert.equal(c.task("a").attempts[0].state, "reported"); assert.notEqual(c.task("a").waitsFor, reason);
+});
+
+test("the coordinator's timer picks up a resume whose wake was lost, and then rests", { timeout: 20_000 }, async (t) => {
+  const f = await fixture(); let checks = 0, ticks = 0;
+  const id = await opinion(f), processRef = new EventEmitter(), originalWatch = fs.watch;
+  await f.runtime.command({ action: "pause", taskId: id });
+  fs.watch = () => ({ close() {}, on() {} });
+  const serving = serve(f.home, { processRef, eventWatch: () => ({ close() {} }), intervalMs: 30, runtimeFactory: ({ home, wake }) => {
+    const runtime = createRuntime({ home, wake, checksImpl: async () => { checks++; return passing; }, fingerprintImpl: async () => "checkout-r1",
+      runCommand: async () => ({ code: 0, stdout: JSON.stringify({ state: "live", status: "working", cwd: f.root, turn: 1 }) }) });
+    return { ...runtime, tick: () => { ticks++; return runtime.tick(); } };
+  } });
+  t.after(async () => { fs.watch = originalWatch; processRef.emit("SIGTERM"); await serving; fs.rmSync(f.base, { recursive: true, force: true }); });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  await f.runtime.command({ action: "resume", taskId: id });
+  assert.ok(await until(() => checks === 1, 3000), "the checks must start");
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  const before = ticks; await new Promise((resolve) => setTimeout(resolve, 600));
+  assert.equal(ticks, before, "a wait that changes nothing causes no ticks");
+});
+
+for (const borrowed of [false, true]) test(`a second opinion goes to its reviewer once its ${borrowed ? "borrowed results are read" : "one-second checks end"}`, { timeout: 20_000 }, async (t) => {
+  const f = await fixture(), id = await opinion(f), task = () => f.runtime.read().tasks.find((x) => x.id === id);
+  if (borrowed) transaction(f.home, (doc) => {
+    const other = doc.tasks.find((x) => x.id === f.taskId); other.state = "needs_you"; other.checksResult = passing;
+    doc.tasks.find((x) => x.id === id).checksFrom = f.taskId;
+  });
+  serveFixture(t, f, async () => { await new Promise((resolve) => setTimeout(resolve, 1000)); return passing; });
+  assert.ok(await until(() => task().attempts.length === 1, 5000), `still ${task().state} with no reviewer`);
+  assert.equal(task().attempts[0].role, "reviewer"); assert.equal(task().checksResult.length, 1);
+});
+
+for (const [name, stuck] of [["until its stopped checks have ended", false], ["no longer than its limit when they never end", true]])
+  test(`a stopping coordinator holds its lock ${name}`, { timeout: 20_000 }, async (t) => {
+    const f = await fixture(); let ended = false, started = false;
+    await opinion(f);
+    const { processRef, serving, lock } = serveFixture(t, f, async (_root, _checks, { signal }) => {
+      started = true;
+      await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+      await new Promise((resolve) => stuck || setTimeout(resolve, 400));
+      ended = true;
+      return [{ code: "cancelled" }];
+    }, { checksEndMs: stuck ? 600 : 10_000 });
+    assert.ok(await until(() => started, 5000), "the checks must start");
+    // Past the tick that started them, so only the checks can hold the lock.
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const at = Date.now(); processRef.emit("SIGTERM");
+    assert.equal(fs.existsSync(lock), true, "the checkout is still in use");
+    await serving;
+    assert.equal(ended, !stuck); assert.equal(fs.existsSync(lock), false);
+    assert.ok(Date.now() - at < 3000);
+  });
+
+test("cancelling while required checks run aborts the in-flight check work", { timeout: 20_000 }, async (t) => {
   let started;
   const hasStarted = new Promise((resolve) => { started = resolve; });
   let releaseChecks, observedSignal;
@@ -357,7 +740,7 @@ test("cancelling while required checks run aborts the in-flight check work", asy
     await new Promise((resolve) => { releaseChecks = resolve; });
     return [{ code: 0, stdout: "", stderr: "" }];
   };
-  const f = await fixture({ checksImpl }); t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  const f = await fixture({ checksImpl }); t.after(() => { releaseChecks?.(); fs.rmSync(f.base, { recursive: true, force: true }); });
   await f.runtime.command({ action: "start", taskId: f.taskId }); await f.runtime.tick();
   f.report("executor", "completed", "Implementation complete");
   const collecting = f.runtime.tick(); await hasStarted;
@@ -532,8 +915,8 @@ test("accepting a worktree run commits exactly the reviewed tree to its branch",
     executor: { address: "exec-4" }, reviewer: { address: "review-4" }, worktree: { branch: "run/notes-1", base: f.root } } });
   const id = created.result.taskId, current = () => f.runtime.read().tasks.find((item) => item.id === id);
   await f.runtime.tick();
-  f.report("executor", "completed", "Done", current().attempts.at(-1)); await f.runtime.tick(); await f.runtime.tick();
   fs.writeFileSync(path.join(f.root, "NOTES.md"), "notes\n");
+  f.report("executor", "completed", "Done", current().attempts.at(-1)); await f.runtime.tick(); await f.runtime.tick();
   f.report("reviewer", "completed", "Fine", current().attempts.at(-1)); await f.runtime.tick();
   assert.equal(current().state, "needs_you");
   assert.equal(current().worktree.reviewedRevision, current().revision, "the tree is stored with the revision it was read for");
@@ -725,7 +1108,8 @@ test("in a batch, one run whose commit fails does not lose the other run's commi
       // A reviewed tree stored for another revision must refuse to commit.
       if (name === "bad") Object.assign(task.worktree, { reviewedTree: "0".repeat(40), reviewedRevision: "other" }); });
   }
-  await f.runtime.command({ action: "batch", ids, outcome: "accept", preview: false, revisions: Object.fromEntries(ids.map((id) => [id, "checkout-r1"])) });
+  const { result } = await f.runtime.command({ action: "batch", ids, outcome: "accept", preview: false, revisions: Object.fromEntries(ids.map((id) => [id, "checkout-r1"])) });
+  assert.deepEqual(result?.commits?.map((item) => [item.title, /not the accepted revision/.test(item.commitError)]), [["Add bad", true]]);
   const [good, bad] = ids.map((id) => f.runtime.read().tasks.find((task) => task.id === id));
   assert.match(good.worktree.commit, /^[0-9a-f]{40}$/);
   assert.equal(bad.state, "accepted"); assert.equal(bad.worktree.commit, undefined);
@@ -908,6 +1292,10 @@ test("a task that can't start says what it waits for", () => {
   const doc = { engine: { maxConcurrent: 2 }, tasks: [holder("a", "Fix search", "/r1", "e1")] };
   assert.equal(slotWait(doc, { id: "c", root: "/r1" }, { address: "e3" }), "Waits for “Fix search”, which works in the same checkout.");
   assert.equal(slotWait(doc, { id: "c", root: "/r3" }, { address: "e1", label: "Luna" }), "Waits for Luna, which works on “Fix search”.");
+  const held = (fields, attempt) => ({ ...doc, tasks: [{ ...doc.tasks[0], ...fields, attempts: [{ state: "running", ...attempt }] }] });
+  assert.equal(slotWait(held({ state: "cancelled" }), { id: "c", root: "/r1" }, { address: "e3" }), "Waits for “Fix search”, cancelled in the same checkout. Reconcile its attempt to free it.");
+  assert.equal(slotWait(held({ paused: true }, { checksRun: "stopped" }), { id: "c", root: "/r1" }, { address: "e3" }), "Waits for “Fix search”, whose checks were stopped in the same checkout. Resume or cancel it.");
+  assert.equal(slotWait(held({ paused: true }, { checksRun: "stopped" }), { id: "c", root: "/r3" }, { address: "e1" }), null);
   assert.equal(slotWait(doc, { id: "c", root: "/r3" }, { address: "e3" }), null);
   // A second opinion's writer changes its own checkout, not the snapshot its reviewer reads.
   const opinion = { id: "c", root: "/snap", reviewSource: "/r1", executor: { address: "e3" }, reviewer: { address: "e4" } };

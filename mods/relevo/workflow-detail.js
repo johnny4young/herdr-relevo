@@ -73,6 +73,7 @@ export class WorkflowDetail extends WorkflowRuns {
 
   // A follow-up starts from the repository, not the run's worktree, and a fix of a pull request still pushes to it.
   followUpFrom(task) {
+    this.adoptedTarget = null;
     const wt = task.worktree;
     this.form.root.set_value(wt?.base ?? task.reviewSource ?? task.root ?? "");
     this.prTarget = wt?.prHead ? { root: wt.base, headRef: wt.prHead, url: wt.prUrl ?? null, number: Number(/\/pull\/(\d+)/.exec(wt.prUrl ?? "")?.[1]) || null } : null;
@@ -199,7 +200,7 @@ export class WorkflowDetail extends WorkflowRuns {
     if (task.state === "ready" && this.engine?.enabled) return task.waitsFor ?? "Queued. Starts when its agent is free.";
     if (task.state === "planned" || task.state === "ready") return "Choose Start to assign this task.";
     if (task.state === "needs_review") return task.waitsFor ?? "Review in progress.";
-    return "In progress. Tests and review follow.";
+    return task.waitsFor ?? "In progress. Tests and review follow.";
   }
 
   statusChips(t, task, review) {

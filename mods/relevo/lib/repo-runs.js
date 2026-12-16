@@ -5,31 +5,52 @@ export const DEFAULT_BRANCH_PATTERN = "run/{slug}";
 export const SAFE_RUN_BRANCH = /^[a-z0-9][a-z0-9._-]{0,30}\/[a-z0-9][a-z0-9._/-]{0,80}$/;
 const RESERVED = new Set(["main", "master", "develop", "dev", "head", "refs", "heads", "tags", "remotes", "origin"]);
 
-function validBranch(name) {
-  if (typeof name !== "string" || !SAFE_RUN_BRANCH.test(name)) return false;
-  if (name.includes("..") || name.includes("//") || name.includes("@{") || name.endsWith("/") || name.endsWith(".")) return false;
-  const parts = name.split("/");
-  if (RESERVED.has(parts[0].toLowerCase())) return false;
-  return parts.every((seg) => seg && !seg.startsWith(".") && !seg.endsWith(".lock"));
+function wellFormed(name) {
+  if (name.includes("..") || name.includes("@{") || name.endsWith(".")) return false;
+  return name.split("/").every((seg) => seg && !seg.startsWith(".") && !seg.endsWith(".lock"));
 }
 
-// Resolves user config.REPO_RUNS for a repository root (exact path > owner/repo slug > repo folder name > "*").
-export function repoRunConfig(repoRoot, repoRuns = null, { slug = null } = {}) {
-  if (!repoRuns || typeof repoRuns !== "object" || Array.isArray(repoRuns)) return {};
+function validBranch(name) {
+  return typeof name === "string" && SAFE_RUN_BRANCH.test(name) && wellFormed(name) && !RESERVED.has(name.split("/")[0].toLowerCase());
+}
+
+// Commands run outside the sandbox, so only a key naming one repository (absolute path or owner/repo) may set them.
+const SLUG_KEY = /^[\w.-]+\/[\w.-]+$/;
+const isScopedKey = (k) => typeof k === "string" && (k.startsWith("/") || SLUG_KEY.test(k));
+const isEntry = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v));
+const filled = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
+const COMMANDS = ["setupCommand", "acceptCommand"];
+
+export const ignoredCommandNote = (field, key) => `${field} under ${JSON.stringify(key)} skipped: REPO_RUNS commands need an "owner/repo" or path key`;
+
+// Resolves user config.REPO_RUNS for a repository root (exact path > owner/repo slug > repo folder name > "*");
+// setupCommand and acceptCommand come only from the path and slug keys, and `ignored` names the key that lost each one.
+// Slugs match case-insensitively; `realpath` resolves path keys so a symlinked folder and its git toplevel agree.
+export function repoRunConfig(repoRoot, repoRuns = null, { slug = null, realpath = (p) => p } = {}) {
+  if (!isEntry(repoRuns)) return {};
   const cleanRoot = String(repoRoot ?? "").replace(/\/+$/, "");
   const name = cleanRoot.split("/").pop() || "";
-  const pick = (k) => (k && repoRuns[k] && typeof repoRuns[k] === "object" && !Array.isArray(repoRuns[k]) ? repoRuns[k] : null);
-  const merged = {
-    ...(pick("*") ?? {}),
-    ...(pick(name) ?? {}),
-    ...(pick(slug) ?? {}),
-    ...(pick(cleanRoot) ?? {}),
-  };
+  const pick = (k) => (k && isEntry(repoRuns[k]) ? repoRuns[k] : null);
+  const find = (match) => Object.entries(repoRuns).find(([k, v]) => isEntry(v) && match(k))?.[1] ?? null;
+  const wantSlug = typeof slug === "string" && SLUG_KEY.test(slug) ? slug.toLowerCase() : null;
+  const root = cleanRoot.startsWith("/") ? realpath(cleanRoot) : null;
+  const slugEntry = wantSlug && find((k) => SLUG_KEY.test(k) && k.toLowerCase() === wantSlug);
+  const pathEntry = root && find((k) => k.startsWith("/") && realpath(k.replace(/\/+$/, "") || "/") === root);
+  const loose = (field) => (filled(pick(name)?.[field]) ? name : filled(pick("*")?.[field]) ? "*" : null);
+  const merged = { ...pick("*"), ...pick(name), ...slugEntry, ...pathEntry };
+  const commands = { ...slugEntry, ...pathEntry };
+  const ignored = Object.fromEntries(COMMANDS.filter((f) => !filled(commands[f]) && loose(f)).map((f) => [f, loose(f)]));
   return {
-    ...(typeof merged.branchPattern === "string" && merged.branchPattern.trim() ? { branchPattern: merged.branchPattern.trim() } : {}),
-    ...(typeof merged.setupCommand === "string" && merged.setupCommand.trim() ? { setupCommand: merged.setupCommand.trim() } : {}),
-    ...(typeof merged.acceptCommand === "string" && merged.acceptCommand.trim() ? { acceptCommand: merged.acceptCommand.trim() } : {}),
+    ...(filled(merged.branchPattern) ? { branchPattern: filled(merged.branchPattern) } : {}),
+    ...Object.fromEntries(COMMANDS.filter((f) => filled(commands[f])).map((f) => [f, filled(commands[f])])),
+    ...(Object.keys(ignored).length ? { ignored } : {}),
   };
+}
+
+// REPO_RUNS keys whose commands repoRunConfig ignores, for the Health panel.
+export function unscopedCommandKeys(repoRuns = null) {
+  if (!isEntry(repoRuns)) return [];
+  return Object.entries(repoRuns).filter(([k, v]) => !isScopedKey(k) && isEntry(v) && COMMANDS.some((f) => filled(v[f]))).map(([k]) => k);
 }
 
 // Formats a run branch from a user pattern (default "run/{slug}"); invalid patterns fall back safely to run/<slug>.
@@ -41,3 +62,9 @@ export function formatRunBranch(pattern, slug) {
 }
 
 export const isSafeRunBranch = (branch) => validBranch(branch);
+
+// A branch someone named themselves can be any plain name but a default branch or one that reads as a ref.
+const ADOPTED_BRANCH = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/;
+const NOT_ADOPTED = /^(?:(?:main|master|develop|dev|head)$|(?:refs|heads|tags|remotes|origin)(?:\/|$))/i;
+export const isSafeAdoptedBranch = (branch, baseBranch = "") => typeof branch === "string" && ADOPTED_BRANCH.test(branch) &&
+  wellFormed(branch) && !NOT_ADOPTED.test(branch) && branch !== baseBranch;

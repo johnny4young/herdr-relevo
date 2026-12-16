@@ -1,18 +1,18 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, terminals, exec, appHome, notify, run, panes, shared, setShared, spaces } from "herdr";
+import { agents, terminals, exec, appHome, home as userHome, notify, run, panes, shared, setShared, spaces } from "herdr";
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, openUrl } from "./ui.js";
 import * as config from "./config.js";
-import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, providerFor } from "./accounts.js";
+import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, pausedAccounts, providerFor } from "./accounts.js";
 import { quotaRisk } from "./lib/quota-routing.js";
 import { WorkflowDraftView } from "./workflow-draft-view.js";
 import { accountFor } from "./context.js";
 import { RUN_LAUNCH, answerTrust, launchSteps, ownFolderKeys, reportsFolder, repoChecks, runTab, trustKeys } from "./run-launch.js";
 import { launchStepsView } from "./deep-review-view.js";
-import { runFolder } from "./lib/run-folder.js";
+import { openTaskIn, runFolder } from "./lib/run-folder.js";
 import { checksText, parseChecks } from "./lib/run-checks.js";
-import { REMOVE_TIMEOUT } from "./worktrees.js";
+import { removeTree } from "./worktrees.js";
 
 
 // The repository a folder belongs to: a run's own worktree gives the repository it was made from.
@@ -31,14 +31,17 @@ const RUN_ACCOUNTS = "relevo.runs.accounts";
 // with comfortable room, and a reviewer other than the writer, the repository's own account first.
 export function runAccountsFor(root, quotas) {
   const saved = shared(RUN_ACCOUNTS) ?? {};
+  const paused = pausedAccounts();
   const all = runnableAccounts().map((account) => account.key);
-  const clear = (key) => all.includes(key) && !quotaRisk(quotas?.[key]);
+  // A pause demotes an account below others with room, but not below a full one or the picker's choice.
+  const room = (key) => all.includes(key) && !quotaRisk(quotas?.[key]);
+  const clear = (key) => room(key) && !paused.has(key);
   const open = (key) => all.includes(key) && !full(quotas?.[key]);
   const writers = [...all.filter((key) => providerFor(key).caps.writer), ...all];
-  const executor = clear(saved.executor) ? saved.executor
+  const executor = room(saved.executor) ? saved.executor
     : writers.find(clear) ?? (open(saved.executor) ? saved.executor : writers.find(open)) ?? all[0];
   const reviewers = [accountFor(root), ...all].filter((key) => key && key !== executor);
-  const reviewer = clear(saved.reviewer) && saved.reviewer !== executor ? saved.reviewer
+  const reviewer = room(saved.reviewer) && saved.reviewer !== executor ? saved.reviewer
     : reviewers.find(clear) ?? (open(saved.reviewer) && saved.reviewer !== executor ? saved.reviewer : reviewers.find(open)) ?? all.find((key) => key !== executor);
   return { executor, reviewer };
 }
@@ -60,10 +63,14 @@ const LAUNCH_TIMEOUT = 180000;
 // Codex asks to update before it starts; Esc is its own "skip" and changes nothing.
 export const codexUpdatePrompt = (screen) => /Update available · \S+ → \S+/.test(screen) && /esc skip/.test(screen);
 
-// Agents write only their checkout and the reports folder, each by its own CLI's flags (lib/providers.js).
+// Agents write only their checkout and the reports folder, each by its own CLI's flags (lib/providers.js). `root` is
+// that checkout; a reviewer needs it.
 // RUN_SANDBOX = true also keeps Bash in the OS sandbox, where builds that need the network or a cache outside the
 // checkout (SwiftPM, a first npm install) fail.
-export const runAgentArgs = (key, role, home) => providerFor(key).runArgs({ role, home, sandboxed: config.RUN_SANDBOX === true, config });
+export const runAgentArgs = (key, role, home, root = null) => {
+  if (role === "reviewer" && !root) throw Error("A reviewer needs its checkout");
+  return providerFor(key).runArgs({ role, home, root, userHome: userHome(), sandboxed: config.RUN_SANDBOX === true, config });
+};
 
 export class WorkflowRuns extends WorkflowDraftView {
   loadQuotas(cx) {
@@ -106,15 +113,15 @@ export class WorkflowRuns extends WorkflowDraftView {
     this.busy = true; cx.notify();
   }
 
-  // Gives up a start: its worktree has no work yet, so it goes with its run branch.
+  // Gives up a start: a newly created worktree has no work yet so it goes with its run branch; an adopted one stays untouched.
   cancelLaunch(cx) {
     const l = this.launch;
     if (!l) return;
     this.launch = null; this.launchNotice = null; this.busy = false; this.error = null; this.shareLaunch(null);
     const opened = new Set(Object.values(l.tabs ?? {}));
     for (const tab of spaces().flatMap((space) => space.tabs ?? []).filter((tab) => opened.has(tab.name))) run("tab.close", { id: tab.id, confirmed: true });
-    if (l.worktree) cx.spawn(async () => {
-      await exec("git", ["-C", l.worktree.base, "worktree", "remove", l.worktree.path], { timeout: REMOVE_TIMEOUT }).catch(() => null);
+    if (l.worktree && !l.worktree.adopted) cx.spawn(async () => {
+      await removeTree(l.worktree.base, l.worktree.path);
       await exec("git", ["-C", l.worktree.base, "branch", "-D", l.worktree.branch]).catch(() => null);
     });
     cx.notify();
@@ -136,7 +143,12 @@ export class WorkflowRuns extends WorkflowDraftView {
         .when(stalled, (bar) => bar.child(button(t, "workflow-launch-wait", "Keep waiting", (cx) => this.keepWaiting(cx))))
         .when(failed, (bar) => bar.child(button(t, "workflow-launch-again", "Start again", (cx) => this.create(cx, { start: true }), { kind: "solid", tip: "Asks the coordinator again with the same writer" })))
         .child(div().flex_1())
-        .child(button(t, "workflow-launch-cancel", "Cancel start", (cx) => this.cancelLaunch(cx), { kind: "ghost", tip: "Removes the new worktree and its branch; nothing was written there" })));
+        .child(button(t, "workflow-launch-cancel", "Cancel start", (cx) => this.cancelLaunch(cx), { kind: "ghost", tip: l.worktree?.adopted ? "Closes the tab; leaves the adopted worktree and branch untouched" : "Removes the new worktree and its branch; nothing was written there" })));
+  }
+
+  // The worktree to adopt, while the form still names its repository.
+  adoptedFor(root = this.form.root.value().trim()) {
+    return this.adoptedTarget?.base === root ? this.adoptedTarget : null;
   }
 
   // A worktree run: create the checkout, open its writer beside the repo's tabs, then start once it is ready.
@@ -146,11 +158,16 @@ export class WorkflowRuns extends WorkflowDraftView {
     this.busy = true; this.error = null; this.launch = { stage: "preparing", fields, accounts, at: Date.now() }; cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const pr = this.prTarget?.root === fields.root ? this.prTarget : null;
-        const result = await runtimeCommand({ action: "prepare-worktree", root: fields.root, title: fields.title, ...(pr ? { pr: { headRef: pr.headRef } } : {}) }, { timeout: 210000 });
+        const adopted = this.adoptedFor(fields.root);
+        const pr = !adopted && this.prTarget?.root === fields.root ? this.prTarget : null;
+        const result = adopted
+          ? await runtimeCommand({ action: "adopt-worktree", path: adopted.path, base: adopted.base })
+          : await runtimeCommand({ action: "prepare-worktree", root: fields.root, title: fields.title, ...(pr ? { pr: { headRef: pr.headRef } } : {}) }, { timeout: 210000 });
         const response = JSON.parse(result.stdout || "{}");
-        if (response.error || result.code !== 0) throw Error(response.error || result.stderr || "Could not create the worktree");
-        this.launch = { ...this.launch, stage: "waiting", worktree: response.result, prUrl: pr?.url ?? null, tabs: { executor: runTab("executor", response.result.branch) } };
+        if (response.error || result.code !== 0) throw Error(response.error || result.stderr || (adopted ? "Could not adopt the worktree" : "Could not create the worktree"));
+        this.launch = { ...this.launch, stage: "waiting", worktree: response.result, prUrl: pr?.url ?? null, tabs: { executor: runTab("executor", response.result.branch) },
+          // An adopted worktree can still hold the writer of an earlier start, with that start's prompt in it.
+          known: adopted ? agents().map((agent) => agent.address) : [] };
         openInFolder({ name: fields.root.split("/").pop(), folder: response.result.path, tab: this.launch.tabs.executor, argv: launchArgv(accounts.executor, null, runAgentArgs(accounts.executor, "executor", appHome()), { guardBin: response.result.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }) });
         this.launch.openedAt = Date.now();
       } catch (error) {
@@ -162,7 +179,7 @@ export class WorkflowRuns extends WorkflowDraftView {
 
   // A new task's tests start as what its repository declares, until the person picks them or a past setup does.
   detectChecks(cx) {
-    const root = this.form.root.value().trim();
+    const root = this.adoptedFor()?.path ?? this.form.root.value().trim();
     if (!root.startsWith("/") || this.checksFor === root || this.checksPicked) return;
     this.checksFor = root;
     cx.spawn(async (cx) => {
@@ -206,6 +223,9 @@ export class WorkflowRuns extends WorkflowDraftView {
     if (this.busy) return;
     this.confirmDiscard = null;
     if (action === "worktree-remove") {
+      // The coordinator refuses it too, but by then the other run's tabs would be closed.
+      const other = openTaskIn((this.tasks ?? []).filter((item) => item.id !== task.id), task.root);
+      if (other) { this.error = `“${other.title}” is open in this worktree; finish it first`; cx.notify(); return; }
       const slug = task.worktree.branch.replace(/^run\//, "");
       for (const tab of spaces().flatMap((space) => space.tabs ?? []).filter((tab) => tab.name.startsWith(`${slug} · `))) run("tab.close", { id: tab.id, confirmed: true });
     }
@@ -216,25 +236,27 @@ export class WorkflowRuns extends WorkflowDraftView {
     const wt = task.worktree, read = this.worktreeInfo?.[task.id], info = read?.failed ? null : read;
     const gone = wt.removed || info?.exists === false, cancelled = task.state === "cancelled";
     const state = wt.pushed ? `pushed to ${wt.prHead} · ${wt.pushed.slice(0, 7)}` : gone ? "worktree removed" : read?.failed ? "could not read its state" : !info ? "checking…" : info.dirty ? "uncommitted changes" : wt.commit ? `committed ${wt.commit.slice(0, 7)}` : info.ahead ? `${info.ahead} commits` : "no changes";
-    const canCommit = !cancelled && !gone && Boolean(info?.dirty) && !wt.commit;
+    const canCommit = !cancelled && !gone && Boolean(info?.dirty) && !wt.commit && !wt.settled;
     const canPropose = !cancelled && !gone && info && !info.dirty && info.ahead !== 0 && info.origin !== false && !wt.pr && !wt.prHead;
     const canPush = !cancelled && !gone && info && !info.dirty && info.ahead !== 0 && Boolean(wt.prHead) && !wt.pushed;
     const discarding = this.confirmDiscard === task.id;
     return v_flex().id("workflow-worktree").w_full().min_w(0).gap(6).p(10).rounded(8).bg(t.raised)
-      .child(div().text_size(11).text_color(t.muted).truncate().child(`${wt.branch} · ${state}`))
+      .child(div().text_size(11).text_color(t.muted).truncate().child(`${wt.branch}${wt.adopted ? " · adopted" : ""} · ${state}`))
       .child(h_flex().gap(6).flex_wrap()
         .when(Boolean(read?.failed), (el) => el.child(button(t, "workflow-worktree-reread", "Read again", (cx) => { delete this.worktreeInfo[task.id]; cx.notify(); })))
         .when(Boolean(wt.pr), (el) => el.child(button(t, "workflow-worktree-open-pr", "Open PR", () => openUrl(wt.pr), { kind: "solid", tip: wt.pr })))
         .when(canPush, (el) => el.child(button(t, "workflow-worktree-push", `Push to ${wt.prHead}`, (cx) => this.worktreeAction(task, "worktree-push", cx),
           { kind: "solid", disabled: this.busy, tip: `Adds the accepted commit to the pull request's branch on GitHub; never forced, so a branch that moved refuses it` })))
-        .when(canPropose, (el) => el.child(button(t, "workflow-worktree-pr", "Open draft PR", (cx) => this.worktreeAction(task, "worktree-pr", cx), { kind: "solid", disabled: this.busy, tip: "Pushes the run branch and opens a draft PR" })))
+        .when(canPropose, (el) => el.child(button(t, "workflow-worktree-pr", "Open draft PR", (cx) => this.worktreeAction(task, "worktree-pr", cx), { kind: "solid", disabled: this.busy, tip: wt.adopted ? "Pushes the branch and opens a draft PR" : "Pushes the run branch and opens a draft PR" })))
         .when(canCommit, (el) => el.child(button(t, "workflow-worktree-commit", "Commit accepted changes", (cx) => this.worktreeAction(task, "worktree-commit", cx),
           { kind: "solid", disabled: this.busy, tip: "The acceptance was saved but its commit did not land; this commits the accepted revision" })))
-        .when(cancelled && !gone && Boolean(info), (el) => el.child(button(t, "workflow-worktree-discard", discarding ? "Confirm discard" : "Discard worktree", (cx) => {
+        .when(!gone && Boolean(wt.indexStale && info?.dirty), (el) => el.child(button(t, "workflow-worktree-index", "Refresh git index", (cx) => this.worktreeAction(task, "worktree-commit", cx),
+          { kind: "solid", disabled: this.busy, tip: "The commit landed but git's index did not follow; committing in the worktree before this would undo it" })))
+        .when(!wt.adopted && cancelled && !gone && Boolean(info), (el) => el.child(button(t, "workflow-worktree-discard", discarding ? "Confirm discard" : "Discard worktree", (cx) => {
           if (info?.dirty && !discarding) { this.confirmDiscard = task.id; cx.notify(); return; }
           this.worktreeAction(task, "worktree-remove", cx);
         }, { kind: discarding ? "danger" : "ghost", disabled: this.busy, tip: info?.dirty ? "Closes its tabs and deletes the worktree with its uncommitted changes" : "Closes its tabs and removes the worktree" })))
-        .when(!cancelled && !gone && Boolean(info) && !info.dirty, (el) => el.child(button(t, "workflow-worktree-remove", "Remove worktree", (cx) => this.worktreeAction(task, "worktree-remove", cx),
+        .when(!wt.adopted && !cancelled && !gone && Boolean(info) && !info.dirty, (el) => el.child(button(t, "workflow-worktree-remove", "Remove worktree", (cx) => this.worktreeAction(task, "worktree-remove", cx),
           { kind: "ghost", disabled: this.busy, tip: info?.ahead === 0 ? "Closes its tabs and removes the worktree and its empty branch" : "Closes its tabs and removes the worktree; the branch stays" }))));
   }
 
@@ -304,7 +326,7 @@ export class WorkflowRuns extends WorkflowDraftView {
     if (launch.stage !== "waiting") return;
     const inTree = (agent) => terminals().find((k) => k.address === agent.address)?.cwd === launch.worktree.path;
     const found = Object.fromEntries(["executor"].map((role) => {
-      const named = agents().filter((agent) => agent.tab_name === launch.tabs[role]);
+      const named = agents().filter((agent) => agent.tab_name === launch.tabs[role] && !launch.known?.includes(agent.address));
       return [role, named.find(inTree) ?? named[0]];
     }));
     // The coordinator waits for a free agent itself; here an agent only has to exist and not wait on a prompt.
@@ -324,8 +346,9 @@ export class WorkflowRuns extends WorkflowDraftView {
     this.command({ action: "create", start: true, task: { ...launch.fields, root: launch.worktree.path,
       executor: { address: found.executor.address, label: label("executor") }, reviewLater: { account: launch.accounts.reviewer, label: label("reviewer") },
       worktree: { branch: launch.worktree.branch, base: launch.worktree.base, baseCommit: launch.worktree.baseCommit, baseBranch: launch.worktree.baseBranch,
+        ...(launch.worktree.adopted ? { adopted: true } : {}),
         ...(launch.worktree.prHead ? { prHead: launch.worktree.prHead, prUrl: launch.prUrl } : {}) } } }, cx, (response) => {
-      this.explicitNew = false; this.selected = response.result?.taskId ?? null; this.filter = "In progress";
+      this.explicitNew = false; this.adoptedTarget = null; this.selected = response.result?.taskId ?? null; this.filter = "In progress";
     }, (error) => {
       // The writer is open and waiting: the card says why the run did not start, and a toast says it wherever you are.
       const failure = String(error.message ?? error);

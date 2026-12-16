@@ -23,6 +23,7 @@ import { counted, findingKey, fixChecklist, fixOutcome, fixRequest, mergedFindin
 import { RUN_GROUPS, TASK_GROUPS, bucketTasks, emptyBucket, changesPlan, runRow, runShipped, runSummary, taskTurn, taskReason, taskAt, stuckFindings, followUpAvailable, canTryAgain, taskLegs,
   taskSummary, taskNotes, isMerged, finishedAgents, statusWords, finishedAt, finishedWords, parentRun } from "./lib/run-panel.js";
 import { canCompare, diffFiles, tookWords } from "./lib/run-compare.js";
+import { commitTrouble } from "./lib/run-words.js";
 import { filterArchive, parseArchiveLines } from "./lib/archive-view.js";
 
 const ARCHIVE_CHUNK = 7 * 1024 * 1024, ARCHIVE_BUDGET = 32 * 1024 * 1024;
@@ -238,6 +239,7 @@ export class RunViews {
     if (this.runBusy || this.workflowError || !decideGuard(task, this.workflowTasks)) return;
     if (outcome === "changes" && !text.trim()) return;
     this.acceptIntent = null; this.runBusy = true; this.runError = null; cx.notify();
+    let trouble = null;
     cx.spawn(async (cx) => {
       try {
         const response = await workflowCommand(decidePayload(task, outcome, text, { draft: config.RUN_DRAFT_PR !== false }));
@@ -246,11 +248,13 @@ export class RunViews {
         this.runChange.set_value(""); this.runChangeFor = null;
         if (outcome === "changes") this.clearPicks();
         const kept = outcome === "accept" && Boolean(task.worktree);
+        trouble = commitTrouble(response.result);
         this.runNotice = outcome !== "accept" ? "Feedback saved. The next result will return for your review."
           : !kept ? "Acceptance saved."
-          : task.worktree.prHead ? `Accepted and committed. Push to ${task.worktree.prHead} adds it to the pull request.`
+          : trouble ? trouble
+          : task.worktree.prHead || response.result?.prHead ? `Accepted and committed. Push to ${task.worktree.prHead ?? response.result.prHead} adds it to the pull request.`
           : response.result?.pr ? `Accepted, and the draft pull request is open: ${response.result.pr}`
-          : response.result?.prError ? `Accepted and committed; the draft pull request didn't open: ${response.result.prError}` : "Accepted and committed to its run branch.";
+          : response.result?.prError ? `Accepted and committed; the draft pull request didn't open: ${response.result.prError}` : task.worktree.adopted ? "Accepted and committed to its branch." : "Accepted and committed to its run branch.";
         // A pull request fix leaves once its push lands; a draft PR run once its PR is open.
         const done = !kept || (outcome === "accept" && Boolean(response.result?.pr));
         if (this.runTask === task.id && !(done && this.backToRuns(task.goalId)) && !kept) {
@@ -263,7 +267,7 @@ export class RunViews {
       this.loadGoals(cx);
       this.h.focus(); cx.notify();
       // A run that fixes a pull request goes onto it with the same click.
-      if (!this.runError && outcome === "accept" && task.worktree?.prHead) this.pushRun(task, cx);
+      if (!this.runError && !trouble && outcome === "accept" && task.worktree?.prHead) this.pushRun(task, cx);
     });
   }
 
@@ -926,7 +930,7 @@ export class RunViews {
         .child(left ? `${status.text} · ${left} ${left === 1 ? "major" : "majors"} from the deep review left` : status.text),
       ...(summary ? [div().id("task-summary").px(8).pb(6).text_size(13).child(summary)] : []),
       ...this.fixSummary(t, task, ui, outcome),
-      ...(notes && (notes.findings.length || notes.unchecked.length || (notes.decided?.length ?? 0)) ? [div().id("task-notes").px(8).pt(2).child(notesView(t, `notes-${task.id}`, notes, ui))] : []),
+      ...(notes && (notes.findings.length || notes.unchecked.length || (notes.decided?.length ?? 0) || (notes.rules?.length ?? 0) || notes.rulesNote) ? [div().id("task-notes").px(8).pt(2).child(notesView(t, `notes-${task.id}`, notes, ui))] : []),
       ...(linked ? [line(`Also resolves: ${caption(goal.decision, 120)}`, t)] : []),
       ...this.taskFiles(t, task),
       v_flex().id("task-how").px(8).pt(10).gap(3)
@@ -996,9 +1000,10 @@ export class RunViews {
           { kind: "solid", disabled: Boolean(this.runBusy) || !this.runChange.value().trim(), tip: "⌘Enter" }))
         .child(button(t, "task-changes-cancel", "Cancel", (cx) => { this.cancelRunChanges(); cx.notify(); }, { kind: "ghost", disabled: Boolean(this.runBusy) })));
     if (task.pr) return this.prReviewDecision(t, goal, task, tasks, keyed, confirming, diff, more);
-    const effect = [task.worktree?.prHead ? `Commits to run branch → pushes to ${task.worktree.prHead}`
-      : draftOnAccept(task, config.RUN_DRAFT_PR !== false) ? "Commits to run branch → opens draft PR"
-      : task.worktree ? "Keeps worktree · commits to run branch" : "", acceptanceEffect(task, tasks, this.workflowEngine)].filter(Boolean).join(" · ");
+    const branch = task.worktree?.adopted ? task.worktree.branch : "run branch";
+    const effect = [task.worktree?.prHead ? `Commits to ${branch} → pushes to ${task.worktree.prHead}`
+      : draftOnAccept(task, config.RUN_DRAFT_PR !== false) ? `Commits to ${branch} → opens draft PR`
+      : task.worktree ? `Keeps worktree · commits to ${branch}` : "", acceptanceEffect(task, tasks, this.workflowEngine)].filter(Boolean).join(" · ");
     const push = task.state === "accepted" && task.worktree?.prHead && !task.worktree.pushed && !task.worktree.removed;
     return v_flex().id("task-decision").px(8).pt(8).gap(6)
       .when(picks.size > 0 || retry, (el) => el.child(this.picksBar(t, task, picks.size, retry ? retryPlan : plan)))

@@ -5,7 +5,7 @@ import { TEXT_MAX } from './lib/run-report.js';
 const VERSION = 1;
 const KEY_PREFIX = 'relevo.workflow.draft.v1.';
 const MAX_RECORD_CHARS = 64 * 1024;
-const FIELD_KEYS = ['title', 'root', 'criteria', 'checks', 'maxRounds', 'maxMinutes', 'checkPreset', 'executor', 'reviewer', 'dependsOn'];
+const FIELD_KEYS = ['title', 'root', 'criteria', 'checks', 'maxRounds', 'maxMinutes', 'checkPreset', 'executor', 'reviewer', 'dependsOn', 'adopted'];
 const PRESETS = new Set(['none', 'npm-test', 'custom']);
 
 export function workflowDraftKey(goalId) {
@@ -20,14 +20,15 @@ function plainObject(value) {
 export function normalizeWorkflowDraft(goalId, input) {
   workflowDraftKey(goalId);
   if (!plainObject(input) || Object.keys(input).some((key) => !FIELD_KEYS.includes(key))) return null;
-  const { title, root, criteria, checks, maxRounds, maxMinutes, checkPreset, executor, reviewer, dependsOn } = input;
+  const { title, root, criteria, checks, maxRounds, maxMinutes, checkPreset, executor, reviewer, dependsOn, adopted } = input;
   if (typeof title !== 'string' || title.length > 240 || typeof root !== 'string' || root.length > 4096 ||
       typeof criteria !== 'string' || criteria.length > TEXT_MAX || typeof checks !== 'string' || checks.length > MAX_RECORD_CHARS ||
       typeof maxRounds !== 'string' || maxRounds.length > 8 || typeof maxMinutes !== 'string' || maxMinutes.length > 8 ||
       !PRESETS.has(checkPreset) || typeof executor !== 'string' || executor.length > 256 ||
       typeof reviewer !== 'string' || reviewer.length > 256 || !Array.isArray(dependsOn) || dependsOn.length > 200 ||
-      dependsOn.some((id) => typeof id !== 'string' || !id || id.length > 100) || new Set(dependsOn).size !== dependsOn.length) return null;
-  return { title, root, criteria, checks, maxRounds, maxMinutes, checkPreset, executor, reviewer, dependsOn: [...dependsOn] };
+      dependsOn.some((id) => typeof id !== 'string' || !id || id.length > 100) || new Set(dependsOn).size !== dependsOn.length ||
+      (adopted !== undefined && (!plainObject(adopted) || Object.keys(adopted).join() !== 'path,base,branch' || Object.values(adopted).some((value) => typeof value !== 'string' || value.length > 4096)))) return null;
+  return { title, root, criteria, checks, maxRounds, maxMinutes, checkPreset, executor, reviewer, dependsOn: [...dependsOn], ...(adopted ? { adopted: { ...adopted } } : {}) };
 }
 
 export function restoreWorkflowDraftAgents(draft, { agents = liveAgents(), panes = livePanes() } = {}) {

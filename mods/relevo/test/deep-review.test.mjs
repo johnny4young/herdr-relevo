@@ -459,6 +459,14 @@ test("a fix run starts from the Inbox with no form: worktree, writer, then the t
   assert.equal(seen[0], "run,wait,wait,wait");
   assert.equal(seen[1], "done,done,run,wait", "only the writer opens before the task is created");
   assert.deepEqual([created.executor.address, created.reviewer, created.reviewLater.account], ["w1", undefined, "personal"]);
+  // An adopted worktree can hold the writer of a start that failed: the run waits for the one it opened.
+  const tree = { path: "/ext/x", branch: "fix-7", base: "/work/app", baseBranch: "main", baseCommit: "c".repeat(40), adopted: true };
+  const answer = fake.exec, cx = fakeCx(), sleep = cx.sleep;
+  fake.exec = (cmd, args) => (/"adopt-worktree"/.test(args.at(-1)) ? { stdout: JSON.stringify({ result: tree }) } : answer(cmd, args));
+  cx.sleep = (ms) => { if (!fake.agents.some((a) => a.address === "w2")) fake.agents.push({ address: "w2", tab_name: "Writer · fix-7", status: "idle" }); return sleep.call(cx, ms); };
+  await launchRun({ goalId: "g", title: "Finish x", root: "/work/app", criteria: "Finish it" }, null, cx, tree);
+  assert.deepEqual([created.executor.address, created.root, created.worktree.adopted], ["w2", "/ext/x", true]);
+  fake.exec = answer;
   const { openReviewer } = await import("../run-launcher.js");
   sent.length = 0;
   await openReviewer({ id: "t1", goalId: "g", root: "/w/fix", executor: { label: "Personal" }, worktree: { branch: "run/fix-7-a1b2c3" }, reviewLater: { account: "work", label: "Work" } }, fakeCx());

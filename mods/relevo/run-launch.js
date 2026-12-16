@@ -45,19 +45,21 @@ const tabOf = (address) => {
 };
 
 // Opens an agent in its own tab and waits until it can take work. Until it does, `ask` gets the trust question
-// it may be stopped on ({ address }), or null, for Runs to show.
-export async function openAgent({ name, folder, tab, argv, label, ask, cx, waitMs = 180000 }) {
+// it may be stopped on ({ address }), or null, for Runs to show. `fresh`: the folder was in use before, so an agent
+// already there is not the one opened here.
+export async function openAgent({ name, folder, tab, argv, label, ask, cx, waitMs = 180000, fresh = false }) {
+  const known = new Set(fresh ? [...agents(), ...terminals()].map((item) => item.address) : []);
   openInFolder({ name, folder, tab, argv });
   const at = Date.now();
   for (;;) {
     if (Date.now() - at > waitMs) throw Error(`${label} did not start in ${tab}`);
     await cx.sleep(1500);
     // Two runs can share a tab name: the one in this folder wins. A run opens here, so another machine's tab is never it.
-    const named = agents().filter((a) => !machineOf(a.address) && a.tab_name === tab && READY.includes(a.status));
+    const named = agents().filter((a) => !machineOf(a.address) && a.tab_name === tab && READY.includes(a.status) && !known.has(a.address));
     const found = named.find((a) => terminals().find((k) => k.address === a.address)?.cwd === folder) ?? named[0];
     if (found) return found;
     if (Date.now() - at < 8000) continue;
-    const waiting = terminals().find((k) => !machineOf(k.address) && k.cwd === folder && tabOf(k.address) === tab);
+    const waiting = terminals().find((k) => !machineOf(k.address) && k.cwd === folder && tabOf(k.address) === tab && !known.has(k.address));
     const screen = waiting ? (await exec("hc", ["read", waiting.address, "--lines", "30"]).catch(() => null))?.stdout ?? "" : "";
     const own = waiting && ownFolderKeys(screen, reportsFolder());
     if (own) { await exec("hc", ["keys", waiting.address, ...own]).catch(() => null); continue; }

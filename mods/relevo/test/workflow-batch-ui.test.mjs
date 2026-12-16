@@ -49,11 +49,12 @@ test('accepting every waiting result saves without an error and posts Batch acce
   click(find(view.render(), 'workflow-batch-select-two'), cx);
   fake.exec = async (_cmd, args) => JSON.parse(args.at(-1)).preview
     ? { stdout: JSON.stringify({ preview: [{ title: 'First result', nextEffect: 'accepted' }, { title: 'Second result', nextEffect: 'accepted' }] }) }
-    : { stdout: JSON.stringify({ doc: { tasks: tasks('accepted') } }) };
+    : { stdout: JSON.stringify({ doc: { tasks: tasks('accepted') }, result: { commits: [{ taskId: 'two', title: 'Second result', commitError: 'conflicts' }] } }) };
   click(find(view.render(), 'workflow-batch-preview'), cx); await flush();
   click(find(view.render(), 'workflow-batch-confirm'), cx); await flush();
   assert.equal(view.error, null);
   assert.equal(fake.notices.at(-1)?.title, 'Batch accepted · 2 results');
+  assert.equal(view.notice, 'Acceptance saved. The queue has advanced. Not committed: Second result (conflicts).');
   view.close();
 });
 
@@ -109,6 +110,38 @@ test('a cancelled run offers to discard its worktree and nothing to propose', as
   assert.notEqual(payloads.at(-1)?.action, 'worktree-remove', 'dirty discard asks for confirmation first');
   click(find(view.render(), 'workflow-worktree-discard'), cx); await flush();
   assert.deepEqual(payloads.at(-1), { action: 'worktree-remove', taskId: 'gone' });
+  view.close();
+});
+
+test('discarding keeps the worktree and its tabs while another run is open there', async () => {
+  fake.props = { goalId: 'g', overlay: 'o' };
+  fake.files['/home/test/.config/herdr-app/relevo-workflow/state.json'] = JSON.stringify({ tasks: [
+    { id: 'gone', goalId: 'g', title: 'Abandoned', root: '/wt', state: 'cancelled', revision: 'r1', worktree: { path: '/wt', branch: 'run/abandoned-1', base: '/repo' } },
+    { id: 'next', goalId: 'g', title: 'Takes over', root: '/wt', state: 'running', attempts: [] } ] });
+  const payloads = [];
+  fake.exec = async (_cmd, args) => { const payload = JSON.parse(args.at(-1)); payloads.push(payload.action);
+    return payload.action === 'worktree-status' ? { stdout: '{"result":{"exists":true,"dirty":false,"ahead":0}}' } : null; };
+  fake.spaces = [{ id: 's', tabs: [{ id: 'tab', name: 'abandoned-1 · build' }] }]; fake.runs = [];
+  const view = new Workflow(), cx = fakeCx(); view.init({}, cx); await flush();
+  click(find(view.render(), 'workflow-filter-Completed'), cx); await flush(); cx.fire(1000); await flush();
+  click(find(view.render(), 'workflow-worktree-discard'), cx); await flush();
+  assert.match(view.error, /“Takes over” is open in this worktree/);
+  assert.deepEqual([fake.runs.filter(([name]) => name === 'tab.close'), payloads.includes('worktree-remove')], [[], false]);
+  view.close(); fake.spaces = [];
+});
+
+test('a commit whose index was left behind offers only to refresh the index', async () => {
+  fake.props = { goalId: 'g', overlay: 'o' };
+  fake.files['/home/test/.config/herdr-app/relevo-workflow/state.json'] = JSON.stringify({ tasks: [
+    { id: 'late', goalId: 'g', title: 'Late', root: '/wt', state: 'accepted', revision: 'r1', worktree: { path: '/wt', branch: 'run/late-1', base: '/repo', commit: 'a'.repeat(40), indexStale: true } } ] });
+  const payloads = [];
+  fake.exec = async (_cmd, args) => { const payload = JSON.parse(args.at(-1)); payloads.push(payload);
+    return payload.action === 'worktree-status' ? { stdout: '{"result":{"exists":true,"dirty":true,"ahead":1}}' } : null; };
+  const view = new Workflow(), cx = fakeCx(); view.init({}, cx); await flush();
+  click(find(view.render(), 'workflow-filter-Completed'), cx); await flush(); cx.fire(1000); await flush();
+  assert.equal(find(view.render(), 'workflow-worktree-commit'), null);
+  click(find(view.render(), 'workflow-worktree-index'), cx); await flush();
+  assert.deepEqual(payloads.find((payload) => payload.action === 'worktree-commit'), { action: 'worktree-commit', taskId: 'late' });
   view.close();
 });
 

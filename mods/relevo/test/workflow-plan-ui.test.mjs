@@ -242,5 +242,7 @@ test('started plan tasks never ask for another Start and explain acceptance depe
   assert.equal(find(v.render(), 'workflow-action-start'), null);
   v.tasks[0].state = 'blocked'; assert.match(text(v.render()), /to be resolved and accepted/);
   v.tasks[0].state = 'accepted'; assert.ok(find(v.render(), 'workflow-action-start'));
+  Object.assign(v.tasks[1], { state: 'running', dependsOn: [], waitsFor: 'Waits for Luna, which needs a permission answer.' });
+  assert.match(text(v.render()), /Waits for Luna, which needs a permission answer/);
   v.close();
 });

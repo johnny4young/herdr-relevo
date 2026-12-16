@@ -32,7 +32,7 @@ export class LiveViews {
     return {
       agents: agents().map((a) => {
         const k = terms.get(a.address);
-        return `${a.address}:${a.status}:${cwd.get(a.pane) ?? ""}:${k?.turn ?? ""}:${k?.labels?.[ADDRESSED_LABEL] ?? ""}`;
+        return `${a.address}:${a.status}:${cwd.get(a.pane) ?? ""}:${k?.turn ?? ""}:${k?.labels?.[ADDRESSED_LABEL] ?? ""}:${k?.labels?.["agent.stop"] ?? ""}:${k?.labels?.["agent.mcp"] ?? ""}`;
       }).join("|"),
       spaces: spaces().map((s) => s.folder).join("|"),
     };
@@ -51,13 +51,14 @@ export class LiveViews {
     const at = Date.now(), active = window()?.active !== false;
     if (now.agents !== was.agents || repos.length || isDue(this.localAt, LOCAL_EVERY, at, active)) this.scanLocal(cx);
     if (now.spaces !== was.spaces || isDue(this.treesAt, TREES_EVERY, at, active)) this.scanTrees(cx);
+    if (this.glance?.shouldPollScreenAnswers?.(at)) this.consumeScreenAnswers?.(cx);
     this.followPrompts(cx);
   }
 
   // A waiting agent moves to the next question of a form without changing status, so while it waits its
   // screen is read again every few seconds and the card follows it. A read stuck past FOLLOW_STUCK is let go.
   followPrompts(cx) {
-    if (window()?.active === false) return;
+    if (window()?.active === false && !this.glance?.shouldPollScreenAnswers?.()) return;
     const at = Date.now();
     if (at - (this.followedAt ?? 0) < (this.following ? FOLLOW_STUCK : FOLLOW_EVERY)) return;
     const waiting = (this.local ?? []).filter((i) => i.kind === "blocked" && !this.sending(i.agent.address));

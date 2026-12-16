@@ -1,4 +1,6 @@
 import { ago } from "./time.js";
+import { isSafeAdoptedBranch } from "./repo-runs.js";
+import { worktreeOwner } from "./run-folder.js";
 
 // Sorting worktrees by what removing one would lose, whatever its age.
 export const RECENT_AFTER = 7 * 86400;
@@ -49,7 +51,7 @@ const usedAt = (w) => (w.at ? `used ${ago(w.at)}` : "last use unknown");
 
 // What a worktree holds that removing it would lose, as words that follow "but"; null when nothing.
 function workOf(w) {
-  if (w.unreadable) return "could not check what is here";
+  if (w.unreadable) return typeof w.unreadable === "string" ? w.unreadable : "could not check what is here";
   if (w.unsaved) return "has work that is not saved anywhere";
   if (w.work) return "has work saved in Backups, not on GitHub";
   if (w.dirty) return "has uncommitted changes";
@@ -103,6 +105,10 @@ export function loseOf(w) {
 }
 
 export const totalKb = (rows) => rows.reduce((sum, w) => sum + (w.kb ?? 0), 0);
+
+// A worktree made outside Relevo that a run can take over; the coordinator checks it again against git.
+export const canAdoptWorktree = (w, tasks) => Boolean(w && !w.gone && !w.merged && !w.unreadable && w.path !== w.main) &&
+  isSafeAdoptedBranch(w.branch, w.baseBranch) && !worktreeOwner(tasks, w.path);
 
 // The one question for several rows, saying only what holds for all of them; not ok names the row in the way.
 export function bulkPlan(rows, now) {

@@ -2,11 +2,12 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { theme, exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, writeTextFile } from "herdr";
 import * as config from "./config.js";
-import { WRITE_SCRIPT, QUOTA_POLLING_MODES, configuredQuotaPolling, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
+import { WRITE_SCRIPT, QUOTA_POLLING_MODES, configuredQuotaPolling, configuredQuotaStrategy, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
 import { agentAccounts, chip, loadClaudeQuotas } from "./accounts.js";
 import { quotaPollingMode } from "./quota.js";
 import { summarizeDiagnostics } from "./lib/diagnostics.js";
 import { readRunState } from "./runtime-cli.js";
+import { loadConfiguredReviewRules } from "./review-rules.js";
 import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, speedsFor } from "./lib/deep-setup.js";
 import { PROVIDERS } from "./lib/providers.js";
 import { replies } from "./replies.js";
@@ -57,6 +58,7 @@ export class Settings {
     this.replies = replies().map((r) => this.replyRow(r));
     this.reviewOwners = this.input((cfg.REVIEW_OWNERS ?? ["@me"]).join(", "), "@me, your-org");
     this.quotaPolling = configuredQuotaPolling(cfg);
+    this.quotaStrategy = configuredQuotaStrategy(cfg);
     this.deep = (cfg.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW).map((r) => this.deepRow(r));
     // Only in a layout that has Relevo's blocks; elsewhere there is nothing to show or hide.
     const tree = layout();
@@ -80,18 +82,20 @@ export class Settings {
     cx.spawn(async (cx) => {
       try {
         const hookPath = `${appHome()}/mods/relevo/hooks/relevo-labels.sh`;
-        const [git, ghAuth, hc, hook, rawState, quotas] = await Promise.all([
+        const rulesSource = this.cfg.REVIEW_RULES_SOURCE ?? null;
+        const [git, ghAuth, hc, hook, rawState, quotas, rules] = await Promise.all([
           exec("git", ["--version"], { timeout: 4000 }).catch(() => ({ code: 1 })),
           exec("gh", ["auth", "status"], { timeout: 5000 }).catch(() => ({ code: 1 })),
           exec("hc", ["--version"], { timeout: 4000 }).catch(() => ({ code: 1 })),
           exec("bash", [hookPath, "--check"], { timeout: 5000 }).catch(() => null),
           readRunState().catch(() => null),
           loadClaudeQuotas().catch(() => ({})),
+          rulesSource ? loadConfiguredReviewRules({ source: rulesSource }) : null,
         ]);
         if (this.closed) return;
         let state = null;
         try { state = rawState ? JSON.parse(rawState) : null; } catch { state = null; }
-        this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(), quotaMode: quotaPollingMode(this.cfg) });
+        this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(), quotaMode: quotaPollingMode(this.cfg), repoRuns: this.cfg.REPO_RUNS, rules });
       } finally {
         this.healthBusy = false;
         if (!this.closed) cx.notify();
@@ -246,7 +250,9 @@ export class Settings {
       SKILLS: Object.fromEntries(Object.entries(this.skills).map(([k, s]) => [k, text(s)]).filter(([k, v]) => k !== "conflicts" || v)),
       REPLIES: this.replies.map((r) => text(r.inputs.text)).filter(Boolean),
       REVIEW_OWNERS: parseList(this.reviewOwners.value()),
+      FIX_AGENT_LABELS: this.cfg.FIX_AGENT_LABELS,
       QUOTA_POLLING: this.quotaPolling,
+      QUOTA_STRATEGY: this.quotaStrategy,
       DEEP_REVIEW: this.deep.map((r) => ({ account: r.account, model: text(r.inputs.model), effort: r.effort, ...(r.speed && r.speed !== "standard" ? { speed: r.speed } : {}) })),
     };
   }
@@ -400,17 +406,22 @@ export class Settings {
           this.choice(t, `settings-panel-${p.key}`, [["on", "On"], ["off", "Off"]], this.panels[p.key] ? "on" : "off",
             (v, cx) => { this.panels[p.key] = v === "on"; cx.notify(); })))),
       ])))
-      .child(this.section(t, "settings-accounts", "ACCOUNTS", ["accounts", "quotaPolling"], [
+      .child(this.section(t, "settings-accounts", "ACCOUNTS", ["accounts", "quotaPolling", "quotaStrategy"], [
         head([["", 20], ["Label", COLS.label], ["Letter", COLS.letter], ["Launcher", 0], ["Claude dir", COLS.dir],
           ["Background", COLS.color], ["Text", COLS.color], ["", 20]]),
         ...this.accounts.map((r, i) => this.accountRowView(t, r, i)),
         h_flex().gap(12).items_center()
           .child(button(t, "settings-add-account", "+ Account", (cx) => this.addAccount(cx), { size: "sm" }))
           .child(div().flex_1())
-          .child(div().text_size(11).text_color(t.dim).child("Quota source"))
-          .child(this.choice(t, "settings-quota-polling", [["passive", "Passive (local)"], ["direct", "Direct (opt-in)"]], this.quotaPolling,
-            (v, cx) => { this.quotaPolling = v; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("quotaPolling"))
-            .when(!this.bad("quotaPolling") && !QUOTA_POLLING_MODES.includes(this.quotaPolling), (el) => el.border_1().border_color(t.border).bg(t.background))),
+          .child(h_flex().gap(6).items_center()
+            .child(div().text_size(11).text_color(t.dim).child("Quota routing"))
+            .child(this.choice(t, "settings-quota-strategy", [["least-used", "Least used"], ["expiring-first", "Expiring first"]], this.quotaStrategy ?? "least-used",
+              (v, cx) => { this.quotaStrategy = v; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("quotaStrategy"))))
+          .child(h_flex().gap(6).items_center()
+            .child(div().text_size(11).text_color(t.dim).child("Quota source"))
+            .child(this.choice(t, "settings-quota-polling", [["passive", "Passive (local)"], ["direct", "Direct (opt-in)"]], this.quotaPolling,
+              (v, cx) => { this.quotaPolling = v; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("quotaPolling"))
+              .when(!this.bad("quotaPolling") && !QUOTA_POLLING_MODES.includes(this.quotaPolling), (el) => el.border_1().border_color(t.border).bg(t.background)))),
         ...(!QUOTA_POLLING_MODES.includes(this.quotaPolling) ? [
           h_flex().id("settings-quota-polling-notice").px(10).py(6).gap(8).items_center().rounded(6)
             .border_1().border_color(`${t.ansi3}55`).bg(`${t.ansi3}14`).text_size(11).text_color(t.foreground)
@@ -449,7 +460,7 @@ export class Settings {
         h_flex().gap(12).children([["review", "Review"], ["fix", "CI fix"], ["comments", "Review comments"], ["conflicts", "Merge conflicts"]].map(([k, label]) =>
           this.labeled(t, label, this.field(t, `settings-skill-${k}`, this.skills[k], `skills.${k}`)))),
       ]))
-      .child(this.section(t, "settings-reviews", "REVIEWS", ["reviewOwners"], [
+      .child(this.section(t, "settings-reviews", "REVIEWS", ["reviewOwners", "fixAgentLabels"], [
         this.labeled(t, "Others' PRs on these owners' repos · @me is you", this.field(t, "settings-review-owners", this.reviewOwners, "reviewOwners")),
       ]))
       .child(this.section(t, "settings-deep", "DEEP REVIEW", ["deepReview"], [

@@ -21,7 +21,7 @@ import { mergeFlag, prMoves } from "./lib/land.js";
 import { keepListed } from "./lib/addressed.js";
 import { atomicWriteArgv } from "./lib/atomic-write.js";
 import { DESKTOP } from "./desktop.js";
-import { THREADS_QUERY, fixPrompt, fixable, unresolvedThreads } from "./lib/fix-prompt.js";
+import { THREADS_QUERY, fixAgentLabels, fixPrompt, fixable, stewardLabel, unresolvedThreads } from "./lib/fix-prompt.js";
 import { newGoal } from "./lib/goals.js";
 import { readGoals, writeGoal } from "./goals-store.js";
 import { openWorkflow } from "./workflow-window.js";
@@ -243,7 +243,7 @@ export class PrViews {
     setShared(RUN_START, null);
     this.runStarting = true;
     cx.spawn(async (cx) => {
-      try { await launchRun(ask.fields, ask.pr, cx); }
+      try { await launchRun(ask.fields, ask.pr, cx, ask.adoptedWorktree ?? null); }
       catch (error) { notify({ title: "The run did not start", body: String(error?.message ?? error), level: "error" }); }
       this.runStarting = false; this.loadGoals?.(cx); cx.notify();
     });
@@ -336,8 +336,12 @@ export class PrViews {
     });
   }
 
+  prStewardLabel(pr) {
+    return stewardLabel(pr, fixAgentLabels(config));
+  }
+
   // The selected PR's lines: title, which checks failed by name and which passed, its size and review, its agent.
-  prLines(t, pr, agentLine = null) {
+  prLines(t, pr, agentLine = null, { requested = false } = {}) {
     const ci = ciOf(pr), checks = checksOf(pr), names = (state) => [...new Set(checks.filter((c) => c.state === state).map((c) => c.name))];
     const boxes = div().flex_none().max_w(160).overflow_hidden().child(seg(t, checks.map((c) => c.state)));
     const failed = names("bad"), passed = names("ok"), running = names("run"), cancelled = names("cancel");
@@ -345,6 +349,10 @@ export class PrViews {
       .child(glyph).child(div().flex_1().min_w(0).truncate().text_color(tone ?? t.muted).child(text)).when(Boolean(after), (el) => el.child(after));
     const files = Number.isFinite(pr.changedFiles) ? `${pr.changedFiles} ${pr.changedFiles === 1 ? "file" : "files"}` : null;
     const ciLine = ci ? line(`ci-${pr.url}`, ciRunning(ci) ? spinner(t.working, 11) : ci === "SUCCESS" ? icon("check", t.done) : ci === "CANCELLED" ? icon("warn", t.ansi3) : icon("x", t.blocked), CI_WORDS[ci] ?? ci) : null;
+    const watchedBy = !requested ? this.prStewardLabel(pr) : null;
+    const stewardNotice = watchedBy
+      ? line(`steward-${pr.url}`, icon("warn", t.ansi3), "An automated agent is watching this PR", t.ansi3).tooltip(`Label: ${watchedBy}`)
+      : null;
     return [
       div().min_w(0).truncate().text_size(13).text_color(t.foreground).child(pr.title),
       ...(checks.length ? [
@@ -365,6 +373,7 @@ export class PrViews {
         .when(pr.reviewed === false, (el) => el.child(div().min_w(0).truncate().child("nobody reviewed it yet")))
         .child(div().flex_1())
         .when(Boolean(pr.createdAt), (el) => el.child(div().flex_none().text_color(t.dim).child(`opened ${ago(seconds(pr.createdAt))}`))),
+      stewardNotice,
       agentLine,
     ];
   }
@@ -405,15 +414,16 @@ export class PrViews {
         if (r?.code === 0) {
           try { threads = unresolvedThreads(JSON.parse(r.stdout)); } catch { threads = []; }
         }
+        const prompt = fixPrompt(pr, threads, undefined, this.prStewardLabel(pr));
         const { doc } = await readGoals();
         let goal = doc.goals.find((g) => g.state !== "completed" && g.sources.includes(source));
         if (!goal) {
           // A work item belongs to one run: a closed run that had it leaves the new one unlinked.
           const taken = doc.goals.some((g) => g.sources.includes(source));
-          goal = { ...newGoal(`goal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, `Fix #${pr.number} · ${pr.title}`.slice(0, 240), taken ? [] : [source]), criteria: fixPrompt(pr, threads) };
+          goal = { ...newGoal(`goal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, `Fix #${pr.number} · ${pr.title}`.slice(0, 240), taken ? [] : [source]), criteria: prompt };
           await writeGoal(goal, 0);
         }
-        openWorkflow(goal.id, null, { fixPR: { url: pr.url, number: pr.number, headRef: pr.headRefName, root: this.clones[pr.repo], prompt: fixPrompt(pr, threads) } });
+        openWorkflow(goal.id, null, { fixPR: { url: pr.url, number: pr.number, headRef: pr.headRefName, root: this.clones[pr.repo], prompt } });
       } catch (error) {
         notify({ title: "Could not prepare the run", body: String(error?.message ?? error), level: "error" });
       }
@@ -445,8 +455,19 @@ export class PrViews {
     if (review) all.push(review);
     if (!requested && this.clones[pr.repo] && !pr.untrusted && pr.headRefOid) all.push({ id: `deep-${pr.url}`, text: "Deep review", run: () => openDeepReview(pr, this.clones[pr.repo]), el: () => this.deepButton(t, pr) });
     if (!requested && fixable(pr, this.clones[pr.repo])) {
-      all.push({ id: `fix-run-${pr.url}`, label: this.fixing === pr.url ? "Preparing…" : "Fix with a run", run: (cx) => this.fixWithRun(pr, cx),
-        tip: "Opens a run on a copy of this PR's branch with its failing checks and unresolved comments as the prompt; one agent fixes, another reviews, you push" });
+      const watchedBy = this.prStewardLabel(pr);
+      const fixKey = `fix-run-${pr.url}`, fixArmed = Boolean(watchedBy) && this.armed(fixKey);
+      all.push({
+        id: fixKey,
+        label: this.fixing === pr.url ? "Preparing…" : fixArmed ? "Confirm fix with a run" : "Fix with a run",
+        kind: watchedBy ? (fixArmed ? "danger" : "ghost") : "outline",
+        keepOpen: Boolean(watchedBy) && !fixArmed && this.fixing !== pr.url,
+        disabled: this.fixing === pr.url,
+        run: watchedBy ? (cx) => this.arm(fixKey, cx, () => this.fixWithRun(pr, cx)) : (cx) => this.fixWithRun(pr, cx),
+        tip: watchedBy
+          ? `An automated agent is watching this PR (${watchedBy}). Click again to confirm launching a fix run anyway.`
+          : "Opens a run on a copy of this PR's branch with its failing checks and unresolved comments as the prompt; one agent fixes, another reviews, you push",
+      });
     }
     const moves = requested ? {} : prMoves(pr);
     if ((moves.land || moves.auto) && !this.landing()[pr.url]) {
@@ -665,7 +686,7 @@ export class PrViews {
       title: prName(pr), reason: prReason(pr, { requested, ready, systemic }), tip: pr.title,
       age: ago(seconds(pr.updatedAt), true),
       lines: () => this.prLines(t, pr, l && (seen || busy)
-        ? div().text_size(11).text_color(working ? t.working : t.dim).child(this.agentLine(pr, agent)) : null),
+        ? div().text_size(11).text_color(working ? t.working : t.dim).child(this.agentLine(pr, agent)) : null, { requested }),
       ...this.prActions(t, pr, requested, addressed),
     });
   }

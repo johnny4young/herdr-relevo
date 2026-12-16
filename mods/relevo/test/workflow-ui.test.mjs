@@ -1,7 +1,7 @@
 import './fake/register.mjs';
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { fake, resetFake } from './fake/herdr.mjs';
+import { calls, fake, resetFake } from './fake/herdr.mjs';
 import { fakeCx, flush, find, click, text } from './fake/ui.mjs';
 const { Workflow, openWorkflow } = await import('../workflow.js');
 beforeEach(() => { resetFake(); fake.stored['relevo.runs.mode'] = 'sessions'; });
@@ -686,10 +686,10 @@ test('run agents start with their model, in auto mode and with access to the rep
   const { runAgentArgs } = await import('../workflow.js');
   const reports = '/h/relevo-workflow/reports';
   assert.deepEqual(runAgentArgs('codex', 'executor', '/h'), ['-m', 'gpt-6-luna', '--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request', '--add-dir', reports]);
-  const codexRev = runAgentArgs('codex', 'reviewer', '/h');
+  const codexRev = runAgentArgs('codex', 'reviewer', '/h', '/wt');
   assert.equal(codexRev.includes('workspace-write'), false, 'a Codex reviewer cannot write the checkout');
-  assert.ok(codexRev.includes(`permissions.relevo_reviewer.filesystem={"/"="read","${reports}"="write"}`), 'a reviewer writes only its report');
-  const reviewer = runAgentArgs('personal', 'reviewer', '/h'), executor = runAgentArgs('personal', 'executor', '/h');
+  assert.throws(() => runAgentArgs('agy', 'reviewer', '/h'), /needs its checkout/);
+  const reviewer = runAgentArgs('personal', 'reviewer', '/h', '/wt'), executor = runAgentArgs('personal', 'executor', '/h');
   assert.deepEqual(reviewer.slice(0, 4), ['--add-dir', reports, '--permission-mode', 'dontAsk']);
   assert.deepEqual(reviewer.slice(-2), ['--tools', 'Read,Write,Grep,Glob']);
   assert.equal(executor.includes('--tools'), false);
@@ -870,13 +870,13 @@ test('a run agent asking to trust its worktree is named in the run window, and o
 test('a run reviewer starts without the person\'s hooks, and every run agent writes its status and report without asking', async () => {
   const { runAgentArgs } = await import('../workflow.js');
   const settingsOf = (args) => JSON.parse(args[args.indexOf('--settings') + 1]);
-  const reviewer = settingsOf(runAgentArgs('personal', 'reviewer', '/h')), executor = settingsOf(runAgentArgs('personal', 'executor', '/h'));
+  const reviewer = settingsOf(runAgentArgs('personal', 'reviewer', '/h', '/wt')), executor = settingsOf(runAgentArgs('personal', 'executor', '/h'));
   assert.equal(reviewer.disableAllHooks, true);
   assert.equal(executor.disableAllHooks, undefined, 'the writer keeps them');
   assert.deepEqual(executor.permissions.allow, ['Edit(//h/relevo-workflow/reports/*.json)']);
-  assert.deepEqual(reviewer.permissions.allow, ['Read', 'Grep', 'Glob', 'Write(//h/relevo-workflow/reports/*.json)', 'Edit(//h/relevo-workflow/reports/*.json)']);
+  assert.deepEqual(reviewer.permissions.allow, ['Edit(//h/relevo-workflow/reports/*.json)']);
   // Codex's hooks belong to its shared background server: switching them off would ask to restart it for every session.
-  const codexReviewer = runAgentArgs('codex', 'reviewer', '/h');
+  const codexReviewer = runAgentArgs('codex', 'reviewer', '/h', '/wt');
   assert.equal(codexReviewer.includes('--disable'), false);
   assert.equal(codexReviewer[codexReviewer.indexOf('--ask-for-approval') + 1], 'never', 'a Codex reviewer never stops to ask');
   assert.equal(runAgentArgs('codex', 'executor', '/h')[runAgentArgs('codex', 'executor', '/h').indexOf('--ask-for-approval') + 1], 'on-request');
@@ -949,6 +949,63 @@ test('a run asked to fix a pull request starts on a copy of its branch and its t
   const created = payloads.find((p) => p.action === 'create').task;
   assert.deepEqual([created.worktree.prHead, created.worktree.prUrl], ['fix/search', fixPR.url]);
   v.close();
+});
+
+test('a run on an adopted worktree starts there, a cancelled start leaves it, and a follow-up goes back to the repository', async () => {
+  const { v, cx } = await setup();
+  const adoptWorktree = { path: '/ext/x', branch: 'feat/x', base: '/work/app', baseBranch: 'main', baseCommit: 'c'.repeat(40), adopted: true };
+  const ask = (at) => v.applyRequest({ adoptWorktree, at }, cx);
+  ask(Date.now() + 5);
+  assert.match(text(find(v.render(), 'workflow-task-setup')), /app · feat\/x \(adopted\) · /);
+  const payloads = [];
+  fake.exec = async (cmd, args) => {
+    if (!/cli\.mjs$/.test(args?.[0] ?? '')) return null;
+    const p = JSON.parse(args.at(-1)); payloads.push(p);
+    return { code: 0, stdout: JSON.stringify({ result: p.action === 'adopt-worktree' ? adoptWorktree : { taskId: 't' } }) };
+  };
+  const fields = { goalId: 'g', title: 'Finish x', root: '/work/app', criteria: 'Finish it', checks: [], dependsOn: [], maxRounds: 2, maxMinutes: 20 };
+  v.launchWorktreeRun(fields, cx); await flush();
+  assert.deepEqual(payloads[0], { action: 'adopt-worktree', path: '/ext/x', base: '/work/app' });
+  const tab_name = v.launch.tabs.executor;
+  v.cancelLaunch(cx); await flush();
+  assert.equal(calls(/worktree remove|branch -D/).length, 0);
+
+  // Started again from the same form, it is still that worktree, and the first start's writer is not taken for the new one.
+  fake.agents = [{ address: 'old', tab_name, status: 'idle' }];
+  v.launchWorktreeRun(fields, cx); await flush();
+  assert.equal(payloads.at(-1).action, 'adopt-worktree');
+  v.launchTick(cx); await flush();
+  assert.ok(!payloads.some((p) => p.action === 'create'));
+  fake.agents.push({ address: 'w1', tab_name, status: 'idle' });
+  v.launchTick(cx); await flush();
+  const { root, worktree, executor } = payloads.find((p) => p.action === 'create').task;
+  assert.deepEqual([root, worktree.branch, worktree.adopted, executor.address], ['/ext/x', 'feat/x', true, 'w1']);
+
+  ask(Date.now() + 15);
+  v.followUpFrom({ worktree: { base: '/work/app' } });
+  v.launchWorktreeRun(fields, cx); await flush();
+  assert.equal(payloads.at(-1).action, 'prepare-worktree');
+  v.close();
+});
+
+test("a worktree to adopt brings its own tests and the default limits, and comes back with the draft", async () => {
+  const adoptWorktree = { path: '/ext/x', branch: 'feat/x', base: '/work/app' };
+  const { v, cx } = await setup();
+  // What the last setup of another repository left in the form.
+  v.useChecks([['make', 'other']]); v.checksPicked = true; v.form.maxRounds.set_value('5'); v.form.maxMinutes.set_value('90');
+  fake.exec = async (cmd, args, options) => (cmd === 'sh' && options?.cwd === '/ext/x' ? { code: 0, stdout: 'go.mod\n' } : null);
+  v.applyRequest({ adoptWorktree, at: Date.now() + 5 }, cx);
+  v.detectChecks(cx); await flush();
+  assert.deepEqual([v.checksNow(), v.form.maxRounds.value(), v.form.maxMinutes.value()], [[['go', 'test', './...']], '2', '20']);
+  v.close();
+
+  const again = (await setup()).v;
+  assert.equal(again.adoptedFor(), null);
+  again.resumeDraft(cx);
+  assert.deepEqual(again.adoptedFor(), { path: '/ext/x', base: '/work/app', branch: 'feat/x' });
+  again.discardDraft(cx);
+  assert.equal(again.adoptedTarget, null);
+  again.close();
 });
 
 test('a new task shows saved setups and prerequisites only when there are some, and counts what is opened', async () => {

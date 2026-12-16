@@ -3,6 +3,7 @@ import { count, role, verdictLine, attemptLabel } from "./run-words.js";
 import { lastReview, workflowCheckSummary } from "./workflow-navigation.js";
 import { reportNotes } from "./run-report.js";
 import { counted, mergedFindings } from "./deep-review.js";
+import { reviewRulesSummary } from "./review-rules.js";
 
 const DONE = ["accepted", "cancelled"], STUCK = ["blocked", "failed"];
 const TIMES = ["", "once", "twice"], ORDINAL = ["", "1st", "2nd", "3rd"];
@@ -17,8 +18,8 @@ const rejections = (task) => (task.attempts ?? []).filter((attempt) => attempt.r
   && ["changes_requested", "blocked"].includes(attempt.report?.status)).length;
 const attemptsLeft = (task) => (task.round ?? 0) < (task.maxRounds ?? 2);
 const person = (task, key) => task[key]?.label ?? task[key]?.address ?? role(key).name;
-// What a queued task waits for, as the coordinator last saw it: a slot, its checkout or its agent.
-const waitsFor = (task) => (!task.paused && ["ready", "needs_review"].includes(task.state) && task.waitsFor
+// What a task waits for, as the coordinator last saw it: a slot, its checkout or its agent.
+const waitsFor = (task) => (!task.paused && ["ready", "needs_review", "running"].includes(task.state) && task.waitsFor
   ? firstLine(task.waitsFor.replace(/\.$/, "").replace(/^W/, "w"), 60) : null);
 
 // Whose turn a task is: me, stuck, flight, open (not started) or done.
@@ -78,7 +79,7 @@ export function taskReason(task) {
   }
   if (turn === "flight") {
     const attempt = live(task);
-    if (attempt) return `${person(task, attempt.role === "reviewer" ? "reviewer" : "executor")} is ${attempt.role === "reviewer" ? "reviewing" : "writing"} it`;
+    if (attempt) return waitsFor(task) ?? `${person(task, attempt.role === "reviewer" ? "reviewer" : "executor")} is ${attempt.role === "reviewer" ? "reviewing" : "writing"} it`;
     return task.paused ? "paused" : waitsFor(task) ?? (task.state === "needs_review" ? "waits for its reviewer" : "waits for its agent");
   }
   return turn === "open" ? waitsFor(task) ?? "not started" : task.state;
@@ -186,7 +187,7 @@ export function taskLegs(task) {
   const legs = [
     ...(task.pr ? [] : [{ id: "writer", who: person(task, "executor"), at: writer?.at ?? null,
       state: !writer ? "wait" : !writer.report ? "run" : writer.report.status === "completed" ? "ok" : "bad",
-      what: !writer ? "writes it" : !writer.report ? "is writing it" : writer.report.status === "completed" ? `wrote it${task.worktree ? " in its own worktree" : ""}` : "could not finish it" }]),
+      what: !writer ? "writes it" : !writer.report ? "is writing it" : writer.report.status === "completed" ? `wrote it${task.worktree ? (task.worktree.adopted ? " in the adopted worktree" : " in its own worktree") : ""}` : "could not finish it" }]),
     { id: "tests", who: "Tests", at: null, state: checks.tone === "normal" ? "ok" : checks.tone === "failure" ? "bad" : "wait", what: checks.label.toLowerCase() },
     { id: "reviewer", who: person(task, "reviewer"), at: reviewer?.at ?? null,
       state: !reviewer ? "wait" : !verdict ? "run" : verdict.status === "completed" ? "ok" : "bad",
@@ -219,10 +220,13 @@ export function taskNotes(task) {
   const seen = new Set(), once = (s) => { const k = plain(s); if (!k || seen.has(k)) return false; seen.add(k); return true; };
   const writerNotes = (writer?.notProven ?? []).filter((s) => !passed.some((cmd) => plain(s).includes(cmd)));
   const decided = (writer?.decidedOnMyOwn ?? []).filter(Boolean);
+  const rules = reviewRulesSummary(task.reviewRules);
   return {
     findings: review?.findings ?? [],
     unchecked: [...(review?.notRun ?? []), ...(review?.notProven ?? []), ...writerNotes].filter(once),
     ...(decided.length ? { decided } : {}),
+    ...(rules.length ? { rules } : {}),
+    ...(task.reviewRulesNote ? { rulesNote: task.reviewRulesNote } : {}),
   };
 }
 

@@ -4,7 +4,10 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { exec, notify, run, settings } from "herdr";
 import { scanWorktrees, removeWorktree, removalCheck, treeState, treeSize, forgetWorktree } from "./worktrees.js";
-import { actionsOf, bulkPlan, groupOf, justUsed, laneOf, loseOf, plural, reasonOf, sizeOf, totalKb, whyOf } from "./lib/trees.js";
+import { actionsOf, bulkPlan, canAdoptWorktree, groupOf, justUsed, laneOf, loseOf, plural, reasonOf, sizeOf, totalKb, whyOf } from "./lib/trees.js";
+import { openTaskIn } from "./lib/run-folder.js";
+import { openGoal } from "./goals-editor.js";
+import { workflowCommand } from "./inbox-goals.js";
 import { backupsRoot, backupsSize, deleteCheck, deleteWorktree, headOf, logRemoval, pushBackup, pushPlan, savedState, saveCommits, savePatch } from "./worktree-actions.js";
 import { button, checkbox, foldRow, joined, keycap, legHeader, row, spinner, LANE } from "./ui.js";
 
@@ -18,6 +21,7 @@ const TIPS = {
   patch: "Saves uncommitted changes outside the repo",
   commits: "Saves commits not on GitHub outside the repo",
   push: "Pushes its commits to a backup branch",
+  adopt: "Runs agents in this worktree; accepting commits to its branch, and the run never deletes either",
 };
 
 export class TreeViews {
@@ -86,7 +90,7 @@ export class TreeViews {
     w.actions = actionsOf(s, w.at, now);
     w.ignored = s?.ignored ?? w.ignored;
     w.dirty = (s?.files ?? 0) > 0;
-    w.unreadable = Boolean(s?.unreadable);
+    w.unreadable = s?.unreadable ?? false;
     w.work = Boolean(s) && (s.files > 0 || s.unpushed > 0);
     w.unsaved = Boolean(s) && ((s.files > 0 && !s.patchSaved) || (s.unpushed > 0 && !s.commitsSaved));
   }
@@ -107,6 +111,26 @@ export class TreeViews {
     if (w.gone) return;
     if (w.space) run("space.select", { id: w.space });
     else run("space.new", { folder: w.path, machine: "" });
+  }
+
+  adoptTree(w, cx) {
+    this.treeBusy ??= new Set();
+    this.wtError ??= {};
+    if (this.pathBusy(w.path)) return;
+    this.treeBusy.add(w.path);
+    delete this.wtError[w.path];
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const res = await workflowCommand({ action: "adopt-worktree", path: w.path, base: w.main });
+        openGoal(null, null, "run", { adoptWorktree: res.result });
+      } catch (e) {
+        this.wtError[w.path] = String(e?.message ?? e);
+      } finally {
+        this.treeBusy.delete(w.path);
+        cx.notify();
+      }
+    });
   }
 
   pathBusy(path) {
@@ -266,7 +290,7 @@ export class TreeViews {
   // Merged, clean, unlocked and not open anywhere: safe to remove together. One with a space stays for its own
   // Remove, because closing several spaces at once is easy to regret.
   removable(merged) {
-    return merged.filter((w) => !w.gone && !w.dirty && !w.locked && !w.space && !w.open && !w.ignored?.length && !this.removing.has(w.path)
+    return merged.filter((w) => !openTaskIn(this.workflowTasks, w.path) && !w.gone && !w.dirty && !w.locked && !w.space && !w.open && !w.ignored?.length && !this.removing.has(w.path)
       && !(w.merged && justUsed(w.at, Date.now() / 1000)));
   }
 
@@ -425,9 +449,12 @@ export class TreeViews {
   // What a row can do, for its buttons and its keys alike. Save, push and Delete only where there is work;
   // `direct` says Remove loses nothing here, so it can be the row's one action.
   rowMoves(w, now) {
+    // A run still open there keeps its folder; once it ends, Remove and Delete are back.
+    const held = !w.gone && Boolean(openTaskIn(this.workflowTasks, w.path));
     const acts = w.group === "work" ? w.actions ?? [] : [], saved = (r) => ({ title: "Saved", body: r.file });
-    const forever = acts.includes("delete"), offers = !forever && this.offersRemove(w, now);
+    const forever = !held && acts.includes("delete"), offers = !held && !forever && this.offersRemove(w, now);
     return {
+      adopt: canAdoptWorktree(w, this.workflowTasks) ? (cx) => this.adoptTree(w, cx) : null,
       patch: acts.includes("patch") ? (cx) => this.treeAction(w, cx, () => savePatch(w), saved) : null,
       commits: acts.includes("commits") ? (cx) => this.treeAction(w, cx, () => saveCommits(w), saved) : null,
       push: acts.includes("push") ? (cx) => this.askPush(w, cx) : null,
@@ -474,6 +501,7 @@ export class TreeViews {
     }
     const act = (name, label, onClick, kind = "outline") => onClick && button(t, id(name), label, onClick, { size: "sm", tip: TIPS[name] ?? w.path, kind, disabled: busy });
     return line([
+      act("adopt", "Adopt as run", moves.adopt, "solid"),
       act("patch", [keycap(t, "s"), "Save patch"], moves.patch),
       act("commits", moves.patch ? "Save commits" : [keycap(t, "s"), "Save commits"], moves.commits),
       act("push", "Push backup", moves.push),

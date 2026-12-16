@@ -59,12 +59,18 @@ export class UsageDialog {
   }
 
   surface(t, s) {
+    const cachePct = s.cacheHit != null ? `${Math.round(s.cacheHit * 100)}% cache` : null;
+    const detail = [s.write > 0 ? `${compact(s.write)} new` : null, cachePct].filter(Boolean).join(" · ");
+    const tip = [
+      `${s.label}: ${Math.round(s.share * 100)}% of the output`,
+      cachePct ? `${cachePct} hit (${compact(s.read)} read)` : null,
+    ].filter(Boolean).join(" · ");
     return v_flex().id(`usage-${s.key}`).flex_1().min_w(0).h(76).p(10).gap(2).rounded(8).bg(t.background).border_1().border_color(t.border)
-      .tooltip(`${s.label}: ${Math.round(s.share * 100)}% of the output in this range`)
+      .tooltip(tip)
       .child(h_flex().justify_between().text_size(11).text_color(t.muted)
         .child(s.label).child(`${Math.round(s.share * 100)}%`))
       .child(div().text_size(13).font_semibold().child(`${compact(s.output)} output`))
-      .when(s.write > 0, (el) => el.child(div().text_size(11).text_color(t.muted).child(`${compact(s.write)} new context`)));
+      .when(Boolean(detail), (el) => el.child(div().text_size(11).text_color(t.muted).truncate().child(detail)));
   }
 
   // One hue for one measure; each bar says its day and numbers on hover.
