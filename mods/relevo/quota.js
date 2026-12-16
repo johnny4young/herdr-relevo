@@ -1,4 +1,4 @@
-import { appHome, exec, home, readTextFile, shared } from "herdr";
+import { appHome, exec, home, readTextFile, setShared, shared } from "herdr";
 import * as config from "./config.js";
 import { CLI_FOUND, agentAccounts } from "./accounts.js";
 import { agyUsage, parseCodexRateLimits, providerOf } from "./lib/providers.js";
@@ -10,25 +10,31 @@ import { nodeBin } from "./runtime-cli.js";
 
 const epoch = (v) => (v == null || typeof v === "number" ? v : Date.parse(v) / 1000);
 const FETCH_TIMEOUT_MS = 15000;
-// The helper stops its server 5 s earlier: killed by this timeout, it would leave it running.
-const CODEX_TIMEOUT_MS = 30000;
-// Each app-server read starts a codex process, so one every five minutes is enough.
+// The helper answers within the first one; then its server has the second to end by itself.
+const CODEX_TIMEOUT_MS = 25000;
+const CODEX_GRACE_MS = 30000;
+// Each app-server read starts a codex process, so one every five minutes is enough; by then the last one has ended.
 const CODEX_EVERY_MS = 5 * 60_000;
 const UNSUPPORTED_SUBCOMMAND_RE = /(?:unrecognized|unknown|invalid|no such)\s+(?:sub)?command/i;
 const SIGN_IN_RE = /auth|log(?:ged)? ?in|sign(?:ed)? ?in/i;
 const dirHashes = new Map();
 
-// Prints the folder a plain codex keeps its login in. Silent for an alias, a function, a version manager's shim or a
-// shell wrapper: any of them can choose another one.
+// Prints the folder Codex keeps its login in, only when codex is OpenAI's signed binary or its npm entry point. Anything
+// else (an alias, a function, a wrapper, a version manager's shim) can choose another folder. The shell files can leave
+// a line open, so the mark starts its own.
 const HOME_MARK = "relevo-codex-home=";
+const OPENAI = 'identifier "codex" and anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"';
 const CODEX_HOME_SCRIPT = [
   '[[ "$(builtin whence -w codex)" == "codex: command" ]]',
-  'p=$(builtin whence -p codex) && [[ ${p:A:t} == codex* ]]',
-  'h=$(command head -c 128 -- "$p" | LC_ALL=C command tr -d "\\0" | command head -n 1) && [[ $h != "#!"* || $h == *[/\\ ]node ]]',
-  `builtin print -r -- "${HOME_MARK}\${CODEX_HOME:-$HOME/.codex}"`,
+  'p=$(builtin whence -p codex)',
+  '{ [[ ${p:A} == */node_modules/@openai/codex/bin/codex.js ]] || command codesign -v -R="$1" "${p:A}" 2>/dev/null; }',
+  `builtin print -r -- $'\\n'"${HOME_MARK}\${CODEX_HOME:-$HOME/.codex}"`,
 ].join(" && ");
+// Says which process the launcher is, on a line of its own, so the helper can tell the server from what the shell files started.
+const SERVER_MARK = `/bin/sh -c 'printf "\\nrelevo-server=%s\\n" "$PPID"'`;
 
-const codexCache = new Map();
+// The last read of each launcher, { startedAt, at, limits | error }. Shared, so a reload of the mods keeps the wait.
+export const CODEX_READS = "relevo.quota.codex";
 const codexInFlight = new Map();
 
 function rpcError(text) {
@@ -106,16 +112,19 @@ async function codexDirect() {
 
 export async function codexAppServer(account) {
   const launcher = account?.launcher?.trim() || "codex";
-  const at = Date.now(), cached = codexCache.get(launcher);
-  if (cached && at - cached.at < CODEX_EVERY_MS) return cached;
   const inFlight = codexInFlight.get(launcher);
   if (inFlight) return inFlight;
+  const at = Date.now(), last = shared(CODEX_READS)?.[launcher];
+  if (last && at - last.startedAt < CODEX_EVERY_MS) return last;
+  const keep = (entry) => setShared(CODEX_READS, { ...shared(CODEX_READS), [launcher]: { ...entry, startedAt: at } });
+  keep(last ?? { error: "still reading", at });
 
   const read = async () => {
     // The launcher runs in the interactive login shell, as sessions do, so aliases and functions pick its login; the
     // shell files can change folder, so it goes back to / (-q: without their cd hooks).
-    const r = await exec(await nodeBin(), [`${appHome()}/mods/relevo/runtime/codex-quota.mjs`, String(CODEX_TIMEOUT_MS - 5000),
-      ...shellArgv(`builtin cd -q / && ${launcher} app-server`)], { timeout: CODEX_TIMEOUT_MS }).catch(() => null);
+    // The last part keeps zsh from turning into the server, which would make the shell files' own jobs look like its.
+    const r = await exec(await nodeBin(), [`${appHome()}/mods/relevo/runtime/codex-quota.mjs`, String(CODEX_TIMEOUT_MS), String(CODEX_GRACE_MS),
+      ...shellArgv(`builtin setopt no_hup && builtin cd -q / && ( ${SERVER_MARK}; ${launcher} app-server ); ( exit $? )`)], { timeout: CODEX_TIMEOUT_MS + 5000 }).catch(() => null);
     if (!r) return { error: "codex app-server did not start", fallback: true };
     const parsed = parseCodexRateLimits(r.stdout), rpc = rpcError(r.stdout);
     const tail = String(r.stderr ?? "").trim().split(/\r?\n/).slice(-10);
@@ -127,7 +136,7 @@ export async function codexAppServer(account) {
   };
   const run = read().then((result) => {
     const entry = { ...result, at };
-    codexCache.set(launcher, entry);
+    keep(entry);
     return entry;
   });
   codexInFlight.set(launcher, run);
@@ -141,7 +150,7 @@ export async function codexAppServer(account) {
 // Whether ~/.codex/auth.json is this launcher's login. Anything it can't tell counts as another account's.
 async function usesDefaultLogin(account) {
   if ((account?.launcher?.trim() || "codex") !== "codex") return false;
-  const [cmd, ...args] = shellArgv(CODEX_HOME_SCRIPT);
+  const [cmd, ...args] = shellArgv(CODEX_HOME_SCRIPT, OPENAI);
   const r = await exec(cmd, args, { timeout: FETCH_TIMEOUT_MS }).catch(() => null);
   return String(r?.stdout ?? "").split(/\r?\n/).includes(`${HOME_MARK}${home()}/.codex`);
 }
@@ -176,7 +185,7 @@ async function agy() {
 }
 
 export function resetQuotaCaches() {
-  codexCache.clear();
+  setShared(CODEX_READS, null);
   codexInFlight.clear();
   agyLast = null;
 }

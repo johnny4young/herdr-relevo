@@ -241,6 +241,16 @@ test("parseCodexRateLimits: rateLimitsByLimitId fallback, JSONL with shell noise
   byId.result.rateLimitsByLimitId.codex.primary = null;
   assert.equal(parseCodexRateLimits(byId), null);
 
+  // Codex's own entry beats another limit's at the top, even one without windows.
+  const otherTop = { result: {
+    rateLimits: { limitId: "codex_other", primary: { usedPercent: 1, windowDurationMins: 300 } },
+    rateLimitsByLimitId: { codex: { limitId: "codex", primary: { usedPercent: 99, windowDurationMins: 300, resetsAt: 1799000100000 } } },
+  } };
+  // Its reset came in milliseconds.
+  assert.deepEqual(parseCodexRateLimits(otherTop), { five_hour: { used_percentage: 99, resets_at: 1799000100, window_seconds: 18000 } });
+  otherTop.result.rateLimitsByLimitId.codex.primary = null;
+  assert.equal(parseCodexRateLimits(otherTop), null);
+
   // Multi-line JSONL with login-shell noise and interleaved notifications.
   const jsonl = [
     "[ERROR] - (starship::print): Under a 'dumb' terminal (TERM=dumb).",

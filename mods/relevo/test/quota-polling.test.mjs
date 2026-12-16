@@ -36,7 +36,7 @@ function isCodexAppServerCall(cmd, args) {
 }
 
 // What the login shell answers when codex is a plain executable and keeps its login in ~/.codex.
-const plainCodex = (cmd, args) => (args.at(-1).includes("whence") ? { code: 0, stdout: "welcome\nrelevo-codex-home=/home/test/.codex\n" } : null);
+const plainCodex = (cmd, args) => (args.some((arg) => arg.includes("whence")) ? { code: 0, stdout: "welcome\nrelevo-codex-home=/home/test/.codex\n" } : null);
 
 beforeEach(() => {
   resetFake();
@@ -76,7 +76,8 @@ test("passive mode reads Codex via codex app-server and never touches Keychain, 
     });
     assert.equal(execCalls.length, 1);
     assert.equal(execCalls[0].opts.timeout, 30000);
-    assert.deepEqual(execCalls[0].args.slice(-2), ["-ilc", "builtin cd -q / && codex app-server"]);
+    assert.deepEqual(execCalls[0].args.slice(1, 3), ["25000", "30000"]);
+    assert.match(execCalls[0].args.at(-1), /; codex app-server \);/);
     assert.equal(execCalls.some((c) => c.cmd === "security"), false);
     assert.equal(readPaths.some((p) => p.includes("auth.json")), false);
     assert.equal(fetchCalls, 0);
@@ -243,7 +244,8 @@ test("codex app-server runs the launcher in the interactive login shell, as sess
   const out = await collectQuotas({ QUOTA_POLLING: "passive" });
   assert.equal(out.codex.rate_limits.five_hour.used_percentage, 18);
   assert.equal(seen.length, 1);
-  assert.deepEqual(seen[0].slice(-2), ["-ilc", "builtin cd -q / && cx app-server"]);
+  assert.equal(seen[0].at(-2), "-ilc");
+  assert.match(seen[0].at(-1), /; cx app-server \);/);
 });
 
 test("passive mode starts codex app-server only once Reviews has seen the Codex CLI", async () => {
@@ -351,7 +353,7 @@ if (mode === "unsupported") {
 }
 `, { mode: 0o755 });
   try {
-    const ok = spawnSync(process.execPath, [HELPER, "4000", stub, "app-server"], {
+    const ok = spawnSync(process.execPath, [HELPER, "4000", "1000", stub, "app-server"], {
       env: { ...process.env, STUB_MODE: "ok" },
       encoding: "utf8",
       timeout: 5000,
@@ -359,7 +361,7 @@ if (mode === "unsupported") {
     assert.equal(ok.status, 0);
     assert.match(ok.stdout, /"usedPercent":12/);
 
-    const nullErr = spawnSync(process.execPath, [HELPER, "4000", stub, "app-server"], {
+    const nullErr = spawnSync(process.execPath, [HELPER, "4000", "1000", stub, "app-server"], {
       env: { ...process.env, STUB_MODE: "null-error" },
       encoding: "utf8",
       timeout: 5000,
@@ -367,7 +369,7 @@ if (mode === "unsupported") {
     assert.equal(nullErr.status, 0);
     assert.match(nullErr.stdout, /Invalid request/);
 
-    const unsup = spawnSync(process.execPath, [HELPER, "4000", stub, "app-server"], {
+    const unsup = spawnSync(process.execPath, [HELPER, "4000", "1000", stub, "app-server"], {
       env: { ...process.env, STUB_MODE: "unsupported" },
       encoding: "utf8",
       timeout: 5000,

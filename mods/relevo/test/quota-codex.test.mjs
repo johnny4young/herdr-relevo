@@ -14,12 +14,17 @@ const { CLI_FOUND } = await import("../accounts.js");
 const { collectQuotas, resetQuotaCaches } = await import("../quota.js");
 const HELPER = fileURLToPath(new URL("../runtime/codex-quota.mjs", import.meta.url));
 const noZsh = spawnSync("zsh", ["-fc", "true"]).status !== 0 && "needs zsh";
+const ENTRY = "lib/node_modules/@openai/codex/bin/codex.js";
 
 const CODEX = `#!/usr/bin/env node
 const fs = require("fs"), home = process.env.HOME;
 const mode = fs.readFileSync(home + "/mode", "utf8");
 fs.appendFileSync(home + "/seen", JSON.stringify({ cwd: process.cwd(), codexHome: process.env.CODEX_HOME ?? null, args: process.argv.slice(2) }) + "\\n");
+fs.writeFileSync(home + "/pid", String(process.pid));
 if (mode === "unsupported") { console.error("error: unrecognized subcommand 'app-server'"); process.exit(2); }
+if (mode === "deaf" || mode === "stubborn") setInterval(() => {}, 1000);
+if (mode === "stubborn") process.on("SIGTERM", () => {});
+if (mode === "refreshing") setTimeout(() => { fs.writeFileSync(home + "/saved", "new login"); process.exit(0); }, 2500);
 const reply = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
 let buf = "";
 process.stdin.on("data", (d) => {
@@ -27,19 +32,35 @@ process.stdin.on("data", (d) => {
   for (let i; (i = buf.indexOf("\\n")) >= 0; ) {
     const msg = JSON.parse(buf.slice(0, i));
     buf = buf.slice(i + 1);
+    if (mode === "refreshing") continue;
     if (msg.id === 1) reply({ id: 1, result: {} });
     if (msg.id === 2 && mode === "refused") reply({ id: 2, error: { code: -32603, message: "ana@example.com: bad token sk-secret-1" } });
     else if (msg.id === 2) reply({ id: 2, result: { rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1799000000 } } } });
   }
 });
-process.stdin.on("end", () => { fs.writeFileSync(home + "/ended", "by itself"); process.exit(0); });
+process.stdin.on("end", () => { if (mode !== "ok") return; fs.writeFileSync(home + "/ended", "by itself"); process.exit(0); });
 `;
 
 const origFetch = globalThis.fetch;
-let dir, fetched;
+let dir, fetched, wait;
 const put = (name, text, mode = 0o644) => {
   fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
   fs.writeFileSync(path.join(dir, name), text, { mode });
+};
+// As npm installs it: a link to the package's entry point.
+const install = () => {
+  fs.rmSync(path.join(dir, "bin/codex"), { force: true });
+  put(ENTRY, CODEX, 0o755);
+  fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
+  fs.symlinkSync(path.join(dir, ENTRY), path.join(dir, "bin/codex"));
+};
+const replace = (text) => {
+  fs.rmSync(path.join(dir, "bin/codex"));
+  put("bin/codex", text, 0o755);
+};
+const pidIn = async (name) => {
+  for (let i = 0; i < 1000 && !(fs.existsSync(path.join(dir, name)) && fs.statSync(path.join(dir, name)).size); i++) await sleep(20);
+  return Number(fs.readFileSync(path.join(dir, name), "utf8"));
 };
 const seen = () => fs.readFileSync(path.join(dir, "seen"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
 // The shell files set PATH last, so a codex installed on this machine is never found.
@@ -49,7 +70,7 @@ beforeEach(() => {
   resetFake();
   resetQuotaCaches();
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-codex-")));
-  put("bin/codex", CODEX, 0o755);
+  install();
   fs.symlinkSync(process.execPath, path.join(dir, "bin/node"));
   put("mode", "ok");
   put(".codex/auth.json", JSON.stringify({ tokens: { access_token: "default-login" } }));
@@ -62,10 +83,11 @@ beforeEach(() => {
     fake.reads.paths.push(file);
     return file.startsWith(`${dir}/`) && fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
   };
+  wait = null;
   // The app runs commands from a worktree here, the worst folder it could be in.
   fake.exec = (cmd, args, { timeout } = {}) => {
     if (cmd !== "/usr/bin/env" && cmd !== "node") return { code: 1 };
-    if (cmd === "node") args = [HELPER, ...args.slice(1)];
+    if (cmd === "node") args = [HELPER, ...(wait ?? args.slice(1, 3)), ...args.slice(3)];
     return new Promise((resolve) => {
       execFile(cmd === "node" ? process.execPath : cmd, args, {
         cwd: path.join(dir, "worktree"), timeout, env: { HOME: dir, ZDOTDIR: dir, PATH: `${dir}/bin:/usr/bin:/bin`, TERM: "dumb" },
@@ -103,12 +125,13 @@ for (const [name, setUp] of Object.entries({
   "a hashed path": () => shell("hash codex=$HOME/bin/codex"),
   "an exported CODEX_HOME": () => shell("export CODEX_HOME=$HOME/.codex-work"),
   "another HOME": () => { put("other/mode", "unsupported"); shell("export HOME=$HOME/other"); },
-  "a shell wrapper": () => {
-    fs.renameSync(path.join(dir, "bin/codex"), path.join(dir, "codex.js"));
-    put("bin/codex", '#!/bin/sh\nCODEX_HOME="$HOME/.codex-work" exec node "$HOME/codex.js" "$@"\n', 0o755);
-  },
+  "a shell wrapper": () => replace(`#!/bin/sh\nCODEX_HOME="$HOME/.codex-work" exec node "$HOME/${ENTRY}" "$@"\n`),
+  "a wrapper with no #! line": () => replace(`export CODEX_HOME="$HOME/.codex-work"\nexec node "$HOME/${ENTRY}" "$@"\n`),
+  "a Node wrapper": () => replace(`#!/usr/bin/env node\nprocess.env.CODEX_HOME = process.env.HOME + "/.codex-work";\nrequire(process.env.HOME + "/${ENTRY}");\n`),
+  "a binary OpenAI didn't sign": () => { shell("codex() { echo 'unknown command' >&2; return 2; }; [[ $ZSH_EXECUTION_STRING == *whence* ]] && unfunction codex"); replace(fs.readFileSync("/bin/ls")); },
   "a version manager's shim": () => {
-    fs.renameSync(path.join(dir, "bin/codex"), path.join(dir, "shim"));
+    fs.renameSync(path.join(dir, ENTRY), path.join(dir, "shim"));
+    fs.rmSync(path.join(dir, "bin/codex"));
     fs.symlinkSync(path.join(dir, "shim"), path.join(dir, "bin/codex"));
   },
   "no codex on PATH": () => fs.rmSync(path.join(dir, "bin/codex")),
@@ -122,6 +145,31 @@ for (const [name, setUp] of Object.entries({
     assert.match(out.error, /; the launcher may use another account$/);
     assert.equal(readLogin(), false);
     assert.deepEqual(fetched, []);
+  });
+}
+
+test("direct mode reads auth.json for a binary codesign says OpenAI signed", { skip: noZsh }, async () => {
+  put("mode", "unsupported");
+  fs.renameSync(path.join(dir, ENTRY), path.join(dir, "signed-codex"));
+  fs.rmSync(path.join(dir, "bin/codex"));
+  fs.symlinkSync(path.join(dir, "signed-codex"), path.join(dir, "bin/codex"));
+  put("bin/codesign", `#!/bin/sh\ncase "$*" in "-v -R=identifier "*'"2DC432GLL2"'" $HOME/signed-codex") exit 0;; esac\nexit 1\n`, 0o755);
+  assert.equal((await read()).rate_limits?.five_hour.used_percentage, 77);
+});
+
+for (const [name, line] of Object.entries({
+  "a cursor escape": "echo -ne '\\e[5 q'",
+  "a title escape": "print -Pn '\\e]0;%~\\a'",
+  "a word": "print -n hello",
+  "a launcher's own text": "codex() { print -n 'one moment'; command codex \"$@\"; }",
+})) {
+  test(`${name} with no line end hides neither the answer nor the login's folder`, { skip: noZsh }, async () => {
+    wait = ["10000", "100"];
+    shell(line);
+    assert.equal((await read("passive")).rate_limits?.five_hour.used_percentage, 12);
+    if (line.startsWith("codex()")) return;
+    put("mode", "unsupported");
+    assert.equal((await read()).rate_limits?.five_hour.used_percentage, 77);
   });
 }
 
@@ -169,16 +217,100 @@ test("a login or an answer that can't be read isn't quoted in the error", { skip
   assert.equal((await read()).error, "unreadable usage answer");
 });
 
-test("the server ends by itself after it answers", { skip: noZsh }, async () => {
-  assert.equal((await read()).rate_limits.five_hour.used_percentage, 12);
-  assert.equal(fs.readFileSync(path.join(dir, "ended"), "utf8"), "by itself");
-});
-
 const alive = (pid) => { try { return process.kill(pid, 0); } catch { return false; } };
 const gone = async (pid) => {
-  for (let i = 0; i < 100 && alive(pid); i++) await sleep(20);
+  for (let i = 0; i < 1000 && alive(pid); i++) await sleep(20);
   return !alive(pid);
 };
+
+const stop = (...pids) => { for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL"); };
+const JOB = "sleep 60 >/dev/null 2>&1 </dev/null & print $! > $HOME/job";
+
+test("the server ends by itself after it answers, and the shell files' own jobs go on", { skip: noZsh }, async () => {
+  shell(JOB);
+  assert.equal((await read()).rate_limits.five_hour.used_percentage, 12);
+  const job = await pidIn("job");
+  try {
+    assert.equal(await gone(await pidIn("pid")), true);
+    assert.equal(fs.readFileSync(path.join(dir, "ended"), "utf8"), "by itself");
+    await sleep(300);
+    assert.equal(alive(job), true);
+  } finally {
+    stop(job);
+  }
+});
+
+for (const mode of ["deaf", "stubborn"]) {
+  test(`a ${mode} server is stopped after the grace period, without the shell files' jobs`, { skip: noZsh }, async () => {
+    wait = ["10000", "2000"];
+    put("mode", mode);
+    shell(JOB);
+    assert.equal((await read()).rate_limits.five_hour.used_percentage, 12);
+    const job = await pidIn("job"), server = await pidIn("pid");
+    try {
+      assert.equal(alive(server), true, "the answer doesn't wait for the server");
+      await sleep(400);
+      assert.equal(alive(server), true);
+      assert.equal(await gone(server), true);
+      await sleep(500);
+      assert.equal(alive(job), true);
+    } finally {
+      stop(job, server);
+    }
+  });
+}
+
+test("a job that keeps the shell's output open doesn't hold a failed read", { skip: noZsh }, async () => {
+  put("mode", "unsupported");
+  shell("sleep 60 & print $! > $HOME/job");
+  const start = Date.now();
+  try {
+    assert.match((await read("passive")).error, /unsupported/);
+    assert.ok(Date.now() - start < 15000);
+  } finally {
+    stop(await pidIn("job"));
+  }
+});
+
+test("a timeout answers at once and lets a login refresh finish", { skip: noZsh }, async () => {
+  wait = ["1000", "10000"];
+  put("mode", "refreshing");
+  const out = await read("passive");
+  assert.equal(out.error, "codex app-server timed out");
+  assert.equal(fs.existsSync(path.join(dir, "saved")), false);
+  assert.equal(await gone(await pidIn("pid")), true);
+  assert.equal(fs.readFileSync(path.join(dir, "saved"), "utf8"), "new login");
+});
+
+test("a reload of the mods starts no new read while the last one can still be ending", { skip: noZsh }, async () => {
+  const reads = () => fake.execs.filter((line) => line.includes("codex-quota.mjs")).length;
+  await read("passive");
+  const again = await import("../quota.js?reloaded");
+  assert.equal((await again.collectQuotas({ QUOTA_POLLING: "passive" })).codex.rate_limits.five_hour.used_percentage, 12);
+  assert.equal(reads(), 1);
+});
+
+for (const signal of ["SIGTERM", "SIGHUP", "SIGKILL"]) {
+  test(`a helper stopped by ${signal} still ends its server, after the grace period`, async () => {
+    put("mode", "refreshing");
+    const env = { HOME: dir, PATH: "/usr/bin:/bin" };
+    const start = (grace) => spawn(process.execPath, [HELPER, "20000", grace, process.execPath, path.join(dir, ENTRY)], { stdio: "ignore", env });
+    const helper = start("10000"), refreshing = await pidIn("pid");
+    helper.kill(signal);
+    assert.equal(await gone(refreshing), true);
+    assert.equal(fs.existsSync(path.join(dir, "saved")), true);
+
+    fs.rmSync(path.join(dir, "pid"));
+    put("mode", "stubborn");
+    const other = start("300"), stubborn = await pidIn("pid");
+    try {
+      other.kill(signal);
+      assert.equal(await gone(stubborn), true);
+    } finally {
+      stop(stubborn);
+    }
+  });
+}
 
 test("a timeout ends the server and what it started, and nothing else", async () => {
   // Both ignore the polite stop, and the child keeps none of the server's pipes.
@@ -188,7 +320,7 @@ test("a timeout ends the server and what it started, and nothing else", async ()
   const other = spawn(process.execPath, ["-e", stuck], { stdio: "ignore", detached: true });
   try {
     const code = await new Promise((resolve) => {
-      execFile(process.execPath, [HELPER, "1500", process.execPath, path.join(dir, "stuck.js")], { timeout: 20000 }, (err) => resolve(err?.code));
+      execFile(process.execPath, [HELPER, "1500", "200", process.execPath, path.join(dir, "stuck.js")], { timeout: 20000 }, (err) => resolve(err?.code));
     });
     assert.equal(code, 124);
     const pids = fs.readFileSync(path.join(dir, "pids"), "utf8").split(" ").map(Number);

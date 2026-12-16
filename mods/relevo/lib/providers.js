@@ -199,7 +199,8 @@ function isUnsupportedRpcError(err) {
 
 function toEpochSeconds(v) {
   if (v == null) return null;
-  if (typeof v === "number") return Number.isFinite(v) ? v : null;
+  // Seconds stay under 1e11 until the year 5138: past it, these are milliseconds.
+  if (typeof v === "number") return Number.isFinite(v) ? (v > 1e11 ? v / 1000 : v) : null;
   if (typeof v === "string" && v.trim()) {
     const ms = Date.parse(v);
     return Number.isFinite(ms) ? ms / 1000 : null;
@@ -242,17 +243,15 @@ function parseCodexMessage(msg) {
   if (!msg || typeof msg !== "object" || Array.isArray(msg)) return null;
   if (msg.error) return isUnsupportedRpcError(msg.error) ? { unsupported: true } : null;
   const root = msg.result && typeof msg.result === "object" ? msg.result : msg;
-  const direct = codexWindowsFrom(root.rateLimits ?? root.rate_limits ?? root.rate_limit);
-  if (direct) return direct;
-  const byId = root.rateLimitsByLimitId;
-  if (byId && typeof byId === "object" && !Array.isArray(byId)) {
-    const entries = Object.values(byId);
-    // Another limit's usage stands in only when the response has no codex entry at all.
-    const own = entries.filter((s) => s === byId.codex || s?.limitId === "codex");
-    for (const snap of own.length ? own : entries) {
-      const parsed = codexWindowsFrom(snap);
-      if (parsed) return parsed;
-    }
+  const top = root.rateLimits ?? root.rate_limits ?? root.rate_limit;
+  const byId = root.rateLimitsByLimitId && typeof root.rateLimitsByLimitId === "object" ? root.rateLimitsByLimitId : {};
+  const entries = Object.values(byId), own = entries.filter((s) => s && (s === byId.codex || s.limitId === "codex"));
+  // Another limit's usage stands in only when the response has no codex entry at all.
+  const topIsOwn = top?.limitId == null || top.limitId === "codex";
+  const candidates = own.length ? [...(topIsOwn ? [top] : []), ...own] : [top, ...entries];
+  for (const snapshot of candidates) {
+    const windows = codexWindowsFrom(snapshot);
+    if (windows) return windows;
   }
   return codexWindowsFrom(root);
 }
