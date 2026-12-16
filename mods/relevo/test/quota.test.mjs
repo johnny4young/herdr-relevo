@@ -50,3 +50,21 @@ test("a window that ended shows as reset unless another source has the new one",
 test("an account with nothing known stays empty", async () => {
   assert.equal((await quota()), null);
 });
+
+test("Codex rate limits from parseCodexRateLimits load into h5 and d7 windows", async () => {
+  const { parseCodexRateLimits } = await import("../lib/providers.js");
+  const rate_limits = parseCodexRateLimits({
+    id: 2,
+    result: {
+      rateLimits: {
+        primary: { usedPercent: 24, windowDurationMins: 300, resetsAt: SOON },
+        secondary: { usedPercent: 55, windowDurationMins: 43200, resetsAt: NOW + 86400 * 15 },
+      },
+    },
+  });
+  fake.stored[API_QUOTAS] = { codex: { updated: Math.floor(NOW), rate_limits } };
+  const q = (await loadClaudeQuotas()).codex;
+  assert.equal(q.h5.pct, 24);
+  assert.equal(q.d7.pct, 55);
+  assert.equal(q.d7.span, 43200 * 60);
+});

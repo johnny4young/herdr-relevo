@@ -1,0 +1,111 @@
+// `codex-quota.mjs <timeout ms> <grace ms> <argv…>`: asks `codex app-server`, started by argv, for its rate limits and
+// prints the line that answers; exits 124 on a timeout. A second process of this file owns the server, so the answer
+// doesn't wait for it to end, and killing this one still ends it.
+import { execFileSync, spawn } from 'node:child_process';
+import { setTimeout } from 'node:timers';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+
+const [first, ...rest] = process.argv.slice(2);
+if (first === 'keep') keep(Number(rest[0]), Number(rest[1]), rest.slice(2));
+else ask([first, ...rest]);
+
+function ask(argv) {
+  const keeper = spawn(process.execPath, [fileURLToPath(import.meta.url), 'keep', ...argv], { detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
+  let text = '';
+  keeper.stdout.setEncoding('utf8');
+  keeper.stdout.on('data', (chunk) => {
+    text += chunk;
+    if (!text.includes('\n')) return;
+    const { code, out, err } = JSON.parse(text.slice(0, text.indexOf('\n')));
+    process.stderr.write(err, () => process.stdout.write(out, () => process.exit(code)));
+  });
+  keeper.on('error', () => process.exit(1));
+  keeper.on('close', () => { if (!text.includes('\n')) process.exit(1); });
+}
+
+function keep(timeout, grace, [cmd, ...args]) {
+  // In / so no project's .codex or .env applies.
+  const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], detached: true, cwd: '/' });
+  let out = '', err = '', server = null, said = null, ending = false, stopping = false;
+
+  const say = (code, answer = '') => (said ??= new Promise((resolve) => {
+    process.stdout.write(`${JSON.stringify({ code, out: answer && `${answer}\n`, err })}\n`, resolve);
+  }));
+
+  // The server's processes, or all of the group while it isn't known. Only this group: a pid can be another's by now.
+  const group = () => {
+    const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,pgid='], { encoding: 'utf8' }).split('\n').map((line) => line.trim().split(/\s+/).map(Number));
+    return rows.filter(([, , pgid]) => pgid === child.pid);
+  };
+  const serverPids = () => {
+    const rows = group();
+    if (!rows.some(([pid]) => pid === server)) return rows.map(([pid]) => pid);
+    const pids = new Set([server]);
+    for (let size = 0; size < pids.size;) {
+      size = pids.size;
+      for (const [pid, ppid] of rows) if (pids.has(ppid)) pids.add(pid);
+    }
+    return [...pids];
+  };
+  const signal = (pid, name) => { try { process.kill(pid, name); } catch { /* already gone */ } };
+
+  // A signal can cut a login refresh short, which signs the person out: the server first gets `grace` to end by itself.
+  // Only its own processes are signalled, as the shell files can leave others in the group; the group comes last.
+  const end = async () => {
+    if (ending) return;
+    ending = true;
+    child.stdin.end();
+    await sleep(grace);
+    stopping = true;
+    const pids = serverPids(), left = () => group().map(([pid]) => pid).filter((pid) => pids.includes(pid));
+    for (const pid of pids) signal(pid, 'SIGTERM');
+    for (const start = Date.now(); Date.now() - start < 2000 && left().length;) await sleep(100);
+    for (const pid of left()) signal(pid, 'SIGKILL');
+    await sleep(200);
+    if (child.exitCode === null && child.signalCode === null) signal(-child.pid, 'SIGKILL');
+    process.exit();
+  };
+  const settle = async (code, answer) => { await say(code, answer); await end(); };
+
+  const send = (msg) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`);
+  const handle = (line) => {
+    server ??= Number(/^relevo-server=(\d+)$/.exec(line)?.[1]) || null;
+    // A launcher can print an escape code with no line end before the message.
+    const answer = line.slice(Math.max(line.indexOf('{"'), 0));
+    let msg;
+    try { msg = JSON.parse(answer); } catch { return; }
+    // The server's own requests can reuse an id: only an answer has a result or an error.
+    if (ending || !msg || typeof msg !== 'object' || 'method' in msg || !('result' in msg || 'error' in msg)) return;
+    if (msg.id === 2 || (msg.error && (msg.id === 1 || msg.id == null))) return void settle(0, answer);
+    if (msg.id !== 1) return;
+    send({ method: 'initialized' });
+    send({ id: 2, method: 'account/rateLimits/read' });
+  };
+  // What is still in the pipes counts, but not for as long as something the shell files started keeps them open.
+  let over = false;
+  const gone = async (code) => {
+    if (over) return;
+    over = true;
+    handle(out.trim());
+    await say(code || 1);
+    if (!stopping) process.exit();
+  };
+
+  setTimeout(() => void settle(124), timeout);
+  child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+  child.stdin.on('error', () => {});
+  child.stderr.on('data', (text) => { err = (err + text).slice(-4096); });
+  child.stdout.on('data', (text) => {
+    const lines = (out + text).split('\n');
+    out = lines.pop();
+    for (const line of lines) handle(line.trim());
+  });
+  child.on('error', (e) => void gone(e.code === 'ENOENT' ? 127 : 1));
+  child.on('close', (code) => void gone(code));
+  child.on('exit', (code) => setTimeout(() => void gone(code), 200));
+  process.stdout.on('error', () => {});
+  process.stdin.resume().on('close', () => void end());
+  for (const name of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.on(name, () => void end());
+  send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'herdr-relevo', version: '1.0.0' } } });
+}

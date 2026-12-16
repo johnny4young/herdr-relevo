@@ -1,0 +1,333 @@
+// Codex's quota through real shells: a fake codex, a temp home, never this machine's.
+import "./fake/register.mjs";
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFile, spawn, spawnSync } from "node:child_process";
+import { URL, fileURLToPath } from "node:url";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fake, resetFake } from "./fake/herdr.mjs";
+
+const { CLI_FOUND } = await import("../accounts.js");
+const { collectQuotas, resetQuotaCaches } = await import("../quota.js");
+const HELPER = fileURLToPath(new URL("../runtime/codex-quota.mjs", import.meta.url));
+const noZsh = spawnSync("zsh", ["-fc", "true"]).status !== 0 && "needs zsh";
+const ENTRY = "lib/node_modules/@openai/codex/bin/codex.js";
+
+const CODEX = `#!/usr/bin/env node
+const fs = require("fs"), home = process.env.HOME;
+const mode = fs.readFileSync(home + "/mode", "utf8");
+fs.appendFileSync(home + "/seen", JSON.stringify({ cwd: process.cwd(), codexHome: process.env.CODEX_HOME ?? null, args: process.argv.slice(2) }) + "\\n");
+fs.writeFileSync(home + "/pid", String(process.pid));
+if (mode === "unsupported") { console.error("error: unrecognized subcommand 'app-server'"); process.exit(2); }
+if (mode === "deaf" || mode === "stubborn") setInterval(() => {}, 1000);
+if (mode === "stubborn") process.on("SIGTERM", () => {});
+if (mode === "refreshing") setTimeout(() => { fs.writeFileSync(home + "/saved", "new login"); process.exit(0); }, 2500);
+const reply = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+let buf = "";
+process.stdin.on("data", (d) => {
+  buf += d;
+  for (let i; (i = buf.indexOf("\\n")) >= 0; ) {
+    const msg = JSON.parse(buf.slice(0, i));
+    buf = buf.slice(i + 1);
+    if (mode === "refreshing") continue;
+    if (msg.id === 1) reply({ id: 1, result: {} });
+    if (msg.id === 2 && mode === "refused") reply({ id: 2, error: { code: -32603, message: "ana@example.com: bad token sk-secret-1" } });
+    else if (msg.id === 2) reply({ id: 2, result: { rateLimits: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt: 1799000000 } } } });
+  }
+});
+process.stdin.on("end", () => { if (mode !== "ok") return; fs.writeFileSync(home + "/ended", "by itself"); process.exit(0); });
+`;
+
+const origFetch = globalThis.fetch;
+let dir, fetched, wait;
+const put = (name, text, mode = 0o644) => {
+  fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+  fs.writeFileSync(path.join(dir, name), text, { mode });
+};
+// As npm installs it: a link to the package's entry point.
+const install = () => {
+  fs.rmSync(path.join(dir, "bin/codex"), { force: true });
+  put(ENTRY, CODEX, 0o755);
+  fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
+  fs.symlinkSync(path.join(dir, ENTRY), path.join(dir, "bin/codex"));
+};
+const replace = (text) => {
+  fs.rmSync(path.join(dir, "bin/codex"));
+  put("bin/codex", text, 0o755);
+};
+const pidIn = async (name) => {
+  for (let i = 0; i < 1000 && !(fs.existsSync(path.join(dir, name)) && fs.statSync(path.join(dir, name)).size); i++) await sleep(20);
+  return Number(fs.readFileSync(path.join(dir, name), "utf8"));
+};
+const seen = () => fs.readFileSync(path.join(dir, "seen"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+// The shell files set PATH last, so a codex installed on this machine is never found.
+const shell = (extra = "") => put(".zshrc", `PATH="$HOME/bin:/usr/bin:/bin"\nrehash\n${extra}\n`);
+
+beforeEach(() => {
+  resetFake();
+  resetQuotaCaches();
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-codex-")));
+  install();
+  fs.symlinkSync(process.execPath, path.join(dir, "bin/node"));
+  put("mode", "ok");
+  put(".codex/auth.json", JSON.stringify({ tokens: { access_token: "default-login" } }));
+  put("worktree/.env", "CODEX_HOME=/elsewhere\n");
+  shell();
+  fake.home = dir;
+  fake.stored[CLI_FOUND] = { codex: true };
+  fake.reads.paths = [];
+  fake.read = (file) => {
+    fake.reads.paths.push(file);
+    return file.startsWith(`${dir}/`) && fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+  };
+  wait = null;
+  // The app runs commands from a worktree here, the worst folder it could be in.
+  fake.exec = (cmd, args, { timeout } = {}) => {
+    if (cmd !== "/usr/bin/env" && cmd !== "node") return { code: 1 };
+    if (cmd === "node") args = [HELPER, ...(wait ?? args.slice(1, 3)), ...args.slice(3)];
+    return new Promise((resolve) => {
+      execFile(cmd === "node" ? process.execPath : cmd, args, {
+        cwd: path.join(dir, "worktree"), timeout, env: { HOME: dir, ZDOTDIR: dir, PATH: `${dir}/bin:/usr/bin:/bin`, TERM: "dumb" },
+      }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout, stderr }));
+    });
+  };
+  fetched = [];
+  globalThis.fetch = async (url) => {
+    fetched.push(url);
+    return { ok: true, json: async () => ({ rate_limit: { primary_window: { used_percent: 77, limit_window_seconds: 18000, reset_at: 1799000000 } } }) };
+  };
+});
+afterEach(() => {
+  globalThis.fetch = origFetch;
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const read = async (mode = "direct") => {
+  resetQuotaCaches();
+  return (await collectQuotas({ QUOTA_POLLING: mode })).codex;
+};
+const readLogin = () => fake.reads.paths.some((file) => file.endsWith("auth.json"));
+
+test("direct mode reads ~/.codex/auth.json for a plain codex with no CODEX_HOME", { skip: noZsh }, async () => {
+  put("mode", "unsupported");
+  assert.equal((await read()).rate_limits?.five_hour.used_percentage, 77);
+  shell("export CODEX_HOME=$HOME/.codex");
+  assert.equal((await read()).rate_limits?.five_hour.used_percentage, 77);
+});
+
+for (const [name, setUp] of Object.entries({
+  "a function": () => shell("codex() { CODEX_HOME=$HOME/.codex-work command codex \"$@\"; }"),
+  "an alias": () => shell("alias codex='CODEX_HOME=$HOME/.codex-work codex'"),
+  "a global alias": () => shell("alias -g codex='codex --profile work'"),
+  "a hashed path": () => shell("hash codex=$HOME/bin/codex"),
+  "an exported CODEX_HOME": () => shell("export CODEX_HOME=$HOME/.codex-work"),
+  "another HOME": () => { put("other/mode", "unsupported"); shell("export HOME=$HOME/other"); },
+  "a shell wrapper": () => replace(`#!/bin/sh\nCODEX_HOME="$HOME/.codex-work" exec node "$HOME/${ENTRY}" "$@"\n`),
+  "a wrapper with no #! line": () => replace(`export CODEX_HOME="$HOME/.codex-work"\nexec node "$HOME/${ENTRY}" "$@"\n`),
+  "a Node wrapper": () => replace(`#!/usr/bin/env node\nprocess.env.CODEX_HOME = process.env.HOME + "/.codex-work";\nrequire(process.env.HOME + "/${ENTRY}");\n`),
+  "a binary OpenAI didn't sign": () => { shell("codex() { echo 'unknown command' >&2; return 2; }; [[ $ZSH_EXECUTION_STRING == *whence* ]] && unfunction codex"); replace(fs.readFileSync("/bin/ls")); },
+  "a version manager's shim": () => {
+    fs.renameSync(path.join(dir, ENTRY), path.join(dir, "shim"));
+    fs.rmSync(path.join(dir, "bin/codex"));
+    fs.symlinkSync(path.join(dir, "shim"), path.join(dir, "bin/codex"));
+  },
+  "no codex on PATH": () => fs.rmSync(path.join(dir, "bin/codex")),
+  "shell files that stop early": () => shell("exit 0"),
+})) {
+  test(`direct mode never reads auth.json when codex is ${name}`, { skip: noZsh }, async () => {
+    put("mode", "unsupported");
+    setUp();
+    const out = await read();
+    assert.equal(out.rate_limits, undefined);
+    assert.match(out.error, /; the launcher may use another account$/);
+    assert.equal(readLogin(), false);
+    assert.deepEqual(fetched, []);
+  });
+}
+
+test("direct mode reads auth.json for a binary codesign says OpenAI signed", { skip: noZsh }, async () => {
+  put("mode", "unsupported");
+  fs.renameSync(path.join(dir, ENTRY), path.join(dir, "signed-codex"));
+  fs.rmSync(path.join(dir, "bin/codex"));
+  fs.symlinkSync(path.join(dir, "signed-codex"), path.join(dir, "bin/codex"));
+  put("bin/codesign", `#!/bin/sh\ncase "$*" in "-v -R=identifier "*'"2DC432GLL2"'" $HOME/signed-codex") exit 0;; esac\nexit 1\n`, 0o755);
+  assert.equal((await read()).rate_limits?.five_hour.used_percentage, 77);
+});
+
+for (const [name, line] of Object.entries({
+  "a cursor escape": "echo -ne '\\e[5 q'",
+  "a title escape": "print -Pn '\\e]0;%~\\a'",
+  "a word": "print -n hello",
+  "a launcher's own text": "codex() { print -n 'one moment'; command codex \"$@\"; }",
+})) {
+  test(`${name} with no line end hides neither the answer nor the login's folder`, { skip: noZsh }, async () => {
+    wait = ["10000", "100"];
+    shell(line);
+    assert.equal((await read("passive")).rate_limits?.five_hour.used_percentage, 12);
+    if (line.startsWith("codex()")) return;
+    put("mode", "unsupported");
+    assert.equal((await read()).rate_limits?.five_hour.used_percentage, 77);
+  });
+}
+
+test("a codex function's own account is the one app-server reads", { skip: noZsh }, async () => {
+  shell("codex() { CODEX_HOME=$HOME/.codex-work command codex \"$@\"; }");
+  assert.equal((await read()).rate_limits.five_hour.used_percentage, 12);
+  assert.equal(seen()[0].codexHome, path.join(dir, ".codex-work"));
+});
+
+test("passive mode never asks for the login, whatever app-server answers", { skip: noZsh }, async () => {
+  for (const mode of ["ok", "unsupported", "refused"]) {
+    put("mode", mode);
+    await read("passive");
+  }
+  fs.rmSync(path.join(dir, "bin/codex"));
+  assert.ok((await read("passive")).error);
+  assert.equal(readLogin(), false);
+  assert.deepEqual(fetched, []);
+  assert.equal(fake.execs.filter((line) => line.startsWith("/usr/bin/env")).length, 0);
+});
+
+test("codex runs in /, not in the app's folder or where the shell files go", { skip: noZsh }, async () => {
+  await read();
+  shell("cd $HOME/worktree\nchpwd() { touch $HOME/hooked; }");
+  await read();
+  assert.deepEqual(seen().map((s) => s.cwd), ["/", "/"]);
+  assert.equal(fs.existsSync(path.join(dir, "hooked")), false);
+});
+
+test("a server's or a shell's own words never reach the error", { skip: noZsh }, async () => {
+  put("mode", "refused");
+  assert.equal((await read()).error, "codex app-server error -32603");
+  shell("codex() { echo 'sk-secret-1 of ana@example.com' >&2; return 3; }");
+  assert.equal((await read("passive")).error, "codex app-server exited 3");
+});
+
+test("a login or an answer that can't be read isn't quoted in the error", { skip: noZsh }, async () => {
+  put("mode", "unsupported");
+  put(".codex/auth.json", "sk-secret-1");
+  assert.equal((await read()).error, "unreadable login");
+  put(".codex/auth.json", JSON.stringify({ tokens: { access_token: "sk-secret-1" } }));
+  globalThis.fetch = async () => { throw new TypeError('"Bearer sk-secret-1" is an invalid header value'); };
+  assert.equal((await read()).error, "usage endpoint unreachable");
+  globalThis.fetch = async () => ({ ok: true, json: async () => JSON.parse("ana@example.com") });
+  assert.equal((await read()).error, "unreadable usage answer");
+});
+
+const alive = (pid) => { try { return process.kill(pid, 0); } catch { return false; } };
+const gone = async (pid) => {
+  for (let i = 0; i < 1000 && alive(pid); i++) await sleep(20);
+  return !alive(pid);
+};
+
+const stop = (...pids) => { for (const pid of pids) if (alive(pid)) process.kill(pid, "SIGKILL"); };
+const JOB = "sleep 60 >/dev/null 2>&1 </dev/null & print $! > $HOME/job";
+
+test("the server ends by itself after it answers, and the shell files' own jobs go on", { skip: noZsh }, async () => {
+  shell(JOB);
+  assert.equal((await read()).rate_limits.five_hour.used_percentage, 12);
+  const job = await pidIn("job");
+  try {
+    assert.equal(await gone(await pidIn("pid")), true);
+    assert.equal(fs.readFileSync(path.join(dir, "ended"), "utf8"), "by itself");
+    await sleep(300);
+    assert.equal(alive(job), true);
+  } finally {
+    stop(job);
+  }
+});
+
+for (const mode of ["deaf", "stubborn"]) {
+  test(`a ${mode} server is stopped after the grace period, without the shell files' jobs`, { skip: noZsh }, async () => {
+    wait = ["10000", "2000"];
+    put("mode", mode);
+    shell(JOB);
+    assert.equal((await read()).rate_limits.five_hour.used_percentage, 12);
+    const job = await pidIn("job"), server = await pidIn("pid");
+    try {
+      assert.equal(alive(server), true, "the answer doesn't wait for the server");
+      await sleep(400);
+      assert.equal(alive(server), true);
+      assert.equal(await gone(server), true);
+      await sleep(500);
+      assert.equal(alive(job), true);
+    } finally {
+      stop(job, server);
+    }
+  });
+}
+
+test("a job that keeps the shell's output open doesn't hold a failed read", { skip: noZsh }, async () => {
+  put("mode", "unsupported");
+  shell("sleep 60 & print $! > $HOME/job");
+  const start = Date.now();
+  try {
+    assert.match((await read("passive")).error, /unsupported/);
+    assert.ok(Date.now() - start < 15000);
+  } finally {
+    stop(await pidIn("job"));
+  }
+});
+
+test("a timeout answers at once and lets a login refresh finish", { skip: noZsh }, async () => {
+  wait = ["1000", "10000"];
+  put("mode", "refreshing");
+  const out = await read("passive");
+  assert.equal(out.error, "codex app-server timed out");
+  assert.equal(fs.existsSync(path.join(dir, "saved")), false);
+  assert.equal(await gone(await pidIn("pid")), true);
+  assert.equal(fs.readFileSync(path.join(dir, "saved"), "utf8"), "new login");
+});
+
+test("a reload of the mods starts no new read while the last one can still be ending", { skip: noZsh }, async () => {
+  const reads = () => fake.execs.filter((line) => line.includes("codex-quota.mjs")).length;
+  await read("passive");
+  const again = await import("../quota.js?reloaded");
+  assert.equal((await again.collectQuotas({ QUOTA_POLLING: "passive" })).codex.rate_limits.five_hour.used_percentage, 12);
+  assert.equal(reads(), 1);
+});
+
+for (const signal of ["SIGTERM", "SIGHUP", "SIGKILL"]) {
+  test(`a helper stopped by ${signal} still ends its server, after the grace period`, async () => {
+    put("mode", "refreshing");
+    const env = { HOME: dir, PATH: "/usr/bin:/bin" };
+    const start = (grace) => spawn(process.execPath, [HELPER, "20000", grace, process.execPath, path.join(dir, ENTRY)], { stdio: "ignore", env });
+    const helper = start("10000"), refreshing = await pidIn("pid");
+    helper.kill(signal);
+    assert.equal(await gone(refreshing), true);
+    assert.equal(fs.existsSync(path.join(dir, "saved")), true);
+
+    fs.rmSync(path.join(dir, "pid"));
+    put("mode", "stubborn");
+    const other = start("300"), stubborn = await pidIn("pid");
+    try {
+      other.kill(signal);
+      assert.equal(await gone(stubborn), true);
+    } finally {
+      stop(stubborn);
+    }
+  });
+}
+
+test("a timeout ends the server and what it started, and nothing else", async () => {
+  // Both ignore the polite stop, and the child keeps none of the server's pipes.
+  const stuck = 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);';
+  put("stuck.js", `${stuck} const c = require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(stuck)}], { stdio: "ignore" });
+    require("fs").writeFileSync(${JSON.stringify(path.join(dir, "pids"))}, process.pid + " " + c.pid);`);
+  const other = spawn(process.execPath, ["-e", stuck], { stdio: "ignore", detached: true });
+  try {
+    const code = await new Promise((resolve) => {
+      execFile(process.execPath, [HELPER, "1500", "200", process.execPath, path.join(dir, "stuck.js")], { timeout: 20000 }, (err) => resolve(err?.code));
+    });
+    assert.equal(code, 124);
+    const pids = fs.readFileSync(path.join(dir, "pids"), "utf8").split(" ").map(Number);
+    assert.equal(pids.length, 2);
+    for (const pid of pids) assert.equal(await gone(pid), true);
+    assert.equal(alive(other.pid), true);
+  } finally {
+    other.kill("SIGKILL");
+  }
+});

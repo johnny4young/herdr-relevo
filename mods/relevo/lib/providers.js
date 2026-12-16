@@ -190,6 +190,95 @@ export function agyUsage(text, model = "") {
   return { ...mine, group: group.name, groups: groups.map((g) => ({ name: g.name, label: label(g.name), ...windows(g) })) };
 }
 
+const UNSUPPORTED_RPC_RE = /unknown method|method not found|unknown variant/i;
+
+function isUnsupportedRpcError(err) {
+  return Boolean(err && typeof err === "object"
+    && (err.code === -32601 || UNSUPPORTED_RPC_RE.test(String(err.message ?? ""))));
+}
+
+function toEpochSeconds(v) {
+  if (v == null) return null;
+  // Seconds stay under 1e11 until the year 5138: past it, these are milliseconds.
+  if (typeof v === "number") return Number.isFinite(v) ? (v > 1e11 ? v / 1000 : v) : null;
+  if (typeof v === "string" && v.trim()) {
+    const ms = Date.parse(v);
+    return Number.isFinite(ms) ? ms / 1000 : null;
+  }
+  return null;
+}
+
+function codexWindowSeconds(w) {
+  const mins = w.windowDurationMins ?? w.window_minutes;
+  if (typeof mins === "number" && Number.isFinite(mins) && mins > 0) return Math.round(mins * 60);
+  const secs = w.limit_window_seconds ?? w.windowDurationSecs ?? w.window_seconds;
+  if (typeof secs === "number" && Number.isFinite(secs) && secs > 0) return Math.round(secs);
+  return null;
+}
+
+function codexWindowsFrom(snapshot) {
+  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return null;
+  const pairs = [
+    [snapshot.primary ?? snapshot.primary_window, "five_hour"],
+    [snapshot.secondary ?? snapshot.secondary_window, "seven_day"],
+  ];
+  const out = {};
+  for (const [w, fallbackSlot] of pairs) {
+    if (!w || typeof w !== "object") continue;
+    const used = w.usedPercent ?? w.used_percent;
+    if (typeof used !== "number" || !Number.isFinite(used)) continue;
+    const secs = codexWindowSeconds(w);
+    const slot = secs != null ? (secs <= 18000 ? "five_hour" : "seven_day") : fallbackSlot;
+    if (out[slot] && used <= out[slot].used_percentage) continue;
+    out[slot] = {
+      used_percentage: used,
+      resets_at: toEpochSeconds(w.resetsAt ?? w.resets_at ?? w.reset_at),
+      ...(secs ? { window_seconds: secs } : {}),
+    };
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function parseCodexMessage(msg) {
+  if (!msg || typeof msg !== "object" || Array.isArray(msg)) return null;
+  if (msg.error) return isUnsupportedRpcError(msg.error) ? { unsupported: true } : null;
+  const root = msg.result && typeof msg.result === "object" ? msg.result : msg;
+  const top = root.rateLimits ?? root.rate_limits ?? root.rate_limit;
+  const byId = root.rateLimitsByLimitId && typeof root.rateLimitsByLimitId === "object" ? root.rateLimitsByLimitId : {};
+  const entries = Object.values(byId), own = entries.filter((s) => s && (s === byId.codex || s.limitId === "codex"));
+  // Another limit's usage stands in only when the response has no codex entry at all.
+  const topIsOwn = top?.limitId == null || top.limitId === "codex";
+  const candidates = own.length ? [...(topIsOwn ? [top] : []), ...own] : [top, ...entries];
+  for (const snapshot of candidates) {
+    const windows = codexWindowsFrom(snapshot);
+    if (windows) return windows;
+  }
+  return codexWindowsFrom(root);
+}
+
+// `codex app-server` `account/rateLimits/read` response -> Relevo's rate_limits shape.
+// Returns `{ unsupported: true }` on method-not-found errors, or `null` on empty/malformed payloads.
+export function parseCodexRateLimits(payload) {
+  if (payload == null) return null;
+  if (typeof payload !== "string") return parseCodexMessage(payload);
+  const text = payload.trim();
+  if (!text) return null;
+  try {
+    return parseCodexMessage(JSON.parse(text));
+  } catch { /* fall through to JSONL scan */ }
+  let unsupported = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line.startsWith("{")) continue;
+    let msg;
+    try { msg = JSON.parse(line); } catch { continue; }
+    const parsed = parseCodexMessage(msg);
+    if (parsed?.unsupported) unsupported = true;
+    else if (parsed) return parsed;
+  }
+  return unsupported ? { unsupported: true } : null;
+}
+
 // An account without a provider is a Claude account, as every config before providers wrote them.
 export const providerOf = (account) => PROVIDERS[account?.provider] ?? PROVIDERS.claude;
 
