@@ -13,8 +13,10 @@ import { launchStepsView } from "./deep-review-view.js";
 import { openTaskIn, runFolder } from "./lib/run-folder.js";
 import { checksText, parseChecks } from "./lib/run-checks.js";
 import { removeTree } from "./worktrees.js";
-import { checkRepoCodexConfig, ensureCodexReviewerProfile } from "./codex-profile.js";
+import { ensureCodexReviewerProfile, verifyCodexReviewerRoot } from "./codex-profile.js";
 import { PROVIDERS } from "./lib/providers.js";
+import { setSharedIfChanged } from "./shared-state.js";
+import { readTerminalTail, sendSingleKey } from "./terminal-io.js";
 
 
 // The repository a folder belongs to: a run's own worktree gives the repository it was made from.
@@ -285,13 +287,18 @@ export class WorkflowRuns extends WorkflowDraftView {
       try {
         let trust = null;
         for (const k of waiting) {
-          const screen = (await exec("hc", ["read", k.address, "--lines", "30"])).stdout ?? "";
+          const screen = await readTerminalTail(k.address, 30);
           const own = ownFolderKeys(screen, reportsFolder());
           if (own) { await exec("hc", ["keys", k.address, ...own]); continue; }
           const keys = trustKeys(screen);
           if (keys) trust ??= { address: k.address, keys, tab: tabName(k.address) };
           if (!codexUpdatePrompt(screen)) continue;
           launch.skipped.add(k.address);
+          // send_key reports nothing, so the screen says whether it landed; history can still show the old prompt.
+          if (sendSingleKey(k.address, "esc")) {
+            await cx.sleep(250);
+            if (!codexUpdatePrompt(await readTerminalTail(k.address, 0))) continue;
+          }
           await exec("hc", ["keys", k.address, "esc"]);
         }
         if (JSON.stringify(trust) !== JSON.stringify(launch.trust ?? null)) { launch.trust = trust; cx.notify(); }
@@ -323,7 +330,7 @@ export class WorkflowRuns extends WorkflowDraftView {
 
   shareLaunch(words) {
     const launch = this.launch, next = launch && words ? { goalId: launch.fields.goalId, words, trust: launch.trust ?? null, at: launch.at, steps: this.launchStepsNow() } : null;
-    if (JSON.stringify(shared(RUN_LAUNCH) ?? null) !== JSON.stringify(next)) setShared(RUN_LAUNCH, next);
+    setSharedIfChanged(RUN_LAUNCH, next);
   }
 
   launchTick(cx) {

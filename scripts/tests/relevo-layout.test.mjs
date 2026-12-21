@@ -50,3 +50,52 @@ test('navigation migration expands only insufficient widths and preserves custom
   const migrated = simplifyLayout(layout).children[1];
   assert.deepEqual(migrated.size, { weight: 2 }); assert.equal(migrated.min, 184);
 });
+
+test('layouts/relevo.json options schema is valid, avoids locked resize/toggle fields, and survives simplifyLayout', () => {
+  const layoutPath = path.resolve(import.meta.dirname, '../../layouts/relevo.json');
+  const doc = JSON.parse(fs.readFileSync(layoutPath, 'utf8'));
+  assert.ok(doc.options && typeof doc.options === 'object' && !Array.isArray(doc.options));
+
+  const nodes = new Map();
+  const collect = (node) => {
+    nodes.set(node.id, node);
+    for (const child of node.children ?? []) collect(child);
+  };
+  collect(doc);
+
+  const keyRe = /^[a-z_][a-z0-9_]*$/;
+  for (const [key, opt] of Object.entries(doc.options)) {
+    assert.match(key, keyRe, `invalid option key: ${key}`);
+    assert.notEqual(key, '__proto__');
+    assert.ok(['switch', 'choice'].includes(opt.kind), `unsupported option kind for ${key}`);
+    assert.equal(typeof opt.label, 'string');
+    if (opt.kind === 'switch') {
+      assert.equal(typeof opt.default, 'boolean');
+    } else {
+      assert.ok(Array.isArray(opt.choices) && opt.choices.length > 0);
+      const values = opt.choices.map((c) => c.value);
+      assert.ok(values.includes(opt.default), `default ${opt.default} must be in choices`);
+      if (opt.set) {
+        assert.equal(Object.hasOwn(opt.set, opt.default), false, `default "${opt.default}" must not be pinned in set`);
+        for (const [val, patch] of Object.entries(opt.set)) {
+          assert.ok(values.includes(val), `set key ${val} must be a valid choice`);
+          for (const [nodeId, fields] of Object.entries(patch)) {
+            assert.ok(nodes.has(nodeId), `set patch targets unknown node id "${nodeId}"`);
+            assert.equal(typeof fields, 'object');
+            // Never lock fields controlled by layout.resize / layout.toggle.
+            assert.equal(nodeId === 'sidebar' && Object.hasOwn(fields, 'size'), false);
+            assert.equal(nodeId === 'panel' && (Object.hasOwn(fields, 'size') || Object.hasOwn(fields, 'hidden')), false);
+          }
+        }
+      }
+    }
+  }
+  assert.deepEqual(Object.keys(doc.options).sort(), ['compact_sidebar', 'fold_helpers', 'pane_gaps']);
+  // Labels carry the meaning; Settings gets no helper text under them.
+  assert.deepEqual(Object.values(doc.options).map((o) => [o.label, o.description]), [['Compact sidebar', undefined], ['Fold sub-agents', undefined], ['Pane gaps', undefined]]);
+
+  // simplifyLayout preserves root options untouched.
+  const legacy = { ...input(), options: doc.options };
+  const migrated = simplifyLayout(legacy);
+  assert.deepEqual(migrated.options, doc.options);
+});

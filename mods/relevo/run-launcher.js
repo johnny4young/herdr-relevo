@@ -1,6 +1,7 @@
 // A run started from the Inbox, with no window to fill in: its own worktree, its writer and reviewer, then the task.
 // Each step is shared as it goes, so Runs shows the start as steps and asks there when an agent waits on a question.
-import { appHome, setShared } from "herdr";
+import { appHome } from "herdr";
+import { setSharedIfChanged } from "./shared-state.js";
 import { accountOf, launchArgv, loadClaudeQuotas } from "./accounts.js";
 import { RUN_LAUNCH, launchSteps, openAgent, repoChecks, runTab } from "./run-launch.js";
 import { reviewerAgentArgs, runAccountsFor, runAgentArgs } from "./workflow-runs.js";
@@ -12,7 +13,7 @@ export const RUN_START = "relevo.runs.start";
 // shows in Runs like a start's.
 export async function openReviewer(task, cx) {
   const key = task.reviewLater.account, label = task.reviewLater.label, branch = task.worktree?.branch ?? task.root.split("/").pop(), at = Date.now();
-  const say = (words, trust = null) => setShared(RUN_LAUNCH, { goalId: task.goalId, words, trust, at,
+  const say = (words, trust = null) => setSharedIfChanged(RUN_LAUNCH, { goalId: task.goalId, words, trust, at,
     steps: launchSteps([["Writer", task.executor?.label ?? ""], ["Tests", "passed or noted"], ["Reviewer", label]], 2, Boolean(trust)) });
   try {
     say(`Opening ${label} to review…`);
@@ -22,7 +23,7 @@ export async function openReviewer(task, cx) {
       ask: (trust) => say(trust ? `${label} asks whether to trust the run's worktree.` : `Opening ${label} to review…`, trust) });
     await command({ action: "assign-reviewer", taskId: task.id, reviewer: { address: agent.address, label } });
   } finally {
-    setShared(RUN_LAUNCH, null);
+    setSharedIfChanged(RUN_LAUNCH, null);
   }
 }
 
@@ -39,7 +40,7 @@ export async function launchRun(fields, pr, cx, adopted = null) {
   const accounts = runAccountsFor(fields.root, await loadClaudeQuotas().catch(() => ({}))), at = Date.now();
   const name = fields.root.split("/").pop(), writer = accountOf(accounts.executor).label, reviewer = accountOf(accounts.reviewer).label;
   let labels = [["Worktree", adopted?.branch ? `${adopted.branch} (adopted)` : name], ["Writer", writer], ["Reviewer", reviewer], ["Tests", "reading"]];
-  const say = (step, words, trust = null) => setShared(RUN_LAUNCH, { goalId: fields.goalId, words, trust, at, steps: launchSteps(labels, step, Boolean(trust)) });
+  const say = (step, words, trust = null) => setSharedIfChanged(RUN_LAUNCH, { goalId: fields.goalId, words, trust, at, steps: launchSteps(labels, step, Boolean(trust)) });
   try {
     say(0, adopted ? `Adopting ${adopted.branch ?? name} for ${fields.title}…` : `Creating the worktree for ${fields.title}…`);
     const tree = adopted
@@ -60,6 +61,6 @@ export async function launchRun(fields, pr, cx, adopted = null) {
         ...(tree.adopted ? { adopted: true } : {}),
         ...(tree.prHead ? { prHead: tree.prHead, prUrl: pr?.url } : {}) } } });
   } finally {
-    setShared(RUN_LAUNCH, null);
+    setSharedIfChanged(RUN_LAUNCH, null);
   }
 }

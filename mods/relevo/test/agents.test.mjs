@@ -260,6 +260,24 @@ test("Claude in a terminal outside Herdr joins the section of its state, with it
   assert.equal(fake.execs.at(-1), "open -b com.apple.Terminal");
 });
 
+test("CLI background sessions offer Open here via relevo.attach-bg-<id> and leave settled ones out", async () => {
+  const now = Date.now() / 1000;
+  fake.stored["relevo.elsewhere"] = [
+    { id: "548a2836-9d40-415b-9556-8b9529e025ac", jobId: "548a2836", project: "app", cwd: "/w/app", title: "Fix CI", app: "Background", background: true, state: "blocked", at: now, needs: "needs input", said: "Approve?" },
+    { id: "31cd5ea2-7711-464b-a9a5-5ec1b99c529f", jobId: "31cd5ea2", project: "web", cwd: "/w/web", app: "Background", background: true, state: "review", at: now },
+  ];
+  fake.stored["relevo.elsewhere.settled"] = ["31cd5ea2-7711-464b-a9a5-5ec1b99c529f"];
+  const { ui, cx } = await open([]);
+  assert.match(text(find(ui(), "sec-me")), /^NEEDS ME 1$/);
+  assert.match(text(find(ui(), "ew-548a2836-9d40-415b-9556-8b9529e025ac")), /^app needs input Background/);
+  assert.equal(find(ui(), "ew-31cd5ea2-7711-464b-a9a5-5ec1b99c529f"), null);
+  find(ui(), "ew-548a2836-9d40-415b-9556-8b9529e025ac").handlers.on_click({}, cx);
+  assert.match(text(find(ui(), "ew-open-548a2836-9d40-415b-9556-8b9529e025ac")), /^Open here$/);
+  find(ui(), "ew-open-548a2836-9d40-415b-9556-8b9529e025ac").handlers.on_click({}, { ...cx, stop_propagation() {} });
+  await flush();
+  assert.deepEqual(fake.runs.at(-1), ["relevo.attach-bg-548a2836-9d40-415b-9556-8b9529e025ac", undefined]);
+});
+
 test("an agent's row says its model, context and how long its cache lasts while it rests", async () => {
   const now = Date.now() / 1000;
   fake.stored["relevo.agentContext"] = { t1: { model: "claude-opus-5-5", context: 273265, ttl: 3600, at: now - 600 } };

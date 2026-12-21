@@ -792,12 +792,12 @@ test('a run terminal stuck on the Codex update prompt is skipped once, and other
 test('an agent started from a core that came from a Claude session gets none of its variables, and keeps the shell\'s own', async () => {
   const { execFileSync } = await import('node:child_process');
   const { shellArgv } = await import('../accounts.js');
-  const [env, ...rest] = shellArgv('printf "%s|%s|%s|%s" "${CLAUDE_CONFIG_DIR-unset}" "${CLAUDE_CODE_CHILD_SESSION-unset}" "${CLAUDE_CODE_USE_BEDROCK-unset}" "$1"', 'a b');
+  const [env, ...rest] = shellArgv('printf "%s|%s|%s|%s|%s" "${CLAUDE_CONFIG_DIR-unset}" "${CLAUDE_CODE_CHILD_SESSION-unset}" "${CLAUDE_JOB_DIR-unset}" "${CLAUDE_CODE_USE_BEDROCK-unset}" "$1"', 'a b');
   const zsh = rest.indexOf('zsh');
-  const inherited = { PATH: process.env.PATH, HOME: '/nonexistent', CLAUDE_CONFIG_DIR: '/x/.claude-work', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_CODE_USE_BEDROCK: '1' };
+  const inherited = { PATH: process.env.PATH, HOME: '/nonexistent', CLAUDE_CONFIG_DIR: '/x/.claude-work', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_JOB_DIR: '/x/.claude/jobs/548a2836', CLAUDE_CODE_USE_BEDROCK: '1' };
   // A plain sh in zsh's place: the variables go before any shell runs, and CI has no zsh.
   const out = execFileSync(env, [...rest.slice(0, zsh), 'sh', '-c', rest[zsh + 2], 'sh', ...rest.slice(zsh + 4)], { env: inherited, encoding: 'utf8' });
-  assert.equal(out, 'unset|unset|1|a b');
+  assert.equal(out, 'unset|unset|unset|1|a b');
 });
 
 test('a result waiting on the person shows what nobody could verify beside Accept, and keeps the review itself in Result', async () => {
@@ -1057,4 +1057,35 @@ test('a start the coordinator refuses says why on the card and in a toast; Cance
   assert.deepEqual(fake.runs.filter(([name]) => name === 'tab.close').map(([, args]) => args.id), ['tb1']);
   assert.equal(v.launch, null);
   v.close();
+});
+
+test('Workflow blurs fields on cancel, Tools Esc, and close, and skips redundant RUN_MODE writes', async () => {
+  fake.stored['relevo.runs.mode'] = 'worktree';
+  const { v, cx } = await setup();
+  v.tasks = [{ id: 't1', goalId: 'g', title: 'Task', state: 'needs_you', round: 1, maxRounds: 2, attempts: [], checks: [], checksResult: [], evidence: [] }];
+  v.selected = 't1';
+  v.decisionNoteFor = 't1';
+  v.form.decision.focus();
+  click(find(v.render(), 'workflow-decision-note-cancel'), cx);
+  assert.equal(v.form.decision.focused(), false);
+  assert.ok(v.form.decision.blurs >= 1);
+
+  v.tab = 'Tools';
+  v.form.toolSearch.focus();
+  const root = v.render();
+  root.handlers.on_key_down({ key: 'escape', modifiers: {} }, cx);
+  assert.equal(v.form.toolSearch.focused(), false);
+
+  // Clicking the already-selected RUN_MODE emits no redundant shared write.
+  v.selected = null; v.explicitNew = true; v.tab = 'Overview'; v.taskSetupOpen = true;
+  fake.sharedWrites = [];
+  click(find(v.render(), 'workflow-mode-worktree'), cx);
+  assert.deepEqual(fake.sharedWrites, []);
+  click(find(v.render(), 'workflow-mode-sessions'), cx);
+  assert.deepEqual(fake.sharedWrites, ['relevo.runs.mode']);
+
+  v.form.criteria.focus();
+  v.close();
+  assert.equal(v.form.criteria.focused(), false);
+  assert.ok(v.form.criteria.blurs >= 1);
 });

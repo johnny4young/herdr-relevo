@@ -28,6 +28,7 @@ import { launched } from "./skills.js";
 import { taskTurn } from "./lib/run-panel.js";
 import { openWeek } from "./week.js";
 import { ActionViews } from "./inbox-actions.js";
+import { readTerminalTail } from "./terminal-io.js";
 import { PromptViews } from "./inbox-prompts.js";
 import { PrViews } from "./inbox-prs.js";
 import { TreeViews } from "./inbox-trees.js";
@@ -37,6 +38,7 @@ import { LiveViews } from "./inbox-live.js";
 import { LocalAddressed } from "./inbox-addressed.js";
 import { AwayViews } from "./inbox-away.js";
 import { DesktopViews } from "./inbox-desktop.js";
+import { isElsewhereSettled } from "./lib/elsewhere.js";
 import { LandViews, LANDING } from "./inbox-land.js";
 import { NowViews, NOW_SECTIONS, MAINTENANCE_SECTIONS } from "./inbox-now.js";
 import { RunViews } from "./inbox-runs.js";
@@ -196,8 +198,10 @@ export class Inbox {
     const local = this.local.filter((i) => inFocus(contextOfPath(i.top)));
     const off = (i) => i.kind === "diff" && Boolean(this.addressedLabel(i.agent.address));
     const desktop = this.desktopSessions();
+    const background = this.backgroundSessions();
     return {
       desktop: desktop.filter((s) => !isSettled(s, this.addressed)), desktopDone: desktop.filter((s) => isSettled(s, this.addressed)),
+      background: background.filter((s) => !isElsewhereSettled(s, this.addressed)), backgroundDone: background.filter((s) => isElsewhereSettled(s, this.addressed)),
       local: local.filter((i) => !off(i)), localDone: local.filter(off),
       mine: this.mine.filter(open), requested: this.requested.filter(open), answered: this.answered.filter(pr),
       ready: this.ready.filter(open),
@@ -275,7 +279,7 @@ export class Inbox {
         const byTab = new Map(Object.entries(launched()).map(([url, l]) => [l.tab, url]));
         const seen = new Set(), items = [], prAgents = {}, all = agents();
         this.readLabels(all, cx);
-        // Agents carry no timestamps, so a card's age is how long this status has been seen.
+        // Prefer native AgentInfo.since (ms); fall back to when this status was first seen.
         const since = nextSince(this.since, all, Date.now() / 1000);
         if (JSON.stringify(since) !== JSON.stringify(this.since)) localStorage.setItem("since", JSON.stringify(since));
         this.since = since;
@@ -357,7 +361,7 @@ export class Inbox {
               const untracked = (await inFolder(top, "git", "ls-files", "--others", "--exclude-standard"))
                 .stdout.split("\n").filter(Boolean).length;
               // What the agent said last, so the card tells whether to review or to answer it.
-              const said = lastMessage((await hc(["read", a.address, "--lines", "20"])).stdout);
+              const said = lastMessage(await readTerminalTail(a.address, 20, async () => (await hc(["read", a.address, "--lines", "20"])).stdout));
               this.stats.set(top, cached = { status: a.status, at: Date.now(), stat, untracked, said, refused: refusal(diff) });
             } catch {
               // Its checkout went away since it was found: forget it and leave that card out.
@@ -389,7 +393,7 @@ export class Inbox {
         ]);
         this.local = local;
         // A reply whose question went away (answered in the terminal) would keep holding the keyboard.
-        if (this.replying && !local.some((i) => i.kind === "blocked" && i.agent.address === this.replying)) { this.replying = null; this.replyKey = null; }
+        if (this.replying && !local.some((i) => i.kind === "blocked" && i.agent.address === this.replying)) { this.replying = null; this.replyKey = null; this.reply?.blur?.(); }
         this.publishReasons();
         this.publishAgentPRs();
         await this.watchRepos(seen, cx);
@@ -474,13 +478,20 @@ export class Inbox {
     if (this.preview) return this.preview.close();
     this.stopWatches?.();
     this.h?.release();
+    this.reply?.blur?.();
     this.reply.release();
     this.secretField?.set_value("");
+    this.secretField?.blur?.();
     this.secretField?.release();
+    this.filterField?.blur?.();
     this.filterField?.release();
+    this.actionQuery?.blur?.();
     this.actionQuery?.release();
+    this.archiveQuery?.blur?.();
     this.archiveQuery?.release();
+    this.runChange?.blur?.();
     this.runChange?.release();
+    this.fixNote?.blur?.();
     this.fixNote?.release();
     this.shortcutHelp?.close();
   }
@@ -622,7 +633,7 @@ export class Inbox {
   draw(cx) {
     const t = theme(), v = this.shown(), entries = this.nowEntries(t, v);
     // Avoid full publish() serialization on pure j/k selection moves when queue data hasn't changed.
-    const pubSign = `${entries.map((e) => `${e.id}:${e.turn}`).join("|")}#${(this.workflowTasks ?? []).map((x) => `${x.id}:${x.state}:${taskTurn(x)}:${Boolean(x.pr)}`).join(",")}#${this.local.length}`;
+    const pubSign = `${entries.map((e) => `${e.id}:${e.turn}`).join("|")}#${(this.workflowTasks ?? []).map((x) => `${x.id}:${x.state}:${taskTurn(x)}:${Boolean(x.pr)}`).join(",")}#${this.local.length}#${(v.desktopDone ?? []).map((s) => s.id).join(",")}#${(v.backgroundDone ?? []).map((s) => s.id).join(",")}`;
     if (pubSign !== this.lastDrawPubSign) {
       this.lastDrawPubSign = pubSign;
       this.publish(v, entries);
@@ -689,7 +700,7 @@ export class Inbox {
         }, { size: "sm", tip: "Search keyboard shortcuts", accessibleLabel: "Keyboard help" }))
         .when(!runOpen, (el) => el.child(button(t, "inbox-refresh", goalMode && !this.prsAt && this.scanningPRs ? [spinner(t.dim, 10)] : [icon("refresh")], (cx) => {
           this.failedReviewer?.clear();
-          this.scanLocal(cx); this.scanPRs(cx); this.scanTrees(cx, true); this.loadGoals(cx); this.scanClis(cx);
+          this.scanLocal(cx); this.scanPRs(cx); this.scanTrees(cx, true); this.loadGoals(cx); this.scanClis(cx); run("relevo.elsewhere-refresh");
         }, { size: "sm", accessibleLabel: "Refresh work", tip: `Refresh · ${this.prsAt ? `PRs ${ago(this.prsAt)}` : this.scanningPRs ? "PRs loading" : "PRs unavailable"}${this.error ? ` · ${this.error}` : ""}` }))))
       .when(firstRead, (el) => el.child(this.firstReadLine(t)))
       .when(reviewView === "now" && (this.filtering || Boolean(this.filterField.value())), (el) => el.child(h_flex().id("inbox-filter").h(30).flex_none().mx(8).mt(4).px(8).gap(6)

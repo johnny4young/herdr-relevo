@@ -3,6 +3,7 @@ import { agents, appHome, exec, panes, readTextFile, spaces, terminals } from "h
 import { openInFolder } from "./accounts.js";
 import { CHECK_FILES, detectChecks } from "./lib/run-checks.js";
 import { machineOf } from "./lib/machines.js";
+import { readTerminalTail } from "./terminal-io.js";
 
 export const RUN_LAUNCH = "relevo.runs.launch";
 
@@ -32,7 +33,7 @@ export const reportsFolder = () => `${appHome()}/relevo-workflow/reports`;
 
 // Answers yes only while the terminal still shows the question: a key sent to an agent that already started would type.
 export async function answerTrust(address) {
-  const screen = (await exec("hc", ["read", address, "--lines", "30"]).catch(() => null))?.stdout ?? "";
+  const screen = await readTerminalTail(address, 30);
   const keys = trustKeys(screen);
   if (keys) await exec("hc", ["keys", address, ...keys]).catch(() => null);
   return Boolean(keys);
@@ -60,7 +61,7 @@ export async function openAgent({ name, folder, tab, argv, label, ask, cx, waitM
     if (found) return found;
     if (Date.now() - at < 8000) continue;
     const waiting = terminals().find((k) => !machineOf(k.address) && k.cwd === folder && tabOf(k.address) === tab && !known.has(k.address));
-    const screen = waiting ? (await exec("hc", ["read", waiting.address, "--lines", "30"]).catch(() => null))?.stdout ?? "" : "";
+    const screen = waiting ? await readTerminalTail(waiting.address, 30) : "";
     const own = waiting && ownFolderKeys(screen, reportsFolder());
     if (own) { await exec("hc", ["keys", waiting.address, ...own]).catch(() => null); continue; }
     ask(trustKeys(screen) ? { address: waiting.address } : null);

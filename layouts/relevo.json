@@ -19,6 +19,82 @@
     "width": 1,
     "color": "border"
   },
+  "options": {
+    "compact_sidebar": {
+      "kind": "switch",
+      "label": "Compact sidebar",
+      "default": false
+    },
+    "fold_helpers": {
+      "kind": "switch",
+      "label": "Fold sub-agents",
+      "default": false
+    },
+    "pane_gaps": {
+      "kind": "choice",
+      "label": "Pane gaps",
+      "default": "8",
+      "choices": [
+        {
+          "value": "0",
+          "label": "0"
+        },
+        {
+          "value": "4",
+          "label": "4"
+        },
+        {
+          "value": "8",
+          "label": "8"
+        },
+        {
+          "value": "12",
+          "label": "12"
+        }
+      ],
+      "set": {
+        "0": {
+          "work-body": {
+            "padding": 0,
+            "gap": 0
+          },
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 0
+              }
+            }
+          }
+        },
+        "4": {
+          "work-body": {
+            "padding": 4,
+            "gap": 4
+          },
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 4
+              }
+            }
+          }
+        },
+        "12": {
+          "work-body": {
+            "padding": 12,
+            "gap": 12
+          },
+          "main": {
+            "content": {
+              "pane": {
+                "gap": 12
+              }
+            }
+          }
+        }
+      }
+    }
+  },
   "children": [
     {
       "id": "sidebar",

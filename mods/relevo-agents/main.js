@@ -3,8 +3,15 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
+import * as herdr from "herdr";
 import { agents, exec, terminals, panes, focused, home, machines, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { folderColor, machineLook } from "./folder-colors.js";
+import { folderOfSpace, kidStatus, leadPanes, plainTurn, RANK, rankOf as baseRankOf, turnOf as agentTurnOf } from "./lib/grouping.js";
+import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
+
+export { leadPanes, folderOfSpace };
+
+const readLayoutOptions = () => (typeof herdr.layoutOptions === "function" ? herdr.layoutOptions() ?? {} : {});
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -29,17 +36,6 @@ function toggleSidebar() {
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
 
-export function leadPanes(all) {
-  const leads = new Map();
-  for (const p of all) {
-    if (!p.terminal) continue;
-    const current = leads.get(p.tab);
-    // First agent, else first focused terminal, else first terminal in the tab.
-    if (!current || (!current.program?.agent && (p.program?.agent || (!current.focused && p.focused)))) leads.set(p.tab, p);
-  }
-  return leads;
-}
-
 function title(tab, l) {
   const prog = l?.program?.name;
   const live = clean(l?.title);
@@ -54,35 +50,6 @@ export function folderNote(cwd, space) {
   return parts.at(-1) === space ? null : parts.slice(-2).join("/");
 }
 
-// The sidebar's folders, by the Spaces list's rules and colours: a dragged space stays
-// where it was put, else the first folder whose rules take where it works.
-
-const rules = new Map();
-function rule(pattern) {
-  if (!rules.has(pattern)) rules.set(pattern, compileRule(pattern));
-  return rules.get(pattern);
-}
-
-function compileRule(pattern) {
-  const p = pattern.trim().replace(/\/+$/, "");
-  if (!p) return null;
-  const body = p.replace(/^~/, "\u0000").split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")
-    .replace("\u0000", "(?:/(?:home|Users)/[^/]+|/root)");
-  return new RegExp(`${/^[/~]/.test(p) ? "^" : "(?:^|/)"}${body}(?:/|$)`);
-}
-
-export function folderOfSpace(s, all, ps) {
-  const data = all?.[s?.machine ?? ""];
-  if (!s || !data) return null;
-  const id = data.of?.[s.machine ? s.id.slice(s.machine.length + 1) : s.id];
-  if (id !== undefined) return data.list.find((f) => f.id === id) ?? null;
-  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
-  const path = ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
-  if (!path) return null;
-  return data.list.find((f) => (f.match ?? "").split(",").some((p) => rule(p)?.test(path))) ?? null;
-}
-
-const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // The Inbox's "addressed" mark: `<ms>:<turn>`, cleared when the agent works or asks again.
 const SETTLED = "relevo.addressed";
 const DESKTOP_STATUS = { working: "working", blocked: "blocked", review: "done" };
@@ -110,12 +77,6 @@ function contextTag(t, a, c, now) {
     .when(Boolean(cache), (el) => el.child(cache));
 }
 const desktopLink = (id) => `claude://code/continue?session=${encodeURIComponent(id)}`;
-// A sub-agent without a pane isn't in agents(): its raw word, error counting as
-// blocked. It's never done: it reports to its parent, and the parent's done is the news.
-const kidStatus = (k, listed) => {
-  const s = listed.get(k.address) ?? k.status;
-  return s === "error" ? "blocked" : s === "done" ? "idle" : s;
-};
 const SORTS = [
   { id: "priority", label: "Priority", icon: "clock" },
   { id: "grouped", label: "Grouped by space", icon: "layers" },
@@ -131,9 +92,6 @@ const CTX_WARN = 80;
 // Where a row's words start, past its glyph; the row's own padding and outline come before it.
 const GUTTER = 22, ROW_PAD = 7;
 const HOVER_SETTLE_MS = 60;
-// A status as the lane's turn; an agent's own turn also counts its helpers and a result not yet seen (turnOf).
-const TURN = { blocked: "me", working: "flight", done: "ready", idle: "ready" };
-const plainTurn = (status) => TURN[status] ?? "open";
 const URGENT = { me: 2, flight: 1 };
 // The Relevo mod's laneGlyph, kept here too: a mod can't import from another mod's folder.
 export function laneGlyph(t, turn) {
@@ -237,6 +195,8 @@ export default class Agents extends View {
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.folded = new Set();
+    this.helperToggled = new Set();
+    this.lastFoldHelpers = null;
     // Each agent's last state and when it changed (ms), kept across restarts.
     this.changed = storedJson("changed", {});
     this.pendingPins = storedJson("pins", []);
@@ -248,17 +208,7 @@ export default class Agents extends View {
   // Stamps agents whose state changed. Done and idle count as one: looking at a
   // finished agent turns done into idle, and looking isn't the agent doing anything.
   track(list, now) {
-    let dirty = false;
-    for (const a of list) {
-      const s = a.status === "done" ? "idle" : a.status;
-      if (this.changed[a.address]?.s === s) continue;
-      this.changed[a.address] = { s, at: now };
-      dirty = true;
-    }
-    if (!dirty) return;
-    // Gone and old: the list alone is empty right after a start.
-    const listed = new Set(list.map((a) => a.address));
-    for (const [k, c] of Object.entries(this.changed)) if (!listed.has(k) && now - c.at > 30 * 86400000) delete this.changed[k];
+    if (!trackAgentChanges(this.changed, list, now)) return;
     localStorage.setItem("changed", JSON.stringify(this.changed));
   }
 
@@ -282,8 +232,8 @@ export default class Agents extends View {
     else localStorage.removeItem("pins");
   }
 
-  since(a) {
-    return this.changed[a.address]?.at ?? 0;
+  since(a, now = Date.now()) {
+    return agentSince(this.changed, a, now);
   }
 
   // Looking at a done agent makes it idle; it stays with Done until you leave
@@ -297,14 +247,11 @@ export default class Agents extends View {
 
   // Asking needs me; a result not yet seen came back. A helper that asks or works puts its parent there too.
   turnOf(a) {
-    const own = plainTurn(a.status), subs = this.subStates?.get(a.address) ?? [];
-    if (own === "me" || subs.includes("blocked")) return "me";
-    return own === "flight" || subs.includes("working") ? "flight" : own;
+    return agentTurnOf(a, this.subStates);
   }
 
   rank(a) {
-    const sawDone = a.address === this.held?.address && this.held.rank === RANK.done && a.status === "idle";
-    return sawDone ? RANK.done : RANK[a.status] ?? 0;
+    return baseRankOf(a, this.held);
   }
 
   sortMenu(t) {
@@ -361,9 +308,10 @@ export default class Agents extends View {
     return (shared("relevo.desktop") ?? []).filter((s) => DESKTOP_STATUS[s.state] && !settled.has(s.id));
   }
 
-  // Claude Code in a terminal outside Herdr, from the hook's notes.
+  // Claude Code outside Herdr and CLI background sessions; settled ones stay out.
   elsewhereSessions() {
-    return (shared("relevo.elsewhere") ?? []).filter((s) => DESKTOP_STATUS[s.state]);
+    const settled = new Set(shared("relevo.elsewhere.settled") ?? []);
+    return (shared("relevo.elsewhere") ?? []).filter((s) => DESKTOP_STATUS[s.state] && !settled.has(s.id));
   }
 
   // A session outside Herdr reads like an agent: what it does or needs. A click opens its last words here.
@@ -371,9 +319,10 @@ export default class Agents extends View {
     const turn = plainTurn(DESKTOP_STATUS[s.state]), open = this.openOutside === s.id, me = turn === "me";
     const what = s.state === "working" ? s.doing ?? firstLine(s.said) ?? "working" : s.state === "blocked" ? s.needs || "asks you" : firstLine(s.said) || s.detail || s.title;
     const said = open && s.said ? (s.said.length > 320 ? `${s.said.slice(0, 319)}…` : s.said) : null;
+    const rowPad = this.compactRows ? 5 : ROW_PAD, rowH = this.compactRows ? 24 : 28;
     return v_flex()
       .id(`${prefix}-${s.id}`)
-      .px(ROW_PAD)
+      .px(rowPad)
       .flex_none()
       .rounded(8)
       .border_1()
@@ -383,7 +332,7 @@ export default class Agents extends View {
       .hover((el) => el.bg(t.hover))
       .tooltip(s.title || s.cwd || s.project)
       .on_click((_e, cx) => { this.openOutside = open ? null : s.id; cx.notify(); })
-      .child(h_flex().h(28).flex_none().items_center().gap(8)
+      .child(h_flex().h(rowH).flex_none().items_center().gap(8)
         .child(h_flex().w(14).flex_none().justify_center().child(laneGlyph(t, turn)))
         .child(h_flex().flex_1().min_w(0).gap(7).items_center()
           .child(div().flex_none().max_w(what ? 130 : 220).truncate().font_medium().text_color(t.foreground).child(s.project))
@@ -404,6 +353,10 @@ export default class Agents extends View {
   }
 
   elsewhereRow(t, s, now) {
+    if (s.background === true) {
+      return this.outsideRow(t, s, now, { prefix: "ew", where: "Background",
+        open: { label: "Open here", run: () => run(`relevo.attach-bg-${s.id}`) } });
+    }
     return this.outsideRow(t, s, now, { prefix: "ew", where: s.app || null,
       open: s.bundle ? { label: `Show ${s.app || "the app"}`, run: () => exec("open", ["-b", s.bundle]) } : null });
   }
@@ -456,7 +409,7 @@ export default class Agents extends View {
       .pl(39)
       .pr(8)
       .rounded(8)
-      .h(26)
+      .h(this.compactRows ? 22 : 26)
       .flex_none()
       .gap(0)
       .items_center()
@@ -484,6 +437,12 @@ export default class Agents extends View {
   draw(cx) {
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
+    const opts = readLayoutOptions();
+    const compact = Boolean(opts.compact_sidebar);
+    const foldHelpers = syncHelperFoldOption(this.helperToggled, this.lastFoldHelpers, opts.fold_helpers);
+    this.lastFoldHelpers = foldHelpers;
+    this.compactRows = compact;
+    const rowPad = compact ? 5 : ROW_PAD, rowH = compact ? 24 : 28, railH = compact ? 22 : 26;
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents();
@@ -517,15 +476,16 @@ export default class Agents extends View {
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
       const r = row(a, i, subs);
-      if (this.folded.has(a.address)) return [r];
-      return [r, ...subs.map((s) => this.subRow(t, s, shown))];
+      // Folded, a helper that needs you still shows, as in Herdr's Helpers option.
+      const kept = isHelperFolded(this.helperToggled, foldHelpers, a.address) ? subs.filter((s) => kidStatus(s.t, this.listed) === "blocked") : subs;
+      return [r, ...kept.map((s) => this.subRow(t, s, shown))];
     };
 
     // The fold chevron; folded, the count too, colored by the most urgent one.
     const fold = (a, subs) => {
       const sts = subs.map((s) => kidStatus(s.t, this.listed));
       const top = sts.reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
-      const open = !this.folded.has(a.address);
+      const open = !isHelperFolded(this.helperToggled, foldHelpers, a.address);
       return div()
         .id(`fold-${a.address}`)
         .h(18)
@@ -540,7 +500,7 @@ export default class Agents extends View {
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click((_e, cx) => {
           cx.stop_propagation();
-          open ? this.folded.add(a.address) : this.folded.delete(a.address);
+          toggleHelperFold(this.helperToggled, a.address);
           cx.notify();
         })
         .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none())
@@ -583,7 +543,7 @@ export default class Agents extends View {
       if (collapsed) {
         return h_flex()
           .id(`ag-${a.address}`)
-          .h(26)
+          .h(railH)
           .px(8)
           .flex_none()
           .items_center()
@@ -649,14 +609,14 @@ export default class Agents extends View {
       const selected = Boolean(a.focused);
       const rested = a.status === "idle" || a.status === "done";
       const line = h_flex().id(`line-${a.address}`)
-        .h(28)
+        .h(rowH)
         .flex_none()
         .items_center()
         .gap(8)
         .child(h_flex().id(`agent-fold-${a.address}`).w(14).flex_none().justify_center()
           .when(subs.length > 0, el => el.on_click((_e, cx) => {
             cx.stop_propagation();
-            this.folded.has(a.address) ? this.folded.delete(a.address) : this.folded.add(a.address);
+            toggleHelperFold(this.helperToggled, a.address);
             cx.notify();
           })).child(laneGlyph(t, turn)))
         .child(h_flex().flex_1().min_w(0).gap(7).items_center()
@@ -699,7 +659,7 @@ export default class Agents extends View {
       const second = below();
       return v_flex()
         .id(`ag-${a.address}`)
-        .px(ROW_PAD)
+        .px(rowPad)
         .flex_none()
         .rounded(8)
         .border_1()

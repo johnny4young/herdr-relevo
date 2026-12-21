@@ -1,6 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, focused, panes, setShared, notify, agents, terminals, shared } from "herdr";
+import { theme, run, focused, panes, notify, agents, terminals } from "herdr";
+import { setSharedIfChanged } from "./shared-state.js";
 import { AgentWatch, BackgroundWatch, quotaAlerts } from "./alerts.js";
 import { ACCOUNTS, API_QUOTAS, agentAccounts, allAccounts, launchArgv, chip, full, loadClaudeQuotas, providerFor, routing } from "./accounts.js";
 import { FOCUS, focus, publishSetup, contextOfPath } from "./context.js";
@@ -65,18 +66,24 @@ export class Sidebar {
       cx.spawn(async () => {
         await ledgerTick();
       });
+      cx.spawn(async () => {
+        await this.elsewhere?.checkDirty();
+      });
     });
     cx.timer.every(600000, paced((cx) => cx.spawn(async () => {
       await syncFolders();
     })));
     this.desktop = new DesktopWatch(this.turns);
     this.elsewhere = new ElsewhereWatch();
+    // Elsewhere leaves out what Desktop lists, so Desktop is read first.
     const readDesktop = (cx) => cx.spawn(async () => {
       await this.desktop.tick();
       await this.elsewhere.tick();
     });
     readDesktop(cx);
     cx.timer.every(30000, readDesktop);
+    cx.spawn(async () => { await this.elsewhere.tickBg(); });
+    cx.timer.every(30000, paced((cx) => cx.spawn(async () => { await this.elsewhere.tickBg(); }), 4));
     // A machine back on the network is logged in again as soon as its key allows, window in front or not.
     this.machineWatch = new MachineWatch();
     cx.spawn(async () => { await this.machineWatch.tickHealth(); });
@@ -113,7 +120,7 @@ export class Sidebar {
     cx.spawn(async (cx) => {
       try {
         const api = await collectQuotas();
-        if (JSON.stringify(api) !== JSON.stringify(shared(API_QUOTAS))) setShared(API_QUOTAS, api);
+        setSharedIfChanged(API_QUOTAS, api);
         Object.assign(this.quota, await loadClaudeQuotas());
         quotaAlerts(this.quota);
         cx.notify();
@@ -227,7 +234,7 @@ export class Sidebar {
           .text_color(now === key ? t.foreground : t.dim).when(now === key, (el) => el.bg(t.selected))
           .hover((s) => s.text_color(t.foreground))
           .on_click((_e, cx) => {
-            setShared(FOCUS, key);
+            setSharedIfChanged(FOCUS, key);
             cx.spawn(async () => {
               await foldFor(key);
             });
@@ -265,8 +272,14 @@ export class Sidebar {
 
   cycleFocus(cx) {
     const keys = ["all", ...CONTEXTS.map((c) => c.key)], next = keys[(keys.indexOf(focus()) + 1) % keys.length];
-    setShared(FOCUS, next);
+    setSharedIfChanged(FOCUS, next);
     cx.spawn(async () => { await foldFor(next); });
+  }
+
+  refreshElsewhere(cx) {
+    if (!this.elsewhere) return;
+    cx.spawn(async () => { await this.elsewhere.tickBg({ manual: true }); });
+    cx.spawn(async () => { await this.elsewhere.tick(); });
   }
 
   render() {

@@ -217,3 +217,18 @@ test("a late Desktop lookup cannot close the newer session receipt", async () =>
 
   assert.deepEqual(fake.stored[TURNS].map((r) => [r.where, r.write, r.surface]), [["app · Current task", 5000, "desktop"]]);
 });
+
+test("TurnWatch times a turn from when it first sees it, the same start its tokens count from", async () => {
+  const main = join(dir, "since.jsonl");
+  writeFileSync(main, line(1, 900_000, 10, -15));
+  const watch = new TurnWatch(), labels = new Map([["t1", { "agent.transcript": main }]]);
+  // Working for a minute before this mod saw it, as after a reload.
+  watch.agents([{ address: "t1", status: "working", tab_name: "reloaded", since: Date.now() - 60_000 }], labels);
+  await settle();
+  appendFileSync(main, line(2, 4_000));
+  watch.agents([{ address: "t1", status: "done", tab_name: "reloaded", since: Date.now() }], labels);
+  await settle();
+  const [r] = fake.stored[TURNS];
+  assert.equal(r.write, 4_000);
+  assert.ok(r.took <= 5, `took counts from first sight, not a.since (${r.took}s)`);
+});

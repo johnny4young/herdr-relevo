@@ -1,5 +1,5 @@
 // What the sidebar shows, from spaces(), panes(), each place's git and the folders. Pure, so tests feed it records.
-import { folderFor } from "./folders.js";
+import { folderFor } from "./lib/folder-rules.js";
 
 // Where a space is now: its first terminal's live folder, else where it was made.
 export function place(s, ps) {

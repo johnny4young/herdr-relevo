@@ -90,17 +90,46 @@ note_elsewhere() {
   fi
 }
 
+# Signals Relevo to re-poll `claude agents --all --json` without writing a session note.
+touch_bg_dirty() {
+  local dir=$HOME/.local/state/relevo/elsewhere tmp
+  mkdir -p "$dir" 2>/dev/null && chmod 700 "${dir%/*}" "$dir" || return 0
+  tmp=$(mktemp "$dir/.bg-dirty-XXXXXX" 2>/dev/null) || return 0
+  if printf '%s-%s\n' "$(date +%s)" "$$" >"$tmp" 2>/dev/null; then
+    mv "$tmp" "$dir/.bg-dirty" 2>/dev/null || rm -f "$tmp"
+  else
+    rm -f "$tmp"
+  fi
+}
+
 on_hook() {
+  local input ev sid ntype job_sid
+  IFS= read -r -d "" input
+  ev=$("$jq" -r '.hook_event_name // ""' <<<"$input" 2>/dev/null)
+  sid=$("$jq" -r '.session_id // ""' <<<"$input" 2>/dev/null)
+  if [ -n "${CLAUDE_JOB_DIR:-}" ]; then
+    job_sid=""
+    [ -f "$CLAUDE_JOB_DIR/state.json" ] && job_sid=$("$jq" -r '.sessionId // ""' "$CLAUDE_JOB_DIR/state.json" 2>/dev/null)
+    if [ -n "$job_sid" ] && [ "$job_sid" = "$sid" ]; then
+      touch_bg_dirty
+      return 0
+    fi
+  fi
+  if [ "$ev" = Notification ]; then
+    ntype=$("$jq" -r "$NOTIFY_TYPE_JQ" <<<"$input" 2>/dev/null) || ntype=""
+    case $ntype in
+      agent_needs_input | agent_completed)
+        touch_bg_dirty
+        return 0
+        ;;
+    esac
+  fi
   if [ -z "${HC_TERMINAL_ID:-}" ]; then
-    local outside
-    IFS= read -r -d "" outside
-    note_elsewhere "$outside"
+    note_elsewhere "$input"
     return 0
   fi
   [[ $HC_TERMINAL_ID =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || return 0
-  local input hc ev
-  IFS= read -r -d "" input
-  ev=$("$jq" -r '.hook_event_name // ""' <<<"$input" 2>/dev/null)
+  local hc
   if [ -z "$ev" ] && [[ $input =~ ^\{[[:space:]]*\"hook_event_name\"[[:space:]]*:[[:space:]]*\"PermissionRequest\" ]]; then
     ev=PermissionRequest
   fi
@@ -149,8 +178,6 @@ on_hook() {
       return 0
       ;;
     Notification)
-      local ntype
-      ntype=$("$jq" -r "$NOTIFY_TYPE_JQ" <<<"$input" 2>/dev/null) || return 0
       case $ntype in
         elicitation_dialog | elicitation_url_dialog)
           "$hc" label "$HC_TERMINAL_ID" agent.mcp=wait agent.stop= >/dev/null 2>&1
@@ -215,7 +242,7 @@ command_line() {
 read -r -d '' MANAGE <<'JQ' || true
   def events: ["SessionStart", "Stop", "SessionEnd", "PermissionRequest", "StopFailure", "Notification", "UserPromptSubmit"];
   def ask_timeout: 600;
-  def notify_matcher: "elicitation_dialog|elicitation_url_dialog|elicitation_response|elicitation_complete|quota_auto_resume_fired|quota_auto_resume_stale";
+  def notify_matcher: "elicitation_dialog|elicitation_url_dialog|elicitation_response|elicitation_complete|quota_auto_resume_fired|quota_auto_resume_stale|agent_needs_input|agent_completed";
   def wanted_matcher($e): if $e == "Notification" then notify_matcher else null end;
   def tok: "('[^']*'|[^\\s'\"]+)";
   def ourfile: (if startswith("'") then .[1:-1] else . end) | split("/") | last | test("^relevo-labels\\.sh$");

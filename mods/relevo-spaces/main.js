@@ -4,10 +4,13 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
+import * as herdr from "herdr";
 import { agents, exec, home, machines, spaces, terminals, panes, run, openOverlay, closeOverlay, props, theme, shared, setShared, watchFolder, window, layout, pickFolder } from "herdr";
 import { COLORS, folderData, folderFor, loadFolders, logIn, machineLook, newSpace, openSpaceIn, paint, updateFolders } from "./folders.js";
 import { readGit } from "./git.js";
 import { aliveBySpace, branchNote, buildModel, movesTo, mostUrgent, portsIn, quietSpaces, spaceTurn, where } from "./model.js";
+
+const readLayoutOptions = () => (typeof herdr.layoutOptions === "function" ? herdr.layoutOptions() ?? {} : {});
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -40,7 +43,10 @@ export function laneGlyph(t, turn) {
 const REPO_PRS = "relevo.repoPRs";
 const managed = () => new Set((shared("relevo.setup")?.contexts ?? []).map((c) => c.key));
 // Claude Desktop and other terminals' sessions keep their repo from going quiet; Agents lists them, not Spaces.
-const sessions = (key) => (shared(key) ?? []).filter((s) => ["working", "blocked", "review"].includes(s.state));
+const sessions = (key, settledKey = null) => {
+  const settled = settledKey ? new Set(shared(settledKey) ?? []) : null;
+  return (shared(key) ?? []).filter((s) => ["working", "blocked", "review"].includes(s.state) && !settled?.has(s.id));
+};
 // Spaces shows terminals and servers; agents and their sessions belong to Agents.
 const shows = (life) => life.terminals.length + life.servers.length > 0;
 const portTag = (t, port, key) => div().id(key).h(16).px(5).flex().flex_none().items_center().rounded(4).bg(`${t.working}26`)
@@ -207,7 +213,7 @@ export default class Spaces extends View {
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
     const base = buildModel({ spaces: sp, panes: ps, git: this.git, folders: folderData() });
     const life = aliveBySpace(base.groups.flatMap((g) => g.rows), {
-      agents: agents(), desktop: sessions("relevo.desktop"), elsewhere: sessions("relevo.elsewhere"), alive: shared("relevo.alive"), home: home(),
+      agents: agents(), desktop: sessions("relevo.desktop"), elsewhere: sessions("relevo.elsewhere", "relevo.elsewhere.settled"), alive: shared("relevo.alive"), home: home(),
     });
     const { quiet, changed } = quietSpaces(base.groups.flatMap((g) => g.rows), life.by, {
       touched: this.touched, prs: shared(REPO_PRS) ?? {}, firstSeen: (id) => this.firstSeen(id),
@@ -269,7 +275,7 @@ export default class Spaces extends View {
     const top = mostUrgent(g.rows.map((r) => r.w.status));
     const target = { folder: g.id };
     const hot = this.pressed !== null && this.over === JSON.stringify(target);
-    return this.dragHandlers(h_flex().id(`folder-${g.id}`).h(26).mt(6).px(8).gap(7).flex_none().items_center().rounded(6)
+    return this.dragHandlers(h_flex().id(`folder-${g.id}`).h(this.compactRows ? 22 : 26).mt(6).px(8).gap(7).flex_none().items_center().rounded(6)
       .when(hot, (el) => el.bg(t.hover))
       .cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => {
@@ -348,7 +354,7 @@ export default class Spaces extends View {
   // One line under a space: a mark, a name, what it does, and its ports or where it runs.
   child(t, key, { glyph, title, what = null, hot = false, edge = [], onClick = null, actions = [], deep = false, tip = null }) {
     const hovered = this.hovered === key;
-    return h_flex().id(key).h(25).ml(deep ? 44 : 28).px(6).gap(7).flex_none().items_center().rounded(6)
+    return h_flex().id(key).h(this.compactRows ? 22 : 25).ml(deep ? 44 : 28).px(6).gap(7).flex_none().items_center().rounded(6)
       .hover((s) => s.bg(t.hover))
       .on_hover((on, cx) => { if (on) this.hovered = key; else if (this.hovered === key) { this.hovered = null; this.armed = null; } cx.notify(); })
       .when(Boolean(onClick), (el) => el.cursor_pointer().on_click((_e, cx) => onClick(cx)))
@@ -404,7 +410,7 @@ export default class Spaces extends View {
   ghost(t, entry) {
     const id = `ghost-${entry.project}`, open = this.isOpen(id);
     const ports = portsIn(entry);
-    return [h_flex().id(id).h(30).px(6).gap(8).flex_none().items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
+    return [h_flex().id(id).h(this.compactRows ? 25 : 30).px(6).gap(8).flex_none().items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
       .tooltip(entry.cwd ?? entry.project)
       .on_click((_e, cx) => { this.toggle(id); cx.notify(); })
       .child(h_flex().size(18).flex_none().rounded(5).border_1().border_color(t.dim).items_center().justify_center()
@@ -431,7 +437,7 @@ export default class Spaces extends View {
     const hot = this.pressed !== null && this.pressed !== w.id && this.over === JSON.stringify(target);
     const gone = this.gone.has(JSON.stringify([w.machine ?? null, r.path])), look = this.look(w.machine);
     const tip = [w.machine && `${w.machine}${look.away ? ` (${look.word})` : ""}`, r.path, gone ? "folder moved or deleted" : g?.refused ?? (g?.branch && `on ${g.branch}`)].filter(Boolean).join(" · ");
-    return this.dragHandlers(h_flex().id(`space-${w.id}`).relative().h(tree ? 26 : 30).px(6).gap(8).flex_none().items_center().rounded(6)
+    return this.dragHandlers(h_flex().id(`space-${w.id}`).relative().h(this.compactRows ? (tree ? 22 : 25) : (tree ? 26 : 30)).px(6).gap(8).flex_none().items_center().rounded(6)
       .when(w.active, (el) => el.bg(t.selected))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .when((this.pressed === w.id && this.over !== JSON.stringify(target)) || Boolean(look?.away), (el) => el.opacity(0.5))
@@ -474,6 +480,7 @@ export default class Spaces extends View {
     if (p.folderMenu) return this.folderMenu(t, p.folderMenu);
     if (p.editFolder !== undefined) return this.editor(t, cx);
     this.keepColors();
+    this.compactRows = Boolean(readLayoutOptions().compact_sidebar);
     // Every row reads these; once per draw is enough.
     this.frame = { colors: shared("space.colors") ?? {}, prs: shared(REPO_PRS) ?? {}, machines: machines(), away: shared("relevo.machines") ?? {}, health: shared("relevo.machine.health") ?? {} };
     const collapsed = narrow(), m = this.model(), localHealth = this.frame.health?.local ?? null;

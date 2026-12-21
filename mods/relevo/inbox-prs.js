@@ -2,6 +2,7 @@
 import { div } from "gpui-kit";
 import { h_flex, Button } from "gpui-base";
 import { home, exec, run, notify, shared, setShared, openOverlay, readTextFile } from "herdr";
+import { setSharedIfChanged } from "./shared-state.js";
 import { accountOf, pickAccount, chip } from "./accounts.js";
 import { contextFor } from "./context.js";
 import { reviewAlerts, prAlerts, mergedAlert } from "./alerts.js";
@@ -21,11 +22,13 @@ import { mergeFlag, prMoves } from "./lib/land.js";
 import { keepListed } from "./lib/addressed.js";
 import { atomicWriteArgv } from "./lib/atomic-write.js";
 import { DESKTOP } from "./desktop.js";
+import { ELSEWHERE } from "./elsewhere.js";
 import { THREADS_QUERY, fixAgentLabels, fixPrompt, fixable, stewardLabel, unresolvedThreads } from "./lib/fix-prompt.js";
 import { newGoal } from "./lib/goals.js";
 import { readGoals, writeGoal } from "./goals-store.js";
 import { openWorkflow } from "./workflow-window.js";
 import { desktopKey } from "./lib/desktop.js";
+import { ELSEWHERE_MARK_TTL_S, elsewhereKey } from "./lib/elsewhere.js";
 import { noteUse } from "./run-usage.js";
 import { deepReviewNotice, startDeepReview } from "./deep-review.js";
 import { DEEP_ASK, openDeepReview } from "./deep-review-dialog.js";
@@ -151,7 +154,12 @@ export class PrViews {
     // Keep marks for every still-open PR (including quiet, draft, and answered ones) so they survive across scans.
     const live = new Set([...this.openPRs, ...this.answered, ...this.drafts, ...this.mine, ...this.ready, ...this.requested].map((p) => p.url));
     for (const s of shared(DESKTOP) ?? []) live.add(desktopKey(s));
-    for (const key of Object.keys(this.addressed)) if (key.startsWith("review:")) live.add(key);
+    for (const s of shared(ELSEWHERE) ?? []) live.add(elsewhereKey(s));
+    const nowSec = Math.floor(Date.now() / 1000);
+    for (const [key, markedAt] of Object.entries(this.addressed)) {
+      if (key.startsWith("review:")) live.add(key);
+      else if (key.startsWith("elsewhere:") && nowSec - (markedAt ?? 0) < ELSEWHERE_MARK_TTL_S) live.add(key);
+    }
     const marks = keepListed(this.addressed, live);
     if (Object.keys(marks).length !== Object.keys(this.addressed).length) this.saveAddressed(marks);
     const kept = Object.entries(this.launchedMap()).filter(([url]) => live.has(url));
@@ -240,7 +248,7 @@ export class PrViews {
   takeRunStart(cx) {
     const ask = shared(RUN_START);
     if (!ask || Date.now() - ask.at > 60000 || this.runStarting) return;
-    setShared(RUN_START, null);
+    setSharedIfChanged(RUN_START, null);
     this.runStarting = true;
     cx.spawn(async (cx) => {
       try { await launchRun(ask.fields, ask.pr, cx, ask.adoptedWorktree ?? null); }
@@ -253,7 +261,7 @@ export class PrViews {
   takeDeepAsk(cx) {
     const ask = shared(DEEP_ASK);
     if (!ask || Date.now() - ask.at > 60000) return;
-    setShared(DEEP_ASK, null);
+    setSharedIfChanged(DEEP_ASK, null);
     if (ask.pr?.untrusted || ask.pr?.isCrossRepository) {
       return deepReviewNotice("Deep review not started", "Deep review is disabled on fork pull requests");
     }

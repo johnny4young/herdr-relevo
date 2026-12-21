@@ -20,7 +20,7 @@ export function element(kind = "div") {
         else if (name === "focus") target.hasFocusStyle = true;
         else if (name === "spin") target.spinning = true;
         else if (name === "bg") target.fill = args[0];
-        else if (name === "w" || name === "h") target.box[name] = args[0];
+        else if (name === "w" || name === "h" || name === "px") target.box[name] = args[0];
         else if (name === "size") target.box = { w: args[0], h: args[0] };
         else if (name === "border_color") target.stroke = args[0];
         else if (name === "text_color") target.ink = args[0];

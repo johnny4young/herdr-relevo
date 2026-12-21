@@ -1,4 +1,5 @@
-import { appHome, exec, setShared, shared } from "herdr";
+import { appHome, exec, shared } from "herdr";
+import { setSharedIfChanged } from "./shared-state.js";
 import * as config from "./config.js";
 import { CLI_FOUND, allAccounts, isOn } from "./accounts.js";
 import { FIND_SCRIPT, bins, cliOffers, parseIntegrations, withCli } from "./lib/clis.js";
@@ -27,7 +28,7 @@ export class CliViews {
       // A shell that found none at all, not even the CLI Relevo runs on, says nothing about the machine.
       const have = new Set((found ?? "").split("\n").map((line) => line.trim()).filter(Boolean));
       if (have.size) {
-        setShared(CLI_FOUND, Object.fromEntries(bins().map((bin) => [bin, have.has(bin)])));
+        setSharedIfChanged(CLI_FOUND, Object.fromEntries(bins().map((bin) => [bin, have.has(bin)])));
       }
       this.integrations = status === null ? null : parseIntegrations(status);
       cx.notify();

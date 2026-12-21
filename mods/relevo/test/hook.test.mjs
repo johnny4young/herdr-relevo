@@ -19,7 +19,7 @@ const CONFIG = `export const ACCOUNTS = [
 export const CODEX = { key: "codex", label: "Codex", letter: "X", launcher: "codex", bg: "#000", fg: "#fff" };
 `;
 const EVENTS = ["SessionStart", "Stop", "SessionEnd", "PermissionRequest", "StopFailure", "Notification", "UserPromptSubmit"];
-const NOTIFY_MATCHER = "elicitation_dialog|elicitation_url_dialog|elicitation_response|elicitation_complete|quota_auto_resume_fired|quota_auto_resume_stale";
+const NOTIFY_MATCHER = "elicitation_dialog|elicitation_url_dialog|elicitation_response|elicitation_complete|quota_auto_resume_fired|quota_auto_resume_stale|agent_needs_input|agent_completed";
 
 let home, script, settingsPath, log;
 beforeEach(() => {
@@ -468,4 +468,72 @@ test("Notification handles MCP elicitation and quota auto-resume events inside a
   assert.equal(JSON.parse(fs.readFileSync(notePath, "utf8")).notification_type, "quota_auto_resume_fired");
   outside({ hook_event_name: "UserPromptSubmit", prompt: "go on", ...base });
   assert.equal(JSON.parse(fs.readFileSync(notePath, "utf8")).event, "UserPromptSubmit");
+});
+
+test("Notification matcher upgrade flags older matcher as outdated and installs the new one", () => {
+  const oldMatcher = "elicitation_dialog|elicitation_url_dialog|elicitation_response|elicitation_complete|quota_auto_resume_fired|quota_auto_resume_stale";
+  const hooks = Object.fromEntries(EVENTS.map((e) => [e, [
+    e === "Notification"
+      ? { matcher: oldMatcher, hooks: [{ type: "command", command: installedCommand() }] }
+      : { hooks: [{ type: "command", command: installedCommand(), ...(e === "PermissionRequest" ? { timeout: 600 } : {}) }] },
+  ]]));
+  write({ hooks });
+  const chk = run(["--check"]);
+  assert.equal(chk.status, 1);
+  assert.match(chk.stdout, /outdated/);
+  assert.equal(run(["--install"]).status, 0);
+  assert.equal(read().hooks.Notification[0].matcher, NOTIFY_MATCHER);
+  assert.equal(run(["--check"]).status, 0);
+});
+
+test("background sessions (CLAUDE_JOB_DIR and agent_needs_input/agent_completed) touch .bg-dirty without writing labels or notes", () => {
+  const dirtyPath = path.join(home, ".local/state/relevo/elsewhere/.bg-dirty");
+  const elsewhereDir = path.join(home, ".local/state/relevo/elsewhere");
+  const jobDir = path.join(home, ".claude/jobs/548a2836");
+  fs.mkdirSync(jobDir, { recursive: true });
+  fs.writeFileSync(path.join(jobDir, "state.json"), JSON.stringify({ sessionId: "548a2836-9d40-415b-9556-8b9529e025ac" }));
+
+  // Matching CLAUDE_JOB_DIR + inherited HC_TERMINAL_ID: only touches .bg-dirty, never labels parent terminal or creates note.
+  assert.deepEqual(
+    hook({ hook_event_name: "Stop", session_id: "548a2836-9d40-415b-9556-8b9529e025ac", cwd: home }, { CLAUDE_JOB_DIR: jobDir }),
+    [],
+  );
+  assert.equal(fs.existsSync(dirtyPath), true);
+  assert.deepEqual(fs.readdirSync(elsewhereDir).filter((f) => f.endsWith(".json")), []);
+
+  // Mismatched CLAUDE_JOB_DIR (inherited by a normal terminal) does NOT suppress normal Herdr labeling.
+  fs.rmSync(dirtyPath, { force: true });
+  const normal = labels(hook({ hook_event_name: "SessionStart", session_id: "other-session-id", cwd: home }, { CLAUDE_JOB_DIR: jobDir }));
+  assert.equal(normal["agent.account"], "personal");
+  assert.equal(fs.existsSync(dirtyPath), false);
+
+  // agent_needs_input / agent_completed touch .bg-dirty inside Herdr AND outside with non-cli entrypoint, never writing $id.json.
+  for (const notification_type of ["agent_needs_input", "agent_completed"]) {
+    fs.rmSync(log, { force: true });
+    fs.rmSync(dirtyPath, { force: true });
+    assert.deepEqual(hook({ hook_event_name: "Notification", notification_type, session_id: "s-bg" }), []);
+    assert.equal(fs.existsSync(dirtyPath), true, `${notification_type} inside Herdr`);
+
+    fs.rmSync(dirtyPath, { force: true });
+    const r = spawnSync("bash", [script], {
+      env: env({ CLAUDE_CODE_ENTRYPOINT: "claude-agents-view" }),
+      input: JSON.stringify({ hook_event_name: "Notification", notification_type, session_id: "s-bg" }),
+      encoding: "utf8",
+    });
+    assert.equal(r.status, 0);
+    assert.equal(fs.existsSync(dirtyPath), true, `${notification_type} outside Herdr non-cli entrypoint`);
+    assert.deepEqual(fs.readdirSync(elsewhereDir).filter((f) => f.endsWith(".json")), []);
+  }
+});
+
+test("an inherited CLAUDE_JOB_DIR without a readable job session still labels the Herdr terminal", () => {
+  const dirtyPath = path.join(home, ".local/state/relevo/elsewhere/.bg-dirty");
+  const noSid = path.join(home, ".claude/jobs/nosid");
+  fs.mkdirSync(noSid, { recursive: true });
+  fs.writeFileSync(path.join(noSid, "state.json"), "{}");
+  for (const dir of [path.join(home, "missing-job"), noSid]) {
+    const got = labels(hook({ hook_event_name: "SessionStart", session_id: "s-1", cwd: home }, { CLAUDE_JOB_DIR: dir }));
+    assert.equal(got["agent.account"], "personal", dir);
+  }
+  assert.equal(fs.existsSync(dirtyPath), false);
 });

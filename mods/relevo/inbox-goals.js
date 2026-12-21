@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { shared, setShared, readTextFile, appHome } from "herdr";
+import { shared, readTextFile, appHome } from "herdr";
+import { setSharedIfChanged } from "./shared-state.js";
 import { readRunState, runtimeCommand } from "./runtime-cli.js";
 import { accountFor, inFocus } from "./context.js";
 import { button } from "./ui.js";
@@ -206,7 +207,7 @@ export class GoalViews {
     const decision = this.decisionReviews().find((entry) => entry.id === `decision-${goal.id}`);
     const source = this.goalSources(this.shown()).find((source) => goal.sources.includes(source.key) && !source.addressed && !source.draft);
     const id = result?.id ?? (decision ? decision.id : source ? source.kind === "pr" ? `pr-${source.pr.url}` : `in-${source.item.agent.address}` : null);
-    setShared(GOAL_MODE, false);
+    setSharedIfChanged(GOAL_MODE, false);
     if (id) this.reveal(id);
     this.h.focus();
   }
