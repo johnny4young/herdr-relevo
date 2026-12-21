@@ -2,13 +2,16 @@
 
 `relevo-labels.sh` is an optional Claude Code hook on `SessionStart`, `Stop`, `SessionEnd`, `PermissionRequest`,
 `StopFailure`, `UserPromptSubmit` and `Notification` (matched on
-`elicitation_dialog|elicitation_url_dialog|elicitation_response|elicitation_complete|quota_auto_resume_fired|quota_auto_resume_stale`).
+`elicitation_dialog|elicitation_url_dialog|elicitation_response|elicitation_complete|quota_auto_resume_fired|quota_auto_resume_stale|agent_needs_input|agent_completed`).
 It runs no network calls. On every event but `PermissionRequest` it only sets or clears terminal labels; on a permission
 request (registered with `"timeout": 600`) it notes what is asked in
 `~/.local/state/relevo/asks/<terminal>/` for the Inbox card and, when Reviews is open (or `RELEVO_HOOK_ANSWER=1`),
 delegates to `relevo-ask.sh`. `relevo-ask.sh` writes `~/.local/state/relevo/ask-hook/req/<id>.json` with `expiresAt` and
 waits up to 590 seconds (`RELEVO_ASK_TIMEOUT_S`, 10 s inside the 600 s hook timeout) for an answer from Reviews or
-Glance, exiting silently if answered in the terminal, timed out, or if no prompt shows within 15 seconds. Outside Herdr
+Glance, exiting silently if answered in the terminal, timed out, or if no prompt shows within 15 seconds. For Claude CLI
+background sessions (`CLAUDE_JOB_DIR` matching the session, or `Notification` `agent_needs_input` / `agent_completed`),
+it touches `~/.local/state/relevo/elsewhere/.bg-dirty` so Relevo refreshes `claude agents --all --json` without touching
+any Herdr terminal labels or writing duplicate notes. Outside Herdr
 it sets no labels: a session in a terminal (not Claude Desktop, not a script) gets a small note in
 `~/.local/state/relevo/elsewhere/<session>.json` (its folder, transcript path, terminal app, last event, and any
 `StopFailure` error or `Notification` type), removed when the session ends, for the agents list's Elsewhere group. It

@@ -66,18 +66,23 @@ export class Sidebar {
       cx.spawn(async () => {
         await ledgerTick();
       });
+      cx.spawn(async () => {
+        await this.elsewhere?.checkDirty();
+      });
     });
     cx.timer.every(600000, paced((cx) => cx.spawn(async () => {
       await syncFolders();
     })));
     this.desktop = new DesktopWatch(this.turns);
     this.elsewhere = new ElsewhereWatch();
-    const readDesktop = (cx) => cx.spawn(async () => {
-      await this.desktop.tick();
-      await this.elsewhere.tick();
-    });
+    const readDesktop = (cx) => {
+      cx.spawn(async () => { await this.desktop.tick(); });
+      cx.spawn(async () => { await this.elsewhere.tick(); });
+    };
     readDesktop(cx);
     cx.timer.every(30000, readDesktop);
+    cx.spawn(async () => { await this.elsewhere.tickBg(); });
+    cx.timer.every(30000, paced((cx) => cx.spawn(async () => { await this.elsewhere.tickBg(); }), 4));
     // A machine back on the network is logged in again as soon as its key allows, window in front or not.
     this.machineWatch = new MachineWatch();
     cx.spawn(async () => { await this.machineWatch.tickHealth(); });
@@ -268,6 +273,12 @@ export class Sidebar {
     const keys = ["all", ...CONTEXTS.map((c) => c.key)], next = keys[(keys.indexOf(focus()) + 1) % keys.length];
     setSharedIfChanged(FOCUS, next);
     cx.spawn(async () => { await foldFor(next); });
+  }
+
+  refreshElsewhere(cx) {
+    if (!this.elsewhere) return;
+    cx.spawn(async () => { await this.elsewhere.tickBg({ manual: true }); });
+    cx.spawn(async () => { await this.elsewhere.tick(); });
   }
 
   render() {

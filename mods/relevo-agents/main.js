@@ -308,9 +308,10 @@ export default class Agents extends View {
     return (shared("relevo.desktop") ?? []).filter((s) => DESKTOP_STATUS[s.state] && !settled.has(s.id));
   }
 
-  // Claude Code in a terminal outside Herdr, from the hook's notes.
+  // Claude Code outside Herdr and CLI background sessions; settled ones stay out.
   elsewhereSessions() {
-    return (shared("relevo.elsewhere") ?? []).filter((s) => DESKTOP_STATUS[s.state]);
+    const settled = new Set(shared("relevo.elsewhere.settled") ?? []);
+    return (shared("relevo.elsewhere") ?? []).filter((s) => DESKTOP_STATUS[s.state] && !settled.has(s.id));
   }
 
   // A session outside Herdr reads like an agent: what it does or needs. A click opens its last words here.
@@ -352,6 +353,10 @@ export default class Agents extends View {
   }
 
   elsewhereRow(t, s, now) {
+    if (s.background === true) {
+      return this.outsideRow(t, s, now, { prefix: "ew", where: "Background",
+        open: { label: "Open here", run: () => run(`relevo.attach-bg-${s.id}`) } });
+    }
     return this.outsideRow(t, s, now, { prefix: "ew", where: s.app || null,
       open: s.bundle ? { label: `Show ${s.app || "the app"}`, run: () => exec("open", ["-b", s.bundle]) } : null });
   }

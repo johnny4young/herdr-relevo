@@ -24,6 +24,7 @@ import { QuickReplies, openReplies } from "./replies.js";
 import { SessionFinder, openSessions } from "./sessions.js";
 import { UsageDialog, openUsage } from "./usage.js";
 import { Workflow, openWorkflow } from "./workflow.js";
+import { openBackgroundSession } from "./elsewhere.js";
 
 const ROLES = {
   workflow: Workflow, "account-status": AccountStatus,
@@ -98,6 +99,8 @@ export default class Relevo extends View {
     else if (name.startsWith("term-")) { const [action, ...rest] = name.slice(5).split("-"); terminalAction(action, rest.join("-")); }
     else if (name.startsWith("panel-")) showPanel(name.slice(6));
     else if (name.startsWith("launch-")) this.part.launch(name.slice(7));
+    else if (name.startsWith("attach-bg-")) openBackgroundSession(name.slice(10));
+    else if (name === "elsewhere-refresh") this.part.refreshElsewhere?.(cx);
     else if (name === "deep-review-start") this.part.takeDeepAsk?.(cx);
     else if (name === "run-start") this.part.takeRunStart?.(cx);
   }

@@ -4,6 +4,7 @@ import { agents, machines, notify, panes, run, settings, shared, setShared, term
 import { openReview } from "./review.js";
 import { REVIEW_VIEW } from "./toolbar.js";
 import { openDesktop } from "./desktop.js";
+import { openBackgroundSession } from "./elsewhere.js";
 import { endTerminal, openTerminal, restartTerminal } from "./terminals.js";
 import { terminalRow, tidyRows } from "./lib/terminals.js";
 import { machineLook } from "./lib/machines.js";
@@ -195,6 +196,8 @@ export class NowViews {
     }
     for (const s of v.desktop) add({ id: `dk-${s.id}`, turn: s.state === "blocked" ? "me" : "ready", text: `${s.project} ${s.title ?? ""} ${s.needs ?? ""}`,
       draw: () => this.desktopCard(t, s), go: () => openDesktop(s.id), keys: () => keysOf(this.desktopActions(s)) });
+    for (const s of v.background ?? []) add({ id: `bg-${s.id}`, turn: s.state === "blocked" ? "me" : "ready", text: `${s.project} ${s.title ?? ""} ${s.needs ?? ""}`,
+      draw: () => this.backgroundCard(t, s), go: () => openBackgroundSession(s), keys: () => keysOf(this.backgroundActions(s)) });
     // A landed PR stays in Now for a minute, so the click that landed it is seen to finish.
     const fresh = (e) => e.phase !== "landed" || Date.now() / 1000 - (e.done ?? 0) < LANDED_SHOWN;
     for (const [url, e] of Object.entries(this.landing()).filter(([, e]) => fresh(e))) {
@@ -465,7 +468,7 @@ export class NowViews {
   maintenanceGroups(t, v, part, m) {
     const { old, oldCount } = m, trees = this.treeSections(t, m.lanes);
     const landed = Object.entries(this.landing()).filter(([, e]) => e.phase === "landed");
-    const doneCount = v.localDone.length + v.mineDone.length + v.requestedDone.length + v.desktopDone.length + this.doneReviews().length + landed.length;
+    const doneCount = v.localDone.length + v.mineDone.length + v.requestedDone.length + v.desktopDone.length + (v.backgroundDone ?? []).length + this.doneReviews().length + landed.length;
     const snoozed = this.snoozedGroup ? this.snoozedGroup(t) : [];
     const empty = !m.count && !doneCount && !snoozed.length && !m.lanes.quiet.length && !this.backupsKb;
     return [
@@ -486,6 +489,7 @@ export class NowViews {
           ...v.requestedDone.map((p) => this.prCard(t, p, true, true)),
           ...v.mineDone.map((p) => this.prCard(t, p, false, true)),
           ...v.desktopDone.map((s) => this.desktopCard(t, s, true)),
+          ...(v.backgroundDone ?? []).map((s) => this.backgroundCard(t, s, true)),
           ...this.doneReviews().map((entry) => this.reviewRow(t, entry, true)),
           ...landed.map(([url, e]) => this.landCard(t, url, e)),
         ] : []),
@@ -506,6 +510,7 @@ export class NowViews {
       ...v.requestedDone.map((pr) => ({ id: `pr-${pr.url}`, go: () => this.runPR(pr), keys: prKeys(pr, true, true) })),
       ...v.mineDone.map((pr) => ({ id: `pr-${pr.url}`, go: () => this.runPR(pr), keys: prKeys(pr, false, true) })),
       ...v.desktopDone.map((d) => ({ id: `dk-${d.id}`, go: () => openDesktop(d.id), keys: () => keysOf(this.desktopActions(d, true)) })),
+      ...(v.backgroundDone ?? []).map((s) => ({ id: `bg-${s.id}`, go: () => openBackgroundSession(s), keys: () => keysOf(this.backgroundActions(s, true)) })),
       ...this.doneReviews().map((entry) => ({ id: entry.id, go: entry.go, keys: () => keysOf(this.reviewActions(entry, true)) })),
       ...Object.entries(this.landing()).filter(([, e]) => e.phase === "landed").map(([url, e]) => ({ id: `land-${url}`, go: () => openUrl(url), keys: () => keysOf(this.landActions(url, e)) })),
     ].map((item) => ({ ...item, section: "done" }));

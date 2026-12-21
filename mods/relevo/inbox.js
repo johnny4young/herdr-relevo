@@ -38,6 +38,7 @@ import { LiveViews } from "./inbox-live.js";
 import { LocalAddressed } from "./inbox-addressed.js";
 import { AwayViews } from "./inbox-away.js";
 import { DesktopViews } from "./inbox-desktop.js";
+import { isElsewhereSettled } from "./lib/elsewhere.js";
 import { LandViews, LANDING } from "./inbox-land.js";
 import { NowViews, NOW_SECTIONS, MAINTENANCE_SECTIONS } from "./inbox-now.js";
 import { RunViews } from "./inbox-runs.js";
@@ -197,8 +198,10 @@ export class Inbox {
     const local = this.local.filter((i) => inFocus(contextOfPath(i.top)));
     const off = (i) => i.kind === "diff" && Boolean(this.addressedLabel(i.agent.address));
     const desktop = this.desktopSessions();
+    const background = this.backgroundSessions();
     return {
       desktop: desktop.filter((s) => !isSettled(s, this.addressed)), desktopDone: desktop.filter((s) => isSettled(s, this.addressed)),
+      background: background.filter((s) => !isElsewhereSettled(s, this.addressed)), backgroundDone: background.filter((s) => isElsewhereSettled(s, this.addressed)),
       local: local.filter((i) => !off(i)), localDone: local.filter(off),
       mine: this.mine.filter(open), requested: this.requested.filter(open), answered: this.answered.filter(pr),
       ready: this.ready.filter(open),
@@ -630,7 +633,7 @@ export class Inbox {
   draw(cx) {
     const t = theme(), v = this.shown(), entries = this.nowEntries(t, v);
     // Avoid full publish() serialization on pure j/k selection moves when queue data hasn't changed.
-    const pubSign = `${entries.map((e) => `${e.id}:${e.turn}`).join("|")}#${(this.workflowTasks ?? []).map((x) => `${x.id}:${x.state}:${taskTurn(x)}:${Boolean(x.pr)}`).join(",")}#${this.local.length}`;
+    const pubSign = `${entries.map((e) => `${e.id}:${e.turn}`).join("|")}#${(this.workflowTasks ?? []).map((x) => `${x.id}:${x.state}:${taskTurn(x)}:${Boolean(x.pr)}`).join(",")}#${this.local.length}#${(v.desktopDone ?? []).map((s) => s.id).join(",")}#${(v.backgroundDone ?? []).map((s) => s.id).join(",")}`;
     if (pubSign !== this.lastDrawPubSign) {
       this.lastDrawPubSign = pubSign;
       this.publish(v, entries);
@@ -696,7 +699,7 @@ export class Inbox {
           cx.notify();
         }, { size: "sm", tip: "Search keyboard shortcuts", accessibleLabel: "Keyboard help" }))
         .when(!runOpen, (el) => el.child(button(t, "inbox-refresh", goalMode && !this.prsAt && this.scanningPRs ? [spinner(t.dim, 10)] : [icon("refresh")], (cx) => {
-          this.scanLocal(cx); this.scanPRs(cx); this.scanTrees(cx, true); this.loadGoals(cx); this.scanClis(cx);
+          this.scanLocal(cx); this.scanPRs(cx); this.scanTrees(cx, true); this.loadGoals(cx); this.scanClis(cx); run("relevo.elsewhere-refresh");
         }, { size: "sm", accessibleLabel: "Refresh work", tip: `Refresh · ${this.prsAt ? `PRs ${ago(this.prsAt)}` : this.scanningPRs ? "PRs loading" : "PRs unavailable"}${this.error ? ` · ${this.error}` : ""}` }))))
       .when(firstRead, (el) => el.child(this.firstReadLine(t)))
       .when(reviewView === "now" && (this.filtering || Boolean(this.filterField.value())), (el) => el.child(h_flex().id("inbox-filter").h(30).flex_none().mx(8).mt(4).px(8).gap(6)

@@ -5,6 +5,7 @@ import { FIVE_HOURS, WEEK, windowOf, windowLabel } from "./lib/time.js";
 import { NEAR_FULL, ROUTING_PAUSED, bestAlternate, normalizePaused, quotaRisk, quotaStrategy, togglePaused, usedOf } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import { shellArgv } from "./lib/session-env.js";
+import { BG_JOB_ID } from "./lib/elsewhere.js";
 import { PROVIDERS, providerOf, providerOfApp, quotaOf } from "./lib/providers.js";
 
 export const API_QUOTAS = "relevo.quota.api";
@@ -173,11 +174,24 @@ export function withRoom(key, quotas, opts = {}) {
 }
 
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export { BG_JOB_ID };
 // The session id goes as a positional parameter, never into the shell text.
 export const resumeArgv = (key, id, { env = null } = {}) => {
   if (!SESSION_UUID.test(String(id ?? ""))) throw Error("Invalid session id");
   const { prefix, values } = envPrefix(env, 1);
   return shellArgv(`${prefix}${accountOf(key).launcher} --resume ${pos(values.length + 1)}`, ...values, id);
+};
+
+// Attaches to a Claude background session, tagging this terminal while attached so Reviews hides the duplicate.
+export const attachArgv = (key, jobId) => {
+  if (!BG_JOB_ID.test(String(jobId ?? ""))) throw Error("Invalid background job id");
+  const script = [
+    'hc=hc; command -v hc >/dev/null || hc="$HOME/.local/bin/hc"',
+    '[ -n "${HC_TERMINAL_ID:-}" ] && "$hc" label "$HC_TERMINAL_ID" "agent.bg-attach=$1" >/dev/null 2>&1',
+    'trap \'[ -n "${HC_TERMINAL_ID:-}" ] && "$hc" label "$HC_TERMINAL_ID" agent.bg-attach= >/dev/null 2>&1\' EXIT',
+    `${accountOf(key).launcher} attach "$1"`,
+  ].join("; ");
+  return shellArgv(script, jobId);
 };
 
 // A tab in the folder's space, else in the repo's, else a new space.
