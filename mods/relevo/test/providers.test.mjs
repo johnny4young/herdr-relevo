@@ -106,7 +106,7 @@ test("a sandboxed Claude writer stays in auto mode, and the sandbox approves no 
     const args = PROVIDERS.claude.runArgs({ role, home: "/app", sandboxed: true });
     assert.equal(args[args.indexOf("--permission-mode") + 1], mode, role);
     const { sandbox } = JSON.parse(args[args.indexOf("--settings") + 1]);
-    assert.deepEqual(sandbox, { enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true }, role);
+    assert.deepEqual(sandbox, { enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true, allowNewRepositories: false }, role);
   }
   const plain = PROVIDERS.claude.runArgs({ role: "executor", home: "/app", sandboxed: false });
   assert.equal(JSON.parse(plain[plain.indexOf("--settings") + 1]).sandbox, undefined);
