@@ -790,12 +790,12 @@ test('a run terminal stuck on the Codex update prompt is skipped once, and other
 test('an agent started from a core that came from a Claude session gets none of its variables, and keeps the shell\'s own', async () => {
   const { execFileSync } = await import('node:child_process');
   const { shellArgv } = await import('../accounts.js');
-  const [env, ...rest] = shellArgv('printf "%s|%s|%s|%s" "${CLAUDE_CONFIG_DIR-unset}" "${CLAUDE_CODE_CHILD_SESSION-unset}" "${CLAUDE_CODE_USE_BEDROCK-unset}" "$1"', 'a b');
+  const [env, ...rest] = shellArgv('printf "%s|%s|%s|%s|%s" "${CLAUDE_CONFIG_DIR-unset}" "${CLAUDE_CODE_CHILD_SESSION-unset}" "${CLAUDE_JOB_DIR-unset}" "${CLAUDE_CODE_USE_BEDROCK-unset}" "$1"', 'a b');
   const zsh = rest.indexOf('zsh');
-  const inherited = { PATH: process.env.PATH, HOME: '/nonexistent', CLAUDE_CONFIG_DIR: '/x/.claude-work', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_CODE_USE_BEDROCK: '1' };
+  const inherited = { PATH: process.env.PATH, HOME: '/nonexistent', CLAUDE_CONFIG_DIR: '/x/.claude-work', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_JOB_DIR: '/x/.claude/jobs/548a2836', CLAUDE_CODE_USE_BEDROCK: '1' };
   // A plain sh in zsh's place: the variables go before any shell runs, and CI has no zsh.
   const out = execFileSync(env, [...rest.slice(0, zsh), 'sh', '-c', rest[zsh + 2], 'sh', ...rest.slice(zsh + 4)], { env: inherited, encoding: 'utf8' });
-  assert.equal(out, 'unset|unset|1|a b');
+  assert.equal(out, 'unset|unset|unset|1|a b');
 });
 
 test('a result waiting on the person shows what nobody could verify beside Accept, and keeps the review itself in Result', async () => {

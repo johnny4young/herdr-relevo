@@ -133,16 +133,19 @@ test("each row's keycaps are the keys its table answers", async () => {
     return capPairs(card()).map(([k]) => k).sort();
   };
   const draft = pr(7), desk = { id: "s1", project: "app", state: "review", at: 0 };
+  const bg = { id: "b1", jobId: "548a2836", project: "app", state: "blocked", background: true, at: 0 };
   const local = { kind: "diff", agent: { address: "t1", pane: "p1" }, repo: "app", top: "/w/app", files: 1, add: 1, del: 0, at: 0 };
   const landing = { repo: "acme/app", number: 8, title: "x", phase: "failed", failed: { url: "https://github.com/acme/app/actions/runs/1" }, at: 0 };
   for (const [id, card, table] of [
     [`pr-${draft.url}`, () => inbox.draftCard(t, draft), () => inbox.draftActions(draft)],
     ["dk-s1", () => inbox.desktopCard(t, desk), () => inbox.desktopActions(desk)],
+    ["bg-b1", () => inbox.backgroundCard(t, bg), () => inbox.backgroundActions(bg)],
     ["in-t1", () => inbox.localCard(t, local), () => inbox.localActions(local)],
     [`land-${url(8)}`, () => inbox.landCard(t, url(8), landing), () => inbox.landActions(url(8), landing)],
   ]) assert.deepEqual(caps(id, card), Object.keys(keysOf(table())).sort(), id);
   assert.deepEqual(Object.keys(keysOf(inbox.localActions(local))).sort(), ["a", "h", "o", "r"]);
   assert.deepEqual(Object.keys(keysOf(inbox.desktopActions(desk))).sort(), ["a", "o"]);
+  assert.deepEqual(Object.keys(keysOf(inbox.backgroundActions(bg))).sort(), ["a", "o"]);
   assert.deepEqual(Object.keys(keysOf(inbox.draftActions(draft))), ["o"]);
   assert.deepEqual(Object.keys(keysOf(inbox.landActions(url(8), landing))), ["o"], "✓ on a landing only clears it");
 });

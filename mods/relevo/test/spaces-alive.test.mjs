@@ -157,6 +157,17 @@ test("Claude Desktop sessions stay in Agents: none under a space, and none makes
   assert.equal(find(ui(), "ghost-blog"), null);
 });
 
+test("an unsettled background session keeps its space alive, and marking it settled releases it", async () => {
+  const sp = space("api", "api", "/home/test/code/api", { active: false });
+  fake.stored["relevo.elsewhere"] = [
+    { id: "bg-1", jobId: "548a2836", project: "api", cwd: "/home/test/code/api", background: true, state: "review", at: Date.now() / 1000 },
+  ];
+  const { mod } = await open([sp]);
+  assert.equal(mod.model().life.by.get("api").sessions.length, 1);
+  fake.stored["relevo.elsewhere.settled"] = ["bg-1"];
+  assert.equal(mod.model().life.by.get("api").sessions.length, 0);
+});
+
 test("the watch publishes terminals with their ports and outside servers, only while the window is in front and when they change", async () => {
   fake.terminals = [{ address: "t9", state: "live", argv: ["/bin/zsh", "-l"], pid: 710, foreground: { pid: 720, name: "node", argv: ["node", "server.mjs"], cwd: "/home/test/code/api" }, cwd: "/home/test/code/api", labels: { "herdr.space": "api" }, created_ms: Date.now() }];
   fake.exec = (cmd, args) => {
