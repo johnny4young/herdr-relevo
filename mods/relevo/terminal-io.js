@@ -22,12 +22,15 @@ function probeTotal(address) {
 
 export const hasAttachedView = (address) => probeTotal(address) !== null;
 
-// Reads up to 128 tail rows synchronously from an attached view, trimming trailing blank screen rows.
-// Returns null when terminalRows is unavailable, detached, or yields no visible text.
-export function readTerminalRows(address, lines = null) {
-  const total = probeTotal(address);
-  if (total === null || total === 0) return null;
-  const { from, count } = tailRange(total, TERMINAL_ROWS_MAX, TERMINAL_ROWS_MAX);
+// The screen's height from its pane; null on the alternate screen or without a pane, where hc read decides.
+const screenRows = (address) => herdr.panes().find((p) => p.terminal === address)?.scroll?.len ?? null;
+
+// What `hc read --lines <history>` prints, read from the attached view: the screen and that much history above it,
+// at most 128 rows. Null when terminalRows is unavailable, the screen size is unknown, or nothing shows.
+export function readTerminalRows(address, history = 0) {
+  const total = probeTotal(address), screen = screenRows(address);
+  if (!total || !screen) return null;
+  const { from, count } = tailRange(total, screen + history, TERMINAL_ROWS_MAX);
   if (!count) return null;
   let res;
   try {
@@ -36,14 +39,13 @@ export function readTerminalRows(address, lines = null) {
     return null;
   }
   if (!res || !Array.isArray(res.rows)) return null;
-  const text = formatTerminalRows(res.rows, lines);
+  const text = formatTerminalRows(res.rows);
   return text ? text : null;
 }
 
-// Prefers synchronous terminalRows() (covering active screen + scrollback up to 128 rows);
-// falls back to `hc read --lines <lines>` when detached, unsupported, or blank.
+// Prefers synchronous terminalRows(); falls back to `hc read --lines <lines>` when it can't match it.
 export async function readTerminalTail(address, lines = 30, fallback = null) {
-  const fast = readTerminalRows(address);
+  const fast = readTerminalRows(address, lines);
   if (fast !== null) return fast;
   if (typeof fallback === "function") return (await fallback()) ?? "";
   const r = await herdr.exec("hc", ["read", address, "--lines", String(lines)]).catch(() => null);

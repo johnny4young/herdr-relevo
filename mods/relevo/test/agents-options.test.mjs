@@ -32,6 +32,8 @@ test("relevo-agents state: native AgentInfo.since clamps skew and backfills pers
   assert.equal(changed.goneOld, undefined, "prunes stale departed agents");
   assert.equal(agentSince(changed, { address: "t1", since: now - 90_000 }, now), now - 90_000);
   assert.equal(agentSince(changed, { address: "t3", since: null }, now), now);
+  assert.equal(trackAgentChanges(changed, [{ address: "t2", status: "working", since: now + 60_000 }], now + 5_000), false, "a future since does not rewrite storage every poll");
+  assert.equal(agentSince(changed, { address: "t2", since: now + 60_000 }, now + 5_000), now);
 });
 
 test("relevo-agents state: helperToggled resets when fold_helpers changes live", () => {

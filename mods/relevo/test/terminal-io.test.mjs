@@ -37,10 +37,26 @@ test("readTerminalTail uses terminalRows fast path without spawning hc read when
     total: screen.length,
     rows: count === 0 ? [] : toRows(screen.slice(from, from + count)),
   }));
+  fake.panes = [{ pane: "p1", terminal: "t1", scroll: { total: screen.length, offset: 0, len: screen.length, from_bottom: 0 } }];
   assert.equal(hasAttachedView("t1"), true);
   const out = await readTerminalTail("t1", 30);
   assert.deepEqual(ownFolderKeys(out, "/home/test/.config/herdr-app/relevo-workflow/reports"), ["enter"]);
   assert.equal(calls(/^hc read/).length, 0, "no hc read subprocess spawned");
+});
+
+test("readTerminalTail reads the screen plus `lines` of history, like hc read, and asks hc when the screen size is unknown", async () => {
+  const history = Array.from({ length: 100 }, (_, i) => (i === 10 ? "❯ Yes, I trust this folder" : `old ${i}`));
+  const all = [...history, "⏺ Working on it", "❯ "];
+  setFakeCap("terminalRows", (_addr, from, count) => ({ total: all.length, rows: toRows(all.slice(from, from + count)) }));
+  fake.panes = [{ pane: "p1", terminal: "t1", scroll: { total: all.length, offset: all.length - 2, len: 2, from_bottom: 0 } }];
+  const out = await readTerminalTail("t1", 30);
+  assert.equal(out.split("\n").length, 32);
+  assert.equal(trustKeys(out), null, "an answered prompt far up in history is not read");
+
+  fake.panes = [{ pane: "p1", terminal: "t1", scroll: null }];
+  fake.exec = (cmd, args) => (cmd === "hc" && args[0] === "read" ? { code: 0, stdout: "alt screen" } : null);
+  assert.equal(await readTerminalTail("t1", 30), "alt screen");
+  assert.equal(calls(/^hc read t1 --lines 30$/).length, 1);
 });
 
 test("readTerminalTail falls back to hc read when terminalRows returns null or only blank rows", async () => {
@@ -69,7 +85,7 @@ test("sendSingleKey dispatches terminal.send_key when attached and returns false
   assert.equal(sendSingleKey("t1", "unknown-combo"), false);
 });
 
-test("skipUpdatePrompts presses esc once per terminal: terminal.send_key when attached, hc keys otherwise", async () => {
+test("skipUpdatePrompts presses esc once per terminal and checks only the screen before falling back to hc keys", async () => {
   const update = [
     "Update available · 0.167.0 → 0.167.1",
     "› 1. Update now",
@@ -77,26 +93,44 @@ test("skipUpdatePrompts presses esc once per terminal: terminal.send_key when at
     "  enter continue · esc skip",
   ];
   assert.equal(codexUpdatePrompt(update.join("\n")), true);
-  // The prompt stays in the rows after esc, as it would in scrollback: no second key follows.
-  setFakeCap("terminalRows", (_addr, from, count) => ({ total: update.length, rows: toRows(update.slice(from, from + count)) }));
+  // After esc the prompt lingers in history above a fresh screen: that counts as dismissed.
+  let lines = update;
+  setFakeCap("terminalRows", (_addr, from, count) => ({ total: lines.length, rows: toRows(lines.slice(from, from + count)) }));
+  fake.panes = [{ pane: "p1", terminal: "t1", scroll: { total: 4, offset: 0, len: 4, from_bottom: 0 } }];
+  const cx = fakeCx();
+  cx.sleep = async () => { lines = [...update, "", "› Ask Codex", "", ""]; };
   const host = new WorkflowRuns();
   const launch = { worktree: { path: "/wt" } };
   fake.terminals = [{ address: "t1", cwd: "/wt" }];
-  host.skipUpdatePrompts(launch, {}, fakeCx());
+  host.skipUpdatePrompts(launch, {}, cx);
   await flush();
   assert.deepEqual(fake.runs, [["terminal.send_key", { keys: "escape", terminal: "t1" }]]);
   assert.equal(calls(/^hc keys/).length, 0);
   assert.equal(launch.skipped.has("t1"), true);
 
-  resetFake();
+  // send_key reports nothing; a prompt still on the screen gets one esc through hc keys.
+  lines = update;
+  const cx2 = fakeCx();
+  fake.runs = [];
   fake.terminals = [{ address: "t2", cwd: "/wt" }];
-  fake.exec = (cmd, args) => ({ code: 0, stdout: args[0] === "read" ? update.join("\n") : "" });
+  fake.panes = [{ pane: "p2", terminal: "t2", scroll: { total: 4, offset: 0, len: 4, from_bottom: 0 } }];
   const launch2 = { worktree: { path: "/wt" } };
-  host.skipUpdatePrompts(launch2, {}, fakeCx());
+  host.skipUpdatePrompts(launch2, {}, cx2);
   await flush();
-  assert.equal(fake.runs.length, 0);
+  assert.equal(fake.runs.length, 1);
   assert.equal(calls(/^hc keys t2 esc$/).length, 1);
   assert.equal(launch2.skipped.has("t2"), true);
+
+  // Without an attached view, hc keys alone.
+  resetFake();
+  fake.terminals = [{ address: "t3", cwd: "/wt" }];
+  fake.exec = (cmd, args) => ({ code: 0, stdout: args[0] === "read" ? update.join("\n") : "" });
+  const launch3 = { worktree: { path: "/wt" } };
+  host.skipUpdatePrompts(launch3, {}, fakeCx());
+  await flush();
+  assert.equal(fake.runs.length, 0);
+  assert.equal(calls(/^hc keys t3 esc$/).length, 1);
+  assert.equal(launch3.skipped.has("t3"), true);
 });
 
 test("setSharedIfChanged suppresses identical primitive, null/undefined, and object writes", () => {

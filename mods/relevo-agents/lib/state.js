@@ -4,7 +4,8 @@ const CHANGED_TTL_MS = 30 * 86400000;
 
 export function validSince(agent, now = Date.now()) {
   const ms = agent?.since;
-  return typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? Math.min(ms, now) : null;
+  // Ahead of this clock counts as missing: clamping to now would restamp it on every poll.
+  return typeof ms === "number" && Number.isFinite(ms) && ms > 0 && ms <= now ? ms : null;
 }
 
 export function agentSince(changed, agent, now = Date.now()) {
