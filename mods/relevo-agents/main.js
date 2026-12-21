@@ -520,8 +520,9 @@ export default class Agents extends View {
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
       const r = row(a, i, subs);
-      if (isHelperFolded(this.helperToggled, foldHelpers, a.address)) return [r];
-      return [r, ...subs.map((s) => this.subRow(t, s, shown))];
+      // Folded, a helper that needs you still shows, as in Herdr's Helpers option.
+      const kept = isHelperFolded(this.helperToggled, foldHelpers, a.address) ? subs.filter((s) => kidStatus(s.t, this.listed) === "blocked") : subs;
+      return [r, ...kept.map((s) => this.subRow(t, s, shown))];
     };
 
     // The fold chevron; folded, the count too, colored by the most urgent one.

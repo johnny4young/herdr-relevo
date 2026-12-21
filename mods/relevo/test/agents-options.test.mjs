@@ -107,6 +107,15 @@ test("relevo-agents render: fold_helpers isolates helperToggled from group folde
   assert.equal(find(tree, "line-t1").box.h, 28);
 });
 
+test("relevo-agents render: a folded tree still shows the helper that needs you", async () => {
+  const { mod, cx } = await mountAgents();
+  fake.terminals.push({ address: "sub2", parent: "t1", state: "live", name: "helper-2", status: "blocked", labels: {} });
+  setFakeCap("layoutOptions", () => ({ fold_helpers: true }));
+  const tree = mod.render(cx);
+  assert.equal(find(tree, "sub-sub1"), null);
+  assert.ok(find(tree, "sub-sub2"), "a blocked helper stays shown, as in Herdr's Helpers option");
+});
+
 test("relevo-spaces render: compact_sidebar tightens folder, space, and child row heights and degrades when absent", async () => {
   fake.spaces = [{ id: "sp1", name: "app", active: true, tabs: [{ id: "tb1", name: "1" }] }];
   fake.panes = [{ pane: "p1", space: "sp1", tab: "tb1", terminal: "t1", cwd: "/work/app" }];

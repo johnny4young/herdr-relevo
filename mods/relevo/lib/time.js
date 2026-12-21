@@ -12,7 +12,7 @@ export function ago(seconds, short = false) {
 }
 
 // Herdr 0.1.19+ AgentInfo.since in seconds, or null when the core omits it or its clock runs ahead of this one.
-export const nativeSince = (a, now = Date.now() / 1000) => {
+const nativeSince = (a, now = Date.now() / 1000) => {
   const s = typeof a?.since === "number" && Number.isFinite(a.since) && a.since > 0 ? a.since / 1000 : null;
   return s !== null && s <= now ? s : null;
 };
