@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Agents folder-rule parity with Spaces.** `relevo-agents` now expands `~` in folder match rules only at a path boundary (`~` or `~/…`), matching `relevo-spaces` so a rule like `~foo` no longer expands to `$HOME`.
+
 ## 0.27.0 · 2026-12-15
 
 - **Before you update: git 2.40 or later.** Relevo's panels and runs now need it, plus macOS's `sandbox-exec`; without them the panels show "git not run". The Command Line Tools for macOS 14 ship 2.39. After updating, restart Herdr once, and Glance with `glance stop` and `glance start` if you use it.
