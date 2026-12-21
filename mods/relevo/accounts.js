@@ -5,7 +5,7 @@ import { FIVE_HOURS, WEEK, windowOf, windowLabel } from "./lib/time.js";
 import { NEAR_FULL, ROUTING_PAUSED, bestAlternate, normalizePaused, quotaRisk, quotaStrategy, togglePaused, usedOf } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import { shellArgv } from "./lib/session-env.js";
-import { BG_JOB_ID } from "./lib/elsewhere.js";
+import { BG_JOB_ID, SESSION_UUID } from "./lib/elsewhere.js";
 import { PROVIDERS, providerOf, providerOfApp, quotaOf } from "./lib/providers.js";
 
 export const API_QUOTAS = "relevo.quota.api";
@@ -173,8 +173,6 @@ export function withRoom(key, quotas, opts = {}) {
   return { key: alt.key, note: `${accountOf(key).label} ${trigger} — using ${accountOf(alt.key).label}${why}` };
 }
 
-const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-export { BG_JOB_ID };
 // The session id goes as a positional parameter, never into the shell text.
 export const resumeArgv = (key, id, { env = null } = {}) => {
   if (!SESSION_UUID.test(String(id ?? ""))) throw Error("Invalid session id");
