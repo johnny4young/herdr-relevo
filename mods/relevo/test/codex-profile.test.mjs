@@ -223,7 +223,7 @@ test("ensureCodexReviewerProfile, verifyCodexReviewerRoot, and reviewerAgentArgs
   assert.equal(seen.length, 0);
 });
 
-test("ensureCodexReviewerProfile and verifyCodexReviewerRoot fail closed on launcher flags, write errors, and all probe exit codes (9..15)", async (t) => {
+test("ensureCodexReviewerProfile and verifyCodexReviewerRoot fail closed on launcher flags, write errors, and all probe exit codes (9..15)", async () => {
   CODEX.launcher = "codex --profile user-prof";
   await assert.rejects(ensureCodexReviewerProfile("codex", { appHome: APP_HOME }), /already sets -p\/--profile/);
 
@@ -260,7 +260,19 @@ test("ensureCodexReviewerProfile and verifyCodexReviewerRoot fail closed on laun
     await assert.rejects(ensureCodexReviewerProfile("codex", { appHome: APP_HOME, root: "/work/app" }), pattern, `exit ${code}`);
   }
 
-  // Real filesystem unreadable subdirectory trips `find ... || exit 15` in verifyCodexReviewerRoot.
+  // Timeout / null exec fails closed.
+  fake.exec = (_cmd, args) => {
+    const script = args[args.indexOf("-ilc") + 1] ?? "";
+    if (script.includes("relevo-codex-home=")) return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
+    if (script.includes("# relevo-preflight-probe")) return Promise.reject(Error("timed out"));
+    return { code: 0, stdout: "" };
+  };
+  await assert.rejects(ensureCodexReviewerProfile("codex", { appHome: APP_HOME }), /could not be verified/);
+});
+
+const hasZsh = spawnSync("zsh", ["--version"], { encoding: "utf8" }).status === 0;
+
+test("verifyCodexReviewerRoot fails closed with exit 15 on real unreadable subdirectory", hasZsh ? {} : { skip: "needs zsh" }, async (t) => {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-find-err-")));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const lockedSub = path.join(base, "secret-dir");
@@ -284,15 +296,6 @@ test("ensureCodexReviewerProfile and verifyCodexReviewerRoot fail closed on laun
     /could not scan .* for \.env files/,
   );
   fs.chmodSync(lockedSub, 0o700);
-
-  // Timeout / null exec fails closed.
-  fake.exec = (_cmd, args) => {
-    const script = args[args.indexOf("-ilc") + 1] ?? "";
-    if (script.includes("relevo-codex-home=")) return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
-    if (script.includes("# relevo-preflight-probe")) return Promise.reject(Error("timed out"));
-    return { code: 0, stdout: "" };
-  };
-  await assert.rejects(ensureCodexReviewerProfile("codex", { appHome: APP_HOME }), /could not be verified/);
 });
 
 test("static guard: no mod launches a reviewer via sync runAgentArgs outside reviewerAgentArgs", () => {
