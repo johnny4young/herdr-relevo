@@ -16,7 +16,7 @@ export const rules = new Map();
 export function compileRule(pattern) {
   const p = String(pattern ?? "").trim().replace(/\/+$/, "");
   if (!p) return null;
-  const body = p.replace(/^~/, "\u0000").split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")
+  const body = p.replace(/^~(?=\/|$)/, "\u0000").split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")
     .replace("\u0000", "(?:/(?:home|Users)/[^/]+|/root)");
   return new RegExp(`${/^[/~]/.test(p) ? "^" : "(?:^|/)"}${body}(?:/|$)`);
 }
