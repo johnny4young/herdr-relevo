@@ -197,6 +197,18 @@ test("AliveWatch, DesktopWatch and ElsewhereWatch guard overlapping ticks with b
   ew.busy = true; ew.busySince = Date.now();
   await ew.tick();
   assert.equal(ew.busy, true);
+
+  // A hung `claude agents` poll in tickBg never blocks fast hook-note ticks.
+  const ew2 = new ElsewhereWatch();
+  fake.exec = (cmd, args) => {
+    if (cmd === "/usr/bin/env") return new Promise(() => {});
+    if (cmd === "sh" && args[1]?.includes("relevo/elsewhere")) return { code: 0, stdout: "" };
+    return { code: 0, stdout: "" };
+  };
+  ew2.tickBg();
+  assert.equal(ew2.bgBusy, true);
+  await ew2.tick();
+  assert.equal(ew2.busy, false);
 });
 
 test("Agents guards cyclic sub-agent trees and corrupted localStorage; Spaces.close cancels watches", () => {
