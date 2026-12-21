@@ -429,3 +429,29 @@ test("a deleted file offers Keep mine, not Reload", async () => {
   h.editor.disk = "other";
   assert.ok(find(h.editor.body(t), "fe-reload"));
 });
+
+test("FileEditor blurs EditorState before releasing in both make() and close()", async () => {
+  const h = await harness();
+  const order = [];
+  const firstState = h.editor.state;
+  firstState.focus();
+  const origBlur = firstState.blur.bind(firstState);
+  firstState.blur = () => { order.push("blur"); origBlur(); };
+  firstState.release = () => { order.push("release"); };
+
+  // Recreating state via make() blurs before releasing the old EditorState.
+  h.editor.make("reloaded");
+  assert.deepEqual(order, ["blur", "release"]);
+  assert.equal(firstState.focused(), false);
+
+  // Closing blurs before releasing the new EditorState.
+  const closeOrder = [];
+  const secondState = h.editor.state;
+  secondState.focus();
+  const origBlur2 = secondState.blur.bind(secondState);
+  secondState.blur = () => { closeOrder.push("blur"); origBlur2(); };
+  secondState.release = () => { closeOrder.push("release"); };
+  h.editor.close();
+  assert.deepEqual(closeOrder, ["blur", "release"]);
+  assert.equal(secondState.focused(), false);
+});

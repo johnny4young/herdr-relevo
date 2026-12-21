@@ -2,6 +2,7 @@
 // worktree of their own, with the repository's tests and the PR's CI. Their findings meet in Runs, to post as a draft
 // review or fix with a run.
 import { appHome, exec, notify, run, setShared } from "herdr";
+import { setSharedIfChanged } from "./shared-state.js";
 import { RUN_START } from "./run-launcher.js";
 import { GOAL_MODE, GOAL_SCOPE } from "./inbox-goals.js";
 import { accountOf, runnableAccounts, full, hasRoom, launchArgv, loadClaudeQuotas, pausedAccounts, providerFor, withRoom } from "./accounts.js";
@@ -62,7 +63,7 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
   const goal = { ...newGoal(`goal-${at}-${Math.random().toString(36).slice(2, 8)}`, reviewTitle({ url: pr.url, number: pr.number, head: pr.headRefOid }).slice(0, 240)),
     criteria: `Review pull request ${pr.url} (“${pr.title}”) as a whole against ${pr.baseRefName}: is it correct, complete, safe and ready to merge?` };
   await writeGoal(goal, 0);
-  const say = (words, trust = null) => setShared(RUN_LAUNCH, { goalId: goal.id, words, trust, at });
+  const say = (words, trust = null) => setSharedIfChanged(RUN_LAUNCH, { goalId: goal.id, words, trust, at });
   try {
     const [ci, { rules, note }] = await Promise.all([ciOf(pr), loadConfiguredReviewRules({ repo: pr.repo, root: clone })]);
     let first = null;
@@ -83,7 +84,7 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
       if (r.note) notify({ title: "Deep review", body: r.note, level: "info", timeout: 5000 });
     }
   } finally {
-    setShared(RUN_LAUNCH, null);
+    setSharedIfChanged(RUN_LAUNCH, null);
   }
   return goal.id;
 }
@@ -117,7 +118,7 @@ export async function fixFindings(tasks, { adjust = false } = {}) {
   }
   if (adjust) return openWorkflow(goal.id, null, { fixPR: { url: pr.url, number: pr.number, headRef: pr.headRef, root: pr.clone, prompt } });
   setShared(RUN_START, { fields: { goalId: goal.id, title: goal.title, root: pr.clone, criteria: prompt }, pr: { url: pr.url, headRef: pr.headRef }, at: Date.now() });
-  setShared(GOAL_MODE, true); setShared(GOAL_SCOPE, null);
+  setSharedIfChanged(GOAL_MODE, true); setSharedIfChanged(GOAL_SCOPE, null);
   run("relevo.run-start");
 }
 

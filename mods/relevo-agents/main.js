@@ -3,8 +3,12 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
+import * as herdr from "herdr";
 import { agents, exec, terminals, panes, focused, home, machines, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { folderColor, machineLook } from "./folder-colors.js";
+import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
+
+const readLayoutOptions = () => (typeof herdr.layoutOptions === "function" ? herdr.layoutOptions() ?? {} : {});
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -237,6 +241,8 @@ export default class Agents extends View {
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.folded = new Set();
+    this.helperToggled = new Set();
+    this.lastFoldHelpers = null;
     // Each agent's last state and when it changed (ms), kept across restarts.
     this.changed = storedJson("changed", {});
     this.pendingPins = storedJson("pins", []);
@@ -248,17 +254,7 @@ export default class Agents extends View {
   // Stamps agents whose state changed. Done and idle count as one: looking at a
   // finished agent turns done into idle, and looking isn't the agent doing anything.
   track(list, now) {
-    let dirty = false;
-    for (const a of list) {
-      const s = a.status === "done" ? "idle" : a.status;
-      if (this.changed[a.address]?.s === s) continue;
-      this.changed[a.address] = { s, at: now };
-      dirty = true;
-    }
-    if (!dirty) return;
-    // Gone and old: the list alone is empty right after a start.
-    const listed = new Set(list.map((a) => a.address));
-    for (const [k, c] of Object.entries(this.changed)) if (!listed.has(k) && now - c.at > 30 * 86400000) delete this.changed[k];
+    if (!trackAgentChanges(this.changed, list, now)) return;
     localStorage.setItem("changed", JSON.stringify(this.changed));
   }
 
@@ -282,8 +278,8 @@ export default class Agents extends View {
     else localStorage.removeItem("pins");
   }
 
-  since(a) {
-    return this.changed[a.address]?.at ?? 0;
+  since(a, now = Date.now()) {
+    return agentSince(this.changed, a, now);
   }
 
   // Looking at a done agent makes it idle; it stays with Done until you leave
@@ -371,9 +367,10 @@ export default class Agents extends View {
     const turn = plainTurn(DESKTOP_STATUS[s.state]), open = this.openOutside === s.id, me = turn === "me";
     const what = s.state === "working" ? s.doing ?? firstLine(s.said) ?? "working" : s.state === "blocked" ? s.needs || "asks you" : firstLine(s.said) || s.detail || s.title;
     const said = open && s.said ? (s.said.length > 320 ? `${s.said.slice(0, 319)}…` : s.said) : null;
+    const rowPad = this.compactRows ? 5 : ROW_PAD, rowH = this.compactRows ? 24 : 28;
     return v_flex()
       .id(`${prefix}-${s.id}`)
-      .px(ROW_PAD)
+      .px(rowPad)
       .flex_none()
       .rounded(8)
       .border_1()
@@ -383,7 +380,7 @@ export default class Agents extends View {
       .hover((el) => el.bg(t.hover))
       .tooltip(s.title || s.cwd || s.project)
       .on_click((_e, cx) => { this.openOutside = open ? null : s.id; cx.notify(); })
-      .child(h_flex().h(28).flex_none().items_center().gap(8)
+      .child(h_flex().h(rowH).flex_none().items_center().gap(8)
         .child(h_flex().w(14).flex_none().justify_center().child(laneGlyph(t, turn)))
         .child(h_flex().flex_1().min_w(0).gap(7).items_center()
           .child(div().flex_none().max_w(what ? 130 : 220).truncate().font_medium().text_color(t.foreground).child(s.project))
@@ -456,7 +453,7 @@ export default class Agents extends View {
       .pl(39)
       .pr(8)
       .rounded(8)
-      .h(26)
+      .h(this.compactRows ? 22 : 26)
       .flex_none()
       .gap(0)
       .items_center()
@@ -484,6 +481,12 @@ export default class Agents extends View {
   draw(cx) {
     const t = theme();
     if (props()?.sortMenu) return this.sortMenu(t);
+    const opts = readLayoutOptions();
+    const compact = Boolean(opts.compact_sidebar);
+    const foldHelpers = syncHelperFoldOption(this.helperToggled, this.lastFoldHelpers, opts.fold_helpers);
+    this.lastFoldHelpers = foldHelpers;
+    this.compactRows = compact;
+    const rowPad = compact ? 5 : ROW_PAD, rowH = compact ? 24 : 28, railH = compact ? 22 : 26;
     const collapsed = narrow();
     const sort = sortOf();
     let list = agents();
@@ -517,7 +520,7 @@ export default class Agents extends View {
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
       const r = row(a, i, subs);
-      if (this.folded.has(a.address)) return [r];
+      if (isHelperFolded(this.helperToggled, foldHelpers, a.address)) return [r];
       return [r, ...subs.map((s) => this.subRow(t, s, shown))];
     };
 
@@ -525,7 +528,7 @@ export default class Agents extends View {
     const fold = (a, subs) => {
       const sts = subs.map((s) => kidStatus(s.t, this.listed));
       const top = sts.reduce((m, s) => ((RANK[s] ?? 0) > (RANK[m] ?? 0) ? s : m), null);
-      const open = !this.folded.has(a.address);
+      const open = !isHelperFolded(this.helperToggled, foldHelpers, a.address);
       return div()
         .id(`fold-${a.address}`)
         .h(18)
@@ -540,7 +543,7 @@ export default class Agents extends View {
         .hover((s) => s.bg(t.hover).text_color(t.foreground))
         .on_click((_e, cx) => {
           cx.stop_propagation();
-          open ? this.folded.add(a.address) : this.folded.delete(a.address);
+          toggleHelperFold(this.helperToggled, a.address);
           cx.notify();
         })
         .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none())
@@ -583,7 +586,7 @@ export default class Agents extends View {
       if (collapsed) {
         return h_flex()
           .id(`ag-${a.address}`)
-          .h(26)
+          .h(railH)
           .px(8)
           .flex_none()
           .items_center()
@@ -649,14 +652,14 @@ export default class Agents extends View {
       const selected = Boolean(a.focused);
       const rested = a.status === "idle" || a.status === "done";
       const line = h_flex().id(`line-${a.address}`)
-        .h(28)
+        .h(rowH)
         .flex_none()
         .items_center()
         .gap(8)
         .child(h_flex().id(`agent-fold-${a.address}`).w(14).flex_none().justify_center()
           .when(subs.length > 0, el => el.on_click((_e, cx) => {
             cx.stop_propagation();
-            this.folded.has(a.address) ? this.folded.delete(a.address) : this.folded.add(a.address);
+            toggleHelperFold(this.helperToggled, a.address);
             cx.notify();
           })).child(laneGlyph(t, turn)))
         .child(h_flex().flex_1().min_w(0).gap(7).items_center()
@@ -699,7 +702,7 @@ export default class Agents extends View {
       const second = below();
       return v_flex()
         .id(`ag-${a.address}`)
-        .px(ROW_PAD)
+        .px(rowPad)
         .flex_none()
         .rounded(8)
         .border_1()

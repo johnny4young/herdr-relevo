@@ -3,7 +3,8 @@ import { GoalEditor, openGoal } from "./goals-editor.js";
 import { View } from "gpui-kit";
 import { PREVIEW_ROLES } from "./decision-preview.js";
 import { SnapshotDetail, SnapshotBanner } from "./snapshot-preview.js";
-import { props, nextCommand, setShared } from "herdr";
+import { props, nextCommand } from "herdr";
+import { setSharedIfChanged } from "./shared-state.js";
 import { Sidebar } from "./sidebar.js";
 import { AccountStatus } from "./account-status.js";
 import { Inbox } from "./inbox.js";
@@ -61,11 +62,11 @@ export default class Relevo extends View {
 
   command(name, cx) {
     if (this.syntheticPreview) return;
-    if (name === "goals") { setShared(GOAL_MODE, true); focusInbox(); }
+    if (name === "goals") { setSharedIfChanged(GOAL_MODE, true); focusInbox(); }
     else if (name === "classic-inbox") { landOnReviews(); focusInbox(); }
     else if (name === "goal-new") openGoal();
     else if (name === "run-from-issue") openGoal(null, null, "decision", { fromIssue: true });
-    else if (name.startsWith("goal-focus-")) { setShared(GOAL_MODE, true); setShared(GOAL_SCOPE, name.slice(11)); focusInbox(); }
+    else if (name.startsWith("goal-focus-")) { setSharedIfChanged(GOAL_MODE, true); setSharedIfChanged(GOAL_SCOPE, name.slice(11)); focusInbox(); }
     else if (name.startsWith("workflow-")) openWorkflow(name.slice(9));
     else if (name.startsWith("goal-")) openGoal(name.slice(5));
     else if (name === "find-file") openFinder();
@@ -90,10 +91,10 @@ export default class Relevo extends View {
     else if (name === "respond-pr") cx.spawn(async () => { await respondPR(); });
     else if (name.startsWith("worktree-")) worktrees(name.slice(9));
     else if (name === "panel-inbox") focusInbox();
-    else if (name.startsWith("reveal-")) { setShared(GOAL_MODE, false); focusInbox(name.slice(7)); }
+    else if (name.startsWith("reveal-")) { setSharedIfChanged(GOAL_MODE, false); focusInbox(name.slice(7)); }
     else if (name === "panel-reviews") { landOnReviews(); focusInbox(); }
     else if (name.startsWith("reviews-for-")) { landOnReviews(); focusInbox(null, name.slice(12)); }
-    else if (name === "panel-runs") { setShared(GOAL_MODE, true); focusInbox(); }
+    else if (name === "panel-runs") { setSharedIfChanged(GOAL_MODE, true); focusInbox(); }
     else if (name.startsWith("term-")) { const [action, ...rest] = name.slice(5).split("-"); terminalAction(action, rest.join("-")); }
     else if (name.startsWith("panel-")) showPanel(name.slice(6));
     else if (name.startsWith("launch-")) this.part.launch(name.slice(7));

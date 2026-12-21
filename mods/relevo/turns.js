@@ -31,11 +31,15 @@ export class TurnWatch {
   }
 
   // Marked open at once, so a second tick before the sizes arrive doesn't start it again.
-  start(key, transcript, where, surface) {
+  start(key, transcript, where, surface, startedAt = null) {
     if (!transcript || this.open.get(key)?.transcript === transcript) return;
     // A terminal can start a new session between polls without ever looking idle.
-    if (this.open.has(key)) this.end(key);
-    this.open.set(key, { transcript, where, surface, before: sizes(transcript), at: Date.now() / 1000 });
+    const switched = this.open.has(key);
+    if (switched) this.end(key);
+    const measuredAt = Date.now() / 1000;
+    const validStart = !switched && typeof startedAt === "number" && Number.isFinite(startedAt) && startedAt > 0;
+    const startAt = validStart ? Math.min(startedAt, measuredAt) : measuredAt;
+    this.open.set(key, { transcript, where, surface, before: sizes(transcript), measuredAt, startedAt: startAt });
   }
 
   async end(key) {
@@ -43,9 +47,10 @@ export class TurnWatch {
     if (!turn) return;
     const { where, surface } = turn;
     this.open.delete(key);
-    const r = await measure(await turn.before, turn.transcript, turn.at - 1);
+    const r = await measure(await turn.before, turn.transcript, turn.measuredAt - 1);
     if (!r.write && !r.output) return;
-    const receipt = { ...r, where, surface, at: Math.round(Date.now() / 1000), took: Math.round(Date.now() / 1000 - turn.at) };
+    const now = Date.now() / 1000;
+    const receipt = { ...r, where, surface, at: Math.round(now), took: Math.max(0, Math.round(now - turn.startedAt)) };
     setShared(TURNS, keepReceipts(shared(TURNS), receipt));
     if (!heavy(r)) return;
     const subs = r.subs ? `${r.subs} ${r.subs === 1 ? "subagent" : "subagents"}: ${compact(r.subWrite + r.subOutput)} · ` : "";
@@ -63,7 +68,8 @@ export class TurnWatch {
     const listed = new Set(list.map((a) => a.address));
     for (const a of list) {
       const transcript = labels.get(a.address)?.["agent.transcript"];
-      if (a.status === "working") this.start(a.address, transcript, a.tab_name || a.space_name || a.address, "terminal");
+      const since = typeof a.since === "number" && Number.isFinite(a.since) && a.since > 0 ? a.since / 1000 : null;
+      if (a.status === "working") this.start(a.address, transcript, a.tab_name || a.space_name || a.address, "terminal", since);
       else if (a.status !== "blocked") this.end(a.address);
     }
     for (const key of this.open.keys()) if (!key.startsWith("desktop:") && !listed.has(key)) this.end(key);

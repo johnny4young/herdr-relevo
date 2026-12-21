@@ -81,6 +81,7 @@ export class KeyNav {
   leaveFilter(cx, { clear = false } = {}) {
     this.filtering = false;
     if (clear) this.filterField.set_value("");
+    this.filterField?.blur?.();
     this.h.focus();
     cx.notify();
   }
@@ -106,6 +107,7 @@ export class KeyNav {
     if (this.replying) {
       if (e.key !== "escape") return;
       this.replying = null;
+      this.reply?.blur?.();
       cx.stop_propagation();
       return cx.notify();
     }

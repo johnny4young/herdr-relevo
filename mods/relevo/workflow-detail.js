@@ -164,7 +164,7 @@ export class WorkflowDetail extends WorkflowRuns {
             { kind: "solid", disabled: this.busy || !this.form.decision.value().trim(), tip: "⌘Enter" }) : null,
           button(t, "workflow-decision-note-cancel", changes ? "Cancel" : "Remove note", (cx) => {
             if (this.decisionDrafts) delete this.decisionDrafts[task.id];
-            this.form.decision.set_value(""); this.decisionNoteFor = null; this.requestChangesFor = null; this.h.focus(); cx.notify();
+            this.form.decision.set_value(""); this.form.decision?.blur?.(); this.decisionNoteFor = null; this.requestChangesFor = null; this.h.focus(); cx.notify();
           }, { kind: "ghost", disabled: this.busy }),
         ].filter(Boolean))))
       .when(!editing && !task.pr, (el) => el.child(div().w_full().min_w(0).truncate().text_size(11).text_color(t.muted).tooltip(effect).child(effect)));

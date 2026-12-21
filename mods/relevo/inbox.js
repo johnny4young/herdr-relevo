@@ -28,6 +28,7 @@ import { launched } from "./skills.js";
 import { taskTurn } from "./lib/run-panel.js";
 import { openWeek } from "./week.js";
 import { ActionViews } from "./inbox-actions.js";
+import { readTerminalTail } from "./terminal-io.js";
 import { PromptViews } from "./inbox-prompts.js";
 import { PrViews } from "./inbox-prs.js";
 import { TreeViews } from "./inbox-trees.js";
@@ -275,7 +276,7 @@ export class Inbox {
         const byTab = new Map(Object.entries(launched()).map(([url, l]) => [l.tab, url]));
         const seen = new Set(), items = [], prAgents = {}, all = agents();
         this.readLabels(all, cx);
-        // Agents carry no timestamps, so a card's age is how long this status has been seen.
+        // Prefer native AgentInfo.since (ms); fall back to when this status was first seen.
         const since = nextSince(this.since, all, Date.now() / 1000);
         if (JSON.stringify(since) !== JSON.stringify(this.since)) localStorage.setItem("since", JSON.stringify(since));
         this.since = since;
@@ -357,7 +358,7 @@ export class Inbox {
               const untracked = (await inFolder(top, "git", "ls-files", "--others", "--exclude-standard"))
                 .stdout.split("\n").filter(Boolean).length;
               // What the agent said last, so the card tells whether to review or to answer it.
-              const said = lastMessage((await hc(["read", a.address, "--lines", "20"])).stdout);
+              const said = lastMessage(await readTerminalTail(a.address, 20, async () => (await hc(["read", a.address, "--lines", "20"])).stdout));
               this.stats.set(top, cached = { status: a.status, at: Date.now(), stat, untracked, said, refused: refusal(diff) });
             } catch {
               // Its checkout went away since it was found: forget it and leave that card out.
@@ -389,7 +390,7 @@ export class Inbox {
         ]);
         this.local = local;
         // A reply whose question went away (answered in the terminal) would keep holding the keyboard.
-        if (this.replying && !local.some((i) => i.kind === "blocked" && i.agent.address === this.replying)) { this.replying = null; this.replyKey = null; }
+        if (this.replying && !local.some((i) => i.kind === "blocked" && i.agent.address === this.replying)) { this.replying = null; this.replyKey = null; this.reply?.blur?.(); }
         this.publishReasons();
         this.publishAgentPRs();
         await this.watchRepos(seen, cx);
@@ -474,13 +475,20 @@ export class Inbox {
     if (this.preview) return this.preview.close();
     this.stopWatches?.();
     this.h?.release();
+    this.reply?.blur?.();
     this.reply.release();
     this.secretField?.set_value("");
+    this.secretField?.blur?.();
     this.secretField?.release();
+    this.filterField?.blur?.();
     this.filterField?.release();
+    this.actionQuery?.blur?.();
     this.actionQuery?.release();
+    this.archiveQuery?.blur?.();
     this.archiveQuery?.release();
+    this.runChange?.blur?.();
     this.runChange?.release();
+    this.fixNote?.blur?.();
     this.fixNote?.release();
     this.shortcutHelp?.close();
   }

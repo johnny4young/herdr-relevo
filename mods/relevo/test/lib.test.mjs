@@ -12,6 +12,7 @@ import { terminalAccount, handoffPlan, resumePrompt, notePrompt } from "../lib/h
 import { isAddressed, keepListed, addressedValue, staleAddressed } from "../lib/addressed.js";
 import { isDue, runningCommands, endedFolders, repoOf, gitStateChanged } from "../lib/refresh.js";
 import { parseUses, rankSkills, slug, worktreePath, localBranch, checkoutArgs, pullRef, pullRefspec, sessionPrompt } from "../lib/prmenu.js";
+import { formatTerminalRows, tailRange } from "../lib/terminal-rows.js";
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -156,6 +157,23 @@ test("nextSince: keeps a status's start, restarts on a new one, and holds gone a
   const next = nextSince(was, [{ address: "t1", status: "done" }, { address: "t2", status: "blocked" }], at);
   assert.deepEqual(next, { "t1:done": 50, "t2:blocked": at, "t3:idle": at - day, "m/t5:done": at - 2 * day });
   assert.deepEqual(nextSince(was, [], at + 40 * day), {});
+});
+
+test("nextSince: prefers native AgentInfo.since (ms -> s), clamps future skew, and falls back when null", () => {
+  const at = 1_700_000_000;
+  const was = { "t1:done": at - 10, "t2:blocked": at - 20 };
+  const next = nextSince(was, [
+    { address: "t1", status: "done", since: (at - 300) * 1000 + 800 },
+    { address: "t2", status: "blocked", since: null },
+    { address: "t3", status: "working", since: (at + 120) * 1000 },
+    { address: "t4", status: "idle", since: 0 },
+  ], at);
+  assert.deepEqual(next, {
+    "t1:done": at - 300,
+    "t2:blocked": at - 20,
+    "t3:working": at,
+    "t4:idle": at,
+  });
 });
 
 test("shortcuts: first combo per action, macOS modifier order", () => {
@@ -1207,4 +1225,40 @@ test("readPrompt: an agent's own question of several lines is all question, with
   ].join("\n"));
   assert.deepEqual(p.options.map((o) => o.label), ["Merge as is", "Warn, then merge", "Type something.", "Chat about this"]);
   assert.equal(reasonOf(p), "The package reads an unreadable marker…");
+});
+
+const cellsOf = (text) => [...text].map((ch) => ({ text: ch, wide: ch.codePointAt(0) > 0x2e80 }));
+
+test("tailRange: bounds nonnegative slices to Herdr's 128-row cap", () => {
+  assert.deepEqual(tailRange(0, 128), { from: 0, count: 0 });
+  assert.deepEqual(tailRange(40, 128), { from: 0, count: 40 });
+  assert.deepEqual(tailRange(300, 128), { from: 172, count: 128 });
+  assert.deepEqual(tailRange(300, 500), { from: 172, count: 128 });
+  assert.deepEqual(tailRange(-5, 30), { from: 0, count: 0 });
+});
+
+test("formatTerminalRows: stitches wrapped rows, handles wide graphemes, drops trailing blanks, and matches hc read fixtures", () => {
+  const rows = [
+    { cells: cellsOf("⏺ Completed "), wrapped: true },
+    { cells: cellsOf("the migration cleanly.   "), wrapped: false },
+    { cells: cellsOf("日本語 OK  "), wrapped: false },
+    { cells: [{ text: "", wide: false }, { text: " ", wide: false }], wrapped: false },
+    { cells: [], wrapped: false },
+  ];
+  assert.equal(formatTerminalRows(rows), "⏺ Completed the migration cleanly.\n日本語 OK");
+  assert.equal(formatTerminalRows(rows, 1), "日本語 OK");
+  assert.equal(formatTerminalRows([{ cells: [{ text: " ", wide: false }], wrapped: false }]), "");
+
+  // Parity with real hc read output: active screen with trailing empty rows under the prompt.
+  const blank = { cells: [{ text: "", wide: false }], wrapped: false };
+  const claudeDone = [
+    { cells: cellsOf("⏺ All tests pass after updating the hooks.   "), wrapped: false },
+    blank,
+    { cells: cellsOf("────────────────────────────────────────"), wrapped: false },
+    { cells: cellsOf("❯ "), wrapped: false },
+    ...Array.from({ length: 25 }, () => blank),
+  ];
+  const hcReadDone = "⏺ All tests pass after updating the hooks.\n\n────────────────────────────────────────\n❯\n";
+  assert.equal(lastMessage(formatTerminalRows(claudeDone)), lastMessage(hcReadDone));
+  assert.equal(lastMessage(formatTerminalRows(claudeDone)), "All tests pass after updating the hooks.");
 });

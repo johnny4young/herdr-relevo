@@ -8,6 +8,7 @@ import { button, joined, LANE, legHeader } from "./ui.js";
 import { ago, duration } from "./lib/time.js";
 import { lastMessage } from "./lib/prompt.js";
 import { AWAY_AFTER, leftAt, awaySummary } from "./lib/away.js";
+import { readTerminalTail } from "./terminal-io.js";
 
 const LABELS = Object.fromEntries(ACCOUNTS.map((a) => [a.key, a.label]));
 
@@ -41,8 +42,8 @@ export class AwayViews {
       const seconds = await agentTimeBetween(away.since / 1000, now / 1000).catch(() => 0);
       const said = {};
       for (const address of summary.finished.slice(0, 6)) {
-        const r = await exec("hc", ["read", address, "--lines", "20"]);
-        if (r.code === 0) said[address] = lastMessage(r.stdout);
+        const screen = await readTerminalTail(address, 20);
+        if (screen) said[address] = lastMessage(screen);
       }
       this.digest = { ...summary, seconds, said };
       cx.notify();

@@ -217,3 +217,39 @@ test("a late Desktop lookup cannot close the newer session receipt", async () =>
 
   assert.deepEqual(fake.stored[TURNS].map((r) => [r.where, r.write, r.surface]), [["app · Current task", 5000, "desktop"]]);
 });
+
+test("TurnWatch uses native AgentInfo.since for took while keeping measuredAt for message filtering", async () => {
+  const main = join(dir, "since.jsonl");
+  // Message from 15s ago predates TurnWatch starting (measuredAt), even though a.since is 60s ago.
+  writeFileSync(main, line(1, 900_000, 10, -15));
+  const watch = new TurnWatch(), labels = new Map([["t1", { "agent.transcript": main }]]);
+  const sinceMs = Date.now() - 60_000;
+  watch.agents([{ address: "t1", status: "working", tab_name: "native", since: sinceMs }], labels);
+  await settle();
+  appendFileSync(main, line(2, 4_000));
+  watch.agents([{ address: "t1", status: "done", tab_name: "native", since: Date.now() }], labels);
+  await settle();
+  const [r] = fake.stored[TURNS];
+  assert.equal(r.write, 4_000, "pre-start message stays excluded by measuredAt");
+  assert.ok(r.took >= 58 && r.took <= 65, `expected took near 60s from a.since, got ${r.took}`);
+});
+
+test("TurnWatch ignores stale a.since when switching transcripts mid-working", async () => {
+  const first = join(dir, "sw1.jsonl"), second = join(dir, "sw2.jsonl");
+  writeFileSync(first, "");
+  writeFileSync(second, "");
+  const watch = new TurnWatch();
+  const staleSince = Date.now() - 120_000;
+  watch.agents([{ address: "t1", status: "working", tab_name: "First", since: staleSince }], new Map([["t1", { "agent.transcript": first }]]));
+  await settle();
+  appendFileSync(first, line(1, 2_000));
+  // Terminal starts a second transcript while still reporting working with the old a.since.
+  watch.agents([{ address: "t1", status: "working", tab_name: "Second", since: staleSince }], new Map([["t1", { "agent.transcript": second }]]));
+  await settle();
+  appendFileSync(second, line(2, 3_000));
+  watch.agents([{ address: "t1", status: "idle", tab_name: "Second" }], new Map([["t1", { "agent.transcript": second }]]));
+  await settle();
+  const [secondReceipt, firstReceipt] = fake.stored[TURNS];
+  assert.ok(firstReceipt.took >= 118, `first turn keeps native since (${firstReceipt.took}s)`);
+  assert.ok(secondReceipt.took <= 5, `switched turn measures from measuredAt, not stale since (${secondReceipt.took}s)`);
+});

@@ -111,6 +111,7 @@ export class PromptViews {
     if (!value || this.savingSecret === key || !isValidSecretName(ask.name)) return;
     this.savingSecret = key;
     this.secretField.set_value("");
+    this.secretField?.blur?.();
     cx?.notify();
     cx?.spawn(async (cx) => {
       let dropFile = null;
@@ -150,6 +151,7 @@ export class PromptViews {
       await hc(["label", ask.address, `${SECRET_ASK_PREFIX}${ask.name}=`]).catch(() => null);
       if (this.activeSecretAsk?.address === ask.address && this.activeSecretAsk?.name === ask.name) {
         this.secretField?.set_value("");
+        this.secretField?.blur?.();
         this.activeSecretAsk = null;
       }
       cx.notify();
@@ -502,6 +504,7 @@ export class PromptViews {
     this.replying = null;
     this.replyKey = null;
     this.replyMode = null;
+    this.reply?.blur?.();
     if (mode === "note" && address) {
       if (text) this.notes.set(address, text);
       return cx.notify();

@@ -8,13 +8,20 @@ export const Scrollbar = { vertical: () => element("scrollbar"), horizontal: () 
 const field = (options = {}) => {
   let value = options.value ?? "";
   let masked = Boolean(options.masked);
+  let isFocused = false;
   const listeners = [];
-  return {
+  const state = {
+    blurs: 0,
+    focused: () => isFocused,
     value: () => value, set_value(next) { value = next; }, set_masked(next) { masked = Boolean(next); }, is_masked: () => masked,
-    on(name, fn) { listeners.push([name, fn]); }, focus() {}, release() {},
+    on(name, fn) { listeners.push([name, fn]); },
+    focus() { isFocused = true; },
+    blur() { isFocused = false; state.blurs++; },
+    release() {},
     type(next, cx) { value = next; listeners.filter(([name]) => name === "change").forEach(([, fn]) => fn({}, cx)); },
     submit(event, cx) { listeners.filter(([name]) => name === "submit").forEach(([, fn]) => fn(event, cx)); },
   };
+  return state;
 };
 export const InputState = { new: field };
 export const TextareaState = { new: field };

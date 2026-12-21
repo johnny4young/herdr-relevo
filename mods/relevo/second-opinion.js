@@ -1,7 +1,8 @@
 // A second opinion: another model reviews an open agent's uncommitted work in a detached snapshot worktree, so it
 // never shares a checkout with the writer. The coordinator runs the repository's tests, sends the diff and brings the
 // verdict to Runs.
-import { appHome, notify, run, setShared, terminals } from "herdr";
+import { appHome, notify, run, terminals } from "herdr";
+import { setSharedIfChanged } from "./shared-state.js";
 import { accountOf, runnableAccounts, full, launchArgv, loadClaudeQuotas, providerFor } from "./accounts.js";
 import { RUN_LAUNCH, openAgent, repoChecks } from "./run-launch.js";
 import { newGoal } from "./lib/goals.js";
@@ -32,7 +33,7 @@ export async function askSecondOpinion(agent, cwd, cx) {
   const goal = { ...newGoal(`goal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, `Second opinion · ${repo}`),
     criteria: `Review the uncommitted work of ${agent.name ?? agent.address} in ${repo}: is it correct, complete and safe to keep?` };
   await writeGoal(goal, 0);
-  const launch = (words, trust = null) => setShared(RUN_LAUNCH, { goalId: goal.id, words, trust, at });
+  const launch = (words, trust = null) => setSharedIfChanged(RUN_LAUNCH, { goalId: goal.id, words, trust, at });
   const at = Date.now();
   launch(`Opening ${label} to review ${repo}…`);
   let tree = null, found = null, saved = false;
@@ -68,7 +69,7 @@ export async function askSecondOpinion(agent, cwd, cx) {
     }
     throw error;
   } finally {
-    setShared(RUN_LAUNCH, null);
+    setSharedIfChanged(RUN_LAUNCH, null);
   }
 }
 

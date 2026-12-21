@@ -18,7 +18,12 @@ export function nextSince(was, agents, now) {
   for (const [key, at] of Object.entries(was)) {
     if (!listed.has(key.slice(0, key.lastIndexOf(":"))) && now - at < SINCE_KEPT) next[key] = at;
   }
-  for (const a of agents) next[`${a.address}:${a.status}`] = was[`${a.address}:${a.status}`] ?? now;
+  for (const a of agents) {
+    const key = `${a.address}:${a.status}`;
+    const native = typeof a.since === "number" && Number.isFinite(a.since) && a.since > 0
+      ? Math.min(Math.floor(a.since / 1000), now) : null;
+    next[key] = native ?? was[key] ?? now;
+  }
   return next;
 }
 
