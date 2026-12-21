@@ -11,59 +11,6 @@ const ENV_FILES = [".env", ".env.local", ".env.*.local"];
 // Codex starts itself again inside its sandbox, so the folders a home install lives in stay readable.
 const CODEX_INSTALLS = [".local/bin", ".local/share/fnm", ".nvm", ".volta", ".bun", ".npm-global", ".codex/packages"];
 
-const hasControlChar = (s) => {
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 32 || c === 127) return true;
-  }
-  return false;
-};
-
-function normalizeAppHome(appHome) {
-  if (typeof appHome !== "string") throw Error("Invalid appHome path");
-  const trimmed = appHome.trim();
-  if (!trimmed.startsWith("/") || hasControlChar(trimmed)) throw Error(`Invalid appHome path: ${JSON.stringify(appHome)}`);
-  const normalized = trimmed.replace(/\/+$/, "");
-  if (!normalized) throw Error("Invalid appHome path");
-  const segments = normalized.slice(1).split("/");
-  if (segments.some((seg) => !seg || seg === "." || seg === "..")) throw Error(`Invalid appHome path: ${JSON.stringify(appHome)}`);
-  return normalized;
-}
-
-function fnv1a32Hex(text) {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(16).padStart(8, "0");
-}
-
-export const codexReviewerProfileName = (appHome) => `relevo-reviewer-${fnv1a32Hex(normalizeAppHome(appHome))}`;
-export const codexReviewerPermissionProfile = (appHome) => `relevo_reviewer_${fnv1a32Hex(normalizeAppHome(appHome))}`;
-export const isCodexReviewerProfile = (name) => typeof name === "string" && (name === "relevo-reviewer" || /^relevo-reviewer-[0-9a-f]{8}$/.test(name));
-
-export function codexReviewerProfileToml(appHome) {
-  const normalized = normalizeAppHome(appHome);
-  const perm = codexReviewerPermissionProfile(normalized);
-  const reports = `${normalized}/relevo-workflow/reports`;
-  return [
-    "# Managed by Relevo. Overwritten before each Codex review.",
-    `default_permissions = ${JSON.stringify(perm)}`,
-    "",
-    `[permissions.${perm}.filesystem]`,
-    '"/" = "read"',
-    '"~" = "deny"',
-    ...CODEX_INSTALLS.map((name) => `${JSON.stringify(`~/${name}`)} = "read"`),
-    `${JSON.stringify(reports)} = "write"`,
-    "",
-    `[permissions.${perm}.filesystem.":workspace_roots"]`,
-    '"." = "read"',
-    ...ENV_FILES.map((name) => `${JSON.stringify(`**/${name}`)} = "deny"`),
-    "",
-  ].join("\n");
-}
-
 export const PROVIDERS = {
   claude: {
     key: "claude",
@@ -136,7 +83,7 @@ export const PROVIDERS = {
     promptArgs: (prompt) => [prompt],
     defaultModel: (config) => config?.RUN_CODEX_MODEL ?? "gpt-6-luna",
     usageDirs: (_a, home) => [`${home}/.codex/sessions`, `${home}/.codex/archived_sessions`],
-    // Its model goes with -m, already in a run's base flags; effort and service tier still have no dedicated CLI flags in Codex 0.178.
+    // Its model goes with -m, already in a run's base flags, and its effort/service tier as config overrides.
     modelArgs(r, base) {
       const args = [...base], at = args.indexOf("-m");
       if (r.model && at >= 0) args[at + 1] = r.model;
@@ -144,17 +91,19 @@ export const PROVIDERS = {
       if (r.speed === "fast" || r.speed === "ultrafast") args.push("-c", `service_tier="${r.speed}"`);
       return args;
     },
-    // Reviewers load a Relevo-managed Config Profile V2 (`$CODEX_HOME/relevo-reviewer-<hash>.config.toml`) instead of
-    // deprecated `-c` permission overrides or legacy `--sandbox read-only` (which blocks `--add-dir` too).
-    // Hooks stay on: turning them off restarts Codex's shared server. Codex rejects --sandbox alongside --approve-for-me.
+    // Reviewers use a filesystem permission profile (no home folder but their checkout, write only in reports) because
+    // legacy --sandbox read-only blocks --add-dir too. Hooks stay on: turning them off restarts Codex's shared server.
+    // Codex rejects --sandbox alongside --approve-for-me (which implies workspace-write).
     runArgs({ role, home, sandboxed, config }) {
-      const normalized = normalizeAppHome(home);
-      const reports = `${normalized}/relevo-workflow/reports`;
+      const reports = `${home}/relevo-workflow/reports`;
       if (role === "reviewer") {
+        const entries = (paths, access) => paths.map((name) => `"${name}"="${access}"`).join(",");
+        const checkout = `{"."="read",${entries(ENV_FILES.map((name) => `**/${name}`), "deny")}}`;
         return [
           "-m", this.defaultModel(config),
           "--ask-for-approval", "never",
-          "--profile", codexReviewerProfileName(normalized),
+          "-c", 'default_permissions="relevo_reviewer"',
+          "-c", `permissions.relevo_reviewer.filesystem={"/"="read","~"="deny",${entries(CODEX_INSTALLS.map((name) => `~/${name}`), "read")},":workspace_roots"=${checkout},${JSON.stringify(reports)}="write"}`,
           "--add-dir", reports,
         ];
       }

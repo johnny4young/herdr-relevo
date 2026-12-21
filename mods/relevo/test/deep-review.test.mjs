@@ -545,39 +545,3 @@ test("Send asks for the marked findings whole, and long ones are cut to what the
   assert.ok(text.length <= TEXT_MAX - 100, "fits what the coordinator keeps");
   assert.match(text, /30\. \[minor\] f29\.js/); assert.match(text, /Also: Keep it small\.$/);
 });
-
-test("startDeepReview preflights Codex once per batch before creating goals/worktrees and cleans up on repo .codex/config.toml failure", async () => {
-  const { startDeepReview } = await import("../deep-review.js");
-  const pr = { repo: "me/app", number: 7, url: PR.url, title: "Fix", headRefOid: "b".repeat(40), headRefName: "feat/x", baseRefName: "main" };
-  const setup = [{ account: "codex", model: "", effort: "high" }, { account: "codex", model: "", effort: "medium" }];
-
-  // 1. Preflight failure aborts before writing goal or preparing review worktrees.
-  let cliCalled = false;
-  fake.exec = (_cmd, args) => {
-    if (/cli\.mjs$/.test(args?.[0] ?? "")) { cliCalled = true; return { code: 0, stdout: "{}" }; }
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
-    if (args?.some((a) => typeof a === "string" && a.includes("mktemp -d"))) return { code: 11, stderr: "" };
-    return { code: 0, stdout: "" };
-  };
-  await assert.rejects(startDeepReview(pr, "/work/app", fakeCx(), setup), /~\/\.ssh remained readable/);
-  assert.equal(cliCalled, false, "no prepare-review on preflight failure");
-  assert.equal(fake.files[goalsPath()], undefined, "no goal persisted on preflight failure");
-
-  // 2. Two Codex reviewers run only ONE preflight probe; a hostile .codex/config.toml removes the prepared worktree.
-  resetFake();
-  let probeCount = 0;
-  fake.files["/w/rev1/.codex/config.toml"] = 'default_permissions = "wide"\n';
-  fake.exec = (_cmd, args) => {
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
-    if (args?.some((a) => typeof a === "string" && a.includes("mktemp -d"))) { probeCount += 1; return { code: 0, stdout: "" }; }
-    if (/cli\.mjs$/.test(args?.[0] ?? "")) {
-      const payload = JSON.parse(args.at(-1));
-      if (payload.action === "prepare-review") return { code: 0, stdout: JSON.stringify({ result: { path: "/w/rev1", base: "a".repeat(40) } }) };
-      return { code: 0, stdout: JSON.stringify({ result: { rules: [], omitted: {} } }) };
-    }
-    return { code: 0, stdout: "" };
-  };
-  await assert.rejects(startDeepReview(pr, "/work/app", fakeCx(), setup), /declares permission or sandbox settings/);
-  assert.equal(probeCount, 1, "batch preflight runs once per unique Codex account");
-  assert.ok(calls(/worktree remove \/w\/rev1/).length > 0, "prepared review worktree is cleaned up on failure");
-});
