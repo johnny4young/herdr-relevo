@@ -22,11 +22,13 @@ import { mergeFlag, prMoves } from "./lib/land.js";
 import { keepListed } from "./lib/addressed.js";
 import { atomicWriteArgv } from "./lib/atomic-write.js";
 import { DESKTOP } from "./desktop.js";
+import { ELSEWHERE } from "./elsewhere.js";
 import { THREADS_QUERY, fixAgentLabels, fixPrompt, fixable, stewardLabel, unresolvedThreads } from "./lib/fix-prompt.js";
 import { newGoal } from "./lib/goals.js";
 import { readGoals, writeGoal } from "./goals-store.js";
 import { openWorkflow } from "./workflow-window.js";
 import { desktopKey } from "./lib/desktop.js";
+import { ELSEWHERE_MARK_TTL_S, elsewhereKey } from "./lib/elsewhere.js";
 import { noteUse } from "./run-usage.js";
 import { deepReviewNotice, startDeepReview } from "./deep-review.js";
 import { DEEP_ASK, openDeepReview } from "./deep-review-dialog.js";
@@ -152,7 +154,12 @@ export class PrViews {
     // Keep marks for every still-open PR (including quiet, draft, and answered ones) so they survive across scans.
     const live = new Set([...this.openPRs, ...this.answered, ...this.drafts, ...this.mine, ...this.ready, ...this.requested].map((p) => p.url));
     for (const s of shared(DESKTOP) ?? []) live.add(desktopKey(s));
-    for (const key of Object.keys(this.addressed)) if (key.startsWith("review:")) live.add(key);
+    for (const s of shared(ELSEWHERE) ?? []) live.add(elsewhereKey(s));
+    const nowSec = Math.floor(Date.now() / 1000);
+    for (const [key, markedAt] of Object.entries(this.addressed)) {
+      if (key.startsWith("review:")) live.add(key);
+      else if (key.startsWith("elsewhere:") && nowSec - (markedAt ?? 0) < ELSEWHERE_MARK_TTL_S) live.add(key);
+    }
     const marks = keepListed(this.addressed, live);
     if (Object.keys(marks).length !== Object.keys(this.addressed).length) this.saveAddressed(marks);
     const kept = Object.entries(this.launchedMap()).filter(([url]) => live.has(url));

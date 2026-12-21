@@ -43,7 +43,10 @@ export function laneGlyph(t, turn) {
 const REPO_PRS = "relevo.repoPRs";
 const managed = () => new Set((shared("relevo.setup")?.contexts ?? []).map((c) => c.key));
 // Claude Desktop and other terminals' sessions keep their repo from going quiet; Agents lists them, not Spaces.
-const sessions = (key) => (shared(key) ?? []).filter((s) => ["working", "blocked", "review"].includes(s.state));
+const sessions = (key, settledKey = null) => {
+  const settled = settledKey ? new Set(shared(settledKey) ?? []) : null;
+  return (shared(key) ?? []).filter((s) => ["working", "blocked", "review"].includes(s.state) && !settled?.has(s.id));
+};
 // Spaces shows terminals and servers; agents and their sessions belong to Agents.
 const shows = (life) => life.terminals.length + life.servers.length > 0;
 const portTag = (t, port, key) => div().id(key).h(16).px(5).flex().flex_none().items_center().rounded(4).bg(`${t.working}26`)
@@ -210,7 +213,7 @@ export default class Spaces extends View {
     for (const w of sp) if (!this.shown.has(w.id) && ready(w)) this.shown.add(w.id);
     const base = buildModel({ spaces: sp, panes: ps, git: this.git, folders: folderData() });
     const life = aliveBySpace(base.groups.flatMap((g) => g.rows), {
-      agents: agents(), desktop: sessions("relevo.desktop"), elsewhere: sessions("relevo.elsewhere"), alive: shared("relevo.alive"), home: home(),
+      agents: agents(), desktop: sessions("relevo.desktop"), elsewhere: sessions("relevo.elsewhere", "relevo.elsewhere.settled"), alive: shared("relevo.alive"), home: home(),
     });
     const { quiet, changed } = quietSpaces(base.groups.flatMap((g) => g.rows), life.by, {
       touched: this.touched, prs: shared(REPO_PRS) ?? {}, firstSeen: (id) => this.firstSeen(id),
