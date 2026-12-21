@@ -3,6 +3,7 @@
 import { exec, home, notify, shared, setShared } from "herdr";
 import { claudeAccounts } from "./accounts.js";
 import { compact } from "./lib/usage.js";
+import { nativeSince } from "./lib/time.js";
 import { AWK, CLAUDE_SCAN, parseList, parseScan, plan } from "./lib/usage-scan.js";
 import { SIZES, heavy, keepReceipts, receiptOf, turnRanges } from "./lib/turns.js";
 
@@ -37,8 +38,7 @@ export class TurnWatch {
     const switched = this.open.has(key);
     if (switched) this.end(key);
     const measuredAt = Date.now() / 1000;
-    const validStart = !switched && typeof startedAt === "number" && Number.isFinite(startedAt) && startedAt > 0;
-    const startAt = validStart ? Math.min(startedAt, measuredAt) : measuredAt;
+    const startAt = !switched && startedAt !== null ? Math.min(startedAt, measuredAt) : measuredAt;
     this.open.set(key, { transcript, where, surface, before: sizes(transcript), measuredAt, startedAt: startAt });
   }
 
@@ -68,8 +68,7 @@ export class TurnWatch {
     const listed = new Set(list.map((a) => a.address));
     for (const a of list) {
       const transcript = labels.get(a.address)?.["agent.transcript"];
-      const since = typeof a.since === "number" && Number.isFinite(a.since) && a.since > 0 ? a.since / 1000 : null;
-      if (a.status === "working") this.start(a.address, transcript, a.tab_name || a.space_name || a.address, "terminal", since);
+      if (a.status === "working") this.start(a.address, transcript, a.tab_name || a.space_name || a.address, "terminal", nativeSince(a));
       else if (a.status !== "blocked") this.end(a.address);
     }
     for (const key of this.open.keys()) if (!key.startsWith("desktop:") && !listed.has(key)) this.end(key);

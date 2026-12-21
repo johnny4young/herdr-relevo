@@ -281,17 +281,8 @@ export class WorkflowRuns extends WorkflowDraftView {
           const keys = trustKeys(screen);
           if (keys) trust ??= { address: k.address, keys, tab: tabName(k.address) };
           if (!codexUpdatePrompt(screen)) continue;
-          let dismissed = false;
-          if (sendSingleKey(k.address, "esc")) {
-            await cx.sleep?.(150);
-            const after = await readTerminalTail(k.address, 30);
-            dismissed = Boolean(after) && !codexUpdatePrompt(after);
-          }
-          if (!dismissed) {
-            const sent = await exec("hc", ["keys", k.address, "esc"]).catch(() => null);
-            dismissed = sent?.code === 0;
-          }
-          if (dismissed) launch.skipped.add(k.address);
+          launch.skipped.add(k.address);
+          if (!sendSingleKey(k.address, "esc")) await exec("hc", ["keys", k.address, "esc"]);
         }
         if (JSON.stringify(trust) !== JSON.stringify(launch.trust ?? null)) { launch.trust = trust; cx.notify(); }
       } catch { /* the notice still asks for the prompt to be answered */ }

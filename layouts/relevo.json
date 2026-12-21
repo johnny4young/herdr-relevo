@@ -23,19 +23,16 @@
     "compact_sidebar": {
       "kind": "switch",
       "label": "Compact sidebar",
-      "description": "Tighter row heights in Spaces and Agents.",
       "default": false
     },
     "fold_helpers": {
       "kind": "switch",
-      "label": "Fold agent helpers by default",
-      "description": "Start sub-agent trees collapsed in the Agents list.",
+      "label": "Fold sub-agents",
       "default": false
     },
     "pane_gaps": {
       "kind": "choice",
       "label": "Pane gaps",
-      "description": "Space around and between split panes.",
       "default": "8",
       "choices": [
         {
