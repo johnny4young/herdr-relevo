@@ -1,10 +1,12 @@
 # Relevo
 
-A Herdr layout for running coding agents across several Claude accounts: quotas per account, a Reviews panel where
-you answer agents waiting on you and triage pull requests, uncommitted work and merged worktrees, Runs that hand a
-task to one agent and its review to another (to fix a pull request, get a second opinion or start from a prompt),
-a review pane for local changes or whole PRs that sends line, range and file comments to the agent, Spaces by
-folder, handoffs between accounts, alerts when a PR's CI or reviews change, and a ledger of agent time per ticket.
+A Herdr Desktop layout for running coding agents across multiple accounts:
+
+- **Multi-account quota tracking, routing and handoff:** tracks 5h/7d Claude quotas alongside Codex and Antigravity usage, routes new work away from full or near-full Claude accounts (`QUOTA_STRATEGY`), and hands off active sessions between Claude accounts.
+- **Cross-provider Second opinion, Deep review and dual-agent Runs:** runs Second opinion on uncommitted local changes in an isolated worktree snapshot with the repo's tests (Claude ↔ Codex) without interrupting the writer, runs multi-provider Deep reviews on whole PRs, and chains writer → checks → reviewer Runs.
+- **Per-ticket time and token ledger:** records agent time per ticket/branch (`ledger.jsonl`) and tracks token usage per session and run.
+
+It also includes a Reviews panel to answer waiting agents and triage PRs, a diff review pane that sends line, range and file comments back to the agent, Spaces grouped by folder, and alerts when CI or reviews change.
 
 ![Relevo](preview.png)
 
@@ -287,9 +289,16 @@ Only want some of it? Settings → Panels turns Spaces, Agents, Tabs, Files, and
 turned off is hidden at once and its mod no longer starts at the next launch. `./install.sh --only spaces,agents`
 makes the same choice at install; later installs keep it, and `--only all` brings everything back.
 
-It needs `git` and the GitHub CLI (`gh auth login`) on your PATH, and `claude` and optionally `codex`.
-Recommended `herdr-app 0.1.19+` for native `AgentInfo.since` timestamps, synchronous `terminalRows` / `terminal.send_key` fast paths, `.blur()` focus handoff, and layout options in **Settings › Look** (`Compact sidebar`, `Fold sub-agents`, `Pane gaps`); older Herdr versions degrade cleanly.
-`node scripts/relevo.mjs doctor` checks the installed files, the keys and those programs, and says what is missing.
+### Requirements & Herdr compatibility
+
+- **Herdr Desktop required:** Relevo requires **Herdr Desktop** (`herdr-app` + `herdr-core` / `hc` with `hc ls`, `hc get --json` exposing `state`/`status_ms`/`labels`, `hc read`, `hc run --bg`, and `hc send`). It does **not** work with standalone **Herdr TUI (`v0.9.x`)**, which does not load JS mods or layouts or share `herdr-core` agents.
+- **Supported version:** **`herdr-app 0.1.19+`** is supported and recommended (verified on `herdr-app 0.1.21` / `hc 0.1.23` via `node scripts/relevo.mjs smoke`). Earlier Desktop builds (`0.1.12`–`0.1.18`) degrade some optional runtime calls, but are **untested and unsupported** (`mods/relevo/mod.json` declares `link_handlers` and `palette` from `0.1.18+`).
+- **Herdr APIs by version (reference):**
+  - `0.1.12+`: `terminal.pin`.
+  - `0.1.13+`: `terminal.search` (`cmd-f`).
+  - `0.1.18+`: command palette (`palette`), hidden-window throttling (`window().visible`), and `link_handlers`.
+  - `0.1.19+`: native `AgentInfo.since`, `terminalRows` / `terminal.send_key`, `.blur()`, and **Settings › Look** layout options (`Compact sidebar`, `Fold sub-agents`, `Pane gaps`).
+- **CLI tools:** `git`, the GitHub CLI (`gh auth login`), `claude`, and optionally `codex` on your `PATH`. Run `node scripts/relevo.mjs doctor` to check installed files, keys and required tools.
 
 Waiting agents' questions are answered from Reviews for Claude Code and Codex. Codex only asks them in Plan mode;
 outside it, it decides on its own.
@@ -405,7 +414,7 @@ shows.
 
 ## Tests
 
-`node --test 'test/*.test.mjs'` from `mods/relevo` and `mods/relevo-files`, `node --test 'scripts/tests/*.test.mjs'` from the root (the installer, into throwaway folders), and `npx eslint@10.13.0 mods` from the root for undefined names (Node from `.nvmrc`). CI runs both on every push.
+`node --test 'test/*.test.mjs'` from `mods/relevo`, `mods/relevo-files`, `mods/relevo-agents`, `mods/relevo-spaces` and `mods/relevo-tabs`, `node --test 'scripts/tests/*.test.mjs'` from the root (the installer, into throwaway folders), and `npx eslint@10.13.0 mods scripts` from the root for undefined names (Node from `.nvmrc`). CI runs all of them on every push.
 
 ## License
 

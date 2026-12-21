@@ -66,6 +66,8 @@ State lives under the app home in `relevo-workflow/`, separate from the reposito
 
 Each write also updates `state.rev`, a few bytes holding the state's revision. The run window and the Inbox poll that file and read the full state only when it changes.
 
+`herdr-core` normalizes agent state (from `OSC 7501` and Herdr's agent integrations) into `agents()` and `hc get --json`. The UI reads `agents()` live (so Reviews and Alerts already surface `blocked` prompts and launch trust), while `coordinator.mjs` reads `hc get --json` (`statusOf`) at concrete checkpoints: readiness, post-Stop `agentWait`, post-report verification (after `reports/<attempt>.json` exists) and idle reaping. Mid-attempt `blocked` polling before a report is intentionally left out of the coordinator, and the coordinator itself never emits `OSC 7501` because it runs in a background `herdr-core` terminal (`hc run --bg --no-notify`) where emitting it would register a fake agent in `agents()` and the sidebar.
+
 The fingerprint covers HEAD, tracked changes and untracked files that are not ignored. Review and decisions fail closed if it changes. Screenshots, videos and reports you attach are copied into private storage, hashed and bound to the reviewed fingerprint. The limits are 20 MiB per file and 100 MiB in total. Nothing here publishes evidence or session results.
 
 ### Cost of a run
