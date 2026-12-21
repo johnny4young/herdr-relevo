@@ -11,7 +11,8 @@ waits up to 590 seconds (`RELEVO_ASK_TIMEOUT_S`, 10 s inside the 600 s hook time
 Glance, exiting silently if answered in the terminal, timed out, or if no prompt shows within 15 seconds. For Claude CLI
 background sessions (`CLAUDE_JOB_DIR` matching the session, or `Notification` `agent_needs_input` / `agent_completed`),
 it touches `~/.local/state/relevo/elsewhere/.bg-dirty` so Relevo refreshes `claude agents --all --json` without touching
-any Herdr terminal labels or writing duplicate notes. Outside Herdr
+any Herdr terminal labels or writing duplicate notes. A background job therefore gets no tab labels and no
+permission-request notes, even while a tab is attached to it. Outside Herdr
 it sets no labels: a session in a terminal (not Claude Desktop, not a script) gets a small note in
 `~/.local/state/relevo/elsewhere/<session>.json` (its folder, transcript path, terminal app, last event, and any
 `StopFailure` error or `Notification` type), removed when the session ends, for the agents list's Elsewhere group. It

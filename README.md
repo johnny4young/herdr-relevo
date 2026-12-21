@@ -184,6 +184,8 @@ with the last screen and the working tree. The popup shows how much room each ac
 Claude Desktop sessions and Claude Code background sessions (`claude --bg`, `/background`) that ask you something or wait for a review show in Reviews and in the Agents section of their state,
 and so does Claude Code started in Terminal, iTerm, VS Code or any terminal outside Herdr. Each says what it is
 doing or asks, and a click opens its last message in place, with **Open in Claude Desktop**, **Open here** (which runs `claude attach` in a tab of its repo space), or **Show <app>**. With Herdr behind another app, alerts reach macOS; with `terminal-notifier`, a click lands on the agent.
+While a tab is attached to a background job, Reviews leaves that job out. Switching sessions inside `claude attach` keeps
+the first job hidden and can list the new one twice. Background jobs get no tab labels or permission-request notes.
 
 ### In the Dock and the command palette
 
