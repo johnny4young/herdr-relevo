@@ -6,7 +6,10 @@ import { v_flex, h_flex } from "gpui-base";
 import * as herdr from "herdr";
 import { agents, exec, terminals, panes, focused, home, machines, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { folderColor, machineLook } from "./folder-colors.js";
+import { folderOfSpace, kidStatus, leadPanes, plainTurn, RANK, rankOf as baseRankOf, turnOf as agentTurnOf } from "./lib/grouping.js";
 import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
+
+export { leadPanes, folderOfSpace };
 
 const readLayoutOptions = () => (typeof herdr.layoutOptions === "function" ? herdr.layoutOptions() ?? {} : {});
 
@@ -33,17 +36,6 @@ function toggleSidebar() {
 
 const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
 
-export function leadPanes(all) {
-  const leads = new Map();
-  for (const p of all) {
-    if (!p.terminal) continue;
-    const current = leads.get(p.tab);
-    // First agent, else first focused terminal, else first terminal in the tab.
-    if (!current || (!current.program?.agent && (p.program?.agent || (!current.focused && p.focused)))) leads.set(p.tab, p);
-  }
-  return leads;
-}
-
 function title(tab, l) {
   const prog = l?.program?.name;
   const live = clean(l?.title);
@@ -58,35 +50,6 @@ export function folderNote(cwd, space) {
   return parts.at(-1) === space ? null : parts.slice(-2).join("/");
 }
 
-// The sidebar's folders, by the Spaces list's rules and colours: a dragged space stays
-// where it was put, else the first folder whose rules take where it works.
-
-const rules = new Map();
-function rule(pattern) {
-  if (!rules.has(pattern)) rules.set(pattern, compileRule(pattern));
-  return rules.get(pattern);
-}
-
-function compileRule(pattern) {
-  const p = pattern.trim().replace(/\/+$/, "");
-  if (!p) return null;
-  const body = p.replace(/^~/, "\u0000").split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]*")
-    .replace("\u0000", "(?:/(?:home|Users)/[^/]+|/root)");
-  return new RegExp(`${/^[/~]/.test(p) ? "^" : "(?:^|/)"}${body}(?:/|$)`);
-}
-
-export function folderOfSpace(s, all, ps) {
-  const data = all?.[s?.machine ?? ""];
-  if (!s || !data) return null;
-  const id = data.of?.[s.machine ? s.id.slice(s.machine.length + 1) : s.id];
-  if (id !== undefined) return data.list.find((f) => f.id === id) ?? null;
-  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
-  const path = ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
-  if (!path) return null;
-  return data.list.find((f) => (f.match ?? "").split(",").some((p) => rule(p)?.test(path))) ?? null;
-}
-
-const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 // The Inbox's "addressed" mark: `<ms>:<turn>`, cleared when the agent works or asks again.
 const SETTLED = "relevo.addressed";
 const DESKTOP_STATUS = { working: "working", blocked: "blocked", review: "done" };
@@ -114,12 +77,6 @@ function contextTag(t, a, c, now) {
     .when(Boolean(cache), (el) => el.child(cache));
 }
 const desktopLink = (id) => `claude://code/continue?session=${encodeURIComponent(id)}`;
-// A sub-agent without a pane isn't in agents(): its raw word, error counting as
-// blocked. It's never done: it reports to its parent, and the parent's done is the news.
-const kidStatus = (k, listed) => {
-  const s = listed.get(k.address) ?? k.status;
-  return s === "error" ? "blocked" : s === "done" ? "idle" : s;
-};
 const SORTS = [
   { id: "priority", label: "Priority", icon: "clock" },
   { id: "grouped", label: "Grouped by space", icon: "layers" },
@@ -135,9 +92,6 @@ const CTX_WARN = 80;
 // Where a row's words start, past its glyph; the row's own padding and outline come before it.
 const GUTTER = 22, ROW_PAD = 7;
 const HOVER_SETTLE_MS = 60;
-// A status as the lane's turn; an agent's own turn also counts its helpers and a result not yet seen (turnOf).
-const TURN = { blocked: "me", working: "flight", done: "ready", idle: "ready" };
-const plainTurn = (status) => TURN[status] ?? "open";
 const URGENT = { me: 2, flight: 1 };
 // The Relevo mod's laneGlyph, kept here too: a mod can't import from another mod's folder.
 export function laneGlyph(t, turn) {
@@ -293,14 +247,11 @@ export default class Agents extends View {
 
   // Asking needs me; a result not yet seen came back. A helper that asks or works puts its parent there too.
   turnOf(a) {
-    const own = plainTurn(a.status), subs = this.subStates?.get(a.address) ?? [];
-    if (own === "me" || subs.includes("blocked")) return "me";
-    return own === "flight" || subs.includes("working") ? "flight" : own;
+    return agentTurnOf(a, this.subStates);
   }
 
   rank(a) {
-    const sawDone = a.address === this.held?.address && this.held.rank === RANK.done && a.status === "idle";
-    return sawDone ? RANK.done : RANK[a.status] ?? 0;
+    return baseRankOf(a, this.held);
   }
 
   sortMenu(t) {
