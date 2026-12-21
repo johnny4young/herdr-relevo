@@ -51,8 +51,9 @@ export const PROVIDERS = {
       return [...args, ...(r.model ? ["--model", r.model] : []), ...(r.effort ? ["--effort", r.effort] : [])];
     },
     // Auto mode in its own worktree; RUN_SANDBOX also keeps Bash in the OS sandbox, where auto mode ignores
-    // `autoAllowBashIfSandboxed` and still reviews each command. A reviewer gets dontAsk, which denies what
-    // no rule allows, reads outside its checkout too, and starts without the person's hooks, which can pull it off the review.
+    // `autoAllowBashIfSandboxed` and still reviews each command, and disables `allowNewRepositories` over user settings.
+    // A reviewer gets dontAsk, which denies what no rule allows, reads outside its checkout too, and starts without
+    // the person's hooks, which can pull it off the review.
     runArgs({ role, home, sandboxed }) {
       const reports = `${home}/relevo-workflow/reports`;
       const reviewer = role === "reviewer";
@@ -61,7 +62,7 @@ export const PROVIDERS = {
         "Bash(hc server stop:*)", "Bash(hc server restart:*)", "Bash(hc update:*)",
         ...(reviewer ? [...SECRETS.map((name) => `Read(~/${name})`), ...ENV_FILES.map((name) => `Read(**/${name})`)] : []),
       ];
-      const settings = { ...(sandboxed ? { sandbox: { enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true } } : {}),
+      const settings = { ...(sandboxed ? { sandbox: { enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true, allowNewRepositories: false } } : {}),
         permissions: { allow: [`Edit(/${reports}/*.json)`], deny }, ...(reviewer ? { disableAllHooks: true } : {}) };
       return ["--add-dir", reports, "--permission-mode", reviewer ? "dontAsk" : "auto", "--settings", JSON.stringify(settings), ...(reviewer ? ["--tools", "Read,Write,Grep,Glob"] : [])];
     },
