@@ -294,6 +294,7 @@ test("ElsewhereWatch.tickBg queues a single follow-up pass when .bg-dirty arrive
   };
   const watch = new ElsewhereWatch();
   const first = watch.tickBg();
+  await flush();
   await watch.tickBg({ dirty: true });
   assert.equal(watch.bgPending, true);
   releaseFirst();
@@ -341,4 +342,116 @@ test("Inbox surfaces background sessions in Needs me and Ready, publishes relevo
   await inbox.loadPRs();
   assert.ok(inbox.addressed["elsewhere:recent-missing"], "recent elsewhere mark survives startup/CLI degradation");
   assert.equal(inbox.addressed["elsewhere:expired-old"], undefined, "expired >7d elsewhere mark is pruned");
+});
+
+test("an unknown background state falls back to status, so a waiting job stays in Needs me", () => {
+  const out = JSON.stringify([{ id: "abc12345", kind: "background", state: "waiting", status: "waiting", waitingFor: "approve Bash", startedAt: NOW * 1000 }]);
+  const [s] = parseBackgroundAgents(out, { account: "personal", now: NOW }).sessions;
+  assert.deepEqual([s.state, s.needs], ["blocked", "approve Bash"]);
+});
+
+test("a background job without timestamps keeps its first-seen time, so Addressed holds", () => {
+  const out = JSON.stringify([{ id: "abc12345", kind: "background", state: "done" }]);
+  const first = mergeElsewhereSessions([], parseBackgroundAgents(out, { account: "personal" }).sessions, { now: NOW });
+  const next = mergeElsewhereSessions([], parseBackgroundAgents(out, { account: "personal" }).sessions,
+    { prevById: new Map(first.map((s) => [s.id, s])), now: NOW + 30 });
+  assert.equal(first[0].at, NOW);
+  assert.equal(next[0].at, NOW);
+});
+
+test("background transcripts are looked up only in the session's own account folder", async (t) => {
+  const { ACCOUNTS } = await import("../accounts.js");
+  const original = ACCOUNTS[0].claudeDir;
+  t.after(() => { ACCOUNTS[0].claudeDir = original; });
+  const sid = "548a2836-9d40-415b-9556-8b9529e025ac";
+  const pairs = [];
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1]?.includes("projects/*")) pairs.push(...args.slice(4));
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const watch = new ElsewhereWatch();
+  ACCOUNTS[0].claudeDir = ".config/claude/";
+  await watch.statTranscripts([{ sessionId: sid, account: ACCOUNTS[0].key }]);
+  assert.deepEqual(pairs, [`.config/claude:${sid}`]);
+  pairs.length = 0;
+  for (const dir of ["../other", "/abs/.claude", ".claude/../x"]) {
+    ACCOUNTS[0].claudeDir = dir;
+    await watch.statTranscripts([{ sessionId: sid, account: ACCOUNTS[0].key }]);
+  }
+  assert.deepEqual(pairs, [], "an unsafe folder is skipped, never widened to every account");
+});
+
+test("a background poll that lands while a hook-note tick runs is still published", async () => {
+  const now = Math.round(Date.now() / 1000);
+  let releaseStat;
+  fake.exec = (cmd, args) => {
+    if (cmd === "/usr/bin/env") {
+      return { code: 0, stdout: `${AGENTS_MARK}\n${JSON.stringify([{ id: "abc12345", kind: "background", cwd: "/w/app", state: "blocked", startedAt: now * 1000 }])}`, stderr: "" };
+    }
+    if (cmd === "sh" && args[1]?.includes("relevo/elsewhere")) return { code: 0, stdout: `${JSON.stringify(note({ at: now }))}\n`, stderr: "" };
+    if (cmd === "sh" && args[1]?.includes("stat -f") && !releaseStat) return new Promise((resolve) => { releaseStat = () => resolve({ code: 0, stdout: "", stderr: "" }); });
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const watch = new ElsewhereWatch();
+  const slow = watch.tick();
+  await flush();
+  await watch.tickBg();
+  releaseStat();
+  await slow;
+  await flush();
+  assert.ok((fake.stored[ELSEWHERE] ?? []).some((s) => s.jobId === "abc12345"));
+});
+
+test("a stuck background poll that is overtaken does not clear the newer poll's busy flag", async (t) => {
+  const { ACCOUNTS } = await import("../accounts.js");
+  const launcher = ACCOUNTS[1].launcher;
+  t.after(() => { ACCOUNTS[1].launcher = launcher; });
+  ACCOUNTS[1].launcher = ACCOUNTS[0].launcher;
+  const releases = [];
+  fake.exec = (cmd) => (cmd === "/usr/bin/env"
+    ? new Promise((resolve) => releases.push(() => resolve({ code: 0, stdout: `${AGENTS_MARK}\n[]`, stderr: "" })))
+    : { code: 0, stdout: "", stderr: "" });
+  const watch = new ElsewhereWatch();
+  const first = watch.tickBg();
+  await flush();
+  watch.bgBusySince = Date.now() - 61_000;
+  const second = watch.tickBg();
+  await flush();
+  releases[0]();
+  await first;
+  assert.equal(watch.bgBusy, true, "the newer poll is still running");
+  releases[1]();
+  await second;
+  assert.equal(watch.bgBusy, false);
+});
+
+test("the first dirty check after a poll does not poll again for an old .bg-dirty", async () => {
+  let polls = 0;
+  fake.exec = (cmd) => {
+    if (cmd === "/usr/bin/env") { polls += 1; return { code: 0, stdout: `${AGENTS_MARK}\n[]`, stderr: "" }; }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  fake.files["/home/test/.local/state/relevo/elsewhere/.bg-dirty"] = "1-1\n";
+  const watch = new ElsewhereWatch();
+  await watch.tickBg();
+  const after = polls;
+  await watch.checkDirty();
+  assert.equal(polls, after);
+});
+
+test("the sidebar reads Claude Desktop before the hook notes, so a Desktop session is never listed twice", async () => {
+  const { Sidebar } = await import("../sidebar.js");
+  const spawned = [];
+  const cx = { spawn: (f) => spawned.push(f), timer: { every() {}, after() {} }, notify() {} };
+  const bar = new Sidebar();
+  bar.init({}, cx);
+  const order = [];
+  let release;
+  bar.desktop.tick = () => { order.push("desktop"); return new Promise((r) => { release = () => { order.push("desktop done"); r(); }; }); };
+  bar.elsewhere.tick = async () => { order.push("elsewhere"); };
+  const runs = spawned.filter((f) => /desktop\.tick|elsewhere\.tick\(\)/.test(String(f))).map((f) => f());
+  await flush();
+  release();
+  await Promise.all(runs);
+  assert.deepEqual(order, ["desktop", "desktop done", "elsewhere"]);
 });

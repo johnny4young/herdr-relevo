@@ -68,13 +68,13 @@ function mapBackgroundState(entry) {
   const status = typeof entry?.status === "string" ? entry.status.trim().toLowerCase() : "";
   const waitingFor = typeof entry?.waitingFor === "string" ? entry.waitingFor.trim() : "";
   const err = typeof entry?.error === "string" ? entry.error.trim() : "";
+  // A state this parser doesn't know yet falls back to status.
   if (st) {
     if (st === "blocked") return { state: "blocked", needs: waitingFor || "needs input", detail: "" };
     if (st === "failed") return { state: "blocked", needs: err || waitingFor || "failed", detail: "" };
     if (st === "done" || st === "completed") return { state: "review", needs: "", detail: "" };
     if (st === "stopped") return { state: "review", needs: "", detail: "stopped" };
     if (st === "working" || st === "running" || st === "busy") return { state: "working", needs: "", detail: "" };
-    return { state: "idle", needs: "", detail: "" };
   }
   if (status === "waiting" || status === "needs_input") return { state: "blocked", needs: waitingFor || "needs input", detail: "" };
   if (status === "busy" || status === "working" || status === "running") return { state: "working", needs: "", detail: "" };
@@ -82,7 +82,7 @@ function mapBackgroundState(entry) {
 }
 
 // Parses `claude agents --all --json` stdout into background rows + live interactive session IDs.
-export function parseBackgroundAgents(stdout, { account = null, marker = null, now = Date.now() / 1000 } = {}) {
+export function parseBackgroundAgents(stdout, { account = null, marker = null } = {}) {
   const empty = { sessions: [], interactiveIds: [] };
   if (typeof stdout !== "string" || !stdout.trim()) return empty;
   let body = stdout;
@@ -114,10 +114,9 @@ export function parseBackgroundAgents(stdout, { account = null, marker = null, n
     const project = (cwd && (projectFromPath(cwd) ?? basename(cwd))) || title || jobId;
     const { state, needs, detail } = mapBackgroundState(entry);
     const times = [entry.completedAt, entry.updatedAt, entry.lastActivityAt, entry.startedAt].map(toSec).filter((t) => t > 0);
-    const baseAt = times.length ? Math.max(...times) : now;
     sessions.push({
       id, jobId, sessionId, cwd, project, title, app: "Background", bundle: null, account, background: true,
-      at: Math.round(baseAt), state, needs, detail, doing: null, said: null,
+      at: times.length ? Math.round(Math.max(...times)) : 0, state, needs, detail, doing: null, said: null,
     });
   }
   return { sessions, interactiveIds };
@@ -148,7 +147,8 @@ export function mergeElsewhereSessions(
     if (hook) hookById.delete(hook.id);
     const prev = prevById?.get?.(bg.id) ?? null;
     const baseAt = Math.max(bg.at ?? 0, hook?.at ?? 0);
-    let at = Math.round(Math.max(baseAt, bg.transcriptMtime ?? 0, prev?.at ?? 0));
+    // Without any timestamp the first poll's time sticks, so an Addressed mark still covers it.
+    let at = Math.round(Math.max(baseAt, bg.transcriptMtime ?? 0, prev?.at ?? 0)) || Math.floor(now);
     if (prev && (prev.state !== bg.state || (prev.needs ?? "") !== (bg.needs ?? "")) && at <= prev.at) {
       at = Math.max(Math.floor(now), prev.at + 1);
     }

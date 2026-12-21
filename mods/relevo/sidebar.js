@@ -75,10 +75,11 @@ export class Sidebar {
     })));
     this.desktop = new DesktopWatch(this.turns);
     this.elsewhere = new ElsewhereWatch();
-    const readDesktop = (cx) => {
-      cx.spawn(async () => { await this.desktop.tick(); });
-      cx.spawn(async () => { await this.elsewhere.tick(); });
-    };
+    // Elsewhere leaves out what Desktop lists, so Desktop is read first.
+    const readDesktop = (cx) => cx.spawn(async () => {
+      await this.desktop.tick();
+      await this.elsewhere.tick();
+    });
     readDesktop(cx);
     cx.timer.every(30000, readDesktop);
     cx.spawn(async () => { await this.elsewhere.tickBg(); });

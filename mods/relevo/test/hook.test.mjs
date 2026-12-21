@@ -525,3 +525,15 @@ test("background sessions (CLAUDE_JOB_DIR and agent_needs_input/agent_completed)
     assert.deepEqual(fs.readdirSync(elsewhereDir).filter((f) => f.endsWith(".json")), []);
   }
 });
+
+test("an inherited CLAUDE_JOB_DIR without a readable job session still labels the Herdr terminal", () => {
+  const dirtyPath = path.join(home, ".local/state/relevo/elsewhere/.bg-dirty");
+  const noSid = path.join(home, ".claude/jobs/nosid");
+  fs.mkdirSync(noSid, { recursive: true });
+  fs.writeFileSync(path.join(noSid, "state.json"), "{}");
+  for (const dir of [path.join(home, "missing-job"), noSid]) {
+    const got = labels(hook({ hook_event_name: "SessionStart", session_id: "s-1", cwd: home }, { CLAUDE_JOB_DIR: dir }));
+    assert.equal(got["agent.account"], "personal", dir);
+  }
+  assert.equal(fs.existsSync(dirtyPath), false);
+});
