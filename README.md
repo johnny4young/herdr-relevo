@@ -288,7 +288,7 @@ turned off is hidden at once and its mod no longer starts at the next launch. `.
 makes the same choice at install; later installs keep it, and `--only all` brings everything back.
 
 It needs `git` and the GitHub CLI (`gh auth login`) on your PATH, and `claude` and optionally `codex`.
-Recommended `herdr-app 0.1.19+` for native `AgentInfo.since` timestamps, synchronous `terminalRows` / `terminal.send_key` fast paths, `.blur()` focus handoff, and layout options in **Settings › Look** (`Compact sidebar`, `Fold agent helpers by default`, `Pane gaps`); older Herdr versions degrade cleanly.
+Recommended `herdr-app 0.1.19+` for native `AgentInfo.since` timestamps, synchronous `terminalRows` / `terminal.send_key` fast paths, `.blur()` focus handoff, and layout options in **Settings › Look** (`Compact sidebar`, `Fold sub-agents`, `Pane gaps`); older Herdr versions degrade cleanly.
 `node scripts/relevo.mjs doctor` checks the installed files, the keys and those programs, and says what is missing.
 
 Waiting agents' questions are answered from Reviews for Claude Code and Codex. Codex only asks them in Plan mode;

@@ -69,7 +69,7 @@ test("sendSingleKey dispatches terminal.send_key when attached and returns false
   assert.equal(sendSingleKey("t1", "unknown-combo"), false);
 });
 
-test("skipUpdatePrompts uses terminal.send_key when confirmed dismissed, and falls back to hc keys when prompt stays", async () => {
+test("skipUpdatePrompts presses esc once per terminal: terminal.send_key when attached, hc keys otherwise", async () => {
   const update = [
     "Update available · 0.167.0 → 0.167.1",
     "› 1. Update now",
@@ -77,44 +77,25 @@ test("skipUpdatePrompts uses terminal.send_key when confirmed dismissed, and fal
     "  enter continue · esc skip",
   ];
   assert.equal(codexUpdatePrompt(update.join("\n")), true);
-
-  let dismissed = false;
-  setFakeCap("terminalRows", (_addr, from, count) => {
-    const lines = dismissed ? ["❯ ready"] : update;
-    return { total: lines.length, rows: count === 0 ? [] : toRows(lines.slice(from, from + count)) };
-  });
-  const cx = fakeCx();
-  cx.sleep = async () => { dismissed = true; };
+  // The prompt stays in the rows after esc, as it would in scrollback: no second key follows.
+  setFakeCap("terminalRows", (_addr, from, count) => ({ total: update.length, rows: toRows(update.slice(from, from + count)) }));
   const host = new WorkflowRuns();
   const launch = { worktree: { path: "/wt" } };
   fake.terminals = [{ address: "t1", cwd: "/wt" }];
-  host.skipUpdatePrompts(launch, {}, cx);
+  host.skipUpdatePrompts(launch, {}, fakeCx());
   await flush();
   assert.deepEqual(fake.runs, [["terminal.send_key", { keys: "escape", terminal: "t1" }]]);
-  assert.equal(calls(/^hc keys/).length, 0, "no hc keys needed once re-read confirms dismissal");
+  assert.equal(calls(/^hc keys/).length, 0);
   assert.equal(launch.skipped.has("t1"), true);
 
-  // Now simulate terminal.send_key NOT dismissing the prompt (e.g. unfocused tab): falls back to hc keys.
   resetFake();
-  setFakeCap("terminalRows", (_addr, from, count) => ({
-    total: update.length,
-    rows: count === 0 ? [] : toRows(update.slice(from, from + count)),
-  }));
-  const cx2 = fakeCx();
-  cx2.sleep = async () => {};
   fake.terminals = [{ address: "t2", cwd: "/wt" }];
+  fake.exec = (cmd, args) => ({ code: 0, stdout: args[0] === "read" ? update.join("\n") : "" });
   const launch2 = { worktree: { path: "/wt" } };
-  fake.exec = () => ({ code: 1, stderr: "detached" });
-  host.skipUpdatePrompts(launch2, {}, cx2);
+  host.skipUpdatePrompts(launch2, {}, fakeCx());
   await flush();
+  assert.equal(fake.runs.length, 0);
   assert.equal(calls(/^hc keys t2 esc$/).length, 1);
-  assert.equal(launch2.skipped.has("t2"), false, "failed hc keys does not mark terminal skipped");
-
-  // Retry succeeds via hc keys -> marks skipped.
-  launch2.readAt = 0;
-  fake.exec = () => ({ code: 0, stdout: "" });
-  host.skipUpdatePrompts(launch2, {}, cx2);
-  await flush();
   assert.equal(launch2.skipped.has("t2"), true);
 });
 

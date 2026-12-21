@@ -91,6 +91,8 @@ test('layouts/relevo.json options schema is valid, avoids locked resize/toggle f
     }
   }
   assert.deepEqual(Object.keys(doc.options).sort(), ['compact_sidebar', 'fold_helpers', 'pane_gaps']);
+  // Labels carry the meaning; Settings gets no helper text under them.
+  assert.deepEqual(Object.values(doc.options).map((o) => [o.label, o.description]), [['Compact sidebar', undefined], ['Fold sub-agents', undefined], ['Pane gaps', undefined]]);
 
   // simplifyLayout preserves root options untouched.
   const legacy = { ...input(), options: doc.options };
