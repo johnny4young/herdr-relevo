@@ -62,8 +62,8 @@ describe("relevo-agents grouping and ranking (lib/grouping.js)", () => {
 
     // Match relevo-spaces parity: ~foo must not expand to $HOME.
     const tildeName = compileRule("~foo");
-    assert.equal(tildeName.test("/Users/dev/foo"), false);
-    assert.equal(tildeName.test("/home/dev/foo"), false);
+    assert.equal(tildeName.test("/Users/devfoo"), false);
+    assert.equal(tildeName.test("/rootfoo"), false);
   });
 
   it("folderOfSpace resolves remote machine prefix, manual override and pane/space fallback", () => {

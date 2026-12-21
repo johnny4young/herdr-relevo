@@ -76,8 +76,8 @@ describe("folder rules (compileRule / matches / folderFor)", () => {
 
     // ~foo must NOT expand to $HOME
     const tildeName = compileRule("~foo");
-    assert.equal(tildeName.test("/Users/dev/foo"), false);
-    assert.equal(tildeName.test("/home/dev/foo"), false);
+    assert.equal(tildeName.test("/Users/devfoo"), false);
+    assert.equal(tildeName.test("/rootfoo"), false);
   });
 
   it("matches comma-separated rules and falls back to rules if manual override targets a deleted folder", () => {
