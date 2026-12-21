@@ -3,7 +3,6 @@
 import { exec, home, notify, shared, setShared } from "herdr";
 import { claudeAccounts } from "./accounts.js";
 import { compact } from "./lib/usage.js";
-import { nativeSince } from "./lib/time.js";
 import { AWK, CLAUDE_SCAN, parseList, parseScan, plan } from "./lib/usage-scan.js";
 import { SIZES, heavy, keepReceipts, receiptOf, turnRanges } from "./lib/turns.js";
 
@@ -32,14 +31,11 @@ export class TurnWatch {
   }
 
   // Marked open at once, so a second tick before the sizes arrive doesn't start it again.
-  start(key, transcript, where, surface, startedAt = null) {
+  start(key, transcript, where, surface) {
     if (!transcript || this.open.get(key)?.transcript === transcript) return;
     // A terminal can start a new session between polls without ever looking idle.
-    const switched = this.open.has(key);
-    if (switched) this.end(key);
-    const measuredAt = Date.now() / 1000;
-    const startAt = !switched && startedAt !== null ? Math.min(startedAt, measuredAt) : measuredAt;
-    this.open.set(key, { transcript, where, surface, before: sizes(transcript), measuredAt, startedAt: startAt });
+    if (this.open.has(key)) this.end(key);
+    this.open.set(key, { transcript, where, surface, before: sizes(transcript), at: Date.now() / 1000 });
   }
 
   async end(key) {
@@ -47,10 +43,9 @@ export class TurnWatch {
     if (!turn) return;
     const { where, surface } = turn;
     this.open.delete(key);
-    const r = await measure(await turn.before, turn.transcript, turn.measuredAt - 1);
+    const r = await measure(await turn.before, turn.transcript, turn.at - 1);
     if (!r.write && !r.output) return;
-    const now = Date.now() / 1000;
-    const receipt = { ...r, where, surface, at: Math.round(now), took: Math.max(0, Math.round(now - turn.startedAt)) };
+    const receipt = { ...r, where, surface, at: Math.round(Date.now() / 1000), took: Math.round(Date.now() / 1000 - turn.at) };
     setShared(TURNS, keepReceipts(shared(TURNS), receipt));
     if (!heavy(r)) return;
     const subs = r.subs ? `${r.subs} ${r.subs === 1 ? "subagent" : "subagents"}: ${compact(r.subWrite + r.subOutput)} · ` : "";
@@ -68,7 +63,7 @@ export class TurnWatch {
     const listed = new Set(list.map((a) => a.address));
     for (const a of list) {
       const transcript = labels.get(a.address)?.["agent.transcript"];
-      if (a.status === "working") this.start(a.address, transcript, a.tab_name || a.space_name || a.address, "terminal", nativeSince(a));
+      if (a.status === "working") this.start(a.address, transcript, a.tab_name || a.space_name || a.address, "terminal");
       else if (a.status !== "blocked") this.end(a.address);
     }
     for (const key of this.open.keys()) if (!key.startsWith("desktop:") && !listed.has(key)) this.end(key);
