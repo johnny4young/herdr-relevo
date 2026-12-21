@@ -62,11 +62,10 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
   const name = pr.repo.split("/").pop(), at = Date.now();
   const reviewers = deepReviewers(pr.repo, await loadClaudeQuotas().catch(() => ({})), setup);
   if (!reviewers.length) throw Error("Every reviewer in the deep review setup is out of quota");
-  const codexChecked = new Set();
+  const codexPreflights = new Map();
   for (const r of reviewers) {
-    if (providerFor(r.key) === PROVIDERS.codex && !codexChecked.has(r.key)) {
-      await ensureCodexReviewerProfile(r.key, { appHome: appHome() });
-      codexChecked.add(r.key);
+    if (providerFor(r.key) === PROVIDERS.codex && !codexPreflights.has(r.key)) {
+      codexPreflights.set(r.key, await ensureCodexReviewerProfile(r.key, { appHome: appHome() }));
     }
   }
   const goal = { ...newGoal(`goal-${at}-${Math.random().toString(36).slice(2, 8)}`, reviewTitle({ url: pr.url, number: pr.number, head: pr.headRefOid }).slice(0, 240)),
@@ -84,7 +83,7 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
       try {
         // The tests run once, in the first reviewer's worktree; the other reviewer reads their results there.
         const checks = i === 0 ? await repoChecks(tree.path) : [];
-        const baseArgs = await reviewerAgentArgs(r.key, appHome(), tree.path, { preflighted: true });
+        const baseArgs = await reviewerAgentArgs(r.key, appHome(), tree.path, { preflight: codexPreflights.get(r.key) });
         agent = await openAgent({ name, folder: tree.path, tab: `${name}#${pr.number} · review ${i + 1} ${label}`, label, cx,
           argv: launchArgv(r.key, null, provider.modelArgs(r, baseArgs), { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
           ask: (trust) => say(trust ? `${label} asks whether to trust ${name} before it reviews.` : `Opening ${label} on #${pr.number}…`, trust) });
@@ -95,7 +94,7 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
         first ??= made?.taskId ?? null;
       } catch (error) {
         if (agent?.address) run("terminal.kill", { terminal: agent.address });
-        if (tree?.path && tree.path !== clone) await removeTree(clone, tree.path).catch(() => null);
+        if (tree?.created && tree?.path && tree.path !== clone) await removeTree(clone, tree.path).catch(() => null);
         throw error;
       }
       if (r.note) notify({ title: "Deep review", body: r.note, level: "info", timeout: 5000 });

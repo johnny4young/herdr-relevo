@@ -77,11 +77,15 @@ export const runAgentArgs = (key, role, home, root = null) => {
 };
 
 // Prepares and verifies any provider-managed reviewer sandbox profile (failing closed) before returning reviewer argv.
-export async function reviewerAgentArgs(key, home, root, { preflighted = false } = {}) {
+export async function reviewerAgentArgs(key, home, root, { preflight = null } = {}) {
   if (!root) throw Error("A reviewer needs its checkout");
   if (providerFor(key) === PROVIDERS.codex) {
-    if (preflighted) await checkRepoCodexConfig(root);
-    else await ensureCodexReviewerProfile(key, { appHome: home, root });
+    const norm = (p) => String(p ?? "").trim().replace(/\/+$/, "");
+    if (preflight && preflight.accountKey === key && norm(preflight.appHome) === norm(home)) {
+      await verifyCodexReviewerRoot(preflight, root);
+    } else {
+      await ensureCodexReviewerProfile(key, { appHome: home, root });
+    }
   }
   return runAgentArgs(key, "reviewer", home, root);
 }

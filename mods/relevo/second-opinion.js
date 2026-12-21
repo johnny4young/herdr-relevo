@@ -31,7 +31,7 @@ export async function askSecondOpinion(agent, cwd, cx) {
   const reviewer = opinionAccount(writer, await loadClaudeQuotas().catch(() => ({})));
   if (!reviewer) throw Error("Every other account is out of quota");
   const repo = cwd.replace(/\/+$/, "").split("/").pop(), tab = `${repo} · second opinion`, label = accountOf(reviewer).label;
-  await ensureCodexReviewerProfile(reviewer, { appHome: appHome() });
+  const preflight = await ensureCodexReviewerProfile(reviewer, { appHome: appHome() });
   const goal = { ...newGoal(`goal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, `Second opinion · ${repo}`),
     criteria: `Review the uncommitted work of ${agent.name ?? agent.address} in ${repo}: is it correct, complete and safe to keep?` };
   await writeGoal(goal, 0);
@@ -50,7 +50,7 @@ export async function askSecondOpinion(agent, cwd, cx) {
     }
     tree = prepOut.result;
     const checks = await repoChecks(tree.path);
-    const reviewerArgs = await reviewerAgentArgs(reviewer, appHome(), tree.path, { preflighted: true });
+    const reviewerArgs = await reviewerAgentArgs(reviewer, appHome(), tree.path, { preflight });
     // Not an agent yet: it may be asking to trust the snapshot worktree, which the person answers from Runs.
     found = await openAgent({ name: repo, folder: tree.path, tab, label, cx,
       argv: launchArgv(reviewer, null, reviewerArgs, { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),

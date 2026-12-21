@@ -580,21 +580,39 @@ test("Codex reviewer revive fails closed, rejects bare resume, and rewrites lega
   // 2. Failed sandbox probe blocks openInFolder and leaves entry unhandled.
   fake.exec = (_cmd, args) => {
     if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
-    if (args?.some((a) => typeof a === "string" && a.includes("mktemp -d"))) return { code: 10, stderr: "" };
+    if (args?.some((a) => typeof a === "string" && a.includes("# relevo-preflight-probe"))) return { code: 10, stderr: "" };
     return { code: 0, stdout: "" };
   };
   await assert.rejects(restartDroppedAgent(entry), /\$HOME remained readable/);
   assert.equal(fake.runs.length, 0, "openInFolder must not run on probe failure");
   assert.equal(fake.stored[REBOOT_DROP].length, 1, "entry remains in REBOOT_DROP on failure");
 
-  // 3. Passing probe rewrites legacy -c flags to the current installation's verified --profile.
+  // 2b. Revive from a subdirectory of a git repo whose root has `.codex/config.toml` fails closed.
   fake.exec = (_cmd, args) => {
     if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
+    if (args?.some((a) => typeof a === "string" && a.includes("relevo-repo-codex-check"))) {
+      return { code: 31, stderr: "/code/app/.codex/config.toml\n" };
+    }
+    return { code: 0, stdout: "" };
+  };
+  await assert.rejects(restartDroppedAgent({ ...entry, cwd: "/code/app/packages/api" }), /project config \/code\/app\/\.codex\/config\.toml is not allowed/);
+  assert.equal(fake.runs.length, 0, "openInFolder must not run when ancestor .codex/config.toml exists");
+
+  // 3. Passing preflight + root probes rewrites legacy -c flags to the current installation's verified --profile.
+  const rootTargets = [];
+  fake.exec = (_cmd, args) => {
+    if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
+    if (args?.some((a) => typeof a === "string" && a.includes("relevo-repo-codex-check"))) return { code: 0, stdout: "relevo-repo-codex=clean\n" };
+    if (args?.some((a) => typeof a === "string" && a.includes("# relevo-root-probe"))) {
+      rootTargets.push(args.at(-1));
+      return { code: 0, stdout: "" };
+    }
     return { code: 0, stdout: "" };
   };
   const staleEntry = { ...entry, argv: ["codex", "-m", "gpt-6-luna", "--profile", "relevo-reviewer-00000000"] };
   const res = await restartDroppedAgent(staleEntry);
   assert.equal(res.status, "restarted");
+  assert.deepEqual(rootTargets, ["/code/app"], "revive verifies -C entry.cwd");
   const opened = fake.runs.find(([cmd]) => cmd === "space.new" || cmd === "tab.new");
   assert.ok(opened);
   assert.ok(opened[1].argv.includes(currentProfile), "stale hash rewritten to current installation profile");

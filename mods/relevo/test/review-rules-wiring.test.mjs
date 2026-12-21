@@ -29,6 +29,9 @@ function answer(tree) {
     if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) {
       return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
     }
+    if (args?.some((a) => typeof a === "string" && a.includes("relevo-repo-codex-check"))) {
+      return { code: 0, stdout: "relevo-repo-codex=clean\n" };
+    }
     if (!/cli\.mjs$/.test(args?.[0] ?? "")) return { code: 0, stdout: "" };
     const payload = JSON.parse(args.at(-1));
     sent.push(payload);

@@ -7,7 +7,7 @@ const APP_DIRS = ["mods", "data", "layouts", "themes", "icons", "frame", "teleme
 
 // Under the home folder. A reviewer can read hostile text, and its report reaches a writer that has the network.
 const SECRETS = [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gh", ".config/gcloud", ".netrc", ".npmrc", ".codex/auth.json", ".local/state/relevo/secrets"];
-const ENV_FILES = [".env", ".env.local", ".env.*.local"];
+export const ENV_FILES = [".env", ".env.local", ".env.*.local"];
 // Codex starts itself again inside its sandbox, so the folders a home install lives in stay readable.
 const CODEX_INSTALLS = [".local/bin", ".local/share/fnm", ".nvm", ".volta", ".bun", ".npm-global", ".codex/packages"];
 
@@ -136,7 +136,7 @@ export const PROVIDERS = {
     promptArgs: (prompt) => [prompt],
     defaultModel: (config) => config?.RUN_CODEX_MODEL ?? "gpt-6-luna",
     usageDirs: (_a, home) => [`${home}/.codex/sessions`, `${home}/.codex/archived_sessions`],
-    // Its model goes with -m, already in a run's base flags; effort and service tier still have no dedicated CLI flags in Codex 0.178.
+    // Its model goes with -m, already in a run's base flags; effort and service tier still have no dedicated CLI flags in Codex 0.179.
     modelArgs(r, base) {
       const args = [...base], at = args.indexOf("-m");
       if (r.model && at >= 0) args[at + 1] = r.model;
