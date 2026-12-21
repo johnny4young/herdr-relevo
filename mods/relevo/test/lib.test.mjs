@@ -174,6 +174,8 @@ test("nextSince: prefers native AgentInfo.since (ms -> s), clamps future skew, a
     "t3:working": at,
     "t4:idle": at,
   });
+  // A since still ahead of this clock stays missing, so the stored start holds instead of following now.
+  assert.equal(nextSince(next, [{ address: "t3", status: "working", since: (at + 120) * 1000 }], at + 5)["t3:working"], at);
 });
 
 test("shortcuts: first combo per action, macOS modifier order", () => {
@@ -1261,4 +1263,13 @@ test("formatTerminalRows: stitches wrapped rows, handles wide graphemes, drops t
   const hcReadDone = "⏺ All tests pass after updating the hooks.\n\n────────────────────────────────────────\n❯\n";
   assert.equal(lastMessage(formatTerminalRows(claudeDone)), lastMessage(hcReadDone));
   assert.equal(lastMessage(formatTerminalRows(claudeDone)), "All tests pass after updating the hooks.");
+});
+
+test("formatTerminalRows: empty cells are blank columns, so words and indentation survive", () => {
+  const gap = (line) => [...line].map((ch) => ({ text: ch === " " ? "" : ch, wide: false }));
+  const rows = [
+    { cells: gap("  Update available · 0.167.0 → 0.167.1"), wrapped: false },
+    { cells: gap("› 1. Trust and continue"), wrapped: false },
+  ];
+  assert.equal(formatTerminalRows(rows), "  Update available · 0.167.0 → 0.167.1\n› 1. Trust and continue");
 });

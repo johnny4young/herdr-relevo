@@ -282,7 +282,12 @@ export class WorkflowRuns extends WorkflowDraftView {
           if (keys) trust ??= { address: k.address, keys, tab: tabName(k.address) };
           if (!codexUpdatePrompt(screen)) continue;
           launch.skipped.add(k.address);
-          if (!sendSingleKey(k.address, "esc")) await exec("hc", ["keys", k.address, "esc"]);
+          // send_key reports nothing, so the screen says whether it landed; history can still show the old prompt.
+          if (sendSingleKey(k.address, "esc")) {
+            await cx.sleep(250);
+            if (!codexUpdatePrompt(await readTerminalTail(k.address, 0))) continue;
+          }
+          await exec("hc", ["keys", k.address, "esc"]);
         }
         if (JSON.stringify(trust) !== JSON.stringify(launch.trust ?? null)) { launch.trust = trust; cx.notify(); }
       } catch { /* the notice still asks for the prompt to be answered */ }

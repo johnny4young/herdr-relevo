@@ -1349,11 +1349,28 @@ test("Inbox blurs editable fields on cancel, close, and when a reply prompt disa
   assert.equal(inbox.filterField.focused(), false);
   assert.ok(inbox.filterField.blurs >= 1);
 
+  // The panel takes the keyboard back, or its arrow keys stop answering until a click.
+  let panel = false;
+  inbox.h = { focus() { panel = true; }, is_focused: () => panel, release() {} };
   inbox.reply.focus();
   inbox.replying = "t1";
   inbox.navKey({ key: "escape", modifiers: {} }, cx);
   assert.equal(inbox.reply.focused(), false);
   assert.equal(inbox.replying, null);
+  assert.equal(panel, true);
+
+  panel = false;
+  inbox.reply.focus();
+  inbox.replying = "t1"; inbox.replyMode = "note";
+  inbox.sendReply(cx);
+  assert.equal(panel, true);
+
+  panel = false;
+  inbox.secretField.focus();
+  inbox.secretField.set_value("s3cret");
+  inbox.saveSecretAsk({ address: "t1", name: "API_TOKEN" }, cx);
+  assert.equal(panel, true);
+  await flush();
 
   inbox.actionMenu = { entry: { id: "x" }, mode: "actions" };
   inbox.actionQuery.focus();

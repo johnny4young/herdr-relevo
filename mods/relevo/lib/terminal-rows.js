@@ -18,7 +18,7 @@ export function formatTerminalRows(rows, lines = null, { joinWrapped = true } = 
   let current = "";
   let continuing = false;
   for (const row of rows) {
-    const text = Array.isArray(row?.cells) ? row.cells.map((c) => c?.text ?? "").join("") : "";
+    const text = Array.isArray(row?.cells) ? row.cells.map((c) => c?.text || " ").join("") : "";
     const wrapped = Boolean(joinWrapped && row?.wrapped);
     current = continuing ? current + text : text;
     if (wrapped) {

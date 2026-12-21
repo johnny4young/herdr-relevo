@@ -112,6 +112,7 @@ export class PromptViews {
     this.savingSecret = key;
     this.secretField.set_value("");
     this.secretField?.blur?.();
+    this.h?.focus();
     cx?.notify();
     cx?.spawn(async (cx) => {
       let dropFile = null;
@@ -505,6 +506,7 @@ export class PromptViews {
     this.replyKey = null;
     this.replyMode = null;
     this.reply?.blur?.();
+    this.h?.focus();
     if (mode === "note" && address) {
       if (text) this.notes.set(address, text);
       return cx.notify();

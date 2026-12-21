@@ -11,8 +11,11 @@ export function ago(seconds, short = false) {
   return `${Math.floor(s / 86400)}d${end}`;
 }
 
-// Herdr 0.1.19+ AgentInfo.since in seconds, or null when the core omits it.
-export const nativeSince = (a) => (typeof a?.since === "number" && Number.isFinite(a.since) && a.since > 0 ? a.since / 1000 : null);
+// Herdr 0.1.19+ AgentInfo.since in seconds, or null when the core omits it or its clock runs ahead of this one.
+export const nativeSince = (a, now = Date.now() / 1000) => {
+  const s = typeof a?.since === "number" && Number.isFinite(a.since) && a.since > 0 ? a.since / 1000 : null;
+  return s !== null && s <= now ? s : null;
+};
 
 // When each agent entered its status (seconds). Gone agents stay a while: the list is empty right after a start.
 const SINCE_KEPT = 30 * 86400;
@@ -23,8 +26,8 @@ export function nextSince(was, agents, now) {
   }
   for (const a of agents) {
     const key = `${a.address}:${a.status}`;
-    const native = nativeSince(a);
-    next[key] = native === null ? was[key] ?? now : Math.min(Math.floor(native), now);
+    const native = nativeSince(a, now);
+    next[key] = native === null ? was[key] ?? now : Math.floor(native);
   }
   return next;
 }

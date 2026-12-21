@@ -108,6 +108,7 @@ export class KeyNav {
       if (e.key !== "escape") return;
       this.replying = null;
       this.reply?.blur?.();
+      this.h.focus();
       cx.stop_propagation();
       return cx.notify();
     }
