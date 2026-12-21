@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Claude CLI background sessions in Reviews and Agents.** Background sessions (`claude --bg`, `/background`) now appear in Reviews (**Needs me** when blocked or failed, **Ready** when done or stopped) and in Agents, with **Open here** running `claude attach` inside a tab of the repo's space and **Addressed** hiding them until something new happens. Run `bash ~/.config/herdr-app/mods/relevo/hooks/relevo-labels.sh --install` to add the `agent_needs_input` and `agent_completed` refresh hooks.
 - **Agents folder-rule parity with Spaces.** `relevo-agents` now expands `~` in folder match rules only at a path boundary (`~` or `~/…`), matching `relevo-spaces` so a rule like `~foo` no longer expands to `$HOME`.
 
 ## 0.27.0 · 2026-12-15

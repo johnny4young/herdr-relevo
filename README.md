@@ -181,9 +181,9 @@ with the last screen and the working tree. The popup shows how much room each ac
 
 ### Claude Desktop and other terminals too
 
-Claude Desktop sessions that ask you something or wait for a review show in Reviews and in the Agents section of their state,
+Claude Desktop sessions and Claude Code background sessions (`claude --bg`, `/background`) that ask you something or wait for a review show in Reviews and in the Agents section of their state,
 and so does Claude Code started in Terminal, iTerm, VS Code or any terminal outside Herdr. Each says what it is
-doing or asks, and a click opens its last message in place, with **Open in Claude Desktop** or **Show <app>**. With Herdr behind another app, alerts reach macOS; with `terminal-notifier`, a click lands on the agent.
+doing or asks, and a click opens its last message in place, with **Open in Claude Desktop**, **Open here** (which runs `claude attach` in a tab of its repo space), or **Show <app>**. With Herdr behind another app, alerts reach macOS; with `terminal-notifier`, a click lands on the agent.
 
 ### In the Dock and the command palette
 
