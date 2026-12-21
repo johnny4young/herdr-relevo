@@ -110,7 +110,7 @@ on_hook() {
   if [ -n "${CLAUDE_JOB_DIR:-}" ]; then
     job_sid=""
     [ -f "$CLAUDE_JOB_DIR/state.json" ] && job_sid=$("$jq" -r '.sessionId // ""' "$CLAUDE_JOB_DIR/state.json" 2>/dev/null)
-    if [ -z "$job_sid" ] || [ -z "$sid" ] || [ "$job_sid" = "$sid" ]; then
+    if [ -n "$job_sid" ] && [ "$job_sid" = "$sid" ]; then
       touch_bg_dirty
       return 0
     fi

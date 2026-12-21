@@ -10,11 +10,13 @@ export const AGENTS_MARK = "__RELEVO_CLAUDE_AGENTS_JSON__";
 const BG_TIMEOUT_MS = 15000;
 const BG_BACKOFF_MS = 10 * 60 * 1000;
 const UNSUPPORTED_CLI = /(?:unrecognized|unknown|invalid|no such)\s+(?:sub)?command|(?:unknown|unrecognized)\s+option/i;
-const SAFE_CLAUDE_DIR = /^\.[A-Za-z0-9._-]+$/;
+// A folder under home, never `..` or absolute: transcripts are read only from the session's own account.
+const SAFE_CLAUDE_DIR = /^(?!(?:.*\/)?\.\.?(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+const DIRTY = ".local/state/relevo/elsewhere/.bg-dirty";
 // Every note, one per line; a note a week old belongs to a session that ended without saying so.
 const NOTES = 'd="$1/.local/state/relevo/elsewhere"; [ -d "$d" ] || exit 0; find "$d" -name "*.json" -mtime +7 -delete; for f in "$d"/*.json; do [ -f "$f" ] && head -c 4096 "$f" && echo; done';
 const STAT = 'for f in "$@"; do [ -f "$f" ] && stat -f "%m %N" -- "$f"; done';
-const BG_TRANSCRIPTS = 'h=$1; shift; for pair in "$@"; do d=${pair%%:*}; id=${pair#*:}; if [ -n "$d" ]; then for f in "$h"/"$d"/projects/*/"$id".jsonl; do [ -f "$f" ] && stat -f "%m %N" -- "$f"; done; else for f in "$h"/.claude*/projects/*/"$id".jsonl; do [ -f "$f" ] && stat -f "%m %N" -- "$f"; done; fi; done';
+const BG_TRANSCRIPTS = 'h=$1; shift; for pair in "$@"; do d=${pair%%:*}; id=${pair#*:}; for f in "$h"/"$d"/projects/*/"$id".jsonl; do [ -f "$f" ] && stat -f "%m %N" -- "$f"; done; done';
 
 // Attaches to a background Claude session in a Herdr tab inside its repo space.
 export function openBackgroundSession(sessionOrId) {
@@ -52,9 +54,8 @@ export class ElsewhereWatch {
     for (const s of entries) {
       if (!s?.sessionId || !SESSION_UUID.test(s.sessionId) || seen.has(s.sessionId)) continue;
       seen.add(s.sessionId);
-      const rawDir = s.account ? accountOf(s.account)?.claudeDir : "";
-      const dir = SAFE_CLAUDE_DIR.test(rawDir ?? "") ? rawDir : "";
-      pairs.push(`${dir}:${s.sessionId}`);
+      const dir = s.account ? String(accountOf(s.account)?.claudeDir ?? "").replace(/\/+$/, "") : "";
+      if (SAFE_CLAUDE_DIR.test(dir)) pairs.push(`${dir}:${s.sessionId}`);
     }
     if (!pairs.length) {
       this.bgTails.clear();
@@ -111,9 +112,12 @@ export class ElsewhereWatch {
       }
       return;
     }
+    const gen = this.bgGen = (this.bgGen ?? 0) + 1;
     this.bgBusy = true;
     this.bgBusySince = Date.now();
     try {
+      // This poll covers any dirty mark already written.
+      this.lastDirty = await this.readDirty() ?? this.lastDirty;
       const seen = new Set();
       const launchers = [];
       for (const a of claudeAccounts()) {
@@ -140,8 +144,8 @@ export class ElsewhereWatch {
       }
       await this.tick();
     } finally {
-      this.bgBusy = false;
-      if (this.bgPending) {
+      if (gen === this.bgGen) this.bgBusy = false;
+      if (gen === this.bgGen && this.bgPending) {
         const nextManual = this.bgPendingManual;
         this.bgPending = false;
         this.bgPendingManual = false;
@@ -150,16 +154,22 @@ export class ElsewhereWatch {
     }
   }
 
+  async readDirty() {
+    const raw = await readTextFile(`${home()}/${DIRTY}`).catch(() => null);
+    return raw?.trim() || null;
+  }
+
   async checkDirty() {
-    const raw = await readTextFile(`${home()}/.local/state/relevo/elsewhere/.bg-dirty`).catch(() => null);
-    const val = raw?.trim() || null;
+    const val = await this.readDirty();
     if (!val || val === this.lastDirty) return;
     this.lastDirty = val;
     await this.tickBg({ dirty: true });
   }
 
   async tick() {
-    if (this.busy && Date.now() - this.busySince < 60000) return;
+    // A tick asked for mid-read runs right after, so a fresh background poll is never dropped.
+    if (this.busy && Date.now() - this.busySince < 60000) { this.tickPending = true; return; }
+    this.tickPending = false;
     const gen = this.tickGen = (this.tickGen ?? 0) + 1;
     this.busy = true;
     this.busySince = Date.now();
@@ -169,5 +179,6 @@ export class ElsewhereWatch {
     } finally {
       if (gen === this.tickGen) this.busy = false;
     }
+    if (gen === this.tickGen && this.tickPending) await this.tick();
   }
 }
