@@ -9,7 +9,9 @@ import { accountFor } from "./context.js";
 import * as config from "./config.js";
 import { DEFAULT_DEEP_REVIEW, reviewerLabel } from "./lib/deep-setup.js";
 import { RUN_LAUNCH, openAgent, repoChecks } from "./run-launch.js";
-import { runAgentArgs } from "./workflow-runs.js";
+import { reviewerAgentArgs } from "./workflow-runs.js";
+import { ensureCodexReviewerProfile } from "./codex-profile.js";
+import { PROVIDERS } from "./lib/providers.js";
 import { removeTree } from "./worktrees.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { newGoal } from "./lib/goals.js";
@@ -59,6 +61,13 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
   const name = pr.repo.split("/").pop(), at = Date.now();
   const reviewers = deepReviewers(pr.repo, await loadClaudeQuotas().catch(() => ({})), setup);
   if (!reviewers.length) throw Error("Every reviewer in the deep review setup is out of quota");
+  const codexChecked = new Set();
+  for (const r of reviewers) {
+    if (providerFor(r.key) === PROVIDERS.codex && !codexChecked.has(r.key)) {
+      await ensureCodexReviewerProfile(r.key, { appHome: appHome() });
+      codexChecked.add(r.key);
+    }
+  }
   const goal = { ...newGoal(`goal-${at}-${Math.random().toString(36).slice(2, 8)}`, reviewTitle({ url: pr.url, number: pr.number, head: pr.headRefOid }).slice(0, 240)),
     criteria: `Review pull request ${pr.url} (“${pr.title}”) as a whole against ${pr.baseRefName}: is it correct, complete, safe and ready to merge?` };
   await writeGoal(goal, 0);
@@ -70,16 +79,24 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
       const provider = providerFor(r.key), label = reviewerLabel(accountOf(r.key).label, r, provider.defaultModel(config));
       say(`Opening ${label} on #${pr.number}…`);
       const tree = await command({ action: "prepare-review", root: clone, who: SLOTS[i] ?? "extra", pr: { number: pr.number, head: pr.headRefOid, base: pr.baseRefName } });
-      // The tests run once, in the first reviewer's worktree; the other reviewer reads their results there.
-      const checks = i === 0 ? await repoChecks(tree.path) : [];
-      const agent = await openAgent({ name, folder: tree.path, tab: `${name}#${pr.number} · review ${i + 1} ${label}`, label, cx,
-        argv: launchArgv(r.key, null, provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome(), tree.path)), { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
-        ask: (trust) => say(trust ? `${label} asks whether to trust ${name} before it reviews.` : `Opening ${label} on #${pr.number}…`, trust) });
-      const made = await command({ action: "create", start: true, task: { goalId: goal.id, title: `${label} · #${pr.number} ${pr.title}`.slice(0, 240), criteria: goal.criteria,
-        root: tree.path, reviewer: { address: agent.address, label }, checks, maxRounds: 1, maxMinutes: 30, reviewOnly: true, reviewBase: tree.base,
-        pr: { url: pr.url, number: pr.number, headRef: pr.headRefName, clone, head: pr.headRefOid }, prChecks: ci,
-        ...(rules.length ? { reviewRules: rules } : {}), ...(note ? { reviewRulesNote: note } : {}), ...(first ? { checksFrom: first } : {}) } });
-      first ??= made?.taskId ?? null;
+      let agent = null;
+      try {
+        // The tests run once, in the first reviewer's worktree; the other reviewer reads their results there.
+        const checks = i === 0 ? await repoChecks(tree.path) : [];
+        const baseArgs = await reviewerAgentArgs(r.key, appHome(), tree.path, { preflighted: true });
+        agent = await openAgent({ name, folder: tree.path, tab: `${name}#${pr.number} · review ${i + 1} ${label}`, label, cx,
+          argv: launchArgv(r.key, null, provider.modelArgs(r, baseArgs), { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
+          ask: (trust) => say(trust ? `${label} asks whether to trust ${name} before it reviews.` : `Opening ${label} on #${pr.number}…`, trust) });
+        const made = await command({ action: "create", start: true, task: { goalId: goal.id, title: `${label} · #${pr.number} ${pr.title}`.slice(0, 240), criteria: goal.criteria,
+          root: tree.path, reviewer: { address: agent.address, label }, checks, maxRounds: 1, maxMinutes: 30, reviewOnly: true, reviewBase: tree.base,
+          pr: { url: pr.url, number: pr.number, headRef: pr.headRefName, clone, head: pr.headRefOid }, prChecks: ci,
+          ...(rules.length ? { reviewRules: rules } : {}), ...(note ? { reviewRulesNote: note } : {}), ...(first ? { checksFrom: first } : {}) } });
+        first ??= made?.taskId ?? null;
+      } catch (error) {
+        if (agent?.address) run("terminal.kill", { terminal: agent.address });
+        if (tree?.path && tree.path !== clone) await removeTree(clone, tree.path).catch(() => null);
+        throw error;
+      }
       if (r.note) notify({ title: "Deep review", body: r.note, level: "info", timeout: 5000 });
     }
   } finally {
