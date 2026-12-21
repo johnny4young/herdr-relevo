@@ -1,4 +1,5 @@
 // Post-reboot session revive & agent stop-cause diagnosis. Pure.
+import { isCodexReviewerProfile } from "./providers.js";
 
 export const RESUME_LABEL = "relevo.resume";
 export const REBOOT_DROP = "relevo.reboot.dropped";
@@ -235,8 +236,73 @@ export function buildResumeArgv(kind, baseArgv, sessionId, message = null) {
 
 // The only flags whose values the card shows; any other value can carry a key, a token or a whole prompt.
 const SHOWN_VALUES = new Set([
-  "--add-dir", "-a", "--ask-for-approval", "--effort", "-m", "--model", "--mode", "-n", "--name", "--permission-mode", "-s", "--sandbox",
+  "--add-dir", "-a", "--ask-for-approval", "--effort", "-m", "--model", "--mode", "-n", "--name", "-p", "--permission-mode", "--profile", "-s", "--sandbox",
 ]);
+
+const LEGACY_REVIEWER_CONFIG = /^(?:default_permissions\s*=\s*["']?relevo_reviewer|permissions\.relevo_reviewer\b)/;
+
+// Detects a Codex reviewer argv (either Profile V2 `--profile relevo-reviewer-*` or legacy `-c` permission overrides).
+export function isCodexReviewerArgv(argv) {
+  if (!Array.isArray(argv) || baseBin(argv[0]) !== "codex") return false;
+  for (let i = 1; i < argv.length; i++) {
+    const a = String(argv[i]);
+    if (a === "--") break;
+    if ((a === "-p" || a === "--profile") && i + 1 < argv.length) {
+      if (isCodexReviewerProfile(String(argv[i + 1]))) return true;
+      i += 1;
+      continue;
+    }
+    if (a.startsWith("--profile=") && isCodexReviewerProfile(a.slice("--profile=".length))) return true;
+    if (a.startsWith("-p") && a.length > 2 && isCodexReviewerProfile(a.slice(2))) return true;
+    if ((a === "-c" || a === "--config") && i + 1 < argv.length) {
+      if (LEGACY_REVIEWER_CONFIG.test(String(argv[i + 1]).trim())) return true;
+      i += 1;
+      continue;
+    }
+    if (a.startsWith("--config=") && LEGACY_REVIEWER_CONFIG.test(a.slice("--config=".length).trim())) return true;
+    if (a.startsWith("-c") && a.length > 2 && LEGACY_REVIEWER_CONFIG.test(a.slice(2).trim())) return true;
+    if (CODEX_VALUE.has(a) && i + 1 < argv.length) i += 1;
+  }
+  return false;
+}
+
+// Rewrites a Codex reviewer argv to use the current installation's verified profile, stripping stale profile/legacy -c flags.
+export function rewriteCodexReviewerArgv(argv, profileName) {
+  if (!Array.isArray(argv) || !argv.length || baseBin(argv[0]) !== "codex") return Array.isArray(argv) ? [...argv] : [];
+  if (!isCodexReviewerProfile(profileName)) throw Error(`Invalid Codex reviewer profile: ${profileName}`);
+  const out = [argv[0]];
+  for (let i = 1; i < argv.length; i++) {
+    const a = String(argv[i]);
+    if (a === "--") {
+      out.push(...argv.slice(i));
+      break;
+    }
+    if (a === "-p" || a === "--profile") {
+      i += i + 1 < argv.length ? 1 : 0;
+      continue;
+    }
+    if (a.startsWith("--profile=") || (a.startsWith("-p") && a.length > 2)) continue;
+    if ((a === "-c" || a === "--config") && i + 1 < argv.length) {
+      if (LEGACY_REVIEWER_CONFIG.test(String(argv[i + 1]).trim())) {
+        i += 1;
+        continue;
+      }
+      out.push(a, argv[i + 1]);
+      i += 1;
+      continue;
+    }
+    if (a.startsWith("--config=") && LEGACY_REVIEWER_CONFIG.test(a.slice("--config=".length).trim())) continue;
+    if (a.startsWith("-c") && a.length > 2 && LEGACY_REVIEWER_CONFIG.test(a.slice(2).trim())) continue;
+    if (CODEX_VALUE.has(a) && i + 1 < argv.length) {
+      out.push(a, argv[i + 1]);
+      i += 1;
+      continue;
+    }
+    out.push(a);
+  }
+  out.push("--profile", profileName);
+  return out;
+}
 
 function redactArgv(kind, argv) {
   const out = [argv[0]];

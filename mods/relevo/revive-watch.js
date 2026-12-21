@@ -1,6 +1,8 @@
 // Tracks running local agents via `relevo.resume` labels and surfaces sessions dropped by a machine reboot.
-import { agents, exec, home, setShared, shared, terminals } from "herdr";
+import { agents, appHome, exec, home, setShared, shared, terminals } from "herdr";
 import { CODEX, allAccounts, findAccount, openInFolder, shellArgv } from "./accounts.js";
+import { ensureCodexReviewerProfile } from "./codex-profile.js";
+import { codexReviewerProfileName } from "./lib/providers.js";
 import {
   REBOOT_DROP,
   RESUME_LABEL,
@@ -8,11 +10,13 @@ import {
   baseBin,
   buildResumeArgv,
   classifyBootDrop,
+  isCodexReviewerArgv,
   missingAccountOf,
   normalizeAccount,
   normalizeCodexHome,
   parseBootId,
   parseEnvFromPs,
+  rewriteCodexReviewerArgv,
   stripResumeFlags,
 } from "./lib/revive.js";
 
@@ -183,7 +187,13 @@ export async function restartDroppedAgent(entry, { bare = false } = {}) {
   const account = normalizeAccount(entry.account);
   const codexHome = parsed.kind === "codex" && entry.codexHome ? normalizeCodexHome(entry.codexHome, home()) : null;
   if (parsed.kind === "codex" && entry.codexHome && !codexHome) throw Error("Invalid CODEX_HOME path");
-  const launchCmd = launchOf({ kind: parsed.kind, account, codexHome }, buildResumeArgv(parsed.kind, bare ? [parsed.kind] : parsed.argv, entry.session));
+  let baseArgv = bare ? [parsed.kind] : parsed.argv;
+  if (parsed.kind === "codex" && isCodexReviewerArgv(parsed.argv)) {
+    if (bare) throw Error("Refusing bare resume for a Codex reviewer without its sandbox profile");
+    await ensureCodexReviewerProfile(CODEX.key, { appHome: appHome(), root: folder, codexHome });
+    baseArgv = rewriteCodexReviewerArgv(parsed.argv, codexReviewerProfileName(appHome()));
+  }
+  const launchCmd = launchOf({ kind: parsed.kind, account, codexHome }, buildResumeArgv(parsed.kind, baseArgv, entry.session));
 
   // Claim before any await so a concurrent tick cannot resurrect or relaunch this entry.
   if (entry.address) handled.add(entry.address);
