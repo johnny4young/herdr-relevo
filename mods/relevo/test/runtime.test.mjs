@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { URL } from "node:url";
 
 test("mods never call setTimeout or setInterval; cx.timer is the one there is", () => {
-  for (const mod of ["relevo", "relevo-agents", "relevo-files"]) {
+  for (const mod of ["relevo", "relevo-agents", "relevo-files", "relevo-spaces", "relevo-tabs"]) {
     for (const sub of ["", "lib/"]) {
       const dir = new URL(`../../${mod}/${sub}`, import.meta.url);
       let names = [];
