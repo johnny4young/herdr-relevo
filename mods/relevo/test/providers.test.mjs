@@ -2,16 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as example from "../config.example.js";
-import {
-  PROVIDERS,
-  accountOfApp,
-  codexReviewerPermissionProfile,
-  codexReviewerProfileName,
-  codexReviewerProfileToml,
-  isCodexReviewerProfile,
-  providerOf,
-  providerOfApp,
-} from "../lib/providers.js";
+import { PROVIDERS, accountOfApp, providerOf, providerOfApp } from "../lib/providers.js";
 import { handoffPlan, terminalAccount } from "../lib/handoff.js";
 import { validate } from "../lib/settings.js";
 
@@ -97,41 +88,17 @@ test("a run's flags come from its provider", () => {
   assert.deepEqual(PROVIDERS.codex.runArgs({ role: "executor", home: "/app", sandboxed: false, config: { RUN_CODEX_MODEL: "gpt-x" } }),
     ["-m", "gpt-x", "--sandbox", "danger-full-access", "--ask-for-approval", "on-request", "--add-dir", "/app/relevo-workflow/reports"]);
   const codexReviewer = PROVIDERS.codex.runArgs({ ...launch, config: { RUN_CODEX_MODEL: "gpt-x" } });
-  const profileName = codexReviewerProfileName("/app");
+  const profile = codexReviewer[7];
   assert.deepEqual(codexReviewer, [
     "-m", "gpt-x",
     "--ask-for-approval", "never",
-    "--profile", profileName,
+    "-c", 'default_permissions="relevo_reviewer"',
+    "-c", profile,
     "--add-dir", "/app/relevo-workflow/reports",
   ]);
-  assert.equal(codexReviewer.includes("-c"), false, "reviewer permissions use Config Profile V2 instead of -c");
+  assert.ok(profile.startsWith('permissions.relevo_reviewer.filesystem={"/"="read","~"="deny",'), "nothing in the home folder");
+  assert.ok(profile.endsWith('":workspace_roots"={"."="read","**/.env"="deny","**/.env.local"="deny","**/.env.*.local"="deny"},"/app/relevo-workflow/reports"="write"}'), "but its checkout");
   assert.equal(codexReviewer.includes("workspace-write"), false);
-  assert.equal(profileName, codexReviewerProfileName("/app/"), "trailing slashes normalize to the same profile hash");
-  assert.ok(isCodexReviewerProfile(profileName));
-  assert.ok(isCodexReviewerProfile("relevo-reviewer"));
-  assert.equal(isCodexReviewerProfile("my-profile"), false);
-
-  const permName = codexReviewerPermissionProfile("/app");
-  const toml = codexReviewerProfileToml("/app");
-  assert.ok(toml.includes(`default_permissions = "${permName}"`));
-  assert.ok(toml.includes(`[permissions.${permName}.filesystem]`));
-  assert.ok(toml.includes('"/" = "read"'));
-  assert.ok(toml.includes('"~" = "deny"'));
-  assert.ok(toml.includes('"~/.local/bin" = "read"'));
-  assert.ok(toml.includes('"/app/relevo-workflow/reports" = "write"'));
-  assert.ok(toml.includes(`[permissions.${permName}.filesystem.":workspace_roots"]`));
-  assert.ok(toml.includes('"." = "read"'));
-  for (const env of ['"**/.env" = "deny"', '"**/.env.local" = "deny"', '"**/.env.*.local" = "deny"']) {
-    assert.ok(toml.includes(env), env);
-  }
-  for (const bad of ["relative/path", "/", "/a/../b", "/a/./b", "/app\nevil", "/app\0bad"]) {
-    assert.throws(() => codexReviewerProfileToml(bad), /Invalid appHome/, JSON.stringify(bad));
-  }
-  assert.deepEqual(
-    PROVIDERS.codex.modelArgs({ model: "gpt-y", effort: "high", speed: "fast" }, codexReviewer),
-    ["-m", "gpt-y", "--ask-for-approval", "never", "--profile", profileName, "--add-dir", "/app/relevo-workflow/reports",
-      "-c", 'model_reasoning_effort="high"', "-c", 'service_tier="fast"'],
-  );
 });
 
 test("a sandboxed Claude writer stays in auto mode, and the sandbox approves no Bash for either role", () => {

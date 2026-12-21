@@ -353,18 +353,12 @@ export class RunViews {
   // A run that opens its reviewer late: when its writing is done and checked, the reviewer opens here.
   openPendingReviewers(tasks, cx) {
     this.openingReviewer ??= new Set();
-    this.failedReviewer ??= new Set();
     for (const task of tasks ?? []) {
-      const attemptKey = `${task.id}:${task.revision ?? ""}`;
-      if (!task.reviewLater || task.reviewer || task.state !== "needs_review" || this.openingReviewer.has(task.id) || this.failedReviewer.has(attemptKey)) continue;
+      if (!task.reviewLater || task.reviewer || task.state !== "needs_review" || this.openingReviewer.has(task.id)) continue;
       this.openingReviewer.add(task.id);
       cx.spawn(async () => {
         try { await openReviewer(task, cx); }
-        catch (error) {
-          this.openingReviewer.delete(task.id);
-          this.failedReviewer.add(attemptKey);
-          notify({ title: "The reviewer did not open", body: String(error?.message ?? error), level: "error" });
-        }
+        catch (error) { this.openingReviewer.delete(task.id); notify({ title: "The reviewer did not open", body: String(error?.message ?? error), level: "error" }); }
       });
     }
   }
