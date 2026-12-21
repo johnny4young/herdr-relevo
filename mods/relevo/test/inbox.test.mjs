@@ -1340,3 +1340,36 @@ test("an agent with agent.mcp surfaces in Needs me with MCP wait reason and resc
   assert.equal(text(find(view, "leg-me")), "NEEDS ME 1");
   assert.equal(fake.stored["relevo.reasons"]?.t1, "waiting for a response from an MCP server");
 });
+
+test("Inbox blurs editable fields on cancel, close, and when a reply prompt disappears", async () => {
+  const { inbox, cx } = await open();
+  inbox.openFilter(cx);
+  assert.equal(inbox.filterField.focused(), true);
+  inbox.leaveFilter(cx, { clear: true });
+  assert.equal(inbox.filterField.focused(), false);
+  assert.ok(inbox.filterField.blurs >= 1);
+
+  inbox.reply.focus();
+  inbox.replying = "t1";
+  inbox.navKey({ key: "escape", modifiers: {} }, cx);
+  assert.equal(inbox.reply.focused(), false);
+  assert.equal(inbox.replying, null);
+
+  inbox.actionMenu = { entry: { id: "x" }, mode: "actions" };
+  inbox.actionQuery.focus();
+  inbox.closeActionMenu(cx);
+  assert.equal(inbox.actionQuery.focused(), false);
+  assert.ok(inbox.actionQuery.blurs >= 1);
+
+  inbox.secretField.focus();
+  inbox.activeSecretAsk = { address: "t1", name: "API_TOKEN" };
+  inbox.dismissSecretAsk({ address: "t1", name: "API_TOKEN" }, cx);
+  await flush();
+  assert.equal(inbox.secretField.focused(), false);
+
+  inbox.reply.focus();
+  inbox.filterField.focus();
+  inbox.close();
+  assert.equal(inbox.reply.focused(), false);
+  assert.equal(inbox.filterField.focused(), false);
+});

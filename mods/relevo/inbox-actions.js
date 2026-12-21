@@ -168,6 +168,7 @@ export class ActionViews {
     this.actionMenu = null;
     this.actionAt = 0;
     this.actionQuery?.set_value("");
+    this.actionQuery?.blur?.();
     this.h?.focus();
     cx.notify();
   }

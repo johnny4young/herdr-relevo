@@ -19,6 +19,7 @@ import { repoOf } from "./workflow-runs.js";
 import { WorkflowDetail } from "./workflow-detail.js";
 import { row, taskState, caption, agentLabel, role, count } from "./workflow-labels.js";
 import { noteUse } from "./run-usage.js";
+import { setSharedIfChanged } from "./shared-state.js";
 
 const RUN_MODE = "relevo.runs.mode";
 export { openWorkflow } from "./workflow-window.js";
@@ -98,7 +99,7 @@ export class Workflow extends WorkflowDetail {
     this.closed = true;
     this.shortcutHelp?.close();
     this.h.release();
-    Object.values(this.form).forEach((field) => field.release());
+    Object.values(this.form).forEach((field) => { field.blur?.(); field.release(); });
     if (this.pane && shared(RUN_PANES)?.[this.goalId] === this.pane) {
       const { [this.goalId]: _, ...rest } = liveRunPanes();
       setShared(RUN_PANES, rest);
@@ -137,13 +138,13 @@ export class Workflow extends WorkflowDetail {
     // A run that fixes a pull request: its own worktree on a copy of the PR's branch, the prompt written from GitHub.
     if (fixPR?.root && fixPR.headRef) {
       this.selected = null; this.explicitNew = true; this.tab = "Overview"; this.prTarget = fixPR; this.adoptedTarget = null;
-      setShared(RUN_MODE, "worktree");
+      setSharedIfChanged(RUN_MODE, "worktree");
       this.form.root.set_value(fixPR.root); this.checksFor = null;
       if (fixPR.prompt) this.form.criteria.set_value(fixPR.prompt);
     }
     if (adoptWorktree?.path && adoptWorktree.base) {
       this.selected = null; this.explicitNew = true; this.tab = "Overview"; this.adoptedTarget = adoptWorktree; this.prTarget = null;
-      setShared(RUN_MODE, "worktree");
+      setSharedIfChanged(RUN_MODE, "worktree");
       this.form.root.set_value(adoptWorktree.base);
       // The form may hold the last setup used in another repository: its tests and limits say nothing about this one.
       this.useChecks([]); this.checksPicked = false; this.checksFor = null;
@@ -560,8 +561,8 @@ export class Workflow extends WorkflowDetail {
         .child(h_flex().w_full().gap(8).items_center()
           .child(div().w(80).flex_none().text_size(11).text_color(t.dim).child("Runs in"))
           .child(h_flex().p(2).gap(2).rounded(7).bg(t.background)
-            .child(button(t, "workflow-mode-worktree", "Its own worktree", (cx) => { setShared(RUN_MODE, "worktree"); cx.notify(); }, { kind: "ghost", size: "sm", selected: isolated }))
-            .child(button(t, "workflow-mode-sessions", "Agents already open", (cx) => { setShared(RUN_MODE, "sessions"); cx.notify(); }, { kind: "ghost", size: "sm", selected: !isolated }))))
+            .child(button(t, "workflow-mode-worktree", "Its own worktree", (cx) => { setSharedIfChanged(RUN_MODE, "worktree"); cx.notify(); }, { kind: "ghost", size: "sm", selected: isolated }))
+            .child(button(t, "workflow-mode-sessions", "Agents already open", (cx) => { setSharedIfChanged(RUN_MODE, "sessions"); cx.notify(); }, { kind: "ghost", size: "sm", selected: !isolated }))))
         .when(isolated, (panel) => panel.child(this.accountPicker(t, "executor", role("executor").pick)).child(this.accountPicker(t, "reviewer", role("reviewer").pick)))
         .when(!isolated, (panel) => panel.child(this.agentPicker(t, "executor", role("executor").pick)).child(this.agentPicker(t, "reviewer", role("reviewer").pick)))))
       .child(button(t, "workflow-task-advanced", `Tests, limits & dependencies · ${count(this.form.maxRounds.value(), "attempt")} · ${this.form.maxMinutes.value()} min`, (context) => {
@@ -626,8 +627,8 @@ export class Workflow extends WorkflowDetail {
           if (this.showHelp && this.shortcutHelp) { this.shortcutHelp.key(event, cx); return; }
           cx.stop_propagation();
           if (this.compact && this.compactQueueOpen) { this.compactQueueOpen = false; this.h.focus(); cx.notify(); return; }
-          if (this.tab === "Tools") { this.tab = this.toolsReturnTab ?? "Overview"; this.toolPreview = null; this.h.focus(); cx.notify(); return; }
-          if (!this.h.is_focused()) { this.h.focus(); cx.notify(); }
+          if (this.tab === "Tools") { this.tab = this.toolsReturnTab ?? "Overview"; this.toolPreview = null; this.form.toolSearch?.blur?.(); this.h.focus(); cx.notify(); return; }
+          if (!this.h.is_focused()) { Object.values(this.form).forEach((field) => field.blur?.()); this.h.focus(); cx.notify(); }
           return;
         }
         if (this.composing() && !this.busy && event.key === "enter" && event.modifiers?.platform && !event.modifiers?.alt && !event.modifiers?.control) {

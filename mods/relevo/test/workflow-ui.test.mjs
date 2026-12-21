@@ -1055,3 +1055,34 @@ test('a start the coordinator refuses says why on the card and in a toast; Cance
   assert.equal(v.launch, null);
   v.close();
 });
+
+test('Workflow blurs fields on cancel, Tools Esc, and close, and skips redundant RUN_MODE writes', async () => {
+  fake.stored['relevo.runs.mode'] = 'worktree';
+  const { v, cx } = await setup();
+  v.tasks = [{ id: 't1', goalId: 'g', title: 'Task', state: 'needs_you', round: 1, maxRounds: 2, attempts: [], checks: [], checksResult: [], evidence: [] }];
+  v.selected = 't1';
+  v.decisionNoteFor = 't1';
+  v.form.decision.focus();
+  click(find(v.render(), 'workflow-decision-note-cancel'), cx);
+  assert.equal(v.form.decision.focused(), false);
+  assert.ok(v.form.decision.blurs >= 1);
+
+  v.tab = 'Tools';
+  v.form.toolSearch.focus();
+  const root = v.render();
+  root.handlers.on_key_down({ key: 'escape', modifiers: {} }, cx);
+  assert.equal(v.form.toolSearch.focused(), false);
+
+  // Clicking the already-selected RUN_MODE emits no redundant shared write.
+  v.selected = null; v.explicitNew = true; v.tab = 'Overview'; v.taskSetupOpen = true;
+  fake.sharedWrites = [];
+  click(find(v.render(), 'workflow-mode-worktree'), cx);
+  assert.deepEqual(fake.sharedWrites, []);
+  click(find(v.render(), 'workflow-mode-sessions'), cx);
+  assert.deepEqual(fake.sharedWrites, ['relevo.runs.mode']);
+
+  v.form.criteria.focus();
+  v.close();
+  assert.equal(v.form.criteria.focused(), false);
+  assert.ok(v.form.criteria.blurs >= 1);
+});

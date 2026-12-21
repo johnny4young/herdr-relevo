@@ -18,7 +18,18 @@ const blank = () => ({
 });
 
 export const fake = blank();
-export const resetFake = () => Object.assign(fake, blank());
+export let terminalRows = undefined;
+export let layoutOptions = undefined;
+export function setFakeCap(name, fn) {
+  if (name === "terminalRows") terminalRows = fn;
+  else if (name === "layoutOptions") layoutOptions = fn;
+  else throw Error(`Unknown fake capability: ${name}`);
+}
+export const resetFake = () => {
+  terminalRows = undefined;
+  layoutOptions = undefined;
+  return Object.assign(fake, blank());
+};
 // Git and hc calls made so far, as "cmd arg arg".
 export const calls = (pattern) => fake.execs.filter((line) => pattern.test(line));
 export function changeFolder(path, changed) {

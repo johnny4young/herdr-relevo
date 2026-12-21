@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, openOverlay, closeOverlay, props, shared, setShared } from "herdr";
+import { theme, run, openOverlay, closeOverlay, props, shared } from "herdr";
+import { setSharedIfChanged } from "./shared-state.js";
 import { agentAccounts } from "./accounts.js";
 import { ago } from "./lib/time.js";
 import { RANGES, compact, summarize } from "./lib/usage.js";
@@ -29,7 +30,7 @@ export class UsageDialog {
   init(_props, cx) {
     this.range = "7d";
     this.account = null;
-    setShared(USAGE_OPEN, true);
+    setSharedIfChanged(USAGE_OPEN, true);
     this.h = cx.focus_handle?.();
     if (this.h) grabFocus(this.h, cx, () => !this.gone);
     this.load(cx);
@@ -38,7 +39,7 @@ export class UsageDialog {
 
   close() {
     this.gone = true;
-    setShared(USAGE_OPEN, false);
+    setSharedIfChanged(USAGE_OPEN, false);
     this.h?.release();
   }
 

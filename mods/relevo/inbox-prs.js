@@ -2,6 +2,7 @@
 import { div } from "gpui-kit";
 import { h_flex, Button } from "gpui-base";
 import { home, exec, run, notify, shared, setShared, openOverlay, readTextFile } from "herdr";
+import { setSharedIfChanged } from "./shared-state.js";
 import { accountOf, pickAccount, chip } from "./accounts.js";
 import { contextFor } from "./context.js";
 import { reviewAlerts, prAlerts, mergedAlert } from "./alerts.js";
@@ -240,7 +241,7 @@ export class PrViews {
   takeRunStart(cx) {
     const ask = shared(RUN_START);
     if (!ask || Date.now() - ask.at > 60000 || this.runStarting) return;
-    setShared(RUN_START, null);
+    setSharedIfChanged(RUN_START, null);
     this.runStarting = true;
     cx.spawn(async (cx) => {
       try { await launchRun(ask.fields, ask.pr, cx, ask.adoptedWorktree ?? null); }
@@ -253,7 +254,7 @@ export class PrViews {
   takeDeepAsk(cx) {
     const ask = shared(DEEP_ASK);
     if (!ask || Date.now() - ask.at > 60000) return;
-    setShared(DEEP_ASK, null);
+    setSharedIfChanged(DEEP_ASK, null);
     if (ask.pr?.untrusted || ask.pr?.isCrossRepository) {
       return deepReviewNotice("Deep review not started", "Deep review is disabled on fork pull requests");
     }

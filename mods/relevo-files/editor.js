@@ -65,6 +65,7 @@ export class FileEditor {
   }
 
   make(value) {
+    this.state?.blur?.();
     this.state?.release();
     this.state = null;
     if (value === null) return;
@@ -202,6 +203,7 @@ export class FileEditor {
     this.open = false;
     this.watchHandle?.cancel?.();
     this.watchHandle = null;
+    this.state?.blur?.();
     this.state?.release();
     this.state = null;
   }

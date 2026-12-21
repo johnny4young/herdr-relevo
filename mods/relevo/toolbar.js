@@ -1,6 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, Button } from "gpui-base";
-import { theme, run, layout, shared, setShared } from "herdr";
+import { theme, run, layout, shared } from "herdr";
+import { setSharedIfChanged } from "./shared-state.js";
 import { withKey } from "./ui.js";
 
 export const COUNT = "relevo.inbox.count";
@@ -11,8 +12,8 @@ export const REVIEW_VIEW = "relevo.inbox.view";
 
 // Reviews always opens on Now; Maintenance is somewhere you go, never where you land.
 export function landOnReviews() {
-  setShared(GOAL_MODE, false);
-  setShared(REVIEW_VIEW, "now");
+  setSharedIfChanged(GOAL_MODE, false);
+  setSharedIfChanged(REVIEW_VIEW, "now");
 }
 
 const find = (node, id) => {
@@ -61,7 +62,7 @@ export class InboxButton {
         .hover((s) => s.bg(t.hover)).focus((s) => s.border_2().border_color(t.accent))
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .tooltip(isRuns ? withKey("Launch prompts and follow their results", "relevo.panel-runs") : withKey("Review changes and decisions", "relevo.panel-reviews"))
-        .on_click(() => { if (isRuns) setShared(GOAL_MODE, true); else landOnReviews(); showPanel("inbox"); })
+        .on_click(() => { if (isRuns) setSharedIfChanged(GOAL_MODE, true); else landOnReviews(); showPanel("inbox"); })
         .child(label)
         .when(!isRuns && n > 0, (el) => el.child(div().px(5).rounded(8).bg(t.blocked)
           .text_color(t.background).text_size(11).font_semibold()
