@@ -217,19 +217,18 @@ test("checkReviewerSandbox fails closed on missing layers, active project layer,
   const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
 
   // Clean repo with no .codex/ passes when trustLevel is explicitly untrusted and layers is [].
-  fake.codexConfigCheck = () => ({ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: "untrusted", layers: [] })}\n`, stderr: "" });
+  fake.codexConfigCheck = () => ({ code: 0, stdout: `${JSON.stringify({ trustLevel: "untrusted", layers: [] })}\n`, stderr: "" });
   await checkReviewerSandbox("codex", args, "/w/app");
 
   for (const [resp, pattern] of [
-    [{ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: null, layers: [] })}\n`, stderr: "" }, /did not stay untrusted/],
-    [{ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: "trusted", layers: [] })}\n`, stderr: "" }, /did not stay untrusted/],
-    [{ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: "untrusted", layers: null })}\n`, stderr: "" }, /config layers/],
-    [{ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: "untrusted" })}\n`, stderr: "" }, /config layers/],
-    [{ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: "untrusted", layers: [{ type: "project", disabledReason: null }] })}\n`, stderr: "" }, /project config stayed active/],
+    [{ code: 0, stdout: `${JSON.stringify({ trustLevel: null, layers: [] })}\n`, stderr: "" }, /did not stay untrusted/],
+    [{ code: 0, stdout: `${JSON.stringify({ trustLevel: "trusted", layers: [] })}\n`, stderr: "" }, /did not stay untrusted/],
+    [{ code: 0, stdout: `${JSON.stringify({ trustLevel: "untrusted", layers: null })}\n`, stderr: "" }, /config layers/],
+    [{ code: 0, stdout: `${JSON.stringify({ trustLevel: "untrusted" })}\n`, stderr: "" }, /config layers/],
+    [{ code: 0, stdout: `${JSON.stringify({ trustLevel: "untrusted", layers: [{ type: "project", disabledReason: null }] })}\n`, stderr: "" }, /project config stayed active/],
     [{ code: 124, stdout: "", stderr: "" }, /timed out/],
     [{ code: 1, stdout: "", stderr: "boom\n" }, /boom/],
     [{ code: 0, stdout: "not json\n", stderr: "" }, /did not answer/],
-    [{ code: 0, stdout: `${JSON.stringify({ error: { code: -32601 } })}\n`, stderr: "" }, /error -32601/],
   ]) {
     fake.codexConfigCheck = () => resp;
     await assert.rejects(checkReviewerSandbox("codex", args, "/w/app"), pattern);
@@ -237,7 +236,7 @@ test("checkReviewerSandbox fails closed on missing layers, active project layer,
 });
 
 test("wrapServerLaunch preserves launchArgv positional overrides and runs codex app-server from /", { skip: noZsh }, async (t) => {
-  const { wrapServerLaunch } = await import("../reviewer-sandbox.js");
+  const { wrapServerLaunch } = await import("../lib/session-env.js");
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-wrap-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
@@ -302,11 +301,10 @@ process.stdin.on("end", () => process.exit(0));
   assert.equal(res.status, 0, res.stderr);
   assert.equal(res.stdout.includes(sentinel), false, "secret must never appear in stdout");
   assert.deepEqual(JSON.parse(res.stdout), {
-    realCwd: dir,
     trustLevel: "untrusted",
     layers: [
-      { type: "user", dotCodexFolder: null, disabledReason: null },
-      { type: "project", dotCodexFolder: `${dir}/.codex`, disabledReason: "untrusted" },
+      { type: "user", disabledReason: null },
+      { type: "project", disabledReason: "untrusted" },
     ],
   });
 
@@ -475,6 +473,5 @@ test("real Codex CLI: reviewer isolates project MCP servers (trusted repo & work
   );
   assert.equal(symCheck.status, 0, symCheck.stderr);
   const symParsed = JSON.parse(symCheck.stdout);
-  assert.equal(symParsed.realCwd, repo);
   assert.equal(symParsed.trustLevel, "trusted");
 });

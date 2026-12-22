@@ -37,12 +37,10 @@ ask({
     }
     const { result } = msg;
     const filtered = {
-      realCwd,
       trustLevel: result?.config?.projects?.[realCwd]?.trust_level ?? null,
       layers: Array.isArray(result?.layers)
         ? result.layers.map((l) => ({
             type: l?.name?.type ?? null,
-            dotCodexFolder: l?.name?.dotCodexFolder ?? null,
             disabledReason: l?.disabledReason ?? null,
           }))
         : null,

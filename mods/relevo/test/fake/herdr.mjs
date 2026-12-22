@@ -103,7 +103,7 @@ export const exec = async (cmd, args = [], options = {}) => {
     if (fake.codexConfigCheck) return fake.codexConfigCheck(cmd, args, options);
     const trustMatches = [...args.join(" ").matchAll(/trust_level\s*=\s*"(trusted|untrusted)"/g)];
     const trustLevel = trustMatches.at(-1)?.[1] ?? "untrusted";
-    return { code: 0, stdout: `${JSON.stringify({ realCwd: args[3], trustLevel, layers: [] })}\n`, stderr: "" };
+    return { code: 0, stdout: `${JSON.stringify({ trustLevel, layers: [] })}\n`, stderr: "" };
   }
   if (body && cmd === "sh") args = ["-c", `writable() { :; }; ${body}`, ...args.slice(2)];
   return { code: 0, stdout: "", stderr: "", ...(await fake.exec(cmd, args, options)) };

@@ -62,7 +62,7 @@ export function collectConfigOverrides(args) {
 
 export function activeCodexProjectLayers(layers) {
   if (!Array.isArray(layers)) throw Error("Codex did not report its config layers");
-  return layers.filter((layer) => (layer?.type ?? layer?.name?.type) === "project" && !layer.disabledReason);
+  return layers.filter((layer) => layer.type === "project" && !layer.disabledReason);
 }
 
 export const PROBE_MARK = "relevo-sandbox: ";
