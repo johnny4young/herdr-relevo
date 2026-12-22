@@ -107,7 +107,7 @@ export class NowViews {
           try {
             for (const entry of [...dropped]) {
               try {
-                const res = await restartDroppedAgent(entry, { bare });
+                const res = await restartDroppedAgent(entry, { bare, cx: c });
                 if (res?.status === "skipped") {
                   notify({ title: `Skipped ${entry.kind}`, body: res.warning, level: "warning" });
                 }

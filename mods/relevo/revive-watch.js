@@ -3,6 +3,7 @@ import { agents, exec, home, setShared, shared, terminals } from "herdr";
 import { CODEX, allAccounts, findAccount, openInFolder, shellArgv } from "./accounts.js";
 import { PROVIDERS } from "./lib/providers.js";
 import { checkReviewerSandbox, reviewerRoot } from "./reviewer-sandbox.js";
+import { openAddresses, waitForAgent } from "./run-launch.js";
 import {
   REBOOT_DROP,
   RESUME_LABEL,
@@ -163,7 +164,7 @@ function launchOf({ kind, account, codexHome }, resumeCmd) {
 }
 
 // Re-validates the untrusted label record and opens a native Herdr tab via login-shell positional argv.
-export async function restartDroppedAgent(entry, { bare = false } = {}) {
+export async function restartDroppedAgent(entry, { bare = false, cx = null } = {}) {
   const parsed = stripResumeFlags(entry?.argv);
   if (!parsed.kind || parsed.kind !== entry?.kind || baseBin(parsed.argv[0]) !== entry.kind) {
     throw Error("Refusing to restart unrecognized agent command");
@@ -194,13 +195,13 @@ export async function restartDroppedAgent(entry, { bare = false } = {}) {
   const claim = {}, claimed = () => !entry.address || handled.get(entry.address) === claim;
   if (isReviewer && handled.has(entry.address)) return { status: "handled" };
   if (entry.address) handled.set(entry.address, claim);
-  let reviewer = null;
+  let reviewer = null, root = folder;
   if (isReviewer) {
     try {
-      const realFolder = await reviewerRoot(CODEX.key, folder);
+      root = await reviewerRoot(CODEX.key, folder);
       if (!claimed()) return { status: "handled" };
-      reviewer = PROVIDERS.codex.renewReviewer(parsed.argv, realFolder);
-      await checkReviewerSandbox(CODEX.key, reviewer, realFolder, (probe) => launch([parsed.kind, ...probe]));
+      reviewer = PROVIDERS.codex.renewReviewer(parsed.argv, root);
+      await checkReviewerSandbox(CODEX.key, reviewer, root, (probe) => launch([parsed.kind, ...probe]));
     } catch (error) {
       if (claimed()) handled.delete(entry.address);
       throw error;
@@ -208,12 +209,10 @@ export async function restartDroppedAgent(entry, { bare = false } = {}) {
     if (!claimed()) return { status: "handled" };
   }
   const launchCmd = launch(buildResumeArgv(parsed.kind, reviewer ?? (bare ? [parsed.kind] : parsed.argv), entry.session));
-  openInFolder({
-    name,
-    folder,
-    tab: `${name} · ${parsed.kind}`,
-    argv: launchCmd,
-  });
+  const tab = `${name} · ${parsed.kind}`, known = openAddresses();
+  openInFolder({ name, folder, tab, argv: launchCmd });
+  // Confirms Codex's Folder access dialog when it comes up, without holding the restart; any other question waits in the tab.
+  if (reviewer) cx?.spawn((cx) => waitForAgent({ folder, tab, label: name, known, reviewer: { key: CODEX.key, args: reviewer, root }, ask: () => {}, cx }).catch(() => null));
   if (entry.address) {
     const marked = {
       kind: parsed.kind,

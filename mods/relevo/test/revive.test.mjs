@@ -686,3 +686,40 @@ test("resuming a Codex reviewer canonicalizes folder after claim, strips prior p
   assert.deepEqual(fake.runs, []);
   assert.deepEqual(fake.stored[REBOOT_DROP], [entry]);
 });
+
+test("Restart all confirms Codex's Folder access dialog in a reviewer's new tab, never a writer's, and doesn't wait for it", async (t) => {
+  const { PROVIDERS } = await import("../lib/providers.js");
+  const dialog = ["  Folder access", "  Config, hooks, and exec policies from untrusted folders stay disabled.",
+    "  Opening will not change saved", "  trust.", "› 1. Open restricted"].join("\n");
+  const review = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
+  fake.stored[REBOOT_DROP] = [["t-r", "/w/app", review], ["t-w", "/w/api", ["-m", "x"]]]
+    .map(([address, cwd, args]) => ({ address, kind: "codex", session: `sess-${address}`, argv: ["codex", ...args], cwd, boot: "1000.1" }));
+  fake.spaces = [{ id: "s", folder: "/w", tabs: [{ id: "app", name: "app · codex" }, { id: "api", name: "api · codex" }] }];
+  // The dropped terminals are still there, in tabs of the same name.
+  const show = (address, cwd) => { fake.terminals.push({ address, cwd, state: "live" }); fake.panes.push({ terminal: address, tab: cwd.slice(3) }); };
+  show("t-r", "/w/app"); show("t-w", "/w/api");
+  fake.exec = (cmd, args) => (cmd === "hc" && args[0] === "read" ? { code: 0, stdout: dialog } : { code: 0, stdout: "" });
+  const inbox = new Inbox(), cx = fakeCx();
+  inbox.init({}, cx);
+  await flush();
+
+  t.mock.timers.enable({ apis: ["Date"], now: 1e12 });
+  let wake, ticks = 0;
+  const opened = new Promise((resolve) => { wake = resolve; });
+  cx.sleep = async (ms) => {
+    await opened;
+    t.mock.timers.tick(ms);
+    if (++ticks === 4) fake.agents.push({ address: "n-r", tab_name: "app · codex", status: "idle" });
+  };
+  click(find(inbox.render(cx), "reboot-restart-all"), cx);
+  await flush();
+  assert.equal(fake.runs.filter(([name]) => /^(tab|space)\.new$/.test(name)).length, 2);
+  assert.deepEqual([inbox.revivingReboot, fake.stored[REBOOT_DROP]], [false, []], "both restarted while the reviewer still starts");
+  assert.deepEqual(calls(/^hc keys /), []);
+
+  show("n-r", "/w/app"); show("n-w", "/w/api");
+  wake();
+  await flush();
+  assert.equal(ticks, 4, "it stops once the reviewer can take work");
+  assert.deepEqual(calls(/^hc keys /), ["hc keys n-r enter"]);
+});
