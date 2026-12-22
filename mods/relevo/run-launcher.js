@@ -23,17 +23,17 @@ export async function openReviewer(task, cx) {
     const agent = await openAgent({ name: task.root.split("/").pop(), folder: task.root, tab: runTab("reviewer", branch), label, cx, reviewer: { key, args, root },
       argv: launchArgv(key, null, args, { guardBin: `${appHome()}/relevo-workflow/guard/bin` }),
       ask: (trust) => say(trust ? `${label} asks whether to trust the run's worktree.` : `Opening ${label} to review…`, trust) });
-    return await command({ action: "assign-reviewer", taskId: task.id, reviewer: { address: agent.address, label } }, undefined, { full: true });
+    await command({ action: "assign-reviewer", taskId: task.id, reviewer: { address: agent.address, label } });
   } finally {
     setSharedIfChanged(RUN_LAUNCH, null);
   }
 }
 
-async function command(payload, opts = undefined, { full = false } = {}) {
+async function command(payload, opts = undefined) {
   const r = await runtimeCommand(payload, opts);
   const out = JSON.parse(r.stdout || "{}");
   if (r.code !== 0 || out.error) throw Error(out.error || r.stderr || "The runs coordinator did not answer");
-  return full ? out : out.result;
+  return out.result;
 }
 
 // `fields`: { goalId, title, root, criteria, maxRounds?, maxMinutes?, checks? }; `pr`: { url, headRef } for a fix.

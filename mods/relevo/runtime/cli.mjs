@@ -10,7 +10,7 @@ import { sampleHealth } from './health.mjs';
 import { updateSnoozedFile } from './snooze-store.mjs';
 import { backupRemote, pushBackup } from './worktree.mjs';
 import { acquireOwned, alive, privateDir, releaseOwned, stateDir, transaction } from './store.mjs';
-import { checksStopped, needsEngine, reviewerOpenFailed } from '../lib/engine.js';
+import { checksStopped, needsEngine } from '../lib/engine.js';
 
 const cliPath = fileURLToPath(import.meta.url);
 const liveTerminal = (value) => ['live', 'idle', 'working'].includes(value?.state) || ['live', 'idle', 'working'].includes(value?.status);
@@ -243,7 +243,7 @@ async function serveOnce(home, { runtimeFactory = createRuntime, fsImpl = fs, ti
         (task.state === 'ready' && typeof task.waitsFor === 'string' && task.waitsFor.startsWith('Machine busy:'))
         || task.attempts.at(-1)?.state === 'running'));
       // A start or resume whose wake was lost. Only after a change, so work that can't start yet causes no ticks.
-      const changed = doc.revision !== seenRevision && doc.tasks.some((task) => !task.paused && ((['ready', 'needs_review'].includes(task.state) && !reviewerOpenFailed(task)) || checksStopped(task)));
+      const changed = doc.revision !== seenRevision && doc.tasks.some((task) => !task.paused && (['ready', 'needs_review'].includes(task.state) || checksStopped(task)));
       seenRevision = doc.revision;
       if (deadlineDue || healthDue || changed) {
         if (healthDue) healthTickAt = now;

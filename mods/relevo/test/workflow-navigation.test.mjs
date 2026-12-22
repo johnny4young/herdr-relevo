@@ -106,6 +106,6 @@ test('a task whose reviewer failed to open lands in Needs me and surfaces in run
   const ready = { id: 'ok', goalId: 'g', state: 'needs_you', title: 'Ready result' };
   assert.equal(workflowBucket(failed), 'Needs me');
   assert.deepEqual(workflowItems([failed, ready], 'Needs me').map((t) => t.id), ['ok', 'rf']);
-  assert.equal(runProgress('g', [failed], { enabled: true }), 'Reviewer did not open: Codex timed out');
+  assert.equal(runProgress('g', [failed], { enabled: true }), 'Stuck: Codex timed out');
   assert.equal(runProgress('g', [ready, failed], { enabled: true }), '1 other task is stuck. Review the ready result first.');
 });
