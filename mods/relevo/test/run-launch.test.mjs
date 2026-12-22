@@ -90,7 +90,7 @@ test("a lost Enter on Open restricted goes again, only while the dialog is on sc
     if (cmd === "hc" && args[0] === "read") return { code: 0, stdout: args.at(-1) === "0" && !shown() ? "Update available" : RESTRICTED_SCREEN };
     return { code: 0, stdout: "" };
   };
-  const open = async (waitMs, error = /did not start in .*: answer Folder access in that tab/) => {
+  const open = async (waitMs, error = /did not start in .*: it stopped at Codex's Folder access question$/) => {
     sent = []; ticks = 0;
     await assert.rejects(openAgent({ name: "app", folder, tab, argv: ["codex"], label: "Reviewer", ask: () => {}, restricted: true, waitMs,
       cx: { sleep: async (ms) => { ticks += 1; t.mock.timers.tick(ms); } } }), error);

@@ -17,6 +17,23 @@ function launcherWords(argv) {
   return words.slice(words.findIndex(baseBin) + 1);
 }
 
+// `codex app-server` takes no --profile (-p), so the check runs without the launcher's and doesn't see what it sets. The
+// reviewer keeps it: the profile can't trust the checkout, since a -c override outranks it.
+export function withoutProfile(launch) {
+  const at = launch.indexOf("-ilc") + 1, bare = (word) => word?.replace(/["'\\]/g, "") ?? "";
+  // The shell text as words and the spaces between them, quotes kept.
+  const words = launch[at].match(/\s+|(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])+|./g) ?? [];
+  const out = [];
+  let cli = false;
+  for (let i = 0; i < words.length; i++) {
+    const word = bare(words[i]);
+    if (cli && /^(-p|--profile)$/.test(word)) i += 2;
+    else if (!cli || !/^(-p|--profile=)/.test(word)) out.push(words[i]);
+    cli ||= Boolean(baseBin(word));
+  }
+  return launch.map((word, i) => (i === at ? out.join("") : word));
+}
+
 // The checkout a reviewer's arguments name. Codex looks trust up by the path as the disk spells it, letter case too,
 // which `pwd -P` doesn't give.
 export async function reviewerRoot(key, dir) {
@@ -35,10 +52,6 @@ export async function checkReviewerSandbox(key, args, root, argvOf = (rest) => l
     const flag = words.find(setsSandbox)?.split("=")[0];
     if (flag) throw Error(`${provider.short} did not open: a reviewer can't run with the ${flag} in its ${from}`);
   }
-  // `codex app-server` takes no profile, so what a launcher's profile sets could not be checked.
-  if (launcherWords(launch).some((word) => /^(-p|--profile(=|$))/.test(word))) {
-    throw Error(`${provider.short} did not open: a reviewer can't be checked with the --profile in its launcher`);
-  }
   const r = await exec(cmd, rest, { cwd: root, timeout: TIMEOUT }).catch((error) => ({ code: -1, stderr: String(error?.message ?? error) }));
   const said = (r.stdout ?? "").split(/\r?\n/).findLast((line) => line.startsWith(PROBE_MARK))?.slice(PROBE_MARK.length);
   if (r.code !== 0 || said !== "ok") {
@@ -47,7 +60,7 @@ export async function checkReviewerSandbox(key, args, root, argvOf = (rest) => l
   }
   const configProbe = provider.reviewerConfigProbe?.(args);
   if (!configProbe) return;
-  const configLaunch = wrapServerLaunch(argvOf(configProbe));
+  const configLaunch = wrapServerLaunch(withoutProfile(argvOf(configProbe)));
   const c = await exec(
     await nodeBin(),
     [`${appHome()}/mods/relevo/runtime/codex-config-check.mjs`, String(CONFIG_TIMEOUT_MS), String(CONFIG_GRACE_MS), root, ...configLaunch],
