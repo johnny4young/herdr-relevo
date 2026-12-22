@@ -214,14 +214,19 @@ test("a launcher that sets its own sandbox opens no Codex reviewer, however it w
   }
 });
 
-test("the config check leaves out a launcher's profile, however it is written, and nothing else", async () => {
-  const { checkReviewerSandbox, withoutProfile } = await import("../reviewer-sandbox.js");
+test("the config check leaves out a launcher's profile and nothing else", async () => {
+  const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
+  const { withoutProfile } = await import("../lib/session-env.js");
   const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
   const plain = (launcher) => { CODEX.launcher = launcher; return launchArgv("codex", null, ["app-server"]); };
   for (const [launcher, left] of [
     ["codex -p work", "codex"], ["codex -pwork", "codex"], ["codex -p=work", "codex"], ["codex --profile work", "codex"], ["codex --profile=work", "codex"],
     ["codex --profile 'work'", "codex"], ['codex -p"work" --search', "codex --search"], ["/opt/bin/codex -m x -p work", "/opt/bin/codex -m x"],
     ["mkdir -p /tmp/x; X='a -p b' codex -c 'note=\"a -p b\"' -p work", "mkdir -p /tmp/x; X='a -p b' codex -c 'note=\"a -p b\"'"],
+    ["codex-nightly -p work", "codex-nightly"], ["npx @openai/codex@latest -p work", "npx @openai/codex@latest"],
+    ["codex -p $(cat ~/.prof)", "codex"], ["codex -p $(cat $(echo ~/.prof)) --search", "codex --search"], ["codex -p `cat ~/.prof`", "codex"], ["codex --profile=${P:-a b}", "codex"],
+    ["cd ~/src/codex && mkdir -p tmp && codex -p work", "cd ~/src/codex && mkdir -p tmp && codex"], ["cd /w/codex;mkdir -p x||codex -p work", "cd /w/codex;mkdir -p x||codex"],
+    ["codex 2>&1 -p work", "codex 2>&1"],
     ["cx", "cx"],
   ]) {
     const expected = plain(left).join("\n").replace(/\s+/g, " ");

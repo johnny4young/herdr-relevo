@@ -214,7 +214,7 @@ export async function restartDroppedAgent(entry, { bare = false, cx = null } = {
   const tab = `${name} · ${parsed.kind}${reviewer ? ` reviewer ${entry.session.slice(-6)}` : ""}`, known = openAddresses();
   openInFolder({ name, folder, tab, argv: launchCmd });
   // Confirms Codex's Folder access dialog when it comes up, without holding the restart; any other question waits in the tab.
-  if (reviewer) cx?.spawn((cx) => waitForAgent({ folder, tab, label: "Codex", known, reviewer: { key: CODEX.key, args: reviewer, root }, ask: () => {}, cx })
+  if (reviewer) cx?.spawn((cx) => waitForAgent({ folder, tab, label: "Codex", known, reviewer: { key: CODEX.key, args: reviewer, root }, follow: true, ask: () => {}, cx })
     .catch((error) => notify({ title: "A restarted reviewer needs you", body: String(error?.message ?? error), level: "warning" })));
   if (entry.address) {
     const marked = {
