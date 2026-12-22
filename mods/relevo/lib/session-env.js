@@ -20,13 +20,18 @@ export function wrapServerLaunch(launch) {
   return launch.map((word, i) => (i !== at ? word : `builtin setopt no_hup && builtin cd -q / && ( ${SERVER_MARK}; ${word} ); ( exit $? )`));
 }
 
-// Shell text as words, separators and the spaces between them; quotes and substitutions stay whole.
-const SHELL_WORDS = /\s+|&&|\|\||[;|]|(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|\$\{[^{}]*\}|&(?!&)|[^\s"'\\;|&`])+|./g;
-const SEPARATOR = /^(&&|\|\||[;|])$|\n/;
-// What may stand before the CLI in its command: assignments, words that run the next one, and their flags without a value.
-const BEFORE_CLI = /^(\w+\+?=.*|command|exec|env|nice|nohup|time|noglob|nocorrect|caffeinate|npx|-[dimsy]+|--yes)$/s;
+// Shell text as words, separators and the blanks between them; quotes, substitutions and redirections stay whole.
+const SHELL_WORDS = /(?:\\\n|\s)+|&&|\|\||[;|]|(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|\$\{[^{}]*\}|[<>]&|&>|[^\s"'\\;|&`])+|./g;
+const BLANK = /^(?:\\\n|\s)+$/;
+// A line end separates commands, unless a backslash continues the line.
+const separates = (token) => /^(&&|\|\||[;|&])$/.test(token) || (BLANK.test(token) && token.replace(/\\\n/g, "").includes("\n"));
+// Everything that may stand before the CLI in its command.
+const BEFORE_CLI = new RegExp(`^(?:(?:${[
+  "\\w+\\+?=\\S*", "command", "exec", "nohup", "noglob", "nocorrect", "time", "env(?: -i| -u \\w+)*", "nice(?: -n -?\\d+)?",
+  "caffeinate(?: -[dimsu]+)*", "npx(?: -y| --yes)*", "bunx", "mise exec --", "op run --",
+].join("|")}) )*$`);
 // No other `codex-…` name: a wrapper's -p can pick the account.
-const isCodex = (word) => /^codex(@[\w.-]+)?$/.test(word.split("/").pop());
+const isCodex = (word) => !/^\w+\+?=/.test(word) && /^codex(@[\w.-]+)?$/.test(word.split("/").pop());
 
 // `codex app-server` takes no --profile (-p), so a launch of it goes without the launcher's and doesn't see what it sets.
 // A reviewer keeps it: the profile can't trust the checkout, since a -c override outranks it.
@@ -34,16 +39,20 @@ export function withoutProfile(launch) {
   const at = launch.indexOf("-ilc") + 1;
   const words = launch[at].match(SHELL_WORDS) ?? [];
   const out = [];
-  let cli = false, head = true;
+  let cli = false, before = "";
   for (let i = 0; i < words.length; i++) {
     const word = words[i].replace(/["'\\]/g, "");
-    if (cli && /^(-p|--profile)$/.test(word)) i += 2;
-    else if (!cli || !/^(-p|--profile=)/.test(word)) out.push(words[i]);
+    if (cli && /^(-p|--profile)$/.test(word)) {
+      // Dropped only with its value right after it: taking anything else would change what runs.
+      const gap = words[i + 1] ?? "", value = words[i + 2] ?? "";
+      if (!BLANK.test(gap) || separates(gap) || !/^(?!\d*[<>])[^-;|&#)]/.test(value)) return launch;
+      i += 2;
+    } else if (!cli || !/^(-p|--profile=)/.test(word)) out.push(words[i]);
     // Only a CLI in command position: another command's -p, or one before the CLI, stays and the check fails on it.
-    if (SEPARATOR.test(words[i])) [cli, head] = [false, true];
-    else if (head && word.trim()) {
-      head = BEFORE_CLI.test(word);
-      cli = !head && isCodex(word);
+    if (separates(words[i])) [cli, before] = [false, ""];
+    else if (!cli && !BLANK.test(words[i])) {
+      cli = isCodex(word) && BEFORE_CLI.test(before);
+      before += `${word.replace(/\s/g, "_")} `;
     }
   }
   return launch.map((word, i) => (i === at ? out.join("") : word));
