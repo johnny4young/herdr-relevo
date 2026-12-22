@@ -27,6 +27,11 @@ test("only an exact goal, step, title, and criteria snapshot can project task st
   }
 });
 
+test("a task whose reviewer did not open projects as stuck", () => {
+  const goal = makeGoal(), failed = { reviewLater: { account: "codex", label: "Codex" }, reviewer: null, reviewerOpenError: "It did not start" };
+  assert.equal(projectGoalPlan(goal, [linked(goal, "needs_review", failed)])[0].state, "blocked");
+});
+
 test("non-plan metadata edits preserve a valid projection", () => {
   const goal = { ...makeGoal(), owner: "Changed", priority: 0 };
   assert.equal(projectGoalPlan(goal, [linked(goal)])[0].state, "done");

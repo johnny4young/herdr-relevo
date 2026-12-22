@@ -1,12 +1,10 @@
 // What the Runs panel says about a run and its tasks; pure, so the tests can run it under Node.
 import { count, role, verdictLine, attemptLabel, firstLine } from "./run-words.js";
-import { reviewerOpenFailed } from "./engine.js";
+import { reviewerOpenFailed, shownState } from "./engine.js";
 import { lastReview, workflowCheckSummary } from "./workflow-navigation.js";
 import { reportNotes } from "./run-report.js";
 import { counted, mergedFindings } from "./deep-review.js";
 import { reviewRulesSummary } from "./review-rules.js";
-
-export { reviewerOpenFailed };
 
 const DONE = ["accepted", "cancelled"], STUCK = ["blocked", "failed"];
 const TIMES = ["", "once", "twice"], ORDINAL = ["", "1st", "2nd", "3rd"];
@@ -24,7 +22,7 @@ const waitsFor = (task) => (!task.paused && ["ready", "needs_review", "running"]
 // Whose turn a task is: me, stuck, flight, open (not started) or done.
 export function taskTurn(task) {
   if (task.state === "needs_you") return "me";
-  if (STUCK.includes(task.state) || reviewerOpenFailed(task)) return "stuck";
+  if (STUCK.includes(shownState(task))) return "stuck";
   if (DONE.includes(task.state)) return "done";
   return task.state === "planned" || (task.state === "ready" && !task.attempts?.length) ? "open" : "flight";
 }
@@ -60,7 +58,7 @@ export function runSummary(bucket) {
   ].filter(([n]) => n > 0).map(([, text, hot = false]) => ({ text, hot })) };
 }
 
-const stuckWhy = (task) => (rejections(task) ? `the reviewer rejected it ${times(rejections(task))}` : firstLine(task.error) || `"${task.title}" could not finish`);
+const stuckWhy = (task) => (reviewerOpenFailed(task) ? firstLine(task.reviewerOpenError) : rejections(task) ? `the reviewer rejected it ${times(rejections(task))}` : firstLine(task.error) || `"${task.title}" could not finish`);
 
 // The short state at a task row.
 export function taskReason(task) {
@@ -72,7 +70,7 @@ export function taskReason(task) {
     return task.round > 1 ? `approved, ${ordinal(task.round)} attempt` : "reviewer approved";
   }
   if (turn === "stuck") {
-    if (reviewerOpenFailed(task)) return `reviewer did not open: ${firstLine(task.reviewerOpenError, 60)}`;
+    if (reviewerOpenFailed(task)) return firstLine(task.reviewerOpenError, 60);
     if (task.stoppedBy === "limit") return "hit plan limit";
     const why = rejections(task) ? `rejected ${times(rejections(task))}` : firstLine(task.error, 60) || "could not finish";
     return attemptsLeft(task) ? why : `${why}, no attempts left`;
@@ -94,7 +92,7 @@ export function taskAt(task) {
 // The reviewer's finding on a stuck task, one line each; the task's own error when no review was recorded.
 // Why a task is stuck, short: the newest report's first line, then its findings as level, file and issue.
 export function stuckFindings(task) {
-  if (reviewerOpenFailed(task)) return [firstLine(task.reviewerOpenError, 160)];
+  if (reviewerOpenFailed(task)) return [task.reviewerOpenError.replace(/\s+/g, " ")];
   const report = [...(task.attempts ?? [])].reverse().find((a) => a.report)?.report ?? lastReview(task)?.report;
   const lines = [firstLine(report?.summary, 160), ...(report?.findings ?? []).map((f) => firstLine(`[${f.level}] ${f.where ? `${String(f.where).split("/").pop()}: ` : ""}${f.issue}`, 120))].filter(Boolean);
   return lines.length ? lines : [firstLine(task.error, 160) || "No finding was recorded."];
@@ -134,11 +132,8 @@ export function runRow(goal, bucket, { engine = null, error = null, decision = f
     action: { kind: "review", label: `Review ${c.me}` } };
   if (bucket.stuck.length) {
     const task = bucket.stuck[0];
-    if (reviewerOpenFailed(task)) {
-      return { group: "me", turn: "stuck", hot: true, now: `reviewer did not open: ${firstLine(task.reviewerOpenError)}`,
-        action: { kind: "retry-reviewer", label: "Try again", taskId: task.id } };
-    }
-    return { group: "me", turn: "stuck", hot: true, now: `stuck: ${stuckWhy(task)}`, action: { kind: "why", label: "See why", taskId: task.id } };
+    return { group: "me", turn: "stuck", hot: true, now: `stuck: ${stuckWhy(task)}`,
+      action: reviewerOpenFailed(task) ? { kind: "retry-reviewer", label: "Try again", taskId: task.id } : { kind: "why", label: "See why", taskId: task.id } };
   }
   if (bucket.flight.length) {
     const flying = bucket.flight, task = flying.find(live) ?? flying[0], attempt = live(task);
@@ -194,9 +189,9 @@ export function taskLegs(task) {
       state: !writer ? "wait" : !writer.report ? "run" : writer.report.status === "completed" ? "ok" : "bad",
       what: !writer ? "writes it" : !writer.report ? "is writing it" : writer.report.status === "completed" ? `wrote it${task.worktree ? (task.worktree.adopted ? " in the adopted worktree" : " in its own worktree") : ""}` : "could not finish it" }]),
     { id: "tests", who: "Tests", at: null, state: checks.tone === "normal" ? "ok" : checks.tone === "failure" ? "bad" : "wait", what: checks.label.toLowerCase() },
-    { id: "reviewer", who: openFailed ? (task.reviewLater?.label || person(task, "reviewer")) : person(task, "reviewer"), at: reviewer?.at ?? null,
+    { id: "reviewer", who: openFailed ? task.reviewLater.label : person(task, "reviewer"), at: reviewer?.at ?? null,
       state: openFailed ? "bad" : !reviewer ? "wait" : !verdict ? "run" : verdict.status === "completed" ? "ok" : "bad",
-      what: openFailed ? `did not open: ${firstLine(task.reviewerOpenError, 80)}` : !reviewer ? "reviews it" : !verdict ? "is reviewing it" : verdict.status === "completed" ? `reviewed it: approved, ${findings ? count(findings, "note") : "no findings"}`
+      what: openFailed ? "did not open" : !reviewer ? "reviews it" : !verdict ? "is reviewing it" : verdict.status === "completed" ? `reviewed it: approved, ${findings ? count(findings, "note") : "no findings"}`
         : verdict.status === "blocked" ? "reviewed it: stuck" : `reviewed it: asked for changes, ${count(findings, "finding")}` },
   ];
   const turn = taskTurn(task);

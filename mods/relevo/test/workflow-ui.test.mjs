@@ -1103,9 +1103,10 @@ test('a task whose reviewer failed to open appears under Needs me with failure s
   const tree = v.render();
   assert.equal(v.filter, 'Needs me');
   assert.ok(find(tree, 'workflow-task-rev-fail'), 'listed under Needs me');
-  assert.match(text(tree), /Reviewer did not open: Codex did not start in Reviewer · run-1\. Retry from Runs\./);
+  assert.match(text(tree), /Reviewer did not open\. Try again from Runs\. Codex did not start in Reviewer · run-1/);
+  assert.match(text(find(tree, 'workflow-task-rev-fail')), /Stuck$/);
+  assert.match(text(find(tree, 'workflow-outcome-header')), /^Stuck/);
   const chip = find(tree, 'workflow-chip-review');
-  assert.ok(chip);
   assert.equal(text(chip), '✗ Reviewer did not open');
   assert.equal(chip.ink, theme().blocked);
   v.close();

@@ -205,6 +205,15 @@ test('saved-plan next actions open results and progress without dispatching work
   assert.equal(v.selected, 'next'); assert.equal(v.filter, 'In progress'); assert.equal(v.tab, 'Overview');
   assert.equal(fake.execs.length, 0);
 
+  const unopened = [reviewing[0], { ...reviewing[1], reviewLater: { account: 'codex', label: 'Codex' }, reviewer: null, reviewerOpenError: 'It did not start' }];
+  v.applyState({ tasks: unopened, plans: [plan], events: [] }); v.openPlan(cx);
+  v.planDetailsOpen = { p: true };
+  tree = v.render();
+  assert.match(text(tree), /Stuck: Continue the plan/);
+  assert.match(text(tree), /2\. Continue the plan · Stuck/);
+  assert.equal(text(find(tree, 'workflow-plan-next-p')), 'See why');
+  v.planDetailsOpen = {};
+
   const completed = reviewing.map((task) => ({ ...task, state: 'accepted' }));
   v.applyState({ tasks: completed, plans: [plan], events: [] }); v.openPlan(cx);
   assert.equal(find(v.render(), 'workflow-plan-more'), null);

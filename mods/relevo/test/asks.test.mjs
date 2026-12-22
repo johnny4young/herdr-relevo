@@ -121,4 +121,36 @@ test("Codex: its trust question is never answered from a card, wrapped or with t
     assert.equal(reasonOf(prompt), "Trust this folder?");
   }
   assert.equal(readPrompt("Which one?\n› 1. Continue\n  2. Trust and continue").options.length, 2);
+  const other = readPrompt("The server's certificate is self-signed. Connect?\n› 1. Trust and continue\n  2. Cancel");
+  assert.deepEqual([other.trust, other.options.length], [undefined, 2]);
+});
+
+test("Codex: a pane too short or narrow for its trust question still offers no choice", () => {
+  // As Codex wraps: at blanks, and inside a word longer than the line.
+  const wrap = (text, width) => text.split(" ").flatMap((word) => word.match(new RegExp(`.{1,${width}}`, "g"))).reduce((lines, word) => {
+    const last = lines.at(-1);
+    if (last && `${last} ${word}`.length <= width) lines[lines.length - 1] = `${last} ${word}`;
+    else lines.push(word);
+    return lines;
+  }, []).map((line) => `  ${line}`);
+  for (const width of [100, 60, 30, 18, 10, 7, 5]) {
+    for (const cursor of [1, 2]) {
+      const choice = (n, text) => wrap(text, width).map((line, i) => (i ? `   ${line}` : `${n === cursor ? "›" : " "} ${n}.${line.slice(1)}`));
+      const lines = [...wrap("Folder access", width), "  /w/app", "",
+        ...wrap("Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Folder settings can run code automatically, even without a model request. Continue only if you trust these files. Your trust decision will be saved.", width), "",
+        ...choice(1, "Trust and continue"), ...choice(2, "Back to Agent Command Center"), "", "  enter continue · esc back · ⌃c quit"];
+      const first = lines.findIndex((line) => /1\. /.test(line)), second = lines.findIndex((line) => /2\. /.test(line));
+      // A short pane cuts the bottom: every height that shows choice 1, with choice 1 itself cut or whole.
+      for (let end = first + 1; end <= lines.length; end++) {
+        const prompt = readPrompt(lines.slice(0, end).join("\n"));
+        // With the cursor below the screen there is no cursor to read, so nothing to offer either.
+        assert.deepEqual([prompt.options, cursor === 1 || end > second ? prompt.trust : true], [[], true], `width ${width}, ${end} lines`);
+      }
+      // And a screen that starts further down, down to the choices alone.
+      for (let top = 1; top <= first; top++) assert.deepEqual(readPrompt(lines.slice(top).join("\n")).options, [], `width ${width}, from line ${top}`);
+    }
+  }
+  for (const screen of ["Which one?\n› 1. Trust\n  2. Cancel", "Which certificate?\n› 1. Trust and\n     remember it\n  2. Cancel"]) {
+    assert.equal(readPrompt(screen).options.length, 2, screen);
+  }
 });

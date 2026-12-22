@@ -3,7 +3,7 @@
 import { appHome } from "herdr";
 import { setSharedIfChanged } from "./shared-state.js";
 import { accountOf, launchArgv, loadClaudeQuotas } from "./accounts.js";
-import { RUN_LAUNCH, launchSteps, openAgent, repoChecks, runTab } from "./run-launch.js";
+import { RUN_LAUNCH, launchSteps, markedArgv, openAgent, repoChecks, runTab } from "./run-launch.js";
 import { runAccountsFor, runAgentArgs } from "./workflow-runs.js";
 import { checkReviewerSandbox, reviewerRoot } from "./reviewer-sandbox.js";
 import { runtimeCommand } from "./runtime-cli.js";
@@ -11,8 +11,8 @@ import { runtimeCommand } from "./runtime-cli.js";
 export const RUN_START = "relevo.runs.start";
 
 // A run's reviewer, opened when the coordinator reaches the review and named to the task. Its trust question, if any,
-// shows in Runs like a start's.
-export async function openReviewer(task, cx) {
+// shows in Runs like a start's. `mark` names its terminal.
+export async function openReviewer(task, cx, mark) {
   const key = task.reviewLater.account, label = task.reviewLater.label, branch = task.worktree?.branch ?? task.root.split("/").pop(), at = Date.now();
   const say = (words, trust = null) => setSharedIfChanged(RUN_LAUNCH, { goalId: task.goalId, words, trust, at,
     steps: launchSteps([["Writer", task.executor?.label ?? ""], ["Tests", "passed or noted"], ["Reviewer", label]], 2, Boolean(trust)) });
@@ -20,20 +20,20 @@ export async function openReviewer(task, cx) {
     say(`Opening ${label} to review…`);
     const root = await reviewerRoot(key, task.root), args = runAgentArgs(key, "reviewer", appHome(), root);
     await checkReviewerSandbox(key, args, root);
-    const agent = await openAgent({ name: task.root.split("/").pop(), folder: task.root, tab: runTab("reviewer", branch), label, cx, reviewer: { key, args, root },
-      argv: launchArgv(key, null, args, { guardBin: `${appHome()}/relevo-workflow/guard/bin` }),
+    const agent = await openAgent({ name: task.root.split("/").pop(), folder: task.root, tab: runTab("reviewer", branch), label, cx, fresh: true, reviewer: { key, args, root },
+      argv: markedArgv(mark, launchArgv(key, null, args, { guardBin: `${appHome()}/relevo-workflow/guard/bin` })),
       ask: (trust) => say(trust ? `${label} asks whether to trust the run's worktree.` : `Opening ${label} to review…`, trust) });
-    return await command({ action: "assign-reviewer", taskId: task.id, reviewer: { address: agent.address, label } }, undefined, { full: true });
+    await command({ action: "assign-reviewer", taskId: task.id, reviewer: { address: agent.address, label } });
   } finally {
     setSharedIfChanged(RUN_LAUNCH, null);
   }
 }
 
-async function command(payload, opts = undefined, { full = false } = {}) {
+async function command(payload, opts = undefined) {
   const r = await runtimeCommand(payload, opts);
   const out = JSON.parse(r.stdout || "{}");
-  if (r.code !== 0 || out.error) throw Error(out.error || r.stderr || "The runs coordinator did not answer");
-  return full ? out : out.result;
+  if (r.code !== 0 || out.error) throw Object.assign(Error(out.error || r.stderr || "The runs coordinator did not answer"), { saved: Boolean(out.saved) });
+  return out.result;
 }
 
 // `fields`: { goalId, title, root, criteria, maxRounds?, maxMinutes?, checks? }; `pr`: { url, headRef } for a fix.

@@ -1,12 +1,12 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, TextareaState, Textarea, TextView } from "gpui-base";
-import { agents, appHome, exec, notify, panes, run, shared, setShared } from "herdr";
+import { agents, appHome, exec, notify, panes, run, shared, setShared, terminals } from "herdr";
 import { agentMarkdown } from "./lib/agent-markdown.js";
 import { isDocsOnlyChange } from "./lib/run-report.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { LANE, alertLine, button, foldRow, icon, legHeader, legend, joined, keyBar, keycap, meTint, openUrl, plusMinus, row, onSubmitChord } from "./ui.js";
 import { openReview } from "./review.js";
-import { RUN_LAUNCH, answerTrust } from "./run-launch.js";
+import { OPENING_LABEL, RUN_LAUNCH, answerTrust } from "./run-launch.js";
 import { GOAL_MODE, GOAL_SCOPE, workflowCommand } from "./inbox-goals.js";
 import { openGoal } from "./goals-editor.js";
 import { openWorkflow, RUN_FOLLOW_UP } from "./workflow-window.js";
@@ -24,7 +24,10 @@ import { RUN_GROUPS, TASK_GROUPS, bucketTasks, emptyBucket, changesPlan, runRow,
   taskSummary, taskNotes, isMerged, finishedAgents, statusWords, finishedAt, finishedWords, parentRun } from "./lib/run-panel.js";
 import { canCompare, diffFiles, tookWords } from "./lib/run-compare.js";
 import { commitTrouble } from "./lib/run-words.js";
-import { reviewerOpenFailed } from "./lib/engine.js";
+import { baseBin } from "./lib/revive.js";
+import { providerOf } from "./lib/providers.js";
+import { accountOf } from "./accounts.js";
+import { reviewerOpenFailed, reviewerOpening } from "./lib/engine.js";
 import { filterArchive, parseArchiveLines } from "./lib/archive-view.js";
 import { taskBag } from "./lib/tasks.js";
 
@@ -229,33 +232,10 @@ export class RunViews {
     cx.notify();
   }
 
-  // Applies any local reviewer-open failure overlay and produces a fresh array so cached buckets stay consistent.
-  setWorkflowTasks(tasks) {
-    const raw = Array.isArray(tasks) ? tasks : [];
-    const local = this.localReviewerOpenError;
-    const next = local?.size
-      ? raw.map((task) => {
-        const reason = local.get(task.id);
-        return reason && task.state === "needs_review" && task.reviewLater && !task.reviewer && !task.reviewerOpenError
-          ? { ...task, reviewerOpenError: reason, waitsFor: null }
-          : task;
-      })
-      : [...raw];
-    this.rawWorkflowTasks = raw;
-    this.workflowTasks = next;
-    this.workflowTasksRawFor = next;
-    return next;
-  }
-
-  refreshWorkflowTasks() {
-    const base = this.workflowTasksRawFor === this.workflowTasks ? this.rawWorkflowTasks : (this.workflowTasks ?? []);
-    return this.setWorkflowTasks(base);
-  }
-
   // A command's answer carries the new state; keep it so the panel doesn't wait for the next read.
   takeDoc(response) {
-    if (!Array.isArray(response?.doc?.tasks)) return;
-    this.setWorkflowTasks(response.doc.tasks);
+    if (!Array.isArray(response.doc?.tasks)) return;
+    this.workflowTasks = response.doc.tasks;
     this.closeDoneAgents(this.workflowTasks);
     this.workflowEngine = response.doc.engine ?? this.workflowEngine;
   }
@@ -354,14 +334,29 @@ export class RunViews {
 
   // Their report is in Runs: the tab of an agent whose part is over goes, unless it is working on something.
   closeDoneAgents(tasks) {
+    for (const address of finishedAgents(tasks ?? [])) this.closeAgent(address);
+    // What a failed opening left goes once its task no longer waits on it.
+    for (const task of tasks ?? []) if (task.reviewerLeft && !reviewerOpenFailed(task)) this.closeOpening(task.reviewerLeft, task);
+  }
+
+  closeAgent(address) {
     this.closedAgents ??= new Set();
-    for (const address of finishedAgents(tasks ?? [])) {
-      if (this.closedAgents.has(address) || agents().find((a) => a.address === address)?.status === "working") continue;
-      const pane = panes().find((p) => p.terminal === address)?.pane;
-      if (!pane) continue;
-      this.closedAgents.add(address);
-      run("pane.close", { pane });
-    }
+    if (this.closedAgents.has(address) || agents().find((a) => a.address === address)?.status === "working") return;
+    const pane = panes().find((p) => p.terminal === address)?.pane;
+    if (!pane) return;
+    this.closedAgents.add(address);
+    run("pane.close", { pane });
+  }
+
+  // Only the terminal that opening made, while no open task uses its agent and nothing else runs in it.
+  closeOpening(mark, task) {
+    const k = terminals().find((x) => x.labels?.[OPENING_LABEL] === mark), fg = k?.foreground;
+    if (!fg || k.address === task.reviewer?.address) return;
+    if ((this.workflowTasks ?? []).some((x) => !["accepted", "cancelled"].includes(x.state)
+      && [x.executor?.address, x.reviewer?.address].includes(k.address))) return;
+    const [cmd, script] = fg.argv ?? [], agent = baseBin(/(^|\/)node$/.test(cmd) ? script : cmd);
+    // Its own process in front is the tab's shell, idle.
+    if (fg.pid === k.pid || agent === providerOf(accountOf(task.reviewLater.account)).bin) this.closeAgent(k.address);
   }
 
   // A fix of a deep review reads against that review: each finding and what the fix did with it.
@@ -381,79 +376,58 @@ export class RunViews {
   }
 
   // A run that opens its reviewer late: when its writing is done and checked, the reviewer opens here.
-  startOpenReviewer(task, cx, { clearFailure = false } = {}) {
-    if (!task?.reviewLater || task.reviewer || task.state !== "needs_review") return;
-    this.openingReviewer ??= new Set();
-    this.localReviewerOpenError ??= new Map();
-    if (this.openingReviewer.has(task.id)) return;
-    this.openingReviewer.add(task.id);
-    if (clearFailure) this.runError = null;
-    cx.notify();
-    cx.spawn(async (cx) => {
-      if (clearFailure) {
-        try {
-          const cleared = await workflowCommand({ action: "retry-reviewer-open", taskId: task.id });
-          this.localReviewerOpenError.delete(task.id);
-          if (Array.isArray(cleared?.doc?.tasks)) this.takeDoc(cleared);
-          else this.refreshWorkflowTasks();
+  // One at a time for each task, and each opening once: a failure is saved in the task, and waits for Try again.
+  openPendingReviewers(tasks, cx) {
+    if (taskBag(this).closed) return;
+    this.openings ??= new Map();
+    for (const task of tasks ?? []) {
+      const opening = reviewerOpening(task), last = this.openings.get(task.id);
+      if (!task.reviewLater || task.reviewer || task.state !== "needs_review" || task.reviewerOpenError || last?.live || last?.opening === opening) continue;
+      if (last?.left) this.closeOpening(last.left, task);
+      const mine = { opening, live: true }, mark = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      this.openings.set(task.id, mine);
+      cx.spawn(async (cx) => {
+        try { await openReviewer(task, cx, mark); mine.live = false; }
+        catch (error) {
+          const reason = String(error?.message ?? error);
+          if (error?.saved) {
+            mine.live = false;
+            return notify({ title: "The reviewer opened, but its review did not start", body: reason, level: "error" });
+          }
+          // A closed panel ends the wait: not a failure, so the next panel opens it again.
+          let stale = taskBag(this).closed;
+          // Not saved, it opens again when the run state next moves.
+          if (!stale) try {
+            const response = await workflowCommand({ action: "reviewer-open-failed", taskId: task.id, opening, mark, error: reason });
+            stale = Boolean(response.result?.stale);
+            this.takeDoc(response);
+          } catch { this.openings.set(task.id, { left: mark }); stale = taskBag(this).closed; }
+          mine.live = false;
+          if (stale) {
+            this.closeOpening(mark, this.workflowTasks.find((x) => x.id === task.id) ?? task);
+            this.openPendingReviewers(this.workflowTasks, cx);
+          } else notify({ title: "The reviewer did not open", body: reason, level: "error" });
           if (!taskBag(this).closed) cx.notify();
-        } catch (err) {
-          this.openingReviewer.delete(task.id);
-          if (taskBag(this).closed) return;
-          this.runError = String(err?.message ?? err);
-          this.loadGoals(cx);
-          cx.notify();
-          return;
         }
-      }
+      });
+    }
+  }
+
+  retryReviewer(task, cx) {
+    if (!task || this.runBusy) return;
+    this.runBusy = true; this.runError = null; cx.notify();
+    cx.spawn(async (cx) => {
       try {
-        const res = await openReviewer(task, cx);
-        this.localReviewerOpenError.delete(task.id);
-        this.takeDoc(res);
-        if (taskBag(this).closed) return;
-        this.loadGoals(cx);
-        cx.notify();
-      } catch (error) {
-        if (taskBag(this).closed) {
-          this.openingReviewer.delete(task.id);
-          return;
-        }
-        const reason = String(error?.message ?? error).trim() || "The reviewer did not open";
-        this.localReviewerOpenError.set(task.id, reason);
-        this.refreshWorkflowTasks();
-        try {
-          const saved = await workflowCommand({ action: "reviewer-open-failed", taskId: task.id, error: reason });
-          this.takeDoc(saved);
-        } catch { /* localReviewerOpenError keeps the failure visible and retryable */ }
-        this.openingReviewer.delete(task.id);
-        notify({ title: "The reviewer did not open", body: reason, level: "error" });
-        if (!taskBag(this).closed) cx.notify();
-      }
+        this.takeDoc(await workflowCommand({ action: "retry-reviewer-open", taskId: task.id }));
+        this.openPendingReviewers(this.workflowTasks, cx);
+      } catch (error) { this.runError = String(error?.message ?? error); }
+      this.runBusy = false;
+      if (!taskBag(this).closed) cx.notify();
     });
   }
 
-  openPendingReviewers(tasks, cx) {
-    this.openingReviewer ??= new Set();
-    this.localReviewerOpenError ??= new Map();
-    const raw = this.workflowTasksRawFor === tasks ? this.rawWorkflowTasks : (tasks ?? []);
-    const byId = new Map(raw.map((task) => [task.id, task]));
-    for (const id of [...this.openingReviewer]) {
-      const task = byId.get(id);
-      if (!task || task.reviewer || task.state !== "needs_review") this.openingReviewer.delete(id);
-    }
-    for (const id of [...this.localReviewerOpenError.keys()]) {
-      const task = byId.get(id);
-      if (!task || task.reviewerOpenError || task.reviewer || task.state !== "needs_review") this.localReviewerOpenError.delete(id);
-    }
-    for (const task of raw) {
-      if (!task.reviewLater || task.reviewer || task.state !== "needs_review") continue;
-      if (task.reviewerOpenError || this.localReviewerOpenError.has(task.id) || this.openingReviewer.has(task.id)) continue;
-      this.startOpenReviewer(task, cx);
-    }
-  }
-
-  retryOpenReviewer(task, cx) {
-    this.startOpenReviewer(task, cx, { clearFailure: true });
+  retryReviewerButton(t, task, id) {
+    return button(t, id, "Try again", (cx) => this.retryReviewer(task, cx), { kind: "go", disabled: Boolean(this.runBusy) });
   }
 
   reviewsOf(task) {
@@ -655,13 +629,9 @@ export class RunViews {
 
   runAction(t, entry, id) {
     const { goal, action } = entry;
-    const opening = action.kind === "retry-reviewer" && Boolean(this.openingReviewer?.has(action.taskId));
     const act = { review: (cx) => this.openRun(goal, cx), why: (cx) => this.openRun(goal, cx, action.taskId), open: (cx) => this.openRun(goal, cx),
       decide: () => openGoal(goal.id, null, "decision"), changes: () => this.showRunReviews(goal), plan: () => openWorkflow(goal.id),
-      "retry-reviewer": (cx) => {
-        const task = (this.workflowTasks ?? []).find((item) => item.id === action.taskId);
-        if (task) this.retryOpenReviewer(task, cx);
-      },
+      "retry-reviewer": (cx) => this.retryReviewer((this.workflowTasks ?? []).find((task) => task.id === action.taskId), cx),
       trust: (cx) => {
         if (this.trustBusy) return;
         this.trustBusy = true; this.runError = null; cx.notify();
@@ -670,8 +640,8 @@ export class RunViews {
           finally { this.trustBusy = false; if (!taskBag(this).closed) cx.notify(); }
         });
       } }[action.kind];
-    return button(t, id, opening ? "Opening…" : action.label, act, { kind: ["review", "why", "decide", "trust", "retry-reviewer"].includes(action.kind) ? "go" : "outline",
-      ...(action.kind === "retry-reviewer" ? { disabled: opening, tip: "Try opening the reviewer again" } : {}),
+    return button(t, id, action.label, act, { kind: ["review", "why", "decide", "trust", "retry-reviewer"].includes(action.kind) ? "go" : "outline",
+      ...(action.kind === "retry-reviewer" ? { disabled: Boolean(this.runBusy) } : {}),
       ...(action.kind === "trust" ? { disabled: Boolean(this.trustBusy), tip: "Answers yes in the agent's tab: it may then read, edit and run files in the run's worktree" } : {}) });
   }
 
@@ -929,18 +899,10 @@ export class RunViews {
   stuckLines(t, goal, task, detail = false) {
     const retry = canTryAgain(task), openFailed = reviewerOpenFailed(task);
     if (detail && (retry || openFailed)) return [labelled(t, `task-why-text-${task.id}`, "Why", div().flex_1().min_w(0).text_size(13).child(stuckFindings(task)[0]), 40)];
-    if (openFailed) {
-      const opening = Boolean(this.openingReviewer?.has(task.id));
-      return [
-        labelled(t, `task-why-text-${task.id}`, "Why", div().flex_1().min_w(0).text_size(13).child(stuckFindings(task)[0]), 40),
-        labelled(t, `task-next-${task.id}`, "Next", h_flex().gap(5)
-          .child(button(t, `task-retry-reviewer-${task.id}`, opening ? "Opening…" : "Try again", (cx) => this.retryOpenReviewer(task, cx),
-            { kind: "go", disabled: opening, tip: "Try opening the reviewer again" })), 40),
-      ];
-    }
     const findings = stuckFindings(task), more = findings.length - WHY_LINES;
     // A stuck PR review has nothing to retry into: it goes, and a new Deep review starts fresh.
     const next = task.pr ? button(t, `task-dismiss-${task.id}`, "Dismiss", (cx) => this.dismissReview(task, cx), { tip: "Cancels this reviewer's part; start Deep review again from the PR" })
+      : openFailed ? this.retryReviewerButton(t, task, `task-retry-reviewer-${task.id}`)
       : followUpAvailable(task) ? this.followUpButton(t, goal, task, `task-follow-up-${task.id}`)
       : button(t, `task-retry-${task.id}`, "Retry in the run window", () => openWorkflow(goal.id, task.id), { tip: "It still has attempts left" });
     return [
@@ -1128,7 +1090,6 @@ export class RunViews {
       : draftOnAccept(task, config.RUN_DRAFT_PR !== false) ? `Commits to ${branch} → opens draft PR`
       : task.worktree ? `Keeps worktree · commits to ${branch}` : "", acceptanceEffect(task, tasks, this.workflowEngine)].filter(Boolean).join(" · ");
     const push = task.state === "accepted" && task.worktree?.prHead && !task.worktree.pushed && !task.worktree.removed;
-    const openFailed = reviewerOpenFailed(task), openingReviewer = openFailed && Boolean(this.openingReviewer?.has(task.id));
     return v_flex().id("task-decision").px(8).pt(8).gap(6)
       .when(picks.size > 0 || retry, (el) => el.child(this.picksBar(t, task, picks.size, retry ? retryPlan : plan)))
       .child(h_flex().flex_wrap().gap(6).items_center()
@@ -1137,8 +1098,7 @@ export class RunViews {
             { kind: "accent", disabled: Boolean(this.runBusy), tip: "A, then Enter" }))
           .child(button(t, "task-changes", keyed("r", "Ask for changes"), (cx) => this.askRunChanges(task, cx), { disabled: Boolean(this.runBusy) }))
           .when(Boolean(diff), (b) => b.child(diff)))
-        .when(openFailed, (bar) => bar.child(button(t, "task-retry-reviewer", openingReviewer ? "Opening…" : "Try again", (cx) => this.retryOpenReviewer(task, cx),
-          { kind: "go", disabled: openingReviewer, tip: "Try opening the reviewer again" })))
+        .when(reviewerOpenFailed(task), (bar) => bar.child(this.retryReviewerButton(t, task, "task-retry-reviewer")))
         .when(followUpAvailable(task), (bar) => bar.child(this.followUpButton(t, goal, task, "task-follow-up")))
         .when(Boolean(push), (bar) => bar.child(button(t, "task-push", `Push to ${task.worktree?.prHead}`, (cx) => this.pushRun(task, cx),
           { kind: "go", disabled: Boolean(this.runBusy), tip: "Adds the accepted commit to the pull request's branch on GitHub; never forced" })))

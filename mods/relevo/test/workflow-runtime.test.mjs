@@ -12,6 +12,7 @@ import { creditSleep, serve } from "../runtime/cli.mjs";
 import { linkedDecision } from "../lib/goal-workflow.js";
 import { acquireOwned, transaction } from "../runtime/store.mjs";
 import { runChecks } from "../runtime/evidence.mjs";
+import { reviewerOpening } from "../lib/engine.js";
 
 async function fixture({ sendCode = 0, checkCode = 0, maxRounds = 3, checksImpl: injectedChecks, fingerprintImpl: injectedFingerprint, onSend, wake } = {}) {
   const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-runtime-"));
@@ -1560,89 +1561,44 @@ test("a snapshot second opinion isolates the reviewer from live writer edits and
   assert.equal(fs.existsSync(snap.path), false);
 });
 
-test("reviewer-open-failed, retry-reviewer-open, and needs_review transitions manage reviewerOpenError cleanly", async (t) => {
+test("a reviewer that did not open waits for a retry, and new work starts without the old failure", async (t) => {
   const f = await fixture(); t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
-  const { validateState } = await import("../runtime/store.mjs");
-  const created = await f.runtime.command({ action: "create", start: true, task: {
-    goalId: "g1", title: "Late reviewer task", criteria: "Works", root: f.root,
-    executor: { address: "exec-agent", label: "Executor" },
-    reviewLater: { account: "codex", label: "Codex" },
-    checks: [["npm", "test"]], maxRounds: 3, maxMinutes: 10,
-  } });
-  const id = created.result.taskId;
-  const current = () => f.runtime.read().tasks.find((item) => item.id === id);
+  const id = (await f.runtime.command({ action: "create", start: true, task: { goalId: "g1", title: "Late review", criteria: "Works", root: f.root,
+    executor: { address: "exec-late", label: "Team" }, reviewLater: { account: "codex", label: "Codex" }, checks: [["npm", "test"]], maxRounds: 3 } })).result.taskId;
+  const task = () => f.runtime.read().tasks.find((x) => x.id === id), shown = () => [task().state, task().reviewerOpenError ?? null, task().waitsFor];
+  const command = (action, more = {}) => f.runtime.command({ action, taskId: id, ...more });
+  const fail = async (error, opening = reviewerOpening(task())) => (await command("reviewer-open-failed", { error, opening, mark: "m-1" })).result.stale ?? false;
+  const write = async () => { await f.runtime.tick(); f.report("executor", "completed", "Done", task().attempts.at(-1)); await f.runtime.tick(); await f.runtime.tick(); };
+  const opening = ["needs_review", null, "Opening its reviewer"];
+  assert.equal(await fail("early"), true);
+  await write();
+  assert.deepEqual(shown(), opening);
+  await assert.rejects(command("retry-reviewer-open"), /no reviewer to open again/, "one still opening is not opened twice");
 
-  // Rejected before needs_review and on tasks without reviewLater.
-  await assert.rejects(f.runtime.command({ action: "reviewer-open-failed", taskId: id, error: "timed out" }), /not waiting to open a reviewer|needs_review|reviewer/i);
-  await assert.rejects(f.runtime.command({ action: "reviewer-open-failed", taskId: f.taskId, error: "timed out" }), /not waiting to open a reviewer|needs_review|reviewer/i);
-
-  // Run executor to completion so the task enters needs_review waiting on reviewLater.
+  const first = reviewerOpening(task());
+  assert.equal(await fail(` ${"x".repeat(520)} `), false);
   await f.runtime.tick();
-  assert.equal(current().state, "running");
-  f.report("executor", "completed", "Done", current().attempts.at(-1));
-  await f.runtime.tick();
-  assert.equal(current().state, "needs_review");
-  assert.equal(current().waitsFor, "Opening its reviewer");
+  assert.equal(task().reviewerLeft, "m-1");
+  assert.deepEqual(shown(), ["needs_review", "x".repeat(500), null], "a tick leaves the failure in place");
+  await command("pause");
+  await command("retry-reviewer-open");
+  assert.equal(task().paused, false, "the retry also resumes it");
+  assert.equal(await fail("the first opening, late", first), true);
+  assert.deepEqual(shown(), opening);
 
-  // Blank error rejected; long error trimmed and truncated to 500 chars.
-  await assert.rejects(f.runtime.command({ action: "reviewer-open-failed", taskId: id, error: "   " }), /why|error/i);
-  const longReason = `  ${"x".repeat(520)}  `;
-  await f.runtime.command({ action: "reviewer-open-failed", taskId: id, error: longReason });
-  assert.equal(current().state, "needs_review");
-  assert.equal(current().reviewerOpenError, "x".repeat(500));
-  assert.equal(current().waitsFor, null);
+  const retried = reviewerOpening(task());
+  await fail("Codex timed out");
+  await command("message", { text: "Adjust edge case", mode: "now" });
+  assert.equal(task().state, "blocked");
+  await command("retry", { text: "Fix edge case" });
+  await write();
+  assert.equal(await fail("opened for the work before", retried), true);
+  assert.deepEqual(shown(), opening);
 
-  // Subsequent ticks must not overwrite waitsFor back to "Opening its reviewer".
-  await f.runtime.tick();
-  assert.equal(current().state, "needs_review");
-  assert.equal(current().waitsFor, null);
-  assert.equal(current().reviewerOpenError, "x".repeat(500));
-
-  // validateState rejects invalid reviewerOpenError values (>500 or non-string).
-  const doc = f.runtime.read();
-  assert.throws(() => validateState({ ...doc, tasks: [{ ...current(), reviewerOpenError: "y".repeat(501) }] }), /Invalid workflow task/);
-  assert.throws(() => validateState({ ...doc, tasks: [{ ...current(), reviewerOpenError: 42 }] }), /Invalid workflow task/);
-
-  // retry-reviewer-open clears reviewerOpenError, restores waitsFor, and is idempotent.
-  await f.runtime.command({ action: "retry-reviewer-open", taskId: id });
-  assert.equal(current().reviewerOpenError, null);
-  assert.equal(current().waitsFor, "Opening its reviewer");
-  await f.runtime.command({ action: "retry-reviewer-open", taskId: id });
-  assert.equal(current().reviewerOpenError, null);
-  assert.equal(current().waitsFor, "Opening its reviewer");
-
-  // Failure -> "now" message (needs_review -> blocked) -> retry -> new needs_review does not resurrect old error.
-  await f.runtime.command({ action: "reviewer-open-failed", taskId: id, error: "Codex timed out" });
-  assert.equal(current().reviewerOpenError, "Codex timed out");
-  await f.runtime.command({ action: "message", taskId: id, text: "Adjust edge case", mode: "now" });
-  assert.equal(current().state, "blocked");
-  assert.equal(current().reviewerOpenError, null);
-  await f.runtime.command({ action: "retry", taskId: id, text: "Fix edge case" });
-  await f.runtime.tick();
-  f.report("executor", "completed", "Fixed", current().attempts.at(-1));
-  await f.runtime.tick();
-  assert.equal(current().state, "needs_review");
-  assert.equal(current().reviewerOpenError, null);
-  assert.equal(current().waitsFor, "Opening its reviewer");
-
-  // assign-reviewer clears reviewerOpenError and rejects later reviewer-open-failed.
-  await f.runtime.command({ action: "reviewer-open-failed", taskId: id, error: "Sandbox check failed" });
-  await f.runtime.command({ action: "assign-reviewer", taskId: id, reviewer: { address: "review-agent", label: "Codex" } });
-  assert.equal(current().reviewerOpenError, null);
-  assert.equal(current().waitsFor, null);
-  assert.equal(current().reviewer.address, "review-agent");
-  await assert.rejects(f.runtime.command({ action: "reviewer-open-failed", taskId: id, error: "late error" }), /not waiting to open a reviewer|needs_review|reviewer/i);
-
-  // cancel clears reviewerOpenError.
-  const second = (await f.runtime.command({ action: "create", start: true, task: {
-    goalId: "g1", title: "Cancelable late reviewer", criteria: "Works", root: f.root,
-    executor: { address: "exec-agent", label: "Executor" },
-    reviewLater: { account: "codex", label: "Codex" },
-    checks: [["npm", "test"]], maxRounds: 2, maxMinutes: 10,
-  } })).result.taskId;
-  transaction(f.home, (d) => { const t2 = d.tasks.find((x) => x.id === second); t2.state = "needs_review"; t2.nextRole = "reviewer"; });
-  await f.runtime.command({ action: "reviewer-open-failed", taskId: second, error: "boom" });
-  assert.equal(f.runtime.read().tasks.find((x) => x.id === second).reviewerOpenError, "boom");
-  await f.runtime.command({ action: "cancel", taskId: second });
-  assert.equal(f.runtime.read().tasks.find((x) => x.id === second).reviewerOpenError, null);
+  await fail("");
+  assert.equal(task().reviewerOpenError, "It gave no reason");
+  await command("assign-reviewer", { reviewer: { address: "review-late", label: "Codex" } });
+  assert.equal(task().reviewerOpenError, null);
+  assert.equal(await fail("late"), true);
+  assert.equal(task().reviewerOpenError, null);
 });

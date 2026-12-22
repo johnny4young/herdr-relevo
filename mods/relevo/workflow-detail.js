@@ -7,7 +7,7 @@ import * as config from "./config.js";
 import { acceptanceEffect, workflowCheckSummary, decideGuard, decidePayload, acceptArmed, draftOnAccept } from "./lib/workflow-navigation.js";
 import { linkedDecision } from "./lib/goal-workflow.js";
 import { followUpAvailable, taskNotes, changesPlan } from "./lib/run-panel.js";
-import { reviewerOpenFailed } from "./lib/engine.js";
+import { reviewerOpenFailed, shownState } from "./lib/engine.js";
 import { taskBag } from "./lib/tasks.js";
 import { agentMarkdown } from "./lib/agent-markdown.js";
 import { WorkflowRuns } from "./workflow-runs.js";
@@ -188,13 +188,13 @@ export class WorkflowDetail extends WorkflowRuns {
     if (task.state === "cancelled") return "Cancelled. Create a new task to continue.";
     if (task.state === "blocked" || task.state === "failed") return followUpAvailable(task) ? "Stuck. Prepare a follow-up from what it found."
       : task.round < task.maxRounds ? `Stuck. Retry gives it ${task.maxRounds - task.round === 1 ? "one more try" : `${task.maxRounds - task.round} more tries`}.` : "Stuck. Cancel it, or open the agent to see why.";
-    if (reviewerOpenFailed(task)) return `Reviewer did not open: ${task.reviewerOpenError}. Retry from Runs.`;
+    if (reviewerOpenFailed(task)) return `Reviewer did not open. Try again from Runs. ${task.reviewerOpenError}`;
     if (task.state === "ready") {
       const pending = (task.dependsOn ?? []).map((id) => this.tasks?.find((item) => item.id === id)).filter((item) => !item || item.state !== "accepted");
       const continuation = this.engine?.enabled && !task.paused ? "This task continues automatically once its prerequisite is accepted." : "After the prerequisite is accepted, resume this task or start automation to continue.";
       const cancelled = pending.find((item) => item?.state === "cancelled");
       if (cancelled) return `The prerequisite “${cancelled.title}” was cancelled. This task cannot start automatically. Cancel this task and prepare an updated plan, or create a separate task with the prerequisites you need.`;
-      const blocked = pending.find((item) => ["blocked", "failed"].includes(item?.state) || reviewerOpenFailed(item));
+      const blocked = pending.find((item) => ["blocked", "failed"].includes(shownState(item)));
       if (blocked) return `Waiting for “${blocked.title}” to be resolved and accepted. Open that task in Needs me to see why. ${continuation}`;
       if (pending.length) return `Waiting for your acceptance of ${pending.map((item) => item?.title ?? "a prerequisite task").join(", ")}. ${continuation}`;
     }
@@ -298,10 +298,10 @@ export class WorkflowDetail extends WorkflowRuns {
     const notes = taskNotes(task);
     this.deepOpen ??= new Set();
     const ui = { open: this.deepOpen, toggle: (key, cx) => { if (!this.deepOpen.delete(key)) this.deepOpen.add(key); cx.notify(); } };
-    const statusColor = task.state === "needs_you" ? t.accent : blocked ? t.blocked : task.state === "accepted" ? t.done : t.muted;
+    const statusColor = task.state === "needs_you" ? t.accent : blocked || reviewerOpenFailed(task) ? t.blocked : task.state === "accepted" ? t.done : t.muted;
     return v_flex().w_full().min_w(0).gap(14)
       .child(v_flex().id("workflow-outcome-header").w_full().min_w(0).gap(6)
-        .child(div().text_size(11).font_semibold().text_color(statusColor).child(taskState(task.state)))
+        .child(div().text_size(11).font_semibold().text_color(statusColor).child(taskState(shownState(task))))
         .child(div().text_size(13).font_semibold().w_full().min_w(0).tooltip(task.title).accessibility_label(task.title).child(caption(task.title, 115)))
         .child(this.statusChips(t, task, review))
         .when(task.state !== "needs_you", (el) => el.child(row(t, this.nextStep(task)))))
