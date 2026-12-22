@@ -686,3 +686,87 @@ test("resuming a Codex reviewer canonicalizes folder after claim, strips prior p
   assert.deepEqual(fake.runs, []);
   assert.deepEqual(fake.stored[REBOOT_DROP], [entry]);
 });
+
+// Drops these Codex sessions, presses Restart all, then opens a terminal at the Folder access dialog in each tab it made.
+async function restartAtDialog(t, dropped, { keys = () => 0 } = {}) {
+  const { PROVIDERS } = await import("../lib/providers.js");
+  const dialog = ["  Folder access", "  Config, hooks, and exec policies from untrusted folders stay disabled.",
+    "  Opening will not change saved", "  trust.", "› 1. Open restricted"].join("\n");
+  const tabs = [];
+  fake.spaces = [{ id: "s", folder: "/w", tabs }];
+  const show = (address, cwd, name) => {
+    tabs.push({ id: address, name });
+    fake.panes.push({ terminal: address, tab: address });
+    fake.terminals.push({ address, cwd, state: "live" });
+  };
+  fake.stored[REBOOT_DROP] = dropped.map(({ session, cwd, reviewer, tab }, i) => {
+    // The dropped terminals are still there, the last one in the tab an earlier restart gave it.
+    show(`old${i}`, cwd, tab ?? "app · codex");
+    const args = reviewer ? PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: cwd, config: {} }) : ["-m", "x"];
+    return { address: `old${i}`, kind: "codex", session, argv: ["codex", ...args], cwd, boot: "1000.1" };
+  });
+  const pressed = [];
+  fake.exec = (cmd, args) => {
+    if (cmd !== "hc" || !["read", "keys"].includes(args[0])) return { code: 0, stdout: "" };
+    if (args[0] === "read") return { code: 0, stdout: pressed.includes(args[1]) ? "Codex is ready" : dialog };
+    const code = keys();
+    if (!code) pressed.push(args[1]);
+    return { code, stdout: "" };
+  };
+  const inbox = new Inbox(), cx = fakeCx();
+  inbox.init({}, cx);
+  await flush();
+  t.mock.timers.enable({ apis: ["Date"], now: 1e12 });
+  let wake;
+  const opened = new Promise((resolve) => { wake = resolve; });
+  cx.sleep = async (ms) => {
+    await opened;
+    t.mock.timers.tick(ms);
+    // Whichever session was let in is ready on the next look, a writer first.
+    for (const k of fake.terminals) if ((pressed.includes(k.address) || k.ready) && !fake.agents.some((a) => a.address === k.address)) {
+      fake.agents.unshift({ address: k.address, tab_name: tabs.find((tab) => tab.id === k.address).name, status: "idle" });
+    }
+  };
+  click(find(inbox.render(cx), "reboot-restart-all"), cx);
+  await flush();
+  const made = fake.runs.filter(([name]) => /^(tab|space)\.new$/.test(name)).map(([, args]) => args);
+  assert.equal(made.length, dropped.length);
+  assert.deepEqual([inbox.revivingReboot, fake.stored[REBOOT_DROP], pressed], [false, [], []], "the restart doesn't wait for the dialog");
+  return { pressed, made, async start(ready = []) {
+    // Herdr lists them in any order: the writers come first here.
+    for (const i of dropped.map((_, i) => i).sort((a, b) => Boolean(dropped[a].reviewer) - Boolean(dropped[b].reviewer))) {
+      show(`new${i}`, dropped[i].cwd, made[i].tab ?? made[i].name);
+      if (ready.includes(i)) fake.terminals.at(-1).ready = true;
+    }
+    wake();
+    await flush(); await flush(); await flush();
+  } };
+}
+const V7 = "019a29ed-72c2-7543-8619-7364e4d2";
+
+test("a restarted Codex reviewer's Folder access dialog is confirmed in its own tab, whatever else restarts with it", async (t) => {
+  // A writer in its folder, one in another folder of the same name, and a second reviewer of the same worktree.
+  const { pressed, start } = await restartAtDialog(t, [
+    { session: `${V7}aaaa`, cwd: "/w/app", reviewer: true, tab: "app · codex reviewer d2aaaa" },
+    { session: `${V7}bbbb`, cwd: "/w/app" },
+    { session: `${V7}cccc`, cwd: "/v/app" },
+    { session: `${V7}dddd`, cwd: "/w/app", reviewer: true },
+  ]);
+  await start();
+  assert.deepEqual(pressed.sort(), ["new0", "new3"], "both reviewers, never a writer or a terminal from before the reboot");
+});
+
+test("a session that is ready first doesn't end a restarted reviewer's wait", async (t) => {
+  const { pressed, start } = await restartAtDialog(t, [{ session: `${V7}aaaa`, cwd: "/w/app", reviewer: true },
+    { session: `${V7}bbbb`, cwd: "/w/app" }, { session: `${V7}cccc`, cwd: "/v/app" }]);
+  await start([1, 2]);
+  assert.deepEqual(pressed, ["new0"]);
+});
+
+test("a restarted reviewer that stays at the dialog says so", async (t) => {
+  const { start } = await restartAtDialog(t, [{ session: `${V7}aaaa`, cwd: "/w/app", reviewer: true }], { keys: () => 1 });
+  await start();
+  for (let i = 0; i < 20; i++) await flush();
+  assert.deepEqual(fake.notices.map((n) => [n.level, n.body]),
+    [["warning", "Codex did not start in app · codex reviewer d2aaaa: it stopped at Codex's Folder access question"]]);
+});

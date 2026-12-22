@@ -76,7 +76,7 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
         say(`Opening ${label} on #${pr.number}…`);
         const tree = await command({ action: "prepare-review", root: clone, who: SLOTS[i] ?? "extra", pr: { number: pr.number, head: pr.headRefOid, base: pr.baseRefName } });
         const root = await reviewerRoot(r.key, tree.path), args = provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome(), root));
-        ready.push({ r, label, tree, args });
+        ready.push({ r, label, tree, root, args });
         await checkReviewerSandbox(r.key, args, root);
       }
     } catch (error) {
@@ -84,11 +84,11 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
       for (const { tree } of ready) if (tree.created && (await removeTree(clone, tree.path)).code !== 0) left.push(tree.path);
       throw left.length ? Error(`${error.message}. Worktree left: ${left.join(", ")}`) : error;
     }
-    for (const [i, { r, label, tree, args }] of ready.entries()) {
+    for (const [i, { r, label, tree, root, args }] of ready.entries()) {
       say(`Opening ${label} on #${pr.number}…`);
       // The tests run once, in the first reviewer's worktree; the other reviewer reads their results there.
       const checks = i === 0 ? await repoChecks(tree.path) : [];
-      const agent = await openAgent({ name, folder: tree.path, tab: `${name}#${pr.number} · review ${i + 1} ${label}`, label, cx, restricted: true,
+      const agent = await openAgent({ name, folder: tree.path, tab: `${name}#${pr.number} · review ${i + 1} ${label}`, label, cx, reviewer: { key: r.key, args, root },
         argv: launchArgv(r.key, null, args, { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
         ask: (trust) => say(trust ? `${label} asks whether to trust ${name} before it reviews.` : `Opening ${label} on #${pr.number}…`, trust) });
       const made = await command({ action: "create", start: true, task: { goalId: goal.id, title: `${label} · #${pr.number} ${pr.title}`.slice(0, 240), criteria: goal.criteria,

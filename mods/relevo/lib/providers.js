@@ -31,9 +31,13 @@ function parseConfigOverride(args, i) {
   return null;
 }
 
-export function untrustedProjectArg(root) {
+function projectTrustArg(root, trustLevel) {
   if (!root) throw Error("A Codex reviewer needs its checkout");
-  return `projects={${JSON.stringify(root)}={trust_level="untrusted"}}`;
+  return `projects={${JSON.stringify(root)}={trust_level="${trustLevel}"}}`;
+}
+
+export function untrustedProjectArg(root) {
+  return projectTrustArg(root, "untrusted");
 }
 
 export function stripProjectOverrides(args) {
@@ -181,17 +185,22 @@ export const PROVIDERS = {
           "--ask-for-approval", "on-request"];
       return ["-m", this.defaultModel(config), ...modeArgs, "--add-dir", reports];
     },
-    // The CLI's arguments to try a reviewer's permissions, as `args` sets them, on its checkout. The checkout counts as
-    // trusted for this one command, the widest it could get, though the launch says untrusted; its config sets no environment for the check.
+    // The CLI's arguments to try a reviewer's permissions on its checkout, with the trust `args` gives it. Its config sets
+    // no environment for the check.
     reviewerProbe(args, root, home) {
       const rules = args.filter((_, i) => isReviewerRule(args, i));
       const name = REVIEWER_RULE.exec(rules[0] ?? "")?.[2];
       if (!name) throw Error("A Codex reviewer needs its sandbox permissions");
-      return ["sandbox", "-P", name, ...rules.flatMap((rule) => ["-c", rule]), "-c", `projects={${JSON.stringify(root)}={trust_level="trusted"}}`,
+      const trust = args.filter((arg, i) => args[i - 1] === "-c" && PROJECT_OVERRIDE.test(arg));
+      return ["sandbox", "-P", name, ...[...rules, ...trust].flatMap((rule) => ["-c", rule]),
         "-C", root, "--", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "/bin/sh", "-c", PROBE, "sh", root, home];
     },
     reviewerConfigProbe(args) {
       return ["app-server", ...collectConfigOverrides(args)];
+    },
+    // A reviewer's arguments as if its checkout were trusted, to check what a yes to the trust question would let in.
+    trustedReviewer(args, root) {
+      return [...stripProjectOverrides(args), "-c", projectTrustArg(root, "trusted")];
     },
     // A reviewer's arguments under a new name, as the checkout may have seen the last one; null for any other session.
     // Older ones also have --add-dir for the reports folder their rules already let them write.

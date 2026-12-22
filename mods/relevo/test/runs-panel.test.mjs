@@ -463,7 +463,7 @@ test('a run that is starting says in Runs what it waits on, and Trust and contin
   const view = v.render(cx);
   assert.match(text(view), /asks whether to trust the run's worktree/);
   click(find(view, 'goal-action-g'), cx); await flush();
-  assert.deepEqual(asks, ['read t1 --lines 30', 'keys t1 down enter']);
+  assert.deepEqual(asks, ['read t1 --lines 0', 'keys t1 down enter']);
   screen = 'Ask Claude anything';
   click(find(v.render(cx), 'goal-action-g'), cx); await flush();
   assert.equal(asks.filter((a) => a.startsWith('keys')).length, 1, 'an agent that already started gets no keys');
@@ -617,4 +617,63 @@ test("the mouse's back button goes up from a task to its run and to the runs, an
   // Forward is one step: the task left before the run is not reopened.
   root().handlers['on_mouse_down:forward']({}, cx);
   assert.equal(v.runTask, null);
+});
+
+test('a pending reviewer trust prompt surfaces in runRow and open runView even when tasks exist, and surfaces refusal errors in #run-error', async () => {
+  const { RUN_LAUNCH } = await import('../run-launch.js');
+  const { PROVIDERS } = await import('../lib/providers.js');
+  const reviewerArgs = PROVIDERS.codex.runArgs({ role: 'reviewer', home: '/home/test/.config/herdr-app', root: '/w/app', config: {} });
+  const trust = { address: 't-rev', reviewer: { key: 'codex', args: reviewerArgs, root: '/w/app' } };
+  const launch = { goalId: 'g', words: 'Codex asks whether to trust the run\'s worktree.', trust, at: Date.now() };
+
+  // runRow surfaces trust action even when tasks already exist, while non-trust launch stays gated on empty tasks.
+  const existing = runBucket([writing('e')], 'g');
+  const withTrust = runRow(goal, existing, { engine: { enabled: true }, launch });
+  assert.equal(withTrust.group, 'me');
+  assert.equal(withTrust.hot, true);
+  assert.equal(withTrust.now, launch.words);
+  assert.deepEqual(withTrust.action, { kind: 'trust', label: 'Trust and continue', trust });
+
+  const withoutTrust = runRow(goal, existing, { engine: { enabled: true }, launch: { ...launch, trust: null } });
+  assert.equal(withoutTrust.group, 'flight');
+  assert.equal(withoutTrust.action.kind, 'open');
+
+  // Open runView with existing tasks shows the trust button; refusal renders in #run-error, sends zero keys, and clears trustBusy.
+  let resolveCheck;
+  let checks = 0;
+  fake.exec = (cmd, argv) => (cmd === 'hc' && argv[0] === 'read' ? { code: 0, stdout: 'Trust this folder?\n› 1. Trust and continue\n' } : { code: 0, stdout: '' });
+  fake.codexConfigCheck = () => {
+    checks += 1;
+    return new Promise((resolve) => { resolveCheck = resolve; });
+  };
+  fake.stored[RUN_LAUNCH] = launch;
+  fake.stored[GOAL_SCOPE] = 'g';
+  const { v, cx } = await runs([writing('e')]);
+  let tree = v.render(cx);
+  const btn = find(tree, 'run-action-g');
+  assert.ok(btn, 'runView renders Trust and continue above tasks');
+  assert.equal(text(btn), 'Trust and continue');
+
+  // Double-click while in flight only starts one re-check.
+  click(btn, cx);
+  assert.equal(v.trustBusy, true);
+  click(btn, cx);
+  await flush();
+  assert.equal(checks, 1, 'second click while busy does not duplicate re-check');
+  assert.equal(find(v.render(cx), 'run-action-g').isDisabled, true);
+
+  resolveCheck({ code: 0, stdout: `${JSON.stringify({ realCwd: '/w/app', trustLevel: 'trusted', layers: [{ type: 'project', disabledReason: null }] })}\n`, stderr: '' });
+  await flush();
+  tree = v.render(cx);
+  assert.equal(v.trustBusy, false, 'trustBusy clears after refusal');
+  assert.match(text(find(tree, 'run-error')), /project config/);
+  assert.deepEqual(calls(/^hc keys /), [], 'zero keys sent on refusal');
+
+  // After refusal clears, clicking again when clean succeeds and clears #run-error.
+  fake.codexConfigCheck = () => ({ code: 0, stdout: `${JSON.stringify({ realCwd: '/w/app', trustLevel: 'trusted', layers: [] })}\n`, stderr: '' });
+  click(find(tree, 'run-action-g'), cx);
+  await flush();
+  tree = v.render(cx);
+  assert.equal(find(tree, 'run-error'), null);
+  assert.deepEqual(calls(/^hc keys /), ['hc keys t-rev enter']);
 });

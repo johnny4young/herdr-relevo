@@ -4,7 +4,8 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { calls, fake, resetFake } from "./fake/herdr.mjs";
 
-const { openAgent, restrictedFolderKeys, trustKeys } = await import("../run-launch.js");
+const { RUN_LAUNCH, answerTrust, openAgent, restrictedFolderKeys, trustKeys } = await import("../run-launch.js");
+const { PROVIDERS, untrustedProjectArg } = await import("../lib/providers.js");
 
 // Codex 0.179.0's dialog at 80 and 110 columns.
 const restrictedScreen = (...prose) => ["", "  Folder access", "  /w/app", "", ...prose.map((line) => `  ${line}`), "",
@@ -25,6 +26,8 @@ const TRUST_SCREEN = [
   "Trust this folder?",
   "› 1. Trust and continue",
 ].join("\n");
+
+const REVIEWER = { key: "codex", args: [], root: "/w/app" };
 
 beforeEach(() => resetFake());
 
@@ -54,7 +57,7 @@ test("restrictedFolderKeys matches only Codex's safe Open restricted dialog, nev
   assert.deepEqual(trustKeys(TRUST_SCREEN), ["enter"]);
 });
 
-test("openAgent with restricted: true sends enter once on Open restricted without asking to trust", async () => {
+test("openAgent sends a reviewer enter once on Open restricted without asking to trust", async () => {
   const tab = "Reviewer · fix-login", folder = "/w/app";
   fake.spaces = [{ id: "s1", tabs: [{ id: "tab1", name: tab }] }];
   fake.panes = [{ terminal: "t5", tab: "tab1" }];
@@ -71,7 +74,7 @@ test("openAgent with restricted: true sends enter once on Open restricted withou
   } };
   const found = await openAgent({
     name: "app", folder, tab, argv: ["codex"], label: "Reviewer",
-    ask: (trust) => asked.push(trust), cx, restricted: true, autoPromptMs: 0, trustPromptMs: 0,
+    ask: (trust) => asked.push(trust), cx, reviewer: REVIEWER, autoPromptMs: 0, trustPromptMs: 0,
   });
   assert.equal(found.address, "t5");
   assert.deepEqual(asked, []);
@@ -92,7 +95,7 @@ test("a lost Enter on Open restricted goes again, only while the dialog is on sc
   };
   const open = async (waitMs, error = /did not start in .*: it stopped at Codex's Folder access question$/) => {
     sent = []; ticks = 0;
-    await assert.rejects(openAgent({ name: "app", folder, tab, argv: ["codex"], label: "Reviewer", ask: () => {}, restricted: true, waitMs,
+    await assert.rejects(openAgent({ name: "app", folder, tab, argv: ["codex"], label: "Reviewer", ask: () => {}, reviewer: REVIEWER, waitMs,
       cx: { sleep: async (ms) => { ticks += 1; t.mock.timers.tick(ms); } } }), error);
     return sent;
   };
@@ -104,7 +107,7 @@ test("a lost Enter on Open restricted goes again, only while the dialog is on sc
   assert.deepEqual(await open(12000, /did not start in Reviewer · fix-login$/), [2], "never on what replaced the dialog, even with it still in the history");
 });
 
-test("openAgent with default restricted: false never confirms Open restricted for writers", async () => {
+test("openAgent never confirms Open restricted for writers", async () => {
   const tab = "Writer · fix-login", folder = "/w/app";
   fake.spaces = [{ id: "s1", tabs: [{ id: "tab1", name: tab }] }];
   fake.panes = [{ terminal: "t6", tab: "tab1" }];
@@ -126,4 +129,62 @@ test("openAgent with default restricted: false never confirms Open restricted fo
   assert.equal(found.address, "t6");
   assert.deepEqual(calls(/^hc keys /), []);
   assert.deepEqual(asked, [null, null]);
+});
+
+test("answerTrust checks a Codex reviewer's checkout as trusted first, and sends keys only to a question still on screen", async () => {
+  const reviewer = { key: "codex", args: PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} }), root: "/w/app" };
+  let screen = TRUST_SCREEN, layers = [{ type: "project", disabledReason: null }], onCheck = () => {};
+  fake.exec = (cmd, argv) => (cmd === "hc" && argv[0] === "read" ? { code: 0, stdout: argv.at(-1) === "0" ? screen : TRUST_SCREEN } : { code: 0, stdout: "" });
+  fake.codexConfigCheck = () => { onCheck(); return { code: 0, stdout: `${JSON.stringify({ trustLevel: "trusted", layers })}\n` }; };
+
+  await assert.rejects(answerTrust({ address: "t1", reviewer }), /^Error: Folder not trusted: project config would activate in \/w\/app$/);
+  assert.deepEqual(calls(/^hc keys /), []);
+
+  layers = [];
+  assert.equal(await answerTrust({ address: "t1", reviewer }), true, "a refusal can be tried again");
+  onCheck = () => { screen = "Codex is ready"; };
+  assert.equal(await answerTrust({ address: "t2", reviewer }), false, "the question went away during the check, though the history has it");
+  assert.deepEqual(calls(/^hc keys /), ["hc keys t1 enter"]);
+
+  fake.execs = [];
+  screen = " ❯ Yes, I trust this folder\n";
+  assert.equal(await answerTrust({ address: "t3", reviewer: { key: "personal", args: [], root: "/w/app" } }), true);
+  assert.equal(await answerTrust({ address: "t4" }), true);
+  assert.deepEqual(calls(/^hc keys /), ["hc keys t3 enter", "hc keys t4 enter"], "other CLIs and writers have nothing to check");
+});
+
+test("every reviewer's trust question carries what to check again: its arguments and the checkout as they name it", async (t) => {
+  const { openReviewer } = await import("../run-launcher.js");
+  const { startDeepReview } = await import("../deep-review.js");
+  const { askSecondOpinion } = await import("../second-opinion.js");
+  t.mock.timers.enable({ apis: ["Date"], now: 1e12 });
+  const trustOf = async (tab, folder, open) => {
+    resetFake();
+    fake.spaces = [{ id: "s1", tabs: [{ id: "tab1", name: tab }] }];
+    fake.panes = [{ terminal: "t9", tab: "tab1" }];
+    fake.terminals = [{ address: "t9", cwd: folder, state: "live" }, { address: "w1", cwd: "/work/app", labels: { "agent.account": "personal" } }];
+    fake.exec = (cmd, argv) => {
+      if (cmd === "hc" && argv[0] === "read") return { code: 0, stdout: TRUST_SCREEN };
+      if (cmd === "realpath") return { code: 0, stdout: `/real${argv.at(-1)}\n` };
+      const result = { path: folder, base: "a".repeat(40), source: "/work/app", created: false, taskId: "k1" };
+      return { code: 0, stdout: /cli\.mjs$/.test(argv?.[0] ?? "") ? JSON.stringify({ result, saved: true }) : "" };
+    };
+    let trust = null;
+    await open({ sleep: async () => {
+      t.mock.timers.tick(9000);
+      trust = fake.stored[RUN_LAUNCH]?.trust;
+      if (trust) fake.agents.push({ address: "t9", tab_name: tab, status: "idle" });
+    } });
+    return trust;
+  };
+  const pr = { repo: "me/app", number: 7, url: "https://github.com/me/app/pull/7", title: "Fix", headRefOid: "b".repeat(40), headRefName: "feat/x", baseRefName: "main" };
+  for (const [tab, folder, open] of [
+    ["Reviewer · feat-x", "/w/run", (cx) => openReviewer({ id: "k", goalId: "g1", root: "/w/run", worktree: { branch: "run/feat-x" }, reviewLater: { account: "codex", label: "Codex" } }, cx)],
+    ["app#7 · review 1 Codex · gpt-6-luna high", "/w/deep", (cx) => startDeepReview(pr, "/work/app", cx, [{ account: "codex", model: "", effort: "high" }])],
+    ["app · second opinion", "/w/snap", (cx) => askSecondOpinion({ address: "w1", name: "Writer" }, "/work/app", cx)],
+  ]) {
+    const { address, reviewer } = await trustOf(tab, folder, open);
+    assert.deepEqual([address, reviewer.key, reviewer.root], ["t9", "codex", `/real${folder}`]);
+    assert.ok(reviewer.args.includes(untrustedProjectArg(`/real${folder}`)));
+  }
 });

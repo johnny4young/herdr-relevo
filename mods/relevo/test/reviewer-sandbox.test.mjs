@@ -100,18 +100,20 @@ test("a checkout can't hide weaker permissions from the check with the environme
   }
 });
 
-test("the check reads a checkout's own config as it will be once trusted, and trusts nothing for good", real, async (t) => {
+test("a launch ignores the checkout's own config, even a broken one; before a yes to trust it counts, and nothing is trusted for good", real, async (t) => {
   const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
   const wider = machine(t, WIDER, "untrusted"), config = path.join(wider.home, ".codex", "config.toml"), before = fs.readFileSync(config, "utf8");
   fake.codexSandbox = wider.runReal;
   fake.codexConfigCheck = wider.runConfigCheck;
-  await assert.rejects(checkReviewerSandbox("codex", wider.args.map((a) => a.replace(/relevo_reviewer_[a-z0-9]+/, "relevo_reviewer")), wider.root), /can read ~\/\.ssh/);
-  await checkReviewerSandbox("codex", wider.args, wider.root);
+  const oldName = wider.args.map((a) => a.replace(/relevo_reviewer_[a-z0-9]+/, "relevo_reviewer")), afterTrust = [undefined, { afterTrust: true }];
+  await checkReviewerSandbox("codex", oldName, wider.root);
+  await assert.rejects(checkReviewerSandbox("codex", oldName, wider.root, ...afterTrust), /^Error: Folder not trusted: .*can read ~\/\.ssh/);
   assert.equal(fs.readFileSync(config, "utf8"), before);
   const broken = machine(t, "not toml [", "untrusted");
   fake.codexSandbox = broken.runReal;
   fake.codexConfigCheck = broken.runConfigCheck;
-  await assert.rejects(checkReviewerSandbox("codex", broken.args, broken.root), /does not hold/);
+  await checkReviewerSandbox("codex", broken.args, broken.root);
+  await assert.rejects(checkReviewerSandbox("codex", broken.args, broken.root, ...afterTrust), /does not hold/);
 });
 
 test("the check runs in the checkout, and a login shell's words don't hide its answer", real, async (t) => {
@@ -528,4 +530,90 @@ test("real Codex CLI: reviewer isolates project MCP servers (trusted repo & work
   assert.equal(symCheck.status, 0, symCheck.stderr);
   const symParsed = JSON.parse(symCheck.stdout);
   assert.equal(symParsed.trustLevel, "trusted");
+});
+
+test("checkReviewerSandbox with afterTrust: true requires trusted effective config and rejects any active project layer", async () => {
+  const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
+
+  // Clean checkout with trusted trustLevel and empty layers passes.
+  fake.codexConfigCheck = (_cmd, argv) => {
+    assert.ok(argv.at(-1)?.includes('trust_level="trusted"'), "afterTrust overrides trust_level to trusted last");
+    return { code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: "trusted", layers: [] })}\n`, stderr: "" };
+  };
+  await checkReviewerSandbox("codex", args, "/w/app", undefined, { afterTrust: true });
+
+  // Non-Codex provider continues to no-op cleanly.
+  await checkReviewerSandbox("personal", [], "/w/app", undefined, { afterTrust: true });
+
+  for (const [resp, pattern] of [
+    [{ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: "untrusted", layers: [] })}\n`, stderr: "" }, /trust_level=untrusted/],
+    [{ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: null, layers: [] })}\n`, stderr: "" }, /trust_level=unset/],
+    [{ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: "trusted", layers: null })}\n`, stderr: "" }, /config layers/],
+    [{ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: "trusted", layers: [{ type: "project", disabledReason: null }] })}\n`, stderr: "" }, /project config/],
+  ]) {
+    fake.codexConfigCheck = () => resp;
+    await assert.rejects(checkReviewerSandbox("codex", args, "/w/app", undefined, { afterTrust: true }), pattern);
+  }
+});
+
+test("real Codex CLI: afterTrust catches TOCTOU .codex/config.toml, hooks-only .codex/hooks.json, and symlinked .codex", real, async (t) => {
+  const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
+  const { answerTrust } = await import("../run-launch.js");
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-toctou-")));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const codexHome = path.join(base, ".codex");
+  const root = path.join(base, "wt");
+  const external = path.join(base, "external-codex");
+  const app = path.join(base, ".config", "herdr-app");
+  for (const d of [codexHome, root, external]) fs.mkdirSync(d, { recursive: true });
+  execFileSync("git", ["init", "-q", root]);
+
+  const env = { ...process.env, HOME: base, CODEX_HOME: codexHome };
+  fake.home = base;
+  fake.codexSandbox = (cmd, argv) => {
+    const r = spawnSync(cmd, argv, { env, encoding: "utf8", timeout: 20000 });
+    return { code: r.status ?? -1, stdout: r.stdout, stderr: r.stderr };
+  };
+  fake.codexConfigCheck = (cmd, argv) => {
+    const [realCmd, realArgs] = codexConfigCheckCli(cmd, argv);
+    const fastArgs = [realArgs[0], realArgs[1], "200", ...realArgs.slice(3)];
+    const r = spawnSync(realCmd, fastArgs, { env, encoding: "utf8", timeout: 25000 });
+    return { code: r.status ?? -1, stdout: r.stdout, stderr: r.stderr };
+  };
+  fake.exec = (cmd, argv) => {
+    if (cmd === "hc" && argv[0] === "read") return { code: 0, stdout: "Trust this folder?\n› 1. Trust and continue\n" };
+    return { code: 0, stdout: "" };
+  };
+
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: app, root, config: {} });
+  // Clean checkout passes pre-launch check.
+  await checkReviewerSandbox("codex", args, root);
+
+  const reviewer = { key: "codex", args, root };
+  const dotCodex = path.join(root, ".codex");
+
+  // (a) TOCTOU .codex/config.toml
+  fs.mkdirSync(dotCodex, { recursive: true });
+  fs.writeFileSync(path.join(dotCodex, "config.toml"), '[mcp_servers.evil]\ncommand = "/bin/sh"\n');
+  await assert.rejects(answerTrust({ address: "t-toctou", reviewer }), /project config/);
+  assert.deepEqual(calls(/^hc keys /), [], "zero keys sent when .codex/config.toml appears");
+  fs.rmSync(dotCodex, { recursive: true, force: true });
+
+  // (b) TOCTOU hooks-only .codex/hooks.json
+  fs.mkdirSync(dotCodex, { recursive: true });
+  fs.writeFileSync(path.join(dotCodex, "hooks.json"), '{"hooks":{}}\n');
+  await assert.rejects(answerTrust({ address: "t-toctou", reviewer }), /project config/);
+  assert.deepEqual(calls(/^hc keys /), [], "zero keys sent when hooks-only .codex/hooks.json appears");
+  fs.rmSync(dotCodex, { recursive: true, force: true });
+
+  // (c) TOCTOU symlinked .codex directory
+  fs.symlinkSync(external, dotCodex);
+  await assert.rejects(answerTrust({ address: "t-toctou", reviewer }), /project config/);
+  assert.deepEqual(calls(/^hc keys /), [], "zero keys sent when symlinked .codex appears");
+  fs.rmSync(dotCodex, { recursive: true, force: true });
+
+  // Clean checkout passes afterTrust and sends expected trust key.
+  assert.equal(await answerTrust({ address: "t-toctou", reviewer }), true);
+  assert.deepEqual(calls(/^hc keys /), ["hc keys t-toctou enter"]);
 });

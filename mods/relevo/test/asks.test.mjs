@@ -107,3 +107,18 @@ test("Antigravity: its trust question is not a login, and its command request re
   assert.equal(p.cursor, 1);
   assert.equal(reasonOf(p, { kind: "permission", msg: "Approve Bash: rm a.txt" }), "Run: rm a.txt");
 });
+
+test("Codex: its trust question is never answered from a card, wrapped or with the cursor moved", () => {
+  const dialog = (...choices) => ["  Folder access", "  /w/app", "", "  Trust this folder? Codex can read, edit, and run files here, subject to your",
+    "  permission settings. Your trust decision will be saved.", "", ...choices, "", "  enter continue · esc back · ⌃c quit"].join("\n");
+  for (const screen of [
+    dialog("› 1. Trust and continue", "  2. Back to Agent Command Center"),
+    dialog("  1. Trust and continue", "› 2. Back to Agent Command Center"),
+    dialog("› 1. Trust and", "     continue", "  2. Back to Agent", "     Command Center"),
+  ]) {
+    const prompt = readPrompt(screen);
+    assert.deepEqual([prompt.trust, prompt.unparsed, prompt.options], [true, true, []], screen);
+    assert.equal(reasonOf(prompt), "Trust this folder?");
+  }
+  assert.equal(readPrompt("Which one?\n› 1. Continue\n  2. Trust and continue").options.length, 2);
+});
