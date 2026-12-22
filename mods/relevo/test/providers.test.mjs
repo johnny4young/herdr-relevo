@@ -96,8 +96,7 @@ test("a run's flags come from its provider", () => {
     "--ask-for-approval", "never",
     "-c", `default_permissions="${name}"`,
     "-c", profile,
-    "--add-dir", "/app/relevo-workflow/reports",
-  ]);
+  ], "no --add-dir: Codex refuses it where the checkout is read-only");
   assert.ok(profile.startsWith(`permissions.${name}.filesystem={"/"="read","~"="deny",`), "nothing in the home folder");
   assert.ok(profile.endsWith('":workspace_roots"={"."="read","**/.env"="deny","**/.env.local"="deny","**/.env.*.local"="deny"},"/app/relevo-workflow/reports"="write"}'), "but its checkout");
   assert.equal(codexReviewer.includes("workspace-write"), false);

@@ -107,8 +107,9 @@ export const PROVIDERS = {
       if (r.speed === "fast" || r.speed === "ultrafast") args.push("-c", `service_tier="${r.speed}"`);
       return args;
     },
-    // Reviewers use a filesystem permission profile (no home folder but their checkout, write only in reports) because
-    // legacy --sandbox read-only blocks --add-dir too. Hooks stay on: turning them off restarts Codex's shared server.
+    // Reviewers use a filesystem permission profile (no home folder but their checkout, write only in reports): legacy
+    // --sandbox can't, and Codex won't start with --add-dir where the checkout is read-only. Hooks stay on: turning them
+    // off restarts Codex's shared server.
     // Codex rejects --sandbox alongside --approve-for-me (which implies workspace-write).
     runArgs({ role, home, sandboxed, config }) {
       const reports = `${home}/relevo-workflow/reports`;
@@ -121,7 +122,6 @@ export const PROVIDERS = {
           "--ask-for-approval", "never",
           "-c", `default_permissions="${name}"`,
           "-c", `permissions.${name}.filesystem={"/"="read","~"="deny",${entries(CODEX_INSTALLS.map((name) => `~/${name}`), "read")},":workspace_roots"=${checkout},${JSON.stringify(reports)}="write"}`,
-          "--add-dir", reports,
         ];
       }
       const approveForMe = role === "executor" && config?.RUN_CODEX_APPROVAL === "approve-for-me";
@@ -141,10 +141,13 @@ export const PROVIDERS = {
         "-C", root, "--", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "/bin/sh", "-c", PROBE, "sh", root, home];
     },
     // A reviewer's arguments under a new name, as the checkout may have seen the last one; null for any other session.
+    // Older ones also have --add-dir for the reports folder their rules already let them write.
     renewReviewer(args) {
-      if (!args.some((_, i) => isReviewerRule(args, i))) return null;
+      const rules = args.filter((_, i) => isReviewerRule(args, i));
+      if (!rules.length) return null;
       const name = reviewerName();
-      return args.map((a, i) => (isReviewerRule(args, i) ? a.replace(REVIEWER_RULE, `$1${name}`) : a));
+      const old = (i) => args[i] === "--add-dir" && rules.some((rule) => rule.includes(`${JSON.stringify(args[i + 1])}="write"`));
+      return args.map((a, i) => (isReviewerRule(args, i) ? a.replace(REVIEWER_RULE, `$1${name}`) : a)).filter((_, i) => !old(i) && !old(i - 1));
     },
   },
   // Antigravity CLI: one login per macOS user (its Keychain item), so one account. Its quota comes from

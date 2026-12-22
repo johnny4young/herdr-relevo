@@ -611,3 +611,18 @@ test("a reviewer whose launcher or recorded command sets a sandbox isn't resumed
   assert.equal((await restart(["-m", "x"])).status, "restarted");
   assert.equal((await restart(["-s", "danger-full-access"])).status, "restarted");
 });
+
+test("a reviewer recorded with its reports folder as --add-dir resumes without it, and keeps any other folder", async () => {
+  const { PROVIDERS } = await import("../lib/providers.js");
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} });
+  const resumed = async (argv) => {
+    await restartDroppedAgent({ kind: "codex", session: "sess-r", argv: ["codex", ...argv], cwd: "/w/app" });
+    const { argv: launch } = fake.runs.at(-1)[1];
+    return launch.slice(launch.indexOf("resume") + 1, -1).map((a) => a.replace(/relevo_reviewer_[a-z0-9]+/, "relevo_reviewer"));
+  };
+  const plain = args.map((a) => a.replace(/relevo_reviewer_[a-z0-9]+/, "relevo_reviewer")), own = ["--add-dir", "/app/relevo-workflow/reports"];
+  assert.deepEqual(await resumed([...plain, ...own]), plain);
+  assert.deepEqual(await resumed(["--add-dir", "/other", ...plain, ...own]), ["--add-dir", "/other", ...plain]);
+  // Only a reviewer's: a writer still needs it.
+  assert.deepEqual(await resumed(["-m", "x", "--sandbox", "workspace-write", ...own]), ["-m", "x", "--sandbox", "workspace-write", ...own]);
+});
