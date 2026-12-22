@@ -34,6 +34,21 @@ test("work needs the coordinator while an attempt is out or work waits to start"
   assert.equal(needsEngine([]), false);
 });
 
+test("a task whose reviewer failed to open does not keep the coordinator awake, even with a queued message", () => {
+  const failed = {
+    state: "needs_review",
+    paused: false,
+    reviewLater: { account: "codex", label: "Codex" },
+    reviewer: null,
+    reviewerOpenError: "Codex did not start",
+    messages: [{ status: "queued" }],
+    attempts: [{ state: "reported" }],
+  };
+  assert.equal(needsEngine([failed]), false);
+  assert.equal(needsEngine([{ ...failed, reviewerOpenError: null }]), true);
+  assert.equal(needsEngine([{ ...failed, reviewer: { address: "r1", label: "Codex" }, reviewerOpenError: null }]), true);
+});
+
 test("the run state is read whole past readTextFile's 1 MiB, and nothing runs when there is no state", async () => {
   const { readRunState } = await import("../runtime-cli.js");
   fake.read = () => { throw Error("over 1 MiB"); };

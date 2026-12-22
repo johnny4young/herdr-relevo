@@ -7,6 +7,7 @@ import * as config from "./config.js";
 import { acceptanceEffect, workflowCheckSummary, decideGuard, decidePayload, acceptArmed, draftOnAccept } from "./lib/workflow-navigation.js";
 import { linkedDecision } from "./lib/goal-workflow.js";
 import { followUpAvailable, taskNotes, changesPlan } from "./lib/run-panel.js";
+import { reviewerOpenFailed } from "./lib/engine.js";
 import { agentMarkdown } from "./lib/agent-markdown.js";
 import { WorkflowRuns } from "./workflow-runs.js";
 import { ago } from "./lib/time.js";
@@ -186,12 +187,13 @@ export class WorkflowDetail extends WorkflowRuns {
     if (task.state === "cancelled") return "Cancelled. Create a new task to continue.";
     if (task.state === "blocked" || task.state === "failed") return followUpAvailable(task) ? "Stuck. Prepare a follow-up from what it found."
       : task.round < task.maxRounds ? `Stuck. Retry gives it ${task.maxRounds - task.round === 1 ? "one more try" : `${task.maxRounds - task.round} more tries`}.` : "Stuck. Cancel it, or open the agent to see why.";
+    if (reviewerOpenFailed(task)) return `Reviewer did not open: ${task.reviewerOpenError}. Retry from Runs.`;
     if (task.state === "ready") {
       const pending = (task.dependsOn ?? []).map((id) => this.tasks?.find((item) => item.id === id)).filter((item) => !item || item.state !== "accepted");
       const continuation = this.engine?.enabled && !task.paused ? "This task continues automatically once its prerequisite is accepted." : "After the prerequisite is accepted, resume this task or start automation to continue.";
       const cancelled = pending.find((item) => item?.state === "cancelled");
       if (cancelled) return `The prerequisite “${cancelled.title}” was cancelled. This task cannot start automatically. Cancel this task and prepare an updated plan, or create a separate task with the prerequisites you need.`;
-      const blocked = pending.find((item) => ["blocked", "failed"].includes(item?.state));
+      const blocked = pending.find((item) => ["blocked", "failed"].includes(item?.state) || reviewerOpenFailed(item));
       if (blocked) return `Waiting for “${blocked.title}” to be resolved and accepted. Open that task in Needs me to see why. ${continuation}`;
       if (pending.length) return `Waiting for your acceptance of ${pending.map((item) => item?.title ?? "a prerequisite task").join(", ")}. ${continuation}`;
     }
@@ -204,14 +206,14 @@ export class WorkflowDetail extends WorkflowRuns {
   }
 
   statusChips(t, task, review) {
-    const checks = workflowCheckSummary(task);
+    const checks = workflowCheckSummary(task), openFailed = !review && reviewerOpenFailed(task);
     const checkText = checks.tone === "normal" ? `✓ Tests ${checks.label}` : checks.tone === "failure" ? `✗ Tests ${checks.label}` : `Tests · ${checks.label.toLowerCase()}`;
-    const reviewText = !review ? "Review pending" : `${review.status === "completed" ? "✓ " : review.status === "blocked" ? "✗ " : ""}${verdictLine(review.status)}`;
+    const reviewText = openFailed ? "✗ Reviewer did not open" : !review ? "Review pending" : `${review.status === "completed" ? "✓ " : review.status === "blocked" ? "✗ " : ""}${verdictLine(review.status)}`;
     const agents = [task.executor?.label ?? task.executor?.address, task.reviewer?.label ?? task.reviewer?.address].filter(Boolean).join(" → ");
     const evidence = task.evidence?.length ?? 0;
     return h_flex().id("workflow-status-chips").w_full().min_w(0).flex_wrap().gap(5).children([
       pill(t, "workflow-chip-checks", checkText, checks.tone === "normal" ? t.done : checks.tone === "failure" ? t.blocked : t.muted),
-      pill(t, "workflow-chip-review", reviewText, !review ? t.muted : review.status === "completed" ? t.done : t.blocked),
+      pill(t, "workflow-chip-review", reviewText, openFailed ? t.blocked : !review ? t.muted : review.status === "completed" ? t.done : t.blocked),
       agents ? pill(t, "workflow-chip-agents", [agents, attemptLabel(task.round, task.maxRounds)].filter(Boolean).join(" · ")) : null,
       evidence ? pill(t, "workflow-chip-evidence", count(evidence, "attachment")) : null,
       task.worktree?.branch ? pill(t, "workflow-chip-worktree", caption(task.worktree.branch, 32)).tooltip(task.worktree.branch) : null,

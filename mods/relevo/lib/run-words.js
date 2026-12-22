@@ -27,3 +27,8 @@ export const count = (n, word) => {
 const ordinal = (n) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
 // "1st try", "2nd try (last)": which try this is, and whether another is left.
 export const attemptLabel = (round, max, _options = {}) => (Number(round) > 0 ? `${ordinal(Number(round))} try${Number(round) >= Number(max ?? 2) ? " (last)" : ` of ${Number(max ?? 2)}`}` : null);
+
+export const firstLine = (value, limit = 80) => {
+  const line = String(value ?? "").trim().split("\n")[0];
+  return line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
+};

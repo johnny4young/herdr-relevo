@@ -314,3 +314,23 @@ test('snooze-update sets and removes snoozes under lock without touching workflo
   assert.deepEqual(delRes.output.snoozed, {});
   assert.deepEqual(JSON.parse(await readFile(snoozePath, 'utf8')), {});
 }));
+
+test('reviewer-open-failed and retry-reviewer-open are passive while assign-reviewer wakes the engine', async () => fixture(async (home) => {
+  await mkdir(join(home, 'relevo-workflow'), { recursive: true });
+  const doc = { engine: { enabled: true }, tasks: [{ id: 'a', state: 'needs_review', paused: false, reviewLater: { account: 'codex', label: 'Codex' }, reviewer: null, attempts: [] }] };
+  let launches = 0;
+  const deps = {
+    runtimeFactory: () => ({ read: () => doc, command: async () => ({ doc, result: { taskId: 'a' } }) }),
+    ensureEngine: async () => { launches++; },
+    engineRunning: () => false,
+  };
+  const wakeFile = join(home, 'relevo-workflow', 'engine.wake');
+  assert.equal((await main(['--home', home, 'command', '{"action":"reviewer-open-failed","taskId":"a","error":"timed out"}'], deps)).code, 0);
+  assert.equal((await main(['--home', home, 'command', '{"action":"retry-reviewer-open","taskId":"a"}'], deps)).code, 0);
+  assert.equal(launches, 0, 'passive actions must not spawn coordinator');
+  assert.equal(fs.existsSync(wakeFile), false, 'passive actions must not wake coordinator');
+
+  doc.tasks[0].reviewer = { address: 'r1', label: 'Codex' };
+  assert.equal((await main(['--home', home, 'command', '{"action":"assign-reviewer","taskId":"a","reviewer":{"address":"r1","label":"Codex"}}'], deps)).code, 0);
+  assert.equal(launches, 1, 'assign-reviewer starts a rested coordinator');
+}));

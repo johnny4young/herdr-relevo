@@ -295,8 +295,28 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         if (!task.reviewLater || task.reviewer) throw Error('This task already has its reviewer');
         if (task.executor?.address === payload.reviewer.address) throw Error('The reviewer must be another agent');
         task.reviewer = { address: payload.reviewer.address, label: payload.reviewer.label || task.reviewLater.label };
-        task.waitsFor = null; doc.engine.enabled = true;
+        task.waitsFor = null; task.reviewerOpenError = null; doc.engine.enabled = true;
         log(doc, task, 'Reviewer opened', task.reviewer.label);
+        return { taskId: task.id };
+      });
+    }
+    if (action === 'reviewer-open-failed') {
+      const reason = typeof payload.error === 'string' ? payload.error.trim().slice(0, 500) : '';
+      if (!reason) throw Error('Say why the reviewer did not open');
+      return update((doc) => {
+        const task = taskById(doc, payload.taskId);
+        if (task.state !== 'needs_review' || !task.reviewLater || task.reviewer) throw Error('This task is not waiting to open a reviewer');
+        task.reviewerOpenError = reason; task.waitsFor = null;
+        log(doc, task, 'Reviewer did not open', reason);
+        return { taskId: task.id };
+      });
+    }
+    if (action === 'retry-reviewer-open') {
+      return update((doc) => {
+        const task = taskById(doc, payload.taskId);
+        if (task.state !== 'needs_review' || !task.reviewLater || task.reviewer) throw Error('This task is not waiting to open a reviewer');
+        task.reviewerOpenError = null; task.waitsFor = 'Opening its reviewer';
+        log(doc, task, 'Retrying reviewer', task.reviewLater.label || task.reviewLater.account, 'Human');
         return { taskId: task.id };
       });
     }
@@ -685,7 +705,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       return update((doc) => { const task = taskById(doc, before.id);
         if (task.state !== 'blocked' || task.attempts.at(-1)?.role !== 'reviewer' || task.attempts.at(-1)?.state !== 'reported' || task.revision !== current || task.checksResult.some((check) => check.code !== 0)) throw Error('A fresh implementation and checks are required before retrying review');
         if (task.attempts.filter((attempt) => attempt.role === 'reviewer').length >= task.maxRounds + 1) throw Error('Review retry budget exhausted');
-        task.state = 'needs_review'; task.nextRole = 'reviewer'; task.paused = false; task.error = null; doc.engine.enabled = true;
+        task.state = 'needs_review'; task.nextRole = 'reviewer'; task.paused = false; task.error = null; task.reviewerOpenError = null; doc.engine.enabled = true;
         log(doc, task, 'Review retry requested', 'Same checked revision; independent reviewer will reassess it', 'Human'); });
     }
     if (action === 'message' || action === 'skill') {
@@ -706,7 +726,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       let interruption;
       const left = active?.state === 'running' && ['stopped', 'restarted'].includes(active.checksRun) && await agentWait(before, active) === null;
       if (active?.delivery === 'acknowledged' && active.state === 'running' && !left) interruption = await interruptAttempt(before, active);
-      return update((doc) => { const task = taskById(doc, before.id); task.state = 'cancelled'; task.paused = true;
+      return update((doc) => { const task = taskById(doc, before.id); task.state = 'cancelled'; task.paused = true; task.reviewerOpenError = null;
         const attempt = task.attempts.at(-1);
         if (left && attempt.id === active.id) { attempt.state = 'abandoned'; attempt.endedAt ??= new Date(clock()).toISOString(); }
         if (attempt) delete attempt.checksRun;
@@ -842,7 +862,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     try { result = await hc(['send', '--json', ...(actor.status === 'done' ? [] : ['--if', actor.status]), '--', message.address, message.text]); }
     catch (e) { result = { code: 1, stderr: e.message }; }
     update((doc) => { const t = taskById(doc, taskId), m = t.messages.find((m) => m.id === messageId); m.status = result.code === 0 ? 'delivered' : 'uncertain';
-      if (['needs_you', 'needs_review'].includes(t.state)) { t.state = 'blocked'; t.error = 'A follow-up was sent. Refresh and run a new review before accepting.'; }
+      if (['needs_you', 'needs_review'].includes(t.state)) { t.state = 'blocked'; t.error = 'A follow-up was sent. Refresh and run a new review before accepting.'; t.reviewerOpenError = null; }
       log(doc, t, result.code === 0 ? 'Message delivered' : 'Message delivery uncertain', result.stderr || message.text, message.address); });
   }
   // The words of each role live in roles/<role>.md; this only fills them in.
@@ -913,7 +933,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const broken = pending.checks.find((check) => typeof check.code === 'string' && !['timeout', 'cancelled'].includes(check.code));
       if (broken) { t.state = 'blocked'; t.error = `The check "${broken.argv.join(' ')}" could not start (${broken.stderr || broken.code}). Fix the command, then resume.`.slice(0, 1000); return; }
       if (revision !== pending.revision) { t.state = 'blocked'; t.error = 'The work changed while its checks ran. Ask for a second opinion again once the agent stops.'; return; }
-      t.state = 'needs_review'; t.nextRole = 'reviewer';
+      t.state = 'needs_review'; t.nextRole = 'reviewer'; t.reviewerOpenError = null;
       log(doc, t, 'Checks observed', pending.checks.length ? `${pending.checks.filter((check) => check.code === 0).length} of ${pending.checks.length} checks passed` : 'No checks configured');
     });
     // Only another tick sends it to its reviewer, and no event may come to cause one.
@@ -927,7 +947,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     update((doc) => {
       const t = taskById(doc, task.id);
       if (t.state !== 'ready' || t.nextRole !== 'checks' || t.paused) return;
-      t.checksResult = from?.checksResult ?? []; t.revision = revision; t.state = 'needs_review'; t.nextRole = 'reviewer';
+      t.checksResult = from?.checksResult ?? []; t.revision = revision; t.state = 'needs_review'; t.nextRole = 'reviewer'; t.reviewerOpenError = null;
       log(doc, t, 'Checks observed', `From ${from?.reviewer?.label ?? 'the other review'}: ${t.checksResult.filter((c) => c.code === 0).length} of ${t.checksResult.length} passed`);
     });
     wake();
@@ -936,7 +956,11 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     const doc = readState(home), task = taskById(doc, taskId), role = task.nextRole || (task.state === 'needs_review' ? 'reviewer' : 'executor'), actor = task[role];
     // Its reviewer opens only now; the Inbox opens it and names it with assign-reviewer.
     if (role === 'reviewer' && !actor && task.reviewLater && task.state === 'needs_review') {
-      if (task.waitsFor !== 'Opening its reviewer') update((next) => { const t = taskById(next, task.id); if (t.state === 'needs_review') t.waitsFor = 'Opening its reviewer'; });
+      if (task.reviewerOpenError) {
+        if (task.waitsFor != null) update((next) => { const t = taskById(next, task.id); if (t.state === 'needs_review' && t.reviewerOpenError) t.waitsFor = null; });
+      } else if (task.waitsFor !== 'Opening its reviewer') {
+        update((next) => { const t = taskById(next, task.id); if (t.state === 'needs_review' && !t.reviewerOpenError) t.waitsFor = 'Opening its reviewer'; });
+      }
       return;
     }
     if (!doc.engine.enabled || task.paused || !['ready', 'needs_review'].includes(task.state)) return;
@@ -1011,7 +1035,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       }
       if (checkoutBusy(next, t, actor)) return { waiting: true };
       if (role === 'executor') { if (t.round >= t.maxRounds) throw Error('Attempt budget exhausted'); t.round++; }
-      t.state = 'running'; t.waitingReason = null; t.waitsFor = null; t.attempts.push(attempt); t.error = null;
+      t.state = 'running'; t.waitingReason = null; t.waitsFor = null; t.reviewerOpenError = null; t.attempts.push(attempt); t.error = null;
       if (failure) log(next, t, ...(work.tree ? ['Snapshot not made', `The review uses the one made after the checks: ${failure}`] : ['Reviewed from the working tree', `No snapshot could be made, so accepting will not commit: ${failure}`]));
       log(next, t, 'Task assigned', `${role} → ${actor.label || actor.address}; attempt ${attempt.id}`);
     });
@@ -1038,7 +1062,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       update((doc) => {
         const task = taskById(doc, taskId);
         if (terminalStates.has(task.state) || (task.state === 'blocked' && task.error === reason && (task.stoppedBy ?? null) === nextStop)) return;
-        task.state = 'blocked'; task.error = reason;
+        task.state = 'blocked'; task.error = reason; task.reviewerOpenError = null;
         if (stopInfo?.stoppedBy) {
           task.stoppedBy = stopInfo.stoppedBy;
           task.stoppedWhy = stopInfo.stoppedWhy ?? reason;
@@ -1158,7 +1182,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         }
         t.revision = afterChecks;
         if (refreshedBase) t.reviewBase = refreshedBase;
-        if (attempt.role === 'executor') { t.checksResult = checks; t.state = 'needs_review'; t.nextRole = 'reviewer'; log(doc, t, 'Checks observed', checks.length ? `${checks.length} checks passed` : 'No checks configured'); }
+        if (attempt.role === 'executor') { t.checksResult = checks; t.state = 'needs_review'; t.nextRole = 'reviewer'; t.reviewerOpenError = null; log(doc, t, 'Checks observed', checks.length ? `${checks.length} checks passed` : 'No checks configured'); }
         else { t.state = 'needs_you'; if (t.worktree) Object.assign(t.worktree, { reviewedTree, reviewedHead, reviewedRevision: afterChecks }); log(doc, t, 'Human review requested', 'Inspect changes and evidence, then accept, request changes or defer'); }
       });
       // A report the state no longer takes (cancelled meanwhile) leaves no snapshot behind.
