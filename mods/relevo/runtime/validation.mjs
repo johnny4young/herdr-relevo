@@ -6,7 +6,7 @@ import { isRunBranch, isTaskBranch, BASE_BRANCH } from './worktree.mjs';
 import { MAX_TASKS } from './archive.mjs';
 import { worktreeOwner } from '../lib/run-folder.js';
 import { TEXT_MAX, DEFAULT_MAX_MINUTES } from '../lib/run-report.js';
-import { checksStopped } from '../lib/engine.js';
+import { checksStopped, shownState } from '../lib/engine.js';
 import { cleanReviewRules, sanitizeRuleText } from '../lib/review-rules.js';
 
 export const terminalStates = new Set(['accepted', 'cancelled']);
@@ -139,9 +139,9 @@ export function planScopeIssue(task, doc, home) {
 export function dependencyWaitReason(task, doc) {
   const pending = task.dependsOn.map((id) => taskById(doc, id)).filter((dependency) => dependency.state !== 'accepted');
   if (!pending.length) return null;
-  const attention = pending.filter((dependency) => ['cancelled', 'blocked', 'failed'].includes(dependency.state));
+  const attention = pending.filter((dependency) => ['cancelled', 'blocked', 'failed'].includes(shownState(dependency)));
   if (attention.length) {
-    const summaries = attention.slice(0, 3).map((dependency) => `“${dependency.title}” (${dependency.state})`);
+    const summaries = attention.slice(0, 3).map((dependency) => `“${dependency.title}” (${shownState(dependency)})`);
     const more = attention.length > 3 ? ` and ${attention.length - 3} more` : '';
     return `Waiting on prerequisite ${summaries.join(', ')}${more}. Resolve or replace the prerequisite to continue.`.slice(0, 1000);
   }

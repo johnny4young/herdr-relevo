@@ -12,6 +12,7 @@ import { creditSleep, serve } from "../runtime/cli.mjs";
 import { linkedDecision } from "../lib/goal-workflow.js";
 import { acquireOwned, transaction } from "../runtime/store.mjs";
 import { runChecks } from "../runtime/evidence.mjs";
+import { reviewerOpening } from "../lib/engine.js";
 
 async function fixture({ sendCode = 0, checkCode = 0, maxRounds = 3, checksImpl: injectedChecks, fingerprintImpl: injectedFingerprint, onSend, wake } = {}) {
   const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-runtime-"));
@@ -1566,28 +1567,37 @@ test("a reviewer that did not open waits for a retry, and new work starts withou
     executor: { address: "exec-late", label: "Team" }, reviewLater: { account: "codex", label: "Codex" }, checks: [["npm", "test"]], maxRounds: 3 } })).result.taskId;
   const task = () => f.runtime.read().tasks.find((x) => x.id === id), shown = () => [task().state, task().reviewerOpenError ?? null, task().waitsFor];
   const command = (action, more = {}) => f.runtime.command({ action, taskId: id, ...more });
+  const fail = async (error, opening = reviewerOpening(task())) => (await command("reviewer-open-failed", { error, opening })).result.stale ?? false;
   const write = async () => { await f.runtime.tick(); f.report("executor", "completed", "Done", task().attempts.at(-1)); await f.runtime.tick(); await f.runtime.tick(); };
-  await assert.rejects(command("reviewer-open-failed", { error: "early" }), /not waiting to open a reviewer/);
+  const opening = ["needs_review", null, "Opening its reviewer"];
+  assert.equal(await fail("early"), true);
   await write();
-  assert.deepEqual(shown(), ["needs_review", null, "Opening its reviewer"]);
+  assert.deepEqual(shown(), opening);
   await assert.rejects(command("retry-reviewer-open"), /no reviewer to open again/, "one still opening is not opened twice");
 
-  await command("reviewer-open-failed", { error: ` ${"x".repeat(520)} ` });
+  const first = reviewerOpening(task());
+  assert.equal(await fail(` ${"x".repeat(520)} `), false);
   await f.runtime.tick();
   assert.deepEqual(shown(), ["needs_review", "x".repeat(500), null], "a tick leaves the failure in place");
+  await command("pause");
   await command("retry-reviewer-open");
-  assert.deepEqual(shown(), ["needs_review", null, "Opening its reviewer"]);
+  assert.equal(task().paused, false, "the retry also resumes it");
+  assert.equal(await fail("the first opening, late", first), true);
+  assert.deepEqual(shown(), opening);
 
-  await command("reviewer-open-failed", { error: "Codex timed out" });
+  const retried = reviewerOpening(task());
+  await fail("Codex timed out");
   await command("message", { text: "Adjust edge case", mode: "now" });
   assert.equal(task().state, "blocked");
   await command("retry", { text: "Fix edge case" });
   await write();
-  assert.deepEqual(shown(), ["needs_review", null, "Opening its reviewer"]);
+  assert.equal(await fail("opened for the work before", retried), true);
+  assert.deepEqual(shown(), opening);
 
-  await command("reviewer-open-failed", { error: "" });
+  await fail("");
   assert.equal(task().reviewerOpenError, "It gave no reason");
   await command("assign-reviewer", { reviewer: { address: "review-late", label: "Codex" } });
   assert.equal(task().reviewerOpenError, null);
-  await assert.rejects(command("reviewer-open-failed", { error: "late" }), /not waiting to open a reviewer/);
+  assert.equal(await fail("late"), true);
+  assert.equal(task().reviewerOpenError, null);
 });

@@ -450,7 +450,7 @@ test("a fix run starts from the Inbox with no form: worktree, writer, then the t
   fake.agents = [{ address: "w1", tab_name: "Writer · fix-7", status: "idle" }, { address: "r1", tab_name: "Reviewer · fix-7", status: "idle" }];
   fake.exec = (cmd, args) => {
     if (!/cli\.mjs$/.test(args[0] ?? "")) return null;
-    const p = JSON.parse(args.at(-1)); sent.push(p.action); seen.push(fake.stored[RUN_LAUNCH]?.steps?.map((s) => s.state).join(","));
+    const p = JSON.parse(args.at(-1)); sent.push(p.reviewer?.address ?? p.action); seen.push(fake.stored[RUN_LAUNCH]?.steps?.map((s) => s.state).join(","));
     if (p.action === "prepare-worktree") return { stdout: JSON.stringify({ result: { path: "/w/fix", branch: "run/fix-7-a1b2c3", base: "/work/app", baseCommit: "c".repeat(40), baseBranch: "feat/x", prHead: "feat/x" } }) };
     if (p.action === "create") created = p.task;
     return { stdout: JSON.stringify({ result: { taskId: "t1" } }) };
@@ -470,8 +470,8 @@ test("a fix run starts from the Inbox with no form: worktree, writer, then the t
   fake.exec = answer;
   const { openReviewer } = await import("../run-launcher.js");
   sent.length = 0;
-  await openReviewer({ id: "t1", goalId: "g", root: "/w/fix", executor: { label: "Personal" }, worktree: { branch: "run/fix-7-a1b2c3" }, reviewLater: { account: "work", label: "Work" } }, fakeCx());
-  assert.deepEqual(sent, ["assign-reviewer"], "the reviewer opens in its Reviewer tab and is named to the task");
+  await openReviewer({ id: "t1", goalId: "g", root: "/w/fix", executor: { label: "Personal" }, worktree: { branch: "run/fix-7-a1b2c3" }, reviewLater: { account: "work", label: "Work" } }, { ...fakeCx(), sleep: async () => { fake.agents.push({ address: "r2", tab_name: "Reviewer · fix-7", status: "idle" }); } });
+  assert.deepEqual(sent, ["r2"], "the reviewer it opened is named to the task, not one already in that tab name");
   assert.equal(fake.stored[RUN_LAUNCH], null, "the steps go once it started");
   assert.deepEqual(launchSteps([["A"], ["B"]], 1, true).map((s) => s.state), ["done", "ask"]);
 });

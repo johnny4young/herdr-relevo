@@ -21,7 +21,7 @@ import { loadReviewRules } from './review-rules.mjs';
 import * as config from '../config.js';
 import { renderRole } from './roles.mjs';
 import { openTaskIn } from '../lib/run-folder.js';
-import { checksStopped, reviewerOpenFailed } from '../lib/engine.js';
+import { checksStopped, reviewerOpenFailed, reviewerOpening } from '../lib/engine.js';
 import { draftBody } from '../lib/workflow-navigation.js';
 import { LEVELS, TEXT_MAX, DEFAULT_MAX_MINUTES, CONVENTIONAL, cleanReport, commitMessage, reviewStatus, feedbackOf, cleanProgress } from '../lib/run-report.js';
 import {
@@ -304,7 +304,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const reason = String(payload.error ?? '').trim().slice(0, 500) || 'It gave no reason';
       return update((doc) => {
         const task = taskById(doc, payload.taskId);
-        if (task.state !== 'needs_review' || !task.reviewLater || task.reviewer) throw Error('This task is not waiting to open a reviewer');
+        // It has a reviewer by now, or another opening is under way: this failure says nothing about it.
+        if (task.state !== 'needs_review' || !task.reviewLater || task.reviewer || payload.opening !== reviewerOpening(task)) return { taskId: task.id, stale: true };
         task.reviewerOpenError = reason; task.waitsFor = null;
         log(doc, task, 'Reviewer did not open', reason);
         return { taskId: task.id };
@@ -314,7 +315,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       return update((doc) => {
         const task = taskById(doc, payload.taskId);
         if (!reviewerOpenFailed(task)) throw Error('This task has no reviewer to open again');
-        task.reviewerOpenError = null; task.waitsFor = 'Opening its reviewer';
+        task.reviewerOpenError = null; task.waitsFor = 'Opening its reviewer'; task.paused = false;
+        task.reviewerRetries = (task.reviewerRetries ?? 0) + 1;
         log(doc, task, 'Retrying reviewer', task.reviewLater.label || task.reviewLater.account, 'Human');
         return { taskId: task.id };
       });

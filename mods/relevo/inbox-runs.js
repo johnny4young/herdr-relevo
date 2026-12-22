@@ -16,7 +16,7 @@ import { reviewableWork, linkedDecision, runProgress } from "./lib/goal-workflow
 import { acceptanceEffect, decideGuard, decidePayload, armAccept, acceptArmed, draftOnAccept } from "./lib/workflow-navigation.js";
 import * as config from "./config.js";
 import { deepReviewNotice, dropReviewTrees, fixFindings, postDraftReview } from "./deep-review.js";
-import { openReviewer } from "./run-launcher.js";
+import { closeSpareReviewers, openReviewer } from "./run-launcher.js";
 import { deepReviewView, fixChecklistView, fixGlanceView, launchStepsView, notesView } from "./deep-review-view.js";
 import { caption } from "./workflow-labels.js";
 import { counted, findingKey, fixChecklist, fixOutcome, fixRequest, mergedFindings, reviewAdvice, reviewLead, reviewTitle, verdicts } from "./lib/deep-review.js";
@@ -24,11 +24,9 @@ import { RUN_GROUPS, TASK_GROUPS, bucketTasks, emptyBucket, changesPlan, runRow,
   taskSummary, taskNotes, isMerged, finishedAgents, statusWords, finishedAt, finishedWords, parentRun } from "./lib/run-panel.js";
 import { canCompare, diffFiles, tookWords } from "./lib/run-compare.js";
 import { commitTrouble } from "./lib/run-words.js";
-import { reviewerOpenFailed } from "./lib/engine.js";
+import { reviewerOpenFailed, reviewerOpening } from "./lib/engine.js";
 import { filterArchive, parseArchiveLines } from "./lib/archive-view.js";
 
-// The reviewer opens once for each piece of written work.
-const openingKey = (task) => `${task.id}\0${task.attempts?.at(-1)?.id ?? ""}`;
 const ARCHIVE_CHUNK = 7 * 1024 * 1024, ARCHIVE_BUDGET = 32 * 1024 * 1024;
 
 // Linked PR URLs known to have merged, kept after the landing list lets them go.
@@ -354,21 +352,28 @@ export class RunViews {
   }
 
   // A run that opens its reviewer late: when its writing is done and checked, the reviewer opens here.
-  // Each piece of written work opens it once: a failure is saved in the task, and waits for Try again.
+  // One at a time for each task, and each opening once: a failure is saved in the task, and waits for Try again.
   openPendingReviewers(tasks, cx) {
-    this.openingReviewer ??= new Set();
+    this.openings ??= new Map();
     for (const task of tasks ?? []) {
-      const key = openingKey(task);
-      if (!task.reviewLater || task.reviewer || task.state !== "needs_review" || task.reviewerOpenError || this.openingReviewer.has(key)) continue;
-      this.openingReviewer.add(key);
+      const opening = reviewerOpening(task), last = this.openings.get(task.id);
+      if (!task.reviewLater || task.reviewer || task.state !== "needs_review" || task.reviewerOpenError || last?.live || last?.opening === opening) continue;
+      const mine = { opening, live: true };
+      this.openings.set(task.id, mine);
       cx.spawn(async (cx) => {
-        try { await openReviewer(task, cx); }
+        try { await openReviewer(task, cx); mine.live = false; }
         catch (error) {
           const reason = String(error?.message ?? error);
+          let stale = false;
           // Not saved, it opens again when the run state next moves.
-          try { this.takeDoc(await workflowCommand({ action: "reviewer-open-failed", taskId: task.id, error: reason })); }
-          catch { this.openingReviewer.delete(key); }
-          notify({ title: "The reviewer did not open", body: reason, level: "error" });
+          try {
+            const response = await workflowCommand({ action: "reviewer-open-failed", taskId: task.id, opening, error: reason });
+            stale = Boolean(response.result?.stale);
+            this.takeDoc(response);
+          } catch { this.openings.delete(task.id); }
+          mine.live = false;
+          if (stale) this.openPendingReviewers(this.workflowTasks, cx);
+          else notify({ title: "The reviewer did not open", body: reason, level: "error" });
           cx.notify();
         }
       });
@@ -381,7 +386,7 @@ export class RunViews {
     cx.spawn(async (cx) => {
       try {
         this.takeDoc(await workflowCommand({ action: "retry-reviewer-open", taskId: task.id }));
-        this.openingReviewer?.delete(openingKey(task));
+        if (!this.openings?.get(task.id)?.live) closeSpareReviewers(task, this.workflowTasks);
         this.openPendingReviewers(this.workflowTasks, cx);
       } catch (error) { this.runError = String(error?.message ?? error); }
       this.runBusy = false; cx.notify();

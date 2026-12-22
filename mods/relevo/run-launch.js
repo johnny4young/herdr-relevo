@@ -57,7 +57,7 @@ export async function answerTrust({ address, reviewer = null }) {
 // Codex may not be reading keys yet when it draws the dialog, so Enter goes again while it is still up.
 const RESTRICTED_RETRY_MS = 4000;
 const READY = ["idle", "done", "working"];
-const tabOf = (address) => {
+export const tabOf = (address) => {
   const tab = panes().find((pane) => pane.terminal === address)?.tab;
   return spaces().flatMap((space) => space.tabs ?? []).find((item) => item.id === tab)?.name ?? null;
 };

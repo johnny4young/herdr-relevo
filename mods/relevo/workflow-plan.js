@@ -4,6 +4,7 @@ import { agents } from "herdr";
 import { button, checkbox } from "./ui.js";
 import { projectGoalPlan, defaultPlanStepIds } from "./lib/goal-plan.js";
 import { workflowBucket } from "./lib/workflow-navigation.js";
+import { shownState } from "./lib/engine.js";
 import { STATES, role, count } from "./lib/run-words.js";
 import { noteUse } from "./run-usage.js";
 import { parseChecks } from "./lib/run-checks.js";
@@ -90,7 +91,7 @@ export class WorkflowPlan {
         .when(standaloneTasks.length > 0, (list) => list
           .child(div().font_semibold().child("Tasks from the brief"))
           .children(standaloneTasks.map((task) => v_flex().gap(4)
-            .child(row(t, `${task.title} · ${labels[task.state] ?? task.state}`))
+            .child(row(t, `${task.title} · ${labels[shownState(task)] ?? task.state}`))
             .child(button(t, `workflow-plan-standalone-${task.id}`, "Open task", (cx) => openTask(task, cx),
               { tip: "Open task status and review without starting or changing it" }))))))
       .children(plans.map((plan) => {
@@ -99,7 +100,7 @@ export class WorkflowPlan {
         const cancelled = tasks.some((task) => task.state === "cancelled");
         const first = tasks[0];
         const accepted = tasks.filter((task) => task.state === "accepted").length;
-        const needsYou = tasks.find((task) => task.state === "needs_you") ?? tasks.find((task) => ["blocked", "failed"].includes(task.state));
+        const needsYou = tasks.find((task) => task.state === "needs_you") ?? tasks.find((task) => ["blocked", "failed"].includes(shownState(task)));
         const pausedTask = tasks.find((task) => task.paused && task.state !== "accepted");
         const cancelledTask = tasks.find((task) => task.state === "cancelled");
         const next = tasks.find((task) => !terminal(task));
@@ -119,7 +120,7 @@ export class WorkflowPlan {
             this.planDetailsOpen ??= {}; this.planDetailsOpen[plan.id] = !detailsOpen; cx.notify();
           }, { accessibleLabel: `${detailsOpen ? "Hide" : "Show"} details for saved plan` }))
           .when(detailsOpen, (el) => el
-            .children(tasks.map((task, index) => row(t, `${index + 1}. ${task.title} · ${labels[task.state] ?? task.state}`)))
+            .children(tasks.map((task, index) => row(t, `${index + 1}. ${task.title} · ${labels[shownState(task)] ?? task.state}`)))
             .child(row(t, `Repository: ${first?.root ?? "Unavailable"}`))
             .child(row(t, `${first?.executor?.label ?? role("executor").name} → ${first?.reviewer?.label ?? role("reviewer").name} · ${count(first?.maxRounds, "attempt")} · ${first?.maxMinutes ?? "?"} min per attempt`)))
           .when(plan.state === "planned", (el) => el.child(button(t, `workflow-start-plan-${plan.id}`, stopped ? "Resume & start plan" : "Start plan", (cx) => this.command({ action: "start-plan", planId: plan.id, ...(stopped ? { resumePaused: true } : {}) }, cx, (_response, context) => {
