@@ -12,11 +12,14 @@ import { calls, fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx } from "./fake/ui.mjs";
 import { PROVIDERS } from "../lib/providers.js";
 
+const { CODEX } = await import("../accounts.js");
+const LAUNCHER = CODEX.launcher;
+
 const codexSandbox = () => process.platform === "darwin" && !process.env.RELEVO_TEST_NO_SANDBOX
   && / -P, /.test(spawnSync("codex", ["sandbox", "--help"], { encoding: "utf8" }).stdout ?? "");
 const real = codexSandbox() ? {} : { skip: "needs macOS and a Codex CLI with sandbox -P" };
 
-beforeEach(() => resetFake());
+beforeEach(() => { resetFake(); CODEX.launcher = LAUNCHER; });
 
 // A home with a key in it, and a checkout inside it, trusted or not, that brings `config` as its own.
 function machine(t, config, trust = "trusted") {
@@ -99,7 +102,8 @@ test("the check runs in the checkout, and a login shell's words don't hide its a
   const { root, runReal, args } = machine(t, "");
   let cwd = null;
   fake.codexSandbox = (cmd, argv, options) => { cwd = options.cwd; return runReal(cmd, argv); };
-  await checkReviewerSandbox("codex", args, root, (rest) => ["/bin/sh", "-c", 'printf motd; exec codex "$@"', "sh", ...rest]);
+  CODEX.launcher = "printf motd; codex";
+  await checkReviewerSandbox("codex", args, root);
   assert.equal(cwd, root);
 });
 
@@ -173,4 +177,18 @@ test("a deep review tries every reviewer before it opens one, and says which wor
   assert.deepEqual(["first", "second"].map((who) => calls(new RegExp(`worktree remove /w/${who}`)).length), [1, 1]);
   stuck = true;
   await assert.rejects(deep(), /Worktree left: \/w\/second$/);
+});
+
+test("a launcher that sets its own sandbox opens no Codex reviewer, however it writes the flag", async () => {
+  const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} });
+  for (const flag of ["-s danger-full-access", "-sdanger-full-access", "-s=read-only", "--sandbox workspace-write", "--sandbox=danger-full-access", "'--sandbox' \"danger-full-access\"", "--search -s read-only"]) {
+    CODEX.launcher = `CODEX_HOME=$HOME/.codex-b /opt/bin/codex ${flag}`;
+    await assert.rejects(checkReviewerSandbox("codex", args, "/w/app"), /^Error: Codex did not open: the --sandbox in its launcher replaces a reviewer's permissions$/, flag);
+  }
+  assert.deepEqual(calls(/ sandbox -P /), [], "nothing is tried");
+  for (const launcher of ["codex --search", "caffeinate -s codex", "/opt/--sandbox/codex -m x"]) {
+    CODEX.launcher = launcher;
+    await checkReviewerSandbox("codex", args, "/w/app");
+  }
 });

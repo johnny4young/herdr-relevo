@@ -594,3 +594,20 @@ test("while a reviewer's sandbox is tried, a second restart does nothing and dis
   answers[1](ok);
   assert.equal((await again).status, "restarted", "a refusal can be tried again");
 });
+
+test("a reviewer whose launcher or recorded command sets a sandbox isn't resumed; other Codex sessions are", async (t) => {
+  const { PROVIDERS } = await import("../lib/providers.js");
+  const launcher = CODEX.launcher;
+  t.after(() => { CODEX.launcher = launcher; });
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} });
+  const restart = (argv, over = {}) => restartDroppedAgent({ kind: "codex", session: "sess-r", argv: ["codex", ...argv], cwd: "/w/app", ...over });
+  await assert.rejects(restart(["-s", "danger-full-access", ...args]), /the --sandbox in its command replaces/);
+  await assert.rejects(restart([...args, "--sandbox=read-only"]), /the --sandbox in its command replaces/);
+  CODEX.launcher = "CODEX_HOME=$HOME/.codex-b codex -s danger-full-access";
+  await assert.rejects(restart(args), /the --sandbox in its launcher replaces/);
+  assert.deepEqual(fake.runs, []);
+  // With the session's own home, plain codex starts it and not that launcher.
+  assert.equal((await restart(args, { codexHome: "/home/test/.codex-c" })).status, "restarted");
+  assert.equal((await restart(["-m", "x"])).status, "restarted");
+  assert.equal((await restart(["-s", "danger-full-access"])).status, "restarted");
+});
