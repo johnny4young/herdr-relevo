@@ -20,7 +20,8 @@ import {
 
 const SHELLS = new Set(["zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "csh"]);
 // Shared across ticks and UI actions so an in-flight tick never resurrects a restarted or dismissed entry.
-const handled = new Set();
+// Each address maps to the restart that claimed it, or to null once dismissed.
+const handled = new Map();
 
 function isShellForeground(k) {
   const fg = k?.foreground?.argv?.[0] ?? k?.foreground?.command ?? k?.foreground?.name ?? "";
@@ -188,11 +189,20 @@ export async function restartDroppedAgent(entry, { bare = false } = {}) {
   const launch = (cmd) => launchOf({ kind: parsed.kind, account, codexHome }, cmd);
   // A reviewer keeps its sandbox even without its options.
   const reviewer = parsed.kind === "codex" ? PROVIDERS.codex.renewReviewer(parsed.argv) : null;
-  if (reviewer) await checkReviewerSandbox(CODEX.key, reviewer, folder, (probe) => launch([parsed.kind, ...probe]));
   const launchCmd = launch(buildResumeArgv(parsed.kind, reviewer ?? (bare ? [parsed.kind] : parsed.argv), entry.session));
 
-  // Claim before the next await so a concurrent tick cannot resurrect or relaunch this entry.
-  if (entry.address) handled.add(entry.address);
+  // Claim before any await so a concurrent tick or restart cannot resurrect or relaunch this entry.
+  const claim = {}, claimed = () => !entry.address || handled.get(entry.address) === claim;
+  if (reviewer && handled.has(entry.address)) return { status: "handled" };
+  if (entry.address) handled.set(entry.address, claim);
+  if (reviewer) {
+    try { await checkReviewerSandbox(CODEX.key, reviewer, folder, (probe) => launch([parsed.kind, ...probe])); }
+    catch (error) {
+      if (claimed()) handled.delete(entry.address);
+      throw error;
+    }
+    if (!claimed()) return { status: "handled" };
+  }
   openInFolder({
     name,
     folder,
@@ -219,7 +229,7 @@ export async function restartDroppedAgent(entry, { bare = false } = {}) {
 
 // Dismisses all reboot-dropped entries by marking their resume labels stopped.
 export async function dismissDroppedAgents(entries) {
-  for (const entry of entries ?? []) if (entry?.address) handled.add(entry.address);
+  for (const entry of entries ?? []) if (entry?.address) handled.set(entry.address, null);
   setShared(REBOOT_DROP, []);
   for (const entry of entries ?? []) {
     if (!entry?.address) continue;

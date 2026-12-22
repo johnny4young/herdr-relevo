@@ -68,16 +68,24 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
   try {
     const [ci, { rules, note }] = await Promise.all([ciOf(pr), loadConfiguredReviewRules({ repo: pr.repo, root: clone })]);
     let first = null;
-    for (const [i, r] of reviewers.entries()) {
-      const provider = providerFor(r.key), label = reviewerLabel(accountOf(r.key).label, r, provider.defaultModel(config));
-      say(`Opening ${label} on #${pr.number}…`);
-      const tree = await command({ action: "prepare-review", root: clone, who: SLOTS[i] ?? "extra", pr: { number: pr.number, head: pr.headRefOid, base: pr.baseRefName } });
-      const args = provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome(), tree.path));
-      try { await checkReviewerSandbox(r.key, args, tree.path); }
-      catch (error) {
-        if (tree.created) await removeTree(clone, tree.path);
-        throw error;
+    // Every sandbox is tried before the first reviewer opens, so a refusal leaves none running.
+    const ready = [];
+    try {
+      for (const [i, r] of reviewers.entries()) {
+        const provider = providerFor(r.key), label = reviewerLabel(accountOf(r.key).label, r, provider.defaultModel(config));
+        say(`Opening ${label} on #${pr.number}…`);
+        const tree = await command({ action: "prepare-review", root: clone, who: SLOTS[i] ?? "extra", pr: { number: pr.number, head: pr.headRefOid, base: pr.baseRefName } });
+        const args = provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome(), tree.path));
+        ready.push({ r, label, tree, args });
+        await checkReviewerSandbox(r.key, args, tree.path);
       }
+    } catch (error) {
+      const left = [];
+      for (const { tree } of ready) if (tree.created && (await removeTree(clone, tree.path)).code !== 0) left.push(tree.path);
+      throw left.length ? Error(`${error.message}. Worktree left: ${left.join(", ")}`) : error;
+    }
+    for (const [i, { r, label, tree, args }] of ready.entries()) {
+      say(`Opening ${label} on #${pr.number}…`);
       // The tests run once, in the first reviewer's worktree; the other reviewer reads their results there.
       const checks = i === 0 ? await repoChecks(tree.path) : [];
       const agent = await openAgent({ name, folder: tree.path, tab: `${name}#${pr.number} · review ${i + 1} ${label}`, label, cx,

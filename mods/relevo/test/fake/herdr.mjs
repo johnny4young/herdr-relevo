@@ -96,7 +96,7 @@ export const exec = async (cmd, args = [], options = {}) => {
   }
   fake.execs.push([cmd, ...args].join(" "));
   // `codex sandbox` holds unless a test answers for it.
-  if (args.includes("sandbox") && args.includes("-P")) return fake.codexSandbox ? fake.codexSandbox(cmd, args) : { code: 0, stdout: "relevo-sandbox: ok\n", stderr: "" };
+  if (args.includes("sandbox") && args.includes("-P")) return fake.codexSandbox ? fake.codexSandbox(cmd, args, options) : { code: 0, stdout: "relevo-sandbox: ok\n", stderr: "" };
   if (body && cmd === "sh") args = ["-c", `writable() { :; }; ${body}`, ...args.slice(2)];
   return { code: 0, stdout: "", stderr: "", ...(await fake.exec(cmd, args, options)) };
 };

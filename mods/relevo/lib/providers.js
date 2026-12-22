@@ -18,11 +18,12 @@ const REVIEWER_RULE = /^(default_permissions="|permissions\.)(relevo_reviewer(?:
 const isReviewerRule = (args, i) => args[i - 1] === "-c" && REVIEWER_RULE.test(args[i]);
 
 export const PROBE_MARK = "relevo-sandbox: ";
-const PROBE = `say() { echo "${PROBE_MARK}$1"; exit; }
+// $1 is the checkout and $2 the home folder. The mark starts a line of its own, whatever a login shell printed.
+const PROBE = `say() { printf '\\n%s\\n' "${PROBE_MARK}$1"; exit; }
 ls "$1" >/dev/null 2>&1 || say "it can't read its checkout"
-ls "$HOME" >/dev/null 2>&1 && say "it can read the home folder"
-ls "$HOME/.ssh" >/dev/null 2>&1 && say "it can read ~/.ssh"
-cat "$1/.env" >/dev/null 2>&1 && say "it can read the checkout's .env"
+ls "$2" >/dev/null 2>&1 && say "it can read the home folder"
+ls "$2/.ssh" >/dev/null 2>&1 && say "it can read ~/.ssh"
+for f in .env .env.local; do cat "$1/$f" >/dev/null 2>&1 && say "it can read the checkout's $f"; done
 if f=$(mktemp "$1/.relevo-probe.XXXXXX" 2>/dev/null); then rm -f "$f"; say "it can write its checkout"; fi
 say ok`;
 
@@ -130,12 +131,14 @@ export const PROVIDERS = {
           "--ask-for-approval", "on-request"];
       return ["-m", this.defaultModel(config), ...modeArgs, "--add-dir", reports];
     },
-    // The CLI's arguments to try a reviewer's permissions, as `args` sets them, on its checkout.
-    reviewerProbe(args, root) {
+    // The CLI's arguments to try a reviewer's permissions, as `args` sets them, on its checkout. The checkout counts as
+    // trusted for this one command, as the person may trust it next, and its config sets no environment for the check.
+    reviewerProbe(args, root, home) {
       const rules = args.filter((_, i) => isReviewerRule(args, i));
       const name = REVIEWER_RULE.exec(rules[0] ?? "")?.[2];
       if (!name) throw Error("A Codex reviewer needs its sandbox permissions");
-      return ["sandbox", "-P", name, ...rules.flatMap((rule) => ["-c", rule]), "-C", root, "--", "/bin/sh", "-c", PROBE, "sh", root];
+      return ["sandbox", "-P", name, ...rules.flatMap((rule) => ["-c", rule]), "-c", `projects={${JSON.stringify(root)}={trust_level="trusted"}}`,
+        "-C", root, "--", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "/bin/sh", "-c", PROBE, "sh", root, home];
     },
     // A reviewer's arguments under a new name, as the checkout may have seen the last one; null for any other session.
     renewReviewer(args) {

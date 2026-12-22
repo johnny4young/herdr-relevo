@@ -552,7 +552,7 @@ test("a Codex reviewer resumes in a sandbox under a new name, tried on its check
     assert.deepEqual(rest, ["/home/test/.codex-b", "resume", ...named(fresh), "sess-r"]);
     const probe = tried.at(-1);
     assert.ok(probe[0].includes('CODEX_HOME="$1"'), "with the session's own Codex home");
-    assert.deepEqual([probe[2], probe[3], probe[5], probe.at(-1)], ["/home/test/.codex-b", "sandbox", fresh, "/w/app"]);
+    assert.deepEqual([probe[2], probe[3], probe[5], probe[probe.indexOf("-C") + 1]], ["/home/test/.codex-b", "sandbox", fresh, "/w/app"]);
   }
   const entry = { address: "t-r", kind: "codex", session: "sess-r", argv: ["codex", ...args], cwd: "/w/app" };
   fake.stored[REBOOT_DROP] = [entry];
@@ -560,4 +560,37 @@ test("a Codex reviewer resumes in a sandbox under a new name, tried on its check
   fake.codexSandbox = () => ({ code: 0, stdout: "relevo-sandbox: it can read ~/.ssh\n" });
   await assert.rejects(restartDroppedAgent(entry), /can read ~\/\.ssh/);
   assert.deepEqual([fake.runs, fake.stored[REBOOT_DROP]], [[], [entry]], "it stays in the card");
+});
+
+test("while a reviewer's sandbox is tried, a second restart does nothing and dismissing it keeps it closed", async () => {
+  const { PROVIDERS } = await import("../lib/providers.js");
+  const entry = { address: "t-r", kind: "codex", session: "sess-r", argv: ["codex", ...PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} })], cwd: "/w/app" };
+  const answers = [];
+  fake.codexSandbox = () => new Promise((resolve) => { answers.push(resolve); });
+  const opened = () => fake.runs.filter(([name]) => ["tab.new", "space.new"].includes(name)).length;
+  const ok = { code: 0, stdout: "relevo-sandbox: ok\n" };
+
+  const both = [restartDroppedAgent(entry), restartDroppedAgent(entry)];
+  await flush();
+  for (const answer of answers) answer(ok);
+  assert.deepEqual((await Promise.all(both)).map((r) => r.status), ["restarted", "handled"]);
+  assert.equal(opened(), 1);
+
+  resetReviveHandled(); fake.runs.length = 0; answers.length = 0;
+  const late = restartDroppedAgent(entry);
+  await flush();
+  await dismissDroppedAgents([entry]);
+  answers[0](ok);
+  assert.equal((await late).status, "handled");
+  assert.equal(opened(), 0);
+
+  resetReviveHandled(); answers.length = 0;
+  const failing = restartDroppedAgent(entry);
+  await flush();
+  answers[0]({ code: 1, stdout: "" });
+  await assert.rejects(failing, /does not hold/);
+  const again = restartDroppedAgent(entry);
+  await flush();
+  answers[1](ok);
+  assert.equal((await again).status, "restarted", "a refusal can be tried again");
 });
