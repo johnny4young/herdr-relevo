@@ -2,7 +2,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as example from "../config.example.js";
-import { PROVIDERS, accountOfApp, providerOf, providerOfApp } from "../lib/providers.js";
+import {
+  PROVIDERS,
+  accountOfApp,
+  activeCodexProjectLayers,
+  collectConfigOverrides,
+  providerOf,
+  providerOfApp,
+  stripProjectOverrides,
+  untrustedProjectArg,
+} from "../lib/providers.js";
 import { handoffPlan, terminalAccount } from "../lib/handoff.js";
 import { validate } from "../lib/settings.js";
 
@@ -96,10 +105,73 @@ test("a run's flags come from its provider", () => {
     "--ask-for-approval", "never",
     "-c", `default_permissions="${name}"`,
     "-c", profile,
-  ], "no --add-dir: Codex refuses it where the checkout is read-only");
+    "-c", untrustedProjectArg("/wt"),
+  ], "no --add-dir: Codex refuses it where the checkout is read-only; checkout forced untrusted last");
   assert.ok(profile.startsWith(`permissions.${name}.filesystem={"/"="read","~"="deny",`), "nothing in the home folder");
   assert.ok(profile.endsWith('":workspace_roots"={"."="read","**/.env"="deny","**/.env.local"="deny","**/.env.*.local"="deny"},"/app/relevo-workflow/reports"="write"}'), "but its checkout");
   assert.equal(codexReviewer.includes("workspace-write"), false);
+  assert.throws(() => PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} }), /needs its checkout/);
+});
+
+test("Codex reviewer config helpers strip/collect all -c/--config forms, enforce root, and fail closed on missing layers", () => {
+  assert.throws(() => untrustedProjectArg(""), /needs its checkout/);
+  assert.throws(() => untrustedProjectArg(null), /needs its checkout/);
+  assert.equal(untrustedProjectArg("/wt/a"), 'projects={"/wt/a"={trust_level="untrusted"}}');
+
+  const sample = [
+    "codex", "-m", "gpt-x",
+    "-c", 'projects={"/wt"={trust_level="trusted"}}',
+    "-c=projects./wt.trust_level=\"trusted\"",
+    "--config=projects={\"/wt\"={trust_level=\"trusted\"}}",
+    "--config", "projects.\"/wt\".trust_level=\"trusted\"",
+    "-cprojects={\"/wt\"={trust_level=\"trusted\"}}",
+    "-c", 'default_permissions="relevo_reviewer_old123"',
+    "-c", 'permissions.relevo_reviewer_old123.filesystem={"/"="read","/app/relevo-workflow/reports"="write"}',
+    "-cmodel_reasoning_effort=\"high\"",
+    "--config=service_tier=\"fast\"",
+    "-c=foo=bar",
+  ];
+  assert.deepEqual(stripProjectOverrides(sample), [
+    "codex", "-m", "gpt-x",
+    "-c", 'default_permissions="relevo_reviewer_old123"',
+    "-c", 'permissions.relevo_reviewer_old123.filesystem={"/"="read","/app/relevo-workflow/reports"="write"}',
+    "-cmodel_reasoning_effort=\"high\"",
+    "--config=service_tier=\"fast\"",
+    "-c=foo=bar",
+  ]);
+  assert.deepEqual(collectConfigOverrides(sample), [
+    "-c", 'projects={"/wt"={trust_level="trusted"}}',
+    "-c", 'projects./wt.trust_level="trusted"',
+    "-c", 'projects={"/wt"={trust_level="trusted"}}',
+    "-c", 'projects."/wt".trust_level="trusted"',
+    "-c", 'projects={"/wt"={trust_level="trusted"}}',
+    "-c", 'default_permissions="relevo_reviewer_old123"',
+    "-c", 'permissions.relevo_reviewer_old123.filesystem={"/"="read","/app/relevo-workflow/reports"="write"}',
+    "-c", 'model_reasoning_effort="high"',
+    "-c", 'service_tier="fast"',
+    "-c", "foo=bar",
+  ]);
+  assert.deepEqual(PROVIDERS.codex.reviewerConfigProbe(sample), ["app-server", ...collectConfigOverrides(sample)]);
+
+  assert.equal(PROVIDERS.codex.renewReviewer(["codex", "-m", "gpt-x"], "/wt"), null);
+  assert.throws(() => PROVIDERS.codex.renewReviewer(sample), /needs its checkout/);
+  const renewed = PROVIDERS.codex.renewReviewer(sample, "/real/wt");
+  assert.equal(renewed.at(-2), "-c");
+  assert.equal(renewed.at(-1), untrustedProjectArg("/real/wt"));
+  assert.equal(renewed.filter((a) => a.includes("trust_level")).length, 1, "all prior projects overrides stripped");
+  assert.equal(renewed.some((a) => a.includes("relevo_reviewer_old123")), false, "permission profile renamed");
+
+  assert.throws(() => activeCodexProjectLayers(null), /config layers/);
+  assert.throws(() => activeCodexProjectLayers(undefined), /config layers/);
+  assert.throws(() => activeCodexProjectLayers({}), /config layers/);
+  assert.deepEqual(activeCodexProjectLayers([]), []);
+  assert.deepEqual(activeCodexProjectLayers([
+    { type: "user", disabledReason: null },
+    { type: "project", disabledReason: "untrusted" },
+    { name: { type: "project" }, disabledReason: "untrusted" },
+  ]), []);
+  assert.equal(activeCodexProjectLayers([{ type: "project", disabledReason: null }]).length, 1);
+  assert.equal(activeCodexProjectLayers([{ name: { type: "project", dotCodexFolder: "/wt/.codex" } }]).length, 1);
 });
 
 test("a sandboxed Claude writer stays in auto mode, and the sandbox approves no Bash for either role", () => {

@@ -183,7 +183,7 @@ test("Codex approve-for-me is opt-in and provider speeds emit native tier flags"
   assert.ok(!optInArgs.includes("--sandbox"), "Codex rejects --sandbox alongside --approve-for-me");
 
   // Reviewer always stays --ask-for-approval never even when RUN_CODEX_APPROVAL is set.
-  const reviewerArgs = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/h", sandboxed: false, config: { RUN_CODEX_APPROVAL: "approve-for-me" } });
+  const reviewerArgs = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/h", root: "/wt", sandboxed: false, config: { RUN_CODEX_APPROVAL: "approve-for-me" } });
   assert.ok(reviewerArgs.includes("--ask-for-approval"));
   assert.ok(!reviewerArgs.includes("--approve-for-me"));
 

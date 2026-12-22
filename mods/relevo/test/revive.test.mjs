@@ -538,18 +538,21 @@ test("Inbox reboot card warns on missing account and Restart all skips it while 
 });
 
 test("a Codex reviewer resumes in a sandbox under a new name, tried on its checkout first, also without its options", async () => {
-  const { PROVIDERS } = await import("../lib/providers.js");
-  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} });
+  const { PROVIDERS, untrustedProjectArg } = await import("../lib/providers.js");
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
   const name = /relevo_reviewer_[a-z0-9]+/.exec(args.join(" "))[0], named = (n) => args.map((a) => a.replace(name, n));
   const tried = [];
   fake.codexSandbox = (_cmd, probe) => { tried.push(probe.slice(probe.indexOf("-ilc") + 1)); return { code: 0, stdout: "relevo-sandbox: ok\n" }; };
-  // The second is a session from before each launch had its own name.
-  for (const [argv, bare] of [[args, false], [named("relevo_reviewer"), false], [args, true]]) {
+  // The second is a session from before each launch had its own name or untrusted projects override.
+  const legacyNoUntrusted = named("relevo_reviewer").slice(0, -2);
+  for (const [argv, bare] of [[args, false], [legacyNoUntrusted, false], [args, true]]) {
     await restartDroppedAgent({ kind: "codex", session: "sess-r", argv: ["codex", ...argv], cwd: "/w/app", codexHome: "/home/test/.codex-b" }, { bare });
     const launch = fake.runs.at(-1)[1].argv, rest = launch.slice(launch.indexOf("-ilc") + 3);
     const fresh = /relevo_reviewer_[a-z0-9]+/.exec(rest.join(" "))[0];
     assert.notEqual(fresh, name);
     assert.deepEqual(rest, ["/home/test/.codex-b", "resume", ...named(fresh), "sess-r"]);
+    assert.equal(rest.at(-3), "-c");
+    assert.equal(rest.at(-2), untrustedProjectArg("/w/app"));
     const probe = tried.at(-1);
     assert.ok(probe[0].includes('CODEX_HOME="$1"'), "with the session's own Codex home");
     assert.deepEqual([probe[2], probe[3], probe[5], probe[probe.indexOf("-C") + 1]], ["/home/test/.codex-b", "sandbox", fresh, "/w/app"]);
@@ -564,7 +567,7 @@ test("a Codex reviewer resumes in a sandbox under a new name, tried on its check
 
 test("while a reviewer's sandbox is tried, a second restart does nothing and dismissing it keeps it closed", async () => {
   const { PROVIDERS } = await import("../lib/providers.js");
-  const entry = { address: "t-r", kind: "codex", session: "sess-r", argv: ["codex", ...PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} })], cwd: "/w/app" };
+  const entry = { address: "t-r", kind: "codex", session: "sess-r", argv: ["codex", ...PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} })], cwd: "/w/app" };
   const answers = [];
   fake.codexSandbox = () => new Promise((resolve) => { answers.push(resolve); });
   const opened = () => fake.runs.filter(([name]) => ["tab.new", "space.new"].includes(name)).length;
@@ -599,7 +602,7 @@ test("a reviewer whose launcher or recorded command sets a sandbox isn't resumed
   const { PROVIDERS } = await import("../lib/providers.js");
   const launcher = CODEX.launcher;
   t.after(() => { CODEX.launcher = launcher; });
-  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} });
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
   const restart = (argv, over = {}) => restartDroppedAgent({ kind: "codex", session: "sess-r", argv: ["codex", ...argv], cwd: "/w/app", ...over });
   await assert.rejects(restart(["-s", "danger-full-access", ...args]), /can't run with the -s in its command/);
   await assert.rejects(restart([...args, "--sandbox=read-only"]), /can't run with the --sandbox in its command/);
@@ -618,7 +621,7 @@ test("a reviewer whose launcher or recorded command sets a sandbox isn't resumed
 
 test("a reviewer recorded with its reports folder as --add-dir resumes without it, and keeps any other folder", async () => {
   const { PROVIDERS } = await import("../lib/providers.js");
-  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} });
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
   const resumed = async (argv) => {
     await restartDroppedAgent({ kind: "codex", session: "sess-r", argv: ["codex", ...argv], cwd: "/w/app" });
     const { argv: launch } = fake.runs.at(-1)[1];
@@ -629,4 +632,44 @@ test("a reviewer recorded with its reports folder as --add-dir resumes without i
   assert.deepEqual(await resumed(["--add-dir", "/other", ...plain, ...own]), ["--add-dir", "/other", ...plain]);
   // Only a reviewer's: a writer still needs it.
   assert.deepEqual(await resumed(["-m", "x", "--sandbox", "workspace-write", ...own]), ["-m", "x", "--sandbox", "workspace-write", ...own]);
+});
+
+test("resuming a Codex reviewer canonicalizes folder after claim, strips prior projects overrides, and refuses active project config", async () => {
+  const { PROVIDERS, untrustedProjectArg } = await import("../lib/providers.js");
+  const base = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/link/app", config: {} });
+  const recorded = ["codex", ...base.slice(0, -2), '-cprojects={"/real/app"={trust_level="trusted"}}'];
+  const entry = { address: "t-sym", kind: "codex", session: "sess-sym", argv: recorded, cwd: "/link/app", boot: "1000.1" };
+
+  let configArgs = null;
+  fake.exec = (cmd, args) => {
+    if (cmd === "/bin/sh" && args[1]?.includes("pwd -P") && args[3] === "/link/app") {
+      return { code: 0, stdout: "/real/app\n", stderr: "" };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  fake.codexConfigCheck = (_cmd, args) => {
+    configArgs = args;
+    return { code: 0, stdout: `${JSON.stringify({ realCwd: "/real/app", trustLevel: "untrusted", layers: [] })}\n`, stderr: "" };
+  };
+
+  const res = await restartDroppedAgent(entry);
+  assert.equal(res.status, "restarted");
+  assert.equal(configArgs[3], "/real/app", "config check targets canonical folder");
+  const launched = fake.runs.at(-1)[1];
+  assert.equal(launched.folder, "/link/app", "openInFolder keeps the original folder");
+  assert.equal(launched.argv.includes(untrustedProjectArg("/real/app")), true, "launch injects untrusted override for canonical folder");
+  assert.equal(launched.argv.some((a) => a.includes('trust_level="trusted"')), false, "prior -cprojects trusted override stripped");
+
+  // Refuses restart when project config stays active and releases the claim for retry.
+  resetReviveHandled();
+  fake.runs.length = 0;
+  fake.stored[REBOOT_DROP] = [entry];
+  fake.codexConfigCheck = () => ({
+    code: 0,
+    stdout: `${JSON.stringify({ realCwd: "/real/app", trustLevel: "untrusted", layers: [{ type: "project", disabledReason: null }] })}\n`,
+    stderr: "",
+  });
+  await assert.rejects(restartDroppedAgent(entry), /project config stayed active/);
+  assert.deepEqual(fake.runs, []);
+  assert.deepEqual(fake.stored[REBOOT_DROP], [entry]);
 });

@@ -27,6 +27,18 @@ export function ownFolderKeys(screen, folder) {
   if (!/Adding a new directory/.test(screen) || !/Yes, add it/.test(screen) || !screen.includes(folder)) return null;
   return /❯ Yes, add it/.test(screen) ? ["enter"] : ["down", "enter"];
 }
+
+// Codex's restricted-mode dialog for an untrusted reviewer checkout; never matches "Trust this folder?".
+export function restrictedFolderKeys(screen) {
+  const text = String(screen ?? "");
+  if (
+    /Folder access/.test(text)
+    && /untrusted folders stay disabled/.test(text)
+    && /Opening will not change saved trust/.test(text)
+    && /› 1\. Open restricted/.test(text)
+  ) return ["enter"];
+  return null;
+}
 // A run's tabs say their role first, so a cut name still tells the writer from the reviewer.
 export const runTab = (role, branch) => `${role === "reviewer" ? "Reviewer" : "Writer"} · ${branch.replace(/^run\//, "").replace(/-[0-9a-f]{6}$/, "")}`;
 export const reportsFolder = () => `${appHome()}/relevo-workflow/reports`;
@@ -48,8 +60,9 @@ const tabOf = (address) => {
 // Opens an agent in its own tab and waits until it can take work. Until it does, `ask` gets the trust question
 // it may be stopped on ({ address }), or null, for Runs to show. `fresh`: the folder was in use before, so an agent
 // already there is not the one opened here.
-export async function openAgent({ name, folder, tab, argv, label, ask, cx, waitMs = 180000, fresh = false }) {
+export async function openAgent({ name, folder, tab, argv, label, ask, cx, waitMs = 180000, fresh = false, restricted = false, autoPromptMs = 2000, trustPromptMs = 8000 }) {
   const known = new Set(fresh ? [...agents(), ...terminals()].map((item) => item.address) : []);
+  const restrictedSent = new Set();
   openInFolder({ name, folder, tab, argv });
   const at = Date.now();
   for (;;) {
@@ -59,11 +72,21 @@ export async function openAgent({ name, folder, tab, argv, label, ask, cx, waitM
     const named = agents().filter((a) => !machineOf(a.address) && a.tab_name === tab && READY.includes(a.status) && !known.has(a.address));
     const found = named.find((a) => terminals().find((k) => k.address === a.address)?.cwd === folder) ?? named[0];
     if (found) return found;
-    if (Date.now() - at < 8000) continue;
+    const elapsed = Date.now() - at;
+    if (elapsed < autoPromptMs) continue;
     const waiting = terminals().find((k) => !machineOf(k.address) && k.cwd === folder && tabOf(k.address) === tab && !known.has(k.address));
     const screen = waiting ? await readTerminalTail(waiting.address, 30) : "";
     const own = waiting && ownFolderKeys(screen, reportsFolder());
     if (own) { await exec("hc", ["keys", waiting.address, ...own]).catch(() => null); continue; }
+    const openRestricted = restricted && waiting ? restrictedFolderKeys(screen) : null;
+    if (openRestricted) {
+      if (!restrictedSent.has(waiting.address)) {
+        restrictedSent.add(waiting.address);
+        await exec("hc", ["keys", waiting.address, ...openRestricted]).catch(() => null);
+      }
+      continue;
+    }
+    if (elapsed < trustPromptMs) continue;
     ask(trustKeys(screen) ? { address: waiting.address } : null);
   }
 }
