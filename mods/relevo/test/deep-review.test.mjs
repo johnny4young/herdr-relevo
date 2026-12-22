@@ -41,9 +41,10 @@ test("the PR's exact head in a detached worktree, with its merge base; a moved P
   const root = path.join(base, "app");
   execFileSync("git", ["clone", "-q", origin, root]);
   const tree = await prepareReview({ root, pr: { number: 7, head, base: "main" }, who: "claude", home });
-  assert.deepEqual([git(tree.path, "rev-parse", "HEAD"), tree.base], [head, fork]);
+  assert.deepEqual([git(tree.path, "rev-parse", "HEAD"), tree.base, tree.created], [head, fork, true]);
   assert.equal(git(tree.path, "branch", "--show-current"), "", "detached: no branch is made");
-  assert.equal((await prepareReview({ root, pr: { number: 7, head, base: "main" }, who: "claude", home })).path, tree.path, "the same head reuses it");
+  const again = await prepareReview({ root, pr: { number: 7, head, base: "main" }, who: "claude", home });
+  assert.deepEqual([again.path, again.created], [tree.path, false], "the same head reuses it");
   await assert.rejects(prepareReview({ root, pr: { number: 7, head: fork, base: "main" }, who: "codex", home }), /new commits/);
   await assert.rejects(prepareReview({ root, pr: { number: 7, head, base: "../x" }, who: "codex", home }), /can't be reviewed/);
 });

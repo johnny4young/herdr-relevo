@@ -14,7 +14,7 @@ const blank = () => ({
   agents: [], terminals: [], panes: [], spaces: [], layout: { id: "root", children: [] }, focused: null, props: {},
   window: { platform: "macos", titlebar: "none", active: true }, stored: {}, files: {},
   read: null, write: null, exec: () => null, execs: [], runs: [], notices: [], overlays: [], closedOverlays: [], orders: [], badges: [], folderChanges: new Map(), folderWaits: new Map(), cancelledWatches: [], sharedWrites: [], sharedReads: {},
-  reads: { panes: 0, terminals: 0 }, whole: false, home: null,
+  reads: { panes: 0, terminals: 0 }, whole: false, home: null, codexSandbox: null,
 });
 
 export const fake = blank();
@@ -95,6 +95,8 @@ export const exec = async (cmd, args = [], options = {}) => {
     if (body === 'git "$@"') cmd = "git";
   }
   fake.execs.push([cmd, ...args].join(" "));
+  // `codex sandbox` holds unless a test answers for it.
+  if (args.includes("sandbox") && args.includes("-P")) return fake.codexSandbox ? fake.codexSandbox(cmd, args, options) : { code: 0, stdout: "relevo-sandbox: ok\n", stderr: "" };
   if (body && cmd === "sh") args = ["-c", `writable() { :; }; ${body}`, ...args.slice(2)];
   return { code: 0, stdout: "", stderr: "", ...(await fake.exec(cmd, args, options)) };
 };

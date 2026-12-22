@@ -11,6 +11,22 @@ const ENV_FILES = [".env", ".env.local", ".env.*.local"];
 // Codex starts itself again inside its sandbox, so the folders a home install lives in stay readable.
 const CODEX_INSTALLS = [".local/bin", ".local/share/fnm", ".nvm", ".volta", ".bun", ".npm-global", ".codex/packages"];
 
+// A project's own Codex config merges into any permission profile it can name, so each launch gets a name of its own.
+const reviewerName = () => `relevo_reviewer_${[0, 0].map(() => Math.random().toString(36).slice(2)).join("")}`;
+// The overrides that set a reviewer's permissions; sessions from before those names have a bare relevo_reviewer.
+const REVIEWER_RULE = /^(default_permissions="|permissions\.)(relevo_reviewer(?:_[a-z0-9]+)?)(?=[".])/;
+const isReviewerRule = (args, i) => args[i - 1] === "-c" && REVIEWER_RULE.test(args[i]);
+
+export const PROBE_MARK = "relevo-sandbox: ";
+// $1 is the checkout and $2 the home folder. The mark starts a line of its own, whatever a login shell printed.
+const PROBE = `say() { printf '\\n%s\\n' "${PROBE_MARK}$1"; exit; }
+ls "$1" >/dev/null 2>&1 || say "it can't read its checkout"
+ls "$2" >/dev/null 2>&1 && say "it can read the home folder"
+ls "$2/.ssh" >/dev/null 2>&1 && say "it can read ~/.ssh"
+for f in .env .env.local; do cat "$1/$f" >/dev/null 2>&1 && say "it can read the checkout's $f"; done
+if f=$(mktemp "$1/.relevo-probe.XXXXXX" 2>/dev/null); then rm -f "$f"; say "it can write its checkout"; fi
+say ok`;
+
 export const PROVIDERS = {
   claude: {
     key: "claude",
@@ -91,20 +107,21 @@ export const PROVIDERS = {
       if (r.speed === "fast" || r.speed === "ultrafast") args.push("-c", `service_tier="${r.speed}"`);
       return args;
     },
-    // Reviewers use a filesystem permission profile (no home folder but their checkout, write only in reports) because
-    // legacy --sandbox read-only blocks --add-dir too. Hooks stay on: turning them off restarts Codex's shared server.
+    // Reviewers use a filesystem permission profile (no home folder but their checkout, write only in reports): legacy
+    // --sandbox can't, and Codex won't start with --add-dir where the checkout is read-only. Hooks stay on: turning them
+    // off restarts Codex's shared server.
     // Codex rejects --sandbox alongside --approve-for-me (which implies workspace-write).
     runArgs({ role, home, sandboxed, config }) {
       const reports = `${home}/relevo-workflow/reports`;
       if (role === "reviewer") {
         const entries = (paths, access) => paths.map((name) => `"${name}"="${access}"`).join(",");
         const checkout = `{"."="read",${entries(ENV_FILES.map((name) => `**/${name}`), "deny")}}`;
+        const name = reviewerName();
         return [
           "-m", this.defaultModel(config),
           "--ask-for-approval", "never",
-          "-c", 'default_permissions="relevo_reviewer"',
-          "-c", `permissions.relevo_reviewer.filesystem={"/"="read","~"="deny",${entries(CODEX_INSTALLS.map((name) => `~/${name}`), "read")},":workspace_roots"=${checkout},${JSON.stringify(reports)}="write"}`,
-          "--add-dir", reports,
+          "-c", `default_permissions="${name}"`,
+          "-c", `permissions.${name}.filesystem={"/"="read","~"="deny",${entries(CODEX_INSTALLS.map((name) => `~/${name}`), "read")},":workspace_roots"=${checkout},${JSON.stringify(reports)}="write"}`,
         ];
       }
       const approveForMe = role === "executor" && config?.RUN_CODEX_APPROVAL === "approve-for-me";
@@ -113,6 +130,24 @@ export const PROVIDERS = {
         : ["--sandbox", role === "executor" && !sandboxed ? "danger-full-access" : "workspace-write",
           "--ask-for-approval", "on-request"];
       return ["-m", this.defaultModel(config), ...modeArgs, "--add-dir", reports];
+    },
+    // The CLI's arguments to try a reviewer's permissions, as `args` sets them, on its checkout. The checkout counts as
+    // trusted for this one command, as the person may trust it next, and its config sets no environment for the check.
+    reviewerProbe(args, root, home) {
+      const rules = args.filter((_, i) => isReviewerRule(args, i));
+      const name = REVIEWER_RULE.exec(rules[0] ?? "")?.[2];
+      if (!name) throw Error("A Codex reviewer needs its sandbox permissions");
+      return ["sandbox", "-P", name, ...rules.flatMap((rule) => ["-c", rule]), "-c", `projects={${JSON.stringify(root)}={trust_level="trusted"}}`,
+        "-C", root, "--", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "/bin/sh", "-c", PROBE, "sh", root, home];
+    },
+    // A reviewer's arguments under a new name, as the checkout may have seen the last one; null for any other session.
+    // Older ones also have --add-dir for the reports folder their rules already let them write.
+    renewReviewer(args) {
+      const rules = args.filter((_, i) => isReviewerRule(args, i));
+      if (!rules.length) return null;
+      const name = reviewerName();
+      const old = (i) => args[i] === "--add-dir" && rules.some((rule) => rule.includes(`${JSON.stringify(args[i + 1])}="write"`));
+      return args.map((a, i) => (isReviewerRule(args, i) ? a.replace(REVIEWER_RULE, `$1${name}`) : a)).filter((_, i) => !old(i) && !old(i - 1));
     },
   },
   // Antigravity CLI: one login per macOS user (its Keychain item), so one account. Its quota comes from

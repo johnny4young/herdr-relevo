@@ -11,6 +11,7 @@ import * as config from "./config.js";
 import { DEFAULT_DEEP_REVIEW, reviewerLabel } from "./lib/deep-setup.js";
 import { RUN_LAUNCH, openAgent, repoChecks } from "./run-launch.js";
 import { runAgentArgs } from "./workflow-runs.js";
+import { checkReviewerSandbox } from "./reviewer-sandbox.js";
 import { removeTree } from "./worktrees.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { newGoal } from "./lib/goals.js";
@@ -67,14 +68,28 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
   try {
     const [ci, { rules, note }] = await Promise.all([ciOf(pr), loadConfiguredReviewRules({ repo: pr.repo, root: clone })]);
     let first = null;
-    for (const [i, r] of reviewers.entries()) {
-      const provider = providerFor(r.key), label = reviewerLabel(accountOf(r.key).label, r, provider.defaultModel(config));
+    // Every sandbox is tried before the first reviewer opens, so a refusal leaves none running.
+    const ready = [];
+    try {
+      for (const [i, r] of reviewers.entries()) {
+        const provider = providerFor(r.key), label = reviewerLabel(accountOf(r.key).label, r, provider.defaultModel(config));
+        say(`Opening ${label} on #${pr.number}…`);
+        const tree = await command({ action: "prepare-review", root: clone, who: SLOTS[i] ?? "extra", pr: { number: pr.number, head: pr.headRefOid, base: pr.baseRefName } });
+        const args = provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome(), tree.path));
+        ready.push({ r, label, tree, args });
+        await checkReviewerSandbox(r.key, args, tree.path);
+      }
+    } catch (error) {
+      const left = [];
+      for (const { tree } of ready) if (tree.created && (await removeTree(clone, tree.path)).code !== 0) left.push(tree.path);
+      throw left.length ? Error(`${error.message}. Worktree left: ${left.join(", ")}`) : error;
+    }
+    for (const [i, { r, label, tree, args }] of ready.entries()) {
       say(`Opening ${label} on #${pr.number}…`);
-      const tree = await command({ action: "prepare-review", root: clone, who: SLOTS[i] ?? "extra", pr: { number: pr.number, head: pr.headRefOid, base: pr.baseRefName } });
       // The tests run once, in the first reviewer's worktree; the other reviewer reads their results there.
       const checks = i === 0 ? await repoChecks(tree.path) : [];
       const agent = await openAgent({ name, folder: tree.path, tab: `${name}#${pr.number} · review ${i + 1} ${label}`, label, cx,
-        argv: launchArgv(r.key, null, provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome(), tree.path)), { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
+        argv: launchArgv(r.key, null, args, { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
         ask: (trust) => say(trust ? `${label} asks whether to trust ${name} before it reviews.` : `Opening ${label} on #${pr.number}…`, trust) });
       const made = await command({ action: "create", start: true, task: { goalId: goal.id, title: `${label} · #${pr.number} ${pr.title}`.slice(0, 240), criteria: goal.criteria,
         root: tree.path, reviewer: { address: agent.address, label }, checks, maxRounds: 1, maxMinutes: 30, reviewOnly: true, reviewBase: tree.base,

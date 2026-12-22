@@ -88,15 +88,16 @@ test("a run's flags come from its provider", () => {
   assert.deepEqual(PROVIDERS.codex.runArgs({ role: "executor", home: "/app", sandboxed: false, config: { RUN_CODEX_MODEL: "gpt-x" } }),
     ["-m", "gpt-x", "--sandbox", "danger-full-access", "--ask-for-approval", "on-request", "--add-dir", "/app/relevo-workflow/reports"]);
   const codexReviewer = PROVIDERS.codex.runArgs({ ...launch, config: { RUN_CODEX_MODEL: "gpt-x" } });
-  const profile = codexReviewer[7];
+  const profile = codexReviewer[7], name = /^default_permissions="(relevo_reviewer_[a-z0-9]{12,})"$/.exec(codexReviewer[5])?.[1];
+  assert.ok(name);
+  assert.equal(PROVIDERS.codex.runArgs(launch).join(" ").includes(name), false, "each launch has a name of its own");
   assert.deepEqual(codexReviewer, [
     "-m", "gpt-x",
     "--ask-for-approval", "never",
-    "-c", 'default_permissions="relevo_reviewer"',
+    "-c", `default_permissions="${name}"`,
     "-c", profile,
-    "--add-dir", "/app/relevo-workflow/reports",
-  ]);
-  assert.ok(profile.startsWith('permissions.relevo_reviewer.filesystem={"/"="read","~"="deny",'), "nothing in the home folder");
+  ], "no --add-dir: Codex refuses it where the checkout is read-only");
+  assert.ok(profile.startsWith(`permissions.${name}.filesystem={"/"="read","~"="deny",`), "nothing in the home folder");
   assert.ok(profile.endsWith('":workspace_roots"={"."="read","**/.env"="deny","**/.env.local"="deny","**/.env.*.local"="deny"},"/app/relevo-workflow/reports"="write"}'), "but its checkout");
   assert.equal(codexReviewer.includes("workspace-write"), false);
 });

@@ -1,6 +1,8 @@
 // Tracks running local agents via `relevo.resume` labels and surfaces sessions dropped by a machine reboot.
 import { agents, exec, home, setShared, shared, terminals } from "herdr";
 import { CODEX, allAccounts, findAccount, openInFolder, shellArgv } from "./accounts.js";
+import { PROVIDERS } from "./lib/providers.js";
+import { checkReviewerSandbox } from "./reviewer-sandbox.js";
 import {
   REBOOT_DROP,
   RESUME_LABEL,
@@ -18,7 +20,8 @@ import {
 
 const SHELLS = new Set(["zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "csh"]);
 // Shared across ticks and UI actions so an in-flight tick never resurrects a restarted or dismissed entry.
-const handled = new Set();
+// Each address maps to the restart that claimed it, or to null once dismissed.
+const handled = new Map();
 
 function isShellForeground(k) {
   const fg = k?.foreground?.argv?.[0] ?? k?.foreground?.command ?? k?.foreground?.name ?? "";
@@ -183,10 +186,23 @@ export async function restartDroppedAgent(entry, { bare = false } = {}) {
   const account = normalizeAccount(entry.account);
   const codexHome = parsed.kind === "codex" && entry.codexHome ? normalizeCodexHome(entry.codexHome, home()) : null;
   if (parsed.kind === "codex" && entry.codexHome && !codexHome) throw Error("Invalid CODEX_HOME path");
-  const launchCmd = launchOf({ kind: parsed.kind, account, codexHome }, buildResumeArgv(parsed.kind, bare ? [parsed.kind] : parsed.argv, entry.session));
+  const launch = (cmd) => launchOf({ kind: parsed.kind, account, codexHome }, cmd);
+  // A reviewer keeps its sandbox even without its options.
+  const reviewer = parsed.kind === "codex" ? PROVIDERS.codex.renewReviewer(parsed.argv) : null;
+  const launchCmd = launch(buildResumeArgv(parsed.kind, reviewer ?? (bare ? [parsed.kind] : parsed.argv), entry.session));
 
-  // Claim before any await so a concurrent tick cannot resurrect or relaunch this entry.
-  if (entry.address) handled.add(entry.address);
+  // Claim before any await so a concurrent tick or restart cannot resurrect or relaunch this entry.
+  const claim = {}, claimed = () => !entry.address || handled.get(entry.address) === claim;
+  if (reviewer && handled.has(entry.address)) return { status: "handled" };
+  if (entry.address) handled.set(entry.address, claim);
+  if (reviewer) {
+    try { await checkReviewerSandbox(CODEX.key, reviewer, folder, (probe) => launch([parsed.kind, ...probe])); }
+    catch (error) {
+      if (claimed()) handled.delete(entry.address);
+      throw error;
+    }
+    if (!claimed()) return { status: "handled" };
+  }
   openInFolder({
     name,
     folder,
@@ -213,7 +229,7 @@ export async function restartDroppedAgent(entry, { bare = false } = {}) {
 
 // Dismisses all reboot-dropped entries by marking their resume labels stopped.
 export async function dismissDroppedAgents(entries) {
-  for (const entry of entries ?? []) if (entry?.address) handled.add(entry.address);
+  for (const entry of entries ?? []) if (entry?.address) handled.set(entry.address, null);
   setShared(REBOOT_DROP, []);
   for (const entry of entries ?? []) {
     if (!entry?.address) continue;

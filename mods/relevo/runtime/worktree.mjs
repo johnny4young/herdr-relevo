@@ -399,14 +399,16 @@ export async function prepareReview({ root, pr, who, home }) {
   if ((await git(top, ['rev-parse', ref])).stdout.trim() !== pr.head) throw Error('The pull request has new commits; refresh and review again');
   const base = (await git(top, ['merge-base', baseRef, pr.head])).stdout.trim();
   const dest = worktreePath(top, `review-${pr.number}-${pr.head.slice(0, 7)}-${who}`, home);
+  let created = false;
   if (fs.existsSync(dest)) {
     if ((await sandboxGit(dest, [...QUIET, 'rev-parse', 'HEAD'])).stdout.trim() !== pr.head) throw Error(`${dest} holds other work; remove it first`);
   } else {
     fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
     await addTree(top, ['--detach', dest, pr.head], dest, { lfs: !pr.untrusted });
     if (!pr.untrusted) await copyIncluded(top, dest);
+    created = true;
   }
-  return { path: fs.realpathSync(dest), head: pr.head, base };
+  return { path: fs.realpathSync(dest), head: pr.head, base, created };
 }
 
 // Relevo's own folder for a snapshot's index and objects, which no agent writes; the system's temporary one without a home.

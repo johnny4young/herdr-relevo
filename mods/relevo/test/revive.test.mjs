@@ -536,3 +536,97 @@ test("Inbox reboot card warns on missing account and Restart all skips it while 
   assert.ok(fake.notices.some((n) => n.level === "warning" && /old-work/.test(n.body)));
   assert.deepEqual(fake.stored[REBOOT_DROP].map((e) => e.address), ["t-gone"]);
 });
+
+test("a Codex reviewer resumes in a sandbox under a new name, tried on its checkout first, also without its options", async () => {
+  const { PROVIDERS } = await import("../lib/providers.js");
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} });
+  const name = /relevo_reviewer_[a-z0-9]+/.exec(args.join(" "))[0], named = (n) => args.map((a) => a.replace(name, n));
+  const tried = [];
+  fake.codexSandbox = (_cmd, probe) => { tried.push(probe.slice(probe.indexOf("-ilc") + 1)); return { code: 0, stdout: "relevo-sandbox: ok\n" }; };
+  // The second is a session from before each launch had its own name.
+  for (const [argv, bare] of [[args, false], [named("relevo_reviewer"), false], [args, true]]) {
+    await restartDroppedAgent({ kind: "codex", session: "sess-r", argv: ["codex", ...argv], cwd: "/w/app", codexHome: "/home/test/.codex-b" }, { bare });
+    const launch = fake.runs.at(-1)[1].argv, rest = launch.slice(launch.indexOf("-ilc") + 3);
+    const fresh = /relevo_reviewer_[a-z0-9]+/.exec(rest.join(" "))[0];
+    assert.notEqual(fresh, name);
+    assert.deepEqual(rest, ["/home/test/.codex-b", "resume", ...named(fresh), "sess-r"]);
+    const probe = tried.at(-1);
+    assert.ok(probe[0].includes('CODEX_HOME="$1"'), "with the session's own Codex home");
+    assert.deepEqual([probe[2], probe[3], probe[5], probe[probe.indexOf("-C") + 1]], ["/home/test/.codex-b", "sandbox", fresh, "/w/app"]);
+  }
+  const entry = { address: "t-r", kind: "codex", session: "sess-r", argv: ["codex", ...args], cwd: "/w/app" };
+  fake.stored[REBOOT_DROP] = [entry];
+  fake.runs.length = 0;
+  fake.codexSandbox = () => ({ code: 0, stdout: "relevo-sandbox: it can read ~/.ssh\n" });
+  await assert.rejects(restartDroppedAgent(entry), /can read ~\/\.ssh/);
+  assert.deepEqual([fake.runs, fake.stored[REBOOT_DROP]], [[], [entry]], "it stays in the card");
+});
+
+test("while a reviewer's sandbox is tried, a second restart does nothing and dismissing it keeps it closed", async () => {
+  const { PROVIDERS } = await import("../lib/providers.js");
+  const entry = { address: "t-r", kind: "codex", session: "sess-r", argv: ["codex", ...PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} })], cwd: "/w/app" };
+  const answers = [];
+  fake.codexSandbox = () => new Promise((resolve) => { answers.push(resolve); });
+  const opened = () => fake.runs.filter(([name]) => ["tab.new", "space.new"].includes(name)).length;
+  const ok = { code: 0, stdout: "relevo-sandbox: ok\n" };
+
+  const both = [restartDroppedAgent(entry), restartDroppedAgent(entry)];
+  await flush();
+  for (const answer of answers) answer(ok);
+  assert.deepEqual((await Promise.all(both)).map((r) => r.status), ["restarted", "handled"]);
+  assert.equal(opened(), 1);
+
+  resetReviveHandled(); fake.runs.length = 0; answers.length = 0;
+  const late = restartDroppedAgent(entry);
+  await flush();
+  await dismissDroppedAgents([entry]);
+  answers[0](ok);
+  assert.equal((await late).status, "handled");
+  assert.equal(opened(), 0);
+
+  resetReviveHandled(); answers.length = 0;
+  const failing = restartDroppedAgent(entry);
+  await flush();
+  answers[0]({ code: 1, stdout: "" });
+  await assert.rejects(failing, /does not hold/);
+  const again = restartDroppedAgent(entry);
+  await flush();
+  answers[1](ok);
+  assert.equal((await again).status, "restarted", "a refusal can be tried again");
+});
+
+test("a reviewer whose launcher or recorded command sets a sandbox isn't resumed; other Codex sessions are", async (t) => {
+  const { PROVIDERS } = await import("../lib/providers.js");
+  const launcher = CODEX.launcher;
+  t.after(() => { CODEX.launcher = launcher; });
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} });
+  const restart = (argv, over = {}) => restartDroppedAgent({ kind: "codex", session: "sess-r", argv: ["codex", ...argv], cwd: "/w/app", ...over });
+  await assert.rejects(restart(["-s", "danger-full-access", ...args]), /can't run with the -s in its command/);
+  await assert.rejects(restart([...args, "--sandbox=read-only"]), /can't run with the --sandbox in its command/);
+  await assert.rejects(restart(["--yolo", ...args]), /can't run with the --yolo in its command/);
+  for (const flag of ["-s", "--yolo", "--dangerously-bypass-approvals-and-sandbox", "--approve-for-me"]) {
+    CODEX.launcher = `CODEX_HOME=$HOME/.codex-b codex ${flag}`;
+    await assert.rejects(restart(args), new RegExp(`can't run with the ${flag} in its launcher`));
+  }
+  assert.deepEqual(fake.runs, []);
+  // With the session's own home, plain codex starts it and not that launcher.
+  assert.equal((await restart(args, { codexHome: "/home/test/.codex-c" })).status, "restarted");
+  assert.equal((await restart(["-m", "x"])).status, "restarted");
+  assert.equal((await restart(["-s", "danger-full-access"])).status, "restarted");
+  assert.equal((await restart(["--yolo"])).status, "restarted");
+});
+
+test("a reviewer recorded with its reports folder as --add-dir resumes without it, and keeps any other folder", async () => {
+  const { PROVIDERS } = await import("../lib/providers.js");
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} });
+  const resumed = async (argv) => {
+    await restartDroppedAgent({ kind: "codex", session: "sess-r", argv: ["codex", ...argv], cwd: "/w/app" });
+    const { argv: launch } = fake.runs.at(-1)[1];
+    return launch.slice(launch.indexOf("resume") + 1, -1).map((a) => a.replace(/relevo_reviewer_[a-z0-9]+/, "relevo_reviewer"));
+  };
+  const plain = args.map((a) => a.replace(/relevo_reviewer_[a-z0-9]+/, "relevo_reviewer")), own = ["--add-dir", "/app/relevo-workflow/reports"];
+  assert.deepEqual(await resumed([...plain, ...own]), plain);
+  assert.deepEqual(await resumed(["--add-dir", "/other", ...plain, ...own]), ["--add-dir", "/other", ...plain]);
+  // Only a reviewer's: a writer still needs it.
+  assert.deepEqual(await resumed(["-m", "x", "--sandbox", "workspace-write", ...own]), ["-m", "x", "--sandbox", "workspace-write", ...own]);
+});

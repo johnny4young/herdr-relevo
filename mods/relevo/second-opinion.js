@@ -9,6 +9,7 @@ import { newGoal } from "./lib/goals.js";
 import { writeGoal } from "./goals-store.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { runAgentArgs } from "./workflow-runs.js";
+import { checkReviewerSandbox } from "./reviewer-sandbox.js";
 import { noteUse } from "./run-usage.js";
 import { loadConfiguredReviewRules } from "./review-rules.js";
 
@@ -47,10 +48,12 @@ export async function askSecondOpinion(agent, cwd, cx) {
       throw Error(prepOut.error || prep.stderr || "Could not snapshot the checkout for review");
     }
     tree = prepOut.result;
+    const args = runAgentArgs(reviewer, "reviewer", appHome(), tree.path);
+    await checkReviewerSandbox(reviewer, args, tree.path);
     const checks = await repoChecks(tree.path);
     // Not an agent yet: it may be asking to trust the snapshot worktree, which the person answers from Runs.
     found = await openAgent({ name: repo, folder: tree.path, tab, label, cx,
-      argv: launchArgv(reviewer, null, runAgentArgs(reviewer, "reviewer", appHome(), tree.path), { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
+      argv: launchArgv(reviewer, null, args, { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
       ask: (trust) => launch(trust ? `${label} asks whether to trust ${repo} before it reviews.` : `Opening ${label} to review ${repo}…`, trust) });
     const result = await runtimeCommand({ action: "create", start: true, task: { goalId: goal.id, title: goal.title, criteria: goal.criteria,
       root: tree.path, reviewBase: tree.base, reviewSource: tree.source,
