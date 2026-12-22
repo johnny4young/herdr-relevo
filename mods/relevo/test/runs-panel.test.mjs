@@ -7,6 +7,7 @@ import { newGoal, saveGoal, emptyGoals } from '../lib/goals.js';
 import { runBucket, runRow, runShipped, runSummary, taskReason, taskTurn, taskLegs, stuckFindings, statusWords, followUpAvailable } from '../lib/run-panel.js';
 import { reviewerOpening } from '../lib/engine.js';
 const { Inbox } = await import('../inbox.js');
+const { OPENING_LABEL } = await import('../run-launch.js');
 const { Workflow } = await import('../workflow.js');
 const { GOAL_MODE, GOAL_SCOPE } = await import('../inbox-goals.js');
 const { goalsPath } = await import('../goals-store.js');
@@ -683,7 +684,7 @@ test('a task whose reviewer did not open is stuck: it says why and offers Try ag
   const openFailed = task('rfail', 'needs_review', {
     reviewer: null,
     reviewLater: { account: 'codex', label: 'Codex' },
-    reviewerOpenError: 'Codex did not start in Reviewer · run-1\nsecond line',
+    reviewerOpenError: `Codex did not start in Reviewer · run-1\n${'/long/path'.repeat(20)} (the cause)`,
     checks: [['npm', 'test']],
     checksResult: [{ argv: ['npm', 'test'], code: 0 }],
     attempts: [wrote('Implemented cleanly.')],
@@ -695,7 +696,8 @@ test('a task whose reviewer did not open is stuck: it says why and offers Try ag
     action: { kind: 'retry-reviewer', label: 'Try again', taskId: 'rfail' },
   });
   assert.equal(taskReason(openFailed), 'Codex did not start in Reviewer · run-1');
-  assert.deepEqual(stuckFindings(openFailed), ['Codex did not start in Reviewer · run-1']);
+  const whole = `Codex did not start in Reviewer · run-1 ${'/long/path'.repeat(20)} (the cause)`;
+  assert.deepEqual(stuckFindings(openFailed), [whole], 'the cause can come last');
   const legs = taskLegs(openFailed);
   assert.deepEqual(legs.find((l) => l.id === 'reviewer'), {
     id: 'reviewer', who: 'Codex', at: null, state: 'bad', what: 'did not open',
@@ -715,7 +717,7 @@ test('a task whose reviewer did not open is stuck: it says why and offers Try ag
 
   v.openRun(goal, cx, 'rfail');
   tree = v.render(cx);
-  assert.equal(text(find(tree, 'task-why-text-rfail')), 'Why Codex did not start in Reviewer · run-1');
+  assert.equal(text(find(tree, 'task-why-text-rfail')), `Why ${whole}`);
   assert.equal(text(find(tree, 'task-next-rfail')), 'Next Try again');
 
   v.resetRun('rfail');
@@ -730,7 +732,7 @@ async function lateReviewer(open, more = {}) {
   const waiting = task('t1', 'needs_review', { reviewer: null, reviewLater: { account: 'codex', label: 'Codex' }, waitsFor: 'Opening its reviewer', worktree: { branch: 'run/feat-x' }, attempts: [wrote()], ...more });
   const saved = () => JSON.parse(fake.files[STATE]).tasks;
   const CHANGES = {
-    'reviewer-open-failed': ({ error, opening }) => (opening === reviewerOpening(saved()[0]) ? { reviewerOpenError: error, waitsFor: null } : null),
+    'reviewer-open-failed': ({ error, opening, mark }) => (!saved()[0].reviewer && opening === reviewerOpening(saved()[0]) ? { reviewerOpenError: error, reviewerLeft: mark, waitsFor: null } : null),
     'retry-reviewer-open': () => ({ reviewerOpenError: null, reviewerRetries: (saved()[0].reviewerRetries ?? 0) + 1, waitsFor: 'Opening its reviewer' }),
     'assign-reviewer': ({ reviewer }) => ({ reviewer, waitsFor: null }),
   };
@@ -745,6 +747,7 @@ async function lateReviewer(open, more = {}) {
     if (open.refuse?.includes(payload.action)) return { code: 1, stdout: JSON.stringify({ error: 'state locked' }) };
     const change = CHANGES[payload.action](payload), tasks = saved().map((x, i) => (i ? x : { ...x, ...change }));
     save(tasks);
+    if (open.engine && payload.action === 'assign-reviewer') return { code: 1, stdout: JSON.stringify({ error: open.engine, saved: true }) };
     return { code: 0, stdout: JSON.stringify({ doc: { tasks, engine: { enabled: true } }, result: { taskId: 't1', ...(change ? {} : { stale: true }) } }) };
   };
   const { v, cx } = await runs([waiting]);
@@ -756,13 +759,17 @@ async function lateReviewer(open, more = {}) {
   return { v, cx, sent, waiting, poll, saved, row: () => text(find(v.render(cx), 'goal-now-g')), again: async () => { click(find(v.render(cx), 'goal-action-g'), cx); await flush(); } };
 }
 const failures = () => fake.notices.filter((n) => n.title === 'The reviewer did not open').length;
+const opened = (i) => fake.runs.filter(([name]) => /^(tab|space)\.new$/.test(name))[i][1].argv[4];
+const closed = () => fake.runs.filter(([name]) => name === 'pane.close').map(([, args]) => args.pane);
+// Terminals in one tab, each with the mark of the opening that made it, if any.
 const tabs = (...items) => {
-  fake.spaces = [{ id: 's', tabs: items.map(([address, name]) => ({ id: `tab-${address}`, name })) }];
-  fake.panes = items.map(([address]) => ({ terminal: address, tab: `tab-${address}`, pane: `pane-${address}` }));
-  fake.terminals = items.map(([address, , cwd = '/work/app']) => ({ address, cwd, state: 'live' }));
+  fake.spaces = [{ id: 's', tabs: [{ id: 'tab', name: 'Reviewer · feat-x' }] }];
+  fake.panes = items.map(([address]) => ({ terminal: address, tab: 'tab', pane: `pane-${address}` }));
+  fake.terminals = items.map(([address, mark]) => ({ address, cwd: '/work/app', state: 'live', labels: mark ? { [OPENING_LABEL]: mark } : {} }));
 };
+const fails = async () => { throw Error('Codex did not start'); };
 
-test('a reviewer that does not open says so once, and only Try again opens it again, closing the tab left behind', async () => {
+test('a reviewer that does not open says so once, and only Try again opens it again', async () => {
   const open = { fails: 'sandbox refused' }, { sent, waiting, poll, saved, row, again } = await lateReviewer(open);
   assert.match(row(), /stuck: Codex did not open: its reviewer sandbox/);
   await poll(); await poll();
@@ -770,13 +777,12 @@ test('a reviewer that does not open says so once, and only Try again opens it ag
   await poll([waiting]);
   assert.deepEqual([sent, failures()], [['open', 'reviewer-open-failed'], 1]);
 
-  await poll([{ ...waiting, reviewerOpenError: 'sandbox refused', waitsFor: null }, task('t2', 'needs_you', { goalId: 'other', reviewer: { address: 'r-named' } })]);
+  await poll([{ ...waiting, reviewerOpenError: 'sandbox refused', waitsFor: null }]);
   open.fails = null;
-  tabs(['r-old', 'Reviewer · feat-x'], ['r-named', 'Reviewer · feat-x'], ['w1', 'Writer · feat-x'], ['r-else', 'Reviewer · feat-x', '/work/else']);
+  fake.terminals = [{ address: 'r-old', cwd: '/work/app', state: 'live' }];
   open.wait = async () => { fake.agents = [{ address: 'r-old', tab_name: 'Reviewer · feat-x', status: 'idle' }, { address: 'r-new', tab_name: 'Reviewer · feat-x', status: 'idle' }]; };
   await again();
   assert.deepEqual(sent.slice(2), ['retry-reviewer-open', 'open', 'assign-reviewer']);
-  assert.deepEqual(fake.runs.filter(([name]) => name === 'pane.close').map(([, args]) => args.pane), ['pane-r-old']);
   assert.equal(saved()[0].reviewer.address, 'r-new');
 });
 
@@ -789,15 +795,56 @@ test('one opening at a time: new work and a retry wait for the one under way, wh
   assert.deepEqual(sent, ['open']);
   // Another window's opening failed.
   await poll([{ ...next, reviewerOpenError: 'Codex did not start', waitsFor: null }]);
-  tabs(['r-live', 'Reviewer · feat-x']);
+  tabs(['r-live', opened(0)]);
   await again();
-  assert.deepEqual([sent, fake.runs.filter(([name]) => name === 'pane.close')], [['open', 'retry-reviewer-open'], []]);
+  assert.deepEqual([sent, closed()], [['open', 'retry-reviewer-open'], []]);
 
   open.wait = async () => { fake.agents = [{ address: 'r-new', tab_name: 'Reviewer · feat-x', status: 'idle' }]; };
   gate.reject(Error('Codex did not start'));
   await flush();
   assert.deepEqual(sent.slice(2), ['reviewer-open-failed', 'open', 'assign-reviewer']);
-  assert.deepEqual([saved()[0].reviewer.address, failures()], ['r-new', 0]);
+  assert.deepEqual([saved()[0].reviewer.address, failures(), closed()], ['r-new', 0, ['pane-r-live']]);
+});
+
+test('what a failed opening left closes once its task no longer waits on it, and nothing else in its tab does', async () => {
+  const { sent, waiting, poll, saved, again } = await lateReviewer({ wait: fails }, { state: 'running' });
+  await poll([{ ...waiting, state: 'needs_review' }]);
+  assert.deepEqual(sent, ['open', 'reviewer-open-failed']);
+  const failed = saved()[0], mine = [['other-window', 'other'], ['split'], ['r-old', opened(0)]];
+  assert.equal(failed.reviewerLeft, opened(0));
+  tabs(...mine);
+  await poll();
+  assert.deepEqual(closed(), [], 'it stays while the task waits for Try again');
+  await poll([{ ...failed, reviewerOpenError: null, reviewer: { address: 'r-old', label: 'Codex' } }]);
+  assert.deepEqual(closed(), [], 'the reviewer of the task stays');
+  await poll([failed]);
+  await again();
+  assert.deepEqual(closed(), ['pane-r-old']);
+
+  for (const next of [{ state: 'cancelled' }, { state: 'accepted' }, { state: 'running' }]) {
+    resetFake();
+    const other = await lateReviewer({ wait: fails }, { state: 'running' });
+    tabs(...mine);
+    await other.poll([{ ...failed, ...next }]);
+    assert.deepEqual(closed(), ['pane-r-old'], next.state);
+  }
+});
+
+test('a reviewer whose assignment was saved is not a failed opening, whatever came back', async () => {
+  const gate = Promise.withResolvers(), lost = await lateReviewer({ wait: () => gate.promise }, { state: 'running' });
+  await lost.poll([{ ...lost.waiting, state: 'needs_review' }]);
+  tabs(['r-new', opened(0)]);
+  save([{ ...lost.saved()[0], reviewer: { address: 'r-new', label: 'Codex' } }]);
+  gate.reject(Error('no answer'));
+  await flush();
+  assert.deepEqual([lost.sent, closed(), failures()], [['open', 'reviewer-open-failed'], [], 0]);
+
+  resetFake();
+  const open = { engine: 'The coordinator did not start', wait: async () => { fake.agents = [{ address: 'r-new', tab_name: 'Reviewer · feat-x', status: 'idle' }]; } };
+  const { sent, waiting, poll } = await lateReviewer(open, { state: 'running' });
+  await poll([{ ...waiting, state: 'needs_review' }]);
+  assert.deepEqual(sent, ['open', 'assign-reviewer']);
+  assert.deepEqual(fake.notices.map((n) => [n.title, n.body]), [['The reviewer opened, but its review did not start', 'The coordinator did not start']]);
 });
 
 test('a failure saved before Relevo restarted still waits for Try again', async () => {
@@ -817,9 +864,12 @@ test('a retry the coordinator refuses opens nothing; one made elsewhere and new 
   assert.deepEqual(sent.slice(5), ['open', 'reviewer-open-failed']);
 });
 
-test('a failure that could not be saved opens the reviewer again when the run state moves', async () => {
-  const { sent, poll } = await lateReviewer({ fails: 'sandbox refused', refuse: ['reviewer-open-failed'] });
+test('a failure that could not be saved opens the reviewer again when the run state moves, in place of what it left', async () => {
+  const { sent, waiting, poll } = await lateReviewer({ wait: fails, refuse: ['reviewer-open-failed'] }, { state: 'running' });
+  await poll([{ ...waiting, state: 'needs_review' }]);
   assert.deepEqual([sent, failures()], [['open', 'reviewer-open-failed'], 1]);
+  tabs(['split'], ['r-old', opened(0)]);
   await poll();
   assert.equal(sent.filter((x) => x === 'open').length, 2);
+  assert.deepEqual(closed(), ['pane-r-old']);
 });

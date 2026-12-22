@@ -2,9 +2,13 @@
 import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { calls, fake, resetFake } from "./fake/herdr.mjs";
 
-const { RUN_LAUNCH, answerTrust, openAgent, restrictedFolderKeys, trustKeys } = await import("../run-launch.js");
+const { OPENING_LABEL, RUN_LAUNCH, answerTrust, markedArgv, openAgent, restrictedFolderKeys, trustKeys } = await import("../run-launch.js");
 const { PROVIDERS, untrustedProjectArg } = await import("../lib/providers.js");
 
 // Codex 0.179.0's dialog at 80 and 110 columns.
@@ -188,4 +192,15 @@ test("every reviewer's trust question carries what to check again: its arguments
     assert.deepEqual([address, reviewer.key, reviewer.root], ["t9", "codex", `/real${folder}`]);
     assert.ok(reviewer.args.includes(untrustedProjectArg(`/real${folder}`)));
   }
+});
+
+test("a marked launch labels its own terminal, then becomes the program with its arguments as they are", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "relevo-mark-")); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "hc"), `#!/bin/sh\necho "$@" > "${dir}/said"\nexit 1\n`, { mode: 0o755 });
+  const [cmd, ...args] = markedArgv("m-1", ["printf", "%s|", "a b", "$HOME", ""]);
+  const launch = (id) => spawnSync(cmd, args, { encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin`, HOME: dir, ...id } }).stdout;
+  assert.equal(launch({}), "a b|$HOME||");
+  assert.equal(existsSync(join(dir, "said")), false, "outside a Herdr terminal there is nothing to label");
+  assert.equal(launch({ HC_TERMINAL_ID: "t7" }), "a b|$HOME||");
+  assert.equal(readFileSync(join(dir, "said"), "utf8"), `label t7 ${OPENING_LABEL}=m-1\n`);
 });

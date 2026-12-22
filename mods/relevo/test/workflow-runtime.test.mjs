@@ -1567,7 +1567,7 @@ test("a reviewer that did not open waits for a retry, and new work starts withou
     executor: { address: "exec-late", label: "Team" }, reviewLater: { account: "codex", label: "Codex" }, checks: [["npm", "test"]], maxRounds: 3 } })).result.taskId;
   const task = () => f.runtime.read().tasks.find((x) => x.id === id), shown = () => [task().state, task().reviewerOpenError ?? null, task().waitsFor];
   const command = (action, more = {}) => f.runtime.command({ action, taskId: id, ...more });
-  const fail = async (error, opening = reviewerOpening(task())) => (await command("reviewer-open-failed", { error, opening })).result.stale ?? false;
+  const fail = async (error, opening = reviewerOpening(task())) => (await command("reviewer-open-failed", { error, opening, mark: "m-1" })).result.stale ?? false;
   const write = async () => { await f.runtime.tick(); f.report("executor", "completed", "Done", task().attempts.at(-1)); await f.runtime.tick(); await f.runtime.tick(); };
   const opening = ["needs_review", null, "Opening its reviewer"];
   assert.equal(await fail("early"), true);
@@ -1578,6 +1578,7 @@ test("a reviewer that did not open waits for a retry, and new work starts withou
   const first = reviewerOpening(task());
   assert.equal(await fail(` ${"x".repeat(520)} `), false);
   await f.runtime.tick();
+  assert.equal(task().reviewerLeft, "m-1");
   assert.deepEqual(shown(), ["needs_review", "x".repeat(500), null], "a tick leaves the failure in place");
   await command("pause");
   await command("retry-reviewer-open");
