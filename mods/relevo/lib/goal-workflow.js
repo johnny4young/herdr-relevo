@@ -58,7 +58,7 @@ export function runProgress(goalId, tasks, engine, error = null, now = Date.now(
     return blocked ? `${blocked} other ${blocked === 1 ? 'task is' : 'tasks are'} stuck. Review the ready result first.` : '';
   }
   const blocked = active.find((task) => ['blocked', 'failed'].includes(task.state) || reviewerOpenFailed(task));
-  if (blocked) return reviewerOpenFailed(blocked) ? `Reviewer did not open: ${firstLine(blocked.reviewerOpenError)}` : `Stuck: ${blocked.error || 'open the findings to resolve the issue.'}`;
+  if (blocked) return `Stuck: ${reviewerOpenFailed(blocked) ? firstLine(blocked.reviewerOpenError) : blocked.error || 'open the findings to resolve the issue.'}`;
   if (!active.length) return '';
   if (active.every((task) => task.state === 'planned')) return 'Not started. Review the assignment before starting.';
   if (!engine?.enabled || active.every((task) => task.paused)) return 'Paused. Resume when you want agents to continue.';

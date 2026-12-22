@@ -66,7 +66,7 @@ export class GoalViews {
           this.workflowRaw = raw;
           const workflow = raw ? JSON.parse(raw) : { tasks: [], engine: { enabled: false } };
           if (!Array.isArray(workflow.tasks)) throw Error('Invalid task state');
-          this.setWorkflowTasks(workflow.tasks);
+          this.workflowTasks = workflow.tasks;
           this.workflowEngine = workflow.engine;
           this.workflowError = null; this.goalsKey = key; this.workflowAt = Date.now() / 1000;
         } catch { this.workflowError = "Workflow status unavailable."; }

@@ -187,7 +187,7 @@ export class WorkflowDetail extends WorkflowRuns {
     if (task.state === "cancelled") return "Cancelled. Create a new task to continue.";
     if (task.state === "blocked" || task.state === "failed") return followUpAvailable(task) ? "Stuck. Prepare a follow-up from what it found."
       : task.round < task.maxRounds ? `Stuck. Retry gives it ${task.maxRounds - task.round === 1 ? "one more try" : `${task.maxRounds - task.round} more tries`}.` : "Stuck. Cancel it, or open the agent to see why.";
-    if (reviewerOpenFailed(task)) return `Reviewer did not open: ${task.reviewerOpenError}. Retry from Runs.`;
+    if (reviewerOpenFailed(task)) return `Reviewer did not open. Try again from Runs. ${task.reviewerOpenError}`;
     if (task.state === "ready") {
       const pending = (task.dependsOn ?? []).map((id) => this.tasks?.find((item) => item.id === id)).filter((item) => !item || item.state !== "accepted");
       const continuation = this.engine?.enabled && !task.paused ? "This task continues automatically once its prerequisite is accepted." : "After the prerequisite is accepted, resume this task or start automation to continue.";
