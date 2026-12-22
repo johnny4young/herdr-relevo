@@ -182,12 +182,13 @@ test("a deep review tries every reviewer before it opens one, and says which wor
 test("a launcher that sets its own sandbox opens no Codex reviewer, however it writes the flag", async () => {
   const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
   const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} });
-  for (const flag of ["-s danger-full-access", "-sdanger-full-access", "-s=read-only", "--sandbox workspace-write", "--sandbox=danger-full-access", "'--sandbox' \"danger-full-access\"", "--search -s read-only"]) {
+  for (const flag of ["-s danger-full-access", "-sdanger-full-access", "-s=read-only", "--sandbox workspace-write", "--sandbox=danger-full-access", "'--sandbox' \"danger-full-access\"", "--search -s read-only",
+    "--yolo", "--dangerously-bypass-approvals-and-sandbox", "--search --approve-for-me"]) {
     CODEX.launcher = `CODEX_HOME=$HOME/.codex-b /opt/bin/codex ${flag}`;
-    await assert.rejects(checkReviewerSandbox("codex", args, "/w/app"), /^Error: Codex did not open: the --sandbox in its launcher replaces a reviewer's permissions$/, flag);
+    await assert.rejects(checkReviewerSandbox("codex", args, "/w/app"), /^Error: Codex did not open: a reviewer can't run with the -\S+ in its launcher$/, flag);
   }
   assert.deepEqual(calls(/ sandbox -P /), [], "nothing is tried");
-  for (const launcher of ["codex --search", "caffeinate -s codex", "/opt/--sandbox/codex -m x"]) {
+  for (const launcher of ["codex --search", "codex -c 'sandbox_mode=\"danger-full-access\"'", "caffeinate -s codex", "/opt/--sandbox/codex -m x"]) {
     CODEX.launcher = launcher;
     await checkReviewerSandbox("codex", args, "/w/app");
   }

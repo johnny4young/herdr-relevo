@@ -601,15 +601,19 @@ test("a reviewer whose launcher or recorded command sets a sandbox isn't resumed
   t.after(() => { CODEX.launcher = launcher; });
   const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} });
   const restart = (argv, over = {}) => restartDroppedAgent({ kind: "codex", session: "sess-r", argv: ["codex", ...argv], cwd: "/w/app", ...over });
-  await assert.rejects(restart(["-s", "danger-full-access", ...args]), /the --sandbox in its command replaces/);
-  await assert.rejects(restart([...args, "--sandbox=read-only"]), /the --sandbox in its command replaces/);
-  CODEX.launcher = "CODEX_HOME=$HOME/.codex-b codex -s danger-full-access";
-  await assert.rejects(restart(args), /the --sandbox in its launcher replaces/);
+  await assert.rejects(restart(["-s", "danger-full-access", ...args]), /can't run with the -s in its command/);
+  await assert.rejects(restart([...args, "--sandbox=read-only"]), /can't run with the --sandbox in its command/);
+  await assert.rejects(restart(["--yolo", ...args]), /can't run with the --yolo in its command/);
+  for (const flag of ["-s", "--yolo", "--dangerously-bypass-approvals-and-sandbox", "--approve-for-me"]) {
+    CODEX.launcher = `CODEX_HOME=$HOME/.codex-b codex ${flag}`;
+    await assert.rejects(restart(args), new RegExp(`can't run with the ${flag} in its launcher`));
+  }
   assert.deepEqual(fake.runs, []);
   // With the session's own home, plain codex starts it and not that launcher.
   assert.equal((await restart(args, { codexHome: "/home/test/.codex-c" })).status, "restarted");
   assert.equal((await restart(["-m", "x"])).status, "restarted");
   assert.equal((await restart(["-s", "danger-full-access"])).status, "restarted");
+  assert.equal((await restart(["--yolo"])).status, "restarted");
 });
 
 test("a reviewer recorded with its reports folder as --add-dir resumes without it, and keeps any other folder", async () => {
