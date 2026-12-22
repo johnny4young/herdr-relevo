@@ -225,8 +225,11 @@ test("the config check leaves out a plainly written launcher's profile and nothi
     ["mkdir -p /tmp/x; X='a -p b' codex -c 'note=\"a -p b\"' -p work", "mkdir -p /tmp/x; X='a -p b' codex -c 'note=\"a -p b\"'"],
     ["npx @openai/codex@latest -p work", "npx @openai/codex@latest"], ["npx -y @openai/codex -p work", "npx -y @openai/codex"],
     ["CODEX_HOME=$HOME/codex-work codex -p work", "CODEX_HOME=$HOME/codex-work codex"], ["env X=1 caffeinate -s codex -p work", "env X=1 caffeinate -s codex"],
+    ["codex \\\n  -p work", "codex \\\n"], ["codex -p \\\n  work", "codex"], ["true & codex -p work", "true & codex"],
+    ...["env -u X", "env -i -u X Y=1", "nice -n 10", "time", "mise exec --", "op run --", "bunx"].map((before) => [`${before} codex -p work`, `${before} codex`]),
     // Left as written, so the check fails closed: a wrapper's -p, one before the CLI, and forms it doesn't follow.
-    ...["codex-account -p work", "codex-nightly -p work", "mytool codex -p work", "npx -p @openai/codex codex -p work",
+    ...["codex -p; other", "codex -p work && codex -p; other", "codex -p --search", "codex -p >log", "codex -p\nwork", "codex & foo -p x",
+      "env -C /w codex -p work", "mise exec node@20 -- codex -p work", "codex-account -p work", "codex-nightly -p work", "mytool codex -p work", "npx -p @openai/codex codex -p work",
       "CODEX_HOME=$HOME/codex-work npx -p @openai/codex codex"].map((launcher) => [launcher, launcher]),
     ["codex -p $(cat ~/.prof)", "codex"], ["codex -p $(cat $(echo ~/.prof)) --search", "codex --search"], ["codex -p `cat ~/.prof`", "codex"], ["codex --profile=${P:-a b}", "codex"],
     ["cd ~/src/codex && mkdir -p tmp && codex -p work", "cd ~/src/codex && mkdir -p tmp && codex"], ["cd /w/codex;mkdir -p x||codex -p work", "cd /w/codex;mkdir -p x||codex"],

@@ -31,8 +31,8 @@ export const isPlan = (question) => /has written up a plan\b.*would you like to 
 
 // A question other than Codex's "Trust this folder?", whole or with only its end still on screen.
 function asksAnother(above) {
-  const text = above.join(" ").replace(/\s+/g, " ").trim();
-  return text.includes("?") && !text.includes("Trust this folder?") && !"Trust this folder".endsWith(text.split("?")[0]);
+  const text = above.join("").replace(/\s+/g, "");
+  return text.includes("?") && !text.includes("Trustthisfolder?") && !"Trustthisfolder".endsWith(text.split("?")[0]);
 }
 
 // notes: what the hook wrote down for this agent, if anything; one may fill in a command or plan the screen cuts.
@@ -88,9 +88,11 @@ export function readPrompt(screen, notes = null, since = null) {
   });
   // Without a cursor these are a numbered list, or a menu whose cursor is on a row that isn't read.
   if (cursor === null) return cantRead;
-  // Codex's trust question, numbered; a narrow terminal wraps the choice.
-  // A short pane cuts its heading, so only another question clearly shown above makes this a card.
-  if (/^Trust and continue\b/.test(`${options[0].label} ${options[0].detail}`) && !asksAnother(lines.slice(0, found[0].i))) return trustQuestion;
+  // Codex's trust question, numbered. A narrow pane wraps choice 1, even inside a word, and a short one cuts the
+  // dialog's bottom: only another question clearly shown above makes this a card.
+  const first = [options[0].label, ...lines.slice(found[0].i + 1, found[1]?.i)].join("").replace(/\s+/g, "");
+  const trusts = first.startsWith("Trustandcontinue") || (found.length === 1 && "Trustandcontinue".startsWith(first));
+  if (trusts && !asksAnother(lines.slice(0, found[0].i))) return trustQuestion;
   const multi = options.some((o) => "checked" in o);
   const preview = previewBeside(screen);
   // A question of the agent's own (its free-text choices) asks nothing to run: its paragraph is all question.
