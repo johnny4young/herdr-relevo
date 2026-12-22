@@ -10,6 +10,7 @@ import { openGoal } from "./goals-editor.js";
 import { workflowCommand } from "./inbox-goals.js";
 import { backupsRoot, backupsSize, deleteCheck, deleteWorktree, headOf, logRemoval, pushBackup, pushPlan, savedState, saveCommits, savePatch } from "./worktree-actions.js";
 import { button, checkbox, foldRow, joined, keycap, legHeader, row, spinner, LANE } from "./ui.js";
+import { taskBag } from "./lib/tasks.js";
 
 const deletes = (files) => `deletes ${files.slice(0, 2).join(", ")}${files.length > 2 ? ` +${files.length - 2}` : ""}`;
 const TURN = { safe: "ready", look: "open", quiet: "old" };
@@ -29,7 +30,7 @@ export class TreeViews {
     if (this.scanningTrees) return;
     this.scanningTrees = true;
     this.treesAt = Date.now();
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("scan-trees", cx.spawn(async (cx) => {
       try {
         this.worktrees = await scanWorktrees(force);
         delete this.wtError.scan;
@@ -38,11 +39,12 @@ export class TreeViews {
       } finally {
         this.scanningTrees = false;
       }
+      if (taskBag(this).closed) return;
       if (this.expanded.loose || this.worktrees.some((w) => w.merged)) this.loadTreeStates(cx, force);
       if (this.expanded.stale) this.scanStale?.(cx, force);
       if (this.backupsKb === undefined || force) this.backupsKb = await backupsSize();
-      cx.notify();
-    });
+      if (!taskBag(this).closed) cx.notify();
+    }));
   }
 
   // Slow on many worktrees, so loose ones wait until Maintenance was opened, and each is read again only once used since.
@@ -57,26 +59,28 @@ export class TreeViews {
     this.loadingStates = true;
     const list = this.worktrees.filter((w) => !w.gone && (w.merged ? w.dirty : this.expanded.loose && !w.open));
     const sized = this.expanded.loose ? this.worktrees.filter((w) => !w.gone && (w.merged || !w.open)) : [];
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("tree-states", cx.spawn(async (cx) => {
       try {
         const stale = list.filter((w) => force || this.treeStates.get(w.path)?.at !== w.at);
         for (const w of stale) {
           const state = await treeState(w);
           if (!state.unreadable) Object.assign(state, await savedState(w, state));
+          if (taskBag(this).closed) return;
           this.treeStates.set(w.path, { at: w.at, state });
           cx.notify();
         }
         for (const w of sized.filter((x) => force || this.treeSizes.get(x.path)?.at !== x.at)) {
           this.treeSizes.set(w.path, { at: w.at, kb: await treeSize(w) });
+          if (taskBag(this).closed) return;
           cx.notify();
         }
       } finally {
         this.loadingStates = false;
         const again = this.loadAgain;
         this.loadAgain = null;
-        if (again) this.loadTreeStates(cx, again.force);
+        if (again && !taskBag(this).closed) this.loadTreeStates(cx, again.force);
       }
-    });
+    }));
   }
 
   applyState(w, now) {
@@ -128,7 +132,7 @@ export class TreeViews {
         this.wtError[w.path] = String(e?.message ?? e);
       } finally {
         this.treeBusy.delete(w.path);
-        cx.notify();
+        if (!taskBag(this).closed) cx.notify();
       }
     });
   }
@@ -158,14 +162,16 @@ export class TreeViews {
         if (check.error) {
           this.confirm = null;
           this.wtError[w.path] = check.error;
-          return cx.notify();
+          if (!taskBag(this).closed) cx.notify();
+          return;
         }
         delete this.wtError[w.path];
         w.space = check.space;
         w.ignored = check.ignored;
         if (!asked || !check.same) {
           this.confirm = w.path;
-          return cx.notify();
+          if (!taskBag(this).closed) cx.notify();
+          return;
         }
         this.confirm = null;
         await this.removeOne(w, cx);
@@ -193,9 +199,9 @@ export class TreeViews {
         this.treeBusy.delete(w.path);
         this.treeStates?.delete(w.path);
         this.treeSizes?.delete(w.path);
-        this.loadTreeStates(cx);
+        if (!taskBag(this).closed) this.loadTreeStates(cx);
         this.backupsKb = await backupsSize();
-        cx.notify();
+        if (!taskBag(this).closed) cx.notify();
       }
     });
   }
@@ -231,7 +237,7 @@ export class TreeViews {
           this.pushAsk = null;
           this.treeAction(w, cx, () => pushBackup(w, plan.head), (r) => ({ title: `Pushed ${r.ref}`, body: w.repo }));
         }
-        cx.notify();
+        if (!taskBag(this).closed) cx.notify();
       }
     });
   }
@@ -260,7 +266,7 @@ export class TreeViews {
         this.deleteAsk = null;
         await this.removeOne(w, cx, deleteWorktree, said);
       }
-      cx.notify();
+      if (!taskBag(this).closed) cx.notify();
     });
   }
 
@@ -274,17 +280,19 @@ export class TreeViews {
     if (!err) {
       if (!await logRemoval(w, head, said)) notify({ title: "Removed, but not written to deletions.log", body: w.path, level: "warning" });
       this.backupsKb = await backupsSize();
-      // The row folds away natively before it leaves the list.
-      this.gone.add(w.path);
-      cx.notify();
-      await cx.sleep(240);
-      this.gone.delete(w.path);
+      if (!taskBag(this).closed) {
+        // The row folds away natively before it leaves the list.
+        this.gone.add(w.path);
+        cx.notify();
+        await cx.sleep(240).catch(() => {});
+        this.gone.delete(w.path);
+      }
       this.worktrees = this.worktrees.filter((x) => x.path !== w.path);
       this.marked?.delete(w.path);
     }
     this.removing.delete(w.path);
     if (err) this.wtError[w.path] = err;
-    cx.notify();
+    if (!taskBag(this).closed) cx.notify();
   }
 
   // Merged, clean, unlocked and not open anywhere: safe to remove together. One with a space stays for its own
@@ -377,7 +385,7 @@ export class TreeViews {
       notify(kept
         ? { title: `Removed ${gone} of ${rows.length}`, body: `${plural(kept, "worktree")} kept: each row says why`, level: "warning" }
         : { title: `Removed ${plural(gone, "worktree")}`, body: [...new Set(rows.map((w) => w.repo))].join(", "), level: "success" });
-      cx.notify();
+      if (!taskBag(this).closed) cx.notify();
     });
   }
 

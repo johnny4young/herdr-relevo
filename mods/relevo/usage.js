@@ -8,6 +8,7 @@ import { RANGES, compact, summarize } from "./lib/usage.js";
 import { USAGE, USAGE_OPEN, readReport } from "./usage-scan.js";
 import { TURNS } from "./turns.js";
 import { button, grabFocus, held, spinner, withKey, icon } from "./ui.js";
+import { taskBag } from "./lib/tasks.js";
 
 const NEW_TIP = "New context: tokens cached for the first time. Rereading the cache costs far less, so this and output are what grow a session's cost";
 const QUOTA_TIP = "Tokens are not quota: Anthropic doesn't publish how a subscription weighs them";
@@ -32,12 +33,13 @@ export class UsageDialog {
     this.account = null;
     setSharedIfChanged(USAGE_OPEN, true);
     this.h = cx.focus_handle?.();
-    if (this.h) grabFocus(this.h, cx, () => !this.gone);
+    if (this.h) taskBag(this).track(grabFocus(this.h, cx, () => !this.gone));
     this.load(cx);
     run("relevo.usage-scan");
   }
 
   close() {
+    taskBag(this).cancelAll();
     this.gone = true;
     setSharedIfChanged(USAGE_OPEN, false);
     this.h?.release();
@@ -52,11 +54,12 @@ export class UsageDialog {
 
   load(cx) {
     this.loadedAt = shared(USAGE)?.updated ?? null;
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("load", cx.spawn(async (cx) => {
       this.report = await readReport();
+      if (taskBag(this).closed) return;
       this.loaded = true;
       cx.notify();
-    });
+    }));
   }
 
   surface(t, s) {

@@ -8,6 +8,7 @@ import { acceptanceEffect, workflowCheckSummary, decideGuard, decidePayload, acc
 import { linkedDecision } from "./lib/goal-workflow.js";
 import { followUpAvailable, taskNotes, changesPlan } from "./lib/run-panel.js";
 import { reviewerOpenFailed } from "./lib/engine.js";
+import { taskBag } from "./lib/tasks.js";
 import { agentMarkdown } from "./lib/agent-markdown.js";
 import { WorkflowRuns } from "./workflow-runs.js";
 import { ago } from "./lib/time.js";
@@ -69,7 +70,7 @@ export class WorkflowDetail extends WorkflowRuns {
     if (this.decisionNoteFor) this.decisionDrafts[this.decisionNoteFor] = this.form.decision.value();
     this.form.decision.set_value(this.decisionDrafts[task.id] ?? "");
     this.decisionNoteFor = task.id; this.requestChangesFor = changes ? task.id : null; this.acceptIntent = null; cx.notify();
-    cx.timer.after(30, () => { if (!this.closed && this.decisionNoteFor === task.id) this.form.decision.focus(); });
+    taskBag(this).replace("decision-focus", cx.timer.after(30, () => { if (!this.closed && this.decisionNoteFor === task.id) this.form.decision.focus(); }));
   }
 
   // A follow-up starts from the repository, not the run's worktree, and a fix of a pull request still pushes to it.
@@ -255,12 +256,13 @@ export class WorkflowDetail extends WorkflowRuns {
           const res = await runtimeCommand(r.state === "needs_you" ? decidePayload(r, "accept", "", { draft: false }) : { action: "cancel", taskId: r.id });
           const out = JSON.parse(res.stdout || "{}");
           if (res.code !== 0 || out.error) throw Error(out.error || res.stderr || "Workflow command failed");
-          if (out.doc?.tasks) this.applyState(out.doc, true);
+          if (!taskBag(this).closed && out.doc?.tasks) this.applyState(out.doc, true);
         }
         await dropReviewTrees(this.prReviews(task));
-        this.notice = notice;
-      } catch (e) { this.error = String(e?.message ?? e); }
-      this.busy = false; cx.notify();
+        if (!taskBag(this).closed) this.notice = notice;
+      } catch (e) { if (!taskBag(this).closed) this.error = String(e?.message ?? e); }
+      this.busy = false;
+      if (!taskBag(this).closed) cx.notify();
       then?.();
     });
   }
@@ -277,7 +279,8 @@ export class WorkflowDetail extends WorkflowRuns {
         this.posting = false;
         this.finishReviews(task, cx, "Posted as a draft review.");
       } catch (error) { deepReviewNotice("Draft review not posted", error); }
-      this.posting = false; cx.notify();
+      this.posting = false;
+      if (!taskBag(this).closed) cx.notify();
     });
   }
 
@@ -414,7 +417,7 @@ export class WorkflowDetail extends WorkflowRuns {
         await openReview(task.root, task.executor?.address, null, { goalId: task.goalId, taskId: task.id },
           task.reviewBase ? { from: task.reviewBase, to: "HEAD" } : null);
       }
-      catch (error) { if (!this.closed) { this.error = String(error.message ?? error); cx.notify(); } }
+      catch (error) { if (!this.closed && !taskBag(this).closed) { this.error = String(error.message ?? error); cx.notify(); } }
     });
   }
 

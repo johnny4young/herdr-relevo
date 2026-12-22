@@ -9,6 +9,7 @@ import { ago, duration } from "./lib/time.js";
 import { lastMessage } from "./lib/prompt.js";
 import { AWAY_AFTER, leftAt, awaySummary } from "./lib/away.js";
 import { readTerminalTail } from "./terminal-io.js";
+import { taskBag } from "./lib/tasks.js";
 
 const LABELS = Object.fromEntries(ACCOUNTS.map((a) => [a.key, a.label]));
 
@@ -38,16 +39,18 @@ export class AwayViews {
       quotasBefore: away.quotas, quotasNow: this.quotas, labels: LABELS,
     });
     if (!summary) return;
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("away", cx.spawn(async (cx) => {
       const seconds = await agentTimeBetween(away.since / 1000, now / 1000).catch(() => 0);
+      if (taskBag(this).closed) return;
       const said = {};
       for (const address of summary.finished.slice(0, 6)) {
         const screen = await readTerminalTail(address, 20);
+        if (taskBag(this).closed) return;
         if (screen) said[address] = lastMessage(screen);
       }
       this.digest = { ...summary, seconds, said };
       cx.notify();
-    });
+    }));
   }
 
   // Rows in screen order, shared by the card and the keyboard.

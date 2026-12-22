@@ -33,6 +33,7 @@ import { PromptViews } from "./inbox-prompts.js";
 import { PrViews } from "./inbox-prs.js";
 import { TreeViews } from "./inbox-trees.js";
 import { BranchViews } from "./inbox-branches.js";
+import { taskBag } from "./lib/tasks.js";
 import { KeyNav, INBOX_FOCUS } from "./inbox-keys.js";
 import { LiveViews } from "./inbox-live.js";
 import { LocalAddressed } from "./inbox-addressed.js";
@@ -150,16 +151,24 @@ export class Inbox {
     // These feed alerts, so they keep running behind other apps.
     this.scanClis(cx);
     this.touchAskActive();
-    cx.timer.every(15000, (cx) => {
+    this.track(cx.timer.every(15000, (cx) => {
       this.touchAskActive();
       if (this.glance) {
         this.loadSnoozed(cx);
         this.consumeScreenAnswers?.(cx);
         this.glance.publish(this, this.nowEntries(theme(), this.shown()));
       }
-    });
-    cx.timer.every(180000, paced((cx) => this.scanPRs(cx), 2));
-    cx.timer.every(60000, (cx) => this.loadQuotas(cx));
+    }));
+    this.track(cx.timer.every(180000, paced((cx) => this.scanPRs(cx), 2)));
+    this.track(cx.timer.every(60000, (cx) => this.loadQuotas(cx)));
+  }
+
+  track(task) {
+    return taskBag(this).track(task);
+  }
+
+  replaceTask(key, task) {
+    return taskBag(this).replace(key, task);
   }
 
   todayGroup(t, list) {
@@ -178,12 +187,12 @@ export class Inbox {
 
   // Today's tokens, read again when the sidebar's scan writes a new report.
   loadQuotas(cx) {
-    cx.spawn(async (cx) => {
+    this.replaceTask("quotas", cx.spawn(async (cx) => {
       const quotas = await loadClaudeQuotas();
-      if (JSON.stringify(quotas) === JSON.stringify(this.quotas)) return;
+      if (taskBag(this).closed || JSON.stringify(quotas) === JSON.stringify(this.quotas)) return;
       this.quotas = quotas;
       cx.notify();
-    });
+    }));
   }
 
   seen(pr) {
@@ -273,7 +282,7 @@ export class Inbox {
     this.scanning = true;
     this.again = false;
     this.localAt = Date.now();
-    cx.spawn(async (cx) => {
+    this.track(cx.spawn(async (cx) => {
       try {
         const byPane = new Map(panes().map((p) => [p.pane, p]));
         const byTab = new Map(Object.entries(launched()).map(([url, l]) => [l.tab, url]));
@@ -394,9 +403,11 @@ export class Inbox {
         this.local = local;
         // A reply whose question went away (answered in the terminal) would keep holding the keyboard.
         if (this.replying && !local.some((i) => i.kind === "blocked" && i.agent.address === this.replying)) { this.replying = null; this.replyKey = null; this.reply?.blur?.(); }
+        if (taskBag(this).closed) return;
         this.publishReasons();
         this.publishAgentPRs();
         await this.watchRepos(seen, cx);
+        if (taskBag(this).closed) return;
         capMap(this.tops, 200);
         capMap(this.origins, 200);
         capMap(this.stats, 200);
@@ -412,6 +423,7 @@ export class Inbox {
         }
         this.localOkAt = Date.now() / 1000;
       } catch (e) {
+        if (taskBag(this).closed) return;
         // Said in the Inbox: a scan that throws would otherwise leave the cards as they were, silently.
         this.localError = `Agents: ${String(e?.message ?? e).split("\n")[0]}`;
         cx.notify();
@@ -419,8 +431,8 @@ export class Inbox {
         this.scanning = false;
       }
       // A change seen mid-scan may have been read too early.
-      if (this.again) this.scanLocal(cx);
-    });
+      if (this.again && !taskBag(this).closed) this.scanLocal(cx);
+    }));
   }
 
   // A repo's HEAD, kept for HEAD_FOR or until its git folder says it changed; several agents share one.
@@ -475,6 +487,7 @@ export class Inbox {
 
 
   close() {
+    taskBag(this).cancelAll();
     if (this.preview) return this.preview.close();
     this.stopWatches?.();
     this.h?.release();
@@ -587,7 +600,8 @@ export class Inbox {
         this.opinionFor = a.address; cx.notify();
         cx.spawn(async (cx) => {
           try { await askSecondOpinion(a, cwd, cx); } catch (error) { secondOpinionNotice(error); }
-          this.opinionFor = null; cx.notify();
+          this.opinionFor = null;
+          if (!taskBag(this).closed) cx.notify();
         });
       } };
   }

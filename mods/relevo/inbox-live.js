@@ -4,6 +4,7 @@ import { agents, exec, panes, spaces, terminals, watchFolder, window } from "her
 import { ADDRESSED_LABEL } from "./lib/addressed.js";
 import { capMap } from "./lib/cache.js";
 import { LOCAL_EVERY, TREES_EVERY, endedFolders, gitStateChanged, isDue, repoOf, runningCommands } from "./lib/refresh.js";
+import { taskBag } from "./lib/tasks.js";
 
 const FOLLOW_EVERY = 3000;
 const FOLLOW_STUCK = 30000;
@@ -22,7 +23,7 @@ export class LiveViews {
     const ps = panes();
     this.commands = runningCommands(ps);
     this.live = this.liveSigns(ps);
-    cx.timer.every(1500, (cx) => this.watchLive(cx));
+    taskBag(this).track(cx.timer.every(1500, (cx) => this.watchLive(cx)));
   }
 
   // In-memory only: no git and no redraw unless a scan finds something new.
@@ -65,13 +66,14 @@ export class LiveViews {
     if (!waiting.length) return;
     this.following = true;
     this.followedAt = at;
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("follow-prompts", cx.spawn(async (cx) => {
       try {
         const shown = (p) => JSON.stringify([p?.dialog, p?.question, p?.cursor, p?.options.map((o) => [o.label, o.checked])]);
         let changed = false;
         for (const i of waiting) {
           const before = shown(this.prompts.get(i.agent.address)?.prompt);
           if (await this.rereadPrompt(i.agent.address) && shown(this.prompts.get(i.agent.address)?.prompt) !== before) changed = true;
+          if (taskBag(this).closed) return;
         }
         if (changed) {
           this.publish();
@@ -80,7 +82,7 @@ export class LiveViews {
       } finally {
         this.following = false;
       }
-    });
+    }));
   }
 
   // The git folders of the repos with a resting agent; a linked worktree shares its checkout's.
@@ -113,15 +115,16 @@ export class LiveViews {
   watchRepo(dir, cx) {
     if (this.looping.has(dir)) return;
     this.looping.add(dir);
-    cx.spawn(async (cx) => {
+    taskBag(this).track(cx.spawn(async (cx) => {
       try {
-        while (this.wanted.has(dir)) {
+        while (this.wanted.has(dir) && !taskBag(this).closed) {
           const pending = watchFolder(dir);
           this.watches?.set(dir, pending);
           const changed = await pending;
           if (this.watches?.get(dir) === pending) this.watches.delete(dir);
-          if (!this.wanted.has(dir) || !gitStateChanged(dir, changed)) continue;
+          if (!this.wanted.has(dir) || taskBag(this).closed || !gitStateChanged(dir, changed)) continue;
           await cx.sleep(WATCH_SETTLE);
+          if (taskBag(this).closed) return;
           for (const [top, d] of this.gitDirs) if (d === dir) this.dirty.add(top);
           this.scanLocal(cx);
         }
@@ -131,6 +134,6 @@ export class LiveViews {
         this.watches?.delete(dir);
         this.looping.delete(dir);
       }
-    });
+    }));
   }
 }

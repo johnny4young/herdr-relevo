@@ -21,6 +21,7 @@ import { nodeBin } from "./runtime-cli.js";
 import { readPrompt, samePrompt, sameChoicesBut, submitKeys, freeOption, moveKeys, reasonOf } from "./lib/prompt.js";
 import { MCP_WAIT_REASON } from "./lib/elsewhere.js";
 import { button, checkbox, icon, keycap } from "./ui.js";
+import { taskBag } from "./lib/tasks.js";
 
 const SETTLE_TRIES = 8;
 const SEND_STALE = 20000;
@@ -142,7 +143,7 @@ export class PromptViews {
       } finally {
         if (dropFile) await exec("rm", ["-f", dropFile]).catch(() => null);
         this.savingSecret = null;
-        cx.notify();
+        if (!taskBag(this).closed) cx.notify();
       }
     });
   }
@@ -150,6 +151,7 @@ export class PromptViews {
   dismissSecretAsk(ask, cx) {
     cx.spawn(async (cx) => {
       await hc(["label", ask.address, `${SECRET_ASK_PREFIX}${ask.name}=`]).catch(() => null);
+      if (taskBag(this).closed) return;
       if (this.activeSecretAsk?.address === ask.address && this.activeSecretAsk?.name === ask.name) {
         this.secretField?.set_value("");
         this.secretField?.blur?.();
@@ -168,7 +170,9 @@ export class PromptViews {
         this.activeSecretAsk = ask;
         this.secretField?.set_value("");
         cx.notify();
-        cx.timer?.after?.(30, () => this.secretField?.focus());
+        taskBag(this).replace("secret-focus", cx.timer?.after?.(30, () => {
+          if (!taskBag(this).closed) this.secretField?.focus();
+        }));
       },
     };
     const save = { id: `secret-save-${key}`, label: saving ? "Saving…" : "Save to Keychain", kind: "solid", disabled: saving, run: (cx) => this.saveSecretAsk(ask, cx) };
@@ -251,7 +255,7 @@ export class PromptViews {
       } finally {
         if (this.answering.get(address) === mine) this.answering.delete(address);
         done();
-        cx.notify();
+        if (!taskBag(this).closed) cx.notify();
       }
     });
   }

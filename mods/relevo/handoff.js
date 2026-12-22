@@ -10,6 +10,7 @@ import { tightestWindow } from "./lib/account-status.js";
 import { refusal } from "./lib/trusted-git.js";
 import { inFolder } from "./worktrees.js";
 import { terminalAccount, handoffPlan, resumePrompt, notePrompt } from "./lib/handoff.js";
+import { taskBag } from "./lib/tasks.js";
 
 const NOTES = ".local/state/relevo/handoff";
 const START_TRIES = 60;
@@ -141,11 +142,11 @@ export class Handoff {
   init(_props, cx) {
     this.quotas = null;
     this.h = cx.focus_handle();
-    grabFocus(this.h, cx, () => !this.gone);
-    cx.spawn(async (cx) => {
+    taskBag(this).track(grabFocus(this.h, cx, () => !this.gone));
+    taskBag(this).track(cx.spawn(async (cx) => {
       this.quotas = await loadClaudeQuotas();
-      cx.notify();
-    });
+      if (!taskBag(this).closed) cx.notify();
+    }));
   }
 
   // The old agent stops first, so two can never edit the same tree, and the next one gets its last turn.
@@ -158,6 +159,7 @@ export class Handoff {
     cx.notify();
     const fail = (error) => {
       this.busy = null;
+      if (taskBag(this).closed) return;
       this.error = error;
       cx.notify();
     };
@@ -179,7 +181,7 @@ export class Handoff {
         run("tab.new", { space: p.space, folder: p.cwd, name: tab, argv });
         const next = await started(before, p.space, tab, cx);
         this.gone = true;
-        closeOverlay(p.overlay);
+        if (!taskBag(this).closed) closeOverlay(p.overlay);
         if (!next) notify({ title: `${label} hasn't reported yet`, body: `Check its tab, ${tab}.`, level: "warning" });
         else if (next.blocked) notify({
           title: `${label} is waiting for a response in ${tab}`,
@@ -221,6 +223,7 @@ export class Handoff {
   }
 
   close() {
+    taskBag(this).cancelAll();
     this.gone = true;
     this.h?.release();
   }

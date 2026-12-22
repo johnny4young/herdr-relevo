@@ -65,6 +65,39 @@ function stored(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
 }
 
+const BAGS = new WeakMap();
+function taskBag(owner) {
+  let bag = BAGS.get(owner);
+  if (!bag) {
+    bag = {
+      closed: false, list: [], keyed: new Map(),
+      track(task) {
+        if (!task || typeof task.cancel !== "function") return task;
+        if (this.closed) { try { task.cancel(); } catch { /* ignore */ } return task; }
+        this.list = this.list.filter((t) => t.is_done?.() !== true);
+        if (task.is_done?.() !== true) this.list.push(task);
+        return task;
+      },
+      replace(key, task) {
+        if (this.closed) { try { task?.cancel?.(); } catch { /* ignore */ } return task; }
+        const prev = this.keyed.get(key);
+        if (prev && prev !== task && prev.is_done?.() !== true) { try { prev.cancel?.(); } catch { /* ignore */ } }
+        if (task && typeof task.cancel === "function" && task.is_done?.() !== true) this.keyed.set(key, task);
+        else this.keyed.delete(key);
+        return task;
+      },
+      cancelAll() {
+        this.closed = true;
+        const items = [...this.list, ...this.keyed.values()];
+        this.list = []; this.keyed.clear();
+        for (const t of items) if (t?.is_done?.() !== true) { try { t?.cancel?.(); } catch { /* ignore */ } }
+      },
+    };
+    BAGS.set(owner, bag);
+  }
+  return bag;
+}
+
 export default class Spaces extends View {
   init(_props, cx) {
     const p = props() ?? {};
@@ -90,8 +123,8 @@ export default class Spaces extends View {
     this.hovered = null;
     this.armed = null;
     this.touched = stored("touched", {});
-    cx.spawn(async (cx) => { await loadFolders(); cx.notify(); });
-    cx.timer.every(500, (cx) => this.tick(cx));
+    taskBag(this).track(cx.spawn(async (cx) => { await loadFolders(); if (!taskBag(this).closed) cx.notify(); }));
+    taskBag(this).track(cx.timer.every(500, (cx) => this.tick(cx)));
   }
 
   tick(cx) {
@@ -143,17 +176,18 @@ export default class Spaces extends View {
     for (const k of keys) this.pending.add(k);
     if (this.refreshing) return;
     this.refreshing = true;
-    cx.spawn(async (cx) => {
+    taskBag(this).track(cx.spawn(async (cx) => {
       while (this.pending.size) {
         const batch = [...this.pending].slice(0, AT_ONCE);
         batch.forEach((key) => this.pending.delete(key));
         await Promise.all(batch.map((key) => this.check(key, cx)));
+        if (taskBag(this).closed) return;
       }
       const used = new Set(Object.values(this.git).filter((g) => g?.gitDir && !JSON.parse(g.repo)[0]).map((g) => g.gitDir));
       for (const dir of [...this.watching.keys()]) if (!used.has(dir)) this.unwatch(dir);
       this.refreshing = false;
       cx.notify();
-    });
+    }));
   }
 
   async check(key, cx) {
@@ -178,18 +212,18 @@ export default class Spaces extends View {
   watch(dir, cx) {
     if (this.watching.has(dir)) return;
     this.watching.set(dir, null);
-    cx.spawn(async (cx) => {
+    taskBag(this).track(cx.spawn(async (cx) => {
       try {
-        while (this.watching.has(dir)) {
+        while (this.watching.has(dir) && !taskBag(this).closed) {
           const pending = watchFolder(dir), started = Date.now();
           this.watching.set(dir, pending);
           await pending;
           // A watch that ends at once (its folder gone, or taken back) waits before the next.
           if (Date.now() - started < WATCH_GAP_MS) await cx.sleep(WATCH_GAP_MS);
-          if (this.watching.has(dir)) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.gitDir === dir), cx);
+          if (this.watching.has(dir) && !taskBag(this).closed) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.gitDir === dir), cx);
         }
       } catch { this.watching.delete(dir); }
-    });
+    }));
   }
 
   unwatch(dir) {
@@ -198,6 +232,7 @@ export default class Spaces extends View {
   }
 
   close() {
+    taskBag(this).cancelAll();
     for (const dir of [...(this.watching?.keys() ?? [])]) this.unwatch(dir);
     for (const input of [this.name, this.path, this.match]) input?.release?.();
   }
@@ -536,7 +571,7 @@ export default class Spaces extends View {
           cx.stop_propagation();
           if (!armed) {
             Object.assign(this, { armed: id, armedAt: Date.now(), armedIds: ids });
-            cx.timer.after(ARM_MS + 50, (cx) => cx.notify());
+            taskBag(this).replace("arm", cx.timer.after(ARM_MS + 50, (cx) => cx.notify()));
             cx.notify();
             return;
           }
@@ -613,7 +648,7 @@ export default class Spaces extends View {
     this.path = InputState.new({ value: f.path ?? "", placeholder: "~/code/client" });
     this.match = InputState.new({ value: f.match ?? "", placeholder: "client-api, ~/code/client-*" });
     for (const input of [this.name, this.path, this.match]) input.on("submit", () => this.saveFolder());
-    cx.spawn(async (cx) => { await loadFolders(); cx.notify(); });
+    taskBag(this).track(cx.spawn(async (cx) => { await loadFolders(); if (!taskBag(this).closed) cx.notify(); }));
   }
 
   saveFolder() {
@@ -643,10 +678,10 @@ export default class Spaces extends View {
       .child(field("Name", this.name))
       .child(h_flex().gap(6).items_end()
         .child(div().flex_1().child(field("Start new spaces in", this.path)))
-        .child(button("folder-pick", "Choose…", () => cx.spawn(async (cx) => {
+        .child(button("folder-pick", "Choose…", () => taskBag(this).track(cx.spawn(async (cx) => {
           const picked = await pickFolder({ prompt: "Start new spaces in" });
-          if (picked) { this.path.set_value(picked); cx.notify(); }
-        }))))
+          if (picked && !taskBag(this).closed) { this.path.set_value(picked); cx.notify(); }
+        })))))
       .when(!managed().has(this.editing), (el) => el.child(field("Collect spaces from", this.match)))
       .child(h_flex().gap(8).children(COLORS.map((c) => div().id(`folder-color-${c}`).size(18).rounded_full().bg(paint(c))
         .when(c === this.color, (el) => el.border_2().border_color(t.foreground))

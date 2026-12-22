@@ -26,6 +26,7 @@ import { canCompare, diffFiles, tookWords } from "./lib/run-compare.js";
 import { commitTrouble } from "./lib/run-words.js";
 import { reviewerOpenFailed } from "./lib/engine.js";
 import { filterArchive, parseArchiveLines } from "./lib/archive-view.js";
+import { taskBag } from "./lib/tasks.js";
 
 const ARCHIVE_CHUNK = 7 * 1024 * 1024, ARCHIVE_BUDGET = 32 * 1024 * 1024;
 
@@ -149,10 +150,11 @@ export class RunViews {
   followUpTaken(cx) {
     if (!this.runFollowUp || shared(RUN_FOLLOW_UP) === this.runFollowUp) return;
     this.runFollowUp = null;
-    cx.spawn(async (cx) => {
+    taskBag(this).track(cx.spawn(async (cx) => {
+      if (taskBag(this).closed) return;
       this.runChange.set_value(""); this.runChangeFor = null; this.runNotice = "The follow-up is ready in the run window.";
       cx.notify();
-    });
+    }));
   }
 
   runNav(runs) {
@@ -269,6 +271,7 @@ export class RunViews {
         const response = await workflowCommand(decidePayload(task, outcome, text, { draft: config.RUN_DRAFT_PR !== false }));
         this.takeDoc(response);
         if (outcome === "accept" && task.reviewSource) await dropReviewTrees([task]);
+        if (taskBag(this).closed) { this.runBusy = false; return; }
         this.runChange.set_value(""); this.runChangeFor = null;
         if (outcome === "changes") this.clearPicks();
         const kept = outcome === "accept" && Boolean(task.worktree);
@@ -288,6 +291,7 @@ export class RunViews {
         }
       } catch (e) { this.runError = `Action needs attention: ${e.message ?? e}`; }
       this.runBusy = false;
+      if (taskBag(this).closed) return;
       this.loadGoals(cx);
       this.h.focus(); cx.notify();
       // A run that fixes a pull request goes onto it with the same click.
@@ -305,7 +309,8 @@ export class RunViews {
         this.runNotice = `Pushed to ${task.worktree.prHead}. The pull request's checks run again on GitHub.`;
         if (this.runTask === task.id) this.backToRuns(task.goalId);
       } catch (e) { this.runError = `Not pushed: ${e.message ?? e}`; }
-      this.runBusy = false; cx.notify();
+      this.runBusy = false;
+      if (!taskBag(this).closed) cx.notify();
     });
   }
 
@@ -341,7 +346,8 @@ export class RunViews {
         this.runNotice = notice;
         this.runTask = null; this.runAt = this.runPlace(); this.sel = null;
       } catch (e) { this.runError = `Action needs attention: ${e.message ?? e}`; }
-      this.runBusy = false; cx.notify();
+      this.runBusy = false;
+      if (!taskBag(this).closed) cx.notify();
       then?.();
     });
   }
@@ -390,10 +396,11 @@ export class RunViews {
           this.localReviewerOpenError.delete(task.id);
           if (Array.isArray(cleared?.doc?.tasks)) this.takeDoc(cleared);
           else this.refreshWorkflowTasks();
-          cx.notify();
+          if (!taskBag(this).closed) cx.notify();
         } catch (err) {
-          this.runError = String(err?.message ?? err);
           this.openingReviewer.delete(task.id);
+          if (taskBag(this).closed) return;
+          this.runError = String(err?.message ?? err);
           this.loadGoals(cx);
           cx.notify();
           return;
@@ -403,9 +410,14 @@ export class RunViews {
         const res = await openReviewer(task, cx);
         this.localReviewerOpenError.delete(task.id);
         this.takeDoc(res);
+        if (taskBag(this).closed) return;
         this.loadGoals(cx);
         cx.notify();
       } catch (error) {
+        if (taskBag(this).closed) {
+          this.openingReviewer.delete(task.id);
+          return;
+        }
         const reason = String(error?.message ?? error).trim() || "The reviewer did not open";
         this.localReviewerOpenError.set(task.id, reason);
         this.refreshWorkflowTasks();
@@ -415,7 +427,7 @@ export class RunViews {
         } catch { /* localReviewerOpenError keeps the failure visible and retryable */ }
         this.openingReviewer.delete(task.id);
         notify({ title: "The reviewer did not open", body: reason, level: "error" });
-        cx.notify();
+        if (!taskBag(this).closed) cx.notify();
       }
     });
   }
@@ -471,7 +483,7 @@ export class RunViews {
     if (task.pr) return;
     this.runChangeFor = task.id; this.acceptIntent = null;
     cx.notify();
-    cx.timer.after(30, () => { if (this.runChangeFor === task.id) this.runChange.focus(); });
+    taskBag(this).replace("run-change-focus", cx.timer.after(30, () => { if (!taskBag(this).closed && this.runChangeFor === task.id) this.runChange.focus(); }));
   }
 
   cancelRunChanges() {
@@ -503,13 +515,14 @@ export class RunViews {
     const key = kept ? `${task.id}:${kept}` : null;
     if (!key || this.taskDiff?.key === key) return;
     this.taskDiff = { key, taskId: task.id, loading: true };
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("task-diff", cx.spawn(async (cx) => {
       let next;
       try { next = { key, taskId: task.id, result: (await workflowCommand({ action: "task-diff", taskId: task.id })).result }; }
       catch (e) { next = { key, taskId: task.id, error: String(e.message ?? e) }; }
+      if (taskBag(this).closed) return;
       if (this.taskDiff?.key === key) this.taskDiff = next;
       cx.notify();
-    });
+    }));
   }
 
   // The run's change in the review pane beside the panel, on `file` when given; a run without one opens its window.
@@ -538,9 +551,10 @@ export class RunViews {
     if (!task.worktree || !relPath || relPath.startsWith("/") || relPath.split("/").includes("..")) return;
     this.docPreview = { taskId: task.id, path: relPath, loading: true, text: null };
     cx.notify();
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("doc-preview", cx.spawn(async (cx) => {
       // Read the exact blob from the reviewed git tree (rejects symlinks and unreviewed disk edits).
       const res = await runtimeCommand({ action: "task-file", taskId: task.id, path: relPath }).catch(() => null);
+      if (taskBag(this).closed) return;
       let content = null;
       if (res?.code === 0) {
         try { content = JSON.parse(res.stdout || "{}")?.result?.content ?? null; } catch { content = null; }
@@ -549,7 +563,7 @@ export class RunViews {
         this.docPreview = { taskId: task.id, path: relPath, loading: false, text: content };
         cx.notify();
       }
-    });
+    }));
   }
 
   taskFilesPreview(t, task, files) {
@@ -653,7 +667,7 @@ export class RunViews {
         this.trustBusy = true; this.runError = null; cx.notify();
         cx.spawn(async (cx) => {
           try { await answerTrust(action.trust); } catch (error) { this.runError = String(error?.message ?? error); }
-          finally { this.trustBusy = false; cx.notify(); }
+          finally { this.trustBusy = false; if (!taskBag(this).closed) cx.notify(); }
         });
       } }[action.kind];
     return button(t, id, opening ? "Opening…" : action.label, act, { kind: ["review", "why", "decide", "trust", "retry-reviewer"].includes(action.kind) ? "go" : "outline",
@@ -746,7 +760,7 @@ export class RunViews {
     if (this.archiveLoading || (this.archivedRuns && !force)) return;
     this.archiveLoading = true;
     cx.notify();
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("archive", cx.spawn(async (cx) => {
       try {
         // exec returns at most 8 MiB: newest months first, each read from its end, where appends land.
         const dir = `${appHome()}/relevo-workflow/archive`;
@@ -759,14 +773,15 @@ export class RunViews {
           chunks.unshift(r.stdout ?? "");
           budget -= r.stdout?.length ?? 0;
         }
+        if (taskBag(this).closed) return;
         this.archivedRuns = parseArchiveLines(chunks.join("\n"));
       } catch {
         this.archivedRuns = [];
       } finally {
         this.archiveLoading = false;
-        cx.notify();
+        if (!taskBag(this).closed) cx.notify();
       }
-    });
+    }));
   }
 
   archiveFold(t) {
@@ -904,7 +919,8 @@ export class RunViews {
     cx.spawn(async (cx) => {
       try { this.takeDoc(await workflowCommand({ action: "cancel", taskId: task.id })); }
       catch (error) { this.runError = String(error?.message ?? error); }
-      this.runBusy = false; cx.notify();
+      this.runBusy = false;
+      if (!taskBag(this).closed) cx.notify();
     });
   }
 
@@ -963,10 +979,11 @@ export class RunViews {
     cx.spawn(async (cx) => {
       try {
         this.takeDoc(await workflowCommand({ action: "retry", taskId: task.id, text }));
-        this.clearPicks();
+        if (!taskBag(this).closed) this.clearPicks();
         this.runNotice = "Trying again: the writer has what to fix, then the reviewer looks again.";
       } catch (e) { this.runError = `Action needs attention: ${e.message ?? e}`; }
       this.runBusy = false;
+      if (taskBag(this).closed) return;
       this.loadGoals(cx);
       this.h.focus(); cx.notify();
     });
@@ -1080,7 +1097,8 @@ export class RunViews {
         this.posting = null;
         this.closeReview(task, cx, "Posted as a draft review.");
       } catch (error) { deepReviewNotice("Draft review not posted", error); }
-      this.posting = null; cx.notify();
+      this.posting = null;
+      if (!taskBag(this).closed) cx.notify();
     });
   }
 

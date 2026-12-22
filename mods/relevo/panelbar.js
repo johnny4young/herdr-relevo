@@ -5,6 +5,7 @@ import { inFolder, touchedAt } from "./worktrees.js";
 import { ago } from "./lib/time.js";
 import { refusal } from "./lib/trusted-git.js";
 import { spinner, withKey, icon, grabFocus, paced } from "./ui.js";
+import { taskBag } from "./lib/tasks.js";
 
 const MAX_FILES = 20000, SHOWN = 60;
 
@@ -48,8 +49,12 @@ export class PanelBar {
     this.list = [];
     this.syntheticPreview = _props?.syntheticPreview === true;
     if (this.syntheticPreview) return;
-    cx.timer.every(2000, paced((cx) => this.refresh(cx)));
+    taskBag(this).track(cx.timer.every(2000, paced((cx) => this.refresh(cx))));
     this.refresh(cx);
+  }
+
+  close() {
+    taskBag(this).cancelAll();
   }
 
   refresh(cx) {
@@ -58,14 +63,14 @@ export class PanelBar {
     if (cwd === this.cwd || this.loading) return;
     this.cwd = cwd;
     this.loading = true;
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("refresh", cx.spawn(async (cx) => {
       try {
         Object.assign(this, cwd ? await checkouts(cwd) : { top: null, list: [] });
       } finally {
         this.loading = false;
       }
-      cx.notify();
-    });
+      if (!taskBag(this).closed) cx.notify();
+    }));
   }
 
   // One control for every checkout of the repo: the current one's name, and ▾ for the rest with their state.
@@ -127,14 +132,14 @@ export class FileFinder {
       cx.notify();
     });
     this.input.on("submit", () => { if (!this.closed) this.open(this.shown()[this.at]); });
-    grabFocus(this.input, cx, () => !this.closed);
-    cx.spawn(async (cx) => {
+    taskBag(this).track(grabFocus(this.input, cx, () => !this.closed));
+    taskBag(this).track(cx.spawn(async (cx) => {
       const root = props()?.root;
       if (!root) {
         this.files = [];
         this.loadState = "error";
         this.loadError = "No repository folder is available.";
-        if (!this.closed) cx.notify();
+        if (!this.closed && !taskBag(this).closed) cx.notify();
         return;
       }
       try {
@@ -147,8 +152,8 @@ export class FileFinder {
         this.loadState = "error";
         this.loadError = `Could not load files: ${String(e?.message ?? e)}`;
       }
-      if (!this.closed) cx.notify();
-    });
+      if (!this.closed && !taskBag(this).closed) cx.notify();
+    }));
   }
 
   // Scored once per query: render, the arrow keys and Enter all ask for it.
@@ -167,6 +172,7 @@ export class FileFinder {
   }
 
   close() {
+    taskBag(this).cancelAll();
     if (this.closed) return;
     this.closed = true;
     this.input.release();
@@ -244,7 +250,7 @@ export class CheckoutMenu {
     const p = props() ?? {};
     this.rows = (p.list ?? []).map((c) => ({ ...c }));
     this.loaded = false;
-    cx.spawn(async (cx) => {
+    taskBag(this).track(cx.spawn(async (cx) => {
       const at = await touchedAt(this.rows.map((c) => c.path));
       await Promise.all(this.rows.map(async (c) => {
         c.at = at.get(c.path) ?? 0;
@@ -254,10 +260,15 @@ export class CheckoutMenu {
         const track = await inFolder(c.path, "git", "rev-list", "--left-right", "--count", "@{upstream}...HEAD");
         if (track.code === 0) [c.behind, c.ahead] = track.stdout.trim().split(/\s+/).map(Number);
       }));
+      if (taskBag(this).closed) return;
       this.rows.sort((a, b) => b.at - a.at);
       this.loaded = true;
       cx.notify();
-    });
+    }));
+  }
+
+  close() {
+    taskBag(this).cancelAll();
   }
 
   render() {

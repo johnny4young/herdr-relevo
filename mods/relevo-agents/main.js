@@ -191,6 +191,39 @@ function storedJson(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key) ?? "null") ?? fallback; } catch { return fallback; }
 }
 
+const BAGS = new WeakMap();
+function taskBag(owner) {
+  let bag = BAGS.get(owner);
+  if (!bag) {
+    bag = {
+      closed: false, list: [], keyed: new Map(),
+      track(task) {
+        if (!task || typeof task.cancel !== "function") return task;
+        if (this.closed) { try { task.cancel(); } catch { /* ignore */ } return task; }
+        this.list = this.list.filter((t) => t.is_done?.() !== true);
+        if (task.is_done?.() !== true) this.list.push(task);
+        return task;
+      },
+      replace(key, task) {
+        if (this.closed) { try { task?.cancel?.(); } catch { /* ignore */ } return task; }
+        const prev = this.keyed.get(key);
+        if (prev && prev !== task && prev.is_done?.() !== true) { try { prev.cancel?.(); } catch { /* ignore */ } }
+        if (task && typeof task.cancel === "function" && task.is_done?.() !== true) this.keyed.set(key, task);
+        else this.keyed.delete(key);
+        return task;
+      },
+      cancelAll() {
+        this.closed = true;
+        const items = [...this.list, ...this.keyed.values()];
+        this.list = []; this.keyed.clear();
+        for (const t of items) if (t?.is_done?.() !== true) { try { t?.cancel?.(); } catch { /* ignore */ } }
+      },
+    };
+    BAGS.set(owner, bag);
+  }
+  return bag;
+}
+
 export default class Agents extends View {
   init(_props, cx) {
     if (props()?.sortMenu) return;
@@ -202,7 +235,11 @@ export default class Agents extends View {
     this.pendingPins = storedJson("pins", []);
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
-    cx.timer.every(30000, (cx) => { if (window?.()?.visible !== false) cx.notify(); });
+    taskBag(this).track(cx.timer.every(30000, (cx) => { if (window?.()?.visible !== false) cx.notify(); }));
+  }
+
+  close() {
+    taskBag(this).cancelAll();
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -673,7 +710,7 @@ export default class Agents extends View {
           if (on) { this.hovered = a.address; cx.notify(); return; }
           if (this.hovered !== a.address) return;
           this.hovered = null;
-          cx.timer.after(HOVER_SETTLE_MS, (cx) => { if (seq === this.hoverSeq) cx.notify(); });
+          taskBag(this).replace("hover", cx.timer.after(HOVER_SETTLE_MS, (cx) => { if (seq === this.hoverSeq) cx.notify(); }));
         })
         .on_click(() => run("pane.focus", { pane: a.pane }))
         .when(away, (el) => el.opacity(0.5))

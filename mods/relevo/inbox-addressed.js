@@ -1,6 +1,7 @@
 // Marking a local card addressed. Mixed into Inbox, so `this` is the Inbox.
 import { exec, notify, terminals } from "herdr";
 import { ADDRESSED_LABEL, addressedValue, staleAddressed } from "./lib/addressed.js";
+import { taskBag } from "./lib/tasks.js";
 
 export class LocalAddressed {
   // A label takes a moment to come back from the core; until then `labelling` answers ("" = removed).
@@ -36,7 +37,7 @@ export class LocalAddressed {
       delete this.labelling[address];
       notify({ title: "Could not update the card", body: r.stderr.trim().split("\n")[0], level: "warning" });
       this.publish();
-      cx.notify();
+      if (!taskBag(this).closed) cx.notify();
     });
   }
 }

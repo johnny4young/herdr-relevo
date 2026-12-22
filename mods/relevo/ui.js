@@ -275,7 +275,7 @@ export const digit = (e) => (/^[1-9]$/.test(e.key) ? Number(e.key) : null);
 // An overlay takes the keyboard a moment after it opens, so focus is asked for now and again once it has.
 export function grabFocus(handle, cx, still = () => true) {
   handle.focus();
-  cx.timer.after(300, () => {
+  return cx.timer.after(300, () => {
     if (still()) handle.focus();
   });
 }

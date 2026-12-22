@@ -7,6 +7,7 @@ import { focusedCwd } from "./panelbar.js";
 import { grabFocus, spinner } from "./ui.js";
 import { ago } from "./lib/time.js";
 import { parseIndex, parseDetails, titleOf, inRepo, matches } from "./lib/sessions.js";
+import { taskBag } from "./lib/tasks.js";
 
 const SHOWN = 60, CHECKED = 150;
 const keyOf = (s) => `${s.account}/${s.id}`;
@@ -49,10 +50,11 @@ export class SessionFinder {
     this.all = null;
     this.details = {};
     this.missing = new Set();
-    grabFocus(this.queryInput, cx, () => !this.gone);
-    cx.spawn(async (cx) => {
+    taskBag(this).track(grabFocus(this.queryInput, cx, () => !this.gone));
+    taskBag(this).track(cx.spawn(async (cx) => {
       const specs = claudeAccounts().map((a) => `${a.key}|${home()}/${a.claudeDir}/history.jsonl`);
       const r = await exec("sh", ["-c", INDEX, "sh", ...specs]);
+      if (taskBag(this).closed) return;
       // Keyed by config dir, so accounts sharing one hide the same copy.
       const rootOf = (a) => `${home()}/${a.claudeDir.replace(/\/+$/, "")}`;
       const roots = claudeAccounts().map(rootOf);
@@ -65,10 +67,11 @@ export class SessionFinder {
       this.all = parseIndex(r.stdout ?? "")
         .filter((s) => !running.has(`${rootOf(accountOf(s.account))}/${s.id}`) && !running.has(`*/${s.id}`));
       await this.loadDetails(cx);
-    });
+    }));
   }
 
   close() {
+    taskBag(this).cancelAll();
     this.gone = true;
     this.h?.release();
     this.queryInput?.release();
@@ -93,12 +96,13 @@ export class SessionFinder {
         exec("sh", ["-c", DETAILS, "sh", ...want.map((s) => `${s.account}|${dir(s)}|${s.id}`)]),
         exec("sh", ["-c", MISSING, "sh", ...new Set(want.map((s) => s.project))]),
       ]);
+      if (taskBag(this).closed) return;
       const found = parseDetails(d.stdout ?? "");
       // Claude deletes old transcripts; without one there is nothing to resume.
       for (const s of want) this.details[keyOf(s)] = found[keyOf(s)] ?? null;
       for (const p of (m.stdout ?? "").split("\n").filter(Boolean)) this.missing.add(p);
     }
-    cx.notify();
+    if (!taskBag(this).closed) cx.notify();
   }
 
   rows() {
@@ -125,7 +129,7 @@ export class SessionFinder {
     else if (e.key === "tab" && props()?.top) {
       this.scope = this.scope === "repo" ? "all" : "repo";
       this.at = 0;
-      cx.spawn(async (cx) => this.loadDetails(cx));
+      taskBag(this).replace("details", cx.spawn(async (cx) => this.loadDetails(cx)));
     } else if (e.key === "backspace" && this.queryInput) {
       this.queryInput.set_value(this.queryInput.value().slice(0, -1));
       this.at = 0;
@@ -154,7 +158,7 @@ export class SessionFinder {
             .on_click((_e, cx) => {
               this.scope = key;
               this.at = 0;
-              cx.spawn(async (cx) => this.loadDetails(cx));
+              taskBag(this).replace("details", cx.spawn(async (cx) => this.loadDetails(cx)));
             })
             .child(label))))))
       .child(v_flex().id("sessions-list").flex_1().min_h(0).overflow_y_scrollbar()

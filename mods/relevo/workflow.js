@@ -20,6 +20,7 @@ import { WorkflowDetail } from "./workflow-detail.js";
 import { row, taskState, caption, agentLabel, role, count } from "./workflow-labels.js";
 import { noteUse } from "./run-usage.js";
 import { setSharedIfChanged } from "./shared-state.js";
+import { taskBag } from "./lib/tasks.js";
 
 const RUN_MODE = "relevo.runs.mode";
 export { openWorkflow } from "./workflow-window.js";
@@ -46,12 +47,12 @@ export class Workflow extends WorkflowDetail {
     this.goalId = props()?.goalId;
     this.lastRequest = shared(RUN_REQUEST)?.at ?? 0;
     // A reloaded view keeps its registered pane; a new split is focused, which is how it learns its id.
-    cx.timer.after(300, () => {
+    taskBag(this).track(cx.timer.after(300, () => {
       const pane = liveRunPanes()[this.goalId] ?? focused()?.pane;
       if (this.closed || !pane || panes().find((item) => item.pane === pane)?.mod !== "relevo") return;
       this.pane = pane;
       setShared(RUN_PANES, { ...liveRunPanes(), [this.goalId]: pane });
-    });
+    }));
     this.form = {
       title: InputState.new({ value: "" }), root: InputState.new({ value: "" }),
       criteria: TextareaState.new({ value: "" }), checks: InputState.new({ value: "" }),
@@ -81,18 +82,19 @@ export class Workflow extends WorkflowDetail {
     this.preferenceEditId = null;
     this.initDrafts();
     this.load(cx);
-    cx.timer.every(3000, paced((cx) => { if (!this.closed) this.load(cx); }));
+    taskBag(this).track(cx.timer.every(3000, paced((cx) => { if (!this.closed) this.load(cx); })));
     this.loadQuotas(cx);
-    cx.timer.every(60000, paced((cx) => { if (!this.closed) this.loadQuotas(cx); }, 2));
-    cx.timer.every(1000, paced((cx) => { if (this.closed) return; this.launchTick(cx); if (this.draftWaiting) this.persistDraft({ now: true }); }, 3));
-    cx.timer.after(30, (cx) => {
+    taskBag(this).track(cx.timer.every(60000, paced((cx) => { if (!this.closed) this.loadQuotas(cx); }, 2)));
+    taskBag(this).track(cx.timer.every(1000, paced((cx) => { if (this.closed) return; this.launchTick(cx); if (this.draftWaiting) this.persistDraft({ now: true }); }, 3)));
+    taskBag(this).replace("focus", cx.timer.after(30, (cx) => {
       if (this.closed) return;
       this.h.focus();
       cx.notify();
-    });
+    }));
   }
 
   close() {
+    taskBag(this).cancelAll();
     if (this.closed) return;
     this.persistDraft({ now: true });
     if (this.launch) this.shareLaunch(null);
@@ -113,11 +115,11 @@ export class Workflow extends WorkflowDetail {
     this.lastRequest = request.at;
     this.applyRequest(request);
     // Called from render, where focus can't move: schedule a single one-shot tick instead of a 10 Hz timer.
-    cx?.timer?.after(30, (c) => {
+    taskBag(this).replace("focus", cx?.timer?.after(30, (c) => {
       if (this.closed) return;
       this.h.focus();
       c.notify();
-    });
+    }));
   }
 
   // What the panel asked for: a task on one of its tabs, a follow-up form, the saved setups, or a new task from one.
@@ -159,19 +161,19 @@ export class Workflow extends WorkflowDetail {
   }
 
   load(cx) {
-    if (this.closed) return;
+    if (this.closed || taskBag(this).closed) return;
     const request = this.loadVersion = (this.loadVersion ?? 0) + 1;
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("load", cx.spawn(async (cx) => {
       try {
         const [rev, goalResult] = await Promise.all([
           readTextFile(`${appHome()}/relevo-workflow/state.rev`).catch(() => null),
           readGoals().catch((error) => ({ error: error.message ?? String(error) })),
         ]);
-        if (this.closed || request !== this.loadVersion) return;
+        if (this.closed || taskBag(this).closed || request !== this.loadVersion) return;
         this.polls = (this.polls ?? 0) + 1;
         const fresh = this.loadedOnce && rev != null && rev === this.lastRev && this.polls % 10 !== 0;
         const raw = fresh ? this.lastLoadedRaw : await readRunState(rev);
-        if (this.closed || request !== this.loadVersion) return;
+        if (this.closed || taskBag(this).closed || request !== this.loadVersion) return;
         this.lastRev = rev;
         const goalRaw = goalResult.raw ?? goalResult.error;
         if (this.loadedOnce && raw === this.lastLoadedRaw && goalRaw === this.lastGoalRaw && !this.error?.startsWith("Could not load workflow:")) return;
@@ -188,6 +190,7 @@ export class Workflow extends WorkflowDetail {
             this.form.title.set_value(this.goal.title);
             this.form.criteria.set_value(this.goal.criteria ?? "");
             const root = await repoOf(focusedCwd() ?? "");
+            if (this.closed || taskBag(this).closed) return;
             this.form.root.set_value(root);
             this.explicitNew = true; this.taskSetupOpen = true; this.tab = "Overview";
             const setup = this.lastSetupFor(root);
@@ -197,10 +200,10 @@ export class Workflow extends WorkflowDetail {
         if (initial) this.applyRequest(props() ?? {}, cx);
         if (this.error?.startsWith("Could not load workflow:")) this.error = null;
       } catch (error) {
-        if (!this.closed && request === this.loadVersion) this.error = `Could not load workflow: ${error.message ?? error}`;
+        if (!this.closed && !taskBag(this).closed && request === this.loadVersion) this.error = `Could not load workflow: ${error.message ?? error}`;
       }
-      if (!this.closed && request === this.loadVersion) cx.notify();
-    });
+      if (!this.closed && !taskBag(this).closed && request === this.loadVersion) cx.notify();
+    }));
   }
 
   applyState(state, advance = false) {

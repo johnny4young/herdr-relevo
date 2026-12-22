@@ -10,6 +10,7 @@ import { WorkflowDraftView } from "./workflow-draft-view.js";
 import { accountFor } from "./context.js";
 import { RUN_LAUNCH, answerTrust, launchSteps, ownFolderKeys, reportsFolder, repoChecks, runTab, trustKeys } from "./run-launch.js";
 import { launchStepsView } from "./deep-review-view.js";
+import { taskBag } from "./lib/tasks.js";
 import { openTaskIn, runFolder } from "./lib/run-folder.js";
 import { checksText, parseChecks } from "./lib/run-checks.js";
 import { removeTree } from "./worktrees.js";
@@ -76,10 +77,10 @@ export const runAgentArgs = (key, role, home, root = null) => {
 
 export class WorkflowRuns extends WorkflowDraftView {
   loadQuotas(cx) {
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("quotas", cx.spawn(async (cx) => {
       try { this.quotas = await loadClaudeQuotas(); } catch { this.quotas = {}; }
-      if (!this.closed) cx.notify();
-    });
+      if (!this.closed && !taskBag(this).closed) cx.notify();
+    }));
   }
 
   runAccounts() {
@@ -173,9 +174,9 @@ export class WorkflowRuns extends WorkflowDraftView {
         openInFolder({ name: fields.root.split("/").pop(), folder: response.result.path, tab: this.launch.tabs.executor, argv: launchArgv(accounts.executor, null, runAgentArgs(accounts.executor, "executor", appHome()), { guardBin: response.result.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }) });
         this.launch.openedAt = Date.now();
       } catch (error) {
-        if (!this.closed) { this.launch = null; this.busy = false; this.error = `Could not start the run: ${error.message ?? error}`; }
+        if (!this.closed && !taskBag(this).closed) { this.launch = null; this.busy = false; this.error = `Could not start the run: ${error.message ?? error}`; }
       }
-      if (!this.closed) cx.notify();
+      if (!this.closed && !taskBag(this).closed) cx.notify();
     });
   }
 
@@ -184,12 +185,12 @@ export class WorkflowRuns extends WorkflowDraftView {
     const root = this.adoptedFor()?.path ?? this.form.root.value().trim();
     if (!root.startsWith("/") || this.checksFor === root || this.checksPicked) return;
     this.checksFor = root;
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("checks", cx.spawn(async (cx) => {
       const checks = await repoChecks(root);
-      if (this.closed || this.checksFor !== root || this.checksPicked) return;
+      if (this.closed || taskBag(this).closed || this.checksFor !== root || this.checksPicked) return;
       this.useChecks(checks);
       cx.notify();
-    });
+    }));
   }
 
   useChecks(checks) {
@@ -213,12 +214,13 @@ export class WorkflowRuns extends WorkflowDraftView {
     if (this.worktreeInfo[task.id] !== undefined) return;
     this.worktreeInfo[task.id] = null;
     // Not through command(): a status read neither holds the window busy nor clears its error.
-    cx.spawn(async (cx) => {
+    taskBag(this).track(cx.spawn(async (cx) => {
       let result = null;
       try { result = JSON.parse((await runtimeCommand({ action: "worktree-status", taskId: task.id })).stdout || "{}").result ?? null; } catch { /* said below */ }
+      if (this.closed || taskBag(this).closed) return;
       this.worktreeInfo[task.id] = result ?? { failed: true };
       cx.notify();
-    });
+    }));
   }
 
   worktreeAction(task, action, cx) {
@@ -289,7 +291,7 @@ export class WorkflowRuns extends WorkflowDraftView {
           }
           await exec("hc", ["keys", k.address, "esc"]);
         }
-        if (JSON.stringify(trust) !== JSON.stringify(launch.trust ?? null)) { launch.trust = trust; cx.notify(); }
+        if (!taskBag(this).closed && JSON.stringify(trust) !== JSON.stringify(launch.trust ?? null)) { launch.trust = trust; cx.notify(); }
       } catch { /* the notice still asks for the prompt to be answered */ }
       launch.reading = false;
     });
@@ -302,7 +304,7 @@ export class WorkflowRuns extends WorkflowDraftView {
     this.launch.trust = null; this.launch.readAt = 0;
     cx.spawn(async (cx) => {
       await answerTrust(trust);
-      cx.notify();
+      if (!taskBag(this).closed) cx.notify();
     });
   }
 
