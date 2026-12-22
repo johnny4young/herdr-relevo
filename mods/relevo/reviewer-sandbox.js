@@ -46,22 +46,23 @@ function parseConfigCheck(stdout) {
   return null;
 }
 
-// Throws unless the CLI applies the permissions in `args` and keeps project-local config untrusted.
-export async function checkReviewerSandbox(key, args, root, argvOf = (rest) => launchArgv(key, null, rest)) {
+// Throws unless the CLI applies the permissions in `args` and keeps project-local config inactive.
+export async function checkReviewerSandbox(key, args, root, argvOf = (rest) => launchArgv(key, null, rest), { afterTrust = false } = {}) {
   const provider = providerFor(key), probe = provider.reviewerProbe?.(args, root, home());
   if (!probe) return;
+  const head = afterTrust ? `${provider.short} refused to trust` : `${provider.short} did not open`;
   const launch = argvOf(probe), [cmd, ...rest] = launch;
   for (const [from, words] of [["command", args], ["launcher", launcherWords(launch)]]) {
     const flag = words.find(setsSandbox)?.split("=")[0];
-    if (flag) throw Error(`${provider.short} did not open: a reviewer can't run with the ${flag} in its ${from}`);
+    if (flag) throw Error(`${head}: a reviewer can't run with the ${flag} in its ${from}`);
   }
   const r = await exec(cmd, rest, { cwd: root, timeout: TIMEOUT }).catch((error) => ({ code: -1, stderr: String(error?.message ?? error) }));
   const said = (r.stdout ?? "").split(/\r?\n/).findLast((line) => line.startsWith(PROBE_MARK))?.slice(PROBE_MARK.length);
   if (r.code !== 0 || said !== "ok") {
     const why = said && said !== "ok" ? said : (r.stderr ?? "").trim().split(/\r?\n/).at(-1) || `\`${provider.bin} sandbox\` did not answer`;
-    throw Error(`${provider.short} did not open: its reviewer sandbox does not hold in ${root} (${why})`);
+    throw Error(`${head}: its reviewer sandbox does not hold in ${root} (${why})`);
   }
-  const configProbe = provider.reviewerConfigProbe?.(args);
+  const configProbe = provider.reviewerConfigProbe?.(args, { afterTrust, root });
   if (!configProbe) return;
   const configLaunch = wrapServerLaunch(argvOf(configProbe));
   const c = await exec(
@@ -74,18 +75,19 @@ export async function checkReviewerSandbox(key, args, root, argvOf = (rest) => l
     const why = c.code === 124
       ? "codex app-server timed out"
       : (parsed?.error ? `codex app-server error ${parsed.error.code ?? "unknown"}` : (c.stderr ?? "").trim().split(/\r?\n/).at(-1) || `\`${provider.bin} app-server\` did not answer`);
-    throw Error(`${provider.short} did not open: could not verify project config isolation in ${root} (${why})`);
+    throw Error(`${head}: could not verify project config isolation in ${root} (${why})`);
   }
   let active;
   try {
     active = activeCodexProjectLayers(parsed.layers);
   } catch (error) {
-    throw Error(`${provider.short} did not open: could not verify project config isolation in ${root} (${error.message})`);
+    throw Error(`${head}: could not verify project config isolation in ${root} (${error.message})`);
   }
   if (active.length) {
-    throw Error(`${provider.short} did not open: project config stayed active in ${root}`);
+    throw Error(`${head}: project config ${afterTrust ? "would activate" : "stayed active"} in ${root}`);
   }
-  if (parsed.trustLevel !== "untrusted") {
-    throw Error(`${provider.short} did not open: checkout did not stay untrusted in ${root} (trust_level=${parsed.trustLevel ?? "unset"})`);
+  const expectedTrust = afterTrust ? "trusted" : "untrusted";
+  if (parsed.trustLevel !== expectedTrust) {
+    throw Error(`${head}: checkout did not ${afterTrust ? "report trusted config" : "stay untrusted"} in ${root} (trust_level=${parsed.trustLevel ?? "unset"})`);
   }
 }

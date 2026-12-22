@@ -4,6 +4,7 @@ import { openInFolder } from "./accounts.js";
 import { CHECK_FILES, detectChecks } from "./lib/run-checks.js";
 import { machineOf } from "./lib/machines.js";
 import { readTerminalTail } from "./terminal-io.js";
+import { checkReviewerSandbox } from "./reviewer-sandbox.js";
 
 export const RUN_LAUNCH = "relevo.runs.launch";
 
@@ -43,12 +44,32 @@ export function restrictedFolderKeys(screen) {
 export const runTab = (role, branch) => `${role === "reviewer" ? "Reviewer" : "Writer"} · ${branch.replace(/^run\//, "").replace(/-[0-9a-f]{6}$/, "")}`;
 export const reportsFolder = () => `${appHome()}/relevo-workflow/reports`;
 
-// Answers yes only while the terminal still shows the question: a key sent to an agent that already started would type.
-export async function answerTrust(address) {
-  const screen = await readTerminalTail(address, 30);
-  const keys = trustKeys(screen);
-  if (keys) await exec("hc", ["keys", address, ...keys]).catch(() => null);
-  return Boolean(keys);
+const trustInFlight = new Map();
+
+// Answers yes only while the terminal still shows the question; for reviewers, re-verifies sandbox and project config first.
+export async function answerTrust(target) {
+  const address = typeof target === "string" ? target : target?.address;
+  const reviewer = typeof target === "object" && target ? target.reviewer ?? null : null;
+  if (!address) return false;
+  if (trustInFlight.has(address)) return trustInFlight.get(address);
+  let task;
+  task = (async () => {
+    try {
+      let keys = trustKeys(await readTerminalTail(address, 30));
+      if (!keys) return false;
+      if (reviewer) {
+        await checkReviewerSandbox(reviewer.key, reviewer.args, reviewer.root, undefined, { afterTrust: true });
+        keys = trustKeys(await readTerminalTail(address, 30));
+        if (!keys) return false;
+      }
+      await exec("hc", ["keys", address, ...keys]).catch(() => null);
+      return true;
+    } finally {
+      if (trustInFlight.get(address) === task) trustInFlight.delete(address);
+    }
+  })();
+  trustInFlight.set(address, task);
+  return task;
 }
 
 const READY = ["idle", "done", "working"];

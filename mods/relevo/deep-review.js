@@ -90,7 +90,7 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
       const checks = i === 0 ? await repoChecks(tree.path) : [];
       const agent = await openAgent({ name, folder: tree.path, tab: `${name}#${pr.number} · review ${i + 1} ${label}`, label, cx, restricted: true,
         argv: launchArgv(r.key, null, args, { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
-        ask: (trust) => say(trust ? `${label} asks whether to trust ${name} before it reviews.` : `Opening ${label} on #${pr.number}…`, trust) });
+        ask: (trust) => say(trust ? `${label} asks whether to trust ${name} before it reviews.` : `Opening ${label} on #${pr.number}…`, trust ? { ...trust, reviewer: { key: r.key, args, root: tree.path } } : null) });
       const made = await command({ action: "create", start: true, task: { goalId: goal.id, title: `${label} · #${pr.number} ${pr.title}`.slice(0, 240), criteria: goal.criteria,
         root: tree.path, reviewer: { address: agent.address, label }, checks, maxRounds: 1, maxMinutes: 30, reviewOnly: true, reviewBase: tree.base,
         pr: { url: pr.url, number: pr.number, headRef: pr.headRefName, clone, head: pr.headRefOid }, prChecks: ci,

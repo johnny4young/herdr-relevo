@@ -562,9 +562,16 @@ export class RunViews {
     const { goal, action } = entry;
     const act = { review: (cx) => this.openRun(goal, cx), why: (cx) => this.openRun(goal, cx, action.taskId), open: (cx) => this.openRun(goal, cx),
       decide: () => openGoal(goal.id, null, "decision"), changes: () => this.showRunReviews(goal), plan: () => openWorkflow(goal.id),
-      trust: (cx) => cx.spawn(async () => { await answerTrust(action.address); }) }[action.kind];
+      trust: (cx) => {
+        if (this.trustBusy) return;
+        this.trustBusy = true; this.runError = null; cx.notify();
+        cx.spawn(async (cx) => {
+          try { await answerTrust(action.trust ?? action.address); } catch (error) { this.runError = String(error?.message ?? error); }
+          finally { this.trustBusy = false; cx.notify(); }
+        });
+      } }[action.kind];
     return button(t, id, action.label, act, { kind: ["review", "why", "decide", "trust"].includes(action.kind) ? "go" : "outline",
-      ...(action.kind === "trust" ? { tip: "Answers yes in the agent's tab: it may then read, edit and run files in the run's worktree" } : {}) });
+      ...(action.kind === "trust" ? { disabled: Boolean(this.trustBusy), tip: "Answers yes in the agent's tab: it may then read, edit and run files in the run's worktree" } : {}) });
   }
 
   followUpButton(t, goal, task, id) {
@@ -764,6 +771,9 @@ export class RunViews {
         : h_flex().id("run-summary").px(8).pb(4).gap(8).items_center()
           .child(div().flex_1().min_w(0).text_size(13).text_color(entry.hot ? t.blocked : t.muted).child(entry.now))
           .when(entry.action.kind !== "open", (el) => el.child(this.runAction(t, entry, `run-action-${goal.id}`))),
+      ...(tasks.length > 0 && entry.action.kind === "trust" ? [h_flex().id(`run-trust-${goal.id}`).px(8).pb(4).gap(8).items_center()
+        .child(div().flex_1().min_w(0).text_size(13).text_color(t.blocked).child(entry.now))
+        .child(this.runAction(t, entry, `run-action-${goal.id}`))] : []),
       ...(this.workflowError ? [line(this.workflowError, t, true)] : []),
       ...group("me", "Needs me"), ...group("stuck", "Stuck"), ...group("flight", "In flight"),
       ...(rest.length ? [foldRow(this, t, "run-rest-fold", REST, `${bucket.open.length} not started · ${bucket.done.length} done`, { gap: true })] : []),

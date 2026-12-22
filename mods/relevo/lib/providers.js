@@ -31,9 +31,13 @@ function parseConfigOverride(args, i) {
   return null;
 }
 
-export function untrustedProjectArg(root) {
+function projectTrustArg(root, trustLevel) {
   if (!root) throw Error("A Codex reviewer needs its checkout");
-  return `projects={${JSON.stringify(root)}={trust_level="untrusted"}}`;
+  return `projects={${JSON.stringify(root)}={trust_level="${trustLevel}"}}`;
+}
+
+export function untrustedProjectArg(root) {
+  return projectTrustArg(root, "untrusted");
 }
 
 export function stripProjectOverrides(args) {
@@ -190,8 +194,10 @@ export const PROVIDERS = {
       return ["sandbox", "-P", name, ...rules.flatMap((rule) => ["-c", rule]), "-c", `projects={${JSON.stringify(root)}={trust_level="trusted"}}`,
         "-C", root, "--", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "/bin/sh", "-c", PROBE, "sh", root, home];
     },
-    reviewerConfigProbe(args) {
-      return ["app-server", ...collectConfigOverrides(args)];
+    reviewerConfigProbe(args, { afterTrust = false, root = null } = {}) {
+      const overrides = collectConfigOverrides(args);
+      if (!afterTrust) return ["app-server", ...overrides];
+      return ["app-server", ...stripProjectOverrides(overrides), "-c", projectTrustArg(root, "trusted")];
     },
     // A reviewer's arguments under a new name, as the checkout may have seen the last one; null for any other session.
     // Older ones also have --add-dir for the reports folder their rules already let them write.

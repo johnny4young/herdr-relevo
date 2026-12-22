@@ -152,6 +152,16 @@ test("Codex reviewer config helpers strip/collect all -c/--config forms, enforce
     "-c", "foo=bar",
   ]);
   assert.deepEqual(PROVIDERS.codex.reviewerConfigProbe(sample), ["app-server", ...collectConfigOverrides(sample)]);
+  assert.throws(() => PROVIDERS.codex.reviewerConfigProbe(sample, { afterTrust: true }), /needs its checkout/);
+  assert.deepEqual(PROVIDERS.codex.reviewerConfigProbe(sample, { afterTrust: true, root: "/real/wt" }), [
+    "app-server",
+    "-c", 'default_permissions="relevo_reviewer_old123"',
+    "-c", 'permissions.relevo_reviewer_old123.filesystem={"/"="read","/app/relevo-workflow/reports"="write"}',
+    "-c", 'model_reasoning_effort="high"',
+    "-c", 'service_tier="fast"',
+    "-c", "foo=bar",
+    "-c", 'projects={"/real/wt"={trust_level="trusted"}}',
+  ]);
 
   assert.equal(PROVIDERS.codex.renewReviewer(["codex", "-m", "gpt-x"], "/wt"), null);
   assert.throws(() => PROVIDERS.codex.renewReviewer(sample), /needs its checkout/);

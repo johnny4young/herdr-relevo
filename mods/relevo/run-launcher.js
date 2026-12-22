@@ -22,7 +22,7 @@ export async function openReviewer(task, cx) {
     await checkReviewerSandbox(key, args, task.root);
     const agent = await openAgent({ name: task.root.split("/").pop(), folder: task.root, tab: runTab("reviewer", branch), label, cx, restricted: true,
       argv: launchArgv(key, null, args, { guardBin: `${appHome()}/relevo-workflow/guard/bin` }),
-      ask: (trust) => say(trust ? `${label} asks whether to trust the run's worktree.` : `Opening ${label} to review…`, trust) });
+      ask: (trust) => say(trust ? `${label} asks whether to trust the run's worktree.` : `Opening ${label} to review…`, trust ? { ...trust, reviewer: { key, args, root: task.root } } : null) });
     await command({ action: "assign-reviewer", taskId: task.id, reviewer: { address: agent.address, label } });
   } finally {
     setSharedIfChanged(RUN_LAUNCH, null);

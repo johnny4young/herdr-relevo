@@ -115,10 +115,13 @@ export function canTryAgain(task) {
 // A run row from its bucket of tasks: its group, lane glyph, what it is doing or wants, and its one action.
 export function runRow(goal, bucket, { engine = null, error = null, decision = false, reviewCount = 0, launch = null } = {}) {
   const open = { kind: "open", label: "Open" };
-  // Between Start and its first task: what the launch waits on, and the yes to a trust question.
-  if (launch?.goalId === goal.id && !bucket.all.length) return launch.trust
-    ? { group: "me", turn: "me", hot: true, now: launch.words, action: { kind: "trust", label: "Trust and continue", address: launch.trust.address } }
-    : { group: "flight", turn: "flight", now: launch.words, action: open };
+  // A pending trust question surfaces even when tasks already exist (e.g. a reviewer opening mid-run).
+  if (launch?.goalId === goal.id && launch.trust) return {
+    group: "me", turn: "me", hot: true, now: launch.words,
+    action: { kind: "trust", label: "Trust and continue", address: launch.trust.address, trust: launch.trust },
+  };
+  // Between Start and its first task: what the launch waits on.
+  if (launch?.goalId === goal.id && !bucket.all.length) return { group: "flight", turn: "flight", now: launch.words, action: open };
   if (error) return { group: "me", turn: "stuck", now: "status unavailable", hot: true, action: open };
   const c = { me: bucket.me.length, open: bucket.open.length };
   // A deep review reads as what its reviewers found, not as results to accept one by one.
