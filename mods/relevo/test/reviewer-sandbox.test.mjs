@@ -214,7 +214,7 @@ test("a launcher that sets its own sandbox opens no Codex reviewer, however it w
   }
 });
 
-test("the config check leaves out a launcher's profile and nothing else", async () => {
+test("the config check leaves out a plainly written launcher's profile and nothing else", async () => {
   const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
   const { withoutProfile } = await import("../lib/session-env.js");
   const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
@@ -223,7 +223,11 @@ test("the config check leaves out a launcher's profile and nothing else", async 
     ["codex -p work", "codex"], ["codex -pwork", "codex"], ["codex -p=work", "codex"], ["codex --profile work", "codex"], ["codex --profile=work", "codex"],
     ["codex --profile 'work'", "codex"], ['codex -p"work" --search', "codex --search"], ["/opt/bin/codex -m x -p work", "/opt/bin/codex -m x"],
     ["mkdir -p /tmp/x; X='a -p b' codex -c 'note=\"a -p b\"' -p work", "mkdir -p /tmp/x; X='a -p b' codex -c 'note=\"a -p b\"'"],
-    ["codex-nightly -p work", "codex-nightly"], ["npx @openai/codex@latest -p work", "npx @openai/codex@latest"],
+    ["npx @openai/codex@latest -p work", "npx @openai/codex@latest"], ["npx -y @openai/codex -p work", "npx -y @openai/codex"],
+    ["CODEX_HOME=$HOME/codex-work codex -p work", "CODEX_HOME=$HOME/codex-work codex"], ["env X=1 caffeinate -s codex -p work", "env X=1 caffeinate -s codex"],
+    // Left as written, so the check fails closed: a wrapper's -p, one before the CLI, and forms it doesn't follow.
+    ...["codex-account -p work", "codex-nightly -p work", "mytool codex -p work", "npx -p @openai/codex codex -p work",
+      "CODEX_HOME=$HOME/codex-work npx -p @openai/codex codex"].map((launcher) => [launcher, launcher]),
     ["codex -p $(cat ~/.prof)", "codex"], ["codex -p $(cat $(echo ~/.prof)) --search", "codex --search"], ["codex -p `cat ~/.prof`", "codex"], ["codex --profile=${P:-a b}", "codex"],
     ["cd ~/src/codex && mkdir -p tmp && codex -p work", "cd ~/src/codex && mkdir -p tmp && codex"], ["cd /w/codex;mkdir -p x||codex -p work", "cd /w/codex;mkdir -p x||codex"],
     ["codex 2>&1 -p work", "codex 2>&1"],
