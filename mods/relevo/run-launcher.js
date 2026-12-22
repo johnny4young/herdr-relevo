@@ -5,7 +5,7 @@ import { setSharedIfChanged } from "./shared-state.js";
 import { accountOf, launchArgv, loadClaudeQuotas } from "./accounts.js";
 import { RUN_LAUNCH, launchSteps, openAgent, repoChecks, runTab } from "./run-launch.js";
 import { runAccountsFor, runAgentArgs } from "./workflow-runs.js";
-import { checkReviewerSandbox } from "./reviewer-sandbox.js";
+import { checkReviewerSandbox, reviewerRoot } from "./reviewer-sandbox.js";
 import { runtimeCommand } from "./runtime-cli.js";
 
 export const RUN_START = "relevo.runs.start";
@@ -18,11 +18,11 @@ export async function openReviewer(task, cx) {
     steps: launchSteps([["Writer", task.executor?.label ?? ""], ["Tests", "passed or noted"], ["Reviewer", label]], 2, Boolean(trust)) });
   try {
     say(`Opening ${label} to review…`);
-    const args = runAgentArgs(key, "reviewer", appHome(), task.root);
-    await checkReviewerSandbox(key, args, task.root);
+    const root = await reviewerRoot(key, task.root), args = runAgentArgs(key, "reviewer", appHome(), root);
+    await checkReviewerSandbox(key, args, root);
     const agent = await openAgent({ name: task.root.split("/").pop(), folder: task.root, tab: runTab("reviewer", branch), label, cx, restricted: true,
       argv: launchArgv(key, null, args, { guardBin: `${appHome()}/relevo-workflow/guard/bin` }),
-      ask: (trust) => say(trust ? `${label} asks whether to trust the run's worktree.` : `Opening ${label} to review…`, trust ? { ...trust, reviewer: { key, args, root: task.root } } : null) });
+      ask: (trust) => say(trust ? `${label} asks whether to trust the run's worktree.` : `Opening ${label} to review…`, trust ? { ...trust, reviewer: { key, args, root } } : null) });
     await command({ action: "assign-reviewer", taskId: task.id, reviewer: { address: agent.address, label } });
   } finally {
     setSharedIfChanged(RUN_LAUNCH, null);

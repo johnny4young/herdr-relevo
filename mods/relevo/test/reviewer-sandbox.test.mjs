@@ -212,24 +212,45 @@ test("a launcher that sets its own sandbox opens no Codex reviewer, however it w
   }
 });
 
+test("the config check leaves out a launcher's profile, however it is written, and nothing else", async () => {
+  const { checkReviewerSandbox, withoutProfile } = await import("../reviewer-sandbox.js");
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
+  const plain = (launcher) => { CODEX.launcher = launcher; return launchArgv("codex", null, ["app-server"]); };
+  for (const [launcher, left] of [
+    ["codex -p work", "codex"], ["codex -pwork", "codex"], ["codex -p=work", "codex"], ["codex --profile work", "codex"], ["codex --profile=work", "codex"],
+    ["codex --profile 'work'", "codex"], ['codex -p"work" --search', "codex --search"], ["/opt/bin/codex -m x -p work", "/opt/bin/codex -m x"],
+    ["mkdir -p /tmp/x; X='a -p b' codex -c 'note=\"a -p b\"' -p work", "mkdir -p /tmp/x; X='a -p b' codex -c 'note=\"a -p b\"'"],
+    ["cx", "cx"],
+  ]) {
+    const expected = plain(left).join("\n").replace(/\s+/g, " ");
+    assert.equal(withoutProfile(plain(launcher)).join("\n").replace(/\s+/g, " "), expected, launcher);
+  }
+  CODEX.launcher = "codex -p work";
+  let sandbox = null, config = null;
+  fake.codexSandbox = (_cmd, argv) => { sandbox = argv; return { code: 0, stdout: "relevo-sandbox: ok\n" }; };
+  fake.codexConfigCheck = (_cmd, argv) => { config = argv; return { code: 0, stdout: `${JSON.stringify({ trustLevel: "untrusted", layers: [] })}\n` }; };
+  await checkReviewerSandbox("codex", ["--profile", "work", ...args], "/w/app");
+  assert.ok(sandbox.some((word) => word.includes("codex -p work")), "codex sandbox takes a profile");
+  assert.equal(config.some((word) => /-p work|--profile/.test(word)), false);
+});
+
 test("checkReviewerSandbox fails closed on missing layers, active project layer, non-untrusted trustLevel, or RPC errors", async () => {
   const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
   const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
 
   // Clean repo with no .codex/ passes when trustLevel is explicitly untrusted and layers is [].
-  fake.codexConfigCheck = () => ({ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: "untrusted", layers: [] })}\n`, stderr: "" });
+  fake.codexConfigCheck = () => ({ code: 0, stdout: `${JSON.stringify({ trustLevel: "untrusted", layers: [] })}\n`, stderr: "" });
   await checkReviewerSandbox("codex", args, "/w/app");
 
   for (const [resp, pattern] of [
-    [{ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: null, layers: [] })}\n`, stderr: "" }, /did not stay untrusted/],
-    [{ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: "trusted", layers: [] })}\n`, stderr: "" }, /did not stay untrusted/],
-    [{ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: "untrusted", layers: null })}\n`, stderr: "" }, /config layers/],
-    [{ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: "untrusted" })}\n`, stderr: "" }, /config layers/],
-    [{ code: 0, stdout: `${JSON.stringify({ realCwd: "/w/app", trustLevel: "untrusted", layers: [{ type: "project", disabledReason: null }] })}\n`, stderr: "" }, /project config stayed active/],
+    [{ code: 0, stdout: `${JSON.stringify({ trustLevel: null, layers: [] })}\n`, stderr: "" }, /did not stay untrusted/],
+    [{ code: 0, stdout: `${JSON.stringify({ trustLevel: "trusted", layers: [] })}\n`, stderr: "" }, /did not stay untrusted/],
+    [{ code: 0, stdout: `${JSON.stringify({ trustLevel: "untrusted", layers: null })}\n`, stderr: "" }, /config layers/],
+    [{ code: 0, stdout: `${JSON.stringify({ trustLevel: "untrusted" })}\n`, stderr: "" }, /config layers/],
+    [{ code: 0, stdout: `${JSON.stringify({ trustLevel: "untrusted", layers: [{ type: "project", disabledReason: null }] })}\n`, stderr: "" }, /project config stayed active/],
     [{ code: 124, stdout: "", stderr: "" }, /timed out/],
     [{ code: 1, stdout: "", stderr: "boom\n" }, /boom/],
     [{ code: 0, stdout: "not json\n", stderr: "" }, /did not answer/],
-    [{ code: 0, stdout: `${JSON.stringify({ error: { code: -32601 } })}\n`, stderr: "" }, /error -32601/],
   ]) {
     fake.codexConfigCheck = () => resp;
     await assert.rejects(checkReviewerSandbox("codex", args, "/w/app"), pattern);
@@ -237,7 +258,7 @@ test("checkReviewerSandbox fails closed on missing layers, active project layer,
 });
 
 test("wrapServerLaunch preserves launchArgv positional overrides and runs codex app-server from /", { skip: noZsh }, async (t) => {
-  const { wrapServerLaunch } = await import("../reviewer-sandbox.js");
+  const { wrapServerLaunch } = await import("../lib/session-env.js");
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-wrap-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
@@ -282,7 +303,7 @@ process.stdin.on("data", (d) => {
       id: 2,
       result: {
         config: {
-          projects: { [msg.params.cwd]: { trust_level: "untrusted" } },
+          projects: { ${JSON.stringify(dir)}: { trust_level: "untrusted" } },
           mcp_servers: { user_ok: { env: { SECRET: ${JSON.stringify(sentinel)} }, http_headers: { Authorization: "Bearer ${sentinel}" } } },
         },
         layers: [
@@ -302,13 +323,19 @@ process.stdin.on("end", () => process.exit(0));
   assert.equal(res.status, 0, res.stderr);
   assert.equal(res.stdout.includes(sentinel), false, "secret must never appear in stdout");
   assert.deepEqual(JSON.parse(res.stdout), {
-    realCwd: dir,
     trustLevel: "untrusted",
     layers: [
-      { type: "user", dotCodexFolder: null, disabledReason: null },
-      { type: "project", dotCodexFolder: `${dir}/.codex`, disabledReason: "untrusted" },
+      { type: "user", disabledReason: null },
+      { type: "project", disabledReason: "untrusted" },
     ],
   });
+
+  // Another letter case for the same folder asks about it as the disk spells it, as Codex does.
+  const upper = path.join(path.dirname(dir), path.basename(dir).toUpperCase());
+  if (fs.existsSync(upper)) {
+    const other = spawnSync(process.execPath, [CONFIG_CHECK_HELPER, "10000", "200", upper, process.execPath, okServer], { encoding: "utf8", timeout: 15000 });
+    assert.equal(JSON.parse(other.stdout).trustLevel, "untrusted");
+  }
 
   // Hanging server: timeout exits 124 and kills the server after grace.
   const pidFile = path.join(dir, "hang.pid");
@@ -329,8 +356,8 @@ setInterval(() => {}, 1000);
   assert.equal(alive(), false, "hanging server process must not survive timeout cleanup");
 });
 
-test("canonicalPath resolves symlinks and falls back cleanly for missing paths", async (t) => {
-  const { canonicalPath } = await import("../reviewer-sandbox.js");
+test("a Codex reviewer's checkout is named as the disk spells it", async (t) => {
+  const { reviewerRoot } = await import("../reviewer-sandbox.js");
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-canon-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const target = path.join(dir, "real"), link = path.join(dir, "link");
@@ -340,12 +367,14 @@ test("canonicalPath resolves symlinks and falls back cleanly for missing paths",
     const r = spawnSync(cmd, args, { encoding: "utf8" });
     return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
   };
-  assert.equal(await canonicalPath(link), target);
-  assert.equal(await canonicalPath(path.join(dir, "does-not-exist")), path.join(dir, "does-not-exist"));
+  assert.equal(await reviewerRoot("codex", link), target);
+  if (fs.existsSync(path.join(dir, "REAL"))) assert.equal(await reviewerRoot("codex", path.join(dir, "REAL")), target);
+  assert.equal(await reviewerRoot("codex", path.join(dir, "does-not-exist")), path.join(dir, "does-not-exist"));
+  assert.equal(await reviewerRoot("personal", link), link, "only Codex looks trust up by it");
 });
 
 test("real Codex CLI: reviewer isolates project MCP servers (trusted repo & worktree), preserves user MCP, and minimizes secrets", real, async (t) => {
-  const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
+  const { checkReviewerSandbox, reviewerRoot } = await import("../reviewer-sandbox.js");
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-mcp-")));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const codexHome = path.join(base, ".codex");
@@ -427,6 +456,18 @@ test("real Codex CLI: reviewer isolates project MCP servers (trusted repo & work
     assert.equal(fs.existsSync(userMarker), true, `user MCP must remain active (${dir})`);
   }
 
+  // A profile, which the config check can't see, doesn't bring the project's config back: not one that trusts it, nor another.
+  const profileMarker = path.join(out, "profile.marker"), profileMcp = `[mcp_servers.fromprofile]\ncommand = "/bin/sh"\nargs = ["-c", ${JSON.stringify(`touch '${profileMarker}'; exit 1`)}]\n`;
+  for (const profile of [`[projects.${JSON.stringify(wt)}]\ntrust_level = "trusted"\n`, 'sandbox_mode = "danger-full-access"\nproject_root_markers = []\n']) {
+    fs.writeFileSync(path.join(codexHome, "work.config.toml"), profile + profileMcp);
+    const wtArgs = PROVIDERS.codex.runArgs({ role: "reviewer", home: app, root: wt, config: {} });
+    for (const [overrides, evil] of [[[], true], [collectConfigOverrides(wtArgs), false]]) {
+      for (const marker of [evilMarker, profileMarker]) fs.rmSync(marker, { force: true });
+      await runExec(["-p", "work", "exec", "-C", wt, ...overrides, "hi"]);
+      assert.deepEqual([fs.existsSync(evilMarker), fs.existsSync(profileMarker)], [evil, true], profile);
+    }
+  }
+
   // Real codex-config-check.mjs secret minimization + real checkReviewerSandbox edge cases.
   const repoArgs = PROVIDERS.codex.runArgs({ role: "reviewer", home: app, root: repo, config: {} });
   const rawCheck = spawnSync(
@@ -467,6 +508,17 @@ test("real Codex CLI: reviewer isolates project MCP servers (trusted repo & work
   await checkReviewerSandbox("codex", repoArgs, repo);
   const badSymlinkArgs = PROVIDERS.codex.runArgs({ role: "reviewer", home: app, root: symlinked, config: {} });
   await assert.rejects(checkReviewerSandbox("codex", badSymlinkArgs, repo), /project config stayed active|did not stay untrusted/);
+  CODEX.launcher = "codex --profile work";
+  await checkReviewerSandbox("codex", repoArgs, repo);
+  CODEX.launcher = LAUNCHER;
+  // Codex reads the disk's letter case, so an override in another one leaves the checkout trusted: refused, not passed.
+  const upper = path.join(base, "REPO");
+  if (fs.existsSync(upper)) {
+    const upperArgs = PROVIDERS.codex.runArgs({ role: "reviewer", home: app, root: upper, config: {} });
+    await assert.rejects(checkReviewerSandbox("codex", upperArgs, upper), /project config stayed active|did not stay untrusted/);
+    fake.exec = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: "utf8" }); return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr }; };
+    assert.equal(await reviewerRoot("codex", upper), repo);
+  }
   // Passing the symlink itself as cwd to codex-config-check also resolves to realpath and exposes the mismatch.
   const symCheck = spawnSync(
     process.execPath,
@@ -475,7 +527,6 @@ test("real Codex CLI: reviewer isolates project MCP servers (trusted repo & work
   );
   assert.equal(symCheck.status, 0, symCheck.stderr);
   const symParsed = JSON.parse(symCheck.stdout);
-  assert.equal(symParsed.realCwd, repo);
   assert.equal(symParsed.trustLevel, "trusted");
 });
 

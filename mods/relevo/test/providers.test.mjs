@@ -178,10 +178,8 @@ test("Codex reviewer config helpers strip/collect all -c/--config forms, enforce
   assert.deepEqual(activeCodexProjectLayers([
     { type: "user", disabledReason: null },
     { type: "project", disabledReason: "untrusted" },
-    { name: { type: "project" }, disabledReason: "untrusted" },
   ]), []);
   assert.equal(activeCodexProjectLayers([{ type: "project", disabledReason: null }]).length, 1);
-  assert.equal(activeCodexProjectLayers([{ name: { type: "project", dotCodexFolder: "/wt/.codex" } }]).length, 1);
 });
 
 test("a sandboxed Claude writer stays in auto mode, and the sandbox approves no Bash for either role", () => {

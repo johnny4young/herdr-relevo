@@ -2,7 +2,7 @@ import { appHome, exec, home, readTextFile, setShared, shared } from "herdr";
 import * as config from "./config.js";
 import { CLI_FOUND, agentAccounts } from "./accounts.js";
 import { agyUsage, parseCodexRateLimits, providerOf } from "./lib/providers.js";
-import { shellArgv } from "./lib/session-env.js";
+import { shellArgv, wrapServerLaunch } from "./lib/session-env.js";
 import { nodeBin } from "./runtime-cli.js";
 
 // Asks each provider's usage endpoint with that account's own login. Expired tokens are
@@ -30,8 +30,6 @@ const CODEX_HOME_SCRIPT = [
   '{ [[ ${p:A} == */node_modules/@openai/codex/bin/codex.js ]] || command codesign -v -R="$1" "${p:A}" 2>/dev/null; }',
   `builtin print -r -- $'\\n'"${HOME_MARK}\${CODEX_HOME:-$HOME/.codex}"`,
 ].join(" && ");
-// Says which process the launcher is, on a line of its own, so the helper can tell the server from what the shell files started.
-const SERVER_MARK = `/bin/sh -c 'printf "\\nrelevo-server=%s\\n" "$PPID"'`;
 
 // The last read of each launcher, { startedAt, at, limits | error }. Shared, so a reload of the mods keeps the wait.
 export const CODEX_READS = "relevo.quota.codex";
@@ -120,11 +118,9 @@ export async function codexAppServer(account) {
   keep(last ?? { error: "still reading", at });
 
   const read = async () => {
-    // The launcher runs in the interactive login shell, as sessions do, so aliases and functions pick its login; the
-    // shell files can change folder, so it goes back to / (-q: without their cd hooks).
-    // The last part keeps zsh from turning into the server, which would make the shell files' own jobs look like its.
+    // The launcher runs in the interactive login shell, as sessions do, so aliases and functions pick its login.
     const r = await exec(await nodeBin(), [`${appHome()}/mods/relevo/runtime/codex-quota.mjs`, String(CODEX_TIMEOUT_MS), String(CODEX_GRACE_MS),
-      ...shellArgv(`builtin setopt no_hup && builtin cd -q / && ( ${SERVER_MARK}; ${launcher} app-server ); ( exit $? )`)], { timeout: CODEX_TIMEOUT_MS + 5000 }).catch(() => null);
+      ...wrapServerLaunch(shellArgv(`${launcher} app-server`))], { timeout: CODEX_TIMEOUT_MS + 5000 }).catch(() => null);
     if (!r) return { error: "codex app-server did not start", fallback: true };
     const parsed = parseCodexRateLimits(r.stdout), rpc = rpcError(r.stdout);
     const tail = String(r.stderr ?? "").trim().split(/\r?\n/).slice(-10);

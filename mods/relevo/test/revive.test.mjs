@@ -634,6 +634,19 @@ test("a reviewer recorded with its reports folder as --add-dir resumes without i
   assert.deepEqual(await resumed(["-m", "x", "--sandbox", "workspace-write", ...own]), ["-m", "x", "--sandbox", "workspace-write", ...own]);
 });
 
+test("a Codex reviewer recorded with a profile resumes with it, and only the config check goes without", async () => {
+  const { PROVIDERS } = await import("../lib/providers.js");
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
+  for (const profile of [["-p", "work"], ["-pwork"], ["--profile", "work"], ["--profile=work"]]) {
+    let config = null;
+    fake.codexConfigCheck = (_cmd, argv) => { config = argv; return { code: 0, stdout: `${JSON.stringify({ trustLevel: "untrusted", layers: [] })}\n` }; };
+    await restartDroppedAgent({ kind: "codex", session: "sess-r", argv: ["codex", ...profile, ...args], cwd: "/w/app" });
+    const { argv } = fake.runs.at(-1)[1], at = argv.indexOf(profile[0]);
+    assert.deepEqual(argv.slice(at, at + profile.length), profile);
+    assert.equal(config.some((word) => /^(-p|--profile)|^work$/.test(word)), false);
+  }
+});
+
 test("resuming a Codex reviewer canonicalizes folder after claim, strips prior projects overrides, and refuses active project config", async () => {
   const { PROVIDERS, untrustedProjectArg } = await import("../lib/providers.js");
   const base = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/link/app", config: {} });
@@ -642,14 +655,14 @@ test("resuming a Codex reviewer canonicalizes folder after claim, strips prior p
 
   let configArgs = null;
   fake.exec = (cmd, args) => {
-    if (cmd === "/bin/sh" && args[1]?.includes("pwd -P") && args[3] === "/link/app") {
+    if (cmd === "realpath" && args.at(-1) === "/link/app") {
       return { code: 0, stdout: "/real/app\n", stderr: "" };
     }
     return { code: 0, stdout: "", stderr: "" };
   };
   fake.codexConfigCheck = (_cmd, args) => {
     configArgs = args;
-    return { code: 0, stdout: `${JSON.stringify({ realCwd: "/real/app", trustLevel: "untrusted", layers: [] })}\n`, stderr: "" };
+    return { code: 0, stdout: `${JSON.stringify({ trustLevel: "untrusted", layers: [] })}\n`, stderr: "" };
   };
 
   const res = await restartDroppedAgent(entry);
@@ -666,7 +679,7 @@ test("resuming a Codex reviewer canonicalizes folder after claim, strips prior p
   fake.stored[REBOOT_DROP] = [entry];
   fake.codexConfigCheck = () => ({
     code: 0,
-    stdout: `${JSON.stringify({ realCwd: "/real/app", trustLevel: "untrusted", layers: [{ type: "project", disabledReason: null }] })}\n`,
+    stdout: `${JSON.stringify({ trustLevel: "untrusted", layers: [{ type: "project", disabledReason: null }] })}\n`,
     stderr: "",
   });
   await assert.rejects(restartDroppedAgent(entry), /project config stayed active/);

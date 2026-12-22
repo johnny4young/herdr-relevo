@@ -3,13 +3,12 @@ import { appHome, exec, home } from "herdr";
 import { launchArgv, providerFor } from "./accounts.js";
 import { PROBE_MARK, activeCodexProjectLayers } from "./lib/providers.js";
 import { baseBin } from "./lib/revive.js";
+import { wrapServerLaunch } from "./lib/session-env.js";
 import { nodeBin } from "./runtime-cli.js";
 
 const TIMEOUT = 20000;
 const CONFIG_TIMEOUT_MS = 20000;
 const CONFIG_GRACE_MS = 30000;
-// Marks the launcher's subshell PID so the RPC helper only signals the server, never shell-file jobs.
-const SERVER_MARK = `/bin/sh -c 'printf "\\nrelevo-server=%s\\n" "$PPID"'`;
 // Codex drops a reviewer's permissions for these, or doesn't start with them, and `codex sandbox` ignores them.
 const setsSandbox = (word) => /^(-s|--(sandbox|yolo|dangerously-bypass-approvals-and-sandbox|approve-for-me)(=|$))/.test(word);
 // The words after the CLI in a launch's shell text. An alias or a wrapper script hides its own.
@@ -18,32 +17,30 @@ function launcherWords(argv) {
   return words.slice(words.findIndex(baseBin) + 1);
 }
 
-export async function canonicalPath(dir) {
-  if (typeof dir !== "string" || !dir) return dir;
-  const r = await exec("/bin/sh", ["-c", 'cd -P -- "$1" 2>/dev/null && pwd -P', "sh", dir]).catch(() => null);
+// `codex app-server` takes no --profile (-p), so the check runs without the launcher's and doesn't see what it sets. The
+// reviewer keeps it: the profile can't trust the checkout, since a -c override outranks it.
+export function withoutProfile(launch) {
+  const at = launch.indexOf("-ilc") + 1, bare = (word) => word?.replace(/["'\\]/g, "") ?? "";
+  // The shell text as words and the spaces between them, quotes kept.
+  const words = launch[at].match(/\s+|(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])+|./g) ?? [];
+  const out = [];
+  let cli = false;
+  for (let i = 0; i < words.length; i++) {
+    const word = bare(words[i]);
+    if (cli && /^(-p|--profile)$/.test(word)) i += 2;
+    else if (!cli || !/^(-p|--profile=)/.test(word)) out.push(words[i]);
+    cli ||= Boolean(baseBin(word));
+  }
+  return launch.map((word, i) => (i === at ? out.join("") : word));
+}
+
+// The checkout a reviewer's arguments name. Codex looks trust up by the path as the disk spells it, letter case too,
+// which `pwd -P` doesn't give.
+export async function reviewerRoot(key, dir) {
+  if (!providerFor(key).reviewerProbe) return dir;
+  const r = await exec("realpath", ["--", dir]).catch(() => null);
   const resolved = r?.code === 0 ? String(r.stdout ?? "").trim() : "";
   return resolved.startsWith("/") ? resolved : dir;
-}
-
-// Keeps `codex app-server` in / (no checkout config/env) and emits `relevo-server=<pid>` for cleanup.
-export function wrapServerLaunch(launch) {
-  const at = launch.indexOf("-ilc");
-  if (at < 0 || at + 1 >= launch.length) return launch;
-  const out = [...launch];
-  out[at + 1] = `builtin setopt no_hup && builtin cd -q / && ( ${SERVER_MARK}; ${launch[at + 1]} ); ( exit $? )`;
-  return out;
-}
-
-function parseConfigCheck(stdout) {
-  for (const raw of String(stdout ?? "").split(/\r?\n/).reverse()) {
-    const start = raw.indexOf('{"');
-    if (start < 0) continue;
-    try {
-      const parsed = JSON.parse(raw.slice(start));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
-    } catch { /* ignore non-JSON lines */ }
-  }
-  return null;
 }
 
 // Throws unless the CLI applies the permissions in `args` and keeps project-local config inactive.
@@ -64,17 +61,18 @@ export async function checkReviewerSandbox(key, args, root, argvOf = (rest) => l
   }
   const configProbe = provider.reviewerConfigProbe?.(args, { afterTrust, root });
   if (!configProbe) return;
-  const configLaunch = wrapServerLaunch(argvOf(configProbe));
+  const configLaunch = wrapServerLaunch(withoutProfile(argvOf(configProbe)));
   const c = await exec(
     await nodeBin(),
     [`${appHome()}/mods/relevo/runtime/codex-config-check.mjs`, String(CONFIG_TIMEOUT_MS), String(CONFIG_GRACE_MS), root, ...configLaunch],
     { timeout: CONFIG_TIMEOUT_MS + 5000 },
   ).catch((error) => ({ code: -1, stdout: "", stderr: String(error?.message ?? error) }));
-  const parsed = parseConfigCheck(c.stdout);
-  if (c.code !== 0 || !parsed || parsed.error) {
+  let parsed = null;
+  try { parsed = JSON.parse(c.stdout); } catch { /* no answer */ }
+  if (c.code !== 0 || !parsed) {
     const why = c.code === 124
       ? "codex app-server timed out"
-      : (parsed?.error ? `codex app-server error ${parsed.error.code ?? "unknown"}` : (c.stderr ?? "").trim().split(/\r?\n/).at(-1) || `\`${provider.bin} app-server\` did not answer`);
+      : (c.stderr ?? "").trim().split(/\r?\n/).at(-1) || `\`${provider.bin} app-server\` did not answer`;
     throw Error(`${head}: could not verify project config isolation in ${root} (${why})`);
   }
   let active;
