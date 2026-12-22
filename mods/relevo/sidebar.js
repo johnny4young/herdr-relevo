@@ -29,6 +29,7 @@ import { MachineWatch } from "./machine-watch.js";
 import { ReviveWatch } from "./revive-watch.js";
 import { TurnWatch } from "./turns.js";
 import { smokeAfterUpdate } from "./smoke-watch.js";
+import { taskBag } from "./lib/tasks.js";
 
 // Chip and label; wide enough for an 8-letter account name.
 const NAME_W = 92;
@@ -47,69 +48,74 @@ export class Sidebar {
     publishSetup(allAccounts());
     this.width = 268;
     // The snapshots on disk answer at once; the usage endpoints follow.
+    const bag = taskBag(this);
     this.load(cx);
     this.collect(cx);
-    cx.timer.every(30000, (cx) => this.load(cx));
+    bag.track(cx.timer.every(30000, (cx) => this.load(cx)));
     // Quotas feed alerts, so they still come every 15 minutes while the window can't be seen.
-    cx.timer.every(300000, paced((cx) => this.collect(cx), 3));
-    cx.spawn(async () => {
+    bag.track(cx.timer.every(300000, paced((cx) => this.collect(cx), 3)));
+    bag.track(cx.spawn(async () => {
       await syncFolders();
-    });
+    }));
     this.watch = new BackgroundWatch();
     this.agentWatch = new AgentWatch();
     this.turns = new TurnWatch();
     this.contexts = new ContextWatch();
-    cx.timer.every(3000, (cx) => {
+    bag.track(cx.timer.every(3000, (cx) => {
       this.watch.tick();
       this.agentWatch.tick();
       this.turns.agents(agents(), new Map(terminals().map((k) => [k.address, k.labels ?? {}])));
-      cx.spawn(async () => {
+      bag.track(cx.spawn(async () => {
         await ledgerTick();
-      });
-      cx.spawn(async () => {
+      }));
+      bag.track(cx.spawn(async () => {
         await this.elsewhere?.checkDirty();
-      });
-    });
-    cx.timer.every(600000, paced((cx) => cx.spawn(async () => {
+      }));
+    }));
+    bag.track(cx.timer.every(600000, paced((cx) => bag.track(cx.spawn(async () => {
       await syncFolders();
-    })));
+    })))));
     this.desktop = new DesktopWatch(this.turns);
     this.elsewhere = new ElsewhereWatch();
     // Elsewhere leaves out what Desktop lists, so Desktop is read first.
-    const readDesktop = (cx) => cx.spawn(async () => {
+    const readDesktop = (cx) => bag.track(cx.spawn(async () => {
       await this.desktop.tick();
       await this.elsewhere.tick();
-    });
+    }));
     readDesktop(cx);
-    cx.timer.every(30000, readDesktop);
-    cx.spawn(async () => { await this.elsewhere.tickBg(); });
-    cx.timer.every(30000, paced((cx) => cx.spawn(async () => { await this.elsewhere.tickBg(); }), 4));
+    bag.track(cx.timer.every(30000, readDesktop));
+    bag.track(cx.spawn(async () => { await this.elsewhere.tickBg(); }));
+    bag.track(cx.timer.every(30000, paced((cx) => bag.track(cx.spawn(async () => { await this.elsewhere.tickBg(); })), 4)));
     // A machine back on the network is logged in again as soon as its key allows, window in front or not.
     this.machineWatch = new MachineWatch();
-    cx.spawn(async () => { await this.machineWatch.tickHealth(); });
-    cx.timer.every(20000, (cx) => cx.spawn(async () => { await this.machineWatch.tick(); }));
-    cx.timer.every(45000, paced((cx) => cx.spawn(async () => { await this.machineWatch.tickHealth(); })));
+    bag.track(cx.spawn(async () => { await this.machineWatch.tickHealth(); }));
+    bag.track(cx.timer.every(20000, (cx) => bag.track(cx.spawn(async () => { await this.machineWatch.tick(); }))));
+    bag.track(cx.timer.every(45000, paced((cx) => bag.track(cx.spawn(async () => { await this.machineWatch.tickHealth(); })))));
     this.revive = new ReviveWatch();
-    cx.spawn(async () => { await this.revive.tick(); });
-    cx.timer.every(30000, paced((cx) => cx.spawn(async () => { await this.revive.tick(); })));
+    bag.track(cx.spawn(async () => { await this.revive.tick(); }));
+    bag.track(cx.timer.every(30000, paced((cx) => bag.track(cx.spawn(async () => { await this.revive.tick(); })))));
     this.alive = new AliveWatch();
-    const readAlive = (cx) => cx.spawn(async () => { await this.alive.tick(); });
+    const readAlive = (cx) => bag.track(cx.spawn(async () => { await this.alive.tick(); }));
     readAlive(cx);
-    cx.timer.every(10000, readAlive);
+    bag.track(cx.timer.every(10000, readAlive));
     this.readTokens(cx);
-    cx.timer.every(300000, paced((cx) => this.readTokens(cx)));
+    bag.track(cx.timer.every(300000, paced((cx) => this.readTokens(cx))));
     // After the window settles, so mods still loading don't count as errors.
-    cx.timer.after(60000, (cx) => cx.spawn(async () => { await smokeAfterUpdate(); }));
-    cx.timer.every(20000, (cx) => cx.spawn(async () => {
+    bag.track(cx.timer.after(60000, (cx) => bag.track(cx.spawn(async () => { await smokeAfterUpdate(); }))));
+    bag.track(cx.timer.every(20000, (cx) => bag.track(cx.spawn(async () => {
       await this.contexts.tick();
-    }));
+    }))));
+  }
+
+  close() {
+    taskBag(this).cancelAll();
   }
 
   readTokens(cx) {
     this.tokens ??= new UsageScanner();
-    cx.spawn(async () => {
+    taskBag(this).track(cx.spawn(async () => {
       await this.tokens.scan();
-    });
+    }));
   }
 
   // The usage endpoints; the statusline also writes a snapshot while a session runs.
@@ -117,27 +123,30 @@ export class Sidebar {
     if (this.collecting && Date.now() - this.collectStarted < 120000) return;
     this.collecting = true;
     this.collectStarted = Date.now();
-    cx.spawn(async (cx) => {
+    taskBag(this).track(cx.spawn(async (cx) => {
       try {
         const api = await collectQuotas();
+        if (taskBag(this).closed) return;
         setSharedIfChanged(API_QUOTAS, api);
         Object.assign(this.quota, await loadClaudeQuotas());
+        if (taskBag(this).closed) return;
         quotaAlerts(this.quota);
         cx.notify();
       } finally {
         this.collecting = false;
       }
-    });
+    }));
   }
 
   load(cx) {
-    cx.spawn(async (cx) => {
+    taskBag(this).track(cx.spawn(async (cx) => {
       const before = JSON.stringify(this.quota);
       Object.assign(this.quota, await loadClaudeQuotas());
+      if (taskBag(this).closed) return;
       if (this.loaded && JSON.stringify(this.quota) === before) return;
       this.loaded = true;
       cx.notify();
-    });
+    }));
   }
 
   launch(key) {
@@ -278,8 +287,8 @@ export class Sidebar {
 
   refreshElsewhere(cx) {
     if (!this.elsewhere) return;
-    cx.spawn(async () => { await this.elsewhere.tickBg({ manual: true }); });
-    cx.spawn(async () => { await this.elsewhere.tick(); });
+    taskBag(this).track(cx.spawn(async () => { await this.elsewhere.tickBg({ manual: true }); }));
+    taskBag(this).track(cx.spawn(async () => { await this.elsewhere.tick(); }));
   }
 
   render() {

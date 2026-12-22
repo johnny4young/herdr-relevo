@@ -14,6 +14,7 @@ import { AGENT_PRS } from "./lib/github.js";
 import { diffRows, lineKey, selectRange, lineComment, fileComment, commentId, commentLabel, rangeRows, reviewMessage, hunkIndices, searchMatches, githubDraftReview } from "./lib/diff.js";
 import { highlightRows, languageFor } from "./lib/highlight.js";
 import { agentMarkdown } from "./lib/agent-markdown.js";
+import { taskBag } from "./lib/tasks.js";
 
 const MAX_ROWS = 4000;
 // Open review panes by checkout, so a second Review focuses the first.
@@ -185,22 +186,23 @@ export class ReviewDiff {
     if (this.pr && !this.range) this.readAbout(cx);
     // The agent keeps working while you read; pick up its changes unless you are typing.
     // Behind another app nobody reads it, so it waits until the window is back.
-    cx.timer.every(10000, (cx) => {
+    taskBag(this).track(cx.timer.every(10000, (cx) => {
       // A range names fixed revisions: there is nothing new to pick up.
       if (!this.range && this.editing === null && !this.loading && window()?.active !== false) this.load(cx);
-    });
+    }));
     // The split focuses the new pane, which is how this view learns its own id.
-    cx.timer.after(300, () => {
+    taskBag(this).track(cx.timer.after(300, () => {
       const pane = focused()?.pane;
-      if (!this.root || !pane || panes().find((x) => x.pane === pane)?.mod !== "relevo") return;
+      if (this.closed || !this.root || !pane || panes().find((x) => x.pane === pane)?.mod !== "relevo") return;
       this.pane = pane;
       setShared(OPEN, { ...live(), [this.key]: pane });
       // The pane takes ⌘↵ only while it holds focus.
       if (this.editing === null) this.focus.focus();
-    });
+    }));
   }
 
   close() {
+    taskBag(this).cancelAll();
     this.closed = true;
     this.focus.release();
     this.input.release();
@@ -213,13 +215,13 @@ export class ReviewDiff {
 
   load(cx) {
     this.loading = true;
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("load", cx.spawn(async (cx) => {
       try {
         await this.read(cx);
       } finally {
         this.loading = false;
       }
-    });
+    }));
   }
 
   // The ref the diff starts from: HEAD for uncommitted work, the merge base with the branch's base otherwise.
@@ -320,15 +322,15 @@ export class ReviewDiff {
 
   // Why the PR exists, shown before its files. Others' PRs are untrusted text, so it goes through agentMarkdown.
   readAbout(cx) {
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("about", cx.spawn(async (cx) => {
       const r = await exec("gh", ["pr", "view", String(this.pr.number), "--repo", this.pr.repo, "--json", "title,body"], { timeout: 20000 }).catch(() => null);
       let about = null;
       try { about = JSON.parse(r?.stdout ?? ""); } catch { /* no gh or no access: files only */ }
-      if (this.closed || !about?.body?.trim()) return;
+      if (this.closed || taskBag(this).closed || !about?.body?.trim()) return;
       this.about = { title: about.title ?? "", body: agentMarkdown(about.body) };
       if (!this.chose) this.reading = true;
       cx.notify();
-    });
+    }));
   }
 
   // A file the person picked; read() picks on its own too, which must not leave the description.
@@ -407,7 +409,7 @@ export class ReviewDiff {
     this.input.set_value(saved ?? (widening ? this.input.value() : ""));
     this.note = null;
     this.editing = target;
-    cx.timer.after(30, () => { if (!this.closed && this.editing === target) this.input.focus(); });
+    taskBag(this).replace("edit-focus", cx.timer.after(30, () => { if (!this.closed && this.editing === target) this.input.focus(); }));
     cx.notify();
   }
 
@@ -483,15 +485,24 @@ export class ReviewDiff {
   async markSeen(cx) {
     const tree = await this.snapshot();
     if (!tree) {
-      this.note = "Could not save a review checkpoint";
-      return cx.notify();
+      if (!taskBag(this).closed) {
+        this.note = "Could not save a review checkpoint";
+        cx.notify();
+      }
+      return;
     }
     // Only the repository's refs may change; without them the sandbox refuses the write.
     const common = (await repoOf(this.root))?.common, writes = common ? [`${common}/refs`, `${common}/reftable`] : [];
     const result = await inSandbox(["git", "-c", "core.logAllRefUpdates=false", "update-ref", seenRef(this.key), tree], { cwd: this.root, writes });
-    if (result.code !== 0) { this.note = "Could not save a review checkpoint"; return cx.notify(); }
+    if (result.code !== 0) {
+      if (!taskBag(this).closed) {
+        this.note = "Could not save a review checkpoint";
+        cx.notify();
+      }
+      return;
+    }
     setShared(SEEN, keepLatest(shared(SEEN), this.key, { tree, at: Math.round(Date.now() / 1000) }));
-    cx.notify();
+    if (!taskBag(this).closed) cx.notify();
   }
 
   // A draw asks this for every file: it reads the marks once (`marksNow`, set while render runs).
@@ -567,7 +578,7 @@ export class ReviewDiff {
         }
       } finally {
         this.sending = false;
-        cx.notify();
+        if (!taskBag(this).closed) cx.notify();
       }
     });
   }
@@ -611,7 +622,7 @@ export class ReviewDiff {
         }
       } finally {
         this.posting = false;
-        cx.notify();
+        if (!taskBag(this).closed) cx.notify();
       }
     });
   }
@@ -688,7 +699,7 @@ export class ReviewDiff {
     if (this.editing !== null || this.searching || m.platform || m.control || m.alt) return false;
     if (this.reading) {
       if (e.key !== "]" || !this.files.length) return false;
-      cx.spawn(async (cx) => { await this.showFile(this.files.find((f) => f.path === this.open?.path) ?? this.files[0], cx); });
+      taskBag(this).replace("file", cx.spawn(async (cx) => { await this.showFile(this.files.find((f) => f.path === this.open?.path) ?? this.files[0], cx); }));
       cx.stop_propagation();
       return true;
     }
@@ -700,7 +711,7 @@ export class ReviewDiff {
     else if (e.key === "p") this.jumpHunk(-1, cx);
     else if (e.key === "/") this.openSearch(cx);
     else if (step < 0 && at === 0 && this.about) this.showAbout(cx);
-    else if (step && this.files[at + step]) cx.spawn(async (cx) => { await this.showFile(this.files[at + step], cx); });
+    else if (step && this.files[at + step]) taskBag(this).replace("file", cx.spawn(async (cx) => { await this.showFile(this.files[at + step], cx); }));
     else return false;
     cx.stop_propagation();
     return true;
@@ -854,9 +865,9 @@ export class ReviewDiff {
         return h_flex().id(`rv-file-${f.path}`).h(24).flex_none().px(8).gap(8).items_center().rounded(6).cursor_pointer()
           .when(!this.reading && this.open?.path === f.path, (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => cx.spawn(async (cx) => {
+          .on_click((_e, cx) => taskBag(this).replace("file", cx.spawn(async (cx) => {
             await this.showFile(f, cx);
-          }))
+          })))
           .child(button(t, `rv-viewed-${f.path}`, [checkbox(t, seen)], (cx) => this.toggleViewed(f.path, cx),
             { size: "sm", selected: seen, disabled: !this.hashes.get(f.path), accessibleLabel: `${seen ? "Mark unviewed" : "Mark viewed"}: ${f.path}`, tip: "Viewed files become unviewed if their contents change" }))
           .child(h_flex().flex_1().min_w(0).gap(2).items_baseline().overflow_hidden()

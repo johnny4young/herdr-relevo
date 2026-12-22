@@ -6,6 +6,7 @@ import { launchSkill } from "./skills.js";
 import { showPanel } from "./toolbar.js";
 import { openGoal } from "./goals-editor.js";
 import { openUrl } from "./ui.js";
+import { taskBag } from "./lib/tasks.js";
 
 // A request to focus the Inbox, with the pane to give the keyboard back to on Esc.
 export const INBOX_FOCUS = "relevo.inbox.focus";
@@ -64,10 +65,11 @@ export class KeyNav {
     else if (this.pendingSel && Date.now() - this.pendingSel.at < 10 * 60000) this.reveal(this.pendingSel.id);
     this.pendingSel = null;
     // Focus can't move during render, so it moves on the next tick.
-    cx.timer.after(30, (cx) => {
+    taskBag(this).replace("focus", cx.timer.after(30, (cx) => {
+      if (taskBag(this).closed) return;
       this.h.focus();
       cx.notify();
-    });
+    }));
   }
 
   // The filter field opens under the header; what it holds narrows Now to the rows whose words contain it.

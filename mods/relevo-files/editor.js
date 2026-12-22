@@ -4,6 +4,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, Editor, EditorState } from "gpui-base";
 import { exec, readTextFile, writeTextFile, watchFolder, theme, settings } from "herdr";
 import { languageOf, textState, parentOf } from "./lib/paths.js";
+import { taskBag } from "./lib/tasks.js";
 
 async function sizeOf(path) {
   const r = await exec("stat", ["-f", "%z", path]).catch(() => null);
@@ -88,19 +89,19 @@ export class FileEditor {
   watch(cx) {
     if (this.watching) return;
     this.watching = true;
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("watch", cx.spawn(async (cx) => {
       try {
-        while (this.open) {
+        while (this.open && !taskBag(this).closed) {
           const pending = this.watchHandle = watchFolder(parentOf(this.path));
           const changed = await pending;
           if (this.watchHandle === pending) this.watchHandle = null;
-          if (!this.open) return;
+          if (!this.open || taskBag(this).closed) return;
           if (changed.includes(this.path)) await this.changedOnDisk(cx);
         }
       } catch { /* the folder went away; the next read says so */ }
       this.watchHandle = null;
       this.watching = false;
-    });
+    }));
   }
 
   async changedOnDisk(cx) {
@@ -192,14 +193,15 @@ export class FileEditor {
 
   flash(text, cx) {
     this.note = text;
-    cx.timer.after(1500, (cx) => {
-      if (!this.open || this.note !== text) return;
+    taskBag(this).replace("flash", cx.timer.after(1500, (cx) => {
+      if (!this.open || taskBag(this).closed || this.note !== text) return;
       this.note = null;
       cx.notify();
-    });
+    }));
   }
 
   close() {
+    taskBag(this).cancelAll();
     this.open = false;
     this.watchHandle?.cancel?.();
     this.watchHandle = null;
@@ -241,7 +243,7 @@ export class FileEditor {
         // Nothing to reload from a deleted file, and it would discard the edits.
         .when(this.disk !== null, (el) => el.child(div().id("fe-reload").px(8).h(22).flex().items_center().rounded(5).cursor_pointer()
           .border(1).border_color(t.border).hover((s) => s.bg(t.hover))
-          .on_click((_e, cx) => cx.spawn(async (cx) => this.reload(cx))).child("Reload")))
+          .on_click((_e, cx) => taskBag(this).track(cx.spawn(async (cx) => this.reload(cx)))).child("Reload")))
         .child(div().id("fe-keep").px(8).h(22).flex().items_center().rounded(5).cursor_pointer()
           .bg(t.solid ?? t.accent).text_color(t.solid_foreground ?? t.accent_foreground)
           .on_click((_e, cx) => cx.spawn(async (cx) => this.keepMine(cx))).child("Keep mine"))))

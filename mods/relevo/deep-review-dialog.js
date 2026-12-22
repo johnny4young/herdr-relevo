@@ -14,6 +14,7 @@ import { ago } from "./lib/time.js";
 import { reviewTitle } from "./lib/deep-review.js";
 import { deepSetup } from "./deep-review.js";
 import { button, checkbox, digit, grabFocus, held, keycap } from "./ui.js";
+import { taskBag } from "./lib/tasks.js";
 
 export const DEEP_ASK = "relevo.deep.ask";
 export const DEEP_LAST = "relevo.deep.last";
@@ -33,12 +34,12 @@ export class DeepReviewDialog {
     const start = (shared(DEEP_LAST) ?? deepSetup()).filter((r) => r.account === "repo" || providerFor(r.account).caps.accounts || runnableAccounts().some((a) => a.key === r.account));
     this.rows = (start.length ? start : deepSetup()).slice(0, MAX_REVIEWERS).map((r) => this.row(r));
     this.h = cx.focus_handle();
-    grabFocus(this.h, cx, () => !this.gone);
-    cx.spawn(async (cx) => { this.quotas = await loadClaudeQuotas().catch(() => ({})); cx.notify(); });
-    cx.spawn(async (cx) => { this.report = await readReport().catch(() => null); cx.notify(); });
+    taskBag(this).track(grabFocus(this.h, cx, () => !this.gone));
+    taskBag(this).track(cx.spawn(async (cx) => { this.quotas = await loadClaudeQuotas().catch(() => ({})); if (!taskBag(this).closed) cx.notify(); }));
+    taskBag(this).track(cx.spawn(async (cx) => { this.report = await readReport().catch(() => null); if (!taskBag(this).closed) cx.notify(); }));
   }
 
-  close() { this.gone = true; this.h?.release(); for (const r of this.rows) r.model.release(); }
+  close() { taskBag(this).cancelAll(); this.gone = true; this.h?.release(); for (const r of this.rows) r.model.release(); }
 
   row(r = { account: "repo", model: "sonnet", effort: "high", speed: "standard" }) {
     const speeds = providerFor(r.account).speeds ?? ["standard"];

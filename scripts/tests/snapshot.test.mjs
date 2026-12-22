@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { extract, text } from '../snapshot-data.mjs';
-import { profile } from '../snapshot-herdr.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { copyMods, profile } from '../snapshot-herdr.mjs';
 const fixture = () => ({ 'herdr-app': { value: { spaces: [{ id: 's1', name: '$(touch /tmp/unsafe)', folder: '/secret/private/repo', tabs: [{ id: 'tab1', name: 'Tab', root: { type: 'row', children: [{ type: 'block', content: { terminal: 't1' } }] } }] }] } } });
 const first = (out) => out.spaces[0].tabs[0].terminals[0];
 test('extractor allowlists metadata, never executable or sensitive fields', () => {
@@ -44,4 +47,14 @@ test('runtime cannot read snapshot source; extractor denies network and child pr
   assert.match(profile(true), /default\/docs.json/);
   assert.match(profile(true), /\(deny process-fork\)/);
   assert.match(profile(false), /\(deny network\*\)/);
+});
+test('a file one mod links from another resolves inside the copied mods, also when copied again', (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-snapshot-'))), to = path.join(base, 'app/mods');
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const from = path.join(import.meta.dirname, '../../mods');
+  for (let i = 0; i < 2; i++) {
+    copyMods(from, to);
+    for (const link of ['relevo-agents/lib/tasks.js', 'relevo-files/lib/trusted-git.js']) assert.equal(fs.realpathSync(path.join(to, link)), path.join(to, 'relevo/lib', path.basename(link)));
+  }
+  assert.equal(fs.existsSync(path.join(to, 'relevo/config.js')), false);
 });

@@ -3,6 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { exec, writeTextFile, props, openOverlay, closeOverlay, notify, theme, shared, setShared } from "herdr";
 import { nameError, join, baseName, parentOf, targetFolder } from "./lib/paths.js";
+import { taskBag } from "./lib/tasks.js";
 
 // Tells every tree copy what happened, so it can open, follow or drop the path.
 export function announce(event) {
@@ -37,6 +38,10 @@ async function trash(root, rel) {
 }
 
 export class FileMenu {
+  close() {
+    taskBag(this).cancelAll();
+  }
+
   render() {
     const t = theme(), p = props() ?? {}, { root, path = "", dir, local, overlay } = p;
     const abs = join(root, path), isRoot = !path;
@@ -66,7 +71,7 @@ export class FileMenu {
               } catch (e) {
                 notify({ title: "Not moved to Trash", body: String(e?.message ?? e), level: "error" });
               }
-              closeOverlay(overlay);
+              if (!taskBag(this).closed) closeOverlay(overlay);
             });
             return true;
           })))
@@ -110,9 +115,11 @@ export class NameDialog {
           await create(root, rel, mode === "new-folder");
           announce({ kind: mode === "new-folder" ? "folder" : "open", root, path: rel });
         }
-        closeOverlay(overlay);
+        if (!taskBag(this).closed) closeOverlay(overlay);
       } catch (e) {
-        this.error = String(e?.message ?? e);
+        const message = String(e?.message ?? e);
+        if (taskBag(this).closed) return notify({ title: mode === "rename" ? "Not renamed" : "Not created", body: message, level: "error" });
+        this.error = message;
         this.busy = false;
         cx.notify();
       }
@@ -120,6 +127,7 @@ export class NameDialog {
   }
 
   close() {
+    taskBag(this).cancelAll();
     this.input.release();
   }
 

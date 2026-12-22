@@ -25,6 +25,7 @@ import { SessionFinder, openSessions } from "./sessions.js";
 import { UsageDialog, openUsage } from "./usage.js";
 import { Workflow, openWorkflow } from "./workflow.js";
 import { openBackgroundSession } from "./elsewhere.js";
+import { taskBag } from "./lib/tasks.js";
 
 const ROLES = {
   workflow: Workflow, "account-status": AccountStatus,
@@ -49,15 +50,19 @@ export default class Relevo extends View {
     this.part.init?.(snapshot ? { ...props(), syntheticPreview: true } : props(), cx);
     // Preview roles never start account watchers, usage scans, or command listeners.
     if (preview) return;
-    cx.spawn(async (cx) => {
+    taskBag(this).track(cx.spawn(async (cx) => {
       await loadKeys();
-      cx.notify();
-    });
+      if (!taskBag(this).closed) cx.notify();
+    }));
     // keys.json "relevo.<command>"; only the sidebar copy listens, so each runs once.
     if (role === "accounts" || (role === "account-status" && this.part.detail !== true)) {
-      cx.spawn(async (cx) => {
-        for (;;) this.command(await nextCommand(), cx);
-      });
+      taskBag(this).track(cx.spawn(async (cx) => {
+        for (;;) {
+          const cmd = await nextCommand();
+          if (taskBag(this).closed) return;
+          this.command(cmd, cx);
+        }
+      }));
     }
   }
 
@@ -106,6 +111,7 @@ export default class Relevo extends View {
   }
 
   async close(cx) {
+    taskBag(this).cancelAll();
     await this.part.close?.(cx);
   }
 

@@ -25,6 +25,8 @@ export const BACKUPS_ROOT = "backups";
 export const SKILLS = {};
 export const REPLIES = [];
 `;
+// Links stay relative: resolved, they would point into the checkout, which the sandbox can't read.
+export const copyMods = (from, to) => fs.cpSync(from, to, { recursive: true, verbatimSymlinks: true, filter: (p) => !['config.js', 'node_modules', '.git'].includes(path.basename(p)) });
 export function profile(extraction = false) {
   const q = JSON.stringify;
   let s = `(version 1)\n(allow default)\n(deny network*)\n(deny file-write*)\n(allow file-write* (subpath ${q(ROOT)}))\n(allow file-write-data (literal "/dev/null"))\n(deny file-read* (subpath ${q(HOME)}))\n`;
@@ -86,7 +88,7 @@ function setup(refresh) {
     const archive = join(`archives/${Date.now()}`); fs.mkdirSync(archive);
     for (const name of ['shared.json', 'data/relevo-snapshot.json']) if (fs.existsSync(join(`app/${name}`))) fs.copyFileSync(join(`app/${name}`), path.join(archive, path.basename(name)));
   }
-  fs.cpSync(path.join(REPO, 'mods'), join('app/mods'), { recursive: true, filter: (p) => !['config.js', 'node_modules', '.git'].includes(path.basename(p)) });
+  copyMods(path.join(REPO, 'mods'), join('app/mods'));
   write(join('app/mods/relevo/config.js'), INERT_CONFIG);
   fs.copyFileSync(path.join(REPO, 'layouts/relevo-snapshot.json'), join('app/layouts/relevo-snapshot.json'));
   for (const [name, target] of [['hc', CORE], ['herdr-core', CORE], ['herdr-app', APP]]) if (!fs.existsSync(join(`bin/${name}`))) fs.symlinkSync(target, join(`bin/${name}`));

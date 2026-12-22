@@ -15,6 +15,7 @@ import { decideGuard } from "./lib/workflow-navigation.js";
 import { plusMinus } from "./ui.js";
 import { runCostLine, resumable, attemptHistory, canCompare, compareAttempts, diffFiles, batchSummary, sameRepository, thenWords } from "./lib/run-compare.js";
 import { noteUse } from "./run-usage.js";
+import { taskBag } from "./lib/tasks.js";
 
 const SETUPS = "runs-setups";
 const quiet = (t, id, words) => div().id(id).px(8).text_size(11).text_color(t.muted).child(words);
@@ -26,12 +27,14 @@ export class RunCompareViews {
     const key = shared(USAGE)?.updated ?? 0;
     if (this.runUsageKey === key || this.runUsageLoading) return;
     this.runUsageLoading = true;
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("run-usage", cx.spawn(async (cx) => {
       const report = await readReport();
+      this.runUsageLoading = false;
+      if (taskBag(this).closed) return;
       this.runSessions = Array.isArray(report?.runs) ? report.runs : [];
-      this.runUsageKey = key; this.runUsageLoading = false;
+      this.runUsageKey = key;
       cx.notify();
-    });
+    }));
   }
 
   // Pause stops every dispatch; Resume takes back only this run's work that was under way.
@@ -45,6 +48,7 @@ export class RunCompareViews {
         }
       } catch (e) { this.runError = `Action needs attention: ${e.message ?? e}`; }
       this.runBusy = false;
+      if (taskBag(this).closed) return;
       this.loadGoals(cx);
       this.h.focus(); cx.notify();
     });
@@ -96,13 +100,14 @@ export class RunCompareViews {
     const pair = compareAttempts(task).diff;
     if (!pair || this.compareDiff?.loading) return;
     this.compareDiff = { loading: true, to: pair.to }; cx.notify();
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("attempt-diff", cx.spawn(async (cx) => {
       let next;
       try { next = { to: pair.to, result: (await workflowCommand({ action: "attempt-diff", taskId: task.id, from: pair.from, to: pair.to })).result ?? {} }; }
       catch (e) { next = { to: pair.to, error: String(e.message ?? e) }; }
+      if (taskBag(this).closed) return;
       if (this.runCompare === task.id) this.compareDiff = next;
       cx.notify();
-    });
+    }));
   }
 
   compareView(t, task) {
@@ -176,6 +181,7 @@ export class RunCompareViews {
         this.sel = next ? `task-${next.id}` : null;
       } catch (e) { this.runError = `Action needs attention: ${e.message ?? e}`; }
       this.runBusy = false;
+      if (taskBag(this).closed) return;
       this.loadGoals(cx);
       this.h.focus(); cx.notify();
     });

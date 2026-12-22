@@ -33,6 +33,7 @@ import { noteUse } from "./run-usage.js";
 import { deepReviewNotice, startDeepReview } from "./deep-review.js";
 import { DEEP_ASK, openDeepReview } from "./deep-review-dialog.js";
 import { RUN_START, launchRun } from "./run-launcher.js";
+import { taskBag } from "./lib/tasks.js";
 
 const ADDRESSED = ".local/state/relevo/addressed.json";
 
@@ -46,15 +47,16 @@ export class PrViews {
   }
 
   loadAddressed(cx) {
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("addressed", cx.spawn(async (cx) => {
       try {
         this.addressed = JSON.parse(await readTextFile(`${home()}/${ADDRESSED}`) ?? "{}") ?? {};
       } catch {
         this.addressed = {};
       }
+      if (taskBag(this).closed) return;
       this.publish();
       cx.notify();
-    });
+    }));
   }
 
   // Marks or unmarks a PR as addressed and writes the marks file.
@@ -81,16 +83,16 @@ export class PrViews {
     this.scanningPRs = true;
     this.scanStarted = Date.now();
     if (!this.prsAt) cx.notify();
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("scan-prs", cx.spawn(async (cx) => {
       try {
         await this.loadPRs();
       } catch (e) {
         this.error = `PRs: ${e?.message ?? e}`;
       } finally {
         this.scanningPRs = false;
-        cx.notify();
+        if (!taskBag(this).closed) cx.notify();
       }
-    });
+    }));
   }
 
   // One GraphQL query, tried twice: GitHub's 502s and cut answers come and go.
@@ -253,7 +255,9 @@ export class PrViews {
     cx.spawn(async (cx) => {
       try { await launchRun(ask.fields, ask.pr, cx, ask.adoptedWorktree ?? null); }
       catch (error) { notify({ title: "The run did not start", body: String(error?.message ?? error), level: "error" }); }
-      this.runStarting = false; this.loadGoals?.(cx); cx.notify();
+      this.runStarting = false;
+      if (taskBag(this).closed) return;
+      this.loadGoals?.(cx); cx.notify();
     });
   }
 
@@ -277,7 +281,8 @@ export class PrViews {
     cx.spawn(async (cx) => {
       try { await startDeepReview(pr, this.clones[pr.repo], cx, setup); }
       catch (error) { deepReviewNotice("Deep review not started", error); }
-      this.deepFor = null; cx.notify();
+      this.deepFor = null;
+      if (!taskBag(this).closed) cx.notify();
     });
   }
 
@@ -304,10 +309,10 @@ export class PrViews {
           if (r.code !== 0) return notify({ title: `Could not retry CI · ${name}`, body: r.stderr?.trim().split("\n")[0], level: "warning" });
         }
         notify({ title: `CI restarted · ${name}`, level: "success" });
-        this.scanPRs(cx);
+        if (!taskBag(this).closed) this.scanPRs(cx);
       } finally {
         this.retrying.delete(pr.url);
-        cx.notify();
+        if (!taskBag(this).closed) cx.notify();
       }
     });
   }
@@ -319,7 +324,7 @@ export class PrViews {
       const r = await exec("gh", ["pr", ...args, String(pr.number), "--repo", pr.repo]);
       if (r.code !== 0) return notify({ title: `Could not do it · ${name}`, body: r.stderr?.trim().split("\n")[0], level: "warning" });
       notify({ title: `${done} · ${name}`, level: "success" });
-      this.scanPRs(cx);
+      if (!taskBag(this).closed) this.scanPRs(cx);
     });
   }
 
@@ -435,7 +440,8 @@ export class PrViews {
       } catch (error) {
         notify({ title: "Could not prepare the run", body: String(error?.message ?? error), level: "error" });
       }
-      this.fixing = null; cx.notify();
+      this.fixing = null;
+      if (!taskBag(this).closed) cx.notify();
     });
   }
 
@@ -675,12 +681,12 @@ export class PrViews {
         if (r.code !== 0 || out?.error) throw Error(out?.error || r.stderr?.trim() || "Restack failed");
         const res = out?.result ?? {};
         notify(restackNotice(name, move, res));
-        if (res.ok) this.scanPRs(cx);
+        if (res.ok && !taskBag(this).closed) this.scanPRs(cx);
       } catch (e) {
         notify({ title: `Restack failed · ${name}`, body: String(e?.message ?? e), level: "error" });
       } finally {
         this.restacking = null;
-        cx.notify();
+        if (!taskBag(this).closed) cx.notify();
       }
     });
   }

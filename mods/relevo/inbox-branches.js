@@ -6,6 +6,7 @@ import { contextOfPath, inFocus } from "./context.js";
 import { deleteBranch, scanStale, staleOf } from "./branches.js";
 import { staleReason } from "./lib/branches.js";
 import { button, foldRow, joined, row, spinner, toggleFold, LANE } from "./ui.js";
+import { taskBag } from "./lib/tasks.js";
 
 const idOf = (b) => `br-${b.main}:${b.name}`;
 
@@ -15,9 +16,10 @@ export class BranchViews {
     if (this.scanningStale) return;
     this.scanningStale = true;
     cx.notify();
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("scan-stale", cx.spawn(async (cx) => {
       try {
         const read = await scanStale(force);
+        if (taskBag(this).closed) return;
         this.stale = read.branches;
         this.staleMissed = read.failed;
         this.staleFailed = null;
@@ -26,8 +28,8 @@ export class BranchViews {
       } finally {
         this.scanningStale = false;
       }
-      cx.notify();
-    });
+      if (!taskBag(this).closed) cx.notify();
+    }));
   }
 
   // The branches read so far, in the focused context; none before the fold first opens.
@@ -45,18 +47,18 @@ export class BranchViews {
     if (this.staleRetrying.has(main)) return;
     this.staleRetrying.add(main);
     cx.notify();
-    cx.spawn(async (cx) => {
+    taskBag(this).track(cx.spawn(async (cx) => {
       try {
         const read = await staleOf(main);
-        if (!read.failed) {
+        if (!read.failed && !taskBag(this).closed) {
           this.stale = [...(this.stale ?? []).filter((b) => b.main !== main), ...read.list];
           this.staleMissed = (this.staleMissed ?? []).filter((m) => m !== main);
         }
       } finally {
         this.staleRetrying.delete(main);
       }
-      cx.notify();
-    });
+      if (!taskBag(this).closed) cx.notify();
+    }));
   }
 
   missedRow(t, main) {
@@ -95,7 +97,7 @@ export class BranchViews {
       } finally {
         this.staleBusy.delete(idOf(b));
       }
-      cx.notify();
+      if (!taskBag(this).closed) cx.notify();
     });
   }
 

@@ -52,23 +52,114 @@ export const text = (node) => (typeof node === "string" || typeof node === "numb
   ? String(node)
   : kids(node).map(text).filter(Boolean).join(" "));
 
+function cancelledTask() {
+  const p = new Promise(() => {});
+  p.cancel = () => {};
+  p.is_done = () => true;
+  return p;
+}
+
 export function fakeCx() {
   const timers = [];
+  const spawns = [];
+  const makeTimer = (ms, fn, once = false) => {
+    const entry = {
+      ms,
+      fn,
+      ...(once ? { once: true } : {}),
+      cancelled: false,
+      done: false,
+      cancel() { entry.cancelled = true; },
+      is_done() { return entry.cancelled || entry.done; },
+    };
+    timers.push(entry);
+    return entry;
+  };
   const cx = {
     timers,
+    spawns,
+    disposed: false,
     notified: 0,
     slept: [],
+    dispose() { cx.disposed = true; },
     notify() { cx.notified += 1; },
     stop_propagation() {},
-    spawn(body) { return Promise.resolve().then(() => body(cx)); },
+    spawn(body, opts) {
+      const entry = {
+        opts,
+        cancelled: false,
+        done: false,
+        cancel() { entry.cancelled = true; },
+        is_done() { return entry.cancelled || entry.done; },
+      };
+      spawns.push(entry);
+      const detached = opts?.owner === null;
+      const alive = () => {
+        if (cx.disposed && !detached) throw Error("view closed");
+      };
+      const taskCx = Object.create(cx, {
+        notify: {
+          value: () => {
+            if (entry.cancelled) return;
+            alive();
+            cx.notify();
+          },
+        },
+        sleep: {
+          value: (ms) => {
+            if (entry.cancelled) return new Promise(() => {});
+            try { alive(); } catch (err) { return Promise.reject(err); }
+            return cx.sleep(ms).then((value) => {
+              if (entry.cancelled) return new Promise(() => {});
+              alive();
+              return value;
+            });
+          },
+        },
+        spawn: { value: (nextBody, nextOpts) => (entry.cancelled ? cancelledTask() : cx.spawn(nextBody, nextOpts)) },
+        timer: {
+          value: {
+            every: (ms, fn) => (entry.cancelled ? cancelledTask() : cx.timer.every(ms, fn)),
+            after: (ms, fn) => (entry.cancelled ? cancelledTask() : cx.timer.after(ms, fn)),
+          },
+        },
+      });
+      const run = Promise.resolve().then(() => {
+        if (entry.cancelled) return new Promise(() => {});
+        return body(taskCx);
+      });
+      // Mirrors QuickJS Task.cancel(): cancelled tasks never settle their outer promise.
+      const settled = new Promise((resolve, reject) => {
+        run.then(
+          (value) => {
+            if (entry.cancelled) return;
+            entry.done = true;
+            resolve(value);
+          },
+          (err) => {
+            if (entry.cancelled) return;
+            entry.done = true;
+            reject(err);
+          },
+        );
+      });
+      settled.cancel = entry.cancel;
+      settled.is_done = entry.is_done;
+      entry.promise = settled;
+      return settled;
+    },
     sleep: async (ms) => { cx.slept.push(ms); },
     focus_handle: () => ({ focus() {}, is_focused: () => false, release() {} }),
     timer: {
-      every: (ms, fn) => void timers.push({ ms, fn }),
-      after: (ms, fn) => void timers.push({ ms, fn, once: true }),
+      every: (ms, fn) => makeTimer(ms, fn, false),
+      after: (ms, fn) => makeTimer(ms, fn, true),
     },
-    // Runs the repeating timers of that period.
-    fire: (ms) => timers.filter((t) => t.ms === ms && !t.once).forEach((t) => t.fn(cx)),
+    // Runs active repeating timers of that period.
+    fire: (ms) => timers.filter((t) => t.ms === ms && !t.once && !t.cancelled && !t.done).forEach((t) => t.fn(cx)),
+    // Runs active one-shot timers (optionally filtered by delay).
+    fireAfter: (ms) => timers
+      .filter((t) => t.once && !t.cancelled && !t.done && (ms === undefined || t.ms === ms))
+      .forEach((t) => { t.done = true; t.fn(cx); }),
   };
   return cx;
 }

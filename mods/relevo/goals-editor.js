@@ -18,6 +18,7 @@ import { githubRepo, withoutLogin } from "./lib/git.js";
 import { RUN_START } from "./run-launcher.js";
 import { GOAL_MODE, GOAL_SCOPE } from "./inbox-goals.js";
 import { showPanel } from "./toolbar.js";
+import { taskBag } from "./lib/tasks.js";
 
 async function workflowTasks() {
   const raw = await readRunState();
@@ -72,7 +73,7 @@ export class GoalEditor {
     this.busy = true;
     this.error = undefined;
     cx.notify();
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("load", cx.spawn(async (cx) => {
       try {
         const { doc } = await readGoals();
         if (this.closed) return;
@@ -121,14 +122,15 @@ export class GoalEditor {
       const focusField = this.loadContext.mode === "run"
         ? (this.issueOpen ? this.issueRef : this.fields.criteria)
         : this.fields.title;
-      cx.timer.after(30, () => {
+      taskBag(this).replace("focus", cx.timer.after(30, () => {
         if (!this.closed && !this.busy && this.panel === "decision" && this.goal) focusField.focus();
-      });
+      }));
       cx.notify();
-    });
+    }));
   }
 
   close() {
+    taskBag(this).cancelAll();
     if (this.closed) return;
     this.closed = true;
     this.h.release();
@@ -150,7 +152,7 @@ export class GoalEditor {
     this.issueBusy = true;
     this.error = null;
     cx.notify();
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("issue", cx.spawn(async (cx) => {
       try {
         // Another repo's issue text would land in this repo's PR body: the second Load confirms it.
         const root = this.runDefaults?.root;
@@ -184,16 +186,16 @@ export class GoalEditor {
         this.issueBusy = false;
         if (!this.closed) cx.notify();
       }
-    });
+    }));
   }
 
   focusPlanStep(input, cx) {
     const request = ++this.planFocusRequest;
-    cx.timer.after(30, () => {
+    taskBag(this).replace("plan-focus", cx.timer.after(30, () => {
       if (this.closed || this.busy || this.panel !== "plan" || request !== this.planFocusRequest) return;
       if (input && this.steps.some((step) => step.input === input)) input.focus();
       else if (!input && !this.steps.length) { this.panel = "decision"; this.fields.criteria.focus(); cx.notify(); }
-    });
+    }));
   }
 
   async attachFiles(cx) {
@@ -302,10 +304,10 @@ export class GoalEditor {
       const message = invalid.message ?? (!invalid.value ? invalid.required : `Keep ${invalid.label} to ${invalid.limit} characters or fewer.`);
       this.error = message; this.panel = invalid.panel;
       if ([this.fields.decision, this.fields.recommendation, this.response].includes(invalid.input)) this.reviewNotesOpen = true;
-      cx.timer.after(30, () => {
+      taskBag(this).replace("focus", cx.timer.after(30, () => {
         const retained = [...Object.values(this.fields), this.response, this.link, ...this.steps.map((step) => step.input)].includes(invalid.input);
         if (!this.closed && !this.busy && this.error === message && this.panel === invalid.panel && retained) invalid.input.focus();
-      });
+      }));
       cx.notify(); return;
     }
     this.busy = true;

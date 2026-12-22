@@ -8,6 +8,7 @@ import { ago } from "./lib/time.js";
 import { scanWorktrees, removalCheck, removeWorktree, runIn } from "./worktrees.js";
 import { headOf, logRemoval } from "./worktree-actions.js";
 import { icon, openUrl } from "./ui.js";
+import { taskBag } from "./lib/tasks.js";
 
 export const LANDING = "relevo.landing";
 const TICK_MS = 20000;
@@ -23,7 +24,7 @@ const first = (r) => (r?.stderr ?? "").trim().split("\n")[0];
 
 export class LandViews {
   startLand(cx) {
-    cx.timer.every(TICK_MS, (cx) => this.landTick(cx));
+    taskBag(this).track(cx.timer.every(TICK_MS, (cx) => this.landTick(cx)));
   }
 
   landing() {
@@ -49,7 +50,7 @@ export class LandViews {
       go();
     } else {
       this.arming = { key, at: Date.now() };
-      cx.timer.after(ARM_MS + 50, (cx) => cx.notify());
+      taskBag(this).replace("arm", cx.timer.after(ARM_MS + 50, (cx) => cx.notify()));
     }
     cx.notify();
   }
@@ -65,7 +66,7 @@ export class LandViews {
     cx.notify();
     cx.spawn(async (cx) => {
       const name = `${pr.repo.split("/")[1]} #${pr.number}`;
-      const undo = () => { this.setLanding(pr.url, null); cx.notify(); };
+      const undo = () => { this.setLanding(pr.url, null); if (!taskBag(this).closed) cx.notify(); };
       // The card can be minutes old: new commits since then are news to look at, not a merge error.
       const now = await exec("gh", ["pr", "view", String(pr.number), "--repo", pr.repo, "--json", "headRefOid,state"]);
       let head = null;
@@ -124,7 +125,7 @@ export class LandViews {
       for (const url of Object.keys(this.landAsked)) if (!this.landing()[url]) delete this.landAsked[url];
     } finally {
       this.landBusy = false;
-      if (JSON.stringify(shared(LANDING) ?? {}) !== before) cx.notify();
+      if (!taskBag(this).closed && JSON.stringify(shared(LANDING) ?? {}) !== before) cx.notify();
     }
   }
 
@@ -252,7 +253,7 @@ export class LandViews {
         this.setLanding(url, null);
       } finally {
         this.cancellingAuto.delete(url);
-        cx.notify();
+        if (!taskBag(this).closed) cx.notify();
       }
     });
   }

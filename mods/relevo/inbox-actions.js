@@ -4,6 +4,7 @@ import { exec, home, readTextFile, notify } from "herdr";
 import { SNOOZE_PRESETS, isSnoozed, nextWake, pruneSnoozed, snoozeLabel, snoozeUntil } from "./lib/snooze.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, foldRow, icon, keycap } from "./ui.js";
+import { taskBag } from "./lib/tasks.js";
 
 const SNOOZE_FILE = ".local/state/relevo/snoozed.json";
 
@@ -11,12 +12,12 @@ const SNOOZE_FILE = ".local/state/relevo/snoozed.json";
 export class ActionViews {
   loadSnoozed(cx) {
     const editGen = this.snoozeEditGen ?? 0;
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("snoozed", cx.spawn(async (cx) => {
       try {
         await (this.snoozeWrite ?? Promise.resolve());
-        if ((this.snoozeEditGen ?? 0) !== editGen) return;
+        if (taskBag(this).closed || (this.snoozeEditGen ?? 0) !== editGen) return;
         const raw = await readTextFile(`${home()}/${SNOOZE_FILE}`);
-        if ((this.snoozeEditGen ?? 0) !== editGen) return;
+        if (taskBag(this).closed || (this.snoozeEditGen ?? 0) !== editGen) return;
         const next = raw ? pruneSnoozed(JSON.parse(raw)) : this.snoozedLoaded ? {} : null;
         if (!next) return;
         if (this.snoozedLoaded && JSON.stringify(next) === JSON.stringify(this.snoozed)) return;
@@ -28,7 +29,7 @@ export class ActionViews {
       } catch {
         this.snoozed = this.snoozed ?? {};
       }
-    });
+    }));
   }
 
   saveSnoozed(delta) {
@@ -67,13 +68,13 @@ export class ActionViews {
   // A row comes back when its snooze runs out, not at the next PR scan; a newer call drops the older timer.
   wakeSnoozes(cx) {
     const gen = this.snoozeGen = (this.snoozeGen ?? 0) + 1, wait = nextWake(this.snoozed);
-    if (wait === null) return;
-    cx.timer.after(Math.ceil(Math.min(wait, 86400) * 1000) + 500, (cx) => {
-      if (gen !== this.snoozeGen) return;
+    if (wait === null) return taskBag(this).replace("snooze", null);
+    taskBag(this).replace("snooze", cx.timer.after(Math.ceil(Math.min(wait, 86400) * 1000) + 500, (cx) => {
+      if (gen !== this.snoozeGen || taskBag(this).closed) return;
       this.publish();
       cx.notify();
       this.wakeSnoozes(cx);
-    });
+    }));
   }
 
   isRowSnoozed(id, meta = {}) {

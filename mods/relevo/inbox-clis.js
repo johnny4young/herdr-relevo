@@ -7,6 +7,7 @@ import { PROVIDERS, providerOf } from "./lib/providers.js";
 import { WRITE_SCRIPT, renderConfig } from "./lib/settings.js";
 import { shellArgv } from "./lib/session-env.js";
 import { joined, keysOf, legHeader } from "./ui.js";
+import { taskBag } from "./lib/tasks.js";
 
 // In the person's login shell, as an agent starts: a CLI installed under home is on that PATH only.
 const login = (script, ...args) => {
@@ -20,11 +21,12 @@ const HOOK_WORDS = { outdated: "Herdr hook outdated", "not installed": "no Herdr
 // it uses whose Herdr hook needs installing again.
 export class CliViews {
   scanClis(cx) {
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("scan-clis", cx.spawn(async (cx) => {
       const [found, status] = await Promise.all([
         login(FIND_SCRIPT, ...bins()).then((r) => (r.code === 0 ? r.stdout : null)).catch(() => null),
         login("herdr integration status").then((r) => (r.code === 0 ? r.stdout : null)).catch(() => null),
       ]);
+      if (taskBag(this).closed) return;
       // A shell that found none at all, not even the CLI Relevo runs on, says nothing about the machine.
       const have = new Set((found ?? "").split("\n").map((line) => line.trim()).filter(Boolean));
       if (have.size) {
@@ -32,7 +34,7 @@ export class CliViews {
       }
       this.integrations = status === null ? null : parseIntegrations(status);
       cx.notify();
-    });
+    }));
   }
 
   cliItems() {
@@ -53,7 +55,7 @@ export class CliViews {
         .catch((e) => ({ code: 1, stderr: String(e) }));
       this.cliBusy = null;
       this.cliError = r.code === 0 ? null : { id: o.id, text: r.stderr?.trim() || "Could not write config.js" };
-      cx.notify();
+      if (!taskBag(this).closed) cx.notify();
     });
   }
 
@@ -65,6 +67,7 @@ export class CliViews {
       const r = await login('herdr integration install "$1"', o.p.integration).catch((e) => ({ code: 1, stderr: String(e) }));
       this.cliBusy = null;
       this.cliError = r.code === 0 ? null : { id: o.id, text: r.stderr?.trim() || `herdr integration install ${o.p.integration} failed` };
+      if (taskBag(this).closed) return;
       this.scanClis(cx);
       cx.notify();
     });

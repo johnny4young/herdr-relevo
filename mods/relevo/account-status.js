@@ -11,6 +11,7 @@ import { handoffAgent, handoffFrom } from './handoff.js';
 import { band, button, digit, grabFocus, hairline, held, icon, keycap, meTint, overlayHeight, quotaTone, withKey } from './ui.js';
 import { duration, resetClock, resetText, windowLabel } from './lib/time.js';
 import { HANDOFF_AT, QUOTA_WARN, accountNote, quotaRingDots, quotaStatusText, quotaSummary, readAge } from './lib/account-status.js';
+import { taskBag } from './lib/tasks.js';
 
 const BAND = 150;
 // Rough widths of a status item's parts, to pick the fullest look in which every account fits the block.
@@ -28,22 +29,23 @@ export class AccountStatus extends Sidebar {
       // Status bar width comes from its own on_size_change, not Sidebar's 240px default.
       this.width = undefined;
       // A stale item shows its reading's age, which keeps changing while the reading doesn't.
-      if (!this.syntheticPreview) cx.timer.every(60000, (cx) => cx.notify());
+      if (!this.syntheticPreview) taskBag(this).track(cx.timer.every(60000, (cx) => cx.notify()));
       return;
     }
     this.quota = {};
     this.h = cx.focus_handle();
-    grabFocus(this.h, cx, () => !this.gone);
+    taskBag(this).track(grabFocus(this.h, cx, () => !this.gone));
     this.load(cx);
     // Redrawn even when nothing changed, so the age of the reading keeps counting.
-    cx.timer.every(30000, (cx) => {
+    taskBag(this).track(cx.timer.every(30000, (cx) => {
       if (this.gone) return;
       this.load(cx);
       cx.notify();
-    });
+    }));
   }
 
   close() {
+    super.close();
     this.gone = true;
     this.h?.release();
   }

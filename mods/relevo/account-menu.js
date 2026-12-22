@@ -12,6 +12,7 @@ import { openSettings } from "./settings.js";
 import { deepSetup } from "./deep-review.js";
 import { setupLine } from "./lib/deep-setup.js";
 import { openDeepReview } from "./deep-review-dialog.js";
+import { taskBag } from "./lib/tasks.js";
 
 // The ▾ beside a PR skill: one chip per account, the recommended and most used skills, and a new
 // session on the PR in its own worktree. Skills run on Claude accounts; Codex only takes the session.
@@ -27,21 +28,21 @@ export class AccountMenu {
     // into an endless spinner. Never change the person's selected account.
     for (const [field, errorField, load] of [
       ["quotas", "quotaError", loadClaudeQuotas], ["uses", "historyError", skillUses],
-    ]) cx.spawn(async (cx) => {
+    ]) taskBag(this).track(cx.spawn(async (cx) => {
       try {
         const value = await load();
-        if (this.closed) return;
+        if (this.closed || taskBag(this).closed) return;
         this[field] = value;
       } catch {
-        if (this.closed) return;
+        if (this.closed || taskBag(this).closed) return;
         this[field] = {};
         this[errorField] = true;
       }
       cx.notify();
-    });
+    }));
   }
 
-  close() { this.closed = true; }
+  close() { taskBag(this).cancelAll(); this.closed = true; }
 
   // Keep failures in the picker. Closing it does not cancel an already
   // requested session, but a late result must not touch the disposed menu.

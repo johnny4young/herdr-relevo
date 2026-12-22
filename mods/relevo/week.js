@@ -5,6 +5,7 @@ import { weekOf } from "./ledger.js";
 import { duration } from "./lib/time.js";
 import { weekTable } from "./lib/ledger.js";
 import { button, spinner } from "./ui.js";
+import { taskBag } from "./lib/tasks.js";
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -26,12 +27,16 @@ export class LedgerWeek {
     this.data = null;
     cx.notify();
     const offset = this.offset;
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("load", cx.spawn(async (cx) => {
       const data = await weekOf(offset);
-      if (offset !== this.offset) return;
+      if (taskBag(this).closed || offset !== this.offset) return;
       this.data = data;
       cx.notify();
-    });
+    }));
+  }
+
+  close() {
+    taskBag(this).cancelAll();
   }
 
   move(by, cx) {

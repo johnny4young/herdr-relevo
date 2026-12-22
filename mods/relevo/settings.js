@@ -1,11 +1,12 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, writeTextFile } from "herdr";
+import { theme, exec, appHome, props, openOverlay, closeOverlay, layout, notify, run, readTextFile, writeTextFile } from "herdr";
 import * as config from "./config.js";
 import { WRITE_SCRIPT, QUOTA_POLLING_MODES, configuredQuotaPolling, configuredQuotaStrategy, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
 import { agentAccounts, chip, loadClaudeQuotas } from "./accounts.js";
 import { quotaPollingMode } from "./quota.js";
 import { summarizeDiagnostics } from "./lib/diagnostics.js";
+import { taskBag } from "./lib/tasks.js";
 import { readRunState } from "./runtime-cli.js";
 import { loadConfiguredReviewRules } from "./review-rules.js";
 import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, speedsFor } from "./lib/deep-setup.js";
@@ -68,18 +69,18 @@ export class Settings {
     this.about = null;
     this.health = null;
     this.healthBusy = false;
-    cx.spawn(async (cx) => {
+    taskBag(this).track(cx.spawn(async (cx) => {
       this.about = aboutLine(await installedVersions());
-      if (!this.closed) cx.notify();
-    });
+      if (!this.closed && !taskBag(this).closed) cx.notify();
+    }));
     this.loadHealth(cx);
   }
 
   loadHealth(cx) {
-    if (this.healthBusy || this.closed) return;
+    if (this.healthBusy || this.closed || taskBag(this).closed) return;
     this.healthBusy = true;
     cx.notify();
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("health", cx.spawn(async (cx) => {
       try {
         const hookPath = `${appHome()}/mods/relevo/hooks/relevo-labels.sh`;
         const rulesSource = this.cfg.REVIEW_RULES_SOURCE ?? null;
@@ -92,15 +93,15 @@ export class Settings {
           loadClaudeQuotas().catch(() => ({})),
           rulesSource ? loadConfiguredReviewRules({ source: rulesSource }) : null,
         ]);
-        if (this.closed) return;
+        if (this.closed || taskBag(this).closed) return;
         let state = null;
         try { state = rawState ? JSON.parse(rawState) : null; } catch { state = null; }
         this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(), quotaMode: quotaPollingMode(this.cfg), repoRuns: this.cfg.REPO_RUNS, rules });
       } finally {
         this.healthBusy = false;
-        if (!this.closed) cx.notify();
+        if (!this.closed && !taskBag(this).closed) cx.notify();
       }
-    });
+    }));
   }
 
   deepRow(r = { account: "repo", model: "", effort: "high" }) {
@@ -304,9 +305,12 @@ export class Settings {
       if (this.panels) await this.applyPanels();
       const r = await exec("sh", ["-c", WRITE_SCRIPT, "sh", path, renderConfig({ ...this.cfg, ...this.collect() })])
         .catch((e) => ({ code: 1, stderr: String(e) }));
-      if (r.code === 0) return closeOverlay(props()?.overlay);
+      const closed = taskBag(this).closed;
+      if (r.code === 0) return closed ? undefined : closeOverlay(props()?.overlay);
+      const message = r.stderr.trim() || "Could not write config.js";
+      if (closed) return notify({ title: "Settings not saved", body: message, level: "error" });
       this.saving = false;
-      this.errors = [{ at: "write", message: r.stderr.trim() || "Could not write config.js" }];
+      this.errors = [{ at: "write", message }];
       cx.notify();
     });
   }
@@ -320,6 +324,7 @@ export class Settings {
   }
 
   close() {
+    taskBag(this).cancelAll();
     this.closed = true;
     for (const s of this.states) s.release();
     this.states.clear();

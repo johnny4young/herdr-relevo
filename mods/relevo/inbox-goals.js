@@ -17,6 +17,7 @@ import { reviewableWork, scopeGoals, linkedDecision } from "./lib/goal-workflow.
 import { openWorkflow } from "./workflow.js";
 import { resultMeta } from "./lib/workflow-navigation.js";
 import { needsEngine } from "./lib/engine.js";
+import { taskBag } from "./lib/tasks.js";
 
 export const GOAL_MODE = "relevo.goals.mode";
 export const GOAL_SCOPE = "relevo.goals.scope";
@@ -37,23 +38,24 @@ export class GoalViews {
     this.goalDoc = emptyGoals();
     this.loadGoals(cx);
     // A bounded local metadata read also catches edits by an external lead agent.
-    cx.timer.every(5000, (cx) => { this.loadGoals(cx); this.wakeEngine(cx); });
+    taskBag(this).track(cx.timer.every(5000, (cx) => { this.loadGoals(cx); this.wakeEngine(cx); }));
   }
 
   // The CLI starts a coordinator only when none is alive, so a killed one or a reboot does not leave runs waiting.
   wakeEngine(cx) {
     if (!this.workflowEngine?.enabled || !needsEngine(this.workflowTasks) || Date.now() - (this.wokeAt ?? 0) < WAKE_MS) return;
     this.wokeAt = Date.now();
-    cx.spawn(async () => { await runtimeCommand({ action: "wake" }).catch(() => null); });
+    taskBag(this).replace("wake", cx.spawn(async () => { await runtimeCommand({ action: "wake" }).catch(() => null); }));
   }
 
   loadGoals(cx) {
-    if (this.goalsLoading) return;
+    if (this.goalsLoading || taskBag(this).closed) return;
     this.goalsLoading = true;
-    cx.spawn(async (cx) => {
+    taskBag(this).replace("goals", cx.spawn(async (cx) => {
       try {
         // Nothing is parsed or redrawn while neither file moved; every tenth poll reads the state regardless.
         const [goals, rev] = await Promise.all([readGoals(), readTextFile(`${appHome()}/relevo-workflow/state.rev`).catch(() => null)]);
+        if (taskBag(this).closed) { this.goalsLoading = false; return; }
         this.goalPolls = (this.goalPolls ?? 0) + 1;
         const key = `${rev}\0${goals.raw}`;
         const quiet = key === this.goalsKey && !this.goalsError && !this.workflowError && this.goalChange === shared(GOALS_CHANGED)?.at;
@@ -62,6 +64,7 @@ export class GoalViews {
         this.goalDoc = goals.doc;
         try {
           const raw = await readRunState(rev);
+          if (taskBag(this).closed) { this.goalsLoading = false; return; }
           if (quiet && raw === this.workflowRaw) { this.workflowAt = Date.now() / 1000; this.rememberMerged(); this.goalsLoading = false; return; }
           this.workflowRaw = raw;
           const workflow = raw ? JSON.parse(raw) : { tasks: [], engine: { enabled: false } };
@@ -82,8 +85,8 @@ export class GoalViews {
       } catch (e) { this.goalsError = `Runs: ${e.message ?? e}. Reviews is still available.`; }
       this.goalChange = shared(GOALS_CHANGED)?.at;
       this.goalsLoading = false;
-      cx.notify();
-    });
+      if (!taskBag(this).closed) cx.notify();
+    }));
   }
 
   refreshGoals(cx) {
@@ -279,6 +282,7 @@ export class GoalViews {
         this.confirmClose = null;
       } catch (e) { this.runCloseError = `Could not close the run: ${e.message ?? e}`; }
       this.closingRun = null;
+      if (taskBag(this).closed) return;
       this.loadGoals(cx);
       cx.notify();
     });
@@ -307,6 +311,7 @@ export class GoalViews {
         if (!quiet) this.runNotice = `${remove ? "Deleted" : "Archived"} ${goals.length === 1 ? `“${goals[0].title}”` : `${goals.length} runs`}${kept.length ? `; kept ${kept.join(", ")}` : ""}.`;
       } catch (e) { this.runCloseError = `Could not ${remove ? "delete" : "archive"}: ${e.message ?? e}`; }
       this.archivingRuns = false;
+      if (taskBag(this).closed) return;
       this.loadGoals(cx);
       if (this.archivedRuns) this.loadArchive(cx, true);
       cx.notify();

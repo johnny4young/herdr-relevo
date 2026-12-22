@@ -15,6 +15,7 @@ import { prTurn } from "./lib/lanes.js";
 import { REBOOT_DROP, formatResumeCommand, normalizeAccount, stripResumeFlags } from "./lib/revive.js";
 import { dismissDroppedAgents, missingRebootAccount, restartDroppedAgent } from "./revive-watch.js";
 import { button, foldRow, icon, joined, keycap, keysOf, LANE, laneGlyph, legend, legHeader, openUrl, saveFolds, TURN_LABEL } from "./ui.js";
+import { taskBag } from "./lib/tasks.js";
 
 // Reviews has two views: Now, by whose turn it is, and Maintenance, for what can wait.
 export { REVIEW_VIEW };
@@ -116,14 +117,14 @@ export class NowViews {
             }
           } finally {
             this.revivingReboot = false;
-            c.notify();
+            if (!taskBag(this).closed) c.notify();
           }
         });
       };
       const restartAll = runRestart(false);
       const restartBare = runRestart(true);
       const dismissAll = (cx) => {
-        cx.spawn(async (c) => { await dismissDroppedAgents(dropped); c.notify(); });
+        cx.spawn(async (c) => { await dismissDroppedAgents(dropped); if (!taskBag(this).closed) c.notify(); });
       };
       const main = { id: "reboot-restart-all", label: this.revivingReboot ? "Restarting…" : "Restart all", kind: "solid", disabled: Boolean(this.revivingReboot), run: restartAll };
       const hasOptions = dropped.some((d) => {

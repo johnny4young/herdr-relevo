@@ -8,6 +8,7 @@ import { agents, exec, terminals, panes, focused, home, machines, spaces, run, t
 import { folderColor, machineLook } from "./folder-colors.js";
 import { folderOfSpace, kidStatus, leadPanes, plainTurn, RANK, rankOf as baseRankOf, turnOf as agentTurnOf } from "./lib/grouping.js";
 import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
+import { taskBag } from "./lib/tasks.js";
 
 export { leadPanes, folderOfSpace };
 
@@ -202,7 +203,11 @@ export default class Agents extends View {
     this.pendingPins = storedJson("pins", []);
     if (!this.pendingPins.length) localStorage.removeItem("pins");
     this.migratingPins = new Set();
-    cx.timer.every(30000, (cx) => { if (window?.()?.visible !== false) cx.notify(); });
+    taskBag(this).track(cx.timer.every(30000, (cx) => { if (window?.()?.visible !== false) cx.notify(); }));
+  }
+
+  close() {
+    taskBag(this).cancelAll();
   }
 
   // Stamps agents whose state changed. Done and idle count as one: looking at a
@@ -673,7 +678,7 @@ export default class Agents extends View {
           if (on) { this.hovered = a.address; cx.notify(); return; }
           if (this.hovered !== a.address) return;
           this.hovered = null;
-          cx.timer.after(HOVER_SETTLE_MS, (cx) => { if (seq === this.hoverSeq) cx.notify(); });
+          taskBag(this).replace("hover", cx.timer.after(HOVER_SETTLE_MS, (cx) => { if (seq === this.hoverSeq) cx.notify(); }));
         })
         .on_click(() => run("pane.focus", { pane: a.pane }))
         .when(away, (el) => el.opacity(0.5))

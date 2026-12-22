@@ -8,6 +8,7 @@ import { FileMenu, NameDialog, openMenu } from "./actions.js";
 import { FileView } from "./view.js";
 import { refusal, sandbox } from "./lib/trusted-git.js";
 import { moved, isUnder, parentOf } from "./lib/paths.js";
+import { taskBag } from "./lib/tasks.js";
 
 const git = sandbox(exec);
 
@@ -53,7 +54,7 @@ export class Files {
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     this.refresh(cx);
-    cx.timer.every(2000, cx => this.tick(cx));
+    taskBag(this).track(cx.timer.every(2000, cx => this.tick(cx)));
   }
 
   // A new folder in focus is read at once. A local one that's watched is read again when the watch says it
@@ -81,23 +82,23 @@ export class Files {
     this.stopWatch();
     this.watched = root;
     const context = this.context, loop = this.watchLoop = {};
-    cx.spawn(async cx => {
+    taskBag(this).replace("watch", cx.spawn(async cx => {
       // A write is many events; reading after the burst saves a git status per event.
       try {
-        while (this.watchLoop === loop && this.context === context && this.watched === root && filesVisible()) {
+        while (this.watchLoop === loop && this.context === context && this.watched === root && filesVisible() && !taskBag(this).closed) {
           const pending = this.watchHandle = watchFolder(root);
           await pending;
           if (this.watchHandle === pending) this.watchHandle = null;
-          if (this.watchLoop !== loop || this.context !== context || this.watched !== root || !filesVisible()) break;
+          if (this.watchLoop !== loop || this.context !== context || this.watched !== root || !filesVisible() || taskBag(this).closed) break;
           await cx.sleep(1500);
-          if (this.current(context) && filesVisible()) this.refresh(cx);
+          if (this.current(context) && filesVisible() && !taskBag(this).closed) this.refresh(cx);
         }
       } catch {
         // A failed watch falls back to the timed read below.
       } finally {
         if (this.watchLoop === loop) { this.watchLoop = null; if (this.watched === root) this.watched = null; }
       }
-    });
+    }));
   }
 
   current(context) {
@@ -133,10 +134,10 @@ export class Files {
     const context = this.context;
     this.loading = true;
     this.limited = false;
-    cx.spawn(async cx => {
+    taskBag(this).track(cx.spawn(async cx => {
       try {
         for (const path of ["", ...this.folders]) {
-          if (!this.current(context)) return;
+          if (!this.current(context) || taskBag(this).closed) return;
           await this.loadFolder(path, context);
         }
         // A git call that fails shows no marks; the folder and its watch go on.
@@ -151,11 +152,11 @@ export class Files {
             marks[`${top.stdout.trim()}/${entry.slice(3)}`] = xy === "??" || xy.includes("A") ? "A" : xy.includes("U") ? "U" : xy.includes("D") ? "D" : "M";
           }
         }
-        if (!this.current(context)) return;
+        if (!this.current(context) || taskBag(this).closed) return;
         this.marks = marks; this.refused = refused; this.error = null; this.watch(cwd, cx);
-      } catch (e) { if (this.current(context)) this.error = String(e); }
-      finally { if (this.context === context) this.loading = false; cx.notify(); }
-    });
+      } catch (e) { if (this.current(context) && !taskBag(this).closed) this.error = String(e); }
+      finally { if (this.context === context) this.loading = false; if (!taskBag(this).closed) cx.notify(); }
+    }));
   }
 
   toggle(path, cx) {
@@ -169,11 +170,11 @@ export class Files {
       if (!this.entries.has(path) && !this.pending.has(path)) {
         const context = this.context;
         this.pending.add(path);
-        cx.spawn(async cx => {
+        taskBag(this).track(cx.spawn(async cx => {
           try { await this.loadFolder(path, context); }
-          catch (e) { if (this.current(context)) this.error = String(e); }
-          finally { if (this.context === context) this.pending.delete(path); cx.notify(); }
-        });
+          catch (e) { if (this.current(context) && !taskBag(this).closed) this.error = String(e); }
+          finally { if (this.context === context) this.pending.delete(path); if (!taskBag(this).closed) cx.notify(); }
+        }));
       }
     }
     cx.notify();
@@ -264,6 +265,7 @@ export class Files {
   }
 
   close() {
+    taskBag(this).cancelAll();
     this.stopWatch();
     this.editor?.close();
   }
@@ -283,7 +285,7 @@ export class Files {
         .child(div().id("files-discard").px(8).h(22).flex().items_center().rounded(5).cursor_pointer().border(1).border_color(t.border).hover(s => s.bg(t.hover))
           .on_click((_e, cx) => { this.show(null); cx.notify(); }).child("Discard"))
         .child(div().id("files-save").px(8).h(22).flex().items_center().rounded(5).cursor_pointer().bg(t.solid ?? t.accent).text_color(t.solid_foreground ?? t.accent_foreground)
-          .on_click((_e, cx) => cx.spawn(async cx => { await ed.save(cx); if (!ed.dirty) { this.show(null); cx.notify(); } })).child("Save"))))
+          .on_click((_e, cx) => cx.spawn(async cx => { await ed.save(cx); if (taskBag(this).closed) return; if (!ed.dirty) { this.show(null); cx.notify(); } })).child("Save"))))
       .when(!this.file, el => el.child(this.tree(t)))
       .when(Boolean(ed), el => el.child(ed.body(t)));
   }
