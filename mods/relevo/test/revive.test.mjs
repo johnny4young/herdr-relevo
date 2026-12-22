@@ -11,16 +11,13 @@ import {
   classifyBootDrop,
   classifyStopCause,
   formatResumeCommand,
-  isCodexReviewerArgv,
   missingAccountOf,
   normalizeAccount,
   normalizeCodexHome,
   parseBootId,
   parseEnvFromPs,
-  rewriteCodexReviewerArgv,
   stripResumeFlags,
 } from "../lib/revive.js";
-import { codexReviewerProfileName } from "../lib/providers.js";
 
 const { ACCOUNTS, CODEX } = await import("../accounts.js");
 const { ReviveWatch, restartDroppedAgent, dismissDroppedAgents, resetReviveHandled } = await import("../revive-watch.js");
@@ -178,8 +175,8 @@ test("formatResumeCommand quotes safely and shows only harmless values", () => {
   assert.equal(formatResumeCommand(entry), "claude -n 'auth refactor' --add-dir ../api ../web --resume S1");
   assert.equal(formatResumeCommand({ kind: "claude", session: "bad id", argv: ["claude"] }), "");
   assert.equal(
-    formatResumeCommand({ kind: "codex", session: "S2", argv: ["codex", "-m", "gpt-6-luna", "--profile", "relevo-reviewer-1234abcd", "--search"] }),
-    "codex resume -m gpt-6-luna --profile relevo-reviewer-1234abcd --search S2",
+    formatResumeCommand({ kind: "codex", session: "S2", argv: ["codex", "-m", "gpt-6-luna", "--search"] }),
+    "codex resume -m gpt-6-luna --search S2",
   );
   // Mixed single quote + $(...) + ! uses POSIX single-quote escaping, never double-quoted JSON.
   const dangerous = formatResumeCommand({
@@ -540,82 +537,27 @@ test("Inbox reboot card warns on missing account and Restart all skips it while 
   assert.deepEqual(fake.stored[REBOOT_DROP].map((e) => e.address), ["t-gone"]);
 });
 
-test("Codex reviewer revive fails closed, rejects bare resume, and rewrites legacy or stale-hash reviewer flags", async () => {
-  const currentProfile = codexReviewerProfileName("/home/test/.config/herdr-app");
-  const legacyArgv = [
-    "codex", "-m", "gpt-6-luna", "--ask-for-approval", "never",
-    "-c", 'default_permissions="relevo_reviewer"',
-    "-c", 'permissions.relevo_reviewer.filesystem={"/"="read","~"="deny"}',
-    "-c", 'model_reasoning_effort="high"',
-    "--add-dir", "/home/test/.config/herdr-app/relevo-workflow/reports",
-  ];
-  assert.equal(isCodexReviewerArgv(legacyArgv), true);
-  assert.equal(isCodexReviewerArgv(["codex", "--profile", "relevo-reviewer-00000000"]), true);
-  assert.equal(isCodexReviewerArgv(["codex", "--profile", "my-custom"]), false);
-  assert.deepEqual(
-    rewriteCodexReviewerArgv(legacyArgv, currentProfile),
-    [
-      "codex", "-m", "gpt-6-luna", "--ask-for-approval", "never",
-      "-c", 'model_reasoning_effort="high"',
-      "--add-dir", "/home/test/.config/herdr-app/relevo-workflow/reports",
-      "--profile", currentProfile,
-    ],
-  );
-
-  const entry = {
-    address: "t-codex-rev",
-    kind: "codex",
-    session: "sess-rev-1",
-    argv: legacyArgv,
-    cwd: "/code/app",
-    boot: "1000.1",
-  };
+test("a Codex reviewer resumes in a sandbox under a new name, tried on its checkout first, also without its options", async () => {
+  const { PROVIDERS } = await import("../lib/providers.js");
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", config: {} });
+  const name = /relevo_reviewer_[a-z0-9]+/.exec(args.join(" "))[0], named = (n) => args.map((a) => a.replace(name, n));
+  const tried = [];
+  fake.codexSandbox = (_cmd, probe) => { tried.push(probe.slice(probe.indexOf("-ilc") + 1)); return { code: 0, stdout: "relevo-sandbox: ok\n" }; };
+  // The second is a session from before each launch had its own name.
+  for (const [argv, bare] of [[args, false], [named("relevo_reviewer"), false], [args, true]]) {
+    await restartDroppedAgent({ kind: "codex", session: "sess-r", argv: ["codex", ...argv], cwd: "/w/app", codexHome: "/home/test/.codex-b" }, { bare });
+    const launch = fake.runs.at(-1)[1].argv, rest = launch.slice(launch.indexOf("-ilc") + 3);
+    const fresh = /relevo_reviewer_[a-z0-9]+/.exec(rest.join(" "))[0];
+    assert.notEqual(fresh, name);
+    assert.deepEqual(rest, ["/home/test/.codex-b", "resume", ...named(fresh), "sess-r"]);
+    const probe = tried.at(-1);
+    assert.ok(probe[0].includes('CODEX_HOME="$1"'), "with the session's own Codex home");
+    assert.deepEqual([probe[2], probe[3], probe[5], probe.at(-1)], ["/home/test/.codex-b", "sandbox", fresh, "/w/app"]);
+  }
+  const entry = { address: "t-r", kind: "codex", session: "sess-r", argv: ["codex", ...args], cwd: "/w/app" };
   fake.stored[REBOOT_DROP] = [entry];
-
-  // 1. bare: true is refused for Codex reviewers.
-  await assert.rejects(restartDroppedAgent(entry, { bare: true }), /bare resume for a Codex reviewer/);
-  assert.equal(fake.runs.length, 0);
-  assert.equal(fake.stored[REBOOT_DROP].length, 1);
-
-  // 2. Failed sandbox probe blocks openInFolder and leaves entry unhandled.
-  fake.exec = (_cmd, args) => {
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
-    if (args?.some((a) => typeof a === "string" && a.includes("# relevo-preflight-probe"))) return { code: 10, stderr: "" };
-    return { code: 0, stdout: "" };
-  };
-  await assert.rejects(restartDroppedAgent(entry), /\$HOME remained readable/);
-  assert.equal(fake.runs.length, 0, "openInFolder must not run on probe failure");
-  assert.equal(fake.stored[REBOOT_DROP].length, 1, "entry remains in REBOOT_DROP on failure");
-
-  // 2b. Revive from a subdirectory of a git repo whose root has `.codex/config.toml` fails closed.
-  fake.exec = (_cmd, args) => {
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-repo-codex-check"))) {
-      return { code: 31, stderr: "/code/app/.codex/config.toml\n" };
-    }
-    return { code: 0, stdout: "" };
-  };
-  await assert.rejects(restartDroppedAgent({ ...entry, cwd: "/code/app/packages/api" }), /project config \/code\/app\/\.codex\/config\.toml is not allowed/);
-  assert.equal(fake.runs.length, 0, "openInFolder must not run when ancestor .codex/config.toml exists");
-
-  // 3. Passing preflight + root probes rewrites legacy -c flags to the current installation's verified --profile.
-  const rootTargets = [];
-  fake.exec = (_cmd, args) => {
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-repo-codex-check"))) return { code: 0, stdout: "relevo-repo-codex=clean\n" };
-    if (args?.some((a) => typeof a === "string" && a.includes("# relevo-root-probe"))) {
-      rootTargets.push(args.at(-1));
-      return { code: 0, stdout: "" };
-    }
-    return { code: 0, stdout: "" };
-  };
-  const staleEntry = { ...entry, argv: ["codex", "-m", "gpt-6-luna", "--profile", "relevo-reviewer-00000000"] };
-  const res = await restartDroppedAgent(staleEntry);
-  assert.equal(res.status, "restarted");
-  assert.deepEqual(rootTargets, ["/code/app"], "revive verifies -C entry.cwd");
-  const opened = fake.runs.find(([cmd]) => cmd === "space.new" || cmd === "tab.new");
-  assert.ok(opened);
-  assert.ok(opened[1].argv.includes(currentProfile), "stale hash rewritten to current installation profile");
-  assert.equal(opened[1].argv.includes("relevo-reviewer-00000000"), false);
-  assert.deepEqual(fake.stored[REBOOT_DROP], []);
+  fake.runs.length = 0;
+  fake.codexSandbox = () => ({ code: 0, stdout: "relevo-sandbox: it can read ~/.ssh\n" });
+  await assert.rejects(restartDroppedAgent(entry), /can read ~\/\.ssh/);
+  assert.deepEqual([fake.runs, fake.stored[REBOOT_DROP]], [[], [entry]], "it stays in the card");
 });

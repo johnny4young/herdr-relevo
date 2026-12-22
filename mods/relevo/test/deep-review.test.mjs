@@ -43,8 +43,8 @@ test("the PR's exact head in a detached worktree, with its merge base; a moved P
   const tree = await prepareReview({ root, pr: { number: 7, head, base: "main" }, who: "claude", home });
   assert.deepEqual([git(tree.path, "rev-parse", "HEAD"), tree.base, tree.created], [head, fork, true]);
   assert.equal(git(tree.path, "branch", "--show-current"), "", "detached: no branch is made");
-  const reused = await prepareReview({ root, pr: { number: 7, head, base: "main" }, who: "claude", home });
-  assert.deepEqual([reused.path, reused.created], [tree.path, false], "the same head reuses it without marking created");
+  const again = await prepareReview({ root, pr: { number: 7, head, base: "main" }, who: "claude", home });
+  assert.deepEqual([again.path, again.created], [tree.path, false], "the same head reuses it");
   await assert.rejects(prepareReview({ root, pr: { number: 7, head: fork, base: "main" }, who: "codex", home }), /new commits/);
   await assert.rejects(prepareReview({ root, pr: { number: 7, head, base: "../x" }, who: "codex", home }), /can't be reviewed/);
 });
@@ -545,64 +545,4 @@ test("Send asks for the marked findings whole, and long ones are cut to what the
   const text = fixRequest(long, "Keep it small.");
   assert.ok(text.length <= TEXT_MAX - 100, "fits what the coordinator keeps");
   assert.match(text, /30\. \[minor\] f29\.js/); assert.match(text, /Also: Keep it small\.$/);
-});
-
-test("startDeepReview preflights Codex once per batch before creating goals/worktrees, probes -C tree.path, and only removes newly created worktrees on failure", async () => {
-  const { startDeepReview } = await import("../deep-review.js");
-  const pr = { repo: "me/app", number: 7, url: PR.url, title: "Fix", headRefOid: "b".repeat(40), headRefName: "feat/x", baseRefName: "main" };
-  const setup = [{ account: "codex", model: "", effort: "high" }, { account: "codex", model: "", effort: "medium" }];
-
-  // 1. Preflight failure aborts before writing goal or preparing review worktrees.
-  let cliCalled = false;
-  fake.exec = (_cmd, args) => {
-    if (/cli\.mjs$/.test(args?.[0] ?? "")) { cliCalled = true; return { code: 0, stdout: "{}" }; }
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
-    if (args?.some((a) => typeof a === "string" && a.includes("# relevo-preflight-probe"))) return { code: 11, stderr: "" };
-    return { code: 0, stdout: "" };
-  };
-  await assert.rejects(startDeepReview(pr, "/work/app", fakeCx(), setup), /~\/\.ssh remained readable/);
-  assert.equal(cliCalled, false, "no prepare-review on preflight failure");
-  assert.equal(fake.files[goalsPath()], undefined, "no goal persisted on preflight failure");
-
-  // 2. Two Codex reviewers run only ONE preflight probe; a hostile .codex/config.toml removes a newly created worktree.
-  resetFake();
-  let preflightProbeCount = 0;
-  let rootProbeCount = 0;
-  fake.exec = (_cmd, args) => {
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
-    if (args?.some((a) => typeof a === "string" && a.includes("# relevo-preflight-probe"))) { preflightProbeCount += 1; return { code: 0, stdout: "" }; }
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-repo-codex-check"))) return { code: 31, stderr: "/w/rev1/.codex/config.toml\n" };
-    if (args?.some((a) => typeof a === "string" && a.includes("# relevo-root-probe"))) { rootProbeCount += 1; return { code: 0, stdout: "" }; }
-    if (/cli\.mjs$/.test(args?.[0] ?? "")) {
-      const payload = JSON.parse(args.at(-1));
-      if (payload.action === "prepare-review") return { code: 0, stdout: JSON.stringify({ result: { path: "/w/rev1", base: "a".repeat(40), created: true } }) };
-      return { code: 0, stdout: JSON.stringify({ result: { rules: [], omitted: {} } }) };
-    }
-    return { code: 0, stdout: "" };
-  };
-  await assert.rejects(startDeepReview(pr, "/work/app", fakeCx(), setup), /project config .*config\.toml is not allowed/);
-  assert.equal(preflightProbeCount, 1, "batch preflight runs once per unique Codex account");
-  assert.equal(rootProbeCount, 0, "static .codex/config.toml refusal aborts before root Seatbelt probe");
-  assert.ok(calls(/worktree remove \/w\/rev1/).length > 0, "newly created review worktree is cleaned up on failure");
-
-  // 3. Reused worktree (`created: false`) is NOT removed when `-C tree.path` root probe fails.
-  resetFake();
-  const rootProbeTargets = [];
-  fake.exec = (_cmd, args) => {
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-repo-codex-check"))) return { code: 0, stdout: "relevo-repo-codex=clean\n" };
-    if (args?.some((a) => typeof a === "string" && a.includes("# relevo-root-probe"))) {
-      rootProbeTargets.push(args.at(-1));
-      return { code: 12, stderr: "" };
-    }
-    if (/cli\.mjs$/.test(args?.[0] ?? "")) {
-      const payload = JSON.parse(args.at(-1));
-      if (payload.action === "prepare-review") return { code: 0, stdout: JSON.stringify({ result: { path: "/w/rev-reused", base: "a".repeat(40), created: false } }) };
-      return { code: 0, stdout: JSON.stringify({ result: { rules: [], omitted: {} } }) };
-    }
-    return { code: 0, stdout: "" };
-  };
-  await assert.rejects(startDeepReview(pr, "/work/app", fakeCx(), setup), /workspace was writable/);
-  assert.deepEqual(rootProbeTargets, ["/w/rev-reused"], "root Seatbelt probe ran with -C tree.path");
-  assert.equal(calls(/worktree remove \/w\/rev-reused/).length, 0, "reused worktree must not be removed on failure");
 });

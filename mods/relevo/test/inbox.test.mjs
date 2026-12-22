@@ -1107,18 +1107,8 @@ test("a second opinion on an agent's work opens a read-only reviewer in a snapsh
   setAgents(["t1", "done", 3, { "agent.account": "personal" }]);
   const { ui, cx } = await open();
   click(find(ui(), "in-t1"), cx);
-  const sent = [], rootProbes = [], snapPath = "/home/test/.herdr/worktrees/app/opinion-bbbbbbb-123456", base = "a".repeat(40);
+  const sent = [], snapPath = "/home/test/.herdr/worktrees/app/opinion-bbbbbbb-123456", base = "a".repeat(40);
   fake.exec = (cmd, args) => {
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) {
-      return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
-    }
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-repo-codex-check"))) {
-      return { code: 0, stdout: "relevo-repo-codex=clean\n" };
-    }
-    if (args?.some((a) => typeof a === "string" && a.includes("# relevo-root-probe"))) {
-      rootProbes.push(args.at(-1));
-      return { code: 0, stdout: "" };
-    }
     if (/cli\.mjs$/.test(args?.[0] ?? "")) {
       const payload = JSON.parse(args.at(-1));
       sent.push(payload);
@@ -1135,7 +1125,6 @@ test("a second opinion on an agent's work opens a read-only reviewer in a snapsh
   click(find(ui(), "opinion-t1"), cx);
   for (let i = 0; i < 10; i++) await flush();
   assert.deepEqual(sent.find((p) => p.action === "prepare-snapshot-review"), { action: "prepare-snapshot-review", root: TOP });
-  assert.deepEqual(rootProbes, [snapPath], "second opinion verifies -C snapshot worktree before opening Codex");
   const opened = fake.runs.find(([name, args]) => ["tab.new", "space.new"].includes(name) && /codex/.test(JSON.stringify(args.argv)));
   assert.ok(opened, "Codex reviews Claude's work");
   assert.equal(opened[1].folder, snapPath, "reviewer opens in the snapshot worktree, never the writer's live folder");
@@ -1154,12 +1143,6 @@ test("a second opinion kills the spawned reviewer and removes its snapshot workt
   const removed = [];
   let saved = false;
   fake.exec = (cmd, args) => {
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) {
-      return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
-    }
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-repo-codex-check"))) {
-      return { code: 0, stdout: "relevo-repo-codex=clean\n" };
-    }
     if (/cli\.mjs$/.test(args?.[0] ?? "")) {
       const payload = JSON.parse(args.at(-1));
       if (payload.action === "prepare-snapshot-review") {
@@ -1184,69 +1167,6 @@ test("a second opinion kills the spawned reviewer and removes its snapshot workt
   await assert.rejects(askSecondOpinion(agent("t1", "done"), TOP, fakeCx()), /boom/);
   assert.equal(fake.runs.some(([name]) => name === "terminal.kill"), false);
   assert.deepEqual(removed, []);
-});
-
-test("a second opinion fails closed before creating a goal or snapshot if Codex reviewer preflight fails", async () => {
-  const { askSecondOpinion } = await import("../second-opinion.js");
-  setAgents(["t1", "done", 3, { "agent.account": "personal" }]);
-  let snapshotCalled = false;
-  fake.exec = (_cmd, args) => {
-    if (/cli\.mjs$/.test(args?.[0] ?? "")) {
-      snapshotCalled = true;
-      return { code: 0, stdout: "{}" };
-    }
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) {
-      return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
-    }
-    if (args?.some((a) => typeof a === "string" && a.includes("# relevo-preflight-probe"))) {
-      return { code: 10, stderr: "" };
-    }
-    return { code: 0, stdout: "" };
-  };
-  await assert.rejects(askSecondOpinion(agent("t1", "done"), TOP, fakeCx()), /\$HOME remained readable/);
-  assert.equal(snapshotCalled, false, "no snapshot worktree prepared on preflight failure");
-  assert.equal(Object.keys(fake.files).some((f) => f.endsWith("relevo-goals.json")), false, "no orphan goal written");
-});
-
-test("openPendingReviewers latches persistent fail-closed errors until manual inbox-refresh", async () => {
-  const { ui, inbox, cx } = await open();
-  let probes = 0;
-  const rootProbes = [];
-  fake.exec = (_cmd, args) => {
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) {
-      return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
-    }
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-repo-codex-check"))) {
-      return { code: 0, stdout: "relevo-repo-codex=clean\n" };
-    }
-    if (args?.some((a) => typeof a === "string" && a.includes("# relevo-root-probe"))) {
-      probes += 1;
-      rootProbes.push(args.at(-1));
-      return { code: 12, stderr: "" };
-    }
-    return { code: 0, stdout: "" };
-  };
-  const task = { id: "t-codex-1", goalId: "g1", root: "/w/t1", state: "needs_review", revision: "rev1",
-    executor: { label: "Personal" }, worktree: { branch: "run/t1" }, reviewLater: { account: "codex", label: "Codex" } };
-
-  inbox.openPendingReviewers([task], cx);
-  for (let i = 0; i < 6; i++) await flush();
-  assert.equal(probes, 1);
-  assert.deepEqual(rootProbes, ["/w/t1"]);
-  assert.equal(fake.notices.filter((n) => n.title === "The reviewer did not open").length, 1);
-
-  // Repeated ticks on the same revision do not retry or spam notices.
-  inbox.openPendingReviewers([task], cx);
-  for (let i = 0; i < 6; i++) await flush();
-  assert.equal(probes, 1);
-  assert.equal(fake.notices.filter((n) => n.title === "The reviewer did not open").length, 1);
-
-  // Clicking inbox-refresh clears failedReviewer so the next attempt can retry.
-  click(find(ui(), "inbox-refresh"), cx);
-  inbox.openPendingReviewers([task], cx);
-  for (let i = 0; i < 6; i++) await flush();
-  assert.equal(probes, 2);
-  assert.deepEqual(rootProbes, ["/w/t1", "/w/t1"]);
 });
 
 test("a PR of yours with failing CI or open comments offers Fix with a run, which writes the prompt from GitHub and opens the run on its branch", async () => {

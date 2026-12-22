@@ -13,8 +13,6 @@ import { launchStepsView } from "./deep-review-view.js";
 import { openTaskIn, runFolder } from "./lib/run-folder.js";
 import { checksText, parseChecks } from "./lib/run-checks.js";
 import { removeTree } from "./worktrees.js";
-import { ensureCodexReviewerProfile, verifyCodexReviewerRoot } from "./codex-profile.js";
-import { PROVIDERS } from "./lib/providers.js";
 import { setSharedIfChanged } from "./shared-state.js";
 import { readTerminalTail, sendSingleKey } from "./terminal-io.js";
 
@@ -75,20 +73,6 @@ export const runAgentArgs = (key, role, home, root = null) => {
   if (role === "reviewer" && !root) throw Error("A reviewer needs its checkout");
   return providerFor(key).runArgs({ role, home, root, userHome: userHome(), sandboxed: config.RUN_SANDBOX === true, config });
 };
-
-// Prepares and verifies any provider-managed reviewer sandbox profile (failing closed) before returning reviewer argv.
-export async function reviewerAgentArgs(key, home, root, { preflight = null } = {}) {
-  if (!root) throw Error("A reviewer needs its checkout");
-  if (providerFor(key) === PROVIDERS.codex) {
-    const norm = (p) => String(p ?? "").trim().replace(/\/+$/, "");
-    if (preflight && preflight.accountKey === key && norm(preflight.appHome) === norm(home)) {
-      await verifyCodexReviewerRoot(preflight, root);
-    } else {
-      await ensureCodexReviewerProfile(key, { appHome: home, root });
-    }
-  }
-  return runAgentArgs(key, "reviewer", home, root);
-}
 
 export class WorkflowRuns extends WorkflowDraftView {
   loadQuotas(cx) {

@@ -26,12 +26,6 @@ function answer(tree) {
   fake.agents = [{ address: "t9", status: "idle", get tab_name() { return fake.runs.findLast(([name]) => name === "space.new")?.[1].tab ?? ""; } }];
   fake.terminals = [{ address: "t9", cwd: tree, labels: {} }];
   fake.exec = (_cmd, args) => {
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-codex-home="))) {
-      return { code: 0, stdout: "relevo-codex-home=/home/test/.codex\n" };
-    }
-    if (args?.some((a) => typeof a === "string" && a.includes("relevo-repo-codex-check"))) {
-      return { code: 0, stdout: "relevo-repo-codex=clean\n" };
-    }
     if (!/cli\.mjs$/.test(args?.[0] ?? "")) return { code: 0, stdout: "" };
     const payload = JSON.parse(args.at(-1));
     sent.push(payload);

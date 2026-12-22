@@ -688,8 +688,6 @@ test('run agents start with their model, in auto mode and with access to the rep
   assert.deepEqual(runAgentArgs('codex', 'executor', '/h'), ['-m', 'gpt-6-luna', '--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request', '--add-dir', reports]);
   const codexRev = runAgentArgs('codex', 'reviewer', '/h', '/wt');
   assert.equal(codexRev.includes('workspace-write'), false, 'a Codex reviewer cannot write the checkout');
-  assert.equal(codexRev.includes('-c'), false, 'a Codex reviewer uses --profile instead of deprecated -c');
-  assert.match(codexRev[codexRev.indexOf('--profile') + 1], /^relevo-reviewer-[0-9a-f]{8}$/);
   assert.throws(() => runAgentArgs('agy', 'reviewer', '/h'), /needs its checkout/);
   const reviewer = runAgentArgs('personal', 'reviewer', '/h', '/wt'), executor = runAgentArgs('personal', 'executor', '/h');
   assert.deepEqual(reviewer.slice(0, 4), ['--add-dir', reports, '--permission-mode', 'dontAsk']);
@@ -880,7 +878,6 @@ test('a run reviewer starts without the person\'s hooks, and every run agent wri
   // Codex's hooks belong to its shared background server: switching them off would ask to restart it for every session.
   const codexReviewer = runAgentArgs('codex', 'reviewer', '/h', '/wt');
   assert.equal(codexReviewer.includes('--disable'), false);
-  assert.match(codexReviewer[codexReviewer.indexOf('--profile') + 1], /^relevo-reviewer-[0-9a-f]{8}$/);
   assert.equal(codexReviewer[codexReviewer.indexOf('--ask-for-approval') + 1], 'never', 'a Codex reviewer never stops to ask');
   assert.equal(runAgentArgs('codex', 'executor', '/h')[runAgentArgs('codex', 'executor', '/h').indexOf('--ask-for-approval') + 1], 'on-request');
 });
