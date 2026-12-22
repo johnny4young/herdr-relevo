@@ -121,6 +121,29 @@ test("Codex: its trust question is never answered from a card, wrapped or with t
     assert.equal(reasonOf(prompt), "Trust this folder?");
   }
   assert.equal(readPrompt("Which one?\n› 1. Continue\n  2. Trust and continue").options.length, 2);
-  const other = readPrompt("The server's certificate is self-signed.\n› 1. Trust and continue\n  2. Cancel");
+  const other = readPrompt("The server's certificate is self-signed. Connect?\n› 1. Trust and continue\n  2. Cancel");
   assert.deepEqual([other.trust, other.options.length], [undefined, 2]);
+});
+
+test("Codex: a pane too short or narrow for its trust question's heading still offers no choice", () => {
+  const wrap = (text, width) => text.split(" ").reduce((lines, word) => {
+    const last = lines.at(-1);
+    if (last && `${last} ${word}`.length <= width) lines[lines.length - 1] = `${last} ${word}`;
+    else lines.push(word);
+    return lines;
+  }, []).map((line) => `  ${line}`);
+  for (const width of [100, 60, 30, 18, 10]) {
+    for (const cursor of [1, 2]) {
+      const choice = (n, text) => wrap(text, width).map((line, i) => (i ? `   ${line}` : `${n === cursor ? "›" : " "} ${n}.${line.slice(1)}`));
+      const lines = [...wrap("Folder access", width), "  /w/app", "",
+        ...wrap("Trust this folder? Codex can read, edit, and run files here, subject to your permission settings. Your trust decision will be saved.", width), "",
+        ...choice(1, "Trust and continue"), ...choice(2, "Back to Agent Command Center"), "", "  enter continue · esc back · ⌃c quit"];
+      const first = lines.findIndex((line) => /1\. Trust/.test(line));
+      // Every pane height that still shows choice 1, then those that start below it.
+      for (let top = 0; top < lines.length - 2; top++) {
+        const prompt = readPrompt(lines.slice(top).join("\n"));
+        assert.deepEqual([prompt.options, top <= first ? prompt.trust : true], [[], true], `width ${width}, from line ${top}`);
+      }
+    }
+  }
 });

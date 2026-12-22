@@ -29,6 +29,12 @@ const asksBlind = (question, options) => !options.some((o) => /^(type something|
 // Claude's own words for a plan: approving one isn't running what a cut screen hides.
 export const isPlan = (question) => /has written up a plan\b.*would you like to proceed\?$/i.test((question ?? "").replace(/\s+/g, " "));
 
+// A question other than Codex's "Trust this folder?", whole or with only its end still on screen.
+function asksAnother(above) {
+  const text = above.join(" ").replace(/\s+/g, " ").trim();
+  return text.includes("?") && !text.includes("Trust this folder?") && !"Trust this folder".endsWith(text.split("?")[0]);
+}
+
 // notes: what the hook wrote down for this agent, if anything; one may fill in a command or plan the screen cuts.
 export function readPrompt(screen, notes = null, since = null) {
   const lines = (screen ?? "").split("\n").map((l) => l.replace(FRAME, "")).slice(-60);
@@ -83,7 +89,8 @@ export function readPrompt(screen, notes = null, since = null) {
   // Without a cursor these are a numbered list, or a menu whose cursor is on a row that isn't read.
   if (cursor === null) return cantRead;
   // Codex's trust question, numbered; a narrow terminal wraps the choice.
-  if (/^Trust and continue\b/.test(`${options[0].label} ${options[0].detail}`) && /Trust this folder\?/.test(screen.replace(/\s+/g, " "))) return trustQuestion;
+  // A short pane cuts its heading, so only another question clearly shown above makes this a card.
+  if (/^Trust and continue\b/.test(`${options[0].label} ${options[0].detail}`) && !asksAnother(lines.slice(0, found[0].i))) return trustQuestion;
   const multi = options.some((o) => "checked" in o);
   const preview = previewBeside(screen);
   // A question of the agent's own (its free-text choices) asks nothing to run: its paragraph is all question.

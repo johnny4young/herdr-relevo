@@ -62,6 +62,11 @@ const tabOf = (address) => {
   return spaces().flatMap((space) => space.tabs ?? []).find((item) => item.id === tab)?.name ?? null;
 };
 
+const terminalRecord = async (address) => {
+  const r = await exec("hc", ["get", address, "--json"]).catch(() => null);
+  try { return JSON.parse(r.stdout); } catch { return null; }
+};
+
 export const openAddresses = () => new Set([...agents(), ...terminals()].map((item) => item.address));
 
 // Opens an agent in its own tab and waits until it can take work. `fresh`: the folder was in use before, so an agent
@@ -75,7 +80,7 @@ export async function openAgent({ name, argv, fresh = false, ...wait }) {
 // Waits until the agent just opened in `tab` can take work. Until it does, `ask` gets the trust question it may be
 // stopped on ({ address, reviewer }), or null, for Runs to show. `reviewer` ({ key, args, root }, as it was checked) also
 // has Codex's Folder access dialog confirmed; a writer's is left to the person. `follow`: once its terminal is seen, the
-// wait stays on it under any tab name and ends with null when it is closed.
+// wait stays on it under any tab name, and ends with null if the person closes it.
 export async function waitForAgent({ folder, tab, label, ask, cx, known, reviewer = null, follow = false, waitMs = 180000, autoPromptMs = 2000, trustPromptMs = 8000 }) {
   let restrictedAt = 0, atDialog = false, seen = null;
   const at = Date.now();
@@ -91,7 +96,13 @@ export async function waitForAgent({ folder, tab, label, ask, cx, known, reviewe
     if (elapsed < autoPromptMs) continue;
     const waiting = terminals().find((k) => (seen ? k.address === seen && k.state !== "finished"
       : !machineOf(k.address) && k.cwd === folder && tabOf(k.address) === tab && !known.has(k.address)));
-    if (seen && !waiting) return null;
+    if (seen && !waiting) {
+      // Only a close is silent. An exit leaves the tab's shell running, so a terminal that ended otherwise is told.
+      const record = await terminalRecord(seen);
+      if (record?.reason === "killed") return null;
+      if (record?.state !== "live") throw Error(`${label} did not start in ${tab}: its terminal ended`);
+      continue;
+    }
     if (follow) seen = waiting?.address ?? null;
     const screen = waiting ? await readTerminalTail(waiting.address, 30) : "";
     const own = waiting && ownFolderKeys(screen, reportsFolder());

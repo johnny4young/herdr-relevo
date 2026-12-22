@@ -22,8 +22,11 @@ export function wrapServerLaunch(launch) {
 
 // Shell text as words, separators and the spaces between them; quotes and substitutions stay whole.
 const SHELL_WORDS = /\s+|&&|\|\||[;|]|(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|\$\{[^{}]*\}|&(?!&)|[^\s"'\\;|&`])+|./g;
-const SEPARATOR = /^(&&|\|\||[;|])$/;
-const isCodex = (word) => /^codex([-@][\w.-]+)?$/.test(word.split("/").pop());
+const SEPARATOR = /^(&&|\|\||[;|])$|\n/;
+// What may stand before the CLI in its command: assignments, words that run the next one, and their flags without a value.
+const BEFORE_CLI = /^(\w+\+?=.*|command|exec|env|nice|nohup|time|noglob|nocorrect|caffeinate|npx|-[dimsy]+|--yes)$/s;
+// No other `codex-…` name: a wrapper's -p can pick the account.
+const isCodex = (word) => /^codex(@[\w.-]+)?$/.test(word.split("/").pop());
 
 // `codex app-server` takes no --profile (-p), so a launch of it goes without the launcher's and doesn't see what it sets.
 // A reviewer keeps it: the profile can't trust the checkout, since a -c override outranks it.
@@ -31,13 +34,17 @@ export function withoutProfile(launch) {
   const at = launch.indexOf("-ilc") + 1;
   const words = launch[at].match(SHELL_WORDS) ?? [];
   const out = [];
-  let cli = false;
+  let cli = false, head = true;
   for (let i = 0; i < words.length; i++) {
     const word = words[i].replace(/["'\\]/g, "");
     if (cli && /^(-p|--profile)$/.test(word)) i += 2;
     else if (!cli || !/^(-p|--profile=)/.test(word)) out.push(words[i]);
-    // Only the CLI's own command: a `mkdir -p` after `cd ~/codex &&` keeps its flag.
-    cli = !SEPARATOR.test(words[i]) && (cli || isCodex(word));
+    // Only a CLI in command position: another command's -p, or one before the CLI, stays and the check fails on it.
+    if (SEPARATOR.test(words[i])) [cli, head] = [false, true];
+    else if (head && word.trim()) {
+      head = BEFORE_CLI.test(word);
+      cli = !head && isCodex(word);
+    }
   }
   return launch.map((word, i) => (i === at ? out.join("") : word));
 }
