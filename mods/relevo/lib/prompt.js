@@ -33,10 +33,9 @@ export const isPlan = (question) => /has written up a plan\b.*would you like to 
 export function readPrompt(screen, notes = null, since = null) {
   const lines = (screen ?? "").split("\n").map((l) => l.replace(FRAME, "")).slice(-60);
   const none = { question: "", options: [], multi: false, submit: null, cursor: null, dialog: "" };
-  // A folder's trust question, unnumbered in Antigravity: answered only from Runs' Trust and continue, never from a card.
-  if (/Do you trust the contents of this project\?/.test(screen ?? "") && /Yes, I trust this folder/.test(screen)) {
-    return { ...none, question: "Trust this folder?", trust: true, unparsed: true };
-  }
+  // A folder's trust question: answered only from Runs' Trust and continue or in its tab, never from a card.
+  const trustQuestion = { ...none, question: "Trust this folder?", trust: true, unparsed: true };
+  if (/Do you trust the contents of this project\?/.test(screen ?? "") && /Yes, I trust this folder/.test(screen)) return trustQuestion;
   let last = -1;
   for (let i = lines.length - 1; i >= 0 && last < 0; i--) if (OPTION.test(lines[i])) last = i;
   const footerless = () => lastLines(aboveInput(lines), 2);
@@ -83,6 +82,8 @@ export function readPrompt(screen, notes = null, since = null) {
   });
   // Without a cursor these are a numbered list, or a menu whose cursor is on a row that isn't read.
   if (cursor === null) return cantRead;
+  // Codex's trust question, numbered; a narrow terminal wraps the choice.
+  if (/^Trust and continue\b/.test(`${options[0].label} ${options[0].detail}`)) return trustQuestion;
   const multi = options.some((o) => "checked" in o);
   const preview = previewBeside(screen);
   // A question of the agent's own (its free-text choices) asks nothing to run: its paragraph is all question.
