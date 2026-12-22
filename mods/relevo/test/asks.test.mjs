@@ -121,4 +121,6 @@ test("Codex: its trust question is never answered from a card, wrapped or with t
     assert.equal(reasonOf(prompt), "Trust this folder?");
   }
   assert.equal(readPrompt("Which one?\n› 1. Continue\n  2. Trust and continue").options.length, 2);
+  const other = readPrompt("The server's certificate is self-signed.\n› 1. Trust and continue\n  2. Cancel");
+  assert.deepEqual([other.trust, other.options.length], [undefined, 2]);
 });

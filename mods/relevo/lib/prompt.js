@@ -83,7 +83,7 @@ export function readPrompt(screen, notes = null, since = null) {
   // Without a cursor these are a numbered list, or a menu whose cursor is on a row that isn't read.
   if (cursor === null) return cantRead;
   // Codex's trust question, numbered; a narrow terminal wraps the choice.
-  if (/^Trust and continue\b/.test(`${options[0].label} ${options[0].detail}`)) return trustQuestion;
+  if (/^Trust and continue\b/.test(`${options[0].label} ${options[0].detail}`) && /Trust this folder\?/.test(screen.replace(/\s+/g, " "))) return trustQuestion;
   const multi = options.some((o) => "checked" in o);
   const preview = previewBeside(screen);
   // A question of the agent's own (its free-text choices) asks nothing to run: its paragraph is all question.

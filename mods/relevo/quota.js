@@ -2,7 +2,7 @@ import { appHome, exec, home, readTextFile, setShared, shared } from "herdr";
 import * as config from "./config.js";
 import { CLI_FOUND, agentAccounts } from "./accounts.js";
 import { agyUsage, parseCodexRateLimits, providerOf } from "./lib/providers.js";
-import { shellArgv, wrapServerLaunch } from "./lib/session-env.js";
+import { shellArgv, wrapServerLaunch, withoutProfile } from "./lib/session-env.js";
 import { nodeBin } from "./runtime-cli.js";
 
 // Asks each provider's usage endpoint with that account's own login. Expired tokens are
@@ -120,7 +120,7 @@ export async function codexAppServer(account) {
   const read = async () => {
     // The launcher runs in the interactive login shell, as sessions do, so aliases and functions pick its login.
     const r = await exec(await nodeBin(), [`${appHome()}/mods/relevo/runtime/codex-quota.mjs`, String(CODEX_TIMEOUT_MS), String(CODEX_GRACE_MS),
-      ...wrapServerLaunch(shellArgv(`${launcher} app-server`))], { timeout: CODEX_TIMEOUT_MS + 5000 }).catch(() => null);
+      ...wrapServerLaunch(withoutProfile(shellArgv(`${launcher} app-server`)))], { timeout: CODEX_TIMEOUT_MS + 5000 }).catch(() => null);
     if (!r) return { error: "codex app-server did not start", fallback: true };
     const parsed = parseCodexRateLimits(r.stdout), rpc = rpcError(r.stdout);
     const tail = String(r.stderr ?? "").trim().split(/\r?\n/).slice(-10);

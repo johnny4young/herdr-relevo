@@ -19,3 +19,25 @@ export function wrapServerLaunch(launch) {
   const at = launch.indexOf("-ilc") + 1;
   return launch.map((word, i) => (i !== at ? word : `builtin setopt no_hup && builtin cd -q / && ( ${SERVER_MARK}; ${word} ); ( exit $? )`));
 }
+
+// Shell text as words, separators and the spaces between them; quotes and substitutions stay whole.
+const SHELL_WORDS = /\s+|&&|\|\||[;|]|(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|\$\{[^{}]*\}|&(?!&)|[^\s"'\\;|&`])+|./g;
+const SEPARATOR = /^(&&|\|\||[;|])$/;
+const isCodex = (word) => /^codex([-@][\w.-]+)?$/.test(word.split("/").pop());
+
+// `codex app-server` takes no --profile (-p), so a launch of it goes without the launcher's and doesn't see what it sets.
+// A reviewer keeps it: the profile can't trust the checkout, since a -c override outranks it.
+export function withoutProfile(launch) {
+  const at = launch.indexOf("-ilc") + 1;
+  const words = launch[at].match(SHELL_WORDS) ?? [];
+  const out = [];
+  let cli = false;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i].replace(/["'\\]/g, "");
+    if (cli && /^(-p|--profile)$/.test(word)) i += 2;
+    else if (!cli || !/^(-p|--profile=)/.test(word)) out.push(words[i]);
+    // Only the CLI's own command: a `mkdir -p` after `cd ~/codex &&` keeps its flag.
+    cli = !SEPARATOR.test(words[i]) && (cli || isCodex(word));
+  }
+  return launch.map((word, i) => (i === at ? out.join("") : word));
+}

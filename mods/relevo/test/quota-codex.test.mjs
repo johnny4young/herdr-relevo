@@ -10,7 +10,7 @@ import { URL, fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fake, resetFake } from "./fake/herdr.mjs";
 
-const { CLI_FOUND } = await import("../accounts.js");
+const { CLI_FOUND, CODEX: ACCOUNT } = await import("../accounts.js");
 const { collectQuotas, resetQuotaCaches } = await import("../quota.js");
 const HELPER = fileURLToPath(new URL("../runtime/codex-quota.mjs", import.meta.url));
 const noZsh = spawnSync("zsh", ["-fc", "true"]).status !== 0 && "needs zsh";
@@ -21,6 +21,7 @@ const fs = require("fs"), home = process.env.HOME;
 const mode = fs.readFileSync(home + "/mode", "utf8");
 fs.appendFileSync(home + "/seen", JSON.stringify({ cwd: process.cwd(), codexHome: process.env.CODEX_HOME ?? null, args: process.argv.slice(2) }) + "\\n");
 fs.writeFileSync(home + "/pid", String(process.pid));
+if (/^-p|^--profile/m.test(process.argv.slice(2).join("\\n"))) { console.error("Error: --profile only applies to runtime commands"); process.exit(1); }
 if (mode === "unsupported") { console.error("error: unrecognized subcommand 'app-server'"); process.exit(2); }
 if (mode === "deaf" || mode === "stubborn") setInterval(() => {}, 1000);
 if (mode === "stubborn") process.on("SIGTERM", () => {});
@@ -147,6 +148,14 @@ for (const [name, setUp] of Object.entries({
     assert.deepEqual(fetched, []);
   });
 }
+
+test("a launcher with a profile still has its own login's quota read", { skip: noZsh }, async (t) => {
+  const launcher = ACCOUNT.launcher;
+  t.after(() => { ACCOUNT.launcher = launcher; });
+  ACCOUNT.launcher = "CODEX_HOME=$HOME/.codex-work codex -p work";
+  assert.equal((await read("passive")).rate_limits?.five_hour.used_percentage, 12);
+  assert.deepEqual(seen().map((s) => [s.codexHome, s.args]), [[`${dir}/.codex-work`, ["app-server"]]]);
+});
 
 test("direct mode reads auth.json for a binary codesign says OpenAI signed", { skip: noZsh }, async () => {
   put("mode", "unsupported");

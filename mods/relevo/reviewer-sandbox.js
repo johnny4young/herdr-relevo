@@ -3,7 +3,7 @@ import { appHome, exec, home } from "herdr";
 import { launchArgv, providerFor } from "./accounts.js";
 import { PROBE_MARK, activeCodexProjectLayers } from "./lib/providers.js";
 import { baseBin } from "./lib/revive.js";
-import { wrapServerLaunch } from "./lib/session-env.js";
+import { withoutProfile, wrapServerLaunch } from "./lib/session-env.js";
 import { nodeBin } from "./runtime-cli.js";
 
 const TIMEOUT = 20000;
@@ -15,23 +15,6 @@ const setsSandbox = (word) => /^(-s|--(sandbox|yolo|dangerously-bypass-approvals
 function launcherWords(argv) {
   const words = (argv[argv.indexOf("-ilc") + 1] ?? "").replace(/["'\\]/g, "").split(/\s+/);
   return words.slice(words.findIndex(baseBin) + 1);
-}
-
-// `codex app-server` takes no --profile (-p), so the check runs without the launcher's and doesn't see what it sets. The
-// reviewer keeps it: the profile can't trust the checkout, since a -c override outranks it.
-export function withoutProfile(launch) {
-  const at = launch.indexOf("-ilc") + 1, bare = (word) => word?.replace(/["'\\]/g, "") ?? "";
-  // The shell text as words and the spaces between them, quotes kept.
-  const words = launch[at].match(/\s+|(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])+|./g) ?? [];
-  const out = [];
-  let cli = false;
-  for (let i = 0; i < words.length; i++) {
-    const word = bare(words[i]);
-    if (cli && /^(-p|--profile)$/.test(word)) i += 2;
-    else if (!cli || !/^(-p|--profile=)/.test(word)) out.push(words[i]);
-    cli ||= Boolean(baseBin(word));
-  }
-  return launch.map((word, i) => (i === at ? out.join("") : word));
 }
 
 // The checkout a reviewer's arguments name. Codex looks trust up by the path as the disk spells it, letter case too,
