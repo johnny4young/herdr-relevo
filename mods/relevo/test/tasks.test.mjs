@@ -34,7 +34,7 @@ test("TaskBag tracks, prunes completed tasks, replaces keyed tasks, and cancels 
 
   bag.track(doneTask);
   bag.track(active);
-  assert.equal(bag.list.length, 1);
+  assert.equal(bag.tasks.size, 1);
 
   bag.replace("poll", key1);
   assert.equal(key1.cancelled, 0);

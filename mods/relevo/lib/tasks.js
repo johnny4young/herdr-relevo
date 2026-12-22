@@ -1,56 +1,33 @@
-const BAGS = new WeakMap();
-
+// A view's timers and reads, cancelled together when it closes. A mutation is left out: it finishes, and checks `closed`
+// before it touches the view.
 export class TaskBag {
-  constructor() {
-    this.closed = false;
-    this.list = [];
-    this.keyed = new Map();
-  }
+  closed = false;
+  tasks = new Map();
 
-  track(task) {
-    if (!task || typeof task.cancel !== "function") return task;
-    if (this.closed) {
-      try { task.cancel(); } catch { /* ignore */ }
-      return task;
-    }
-    this.list = this.list.filter((t) => t.is_done?.() !== true);
-    if (task.is_done?.() !== true) this.list.push(task);
-    return task;
-  }
+  track(task) { return this.replace(Symbol("task"), task); }
 
+  // One task for each key: a new one cancels the last. After close, a late one is cancelled at once.
   replace(key, task) {
-    if (this.closed) {
-      if (task && typeof task.cancel === "function") {
-        try { task.cancel(); } catch { /* ignore */ }
-      }
-      return task;
-    }
-    const prev = this.keyed.get(key);
-    if (prev && prev !== task && prev.is_done?.() !== true) {
-      try { prev.cancel?.(); } catch { /* ignore */ }
-    }
-    if (task && typeof task.cancel === "function" && task.is_done?.() !== true) this.keyed.set(key, task);
-    else this.keyed.delete(key);
+    this.tasks.get(key)?.cancel();
+    this.tasks.delete(key);
+    for (const [k, t] of this.tasks) if (t.is_done()) this.tasks.delete(k);
+    if (this.closed) task?.cancel?.();
+    else if (task?.cancel) this.tasks.set(key, task);
     return task;
   }
 
   cancelAll() {
     this.closed = true;
-    const items = [...this.list, ...this.keyed.values()];
-    this.list = [];
-    this.keyed.clear();
-    for (const t of items) {
-      if (t?.is_done?.() === true) continue;
-      try { t?.cancel?.(); } catch { /* ignore */ }
+    for (const t of this.tasks.values()) {
+      try { t.cancel(); } catch { /* the rest of the view's close still runs */ }
     }
+    this.tasks.clear();
   }
 }
 
-export function taskBag(owner) {
-  let bag = BAGS.get(owner);
-  if (!bag) {
-    bag = new TaskBag();
-    BAGS.set(owner, bag);
-  }
-  return bag;
+// Kept beside the view, whose own `closed` can mean something else.
+const BAGS = new WeakMap();
+export function taskBag(view) {
+  if (!BAGS.has(view)) BAGS.set(view, new TaskBag());
+  return BAGS.get(view);
 }

@@ -151,7 +151,7 @@ export class Inbox {
     // These feed alerts, so they keep running behind other apps.
     this.scanClis(cx);
     this.touchAskActive();
-    this.track(cx.timer.every(15000, (cx) => {
+    taskBag(this).track(cx.timer.every(15000, (cx) => {
       this.touchAskActive();
       if (this.glance) {
         this.loadSnoozed(cx);
@@ -159,16 +159,8 @@ export class Inbox {
         this.glance.publish(this, this.nowEntries(theme(), this.shown()));
       }
     }));
-    this.track(cx.timer.every(180000, paced((cx) => this.scanPRs(cx), 2)));
-    this.track(cx.timer.every(60000, (cx) => this.loadQuotas(cx)));
-  }
-
-  track(task) {
-    return taskBag(this).track(task);
-  }
-
-  replaceTask(key, task) {
-    return taskBag(this).replace(key, task);
+    taskBag(this).track(cx.timer.every(180000, paced((cx) => this.scanPRs(cx), 2)));
+    taskBag(this).track(cx.timer.every(60000, (cx) => this.loadQuotas(cx)));
   }
 
   todayGroup(t, list) {
@@ -187,7 +179,7 @@ export class Inbox {
 
   // Today's tokens, read again when the sidebar's scan writes a new report.
   loadQuotas(cx) {
-    this.replaceTask("quotas", cx.spawn(async (cx) => {
+    taskBag(this).replace("quotas", cx.spawn(async (cx) => {
       const quotas = await loadClaudeQuotas();
       if (taskBag(this).closed || JSON.stringify(quotas) === JSON.stringify(this.quotas)) return;
       this.quotas = quotas;
@@ -282,7 +274,7 @@ export class Inbox {
     this.scanning = true;
     this.again = false;
     this.localAt = Date.now();
-    this.track(cx.spawn(async (cx) => {
+    taskBag(this).track(cx.spawn(async (cx) => {
       try {
         const byPane = new Map(panes().map((p) => [p.pane, p]));
         const byTab = new Map(Object.entries(launched()).map(([url, l]) => [l.tab, url]));

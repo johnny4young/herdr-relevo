@@ -9,6 +9,7 @@ import { agents, exec, home, machines, spaces, terminals, panes, run, openOverla
 import { COLORS, folderData, folderFor, loadFolders, logIn, machineLook, newSpace, openSpaceIn, paint, updateFolders } from "./folders.js";
 import { readGit } from "./git.js";
 import { aliveBySpace, branchNote, buildModel, movesTo, mostUrgent, portsIn, quietSpaces, spaceTurn, where } from "./model.js";
+import { taskBag } from "./lib/tasks.js";
 
 const readLayoutOptions = () => (typeof herdr.layoutOptions === "function" ? herdr.layoutOptions() ?? {} : {});
 
@@ -63,39 +64,6 @@ function termGlyph(t, r) {
 // A stored value that no longer parses starts over instead of breaking the sidebar.
 function stored(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
-}
-
-const BAGS = new WeakMap();
-function taskBag(owner) {
-  let bag = BAGS.get(owner);
-  if (!bag) {
-    bag = {
-      closed: false, list: [], keyed: new Map(),
-      track(task) {
-        if (!task || typeof task.cancel !== "function") return task;
-        if (this.closed) { try { task.cancel(); } catch { /* ignore */ } return task; }
-        this.list = this.list.filter((t) => t.is_done?.() !== true);
-        if (task.is_done?.() !== true) this.list.push(task);
-        return task;
-      },
-      replace(key, task) {
-        if (this.closed) { try { task?.cancel?.(); } catch { /* ignore */ } return task; }
-        const prev = this.keyed.get(key);
-        if (prev && prev !== task && prev.is_done?.() !== true) { try { prev.cancel?.(); } catch { /* ignore */ } }
-        if (task && typeof task.cancel === "function" && task.is_done?.() !== true) this.keyed.set(key, task);
-        else this.keyed.delete(key);
-        return task;
-      },
-      cancelAll() {
-        this.closed = true;
-        const items = [...this.list, ...this.keyed.values()];
-        this.list = []; this.keyed.clear();
-        for (const t of items) if (t?.is_done?.() !== true) { try { t?.cancel?.(); } catch { /* ignore */ } }
-      },
-    };
-    BAGS.set(owner, bag);
-  }
-  return bag;
 }
 
 export default class Spaces extends View {

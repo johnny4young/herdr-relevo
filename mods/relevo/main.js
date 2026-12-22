@@ -112,11 +112,7 @@ export default class Relevo extends View {
 
   async close(cx) {
     taskBag(this).cancelAll();
-    try {
-      await this.part.close?.(cx);
-    } finally {
-      taskBag(this).cancelAll();
-    }
+    await this.part.close?.(cx);
   }
 
   render(cx) {
