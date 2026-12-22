@@ -212,13 +212,26 @@ test("a launcher that sets its own sandbox opens no Codex reviewer, however it w
   }
 });
 
-test("a launcher with a profile opens no Codex reviewer, and says which flag", async () => {
-  const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
+test("the config check leaves out a launcher's profile, however it is written, and nothing else", async () => {
+  const { checkReviewerSandbox, withoutProfile } = await import("../reviewer-sandbox.js");
   const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
-  for (const launcher of ["codex -p work", "codex -pwork", "codex --profile work", "codex --profile=work"]) {
-    CODEX.launcher = launcher;
-    await assert.rejects(checkReviewerSandbox("codex", args, "/w/app"), /can't be checked with the --profile in its launcher/);
+  const plain = (launcher) => { CODEX.launcher = launcher; return launchArgv("codex", null, ["app-server"]); };
+  for (const [launcher, left] of [
+    ["codex -p work", "codex"], ["codex -pwork", "codex"], ["codex -p=work", "codex"], ["codex --profile work", "codex"], ["codex --profile=work", "codex"],
+    ["codex --profile 'work'", "codex"], ['codex -p"work" --search', "codex --search"], ["/opt/bin/codex -m x -p work", "/opt/bin/codex -m x"],
+    ["mkdir -p /tmp/x; X='a -p b' codex -c 'note=\"a -p b\"' -p work", "mkdir -p /tmp/x; X='a -p b' codex -c 'note=\"a -p b\"'"],
+    ["cx", "cx"],
+  ]) {
+    const expected = plain(left).join("\n").replace(/\s+/g, " ");
+    assert.equal(withoutProfile(plain(launcher)).join("\n").replace(/\s+/g, " "), expected, launcher);
   }
+  CODEX.launcher = "codex -p work";
+  let sandbox = null, config = null;
+  fake.codexSandbox = (_cmd, argv) => { sandbox = argv; return { code: 0, stdout: "relevo-sandbox: ok\n" }; };
+  fake.codexConfigCheck = (_cmd, argv) => { config = argv; return { code: 0, stdout: `${JSON.stringify({ trustLevel: "untrusted", layers: [] })}\n` }; };
+  await checkReviewerSandbox("codex", ["--profile", "work", ...args], "/w/app");
+  assert.ok(sandbox.some((word) => word.includes("codex -p work")), "codex sandbox takes a profile");
+  assert.equal(config.some((word) => /-p work|--profile/.test(word)), false);
 });
 
 test("checkReviewerSandbox fails closed on missing layers, active project layer, non-untrusted trustLevel, or RPC errors", async () => {
@@ -443,6 +456,18 @@ test("real Codex CLI: reviewer isolates project MCP servers (trusted repo & work
     assert.equal(fs.existsSync(userMarker), true, `user MCP must remain active (${dir})`);
   }
 
+  // A profile, which the config check can't see, doesn't bring the project's config back: not one that trusts it, nor another.
+  const profileMarker = path.join(out, "profile.marker"), profileMcp = `[mcp_servers.fromprofile]\ncommand = "/bin/sh"\nargs = ["-c", ${JSON.stringify(`touch '${profileMarker}'; exit 1`)}]\n`;
+  for (const profile of [`[projects.${JSON.stringify(wt)}]\ntrust_level = "trusted"\n`, 'sandbox_mode = "danger-full-access"\nproject_root_markers = []\n']) {
+    fs.writeFileSync(path.join(codexHome, "work.config.toml"), profile + profileMcp);
+    const wtArgs = PROVIDERS.codex.runArgs({ role: "reviewer", home: app, root: wt, config: {} });
+    for (const [overrides, evil] of [[[], true], [collectConfigOverrides(wtArgs), false]]) {
+      for (const marker of [evilMarker, profileMarker]) fs.rmSync(marker, { force: true });
+      await runExec(["-p", "work", "exec", "-C", wt, ...overrides, "hi"]);
+      assert.deepEqual([fs.existsSync(evilMarker), fs.existsSync(profileMarker)], [evil, true], profile);
+    }
+  }
+
   // Real codex-config-check.mjs secret minimization + real checkReviewerSandbox edge cases.
   const repoArgs = PROVIDERS.codex.runArgs({ role: "reviewer", home: app, root: repo, config: {} });
   const rawCheck = spawnSync(
@@ -483,6 +508,9 @@ test("real Codex CLI: reviewer isolates project MCP servers (trusted repo & work
   await checkReviewerSandbox("codex", repoArgs, repo);
   const badSymlinkArgs = PROVIDERS.codex.runArgs({ role: "reviewer", home: app, root: symlinked, config: {} });
   await assert.rejects(checkReviewerSandbox("codex", badSymlinkArgs, repo), /project config stayed active|did not stay untrusted/);
+  CODEX.launcher = "codex --profile work";
+  await checkReviewerSandbox("codex", repoArgs, repo);
+  CODEX.launcher = LAUNCHER;
   // Codex reads the disk's letter case, so an override in another one leaves the checkout trusted: refused, not passed.
   const upper = path.join(base, "REPO");
   if (fs.existsSync(upper)) {

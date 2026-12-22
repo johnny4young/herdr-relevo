@@ -69,7 +69,7 @@ export async function openAgent({ name, folder, tab, argv, label, ask, cx, waitM
   openInFolder({ name, folder, tab, argv });
   const at = Date.now();
   for (;;) {
-    if (Date.now() - at > waitMs) throw Error(`${label} did not start in ${tab}${atDialog ? ": answer Folder access in that tab" : ""}`);
+    if (Date.now() - at > waitMs) throw Error(`${label} did not start in ${tab}${atDialog ? ": it stopped at Codex's Folder access question" : ""}`);
     await cx.sleep(1500);
     // Two runs can share a tab name: the one in this folder wins. A run opens here, so another machine's tab is never it.
     const named = agents().filter((a) => !machineOf(a.address) && a.tab_name === tab && READY.includes(a.status) && !known.has(a.address));
