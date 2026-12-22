@@ -30,7 +30,8 @@ export function ownFolderKeys(screen, folder) {
 
 // Codex's restricted-mode dialog for an untrusted reviewer checkout; never matches "Trust this folder?".
 export function restrictedFolderKeys(screen) {
-  const text = String(screen ?? "");
+  // Codex wraps the text to the terminal's width and indents each line.
+  const text = String(screen ?? "").replace(/\s+/g, " ");
   if (
     /Folder access/.test(text)
     && /untrusted folders stay disabled/.test(text)
@@ -51,6 +52,8 @@ export async function answerTrust(address) {
   return Boolean(keys);
 }
 
+// Codex may not be reading keys yet when it draws the dialog, so Enter goes again while it is still up.
+const RESTRICTED_RETRY_MS = 4000;
 const READY = ["idle", "done", "working"];
 const tabOf = (address) => {
   const tab = panes().find((pane) => pane.terminal === address)?.tab;
@@ -62,11 +65,11 @@ const tabOf = (address) => {
 // already there is not the one opened here.
 export async function openAgent({ name, folder, tab, argv, label, ask, cx, waitMs = 180000, fresh = false, restricted = false, autoPromptMs = 2000, trustPromptMs = 8000 }) {
   const known = new Set(fresh ? [...agents(), ...terminals()].map((item) => item.address) : []);
-  const restrictedSent = new Set();
+  let restrictedAt = 0, atDialog = false;
   openInFolder({ name, folder, tab, argv });
   const at = Date.now();
   for (;;) {
-    if (Date.now() - at > waitMs) throw Error(`${label} did not start in ${tab}`);
+    if (Date.now() - at > waitMs) throw Error(`${label} did not start in ${tab}${atDialog ? ": answer Folder access in that tab" : ""}`);
     await cx.sleep(1500);
     // Two runs can share a tab name: the one in this folder wins. A run opens here, so another machine's tab is never it.
     const named = agents().filter((a) => !machineOf(a.address) && a.tab_name === tab && READY.includes(a.status) && !known.has(a.address));
@@ -78,11 +81,13 @@ export async function openAgent({ name, folder, tab, argv, label, ask, cx, waitM
     const screen = waiting ? await readTerminalTail(waiting.address, 30) : "";
     const own = waiting && ownFolderKeys(screen, reportsFolder());
     if (own) { await exec("hc", ["keys", waiting.address, ...own]).catch(() => null); continue; }
-    const openRestricted = restricted && waiting ? restrictedFolderKeys(screen) : null;
+    // Read again without the history: Enter on a later question could say yes to it.
+    const openRestricted = restricted && waiting && restrictedFolderKeys(screen) ? restrictedFolderKeys(await readTerminalTail(waiting.address, 0)) : null;
+    atDialog = Boolean(openRestricted);
     if (openRestricted) {
-      if (!restrictedSent.has(waiting.address)) {
-        restrictedSent.add(waiting.address);
-        await exec("hc", ["keys", waiting.address, ...openRestricted]).catch(() => null);
+      if (Date.now() - restrictedAt >= RESTRICTED_RETRY_MS) {
+        const sent = await exec("hc", ["keys", waiting.address, ...openRestricted]).catch(() => null);
+        if (sent?.code === 0) restrictedAt = Date.now();
       }
       continue;
     }
