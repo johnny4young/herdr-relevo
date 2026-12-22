@@ -11,7 +11,7 @@ import * as config from "./config.js";
 import { DEFAULT_DEEP_REVIEW, reviewerLabel } from "./lib/deep-setup.js";
 import { RUN_LAUNCH, openAgent, repoChecks } from "./run-launch.js";
 import { runAgentArgs } from "./workflow-runs.js";
-import { checkReviewerSandbox } from "./reviewer-sandbox.js";
+import { checkReviewerSandbox, reviewerRoot } from "./reviewer-sandbox.js";
 import { removeTree } from "./worktrees.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { newGoal } from "./lib/goals.js";
@@ -75,9 +75,9 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
         const provider = providerFor(r.key), label = reviewerLabel(accountOf(r.key).label, r, provider.defaultModel(config));
         say(`Opening ${label} on #${pr.number}…`);
         const tree = await command({ action: "prepare-review", root: clone, who: SLOTS[i] ?? "extra", pr: { number: pr.number, head: pr.headRefOid, base: pr.baseRefName } });
-        const args = provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome(), tree.path));
+        const root = await reviewerRoot(r.key, tree.path), args = provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome(), root));
         ready.push({ r, label, tree, args });
-        await checkReviewerSandbox(r.key, args, tree.path);
+        await checkReviewerSandbox(r.key, args, root);
       }
     } catch (error) {
       const left = [];

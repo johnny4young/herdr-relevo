@@ -182,7 +182,7 @@ export const PROVIDERS = {
       return ["-m", this.defaultModel(config), ...modeArgs, "--add-dir", reports];
     },
     // The CLI's arguments to try a reviewer's permissions, as `args` sets them, on its checkout. The checkout counts as
-    // trusted for this one command, as the person may trust it next, and its config sets no environment for the check.
+    // trusted for this one command, the widest it could get, though the launch says untrusted; its config sets no environment for the check.
     reviewerProbe(args, root, home) {
       const rules = args.filter((_, i) => isReviewerRule(args, i));
       const name = REVIEWER_RULE.exec(rules[0] ?? "")?.[2];

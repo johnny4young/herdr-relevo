@@ -212,6 +212,15 @@ test("a launcher that sets its own sandbox opens no Codex reviewer, however it w
   }
 });
 
+test("a launcher with a profile opens no Codex reviewer, and says which flag", async () => {
+  const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
+  for (const launcher of ["codex -p work", "codex -pwork", "codex --profile work", "codex --profile=work"]) {
+    CODEX.launcher = launcher;
+    await assert.rejects(checkReviewerSandbox("codex", args, "/w/app"), /can't be checked with the --profile in its launcher/);
+  }
+});
+
 test("checkReviewerSandbox fails closed on missing layers, active project layer, non-untrusted trustLevel, or RPC errors", async () => {
   const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
   const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
@@ -281,7 +290,7 @@ process.stdin.on("data", (d) => {
       id: 2,
       result: {
         config: {
-          projects: { [msg.params.cwd]: { trust_level: "untrusted" } },
+          projects: { ${JSON.stringify(dir)}: { trust_level: "untrusted" } },
           mcp_servers: { user_ok: { env: { SECRET: ${JSON.stringify(sentinel)} }, http_headers: { Authorization: "Bearer ${sentinel}" } } },
         },
         layers: [
@@ -308,6 +317,13 @@ process.stdin.on("end", () => process.exit(0));
     ],
   });
 
+  // Another letter case for the same folder asks about it as the disk spells it, as Codex does.
+  const upper = path.join(path.dirname(dir), path.basename(dir).toUpperCase());
+  if (fs.existsSync(upper)) {
+    const other = spawnSync(process.execPath, [CONFIG_CHECK_HELPER, "10000", "200", upper, process.execPath, okServer], { encoding: "utf8", timeout: 15000 });
+    assert.equal(JSON.parse(other.stdout).trustLevel, "untrusted");
+  }
+
   // Hanging server: timeout exits 124 and kills the server after grace.
   const pidFile = path.join(dir, "hang.pid");
   const hangServer = path.join(dir, "hang-server.mjs");
@@ -327,8 +343,8 @@ setInterval(() => {}, 1000);
   assert.equal(alive(), false, "hanging server process must not survive timeout cleanup");
 });
 
-test("canonicalPath resolves symlinks and falls back cleanly for missing paths", async (t) => {
-  const { canonicalPath } = await import("../reviewer-sandbox.js");
+test("a Codex reviewer's checkout is named as the disk spells it", async (t) => {
+  const { reviewerRoot } = await import("../reviewer-sandbox.js");
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-canon-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const target = path.join(dir, "real"), link = path.join(dir, "link");
@@ -338,12 +354,14 @@ test("canonicalPath resolves symlinks and falls back cleanly for missing paths",
     const r = spawnSync(cmd, args, { encoding: "utf8" });
     return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
   };
-  assert.equal(await canonicalPath(link), target);
-  assert.equal(await canonicalPath(path.join(dir, "does-not-exist")), path.join(dir, "does-not-exist"));
+  assert.equal(await reviewerRoot("codex", link), target);
+  if (fs.existsSync(path.join(dir, "REAL"))) assert.equal(await reviewerRoot("codex", path.join(dir, "REAL")), target);
+  assert.equal(await reviewerRoot("codex", path.join(dir, "does-not-exist")), path.join(dir, "does-not-exist"));
+  assert.equal(await reviewerRoot("personal", link), link, "only Codex looks trust up by it");
 });
 
 test("real Codex CLI: reviewer isolates project MCP servers (trusted repo & worktree), preserves user MCP, and minimizes secrets", real, async (t) => {
-  const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
+  const { checkReviewerSandbox, reviewerRoot } = await import("../reviewer-sandbox.js");
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-mcp-")));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const codexHome = path.join(base, ".codex");
@@ -465,6 +483,14 @@ test("real Codex CLI: reviewer isolates project MCP servers (trusted repo & work
   await checkReviewerSandbox("codex", repoArgs, repo);
   const badSymlinkArgs = PROVIDERS.codex.runArgs({ role: "reviewer", home: app, root: symlinked, config: {} });
   await assert.rejects(checkReviewerSandbox("codex", badSymlinkArgs, repo), /project config stayed active|did not stay untrusted/);
+  // Codex reads the disk's letter case, so an override in another one leaves the checkout trusted: refused, not passed.
+  const upper = path.join(base, "REPO");
+  if (fs.existsSync(upper)) {
+    const upperArgs = PROVIDERS.codex.runArgs({ role: "reviewer", home: app, root: upper, config: {} });
+    await assert.rejects(checkReviewerSandbox("codex", upperArgs, upper), /project config stayed active|did not stay untrusted/);
+    fake.exec = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: "utf8" }); return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr }; };
+    assert.equal(await reviewerRoot("codex", upper), repo);
+  }
   // Passing the symlink itself as cwd to codex-config-check also resolves to realpath and exposes the mismatch.
   const symCheck = spawnSync(
     process.execPath,

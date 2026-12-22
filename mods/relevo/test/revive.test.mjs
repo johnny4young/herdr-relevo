@@ -642,7 +642,7 @@ test("resuming a Codex reviewer canonicalizes folder after claim, strips prior p
 
   let configArgs = null;
   fake.exec = (cmd, args) => {
-    if (cmd === "/bin/sh" && args[1]?.includes("pwd -P") && args[3] === "/link/app") {
+    if (cmd === "realpath" && args.at(-1) === "/link/app") {
       return { code: 0, stdout: "/real/app\n", stderr: "" };
     }
     return { code: 0, stdout: "", stderr: "" };

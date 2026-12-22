@@ -17,9 +17,11 @@ function launcherWords(argv) {
   return words.slice(words.findIndex(baseBin) + 1);
 }
 
-export async function canonicalPath(dir) {
-  if (typeof dir !== "string" || !dir) return dir;
-  const r = await exec("/bin/sh", ["-c", 'cd -P -- "$1" 2>/dev/null && pwd -P', "sh", dir]).catch(() => null);
+// The checkout a reviewer's arguments name. Codex looks trust up by the path as the disk spells it, letter case too,
+// which `pwd -P` doesn't give.
+export async function reviewerRoot(key, dir) {
+  if (!providerFor(key).reviewerProbe) return dir;
+  const r = await exec("realpath", ["--", dir]).catch(() => null);
   const resolved = r?.code === 0 ? String(r.stdout ?? "").trim() : "";
   return resolved.startsWith("/") ? resolved : dir;
 }
@@ -32,6 +34,10 @@ export async function checkReviewerSandbox(key, args, root, argvOf = (rest) => l
   for (const [from, words] of [["command", args], ["launcher", launcherWords(launch)]]) {
     const flag = words.find(setsSandbox)?.split("=")[0];
     if (flag) throw Error(`${provider.short} did not open: a reviewer can't run with the ${flag} in its ${from}`);
+  }
+  // `codex app-server` takes no profile, so what a launcher's profile sets could not be checked.
+  if (launcherWords(launch).some((word) => /^(-p|--profile(=|$))/.test(word))) {
+    throw Error(`${provider.short} did not open: a reviewer can't be checked with the --profile in its launcher`);
   }
   const r = await exec(cmd, rest, { cwd: root, timeout: TIMEOUT }).catch((error) => ({ code: -1, stderr: String(error?.message ?? error) }));
   const said = (r.stdout ?? "").split(/\r?\n/).findLast((line) => line.startsWith(PROBE_MARK))?.slice(PROBE_MARK.length);

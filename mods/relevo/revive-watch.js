@@ -2,7 +2,7 @@
 import { agents, exec, home, setShared, shared, terminals } from "herdr";
 import { CODEX, allAccounts, findAccount, openInFolder, shellArgv } from "./accounts.js";
 import { PROVIDERS } from "./lib/providers.js";
-import { canonicalPath, checkReviewerSandbox } from "./reviewer-sandbox.js";
+import { checkReviewerSandbox, reviewerRoot } from "./reviewer-sandbox.js";
 import {
   REBOOT_DROP,
   RESUME_LABEL,
@@ -197,7 +197,7 @@ export async function restartDroppedAgent(entry, { bare = false } = {}) {
   let reviewer = null;
   if (isReviewer) {
     try {
-      const realFolder = await canonicalPath(folder);
+      const realFolder = await reviewerRoot(CODEX.key, folder);
       if (!claimed()) return { status: "handled" };
       reviewer = PROVIDERS.codex.renewReviewer(parsed.argv, realFolder);
       await checkReviewerSandbox(CODEX.key, reviewer, realFolder, (probe) => launch([parsed.kind, ...probe]));

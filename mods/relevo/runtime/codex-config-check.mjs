@@ -1,5 +1,5 @@
 // `codex-config-check.mjs <timeout ms> <grace ms> <cwd> <argv…>`: asks `codex app-server` for effective project trust
-// and config layers at `realpath(cwd)`, emitting only non-secret trust/layer metadata.
+// and config layers at cwd as the disk spells it, emitting only non-secret trust/layer metadata.
 import fs from 'node:fs';
 import { ask } from './codex-rpc.mjs';
 
@@ -11,7 +11,7 @@ if (!cwd || !argv.length) {
 
 let realCwd;
 try {
-  realCwd = fs.realpathSync(cwd);
+  realCwd = fs.realpathSync.native(cwd);
 } catch (error) {
   process.stderr.write(`${error?.message ?? error}\n`);
   process.exit(1);
