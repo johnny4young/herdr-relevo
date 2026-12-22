@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, writeTextFile } from "herdr";
+import { theme, exec, appHome, props, openOverlay, closeOverlay, layout, notify, run, readTextFile, writeTextFile } from "herdr";
 import * as config from "./config.js";
 import { WRITE_SCRIPT, QUOTA_POLLING_MODES, configuredQuotaPolling, configuredQuotaStrategy, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
 import { agentAccounts, chip, loadClaudeQuotas } from "./accounts.js";
@@ -305,10 +305,12 @@ export class Settings {
       if (this.panels) await this.applyPanels();
       const r = await exec("sh", ["-c", WRITE_SCRIPT, "sh", path, renderConfig({ ...this.cfg, ...this.collect() })])
         .catch((e) => ({ code: 1, stderr: String(e) }));
-      if (taskBag(this).closed) return;
-      if (r.code === 0) return closeOverlay(props()?.overlay);
+      const closed = taskBag(this).closed;
+      if (r.code === 0) return closed ? undefined : closeOverlay(props()?.overlay);
+      const message = r.stderr.trim() || "Could not write config.js";
+      if (closed) return notify({ title: "Settings not saved", body: message, level: "error" });
       this.saving = false;
-      this.errors = [{ at: "write", message: r.stderr.trim() || "Could not write config.js" }];
+      this.errors = [{ at: "write", message }];
       cx.notify();
     });
   }

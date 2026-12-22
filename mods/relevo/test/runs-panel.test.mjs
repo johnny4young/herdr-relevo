@@ -491,6 +491,27 @@ test('an accepted run that fixes a pull request offers Push to its branch, and s
   assert.equal(asks.filter((a) => a === 'worktree-push').length, 1);
 });
 
+test('closing the panel while an acceptance is saved still pushes a pull request fix, and says what went wrong', async () => {
+  const accept = async (more, answers) => {
+    resetFake();
+    const sent = [], { v, cx } = await runs([ready('a', { worktree: { path: '/wt/a', branch: 'run/a', ...more } })]);
+    fake.exec = (cmd, args) => {
+      if (!/cli\.mjs$/.test(args?.[0] ?? '')) return null;
+      const { action } = JSON.parse(args.at(-1)); sent.push(action);
+      if (action === 'decide') { v.close(); cx.dispose(); }
+      return { code: answers[action]?.error ? 1 : 0, stdout: JSON.stringify(answers[action] ?? {}) };
+    };
+    v.decideRun(v.workflowTasks[0], 'accept', cx); await flush();
+    return [sent, fake.notices.map((n) => n.body)];
+  };
+  const fix = { prHead: 'fix/search' };
+  assert.deepEqual(await accept(fix, {}), [['decide', 'worktree-push'], []]);
+  assert.deepEqual(await accept(fix, { 'worktree-push': { error: 'fix/search moved' } }), [['decide', 'worktree-push'], ['fix/search moved']]);
+  assert.deepEqual(await accept(fix, { decide: { result: { commitError: 'hook failed' } } }), [['decide'], ['Accepted, but not committed: hook failed']]);
+  assert.deepEqual(await accept(fix, { decide: { error: 'state locked' } }), [['decide'], ['state locked']]);
+  assert.deepEqual(await accept({}, { decide: { result: { prError: 'no access' } } }), [['decide'], ["Accepted and committed; the draft pull request didn't open: no access"]]);
+});
+
 test('a draft pull request opens as a run from scratch is accepted, says why when it can not, and is described by the run', async () => {
   const { draftBody, draftOnAccept, decidePayload } = await import('../lib/workflow-navigation.js');
   const own = { worktree: { branch: 'run/a' } };
@@ -839,6 +860,28 @@ test('closing the panel while a reviewer opens is no failure: its terminal close
   await flush();
   assert.deepEqual([sent, failures(), closed()], [['open'], 0, ['pane-r-left']]);
   assert.equal(saved()[0].reviewerOpenError, undefined);
+});
+
+test('a closed panel leaves the terminal of a reviewer that was saved without an answer, or when it can not tell', async () => {
+  for (const lose of [false, true]) {
+    resetFake();
+    const gate = Promise.withResolvers(), { v, cx, sent, waiting, poll, saved } = await lateReviewer({ wait: () => gate.promise }, { state: 'running' });
+    await poll([{ ...waiting, state: 'needs_review' }]);
+    tabs(['r-new', opened(0), ['codex']]);
+    fake.agents = [{ address: 'r-new', tab_name: 'Reviewer · feat-x', status: 'idle' }];
+    const exec = fake.exec;
+    fake.exec = (cmd, args, opts) => {
+      const answer = exec(cmd, args, opts);
+      if (!args?.some((x) => String(x).includes('assign-reviewer'))) return answer;
+      v.close(); cx.dispose();
+      if (lose) fake.files[STATE] = '{';
+      else assert.equal(saved()[0].reviewer.address, 'r-new');
+      return { code: 1, stdout: '' };
+    };
+    gate.resolve();
+    await flush();
+    assert.deepEqual([sent, closed()], [['open', 'assign-reviewer'], []], lose ? 'unreadable' : 'saved');
+  }
 });
 
 test('a failure still being saved when the panel closes leaves no terminal behind and opens nothing', async () => {

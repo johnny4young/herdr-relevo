@@ -15,6 +15,7 @@ const { PanelBar, FileFinder } = await import("../panelbar.js");
 const { GoalEditor } = await import("../goals-editor.js");
 const { LedgerWeek } = await import("../week.js");
 const { Handoff } = await import("../handoff.js");
+const { Settings } = await import("../settings.js");
 const { goalsPath } = await import("../goals-store.js");
 const { newGoal, saveGoal, emptyGoals } = await import("../lib/goals.js");
 
@@ -217,6 +218,37 @@ test("closing mid-flight during Handoff lets successor launch finish without tou
   assert.ok(fake.runs.some(([name]) => name === "tab.new"), "successor agent tab still launched");
   assert.deepEqual(fake.closedOverlays, [], "did not close overlay after view already closed");
   assert.equal(cx.notified, notified);
+});
+
+test("a handoff or a settings save that fails after its popup closed is told", async () => {
+  fake.agents = [{ address: "t1", status: "idle", space: "sp1", tab_name: "work", focused: true }];
+  fake.props = { role: "handoff", terminal: "t1", space: "sp1", tab: "work", cwd: "/work/app", from: "personal", overlay: "handoff-ov" };
+  const handoff = new Handoff(), cx = fakeCx();
+  handoff.init({}, cx);
+  fake.exec = (cmd) => { if (cmd === "sh") handoff.close(); return { code: cmd === "sh" ? 1 : 0, stdout: "", stderr: "" }; };
+  handoff.go("work", cx);
+  await flush();
+  assert.deepEqual(fake.notices.map((n) => [n.title, n.body]), [["The handoff did not finish", "Could not write the handoff note"]]);
+
+  // Once the next agent's tab is open, a wait that ends early says to check it.
+  fake.notices.length = 0;
+  const late = new Handoff(), lateCx = fakeCx();
+  late.init({}, lateCx);
+  fake.exec = (cmd) => { if (cmd === "sh") { late.close(); lateCx.dispose(); } return { code: 0, stdout: "", stderr: "" }; };
+  late.go("work", lateCx);
+  await flush();
+  assert.deepEqual(fake.notices.map((n) => n.title.replace(/^.* hasn't/, "hasn't")), ["hasn't reported yet"]);
+
+  fake.notices.length = 0;
+  fake.props = { overlay: "settings" };
+  const settings = new Settings(), setCx = fakeCx();
+  settings.init({}, setCx);
+  await flush();
+  fake.exec = () => { settings.close(); return { code: 1, stdout: "", stderr: "disk full" }; };
+  settings.save(setCx);
+  await flush();
+  assert.deepEqual(settings.errors, []);
+  assert.deepEqual(fake.notices.map((n) => [n.title, n.body]), [["Settings not saved", "disk full"]]);
 });
 
 test("closing mid-flight during secret drop still runs rm -f cleanup in finally", async () => {

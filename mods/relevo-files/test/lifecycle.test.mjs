@@ -6,6 +6,7 @@ import { fakeCx, flush } from "../../relevo/test/fake/ui.mjs";
 
 const { Files } = await import("../main.js");
 const { FileEditor } = await import("../editor.js");
+const { NameDialog } = await import("../actions.js");
 
 beforeEach(resetFake);
 
@@ -53,4 +54,20 @@ test("FileEditor.close() cancels flash timer while letting an in-flight save fin
 
   assert.deepEqual(writes, [[path, "after"]], "in-flight save completed after close");
   assert.equal(cx.notified, notified, "closed editor did not notify after save");
+});
+
+test("a create or rename that fails after its dialog closed is told", async () => {
+  for (const [props, title] of [[{ mode: "new-file", path: "", dir: true }, "Not created"], [{ mode: "rename", path: "a.txt" }, "Not renamed"]]) {
+    resetFake();
+    fake.props = { root: "/work/app", overlay: "ov", ...props };
+    const dialog = new NameDialog(), cx = fakeCx();
+    dialog.init({}, cx);
+    dialog.input.set_value("b.txt");
+    const fails = () => { dialog.close(); throw Error("no space left"); };
+    fake.exec = fails; fake.write = fails;
+    dialog.submit(cx);
+    await flush();
+    assert.deepEqual(fake.notices.map((n) => [n.title, n.body]), [[title, "no space left"]]);
+    assert.deepEqual(fake.closedOverlays, []);
+  }
 });

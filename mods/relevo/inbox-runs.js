@@ -3,7 +3,7 @@ import { h_flex, v_flex, Input, TextareaState, Textarea, TextView } from "gpui-b
 import { agents, appHome, exec, notify, panes, run, shared, setShared, terminals } from "herdr";
 import { agentMarkdown } from "./lib/agent-markdown.js";
 import { isDocsOnlyChange } from "./lib/run-report.js";
-import { runtimeCommand } from "./runtime-cli.js";
+import { readRunState, runtimeCommand } from "./runtime-cli.js";
 import { LANE, alertLine, button, foldRow, icon, legHeader, legend, joined, keyBar, keycap, meTint, openUrl, plusMinus, row, onSubmitChord } from "./ui.js";
 import { openReview } from "./review.js";
 import { OPENING_LABEL, RUN_LAUNCH, answerTrust } from "./run-launch.js";
@@ -36,6 +36,9 @@ const ARCHIVE_CHUNK = 7 * 1024 * 1024, ARCHIVE_BUDGET = 32 * 1024 * 1024;
 // Linked PR URLs known to have merged, kept after the landing list lets them go.
 // A deep review is one row, whatever its reviewers are doing: the reviewer most in need of you stands for it.
 const leads = (tasks, task) => !task.pr || reviewLead(tasks.filter((x) => x.pr?.url === task.pr.url))?.id === task.id;
+
+// The run state as saved, or null when it can't be read.
+const savedTasks = () => readRunState().then((raw) => JSON.parse(raw).tasks).catch(() => null);
 
 export const MERGED = "relevo.runs.merged";
 const REST = "more-run-rest";
@@ -251,9 +254,6 @@ export class RunViews {
         const response = await workflowCommand(decidePayload(task, outcome, text, { draft: config.RUN_DRAFT_PR !== false }));
         this.takeDoc(response);
         if (outcome === "accept" && task.reviewSource) await dropReviewTrees([task]);
-        if (taskBag(this).closed) { this.runBusy = false; return; }
-        this.runChange.set_value(""); this.runChangeFor = null;
-        if (outcome === "changes") this.clearPicks();
         const kept = outcome === "accept" && Boolean(task.worktree);
         trouble = commitTrouble(response.result);
         this.runNotice = outcome !== "accept" ? "Feedback saved. The next result will return for your review."
@@ -262,20 +262,30 @@ export class RunViews {
           : task.worktree.prHead || response.result?.prHead ? `Accepted and committed. Push to ${task.worktree.prHead ?? response.result.prHead} adds it to the pull request.`
           : response.result?.pr ? `Accepted, and the draft pull request is open: ${response.result.pr}`
           : response.result?.prError ? `Accepted and committed; the draft pull request didn't open: ${response.result.prError}` : task.worktree.adopted ? "Accepted and committed to its branch." : "Accepted and committed to its run branch.";
+        if (taskBag(this).closed) {
+          if (trouble || (kept && response.result?.prError)) notify({ title: "The run needs attention", body: this.runNotice, level: "error" });
+        } else {
+          this.runChange.set_value(""); this.runChangeFor = null;
+          if (outcome === "changes") this.clearPicks();
+        }
         // A pull request fix leaves once its push lands; a draft PR run once its PR is open.
         const done = !kept || (outcome === "accept" && Boolean(response.result?.pr));
-        if (this.runTask === task.id && !(done && this.backToRuns(task.goalId)) && !kept) {
+        if (!taskBag(this).closed && this.runTask === task.id && !(done && this.backToRuns(task.goalId)) && !kept) {
           this.runTask = null; this.runAt = this.runPlace();
           const next = this.orderedTasks({ id: task.goalId }, false).find((item) => item.id !== task.id);
           this.sel = next ? `task-${next.id}` : null;
         }
-      } catch (e) { this.runError = `Action needs attention: ${e.message ?? e}`; }
+      } catch (e) {
+        this.runError = `Action needs attention: ${e.message ?? e}`;
+        if (taskBag(this).closed) notify({ title: "The run needs attention", body: String(e.message ?? e), level: "error" });
+      }
       this.runBusy = false;
-      if (taskBag(this).closed) return;
+      // A run that fixes a pull request goes onto it with the same click, whether or not the panel is still open.
+      const push = !this.runError && !trouble && outcome === "accept" && Boolean(task.worktree?.prHead);
+      if (taskBag(this).closed) return push ? this.pushAccepted(task, cx) : undefined;
       this.loadGoals(cx);
       this.h.focus(); cx.notify();
-      // A run that fixes a pull request goes onto it with the same click.
-      if (!this.runError && !trouble && outcome === "accept" && task.worktree?.prHead) this.pushRun(task, cx);
+      if (push) this.pushRun(task, cx);
     });
   }
 
@@ -283,15 +293,20 @@ export class RunViews {
   pushRun(task, cx) {
     if (this.runBusy) return;
     this.runBusy = true; this.runError = null; cx.notify();
-    cx.spawn(async (cx) => {
-      try {
-        this.takeDoc(await workflowCommand({ action: "worktree-push", taskId: task.id }));
-        this.runNotice = `Pushed to ${task.worktree.prHead}. The pull request's checks run again on GitHub.`;
-        if (this.runTask === task.id) this.backToRuns(task.goalId);
-      } catch (e) { this.runError = `Not pushed: ${e.message ?? e}`; }
-      this.runBusy = false;
-      if (!taskBag(this).closed) cx.notify();
-    });
+    cx.spawn((cx) => this.pushAccepted(task, cx));
+  }
+
+  async pushAccepted(task, cx) {
+    try {
+      this.takeDoc(await workflowCommand({ action: "worktree-push", taskId: task.id }));
+      this.runNotice = `Pushed to ${task.worktree.prHead}. The pull request's checks run again on GitHub.`;
+      if (!taskBag(this).closed && this.runTask === task.id) this.backToRuns(task.goalId);
+    } catch (e) {
+      this.runError = `Not pushed: ${e.message ?? e}`;
+      if (taskBag(this).closed) notify({ title: `Accepted, but not pushed to ${task.worktree.prHead}`, body: String(e.message ?? e), level: "error" });
+    }
+    this.runBusy = false;
+    if (!taskBag(this).closed) cx.notify();
   }
 
   // A, or a click, arms the acceptance of the revision on screen; only Enter, or a second click, confirms it.
@@ -404,7 +419,12 @@ export class RunViews {
           } catch { this.openings.set(task.id, { left: mark }); stale = taskBag(this).closed; }
           mine.live = false;
           if (stale) {
-            this.closeOpening(mark, this.workflowTasks.find((x) => x.id === task.id) ?? task);
+            // A closed panel no longer polls: a reviewer may be saved that it hasn't seen. Unread, nothing closes.
+            const tasks = taskBag(this).closed ? await savedTasks() : this.workflowTasks;
+            if (tasks) {
+              this.workflowTasks = tasks;
+              this.closeOpening(mark, tasks.find((x) => x.id === task.id) ?? task);
+            }
             this.openPendingReviewers(this.workflowTasks, cx);
           } else notify({ title: "The reviewer did not open", body: reason, level: "error" });
           if (!taskBag(this).closed) cx.notify();

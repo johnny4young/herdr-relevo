@@ -159,7 +159,7 @@ export class Handoff {
     cx.notify();
     const fail = (error) => {
       this.busy = null;
-      if (taskBag(this).closed) return;
+      if (taskBag(this).closed) return notify({ title: "The handoff did not finish", body: error, level: "error" });
       this.error = error;
       cx.notify();
     };
@@ -179,7 +179,7 @@ export class Handoff {
         }
         const before = new Set(agents().map((a) => a.address));
         run("tab.new", { space: p.space, folder: p.cwd, name: tab, argv });
-        const next = await started(before, p.space, tab, cx);
+        const next = await started(before, p.space, tab, cx).catch(() => null);
         this.gone = true;
         if (!taskBag(this).closed) closeOverlay(p.overlay);
         if (!next) notify({ title: `${label} hasn't reported yet`, body: `Check its tab, ${tab}.`, level: "warning" });

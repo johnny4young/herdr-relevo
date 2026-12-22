@@ -117,8 +117,9 @@ export class NameDialog {
         }
         if (!taskBag(this).closed) closeOverlay(overlay);
       } catch (e) {
-        if (taskBag(this).closed) return;
-        this.error = String(e?.message ?? e);
+        const message = String(e?.message ?? e);
+        if (taskBag(this).closed) return notify({ title: mode === "rename" ? "Not renamed" : "Not created", body: message, level: "error" });
+        this.error = message;
         this.busy = false;
         cx.notify();
       }
