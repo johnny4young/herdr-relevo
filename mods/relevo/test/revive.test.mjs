@@ -688,7 +688,7 @@ test("resuming a Codex reviewer canonicalizes folder after claim, strips prior p
 });
 
 // Drops these Codex sessions, presses Restart all, then opens a terminal at the Folder access dialog in each tab it made.
-async function restartAtDialog(t, dropped, { keys = () => 0 } = {}) {
+async function restartAtDialog(t, dropped, { keys = () => 0, look = () => {}, record = () => null } = {}) {
   const { PROVIDERS } = await import("../lib/providers.js");
   const dialog = ["  Folder access", "  Config, hooks, and exec policies from untrusted folders stay disabled.",
     "  Opening will not change saved", "  trust.", "› 1. Open restricted"].join("\n");
@@ -707,6 +707,7 @@ async function restartAtDialog(t, dropped, { keys = () => 0 } = {}) {
   });
   const pressed = [];
   fake.exec = (cmd, args) => {
+    if (cmd === "hc" && args[0] === "get") return { code: record(args[1]) ? 0 : 1, stdout: record(args[1]) ? JSON.stringify(record(args[1])) : "" };
     if (cmd !== "hc" || !["read", "keys"].includes(args[0])) return { code: 0, stdout: "" };
     if (args[0] === "read") return { code: 0, stdout: pressed.includes(args[1]) ? "Codex is ready" : dialog };
     const code = keys();
@@ -719,9 +720,11 @@ async function restartAtDialog(t, dropped, { keys = () => 0 } = {}) {
   t.mock.timers.enable({ apis: ["Date"], now: 1e12 });
   let wake;
   const opened = new Promise((resolve) => { wake = resolve; });
+  let looks = 0;
   cx.sleep = async (ms) => {
     await opened;
     t.mock.timers.tick(ms);
+    look(++looks, tabs);
     // Whichever session was let in is ready on the next look, a writer first.
     for (const k of fake.terminals) if ((pressed.includes(k.address) || k.ready) && !fake.agents.some((a) => a.address === k.address)) {
       fake.agents.unshift({ address: k.address, tab_name: tabs.find((tab) => tab.id === k.address).name, status: "idle" });
@@ -769,4 +772,35 @@ test("a restarted reviewer that stays at the dialog says so", async (t) => {
   for (let i = 0; i < 20; i++) await flush();
   assert.deepEqual(fake.notices.map((n) => [n.level, n.body]),
     [["warning", "Codex did not start in app · codex reviewer d2aaaa: it stopped at Codex's Folder access question"]]);
+});
+
+const gone = () => { fake.terminals.pop(); fake.panes.pop(); };
+const ENDED = "Codex did not start in app · codex reviewer d2aaaa: its terminal ended";
+// What `hc get` says of the terminal once it is no longer listed; only a close reads as killed.
+for (const [how, close, record, said] of [
+  ["its tab closed", gone, { state: "finished", reason: "killed", exit_code: 1 }, []],
+  ["its tab closed, still listed", () => { fake.terminals.at(-1).state = "finished"; }, { state: "finished", reason: "killed" }, []],
+  ["its terminal exited", gone, { state: "finished", reason: "exited", exit_code: 1 }, [ENDED]],
+  ["its terminal finished and still listed", () => { fake.terminals.at(-1).state = "finished"; }, { state: "finished", reason: "exited", exit_code: 0 }, [ENDED]],
+  ["its terminal removed", gone, null, [ENDED]],
+]) {
+  test(`a restarted reviewer with ${how} ${said.length ? "says so" : "says nothing"}`, async (t) => {
+    let looks = 0;
+    const { start } = await restartAtDialog(t, [{ session: `${V7}aaaa`, cwd: "/w/app", reviewer: true }],
+      { keys: () => 1, record: () => record, look: (n) => { looks = n; if (n === 5) close(); } });
+    await start();
+    for (let i = 0; i < 20; i++) await flush();
+    assert.deepEqual([fake.notices.map((n) => n.body), looks], [said, 5]);
+  });
+}
+
+test("a restarted reviewer whose tab is renamed still has its dialog confirmed", async (t) => {
+  let renamed = false;
+  const { pressed, start } = await restartAtDialog(t, [{ session: `${V7}aaaa`, cwd: "/w/app", reviewer: true }], {
+    keys: () => (renamed ? 0 : 1),
+    look: (n, tabs) => { if (n === 5) { tabs.at(-1).name = "mine"; renamed = true; } },
+  });
+  await start();
+  for (let i = 0; i < 20; i++) await flush();
+  assert.deepEqual([pressed, fake.notices], [["new0"], []]);
 });
