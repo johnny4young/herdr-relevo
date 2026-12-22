@@ -24,6 +24,9 @@ import { RUN_GROUPS, TASK_GROUPS, bucketTasks, emptyBucket, changesPlan, runRow,
   taskSummary, taskNotes, isMerged, finishedAgents, statusWords, finishedAt, finishedWords, parentRun } from "./lib/run-panel.js";
 import { canCompare, diffFiles, tookWords } from "./lib/run-compare.js";
 import { commitTrouble } from "./lib/run-words.js";
+import { baseBin } from "./lib/revive.js";
+import { providerOf } from "./lib/providers.js";
+import { accountOf } from "./accounts.js";
 import { reviewerOpenFailed, reviewerOpening } from "./lib/engine.js";
 import { filterArchive, parseArchiveLines } from "./lib/archive-view.js";
 
@@ -339,10 +342,15 @@ export class RunViews {
     run("pane.close", { pane });
   }
 
-  // Only the terminal that opening made, and never the task's reviewer.
+  // Only the terminal that opening made, while no open task uses its agent and nothing else runs in it.
   closeOpening(mark, task) {
-    const address = terminals().find((k) => k.labels?.[OPENING_LABEL] === mark)?.address;
-    if (address && address !== task.reviewer?.address) this.closeAgent(address);
+    const k = terminals().find((x) => x.labels?.[OPENING_LABEL] === mark), fg = k?.foreground;
+    if (!fg || k.address === task.reviewer?.address) return;
+    if ((this.workflowTasks ?? []).some((x) => !["accepted", "cancelled"].includes(x.state)
+      && [x.executor?.address, x.reviewer?.address].includes(k.address))) return;
+    const [cmd, script] = fg.argv ?? [], agent = baseBin(/(^|\/)node$/.test(cmd) ? script : cmd);
+    // Its own process in front is the tab's shell, idle.
+    if (fg.pid === k.pid || agent === providerOf(accountOf(task.reviewLater.account)).bin) this.closeAgent(k.address);
   }
 
   // A fix of a deep review reads against that review: each finding and what the fix did with it.

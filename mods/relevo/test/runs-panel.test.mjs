@@ -761,11 +761,11 @@ async function lateReviewer(open, more = {}) {
 const failures = () => fake.notices.filter((n) => n.title === 'The reviewer did not open').length;
 const opened = (i) => fake.runs.filter(([name]) => /^(tab|space)\.new$/.test(name))[i][1].argv[4];
 const closed = () => fake.runs.filter(([name]) => name === 'pane.close').map(([, args]) => args.pane);
-// Terminals in one tab, each with the mark of the opening that made it, if any.
+// Terminals in one tab, each with the mark of the opening that made it, if any, and what runs in front of its shell.
 const tabs = (...items) => {
   fake.spaces = [{ id: 's', tabs: [{ id: 'tab', name: 'Reviewer · feat-x' }] }];
   fake.panes = items.map(([address]) => ({ terminal: address, tab: 'tab', pane: `pane-${address}` }));
-  fake.terminals = items.map(([address, mark]) => ({ address, cwd: '/work/app', state: 'live', labels: mark ? { [OPENING_LABEL]: mark } : {} }));
+  fake.terminals = items.map(([address, mark, argv]) => ({ address, cwd: '/work/app', state: 'live', pid: 1, foreground: argv ? { pid: 2, argv } : { pid: 1, argv: ['/bin/zsh', '-li'] }, labels: mark ? { [OPENING_LABEL]: mark } : {} }));
 };
 const fails = async () => { throw Error('Codex did not start'); };
 
@@ -828,6 +828,26 @@ test('what a failed opening left closes once its task no longer waits on it, and
     await other.poll([{ ...failed, ...next }]);
     assert.deepEqual(closed(), ['pane-r-old'], next.state);
   }
+});
+
+test('what a failed opening left stays while an open task uses its agent or another program runs in it', async () => {
+  const failed = { reviewer: null, reviewLater: { account: 'codex', label: 'Codex' }, reviewerOpenError: 'Codex did not start', reviewerLeft: 'm-1', attempts: [wrote()] };
+  const cancel = async (argv, ...others) => {
+    resetFake();
+    const { poll, saved } = await lateReviewer({}, failed);
+    tabs(['r-left', 'm-1', argv]);
+    await poll([{ ...saved()[0], state: 'cancelled' }, ...others]);
+    return closed();
+  };
+  const other = (state, more) => task('t2', state, { goalId: 'other', ...more }), named = { reviewer: { address: 'r-left' } };
+  assert.deepEqual(await cancel(null, other('needs_you', named)), []);
+  assert.deepEqual(await cancel(null, other('running', { executor: { address: 'r-left' } })), []);
+  assert.deepEqual(await cancel(null, other('cancelled', named)), ['pane-r-left']);
+  Object.assign(failed, { reviewer: { address: 'r-left' }, worktree: null });
+  assert.deepEqual(await cancel(null), [], 'its own reviewer, in a run without a worktree');
+  Object.assign(failed, { reviewer: null });
+  for (const argv of [['vim', 'codex'], ['bash', 'build.sh'], ['claude'], ['node', 'server.mjs']]) assert.deepEqual(await cancel(argv), [], argv.join(' '));
+  for (const argv of [['/opt/homebrew/bin/codex', '-C', '/work/app'], ['node', '/usr/local/bin/codex']]) assert.deepEqual(await cancel(argv), ['pane-r-left'], argv.join(' '));
 });
 
 test('a reviewer whose assignment was saved is not a failed opening, whatever came back', async () => {
