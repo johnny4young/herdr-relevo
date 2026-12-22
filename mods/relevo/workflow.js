@@ -6,6 +6,7 @@ import { alertLine, button, keycap, onSubmitChord, tabButton, checkbox, paced } 
 import { focusedCwd } from "./panelbar.js";
 import { workflowBucket, workflowItems, queueSummary, armAccept, acceptArmed } from "./lib/workflow-navigation.js";
 import { followUpAvailable, changesPlan } from "./lib/run-panel.js";
+import { shownState } from "./lib/engine.js";
 import { batchTrouble, commitTrouble } from "./lib/run-words.js";
 import { readGoals } from "./goals-store.js";
 import { batchScope } from "./lib/workflow-preferences.js";
@@ -420,9 +421,9 @@ export class Workflow extends WorkflowDetail {
         { selected: isPicked(this.batchIds, task), accessibleLabel: `${pickLabel(this.batchIds, task)}. Select for a same-project batch`, tip: `Select ${task.title} for a same-project batch` }).w_full().min_w(0).h(56).overflow_hidden()
         : button(t, `workflow-task-${task.id}`,
         [v_flex().w_full().min_w(0).gap(2).text_left().child(div().w_full().min_w(0).truncate().text_color(t.foreground).child(task.title))
-          .child(div().text_size(11).text_color(task.state === "needs_you" ? t.accent : ["blocked", "failed"].includes(task.state) ? t.blocked : t.muted).child(taskState(task.state)))],
+          .child(div().text_size(11).text_color(task.state === "needs_you" ? t.accent : ["blocked", "failed"].includes(shownState(task)) ? t.blocked : t.muted).child(taskState(shownState(task))))],
         (context) => { this.compactQueueOpen = false; this.explicitNew = false; this.selected = task.id; this.tab = "Overview"; this.h.focus(); context.notify(); },
-        { kind: "ghost", selected: this.selected === task.id && this.tab !== "Plan", tip: task.title, accessibleLabel: `${task.title}. ${taskState(task.state)}` }).w_full().min_w(0).h(46).overflow_hidden())))
+        { kind: "ghost", selected: this.selected === task.id && this.tab !== "Plan", tip: task.title, accessibleLabel: `${task.title}. ${taskState(shownState(task))}` }).w_full().min_w(0).h(46).overflow_hidden())))
       .child(button(t, "workflow-new-task", "+ New task", (context) => { this.compactQueueOpen = false; this.explicitNew = true; this.selected = null; this.tab = "Overview"; this.h.focus(); context.notify(); }, { kind: "ghost", size: "sm", tip: "N" }).w_full())
       .child(button(t, "workflow-goal-plan", "Plan work", (context) => { this.compactQueueOpen = false; this.openPlan(context); }, { kind: "ghost", size: "sm", selected: this.tab === "Plan", tip: "P" }).w_full())
       .when(this.filter === "Needs me" && batchable.length > 1, (el) => el.child(button(t, "workflow-batch-toggle", selecting ? "Cancel selection" : "Review a batch", (cx) => {

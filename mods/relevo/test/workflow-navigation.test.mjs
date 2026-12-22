@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { acceptanceEffect, queueSummary, resultMeta, workflowBucket, workflowCheckSummary, testCount, workflowItems } from '../lib/workflow-navigation.js';
 import { runProgress } from '../lib/goal-workflow.js';
+import { dependencyWaitReason } from '../runtime/validation.mjs';
 import { runRow, runBucket } from '../lib/run-panel.js';
 import { count, reportState } from '../lib/run-words.js';
 
@@ -107,5 +108,6 @@ test('a task whose reviewer failed to open lands in Needs me and surfaces in run
   assert.equal(workflowBucket(failed), 'Needs me');
   assert.deepEqual(workflowItems([failed, ready], 'Needs me').map((t) => t.id), ['ok', 'rf']);
   assert.equal(runProgress('g', [failed], { enabled: true }), 'Stuck: Codex timed out');
+  assert.match(dependencyWaitReason({ dependsOn: ['rf'] }, { tasks: [failed] }), /^Waiting on prerequisite “Review task” \(blocked\)/);
   assert.equal(runProgress('g', [ready, failed], { enabled: true }), '1 other task is stuck. Review the ready result first.');
 });

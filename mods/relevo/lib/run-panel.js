@@ -1,6 +1,6 @@
 // What the Runs panel says about a run and its tasks; pure, so the tests can run it under Node.
 import { count, role, verdictLine, attemptLabel, firstLine } from "./run-words.js";
-import { reviewerOpenFailed } from "./engine.js";
+import { reviewerOpenFailed, shownState } from "./engine.js";
 import { lastReview, workflowCheckSummary } from "./workflow-navigation.js";
 import { reportNotes } from "./run-report.js";
 import { counted, mergedFindings } from "./deep-review.js";
@@ -22,7 +22,7 @@ const waitsFor = (task) => (!task.paused && ["ready", "needs_review", "running"]
 // Whose turn a task is: me, stuck, flight, open (not started) or done.
 export function taskTurn(task) {
   if (task.state === "needs_you") return "me";
-  if (STUCK.includes(task.state) || reviewerOpenFailed(task)) return "stuck";
+  if (STUCK.includes(shownState(task))) return "stuck";
   if (DONE.includes(task.state)) return "done";
   return task.state === "planned" || (task.state === "ready" && !task.attempts?.length) ? "open" : "flight";
 }

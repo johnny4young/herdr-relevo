@@ -5,6 +5,7 @@ import { fake, resetFake, calls, theme } from './fake/herdr.mjs';
 import { fakeCx, flush, find, click, text } from './fake/ui.mjs';
 import { newGoal, saveGoal, emptyGoals } from '../lib/goals.js';
 import { runBucket, runRow, runShipped, runSummary, taskReason, taskTurn, taskLegs, stuckFindings, statusWords, followUpAvailable } from '../lib/run-panel.js';
+import { reviewerOpening } from '../lib/engine.js';
 const { Inbox } = await import('../inbox.js');
 const { Workflow } = await import('../workflow.js');
 const { GOAL_MODE, GOAL_SCOPE } = await import('../inbox-goals.js');
@@ -723,12 +724,14 @@ test('a task whose reviewer did not open is stuck: it says why and offers Try ag
   assert.equal((text(tree).match(/Try again/g) ?? []).length, 1, 'shown once in the task');
 });
 
-// A run waiting for its late reviewer. `open.fails`: why it can't open; `refuse`: actions the coordinator turns down.
+// A run waiting for its late reviewer. `open.fails`: why it can't open; `refuse`: actions the coordinator turns down;
+// `open.wait`: what an opening that got past its checks waits on.
 async function lateReviewer(open, more = {}) {
   const waiting = task('t1', 'needs_review', { reviewer: null, reviewLater: { account: 'codex', label: 'Codex' }, waitsFor: 'Opening its reviewer', worktree: { branch: 'run/feat-x' }, attempts: [wrote()], ...more });
+  const saved = () => JSON.parse(fake.files[STATE]).tasks;
   const CHANGES = {
-    'reviewer-open-failed': ({ error }) => ({ reviewerOpenError: error, waitsFor: null }),
-    'retry-reviewer-open': () => ({ reviewerOpenError: null, waitsFor: 'Opening its reviewer' }),
+    'reviewer-open-failed': ({ error, opening }) => (opening === reviewerOpening(saved()[0]) ? { reviewerOpenError: error, waitsFor: null } : null),
+    'retry-reviewer-open': () => ({ reviewerOpenError: null, reviewerRetries: (saved()[0].reviewerRetries ?? 0) + 1, waitsFor: 'Opening its reviewer' }),
     'assign-reviewer': ({ reviewer }) => ({ reviewer, waitsFor: null }),
   };
   const sent = [];
@@ -736,37 +739,65 @@ async function lateReviewer(open, more = {}) {
   fake.exec = (cmd, args) => {
     if (cmd === 'realpath') return { code: 0, stdout: `${args.at(-1)}\n` };
     if (!/cli\.mjs$/.test(args?.[0] ?? '')) return { code: 0, stdout: '' };
-    const payload = JSON.parse(args.at(-1)), change = CHANGES[payload.action];
-    if (!change) return { code: 0, stdout: '{}' };
+    const payload = JSON.parse(args.at(-1));
+    if (!CHANGES[payload.action]) return { code: 0, stdout: '{}' };
     sent.push(payload.action);
     if (open.refuse?.includes(payload.action)) return { code: 1, stdout: JSON.stringify({ error: 'state locked' }) };
-    const tasks = [{ ...JSON.parse(fake.files[STATE]).tasks[0], ...change(payload) }];
+    const change = CHANGES[payload.action](payload), tasks = saved().map((x, i) => (i ? x : { ...x, ...change }));
     save(tasks);
-    return { code: 0, stdout: JSON.stringify({ doc: { tasks, engine: { enabled: true } }, result: { taskId: 't1' } }) };
+    return { code: 0, stdout: JSON.stringify({ doc: { tasks, engine: { enabled: true } }, result: { taskId: 't1', ...(change ? {} : { stale: true }) } }) };
   };
   const { v, cx } = await runs([waiting]);
-  const poll = async (tasks = JSON.parse(fake.files[STATE]).tasks) => {
+  const sleep = cx.sleep;
+  cx.sleep = (ms) => open.wait?.() ?? sleep(ms);
+  const poll = async (tasks = saved()) => {
     save(tasks.map((x) => ({ ...x, moved: (x.moved ?? 0) + 1 }))); v.goalsKey = null; cx.fire(5000); await flush();
   };
-  return { v, cx, sent, waiting, poll, row: () => text(find(v.render(cx), 'goal-now-g')), again: async () => { click(find(v.render(cx), 'goal-action-g'), cx); await flush(); } };
+  return { v, cx, sent, waiting, poll, saved, row: () => text(find(v.render(cx), 'goal-now-g')), again: async () => { click(find(v.render(cx), 'goal-action-g'), cx); await flush(); } };
 }
 const failures = () => fake.notices.filter((n) => n.title === 'The reviewer did not open').length;
+const tabs = (...items) => {
+  fake.spaces = [{ id: 's', tabs: items.map(([address, name]) => ({ id: `tab-${address}`, name })) }];
+  fake.panes = items.map(([address]) => ({ terminal: address, tab: `tab-${address}`, pane: `pane-${address}` }));
+  fake.terminals = items.map(([address, , cwd = '/work/app']) => ({ address, cwd, state: 'live' }));
+};
 
-test('a reviewer that does not open says so once, and only Try again opens it again', async () => {
-  const open = { fails: 'sandbox refused' }, { sent, waiting, poll, row, again } = await lateReviewer(open);
+test('a reviewer that does not open says so once, and only Try again opens it again, closing the tab left behind', async () => {
+  const open = { fails: 'sandbox refused' }, { sent, waiting, poll, saved, row, again } = await lateReviewer(open);
   assert.match(row(), /stuck: Codex did not open: its reviewer sandbox/);
   await poll(); await poll();
   // A read begun before the failure was saved.
   await poll([waiting]);
   assert.deepEqual([sent, failures()], [['open', 'reviewer-open-failed'], 1]);
 
-  await poll([{ ...waiting, reviewerOpenError: 'sandbox refused', waitsFor: null }]);
+  await poll([{ ...waiting, reviewerOpenError: 'sandbox refused', waitsFor: null }, task('t2', 'needs_you', { goalId: 'other', reviewer: { address: 'r-named' } })]);
   open.fails = null;
-  fake.agents = [{ address: 'r-new', tab_name: 'Reviewer · feat-x', status: 'idle' }];
-  fake.terminals = [{ address: 'r-new', cwd: '/work/app', state: 'live' }];
+  tabs(['r-old', 'Reviewer · feat-x'], ['r-named', 'Reviewer · feat-x'], ['w1', 'Writer · feat-x'], ['r-else', 'Reviewer · feat-x', '/work/else']);
+  open.wait = async () => { fake.agents = [{ address: 'r-old', tab_name: 'Reviewer · feat-x', status: 'idle' }, { address: 'r-new', tab_name: 'Reviewer · feat-x', status: 'idle' }]; };
   await again();
   assert.deepEqual(sent.slice(2), ['retry-reviewer-open', 'open', 'assign-reviewer']);
-  assert.equal(JSON.parse(fake.files[STATE]).tasks[0].reviewer.address, 'r-new');
+  assert.deepEqual(fake.runs.filter(([name]) => name === 'pane.close').map(([, args]) => args.pane), ['pane-r-old']);
+  assert.equal(saved()[0].reviewer.address, 'r-new');
+});
+
+test('one opening at a time: new work and a retry wait for the one under way, whose failure is not theirs', async () => {
+  const gate = Promise.withResolvers(), open = { wait: () => gate.promise };
+  const { sent, waiting, poll, saved, again } = await lateReviewer(open, { state: 'running' });
+  const first = { ...waiting, state: 'needs_review' }, next = { ...first, attempts: [wrote(), { ...wrote(), id: 'a3' }] };
+  await poll([first]);
+  await poll([next]);
+  assert.deepEqual(sent, ['open']);
+  // Another window's opening failed.
+  await poll([{ ...next, reviewerOpenError: 'Codex did not start', waitsFor: null }]);
+  tabs(['r-live', 'Reviewer · feat-x']);
+  await again();
+  assert.deepEqual([sent, fake.runs.filter(([name]) => name === 'pane.close')], [['open', 'retry-reviewer-open'], []]);
+
+  open.wait = async () => { fake.agents = [{ address: 'r-new', tab_name: 'Reviewer · feat-x', status: 'idle' }]; };
+  gate.reject(Error('Codex did not start'));
+  await flush();
+  assert.deepEqual(sent.slice(2), ['reviewer-open-failed', 'open', 'assign-reviewer']);
+  assert.deepEqual([saved()[0].reviewer.address, failures()], ['r-new', 0]);
 });
 
 test('a failure saved before Relevo restarted still waits for Try again', async () => {
@@ -775,13 +806,15 @@ test('a failure saved before Relevo restarted still waits for Try again', async 
   assert.deepEqual([sent, failures()], [[], 0]);
 });
 
-test('a retry the coordinator refuses opens nothing, and new written work opens its reviewer', async () => {
+test('a retry the coordinator refuses opens nothing; one made elsewhere and new written work each open the reviewer', async () => {
   const open = { fails: 'sandbox refused', refuse: ['retry-reviewer-open'] }, { v, cx, sent, waiting, poll, again } = await lateReviewer(open);
   await again();
   assert.match(text(find(v.render(cx), 'run-error')), /state locked/);
   assert.deepEqual(sent, ['open', 'reviewer-open-failed', 'retry-reviewer-open']);
-  await poll([{ ...waiting, attempts: [wrote(), { ...wrote(), id: 'a3' }] }]);
+  await poll([{ ...waiting, reviewerRetries: 1 }]);
   assert.deepEqual(sent.slice(3), ['open', 'reviewer-open-failed']);
+  await poll([{ ...waiting, reviewerRetries: 1, attempts: [wrote(), { ...wrote(), id: 'a3' }] }]);
+  assert.deepEqual(sent.slice(5), ['open', 'reviewer-open-failed']);
 });
 
 test('a failure that could not be saved opens the reviewer again when the run state moves', async () => {

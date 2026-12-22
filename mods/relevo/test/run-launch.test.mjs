@@ -162,7 +162,7 @@ test("every reviewer's trust question carries what to check again: its arguments
     resetFake();
     fake.spaces = [{ id: "s1", tabs: [{ id: "tab1", name: tab }] }];
     fake.panes = [{ terminal: "t9", tab: "tab1" }];
-    fake.terminals = [{ address: "t9", cwd: folder, state: "live" }, { address: "w1", cwd: "/work/app", labels: { "agent.account": "personal" } }];
+    fake.terminals = [{ address: "w1", cwd: "/work/app", labels: { "agent.account": "personal" } }];
     fake.exec = (cmd, argv) => {
       if (cmd === "hc" && argv[0] === "read") return { code: 0, stdout: TRUST_SCREEN };
       if (cmd === "realpath") return { code: 0, stdout: `/real${argv.at(-1)}\n` };
@@ -171,6 +171,7 @@ test("every reviewer's trust question carries what to check again: its arguments
     };
     let trust = null;
     await open({ sleep: async () => {
+      if (!fake.terminals.some((k) => k.address === "t9")) fake.terminals.push({ address: "t9", cwd: folder, state: "live" });
       t.mock.timers.tick(9000);
       trust = fake.stored[RUN_LAUNCH]?.trust;
       if (trust) fake.agents.push({ address: "t9", tab_name: tab, status: "idle" });

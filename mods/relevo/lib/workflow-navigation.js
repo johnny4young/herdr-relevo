@@ -1,8 +1,8 @@
 // Queue navigation follows task outcomes; browsing never starts work.
 import { verdictLine, attemptLabel } from "./run-words.js";
-import { reviewerOpenFailed } from "./engine.js";
+import { shownState } from "./engine.js";
 
-export const workflowBucket = (task) => ["needs_you", "blocked", "failed"].includes(task.state) || reviewerOpenFailed(task) ? "Needs me"
+export const workflowBucket = (task) => ["needs_you", "blocked", "failed"].includes(shownState(task)) ? "Needs me"
   : ["accepted", "cancelled"].includes(task.state) ? "Completed" : "In progress";
 
 export const workflowItems = (tasks, bucket) => {

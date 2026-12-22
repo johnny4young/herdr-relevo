@@ -1,4 +1,6 @@
 // Project workflow tasks onto a goal plan without changing the persisted goal.
+import { shownState } from "./engine.js";
+
 const HUMAN_STATES = new Set(["todo", "working", "review", "done"]);
 const CANCELLED = "cancelled";
 
@@ -13,7 +15,7 @@ function validLink(goal, step, task) {
 }
 
 function taskState(task) {
-  switch (task.state) {
+  switch (shownState(task)) {
     case "accepted": return "done";
     case "needs_you": return "review";
     case "running":
