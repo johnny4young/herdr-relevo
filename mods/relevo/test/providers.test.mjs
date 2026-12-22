@@ -152,8 +152,8 @@ test("Codex reviewer config helpers strip/collect all -c/--config forms, enforce
     "-c", "foo=bar",
   ]);
   assert.deepEqual(PROVIDERS.codex.reviewerConfigProbe(sample), ["app-server", ...collectConfigOverrides(sample)]);
-  assert.throws(() => PROVIDERS.codex.reviewerConfigProbe(sample, { afterTrust: true }), /needs its checkout/);
-  assert.deepEqual(PROVIDERS.codex.reviewerConfigProbe(sample, { afterTrust: true, root: "/real/wt" }), [
+  assert.throws(() => PROVIDERS.codex.trustedReviewer(sample), /needs its checkout/);
+  assert.deepEqual(PROVIDERS.codex.reviewerConfigProbe(PROVIDERS.codex.trustedReviewer(sample, "/real/wt")), [
     "app-server",
     "-c", 'default_permissions="relevo_reviewer_old123"',
     "-c", 'permissions.relevo_reviewer_old123.filesystem={"/"="read","/app/relevo-workflow/reports"="write"}',

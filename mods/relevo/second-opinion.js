@@ -52,9 +52,9 @@ export async function askSecondOpinion(agent, cwd, cx) {
     await checkReviewerSandbox(reviewer, args, root);
     const checks = await repoChecks(tree.path);
     // Not an agent yet: it may be asking to trust the snapshot worktree, which the person answers from Runs.
-    found = await openAgent({ name: repo, folder: tree.path, tab, label, cx, restricted: true,
+    found = await openAgent({ name: repo, folder: tree.path, tab, label, cx, reviewer: { key: reviewer, args, root },
       argv: launchArgv(reviewer, null, args, { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
-      ask: (trust) => launch(trust ? `${label} asks whether to trust ${repo} before it reviews.` : `Opening ${label} to review ${repo}…`, trust ? { ...trust, reviewer: { key: reviewer, args, root } } : null) });
+      ask: (trust) => launch(trust ? `${label} asks whether to trust ${repo} before it reviews.` : `Opening ${label} to review ${repo}…`, trust) });
     const result = await runtimeCommand({ action: "create", start: true, task: { goalId: goal.id, title: goal.title, criteria: goal.criteria,
       root: tree.path, reviewBase: tree.base, reviewSource: tree.source,
       executor: { address: agent.address, label: writer ? accountOf(writer).label : agent.name ?? agent.address }, reviewer: { address: found.address, label },

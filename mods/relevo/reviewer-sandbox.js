@@ -43,11 +43,13 @@ export async function reviewerRoot(key, dir) {
   return resolved.startsWith("/") ? resolved : dir;
 }
 
-// Throws unless the CLI applies the permissions in `args` and keeps project-local config inactive.
+// Throws unless the CLI applies the permissions in `args` and keeps project-local config inactive. `afterTrust`: as it
+// would be once the checkout is trusted, before Relevo answers yes to that question.
 export async function checkReviewerSandbox(key, args, root, argvOf = (rest) => launchArgv(key, null, rest), { afterTrust = false } = {}) {
-  const provider = providerFor(key), probe = provider.reviewerProbe?.(args, root, home());
-  if (!probe) return;
-  const head = afterTrust ? `${provider.short} refused to trust` : `${provider.short} did not open`;
+  const provider = providerFor(key);
+  if (!provider.reviewerProbe) return;
+  const tried = afterTrust ? provider.trustedReviewer(args, root) : args, probe = provider.reviewerProbe(tried, root, home());
+  const head = afterTrust ? "Folder not trusted" : `${provider.short} did not open`;
   const launch = argvOf(probe), [cmd, ...rest] = launch;
   for (const [from, words] of [["command", args], ["launcher", launcherWords(launch)]]) {
     const flag = words.find(setsSandbox)?.split("=")[0];
@@ -59,7 +61,7 @@ export async function checkReviewerSandbox(key, args, root, argvOf = (rest) => l
     const why = said && said !== "ok" ? said : (r.stderr ?? "").trim().split(/\r?\n/).at(-1) || `\`${provider.bin} sandbox\` did not answer`;
     throw Error(`${head}: its reviewer sandbox does not hold in ${root} (${why})`);
   }
-  const configProbe = provider.reviewerConfigProbe?.(args, { afterTrust, root });
+  const configProbe = provider.reviewerConfigProbe?.(tried);
   if (!configProbe) return;
   const configLaunch = wrapServerLaunch(withoutProfile(argvOf(configProbe)));
   const c = await exec(

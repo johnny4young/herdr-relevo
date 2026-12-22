@@ -566,7 +566,7 @@ export class RunViews {
         if (this.trustBusy) return;
         this.trustBusy = true; this.runError = null; cx.notify();
         cx.spawn(async (cx) => {
-          try { await answerTrust(action.trust ?? action.address); } catch (error) { this.runError = String(error?.message ?? error); }
+          try { await answerTrust(action.trust); } catch (error) { this.runError = String(error?.message ?? error); }
           finally { this.trustBusy = false; cx.notify(); }
         });
       } }[action.kind];
@@ -759,6 +759,9 @@ export class RunViews {
       const shown = rows(bucket[turn]);
       return shown.length ? [legHeader(t, `run-leg-${turn}`, label, bucket[turn].length, { me: turn !== "flight", after: turn === "me" ? this.pickHint(t, goal) : [] }), ...shown] : [];
     };
+    const now = (id) => h_flex().id(id).px(8).pb(4).gap(8).items_center()
+      .child(div().flex_1().min_w(0).text_size(13).text_color(entry.hot ? t.blocked : t.muted).child(entry.now))
+      .when(entry.action.kind !== "open", (el) => el.child(this.runAction(t, entry, `run-action-${goal.id}`)));
     return [
       ...(this.confirmClose === goal.id ? [div().px(8).child(this.closeConfirm(t, goal))] : []),
       ...(outside > 0 ? [line(`${outside} need attention elsewhere`, t, true)] : []),
@@ -768,12 +771,8 @@ export class RunViews {
           .children(summary.parts.map((part, i) => div().when(part.hot, (el) => el.font_semibold().text_color(t.blocked)).child(i ? `· ${part.text}` : part.text))))
         .child(this.runCost(t, entry))
         .when(Boolean(progress), (el) => el.child(div().id(`goal-progress-${goal.id}`).text_size(11).text_color(t.dim).truncate().tooltip(progress).child(progress)))
-        : h_flex().id("run-summary").px(8).pb(4).gap(8).items_center()
-          .child(div().flex_1().min_w(0).text_size(13).text_color(entry.hot ? t.blocked : t.muted).child(entry.now))
-          .when(entry.action.kind !== "open", (el) => el.child(this.runAction(t, entry, `run-action-${goal.id}`))),
-      ...(tasks.length > 0 && entry.action.kind === "trust" ? [h_flex().id(`run-trust-${goal.id}`).px(8).pb(4).gap(8).items_center()
-        .child(div().flex_1().min_w(0).text_size(13).text_color(t.blocked).child(entry.now))
-        .child(this.runAction(t, entry, `run-action-${goal.id}`))] : []),
+        : now("run-summary"),
+      ...(tasks.length && entry.action.kind === "trust" ? [now("run-trust")] : []),
       ...(this.workflowError ? [line(this.workflowError, t, true)] : []),
       ...group("me", "Needs me"), ...group("stuck", "Stuck"), ...group("flight", "In flight"),
       ...(rest.length ? [foldRow(this, t, "run-rest-fold", REST, `${bucket.open.length} not started · ${bucket.done.length} done`, { gap: true })] : []),

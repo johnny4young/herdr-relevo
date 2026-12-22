@@ -301,7 +301,7 @@ export class WorkflowRuns extends WorkflowDraftView {
     if (!trust) return;
     this.launch.trust = null; this.launch.readAt = 0;
     cx.spawn(async (cx) => {
-      await answerTrust(trust.address);
+      await answerTrust(trust);
       cx.notify();
     });
   }

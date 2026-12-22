@@ -100,18 +100,20 @@ test("a checkout can't hide weaker permissions from the check with the environme
   }
 });
 
-test("the check reads a checkout's own config as it will be once trusted, and trusts nothing for good", real, async (t) => {
+test("a launch ignores the checkout's own config, even a broken one; before a yes to trust it counts, and nothing is trusted for good", real, async (t) => {
   const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
   const wider = machine(t, WIDER, "untrusted"), config = path.join(wider.home, ".codex", "config.toml"), before = fs.readFileSync(config, "utf8");
   fake.codexSandbox = wider.runReal;
   fake.codexConfigCheck = wider.runConfigCheck;
-  await assert.rejects(checkReviewerSandbox("codex", wider.args.map((a) => a.replace(/relevo_reviewer_[a-z0-9]+/, "relevo_reviewer")), wider.root), /can read ~\/\.ssh/);
-  await checkReviewerSandbox("codex", wider.args, wider.root);
+  const oldName = wider.args.map((a) => a.replace(/relevo_reviewer_[a-z0-9]+/, "relevo_reviewer")), afterTrust = [undefined, { afterTrust: true }];
+  await checkReviewerSandbox("codex", oldName, wider.root);
+  await assert.rejects(checkReviewerSandbox("codex", oldName, wider.root, ...afterTrust), /^Error: Folder not trusted: .*can read ~\/\.ssh/);
   assert.equal(fs.readFileSync(config, "utf8"), before);
   const broken = machine(t, "not toml [", "untrusted");
   fake.codexSandbox = broken.runReal;
   fake.codexConfigCheck = broken.runConfigCheck;
-  await assert.rejects(checkReviewerSandbox("codex", broken.args, broken.root), /does not hold/);
+  await checkReviewerSandbox("codex", broken.args, broken.root);
+  await assert.rejects(checkReviewerSandbox("codex", broken.args, broken.root, ...afterTrust), /does not hold/);
 });
 
 test("the check runs in the checkout, and a login shell's words don't hide its answer", real, async (t) => {

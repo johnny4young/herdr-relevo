@@ -45,32 +45,13 @@ export function restrictedFolderKeys(screen) {
 export const runTab = (role, branch) => `${role === "reviewer" ? "Reviewer" : "Writer"} · ${branch.replace(/^run\//, "").replace(/-[0-9a-f]{6}$/, "")}`;
 export const reportsFolder = () => `${appHome()}/relevo-workflow/reports`;
 
-const trustInFlight = new Map();
-
-// Answers yes only while the terminal still shows the question; for reviewers, re-verifies sandbox and project config first.
-export async function answerTrust(target) {
-  const address = typeof target === "string" ? target : target?.address;
-  const reviewer = typeof target === "object" && target ? target.reviewer ?? null : null;
-  if (!address) return false;
-  if (trustInFlight.has(address)) return trustInFlight.get(address);
-  let task;
-  task = (async () => {
-    try {
-      let keys = trustKeys(await readTerminalTail(address, 30));
-      if (!keys) return false;
-      if (reviewer) {
-        await checkReviewerSandbox(reviewer.key, reviewer.args, reviewer.root, undefined, { afterTrust: true });
-        keys = trustKeys(await readTerminalTail(address, 30));
-        if (!keys) return false;
-      }
-      await exec("hc", ["keys", address, ...keys]).catch(() => null);
-      return true;
-    } finally {
-      if (trustInFlight.get(address) === task) trustInFlight.delete(address);
-    }
-  })();
-  trustInFlight.set(address, task);
-  return task;
+// Answers yes only while the terminal still shows the question: a key sent to an agent that already started would type.
+// A reviewer's checkout may have changed since it was checked, so it is checked again as trusted; throws if that fails.
+export async function answerTrust({ address, reviewer = null }) {
+  if (reviewer) await checkReviewerSandbox(reviewer.key, reviewer.args, reviewer.root, undefined, { afterTrust: true });
+  const keys = trustKeys(await readTerminalTail(address, 0));
+  if (keys) await exec("hc", ["keys", address, ...keys]).catch(() => null);
+  return Boolean(keys);
 }
 
 // Codex may not be reading keys yet when it draws the dialog, so Enter goes again while it is still up.
@@ -81,13 +62,21 @@ const tabOf = (address) => {
   return spaces().flatMap((space) => space.tabs ?? []).find((item) => item.id === tab)?.name ?? null;
 };
 
-// Opens an agent in its own tab and waits until it can take work. Until it does, `ask` gets the trust question
-// it may be stopped on ({ address }), or null, for Runs to show. `fresh`: the folder was in use before, so an agent
+export const openAddresses = () => new Set([...agents(), ...terminals()].map((item) => item.address));
+
+// Opens an agent in its own tab and waits until it can take work. `fresh`: the folder was in use before, so an agent
 // already there is not the one opened here.
-export async function openAgent({ name, folder, tab, argv, label, ask, cx, waitMs = 180000, fresh = false, restricted = false, autoPromptMs = 2000, trustPromptMs = 8000 }) {
-  const known = new Set(fresh ? [...agents(), ...terminals()].map((item) => item.address) : []);
+export async function openAgent({ name, argv, fresh = false, ...wait }) {
+  const known = fresh ? openAddresses() : new Set();
+  openInFolder({ name, folder: wait.folder, tab: wait.tab, argv });
+  return waitForAgent({ ...wait, known });
+}
+
+// Waits until the agent just opened in `tab` can take work. Until it does, `ask` gets the trust question it may be
+// stopped on ({ address, reviewer }), or null, for Runs to show. `reviewer` ({ key, args, root }, as it was checked) also
+// has Codex's Folder access dialog confirmed; a writer's is left to the person.
+export async function waitForAgent({ folder, tab, label, ask, cx, known, reviewer = null, waitMs = 180000, autoPromptMs = 2000, trustPromptMs = 8000 }) {
   let restrictedAt = 0, atDialog = false;
-  openInFolder({ name, folder, tab, argv });
   const at = Date.now();
   for (;;) {
     if (Date.now() - at > waitMs) throw Error(`${label} did not start in ${tab}${atDialog ? ": it stopped at Codex's Folder access question" : ""}`);
@@ -103,7 +92,7 @@ export async function openAgent({ name, folder, tab, argv, label, ask, cx, waitM
     const own = waiting && ownFolderKeys(screen, reportsFolder());
     if (own) { await exec("hc", ["keys", waiting.address, ...own]).catch(() => null); continue; }
     // Read again without the history: Enter on a later question could say yes to it.
-    const openRestricted = restricted && waiting && restrictedFolderKeys(screen) ? restrictedFolderKeys(await readTerminalTail(waiting.address, 0)) : null;
+    const openRestricted = reviewer && waiting && restrictedFolderKeys(screen) ? restrictedFolderKeys(await readTerminalTail(waiting.address, 0)) : null;
     atDialog = Boolean(openRestricted);
     if (openRestricted) {
       if (Date.now() - restrictedAt >= RESTRICTED_RETRY_MS) {
@@ -113,7 +102,7 @@ export async function openAgent({ name, folder, tab, argv, label, ask, cx, waitM
       continue;
     }
     if (elapsed < trustPromptMs) continue;
-    ask(trustKeys(screen) ? { address: waiting.address } : null);
+    ask(trustKeys(screen) ? { address: waiting.address, reviewer } : null);
   }
 }
 

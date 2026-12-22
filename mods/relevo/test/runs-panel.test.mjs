@@ -463,7 +463,7 @@ test('a run that is starting says in Runs what it waits on, and Trust and contin
   const view = v.render(cx);
   assert.match(text(view), /asks whether to trust the run's worktree/);
   click(find(view, 'goal-action-g'), cx); await flush();
-  assert.deepEqual(asks, ['read t1 --lines 30', 'keys t1 down enter']);
+  assert.deepEqual(asks, ['read t1 --lines 0', 'keys t1 down enter']);
   screen = 'Ask Claude anything';
   click(find(v.render(cx), 'goal-action-g'), cx); await flush();
   assert.equal(asks.filter((a) => a.startsWith('keys')).length, 1, 'an agent that already started gets no keys');
@@ -632,7 +632,7 @@ test('a pending reviewer trust prompt surfaces in runRow and open runView even w
   assert.equal(withTrust.group, 'me');
   assert.equal(withTrust.hot, true);
   assert.equal(withTrust.now, launch.words);
-  assert.deepEqual(withTrust.action, { kind: 'trust', label: 'Trust and continue', address: 't-rev', trust });
+  assert.deepEqual(withTrust.action, { kind: 'trust', label: 'Trust and continue', trust });
 
   const withoutTrust = runRow(goal, existing, { engine: { enabled: true }, launch: { ...launch, trust: null } });
   assert.equal(withoutTrust.group, 'flight');
