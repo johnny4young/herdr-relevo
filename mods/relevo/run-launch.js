@@ -57,7 +57,7 @@ export async function answerTrust({ address, reviewer = null }) {
 // Codex may not be reading keys yet when it draws the dialog, so Enter goes again while it is still up.
 const RESTRICTED_RETRY_MS = 4000;
 const READY = ["idle", "done", "working"];
-export const tabOf = (address) => {
+const tabOf = (address) => {
   const tab = panes().find((pane) => pane.terminal === address)?.tab;
   return spaces().flatMap((space) => space.tabs ?? []).find((item) => item.id === tab)?.name ?? null;
 };
@@ -66,6 +66,14 @@ const terminalRecord = async (address) => {
   const r = await exec("hc", ["get", address, "--json"]).catch(() => null);
   try { return JSON.parse(r.stdout); } catch { return null; }
 };
+
+// Labels the terminal it runs in, so what Relevo opened is told from anything else in the same tab or folder.
+export const OPENING_LABEL = "relevo.opening";
+export const markedArgv = (mark, argv) => ["sh", "-c", [
+  'hc=hc; command -v hc >/dev/null || hc="$HOME/.local/bin/hc"',
+  `[ -n "$HC_TERMINAL_ID" ] && "$hc" label "$HC_TERMINAL_ID" "${OPENING_LABEL}=$1" >/dev/null 2>&1`,
+  'shift; exec "$@"',
+].join("; "), "sh", mark, ...argv];
 
 export const openAddresses = () => new Set([...agents(), ...terminals()].map((item) => item.address));
 

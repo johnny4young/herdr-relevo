@@ -92,7 +92,7 @@ export function taskAt(task) {
 // The reviewer's finding on a stuck task, one line each; the task's own error when no review was recorded.
 // Why a task is stuck, short: the newest report's first line, then its findings as level, file and issue.
 export function stuckFindings(task) {
-  if (reviewerOpenFailed(task)) return [firstLine(task.reviewerOpenError, 160)];
+  if (reviewerOpenFailed(task)) return [task.reviewerOpenError.replace(/\s+/g, " ")];
   const report = [...(task.attempts ?? [])].reverse().find((a) => a.report)?.report ?? lastReview(task)?.report;
   const lines = [firstLine(report?.summary, 160), ...(report?.findings ?? []).map((f) => firstLine(`[${f.level}] ${f.where ? `${String(f.where).split("/").pop()}: ` : ""}${f.issue}`, 120))].filter(Boolean);
   return lines.length ? lines : [firstLine(task.error, 160) || "No finding was recorded."];

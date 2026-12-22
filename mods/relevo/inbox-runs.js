@@ -1,12 +1,12 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, TextareaState, Textarea, TextView } from "gpui-base";
-import { agents, appHome, exec, notify, panes, run, shared, setShared } from "herdr";
+import { agents, appHome, exec, notify, panes, run, shared, setShared, terminals } from "herdr";
 import { agentMarkdown } from "./lib/agent-markdown.js";
 import { isDocsOnlyChange } from "./lib/run-report.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { LANE, alertLine, button, foldRow, icon, legHeader, legend, joined, keyBar, keycap, meTint, openUrl, plusMinus, row, onSubmitChord } from "./ui.js";
 import { openReview } from "./review.js";
-import { RUN_LAUNCH, answerTrust } from "./run-launch.js";
+import { OPENING_LABEL, RUN_LAUNCH, answerTrust } from "./run-launch.js";
 import { GOAL_MODE, GOAL_SCOPE, workflowCommand } from "./inbox-goals.js";
 import { openGoal } from "./goals-editor.js";
 import { openWorkflow, RUN_FOLLOW_UP } from "./workflow-window.js";
@@ -16,7 +16,7 @@ import { reviewableWork, linkedDecision, runProgress } from "./lib/goal-workflow
 import { acceptanceEffect, decideGuard, decidePayload, armAccept, acceptArmed, draftOnAccept } from "./lib/workflow-navigation.js";
 import * as config from "./config.js";
 import { deepReviewNotice, dropReviewTrees, fixFindings, postDraftReview } from "./deep-review.js";
-import { closeSpareReviewers, openReviewer } from "./run-launcher.js";
+import { openReviewer } from "./run-launcher.js";
 import { deepReviewView, fixChecklistView, fixGlanceView, launchStepsView, notesView } from "./deep-review-view.js";
 import { caption } from "./workflow-labels.js";
 import { counted, findingKey, fixChecklist, fixOutcome, fixRequest, mergedFindings, reviewAdvice, reviewLead, reviewTitle, verdicts } from "./lib/deep-review.js";
@@ -325,14 +325,24 @@ export class RunViews {
 
   // Their report is in Runs: the tab of an agent whose part is over goes, unless it is working on something.
   closeDoneAgents(tasks) {
+    for (const address of finishedAgents(tasks ?? [])) this.closeAgent(address);
+    // What a failed opening left goes once its task no longer waits on it.
+    for (const task of tasks ?? []) if (task.reviewerLeft && !reviewerOpenFailed(task)) this.closeOpening(task.reviewerLeft, task);
+  }
+
+  closeAgent(address) {
     this.closedAgents ??= new Set();
-    for (const address of finishedAgents(tasks ?? [])) {
-      if (this.closedAgents.has(address) || agents().find((a) => a.address === address)?.status === "working") continue;
-      const pane = panes().find((p) => p.terminal === address)?.pane;
-      if (!pane) continue;
-      this.closedAgents.add(address);
-      run("pane.close", { pane });
-    }
+    if (this.closedAgents.has(address) || agents().find((a) => a.address === address)?.status === "working") return;
+    const pane = panes().find((p) => p.terminal === address)?.pane;
+    if (!pane) return;
+    this.closedAgents.add(address);
+    run("pane.close", { pane });
+  }
+
+  // Only the terminal that opening made, and never the task's reviewer.
+  closeOpening(mark, task) {
+    const address = terminals().find((k) => k.labels?.[OPENING_LABEL] === mark)?.address;
+    if (address && address !== task.reviewer?.address) this.closeAgent(address);
   }
 
   // A fix of a deep review reads against that review: each finding and what the fix did with it.
@@ -358,22 +368,29 @@ export class RunViews {
     for (const task of tasks ?? []) {
       const opening = reviewerOpening(task), last = this.openings.get(task.id);
       if (!task.reviewLater || task.reviewer || task.state !== "needs_review" || task.reviewerOpenError || last?.live || last?.opening === opening) continue;
-      const mine = { opening, live: true };
+      if (last?.left) this.closeOpening(last.left, task);
+      const mine = { opening, live: true }, mark = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       this.openings.set(task.id, mine);
       cx.spawn(async (cx) => {
-        try { await openReviewer(task, cx); mine.live = false; }
+        try { await openReviewer(task, cx, mark); mine.live = false; }
         catch (error) {
           const reason = String(error?.message ?? error);
+          if (error?.saved) {
+            mine.live = false;
+            return notify({ title: "The reviewer opened, but its review did not start", body: reason, level: "error" });
+          }
           let stale = false;
           // Not saved, it opens again when the run state next moves.
           try {
-            const response = await workflowCommand({ action: "reviewer-open-failed", taskId: task.id, opening, error: reason });
+            const response = await workflowCommand({ action: "reviewer-open-failed", taskId: task.id, opening, mark, error: reason });
             stale = Boolean(response.result?.stale);
             this.takeDoc(response);
-          } catch { this.openings.delete(task.id); }
+          } catch { this.openings.set(task.id, { left: mark }); }
           mine.live = false;
-          if (stale) this.openPendingReviewers(this.workflowTasks, cx);
-          else notify({ title: "The reviewer did not open", body: reason, level: "error" });
+          if (stale) {
+            this.closeOpening(mark, this.workflowTasks.find((x) => x.id === task.id) ?? task);
+            this.openPendingReviewers(this.workflowTasks, cx);
+          } else notify({ title: "The reviewer did not open", body: reason, level: "error" });
           cx.notify();
         }
       });
@@ -386,7 +403,6 @@ export class RunViews {
     cx.spawn(async (cx) => {
       try {
         this.takeDoc(await workflowCommand({ action: "retry-reviewer-open", taskId: task.id }));
-        if (!this.openings?.get(task.id)?.live) closeSpareReviewers(task, this.workflowTasks);
         this.openPendingReviewers(this.workflowTasks, cx);
       } catch (error) { this.runError = String(error?.message ?? error); }
       this.runBusy = false; cx.notify();

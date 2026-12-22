@@ -307,6 +307,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         // It has a reviewer by now, or another opening is under way: this failure says nothing about it.
         if (task.state !== 'needs_review' || !task.reviewLater || task.reviewer || payload.opening !== reviewerOpening(task)) return { taskId: task.id, stale: true };
         task.reviewerOpenError = reason; task.waitsFor = null;
+        task.reviewerLeft = typeof payload.mark === 'string' ? payload.mark.slice(0, 100) : null;
         log(doc, task, 'Reviewer did not open', reason);
         return { taskId: task.id };
       });
