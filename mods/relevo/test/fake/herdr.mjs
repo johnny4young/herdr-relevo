@@ -14,7 +14,7 @@ const blank = () => ({
   agents: [], terminals: [], panes: [], spaces: [], layout: { id: "root", children: [] }, focused: null, props: {},
   window: { platform: "macos", titlebar: "none", active: true }, stored: {}, files: {},
   read: null, write: null, exec: () => null, execs: [], runs: [], notices: [], overlays: [], closedOverlays: [], orders: [], badges: [], folderChanges: new Map(), folderWaits: new Map(), cancelledWatches: [], sharedWrites: [], sharedReads: {},
-  reads: { panes: 0, terminals: 0 }, whole: false, home: null, codexSandbox: null,
+  reads: { panes: 0, terminals: 0 }, whole: false, home: null, codexSandbox: null, codexConfigCheck: null,
 });
 
 export const fake = blank();
@@ -58,6 +58,8 @@ export const appHome = () => "/home/test/.config/herdr-app";
 // The runtime CLI a mod starts in the app folder, as this checkout's: a real-git test runs it for real.
 const CLI = fileURLToPath(new URL("../../runtime/cli.mjs", import.meta.url));
 export const runtimeCli = (cmd, args) => (args?.[0] === `${appHome()}/mods/relevo/runtime/cli.mjs` ? [process.execPath, [CLI, ...args.slice(1)]] : [cmd, args]);
+const CONFIG_CHECK = fileURLToPath(new URL("../../runtime/codex-config-check.mjs", import.meta.url));
+export const codexConfigCheckCli = (cmd, args) => (args?.[0] === `${appHome()}/mods/relevo/runtime/codex-config-check.mjs` ? [process.execPath, [CONFIG_CHECK, ...args.slice(1)]] : [cmd, args]);
 export const checking = () => fake.checking === true;
 export const shared = (key) => { fake.sharedReads[key] = (fake.sharedReads[key] ?? 0) + 1; return fake.stored[key]; };
 export const setShared = (key, value) => { fake.stored[key] = value; fake.sharedWrites.push(key); return null; };
@@ -97,6 +99,12 @@ export const exec = async (cmd, args = [], options = {}) => {
   fake.execs.push([cmd, ...args].join(" "));
   // `codex sandbox` holds unless a test answers for it.
   if (args.includes("sandbox") && args.includes("-P")) return fake.codexSandbox ? fake.codexSandbox(cmd, args, options) : { code: 0, stdout: "relevo-sandbox: ok\n", stderr: "" };
+  if (args[0]?.endsWith("/codex-config-check.mjs")) {
+    if (fake.codexConfigCheck) return fake.codexConfigCheck(cmd, args, options);
+    const trustMatches = [...args.join(" ").matchAll(/trust_level\s*=\s*"(trusted|untrusted)"/g)];
+    const trustLevel = trustMatches.at(-1)?.[1] ?? "untrusted";
+    return { code: 0, stdout: `${JSON.stringify({ realCwd: args[3], trustLevel, layers: [] })}\n`, stderr: "" };
+  }
   if (body && cmd === "sh") args = ["-c", `writable() { :; }; ${body}`, ...args.slice(2)];
   return { code: 0, stdout: "", stderr: "", ...(await fake.exec(cmd, args, options)) };
 };

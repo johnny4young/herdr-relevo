@@ -16,6 +16,54 @@ const reviewerName = () => `relevo_reviewer_${[0, 0].map(() => Math.random().toS
 // The overrides that set a reviewer's permissions; sessions from before those names have a bare relevo_reviewer.
 const REVIEWER_RULE = /^(default_permissions="|permissions\.)(relevo_reviewer(?:_[a-z0-9]+)?)(?=[".])/;
 const isReviewerRule = (args, i) => args[i - 1] === "-c" && REVIEWER_RULE.test(args[i]);
+const PROJECT_OVERRIDE = /^\s*(?:projects|"projects"|'projects')\s*[=.]/;
+
+function parseConfigOverride(args, i) {
+  const a = args[i];
+  if (a === "-c" || a === "--config") return i + 1 < args.length ? { value: String(args[i + 1]), span: 2 } : null;
+  if (typeof a !== "string") return null;
+  if (a.startsWith("--config=")) return { value: a.slice("--config=".length), span: 1 };
+  // Clap accepts attached short flags (`-cKEY=val` and `-c=KEY=val`).
+  if (a.startsWith("-c") && a.length > 2) {
+    const raw = a.slice(2);
+    return { value: raw.startsWith("=") ? raw.slice(1) : raw, span: 1 };
+  }
+  return null;
+}
+
+export function untrustedProjectArg(root) {
+  if (!root) throw Error("A Codex reviewer needs its checkout");
+  return `projects={${JSON.stringify(root)}={trust_level="untrusted"}}`;
+}
+
+export function stripProjectOverrides(args) {
+  const out = [];
+  for (let i = 0; i < args.length;) {
+    if (args[i] === "--") { out.push(...args.slice(i)); break; }
+    const cfg = parseConfigOverride(args, i);
+    if (cfg && PROJECT_OVERRIDE.test(cfg.value)) { i += cfg.span; continue; }
+    if (cfg) { out.push(...args.slice(i, i + cfg.span)); i += cfg.span; continue; }
+    out.push(args[i]);
+    i += 1;
+  }
+  return out;
+}
+
+export function collectConfigOverrides(args) {
+  const out = [];
+  for (let i = 0; i < args.length;) {
+    if (args[i] === "--") break;
+    const cfg = parseConfigOverride(args, i);
+    if (cfg) { out.push("-c", cfg.value); i += cfg.span; continue; }
+    i += 1;
+  }
+  return out;
+}
+
+export function activeCodexProjectLayers(layers) {
+  if (!Array.isArray(layers)) throw Error("Codex did not report its config layers");
+  return layers.filter((layer) => (layer?.type ?? layer?.name?.type) === "project" && !layer.disabledReason);
+}
 
 export const PROBE_MARK = "relevo-sandbox: ";
 // $1 is the checkout and $2 the home folder. The mark starts a line of its own, whatever a login shell printed.
@@ -111,9 +159,10 @@ export const PROVIDERS = {
     // --sandbox can't, and Codex won't start with --add-dir where the checkout is read-only. Hooks stay on: turning them
     // off restarts Codex's shared server.
     // Codex rejects --sandbox alongside --approve-for-me (which implies workspace-write).
-    runArgs({ role, home, sandboxed, config }) {
+    runArgs({ role, home, root, sandboxed, config }) {
       const reports = `${home}/relevo-workflow/reports`;
       if (role === "reviewer") {
+        const untrusted = untrustedProjectArg(root);
         const entries = (paths, access) => paths.map((name) => `"${name}"="${access}"`).join(",");
         const checkout = `{"."="read",${entries(ENV_FILES.map((name) => `**/${name}`), "deny")}}`;
         const name = reviewerName();
@@ -122,6 +171,7 @@ export const PROVIDERS = {
           "--ask-for-approval", "never",
           "-c", `default_permissions="${name}"`,
           "-c", `permissions.${name}.filesystem={"/"="read","~"="deny",${entries(CODEX_INSTALLS.map((name) => `~/${name}`), "read")},":workspace_roots"=${checkout},${JSON.stringify(reports)}="write"}`,
+          "-c", untrusted,
         ];
       }
       const approveForMe = role === "executor" && config?.RUN_CODEX_APPROVAL === "approve-for-me";
@@ -140,14 +190,22 @@ export const PROVIDERS = {
       return ["sandbox", "-P", name, ...rules.flatMap((rule) => ["-c", rule]), "-c", `projects={${JSON.stringify(root)}={trust_level="trusted"}}`,
         "-C", root, "--", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "/bin/sh", "-c", PROBE, "sh", root, home];
     },
+    reviewerConfigProbe(args) {
+      return ["app-server", ...collectConfigOverrides(args)];
+    },
     // A reviewer's arguments under a new name, as the checkout may have seen the last one; null for any other session.
     // Older ones also have --add-dir for the reports folder their rules already let them write.
-    renewReviewer(args) {
+    renewReviewer(args, root) {
       const rules = args.filter((_, i) => isReviewerRule(args, i));
       if (!rules.length) return null;
+      const untrusted = untrustedProjectArg(root);
       const name = reviewerName();
-      const old = (i) => args[i] === "--add-dir" && rules.some((rule) => rule.includes(`${JSON.stringify(args[i + 1])}="write"`));
-      return args.map((a, i) => (isReviewerRule(args, i) ? a.replace(REVIEWER_RULE, `$1${name}`) : a)).filter((_, i) => !old(i) && !old(i - 1));
+      const cleaned = stripProjectOverrides(args);
+      const old = (i) => cleaned[i] === "--add-dir" && rules.some((rule) => rule.includes(`${JSON.stringify(cleaned[i + 1])}="write"`));
+      return [
+        ...cleaned.map((a, i) => (isReviewerRule(cleaned, i) ? a.replace(REVIEWER_RULE, `$1${name}`) : a)).filter((_, i) => !old(i) && !old(i - 1)),
+        "-c", untrusted,
+      ];
     },
   },
   // Antigravity CLI: one login per macOS user (its Keychain item), so one account. Its quota comes from

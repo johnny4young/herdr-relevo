@@ -2,7 +2,7 @@
 import { agents, exec, home, setShared, shared, terminals } from "herdr";
 import { CODEX, allAccounts, findAccount, openInFolder, shellArgv } from "./accounts.js";
 import { PROVIDERS } from "./lib/providers.js";
-import { checkReviewerSandbox } from "./reviewer-sandbox.js";
+import { canonicalPath, checkReviewerSandbox } from "./reviewer-sandbox.js";
 import {
   REBOOT_DROP,
   RESUME_LABEL,
@@ -187,22 +187,27 @@ export async function restartDroppedAgent(entry, { bare = false } = {}) {
   const codexHome = parsed.kind === "codex" && entry.codexHome ? normalizeCodexHome(entry.codexHome, home()) : null;
   if (parsed.kind === "codex" && entry.codexHome && !codexHome) throw Error("Invalid CODEX_HOME path");
   const launch = (cmd) => launchOf({ kind: parsed.kind, account, codexHome }, cmd);
-  // A reviewer keeps its sandbox even without its options.
-  const reviewer = parsed.kind === "codex" ? PROVIDERS.codex.renewReviewer(parsed.argv) : null;
-  const launchCmd = launch(buildResumeArgv(parsed.kind, reviewer ?? (bare ? [parsed.kind] : parsed.argv), entry.session));
+  // A reviewer keeps its sandbox even without its options; detect synchronously so the claim precedes any await.
+  const isReviewer = parsed.kind === "codex" && Boolean(PROVIDERS.codex.renewReviewer(parsed.argv, folder));
 
   // Claim before any await so a concurrent tick or restart cannot resurrect or relaunch this entry.
   const claim = {}, claimed = () => !entry.address || handled.get(entry.address) === claim;
-  if (reviewer && handled.has(entry.address)) return { status: "handled" };
+  if (isReviewer && handled.has(entry.address)) return { status: "handled" };
   if (entry.address) handled.set(entry.address, claim);
-  if (reviewer) {
-    try { await checkReviewerSandbox(CODEX.key, reviewer, folder, (probe) => launch([parsed.kind, ...probe])); }
-    catch (error) {
+  let reviewer = null;
+  if (isReviewer) {
+    try {
+      const realFolder = await canonicalPath(folder);
+      if (!claimed()) return { status: "handled" };
+      reviewer = PROVIDERS.codex.renewReviewer(parsed.argv, realFolder);
+      await checkReviewerSandbox(CODEX.key, reviewer, realFolder, (probe) => launch([parsed.kind, ...probe]));
+    } catch (error) {
       if (claimed()) handled.delete(entry.address);
       throw error;
     }
     if (!claimed()) return { status: "handled" };
   }
+  const launchCmd = launch(buildResumeArgv(parsed.kind, reviewer ?? (bare ? [parsed.kind] : parsed.argv), entry.session));
   openInFolder({
     name,
     folder,
