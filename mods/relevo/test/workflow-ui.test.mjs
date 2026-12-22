@@ -1086,3 +1086,27 @@ test('Workflow blurs fields on cancel, Tools Esc, and close, and skips redundant
   assert.equal(v.form.criteria.focused(), false);
   assert.ok(v.form.criteria.blurs >= 1);
 });
+
+test('a task whose reviewer failed to open appears under Needs me with failure step and blocked review chip', async () => {
+  const { theme } = await import('./fake/herdr.mjs');
+  const failed = {
+    id: 'rev-fail', goalId: 'g', title: 'Review task', state: 'needs_review',
+    reviewLater: { account: 'codex', label: 'Codex' }, reviewer: null,
+    reviewerOpenError: 'Codex did not start in Reviewer · run-1',
+    executor: { address: 'w1', label: 'Writer' },
+    round: 1, maxRounds: 2, checks: [['npm', 'test']], checksResult: [{ argv: ['npm', 'test'], code: 0 }],
+    attempts: [{ id: 'a1', role: 'executor', state: 'reported', report: { status: 'completed', summary: 'Implemented feature.' } }],
+    messages: [], evidence: [],
+  };
+  fake.files['/home/test/.config/herdr-app/relevo-workflow/state.json'] = JSON.stringify({ tasks: [failed], events: [], preferences: [], engine: { enabled: true } });
+  const { v } = await setup();
+  const tree = v.render();
+  assert.equal(v.filter, 'Needs me');
+  assert.ok(find(tree, 'workflow-task-rev-fail'), 'listed under Needs me');
+  assert.match(text(tree), /Reviewer did not open: Codex did not start in Reviewer · run-1\. Retry from Runs\./);
+  const chip = find(tree, 'workflow-chip-review');
+  assert.ok(chip);
+  assert.equal(text(chip), '✗ Reviewer did not open');
+  assert.equal(chip.ink, theme().blocked);
+  v.close();
+});

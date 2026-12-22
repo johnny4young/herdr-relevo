@@ -1,5 +1,6 @@
 import { progressLine } from './run-report.js';
-import { role } from './run-words.js';
+import { firstLine, role } from './run-words.js';
+import { reviewerOpenFailed } from './engine.js';
 // Readiness describes what can be inspected, never approval or task completion.
 export function reviewableWork(items, clones) {
   return items.filter((s) => !s.addressed && !s.draft && (s.kind === "local"
@@ -53,11 +54,11 @@ export function runProgress(goalId, tasks, engine, error = null, now = Date.now(
   }
   const pending = active.find((task) => task.state === 'needs_you');
   if (pending) {
-    const blocked = active.filter((task) => ['blocked', 'failed'].includes(task.state)).length;
+    const blocked = active.filter((task) => ['blocked', 'failed'].includes(task.state) || reviewerOpenFailed(task)).length;
     return blocked ? `${blocked} other ${blocked === 1 ? 'task is' : 'tasks are'} stuck. Review the ready result first.` : '';
   }
-  const blocked = active.find((task) => ['blocked', 'failed'].includes(task.state));
-  if (blocked) return `Stuck: ${blocked.error || 'open the findings to resolve the issue.'}`;
+  const blocked = active.find((task) => ['blocked', 'failed'].includes(task.state) || reviewerOpenFailed(task));
+  if (blocked) return reviewerOpenFailed(blocked) ? `Reviewer did not open: ${firstLine(blocked.reviewerOpenError)}` : `Stuck: ${blocked.error || 'open the findings to resolve the issue.'}`;
   if (!active.length) return '';
   if (active.every((task) => task.state === 'planned')) return 'Not started. Review the assignment before starting.';
   if (!engine?.enabled || active.every((task) => task.paused)) return 'Paused. Resume when you want agents to continue.';

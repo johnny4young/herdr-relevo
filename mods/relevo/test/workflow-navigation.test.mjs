@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { acceptanceEffect, queueSummary, resultMeta, workflowCheckSummary, testCount, workflowItems } from '../lib/workflow-navigation.js';
+import { acceptanceEffect, queueSummary, resultMeta, workflowBucket, workflowCheckSummary, testCount, workflowItems } from '../lib/workflow-navigation.js';
+import { runProgress } from '../lib/goal-workflow.js';
 import { runRow, runBucket } from '../lib/run-panel.js';
 import { count, reportState } from '../lib/run-words.js';
 
@@ -94,4 +95,17 @@ test('a check says what ran and, when its runner prints it, how many tests', () 
   assert.equal(workflowCheckSummary({ checks: [['npm', 'test'], ['npm', 'run', 'e2e']], checksResult: [ran(['npm', 'test'], 0, node), ran(['npm', 'run', 'e2e'], 0, mocha)] }).label, '2 checks passed · 10 tests');
   assert.equal(workflowCheckSummary({ checks: [['npm', 'test'], ['npm', 'run', 'lint']], checksResult: [ran(['npm', 'test'], 0, node), ran(['npm', 'run', 'lint'], 0, '')] }).label, '2 checks passed');
   assert.equal(workflowCheckSummary({ checks: [['npm', 'test'], ['npm', 'run', 'lint']], checksResult: [ran(['npm', 'test'], 0, node), ran(['npm', 'run', 'lint'], 1, '')] }).label, '1 of 2 checks failed: npm run lint');
+});
+
+test('a task whose reviewer failed to open lands in Needs me and surfaces in runProgress', () => {
+  const failed = {
+    id: 'rf', goalId: 'g', state: 'needs_review', title: 'Review task',
+    reviewLater: { account: 'codex', label: 'Codex' }, reviewer: null,
+    reviewerOpenError: 'Codex timed out\nmore details',
+  };
+  const ready = { id: 'ok', goalId: 'g', state: 'needs_you', title: 'Ready result' };
+  assert.equal(workflowBucket(failed), 'Needs me');
+  assert.deepEqual(workflowItems([failed, ready], 'Needs me').map((t) => t.id), ['ok', 'rf']);
+  assert.equal(runProgress('g', [failed], { enabled: true }), 'Reviewer did not open: Codex timed out');
+  assert.equal(runProgress('g', [ready, failed], { enabled: true }), '1 other task is stuck. Review the ready result first.');
 });
