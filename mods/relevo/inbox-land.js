@@ -205,8 +205,8 @@ export class LandViews {
     const check = await removalCheck({ ...w, landed: true, allowIdleAgents: true });
     if (check.error) return `kept its worktree: ${check.error}`;
     if (check.ignored.length) return `kept its worktree: has ${ignoredSummary(check.ignored)}`;
-    // Re-read live panes and space after Check #1 so nothing opened mid-check gets closed or lost.
-    const space = spaces().find((s) => !s.machine && s.folder === w.path);
+    // Read live again, but close only the space the check saw: one opened mid-check keeps the worktree.
+    const space = spaces().find((s) => !s.machine && s.id === check.space);
     const own = new Set((space?.tabs ?? []).map((x) => x.id));
     const here = panes().filter(inside);
     if (here.some((p) => p.status === "working")) return "kept its worktree: an agent is working there";

@@ -452,3 +452,20 @@ test("a space or pane opened during Check #2 or headOf stops removal", async () 
     fake.exec = base;
   }
 });
+
+test("a space opened during Check #1 stays open and keeps the worktree", async () => {
+  const base = fake.exec;
+  fake.exec = (cmd, args, options) => {
+    if (args.includes("--stage")) {
+      fake.spaces = [{ id: "sp-new", name: "feat", folder: WT, machine: "", tabs: [{ id: "tb-new", name: "dev" }] }];
+      fake.panes = [{ pane: "p-new", tab: "tb-new", cwd: WT, status: "idle", program: { agent: false } }];
+    }
+    return base(cmd, args, options);
+  };
+  const { box, cx } = await inbox();
+  cx.sleep = async () => { fake.panes = []; };
+  const note = await box.cleanUp({ clone: MAIN, branch: "feat", oid: OID }, cx);
+  assert.equal(note, "kept its worktree: open in a terminal");
+  assert.equal(fake.runs.filter(([name]) => /close/.test(name)).length, 0);
+  assert.equal(calls(/worktree remove/).length, 0);
+});
