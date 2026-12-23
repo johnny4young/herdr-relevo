@@ -4,18 +4,19 @@ import { after, afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fake, resetFake, calls } from "./fake/herdr.mjs";
 import { fakeCx, find, text, flush as settle } from "./fake/ui.mjs";
-import { fakeHost, withProcesses } from "./fake/process.mjs";
+import { fakeHost, tempHome, withProcesses } from "./fake/process.mjs";
 
 const { Handoff, openHandoff, handoffFrom, closeHandedOff } = await import("../handoff.js");
 const { handoff, takeOutcomes } = await import("../runtime/handoff.mjs");
 const { handoffNotice, outcomesFolder } = await import("../lib/handoff.js");
 const { main } = await import("../runtime/cli.mjs");
 const { dropFolder } = await import("../lib/secrets.js");
+const { sweepDrops } = await import("../runtime/secret-cli.mjs");
 const { default: Relevo } = await import("../main.js");
 const { ACCOUNTS, CODEX, accountOf, launchArgv, resumeArgv, toggleRoutingPause } = await import("../accounts.js");
 const { resetClock } = await import("../lib/time.js");
@@ -658,6 +659,17 @@ test("asking for every outcome also removes the launch files nobody uses and wha
   const took = async (more) => (await main(["--home", APP, "command", JSON.stringify({ action: "handoff-outcomes", ...more })], { host: () => ({ sweepLaunches: async () => { sweeps++; } }), userHome: HOME })).output.result;
   assert.deepEqual([await took({ id: UUID }), sweeps, readdirSync(drop).length], [[], 0, 4]);
   assert.deepEqual([await took({}), sweeps, readdirSync(drop).sort()], [[], 1, ["ask.new", "other"]]);
+});
+
+test("a leftover that can't be removed, or that goes meanwhile, doesn't keep the others", (t) => {
+  const { home } = tempHome(t), drop = dropFolder(home), left = ["ask-1.tmp", "ask.gone", "ask.locked", "ask.z"], real = fs.lstatSync;
+  mkdirSync(drop, { recursive: true });
+  for (const name of left) { mkdirSync(join(drop, name)); writeFileSync(join(drop, name, "value"), "fake"); utimesSync(join(drop, name), 1, 1); }
+  chmodSync(join(drop, "ask.locked"), 0o500);
+  t.mock.method(fs, "lstatSync", (path, ...more) => { if (String(path).endsWith("ask.gone")) rmSync(path, { recursive: true, force: true }); return real(path, ...more); });
+  sweepDrops(home);
+  chmodSync(join(drop, "ask.locked"), 0o700);
+  assert.deepEqual(readdirSync(drop), ["ask.locked"]);
 });
 
 test("each hour the copy that listens asks again, when a file waits", async () => {
