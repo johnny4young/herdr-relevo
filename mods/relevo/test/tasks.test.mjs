@@ -3,7 +3,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout } from "node:timers";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, flush } from "./fake/ui.mjs";
@@ -23,6 +23,7 @@ const { Handoff, tellHandoffs } = await import("../handoff.js");
 const { handoff: handoffProcess } = await import("../runtime/handoff.mjs");
 const { Settings } = await import("../settings.js");
 const { goalsPath } = await import("../goals-store.js");
+const { createKeychainStore, main: secretCli } = await import("../runtime/secret-cli.mjs");
 const { newGoal, saveGoal, emptyGoals } = await import("../lib/goals.js");
 
 beforeEach(resetFake);
@@ -251,6 +252,29 @@ test("a settings save that fails is told while its popup is open; a closed one h
     await flush();
     assert.deepEqual([settings.errors.map((e) => e.message), fake.notices], [closes ? [] : ["disk full"], []]);
   }
+});
+
+test("a secret too long for the Keychain says so on its card, without the value", async (t) => {
+  const { home, appHome } = tempHome(t), inbox = new Inbox(), cx = fakeCx(), VALUE = "fake-value-".repeat(400);
+  inbox.init({}, cx);
+  await flush();
+  const store = createKeychainStore({ home, execSync: () => { throw Error("security ran"); } });
+  Object.assign(fake, { home, appHome, notices: [] });
+  fake.write = async (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
+  fake.exec = async (cmd, args) => {
+    if (cmd === "sh" && args.at(-1).endsWith("/drop")) { mkdirSync(join(args.at(-1), "ask.1"), { recursive: true }); return { code: 0, stdout: `${join(args.at(-1), "ask.1")}\n` }; }
+    if (!args[0]?.endsWith("/secret-cli.mjs")) return { code: 0, stdout: "" };
+    let stderr = "";
+    const code = await secretCli(args.slice(1), { home, store, env: {}, stdout: { write: () => {} }, stderr: { write: (text) => { stderr += text; } } });
+    return { code, stdout: "", stderr };
+  };
+  inbox.secretField.set_value(VALUE);
+  inbox.saveSecretAsk({ address: "t1", name: "API_TOKEN", why: "test" }, cx);
+  for (let i = 0; i < 100 && !fake.notices.length; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  const [{ title, body }] = fake.notices;
+  assert.equal(title, "Could not save API_TOKEN");
+  assert.match(body, /^API_TOKEN is too long for the macOS Keychain: 4400 bytes, and at most \d+ fit .* op:\/\/ reference instead$/);
+  assert.equal(JSON.stringify(fake.notices).includes("fake-value"), false);
 });
 
 // The save's real commands in a home of their own: values go to a vault file, never the Keychain, and `hc` is a stub.
