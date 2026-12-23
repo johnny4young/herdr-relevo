@@ -6,7 +6,9 @@ export const KEYCHAIN_SERVICE = "relevo-secret";
 export const MASK_MIN = 4;
 // Each save hands its value over in a folder of its own here, `ask.XXXXXX`.
 export const dropFolder = (home) => `${home}/.local/state/relevo/secrets/drop`;
-export const OP_REF = /^op:\/\/[^\s"'`]+$/;
+// 1Password allows spaces in one, and any letter case.
+export const OP_REF = /^op:\/\/(?:[^\s"'`]| )+$/i;
+export const LIKE_OP_REF = /^[\s"'`]*op:\/\//i;
 
 const REPO_SLUG = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?$/;
 const HOST_NAME = /^[A-Za-z0-9._-]{1,128}$/;

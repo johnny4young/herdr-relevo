@@ -9,6 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   KEYCHAIN_SERVICE,
+  LIKE_OP_REF,
   OP_REF,
   SECRET_ASK_PREFIX,
   buildRedactor,
@@ -174,8 +175,15 @@ export function defaultStore({ home = os.homedir(), platform = process.platform,
   return createKeychainStore({ home });
 }
 
+// One that can't be read is refused: a command would get the reference itself as its secret.
+function isOpRef(name, raw) {
+  if (OP_REF.test(raw)) return true;
+  if (LIKE_OP_REF.test(raw)) throw Error(`${name} looks like a 1Password reference but can't be read as one. Save it starting with op://, on one line and without quotes`);
+  return false;
+}
+
 function resolveOpValue(name, raw, execSync = execFileSync) {
-  if (!OP_REF.test(raw)) return [raw];
+  if (!isOpRef(name, raw)) return [raw];
   let resolved = "";
   try {
     resolved = String(execSync("op", ["read", "--no-newline", raw], {
@@ -372,6 +380,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       const raw = dropped ?? (deps.readInput ? await deps.readInput() : readStdinSync());
       const value = String(raw ?? "").replace(/\r?\n$/, "");
       if (!value) throw Error("Secret value cannot be empty");
+      isOpRef(name, value);
       store.set(scope, name, value);
       if (flags["clear-ask"] && LOCAL_TID.test(flags["clear-ask"])) {
         try {
