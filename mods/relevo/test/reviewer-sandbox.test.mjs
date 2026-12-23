@@ -14,6 +14,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { URL, fileURLToPath } from "node:url";
 import { calls, codexConfigCheckCli, fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx } from "./fake/ui.mjs";
+import { fakeHost, lateRun, openLate, tempHome } from "./fake/process.mjs";
 import { PROVIDERS, collectConfigOverrides } from "../lib/providers.js";
 
 const { CODEX, launchArgv } = await import("../accounts.js");
@@ -144,8 +145,7 @@ test("a sandbox that can't be tried counts as one that doesn't hold; other CLIs 
   await checkReviewerSandbox("personal", [], "/w/app");
 });
 
-test("no Codex reviewer opens when its sandbox doesn't hold, and only a worktree made for it goes", async () => {
-  const { openReviewer } = await import("../run-launcher.js");
+test("no Codex reviewer opens when its sandbox doesn't hold, and only a worktree made for it goes", async (t) => {
   const { askSecondOpinion } = await import("../second-opinion.js");
   const { startDeepReview } = await import("../deep-review.js");
   const weak = /can read ~\/\.ssh/, sent = [], tried = [];
@@ -162,7 +162,9 @@ test("no Codex reviewer opens when its sandbox doesn't hold, and only a worktree
   fake.codexSandbox = (_cmd, args) => { tried.push(args[args.indexOf("-C") + 1]); return { code: 0, stdout: "motd\nrelevo-sandbox: it can read ~/.ssh\n" }; };
   const opened = () => fake.runs.filter(([name]) => ["tab.new", "space.new"].includes(name));
 
-  await assert.rejects(openReviewer({ id: "t1", goalId: "g", root: "/w/run", reviewLater: { account: "codex", label: "Codex" } }, fakeCx()), weak);
+  const { home, appHome } = tempHome(t);
+  lateRun(appHome);
+  assert.match((await openLate({ appHome, host: fakeHost({ home, appHome }), answer: ({ action }) => { sent.push(action); return null; } })).error, weak);
   fake.terminals = [{ address: "t1", cwd: "/work/app", labels: { "agent.account": "personal" } }];
   await assert.rejects(askSecondOpinion({ address: "t1" }, "/work/app", fakeCx()), weak);
   assert.ok(sent.includes("remove-snapshot-review"));

@@ -9,8 +9,11 @@ import { attemptDue, createRuntime } from './coordinator.mjs';
 import { sampleHealth } from './health.mjs';
 import { updateSnoozedFile } from './snooze-store.mjs';
 import { backupRemote, pushBackup } from './worktree.mjs';
-import { acquireOwned, alive, privateDir, releaseOwned, stateDir, transaction } from './store.mjs';
+import { acquireOwned, alive, privateDir, readState, releaseOwned, stateDir, transaction } from './store.mjs';
 import { checksStopped, needsEngine } from '../lib/engine.js';
+import { processHost } from './host.mjs';
+import { openReviewer } from './open-reviewer.mjs';
+import { handoff } from './handoff.mjs';
 
 const cliPath = fileURLToPath(import.meta.url);
 const liveTerminal = (value) => ['live', 'idle', 'working'].includes(value?.state) || ['live', 'idle', 'working'].includes(value?.status);
@@ -258,6 +261,8 @@ async function serveOnce(home, { runtimeFactory = createRuntime, fsImpl = fs, ti
   } finally { if (!stopped) stop(); }
 }
 
+const actionOf = (argv) => { try { return parseArgs(argv.slice(2)).payload?.action; } catch { return null; } };
+
 export async function main(argv = process.argv.slice(2), deps = {}) {
   let parsed;
   try { parsed = parseArgs(argv); }
@@ -279,6 +284,16 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     // Maintenance's worktree backups touch no run state.
     if (parsed.payload.action === 'backup-remote') return { code: 0, output: { ok: true, urls: await backupRemote(parsed.payload) } };
     if (parsed.payload.action === 'backup-push') return { code: 0, output: { ok: true, ...(await pushBackup(parsed.payload)) } };
+    // These go on whatever happens to the panel that asked.
+    if (parsed.payload.action === 'handoff') {
+      return { code: 0, output: { result: await handoff({ home: parsed.home, payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }), ...deps.handoffOptions }) } };
+    }
+    if (parsed.payload.action === 'open-reviewer') {
+      const { taskId, opening } = parsed.payload;
+      const result = await openReviewer({ home: parsed.home, taskId, opening, host: (deps.host ?? processHost)({ appHome: parsed.home }),
+        command: (payload) => main(['--home', parsed.home, 'command', JSON.stringify(payload)], deps), ...deps.openingOptions });
+      return { code: 0, output: { doc: readState(parsed.home), result } };
+    }
     const runtime = (deps.runtimeFactory ?? createRuntime)({ home: parsed.home, ...(deps.healthImpl !== undefined ? { healthImpl: deps.healthImpl } : parsed.payload.action === 'machine-health' ? { healthImpl: sampleHealth } : {}) });
     // The app asks now and then while runs are open: a coordinator that died with work left is started again.
     if (parsed.payload.action === 'wake') {
@@ -322,6 +337,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === cliPath) {
   const result = await main();
-  process.stdout.write(`${JSON.stringify(result.output)}\n`);
   process.exitCode = result.code;
+  // One that reached its time limit can still have a command out: it ends with its answer.
+  process.stdout.write(`${JSON.stringify(result.output)}\n`, () => { if (['handoff', 'open-reviewer'].includes(actionOf(process.argv))) process.exit(); });
 }

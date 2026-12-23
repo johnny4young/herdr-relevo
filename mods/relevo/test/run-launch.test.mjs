@@ -158,7 +158,7 @@ test("answerTrust checks a Codex reviewer's checkout as trusted first, and sends
 });
 
 test("every reviewer's trust question carries what to check again: its arguments and the checkout as they name it", async (t) => {
-  const { openReviewer } = await import("../run-launcher.js");
+  const { reviewerLaunch } = await import("../run-launcher.js");
   const { startDeepReview } = await import("../deep-review.js");
   const { askSecondOpinion } = await import("../second-opinion.js");
   t.mock.timers.enable({ apis: ["Date"], now: 1e12 });
@@ -184,7 +184,6 @@ test("every reviewer's trust question carries what to check again: its arguments
   };
   const pr = { repo: "me/app", number: 7, url: "https://github.com/me/app/pull/7", title: "Fix", headRefOid: "b".repeat(40), headRefName: "feat/x", baseRefName: "main" };
   for (const [tab, folder, open] of [
-    ["Reviewer · feat-x", "/w/run", (cx) => openReviewer({ id: "k", goalId: "g1", root: "/w/run", worktree: { branch: "run/feat-x" }, reviewLater: { account: "codex", label: "Codex" } }, cx)],
     ["app#7 · review 1 Codex · gpt-6-luna high", "/w/deep", (cx) => startDeepReview(pr, "/work/app", cx, [{ account: "codex", model: "", effort: "high" }])],
     ["app · second opinion", "/w/snap", (cx) => askSecondOpinion({ address: "w1", name: "Writer" }, "/work/app", cx)],
   ]) {
@@ -192,6 +191,12 @@ test("every reviewer's trust question carries what to check again: its arguments
     assert.deepEqual([address, reviewer.key, reviewer.root], ["t9", "codex", `/real${folder}`]);
     assert.ok(reviewer.args.includes(untrustedProjectArg(`/real${folder}`)));
   }
+  // A run's own reviewer: its process keeps the question in the task.
+  const task = { goalId: "g1", executor: { label: "Team" }, reviewLater: { account: "codex", label: "Codex" }, reviewerOpening: { mark: "m", at: 1, ask: "t9", root: "/real/w/run" } };
+  const { address, reviewer } = reviewerLaunch(task).trust;
+  assert.deepEqual([address, reviewer.key, reviewer.root], ["t9", "codex", "/real/w/run"]);
+  assert.ok(reviewer.args.includes(untrustedProjectArg("/real/w/run")));
+  assert.equal(reviewerLaunch({ ...task, reviewerOpening: { ...task.reviewerOpening, ask: null } }).trust, null);
 });
 
 test("a marked launch labels its own terminal, then becomes the program with its arguments as they are", async (t) => {

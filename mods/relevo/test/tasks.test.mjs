@@ -1,8 +1,10 @@
 import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { setTimeout } from "node:timers";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, flush } from "./fake/ui.mjs";
+import { fakeHost, tempHome, withProcesses } from "./fake/process.mjs";
 
 const { TaskBag, taskBag } = await import("../lib/tasks.js");
 const { default: Relevo } = await import("../main.js");
@@ -14,7 +16,8 @@ const { ReviewDiff } = await import("../review.js");
 const { PanelBar, FileFinder } = await import("../panelbar.js");
 const { GoalEditor } = await import("../goals-editor.js");
 const { LedgerWeek } = await import("../week.js");
-const { Handoff } = await import("../handoff.js");
+const { Handoff, tellHandoffs } = await import("../handoff.js");
+const { handoff: handoffProcess } = await import("../runtime/handoff.mjs");
 const { Settings } = await import("../settings.js");
 const { goalsPath } = await import("../goals-store.js");
 const { newGoal, saveGoal, emptyGoals } = await import("../lib/goals.js");
@@ -193,86 +196,79 @@ test("ReviewDiff, PanelBar, FileFinder, GoalEditor, and LedgerWeek cancel timers
   await flush();
 });
 
-test("closing mid-flight during Handoff lets successor launch finish without touching closed overlay", async () => {
-  fake.agents = [{ address: "t1", status: "idle", space: "sp1", tab_name: "work", focused: true }];
-  fake.props = { role: "handoff", terminal: "t1", space: "sp1", tab: "work", cwd: "/work/app", from: "personal", overlay: "handoff-ov" };
-  let resolveExec;
-  const execCalls = [];
-  fake.exec = (cmd, args) => {
-    execCalls.push([cmd, ...args]);
-    if (cmd === "sh") return new Promise((resolve) => { resolveExec = () => resolve({ code: 0, stdout: "", stderr: "" }); });
-    return { code: 0, stdout: "", stderr: "" };
+test("a handoff whose popup closes goes on in its process, and the copy that listens tells how it ended, once", async (t) => {
+  const { home, appHome } = tempHome(t);
+  Object.assign(fake, { home, appHome });
+  const start = async (fails) => {
+    const gate = Promise.withResolvers();
+    fake.agents = [{ address: "t1", status: "idle", space: "sp1", tab_name: "work", focused: true }];
+    fake.props = { role: "handoff", terminal: "t1", space: "sp1", tab: "work", cwd: "/work/app", from: "personal", overlay: "handoff-ov" };
+    const host = fakeHost({ home, appHome, sleep: async () => { fake.agents.push({ address: "t2", status: "working" }); } });
+    fake.exec = withProcesses({ handoff: async (payload) => {
+      await gate.promise;
+      if (fails) host.openTab = async () => { throw Error("no window"); };
+      return handoffProcess({ home: appHome, payload, host });
+    } }, appHome);
+    const popup = new Handoff(), cx = fakeCx();
+    popup.init({}, cx);
+    popup.go("work", cx);
+    await flush();
+    popup.close(); cx.dispose();
+    gate.resolve();
+    return cx;
   };
-  const handoff = new Handoff(), cx = fakeCx();
-  handoff.init({}, cx);
-  await flush();
-
-  handoff.go("work", cx);
-  await flush();
-  handoff.close();
-  const notified = cx.notified;
-  resolveExec();
-  await flush();
-  await flush();
-
-  assert.ok(fake.runs.some(([name]) => name === "tab.new"), "successor agent tab still launched");
-  assert.deepEqual(fake.closedOverlays, [], "did not close overlay after view already closed");
-  assert.equal(cx.notified, notified);
+  const ended = async () => { for (let i = 0; i < 200 && !fake.runs.some(([name]) => name.startsWith("relevo.outcome-")); i++) await new Promise((resolve) => setTimeout(resolve, 5)); return fake.runs.find(([name]) => name.startsWith("relevo.outcome-"))[0].slice("relevo.outcome-".length); };
+  for (const [fails, says] of [[false, /^Continued on /], [true, /^The handoff did not finish$/]]) {
+    fake.runs.length = 0; fake.notices.length = 0;
+    const cx = await start(fails), notified = cx.notified, id = await ended();
+    await flush();
+    assert.equal(fake.runs.some(([name]) => name === "tab.new"), !fails);
+    assert.deepEqual([fake.closedOverlays, fake.notices, cx.notified], [[], [], notified]);
+    const listener = fakeCx(), relevo = new Relevo();
+    relevo.command(`outcome-${id}`, listener); relevo.command(`outcome-${id}`, listener);
+    await Promise.all(listener.spawns.map((task) => task.promise));
+    assert.equal(fake.notices.length, 1);
+    await tellHandoffs(listener);
+    assert.equal(fake.notices.length, 1, "nothing is left to tell");
+    assert.match(fake.notices[0].title, says);
+  }
 });
 
-test("a handoff or a settings save that fails after its popup closed is told", async () => {
-  fake.agents = [{ address: "t1", status: "idle", space: "sp1", tab_name: "work", focused: true }];
-  fake.props = { role: "handoff", terminal: "t1", space: "sp1", tab: "work", cwd: "/work/app", from: "personal", overlay: "handoff-ov" };
-  const handoff = new Handoff(), cx = fakeCx();
-  handoff.init({}, cx);
-  fake.exec = (cmd) => { if (cmd === "sh") handoff.close(); return { code: cmd === "sh" ? 1 : 0, stdout: "", stderr: "" }; };
-  handoff.go("work", cx);
-  await flush();
-  assert.deepEqual(fake.notices.map((n) => [n.title, n.body]), [["The handoff did not finish", "Could not write the handoff note"]]);
-
-  // Once the next agent's tab is open, a wait that ends early says to check it.
-  fake.notices.length = 0;
-  const late = new Handoff(), lateCx = fakeCx();
-  late.init({}, lateCx);
-  fake.exec = (cmd) => { if (cmd === "sh") { late.close(); lateCx.dispose(); } return { code: 0, stdout: "", stderr: "" }; };
-  late.go("work", lateCx);
-  await flush();
-  assert.deepEqual(fake.notices.map((n) => n.title.replace(/^.* hasn't/, "hasn't")), ["hasn't reported yet"]);
-
-  fake.notices.length = 0;
-  fake.props = { overlay: "settings" };
-  const settings = new Settings(), setCx = fakeCx();
-  settings.init({}, setCx);
-  await flush();
-  fake.exec = () => { settings.close(); return { code: 1, stdout: "", stderr: "disk full" }; };
-  settings.save(setCx);
-  await flush();
-  assert.deepEqual(settings.errors, []);
-  assert.deepEqual(fake.notices.map((n) => [n.title, n.body]), [["Settings not saved", "disk full"]]);
+test("a settings save that fails is told while its popup is open; a closed one hears nothing", async () => {
+  for (const closes of [false, true]) {
+    fake.notices.length = 0;
+    fake.props = { overlay: "settings" };
+    const settings = new Settings(), cx = fakeCx();
+    settings.init({}, cx);
+    await flush();
+    fake.exec = () => { if (closes) { settings.close(); cx.dispose(); } return { code: 1, stdout: "", stderr: "disk full" }; };
+    settings.save(cx);
+    await flush();
+    assert.deepEqual([settings.errors.map((e) => e.message), fake.notices], [closes ? [] : ["disk full"], []]);
+  }
 });
 
-test("closing mid-flight during secret drop still runs rm -f cleanup in finally", async () => {
-  const inbox = new Inbox(), cx = fakeCx();
-  inbox.init({}, cx);
-  await flush();
-
-  let resolveSet;
-  const removed = [];
-  fake.exec = (cmd, args) => {
-    if (cmd === "rm" && args[0] === "-f") { removed.push(args[1]); return { code: 0, stdout: "", stderr: "" }; }
-    if (args.includes("set")) return new Promise((resolve) => { resolveSet = () => resolve({ code: 0, stdout: "", stderr: "" }); });
-    return { code: 0, stdout: "", stderr: "" };
+test("a secret save cut by a close leaves its file to the process that reads it, which always removes it", async () => {
+  const save = async (closes) => {
+    const inbox = new Inbox(), cx = fakeCx(), removed = [];
+    inbox.init({}, cx);
+    await flush();
+    const set = Promise.withResolvers();
+    let asked;
+    fake.exec = (cmd, args) => {
+      if (cmd === "rm" && args[0] === "-f") removed.push(args[1]);
+      if (args.includes("set")) { asked = args; return set.promise; }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    inbox.secretField.set_value("super-secret-value");
+    inbox.saveSecretAsk({ address: "t1", name: "API_TOKEN", cwd: "/work/app", why: "test" }, cx);
+    await flush();
+    if (closes) { inbox.close(); cx.dispose(); }
+    set.resolve({ code: 0, stdout: "", stderr: "" });
+    await flush();
+    assert.ok(asked.includes("--value-file"));
+    assert.equal(asked.join(" ").includes("super-secret-value"), false);
+    return removed.length;
   };
-  inbox.secretField.set_value("super-secret-value");
-  inbox.saveSecretAsk({ address: "t1", name: "API_TOKEN", cwd: "/work/app", why: "test" }, cx);
-  await flush();
-
-  inbox.close();
-  const notified = cx.notified;
-  resolveSet();
-  await flush();
-
-  assert.equal(removed.length, 1, "drop file was unlinked in finally despite view close");
-  assert.equal(inbox.savingSecret, null);
-  assert.equal(cx.notified, notified);
+  assert.deepEqual([await save(false), await save(true)], [1, 0]);
 });

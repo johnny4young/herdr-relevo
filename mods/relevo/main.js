@@ -3,7 +3,7 @@ import { GoalEditor, openGoal } from "./goals-editor.js";
 import { View } from "gpui-kit";
 import { PREVIEW_ROLES } from "./decision-preview.js";
 import { SnapshotDetail, SnapshotBanner } from "./snapshot-preview.js";
-import { props, nextCommand } from "herdr";
+import { checking, props, nextCommand } from "herdr";
 import { setSharedIfChanged } from "./shared-state.js";
 import { Sidebar } from "./sidebar.js";
 import { AccountStatus } from "./account-status.js";
@@ -14,7 +14,7 @@ import { AccountMenu } from "./account-menu.js";
 import { DeepReviewDialog } from "./deep-review-dialog.js";
 import { PanelBar, FileFinder, CheckoutMenu, openFinder, openCheckoutsHere } from "./panelbar.js";
 import { nextWaiting, openPR, respondPR, worktrees } from "./commands.js";
-import { Handoff, openHandoff, handoffFrom, closeHandedOff } from "./handoff.js";
+import { Handoff, openHandoff, handoffFrom, closeHandedOff, tellHandoff, tellHandoffs } from "./handoff.js";
 import { ReviewDiff, openReview } from "./review.js";
 import { loadKeys } from "./ui.js";
 import { LedgerWeek, openWeek } from "./week.js";
@@ -56,6 +56,7 @@ export default class Relevo extends View {
     }));
     // keys.json "relevo.<command>"; only the sidebar copy listens, so each runs once.
     if (role === "accounts" || (role === "account-status" && this.part.detail !== true)) {
+      taskBag(this).track(cx.spawn(async (cx) => { if (!checking()) await tellHandoffs(cx); }));
       taskBag(this).track(cx.spawn(async (cx) => {
         for (;;) {
           const cmd = await nextCommand();
@@ -79,6 +80,7 @@ export default class Relevo extends View {
     else if (name === "focus-next") this.part.cycleFocus(cx);
     else if (name === "next-waiting") nextWaiting();
     else if (name === "handoff") openHandoff();
+    else if (name.startsWith("outcome-")) taskBag(this).track(cx.spawn(async (cx) => { await tellHandoff(name.slice(8), cx); }));
     else if (name === "ledger-week") openWeek();
     else if (name === "checkouts") cx.spawn(async () => {
       await openCheckoutsHere();

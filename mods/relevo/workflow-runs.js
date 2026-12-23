@@ -3,13 +3,13 @@ import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, exec, appHome, home as userHome, notify, run, panes, shared, setShared, spaces } from "herdr";
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, openUrl } from "./ui.js";
-import * as config from "./config.js";
 import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, pausedAccounts, providerFor } from "./accounts.js";
 import { quotaRisk } from "./lib/quota-routing.js";
 import { WorkflowDraftView } from "./workflow-draft-view.js";
 import { accountFor } from "./context.js";
 import { RUN_LAUNCH, answerTrust, launchSteps, ownFolderKeys, reportsFolder, repoChecks, runTab, trustKeys } from "./run-launch.js";
 import { launchStepsView } from "./deep-review-view.js";
+import { runArgsFor } from "./lib/launch.js";
 import { taskBag } from "./lib/tasks.js";
 import { openTaskIn, runFolder } from "./lib/run-folder.js";
 import { checksText, parseChecks } from "./lib/run-checks.js";
@@ -66,14 +66,7 @@ const LAUNCH_TIMEOUT = 180000;
 // Codex asks to update before it starts; Esc is its own "skip" and changes nothing.
 export const codexUpdatePrompt = (screen) => /Update available · \S+ → \S+/.test(screen) && /esc skip/.test(screen);
 
-// Agents write only their checkout and the reports folder, each by its own CLI's flags (lib/providers.js). `root` is
-// that checkout; a reviewer needs it.
-// RUN_SANDBOX = true also keeps Bash in the OS sandbox, where builds that need the network or a cache outside the
-// checkout (SwiftPM, a first npm install) fail.
-export const runAgentArgs = (key, role, home, root = null) => {
-  if (role === "reviewer" && !root) throw Error("A reviewer needs its checkout");
-  return providerFor(key).runArgs({ role, home, root, userHome: userHome(), sandboxed: config.RUN_SANDBOX === true, config });
-};
+export const runAgentArgs = (key, role, home, root = null) => runArgsFor(key, role, { home, userHome: userHome(), root });
 
 export class WorkflowRuns extends WorkflowDraftView {
   loadQuotas(cx) {
@@ -155,7 +148,7 @@ export class WorkflowRuns extends WorkflowDraftView {
   }
 
   // A worktree run: create the checkout, open its writer beside the repo's tabs, then start once it is ready.
-  // The reviewer opens when the review comes (openReviewer), as for a run started from the Inbox.
+  // The reviewer opens when the review comes (openPendingReviewers), as for a run started from the Inbox.
   launchWorktreeRun(fields, cx) {
     const accounts = this.runAccounts();
     this.busy = true; this.error = null; this.launch = { stage: "preparing", fields, accounts, at: Date.now() }; cx.notify();

@@ -56,18 +56,17 @@ test("FileEditor.close() cancels flash timer while letting an in-flight save fin
   assert.equal(cx.notified, notified, "closed editor did not notify after save");
 });
 
-test("a create or rename that fails after its dialog closed is told", async () => {
-  for (const [props, title] of [[{ mode: "new-file", path: "", dir: true }, "Not created"], [{ mode: "rename", path: "a.txt" }, "Not renamed"]]) {
+test("a create or rename that fails says so in its dialog; a closed one hears nothing", async () => {
+  for (const props of [{ mode: "new-file", path: "", dir: true }, { mode: "rename", path: "a.txt" }]) for (const closes of [false, true]) {
     resetFake();
     fake.props = { root: "/work/app", overlay: "ov", ...props };
     const dialog = new NameDialog(), cx = fakeCx();
     dialog.init({}, cx);
     dialog.input.set_value("b.txt");
-    const fails = () => { dialog.close(); throw Error("no space left"); };
+    const fails = () => { if (closes) { dialog.close(); cx.dispose(); } throw Error("no space left"); };
     fake.exec = fails; fake.write = fails;
     dialog.submit(cx);
     await flush();
-    assert.deepEqual(fake.notices.map((n) => [n.title, n.body]), [[title, "no space left"]]);
-    assert.deepEqual(fake.closedOverlays, []);
+    assert.deepEqual([dialog.error, fake.notices, fake.closedOverlays], [closes ? null : "no space left", [], []]);
   }
 });

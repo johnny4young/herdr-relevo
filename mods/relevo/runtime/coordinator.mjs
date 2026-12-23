@@ -23,6 +23,7 @@ import { renderRole } from './roles.mjs';
 import { openTaskIn } from '../lib/run-folder.js';
 import { checksStopped, reviewerOpenFailed, reviewerOpening } from '../lib/engine.js';
 import { draftBody } from '../lib/workflow-navigation.js';
+import { commitTrouble } from '../lib/run-words.js';
 import { LEVELS, TEXT_MAX, DEFAULT_MAX_MINUTES, CONVENTIONAL, cleanReport, commitMessage, reviewStatus, feedbackOf, cleanProgress } from '../lib/run-report.js';
 import {
   terminalStates, text, recipient, tokenHash, statusOf, holdsCheckout, agentName, slotWait, checkoutBusy, attemptDue,
@@ -295,7 +296,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         if (!task.reviewLater || task.reviewer) throw Error('This task already has its reviewer');
         if (task.executor?.address === payload.reviewer.address) throw Error('The reviewer must be another agent');
         task.reviewer = { address: payload.reviewer.address, label: payload.reviewer.label || task.reviewLater.label };
-        task.waitsFor = null; task.reviewerOpenError = null; doc.engine.enabled = true;
+        task.waitsFor = null; task.reviewerOpenError = null; delete task.reviewerOpening; doc.engine.enabled = true;
         log(doc, task, 'Reviewer opened', task.reviewer.label);
         return { taskId: task.id };
       });
@@ -306,7 +307,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         const task = taskById(doc, payload.taskId);
         // It has a reviewer by now, or another opening is under way: this failure says nothing about it.
         if (task.state !== 'needs_review' || !task.reviewLater || task.reviewer || payload.opening !== reviewerOpening(task)) return { taskId: task.id, stale: true };
-        task.reviewerOpenError = reason; task.waitsFor = null;
+        task.reviewerOpenError = reason; task.waitsFor = null; delete task.reviewerOpening;
         task.reviewerLeft = typeof payload.mark === 'string' ? payload.mark.slice(0, 100) : null;
         log(doc, task, 'Reviewer did not open', reason);
         return { taskId: task.id };
@@ -628,7 +629,13 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       // Asked for and not turned off: the draft pull request opens now. If it can't, the acceptance and commit stand.
       if (!payload.openPR || !didCommit || result.warning || config.RUN_DRAFT_PR === false || before.worktree.prHead || before.worktree.pr) {
         await maybeRunAcceptHook(before, { committed: didCommit });
-        return { ...committed, result: commitNote(result), doc: readState(home) };
+        const note = commitNote(result);
+        // A run that fixes a pull request goes onto it with the same click, in this process: the panel may be gone by now.
+        if (payload.push && before.worktree.prHead && !commitTrouble(note)) {
+          try { note.pushed = (await command({ action: 'worktree-push', taskId: before.id })).doc.tasks.find((t) => t.id === before.id).worktree.pushed; }
+          catch (e) { note.pushError = String(e.message ?? e); }
+        }
+        return { ...committed, result: note, doc: readState(home) };
       }
       const task = taskById(readState(home), before.id);
       try {
@@ -682,9 +689,17 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'worktree-push') {
       if (!before.worktree?.prHead || before.state !== 'accepted') throw Error('Only an accepted run that fixes a pull request can push to it');
-      if (before.worktree.adopted) assertAlone(before);
-      const sha = await pushToPullRequest(before.worktree);
-      return update((doc) => { const task = taskById(doc, before.id); task.worktree.pushed = sha; log(doc, task, 'Pushed to the pull request', `${task.worktree.prHead} · ${sha.slice(0, 7)}`, 'Human'); });
+      let sha;
+      try {
+        if (before.worktree.adopted) assertAlone(before);
+        sha = await pushToPullRequest(before.worktree);
+      }
+      catch (e) {
+        const why = String(e.message ?? e).trim().slice(0, 300);
+        update((doc) => { const task = taskById(doc, before.id); task.worktree.pushError = why; log(doc, task, 'Not pushed to the pull request', why, 'Human'); });
+        throw e;
+      }
+      return update((doc) => { const task = taskById(doc, before.id); task.worktree.pushed = sha; delete task.worktree.pushError; log(doc, task, 'Pushed to the pull request', `${task.worktree.prHead} · ${sha.slice(0, 7)}`, 'Human'); });
     }
     if (action === 'worktree-pr' || action === 'worktree-remove') {
       // A cancelled run has nothing to propose; its worktree can only be discarded, with whatever it left uncommitted.

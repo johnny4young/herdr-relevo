@@ -335,7 +335,7 @@ test('temporary routing pause toggles from AccountMenu and AccountStatus via sha
   assert.equal(isRoutingPaused(first.key), true);
   assert.deepEqual(fake.stored[ROUTING_PAUSED], [first.key]);
   assert.equal(text(find(menu.render(), 'menu-routing-pause')), 'Routing paused');
-  assert.equal(fake.execs.length, 0, 'pausing never writes config.js');
+  assert.deepEqual([fake.execs.filter((c) => c.includes('config.js')), Object.keys(fake.files).filter((f) => f.endsWith('config.js'))], [[], []], 'pausing never writes config.js');
 
   // Reflected in AccountStatus and resumable there
   const status = new AccountStatus();

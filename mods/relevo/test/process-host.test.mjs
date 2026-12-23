@@ -1,0 +1,74 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { tempHome } from "./fake/process.mjs";
+import { processHost, withLimit } from "../runtime/host.mjs";
+
+const PROMPT = "Review it: 'quotes', $HOME, `ticks`\nand a second line";
+const SPACES = { spaces: [{ id: "s1", name: "app", folder: "/w/app", machine: null, tabs: [{ id: "tab", terminals: [{ terminal: "t1", pane: "p1" }, { terminal: "t2", pane: "p2" }] }] }] };
+
+function setup(t, answers = {}) {
+  const { home, appHome } = tempHome(t), ran = [];
+  mkdirSync(appHome, { recursive: true });
+  const runCommand = async (argv, opts) => {
+    ran.push(argv);
+    const key = argv[0] === "herdr-app" && argv[1] === "do" ? argv[2] : argv.slice(0, 2).join(" ");
+    const found = answers[key];
+    return { code: 0, stderr: "", ...(typeof found === "function" ? found(argv, opts) : { stdout: JSON.stringify(found ?? (key === "herdr-app ls" ? SPACES : {})) }) };
+  };
+  return { home, appHome, ran, launches: join(appHome, "relevo-workflow", "launch"), host: processHost({ appHome, home, runCommand }) };
+}
+
+test("a tab's command goes through a private file that runs once: no argument on the way has the prompt", async (t) => {
+  const { ran, launches, host } = setup(t, { "tab.new": { space: "s1", tab: "x", terminal: "t9" } });
+  assert.equal(await host.openTab({ name: "app", folder: "/w/app", tab: "Reviewer", argv: ["printf", "%s|", PROMPT, ""] }), "t9");
+  assert.equal(ran.flat().some((word) => word.includes("Review it")), false);
+  const { space, argv } = JSON.parse(ran.at(-1)[3]), [name] = readdirSync(launches);
+  assert.equal(space, "s1");
+  assert.equal(statSync(join(launches, name)).mode & 0o777, 0o600);
+  assert.equal(spawnSync(argv[0], argv.slice(1), { encoding: "utf8" }).stdout, `${PROMPT}||`);
+  assert.deepEqual(readdirSync(launches), [], "it removes itself");
+});
+
+test("a tab Herdr refuses leaves no file, and an old one nobody ran goes with the next", async (t) => {
+  const { launches, host } = setup(t, { "tab.new": () => ({ code: 1, stdout: '{"error":"no such space"}' }), "space.new": { terminal: "t9" } });
+  await assert.rejects(host.openTab({ name: "app", folder: "/w/app", tab: "x", argv: ["true"] }), /no such space/);
+  assert.deepEqual(readdirSync(launches), []);
+  const old = join(launches, "old.sh");
+  writeFileSync(old, ""); utimesSync(old, 1, 1);
+  assert.equal(await host.openTab({ name: "new", folder: "/w/new", tab: "x", argv: ["true"] }), "t9");
+  assert.equal(existsSync(old), false);
+});
+
+test("a terminal closes by its own pane, and one that is not in the window closes nothing", async (t) => {
+  const { ran, host } = setup(t);
+  assert.deepEqual([await host.closePane("t2"), await host.closePane("gone")], [true, false]);
+  assert.deepEqual(ran.filter((argv) => argv[1] === "do"), [["herdr-app", "do", "pane.close", '{"pane":"p2"}']]);
+});
+
+test("a terminal's status reads the same as in a panel, and one hc doesn't know is null", async (t) => {
+  const { host } = setup(t, { "hc get": (argv) => (argv[2] === "t1" ? { stdout: JSON.stringify({ address: "t1", state: "live", cwd: "/w", status: { state: "idle" } }) } : { code: 3, stdout: "" }) });
+  assert.equal((await host.record("t1")).status, "idle");
+  assert.deepEqual([await host.record("gone"), (await host.look("gone")).agents], [null, []]);
+});
+
+test("both CLIs are found in the person's own bin, whatever PATH the app started with", async (t) => {
+  const { home, appHome } = tempHome(t), bin = join(home, ".local", "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "herdr-app"), '#!/bin/sh\nprintf "%s %s" "$HERDR_APP_HOME" "$*" > "$(dirname "$0")/said"\necho "{}"\n');
+  chmodSync(join(bin, "herdr-app"), 0o755);
+  const was = process.env.PATH;
+  t.after(() => { process.env.PATH = was; });
+  process.env.PATH = "/usr/bin:/bin";
+  await processHost({ appHome, home }).app("relevo.outcome-1");
+  assert.equal(readFileSync(join(bin, "said"), "utf8"), `${appHome} do relevo.outcome-1`);
+});
+
+test("work past its limit is told, and knows it is over", async () => {
+  let seen;
+  await assert.rejects(withLimit(5, "too long", (over) => { seen = over; return new Promise(() => {}); }), /too long/);
+  assert.equal(seen(), true);
+  assert.equal(await withLimit(1000, "x", async (over) => over()), false);
+});

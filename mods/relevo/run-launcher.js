@@ -3,30 +3,20 @@
 import { appHome } from "herdr";
 import { setSharedIfChanged } from "./shared-state.js";
 import { accountOf, launchArgv, loadClaudeQuotas } from "./accounts.js";
-import { RUN_LAUNCH, launchSteps, markedArgv, openAgent, repoChecks, runTab } from "./run-launch.js";
+import { RUN_LAUNCH, launchSteps, openAgent, repoChecks, runTab } from "./run-launch.js";
 import { runAccountsFor, runAgentArgs } from "./workflow-runs.js";
-import { checkReviewerSandbox, reviewerRoot } from "./reviewer-sandbox.js";
 import { runtimeCommand } from "./runtime-cli.js";
 
 export const RUN_START = "relevo.runs.start";
 
-// A run's reviewer, opened when the coordinator reaches the review and named to the task. Its trust question, if any,
-// shows in Runs like a start's. `mark` names its terminal.
-export async function openReviewer(task, cx, mark) {
-  const key = task.reviewLater.account, label = task.reviewLater.label, branch = task.worktree?.branch ?? task.root.split("/").pop(), at = Date.now();
-  const say = (words, trust = null) => setSharedIfChanged(RUN_LAUNCH, { goalId: task.goalId, words, trust, at,
-    steps: launchSteps([["Writer", task.executor?.label ?? ""], ["Tests", "passed or noted"], ["Reviewer", label]], 2, Boolean(trust)) });
-  try {
-    say(`Opening ${label} to review…`);
-    const root = await reviewerRoot(key, task.root), args = runAgentArgs(key, "reviewer", appHome(), root);
-    await checkReviewerSandbox(key, args, root);
-    const agent = await openAgent({ name: task.root.split("/").pop(), folder: task.root, tab: runTab("reviewer", branch), label, cx, fresh: true, reviewer: { key, args, root },
-      argv: markedArgv(mark, launchArgv(key, null, args, { guardBin: `${appHome()}/relevo-workflow/guard/bin` })),
-      ask: (trust) => say(trust ? `${label} asks whether to trust the run's worktree.` : `Opening ${label} to review…`, trust) });
-    await command({ action: "assign-reviewer", taskId: task.id, reviewer: { address: agent.address, label } });
-  } finally {
-    setSharedIfChanged(RUN_LAUNCH, null);
-  }
+// The opening of a run's late reviewer as Runs shows it, a trust question included: its process keeps it in the task.
+export function reviewerLaunch(task) {
+  const { ask, root, at } = task.reviewerOpening, key = task.reviewLater.account, label = task.reviewLater.label;
+  return {
+    goalId: task.goalId, at, words: ask ? `${label} asks whether to trust the run's worktree.` : `Opening ${label} to review…`,
+    trust: ask ? { address: ask, reviewer: { key, args: runAgentArgs(key, "reviewer", appHome(), root), root } } : null,
+    steps: launchSteps([["Writer", task.executor?.label ?? ""], ["Tests", "passed or noted"], ["Reviewer", label]], 2, Boolean(ask)),
+  };
 }
 
 async function command(payload, opts = undefined) {
@@ -49,7 +39,7 @@ export async function launchRun(fields, pr, cx, adopted = null) {
       ? await command({ action: "adopt-worktree", path: adopted.path, base: adopted.base ?? fields.root })
       : await command({ action: "prepare-worktree", root: fields.root, title: fields.title, ...(pr ? { pr: { headRef: pr.headRef } } : {}) }, { timeout: 210000 });
     const checks = fields.checks ?? await repoChecks(tree.path);
-    // The reviewer opens once the writing is done (openReviewer), so a run starts with one tab.
+    // The reviewer opens once the writing is done (openPendingReviewers), so a run starts with one tab.
     labels = [["Worktree", tree.adopted ? `${tree.branch} (adopted)` : tree.branch], ["Writer", writer], ["Tests", checks.length ? checks.map((c) => c.join(" ")).join("; ") : "none declared"], ["Reviewer", `${reviewer} · opens to review`]];
     say(1, `Opening ${writer}…`);
     const executor = await openAgent({ name, folder: tree.path, tab: runTab("executor", tree.branch), label: writer, cx, fresh: Boolean(adopted),
