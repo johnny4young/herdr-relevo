@@ -17,6 +17,7 @@ const branchOf = (task) => task.worktree?.branch ?? task.root.split('/').pop();
 export async function openReviewer({ home, taskId, opening, command, host, limitMs = OPENING_LIMIT_MS, self = selfProcessIdentity, ownerAlive = sameProcessOwner, pid = process.pid }) {
   const mark = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   let refused = null, left = null;
+  // Whether it was saved.
   const own = (change) => {
     try {
       transaction(home, (doc) => {
@@ -24,7 +25,8 @@ export async function openReviewer({ home, taskId, opening, command, host, limit
         if (task?.reviewerOpening?.mark !== mark) throw REFUSED;
         change(task);
       });
-    } catch { /* what it says of itself never decides the opening */ }
+      return true;
+    } catch { return false; }
   };
   // One process opens it, however many panels ask. A record whose process is gone is taken over.
   let task;
@@ -54,9 +56,8 @@ export async function openReviewer({ home, taskId, opening, command, host, limit
 
   const key = task.reviewLater.account, label = task.reviewLater.label || accountOf(key).label, tab = runTab('reviewer', branchOf(task));
   const open = async (over) => {
-    const { reviewerRoot, checkReviewerSandbox } = reviewerChecks(host);
+    const { reviewerRoot, checkReviewerSandbox } = reviewerChecks({ ...host, exec: host.probe });
     const root = await reviewerRoot(key, task.root), args = runArgsFor(key, 'reviewer', { home, userHome: host.home(), root });
-    own((t) => { t.reviewerOpening.root = root; });
     await checkReviewerSandbox(key, args, root);
     if (over()) return null;
     const address = await host.openTab({ name: task.root.split('/').pop(), folder: task.root, tab,
@@ -66,7 +67,8 @@ export async function openReviewer({ home, taskId, opening, command, host, limit
       folder: task.root, tab, label, address, reviewer: { key, args, root },
       ask: (trust) => {
         const next = trust?.address ?? null;
-        if (next !== asked) { asked = next; own((t) => { t.reviewerOpening.ask = next; }); }
+        // Not saved, it is tried again at the next look. The checkout goes with it: the trust click checks that.
+        if (next !== asked && own((t) => { Object.assign(t.reviewerOpening, { ask: next, root }); })) asked = next;
       },
     });
     if (!agent) throw Error(`${label} did not start in ${tab}: its terminal was closed`);

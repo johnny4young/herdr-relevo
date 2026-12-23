@@ -7,7 +7,7 @@ import { band, digit, grabFocus, held, keycap, spinner } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
 import { bestAlternate, expiringReason, rankAlternates } from "./lib/quota-routing.js";
 import { tightestWindow } from "./lib/account-status.js";
-import { terminalAccount, handoffNotice, handoffPlan, outcomeId, outcomesFolder } from "./lib/handoff.js";
+import { terminalAccount, handoffNotice, handoffPlan, newOutcomeId, outcomeId, outcomesFolder } from "./lib/handoff.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { taskBag } from "./lib/tasks.js";
 
@@ -67,27 +67,25 @@ export function closeHandedOff(old, next) {
   else run("terminal.kill", { terminal: old });
 }
 
-// Takes a handoff's result, once however many ask: null when another copy already told it.
-async function takeOutcome(id) {
-  if (!outcomeId(id)) return null;
-  const r = await exec("sh", ["-c", 'mv "$1" "$1.taken" && cat "$1.taken" && unlink "$1.taken"', "sh", `${outcomesFolder(appHome())}/${id}.json`]).catch(() => null);
-  try { return r?.code === 0 ? JSON.parse(r.stdout) : null; } catch { return null; }
+// The results nobody told yet, the one named or all; each comes once, however many copies ask (runtime/handoff.mjs).
+async function takeOutcomes(id = null) {
+  const r = await runtimeCommand({ action: "handoff-outcomes", id }).catch(() => null);
+  try { return r?.code === 0 ? JSON.parse(r.stdout).result : []; } catch { return []; }
 }
 
 const noticeOf = (result) => handoffNotice(result, accountOf(result.to).label, hasHelpers(result.terminal));
 
 // For the copy that listens: tells a handoff whose popup closed. The popup, if still open, takes its result first.
 export async function tellHandoff(id, cx) {
+  if (id && !outcomeId(id)) return;
   await cx.sleep(POPUP_FIRST_MS);
-  const result = await takeOutcome(id);
-  if (result) notify(noticeOf(result));
+  for (const result of await takeOutcomes(id)) notify(noticeOf(result));
 }
 
 // The ones that ended while no copy listened.
 export async function tellHandoffs(cx) {
   const r = await exec("ls", [outcomesFolder(appHome())]).catch(() => null);
-  if (r?.code !== 0) return;
-  for (const name of r.stdout.split("\n")) if (name.endsWith(".json")) await tellHandoff(name.slice(0, -5), cx);
+  if (r?.code === 0 && r.stdout.includes(".json")) await tellHandoff(null, cx);
 }
 
 export class Handoff {
@@ -109,15 +107,17 @@ export class Handoff {
     this.error = null;
     cx.notify();
     cx.spawn(async (cx) => {
+      const id = newOutcomeId();
       let result;
       try {
         const { terminal, space, tab, cwd, from, transcript, reason } = p;
-        const r = await runtimeCommand({ action: "handoff", terminal, to, space, tab, cwd, from, transcript, reason }, { timeout: HANDOFF_MS });
+        const r = await runtimeCommand({ action: "handoff", id, terminal, to, space, tab, cwd, from, transcript, reason }, { timeout: HANDOFF_MS });
         const out = JSON.parse(r.stdout || "{}");
         if (r.code !== 0 || !out.result) throw Error(out.error || r.stderr || "The handoff did not answer");
         ({ result } = out);
       } catch (e) { result = { error: String(e?.message ?? e).slice(0, 80) }; }
-      const told = result.kept && !await takeOutcome(result.id);
+      // Its result, or what one that died left, is told here and nowhere else; none is left if another copy told it.
+      const [kept] = await takeOutcomes(id), told = result.id && !kept;
       if (result.error) {
         this.busy = null;
         this.error = result.error;

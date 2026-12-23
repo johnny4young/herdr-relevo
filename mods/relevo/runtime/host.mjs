@@ -4,19 +4,27 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { run } from './process.mjs';
+import { run, runCheck } from './process.mjs';
 import { privateDir, stateDir } from './store.mjs';
 import { statusOf } from './validation.mjs';
 import { spaceFor } from '../lib/launch.js';
+import { machineOf } from '../lib/machines.js';
 
 const OUTPUT_LIMIT = 8 * 1024 * 1024;
 const LAUNCH_KEPT_MS = 10 * 60000;
+const LAUNCH_LABEL = 'relevo.launch';
 const quote = (word) => `'${String(word).replaceAll("'", "'\\''")}'`;
 
-export function processHost({ appHome, home = os.homedir(), runCommand = run, sleepImpl = sleep }) {
+export function processHost({ appHome, home = os.homedir(), runCommand = run, runProbe = runCheck, sleepImpl = sleep }) {
   // herdr-app finds the window by its home; both CLIs can be missing from the PATH the app was started with.
   const env = { ...process.env, HERDR_APP_HOME: appHome, PATH: [process.env.PATH, `${home}/.local/bin`].filter(Boolean).join(path.delimiter) };
   const exec = (cmd, args = [], { cwd, timeout = 30000 } = {}) => runCommand([cmd, ...args], { cwd, timeout, limit: OUTPUT_LIMIT, env });
+  // A probe starts what the person's shell files start, which can outlive it: its whole group ends at the limit.
+  const probe = async (cmd, args = [], { cwd, timeout = 30000 } = {}) => {
+    const r = await runProbe([cmd, ...args], { cwd, timeout, maxOutput: OUTPUT_LIMIT, env });
+    if (r.code === 'timeout') throw Error(`${path.basename(cmd)} did not answer in ${Math.round(timeout / 1000)} s`);
+    return r;
+  };
   const json = async (cmd, args) => {
     const r = await exec(cmd, args).catch(() => null);
     try { return r?.code === 0 ? JSON.parse(r.stdout) : null; } catch { return null; }
@@ -33,21 +41,25 @@ export function processHost({ appHome, home = os.homedir(), runCommand = run, sl
     return found && { ...found, status: statusOf(found) ?? null };
   };
 
-  // The command goes through a private file that removes itself, so no process shows an agent's prompt or launcher
-  // on the way to its tab.
-  function launchFile(argv) {
+  // The command goes through a private file, so no process shows an agent's prompt or launcher on the way to its tab.
+  // It stays while that terminal lives, whose Restart runs it again.
+  async function launchFile(argv) {
     const dir = privateDir(path.join(stateDir(appHome), 'launch'));
     for (const name of fs.readdirSync(dir)) {
       const old = path.join(dir, name);
-      try { if (Date.now() - fs.lstatSync(old).mtimeMs > LAUNCH_KEPT_MS) fs.unlinkSync(old); } catch { /* another process took it */ }
+      try {
+        if (Date.now() - fs.lstatSync(old).mtimeMs <= LAUNCH_KEPT_MS) continue;
+        const used = await json('hc', ['ls', '--label', `${LAUNCH_LABEL}=${path.basename(name, '.sh')}`, '--json']);
+        if (used?.terminals?.length === 0) fs.unlinkSync(old);
+      } catch { /* another process took it */ }
     }
-    const file = path.join(dir, `${randomUUID()}.sh`);
-    fs.writeFileSync(file, `unlink "$1"\nexec ${argv.map(quote).join(' ')}\n`, { flag: 'wx', mode: 0o600 });
-    return file;
+    const id = randomUUID(), file = path.join(dir, `${id}.sh`);
+    fs.writeFileSync(file, `exec ${argv.map(quote).join(' ')}\n`, { flag: 'wx', mode: 0o600 });
+    return { id, file };
   }
 
   return {
-    exec, app, record,
+    exec, probe, app, record,
     appHome: () => appHome,
     home: () => home,
     nodeBin: async () => process.execPath,
@@ -64,16 +76,20 @@ export function processHost({ appHome, home = os.homedir(), runCommand = run, sl
     keys: (address, keys) => exec('hc', ['keys', address, ...keys]).catch(() => null),
     labelled: async (label) => (await json('hc', ['ls', '--label', label, '--json']))?.terminals ?? [],
 
+    canOpenIn: async (space) => Boolean((await json('herdr-app', ['ls']))?.spaces?.some((s) => s.id === space)),
+
     // `space`: the one it goes in; else the folder's, the repo's or a new one. Returns the terminal it made.
     async openTab({ name, folder, tab, argv, space = null }) {
-      const id = space ?? spaceFor((await json('herdr-app', ['ls']))?.spaces ?? [], { name, folder })?.id;
-      const file = launchFile(argv), start = ['sh', '-c', '. "$1"', 'sh', file];
+      const spaces = (await json('herdr-app', ['ls']))?.spaces ?? [], id = space ?? spaceFor(spaces, { name, folder })?.id;
+      // Another machine can't read this one's files: its tab gets the command itself.
+      const kept = spaces.find((s) => s.id === id)?.machine || machineOf(id) ? null : await launchFile(argv), start = kept ? ['sh', '-c', '. "$1"', 'sh', kept.file] : argv;
       try {
         const made = id ? await app('tab.new', { space: id, name: tab, folder, argv: start })
           : await app('space.new', { name, folder, tab, argv: start, machine: '' });
         if (typeof made.terminal !== 'string') throw Error(`Herdr did not open ${tab}`);
+        if (kept) await exec('hc', ['label', made.terminal, `${LAUNCH_LABEL}=${kept.id}`]).catch(() => null);
         return made.terminal;
-      } catch (error) { fs.rmSync(file, { force: true }); throw error; }
+      } catch (error) { if (kept) fs.rmSync(kept.file, { force: true }); throw error; }
     },
 
     async closePane(address) {

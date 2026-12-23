@@ -1,14 +1,14 @@
 import './fake/register.mjs';
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { fake, resetFake, calls, theme } from './fake/herdr.mjs';
+import { fake, resetFake, calls, setShared, theme } from './fake/herdr.mjs';
 import { fakeCx, flush, find, click, text } from './fake/ui.mjs';
 import { newGoal, saveGoal, emptyGoals } from '../lib/goals.js';
 import { runBucket, runRow, runShipped, runSummary, taskReason, taskTurn, taskLegs, stuckFindings, statusWords, followUpAvailable } from '../lib/run-panel.js';
 import { reviewerOpening } from '../lib/engine.js';
 import { inTask } from './fake/life.mjs';
 const { Inbox } = await import('../inbox.js');
-const { OPENING_LABEL } = await import('../run-launch.js');
+const { OPENING_LABEL, RUN_LAUNCH } = await import('../run-launch.js');
 const { Workflow } = await import('../workflow.js');
 const { GOAL_MODE, GOAL_SCOPE } = await import('../inbox-goals.js');
 const { goalsPath } = await import('../goals-store.js');
@@ -848,10 +848,17 @@ test("another panel's opening shows here with its trust question, and is asked f
   await poll(); await poll();
   assert.equal(sent.length, 1, 'the coordinator says whose it is');
   save([{ ...saved()[0], reviewerOpening: theirs }]); v.goalsKey = null; cx.fire(5000); await flush();
-  const { words, trust } = v.liveLaunch();
+  const { words, trust } = v.liveLaunch('g');
   assert.equal(words, "Codex asks whether to trust the run's worktree.");
   assert.deepEqual([trust.address, trust.reviewer.key, trust.reviewer.root], ['t9', 'codex', '/real/w/run']);
   assert.ok(trust.reviewer.args.some((x) => String(x).includes('/real/w/run')));
+  // Neither another run's launch nor a reviewer with no question hides it.
+  v.workflowTasks = [{ ...waiting, id: 't0', reviewerOpening: { ...theirs, ask: null } }, ...v.workflowTasks];
+  setShared(RUN_LAUNCH, { goalId: 'other', at: Date.now(), words: 'Starting', steps: [], trust: null });
+  assert.equal(v.liveLaunch('g').trust?.address, 't9');
+  assert.equal(v.liveLaunch('other').words, 'Starting');
+  assert.equal(v.liveLaunch('none'), null);
+  setShared(RUN_LAUNCH, null);
 });
 
 test('what a failed opening left closes once its task no longer waits on it, and nothing else in its tab does', async () => {

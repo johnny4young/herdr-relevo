@@ -9,6 +9,7 @@ import { inTask } from "./life.mjs";
 import { outcomesFolder } from "../../lib/handoff.js";
 import { reviewerOpening } from "../../lib/engine.js";
 import { main } from "../../runtime/cli.mjs";
+import { takeOutcomes } from "../../runtime/handoff.mjs";
 import { openReviewer } from "../../runtime/open-reviewer.mjs";
 import { readState, transaction } from "../../runtime/store.mjs";
 
@@ -31,6 +32,7 @@ export function fakeHost({ home, appHome, opens = "t2", sleep = async () => {} }
   };
   return {
     home: () => home, appHome: () => appHome, nodeBin: async () => "node", tabOf: () => null, sleep, record,
+    canOpenIn: async () => true, probe: exec,
     exec: async (cmd, args, opts) => {
       if (cmd !== "hc" || args[0] !== "get") return exec(cmd, args, opts);
       const found = await record(args[1]);
@@ -47,13 +49,14 @@ export function fakeHost({ home, appHome, opens = "t2", sleep = async () => {} }
 }
 
 // Answers `fake.exec` for the actions given: each is a process, whose answer reaches the view only while it is open.
-export function withProcesses(actions, appHome, inner = () => null) {
+export function withProcesses(own, appHome, inner = () => null) {
+  const actions = { "handoff-outcomes": async ({ id }) => takeOutcomes(appHome, id), ...own };
   return (cmd, args, opts) => {
     if (isCli(args) && actions[payloadOf(args).action]) {
       return inTask(undefined, () => Promise.resolve().then(() => actions[payloadOf(args).action](payloadOf(args))).then(
         (result) => ok({ result }), (error) => ({ code: 1, stdout: JSON.stringify({ error: error.message }), stderr: "" })));
     }
-    // The outcome files are real: taking one is the shell's own rename.
+    // The outcome files are real.
     if (args?.at(-1)?.startsWith?.(outcomesFolder(appHome))) {
       const r = spawnSync(cmd, args, { encoding: "utf8" });
       return { code: r.status, stdout: r.stdout, stderr: r.stderr };

@@ -98,7 +98,7 @@ export class RunViews {
     return this.goalProjection.groups.map(({ goal, items }) => {
       const bucket = this.runBucket(goal);
       const decision = Boolean(goal.decision?.trim()) && linkedDecision(goal, bucket.all, this.workflowError).state === "separate";
-      const row = runRow(goal, bucket, { engine: this.workflowEngine, error: this.workflowError, decision, reviewCount: reviewableWork(items, this.clones).length, launch: this.liveLaunch() });
+      const row = runRow(goal, bucket, { engine: this.workflowEngine, error: this.workflowError, decision, reviewCount: reviewableWork(items, this.clones).length, launch: this.liveLaunch(goal.id) });
       const closed = goalState(goal) === "completed", done = finishedAt(goal, bucket.all, this.goalDoc?.history);
       // A finished run says when, so the list reads newest first.
       return { goal, items, closed, shipped: runShipped(goal, this.runBucket(goal, true), items, merged), ...row, finishedAt: done,
@@ -119,11 +119,13 @@ export class RunViews {
   }
 
   // A launch the run window left behind (Herdr quit mid-start) stops showing once its wait would have timed out.
-  liveLaunch() {
-    const launch = shared(RUN_LAUNCH);
-    if (launch && Date.now() - (launch.at ?? 0) < LAUNCH_SHOWN_MS) return launch;
-    const task = (this.workflowTasks ?? []).find((x) => x.reviewerOpening && Date.now() - x.reviewerOpening.at < OPENING_MS);
-    return task ? reviewerLaunch(task) : null;
+  // Of several in one run, the one that waits on a question shows first.
+  liveLaunch(goalId) {
+    const launch = shared(RUN_LAUNCH), live = launch?.goalId === goalId && Date.now() - (launch.at ?? 0) < LAUNCH_SHOWN_MS ? [launch] : [];
+    for (const task of this.workflowTasks ?? []) {
+      if (task.goalId === goalId && task.reviewerOpening && Date.now() - task.reviewerOpening.at < OPENING_MS) live.push(reviewerLaunch(task));
+    }
+    return live.find((x) => x.trust) ?? live[0] ?? null;
   }
 
   // The open run and task follow the data: one that is gone, or unreadable, closes its view. Returns the runs to draw.
@@ -792,7 +794,7 @@ export class RunViews {
 
   // A run answers three questions: what it is, what it does or wants now, and what it shipped.
   runCard(t, entry, child = false) {
-    const { goal, shipped, hot } = entry, id = `goal-${goal.id}`, sel = this.selected(id);
+    const { goal, shipped, hot } = entry, id = `goal-${goal.id}`, sel = this.selected(id), launch = this.liveLaunch(goal.id);
     const answer = (key, label, value, tone) => labelled(t, `${key}-${goal.id}`, label,
       div().flex_1().min_w(0).truncate().text_size(13).text_color(tone).tooltip(value).child(value));
     return row(t, id, {
@@ -800,7 +802,7 @@ export class RunViews {
       turn: entry.turn, title: child ? `↳ ${goal.title}` : goal.title, selected: sel, onSelect: (cx) => { if (sel) this.openRun(goal, cx); else { this.sel = id; this.clicked = true; this.h.focus(); cx.notify(); } },
       lines: [answer("goal-now", "Now", entry.now, hot ? t.blocked : t.foreground),
         // A run starting shows its steps instead of what it shipped.
-        ...(this.liveLaunch()?.goalId === goal.id && this.liveLaunch().steps ? [div().pl(LANE).pr(8).py(2).child(launchStepsView(t, `launch-${goal.id}`, this.liveLaunch().steps))]
+        ...(launch?.steps ? [div().pl(LANE).pr(8).py(2).child(launchStepsView(t, `launch-${goal.id}`, launch.steps))]
           : [answer("goal-shipped", "Shipped", shipped.text, shipped.any ? t.foreground : t.muted)])],
       // A finished run is closed from its row: it then folds into the older finished runs, which archive or delete.
       action: entry.closed ? this.closedActions(t, goal)
