@@ -5,6 +5,7 @@ import { exec, notify, panes, run, shared, setShared, spaces } from "herdr";
 import { ARM_MS, landLine, mergeFlag, redRun, runsPhase } from "./lib/land.js";
 import { localBranch } from "./lib/prmenu.js";
 import { ago } from "./lib/time.js";
+import { ignoredSummary } from "./lib/trees.js";
 import { scanWorktrees, removalCheck, removeWorktree, runIn } from "./worktrees.js";
 import { headOf, logRemoval } from "./worktree-actions.js";
 import { icon, openUrl } from "./ui.js";
@@ -192,7 +193,7 @@ export class LandViews {
     return base;
   }
 
-  // Only a worktree whose HEAD is the commit that merged, with nothing uncommitted, goes; its idle agents close with it.
+  // Only a worktree whose HEAD is the commit that merged, with nothing uncommitted or ignored worth keeping, goes.
   async cleanUp(e, cx) {
     if (!e.clone || !e.branch) return null;
     const w = (await scanWorktrees(true).catch(() => [])).find((x) => x.branch === e.branch && x.main === e.clone && x.path !== x.main);
@@ -201,18 +202,28 @@ export class LandViews {
     if (await runIn(w.path).catch(() => true)) return "kept its worktree: a run is open there";
     const inside = (p) => p.cwd === w.path || p.cwd?.startsWith(`${w.path}/`);
     if (panes().some((p) => inside(p) && p.status === "working")) return "kept its worktree: an agent is working there";
-    // Only close resting agent panes from other spaces when no non-agent terminal would block removal anyway.
-    const space = spaces().find((s) => !s.machine && s.folder === w.path), own = new Set((space?.tabs ?? []).map((x) => x.id));
-    const foreign = panes().filter((x) => inside(x) && !own.has(x.tab));
-    if (foreign.every((x) => x.program?.agent)) {
-      for (const p of foreign) run("pane.close", { pane: p.pane });
-    }
-    const check = await removalCheck({ ...w, landed: true });
+    const check = await removalCheck({ ...w, landed: true, allowIdleAgents: true });
     if (check.error) return `kept its worktree: ${check.error}`;
-    if (check.space) run("space.close", { id: check.space, confirmed: true });
+    if (check.ignored.length) return `kept its worktree: has ${ignoredSummary(check.ignored)}`;
+    // Re-read live panes and space after Check #1 so nothing opened mid-check gets closed or lost.
+    const space = spaces().find((s) => !s.machine && s.folder === w.path);
+    const own = new Set((space?.tabs ?? []).map((x) => x.id));
+    const here = panes().filter(inside);
+    if (here.some((p) => p.status === "working")) return "kept its worktree: an agent is working there";
+    const foreign = here.filter((p) => !own.has(p.tab));
+    if (foreign.some((p) => !p.program?.agent)) return "kept its worktree: open in a terminal";
+    for (const p of foreign) run("pane.close", { pane: p.pane });
+    if (space) run("space.close", { id: space.id, confirmed: true });
     // Its programs stop before the folder goes, so a dev server can't leave a half-deleted checkout behind.
     for (let i = 0; i < STOP_WAITS && panes().some(inside); i++) await cx.sleep(STOP_STEP);
     if (panes().some(inside)) return "kept its worktree: its programs are still stopping";
+    const again = await removalCheck({ ...w, landed: true });
+    if (again.error) return `kept its worktree: ${again.error}`;
+    if (again.ignored.length) return `kept its worktree: has ${ignoredSummary(again.ignored)}`;
+    if (await headOf(w) !== e.oid) return "kept its worktree: it has commits the PR doesn't";
+    if (panes().some(inside) || spaces().some((s) => !s.machine && s.folder === w.path && s.id !== space?.id)) {
+      return "kept its worktree: open in a terminal";
+    }
     const err = await removeWorktree(w, e.oid);
     if (err) return `kept its worktree: ${err}`;
     await logRemoval(w, e.oid, "Land");

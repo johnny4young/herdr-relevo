@@ -211,8 +211,10 @@ export async function removalCheck(w) {
     const space = spaces().find((s) => !s.machine && s.folder === w.path);
     const own = new Set((space?.tabs ?? []).map((t) => t.id));
     const here = panes().filter((p) => inside(p.cwd));
-    // A space's own terminals close with it; any other would lose its folder.
-    if (here.some((p) => !own.has(p.tab))) return { error: "open in a terminal" };
+    // A space's own terminals close with it; any other would lose its folder, except idle agents Land will close.
+    if (here.some((p) => !own.has(p.tab) && !(w.allowIdleAgents && p.program?.agent))) {
+      return { error: "open in a terminal" };
+    }
     if (here.some((p) => p.status === "working")) return { error: "an agent is working here" };
     if (await isLocked(w)) return { error: "locked" };
     const at = (await touchedAt([w.path])).get(w.path) ?? 0;

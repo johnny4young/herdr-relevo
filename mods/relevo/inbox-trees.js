@@ -4,7 +4,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { exec, notify, run, settings } from "herdr";
 import { scanWorktrees, removeWorktree, removalCheck, treeState, treeSize, forgetWorktree } from "./worktrees.js";
-import { actionsOf, bulkPlan, canAdoptWorktree, groupOf, justUsed, laneOf, loseOf, plural, reasonOf, sizeOf, totalKb, whyOf } from "./lib/trees.js";
+import { actionsOf, bulkPlan, canAdoptWorktree, groupOf, ignoredSummary, justUsed, laneOf, loseOf, plural, reasonOf, sizeOf, totalKb, whyOf } from "./lib/trees.js";
 import { openTaskIn } from "./lib/run-folder.js";
 import { openGoal } from "./goals-editor.js";
 import { workflowCommand } from "./inbox-goals.js";
@@ -12,7 +12,7 @@ import { backupsRoot, backupsSize, deleteCheck, deleteWorktree, headOf, logRemov
 import { button, checkbox, foldRow, joined, keycap, legHeader, row, spinner, LANE } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
-const deletes = (files) => `deletes ${files.slice(0, 2).join(", ")}${files.length > 2 ? ` +${files.length - 2}` : ""}`;
+const deletes = (files) => `deletes ${ignoredSummary(files)}`;
 const TURN = { safe: "ready", look: "open", quiet: "old" };
 const TIPS = {
   remove: "Removes the worktree and its local branch. Files git ignores go with it",
@@ -157,7 +157,7 @@ export class TreeViews {
     const asked = this.confirm === w.path;
     cx.spawn(async (cx) => {
       try {
-        if (w.gone) return await this.removeOne(w, cx, forgetWorktree, "Forget");
+        if (w.gone) return await this.removeOne(w, cx, forgetWorktree, "Forget", []);
         const check = await this.checkStillMatches(w, w.space, w.ignored);
         if (check.error) {
           this.confirm = null;
@@ -251,48 +251,55 @@ export class TreeViews {
     const asked = this.deleteAsk?.path === w.path ? this.deleteAsk.sign : null;
     cx.notify();
     cx.spawn(async (cx) => {
-      let said = null;
+      let said = null, ignored = [];
       try {
         const check = await deleteCheck(w);
         if (check.error) {
           this.deleteAsk = null;
           this.wtError[w.path] = check.error;
         } else if (asked !== check.sign) this.deleteAsk = { path: w.path, ...check };
-        else said = check.text;
+        else {
+          said = check.text;
+          ignored = check.ignored ?? [];
+        }
       } finally {
         this.treeBusy.delete(w.path);
       }
       if (said) {
         this.deleteAsk = null;
-        await this.removeOne(w, cx, deleteWorktree, said);
+        await this.removeOne(w, cx, deleteWorktree, said, ignored);
       }
       if (!taskBag(this).closed) cx.notify();
     });
   }
 
-  async removeOne(w, cx, remove = removeWorktree, said = w.ignored?.length ? `Remove, ${deletes(w.ignored)}` : "Remove") {
+  async removeOne(w, cx, remove = removeWorktree, said = w.ignored?.length ? `Remove, ${deletes(w.ignored)}` : "Remove", ignored = w.ignored ?? []) {
     this.removing.add(w.path);
     delete this.wtError[w.path];
     cx.notify();
-    if (w.space) run("space.close", { id: w.space, confirmed: true });
-    const head = await headOf(w);
-    const err = await remove(w);
-    if (!err) {
-      if (!await logRemoval(w, head, said)) notify({ title: "Removed, but not written to deletions.log", body: w.path, level: "warning" });
-      this.backupsKb = await backupsSize();
-      if (!taskBag(this).closed) {
-        // The row folds away natively before it leaves the list.
-        this.gone.add(w.path);
-        cx.notify();
-        await cx.sleep(240).catch(() => {});
-        this.gone.delete(w.path);
+    try {
+      if (w.space) run("space.close", { id: w.space, confirmed: true });
+      const head = await headOf(w);
+      const err = await remove(w);
+      if (!err) {
+        if (!await logRemoval(w, head, said, backupsRoot(), ignored)) notify({ title: "Removed, but not written to deletions.log", body: w.path, level: "warning" });
+        this.backupsKb = await backupsSize();
+        if (!taskBag(this).closed) {
+          // The row folds away natively before it leaves the list.
+          this.gone.add(w.path);
+          cx.notify();
+          await cx.sleep(240).catch(() => {});
+          this.gone.delete(w.path);
+        }
+        this.worktrees = this.worktrees.filter((x) => x.path !== w.path);
+        this.marked?.delete(w.path);
+      } else {
+        this.wtError[w.path] = err;
       }
-      this.worktrees = this.worktrees.filter((x) => x.path !== w.path);
-      this.marked?.delete(w.path);
+    } finally {
+      this.removing.delete(w.path);
+      if (!taskBag(this).closed) cx.notify();
     }
-    this.removing.delete(w.path);
-    if (err) this.wtError[w.path] = err;
-    if (!taskBag(this).closed) cx.notify();
   }
 
   // Merged, clean, unlocked and not open anywhere: safe to remove together. One with a space stays for its own
@@ -318,6 +325,7 @@ export class TreeViews {
         return err;
       }
       w.space = check.space;
+      w.ignored = check.ignored;
       await this.removeOne(w, cx);
       return this.wtError[w.path] ?? null;
     } finally {

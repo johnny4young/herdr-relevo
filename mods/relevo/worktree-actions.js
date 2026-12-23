@@ -2,6 +2,7 @@
 import { exec, home, panes, readTextFile, spaces } from "herdr";
 import * as config from "./config.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
+import { utf8Bytes } from "./lib/glance.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { refusal } from "./lib/trusted-git.js";
 import { RECENT_AFTER, plural, sizeOf } from "./lib/trees.js";
@@ -244,9 +245,34 @@ export const headOf = async (w) => {
   }
 };
 
+const LOG_IGNORED_MAX_BYTES = 64 * 1024;
+
 // One JSON line per worktree Relevo removes: git keeps no record, and the commit can still restore its branch.
-export async function logRemoval(w, head, said, root = backupsRoot()) {
-  const entry = { at: new Date().toISOString(), said, repo: w.repo, path: w.path, branch: w.branch ?? null, head: head || null };
-  const r = await exec("sh", ["-c", 'umask 077; mkdir -p "$1" && printf "%s\\n" "$2" >> "$1/deletions.log"', "sh", root, JSON.stringify(entry)]);
-  return r.code === 0;
+export async function logRemoval(w, head, said, root = backupsRoot(), ignored = []) {
+  try {
+    const list = Array.isArray(ignored) ? ignored : [];
+    const kept = [];
+    let bytes = 2;
+    for (const file of list) {
+      const add = utf8Bytes(JSON.stringify(file)) + (kept.length ? 1 : 0);
+      if (bytes + add > LOG_IGNORED_MAX_BYTES) break;
+      kept.push(file);
+      bytes += add;
+    }
+    const more = list.length - kept.length;
+    const entry = {
+      at: new Date().toISOString(),
+      said,
+      repo: w.repo,
+      path: w.path,
+      branch: w.branch ?? null,
+      head: head || null,
+      ...(kept.length ? { ignored: kept } : {}),
+      ...(more > 0 ? { ignoredMore: more } : {}),
+    };
+    const r = await exec("sh", ["-c", 'umask 077; mkdir -p "$1" && printf "%s\\n" "$2" >> "$1/deletions.log"', "sh", root, JSON.stringify(entry)]);
+    return r.code === 0;
+  } catch {
+    return false;
+  }
 }

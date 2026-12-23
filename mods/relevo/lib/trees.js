@@ -8,6 +8,8 @@ export const RECENT_AFTER = 7 * 86400;
 export const MERGED_MARGIN = 86400;
 export const justUsed = (at, now) => !at || now - at < MERGED_MARGIN;
 export const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+export const ignoredSummary = (files) =>
+  `${files.slice(0, 2).join(", ")}${files.length > 2 ? ` +${files.length - 2}` : ""}`;
 
 // A worktree in use or holding work never goes in a group that offers Remove.
 export function groupOf(state, at, now) {

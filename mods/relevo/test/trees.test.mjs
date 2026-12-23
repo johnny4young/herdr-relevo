@@ -11,7 +11,8 @@ import { fakeCx, flush, text } from "./fake/ui.mjs";
 
 const { TreeViews } = await import("../inbox-trees.js");
 const { removalCheck, forgetWorktree, scanWorktrees, REMOVE_TIMEOUT } = await import("../worktrees.js");
-const { laneOf, reasonOf } = await import("../lib/trees.js");
+const { ignoredSummary, laneOf, reasonOf } = await import("../lib/trees.js");
+const { logRemoval } = await import("../worktree-actions.js");
 const PATH = "/work/wt", REMOVE = /worktree remove/;
 const tree = (over = {}) => ({ main: "/work/app", path: PATH, branch: "feat", repo: "app", name: "wt", merged: true, at: 1, ...over });
 
@@ -459,4 +460,71 @@ test("a worktree in the Trash or with its folder gone is listed to forget, and n
   assert.equal(calls(REMOVE).length, 0);
   assert.equal(calls(/exec rm -rf/).length, 1);
   assert.deepEqual(v.worktrees, []);
+});
+
+test("ignoredSummary formats 1, 2, and 3+ files", () => {
+  assert.equal(ignoredSummary([".env.local"]), ".env.local");
+  assert.equal(ignoredSummary([".env.local", "dev.sqlite"]), ".env.local, dev.sqlite");
+  assert.equal(ignoredSummary([".env.local", "dev.sqlite", "notes.txt"]), ".env.local, dev.sqlite +1");
+  assert.equal(ignoredSummary(["a", "b", "c", "d"]), "a, b +2");
+});
+
+test("removalCheck allows idle foreign agents only when allowIdleAgents is set", async () => {
+  const w = tree();
+  fake.panes = [{ pane: "p1", tab: "other", cwd: PATH, status: "idle", program: { agent: "claude" } }];
+  assert.equal((await removalCheck(w)).error, "open in a terminal");
+  assert.equal((await removalCheck({ ...w, allowIdleAgents: true })).error, undefined);
+
+  fake.panes = [{ pane: "p1", tab: "other", cwd: PATH, status: "idle", program: { agent: false } }];
+  assert.equal((await removalCheck({ ...w, allowIdleAgents: true })).error, "open in a terminal");
+
+  fake.panes = [{ pane: "p1", tab: "other", cwd: PATH, status: "working", program: { agent: "claude" } }];
+  assert.equal((await removalCheck({ ...w, allowIdleAgents: true })).error, "an agent is working here");
+});
+
+test("confirmed Remove logs the full ignored file list, while plain Remove omits ignored", async () => {
+  removable();
+  const v = view(), cx = fakeCx();
+  await v.removeOne(tree(), cx);
+  await v.removeOne(tree({ ignored: [".env.local", "dev.sqlite", "notes.txt"] }), cx);
+  const [plain, withIgnored] = logged();
+  assert.equal("ignored" in plain, false);
+  assert.equal(withIgnored.said, "Remove, deletes .env.local, dev.sqlite +1");
+  assert.deepEqual(withIgnored.ignored, [".env.local", "dev.sqlite", "notes.txt"]);
+});
+
+test("logRemoval caps oversized ignored lists at 64 KB with ignoredMore, and handles exec rejection cleanly", async () => {
+  const big = Array.from({ length: 1200 }, (_, i) => `nested/café-secret-folder-${String(i).padStart(4, "0")}/local-config-data-file.json`);
+  removable();
+  assert.equal(await logRemoval(tree(), "abc123", "Remove", "/home/test/relevo-backups", big), true);
+  const [entry] = logged();
+  assert.ok(Array.isArray(entry.ignored) && entry.ignored.length > 0 && entry.ignored.length < big.length);
+  assert.equal(entry.ignoredMore, big.length - entry.ignored.length);
+  assert.ok(Buffer.byteLength(JSON.stringify(entry.ignored), "utf8") <= 64 * 1024);
+
+  const w = tree(), v = view(w), cx = fakeCx();
+  let notified = 0;
+  cx.notify = () => { notified += 1; };
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1]?.includes("deletions.log")) throw new Error("E2BIG");
+    if (cmd === "sh") return { stdout: `${args.at(-1)}\t1\n` };
+    if (args.includes("rev-parse")) return { stdout: "abc123\n" };
+    return null;
+  };
+  assert.equal(await logRemoval(w, "abc123", "Remove", "/home/test/relevo-backups", [".env.local"]), false);
+  await v.removeOne(w, cx);
+  assert.match(fake.notices.at(-1).title, /not written to deletions\.log/);
+  assert.equal(v.removing.has(w.path), false);
+  assert.ok(notified >= 2);
+});
+
+test("removeChecked syncs w.ignored so stale ignored files do not leak into deletions.log", async () => {
+  removable();
+  const w = tree({ ignored: [".env.stale"] });
+  const v = view(w), cx = fakeCx();
+  assert.equal(await v.removeChecked(w, null, cx), null);
+  const [entry] = logged();
+  assert.equal(entry.said, "Remove");
+  assert.equal("ignored" in entry, false);
+  assert.deepEqual(w.ignored, []);
 });

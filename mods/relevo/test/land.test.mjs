@@ -59,7 +59,7 @@ test("a red run after the merge counts as the base branch's newer run of the sam
   assert.equal(runsPhase([merge], 0, 10, [later("completed", "success", { createdAt: "2025-12-31T00:00:00Z" })]).phase, "failed");
 });
 
-let runs, branchRuns, view, head, remote;
+let runs, branchRuns, view, head, remote, ignored;
 beforeEach(() => {
   resetFake();
   runs = [{ name: "Deploy", status: "completed", conclusion: "success", url: "https://github.com/me/app/actions/runs/9" }];
@@ -67,6 +67,7 @@ beforeEach(() => {
   view = { state: "MERGED", mergeCommit: { oid: "merge1" }, mergedAt: new Date().toISOString() };
   head = OID;
   remote = OID;
+  ignored = "";
   fake.exec = (cmd, args) => {
     const line = args.join(" ");
     if (cmd === "gh" && args[0] === "api") {
@@ -83,6 +84,7 @@ beforeEach(() => {
     if (cmd === "git" && line.includes("worktree list")) return { stdout: `worktree ${WT}\nHEAD ${OID}\n\n` };
     if (cmd === "git" && line.endsWith("rev-parse HEAD")) return { stdout: `${head}\n` };
     if (cmd === "git" && line.includes("rev-parse refs/heads/feat")) return { stdout: `${OID}\n` };
+    if (args.includes("--ignored")) return { stdout: ignored };
     return null;
   };
 });
@@ -314,4 +316,139 @@ test("a repo without workflows lands once the wait for runs is over", async () =
   await box.landTick(cx);
   await flush();
   assert.deepEqual([fake.stored[LANDING][URL].phase, fake.stored[LANDING][URL].note], ["landed", "worktree removed"]);
+});
+
+test("a landed PR keeps a worktree with ignored files worth keeping, and closes nothing", async () => {
+  ignored = ".env.local\0";
+  fake.spaces = [{ id: "sp9", name: "feat", folder: WT, machine: "", tabs: [{ id: "tb9", name: "dev" }] }];
+  fake.panes = [
+    { pane: "p1", tab: "other", terminal: "t1", cwd: WT, status: "idle", program: { agent: "claude" } },
+    { pane: "p9", tab: "tb9", terminal: "t9", cwd: WT, status: "idle", program: { agent: false } },
+  ];
+  const { box, cx } = await landed();
+  const entry = fake.stored[LANDING][URL];
+  assert.deepEqual([entry.phase, entry.note], ["landed", "kept its worktree: has .env.local"]);
+  assert.equal(calls(/worktree remove/).length, 0);
+  assert.equal(calls(/deletions\.log/).length, 0);
+  assert.equal(fake.runs.filter(([name]) => /close/.test(name)).length, 0);
+  assert.match(text(find(box.render(cx), `land-${URL}`)), /Landed · kept its worktree: has \.env\.local/);
+
+  ignored = ".env.local\0dev.sqlite\0notes.txt\0node_modules/\0";
+  const note = await box.cleanUp({ clone: MAIN, branch: "feat", oid: OID }, cx);
+  assert.equal(note, "kept its worktree: has .env.local, dev.sqlite +1");
+  assert.equal(calls(/worktree remove/).length, 0);
+  assert.equal(calls(/deletions\.log/).length, 0);
+  assert.equal(fake.runs.filter(([name]) => /close/.test(name)).length, 0);
+});
+
+test("a landed PR removes a worktree that only has rebuildable ignored folders", async () => {
+  ignored = "node_modules/\0.venv/\0.DS_Store\0";
+  await landed();
+  assert.deepEqual([fake.stored[LANDING][URL].phase, fake.stored[LANDING][URL].note], ["landed", "worktree removed"]);
+  assert.equal(calls(/worktree remove/).length, 1);
+});
+
+test("a landed PR closes an idle foreign agent pane when nothing would be lost", async () => {
+  fake.panes = [{ pane: "p1", tab: "other", terminal: "t1", cwd: WT, status: "idle", program: { agent: "claude" } }];
+  const { box, cx } = await inbox();
+  cx.sleep = async () => { fake.panes = []; };
+  click(find(box.render(cx), `land-btn-${URL}`), cx);
+  click(find(box.render(cx), `land-btn-${URL}`), cx);
+  await flush();
+  await box.landTick(cx);
+  await flush();
+  assert.deepEqual(fake.runs.filter(([name]) => name === "pane.close"), [["pane.close", { pane: "p1" }]]);
+  assert.equal(fake.stored[LANDING][URL].note, "worktree removed");
+  assert.equal(calls(/worktree remove/).length, 1);
+});
+
+test("an ignored file written while programs stop keeps the worktree", async () => {
+  fake.spaces = [{ id: "sp9", name: "feat", folder: WT, machine: "", tabs: [{ id: "tb9", name: "dev" }] }];
+  fake.panes = [{ pane: "p9", tab: "tb9", terminal: "t9", cwd: WT, status: "idle", program: { agent: false } }];
+  const { box, cx } = await inbox();
+  cx.sleep = async () => {
+    fake.panes = [];
+    ignored = ".env.local\0";
+  };
+  click(find(box.render(cx), `land-btn-${URL}`), cx);
+  click(find(box.render(cx), `land-btn-${URL}`), cx);
+  await flush();
+  await box.landTick(cx);
+  await flush();
+  assert.equal(fake.runs.filter(([name]) => name === "space.close").length, 1);
+  assert.equal(fake.stored[LANDING][URL].note, "kept its worktree: has .env.local");
+  assert.equal(calls(/worktree remove/).length, 0);
+  assert.equal(calls(/deletions\.log/).length, 0);
+});
+
+test("a commit written while programs stop keeps the worktree", async () => {
+  fake.spaces = [{ id: "sp9", name: "feat", folder: WT, machine: "", tabs: [{ id: "tb9", name: "dev" }] }];
+  fake.panes = [{ pane: "p9", tab: "tb9", terminal: "t9", cwd: WT, status: "idle", program: { agent: false } }];
+  const { box, cx } = await inbox();
+  cx.sleep = async () => {
+    fake.panes = [];
+    head = "local999";
+  };
+  click(find(box.render(cx), `land-btn-${URL}`), cx);
+  click(find(box.render(cx), `land-btn-${URL}`), cx);
+  await flush();
+  await box.landTick(cx);
+  await flush();
+  assert.equal(fake.runs.filter(([name]) => name === "space.close").length, 1);
+  assert.equal(fake.stored[LANDING][URL].note, "kept its worktree: it has commits the PR doesn't");
+  assert.equal(calls(/worktree remove/).length, 0);
+});
+
+test("Check #2 runs unconditionally even with no open spaces or panes", async () => {
+  let stageCalls = 0;
+  const base = fake.exec;
+  fake.exec = (cmd, args, options) => {
+    if (args.includes("--stage")) {
+      stageCalls += 1;
+      if (stageCalls >= 2) ignored = ".env.local\0";
+    }
+    return base(cmd, args, options);
+  };
+  const { box, cx } = await inbox();
+  const note = await box.cleanUp({ clone: MAIN, branch: "feat", oid: OID }, cx);
+  assert.equal(stageCalls, 2);
+  assert.equal(note, "kept its worktree: has .env.local");
+  assert.equal(calls(/worktree remove/).length, 0);
+});
+
+test("a new commit made during Check #1 keeps the worktree even without spaces or panes", async () => {
+  const base = fake.exec;
+  fake.exec = (cmd, args, options) => {
+    if (args.includes("--stage")) head = "later999";
+    return base(cmd, args, options);
+  };
+  const { box, cx } = await inbox();
+  const note = await box.cleanUp({ clone: MAIN, branch: "feat", oid: OID }, cx);
+  assert.equal(note, "kept its worktree: it has commits the PR doesn't");
+  assert.equal(calls(/worktree remove/).length, 0);
+});
+
+test("a space or pane opened during Check #2 or headOf stops removal", async () => {
+  for (const mode of ["space", "pane"]) {
+    let headCalls = 0;
+    const base = fake.exec;
+    fake.spaces = [];
+    fake.panes = [];
+    fake.execs = [];
+    fake.exec = (cmd, args, options) => {
+      if (cmd === "git" && args.join(" ").endsWith("rev-parse HEAD")) {
+        headCalls += 1;
+        if (headCalls === 2) {
+          if (mode === "space") fake.spaces = [{ id: "sp-new", name: "feat", folder: WT, machine: "", tabs: [] }];
+          else fake.panes = [{ pane: "p-new", tab: "tb-new", cwd: WT, status: "idle", program: { agent: false } }];
+        }
+      }
+      return base(cmd, args, options);
+    };
+    const { box, cx } = await inbox();
+    const note = await box.cleanUp({ clone: MAIN, branch: "feat", oid: OID }, cx);
+    assert.equal(note, "kept its worktree: open in a terminal", mode);
+    assert.equal(calls(/worktree remove/).length, 0, mode);
+    fake.exec = base;
+  }
 });

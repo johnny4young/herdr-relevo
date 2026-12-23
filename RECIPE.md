@@ -127,8 +127,8 @@ task to another account.
     can't read gets its own line, "Couldn't read branches in <repo>" with **Retry**, and is never counted as having none.
   - Backups go to `~/<BACKUPS_ROOT>/<repo>/<worktree>/<time>/`, private, with `latest.json` telling whether what's
     here is saved. A **Backups** row shows the folder's size and **Open**, once it exists. Each worktree Remove or
-    Delete takes adds a JSON line to `~/<BACKUPS_ROOT>/deletions.log`: time, what the row said, repo, path, branch
-    and commit.
+    Delete takes adds a JSON line to `~/<BACKUPS_ROOT>/deletions.log`: time, what the row said, repo, path, branch,
+    commit and any confirmed ignored files.
   - At 300 px or less the Maintenance legend keeps glyphs and counts, and rows drop their size; the actions stay.
 - **Review pane** (opened beside the terminal): header `Review · <folder>` with an **Uncommitted | All changes**
   picker (or `<repo> #n · against <base>` for a PR), the changed files (max 150px), a bar with the open file and **Comment on file**, the
@@ -317,9 +317,10 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
   An agent turning blocked or done gets one too, grouped by terminal and removed when it stops asking.
 - **Land**: `gh pr merge <n> --<method> --match-head-commit <oid>` (the repo's `viewerDefaultMergeMethod`, else the
   first it allows; `--auto` for Land when ready); every 20 s `gh pr view` until merged (a queued auto-merge older than 5 minutes every 2 minutes), then `gh run list --commit
-  <merge>`; no runs after 3 minutes counts as landed. Cleanup finds the PR branch's worktree, keeps it unless its
-  HEAD is the PR's head and it passes Remove's checks (the day-of-use rule aside), closes resting agents' panes from
-  other spaces, closes its space, removes it and deletes the branch with `-D` only when its tip is that head.
+  <merge>`; no runs after 3 minutes counts as landed. Cleanup finds the PR branch's worktree, keeps it and closes
+  nothing unless its HEAD is the PR's head, it passes Remove's checks (the day-of-use rule aside) and has no ignored
+  files worth keeping; then it closes resting agents' panes from other spaces, closes its space, waits for programs
+  to stop, checks again, removes it and deletes the branch with `-D` only when its tip is that head.
 - **Resolve conflicts**: a PR whose `mergeable` is `CONFLICTING` gets the `conflicts` skill first. Without
   `SKILLS.conflicts` it runs a built-in prompt (merge the base, never rebase or force, ask on decisions, run the
   checks, push) in a worktree of the PR's branch through the same path as **New session in a worktree**; from ▾ the
@@ -459,6 +460,6 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
 - A commit in a repo with a resting agent updates its card in about 2 s.
 - **Tokens** shows the surfaces and projects within minutes of the first read finishing, and ↻ returns at once after.
 - A Desktop session that asks something shows under `IN DESKTOP` within 30 s, and **Open in Desktop** opens it.
-- **Land** on a clean PR merges it, the card follows its workflows, and the worktree goes only when its HEAD is the PR's head.
+- **Land** on a clean PR merges it, the card follows its workflows, and the worktree goes only when its HEAD is the PR's head and nothing would be lost (including ignored files worth keeping).
 - **Mark seen**, an edit and **Since I looked** show only that edit.
 - `node --test 'test/*.test.mjs'` passes in `mods/relevo`.
