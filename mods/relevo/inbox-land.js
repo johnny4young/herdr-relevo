@@ -201,17 +201,21 @@ export class LandViews {
     if (await headOf(w) !== e.oid) return "kept its worktree: it has commits the PR doesn't";
     if (await runIn(w.path).catch(() => true)) return "kept its worktree: a run is open there";
     const inside = (p) => p.cwd === w.path || p.cwd?.startsWith(`${w.path}/`);
-    if (panes().some((p) => inside(p) && p.status === "working")) return "kept its worktree: an agent is working there";
+    const before = panes().filter(inside);
+    if (before.some((p) => p.status === "working")) return "kept its worktree: an agent is working there";
+    const seen = new Set(before.map((p) => p.pane));
     const check = await removalCheck({ ...w, landed: true, allowIdleAgents: true });
     if (check.error) return `kept its worktree: ${check.error}`;
     if (check.ignored.length) return `kept its worktree: has ${ignoredSummary(check.ignored)}`;
-    // Read live again, but close only the space the check saw: one opened mid-check keeps the worktree.
-    const space = spaces().find((s) => !s.machine && s.id === check.space);
+    // Read live again, before closing anything: a second space on the folder, or one the check didn't see, keeps it.
+    const onFolder = spaces().filter((s) => !s.machine && s.folder === w.path);
+    if (onFolder.some((s) => s.id !== check.space)) return "kept its worktree: open in a terminal";
+    const space = onFolder[0];
     const own = new Set((space?.tabs ?? []).map((x) => x.id));
     const here = panes().filter(inside);
     if (here.some((p) => p.status === "working")) return "kept its worktree: an agent is working there";
     const foreign = here.filter((p) => !own.has(p.tab));
-    if (foreign.some((p) => !p.program?.agent)) return "kept its worktree: open in a terminal";
+    if (foreign.some((p) => !p.program?.agent || !seen.has(p.pane))) return "kept its worktree: open in a terminal";
     for (const p of foreign) run("pane.close", { pane: p.pane });
     if (space) run("space.close", { id: space.id, confirmed: true });
     // Its programs stop before the folder goes, so a dev server can't leave a half-deleted checkout behind.
@@ -226,7 +230,7 @@ export class LandViews {
     }
     const err = await removeWorktree(w, e.oid);
     if (err) return `kept its worktree: ${err}`;
-    await logRemoval(w, e.oid, "Land");
+    if (!await logRemoval(w, e.oid, "Land")) notify({ title: "Removed, but not written to deletions.log", body: w.path, level: "warning" });
     return "worktree removed";
   }
 

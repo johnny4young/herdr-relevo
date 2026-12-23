@@ -458,7 +458,7 @@ test("a space opened during Check #1 stays open and keeps the worktree", async (
   fake.exec = (cmd, args, options) => {
     if (args.includes("--stage")) {
       fake.spaces = [{ id: "sp-new", name: "feat", folder: WT, machine: "", tabs: [{ id: "tb-new", name: "dev" }] }];
-      fake.panes = [{ pane: "p-new", tab: "tb-new", cwd: WT, status: "idle", program: { agent: false } }];
+      fake.panes = [{ pane: "p-new", tab: "tb-new", cwd: WT, status: "idle", program: { agent: "claude" } }];
     }
     return base(cmd, args, options);
   };
@@ -468,4 +468,40 @@ test("a space opened during Check #1 stays open and keeps the worktree", async (
   assert.equal(note, "kept its worktree: open in a terminal");
   assert.equal(fake.runs.filter(([name]) => /close/.test(name)).length, 0);
   assert.equal(calls(/worktree remove/).length, 0);
+});
+
+test("a second space on the worktree's folder keeps it, and closes nothing", async () => {
+  fake.spaces = [
+    { id: "sp9", name: "feat", folder: WT, machine: "", tabs: [{ id: "tb9", name: "dev" }] },
+    { id: "sp10", name: "again", folder: WT, machine: "", tabs: [{ id: "tb10", name: "dev" }] },
+  ];
+  fake.panes = [{ pane: "p1", tab: "tb10", cwd: WT, status: "idle", program: { agent: "claude" } }];
+  const { box, cx } = await inbox();
+  cx.sleep = async () => { fake.panes = []; };
+  const note = await box.cleanUp({ clone: MAIN, branch: "feat", oid: OID }, cx);
+  assert.equal(note, "kept its worktree: open in a terminal");
+  assert.equal(fake.runs.filter(([name]) => /close/.test(name)).length, 0);
+  assert.equal(calls(/worktree remove/).length, 0);
+});
+
+test("an agent pane opened during Check #1 stays open and keeps the worktree", async () => {
+  const base = fake.exec;
+  fake.exec = (cmd, args, options) => {
+    if (args.includes("--stage")) fake.panes = [{ pane: "p-late", tab: "other", cwd: WT, status: "idle", program: { agent: "claude" } }];
+    return base(cmd, args, options);
+  };
+  const { box, cx } = await inbox();
+  cx.sleep = async () => { fake.panes = []; };
+  const note = await box.cleanUp({ clone: MAIN, branch: "feat", oid: OID }, cx);
+  assert.equal(note, "kept its worktree: open in a terminal");
+  assert.equal(fake.runs.filter(([name]) => /close/.test(name)).length, 0);
+  assert.equal(calls(/worktree remove/).length, 0);
+});
+
+test("Land warns when a removed worktree isn't written to deletions.log", async () => {
+  const base = fake.exec;
+  fake.exec = (cmd, args, options) => (cmd === "sh" && args[1]?.includes("deletions.log") ? { code: 1 } : base(cmd, args, options));
+  await landed();
+  assert.equal(fake.stored[LANDING][URL].note, "worktree removed");
+  assert.equal(fake.notices.filter((n) => n.title === "Removed, but not written to deletions.log" && n.body === WT).length, 1);
 });
