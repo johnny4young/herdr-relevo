@@ -288,7 +288,10 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (parsed.payload.action === 'handoff') {
       return { code: 0, output: { result: await handoff({ home: parsed.home, payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }), ...deps.handoffOptions }) } };
     }
-    if (parsed.payload.action === 'handoff-outcomes') return { code: 0, output: { result: takeOutcomes(parsed.home, parsed.payload.id) } };
+    if (parsed.payload.action === 'handoff-outcomes') {
+      if (!parsed.payload.id) await (deps.host ?? processHost)({ appHome: parsed.home }).sweepLaunches();
+      return { code: 0, output: { result: takeOutcomes(parsed.home, parsed.payload.id) } };
+    }
     if (parsed.payload.action === 'open-reviewer') {
       const { taskId, opening } = parsed.payload;
       const result = await openReviewer({ home: parsed.home, taskId, opening, host: (deps.host ?? processHost)({ appHome: parsed.home }),

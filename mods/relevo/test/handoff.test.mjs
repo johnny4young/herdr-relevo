@@ -2,7 +2,8 @@
 import "./fake/register.mjs";
 import { after, afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { setImmediate } from "node:timers";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -13,6 +14,7 @@ import { fakeHost, withProcesses } from "./fake/process.mjs";
 const { Handoff, openHandoff, handoffFrom, closeHandedOff } = await import("../handoff.js");
 const { handoff, takeOutcomes } = await import("../runtime/handoff.mjs");
 const { handoffNotice, outcomesFolder } = await import("../lib/handoff.js");
+const { main } = await import("../runtime/cli.mjs");
 const { default: Relevo } = await import("../main.js");
 const { ACCOUNTS, CODEX, accountOf, launchArgv, resumeArgv, toggleRoutingPause } = await import("../accounts.js");
 const { resetClock } = await import("../lib/time.js");
@@ -626,6 +628,49 @@ test("past its time nothing more starts, and one already opening is said to be c
   const opening = await ask({ openTab: () => new Promise(() => {}) }, { limitMs: 200 });
   assert.deepEqual([opening.error, opening.next], [undefined, null]);
   kept();
+});
+
+test("a handoff whose command failed shows what it saved: the next agent runs, or it was cut short", async () => {
+  const run = async (left) => {
+    fake.agents = [agent("t1", { status: "idle" })];
+    fake.exec = withProcesses({ handoff: async (payload) => {
+      const result = await handoff({ home: APP, payload, host: fakeHost({ home: HOME, appHome: APP, sleep: (ms) => waits.sleep(ms) }) });
+      left(join(outcomesFolder(APP), `${payload.id}.json`), result);
+      throw Error("exec timed out");
+    } }, APP);
+    const { part } = go();
+    for (let i = 0; i < 500 && !part.gone && !part.error; i++) await new Promise((resolve) => setImmediate(resolve));
+    return part;
+  };
+  const done = await run(() => {});
+  assert.deepEqual([done.error, done.gone, fake.notices.at(-1).title], [null, true, `Continued on ${TO.label}`]);
+  fake.notices.length = 0;
+  const cut = await run((file, result) => writeFileSync(file, JSON.stringify({ ...result, pid: spawnSync("true").pid })));
+  assert.deepEqual([/cut short/.test(cut.error), cut.busy, fake.notices], [true, null, []]);
+});
+
+test("asking for every outcome also removes the launch files nobody uses; asking for one doesn't wait for that", async () => {
+  let sweeps = 0;
+  const took = async (more) => (await main(["--home", APP, "command", JSON.stringify({ action: "handoff-outcomes", ...more })], { host: () => ({ sweepLaunches: async () => { sweeps++; } }) })).output.result;
+  assert.deepEqual([await took({ id: UUID }), sweeps], [[], 0]);
+  assert.deepEqual([await took({}), sweeps], [[], 1]);
+});
+
+test("each hour the copy that listens asks again, when a file waits", async () => {
+  const asked = [], cx = fakeCx();
+  let listing = "";
+  fake.exec = (cmd, args) => { if (cmd === "ls") { asked.push(args); return { code: 1, stdout: listing }; } if (String(args?.at(-1)).includes("handoff-outcomes")) asked.push("took"); return null; };
+  fake.props = { role: "account-status" };
+  const relevo = new Relevo();
+  relevo.init({}, cx);
+  await settle();
+  const mine = () => asked.filter((x) => x === "took" || x.some((dir) => dir.startsWith(outcomesFolder(APP))));
+  assert.equal(mine().length, 1);
+  listing = "/x/launch:\nabc.sh\n";
+  cx.fire(3600000);
+  await settle();
+  assert.deepEqual(mine().slice(1), [[outcomesFolder(APP), join(APP, "relevo-workflow/launch")], "took"]);
+  relevo.close?.();
 });
 
 test("the command that starts it, and the one that tells how it ended, carry no prompt", async () => {

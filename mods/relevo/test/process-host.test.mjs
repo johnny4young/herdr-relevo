@@ -29,7 +29,6 @@ test("a tab's command goes through a private file, which Restart runs again: no 
   const { space, argv } = JSON.parse(ran.find((x) => x[2] === "tab.new")[3]), [name] = readdirSync(launches);
   assert.equal(space, "s1");
   assert.equal(statSync(join(launches, name)).mode & 0o777, 0o600);
-  assert.deepEqual(ran.at(-1), ["hc", "label", "t9", `relevo.launch=${name.slice(0, -3)}`]);
   const { rerun } = terminalRow({ address: "t9", state: "live", pid: 1, foreground: { pid: 1, argv: ["/bin/zsh"] }, argv: ["/bin/zsh", "-lic", '"$@"; exec "$0" -li', "/bin/zsh", ...argv] });
   for (const words of [argv, rerun]) assert.equal(spawnSync(words[0], words.slice(1), { encoding: "utf8" }).stdout, `${PROMPT}||`);
 });
@@ -50,15 +49,24 @@ test("a probe that leaves something holding its output still answers at its limi
   assert.equal((await host.probe("printf", ["ok"])).stdout, "ok");
 });
 
-test("a tab Herdr refuses leaves no file, and an old one goes with the next once its terminal has ended", async (t) => {
-  const inUse = "relevo.launch=used";
-  const { launches, host } = setup(t, { "hc ls": (argv) => ({ stdout: JSON.stringify({ terminals: argv.includes(inUse) ? [{ address: "t1" }] : [] }) }), "tab.new": () => ({ code: 1, stdout: '{"error":"no such space"}' }), "space.new": { terminal: "t9" } });
+test("a tab Herdr refuses leaves no file, and an old one goes once no live terminal has it in its command", async (t) => {
+  let live = ["t1", "vps/t2"], readable = false, old, used;
+  const { ran, launches, host } = setup(t, { "hc ls": () => ({ stdout: JSON.stringify({ terminals: live.map((address) => ({ address })) }) }),
+    "hc get": () => (readable ? { stdout: JSON.stringify({ address: "t1", argv: ["sh", "-c", ". \"$1\"", "sh", used] }) } : { code: 1, stdout: "" }), "tab.new": () => ({ code: 1, stdout: '{"error":"no such space"}' }), "space.new": { terminal: "t9" } });
   await assert.rejects(host.openTab({ name: "app", folder: "/w/app", tab: "x", argv: ["true"] }), /no such space/);
   assert.deepEqual(readdirSync(launches), []);
-  const [old, used] = ["old.sh", "used.sh"].map((name) => join(launches, name));
+  [old, used] = ["old.sh", "used.sh"].map((name) => join(launches, name));
   for (const file of [old, used]) { writeFileSync(file, ""); utimesSync(file, 1, 1); }
   assert.equal(await host.openTab({ name: "new", folder: "/w/new", tab: "x", argv: ["true"] }), "t9");
-  assert.deepEqual([existsSync(old), existsSync(used)], [false, true]);
+  const left = () => [existsSync(old), existsSync(used)];
+  assert.deepEqual(left(), [true, true], "a terminal that can't be read may have either");
+  readable = true;
+  await host.sweepLaunches();
+  assert.deepEqual(left(), [false, true]);
+  live = [];
+  await host.sweepLaunches();
+  assert.deepEqual([left(), readdirSync(launches).length], [[false, false], 1], "the new one is young");
+  assert.equal(ran.some((argv) => argv.includes("vps/t2")), false);
 });
 
 test("a terminal closes by its own pane, and one that is not in the window closes nothing", async (t) => {
