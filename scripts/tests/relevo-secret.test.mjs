@@ -171,6 +171,32 @@ test("secret-cli set, list, names, rm, and run with op:// resolution and output 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+test("a 1Password reference with spaces is resolved, and one that can't be read is refused, never handed over", async (t) => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-secret-op-")));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const store = createVaultStore(path.join(home, "vault.json"));
+  const run = async () => {
+    const io = captureIO(), asked = [];
+    let ran = false;
+    const code = await main(["run", "TOK", "--", process.execPath, "-e", "process.exit(process.env.TOK === 'fake-resolved' ? 0 : 9)"], { home, env: { RELEVO_REPO: "app" }, hostname: "devbox", store, ...io,
+      execSync: (bin, args) => { asked.push([bin, ...args]); return "fake-resolved"; }, spawnImpl: (...args) => { ran = true; return spawn(...args); } });
+    return { code, asked, ran, err: io.err() };
+  };
+  const set = async (value) => { const io = captureIO(); return [await main(["set", "TOK", "--global"], { home, store, readInput: async () => value, ...io }), io.err()]; };
+  for (const ref of ["op://Private/My Login/password", "OP://Dev/Stripe/one-time password?attribute=otp"]) {
+    assert.deepEqual(await set(`${ref}\n`), [0, ""]);
+    assert.deepEqual(await run(), { code: 0, asked: [["op", "read", "--no-newline", ref]], ran: true, err: "" });
+  }
+  const why = "TOK looks like a 1Password reference but can't be read as one. Save it starting with op://, on one line and without quotes\n";
+  for (const bad of ['"op://Private/My Login/password"', " op://Dev/Stripe/key", "op://Dev/Stripe/key\nmore", "op://Dev/It's/key", "op://Dev/a\u00a0b/key", "op://"]) {
+    const kept = store.get("global", "TOK");
+    assert.deepEqual([await set(bad), store.get("global", "TOK")], [[1, why], kept], bad);
+    store.set("global", "TOK", bad);
+    assert.deepEqual(await run(), { code: 1, asked: [], ran: false, err: why }, bad);
+  }
+  assert.deepEqual(await set("see op://Dev/Stripe/key"), [0, ""]);
+});
+
 // `security -i` as measured: a line past 4,095 bytes, its end included, becomes two commands.
 test("a secret too long for the Keychain is refused before security runs, and what is there stays", async (t) => {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-secret-long-")));
