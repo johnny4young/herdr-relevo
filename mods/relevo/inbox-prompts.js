@@ -5,7 +5,7 @@ import { agents, appHome, exec, home, notify, settings, shared, terminals, write
 import { ago } from "./lib/time.js";
 import { ASKS_DIR, ASK_REQ_DIR, ASK_ANS_DIR, ASK_SEEN_DIR, ASK_UI_ACTIVE, READ_ASKS_SCRIPT, WRITE_ASK_ANSWER_SCRIPT, TOUCH_ASK_FILE_SCRIPT,
   parseNotes, isAskFresh, singlePendingAsk, askMatchesPrompt, decisionForOption, buildHookDecision } from "./lib/asks.js";
-import { SECRET_ASK_PREFIX, extractSecretAsks, isValidSecretName } from "./lib/secrets.js";
+import { SECRET_ASK_PREFIX, dropFolder, extractSecretAsks, isValidSecretName } from "./lib/secrets.js";
 import {
   CLAIM_SCREEN_ANSWER_SCRIPT,
   GLANCE_SCREEN_ANS_DIR,
@@ -116,15 +116,8 @@ export class PromptViews {
     this.h?.focus();
     cx?.notify();
     cx?.spawn(async (cx) => {
-      let dropFile = null;
+      let drop = null;
       try {
-        const dropDir = `${home()}/.local/state/relevo/secrets/drop`;
-        const mk = await exec("sh", ["-c", 'mkdir -p -m 700 "$1" && chmod 700 "$1"', "sh", dropDir]);
-        if (mk.code !== 0) throw Error("Could not prepare secrets drop directory");
-        dropFile = `${dropDir}/ask-${Date.now()}-${Math.random().toString(36).slice(2, 10)}.tmp`;
-        // Write to the 0700 drop dir (never argv or hc send), lock mode 0600, and always unlink in finally.
-        await writeTextFile(dropFile, value, null);
-        await exec("chmod", ["600", dropFile]).catch(() => null);
         let repoName = "";
         if (ask.cwd) {
           const common = await exec("git", ["-C", ask.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"]).catch(() => null);
@@ -134,14 +127,23 @@ export class PromptViews {
         }
         const scope = repoName && /^[A-Za-z0-9_.-]+$/.test(repoName) ? `repo:${repoName}` : "global";
         const cli = `${appHome()}/mods/relevo/runtime/secret-cli.mjs`;
-        const res = await exec(await nodeBin(), [cli, "set", ask.name, "--scope", scope, "--value-file", dropFile, "--clear-ask", ask.address]);
+        const node = await nodeBin();
+        const mk = await exec("sh", ["-c", 'mkdir -p -m 700 "$1" && chmod 700 "$1" && mktemp -d "$1/ask.XXXXXX"', "sh", dropFolder(home())]);
+        if (mk.code !== 0 || !mk.stdout.trim()) throw Error("Could not prepare secrets drop directory");
+        drop = mk.stdout.trim();
+        // The process that takes the value and removes its folder starts first, with no await before the write: a view
+        // that closes can't come between them. The value never goes in argv or hc send.
+        const saving = exec(node, [cli, "set", ask.name, "--scope", scope, "--value-folder", drop, "--clear-ask", ask.address]);
+        saving.catch(() => null);
+        await writeTextFile(`${drop}/value`, JSON.stringify(value), null);
+        const res = await saving;
         if (res.code !== 0) throw Error((res.stderr || "Could not save secret").trim().split("\n")[0]);
         notify({ title: `Saved ${ask.name}`, body: `Stored in Keychain (${scope}); never sent to chat`, level: "success" });
         if (this.activeSecretAsk?.address === ask.address && this.activeSecretAsk?.name === ask.name) this.activeSecretAsk = null;
       } catch (e) {
         notify({ title: `Could not save ${ask.name}`, body: String(e?.message ?? e), level: "error" });
       } finally {
-        if (dropFile) await exec("rm", ["-f", dropFile]).catch(() => null);
+        if (drop) await exec("rm", ["-rf", drop]).catch(() => null);
         this.savingSecret = null;
         if (!taskBag(this).closed) cx.notify();
       }

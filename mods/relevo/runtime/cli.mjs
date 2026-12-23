@@ -14,6 +14,7 @@ import { checksStopped, needsEngine } from '../lib/engine.js';
 import { processHost } from './host.mjs';
 import { openReviewer } from './open-reviewer.mjs';
 import { handoff, takeOutcomes } from './handoff.mjs';
+import { sweepDrops } from './secret-cli.mjs';
 
 const cliPath = fileURLToPath(import.meta.url);
 const liveTerminal = (value) => ['live', 'idle', 'working'].includes(value?.state) || ['live', 'idle', 'working'].includes(value?.status);
@@ -289,7 +290,10 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       return { code: 0, output: { result: await handoff({ home: parsed.home, payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }), ...deps.handoffOptions }) } };
     }
     if (parsed.payload.action === 'handoff-outcomes') {
-      if (!parsed.payload.id) await (deps.host ?? processHost)({ appHome: parsed.home }).sweepLaunches();
+      if (!parsed.payload.id) {
+        sweepDrops(deps.userHome);
+        await (deps.host ?? processHost)({ appHome: parsed.home }).sweepLaunches();
+      }
       return { code: 0, output: { result: takeOutcomes(parsed.home, parsed.payload.id) } };
     }
     if (parsed.payload.action === 'open-reviewer') {

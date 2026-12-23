@@ -8,6 +8,7 @@ import { marginOf } from "./lib/margin.js";
 import { bestAlternate, expiringReason, rankAlternates } from "./lib/quota-routing.js";
 import { tightestWindow } from "./lib/account-status.js";
 import { terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder } from "./lib/handoff.js";
+import { dropFolder } from "./lib/secrets.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { taskBag } from "./lib/tasks.js";
 
@@ -82,10 +83,11 @@ export async function tellHandoff(id, cx) {
   for (const result of await takeOutcomes(id)) notify(noticeOf(result));
 }
 
-// The ones that ended while no copy listened. It also removes the launch files whose terminal ended.
+// The ones that ended while no copy listened. It also removes the launch files whose terminal ended, and what a killed
+// secret save left.
 export async function tellHandoffs(cx) {
-  const r = await exec("ls", [outcomesFolder(appHome()), launchesFolder(appHome())]).catch(() => null);
-  if (/\.(json|sh)$/m.test(r?.stdout ?? "")) await tellHandoff(null, cx);
+  const r = await exec("ls", [outcomesFolder(appHome()), launchesFolder(appHome()), dropFolder(home())]).catch(() => null);
+  if (/\.(json|sh)$|^ask[-.]/m.test(r?.stdout ?? "")) await tellHandoff(null, cx);
 }
 
 export class Handoff {

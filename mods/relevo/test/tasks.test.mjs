@@ -1,6 +1,9 @@
 import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout } from "node:timers";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, flush } from "./fake/ui.mjs";
@@ -23,6 +26,8 @@ const { goalsPath } = await import("../goals-store.js");
 const { newGoal, saveGoal, emptyGoals } = await import("../lib/goals.js");
 
 beforeEach(resetFake);
+
+const SECRET_CLI = join(import.meta.dirname, "../runtime/secret-cli.mjs");
 
 const stubTask = (done = false) => {
   const t = { cancelled: 0, done, cancel() { t.cancelled += 1; t.done = true; }, is_done() { return t.done; } };
@@ -248,27 +253,40 @@ test("a settings save that fails is told while its popup is open; a closed one h
   }
 });
 
-test("a secret save cut by a close leaves its file to the process that reads it, which always removes it", async () => {
-  const save = async (closes) => {
-    const inbox = new Inbox(), cx = fakeCx(), removed = [];
+// The save's real commands in a home of their own: values go to a vault file, never the Keychain, and `hc` is a stub.
+test("a secret save leaves no file wherever its view closes, and its value shows nowhere", async (t) => {
+  const VALUE = "fake-value-for-tests", said = [];
+  const save = async (closesAt) => {
+    const { home, appHome } = tempHome(t), bin = join(home, "bin"), drop = join(home, ".local/state/relevo/secrets/drop");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "hc"), "#!/bin/sh\n", { mode: 0o755 });
+    const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, RELEVO_SECRET_BACKEND: "vault" };
+    const inbox = new Inbox(), cx = fakeCx(), running = [];
     inbox.init({}, cx);
     await flush();
-    const set = Promise.withResolvers();
-    let asked;
+    let calls = 0, started = false;
+    const call = (work) => { if (++calls === closesAt) { inbox.close(); cx.dispose(); } running.push(work); return work; };
+    Object.assign(fake, { home, appHome, notices: [] });
+    fake.read = (path) => (path.endsWith("/relevo-install/node") ? call(Promise.resolve(process.execPath)) : null);
+    fake.write = (path, text) => call(new Promise((resolve) => setTimeout(resolve, 20)).then(() => writeFileSync(path, text, { flag: "wx" })));
     fake.exec = (cmd, args) => {
-      if (cmd === "rm" && args[0] === "-f") removed.push(args[1]);
-      if (args.includes("set")) { asked = args; return set.promise; }
-      return { code: 0, stdout: "", stderr: "" };
+      said.push([cmd, ...args].join(" "));
+      if (args[0]?.endsWith("/secret-cli.mjs")) { started = true; args = [SECRET_CLI, ...args.slice(1)]; }
+      return call(new Promise((resolve) => execFile(cmd, args, { env }, (error, stdout, stderr) => { said.push(stdout, stderr); resolve({ code: error ? error.code ?? 1 : 0, stdout, stderr }); })));
     };
-    inbox.secretField.set_value("super-secret-value");
-    inbox.saveSecretAsk({ address: "t1", name: "API_TOKEN", cwd: "/work/app", why: "test" }, cx);
-    await flush();
-    if (closes) { inbox.close(); cx.dispose(); }
-    set.resolve({ code: 0, stdout: "", stderr: "" });
-    await flush();
-    assert.ok(asked.includes("--value-file"));
-    assert.equal(asked.join(" ").includes("super-secret-value"), false);
-    return removed.length;
+    inbox.secretField.set_value(VALUE);
+    inbox.saveSecretAsk({ address: "t1", name: "API_TOKEN", cwd: home, why: "test" }, cx);
+    for (let seen = -1; seen !== running.length;) { seen = running.length; await Promise.allSettled(running); await flush(); }
+    said.push(JSON.stringify(fake.notices));
+    const left = existsSync(drop) ? readdirSync(drop, { recursive: true }).filter((name) => statSync(join(drop, name)).isFile()) : [];
+    const vault = join(home, ".local/state/relevo/secrets/vault.json");
+    return { calls, left, started, saved: existsSync(vault) && readFileSync(vault, "utf8").includes(VALUE), told: fake.notices.map((n) => n.title) };
   };
-  assert.deepEqual([await save(false), await save(true)], [1, 0]);
+  const whole = await save(Infinity);
+  assert.deepEqual([whole.left, whole.saved, whole.told], [[], true, ["Saved API_TOKEN"]]);
+  for (let at = 1; at <= whole.calls; at++) {
+    const { left, started, saved } = await save(at);
+    assert.deepEqual([left, saved], [[], started], `closed at call ${at}: nothing stays, and a save that started ends`);
+  }
+  assert.equal(said.join("\n").includes(VALUE), false);
 });
