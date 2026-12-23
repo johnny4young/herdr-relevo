@@ -115,10 +115,20 @@ test("secret-cli set, list, names, rm, and run with op:// resolution and output 
   assert.equal(vault.get("global", "DROPPED_KEY"), "dropped-secret-42", "a value half written is waited for");
   const never = give("ask.never", ["DROPPED_KEY"], { dropWaitMs: 40 });
   assert.equal(await never.done, 1);
+  assert.throws(() => { fs.mkdirSync(never.folder, { recursive: true }); fs.writeFileSync(never.file, "fake"); }, "a write that comes too late has nowhere to go");
+  assert.equal(fs.readFileSync(never.folder, "utf8"), "");
+  fs.unlinkSync(never.folder);
   const refused = give("ask.refused", ["not a name"]);
   fs.writeFileSync(refused.file, '"fake"');
   assert.equal(await refused.done, 1);
-  assert.deepEqual(fs.readdirSync(dropDir), [], "its folder goes however the save ends");
+  const linked = path.join(tmp, "linked"), elsewhere = path.join(tmp, "elsewhere"), secrets = path.join(linked, ".local/state/relevo/secrets");
+  fs.mkdirSync(path.join(elsewhere, "drop/ask.store"), { recursive: true });
+  fs.writeFileSync(path.join(elsewhere, "drop/ask.store/value"), '"fake"');
+  fs.mkdirSync(path.dirname(secrets), { recursive: true });
+  fs.symlinkSync(elsewhere, secrets);
+  io = captureIO();
+  assert.equal(await main(["set", "STORE_KEY", "--value-folder", path.join(secrets, "drop/ask.store")], { home: linked, env: { RELEVO_SECRET_BACKEND: "vault" }, ...io }), 1);
+  assert.deepEqual([fs.readdirSync(dropDir), fs.readdirSync(path.join(elsewhere, "drop"))], [[], []], "its folder goes however the save ends");
 
   const stopped = path.join(dropDir, "ask.stopped");
   fs.mkdirSync(stopped);

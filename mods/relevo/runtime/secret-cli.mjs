@@ -249,15 +249,19 @@ async function takeDropped(folder, home, waitMs) {
   const clear = () => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   const stop = () => { clear(); process.exit(1); };
   for (const signal of STOPS) process.once(signal, stop);
+  let late = false;
   try {
     for (const from = Date.now(); Date.now() - from < waitMs && fs.existsSync(dir);) {
       const value = readDropped(path.join(dir, "value"));
       if (value !== null) return value;
       await sleep(20);
     }
+    late = fs.existsSync(dir);
     throw Error("The value did not arrive");
   } finally {
     clear();
+    // Herdr would make the folder again for a write still on its way: an empty file in its place refuses it.
+    if (late) fs.writeFileSync(dir, "", { mode: 0o600 });
     for (const signal of STOPS) process.off(signal, stop);
   }
 }
@@ -265,13 +269,14 @@ async function takeDropped(folder, home, waitMs) {
 // What a save that was killed left behind. A save takes its value within seconds, so an older one is nobody's.
 export function sweepDrops(home = os.homedir()) {
   const drop = dropFolder(home);
-  try {
-    if (!fs.lstatSync(drop).isDirectory()) return;
-    for (const name of fs.readdirSync(drop)) {
-      const left = path.join(drop, name);
+  let names = [];
+  try { if (fs.lstatSync(drop).isDirectory()) names = fs.readdirSync(drop); } catch { /* no save yet */ }
+  for (const name of names) {
+    const left = path.join(drop, name);
+    try {
       if (/^ask[-.]/.test(name) && Date.now() - fs.lstatSync(left).mtimeMs > DROP_KEPT_MS) fs.rmSync(left, { recursive: true, force: true });
-    }
-  } catch { /* the next sweep */ }
+    } catch { /* gone, or it can't be removed: the others still go */ }
+  }
 }
 
 function inferRepoScope(cwd, execSync = execFileSync) {
@@ -333,6 +338,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const { pos, flags, rest } = parseFlags(tail);
 
   try {
+    // Before anything can refuse the save, the store included: its folder goes either way.
+    const dropped = cmd === "set" && flags["value-folder"] ? await takeDropped(flags["value-folder"], home, deps.dropWaitMs ?? DROP_WAIT_MS) : null;
     const store = deps.store ?? defaultStore({ home, env });
     if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
       stdout.write([
@@ -350,8 +357,6 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     }
 
     if (cmd === "set") {
-      // Before anything can refuse the save: its folder goes either way.
-      const dropped = flags["value-folder"] ? await takeDropped(flags["value-folder"], home, deps.dropWaitMs ?? DROP_WAIT_MS) : null;
       const name = pos[0];
       if (!isValidSecretName(name)) throw Error("Invalid secret name (use A-Z, a-z, 0-9, _)");
       const scope = scopeFromFlags(flags);
