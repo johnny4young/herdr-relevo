@@ -35,6 +35,7 @@ export const loginEnv = () => (found ??= readLoginEnv());
 export function runCheck(argv, { cwd, timeout = 60000, maxOutput = 16384, signal, env } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(argv[0], argv.slice(1), { cwd, env: env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     let stdout = '', stderr = '', stopped = null, hard;
     const group = (sig) => { try { process.kill(-child.pid, sig); } catch { /* already gone */ } };
     const stop = (reason) => {

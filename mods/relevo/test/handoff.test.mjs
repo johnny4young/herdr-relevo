@@ -11,8 +11,8 @@ import { fakeCx, find, text, flush as settle } from "./fake/ui.mjs";
 import { fakeHost, withProcesses } from "./fake/process.mjs";
 
 const { Handoff, openHandoff, handoffFrom, closeHandedOff } = await import("../handoff.js");
-const { handoff } = await import("../runtime/handoff.mjs");
-const { outcomesFolder } = await import("../lib/handoff.js");
+const { handoff, takeOutcomes } = await import("../runtime/handoff.mjs");
+const { handoffNotice, outcomesFolder } = await import("../lib/handoff.js");
 const { default: Relevo } = await import("../main.js");
 const { ACCOUNTS, CODEX, accountOf, launchArgv, resumeArgv, toggleRoutingPause } = await import("../accounts.js");
 const { resetClock } = await import("../lib/time.js");
@@ -591,6 +591,31 @@ test("an agent that can't be read may be working, so nothing starts beside it", 
   assert.deepEqual([tabNews(), kept().map((r) => r.error)], [[], [result.error]]);
 });
 
+test("an agent whose space can't take a tab isn't stopped", async () => {
+  const result = await ask({ canOpenIn: async () => false });
+  assert.match(result.error, /wasn't stopped/);
+  assert.deepEqual([calls(INTERRUPT), tabNews(), kept().length], [[], [], 1]);
+});
+
+test("a handoff killed midway is told once its process is gone, and not before", async () => {
+  const gate = Promise.withResolvers(), under = ask({ canOpenIn: async () => { await gate.promise; return false; } });
+  await settle();
+  const running = takeOutcomes(APP), [cut] = takeOutcomes(APP, null, { ownerAlive: () => false }), again = takeOutcomes(APP);
+  gate.resolve();
+  await under;
+  kept();
+  assert.deepEqual([running, again], [[], []], "it still runs, then it is told once");
+  assert.match(cut.error, /cut short.*work · /);
+  assert.deepEqual([cut.terminal, cut.pid], ["t1", undefined]);
+});
+
+test("a handoff told late doesn't offer to close the previous agent", () => {
+  const ended = { terminal: "t1", tab: TAB, next: { address: "t2", blocked: false }, at: 1000 };
+  assert.equal(handoffNotice(ended, TO.label, false, 31000).action.name, "relevo.handoff-close-t1:t2");
+  const late = handoffNotice(ended, TO.label, false, 3600000);
+  assert.deepEqual([late.action, late.body], [undefined, `It is in ${TAB}.`]);
+});
+
 test("past its time nothing more starts, and one already opening is said to be checked", async () => {
   const late = Promise.withResolvers(), slow = fakeHost({ home: HOME, appHome: APP });
   const stopped = await ask({ exec: async (...args) => { await late.promise; return slow.exec(...args); } }, { limitMs: 20 });
@@ -608,7 +633,7 @@ test("the command that starts it, and the one that tells how it ended, carry no 
   fake.exec = (cmd, args, opts) => { sent.push([cmd, ...args].join(" ")); return inner(cmd, args, opts); };
   go({ transcript: SESSION, reason: "quota" });
   await flush();
-  const cli = sent.filter((line) => line.includes("cli.mjs")), told = fake.runs.map(([name]) => name).filter((name) => name.startsWith("relevo.outcome-"));
+  const cli = sent.filter((line) => line.includes('"action":"handoff"')), told = fake.runs.map(([name]) => name).filter((name) => name.startsWith("relevo.outcome-"));
   assert.deepEqual([cli.length, told.length], [1, 1]);
   assert.doesNotMatch(cli.concat(told).join(" "), /ran out|Continue|You are/);
 });

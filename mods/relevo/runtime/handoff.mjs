@@ -3,11 +3,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { acquireOwned, privateDir, releaseOwned, stateDir } from './store.mjs';
+import { sameProcessOwner, selfProcessIdentity } from './process.mjs';
+import { acquireOwned, atomic, privateDir, releaseOwned, stateDir } from './store.mjs';
 import { withLimit } from './host.mjs';
 import { statusOf } from './validation.mjs';
 import { ACCOUNTS, accountOf, findAccount, launchArgv, providerFor } from '../lib/launch.js';
-import { NOTES, OUTCOME_COMMAND, handoffPlan, notePrompt, outcomesFolder, resumePrompt } from '../lib/handoff.js';
+import { NOTES, OUTCOME_COMMAND, handoffPlan, notePrompt, outcomeId, outcomesFolder, resumePrompt } from '../lib/handoff.js';
 import { refusal, sandbox } from '../lib/trusted-git.js';
 
 export const HANDOFF_LIMIT_MS = 180000;
@@ -104,6 +105,7 @@ async function writeNote(host, { terminal, cwd, from }, to) {
 // Stopping only ends a turn: if the rest fails, that agent can simply be told to go on.
 async function move(host, p, result, over) {
   const { to } = p;
+  if (!await host.canOpenIn(p.space)) throw Error("Herdr can't open a tab beside this agent, so it wasn't stopped");
   if (!await stopAgent(host, p.terminal)) throw Error("Couldn't stop this agent, so nothing started");
   const plan = handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: host.home() });
   let argv;
@@ -128,16 +130,33 @@ export async function handoff({ home, payload, host, limitMs = HANDOFF_LIMIT_MS 
   if (!text(terminal, 120) || !/^[\w./-]+$/.test(terminal) || !findAccount(to) || (from != null && !text(from, 100)) || !path.isAbsolute(cwd ?? '') || !text(space, 200) || (tab != null && !text(tab, 500))) throw Error('Choose an agent and an account to hand it to');
   // Two panels, or two clicks, start one next agent.
   const lock = acquireOwned(privateDir(path.join(stateDir(home), 'handoff')), terminal.replaceAll('/', '~'), { reclaimAbandoned: true, errors: LOCKS });
-  const id = randomUUID(), result = { id, kind: 'handoff', terminal, to, tab: `${tab || 'handoff'} · ${accountOf(to).letter}`, next: null };
+  const id = outcomeId(payload.id) ?? randomUUID(), file = path.join(outcomesFolder(home), `${id}.json`), result = { id, kind: 'handoff', terminal, to, tab: `${tab || 'handoff'} · ${accountOf(to).letter}`, next: null };
   try {
+    // Saved before anything stops, with whose it is: one that ends midway is told too.
+    privateDir(outcomesFolder(home));
+    atomic(file, { ...result, pid: process.pid, started: selfProcessIdentity()?.started });
     try { await withLimit(limitMs, 'It took too long', (over) => move(host, { ...payload, from }, result, over)); }
     catch (error) { if (!result.opened) result.error = String(error?.message ?? error).slice(0, 80); }
     // Whoever shows it first takes the file: the popup if it is still open, else the copy that hears this command.
-    try {
-      fs.writeFileSync(path.join(privateDir(outcomesFolder(home)), `${id}.json`), JSON.stringify(result), { flag: 'wx', mode: 0o600 });
-      result.kept = true;
-      await host.app(`${OUTCOME_COMMAND}${id}`);
-    } catch { /* read when a panel next opens */ }
+    atomic(file, { ...result, at: Date.now() });
+    await host.app(`${OUTCOME_COMMAND}${id}`).catch(() => null); // else read when a panel next opens
     return result;
   } finally { releaseOwned(lock); }
+}
+
+// The handoffs that ended and nobody told yet: the one named, or all. Each goes to one caller, however many ask.
+export function takeOutcomes(home, id = null, { ownerAlive = sameProcessOwner } = {}) {
+  const dir = outcomesFolder(home), names = id ? [`${id}.json`] : fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+  return names.filter((name) => outcomeId(name.replace(/\.json$/, ''))).flatMap((name) => {
+    const file = path.join(dir, name), taken = `${file}.taken`;
+    try {
+      const seen = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (seen.pid && ownerAlive(seen)) return [];
+      fs.renameSync(file, taken);
+      // Read again: it may have ended well since.
+      const { pid, started: _started, ...result } = JSON.parse(fs.readFileSync(taken, 'utf8'));
+      fs.unlinkSync(taken);
+      return [pid ? { ...result, error: `It was cut short. Check this agent and its tab, ${result.tab}.` } : result];
+    } catch { return []; }
+  });
 }

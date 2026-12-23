@@ -3,7 +3,7 @@ import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers";
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { calls, fake, resetFake } from "./fake/herdr.mjs";
 import { fakeHost, lateRun, openLate, tempHome } from "./fake/process.mjs";
@@ -43,7 +43,6 @@ test("the agent in the terminal Herdr opened becomes the reviewer, not another i
   assert.deepEqual([task().reviewer, task().waitsFor, task().reviewerOpening], [{ address: "r-new", label: "Codex" }, null, undefined]);
   const [made] = tabNews();
   assert.deepEqual([made.folder, made.name, made.argv[4]], ["/w/run", "Reviewer · feat-x", during.mark]);
-  assert.equal(during.root, "/real/w/run");
   assert.deepEqual(closed(), []);
 });
 
@@ -137,6 +136,33 @@ test("its trust question waits in the task for a person, and is never answered h
   assert.ok(asks.includes("r-new"));
   assert.equal(asks.at(-1), null, "it goes once the question does");
   assert.deepEqual(calls(/^hc keys /), []);
+});
+
+test("a trust question the state couldn't take is saved at the next look, with its checkout", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { appHome, task, host, open } = setup(t), asks = [], file = join(appHome, "relevo-workflow", "state.json");
+  let waits = 0, held = null;
+  fake.screen = DIALOG;
+  host.sleep = async () => {
+    t.mock.timers.tick(5000);
+    waits++;
+    if (held) { writeFileSync(file, held); held = null; }
+    const { ask, root } = task().reviewerOpening;
+    asks.push(ask && root);
+    if (waits === 2) { held = readFileSync(file, "utf8"); writeFileSync(file, "{"); }
+    if (waits === 5) { fake.screen = ""; starts(); }
+  };
+  assert.equal((await open()).status, "opened");
+  assert.ok(asks.includes("/real/w/run"), JSON.stringify(asks));
+});
+
+test("a task that ended while its reviewer opened gets none, and its terminal closes", async (t) => {
+  for (const state of ["cancelled", "accepted"]) {
+    resetFake();
+    const { appHome, task, open } = setup(t, () => { starts(); transaction(appHome, (doc) => { doc.tasks[0].state = state; doc.engine.enabled = false; }); });
+    assert.equal((await open()).status, "stale");
+    assert.deepEqual([task().reviewer, readState(appHome).engine.enabled, closed()], [null, false, ["pane-r-new"]]);
+  }
 });
 
 test("the panel's command opens it and answers with the saved state", async (t) => {

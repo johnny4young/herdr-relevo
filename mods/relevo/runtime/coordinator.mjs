@@ -294,6 +294,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       return update((doc) => {
         const task = taskById(doc, payload.taskId);
         if (!task.reviewLater || task.reviewer) throw Error('This task already has its reviewer');
+        if (['accepted', 'cancelled'].includes(task.state)) throw Error('This task ended while its reviewer opened');
         if (task.executor?.address === payload.reviewer.address) throw Error('The reviewer must be another agent');
         task.reviewer = { address: payload.reviewer.address, label: payload.reviewer.label || task.reviewLater.label };
         task.waitsFor = null; task.reviewerOpenError = null; delete task.reviewerOpening; doc.engine.enabled = true;
