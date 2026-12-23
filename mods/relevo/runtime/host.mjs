@@ -12,7 +12,6 @@ import { machineOf } from '../lib/machines.js';
 
 const OUTPUT_LIMIT = 8 * 1024 * 1024;
 const LAUNCH_KEPT_MS = 10 * 60000;
-const LAUNCH_LABEL = 'relevo.launch';
 const quote = (word) => `'${String(word).replaceAll("'", "'\\''")}'`;
 
 export function processHost({ appHome, home = os.homedir(), runCommand = run, runProbe = runCheck, sleepImpl = sleep }) {
@@ -41,25 +40,29 @@ export function processHost({ appHome, home = os.homedir(), runCommand = run, ru
     return found && { ...found, status: statusOf(found) ?? null };
   };
 
+  // A launch file stays while a live terminal has it in its command, since Restart runs it again; one hc can't read may.
+  const launches = path.join(stateDir(appHome), 'launch');
+  async function sweepLaunches() {
+    try {
+      const old = fs.readdirSync(launches).filter((name) => Date.now() - fs.lstatSync(path.join(launches, name)).mtimeMs > LAUNCH_KEPT_MS);
+      const live = old.length ? (await json('hc', ['ls', '--json']))?.terminals : null;
+      if (!live) return;
+      const used = [];
+      for (const { address } of live) if (!machineOf(address)) used.push(...(await record(address)).argv);
+      for (const name of old) if (!used.some((word) => word.endsWith(name))) fs.rmSync(path.join(launches, name), { force: true });
+    } catch { /* the next sweep */ }
+  }
+
   // The command goes through a private file, so no process shows an agent's prompt or launcher on the way to its tab.
-  // It stays while that terminal lives, whose Restart runs it again.
   async function launchFile(argv) {
-    const dir = privateDir(path.join(stateDir(appHome), 'launch'));
-    for (const name of fs.readdirSync(dir)) {
-      const old = path.join(dir, name);
-      try {
-        if (Date.now() - fs.lstatSync(old).mtimeMs <= LAUNCH_KEPT_MS) continue;
-        const used = await json('hc', ['ls', '--label', `${LAUNCH_LABEL}=${path.basename(name, '.sh')}`, '--json']);
-        if (used?.terminals?.length === 0) fs.unlinkSync(old);
-      } catch { /* another process took it */ }
-    }
-    const id = randomUUID(), file = path.join(dir, `${id}.sh`);
+    await sweepLaunches();
+    const file = path.join(privateDir(launches), `${randomUUID()}.sh`);
     fs.writeFileSync(file, `exec ${argv.map(quote).join(' ')}\n`, { flag: 'wx', mode: 0o600 });
-    return { id, file };
+    return file;
   }
 
   return {
-    exec, probe, app, record,
+    exec, probe, app, record, sweepLaunches,
     appHome: () => appHome,
     home: () => home,
     nodeBin: async () => process.execPath,
@@ -82,14 +85,13 @@ export function processHost({ appHome, home = os.homedir(), runCommand = run, ru
     async openTab({ name, folder, tab, argv, space = null }) {
       const spaces = (await json('herdr-app', ['ls']))?.spaces ?? [], id = space ?? spaceFor(spaces, { name, folder })?.id;
       // Another machine can't read this one's files: its tab gets the command itself.
-      const kept = spaces.find((s) => s.id === id)?.machine || machineOf(id) ? null : await launchFile(argv), start = kept ? ['sh', '-c', '. "$1"', 'sh', kept.file] : argv;
+      const kept = spaces.find((s) => s.id === id)?.machine || machineOf(id) ? null : await launchFile(argv), start = kept ? ['sh', '-c', '. "$1"', 'sh', kept] : argv;
       try {
         const made = id ? await app('tab.new', { space: id, name: tab, folder, argv: start })
           : await app('space.new', { name, folder, tab, argv: start, machine: '' });
         if (typeof made.terminal !== 'string') throw Error(`Herdr did not open ${tab}`);
-        if (kept) await exec('hc', ['label', made.terminal, `${LAUNCH_LABEL}=${kept.id}`]).catch(() => null);
         return made.terminal;
-      } catch (error) { if (kept) fs.rmSync(kept.file, { force: true }); throw error; }
+      } catch (error) { if (kept) fs.rmSync(kept, { force: true }); throw error; }
     },
 
     async closePane(address) {

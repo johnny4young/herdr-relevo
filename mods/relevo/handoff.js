@@ -7,12 +7,12 @@ import { band, digit, grabFocus, held, keycap, spinner } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
 import { bestAlternate, expiringReason, rankAlternates } from "./lib/quota-routing.js";
 import { tightestWindow } from "./lib/account-status.js";
-import { terminalAccount, handoffNotice, handoffPlan, newOutcomeId, outcomeId, outcomesFolder } from "./lib/handoff.js";
+import { terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder } from "./lib/handoff.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { taskBag } from "./lib/tasks.js";
 
-// Past the process's own limit.
-const HANDOFF_MS = 210000;
+// Past the process's own limit and what telling the panel can add to it.
+const HANDOFF_MS = 240000;
 const POPUP_FIRST_MS = 2000;
 
 export function openHandoff(address = null, reason = null) {
@@ -82,10 +82,10 @@ export async function tellHandoff(id, cx) {
   for (const result of await takeOutcomes(id)) notify(noticeOf(result));
 }
 
-// The ones that ended while no copy listened.
+// The ones that ended while no copy listened. It also removes the launch files whose terminal ended.
 export async function tellHandoffs(cx) {
-  const r = await exec("ls", [outcomesFolder(appHome())]).catch(() => null);
-  if (r?.code === 0 && r.stdout.includes(".json")) await tellHandoff(null, cx);
+  const r = await exec("ls", [outcomesFolder(appHome()), launchesFolder(appHome())]).catch(() => null);
+  if (/\.(json|sh)$/m.test(r?.stdout ?? "")) await tellHandoff(null, cx);
 }
 
 export class Handoff {
@@ -116,8 +116,9 @@ export class Handoff {
         if (r.code !== 0 || !out.result) throw Error(out.error || r.stderr || "The handoff did not answer");
         ({ result } = out);
       } catch (e) { result = { error: String(e?.message ?? e).slice(0, 80) }; }
-      // Its result, or what one that died left, is told here and nowhere else; none is left if another copy told it.
+      // What it saved wins over a command that failed: the next agent may run. None is left if another copy told it.
       const [kept] = await takeOutcomes(id), told = result.id && !kept;
+      result = kept ?? result;
       if (result.error) {
         this.busy = null;
         this.error = result.error;

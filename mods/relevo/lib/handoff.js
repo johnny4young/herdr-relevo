@@ -33,6 +33,7 @@ export const NOTES = ".local/state/relevo/handoff";
 
 // How a handoff ended is a file here until someone tells it; the command names it to the copy that listens.
 export const outcomesFolder = (appHome) => `${appHome}/relevo-workflow/outcomes`;
+export const launchesFolder = (appHome) => `${appHome}/relevo-workflow/launch`;
 export const OUTCOME_COMMAND = "relevo.outcome-";
 export const newOutcomeId = () => "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/x/g, () => Math.floor(Math.random() * 16).toString(16));
 export const outcomeId = (value) => (/^[0-9a-f-]{36}$/.test(value) ? value : null);
