@@ -172,6 +172,7 @@ export function validateState(doc) {
         (task.waitsFor != null && (typeof task.waitsFor !== 'string' || task.waitsFor.length > 500)) ||
         (task.reviewerOpenError != null && (typeof task.reviewerOpenError !== 'string' || task.reviewerOpenError.length > 500)) ||
         (task.reviewerLeft != null && (typeof task.reviewerLeft !== 'string' || task.reviewerLeft.length > 100)) ||
+        (task.reviewerOpening != null && !(typeof task.reviewerOpening.mark === 'string' && Number.isSafeInteger(task.reviewerOpening.pid) && Number.isFinite(task.reviewerOpening.at))) ||
         (task.reviewerRetries != null && !(Number.isInteger(task.reviewerRetries) && task.reviewerRetries >= 0)) ||
         !['planned', 'ready', 'running', 'blocked', 'needs_review', 'needs_you', 'accepted', 'failed', 'cancelled'].includes(task.state)) throw Error('Invalid workflow task');
     ids.add(task.id);

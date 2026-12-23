@@ -3,7 +3,7 @@ import { h_flex, v_flex, Input, TextareaState, Textarea, TextView } from "gpui-b
 import { agents, appHome, exec, notify, panes, run, shared, setShared, terminals } from "herdr";
 import { agentMarkdown } from "./lib/agent-markdown.js";
 import { isDocsOnlyChange } from "./lib/run-report.js";
-import { readRunState, runtimeCommand } from "./runtime-cli.js";
+import { runtimeCommand } from "./runtime-cli.js";
 import { LANE, alertLine, button, foldRow, icon, legHeader, legend, joined, keyBar, keycap, meTint, openUrl, plusMinus, row, onSubmitChord } from "./ui.js";
 import { openReview } from "./review.js";
 import { OPENING_LABEL, RUN_LAUNCH, answerTrust } from "./run-launch.js";
@@ -16,7 +16,8 @@ import { reviewableWork, linkedDecision, runProgress } from "./lib/goal-workflow
 import { acceptanceEffect, decideGuard, decidePayload, armAccept, acceptArmed, draftOnAccept } from "./lib/workflow-navigation.js";
 import * as config from "./config.js";
 import { deepReviewNotice, dropReviewTrees, fixFindings, postDraftReview } from "./deep-review.js";
-import { openReviewer } from "./run-launcher.js";
+import { reviewerLaunch } from "./run-launcher.js";
+import { leftoverCloses } from "./lib/agent-wait.js";
 import { deepReviewView, fixChecklistView, fixGlanceView, launchStepsView, notesView } from "./deep-review-view.js";
 import { caption } from "./workflow-labels.js";
 import { counted, findingKey, fixChecklist, fixOutcome, fixRequest, mergedFindings, reviewAdvice, reviewLead, reviewTitle, verdicts } from "./lib/deep-review.js";
@@ -24,9 +25,6 @@ import { RUN_GROUPS, TASK_GROUPS, bucketTasks, emptyBucket, changesPlan, runRow,
   taskSummary, taskNotes, isMerged, finishedAgents, statusWords, finishedAt, finishedWords, parentRun } from "./lib/run-panel.js";
 import { canCompare, diffFiles, tookWords } from "./lib/run-compare.js";
 import { commitTrouble } from "./lib/run-words.js";
-import { baseBin } from "./lib/revive.js";
-import { providerOf } from "./lib/providers.js";
-import { accountOf } from "./accounts.js";
 import { reviewerOpenFailed, reviewerOpening } from "./lib/engine.js";
 import { filterArchive, parseArchiveLines } from "./lib/archive-view.js";
 import { taskBag } from "./lib/tasks.js";
@@ -37,13 +35,12 @@ const ARCHIVE_CHUNK = 7 * 1024 * 1024, ARCHIVE_BUDGET = 32 * 1024 * 1024;
 // A deep review is one row, whatever its reviewers are doing: the reviewer most in need of you stands for it.
 const leads = (tasks, task) => !task.pr || reviewLead(tasks.filter((x) => x.pr?.url === task.pr.url))?.id === task.id;
 
-// The run state as saved, or null when it can't be read.
-const savedTasks = () => readRunState().then((raw) => JSON.parse(raw).tasks).catch(() => null);
-
 export const MERGED = "relevo.runs.merged";
 const REST = "more-run-rest";
 const WHY_LINES = 4, FILE_LINES = 8;
 const LAUNCH_SHOWN_MS = 300000;
+// Each is one process that goes on if the panel closes; Herdr ends it at this limit, past the process's own.
+const ACCEPT_MS = 300000, OPENING_MS = 360000;
 const LEGEND = ["me", "flight", "ready"];
 // What a step of a task is, as the lane glyph of its row.
 const LEG_MARK = { ok: ["check", "done"], bad: ["warn", "blocked"], run: [null, "working"], you: [null, "accent"], wait: [null, "dim"] };
@@ -124,7 +121,9 @@ export class RunViews {
   // A launch the run window left behind (Herdr quit mid-start) stops showing once its wait would have timed out.
   liveLaunch() {
     const launch = shared(RUN_LAUNCH);
-    return launch && Date.now() - (launch.at ?? 0) < LAUNCH_SHOWN_MS ? launch : null;
+    if (launch && Date.now() - (launch.at ?? 0) < LAUNCH_SHOWN_MS) return launch;
+    const task = (this.workflowTasks ?? []).find((x) => x.reviewerOpening && Date.now() - x.reviewerOpening.at < OPENING_MS);
+    return task ? reviewerLaunch(task) : null;
   }
 
   // The open run and task follow the data: one that is gone, or unreadable, closes its view. Returns the runs to draw.
@@ -248,44 +247,36 @@ export class RunViews {
     if (this.runBusy || this.workflowError || !decideGuard(task, this.workflowTasks)) return;
     if (outcome === "changes" && !text.trim()) return;
     this.acceptIntent = null; this.runBusy = true; this.runError = null; cx.notify();
-    let trouble = null;
+    // A run that fixes a pull request goes onto it with the same click, in the same command.
+    const push = outcome === "accept" && Boolean(task.worktree?.prHead);
     cx.spawn(async (cx) => {
       try {
-        const response = await workflowCommand(decidePayload(task, outcome, text, { draft: config.RUN_DRAFT_PR !== false }));
+        const response = await workflowCommand({ ...decidePayload(task, outcome, text, { draft: config.RUN_DRAFT_PR !== false }), ...(push ? { push } : {}) }, push ? { timeout: ACCEPT_MS } : undefined);
         this.takeDoc(response);
         if (outcome === "accept" && task.reviewSource) await dropReviewTrees([task]);
         const kept = outcome === "accept" && Boolean(task.worktree);
-        trouble = commitTrouble(response.result);
+        const trouble = commitTrouble(response.result), { pushed, pushError } = response.result ?? {};
         this.runNotice = outcome !== "accept" ? "Feedback saved. The next result will return for your review."
           : !kept ? "Acceptance saved."
           : trouble ? trouble
+          : pushed ? `Pushed to ${task.worktree.prHead}. The pull request's checks run again on GitHub.`
           : task.worktree.prHead || response.result?.prHead ? `Accepted and committed. Push to ${task.worktree.prHead ?? response.result.prHead} adds it to the pull request.`
           : response.result?.pr ? `Accepted, and the draft pull request is open: ${response.result.pr}`
           : response.result?.prError ? `Accepted and committed; the draft pull request didn't open: ${response.result.prError}` : task.worktree.adopted ? "Accepted and committed to its branch." : "Accepted and committed to its run branch.";
-        if (taskBag(this).closed) {
-          if (trouble || (kept && response.result?.prError)) notify({ title: "The run needs attention", body: this.runNotice, level: "error" });
-        } else {
-          this.runChange.set_value(""); this.runChangeFor = null;
-          if (outcome === "changes") this.clearPicks();
-        }
+        if (pushError) this.runError = `Not pushed: ${pushError}`;
+        this.runChange.set_value(""); this.runChangeFor = null;
+        if (outcome === "changes") this.clearPicks();
         // A pull request fix leaves once its push lands; a draft PR run once its PR is open.
-        const done = !kept || (outcome === "accept" && Boolean(response.result?.pr));
-        if (!taskBag(this).closed && this.runTask === task.id && !(done && this.backToRuns(task.goalId)) && !kept) {
+        const done = !kept || (outcome === "accept" && Boolean(response.result?.pr || pushed));
+        if (this.runTask === task.id && !(done && this.backToRuns(task.goalId)) && !kept) {
           this.runTask = null; this.runAt = this.runPlace();
           const next = this.orderedTasks({ id: task.goalId }, false).find((item) => item.id !== task.id);
           this.sel = next ? `task-${next.id}` : null;
         }
-      } catch (e) {
-        this.runError = `Action needs attention: ${e.message ?? e}`;
-        if (taskBag(this).closed) notify({ title: "The run needs attention", body: String(e.message ?? e), level: "error" });
-      }
+      } catch (e) { this.runError = `Action needs attention: ${e.message ?? e}`; }
       this.runBusy = false;
-      // A run that fixes a pull request goes onto it with the same click, whether or not the panel is still open.
-      const push = !this.runError && !trouble && outcome === "accept" && Boolean(task.worktree?.prHead);
-      if (taskBag(this).closed) return push ? this.pushAccepted(task, cx) : undefined;
       this.loadGoals(cx);
       this.h.focus(); cx.notify();
-      if (push) this.pushRun(task, cx);
     });
   }
 
@@ -293,20 +284,15 @@ export class RunViews {
   pushRun(task, cx) {
     if (this.runBusy) return;
     this.runBusy = true; this.runError = null; cx.notify();
-    cx.spawn((cx) => this.pushAccepted(task, cx));
-  }
-
-  async pushAccepted(task, cx) {
-    try {
-      this.takeDoc(await workflowCommand({ action: "worktree-push", taskId: task.id }));
-      this.runNotice = `Pushed to ${task.worktree.prHead}. The pull request's checks run again on GitHub.`;
-      if (!taskBag(this).closed && this.runTask === task.id) this.backToRuns(task.goalId);
-    } catch (e) {
-      this.runError = `Not pushed: ${e.message ?? e}`;
-      if (taskBag(this).closed) notify({ title: `Accepted, but not pushed to ${task.worktree.prHead}`, body: String(e.message ?? e), level: "error" });
-    }
-    this.runBusy = false;
-    if (!taskBag(this).closed) cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        this.takeDoc(await workflowCommand({ action: "worktree-push", taskId: task.id }, { timeout: ACCEPT_MS }));
+        this.runNotice = `Pushed to ${task.worktree.prHead}. The pull request's checks run again on GitHub.`;
+        if (this.runTask === task.id) this.backToRuns(task.goalId);
+      } catch (e) { this.runError = `Not pushed: ${e.message ?? e}`; }
+      this.runBusy = false;
+      cx.notify();
+    });
   }
 
   // A, or a click, arms the acceptance of the revision on screen; only Enter, or a second click, confirms it.
@@ -363,15 +349,10 @@ export class RunViews {
     run("pane.close", { pane });
   }
 
-  // Only the terminal that opening made, while no open task uses its agent and nothing else runs in it.
+  // Only the terminal that opening made.
   closeOpening(mark, task) {
-    const k = terminals().find((x) => x.labels?.[OPENING_LABEL] === mark), fg = k?.foreground;
-    if (!fg || k.address === task.reviewer?.address) return;
-    if ((this.workflowTasks ?? []).some((x) => !["accepted", "cancelled"].includes(x.state)
-      && [x.executor?.address, x.reviewer?.address].includes(k.address))) return;
-    const [cmd, script] = fg.argv ?? [], agent = baseBin(/(^|\/)node$/.test(cmd) ? script : cmd);
-    // Its own process in front is the tab's shell, idle.
-    if (fg.pid === k.pid || agent === providerOf(accountOf(task.reviewLater.account)).bin) this.closeAgent(k.address);
+    const k = terminals().find((x) => x.labels?.[OPENING_LABEL] === mark);
+    if (leftoverCloses(k, task, this.workflowTasks)) this.closeAgent(k.address);
   }
 
   // A fix of a deep review reads against that review: each finding and what the fix did with it.
@@ -390,45 +371,34 @@ export class RunViews {
     return list ? [div().px(8).pb(6).child(fixChecklistView(t, "task-checklist", list))] : [];
   }
 
-  // A run that opens its reviewer late: when its writing is done and checked, the reviewer opens here.
-  // One at a time for each task, and each opening once: a failure is saved in the task, and waits for Try again.
+  // A run that opens its reviewer late: when its writing is done and checked, one process opens it (runtime/open-reviewer.mjs),
+  // whoever asks. Each opening is asked for once: a failure is saved in the task, and waits for Try again.
   openPendingReviewers(tasks, cx) {
     if (taskBag(this).closed) return;
     this.openings ??= new Map();
     for (const task of tasks ?? []) {
-      const opening = reviewerOpening(task), last = this.openings.get(task.id);
-      if (!task.reviewLater || task.reviewer || task.state !== "needs_review" || task.reviewerOpenError || last?.live || last?.opening === opening) continue;
-      if (last?.left) this.closeOpening(last.left, task);
-      const mine = { opening, live: true }, mark = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      // Another panel's process has it, or left it behind: the coordinator knows which, so it is asked once about each.
+      const by = task.reviewerOpening, opening = reviewerOpening(task), asked = `${opening} ${by?.mark ?? ""} ${by ? Date.now() - by.at > OPENING_MS : ""}`;
+      const last = this.openings.get(task.id);
+      if (!task.reviewLater || task.reviewer || task.state !== "needs_review" || task.reviewerOpenError || last?.live || last?.asked === asked) continue;
+      const mine = { asked, live: true };
       this.openings.set(task.id, mine);
+      const follow = taskBag(this).track(cx.timer.every(1500, (cx) => this.loadGoals(cx)));
       cx.spawn(async (cx) => {
-        try { await openReviewer(task, cx, mark); mine.live = false; }
-        catch (error) {
-          const reason = String(error?.message ?? error);
-          if (error?.saved) {
-            mine.live = false;
-            return notify({ title: "The reviewer opened, but its review did not start", body: reason, level: "error" });
-          }
-          // A closed panel ends the wait: not a failure, so the next panel opens it again.
-          let stale = taskBag(this).closed;
-          // Not saved, it opens again when the run state next moves.
-          if (!stale) try {
-            const response = await workflowCommand({ action: "reviewer-open-failed", taskId: task.id, opening, mark, error: reason });
-            stale = Boolean(response.result?.stale);
-            this.takeDoc(response);
-          } catch { this.openings.set(task.id, { left: mark }); stale = taskBag(this).closed; }
-          mine.live = false;
-          if (stale) {
-            // A closed panel no longer polls: a reviewer may be saved that it hasn't seen. Unread, nothing closes.
-            const tasks = taskBag(this).closed ? await savedTasks() : this.workflowTasks;
-            if (tasks) {
-              this.workflowTasks = tasks;
-              this.closeOpening(mark, tasks.find((x) => x.id === task.id) ?? task);
-            }
-            this.openPendingReviewers(this.workflowTasks, cx);
-          } else notify({ title: "The reviewer did not open", body: reason, level: "error" });
-          if (!taskBag(this).closed) cx.notify();
+        let result, doc;
+        // One that ended without an answer is asked for once more: the next takes over what it left.
+        for (let tries = 0; tries < 2 && !doc; tries++) {
+          try { ({ result, doc } = await workflowCommand({ action: "open-reviewer", taskId: task.id, opening }, { timeout: OPENING_MS })); }
+          catch (error) { result = { status: "unsaved", error: String(error?.message ?? error) }; }
         }
+        follow.cancel();
+        mine.live = false;
+        // Not saved, it opens again when the run state next moves.
+        if (result.status === "unsaved") this.openings.delete(task.id);
+        if (doc) this.takeDoc({ doc });
+        if (result.error) notify({ title: result.status === "opened" ? "The reviewer opened, but its review did not start" : "The reviewer did not open", body: result.error, level: "error" });
+        if (result.status === "stale") this.openPendingReviewers(this.workflowTasks, cx);
+        cx.notify();
       });
     }
   }
@@ -1126,6 +1096,7 @@ export class RunViews {
           () => openWorkflow(goal.id, task.id, { followUp: "rerun" }), { tip: "Opens a new task with this one's prompt in the run window; nothing is sent until you start it" })))
         .when(canCompare(task), (bar) => bar.child(this.compareButton(t, task, "task-compare")))
         .when(!waiting && Boolean(diff), (bar) => bar.child(diff)).child(div().flex_1()).child(more))
+      .when(Boolean(push && task.worktree.pushError && !this.runError), (el) => el.child(div().id("task-push-error").min_w(0).text_size(11).text_color(t.blocked).child(`Not pushed: ${task.worktree?.pushError}`)))
       .when(waiting, (el) => el.child(div().id("task-effect").min_w(0).text_size(11).text_color(t.muted).child(effect)));
   }
 }

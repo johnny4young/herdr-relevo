@@ -1,4 +1,5 @@
 import { setImmediate } from "node:timers";
+import { hostCall, inTask } from "./life.mjs";
 
 // Elements that record what a mod builds: any style call is accepted and ignored.
 export function element(kind = "div") {
@@ -52,13 +53,10 @@ export const text = (node) => (typeof node === "string" || typeof node === "numb
   ? String(node)
   : kids(node).map(text).filter(Boolean).join(" "));
 
-function cancelledTask() {
-  const p = new Promise(() => {});
-  p.cancel = () => {};
-  p.is_done = () => true;
-  return p;
-}
+const deadTask = () => ({ cancel() {}, is_done: () => true });
 
+// A view's context. After dispose() it is as Herdr leaves a closed view: its timers and tasks stop, `owner: null` or
+// not, what they wait on never settles, so no `finally` runs, and a host call already made still does its work.
 export function fakeCx() {
   const timers = [];
   const spawns = [];
@@ -81,10 +79,15 @@ export function fakeCx() {
     disposed: false,
     notified: 0,
     slept: [],
-    dispose() { cx.disposed = true; },
+    dispose() {
+      cx.disposed = true;
+      for (const entry of [...timers, ...spawns]) entry.cancel();
+    },
     notify() { cx.notified += 1; },
     stop_propagation() {},
+    // The Task it returns can only be cancelled: awaiting one goes on at once. A test waits on `entry.promise`.
     spawn(body, opts) {
+      if (cx.disposed) return deadTask();
       const entry = {
         opts,
         cancelled: false,
@@ -93,60 +96,25 @@ export function fakeCx() {
         is_done() { return entry.cancelled || entry.done; },
       };
       spawns.push(entry);
-      const detached = opts?.owner === null;
-      const alive = () => {
-        if (cx.disposed && !detached) throw Error("view closed");
-      };
       const taskCx = Object.create(cx, {
-        notify: {
-          value: () => {
-            if (entry.cancelled) return;
-            alive();
-            cx.notify();
-          },
-        },
-        sleep: {
-          value: (ms) => {
-            if (entry.cancelled) return new Promise(() => {});
-            try { alive(); } catch (err) { return Promise.reject(err); }
-            return cx.sleep(ms).then((value) => {
-              if (entry.cancelled) return new Promise(() => {});
-              alive();
-              return value;
-            });
-          },
-        },
-        spawn: { value: (nextBody, nextOpts) => (entry.cancelled ? cancelledTask() : cx.spawn(nextBody, nextOpts)) },
+        notify: { value: () => { if (!entry.cancelled) cx.notify(); } },
+        sleep: { value: (ms) => hostCall((n) => cx.sleep(n))(ms) },
+        spawn: { value: (nextBody, nextOpts) => (entry.cancelled ? deadTask() : cx.spawn(nextBody, nextOpts)) },
         timer: {
           value: {
-            every: (ms, fn) => (entry.cancelled ? cancelledTask() : cx.timer.every(ms, fn)),
-            after: (ms, fn) => (entry.cancelled ? cancelledTask() : cx.timer.after(ms, fn)),
+            every: (ms, fn) => (entry.cancelled ? deadTask() : cx.timer.every(ms, fn)),
+            after: (ms, fn) => (entry.cancelled ? deadTask() : cx.timer.after(ms, fn)),
           },
         },
       });
-      const run = Promise.resolve().then(() => {
-        if (entry.cancelled) return new Promise(() => {});
-        return body(taskCx);
-      });
-      // Mirrors QuickJS Task.cancel(): cancelled tasks never settle their outer promise.
-      const settled = new Promise((resolve, reject) => {
+      const run = inTask(() => entry.cancelled, () => Promise.resolve().then(() => (entry.cancelled ? new Promise(() => {}) : body(taskCx))));
+      entry.promise = new Promise((resolve, reject) => {
         run.then(
-          (value) => {
-            if (entry.cancelled) return;
-            entry.done = true;
-            resolve(value);
-          },
-          (err) => {
-            if (entry.cancelled) return;
-            entry.done = true;
-            reject(err);
-          },
+          (value) => { if (!entry.cancelled) { entry.done = true; resolve(value); } },
+          (error) => { if (!entry.cancelled) { entry.done = true; reject(error); } },
         );
       });
-      settled.cancel = entry.cancel;
-      settled.is_done = entry.is_done;
-      entry.promise = settled;
-      return settled;
+      return { cancel: entry.cancel, is_done: entry.is_done };
     },
     sleep: async (ms) => { cx.slept.push(ms); },
     focus_handle: () => ({ focus() {}, is_focused: () => false, release() {} }),

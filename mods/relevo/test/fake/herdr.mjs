@@ -1,6 +1,7 @@
 // The app's API over state a test sets. Unknown exec calls succeed with no output.
 import { spawnSync } from "node:child_process";
 import { URL, fileURLToPath } from "node:url";
+import { hostCall } from "./life.mjs";
 import { FIND, FORMAT, HOOKS, PRELUDE, QUIET, SANDBOX } from "../../lib/trusted-git.js";
 
 // This machine's git, found once: the sandbox remembers it for every test after. Without sandbox-exec (Linux, or
@@ -54,7 +55,7 @@ export const window = () => fake.window;
 export const theme = () => palette;
 export const settings = () => ({ zoom: 1 });
 export const home = () => fake.home ?? "/home/test";
-export const appHome = () => "/home/test/.config/herdr-app";
+export const appHome = () => fake.appHome ?? "/home/test/.config/herdr-app";
 // The runtime CLI a mod starts in the app folder, as this checkout's: a real-git test runs it for real.
 const CLI = fileURLToPath(new URL("../../runtime/cli.mjs", import.meta.url));
 export const runtimeCli = (cmd, args) => (args?.[0] === `${appHome()}/mods/relevo/runtime/cli.mjs` ? [process.execPath, [CLI, ...args.slice(1)]] : [cmd, args]);
@@ -69,19 +70,19 @@ export const openOverlay = (overlay) => { fake.overlays.push(overlay); };
 export const closeOverlay = (id) => { fake.closedOverlays.push(id); };
 export const playSound = () => {};
 export const setBadge = (text) => { fake.badges.push(text); return null; };
-export const pickFolder = async () => fake.picked ?? null;
-export const pickFiles = async () => fake.pickedFiles ?? null;
+export const pickFolder = hostCall(async () => fake.picked ?? null);
+export const pickFiles = hostCall(async () => fake.pickedFiles ?? null);
 export const machines = () => fake.machines ?? [];
-export const hc = async () => ({ code: 0, stdout: "", stderr: "" });
+export const hc = hostCall(async () => ({ code: 0, stdout: "", stderr: "" }));
 export const setAgentOrder = (order) => { fake.orders.push(order); return null; };
-export const nextCommand = () => never;
-export const readTextFile = async (path) => (fake.read ? fake.read(path) : fake.files[path] ?? null);
-export const writeTextFile = async (path, body, expected) => {
+export const nextCommand = hostCall(() => never);
+export const readTextFile = hostCall(async (path) => (fake.read ? fake.read(path) : fake.files[path] ?? null));
+export const writeTextFile = hostCall(async (path, body, expected) => {
   if (fake.write) return fake.write(path, body, expected);
   fake.files[path] = body;
-};
+});
 // A test sees git as if no sandbox were there; one that runs real git sets `fake.whole` to sandbox it too.
-export const exec = async (cmd, args = [], options = {}) => {
+export const exec = hostCall(async (cmd, args = [], options = {}) => {
   if (cmd === "sh" && args[1] === FIND) return { code: FOUND.status, stdout: FOUND.stdout, stderr: FOUND.stderr };
   const unwrap = !fake.whole || !SANDBOXED;
   if (unwrap && cmd === SANDBOX) {
@@ -107,8 +108,8 @@ export const exec = async (cmd, args = [], options = {}) => {
   }
   if (body && cmd === "sh") args = ["-c", `writable() { :; }; ${body}`, ...args.slice(2)];
   return { code: 0, stdout: "", stderr: "", ...(await fake.exec(cmd, args, options)) };
-};
-export const watchFolder = (path) => {
+});
+export const watchFolder = hostCall((path) => {
   const ready = fake.folderChanges.get(path);
   if (ready) {
     fake.folderChanges.delete(path);
@@ -119,4 +120,4 @@ export const watchFolder = (path) => {
   // As Herdr: cancel() resolves with [] and gives the watch back.
   pending.cancel = () => { fake.cancelledWatches.push(path); if (fake.folderWaits.get(path) === done) fake.folderWaits.delete(path); done([]); };
   return pending;
-};
+});

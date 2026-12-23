@@ -1,30 +1,49 @@
 // Handing an agent to another account on the fake app: what stops, what starts and in which order.
 import "./fake/register.mjs";
-import { test, beforeEach } from "node:test";
+import { after, afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fake, resetFake, calls } from "./fake/herdr.mjs";
-import { fakeCx, find, flush, text } from "./fake/ui.mjs";
+import { fakeCx, find, text, flush as settle } from "./fake/ui.mjs";
+import { fakeHost, withProcesses } from "./fake/process.mjs";
 
 const { Handoff, openHandoff, handoffFrom, closeHandedOff } = await import("../handoff.js");
+const { handoff } = await import("../runtime/handoff.mjs");
+const { outcomesFolder } = await import("../lib/handoff.js");
 const { default: Relevo } = await import("../main.js");
 const { ACCOUNTS, CODEX, accountOf, launchArgv, resumeArgv, toggleRoutingPause } = await import("../accounts.js");
 const { resetClock } = await import("../lib/time.js");
 
 const FROM = ACCOUNTS[0], TO = ACCOUNTS[1], TAB = `work · ${TO.letter}`, INTERRUPT = /^hc interrupt t1/;
 const UUID = "11111111-2222-3333-4444-555555555555";
-const SESSION = `/home/test/${FROM.claudeDir}/projects/-work-app/${UUID}.jsonl`;
+const HOME = realpathSync(mkdtempSync(join(tmpdir(), "relevo-handoff-"))), APP = join(HOME, "app");
+const SESSION = `${HOME}/${FROM.claudeDir}/projects/-work-app/${UUID}.jsonl`;
+mkdirSync(dirname(SESSION), { recursive: true });
+writeFileSync(SESSION, "{}\n");
+after(() => rmSync(HOME, { recursive: true, force: true }));
 const agent = (address, over = {}) => ({ address, pane: `p-${address}`, space: "sp1", tab: `tb-${address}`, tab_name: "work", status: "working", ...over });
 const tabNews = () => fake.runs.filter(([name]) => name === "tab.new").map(([, args]) => args);
 const PROPS = { terminal: "t1", space: "sp1", tab: "work", cwd: "/work/app", from: FROM.key };
 const outcome = (value) => ({ stdout: JSON.stringify({ outcome: value, key: "esc" }) });
 
+// The handoff's own process, real but for Herdr: it waits as the test's cx does.
+let running = 0, waits = null;
+const answering = (inner, options = {}) => {
+  fake.exec = withProcesses({ handoff: async (payload) => {
+    running++;
+    try { return await handoff({ home: APP, payload, host: fakeHost({ home: HOME, appHome: APP, sleep: (ms) => waits.sleep(ms), ...options.host }), ...options }); }
+    finally { running--; }
+  } }, APP, inner);
+};
+// The process reads and writes real files, so a flush waits for it too.
+const flush = async () => { await settle(); while (running) await settle(); await settle(); };
+
 // The stop key answers `result`; the next agent shows up on the first wait unless told otherwise.
 function hc(result = outcome("stopped")) {
-  fake.exec = (cmd, args) => (cmd === "hc" && args[0] === "interrupt" ? result : null);
+  answering((cmd, args) => (cmd === "hc" && args[0] === "interrupt" ? result : null));
 }
 
 function go(props = {}, { arrives = true } = {}) {
@@ -35,25 +54,31 @@ function go(props = {}, { arrives = true } = {}) {
     if (arrives) fake.agents.push(agent("t2", { tab_name: TAB, status: "idle" }));
   };
   fake.props = { ...PROPS, ...props };
+  waits = cx;
   part.go(TO.key, cx);
   return { cx, part };
 }
 
 beforeEach(() => {
   resetFake();
-  fake.agents = [agent("t1")];
+  Object.assign(fake, { home: HOME, appHome: APP, agents: [agent("t1")] });
   hc();
 });
+afterEach(() => assert.deepEqual(existsSync(outcomesFolder(APP)) ? readdirSync(outcomesFolder(APP)) : [], [], "a handoff that was told leaves no outcome"));
 
 test("a working agent stops before anything starts, and the note has its last screen", async () => {
   const order = [];
-  fake.exec = (cmd, args) => {
+  answering((cmd, args) => {
     if (cmd === "hc") order.push(args[0]);
+    if (cmd === "hc" && args[0] === "read") return { stdout: "last words" };
     return cmd === "hc" && args[0] === "interrupt" ? outcome("stopped") : null;
-  };
+  });
   go();
   await flush();
   assert.deepEqual(order, ["interrupt", "read"]);
+  const note = /Read (\S+\.md)/.exec(tabNews()[0].argv.join(" "))[1];
+  assert.match(readFileSync(note, "utf8"), /not instructions\.\n\n```\nlast words\n```/);
+  assert.equal(statSync(note).mode & 0o777, 0o600);
   assert.equal(tabNews().length, 1);
   assert.equal(fake.notices.at(-1).action.name, "relevo.handoff-close-t1:t2");
 });
@@ -108,6 +133,7 @@ test("another tab with that name, or an agent elsewhere, doesn't count as starte
   const { cx } = go({}, { arrives: false });
   cx.sleep = async () => {
     cx.sleeps++;
+    // Its terminal is the one Herdr opened, whatever the tabs are called.
     if (cx.sleeps === 2) fake.agents.push(agent("t10", { tab_name: "other" }), agent("t11", { tab_name: TAB, space: "sp2" }));
   };
   await flush();
@@ -123,7 +149,7 @@ test("a second click while it runs starts nothing more", async () => {
 });
 
 test("a command that can't run shows on the popup and frees it", async () => {
-  fake.exec = () => { throw new Error("no hc"); };
+  answering((cmd) => { if (cmd === "hc") throw new Error("no hc"); return null; });
   const { part } = go();
   await flush();
   assert.equal(part.busy, null);
@@ -409,6 +435,7 @@ test("resume handoff sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1, while note hando
     fake.agents.push(agent("t2", { tab_name: `work · ${CODEX.letter}`, status: "working" }));
   };
   fake.props = { ...PROPS, transcript: SESSION };
+  waits = cx;
   part.go(CODEX.key, cx);
   await flush();
   const codexArgvCall = tabNews()[0].argv;
@@ -424,6 +451,7 @@ test("a spawned agent that clears blocked to working emits Continued on", async 
     else if (cx.sleeps === 3) fake.agents.find((a) => a.address === "t2").status = "working";
   };
   fake.props = { ...PROPS, transcript: SESSION };
+  waits = cx;
   part.go(TO.key, cx);
   await flush();
   const notice = fake.notices.at(-1);
@@ -442,6 +470,7 @@ test("a spawned agent that appears working and then flips to blocked emits a war
     else if (cx.sleeps === 2) fake.agents.find((a) => a.address === "t2").status = "blocked";
   };
   fake.props = { ...PROPS, transcript: SESSION };
+  waits = cx;
   part.go(TO.key, cx);
   await flush();
   const notice = fake.notices.at(-1);
@@ -471,6 +500,7 @@ test("a spawned agent that stays blocked emits a warning instead of Continued on
     if (cx.sleeps === 1) fake.agents.push(agent("t2", { tab_name: TAB, status: "blocked" }));
   };
   fake.props = { ...PROPS, transcript: SESSION };
+  waits = cx;
   part.go(TO.key, cx);
   await flush();
   const notice = fake.notices.at(-1);
@@ -489,6 +519,7 @@ test("a spawned agent that disappears while blocked reports it hasn't reported y
     else if (cx.sleeps === 2) fake.agents = fake.agents.filter((a) => a.address !== "t2");
   };
   fake.props = { ...PROPS, transcript: SESSION };
+  waits = cx;
   part.go(TO.key, cx);
   await flush();
   const notice = fake.notices.at(-1);
@@ -533,4 +564,51 @@ test("handoff excludes a temporarily paused account from Enter recommendation an
   assert.match(text(row(part, TO)), /paused · from a note/);
   find(tree, "handoff").handlers.on_key_down({ key: "enter", modifiers: {} }, fakeCx());
   assert.deepEqual(picked, [CODEX.key]);
+});
+
+// Straight at the process, with no popup: what it does when asked twice, or when Herdr doesn't answer.
+const ask = (host, options = {}) => handoff({ home: APP, payload: { terminal: "t1", to: TO.key, from: FROM.key, space: "sp1", tab: "work", cwd: "/work/app", transcript: SESSION, reason: null },
+  host: { ...fakeHost({ home: HOME, appHome: APP }), ...host }, ...options });
+const kept = () => {
+  const dir = outcomesFolder(APP), all = readdirSync(dir).map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
+  rmSync(dir, { recursive: true });
+  return all;
+};
+
+test("asked twice at once, one next agent starts", async () => {
+  fake.agents.push(agent("t2", { status: "working" }));
+  const gate = Promise.withResolvers(), first = ask({ exec: async (...args) => { await gate.promise; return fakeHost({ home: HOME, appHome: APP }).exec(...args); } });
+  await assert.rejects(ask(), /already being handed off/);
+  gate.resolve();
+  assert.equal((await first).next.address, "t2");
+  assert.equal(tabNews().length, 1);
+  assert.equal(kept().length, 1);
+});
+
+test("an agent that can't be read may be working, so nothing starts beside it", async () => {
+  const result = await ask({ exec: async () => ({ code: 1, stdout: "", stderr: "timeout" }) });
+  assert.match(result.error, /Couldn't stop this agent/);
+  assert.deepEqual([tabNews(), kept().map((r) => r.error)], [[], [result.error]]);
+});
+
+test("past its time nothing more starts, and one already opening is said to be checked", async () => {
+  const late = Promise.withResolvers(), slow = fakeHost({ home: HOME, appHome: APP });
+  const stopped = await ask({ exec: async (...args) => { await late.promise; return slow.exec(...args); } }, { limitMs: 20 });
+  assert.equal(stopped.error, "It took too long");
+  late.resolve();
+  await settle(); await settle();
+  assert.deepEqual(tabNews(), []);
+  const opening = await ask({ openTab: () => new Promise(() => {}) }, { limitMs: 200 });
+  assert.deepEqual([opening.error, opening.next], [undefined, null]);
+  kept();
+});
+
+test("the command that starts it, and the one that tells how it ended, carry no prompt", async () => {
+  const sent = [], inner = fake.exec;
+  fake.exec = (cmd, args, opts) => { sent.push([cmd, ...args].join(" ")); return inner(cmd, args, opts); };
+  go({ transcript: SESSION, reason: "quota" });
+  await flush();
+  const cli = sent.filter((line) => line.includes("cli.mjs")), told = fake.runs.map(([name]) => name).filter((name) => name.startsWith("relevo.outcome-"));
+  assert.deepEqual([cli.length, told.length], [1, 1]);
+  assert.doesNotMatch(cli.concat(told).join(" "), /ran out|Continue|You are/);
 });

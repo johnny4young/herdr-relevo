@@ -212,6 +212,43 @@ test('a branch with an open pull request gets no push until the person asks for 
   assert.equal(git(origin, 'rev-parse', 'feat/x'), f.git('rev-parse', 'HEAD'));
 });
 
+test('one acceptance also pushes a fix to its pull request; a push that is refused is kept in the task until one lands', async (t) => {
+  const f = await setup(t), { origin } = publish(t, f);
+  f.git('push', '-q', 'origin', 'feat/x');
+  const fixes = (id) => transaction(f.home, (doc) => { doc.tasks.find((x) => x.id === id).worktree.prHead = 'feat/x'; });
+  const at = () => git(origin, 'rev-parse', 'feat/x');
+  const id = await f.reviewed(() => f.write('a.txt', 'a\n')); fixes(id);
+  // Someone pushed to the pull request while it was reviewed.
+  const other = git(f.root, 'commit-tree', '-p', 'feat/x', '-m', 'theirs', 'feat/x^{tree}');
+  git(f.root, 'push', '-q', 'origin', `${other}:refs/heads/feat/x`);
+  const { result, doc } = await f.accept(id, { push: true });
+  assert.match(result.pushError, /feat\/x moved on GitHub/);
+  const task = doc.tasks.find((x) => x.id === id);
+  assert.deepEqual([task.state, task.worktree.pushError, task.worktree.pushed, at()], ['accepted', result.pushError, undefined, other]);
+  assert.ok(doc.events.some((e) => e.type === 'Not pushed to the pull request'));
+
+  git(origin, 'update-ref', 'refs/heads/feat/x', f.git('rev-parse', 'HEAD~1'));
+  await f.runtime.command({ action: 'worktree-push', taskId: id });
+  const head = f.git('rev-parse', 'HEAD');
+  assert.deepEqual([f.task(id).worktree.pushed, f.task(id).worktree.pushError, at()], [head, undefined, head]);
+});
+
+test('an acceptance that did not commit pushes nothing, and one that pushes says so', async (t) => {
+  for (const commits of [false, true]) {
+    const f = await setup(t), { origin } = publish(t, f);
+    f.git('push', '-q', 'origin', 'feat/x');
+    const id = await f.reviewed(() => f.write('a.txt', 'a\n')), was = git(origin, 'rev-parse', 'feat/x');
+    transaction(f.home, (doc) => { doc.tasks.find((x) => x.id === id).worktree.prHead = 'feat/x'; });
+    // Another git holds the branch, so the acceptance is saved without its commit.
+    if (!commits) fs.writeFileSync(path.join(f.root, '.git/refs/heads/feat/x.lock'), '');
+    const { result } = await f.accept(id, { push: true });
+    assert.equal(f.task(id).state, 'accepted');
+    const now = git(origin, 'rev-parse', 'feat/x');
+    if (commits) assert.deepEqual([result.pushed, now], [f.git('rev-parse', 'HEAD'), f.git('rev-parse', 'HEAD')]);
+    else assert.deepEqual([Boolean(result.commitError), result.pushed, result.pushError, f.task(id).worktree.pushError, now], [true, undefined, undefined, undefined, was]);
+  }
+});
+
 test("a branch's own upstream is never changed, and one that pushes elsewhere is not published", async (t) => {
   const f = await setup(t), { origin, ghCalls } = publish(t, f);
   f.git('branch', '-q', '--set-upstream-to', 'origin/main');

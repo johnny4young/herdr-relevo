@@ -25,8 +25,8 @@ export const GOAL_SCOPE = "relevo.goals.scope";
 const WAKE_MS = 60000;
 // A mark hides a review until its task returns a new revision or the question changes.
 const textKey = (s) => [...s].reduce((h, c) => (h * 31 + c.codePointAt(0)) >>> 0, 7).toString(36);
-export const workflowCommand = async (payload) => {
-  const result = await runtimeCommand(payload);
+export const workflowCommand = async (payload, opts = undefined) => {
+  const result = await runtimeCommand(payload, opts);
   let response = {};
   try { response = JSON.parse(result.stdout || result.stderr || "{}"); } catch { /* reported below */ }
   if (response.error || result.code !== 0) throw Error(response.error || result.stderr || "Workflow command failed");

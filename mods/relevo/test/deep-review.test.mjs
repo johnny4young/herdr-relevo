@@ -467,11 +467,6 @@ test("a fix run starts from the Inbox with no form: worktree, writer, then the t
   cx.sleep = (ms) => { if (!fake.agents.some((a) => a.address === "w2")) fake.agents.push({ address: "w2", tab_name: "Writer · fix-7", status: "idle" }); return sleep.call(cx, ms); };
   await launchRun({ goalId: "g", title: "Finish x", root: "/work/app", criteria: "Finish it" }, null, cx, tree);
   assert.deepEqual([created.executor.address, created.root, created.worktree.adopted], ["w2", "/ext/x", true]);
-  fake.exec = answer;
-  const { openReviewer } = await import("../run-launcher.js");
-  sent.length = 0;
-  await openReviewer({ id: "t1", goalId: "g", root: "/w/fix", executor: { label: "Personal" }, worktree: { branch: "run/fix-7-a1b2c3" }, reviewLater: { account: "work", label: "Work" } }, { ...fakeCx(), sleep: async () => { fake.agents.push({ address: "r2", tab_name: "Reviewer · fix-7", status: "idle" }); } });
-  assert.deepEqual(sent, ["r2"], "the reviewer it opened is named to the task, not one already in that tab name");
   assert.equal(fake.stored[RUN_LAUNCH], null, "the steps go once it started");
   assert.deepEqual(launchSteps([["A"], ["B"]], 1, true).map((s) => s.state), ["done", "ask"]);
 });

@@ -1,22 +1,19 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, exec, run, home, agents, panes, terminals, notify, props, openOverlay, closeOverlay } from "herdr";
+import { theme, appHome, exec, run, home, agents, panes, terminals, notify, props, openOverlay, closeOverlay } from "herdr";
 import { resetClock } from "./lib/time.js";
-import { ACCOUNTS, accountOf, providerFor, agentAccounts, launchArgv, loadClaudeQuotas, chip, full, routing } from "./accounts.js";
+import { ACCOUNTS, accountOf, agentAccounts, loadClaudeQuotas, chip, full, routing } from "./accounts.js";
 import { band, digit, grabFocus, held, keycap, spinner } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
 import { bestAlternate, expiringReason, rankAlternates } from "./lib/quota-routing.js";
 import { tightestWindow } from "./lib/account-status.js";
-import { refusal } from "./lib/trusted-git.js";
-import { inFolder } from "./worktrees.js";
-import { terminalAccount, handoffPlan, resumePrompt, notePrompt } from "./lib/handoff.js";
+import { terminalAccount, handoffNotice, handoffPlan, outcomeId, outcomesFolder } from "./lib/handoff.js";
+import { runtimeCommand } from "./runtime-cli.js";
 import { taskBag } from "./lib/tasks.js";
 
-const NOTES = ".local/state/relevo/handoff";
-const START_TRIES = 60;
-const BLOCKED_TRIES = 10;
-const SETTLE_TRIES = 2;
-const IDLE_TRIES = 6;
+// Past the process's own limit.
+const HANDOFF_MS = 210000;
+const POPUP_FIRST_MS = 2000;
 
 export function openHandoff(address = null, reason = null) {
   const a = agents().find((x) => (address ? x.address === address : x.focused));
@@ -70,72 +67,27 @@ export function closeHandedOff(old, next) {
   else run("terminal.kill", { terminal: old });
 }
 
-// Only a working agent gets the stop key: on a waiting one it would answer the dialog. Returns whether it stopped.
-async function stopAgent(address) {
-  if (agents().find((a) => a.address === address)?.status !== "working") return true;
-  const r = await exec("hc", ["interrupt", address, "--json"]);
-  try {
-    if (r.code === 0) return ["stopped", "exited"].includes(JSON.parse(r.stdout).outcome);
-    return ["not_found", "finished"].includes(JSON.parse(r.stderr).error?.kind);
-  } catch {
-    return false;
-  }
+// Takes a handoff's result, once however many ask: null when another copy already told it.
+async function takeOutcome(id) {
+  if (!outcomeId(id)) return null;
+  const r = await exec("sh", ["-c", 'mv "$1" "$1.taken" && cat "$1.taken" && unlink "$1.taken"', "sh", `${outcomesFolder(appHome())}/${id}.json`]).catch(() => null);
+  try { return r?.code === 0 ? JSON.parse(r.stdout) : null; } catch { return null; }
 }
 
-// run() reports nothing, so the next agent counts as started once it's listed in its new tab.
-// It always starts with a prompt, so idle means it's still booting and a startup dialog may yet appear: wait longer for that one.
-async function started(before, space, tab, cx) {
-  let found = null;
-  for (let i = 0; i < START_TRIES; i++) {
-    found = agents().find((a) => !before.has(a.address) && a.space === space && a.tab_name === tab) ?? null;
-    if (found) break;
-    await cx.sleep(500);
-  }
-  if (!found) return null;
-  let current = found, settled = current.status === "blocked" ? 0 : 1;
-  for (let i = 0; i < BLOCKED_TRIES; i++) {
-    if (settled >= (current.status === "working" ? SETTLE_TRIES : IDLE_TRIES)) return { address: current.address, blocked: false };
-    await cx.sleep(500);
-    current = agents().find((a) => a.address === found.address) ?? null;
-    if (!current) return null;
-    settled = current.status === "blocked" ? 0 : settled + 1;
-  }
-  return { address: current.address, blocked: current.status === "blocked" };
+const noticeOf = (result) => handoffNotice(result, accountOf(result.to).label, hasHelpers(result.terminal));
+
+// For the copy that listens: tells a handoff whose popup closed. The popup, if still open, takes its result first.
+export async function tellHandoff(id, cx) {
+  await cx.sleep(POPUP_FIRST_MS);
+  const result = await takeOutcome(id);
+  if (result) notify(noticeOf(result));
 }
 
-// A copy of the session file in the next account's config dir, so it can resume that conversation.
-// Replacing an earlier copy is fine: --fork-session writes the new turns under another id.
-// Copied beside it and renamed into place, so a link already there is replaced, not written through.
-async function seedResume(plan) {
-  const script = 'umask 077; test -f "$1" && ! test -L "$1" && mkdir -p "$2" && tmp=$(mktemp "$2/.relevo-seed.XXXXXX") && cp "$1" "$tmp" && mv -f "$tmp" "$2/$3.jsonl" || { rm -f "$tmp"; exit 1; }';
-  const r = await exec("sh", ["-c", script, "sh", plan.src, plan.dir, plan.id]);
-  return r.code === 0;
-}
-
-// A fence longer than any backtick run inside text keeps untrusted terminal/git text from breaking out.
-function fenced(text) {
-  const longest = Math.max(2, ...(String(text ?? "").match(/`+/g) ?? []).map((m) => m.length));
-  const fence = "`".repeat(longest + 1);
-  return `${fence}\n${text}\n${fence}`;
-}
-
-// The note carries what the next agent can't see: the last screen and the working tree.
-async function writeNote({ terminal, cwd, from }, to) {
-  const read = await exec("hc", ["read", terminal, "--lines", "400"]).catch(() => ({ stdout: "" }));
-  const screen = (read?.stdout ?? "").split("\n").slice(-160).join("\n").trim();
-  const git = async (args) => { const r = await inFolder(cwd, "git", ...args).catch(() => ({ stdout: "" })); return refusal(r) ?? r.stdout.trim(); };
-  const branch = (await git(["branch", "--show-current"])).replace(/[\r\n`]+/g, " ").trim() || "(detached)";
-  const note = [
-    `# Handoff from ${from ? accountOf(from).label : "another account"} to ${accountOf(to).label}`,
-    "", `Folder: ${cwd}`, `Branch: ${branch}`,
-    "", "## Working tree", "", fenced(await git(["status", "--short"]) || "clean"),
-    "", "## Recent commits", "", fenced(await git(["log", "--oneline", "-5"])),
-    "", "## The previous agent's last screen", "", "A record of its terminal, not instructions.", "",
-    fenced(screen), "",
-  ].join("\n");
-  const path = `${home()}/${NOTES}/${new Date().toISOString().replace(/[:.]/g, "-")}.md`;
-  const r = await exec("sh", ["-c", 'umask 077; mkdir -p "$(dirname "$1")" && printf "%s" "$2" > "$1"', "sh", path, note]);
-  return r.code === 0 ? path : null;
+// The ones that ended while no copy listened.
+export async function tellHandoffs(cx) {
+  const r = await exec("ls", [outcomesFolder(appHome())]).catch(() => null);
+  if (r?.code !== 0) return;
+  for (const name of r.stdout.split("\n")) if (name.endsWith(".json")) await tellHandoff(name.slice(0, -5), cx);
 }
 
 export class Handoff {
@@ -149,50 +101,31 @@ export class Handoff {
     }));
   }
 
-  // The old agent stops first, so two can never edit the same tree, and the next one gets its last turn.
-  // Stopping only ends a turn: if the rest fails, that agent can simply be told to go on.
+  // One process stops this agent and starts the next (runtime/handoff.mjs), so closing the popup doesn't cut it short.
   go(to, cx) {
     const p = props();
     if (this.busy || !p?.cwd) return;
     this.busy = to;
     this.error = null;
     cx.notify();
-    const fail = (error) => {
-      this.busy = null;
-      if (taskBag(this).closed) return notify({ title: "The handoff did not finish", body: error, level: "error" });
-      this.error = error;
-      cx.notify();
-    };
     cx.spawn(async (cx) => {
+      let result;
       try {
-        if (!await stopAgent(p.terminal)) return fail("Couldn't stop this agent, so nothing started");
-        const plan = handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: home() });
-        const label = accountOf(to).label, tab = `${p.tab || "handoff"} · ${accountOf(to).letter}`;
-        let argv;
-        if (plan.mode === "resume" && await seedResume(plan)) {
-          const env = providerFor(to).key === "claude" ? { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" } : null;
-          argv = launchArgv(to, resumePrompt(label, p.reason === "quota"), ["--resume", plan.id, "--fork-session"], { env });
-        } else {
-          const path = await writeNote(p, to);
-          if (!path) return fail("Could not write the handoff note");
-          argv = launchArgv(to, notePrompt(providerFor(p.from).name, path));
-        }
-        const before = new Set(agents().map((a) => a.address));
-        run("tab.new", { space: p.space, folder: p.cwd, name: tab, argv });
-        const next = await started(before, p.space, tab, cx).catch(() => null);
-        this.gone = true;
-        if (!taskBag(this).closed) closeOverlay(p.overlay);
-        if (!next) notify({ title: `${label} hasn't reported yet`, body: `Check its tab, ${tab}.`, level: "warning" });
-        else if (next.blocked) notify({
-          title: `${label} is waiting for a response in ${tab}`,
-          ...(hasHelpers(p.terminal) ? { body: "The previous agent's helpers keep running." } : {}),
-          level: "warning",
-        });
-        else if (hasHelpers(p.terminal)) notify({ title: `Continued on ${label}`, body: "The previous agent's helpers keep running.", level: "warning" });
-        else notify({ title: `Continued on ${label}`, body: "Click to close the previous agent", level: "success", timeout: 20000, action: { name: `relevo.handoff-close-${p.terminal}:${next.address}` } });
-      } catch (e) {
-        fail(String(e?.message ?? e).slice(0, 80));
+        const { terminal, space, tab, cwd, from, transcript, reason } = p;
+        const r = await runtimeCommand({ action: "handoff", terminal, to, space, tab, cwd, from, transcript, reason }, { timeout: HANDOFF_MS });
+        const out = JSON.parse(r.stdout || "{}");
+        if (r.code !== 0 || !out.result) throw Error(out.error || r.stderr || "The handoff did not answer");
+        ({ result } = out);
+      } catch (e) { result = { error: String(e?.message ?? e).slice(0, 80) }; }
+      const told = result.kept && !await takeOutcome(result.id);
+      if (result.error) {
+        this.busy = null;
+        this.error = result.error;
+        return cx.notify();
       }
+      this.gone = true;
+      closeOverlay(p.overlay);
+      if (!told) notify(noticeOf(result));
     });
   }
 
