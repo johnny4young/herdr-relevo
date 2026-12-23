@@ -24,6 +24,8 @@ const cliPath = fileURLToPath(import.meta.url);
 const STATE_ROOT_REL = path.join(".local", "state", "relevo");
 // `security` may take 10 s each, and runs under the index lock.
 const KEYCHAIN_WAIT_MS = 15000;
+// `security -i` reads this much of a line, its end included, and runs what is left as another command.
+const KEYCHAIN_LINE_BYTES = 4095;
 const DROP_WAIT_MS = 5000;
 const DROP_KEPT_MS = 60000;
 const STOPS = ["SIGTERM", "SIGINT", "SIGHUP"];
@@ -130,8 +132,15 @@ export function createKeychainStore({ home = os.homedir(), execSync = execFileSy
       const encoded = `${B64_PREFIX}${Buffer.from(value, "utf8").toString("base64")}`;
       // Both `account` and `encoded` contain only safe ASCII tokens (no quotes, spaces, or newlines).
       const cmd = `add-generic-password -U -s "${KEYCHAIN_SERVICE}" -a "${account}" -w "${encoded}"\n`;
+      const over = Buffer.byteLength(cmd) - KEYCHAIN_LINE_BYTES;
+      if (over > 0) {
+        const room = Math.max(0, Math.floor((encoded.length - B64_PREFIX.length - over) / 4) * 3);
+        throw Error(`${name} is too long for the macOS Keychain: ${Buffer.byteLength(value)} bytes, and at most ${room} fit with this name and scope. Keep it in 1Password and save its op:// reference instead`);
+      }
       updateIndex(home, (prev) => {
-        execSync("security", ["-i"], { input: cmd, encoding: "utf8", timeout: 10000, stdio: ["pipe", "pipe", "pipe"] });
+        // Its output and its error can repeat the value.
+        try { execSync("security", ["-i"], { input: cmd, encoding: "utf8", timeout: 10000, stdio: ["pipe", "ignore", "ignore"] }); }
+        catch (err) { throw Error(`The Keychain did not save ${name} (security: ${err?.status ?? err?.signal ?? err?.code ?? "no answer"})`); }
         const entries = prev.filter((e) => !(e.scope === scope && e.name === name));
         entries.push({ scope, name });
         return entries;

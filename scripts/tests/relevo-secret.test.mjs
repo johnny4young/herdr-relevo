@@ -6,6 +6,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { setTimeout as wait } from "node:timers/promises";
 import { URL, fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 
 import { buildRedactor, extractSecretAsks, normalizeScope, scopeChain } from "../../mods/relevo/lib/secrets.js";
 import { createKeychainStore, createVaultStore, main } from "../../mods/relevo/runtime/secret-cli.mjs";
@@ -168,6 +169,46 @@ test("secret-cli set, list, names, rm, and run with op:// resolution and output 
   assert.equal(kc.get("global", "PEM_KEY"), "-----BEGIN KEY-----\nline2-café\n-----END KEY-----");
 
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+// `security -i` as measured: a line past 4,095 bytes, its end included, becomes two commands.
+test("a secret too long for the Keychain is refused before security runs, and what is there stays", async (t) => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-secret-long-")));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const lines = [], kc = createKeychainStore({ home, execSync: (_bin, _args, { input }) => { lines.push(input); return ""; } });
+  const set = async (value, args, store = kc) => { const io = captureIO(); return [await main(["set", ...args], { home, store, readInput: async () => value, ...io }), io.err()]; };
+  for (const [name, ...scope] of [["K", "--global"], ["N".repeat(100), "--repo", `${"r".repeat(90)}/${"s".repeat(90)}`]]) {
+    for (const unit of ["a", "é", "😀"]) {
+      const [, refused] = await set(unit.repeat(4000), [name, ...scope]);
+      const room = Number(/at most (\d+) fit/.exec(refused)[1]), size = Buffer.byteLength(unit), fits = unit.repeat(Math.floor(room / size)) + "b".repeat(room % size);
+      lines.length = 0;
+      assert.deepEqual(await set(fits, [name, ...scope]), [0, ""]);
+      assert.ok(Buffer.byteLength(lines[0]) <= 4095 && Buffer.byteLength(lines[0]) > 4091, "the limit is the real one");
+      const index = fs.readFileSync(path.join(home, ".local/state/relevo/secrets/index.json"), "utf8");
+      const [code, said] = await set(`${fits}c`, [name, ...scope]);
+      assert.deepEqual([code, lines.length, fs.readFileSync(path.join(home, ".local/state/relevo/secrets/index.json"), "utf8")], [1, 1, index]);
+      assert.equal(said, `${name} is too long for the macOS Keychain: ${room + 1} bytes, and at most ${room} fit with this name and scope. Keep it in 1Password and save its op:// reference instead\n`);
+    }
+  }
+  const vault = createVaultStore(path.join(home, "vault.json")), long = "é".repeat(9000);
+  assert.deepEqual([await set(long, ["K", "--global"], vault), vault.get("global", "K") === long], [[0, ""], true]);
+});
+
+test("a Keychain save that fails says so with its code, never with what security printed", async (t) => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-secret-fail-")));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  for (const [how, code] of [[{ status: 45 }, "45"], [{ status: null, signal: "SIGTERM", code: "ETIMEDOUT" }, "SIGTERM"], [{ code: "ENOENT" }, "ENOENT"]]) {
+    let stdio;
+    const store = createKeychainStore({ home, execSync: (_bin, _args, opts) => {
+      stdio = opts.stdio;
+      throw Object.assign(Error(`Command failed: ${opts.input}`), { stdout: opts.input, stderr: opts.input, output: [null, opts.input, opts.input], ...how });
+    } });
+    assert.throws(() => store.set("global", "K", "fake-value"), (err) => !inspect(err, { depth: 9, showHidden: true }).includes(Buffer.from("fake-value").toString("base64")));
+    const io = captureIO();
+    assert.equal(await main(["set", "K", "--global"], { home, store, readInput: async () => "fake-value", ...io }), 1);
+    assert.deepEqual([io.out(), io.err(), stdio], ["", `The Keychain did not save K (security: ${code})\n`, ["pipe", "ignore", "ignore"]]);
+    assert.deepEqual(store.list(), []);
+  }
 });
 
 test("secret-cli ask/cancel/run rejects reviewers and sets/clears terminal labels", async () => {
