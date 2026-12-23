@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Land keeps a worktree that has git-ignored files worth keeping.** Merging a PR with **Land** used to remove its clean worktree even when it held local ignored files such as `.env.local` or a database file, after closing its space and resting agent panes. Land now checks first, keeps the worktree and leaves its space and panes open while listing the files on the Landed card, and checks again once programs stop before removing a clean worktree. It also keeps a worktree where an agent is waiting for your answer, instead of closing that agent. Maintenance's **Remove** and **Delete forever** now record the confirmed ignored file paths in `deletions.log`.
+
 ## 0.28.0 · 2026-12-22
 
 - **Before you update: Herdr Desktop 0.1.19 or later.** Earlier builds are no longer tested or supported.

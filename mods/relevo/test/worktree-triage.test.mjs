@@ -799,3 +799,28 @@ test("Remove, Remove N and Delete leave the worktree of an open run alone, as th
   assert.deepEqual([(await removalCheck(w)).error, Boolean((await deleteCheck(w)).error)], ["could not check its files", true]);
   Object.assign(fake, { read, exec, files: {} });
 });
+
+test("real git: Delete forever logs confirmed ignored files in deletions.log", async (t) => {
+  const { w, path, git } = realTree(t), root = rootOf(w), tree = { ...w, repo: "app" };
+  write(path, ".gitignore", ".env.local\ndev.sqlite\nnode_modules/\n");
+  git("add", ".gitignore");
+  git("commit", "-qm", "ignore local files");
+  write(path, ".env.local", "SECRET=1\n");
+  write(path, "dev.sqlite", "sqlite\n");
+  mkdirSync(join(path, "node_modules"));
+  write(path, "node_modules/pkg", "x\n");
+  later();
+  const real = fake.exec;
+  fake.exec = (cmd, args, options) => real(cmd, args.map((a) => (a === "/home/test/relevo-backups" ? root : a)), options);
+  const { v } = view({});
+  v.worktrees = [tree];
+  const cx = fakeCx();
+  v.askDelete(tree, cx);
+  await settled();
+  assert.match(v.deleteAsk.text, /2 ignored/);
+  v.askDelete(tree, cx);
+  await settled();
+  assert.equal(existsSync(path), false);
+  const [entry] = readFileSync(join(root, "deletions.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(entry.ignored, [".env.local", "dev.sqlite"]);
+});
