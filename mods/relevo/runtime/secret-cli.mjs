@@ -5,12 +5,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   KEYCHAIN_SERVICE,
   OP_REF,
   SECRET_ASK_PREFIX,
   buildRedactor,
+  dropFolder,
   isValidSecretName,
   keychainAccount,
   normalizeScope,
@@ -22,6 +24,9 @@ const cliPath = fileURLToPath(import.meta.url);
 const STATE_ROOT_REL = path.join(".local", "state", "relevo");
 // `security` may take 10 s each, and runs under the index lock.
 const KEYCHAIN_WAIT_MS = 15000;
+const DROP_WAIT_MS = 5000;
+const DROP_KEPT_MS = 60000;
+const STOPS = ["SIGTERM", "SIGINT", "SIGHUP"];
 const LOCAL_TID = /^[A-Za-z0-9][-A-Za-z0-9_]{0,79}$/;
 const B64_PREFIX = "relevo:b64:";
 
@@ -221,23 +226,52 @@ function verifyCallerTerminal(env, execSync = execFileSync, { requireTerminal = 
   return tid;
 }
 
-// Validates the drop file strictly inside ~/.local/state/relevo/secrets/drop before reading and unlinking it.
-function readAndDeleteDropFile(filePath, home) {
-  const dropRoot = fs.realpathSync(path.join(stateDir(home), "drop"));
-  const parentReal = fs.realpathSync(path.dirname(filePath));
-  if (parentReal !== dropRoot && !parentReal.startsWith(`${dropRoot}${path.sep}`)) {
-    throw Error("Value file must live inside the secrets drop folder");
-  }
-  const validatedPath = path.join(parentReal, path.basename(filePath));
-  const fd = fs.openSync(validatedPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+// Null until the whole JSON string is there: the panel may still be writing it.
+function readDropped(file) {
+  let fd;
+  try { fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK); }
+  catch (err) { if (err?.code === "ENOENT") return null; throw err; }
   try {
     const st = fs.fstatSync(fd);
-    if (!st.isFile() || st.size > 1024 * 1024) throw Error("Value file must be a regular file under 1 MiB");
-    return fs.readFileSync(fd, "utf8");
+    if (!st.isFile() || st.size > 1024 * 1024) throw Error("The value must be a regular file under 1 MiB");
+    fs.fchmodSync(fd, 0o600);
+    const text = fs.readFileSync(fd, "utf8");
+    try { return String(JSON.parse(text)); } catch { return null; }
   } finally {
     fs.closeSync(fd);
-    try { fs.unlinkSync(validatedPath); } catch { /* already removed */ }
   }
+}
+
+// Takes the value from a folder in drop/ and removes that folder however it ends. It may start before the value is there.
+async function takeDropped(folder, home, waitMs) {
+  const dir = fs.realpathSync(folder);
+  if (path.dirname(dir) !== fs.realpathSync(dropFolder(home))) throw Error("The value's folder must be inside the secrets drop folder");
+  const clear = () => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  const stop = () => { clear(); process.exit(1); };
+  for (const signal of STOPS) process.once(signal, stop);
+  try {
+    for (const from = Date.now(); Date.now() - from < waitMs && fs.existsSync(dir);) {
+      const value = readDropped(path.join(dir, "value"));
+      if (value !== null) return value;
+      await sleep(20);
+    }
+    throw Error("The value did not arrive");
+  } finally {
+    clear();
+    for (const signal of STOPS) process.off(signal, stop);
+  }
+}
+
+// What a save that was killed left behind. A save takes its value within seconds, so an older one is nobody's.
+export function sweepDrops(home = os.homedir()) {
+  const drop = dropFolder(home);
+  try {
+    if (!fs.lstatSync(drop).isDirectory()) return;
+    for (const name of fs.readdirSync(drop)) {
+      const left = path.join(drop, name);
+      if (/^ask[-.]/.test(name) && Date.now() - fs.lstatSync(left).mtimeMs > DROP_KEPT_MS) fs.rmSync(left, { recursive: true, force: true });
+    }
+  } catch { /* the next sweep */ }
 }
 
 function inferRepoScope(cwd, execSync = execFileSync) {
@@ -316,12 +350,12 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     }
 
     if (cmd === "set") {
+      // Before anything can refuse the save: its folder goes either way.
+      const dropped = flags["value-folder"] ? await takeDropped(flags["value-folder"], home, deps.dropWaitMs ?? DROP_WAIT_MS) : null;
       const name = pos[0];
       if (!isValidSecretName(name)) throw Error("Invalid secret name (use A-Z, a-z, 0-9, _)");
       const scope = scopeFromFlags(flags);
-      const raw = flags["value-file"]
-        ? readAndDeleteDropFile(flags["value-file"], home)
-        : (deps.readInput ? await deps.readInput() : readStdinSync());
+      const raw = dropped ?? (deps.readInput ? await deps.readInput() : readStdinSync());
       const value = String(raw ?? "").replace(/\r?\n$/, "");
       if (!value) throw Error("Secret value cannot be empty");
       store.set(scope, name, value);

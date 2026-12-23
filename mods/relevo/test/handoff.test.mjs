@@ -4,7 +4,7 @@ import { after, afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fake, resetFake, calls } from "./fake/herdr.mjs";
@@ -15,6 +15,7 @@ const { Handoff, openHandoff, handoffFrom, closeHandedOff } = await import("../h
 const { handoff, takeOutcomes } = await import("../runtime/handoff.mjs");
 const { handoffNotice, outcomesFolder } = await import("../lib/handoff.js");
 const { main } = await import("../runtime/cli.mjs");
+const { dropFolder } = await import("../lib/secrets.js");
 const { default: Relevo } = await import("../main.js");
 const { ACCOUNTS, CODEX, accountOf, launchArgv, resumeArgv, toggleRoutingPause } = await import("../accounts.js");
 const { resetClock } = await import("../lib/time.js");
@@ -649,11 +650,14 @@ test("a handoff whose command failed shows what it saved: the next agent runs, o
   assert.deepEqual([/cut short/.test(cut.error), cut.busy, fake.notices], [true, null, []]);
 });
 
-test("asking for every outcome also removes the launch files nobody uses; asking for one doesn't wait for that", async () => {
+test("asking for every outcome also removes the launch files nobody uses and what a killed secret save left; asking for one doesn't wait for that", async () => {
   let sweeps = 0;
-  const took = async (more) => (await main(["--home", APP, "command", JSON.stringify({ action: "handoff-outcomes", ...more })], { host: () => ({ sweepLaunches: async () => { sweeps++; } }) })).output.result;
-  assert.deepEqual([await took({ id: UUID }), sweeps], [[], 0]);
-  assert.deepEqual([await took({}), sweeps], [[], 1]);
+  const drop = dropFolder(HOME), left = ["ask-1.tmp", "ask.old", "ask.new", "other"];
+  mkdirSync(drop, { recursive: true, mode: 0o700 });
+  for (const name of left) { if (name.startsWith("ask.")) mkdirSync(join(drop, name)); writeFileSync(join(drop, name.startsWith("ask.") ? `${name}/value` : name), "fake"); if (name !== "ask.new") utimesSync(join(drop, name), 1, 1); }
+  const took = async (more) => (await main(["--home", APP, "command", JSON.stringify({ action: "handoff-outcomes", ...more })], { host: () => ({ sweepLaunches: async () => { sweeps++; } }), userHome: HOME })).output.result;
+  assert.deepEqual([await took({ id: UUID }), sweeps, readdirSync(drop).length], [[], 0, 4]);
+  assert.deepEqual([await took({}), sweeps, readdirSync(drop).sort()], [[], 1, ["ask.new", "other"]]);
 });
 
 test("each hour the copy that listens asks again, when a file waits", async () => {
@@ -666,10 +670,13 @@ test("each hour the copy that listens asks again, when a file waits", async () =
   await settle();
   const mine = () => asked.filter((x) => x === "took" || x.some((dir) => dir.startsWith(outcomesFolder(APP))));
   assert.equal(mine().length, 1);
-  listing = "/x/launch:\nabc.sh\n";
-  cx.fire(3600000);
-  await settle();
-  assert.deepEqual(mine().slice(1), [[outcomesFolder(APP), join(APP, "relevo-workflow/launch")], "took"]);
+  for (const name of ["abc.sh", "ask.a1B2c3", "ask-1.tmp"]) {
+    asked.length = 0;
+    listing = `/x:\n${name}\n`;
+    cx.fire(3600000);
+    await settle();
+    assert.deepEqual(mine(), [[outcomesFolder(APP), join(APP, "relevo-workflow/launch"), dropFolder(HOME)], "took"]);
+  }
   relevo.close?.();
 });
 

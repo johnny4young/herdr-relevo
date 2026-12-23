@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import { setTimeout as wait } from "node:timers/promises";
 import { URL, fileURLToPath } from "node:url";
 
 import { buildRedactor, extractSecretAsks, normalizeScope, scopeChain } from "../../mods/relevo/lib/secrets.js";
@@ -95,21 +96,50 @@ test("secret-cli set, list, names, rm, and run with op:// resolution and output 
   assert.equal(io.out(), "tok=[REDACTED] op=[REDACTED]");
   assert.equal(io.err(), "b64=[REDACTED]");
 
-  // Value-file in drop folder is read and deleted; symlink/outside paths rejected
+  // A value's folder in drop is taken and removed; one outside, or a link, is refused and left alone.
   const dropDir = path.join(home, ".local", "state", "relevo", "secrets", "drop");
   fs.mkdirSync(dropDir, { recursive: true, mode: 0o700 });
-  const dropFile = path.join(dropDir, "ask-1.tmp");
-  fs.writeFileSync(dropFile, "dropped-secret-42\n", { mode: 0o600 });
-  io = captureIO();
-  assert.equal(await main(["set", "DROPPED_KEY", "--value-file", dropFile], { home, store: vault, ...io }), 0);
-  assert.equal(fs.existsSync(dropFile), false, "drop file must be deleted after reading");
-  assert.equal(vault.get("global", "DROPPED_KEY"), "dropped-secret-42");
+  const give = (name, args, deps = {}) => {
+    const folder = path.join(dropDir, name);
+    fs.mkdirSync(folder, { mode: 0o700 });
+    io = captureIO();
+    return { folder, file: path.join(folder, "value"), done: main(["set", ...args, "--value-folder", folder], { home, store: vault, ...io, ...deps }) };
+  };
+  // A folder's owner locks the file once it looks at it.
+  const seen = async (file) => { for (let i = 0; i < 1000 && (fs.statSync(file).mode & 0o777) !== 0o600; i++) await wait(10); return fs.statSync(file).mode & 0o777; };
+  const late = give("ask.late", ["DROPPED_KEY"]);
+  fs.writeFileSync(late.file, '"dropped-');
+  assert.equal(await seen(late.file), 0o600);
+  fs.appendFileSync(late.file, 'secret-42"');
+  assert.equal(await late.done, 0);
+  assert.equal(vault.get("global", "DROPPED_KEY"), "dropped-secret-42", "a value half written is waited for");
+  const never = give("ask.never", ["DROPPED_KEY"], { dropWaitMs: 40 });
+  assert.equal(await never.done, 1);
+  const refused = give("ask.refused", ["not a name"]);
+  fs.writeFileSync(refused.file, '"fake"');
+  assert.equal(await refused.done, 1);
+  assert.deepEqual(fs.readdirSync(dropDir), [], "its folder goes however the save ends");
 
-  const outsideFile = path.join(tmp, "outside.txt");
-  fs.writeFileSync(outsideFile, "nope");
-  io = captureIO();
-  assert.equal(await main(["set", "BAD_KEY", "--value-file", outsideFile], { home, store: vault, ...io }), 1);
-  assert.equal(fs.existsSync(outsideFile), true, "rejected outside --value-file must NOT be deleted");
+  const stopped = path.join(dropDir, "ask.stopped");
+  fs.mkdirSync(stopped);
+  fs.writeFileSync(path.join(stopped, "value"), '"fa');
+  const child = spawn(process.execPath, [path.join(import.meta.dirname, "../../mods/relevo/runtime/secret-cli.mjs"), "set", "STOPPED_KEY", "--value-folder", stopped],
+    { env: { HOME: home, RELEVO_SECRET_BACKEND: "vault" }, stdio: "ignore" });
+  await seen(path.join(stopped, "value"));
+  child.kill("SIGTERM");
+  assert.equal(await new Promise((resolve) => child.on("exit", resolve)), 1);
+  assert.equal(fs.existsSync(stopped), false, "a save told to stop removes it too");
+
+  const outside = path.join(tmp, "outside"), link = path.join(dropDir, "ask.link");
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, "value"), '"nope"');
+  fs.symlinkSync(outside, link);
+  for (const folder of [outside, link, dropDir]) {
+    io = captureIO();
+    assert.equal(await main(["set", "BAD_KEY", "--value-folder", folder], { home, store: vault, ...io }), 1);
+  }
+  assert.equal(fs.existsSync(path.join(outside, "value")), true, "a refused folder is not deleted");
+  fs.unlinkSync(link);
 
   // Keychain b64 envelope round-trips multiline + UTF-8 secrets losslessly without hex mangling.
   let storedCmd = "";

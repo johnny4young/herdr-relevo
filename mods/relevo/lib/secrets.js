@@ -4,6 +4,8 @@ export const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/;
 export const SECRET_ASK_PREFIX = "relevo.secret.ask.";
 export const KEYCHAIN_SERVICE = "relevo-secret";
 export const MASK_MIN = 4;
+// Each save hands its value over in a folder of its own here, `ask.XXXXXX`.
+export const dropFolder = (home) => `${home}/.local/state/relevo/secrets/drop`;
 export const OP_REF = /^op:\/\/[^\s"'`]+$/;
 
 const REPO_SLUG = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?$/;
