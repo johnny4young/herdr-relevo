@@ -21,6 +21,13 @@ const CHECKING_FOR = 120;
 const KEPT = 86400, FAILED_EVERY = 120;
 // How long a landed worktree waits for its space's programs to stop: STOP_WAITS × STOP_STEP ms.
 const STOP_WAITS = 20, STOP_STEP = 500;
+
+// An agent at work, or waiting for your answer, keeps its worktree.
+const agentNote = (list) => {
+  if (list.some((p) => p.status === "working")) return "kept its worktree: an agent is working there";
+  return list.some((p) => p.status === "blocked") ? "kept its worktree: an agent is waiting for you there" : null;
+};
+
 const first = (r) => (r?.stderr ?? "").trim().split("\n")[0];
 
 export class LandViews {
@@ -202,7 +209,7 @@ export class LandViews {
     if (await runIn(w.path).catch(() => true)) return "kept its worktree: a run is open there";
     const inside = (p) => p.cwd === w.path || p.cwd?.startsWith(`${w.path}/`);
     const before = panes().filter(inside);
-    if (before.some((p) => p.status === "working")) return "kept its worktree: an agent is working there";
+    if (agentNote(before)) return agentNote(before);
     const seen = new Set(before.map((p) => p.pane));
     const check = await removalCheck({ ...w, landed: true, allowIdleAgents: true });
     if (check.error) return `kept its worktree: ${check.error}`;
@@ -213,7 +220,7 @@ export class LandViews {
     const space = onFolder[0];
     const own = new Set((space?.tabs ?? []).map((x) => x.id));
     const here = panes().filter(inside);
-    if (here.some((p) => p.status === "working")) return "kept its worktree: an agent is working there";
+    if (agentNote(here)) return agentNote(here);
     const foreign = here.filter((p) => !own.has(p.tab));
     if (foreign.some((p) => !p.program?.agent || !seen.has(p.pane))) return "kept its worktree: open in a terminal";
     for (const p of foreign) run("pane.close", { pane: p.pane });

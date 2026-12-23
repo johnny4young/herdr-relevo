@@ -505,3 +505,34 @@ test("Land warns when a removed worktree isn't written to deletions.log", async 
   assert.equal(fake.stored[LANDING][URL].note, "worktree removed");
   assert.equal(fake.notices.filter((n) => n.title === "Removed, but not written to deletions.log" && n.body === WT).length, 1);
 });
+
+for (const [where, tab] of [["its own space", "tb9"], ["another space", "other"]]) {
+  test(`a landed PR keeps a worktree where an agent in ${where} waits for you, and closes nothing`, async () => {
+    fake.spaces = [{ id: "sp9", name: "feat", folder: WT, machine: "", tabs: [{ id: "tb9", name: "dev" }] }];
+    fake.panes = [{ pane: "p1", tab, cwd: WT, status: "blocked", program: { agent: "claude" } }];
+    const { box, cx } = await inbox();
+    cx.sleep = async () => { fake.panes = []; };
+    const note = await box.cleanUp({ clone: MAIN, branch: "feat", oid: OID }, cx);
+    assert.equal(note, "kept its worktree: an agent is waiting for you there");
+    assert.equal(fake.runs.filter(([name]) => /close/.test(name)).length, 0);
+    assert.equal(calls(/worktree remove/).length, 0);
+  });
+}
+
+test("an agent that starts waiting during Check #1 keeps the worktree, and closes nothing", async () => {
+  const agent = { pane: "p1", tab: "tb9", cwd: WT, status: "idle", program: { agent: "claude" } };
+  fake.spaces = [{ id: "sp9", name: "feat", folder: WT, machine: "", tabs: [{ id: "tb9", name: "dev" }] }];
+  fake.panes = [agent];
+  const base = fake.exec;
+  let checks = 0;
+  fake.exec = (cmd, args, options) => {
+    if (args.includes("--stage") && ++checks === 1) fake.panes = [{ ...agent, status: "blocked" }];
+    return base(cmd, args, options);
+  };
+  const { box, cx } = await inbox();
+  cx.sleep = async () => { fake.panes = []; };
+  const note = await box.cleanUp({ clone: MAIN, branch: "feat", oid: OID }, cx);
+  assert.equal(note, "kept its worktree: an agent is waiting for you there");
+  assert.equal(fake.runs.filter(([name]) => /close/.test(name)).length, 0);
+  assert.equal(calls(/worktree remove/).length, 0);
+});

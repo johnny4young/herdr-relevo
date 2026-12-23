@@ -318,7 +318,7 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
 - **Land**: `gh pr merge <n> --<method> --match-head-commit <oid>` (the repo's `viewerDefaultMergeMethod`, else the
   first it allows; `--auto` for Land when ready); every 20 s `gh pr view` until merged (a queued auto-merge older than 5 minutes every 2 minutes), then `gh run list --commit
   <merge>`; no runs after 3 minutes counts as landed. Cleanup finds the PR branch's worktree, keeps it and closes
-  nothing unless its HEAD is the PR's head, it passes Remove's checks (the day-of-use rule aside) and has no ignored
+  nothing unless its HEAD is the PR's head, it passes Remove's checks (the day-of-use rule aside), has no agent waiting for you and has no ignored
   files worth keeping; then it closes resting agents' panes from other spaces, closes its space, waits for programs
   to stop, checks again, removes it and deletes the branch with `-D` only when its tip is that head.
 - **Resolve conflicts**: a PR whose `mergeable` is `CONFLICTING` gets the `conflicts` skill first. Without
