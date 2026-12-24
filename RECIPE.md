@@ -202,7 +202,9 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
   worktrees. So does a shell command ending in a repo, and a change to the git state of a repo with a resting agent
   (`watchFolder` on its git folder, 2 s after the last write; new objects and locks don't count). Reads use
   `--no-optional-locks` with `core.fsmonitor` and `diff.autoRefreshIndex` off, so they can't wake the watch.
-  Fallbacks: local work 60 s and worktrees 10 min while the window is active, PRs 3 min. GitHub's merged-PR lists
+  Fallbacks: local work 60 s and worktrees 10 min while the window is active, PRs 3 min and 4 s after an agent in a GitHub repo
+  ends its turn (at most every 20 s). A PR scan reads each PR's signs (update time, commit, CI state, threads, merge
+  state) and in full only those whose signs changed, whose checks run, or read over 10 min ago. GitHub's merged-PR lists
   are cached 15 min per repo;
   ↻ skips the cache. Reviews redraws only when a card changes.
 - **PR skills**: the left part runs the skill (`/review`, `/fix-ci`, `/address-comments` by default) in a new tab
@@ -350,7 +352,7 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
 - **Keyboard**: `⌥⌘3` shows Reviews and gives it the keyboard (accent border); ↑/↓ select cards and rows,
   Enter runs the main action (go to the agent, review, run the PR's skill or go to its agent, open the
   worktree), Esc returns to the previous pane. In Maintenance `x`, `X`, `d` and Esc work the selection, and `s`, `o`, `d` the
-  selected worktree; `?` lists them. `⌘J` jumps to the next agent waiting on you and says how many are
+  selected worktree; `?` lists them. `⌘J` jumps to the next agent waiting on you (a dialog, or a turn that ended with a question) and says how many are
   left. `⌘]`/`⌘[` walk the agents in the Agents list's order. `⌥⌘1–5` show Files, Changes, Reviews, Runs and Issues; `⌥⌘B`
   the panel; `⌥⌘D` review; `⌥⌘A` handoff;
   `⌥⌘G` the branch's PR; `⌥⌘R` respond to it; `⌥⌘S` quick replies; `⌥⌘E` sessions; `⌥⌘U` Tokens & Usage; `⌥⌘W`/`⌥⇧⌘W` new or open worktree; `⌥⌘P`/`⌥⌘X` start Personal Claude or Codex; `⌥⌘N` the

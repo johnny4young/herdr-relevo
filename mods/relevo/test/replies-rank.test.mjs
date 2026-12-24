@@ -22,10 +22,15 @@ test("historySuggestions: three uses in 90 days, recent ones weigh more, newest 
 test("historySuggestions: commands, pastes, images, menu answers, long or broken lines and other folders don't count", () => {
   const thrice = (t, project) => [line(t, 1, project), line(t, 2, project), line(t, 3, project)];
   const text = lines(...thrice("/review-pr 12"), ...thrice("!git pull"), ...thrice("[Pasted text #1 +5 lines]"),
-    ...thrice("[Image #2]"), ...thrice("si"), ...thrice("x".repeat(81)), ...thrice("two\nlines here"),
+    ...thrice("[Image #2]"), ...thrice("1"), ...thrice("12"), ...thrice("x".repeat(81)), ...thrice("two\nlines here"),
     ...thrice("from the other place", "/w/acme-api"), "not json", ...thrice("keep this one"));
   const keep = (project) => !project.includes("acme");
   assert.deepEqual(historySuggestions(text, NOW, keep).map((s) => s.text), ["keep this one"]);
+});
+
+test("historySuggestions: a short yes counts, since agents ask in prose", () => {
+  const text = lines(line("si", 1), line("si", 2), line("Si.", 3), line("ok", 1));
+  assert.deepEqual(historySuggestions(text, NOW, () => true).map((s) => [s.text, s.uses]), [["si", 3]]);
 });
 
 test("recordUse: adds one, decays the rest and drops what no longer counts", () => {

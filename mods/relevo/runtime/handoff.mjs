@@ -80,8 +80,9 @@ function fenced(body) {
 }
 
 // The note carries what the next agent can't see: the last screen and the working tree.
-async function writeNote(host, { terminal, cwd, from }, to) {
-  const screen = (await host.read(terminal, 400)).split('\n').slice(-160).join('\n').trim();
+// `history` comes from the panel, the one that can tell a normal screen from a full one.
+async function writeNote(host, { terminal, cwd, from, history = 0 }, to) {
+  const screen = (await host.read(terminal, Number.isInteger(history) ? Math.min(Math.max(history, 0), 400) : 0)).split('\n').slice(-160).join('\n').trim();
   const inFolder = sandbox(host.exec);
   const git = async (args) => { const r = await inFolder(['git', ...args], { cwd }).catch(() => ({ stdout: '' })); return refusal(r) ?? r.stdout.trim(); };
   const branch = (await git(['branch', '--show-current'])).replace(/[\r\n`]+/g, ' ').trim() || '(detached)';

@@ -88,11 +88,11 @@ export async function waitForAgent(host, { folder, tab, label, ask, known = new 
       continue;
     }
     if (follow) seen = waiting?.address ?? null;
-    const screen = waiting ? await host.read(waiting.address, 30) : "";
+    // The screen alone: a full-screen agent asked for history holds the person's keys, and an answered question stays there.
+    const screen = waiting ? await host.read(waiting.address, 0) : "";
     const own = waiting && ownFolderKeys(screen, reportsFolderOf(host.appHome()));
     if (own) { await host.keys(waiting.address, own); continue; }
-    // Read again without the history: Enter on a later question could say yes to it.
-    const openRestricted = reviewer && waiting && restrictedFolderKeys(screen) ? restrictedFolderKeys(await host.read(waiting.address, 0)) : null;
+    const openRestricted = reviewer && waiting ? restrictedFolderKeys(screen) : null;
     atDialog = Boolean(openRestricted);
     if (openRestricted) {
       if (Date.now() - restrictedAt >= RESTRICTED_RETRY_MS) {

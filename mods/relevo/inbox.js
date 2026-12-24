@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { PreviewInbox } from "./decision-preview.js";
 import { SnapshotInbox } from "./snapshot-preview.js";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, exec, run, agents, panes, terminals, shared, setShared, machines, setBadge } from "herdr";
+import { theme, exec, home, run, agents, panes, readTextFile, terminals, shared, setShared, machines, setBadge } from "herdr";
 import { loadClaudeQuotas } from "./accounts.js";
 import { accountFor, contextOfPath, inFocus } from "./context.js";
 import { ago, nextSince } from "./lib/time.js";
@@ -17,6 +17,7 @@ import { ShortcutHelp } from "./shortcut-help.js";
 import { INBOX_SHORTCUT_ACTIONS, barKeys } from "./lib/shortcut-help.js";
 import { AGENT_PRS, agentPRs, seconds } from "./lib/github.js";
 import { isAddressed } from "./lib/addressed.js";
+import { ASKED, QUESTIONS, asksInProse, questionOf } from "./lib/agent-ask.js";
 import { capMap } from "./lib/cache.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
 import { refusal } from "./lib/trusted-git.js";
@@ -197,7 +198,7 @@ export class Inbox {
     const pr = (p) => inFocus(accountFor(p.repo)), open = (p) => pr(p) && !isAddressed(p, this.addressed);
     const done = (p) => pr(p) && isAddressed(p, this.addressed);
     const local = this.local.filter((i) => inFocus(contextOfPath(i.top)));
-    const off = (i) => i.kind === "diff" && Boolean(this.addressedLabel(i.agent.address));
+    const off = (i) => (i.kind === "diff" || i.kind === "asked") && Boolean(this.addressedLabel(i.agent.address));
     const desktop = this.desktopSessions();
     const background = this.backgroundSessions();
     return {
@@ -254,7 +255,7 @@ export class Inbox {
 
   waitingReasons() {
     const report = new Map(terminals().map((k) => [k.address, k.report]));
-    return Object.fromEntries((this.local ?? []).filter((i) => i.kind === "blocked" || i.kind === "stopped" || i.kind === "mcp")
+    return Object.fromEntries((this.local ?? []).filter((i) => i.kind === "blocked" || i.kind === "stopped" || i.kind === "mcp" || i.kind === "asked")
       .map((i) => [i.agent.address, i.kind === "blocked"
         ? (reasonOf(i.prompt, report.get(i.agent.address)) || (i.mcpWait ? MCP_WAIT_REASON : ""))
         : i.reason]));
@@ -319,7 +320,8 @@ export class Inbox {
           const labels = termsByAddr.get(a.address)?.labels;
           const stopError = labels?.["agent.stop"] || null;
           const mcpWait = Boolean(labels?.["agent.mcp"]);
-          const urgent = a.status === "blocked" || Boolean(stopError) || mcpWait;
+          const asked = asksInProse(a, labels);
+          const urgent = a.status === "blocked" || Boolean(stopError) || mcpWait || asked;
           const url = byTab.get(a.tab_name);
           if (url) {
             prAgents[url] = a;
@@ -350,6 +352,12 @@ export class Inbox {
           }
           if (mcpWait) {
             items.push({ kind: "mcp", agent: a, top, repo, branch: pane?.branch, machine: look, reason: MCP_WAIT_REASON });
+            continue;
+          }
+          if (asked) {
+            // Another machine keeps its question; the row still says there is one.
+            const line = machine ? null : await readTextFile(`${home()}/${QUESTIONS}/${a.address}`).catch(() => null);
+            items.push({ kind: "asked", agent: a, top, repo, branch: pane?.branch, machine: look, asked: line?.trim() || null, reason: questionOf(line) || ASKED });
             continue;
           }
           if (!top || seen.has(top)) continue;
@@ -532,6 +540,17 @@ export class Inbox {
       const go = { ...goAgent, id: `go-${a.address}`, label: "Agent", kind: isLimit ? "outline" : "go" };
       return isLimit ? { main: handoff, actions: [handoff, go] } : { main: go, actions: [go, handoff] };
     }
+    if (item.kind === "asked") {
+      const reply = { id: `reply-${a.address}`, key: "r", label: "Reply", run: () => openReplies(a.address), kind: "go", tip: withKey("Send it a message or a quick reply", "relevo.quick-reply") };
+      return {
+        main: reply,
+        actions: [
+          reply, goAgent,
+          item.top ? { id: `review-${a.address}`, label: "Review", run: (cx) => this.reviewLocal(item, cx), tip: withKey("Comment on the diff line by line", "relevo.review") } : null,
+        ],
+        mark: this.markAction(a.address, addressed, (on, cx) => this.setLocalAddressed(a, on, cx), "Addressed: hide until its agent works again"),
+      };
+    }
     if (item.kind === "mcp" || item.kind === "untrusted") {
       const go = { ...goAgent, id: `go-${a.address}`, label: "Agent", kind: "go" };
       return {
@@ -601,14 +620,15 @@ export class Inbox {
   localCard(t, item, addressed = false) {
     const a = item.agent;
     if (item.kind === "blocked") return this.waitingCard(t, item);
-    if (["stopped", "mcp", "untrusted"].includes(item.kind)) {
+    if (["stopped", "mcp", "untrusted", "asked"].includes(item.kind)) {
       return this.item(t, `in-${a.address}`, {
         turn: "me", done: addressed, kind: "agent", title: item.repo, reason: item.reason,
         tip: a.tab_name || item.branch || null, age: ago(item.at, true), machine: item.machine,
         lines: [
+          item.asked ? div().min_w(0).text_size(13).text_color(t.foreground).child(item.asked) : null,
           item.branch ? div().truncate().text_size(11).text_color(t.muted).child(item.branch) : null,
         ],
-        ...this.localActions(item),
+        ...this.localActions(item, addressed),
       });
     }
     const files = `${item.files} ${item.files === 1 ? "file" : "files"}`, state = a.status === "done" ? "agent finished" : "uncommitted";
@@ -705,7 +725,7 @@ export class Inbox {
           cx.notify();
         }, { size: "sm", tip: "Search keyboard shortcuts", accessibleLabel: "Keyboard help" }))
         .when(!runOpen, (el) => el.child(button(t, "inbox-refresh", goalMode && !this.prsAt && this.scanningPRs ? [spinner(t.dim, 10)] : [icon("refresh")], (cx) => {
-          this.scanLocal(cx); this.scanPRs(cx); this.scanTrees(cx, true); this.loadGoals(cx); this.scanClis(cx); run("relevo.elsewhere-refresh");
+          this.scanLocal(cx); this.scanPRs(cx, { full: true }); this.scanTrees(cx, true); this.loadGoals(cx); this.scanClis(cx); run("relevo.elsewhere-refresh");
         }, { size: "sm", accessibleLabel: "Refresh work", tip: `Refresh · ${this.prsAt ? `PRs ${ago(this.prsAt)}` : this.scanningPRs ? "PRs loading" : "PRs unavailable"}${this.error ? ` · ${this.error}` : ""}` }))))
       .when(firstRead, (el) => el.child(this.firstReadLine(t)))
       .when(reviewView === "now" && (this.filtering || Boolean(this.filterField.value())), (el) => el.child(h_flex().id("inbox-filter").h(30).flex_none().mx(8).mt(4).px(8).gap(6)

@@ -471,7 +471,7 @@ test("mapRequested: a person's PR on your repos joins until you review it; bots,
 });
 
 test("a person's PR you answered since its last push, by review or comment, waits on its author", async () => {
-  const { answerOf, mapAnswered, othersQuery } = await import("../lib/github.js");
+  const { answerOf, mapAnswered, detailsQuery } = await import("../lib/github.js");
   const { prReason, prTurn } = await import("../lib/lanes.js");
   const pr = (url, more = {}) => ({ url, number: 1, updatedAt: "2026-11-24T00:00:00Z", author: { login: "andres", __typename: "User" }, repository: { nameWithOwner: "me/app" },
     commits: { nodes: [{ commit: { committedDate: "2026-11-21T19:00:00Z" } }] }, ...more });
@@ -490,7 +490,7 @@ test("a person's PR you answered since its last push, by review or comment, wait
   assert.equal(prTurn(changes, { requested: true }), "open");
   assert.equal(prReason(changes, { requested: true }), "changes requested · waiting on andres");
   assert.equal(prReason(answered.find((p) => p.url === "talked"), { requested: true }), "you commented · waiting on andres");
-  assert.match(othersQuery(), /comments\(last: 20\)/);
+  assert.match(detailsQuery("others", ["a"]), /comments\(last: 20\)/);
 });
 
 const at = (y, m, d, h = 0, min = 0) => new Date(y, m - 1, d, h, min).getTime() / 1000;
@@ -1191,14 +1191,31 @@ test("agentPRs: the PR it was started for wins over its branch; a fork's goes by
   assert.deepEqual(agentPRs([{ address: "t1", repo: "you/app", branch: "x", head: "abc" }], {}, atCommit), {});
 });
 
-test("joinPRs: pages of your PRs, each once, with the rest of the answer", async () => {
-  const { joinPRs, mineQuery } = await import("../lib/github.js");
-  const page = (...urls) => ({ viewer: { pullRequests: { nodes: urls.map((url) => ({ url })) } } });
-  const data = joinPRs([page("a", "b"), page("b", "c")], { viewer: { login: "me", merged: { nodes: [{ url: "m" }] } }, search: { nodes: [{ url: "r" }] } });
-  assert.deepEqual(data.viewer.pullRequests.nodes.map((p) => p.url), ["a", "b", "c"]);
-  assert.deepEqual([data.viewer.login, data.viewer.merged.nodes.length, data.search.nodes.length], ["me", 1, 1]);
-  assert.match(mineQuery("Y3Vy"), /after: "Y3Vy"/);
-  assert.doesNotMatch(mineQuery(), /after:/);
+test("joinPRs: each listed PR in full, in the lists' order; one that couldn't be read is left out, and only merged ones count as merged", async () => {
+  const { joinPRs } = await import("../lib/github.js");
+  const nodes = (...ids) => ({ nodes: ids.map((id) => ({ id })) });
+  const full = new Map(["a", "b", "r"].map((id) => [id, { id, title: id.toUpperCase() }]));
+  const data = joinPRs({ viewer: { login: "me", pullRequests: { ...nodes("b", "a", "lost"), pageInfo: { hasNextPage: true } } } }, { search: nodes("r") }, full,
+    [{ id: "m", state: "MERGED" }, { id: "c", state: "CLOSED" }, { id: "o", state: "OPEN" }]);
+  assert.deepEqual(data.viewer.pullRequests.nodes.map((p) => p.title), ["B", "A"]);
+  assert.deepEqual([data.viewer.login, data.viewer.merged.nodes.map((p) => p.id), data.search.nodes.length, data.contributed.nodes, data.truncated], ["me", ["m"], 1, [], true]);
+});
+
+test("staleDetails: a PR is read whole when new, when its signs change, while its checks run, and after a while", async () => {
+  const { DETAIL_FOR, otherPRs, signOf, staleDetails } = await import("../lib/github.js");
+  const pr = (id, state = "SUCCESS", more = {}) => ({ id, updatedAt: "2026-12-01T00:00:00Z", headRefOid: "abc", mergeStateStatus: "CLEAN",
+    commits: { nodes: [{ commit: { statusCheckRollup: { state } } }] }, reviewThreads: { nodes: [{ isResolved: false }] }, ...more });
+  const kept = new Map(["a", "run"].map((id) => [id, { sign: signOf(pr(id, id === "run" ? "PENDING" : "SUCCESS")), at: 1000 }]));
+  const stale = (p, now = 2000) => staleDetails([p], kept, now).length === 1;
+  assert.equal(stale(pr("a")), false);
+  assert.equal(stale(pr("new")), true);
+  assert.equal(stale(pr("run", "PENDING")), true, "its checks finish one by one under one state");
+  assert.equal(stale(pr("a"), 1000 + DETAIL_FOR), true);
+  for (const more of [{ updatedAt: "2026-12-02T00:00:00Z" }, { headRefOid: "def" }, { mergeStateStatus: "BEHIND" }, { reviewDecision: "APPROVED" },
+    { reviewThreads: { nodes: [{ isResolved: true }] } }]) assert.equal(stale(pr("a", "SUCCESS", more)), true, JSON.stringify(more));
+  assert.equal(stale(pr("a", "FAILURE")), true);
+  const others = otherPRs({ search: { nodes: [{ id: "x" }] }, contributed: { nodes: [{ id: "x" }, { id: "bot", author: { __typename: "Bot" } }, { id: "y", author: { __typename: "User" } }, {}] } });
+  assert.deepEqual(others.map((p) => p.id), ["x", "y"], "bots are never read whole");
 });
 
 test("readPrompt: an agent's own question of several lines is all question, with nothing to run", () => {

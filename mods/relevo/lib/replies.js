@@ -6,7 +6,7 @@ export const WINDOW = 90 * DAY;
 export const MIN_USES = 3;
 export const SHOWN = 5;
 
-const SKIP = /^(\/|!|\[(pasted text|image))/i;
+const SKIP = /^(\/|!|\[(pasted text|image)|\d+$)/i;
 const decay = (age) => 0.5 ** (Math.max(0, age) / HALF_LIFE);
 
 export const normal = (text) => text.trim().replace(/\s+/g, " ").toLowerCase().replace(/[.!?…]+$/, "");
@@ -22,7 +22,7 @@ export function historySuggestions(jsonl, now, keep) {
       continue;
     }
     const text = (d?.display ?? "").trim(), at = Number(d?.timestamp) || 0;
-    if (text.length < 6 || text.length > 80 || text.includes("\n") || SKIP.test(text)) continue;
+    if (text.length < 2 || text.length > 80 || text.includes("\n") || SKIP.test(text)) continue;
     if (now - at > WINDOW || at > now || !keep(d.project)) continue;
     const key = normal(text), e = by.get(key) ?? { text, at: 0, uses: 0, score: 0 };
     e.uses += 1;
