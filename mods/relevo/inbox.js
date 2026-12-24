@@ -448,7 +448,7 @@ export class Inbox {
   // `done` (marked addressed) waits on nobody, whatever its turn would be.
   // `main`, `actions` and `mark` are the row's action table (see actionButton); selected, keyed ones show their key.
   // `status` takes the age's place and stays at any width. At the narrowest, a me row's action is a chevron.
-  item(t, id, { turn, kind, title, reason = null, age = null, status = null, tip = null, lines = [], main = null, actions = [], mark = null, open = false, done = false, machine = null }) {
+  item(t, id, { turn, kind, title, detail = null, reason = null, age = null, status = null, tip = null, lines = [], main = null, actions = [], mark = null, open = false, done = false, machine = null }) {
     if (this.hiddenIds?.has(id)) return null;
     const sel = this.selected(id), tight = Boolean(this.tightInbox), words = typeof main?.label === "string" ? main.label : null;
     const edge = tight && !done && turn === "me" && main && !main.el
@@ -460,7 +460,7 @@ export class Inbox {
     const rest = sel ? [...actions.filter((a) => a && a !== main), mark].filter(Boolean).map(draw) : [];
     const below = sel || open ? [...(typeof lines === "function" ? lines() : lines).filter(Boolean), ...(rest.length ? [h_flex().flex_wrap().gap(5).pt(2).children(rest)] : [])] : [];
     return row(t, id, {
-      turn: done ? "open" : turn, kind, title, reason, age: status ?? (tight ? null : age), tip, selected: sel, narrow: tight,
+      turn: done ? "open" : turn, kind, title, detail: sel ? null : detail, twoLine: detail ? true : null, reason, age: status ?? (tight ? null : age), tip, selected: sel, narrow: tight,
       action: (turn === "flight" && !sel) || !main ? null : draw(edge),
       onSelect: (cx) => this.pick(id, cx), machine,
       below: below.length ? below : null,

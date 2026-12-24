@@ -246,17 +246,30 @@ export function openPRs(data) {
 // Shared: each agent's PR by terminal address.
 export const AGENT_PRS = "relevo.agentPRs";
 
+const sameRepo = (pr, place) => pr.repo.toLowerCase() === place.repo?.toLowerCase();
+const localName = (pr) => (pr.isCrossRepository ? `pr-${pr.number}` : pr.headRefName);
+
+// An agent at work that may touch this PR: `on` when its folder is at the PR's branch or commit, or on the PR's base
+// (`on: false`), where one that merges several PRs works. An agent on another branch says nothing.
+export function agentOnPR(pr, places, statusOf) {
+  const near = places.filter((p) => p.repo && sameRepo(pr, p) && ["working", "blocked"].includes(statusOf(p.address)));
+  const own = near.find((p) => (p.head && p.head === pr.headRefOid) || (p.branch && p.branch === localName(pr)));
+  if (own) return { address: own.address, on: true };
+  const base = pr.baseRefName && near.find((p) => p.branch === pr.baseRefName && statusOf(p.address) === "working");
+  return base ? { address: base.address, on: false } : null;
+}
+
 // Each agent's PR: the one it was started for, else the one at its commit (a review's branch has its own name),
 // else the one for its branch, in its repo.
 export function agentPRs(places, started, prs) {
   const row = (p) => ({ number: p.number, url: p.url, ...(p.baseRefName ? { base: p.baseRefName } : {}), ci: p.ci, add: p.additions ?? 0, del: p.deletions ?? 0 });
   const byUrl = new Map(prs.map((p) => [p.url, p]));
   const out = {};
-  for (const { address, repo, branch, head } of places) {
+  for (const place of places) {
+    const { address, repo, branch, head } = place;
     if (!repo) continue;
-    const mine = prs.filter((x) => x.repo.toLowerCase() === repo.toLowerCase());
-    const p = (head && mine.find((x) => x.headRefOid === head))
-      || (branch && mine.find((x) => (x.isCrossRepository ? `pr-${x.number}` : x.headRefName) === branch));
+    const mine = prs.filter((x) => sameRepo(x, place));
+    const p = (head && mine.find((x) => x.headRefOid === head)) || (branch && mine.find((x) => localName(x) === branch));
     if (p) out[address] = row(p);
   }
   for (const [url, agent] of Object.entries(started ?? {})) {

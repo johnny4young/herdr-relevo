@@ -60,7 +60,10 @@ task to another account.
     "<author> asks for your review", "<author> opened a PR", "2 comments"), its age and its first action. Review requests
     also list a person's open PR on the repos of the owners in `REVIEW_OWNERS` (`["@me"]`: yours), nobody asked, until
     you review its last push; bots stay out. A PR waiting on you is a needs-me
-    row; one whose CI runs or whose agent works is in flight; one with only the merge left is ready. Selected, it
+    row; one whose CI runs or whose agent works is in flight; one with only the merge left is ready. Its
+    title follows the number, with the reason on a second line. An agent at the PR's branch or commit counts as on it even
+    if you started it yourself; one working on its base branch adds "agent at work on main" and leads with **Agent**
+    (`l` still lands). Selected, it
     shows its title, which checks failed, are running or were cancelled by name, which passed (with one box per
     check), how many files and lines changed, unresolved threads, whether anyone reviewed it yet and when it was
     opened, what its agent did, and every action: a split skill button
@@ -71,7 +74,7 @@ task to another account.
     Your drafts fold under "▸ N drafts", each with **Ready for review** (`gh pr ready`). A PR whose merge state is
     `CLEAN` or `HAS_HOOKS` gets **Land** first; one `BLOCKED` in a repo that allows auto-merge gets
     **Land when ready**. The first click turns it into a red **Confirm land** for 4 s. `BEHIND` adds **Update branch**,
-    and failed, errored or cancelled CI **Retry CI**.
+    and failed, errored or cancelled CI **Retry CI**; either leads the row when no skill applies.
   - `LANDING`, above review requests: one row per landing PR, "Merges as soon as GitHub allows it", "Merging…", "Merged · N
     of M workflows running", "<workflow> failed after the merge" (a needs-me row, **Open run**) or "Landed · worktree
     removed", with **Open PR**, **Cancel** (auto-merge off) and ✓. Done cards go after a day. A red run counts as the

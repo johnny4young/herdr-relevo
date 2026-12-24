@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Pull request rows say more and offer the right action.** Each row shows the PR's title beside its number. One behind its base leads with **Update branch**, and one with cancelled CI with **Retry CI**, instead of **Review** or **Land when ready**.
+- **Reviews knows when another agent is already on a pull request.** A PR whose branch or commit an agent you started yourself is working on moves to In flight. When an agent is working on the PR's base branch, as one that merges several PRs does, the row says so and leads with **Agent** instead of **Land**; `l` still lands it.
+
 ## 0.28.1 · 2026-12-24
 
 - **Typing no longer freezes for a second in a Claude session.** To show an agent's last words, Reviews asked Herdr for the lines above its screen. For a full-screen agent, Herdr gets them by turning the mouse wheel in it, and held your keys for about a second meanwhile. It happened soon after opening a session, and could happen again while the agent rested. Relevo now reads those lines only when Herdr has a view attached to the terminal and it is not full-screen. Otherwise it reads the screen alone, also for a normal-screen agent with no view, because Herdr doesn't say which of the two it is. A card or the away summary can then leave out a message that starts above the screen.
