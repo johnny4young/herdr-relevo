@@ -87,6 +87,20 @@ test("a working agent stops before anything starts, and the note has its last sc
   assert.equal(fake.notices.at(-1).action.name, "relevo.handoff-close-t1:t2");
 });
 
+test("the note asks for history only when the panel knows the agent is on a normal screen", async () => {
+  const reads = () => calls(/^hc read /);
+  go();
+  await flush();
+  assert.deepEqual(reads(), ["hc read t1 --lines 0"], "full-screen, or no view to tell");
+
+  resetFake();
+  Object.assign(fake, { home: HOME, appHome: APP, agents: [agent("t1")], panes: [{ pane: "p-t1", terminal: "t1", scroll: { len: 40 } }] });
+  hc();
+  go();
+  await flush();
+  assert.deepEqual(reads(), ["hc read t1 --lines 400"]);
+});
+
 test("an agent that didn't stop gets no successor", async () => {
   for (const result of [outcome("still_working"), outcome("unknown"), { stdout: "not json" }, { code: 1, stderr: '{"error":{"kind":"busy"}}' }]) {
     fake.runs.length = 0;
