@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Relevo starts Claude far less often in the background.** To list background sessions (`claude --bg`) it opened a login shell and ran `claude agents` for each account every 30 seconds, even with nothing new. It now looks at when their job files last changed, and asks only the accounts with news. An account is still asked every 10 minutes, or every 2 while one of its sessions works or waits for you.
+
 ## 0.29.0 · 2026-12-24
 
 - **An agent that ends its turn with a question now waits in Needs me.** Claude often finishes with "Should I merge it?" in plain text instead of a dialog, so nothing told you it was waiting. Its row shows the question, **Reply** (`r`) answers it, and `a` hides it until the agent works again. The next-waiting shortcut stops there too, and the Mac banner says it needs you. It needs Relevo's Claude Code hook; Codex and Antigravity questions in plain text still don't show.

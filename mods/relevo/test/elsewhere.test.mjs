@@ -447,6 +447,43 @@ test("the first dirty check after a poll does not poll again for an old .bg-dirt
   assert.equal(polls, after);
 });
 
+test("the background timer asks claude agents only for accounts whose job files changed, or that are due", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_900_000_000_000 });
+  const asked = [];
+  let jobs = [".claude 100.5 20 /home/test/.claude/jobs/aaaa1111/state.json"], state = "done", listing = 0, code = 0;
+  fake.exec = (cmd, args) => {
+    if (cmd === "/usr/bin/env") {
+      asked.push(args[args.indexOf("-ilc") + 1].includes("CLAUDE_CONFIG_DIR") ? "work" : "personal");
+      return { code, stdout: `${AGENTS_MARK}\n${JSON.stringify([{ id: "aaaa1111", kind: "background", cwd: "/w/app", state }])}`, stderr: "" };
+    }
+    if (cmd === "sh" && args[1]?.includes("/jobs/")) return { code: listing, stdout: [...jobs, "end"].join("\n"), stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const watch = new ElsewhereWatch();
+  const poll = async (minutes = 0.5) => { asked.length = 0; t.mock.timers.tick(minutes * 60_000); await watch.pollBg(); return [...asked]; };
+  await watch.tickBg();
+  assert.deepEqual(asked, ["personal", "work"], "the first read asks everyone");
+  assert.deepEqual(await poll(), [], "nothing changed");
+  jobs = [".claude 160.5 24 /home/test/.claude/jobs/aaaa1111/state.json"];
+  assert.deepEqual(await poll(), ["personal"], "only the account with news");
+  assert.deepEqual(await poll(), []);
+  assert.deepEqual(await poll(10), ["personal", "work"], "a session that died without a word shows within 10 minutes");
+  state = "working";
+  jobs = [...jobs, ".claude-work 170.5 24 /home/test/.claude-work/jobs/bbbb2222/state.json"];
+  assert.deepEqual(await poll(), ["work"]);
+  assert.deepEqual(await poll(1), []);
+  assert.deepEqual(await poll(1), ["work"], "one at work is asked about every 2 minutes");
+  listing = 1;
+  assert.deepEqual(await poll(), ["personal", "work"], "without the job files it asks as before");
+  listing = 0;
+  await poll();
+  code = 1;
+  jobs = [".claude 200.5 24 /home/test/.claude/jobs/aaaa1111/state.json"];
+  assert.deepEqual(await poll(), ["personal", "work"]);
+  assert.deepEqual(await poll(), ["personal", "work"], "a failed read is tried again");
+  assert.deepEqual(await poll(), [], "and then rests");
+});
+
 test("the sidebar reads Claude Desktop before the hook notes, so a Desktop session is never listed twice", async () => {
   const { Sidebar } = await import("../sidebar.js");
   const spawned = [];

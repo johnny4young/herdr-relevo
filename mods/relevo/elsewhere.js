@@ -9,6 +9,9 @@ export const ELSEWHERE = "relevo.elsewhere";
 export const AGENTS_MARK = "__RELEVO_CLAUDE_AGENTS_JSON__";
 const BG_TIMEOUT_MS = 15000;
 const BG_BACKOFF_MS = 10 * 60 * 1000;
+// Asking an account again though none of its job files changed: a session that died leaves its file as it was.
+const BG_RECHECK_MS = 10 * 60 * 1000;
+const BG_LIVE_RECHECK_MS = 2 * 60 * 1000;
 const UNSUPPORTED_CLI = /(?:unrecognized|unknown|invalid|no such)\s+(?:sub)?command|(?:unknown|unrecognized)\s+option/i;
 // A folder under home, never `..` or absolute: transcripts are read only from the session's own account.
 const SAFE_CLAUDE_DIR = /^(?!(?:.*\/)?\.\.?(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
@@ -16,6 +19,8 @@ const DIRTY = ".local/state/relevo/elsewhere/.bg-dirty";
 // Every note, one per line; a note a week old belongs to a session that ended without saying so.
 const NOTES = 'd="$1/.local/state/relevo/elsewhere"; [ -d "$d" ] || exit 0; find "$d" -name "*.json" -mtime +7 -delete; for f in "$d"/*.json; do [ -f "$f" ] && head -c 4096 "$f" && echo; done';
 const STAT = 'for f in "$@"; do [ -f "$f" ] && stat -f "%m %N" -- "$f"; done';
+// Each account's background jobs by modification time and size, without starting Claude or a login shell.
+const JOBS = 'h=$1; shift; for d in "$@"; do for f in "$h/$d"/jobs/*/state.json; do [ -f "$f" ] && echo "$d $(stat -f "%Fm %z %N" -- "$f")"; done; done; echo end';
 const BG_TRANSCRIPTS = 'h=$1; shift; for pair in "$@"; do d=${pair%%:*}; id=${pair#*:}; for f in "$h"/"$d"/projects/*/"$id".jsonl; do [ -f "$f" ] && stat -f "%m %N" -- "$f"; done; done';
 
 // Attaches to a background Claude session in a Herdr tab inside its repo space.
@@ -40,6 +45,8 @@ export class ElsewhereWatch {
     this.bgCache = new Map();
     this.bgBackoff = new Map();
     this.bgFailures = new Map();
+    // Per launcher: its job files when it last answered, and when that was.
+    this.bgRead = new Map();
     this.bgBusy = false;
     this.bgBusySince = 0;
     this.bgPending = false;
@@ -104,7 +111,37 @@ export class ElsewhereWatch {
     return showable(merged, now).sort((a, b) => b.at - a.at);
   }
 
-  async tickBg({ dirty = false, manual = false } = {}) {
+  launchers() {
+    const byLauncher = new Map();
+    for (const a of claudeAccounts()) if (a?.launcher && !byLauncher.has(a.launcher)) byLauncher.set(a.launcher, a);
+    return [...byLauncher.values()];
+  }
+
+  // { launcher: its job files }, leaving out what can't be told.
+  async jobMarks(accounts) {
+    const dirOf = (a) => String(a.claudeDir ?? "").replace(/\/+$/, "");
+    const known = accounts.filter((a) => SAFE_CLAUDE_DIR.test(dirOf(a)));
+    if (!known.length) return new Map();
+    const r = await exec("sh", ["-c", JOBS, "sh", home(), ...new Set(known.map(dirOf))]).catch(() => null);
+    const lines = String(r?.stdout ?? "").trim().split("\n");
+    if (r?.code !== 0 || lines.pop() !== "end") return new Map();
+    return new Map(known.map((a) => [a.launcher, lines.filter((l) => l.startsWith(`${dirOf(a)} `)).join("\n")]));
+  }
+
+  // The timer's turn: `claude agents` takes a login shell and a Claude start per account, so only those with news are asked.
+  async pollBg() {
+    const now = Date.now(), accounts = this.launchers().filter((a) => now >= (this.bgBackoff.get(a.launcher) ?? 0));
+    const marks = await this.jobMarks(accounts);
+    const due = accounts.filter((a) => {
+      const read = this.bgRead.get(a.launcher), mark = marks.get(a.launcher);
+      if (!read || mark === undefined || mark !== read.mark) return true;
+      const live = this.bgCache.get(a.launcher)?.sessions.some((s) => s.state !== "review");
+      return now - read.at >= (live ? BG_LIVE_RECHECK_MS : BG_RECHECK_MS);
+    });
+    if (due.length) await this.tickBg({ only: new Set(due.map((a) => a.launcher)) });
+  }
+
+  async tickBg({ dirty = false, manual = false, only = null } = {}) {
     if (this.bgBusy && Date.now() - this.bgBusySince < 60000) {
       if (dirty || manual) {
         this.bgPending = true;
@@ -118,13 +155,9 @@ export class ElsewhereWatch {
     try {
       // This poll covers any dirty mark already written.
       this.lastDirty = await this.readDirty() ?? this.lastDirty;
-      const seen = new Set();
-      const launchers = [];
-      for (const a of claudeAccounts()) {
-        if (!a?.launcher || seen.has(a.launcher)) continue;
-        seen.add(a.launcher);
-        launchers.push(a);
-      }
+      const launchers = this.launchers().filter((a) => !only || only.has(a.launcher));
+      // Read before asking, so a change made meanwhile is still news next time.
+      const marks = await this.jobMarks(launchers);
       for (const a of launchers) {
         if (!manual && Date.now() < (this.bgBackoff.get(a.launcher) ?? 0)) continue;
         const [cmd, ...args] = shellArgv(`builtin print -r -- $'\\n'"${AGENTS_MARK}" && ${a.launcher} agents --all --json`);
@@ -132,6 +165,7 @@ export class ElsewhereWatch {
         if (r?.code === 0) {
           this.bgBackoff.delete(a.launcher);
           this.bgFailures.delete(a.launcher);
+          this.bgRead.set(a.launcher, { mark: marks.get(a.launcher), at: Date.now() });
           this.bgCache.set(a.launcher, parseBackgroundAgents(r.stdout ?? "", { account: a.key, marker: AGENTS_MARK }));
         } else {
           const fails = (this.bgFailures.get(a.launcher) ?? 0) + 1;

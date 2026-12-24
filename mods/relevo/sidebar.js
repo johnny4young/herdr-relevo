@@ -85,7 +85,7 @@ export class Sidebar {
     readDesktop(cx);
     bag.track(cx.timer.every(30000, readDesktop));
     bag.track(cx.spawn(async () => { await this.elsewhere.tickBg(); }));
-    bag.track(cx.timer.every(30000, paced((cx) => bag.track(cx.spawn(async () => { await this.elsewhere.tickBg(); })), 4)));
+    bag.track(cx.timer.every(30000, paced((cx) => bag.track(cx.spawn(async () => { await this.elsewhere.pollBg(); })), 4)));
     // A machine back on the network is logged in again as soon as its key allows, window in front or not.
     this.machineWatch = new MachineWatch();
     bag.track(cx.spawn(async () => { await this.machineWatch.tickHealth(); }));
