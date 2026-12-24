@@ -6,6 +6,9 @@ import { capMap } from "./lib/cache.js";
 import { LOCAL_EVERY, TREES_EVERY, endedFolders, gitStateChanged, isDue, repoOf, runningCommands } from "./lib/refresh.js";
 import { taskBag } from "./lib/tasks.js";
 
+// GitHub needs a moment after a push or a merge, and agents that end together share one read.
+const TURN_SETTLE = 4000;
+const TURN_SCAN_GAP = 20000;
 const FOLLOW_EVERY = 3000;
 const FOLLOW_STUCK = 30000;
 // A commit is many writes, and they arrive in batches.
@@ -36,7 +39,15 @@ export class LiveViews {
         return `${a.address}:${a.status}:${cwd.get(a.pane) ?? ""}:${k?.turn ?? ""}:${k?.labels?.[ADDRESSED_LABEL] ?? ""}:${k?.labels?.["agent.stop"] ?? ""}:${k?.labels?.["agent.mcp"] ?? ""}`;
       }).join("|"),
       spaces: spaces().map((s) => s.folder).join("|"),
+      working: new Set(agents().filter((a) => a.status === "working").map((a) => a.address)),
+      resting: new Set(agents().filter((a) => a.status === "idle" || a.status === "done").map((a) => a.address)),
     };
+  }
+
+  // Whether an agent whose folder is a GitHub repo just finished a turn: it may have pushed, opened or merged a PR.
+  turnEnded(was, now) {
+    const repos = new Map((this.places ?? []).map((p) => [p.address, p.repo]));
+    return [...was.working].some((address) => now.resting.has(address) && repos.get(address));
   }
 
   // Events always count; the fallback waits for the window, since no one reads the cards behind other apps.
@@ -50,6 +61,11 @@ export class LiveViews {
     this.live = now;
     this.commands = running;
     const at = Date.now(), active = window()?.active !== false;
+    if (this.turnEnded(was, now)) this.prsDue = at + TURN_SETTLE;
+    if (this.prsDue && at >= this.prsDue && !this.scanningPRs && at - (this.scanStarted ?? 0) >= TURN_SCAN_GAP) {
+      this.prsDue = 0;
+      this.scanPRs(cx);
+    }
     if (now.agents !== was.agents || repos.length || isDue(this.localAt, LOCAL_EVERY, at, active)) this.scanLocal(cx);
     if (now.spaces !== was.spaces || isDue(this.treesAt, TREES_EVERY, at, active)) this.scanTrees(cx);
     if (this.glance?.shouldPollScreenAnswers?.(at)) this.consumeScreenAnswers?.(cx);

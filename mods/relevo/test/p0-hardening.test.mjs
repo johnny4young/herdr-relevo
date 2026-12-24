@@ -106,9 +106,9 @@ test("prChanges alerts again when a new commit fails CI after an earlier failure
 
 test("joinPRs flags truncated results when any query page reports hasNextPage", () => {
   const page = { viewer: { pullRequests: { pageInfo: { hasNextPage: true }, nodes: [] } } };
-  assert.equal(joinPRs([page], {}).truncated, true);
-  assert.equal(joinPRs([{ viewer: { pullRequests: { pageInfo: { hasNextPage: false }, nodes: [] } } }], { search: { pageInfo: { hasNextPage: true }, nodes: [] } }).truncated, true);
-  assert.equal(joinPRs([{ viewer: { pullRequests: { pageInfo: { hasNextPage: false }, nodes: [] } } }], {}).truncated, false);
+  assert.equal(joinPRs(page, {}, new Map()).truncated, true);
+  assert.equal(joinPRs({ viewer: { pullRequests: { pageInfo: { hasNextPage: false }, nodes: [] } } }, { search: { pageInfo: { hasNextPage: true }, nodes: [] } }, new Map()).truncated, true);
+  assert.equal(joinPRs({ viewer: { pullRequests: { pageInfo: { hasNextPage: false }, nodes: [] } } }, {}, new Map()).truncated, false);
 });
 
 test("inbox-land handles malformed JSON and merges without a mergeCommit without looping on undefined", async () => {

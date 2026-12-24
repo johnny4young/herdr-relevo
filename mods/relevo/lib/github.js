@@ -2,7 +2,7 @@
 
 const ROLLUP = "statusCheckRollup { state contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name status conclusion startedAt completedAt checkSuite { app { slug } workflowRun { event workflow { id name } } } } ... on StatusContext { context state } } } }";
 
-const MINE_FIELDS = `number title url isDraft createdAt updatedAt reviewDecision headRefName baseRefName isCrossRepository headRefOid additions deletions changedFiles mergeable mergeStateStatus
+const MINE_FIELDS = `id number title url isDraft createdAt updatedAt reviewDecision headRefName baseRefName isCrossRepository headRefOid additions deletions changedFiles mergeable mergeStateStatus
     autoMergeRequest { enabledAt }
     repository { nameWithOwner defaultBranchRef { name } viewerDefaultMergeMethod squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed autoMergeAllowed }
     labels(first: 50) { nodes { name } }
@@ -10,50 +10,66 @@ const MINE_FIELDS = `number title url isDraft createdAt updatedAt reviewDecision
     reviews(last: 10) { nodes { author { login } state submittedAt } }
     reviewThreads(first: 50) { nodes { isResolved } }`;
 
-// GitHub gives a query about 10 s and answers a slower one with a 502 or nothing; your PRs cost about 0.2 s
-// each, so they come in pages, and the rest in a query of its own.
-export const MINE_PAGE = 10;
-export const MINE_PAGES = 3;
-export const mineQuery = (after = null) => `query {
-  viewer { pullRequests(states: OPEN, first: ${MINE_PAGE}${after ? `, after: ${JSON.stringify(after)}` : ""}, orderBy: {field: UPDATED_AT, direction: DESC}) {
-    pageInfo { hasNextPage endCursor } nodes { ${MINE_FIELDS} } } }
+// GitHub takes seconds for every PR's checks and reviews, so a scan first asks what each PR is at, and then for the whole
+// of those that changed.
+const SIGNS = `id updatedAt headRefOid commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+    reviewThreads(first: 50) { nodes { isResolved } }`;
+
+export const MINE_MAX = 30;
+export const mineQuery = () => `query {
+  viewer { login pullRequests(states: OPEN, first: ${MINE_MAX}, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pageInfo { hasNextPage } nodes { ${SIGNS} mergeable mergeStateStatus reviewDecision autoMergeRequest { enabledAt } } } }
 }`;
 
-const OTHER_FIELDS = `number title url isDraft createdAt updatedAt headRefName baseRefName isCrossRepository headRefOid additions deletions changedFiles author { login __typename } repository { nameWithOwner }
+const OTHER_FIELDS = `id number title url isDraft createdAt updatedAt headRefName baseRefName isCrossRepository headRefOid additions deletions changedFiles author { login __typename } repository { nameWithOwner }
       commits(last: 1) { nodes { commit { committedDate ${ROLLUP} } } }
-      reviewThreads(first: 50) { nodes { isResolved } }`;
+      reviewThreads(first: 50) { nodes { isResolved } }
+      reviews(last: 10) { nodes { author { login } state submittedAt } }
+      comments(last: 20) { nodes { author { login } createdAt } }`;
 
 export const OWNER = /^(@me|[A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))$/;
 
 // Contributors to the owners' repos rarely ask for a review; bots crowd that search, so it reads more than it keeps.
 export const othersQuery = (owners = ["@me"]) => `query {
-  viewer { login merged: pullRequests(states: MERGED, first: 10, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {
-    url number headRefName isCrossRepository mergedAt repository { nameWithOwner } } } }
   search(query: "is:open is:pr review-requested:@me archived:false", type: ISSUE, first: 20) { pageInfo { hasNextPage } nodes {
-    ... on PullRequest { ${OTHER_FIELDS} } } }${owners.length ? `
+    ... on PullRequest { ${SIGNS} } } }${owners.length ? `
   contributed: search(query: "is:open is:pr ${owners.map((o) => `user:${o}`).join(" ")} -author:@me archived:false sort:updated-desc", type: ISSUE, first: 50) { pageInfo { hasNextPage } nodes {
-    ... on PullRequest { ${OTHER_FIELDS}
-      reviews(last: 10) { nodes { author { login } state submittedAt } }
-      comments(last: 20) { nodes { author { login } createdAt } } } } }` : ""}
+    ... on PullRequest { ${SIGNS} author { __typename } } } }` : ""}
 }`;
 
-// The pages and the rest, in the one shape the mappers read.
-export function joinPRs(pages, others) {
-  const seen = new Set(), nodes = [];
-  for (const page of pages) {
-    for (const p of page?.viewer?.pullRequests?.nodes ?? []) {
-      if (seen.has(p.url)) continue;
-      seen.add(p.url);
-      nodes.push(p);
-    }
-  }
-  const truncated = Boolean(pages.at(-1)?.viewer?.pullRequests?.pageInfo?.hasNextPage
-    || others?.search?.pageInfo?.hasNextPage || others?.contributed?.pageInfo?.hasNextPage);
+// GitHub gives a query about 10 s, and one of your PRs in full costs about 0.2 s.
+export const DETAILS = 10;
+const DETAIL_FIELDS = { mine: MINE_FIELDS, others: OTHER_FIELDS, gone: "id state url number headRefName isCrossRepository mergedAt repository { nameWithOwner }" };
+export const detailsQuery = (kind, ids) => `query {
+  nodes(ids: ${JSON.stringify(ids)}) { ... on PullRequest { ${DETAIL_FIELDS[kind]} } }
+}`;
+
+// A PR is read whole again when its signs change, while its checks run (they finish one by one under one state), and now
+// and then, for what the signs don't tell.
+export const DETAIL_FOR = 600000;
+export const signOf = (p) => JSON.stringify([p.updatedAt, p.headRefOid, p.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null,
+  unresolved(p), p.mergeable, p.mergeStateStatus, p.reviewDecision, Boolean(p.autoMergeRequest)]);
+const RUNNING = new Set(["PENDING", "EXPECTED"]);
+export function staleDetails(light, kept, now = Date.now()) {
+  return light.filter((p) => {
+    const k = kept.get(p.id);
+    return !k || k.sign !== signOf(p) || now - k.at >= DETAIL_FOR || RUNNING.has(p.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state);
+  }).map((p) => p.id);
+}
+
+const listed = (block) => (block?.nodes ?? []).filter((p) => p?.id);
+export const minePRs = (mine) => listed(mine?.viewer?.pullRequests);
+export const otherPRs = (others) => [...new Map([...listed(others?.search), ...listed(others?.contributed).filter((p) => p.author?.__typename !== "Bot")]
+  .map((p) => [p.id, p])).values()];
+
+// Both light answers with each PR in full, in the one shape the mappers read. `gone`: what left your open list.
+export function joinPRs(mine, others, full, gone = []) {
+  const whole = (block) => ({ nodes: listed(block).map((p) => full.get(p.id)).filter(Boolean) });
   return {
-    viewer: { login: others?.viewer?.login, merged: others?.viewer?.merged ?? { nodes: [] }, pullRequests: { nodes } },
-    search: others?.search ?? { nodes: [] },
-    contributed: others?.contributed ?? { nodes: [] },
-    truncated,
+    viewer: { login: mine?.viewer?.login, merged: { nodes: gone.filter((p) => p?.state === "MERGED") }, pullRequests: whole(mine?.viewer?.pullRequests) },
+    search: whole(others?.search),
+    contributed: whole(others?.contributed),
+    truncated: Boolean(mine?.viewer?.pullRequests?.pageInfo?.hasNextPage || others?.search?.pageInfo?.hasNextPage || others?.contributed?.pageInfo?.hasNextPage),
   };
 }
 

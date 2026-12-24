@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Reviews reads your pull requests in about half the time, and as soon as an agent finishes.** A scan used to ask GitHub for every open PR in full, about 9 seconds for a dozen. It now asks first what each one is at, and reads in full only those that changed, are running checks or were last read 10 minutes ago: about 4 seconds when nothing changed. It also reads them a few seconds after an agent in a GitHub repository ends its turn, so a PR it pushed, opened or merged shows without waiting for the 3-minute scan. The refresh button still reads everything.
+
 ## 0.28.1 · 2026-12-24
 
 - **Typing no longer freezes for a second in a Claude session.** To show an agent's last words, Reviews asked Herdr for the lines above its screen. For a full-screen agent, Herdr gets them by turning the mouse wheel in it, and held your keys for about a second meanwhile. It happened soon after opening a session, and could happen again while the agent rested. Relevo now reads those lines only when Herdr has a view attached to the terminal and it is not full-screen. Otherwise it reads the screen alone, also for a normal-screen agent with no view, because Herdr doesn't say which of the two it is. A card or the away summary can then leave out a message that starts above the screen.
