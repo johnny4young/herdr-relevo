@@ -43,12 +43,14 @@ export function readTerminalRows(address, history = 0) {
   return text ? text : null;
 }
 
-// Prefers synchronous terminalRows(); falls back to `hc read --lines <lines>` when it can't match it.
+// Prefers synchronous terminalRows(); falls back to `hc read` when it can't match it, with history only on a known
+// normal screen: asking a full-screen program for it sends a wheel event and holds the person's keys for a second.
 export async function readTerminalTail(address, lines = 30, fallback = null) {
   const fast = readTerminalRows(address, lines);
   if (fast !== null) return fast;
-  if (typeof fallback === "function") return (await fallback()) ?? "";
-  const r = await herdr.exec("hc", ["read", address, "--lines", String(lines)]).catch(() => null);
+  const history = screenRows(address) ? lines : 0;
+  if (typeof fallback === "function") return (await fallback(history)) ?? "";
+  const r = await herdr.exec("hc", ["read", address, "--lines", String(history)]).catch(() => null);
   return r?.code === 0 ? r.stdout ?? "" : "";
 }
 

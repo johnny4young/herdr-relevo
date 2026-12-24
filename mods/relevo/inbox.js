@@ -362,7 +362,7 @@ export class Inbox {
               const untracked = (await inFolder(top, "git", "ls-files", "--others", "--exclude-standard"))
                 .stdout.split("\n").filter(Boolean).length;
               // What the agent said last, so the card tells whether to review or to answer it.
-              const said = lastMessage(await readTerminalTail(a.address, 20, async () => (await hc(["read", a.address, "--lines", "20"])).stdout));
+              const said = lastMessage(await readTerminalTail(a.address, 20, async (history) => (await hc(["read", a.address, "--lines", String(history)])).stdout));
               this.stats.set(top, cached = { status: a.status, at: Date.now(), stat, untracked, said, refused: refusal(diff) });
             } catch {
               // Its checkout went away since it was found: forget it and leave that card out.
