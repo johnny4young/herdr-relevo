@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, exec, notify, props, agents, panes, home, readTextFile, writeTextFile, openOverlay, closeOverlay } from "herdr";
+import { exec, notify, props, agents, panes, home, readTextFile, writeTextFile, openOverlay, closeOverlay } from "herdr";
+import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
 import { claudeAccounts } from "./accounts.js";
 import { contextOfPath } from "./context.js";

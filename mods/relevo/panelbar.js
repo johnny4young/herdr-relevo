@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Button, InputState, Input } from "gpui-base";
-import { theme, exec, run, spaces, panes, focused, props, openOverlay, closeOverlay, notify } from "herdr";
+import { exec, run, spaces, panes, focused, props, openOverlay, closeOverlay, notify } from "herdr";
+import { theme } from "./lib/readable.js";
 import { inFolder, touchedAt } from "./worktrees.js";
 import { ago } from "./lib/time.js";
 import { refusal } from "./lib/trusted-git.js";

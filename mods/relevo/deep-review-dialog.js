@@ -2,7 +2,8 @@
 // accounts (Codex only when it is on and installed). The Inbox launches it, since this dialog closes on Start.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { closeOverlay, openOverlay, props, run, setShared, shared, theme } from "herdr";
+import { closeOverlay, openOverlay, props, run, setShared, shared } from "herdr";
+import { theme } from "./lib/readable.js";
 import { CODEX, accountOf, allAccounts, chip, cliFound, codexOn, runnableAccounts, hasRoom, loadClaudeQuotas, providerFor, routing } from "./accounts.js";
 import { bestAlternate, quotaRisk } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";

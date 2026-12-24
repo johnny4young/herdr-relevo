@@ -1,6 +1,7 @@
 import { div } from 'gpui-kit';
 import { h_flex, v_flex } from 'gpui-base';
-import { closeOverlay, focused, openOverlay, panes, props, theme } from 'herdr';
+import { closeOverlay, focused, openOverlay, panes, props } from 'herdr';
+import { theme } from './lib/readable.js';
 import { Sidebar } from './sidebar.js';
 import { ACCOUNTS, CODEX, agentAccounts, chip, isRoutingPaused, providerFor, quotaError, toggleRoutingPause } from './accounts.js';
 import { accountFor } from './context.js';

@@ -1,6 +1,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, window, shared, layout, settings } from "herdr";
+import { spaces, panes, run, openOverlay, window, shared, layout, settings } from "herdr";
+import { theme } from "./lib/readable.js";
 import { dragMove, find, tabLabel, tabProgram, trafficLightsPadding } from "./lib/tabs.js";
 
 export default class Tabs extends View {

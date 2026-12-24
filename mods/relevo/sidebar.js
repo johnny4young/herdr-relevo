@@ -1,6 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, focused, panes, notify, agents, terminals } from "herdr";
+import { run, focused, panes, notify, agents, terminals } from "herdr";
+import { theme } from "./lib/readable.js";
 import { setSharedIfChanged } from "./shared-state.js";
 import { AgentWatch, BackgroundWatch, quotaAlerts } from "./alerts.js";
 import { ACCOUNTS, API_QUOTAS, agentAccounts, allAccounts, launchArgv, chip, full, loadClaudeQuotas, providerFor, routing } from "./accounts.js";

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Quiet text is readable in every theme.** Ages, section names, branches and other secondary text took the theme's quietest colors as they came: in Tokyo Night Moon they had 2.3:1 contrast, and 1.9:1 on a selected row. Every panel now raises them toward the text color until they reach at least 4.5:1 on any row. Your theme file and Herdr's own screens don't change.
+
 ## 0.29.0 · 2026-12-24
 
 - **An agent that ends its turn with a question now waits in Needs me.** Claude often finishes with "Should I merge it?" in plain text instead of a dialog, so nothing told you it was waiting. Its row shows the question, **Reply** (`r`) answers it, and `a` hides it until the agent works again. The next-waiting shortcut stops there too, and the Mac banner says it needs you. It needs Relevo's Claude Code hook; Codex and Antigravity questions in plain text still don't show.

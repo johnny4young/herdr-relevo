@@ -2,7 +2,8 @@
 // and a change on disk while editing asks Reload or Keep mine.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Editor, EditorState } from "gpui-base";
-import { exec, readTextFile, writeTextFile, watchFolder, theme, settings } from "herdr";
+import { exec, readTextFile, writeTextFile, watchFolder, settings } from "herdr";
+import { theme } from "./lib/readable.js";
 import { languageOf, textState, parentOf } from "./lib/paths.js";
 import { taskBag } from "./lib/tasks.js";
 

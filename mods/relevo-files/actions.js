@@ -1,7 +1,8 @@
 // The right-click menu on the tree and the name dialog behind New file, New folder and Rename.
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, writeTextFile, props, openOverlay, closeOverlay, notify, theme, shared, setShared } from "herdr";
+import { exec, writeTextFile, props, openOverlay, closeOverlay, notify, shared, setShared } from "herdr";
+import { theme } from "./lib/readable.js";
 import { nameError, join, baseName, parentOf, targetFolder } from "./lib/paths.js";
 import { taskBag } from "./lib/tasks.js";
 

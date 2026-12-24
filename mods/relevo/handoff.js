@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, appHome, exec, run, home, agents, panes, terminals, notify, props, openOverlay, closeOverlay } from "herdr";
+import { appHome, exec, run, home, agents, panes, terminals, notify, props, openOverlay, closeOverlay } from "herdr";
+import { theme } from "./lib/readable.js";
 import { resetClock } from "./lib/time.js";
 import { ACCOUNTS, accountOf, agentAccounts, loadClaudeQuotas, chip, full, routing } from "./accounts.js";
 import { band, digit, grabFocus, held, keycap, spinner } from "./ui.js";

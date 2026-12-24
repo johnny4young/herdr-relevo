@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, machines, notify, panes, run, settings, shared, setShared, terminals, theme } from "herdr";
+import { agents, machines, notify, panes, run, settings, shared, setShared, terminals } from "herdr";
+import { theme } from "./lib/readable.js";
 import { openReview } from "./review.js";
 import { REVIEW_VIEW } from "./toolbar.js";
 import { openDesktop } from "./desktop.js";

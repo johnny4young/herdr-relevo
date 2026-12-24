@@ -1,7 +1,8 @@
 // A file in its own pane (props: root, file), editable like the tree's preview.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { props, theme } from "herdr";
+import { props } from "herdr";
+import { theme } from "./lib/readable.js";
 import { FileEditor } from "./editor.js";
 
 export class FileView {
