@@ -1390,3 +1390,22 @@ test("Inbox blurs editable fields on cancel, close, and when a reply prompt disa
   assert.equal(inbox.reply.focused(), false);
   assert.equal(inbox.filterField.focused(), false);
 });
+
+test("Reviews reads a resting agent with --lines 0 on a full-screen terminal and --lines 20 on a normal screen", async () => {
+  fake.exec = (cmd, args) => (cmd === "hc" && args[0] === "read"
+    ? { stdout: "⏺ Ready for review\n❯ \n" }
+    : repoOutput(cmd, args));
+
+  setAgents(["t1", "done"]);
+  fake.panes[0].scroll = null;
+  const full = await open();
+  assert.equal(full.inbox.local[0].said, "Ready for review");
+  assert.deepEqual(calls(/^hc read t1/), ["hc read t1 --lines 0"]);
+
+  fake.execs = [];
+  setAgents(["t1", "done"]);
+  fake.panes[0].scroll = { total: 80, offset: 40, len: 40, from_bottom: 0 };
+  const normal = await open();
+  assert.equal(normal.inbox.local[0].said, "Ready for review");
+  assert.deepEqual(calls(/^hc read t1/), ["hc read t1 --lines 20"]);
+});
