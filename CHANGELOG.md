@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Typing no longer freezes while a reviewer opens or when you hand off a session.** 0.28.1 fixed this in Reviews; the helpers that open a reviewer and write a handoff note still asked Herdr for the lines above a full-screen agent's screen, which holds your keys for about a second. They now read the screen alone. A handoff note keeps up to 160 lines when Herdr shows the agent on a normal screen, and otherwise has only what was on its screen.
+
 ## 0.28.1 · 2026-12-24
 
 - **Typing no longer freezes for a second in a Claude session.** To show an agent's last words, Reviews asked Herdr for the lines above its screen. For a full-screen agent, Herdr gets them by turning the mouse wheel in it, and held your keys for about a second meanwhile. It happened soon after opening a session, and could happen again while the agent rested. Relevo now reads those lines only when Herdr has a view attached to the terminal and it is not full-screen. Otherwise it reads the screen alone, also for a normal-screen agent with no view, because Herdr doesn't say which of the two it is. A card or the away summary can then leave out a message that starts above the screen.
