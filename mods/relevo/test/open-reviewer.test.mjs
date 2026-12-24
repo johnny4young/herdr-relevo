@@ -46,6 +46,16 @@ test("the agent in the terminal Herdr opened becomes the reviewer, not another i
   assert.deepEqual(closed(), []);
 });
 
+test("waiting for the reviewer reads its screen without history, which would hold the person's keys", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { open } = setup(t, (n) => { t.mock.timers.tick(1500); if (n === 6) starts(); });
+  fake.screen = "Starting";
+  assert.equal((await open()).status, "opened");
+  const reads = calls(/^hc read /);
+  assert.ok(reads.length > 1, "it was polled");
+  assert.deepEqual([...new Set(reads)], ["hc read r-new --lines 0"]);
+});
+
 test("a sandbox that doesn't hold opens no tab, and an agent that ends keeps its terminal for the person to read", async (t) => {
   const weak = setup(t);
   fake.codexSandbox = () => ({ code: 0, stdout: "relevo-sandbox: it can read ~/.ssh\n", stderr: "" });

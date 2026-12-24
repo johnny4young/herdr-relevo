@@ -734,6 +734,73 @@ test("a merged PR alerts once, and the Inbox shortcut lands on its worktree", as
   assert.equal(fake.notices.filter((n) => n.title === "Merged · app #7").length, 1);
 });
 
+const twoPRs = (state = "SUCCESS") => {
+  const node = (n) => ({ url: `https://github.com/me/app/pull/${n}`, number: n, title: `t${n}`, isDraft: false, updatedAt: "2026-12-01T00:00:00Z", headRefName: `b${n}`, baseRefName: "main",
+    repository: { nameWithOwner: "me/app" }, commits: { nodes: [{ commit: { committedDate: "2026-12-01T00:00:00Z", statusCheckRollup: { state } } }] }, reviews: { nodes: [] }, reviewThreads: { nodes: [] } });
+  const prs = [node(1), node(2)];
+  fake.exec = (cmd, args) => (cmd === "gh" && args[0] === "api" ? { stdout: JSON.stringify({ data: { viewer: { login: "me", pullRequests: { nodes: prs } }, search: { nodes: [] } } }) } : repoOutput(cmd, args));
+  return prs;
+};
+const wholeReads = () => calls(/^gh api graphql[\s\S]*nodes\(ids/).map((line) => JSON.parse(/ids: (\[.*?\])/.exec(line)[1]).map((url) => url.split("/").pop()));
+
+test("a PR scan reads whole only the PRs that changed; the refresh button reads them all", async () => {
+  const prs = twoPRs();
+  const { inbox, ui, cx } = await open();
+  assert.deepEqual(wholeReads(), [["1", "2"]]);
+  inbox.scanPRs(cx);
+  await flush();
+  assert.equal(wholeReads().length, 1, "nothing changed");
+  prs[1].updatedAt = "2026-12-02T00:00:00Z";
+  prs[1].title = "new title";
+  inbox.scanPRs(cx);
+  await flush();
+  assert.deepEqual(wholeReads().slice(1), [["2"]]);
+  assert.deepEqual(inbox.ready.map((p) => p.title).sort(), ["new title", "t1"]);
+  click(find(ui(), "inbox-refresh"), cx);
+  await flush();
+  assert.deepEqual(wholeReads().at(-1).sort(), ["1", "2"]);
+});
+
+test("a PR that can't be read whole keeps the last lists and says why", async () => {
+  const prs = twoPRs(), answer = fake.exec;
+  const { inbox, cx } = await open();
+  prs[0].updatedAt = "2026-12-02T00:00:00Z";
+  prs.pop();
+  fake.exec = (cmd, args) => (args.some((a) => /nodes\(ids/.test(a)) ? { code: 1, stderr: "HTTP 502" } : answer(cmd, args));
+  inbox.scanPRs(cx);
+  await flush();
+  assert.deepEqual([inbox.error, inbox.ready.length], ["HTTP 502", 2]);
+});
+
+test("PRs are read again when an agent in a GitHub repo ends its turn, once for agents that end together", async () => {
+  mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  setAgents(["t1", "working"], ["t2", "working"], ["t3", "working"]);
+  const { inbox, cx } = await open();
+  inbox.places = [{ address: "t1", repo: "me/app" }, { address: "t2", repo: "me/app" }, { address: "t3", repo: null }];
+  const scans = () => calls(PRS).length, before = scans();
+  const tick = async (ms) => { mock.timers.tick(ms); cx.fire(1500); await flush(); inbox.places = [{ address: "t1", repo: "me/app" }, { address: "t2", repo: "me/app" }, { address: "t3", repo: null }]; };
+  await tick(60_000);
+  setAgents(["t1", "working"], ["t2", "working"], ["t3", "idle"]);
+  await tick(1500);
+  await tick(6000);
+  assert.equal(scans(), before, "a folder with no GitHub repo has no PRs");
+  setAgents(["t1", "blocked"], ["t2", "working"], ["t3", "idle"]);
+  await tick(6000);
+  await tick(6000);
+  assert.equal(scans(), before, "a question isn't the end of a turn");
+  setAgents(["t1", "working"], ["t2", "working"], ["t3", "idle"]);
+  await tick(1500);
+  setAgents(["t1", "done"], ["t2", "working"], ["t3", "idle"]);
+  await tick(1500);
+  assert.equal(scans(), before, "GitHub gets a moment first");
+  setAgents(["t1", "done"], ["t2", "idle"], ["t3", "idle"]);
+  await tick(1500);
+  await tick(4000);
+  assert.equal(scans(), before + 1);
+  await tick(30_000);
+  assert.equal(scans(), before + 1);
+});
+
 test("your green PRs are READY rows, outside the count, and open from there", async () => {
   const nowIso = new Date().toISOString();
   const node = (url, number) => ({

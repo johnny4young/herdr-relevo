@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { URL, fileURLToPath } from "node:url";
 import { hostCall } from "./life.mjs";
 import { FIND, FORMAT, HOOKS, PRELUDE, QUIET, SANDBOX } from "../../lib/trusted-git.js";
+import { prAnswer } from "./github.mjs";
 
 // This machine's git, found once: the sandbox remembers it for every test after. Without sandbox-exec (Linux, or
 // RELEVO_TEST_NO_SANDBOX) git runs unwrapped even for real-git tests, and the sandbox's own tests skip.
@@ -107,7 +108,8 @@ export const exec = hostCall(async (cmd, args = [], options = {}) => {
     return { code: 0, stdout: `${JSON.stringify({ trustLevel, layers: [] })}\n`, stderr: "" };
   }
   if (body && cmd === "sh") args = ["-c", `writable() { :; }; ${body}`, ...args.slice(2)];
-  return { code: 0, stdout: "", stderr: "", ...(await fake.exec(cmd, args, options)) };
+  const answer = { code: 0, stdout: "", stderr: "", ...(await fake.exec(cmd, args, options)) };
+  return cmd === "gh" ? prAnswer(args, answer) : answer;
 });
 export const watchFolder = hostCall((path) => {
   const ready = fake.folderChanges.get(path);

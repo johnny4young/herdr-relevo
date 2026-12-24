@@ -199,7 +199,9 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
   worktrees. So does a shell command ending in a repo, and a change to the git state of a repo with a resting agent
   (`watchFolder` on its git folder, 2 s after the last write; new objects and locks don't count). Reads use
   `--no-optional-locks` with `core.fsmonitor` and `diff.autoRefreshIndex` off, so they can't wake the watch.
-  Fallbacks: local work 60 s and worktrees 10 min while the window is active, PRs 3 min. GitHub's merged-PR lists
+  Fallbacks: local work 60 s and worktrees 10 min while the window is active, PRs 3 min and 4 s after an agent in a GitHub repo
+  ends its turn (at most every 20 s). A PR scan reads each PR's signs (update time, commit, CI state, threads, merge
+  state) and in full only those whose signs changed, whose checks run, or read over 10 min ago. GitHub's merged-PR lists
   are cached 15 min per repo;
   ↻ skips the cache. Reviews redraws only when a card changes.
 - **PR skills**: the left part runs the skill (`/review`, `/fix-ci`, `/address-comments` by default) in a new tab

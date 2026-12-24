@@ -26,6 +26,9 @@ export const hasAttachedView = (address) => probeTotal(address) !== null;
 // them apart, so a normal screen with no view gets no history either.
 const screenRows = (address) => herdr.panes().find((p) => p.terminal === address)?.scroll?.len ?? null;
 
+// How much history a read may ask for: none unless the screen is known to be a normal one.
+export const safeHistory = (address, lines) => (screenRows(address) ? lines : 0);
+
 // What `hc read --lines <history>` prints, read from the attached view: the screen and that much history above it,
 // at most 128 rows. Null when terminalRows is unavailable, the screen size is unknown, or nothing shows.
 export function readTerminalRows(address, history = 0) {
@@ -49,7 +52,7 @@ export function readTerminalRows(address, history = 0) {
 export async function readTerminalTail(address, lines = 30, fallback = null) {
   const fast = readTerminalRows(address, lines);
   if (fast !== null) return fast;
-  const history = screenRows(address) ? lines : 0;
+  const history = safeHistory(address, lines);
   if (typeof fallback === "function") return (await fallback(history)) ?? "";
   const r = await herdr.exec("hc", ["read", address, "--lines", String(history)]).catch(() => null);
   return r?.code === 0 ? r.stdout ?? "" : "";

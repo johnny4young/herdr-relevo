@@ -11,6 +11,7 @@ import { terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcome
 import { dropFolder } from "./lib/secrets.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { taskBag } from "./lib/tasks.js";
+import { safeHistory } from "./terminal-io.js";
 
 // Past the process's own limit and what telling the panel can add to it.
 const HANDOFF_MS = 240000;
@@ -113,7 +114,7 @@ export class Handoff {
       let result;
       try {
         const { terminal, space, tab, cwd, from, transcript, reason } = p;
-        const r = await runtimeCommand({ action: "handoff", id, terminal, to, space, tab, cwd, from, transcript, reason }, { timeout: HANDOFF_MS });
+        const r = await runtimeCommand({ action: "handoff", id, terminal, to, space, tab, cwd, from, transcript, reason, history: safeHistory(terminal, 400) }, { timeout: HANDOFF_MS });
         const out = JSON.parse(r.stdout || "{}");
         if (r.code !== 0 || !out.result) throw Error(out.error || r.stderr || "The handoff did not answer");
         ({ result } = out);
