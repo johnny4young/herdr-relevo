@@ -24,7 +24,8 @@ import { refusal } from "./lib/trusted-git.js";
 import { inFolder } from "./worktrees.js";
 import { STATS_FOR } from "./lib/refresh.js";
 import { freeOption, lastMessage, reasonOf } from "./lib/prompt.js";
-import { COUNT, RUNS_COUNT, RUNS_FLIGHT, showPanel } from "./toolbar.js";
+import { COUNT, RUNS_COUNT, RUNS_FLIGHT, RUNS_TOTAL, showPanel } from "./toolbar.js";
+import { setSharedIfChanged } from "./shared-state.js";
 import { launched } from "./skills.js";
 import { taskTurn } from "./lib/run-panel.js";
 import { openWeek } from "./week.js";
@@ -236,6 +237,7 @@ export class Inbox {
     const flight = tasks.filter((x) => taskTurn(x) === "flight").length;
     if ((shared(RUNS_COUNT) ?? 0) !== need) setShared(RUNS_COUNT, need);
     if ((shared(RUNS_FLIGHT) ?? 0) !== flight) setShared(RUNS_FLIGHT, flight);
+    if (this.goalsRead) setSharedIfChanged(RUNS_TOTAL, this.goalsError ? null : this.goalDoc.goals.length);
   }
 
   publishRepoPRs(entries) {

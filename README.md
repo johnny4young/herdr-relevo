@@ -35,7 +35,7 @@ Spanish for relay: the work passes between you and your agents, and the list alw
 
 ## Runs: hand a task to two agents
 
-The panel has two views. **Reviews** is described below. Besides review requests, it lists people's open PRs on your repos, asked or not, until you review their last push; Settings › Reviews adds orgs or other owners (`REVIEW_OWNERS`), and bots stay out. **Runs** is for work you hand off: one agent writes it, your tests run, a second agent reviews it, and the result waits for your decision.
+The panel has two views. **Reviews** is described below. Besides review requests, it lists people's open PRs on your repos, asked or not, until you review their last push; Settings › Reviews adds orgs or other owners (`REVIEW_OWNERS`), and bots stay out. **Runs** is for work you hand off: one agent writes it, your tests run, a second agent reviews it, and the result waits for your decision. Its tab shows once you have a run; until then, `n` in Reviews starts one.
 
 1. **New run** (`n`) takes a prompt (or **From issue…** to add a GitHub issue `#123` or URL below it, with safe delimiters; an issue from another repository asks first). Its first line names the run.
 2. When a repository is focused, **Start run** launches immediately with prefilled defaults (`repo · own worktree · writer → reviewer`) chosen from accounts with comfortable quota room (automatically avoiding accounts full or filling within 15 minutes); **Choose agents →** opens the full setup window when you want to adjust agents, worktree or tests.

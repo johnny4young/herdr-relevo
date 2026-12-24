@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { fake, resetFake } from './fake/herdr.mjs';
 import { fakeCx, flush, find, text, click } from './fake/ui.mjs';
 
-const { InboxButton } = await import('../toolbar.js');
+const { InboxButton, RUNS_COUNT, RUNS_TOTAL } = await import('../toolbar.js');
+const { emptyGoals, newGoal, saveGoal } = await import('../lib/goals.js');
+const { goalsPath } = await import('../goals-store.js');
 const { Inbox } = await import('../inbox.js');
 const { GOAL_MODE } = await import('../inbox-goals.js');
 
@@ -56,6 +58,38 @@ test('topbar reads an existing Runs mode and hides/restores only the file panel 
   tree = bar.render();
   assert.deepEqual(fake.runs, [['layout.show', { id: 'panel-bar' }]]);
   assert.equal(fake.layout.children.find((node) => node.id === 'panel').hidden, false);
+});
+
+test('the Runs tab hides only when there are no runs and Runs is not open', () => {
+  const bar = new InboxButton(), shown = () => Boolean(find(bar.render(), 'runs-toggle'));
+  assert.equal(shown(), true, 'runs not read yet');
+  fake.stored[RUNS_TOTAL] = 0;
+  assert.equal(shown(), false);
+  assert.ok(find(bar.render(), 'reviews-toggle'));
+  fake.stored[GOAL_MODE] = true;
+  assert.equal(shown(), true, 'opened from the keyboard');
+  fake.layout.children.find((node) => node.id === 'panel').hidden = true;
+  assert.equal(shown(), false);
+  fake.stored[RUNS_COUNT] = 1;
+  assert.equal(shown(), true, 'a result waits');
+  fake.stored[RUNS_COUNT] = 0;
+  fake.stored[RUNS_TOTAL] = null;
+  assert.equal(shown(), true, 'runs could not be read');
+});
+
+test('Inbox says how many runs there are once it has read them, and not when it cannot', async () => {
+  const total = async (raw, before) => {
+    resetFake();
+    if (before != null) fake.stored[RUNS_TOTAL] = before;
+    if (raw != null) fake.files[goalsPath()] = raw;
+    const { view, cx } = await createInbox();
+    view.render(cx);
+    return fake.stored[RUNS_TOTAL];
+  };
+  assert.equal(await total(null), 0);
+  assert.equal(await total(JSON.stringify(saveGoal(emptyGoals(), newGoal('g1', 'Retry payments'), 0))), 1);
+  assert.equal(await total('{broken') ?? null, null);
+  assert.equal(await total('{broken', 0), null, 'an old 0 does not hide them');
 });
 
 async function createInbox() {
