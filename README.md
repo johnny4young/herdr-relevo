@@ -16,7 +16,7 @@ It also includes a Reviews panel to answer waiting agents and triage PRs, a diff
 
 Relevo answers one question across every agent, run and pull request: **whose turn is it?**
 
-- **Needs me**: an agent asked, a result or decision waits, someone asked for your review or opened a PR on your repos, your PR is failing.
+- **Needs me**: an agent asked (in a dialog, or with a question at the end of its message when Relevo's Claude hook is installed), a result or decision waits, someone asked for your review or opened a PR on your repos, your PR is failing.
 - **In flight**: agents are working, CI is running, a merge is landing. Nothing to do.
 - **Ready**: one key from done: land the PR, open the Desktop session.
 - **Maintenance**: everything that can wait: merged worktrees, old PRs, stale branches, agent time.
@@ -409,7 +409,7 @@ shows.
 - That hook is one optional Claude hook on four events (SessionStart, Stop, SessionEnd, PermissionRequest), in bash with
   `jq`. On the first three it only sets terminal labels: account, ticket, session file and background tasks. On a
   permission request it writes what the agent asks (the tool and its whole input, such as a command) to
-  a file per request under `~/.local/state/relevo/asks/<terminal>/`, readable only by you, removed after a minute or when the turn ends; it never answers
+  a file per request under `~/.local/state/relevo/asks/<terminal>/`, readable only by you, removed after a minute or when the turn ends, and keeps the question a turn ended with in `~/.local/state/relevo/questions/<terminal>` until you answer; it never answers
   the request. Without it Relevo still runs; you lose account chips, resumed handoffs (handoffs use the note) and the
   background-task marker, ticket time falls back to the ticket in the branch name, and a command or plan longer than the
   agent's screen shows as "Can't read all of what this asks" instead of whole. The card only uses a note when it is the one request noted as the wait began and its end is

@@ -17,7 +17,7 @@ const USAGE = ".local/state/relevo/replies.json";
 const HOUR = 3600e3;
 
 // Only short single-line prompts reach the parser; the history files run to megabytes.
-const SHORT = 'for f; do [ -f "$f" ] && LC_ALL=C grep -E \'^\\{"display":"[^"\\\\/!\\[][^"\\\\]{5,160}",\' "$f"; done';
+const SHORT = 'for f; do [ -f "$f" ] && LC_ALL=C grep -E \'^\\{"display":"[^"\\\\/!\\[][^"\\\\]{1,160}",\' "$f"; done';
 const suggested = new Map();
 let openingRequest = 0;
 

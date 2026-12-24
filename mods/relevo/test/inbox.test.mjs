@@ -1323,6 +1323,36 @@ test("an agent with agent.stop=rate_limit surfaces in Needs me as stopped by lim
   assert.equal(inbox.local.length, 0);
 });
 
+test("an agent that ended with a question is a Needs me row with it, answered from Reply or hidden until it works again", async () => {
+  fake.files["/home/test/.local/state/relevo/questions/t1"] = "CI passed. ¿Mergeo el #12?\n";
+  setAgents(["t1", "done", 3], ["t2", "done", 3]);
+  const { inbox, cx, ui } = await open();
+  assert.equal(inbox.local.filter((i) => i.kind === "asked").length, 0);
+  setAgents(["t1", "done", 3, { "agent.ask": "question" }], ["t2", "done", 3]);
+  cx.fire(1500);
+  await flush();
+  let row = find(ui(), "in-t1");
+  assert.match(text(row), /¿Mergeo el #12\?/);
+  assert.doesNotMatch(text(row), /CI passed/, "the row has the question, the open row the whole line");
+  assert.ok(find(ui(), "in-t2"), "the repo's diff card goes to another agent");
+  assert.equal(count(), 2);
+  assert.equal(fake.stored["relevo.reasons"].t1, "¿Mergeo el #12?");
+  click(row, cx);
+  row = find(ui(), "in-t1");
+  assert.match(text(row), /CI passed\. ¿Mergeo el #12\?/);
+  click(find(row, "reply-t1"), cx);
+  await flush();
+  assert.deepEqual([fake.overlays.at(-1).props.role, fake.overlays.at(-1).props.address], ["quick-replies", "t1"]);
+  click(find(ui(), "addressed-t1"), cx);
+  await flush();
+  assert.equal(find(ui(), "in-t1"), null);
+  assert.equal(count(), 1);
+  setAgents(["t1", "working", 4, { "agent.ask": "question" }], ["t2", "done", 3]);
+  cx.fire(1500);
+  await flush();
+  assert.equal(inbox.local.filter((i) => i.kind === "asked").length, 0, "a working agent isn't asking");
+});
+
 test("an agent with agent.mcp surfaces in Needs me with MCP wait reason and rescans on label change", async () => {
   fake.exec = (cmd, args) => (args.join(" ").includes("--shortstat") ? { stdout: "" } : repoOutput(cmd, args));
   setAgents(["t1", "idle", 3, {}]);

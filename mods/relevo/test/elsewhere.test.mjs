@@ -118,6 +118,14 @@ test("AgentWatch reacts to label-only StopFailure/MCP transitions and dismisses 
   watch.tick();
   await new Promise((r) => setTimeout(r, 10));
   assert.ok(calls.some(([c, a]) => c === "/usr/local/bin/terminal-notifier" && a.includes("-remove") && a.includes("relevo-t1")));
+
+  // So does a turn that ended with a question, with the question once Reviews has read it.
+  calls.length = 0;
+  fake.stored["relevo.reasons"] = { t1: "Merge #12?" };
+  fake.terminals = [{ address: "t1", state: "live", labels: { "agent.ask": "question" } }];
+  watch.tick();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(calls.some(([, a]) => a.includes("claude needs you") && a.includes("Merge #12?")));
 });
 
 test("parseBackgroundAgents parses real claude agents --all --json payloads, strips shell noise, prioritizes state over status, and rejects bad jobIds", () => {

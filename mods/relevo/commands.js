@@ -1,13 +1,14 @@
-import { exec, run, agents, notify, spaces, openOverlay } from "herdr";
+import { exec, run, agents, notify, spaces, openOverlay, terminals } from "herdr";
 import { pickAccount, loadClaudeQuotas } from "./accounts.js";
 import { launchSkill } from "./skills.js";
 import { focusedCwd } from "./panelbar.js";
 import { shortcut } from "./ui.js";
+import { waitsForYou } from "./lib/agent-ask.js";
 
 // Waiting agents in list order, starting after the focused one so repeats cycle.
 export function nextWaiting() {
-  const all = agents(), at = all.findIndex((a) => a.focused);
-  const waiting = [...all.slice(at + 1), ...all.slice(0, at + 1)].filter((a) => a.status === "blocked" && !a.focused);
+  const all = agents(), labels = new Map(terminals().map((k) => [k.address, k.labels])), at = all.findIndex((a) => a.focused);
+  const waiting = [...all.slice(at + 1), ...all.slice(0, at + 1)].filter((a) => waitsForYou(a, labels.get(a.address)) && !a.focused);
   if (!waiting.length) {
     notify({ title: "No agent is waiting for you", body: agentSummary(all), level: "info", timeout: 2500 });
     return;

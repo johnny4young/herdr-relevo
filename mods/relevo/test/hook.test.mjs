@@ -65,7 +65,7 @@ test("a stop sets every label, background work counted most first", () => {
   assert.deepEqual(got.slice(0, 2), ["label", "t1"]);
   assert.deepEqual(labels(got), {
     "agent.wait": "watch", "agent.bg": "⧗ 2 shells · 1 agent · 1 task", "agent.account": "work",
-    "agent.jira": "ABC-12", "agent.transcript": "/t.jsonl", "agent.stop": "", "agent.mcp": "",
+    "agent.jira": "ABC-12", "agent.transcript": "/t.jsonl", "agent.stop": "", "agent.mcp": "", "agent.ask": "",
   });
 });
 
@@ -73,7 +73,7 @@ test("wakeups alone, the default account and a branch without a ticket", () => {
   const cwd = repo("feat/trim-ABC-12x");
   assert.deepEqual(labels(hook({ hook_event_name: "Stop", cwd, session_crons: [{}, {}] })), {
     "agent.wait": "timer", "agent.bg": "⏰ 2 wakeups", "agent.account": "personal", "agent.jira": "", "agent.transcript": "", "agent.stop": "",
-    "agent.mcp": "",
+    "agent.mcp": "", "agent.ask": "",
   });
 });
 
@@ -81,9 +81,33 @@ test("an account folder that isn't in config.js leaves the account empty", () =>
   assert.equal(labels(hook({ hook_event_name: "SessionStart" }, { CLAUDE_CONFIG_DIR: `${home}/.other` }))["agent.account"], "");
 });
 
+test("a turn that ends with a question labels its terminal and keeps the question in a private file, until you answer", () => {
+  const file = path.join(home, ".local/state/relevo/questions/t1");
+  const stop = (message) => { fs.rmSync(log, { force: true }); return hook({ hook_event_name: "Stop", last_assistant_message: message }); };
+  const got = stop("Listo: 3 PRs verdes.\n\n**Depende de ti**\n- Todo pasó. ¿Mergeo el **#12** ahora?**\n\n");
+  assert.equal(labels(got)["agent.ask"], "question");
+  assert.ok(!got.join("\n").includes("Mergeo"), "the question never shows in the process list");
+  assert.equal(fs.readFileSync(file, "utf8"), "Todo pasó. ¿Mergeo el **#12** ahora?\n");
+  assert.deepEqual([fs.statSync(file).mode & 0o777, fs.statSync(path.dirname(file)).mode & 0o777], [0o600, 0o700]);
+
+  for (const asks of ['Should I merge it? I held it back.', 'He asked "ship it?"', "¿Sigo? (tarda 5 min)"]) {
+    assert.equal(labels(stop(asks))["agent.ask"], "question", asks);
+  }
+  for (const quiet of ["Why did it fail?\nThe port was taken.", "See https://x.dev/?a=1", "Done.", "", null, { text: "a?" }]) {
+    assert.equal(labels(stop(quiet))["agent.ask"], "", JSON.stringify(quiet));
+    assert.equal(fs.existsSync(file), false);
+  }
+  for (const event of ["UserPromptSubmit", "SessionStart", "SessionEnd"]) {
+    stop("Merge it?");
+    fs.rmSync(log);
+    assert.equal(labels(hook({ hook_event_name: event }))["agent.ask"], "", event);
+    assert.equal(fs.existsSync(file), false, event);
+  }
+});
+
 test("session end clears every label", () => {
   const got = labels(hook({ hook_event_name: "SessionEnd", transcript_path: "/t.jsonl", background_tasks: [{}] }));
-  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.mcp"]);;
+  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.mcp", "agent.ask"]);
   assert.deepEqual(new Set(Object.values(got)), new Set([""]));
 });
 
@@ -393,17 +417,17 @@ test("StopFailure labels agent.stop with a sanitized error token, clears asks, a
   const resetLog = () => fs.rmSync(log, { force: true });
   resetLog();
 
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit" })), { "agent.stop": "rate_limit", "agent.mcp": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit" })), { "agent.stop": "rate_limit", "agent.mcp": "", "agent.ask": "" });
   assert.equal(fs.existsSync(asksDir()), false);
 
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "AUTHENTICATION_FAILED" })), { "agent.stop": "authentication_failed", "agent.mcp": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "AUTHENTICATION_FAILED" })), { "agent.stop": "authentication_failed", "agent.mcp": "", "agent.ask": "" });
 
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "../bad; rm -rf /" })), { "agent.stop": "error", "agent.mcp": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "../bad; rm -rf /" })), { "agent.stop": "error", "agent.mcp": "", "agent.ask": "" });
 
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: { type: "rate_limit" } })), { "agent.stop": "error", "agent.mcp": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: { type: "rate_limit" } })), { "agent.stop": "error", "agent.mcp": "", "agent.ask": "" });
 
   // SessionStart, Stop and SessionEnd all clear agent.stop.
   for (const event of ["SessionStart", "Stop", "SessionEnd"]) {
@@ -438,7 +462,7 @@ test("Notification handles MCP elicitation and quota auto-resume events inside a
   }
   resetLog();
   // A new prompt means the agent moved on from a limit cutoff or an MCP wait.
-  assert.deepEqual(labels(hook({ hook_event_name: "UserPromptSubmit", prompt: "go on" })), { "agent.stop": "", "agent.mcp": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "UserPromptSubmit", prompt: "go on" })), { "agent.stop": "", "agent.mcp": "", "agent.ask": "" });
   resetLog();
   assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_fired" })), { "agent.stop": "" });
   resetLog();

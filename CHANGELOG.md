@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **An agent that ends its turn with a question now waits in Needs me.** Claude often finishes with "Should I merge it?" in plain text instead of a dialog, so nothing told you it was waiting. Its row shows the question, **Reply** (`r`) answers it, and `a` hides it until the agent works again. The next-waiting shortcut stops there too, and the Mac banner says it needs you. It needs Relevo's Claude Code hook; Codex and Antigravity questions in plain text still don't show.
+- **Quick replies suggest short answers you repeat, such as "yes".** Anything under six letters was left out.
+
 ## 0.28.1 · 2026-12-24
 
 - **Typing no longer freezes for a second in a Claude session.** To show an agent's last words, Reviews asked Herdr for the lines above its screen. For a full-screen agent, Herdr gets them by turning the mouse wheel in it, and held your keys for about a second meanwhile. It happened soon after opening a session, and could happen again while the agent rested. Relevo now reads those lines only when Herdr has a view attached to the terminal and it is not full-screen. Otherwise it reads the screen alone, also for a normal-screen agent with no view, because Herdr doesn't say which of the two it is. A card or the away summary can then leave out a message that starts above the screen.

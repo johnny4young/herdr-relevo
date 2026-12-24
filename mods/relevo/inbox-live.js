@@ -2,6 +2,7 @@
 // them for edits nothing reports. Mixed into Inbox, so `this` is the Inbox.
 import { agents, exec, panes, spaces, terminals, watchFolder, window } from "herdr";
 import { ADDRESSED_LABEL } from "./lib/addressed.js";
+import { ASK_LABEL } from "./lib/agent-ask.js";
 import { capMap } from "./lib/cache.js";
 import { LOCAL_EVERY, TREES_EVERY, endedFolders, gitStateChanged, isDue, repoOf, runningCommands } from "./lib/refresh.js";
 import { taskBag } from "./lib/tasks.js";
@@ -33,7 +34,7 @@ export class LiveViews {
     return {
       agents: agents().map((a) => {
         const k = terms.get(a.address);
-        return `${a.address}:${a.status}:${cwd.get(a.pane) ?? ""}:${k?.turn ?? ""}:${k?.labels?.[ADDRESSED_LABEL] ?? ""}:${k?.labels?.["agent.stop"] ?? ""}:${k?.labels?.["agent.mcp"] ?? ""}`;
+        return `${a.address}:${a.status}:${cwd.get(a.pane) ?? ""}:${k?.turn ?? ""}:${k?.labels?.[ADDRESSED_LABEL] ?? ""}:${k?.labels?.["agent.stop"] ?? ""}:${k?.labels?.["agent.mcp"] ?? ""}:${k?.labels?.[ASK_LABEL] ?? ""}`;
       }).join("|"),
       spaces: spaces().map((s) => s.folder).join("|"),
     };
