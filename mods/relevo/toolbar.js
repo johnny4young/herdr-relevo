@@ -7,6 +7,8 @@ import { withKey } from "./ui.js";
 export const COUNT = "relevo.inbox.count";
 export const RUNS_COUNT = "relevo.runs.count";
 export const RUNS_FLIGHT = "relevo.runs.flight";
+// How many runs there are; 0 hides the Runs tab, and unknown (not read yet, or unreadable) keeps it.
+export const RUNS_TOTAL = "relevo.runs.total";
 const GOAL_MODE = "relevo.goals.mode";
 export const REVIEW_VIEW = "relevo.inbox.view";
 
@@ -50,6 +52,7 @@ export class InboxButton {
     if (bar && Boolean(bar.hidden) !== hideBar) run(hideBar ? "layout.hide" : "layout.show", { id: "panel-bar" });
     const n = shared(COUNT) ?? 0;
     const runsNeed = shared(RUNS_COUNT) ?? 0, runsFlight = shared(RUNS_FLIGHT) ?? 0;
+    const showRuns = shared(RUNS_TOTAL) !== 0 || runsNeed > 0 || runsFlight > 0 || (on && runs);
     // Track last-seen count locally so render() never emits a cascading setShared() across all mods.
     const seen = this.seenCount ?? n;
     if (this.seenCount == null || (reviewsOn ? seen !== n : n < seen)) this.seenCount = n;
@@ -74,7 +77,7 @@ export class InboxButton {
     };
     return h_flex().id("inbox-button").size_full().items_center().justify_center()
       .bg(t.chrome).border_b(1).border_color(t.border)
-      .gap(3).child(tab("reviews-toggle", "Reviews", false)).child(tab("runs-toggle", "Runs", true));
+      .gap(3).child(tab("reviews-toggle", "Reviews", false)).when(showRuns, (el) => el.child(tab("runs-toggle", "Runs", true)));
   }
 }
 

@@ -22,7 +22,7 @@ task to another account.
   `±3` files changed, and the lane glyph of its most urgent agent. A worktree's space sits under its checkout (26px,
   tree icon, its branch). Drag a space onto another space to move it, onto a folder to put it there. The spaces' real
   order follows the list, so Herdr's `⌃1`…`⌃9` and `⌃⌘↑`/`⌃⌘↓` go through what is shown.
-- **Tab bar** (42px): relevo-tabs (Herdr's tabs), a **Reviews / Runs** toggle (92px) with a red count badge, the issues button (78px)
+- **Tab bar** (42px): relevo-tabs (Herdr's tabs), a **Reviews / Runs** toggle (92px) with a red count badge (Runs only while there are runs or it is open), the issues button (78px)
   and a panel toggle (44px, `panel.svg`).
 - **Right panel** (380px): a panel bar (66px) with the branch chips of the focused checkout and an
   "Open file in …" finder field (`⌘O`), over a stack of Reviews, Files, Changes and Issues.

@@ -83,6 +83,7 @@ export class GoalViews {
           this.archiveStale(cx);
         }
       } catch (e) { this.goalsError = `Runs: ${e.message ?? e}. Reviews is still available.`; }
+      this.goalsRead = true;
       this.goalChange = shared(GOALS_CHANGED)?.at;
       this.goalsLoading = false;
       if (!taskBag(this).closed) cx.notify();
