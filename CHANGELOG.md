@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Relevo starts Claude far less often in the background.** To list background sessions (`claude --bg`) it opened a login shell and ran `claude agents` for each account every 30 seconds, even with nothing new. It now looks at when their job files last changed, and asks only the accounts with news. An account is still asked every 10 minutes, or every 2 while one of its sessions works or waits for you.
+- **Quiet text is readable in every theme.** Ages, section names, branches and other secondary text took the theme's quietest colors as they came: in Tokyo Night Moon they had 2.3:1 contrast, and 1.9:1 on a selected row. Every panel now raises them toward the text color until they reach at least 4.5:1 on any row. Your theme file and Herdr's own screens don't change.
 
 ## 0.29.0 · 2026-12-24
 

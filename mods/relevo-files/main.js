@@ -2,7 +2,8 @@
 // Derived from the `files` mod that ships with Herdr (Apache-2.0).
 import { View, div, svg, uniform_list } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar } from "gpui-base";
-import { spaces, panes, focused, exec, readTextFile, watchFolder, theme, props, shared, window, layout } from "herdr";
+import { spaces, panes, focused, exec, readTextFile, watchFolder, props, shared, window, layout } from "herdr";
+import { theme } from "./lib/readable.js";
 import { FileEditor } from "./editor.js";
 import { FileMenu, NameDialog, openMenu } from "./actions.js";
 import { FileView } from "./view.js";

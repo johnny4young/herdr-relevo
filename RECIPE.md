@@ -13,6 +13,9 @@ task to another account.
 
 ## What you see
 
+Colors are the theme's, except `dim` and `muted`: every panel raises them toward the text color until they have 4.5:1 and
+5.3:1 contrast on the hardest surface, usually a selected row (`mods/relevo/lib/readable.js`).
+
 - **Sidebar** (`chrome`, 268px, collapses to a 44px rail): the Herdr brand row (46px), Spaces and Agents (equal weight), and Herdr's footer.
 - **Status bar** (`account-status`, bottom right): compact account chips and quota rings for each active account (Claude, Codex, Antigravity), plus quick icon buttons for **Tokens & Usage** (`⌥⌘U`) and **Settings**. Clicking any account opens the **Account usage** popup with full 5h/weekly bands, focus context picker, **Usage**, **Time**, **Settings** and **Refresh**.
 - **Spaces** (relevo-spaces): a header `Spaces` with the count, New folder and New space; then one 26px folder header per

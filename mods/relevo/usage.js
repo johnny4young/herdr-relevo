@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, openOverlay, closeOverlay, props, shared } from "herdr";
+import { run, openOverlay, closeOverlay, props, shared } from "herdr";
+import { theme } from "./lib/readable.js";
 import { setSharedIfChanged } from "./shared-state.js";
 import { agentAccounts } from "./accounts.js";
 import { ago } from "./lib/time.js";

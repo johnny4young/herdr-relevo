@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, exec, home, props, terminals, openOverlay, closeOverlay } from "herdr";
+import { exec, home, props, terminals, openOverlay, closeOverlay } from "herdr";
+import { theme } from "./lib/readable.js";
 import { accountOf, chip, claudeAccounts, openInFolder, resumeArgv } from "./accounts.js";
 import { contextOfPath, inFocus } from "./context.js";
 import { focusedCwd } from "./panelbar.js";

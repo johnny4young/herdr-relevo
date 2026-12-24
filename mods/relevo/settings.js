@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { theme, exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, writeTextFile } from "herdr";
+import { exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, writeTextFile } from "herdr";
+import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
 import { WRITE_SCRIPT, QUOTA_POLLING_MODES, configuredQuotaPolling, configuredQuotaStrategy, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
 import { agentAccounts, chip, loadClaudeQuotas } from "./accounts.js";

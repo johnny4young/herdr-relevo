@@ -1,4 +1,5 @@
-import { run, focused, shared, setShared, theme } from "herdr";
+import { run, focused, shared, setShared } from "herdr";
+import { theme } from "./lib/readable.js";
 import { NOW_SECTIONS } from "./inbox-now.js";
 import { GOAL_MODE } from "./inbox-goals.js";
 import { pickAccount } from "./accounts.js";

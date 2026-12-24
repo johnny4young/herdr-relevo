@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, notify, openOverlay } from "herdr";
+import { notify, openOverlay } from "herdr";
+import { theme } from "./lib/readable.js";
 import { weekOf } from "./ledger.js";
 import { duration } from "./lib/time.js";
 import { weekTable } from "./lib/ledger.js";

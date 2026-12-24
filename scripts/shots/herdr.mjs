@@ -1,4 +1,6 @@
 // The app's API over state a scene sets (same shape as the repo's test fake), with real palettes from the design boards.
+import { prAnswer } from "../../mods/relevo/test/fake/github.mjs";
+
 const never = new Promise(() => {});
 const blank = () => ({
   agents: [], terminals: [], panes: [], spaces: [], layout: { id: "root", children: [] }, focused: null, props: {},
@@ -84,7 +86,8 @@ export const writeTextFile = async (path, body, expected) => {
 };
 export const exec = async (cmd, args = [], options = {}) => {
   fake.execs.push([cmd, ...args].join(" "));
-  return { code: 0, stdout: "", stderr: "", ...(await fake.exec(cmd, args, options)) };
+  const answer = await fake.exec(cmd, args, options);
+  return { code: 0, stdout: "", stderr: "", ...(cmd === "gh" ? prAnswer(args, answer) : answer) };
 };
 export const pickFolder = async () => null;
 export const pickFiles = async () => fake.pickedFiles ?? null;

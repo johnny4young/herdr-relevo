@@ -1,7 +1,8 @@
 // Native GPUI preview. Every value is synthetic; there are no exec, network or agent actions here.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, shared, setShared, openOverlay, closeOverlay, props } from "herdr";
+import { shared, setShared, openOverlay, closeOverlay, props } from "herdr";
+import { theme } from "./lib/readable.js";
 import { button, legHeader } from "./ui.js";
 import { createDemoItems, visibleItems, evidenceCurrent, markReviewed, advanceRevision, refreshEvidence } from "./lib/decision-inbox.js";
 

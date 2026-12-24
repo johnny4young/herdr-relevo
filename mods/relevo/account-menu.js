@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Button } from "gpui-base";
-import { theme, props, closeOverlay } from "herdr";
+import { props, closeOverlay } from "herdr";
+import { theme } from "./lib/readable.js";
 import { windowLabel } from "./lib/time.js";
 import { ACCOUNTS, accountOf, agentAccounts, chip, isRoutingPaused, loadClaudeQuotas, providerFor, toggleRoutingPause } from "./accounts.js";
 import { accountFor } from "./context.js";

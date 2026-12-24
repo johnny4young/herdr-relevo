@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { agents, props, theme, openOverlay, closeOverlay, exec, pickFiles, run, setShared } from "herdr";
+import { agents, props, openOverlay, closeOverlay, exec, pickFiles, run, setShared } from "herdr";
+import { theme } from "./lib/readable.js";
 import { readRunState } from "./runtime-cli.js";
 import { TEXT_MAX } from "./lib/run-report.js";
 import { button, overlayHeight, onSubmitChord } from "./ui.js";

@@ -1,6 +1,7 @@
 import { div, list } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, Scrollbar, TextView } from "gpui-base";
-import { theme, exec, run, agents, panes, focused, props, settings, notify, shared, setShared, window } from "herdr";
+import { exec, run, agents, panes, focused, props, settings, notify, shared, setShared, window } from "herdr";
+import { theme } from "./lib/readable.js";
 import { focusedCwd } from "./panelbar.js";
 import { button, checkbox, icon, tag, diffRatio, keycap, openUrl } from "./ui.js";
 import { ago } from "./lib/time.js";

@@ -1,6 +1,7 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, Button } from "gpui-base";
-import { theme, run, layout, shared } from "herdr";
+import { run, layout, shared } from "herdr";
+import { theme } from "./lib/readable.js";
 import { setSharedIfChanged } from "./shared-state.js";
 import { withKey } from "./ui.js";
 

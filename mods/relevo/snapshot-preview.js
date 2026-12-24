@@ -2,7 +2,8 @@
 // No filesystem reads, process execution, live session control or network calls.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, shared, setShared, openOverlay, closeOverlay, props } from "herdr";
+import { shared, setShared, openOverlay, closeOverlay, props } from "herdr";
+import { theme } from "./lib/readable.js";
 import { button, legHeader } from "./ui.js";
 import { snapshotCards, filterSnapshot, snapshotTime, SNAPSHOT_LABELS } from "./lib/snapshot-inbox.js";
 

@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { agents, panes, props, theme, appHome, readTextFile, run, focused, shared, setShared, closeOverlay } from "herdr";
+import { agents, panes, props, appHome, readTextFile, run, focused, shared, setShared, closeOverlay } from "herdr";
+import { theme } from "./lib/readable.js";
 import { readRunState, runtimeCommand } from "./runtime-cli.js";
 import { alertLine, button, keycap, onSubmitChord, tabButton, checkbox, paced } from "./ui.js";
 import { focusedCwd } from "./panelbar.js";
