@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.28.1 · 2026-12-24
+
 - **Typing no longer freezes for a second in a Claude session.** To show an agent's last words, Reviews asked Herdr for the lines above its screen. For a full-screen agent, Herdr gets them by turning the mouse wheel in it, and held your keys for about a second meanwhile. It happened soon after opening a session, and could happen again while the agent rested. Relevo now reads those lines only when Herdr has a view attached to the terminal and it is not full-screen. Otherwise it reads the screen alone, also for a normal-screen agent with no view, because Herdr doesn't say which of the two it is. A card or the away summary can then leave out a message that starts above the screen.
 - **Land keeps a worktree that has git-ignored files worth keeping.** Merging a PR with **Land** used to remove its clean worktree even when it held local ignored files such as `.env.local` or a database file, after closing its space and resting agent panes. Land now checks first, keeps the worktree and leaves its space and panes open while listing the files on the Landed card, and checks again once programs stop before removing a clean worktree. It also keeps a worktree where an agent is waiting for your answer, instead of closing that agent. Maintenance's **Remove** and **Delete forever** now record the confirmed ignored file paths in `deletions.log`.
 
