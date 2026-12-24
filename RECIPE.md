@@ -349,7 +349,7 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
 - **Keyboard**: `⌥⌘3` shows Reviews and gives it the keyboard (accent border); ↑/↓ select cards and rows,
   Enter runs the main action (go to the agent, review, run the PR's skill or go to its agent, open the
   worktree), Esc returns to the previous pane. In Maintenance `x`, `X`, `d` and Esc work the selection, and `s`, `o`, `d` the
-  selected worktree; `?` lists them. `⌘J` jumps to the next agent waiting on you and says how many are
+  selected worktree; `?` lists them. `⌘J` jumps to the next agent waiting on you (a dialog, or a turn that ended with a question) and says how many are
   left. `⌘]`/`⌘[` walk the agents in the Agents list's order. `⌥⌘1–5` show Files, Changes, Reviews, Runs and Issues; `⌥⌘B`
   the panel; `⌥⌘D` review; `⌥⌘A` handoff;
   `⌥⌘G` the branch's PR; `⌥⌘R` respond to it; `⌥⌘S` quick replies; `⌥⌘E` sessions; `⌥⌘U` Tokens & Usage; `⌥⌘W`/`⌥⇧⌘W` new or open worktree; `⌥⌘P`/`⌥⌘X` start Personal Claude or Codex; `⌥⌘N` the

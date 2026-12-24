@@ -184,7 +184,7 @@ export class NowViews {
           if (option) this.answer(i.agent, option, cx, drawn);
         } });
     }
-    for (const i of v.local.filter((x) => ["stopped", "mcp", "untrusted"].includes(x.kind))) {
+    for (const i of v.local.filter((x) => ["stopped", "mcp", "untrusted", "asked"].includes(x.kind))) {
       add({
         id: `in-${i.agent.address}`, turn: "me", text: `${i.repo} ${i.branch ?? ""} ${i.reason ?? ""}`,
         draw: () => this.localCard(t, i),
@@ -507,7 +507,7 @@ export class NowViews {
       .map((w) => ({ id: `wt-${w.path}`, section: key, go: (cx) => (w.gone ? this.removeTree(w, cx) : this.openTree(w)) }));
     // Unfolded, what you marked addressed is selectable too, so its Undo can be reached.
     const done = !this.expanded["maintenance-done"] ? [] : [
-      ...v.localDone.map((i) => ({ id: `in-${i.agent.address}`, go: () => openReview(i.top, i.agent.address), keys: () => keysOf(this.localActions(i, true)) })),
+      ...v.localDone.map((i) => ({ id: `in-${i.agent.address}`, go: () => (i.kind === "asked" ? run("agent.focus", { terminal: i.agent.address }) : openReview(i.top, i.agent.address)), keys: () => keysOf(this.localActions(i, true)) })),
       ...v.requestedDone.map((pr) => ({ id: `pr-${pr.url}`, go: () => this.runPR(pr), keys: prKeys(pr, true, true) })),
       ...v.mineDone.map((pr) => ({ id: `pr-${pr.url}`, go: () => this.runPR(pr), keys: prKeys(pr, false, true) })),
       ...v.desktopDone.map((d) => ({ id: `dk-${d.id}`, go: () => openDesktop(d.id), keys: () => keysOf(this.desktopActions(d, true)) })),

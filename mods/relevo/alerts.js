@@ -1,3 +1,4 @@
+import { ASKED, asksInProse } from "./lib/agent-ask.js";
 import { agents, exec, panes, terminals, playSound, notify as toast, shared, setShared, window } from "herdr";
 import { accountOf, knownAccount, routing } from "./accounts.js";
 import { contextOfPath, inFocus } from "./context.js";
@@ -75,25 +76,25 @@ export class AgentWatch {
       const labels = terms.get(address)?.labels;
       const stop = labels?.["agent.stop"] ? stopReason(labels["agent.stop"]) : null;
       const mcp = labels?.["agent.mcp"] ? MCP_WAIT_REASON : null;
-      return { status: a.status, stop, mcp };
+      return { status: a.status, stop, mcp, ask: asksInProse(a, labels) ? ASKED : null };
     };
     const next = new Map([...now].map(([address, a]) => [address, snapOf(address, a)]));
     if (this.before) {
       const folders = new Map(panes().map((p) => [p.pane, p.cwd]));
       for (const [address, a] of now) {
         const was = this.before.get(address), cur = next.get(address), group = `relevo-${address}`;
-        if (!was || (was.status === cur.status && was.stop === cur.stop && was.mcp === cur.mcp)) continue;
-        const asks = cur.status === "blocked" || Boolean(cur.stop) || Boolean(cur.mcp);
+        if (!was || (was.status === cur.status && was.stop === cur.stop && was.mcp === cur.mcp && was.ask === cur.ask)) continue;
+        const asks = cur.status === "blocked" || Boolean(cur.stop) || Boolean(cur.mcp) || Boolean(cur.ask);
         // Answered or resumed from anywhere: its banner goes too.
         if ((was.status === "blocked" || this.asked.has(group)) && !asks) {
           this.asked.delete(group);
           takeBack(group);
         }
-        const labelUrgent = cur.status === "done" && (Boolean(cur.stop) || Boolean(cur.mcp));
+        const labelUrgent = cur.status === "done" && (Boolean(cur.stop) || Boolean(cur.mcp) || Boolean(cur.ask));
         const statusChanged = was.status !== cur.status;
         if ((!statusChanged && !labelUrgent) || (cur.status !== "blocked" && cur.status !== "done") || !inFocus(contextOfPath(folders.get(a.pane)))) continue;
         const name = a.tab_name || a.space_name || address;
-        const body = cur.status === "blocked" ? (shared("relevo.reasons")?.[address] || cur.mcp) : (cur.stop ?? cur.mcp ?? a.space_name);
+        const body = cur.status === "blocked" ? (shared("relevo.reasons")?.[address] || cur.mcp) : (cur.stop ?? cur.mcp ?? (cur.ask ? shared("relevo.reasons")?.[address] ?? cur.ask : a.space_name));
         if (asks) this.asked.add(group);
         else this.asked.delete(group);
         banner(asks ? `${name} needs you` : `${name} finished`, body,
