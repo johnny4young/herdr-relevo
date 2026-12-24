@@ -1,7 +1,7 @@
 // The Inbox's pull requests: fetch, cards, skill buttons. Mixed into Inbox, so `this` is the Inbox.
 import { div } from "gpui-kit";
 import { h_flex, Button } from "gpui-base";
-import { home, exec, run, notify, shared, setShared, openOverlay, readTextFile } from "herdr";
+import { agents, home, exec, run, notify, shared, setShared, openOverlay, readTextFile } from "herdr";
 import { setSharedIfChanged } from "./shared-state.js";
 import { accountOf, pickAccount, chip } from "./accounts.js";
 import { contextFor } from "./context.js";
@@ -19,6 +19,7 @@ import { scanWorktrees } from "./worktrees.js";
 import { ago } from "./lib/time.js";
 import { DETAILS, OWNER, othersQuery, detailsQuery, joinPRs, mineQuery, minePRs, otherPRs, signOf, staleDetails, parseGraphqlResponse, cancelledRuns, checksCut, checksOf, ciOf, seconds, mapDrafts, mapMine, mapAnswered, mapReady, mapRequested, openPRs, prChanges } from "./lib/github.js";
 import { mergeFlag, prMoves } from "./lib/land.js";
+import { agentOnPR } from "./lib/github.js";
 import { keepListed } from "./lib/addressed.js";
 import { atomicWriteArgv } from "./lib/atomic-write.js";
 import { DESKTOP } from "./desktop.js";
@@ -370,7 +371,7 @@ export class PrViews {
 
   draftCard(t, pr) {
     return this.item(t, `pr-${pr.url}`, {
-      turn: "open", kind: "pr", title: prName(pr), reason: "draft", tip: pr.title, age: ago(seconds(pr.updatedAt), true),
+      turn: "open", kind: "pr", title: prName(pr), detail: pr.title, reason: "draft", tip: pr.title, age: ago(seconds(pr.updatedAt), true),
       lines: this.prLines(t, pr),
       ...this.draftActions(pr),
     });
@@ -424,10 +425,18 @@ export class PrViews {
     return labels?.["agent.wait"] === "watch" ? labels["agent.bg"] ?? "" : null;
   }
 
-  // Its agent is still on it: working, asking, or waiting on something it started.
+  // An agent you didn't launch from here, at work on the PR or on its base branch.
+  otherAgent(pr) {
+    if (this.prAgents?.[pr.url]) return null;
+    const status = new Map(agents().map((a) => [a.address, a.status]));
+    return agentOnPR(pr, this.places ?? [], (address) => status.get(address));
+  }
+
+  // An agent is still on it: working, asking, or waiting on something it started.
   prBusy(pr) {
-    const agent = this.prAgents[pr.url];
-    return Boolean(agent) && (agent.status === "working" || agent.status === "blocked" || this.backgroundOf(agent) !== null);
+    const agent = this.prAgents?.[pr.url];
+    if (!agent) return Boolean(this.otherAgent(pr)?.on);
+    return Boolean(this.launchedMap()[pr.url]) && (agent.status === "working" || agent.status === "blocked" || this.backgroundOf(agent) !== null);
   }
 
   agentLine(pr, agent) {
@@ -473,11 +482,12 @@ export class PrViews {
   }
 
   prActions(t, pr, requested, addressed = false) {
-    const l = this.launchedMap()[pr.url], agent = this.prAgents[pr.url], seen = this.seen(pr), busy = Boolean(l) && this.prBusy(pr);
+    const l = this.launchedMap()[pr.url], agent = this.prAgents[pr.url], seen = this.seen(pr), busy = this.prBusy(pr), other = this.otherAgent(pr);
     const reviewed = Boolean(l && seen) && (!agent || agent.status === "idle" || agent.status === "done") && l.skill === "review";
     const openPR = { id: `open-${pr.url}`, key: "o", label: "Open PR", run: () => openUrl(pr.url), kind: reviewed ? "solid" : "outline" };
     const all = reviewed ? [openPR] : [];
     if (agent) all.push({ id: `agent-${pr.url}`, label: "Agent", run: () => run("agent.focus", { terminal: agent.address }) });
+    else if (other?.on) all.push({ id: `agent-${pr.url}`, label: "Agent", run: () => run("agent.focus", { terminal: other.address }) });
     if (this.clones[pr.repo] && !(seen && agent) && !busy) {
       // Built only when drawn: a row that isn't open shows its first action alone; `run` aligns Enter and ⌘K.
       pr.skills.forEach((s) => all.push({
@@ -511,19 +521,26 @@ export class PrViews {
       });
     }
     const moves = requested ? {} : prMoves(pr);
+    let land = null;
     if ((moves.land || moves.auto) && !this.landing()[pr.url]) {
       const key = `land-${pr.url}`, armed = this.armed(key), how = mergeFlag(pr.repository).slice(2);
       const label = moves.land ? "Land" : "Land when ready";
-      all.unshift({
+      land = {
         id: `land-btn-${pr.url}`, key: "l", label: armed ? `Confirm ${label.toLowerCase()}` : label,
         run: (cx) => this.arm(key, cx, () => this.land(pr, !moves.land, cx)), kind: armed ? "danger" : "outline",
         tip: moves.land
           ? `Merges (${how}), follows the workflows it starts, then removes its worktree if nothing would be lost`
           : `Turns on auto-merge (${how}) and follows it like Land`,
-      });
+      };
+      // An agent on the PR or on its base may be about to merge it: go to it first; l still lands.
+      if (busy) all.splice(1, 0, land);
+      else if (other) all.unshift({ id: `agent-${pr.url}`, label: "Agent", run: () => run("agent.focus", { terminal: other.address }), tip: `An agent is working on ${pr.baseRefName} here and may merge it` }, land);
+      else all.unshift(land);
     }
+    // What the row's reason asks for goes first when nothing else of yours comes before it.
+    const fixes = [];
     if (moves.update) {
-      all.push({ id: `update-${pr.url}`, label: "Update branch", run: (cx) => this.prCommand(pr, ["update-branch"], "Branch updated", cx), tip: `Merges ${pr.baseRefName} into it on GitHub` });
+      fixes.push({ id: `update-${pr.url}`, label: "Update branch", run: (cx) => this.prCommand(pr, ["update-branch"], "Branch updated", cx), tip: `Merges ${pr.baseRefName} into it on GitHub` });
     }
     const stackMove = !requested ? this.stackedMerged?.[pr.url] : null;
     if (stackMove && this.clones[pr.repo]) {
@@ -538,8 +555,10 @@ export class PrViews {
       });
     }
     if (moves.rerun) {
-      all.push({ id: `retry-ci-${pr.url}`, label: "Retry CI", run: (cx) => this.retryCI(pr, cx), tip: "Runs the failed and cancelled jobs again", disabled: this.retrying?.has(pr.url) });
+      fixes.push({ id: `retry-ci-${pr.url}`, label: "Retry CI", run: (cx) => this.retryCI(pr, cx), tip: "Runs the failed and cancelled jobs again", disabled: this.retrying?.has(pr.url) });
     }
+    if (fixes.length && !pr.skills.length && !busy && !agent) all.unshift(...fixes);
+    else all.push(...fixes);
     if (!all.includes(openPR)) all.push(openPR);
     const link = this.sourceContextAction(`pr:${pr.url}`);
     if (link) all.push(link);
@@ -555,7 +574,7 @@ export class PrViews {
     if (skillsFallback) all.push(skillsFallback);
     const main = all[0];
     // Keep primary action, account/skill pickers (skillButton / deepButton), Review and Open PR direct; overflow lives in ⋯.
-    const direct = [...new Set([main, primarySkill, deep, skillsFallback, review, openPR].filter(Boolean))];
+    const direct = [...new Set([main, land, primarySkill, deep, skillsFallback, review, openPR].filter(Boolean))];
     const overflow = all.filter((a) => !direct.includes(a));
     // Snooze only hides Now rows; Maintenance's old PRs would stay put.
     const snooze = !addressed && this.openActionMenu && this.reviewView?.() !== "maintenance" ? {
@@ -719,12 +738,12 @@ export class PrViews {
   }
 
   prCard(t, pr, requested, addressed = false, ready = false) {
-    const l = this.launchedMap()[pr.url], agent = this.prAgents[pr.url], seen = this.seen(pr), busy = Boolean(l) && this.prBusy(pr);
+    const l = this.launchedMap()[pr.url], agent = this.prAgents[pr.url], seen = this.seen(pr), busy = this.prBusy(pr), other = this.otherAgent(pr);
     const working = agent?.status === "working" || this.backgroundOf(agent) !== null;
     const systemic = !requested ? this.systemic?.byUrl?.get(pr.url) ?? null : null;
     return this.item(t, `pr-${pr.url}`, {
       turn: prTurn(pr, { requested, seen, busy, ready, systemic }), done: addressed, kind: requested ? "review" : "pr",
-      title: prName(pr), reason: prReason(pr, { requested, ready, systemic }), tip: pr.title,
+      title: prName(pr), detail: pr.title, reason: prReason(pr, { requested, ready, systemic, other }), tip: pr.title,
       age: ago(seconds(pr.updatedAt), true),
       lines: () => this.prLines(t, pr, l && (seen || busy)
         ? div().text_size(11).text_color(working ? t.working : t.dim).child(this.agentLine(pr, agent)) : null, { requested }),

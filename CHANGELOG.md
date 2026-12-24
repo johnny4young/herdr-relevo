@@ -6,6 +6,8 @@
 - **Reviews reads your pull requests in about half the time, and as soon as an agent finishes.** A scan used to ask GitHub for every open PR in full, about 9 seconds for a dozen. It now asks first what each one is at, and reads in full only those that changed, are running checks or were last read 10 minutes ago: about 4 seconds when nothing changed. It also reads them a few seconds after an agent in a GitHub repository ends its turn, so a PR it pushed, opened or merged shows without waiting for the 3-minute scan. The refresh button still reads everything.
 - **An agent that ends its turn with a question now waits in Needs me.** Claude often finishes with "Should I merge it?" in plain text instead of a dialog, so nothing told you it was waiting. Its row shows the question, **Reply** (`r`) answers it, and `a` hides it until the agent works again. The next-waiting shortcut stops there too, and the Mac banner says it needs you. It needs Relevo's Claude Code hook; Codex and Antigravity questions in plain text still don't show.
 - **Quick replies suggest short answers you repeat, such as "yes".** Anything under six letters was left out.
+- **Pull request rows say more and offer the right action.** Each row shows the PR's title beside its number. One behind its base leads with **Update branch**, and one with cancelled CI with **Retry CI**, instead of **Review** or **Land when ready**.
+- **Reviews knows when another agent is already on a pull request.** A PR whose branch or commit an agent you started yourself is working on moves to In flight. When an agent is working on the PR's base branch, as one that merges several PRs does, the row says so and leads with **Agent** instead of **Land**; `l` still lands it.
 
 ## 0.28.1 · 2026-12-24
 

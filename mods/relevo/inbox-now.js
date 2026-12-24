@@ -95,7 +95,7 @@ export class NowViews {
     const out = [], add = (entry) => out.push(entry);
     const ready = new Set((v.ready ?? []).map((p) => p.url));
     const systemicOf = (pr, requested) => (!requested ? this.systemic?.byUrl?.get(pr.url) ?? null : null);
-    const prTurnOf = (pr, requested) => prTurn(pr, { requested, seen: this.seen(pr), busy: Boolean(this.launchedMap()[pr.url]) && this.prBusy(pr), ready: ready.has(pr.url), systemic: systemicOf(pr, requested) });
+    const prTurnOf = (pr, requested) => prTurn(pr, { requested, seen: this.seen(pr), busy: this.prBusy(pr), ready: ready.has(pr.url), systemic: systemicOf(pr, requested) });
     const dropped = shared(REBOOT_DROP) ?? [];
     if (dropped.length) {
       const folderOf = (d) => (d.cwd || "").replace(/\/+$/, "").split("/").pop() || d.address;

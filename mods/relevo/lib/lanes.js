@@ -20,7 +20,10 @@ export function prTurn(pr, { requested = false, seen = false, busy = false, read
   return ciRunning(ci) ? "flight" : "open";
 }
 
-export function prReason(pr, { requested = false, ready = false, systemic = null } = {}) {
+// other: an agent at work on it, or on its base branch, where it may be merging (agentOnPR).
+export function prReason(pr, { requested = false, ready = false, systemic = null, other = null } = {}) {
+  if (other?.on) return "an agent is on it";
+  const agent = other && !requested ? `agent at work on ${pr.baseRefName}` : null;
   const threads = pr.threads ? `${pr.threads} ${pr.threads === 1 ? "comment" : "comments"}` : null;
   if (pr.answer) return `${ANSWERS[pr.answer] ?? "you answered"} · waiting on ${pr.author?.login ?? "its author"}`;
   if (requested) return [`${pr.author?.login ?? "someone"} ${pr.unasked ? "opened a PR" : "asks for your review"}`, threads].filter(Boolean).join(" · ");
@@ -28,6 +31,7 @@ export function prReason(pr, { requested = false, ready = false, systemic = null
     const names = (systemic.checks ?? []).slice(0, 2).join(", ");
     return [`base ${systemic.base} failing${names ? ` (${names})` : ""}`, threads].filter(Boolean).join(" · ");
   }
-  if (ready) return "CI passed, ready to merge";
-  return [...(pr.reasons ?? []), threads].filter(Boolean).join(" · ") || CI_WORDS[ciOf(pr)] || "open";
+  if (ready) return agent ? `ready to merge · ${agent}` : "CI passed, ready to merge";
+  const own = [...(pr.reasons ?? []), threads].filter(Boolean);
+  return [...(own.length ? own : [CI_WORDS[ciOf(pr)] ?? "open"]), agent].filter(Boolean).join(" · ");
 }
