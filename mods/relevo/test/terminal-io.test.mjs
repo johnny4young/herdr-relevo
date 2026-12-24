@@ -23,7 +23,7 @@ test("readTerminalTail falls back to hc read when terminalRows is absent (herdr 
   assert.equal(readTerminalRows("t1"), null);
   const out = await readTerminalTail("t1", 30);
   assert.deepEqual(trustKeys(out), ["enter"]);
-  assert.equal(calls(/^hc read t1 --lines 30$/).length, 1);
+  assert.equal(calls(/^hc read t1 --lines 0$/).length, 1);
 });
 
 test("readTerminalTail uses terminalRows fast path without spawning hc read when attached", async () => {
@@ -44,7 +44,7 @@ test("readTerminalTail uses terminalRows fast path without spawning hc read when
   assert.equal(calls(/^hc read/).length, 0, "no hc read subprocess spawned");
 });
 
-test("readTerminalTail reads the screen plus `lines` of history, like hc read, and asks hc when the screen size is unknown", async () => {
+test("readTerminalTail reads the screen plus `lines` of history, like hc read, and asks hc for the screen alone when its size is unknown", async () => {
   const history = Array.from({ length: 100 }, (_, i) => (i === 10 ? "❯ Yes, I trust this folder" : `old ${i}`));
   const all = [...history, "⏺ Working on it", "❯ "];
   setFakeCap("terminalRows", (_addr, from, count) => ({ total: all.length, rows: toRows(all.slice(from, from + count)) }));
@@ -56,11 +56,23 @@ test("readTerminalTail reads the screen plus `lines` of history, like hc read, a
   fake.panes = [{ pane: "p1", terminal: "t1", scroll: null }];
   fake.exec = (cmd, args) => (cmd === "hc" && args[0] === "read" ? { code: 0, stdout: "alt screen" } : null);
   assert.equal(await readTerminalTail("t1", 30), "alt screen");
-  assert.equal(calls(/^hc read t1 --lines 30$/).length, 1);
+  assert.equal(calls(/^hc read t1 --lines 0$/).length, 1);
+});
+
+test("a full-screen agent is never asked for history, which would hold the person's keys", async () => {
+  const asked = [];
+  const read = async (history) => { asked.push(history); return "screen"; };
+  fake.panes = [{ pane: "p1", terminal: "t1", scroll: null }];
+  assert.equal(await readTerminalTail("t1", 20, read), "screen");
+  assert.equal(await readTerminalTail("no-pane", 20, read), "screen");
+  fake.panes = [{ pane: "p1", terminal: "t1", scroll: { total: 80, offset: 40, len: 40, from_bottom: 0 } }];
+  assert.equal(await readTerminalTail("t1", 20, read), "screen");
+  assert.deepEqual(asked, [0, 0, 20], "history only on a normal screen");
 });
 
 test("readTerminalTail falls back to hc read when terminalRows returns null or only blank rows", async () => {
   fake.exec = (cmd, args) => (cmd === "hc" && args[0] === "read" ? { code: 0, stdout: "fallback text" } : null);
+  fake.panes = [{ pane: "p1", terminal: "t1", scroll: { total: 4, offset: 0, len: 4, from_bottom: 0 } }];
   setFakeCap("terminalRows", () => null);
   assert.equal(hasAttachedView("t1"), false);
   assert.equal(await readTerminalTail("t1", 20), "fallback text");
