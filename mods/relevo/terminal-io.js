@@ -22,7 +22,8 @@ function probeTotal(address) {
 
 export const hasAttachedView = (address) => probeTotal(address) !== null;
 
-// The screen's height from its pane; null on the alternate screen or without a pane, where hc read decides.
+// The screen's height from its pane. Null on the alternate screen and also with no attached view; nothing tells
+// them apart, so a normal screen with no view gets no history either.
 const screenRows = (address) => herdr.panes().find((p) => p.terminal === address)?.scroll?.len ?? null;
 
 // What `hc read --lines <history>` prints, read from the attached view: the screen and that much history above it,
