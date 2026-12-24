@@ -17,7 +17,7 @@ import { runtimeCommand } from "./runtime-cli.js";
 import { reviewPR } from "./review.js";
 import { scanWorktrees } from "./worktrees.js";
 import { ago } from "./lib/time.js";
-import { MINE_PAGES, OWNER, othersQuery, joinPRs, mineQuery, parseGraphqlResponse, cancelledRuns, checksCut, checksOf, ciOf, seconds, mapDrafts, mapMine, mapAnswered, mapReady, mapRequested, openPRs, prChanges } from "./lib/github.js";
+import { DETAILS, OWNER, othersQuery, detailsQuery, joinPRs, mineQuery, minePRs, otherPRs, signOf, staleDetails, parseGraphqlResponse, cancelledRuns, checksCut, checksOf, ciOf, seconds, mapDrafts, mapMine, mapAnswered, mapReady, mapRequested, openPRs, prChanges } from "./lib/github.js";
 import { mergeFlag, prMoves } from "./lib/land.js";
 import { keepListed } from "./lib/addressed.js";
 import { atomicWriteArgv } from "./lib/atomic-write.js";
@@ -78,8 +78,10 @@ export class PrViews {
   }
 
   // A scan stuck past STUCK_MS (an exec that never answered) no longer blocks the next one.
-  scanPRs(cx) {
+  // `full`: read every PR whole, whatever is kept.
+  scanPRs(cx, { full = false } = {}) {
     if (this.scanningPRs && Date.now() - this.scanStarted < STUCK_MS) return;
+    if (full) this.prDetails = new Map();
     this.scanningPRs = true;
     this.scanStarted = Date.now();
     if (!this.prsAt) cx.notify();
@@ -111,20 +113,45 @@ export class PrViews {
     return { error: last };
   }
 
+  // The PRs in full: kept ones as they are, the rest read in parallel queries, with what left your open list.
+  async loadDetails({ mine, others }) {
+    const kept = this.prDetails ?? new Map(), at = Date.now(), open = new Set(mine.map((p) => p.id));
+    const asks = [], ask = (kind, ids) => { for (let i = 0; i < ids.length; i += DETAILS) asks.push([kind, ids.slice(i, i + DETAILS)]); };
+    ask("mine", staleDetails(mine, kept, at));
+    ask("others", staleDetails(others.filter((p) => !open.has(p.id)), kept, at));
+    ask("gone", (this.mineIds ?? []).filter((id) => !open.has(id)));
+    const answers = await Promise.all(asks.map(([kind, ids]) => this.graphql(detailsQuery(kind, ids))));
+    const failed = answers.find((r) => r.error);
+    if (failed) return failed;
+    const read = new Map(), gone = [];
+    answers.forEach((r, i) => {
+      for (const pr of (r.data.nodes ?? []).filter((p) => p?.id)) {
+        if (asks[i][0] === "gone") gone.push(pr);
+        else read.set(pr.id, pr);
+      }
+    });
+    const next = new Map();
+    for (const p of [...others, ...mine]) {
+      if (read.has(p.id)) next.set(p.id, { sign: signOf(p), at, pr: read.get(p.id) });
+      else if (kept.has(p.id)) next.set(p.id, kept.get(p.id));
+    }
+    return { kept: next, gone };
+  }
+
   async loadPRs() {
     const owners = (config.REVIEW_OWNERS ?? ["@me"]).filter((o) => OWNER.test(o));
-    const [first, rest] = await Promise.all([this.graphql(mineQuery()), this.graphql(othersQuery(owners))]);
-    const pages = [first];
-    while (pages.length < MINE_PAGES && pages.at(-1).data?.viewer?.pullRequests?.pageInfo?.hasNextPage) {
-      pages.push(await this.graphql(mineQuery(pages.at(-1).data.viewer.pullRequests.pageInfo.endCursor)));
-    }
-    const failed = [...pages, rest].find((r) => r.error);
-    if (failed) {
-      this.error = failed.error;
+    const [mine, others] = await Promise.all([this.graphql(mineQuery()), this.graphql(othersQuery(owners))]);
+    const light = { mine: minePRs(mine.data), others: otherPRs(others.data) };
+    const failed = mine.error ?? others.error;
+    const details = failed ? { error: failed } : await this.loadDetails(light);
+    if (details.error) {
+      this.error = details.error;
       return;
     }
     this.error = null;
-    const data = joinPRs(pages.map((r) => r.data), rest.data);
+    this.prDetails = details.kept;
+    this.mineIds = light.mine.map((p) => p.id);
+    const data = joinPRs(mine.data, others.data, new Map([...details.kept].map(([id, k]) => [id, k.pr])), details.gone);
     // gh reads one login; a later failure is that login's, so its row can name it.
     this.prLogin = data.viewer.login ?? this.prLogin;
     this.mine = mapMine(data);

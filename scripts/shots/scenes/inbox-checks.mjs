@@ -55,7 +55,7 @@ function answer(cmd, args, options = {}) {
   }
   if (cmd === "gh" && args[0] === "api") {
     if (line.includes("review-requested")) return { stdout: JSON.stringify({ data: { viewer: { login: "me", merged: { nodes: [] } }, search: { nodes: REQUESTED } } }) };
-    return { stdout: JSON.stringify({ data: { viewer: { pullRequests: { pageInfo: { hasNextPage: false }, nodes: MINE } } } }) };
+    return { stdout: JSON.stringify({ data: { viewer: { login: "me", pullRequests: { pageInfo: { hasNextPage: false }, nodes: MINE } } } }) };
   }
   return null;
 }

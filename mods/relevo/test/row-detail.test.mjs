@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { resetFake } from "./fake/herdr.mjs";
 import { find, text, fakeCx, flush } from "./fake/ui.mjs";
 
-const { checksOf, mapDrafts, mineQuery, othersQuery } = await import("../lib/github.js");
+const { checksOf, detailsQuery, mapDrafts } = await import("../lib/github.js");
 const { Inbox } = await import("../inbox.js");
 beforeEach(resetFake);
 
@@ -12,11 +12,11 @@ const run = (name, status, conclusion = null) => ({ name, status, conclusion });
 const rollup = (nodes, state = "FAILURE") => ({ commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { pageInfo: { hasNextPage: false }, nodes } } } }] } });
 
 test("the query asks each check's name and state, labels, and how many files changed", () => {
-  assert.match(mineQuery(), /CheckRun \{ name status conclusion startedAt completedAt checkSuite \{ app \{ slug \} workflowRun \{ event workflow \{ id name \} \} \} \}/);
-  assert.match(mineQuery(), /StatusContext \{ context state \}/);
-  assert.match(mineQuery(), /labels\(first: 50\) \{ nodes \{ name \} \}/);
-  assert.match(mineQuery(), /changedFiles/);
-  assert.match(othersQuery(), /changedFiles/);
+  assert.match(detailsQuery("mine", ["a"]), /CheckRun \{ name status conclusion startedAt completedAt checkSuite \{ app \{ slug \} workflowRun \{ event workflow \{ id name \} \} \} \}/);
+  assert.match(detailsQuery("mine", ["a"]), /StatusContext \{ context state \}/);
+  assert.match(detailsQuery("mine", ["a"]), /labels\(first: 50\) \{ nodes \{ name \} \}/);
+  assert.match(detailsQuery("mine", ["a"]), /changedFiles/);
+  assert.match(detailsQuery("others", ["a"]), /changedFiles/);
 });
 
 test("each check reads as passed, failed, running or cancelled, in GitHub's order", () => {

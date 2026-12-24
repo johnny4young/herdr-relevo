@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Typing no longer freezes while a reviewer opens or when you hand off a session.** 0.28.1 fixed this in Reviews; the helpers that open a reviewer and write a handoff note still asked Herdr for the lines above a full-screen agent's screen, which holds your keys for about a second. They now read the screen alone. A handoff note keeps up to 160 lines when Herdr shows the agent on a normal screen, and otherwise has only what was on its screen.
+- **Reviews reads your pull requests in about half the time, and as soon as an agent finishes.** A scan used to ask GitHub for every open PR in full, about 9 seconds for a dozen. It now asks first what each one is at, and reads in full only those that changed, are running checks or were last read 10 minutes ago: about 4 seconds when nothing changed. It also reads them a few seconds after an agent in a GitHub repository ends its turn, so a PR it pushed, opened or merged shows without waiting for the 3-minute scan. The refresh button still reads everything.
 
 ## 0.28.1 · 2026-12-24
 
