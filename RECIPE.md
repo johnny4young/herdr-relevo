@@ -362,7 +362,7 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
   selected worktree; `?` lists them. `⌘J` jumps to the next agent waiting on you (a dialog, or a turn that ended with a question) and says how many are
   left. `⌘]`/`⌘[` walk the agents in the Agents list's order. `⌥⌘1–5` show Files, Changes, Reviews, Runs and Issues; `⌥⌘B`
   the panel; `⌥⌘D` review; `⌥⌘A` handoff;
-  `⌥⌘G` the branch's PR; `⌥⌘R` respond to it; `⌥⌘S` quick replies; `⌥⌘E` sessions; `⌥⌘U` Tokens & Usage; `⌥⌘W`/`⌥⇧⌘W` new or open worktree; `⌥⌘P`/`⌥⌘X` start Personal Claude or Codex; `⌥⌘N` the
+  `⌥⌘G` the branch's PR; `⌥⌘R` respond to it; `⌥⌘S` quick replies; `⌥⌘E` sessions; `⌥⌘K` Dispatch; `⌥⌘O` Fleet Wall; `⌥⌘U` Tokens & Usage; `⌥⌘W`/`⌥⇧⌘W` new or open worktree; `⌥⌘P`/`⌥⌘X` start Personal Claude or Codex; `⌥⌘N` the
   Claude account with the most room left (100 minus its fuller window; ties go to the folder's account, then
   `FALLBACK`; accounts without quota data last), with a toast naming it.
   Keys live in the `layout:relevo` section of `keys.json`, and tooltips show them from there.

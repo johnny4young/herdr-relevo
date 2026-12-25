@@ -62,6 +62,8 @@ const hc = (args) => exec("hc", args);
 const REASONS = "relevo.reasons";
 // Open PRs in Now by repo name, and how many need you, for the Spaces list.
 export const REPO_PRS = "relevo.repoPRs";
+// The same by clone, whose remote was read, for Dispatch: two owners can each have an "api".
+export const CLONE_PRS = "relevo.clonePRs";
 // The ? sheet: the Inbox's keys, then the review pane's.
 const SHEET = [...INBOX_SHORTCUT_ACTIONS, ...REVIEW_SHORTCUT_ACTIONS];
 
@@ -264,6 +266,9 @@ export class Inbox {
       if (e.turn === "me") c.me += 1;
     }
     if (JSON.stringify(shared(REPO_PRS) ?? {}) !== JSON.stringify(now)) setShared(REPO_PRS, now);
+    const clones = {};
+    for (const [repo, folder] of Object.entries(this.clones ?? {})) if (folder) clones[folder] = { repo, open: entries.filter((x) => x.repo === repo).length };
+    setSharedIfChanged(CLONE_PRS, clones);
   }
 
   publishAgentPRs() {

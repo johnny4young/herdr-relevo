@@ -27,6 +27,8 @@ import { Workflow, openWorkflow } from "./workflow.js";
 import { openBackgroundSession } from "./elsewhere.js";
 import { openAgySession } from "./agy-watch.js";
 import { pullDesktopSession } from "./inbox-desktop.js";
+import { Dispatch, openDispatch } from "./dispatch.js";
+import { WallHeader, openFleetWall } from "./fleet-wall.js";
 import { taskBag } from "./lib/tasks.js";
 
 const ROLES = {
@@ -36,6 +38,7 @@ const ROLES = {
   "panel-bar": PanelBar, "panel-toggle": PanelToggle, "find-file": FileFinder, "checkout-menu": CheckoutMenu,
   handoff: Handoff, "review-diff": ReviewDiff, "ledger-week": LedgerWeek, settings: Settings,
   "quick-replies": QuickReplies, sessions: SessionFinder, usage: UsageDialog,
+  dispatch: Dispatch, "wall-header": WallHeader,
 };
 
 export default class Relevo extends View {
@@ -102,6 +105,8 @@ export default class Relevo extends View {
     else if (name === "review") cx.spawn(async () => { await openReview(); });
     else if (name === "open-pr") cx.spawn(async () => { await openPR(); });
     else if (name === "respond-pr") cx.spawn(async () => { await respondPR(); });
+    else if (name === "dispatch") openDispatch();
+    else if (name === "fleet-wall") openFleetWall();
     else if (name.startsWith("worktree-")) worktrees(name.slice(9));
     else if (name === "panel-inbox") focusInbox();
     else if (name.startsWith("reveal-")) { setSharedIfChanged(GOAL_MODE, false); focusInbox(name.slice(7)); }

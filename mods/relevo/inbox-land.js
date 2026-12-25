@@ -1,14 +1,21 @@
 // Land from the Inbox: merge a PR, follow the workflows its merge starts, then remove its worktree when nothing
 // is lost. Mixed into Inbox, so `this` is the Inbox.
 import { div } from "gpui-kit";
-import { exec, notify, panes, run, shared, setShared, spaces } from "herdr";
+import { h_flex, v_flex } from "gpui-base";
+import { agents, appHome, exec, notify, panes, readTextFile, run, shared, setShared, spaces } from "herdr";
 import { ARM_MS, landLine, mergeFlag, redRun, runsPhase } from "./lib/land.js";
+import { TRAINS_FILE, changedSince, checkNames, moveCar, stalled, trainGroups, trainLine } from "./lib/land-train.js";
+import { LANDED_EVENTS, waitForPrEvent } from "./lib/gh-events.js";
 import { localBranch } from "./lib/prmenu.js";
+import { ciOf, seconds } from "./lib/github.js";
+import { machineOf } from "./lib/machines.js";
 import { ago } from "./lib/time.js";
 import { ignoredSummary } from "./lib/trees.js";
 import { scanWorktrees, removalCheck, removeWorktree, runIn } from "./worktrees.js";
 import { headOf, logRemoval } from "./worktree-actions.js";
-import { icon, openUrl } from "./ui.js";
+import { runtimeCommand } from "./runtime-cli.js";
+import { sendTo } from "./replies.js";
+import { LANE, button, icon, openUrl } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 export const LANDING = "relevo.landing";
@@ -28,11 +35,168 @@ const agentNote = (list) => {
   return list.some((p) => p.status === "blocked") ? "kept its worktree: an agent is waiting for you there" : null;
 };
 
+// Under exec's 10 minutes; a landing that takes longer is listened to again.
+const LISTEN_S = 540;
+const shortName = (repo) => repo.split("/")[1];
+const within = (path, folder) => path === folder || Boolean(path?.startsWith(`${folder}/`));
 const first = (r) => (r?.stderr ?? "").trim().split("\n")[0];
 
 export class LandViews {
   startLand(cx) {
-    taskBag(this).track(cx.timer.every(TICK_MS, (cx) => this.landTick(cx)));
+    this.trains = {};
+    this.listening = new Set();
+    this.told = new Set();
+    taskBag(this).track(cx.spawn((cx) => this.readTrains(cx)));
+    taskBag(this).track(cx.timer.every(TICK_MS, (cx) => {
+      this.landTick(cx);
+      if (Object.values(this.trains).some((x) => x.status === "running")) taskBag(this).replace("trains", cx.spawn((cx) => this.readTrains(cx)));
+    }));
+  }
+
+  // The train's own process writes this file; Reviews only draws it, and says when one ends.
+  async readTrains(cx) {
+    let next;
+    try { next = JSON.parse(await readTextFile(`${appHome()}/${TRAINS_FILE}`) ?? "{}"); } catch { return; }
+    if (taskBag(this).closed) return;
+    for (const x of Object.values(next)) {
+      if (this.trains[x.id]?.status !== "running" || x.status === "running") continue;
+      notify({ title: `Land Train · ${shortName(x.repo)}`, body: trainLine(x), level: x.status === "landed" ? "success" : "warning", action: { name: "relevo.panel-reviews" } });
+      this.scanPRs(cx);
+    }
+    this.trains = next;
+    cx.notify();
+  }
+
+  // The agent at rest in the repository's clone, who may not know its base moved.
+  restingAgent(repo) {
+    const clone = this.clones[repo];
+    if (!clone) return null;
+    const cwds = new Map(panes().map((p) => [p.pane, p.cwd]));
+    return agents().find((a) => !machineOf(a.address) && (a.status === "idle" || a.status === "done") && within(cwds.get(a.pane) ?? a.cwd, clone)) ?? null;
+  }
+
+  // `t` on what landed: tells that agent, once.
+  tellAction(id, repo, message) {
+    const a = this.told.has(id) ? null : this.restingAgent(repo);
+    if (!a) return null;
+    const name = a.tab_name || a.space_name || a.address;
+    return { id: `tell-${id}`, key: "t", label: `Tell ${name}`, tip: `Sends “${message}”`, run: async (cx) => {
+      this.told.add(id);
+      cx.notify();
+      if (await sendTo(a.address, name, message)) return;
+      this.told.delete(id);
+      if (!taskBag(this).closed) cx.notify();
+    } };
+  }
+
+  // A merge GitHub will make on its own is seen as it happens where gh can listen, and by the timer anywhere.
+  listenLanding(url, cx) {
+    if (this.listening.has(url)) return;
+    this.listening.add(url);
+    taskBag(this).track(cx.spawn(async (cx) => {
+      const heard = await waitForPrEvent(exec, url, LANDED_EVENTS, LISTEN_S);
+      if (!heard) return;
+      this.listening.delete(url);
+      if (heard === "event" && this.landing()[url]) {
+        delete this.landAsked[url];
+        await this.landTick(cx);
+      }
+    }));
+  }
+
+  // A PR you snoozed, or with an agent on it or on its base, doesn't go in a train.
+  leftOut(pr) {
+    const id = `pr-${pr.url}`;
+    return Boolean(this.landing()[pr.url]) || this.isRowSnoozed(id, { id, ci: pr.ci ?? ciOf(pr), updatedAt: seconds(pr.updatedAt) }) || this.prBusy(pr) || Boolean(this.otherAgent(pr));
+  }
+
+  trainGroups(v) {
+    const busy = new Set(Object.values(this.trains).filter((x) => x.status === "running" && !stalled(x)).map((x) => x.repo));
+    return trainGroups([...(v.ready ?? []), ...v.mine].filter((pr) => !busy.has(pr.repo) && !this.leftOut(pr)));
+  }
+
+  startTrain(cx) {
+    const { repo, base, prs } = this.trainAsk;
+    this.trainAsk = null;
+    const train = { id: `train-${Date.now().toString(36)}`, repo, base, prs: prs.map((pr) => ({ id: pr.id, number: pr.number, title: pr.title, head: pr.headRefOid, checks: checkNames(pr), seen: pr.updatedAt })) };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await runtimeCommand({ action: "land-train-start", ...train }).catch((e) => ({ code: 1, stdout: "", stderr: e.message }));
+      let out = {};
+      try { out = JSON.parse(r.stdout || "{}"); } catch { /* told below */ }
+      if (!out.result) return notify({ title: `Could not start the train in ${shortName(repo)}`, body: out.error ?? first(r), level: "warning" });
+      this.trains = { ...this.trains, [train.id]: out.result };
+      if (!taskBag(this).closed) cx.notify();
+    });
+  }
+
+  removeTrain(id, cx) {
+    cx.spawn(async (cx) => {
+      const r = await runtimeCommand({ action: "land-train-remove", id }).catch(() => null);
+      if (r?.code !== 0) return notify({ title: "Could not stop the train", level: "warning" });
+      this.trains = Object.fromEntries(Object.entries(this.trains).filter(([key]) => key !== id));
+      if (!taskBag(this).closed) cx.notify();
+    });
+  }
+
+  // Above the ready PRs: a button for each base with several, or the one question once it was pressed.
+  trainBar(t, v) {
+    const groups = this.trainGroups(v);
+    if (this.trainAsk) return this.trainSheet(t, groups);
+    return groups.length ? h_flex().id("train-bar").pl(LANE).pr(8).pb(4).gap(6).flex_wrap()
+      .children(groups.map((g) => button(t, `train-ask-${g.repo}-${g.base}`, `Land ${g.prs.length} in order · ${shortName(g.repo)}`, (cx) => { this.trainAsk = g; cx.notify(); }, { size: "sm" }))) : null;
+  }
+
+  // It shows what will merge, so a PR that changes under it is marked, and nothing starts until the list is read again.
+  trainSheet(t, groups) {
+    const { repo, base, prs } = this.trainAsk;
+    const ask = (next, cx) => { this.trainAsk = next.length > 1 ? { repo, base, prs: next } : null; cx.notify(); };
+    const move = (i, by) => (cx) => ask(moveCar(prs, i, by), cx);
+    const now = new Map((groups.find((g) => g.repo === repo && g.base === base)?.prs ?? []).map((pr) => [pr.url, pr]));
+    const changed = new Map(prs.map((pr) => [pr.url, changedSince(pr, now.get(pr.url))])), stale = [...changed.values()].some(Boolean);
+    const about = (pr) => { const n = checkNames(pr).length; return `${pr.headRefOid.slice(0, 7)} · ${n ? `${n} ${n === 1 ? "check" : "checks"}` : "no checks"}`; };
+    return div().px(6).pb(6).child(v_flex().id("train-sheet").p(10).gap(6).rounded(8).border_1().border_color(t.border).bg(t.raised)
+      .child(div().font_semibold().text_size(13).child(`Merge ${prs.length} into ${base} · ${shortName(repo)}`))
+      .children(prs.map((pr, i) => h_flex().id(`train-pr-${pr.number}`).gap(6).items_center().min_w(0).text_size(13)
+        .child(div().flex_none().text_color(t.muted).child(`#${pr.number}`))
+        .child(v_flex().flex_1().min_w(0).child(div().truncate().child(pr.title))
+          .child(div().text_size(11).text_color(changed.get(pr.url) ? t.blocked : t.muted).child(changed.get(pr.url) ?? about(pr))))
+        .when(prs.length > 2, (el) => el.child(button(t, `train-drop-${pr.number}`, [icon("x")], (cx) => ask(prs.filter((x) => x !== pr), cx), { size: "sm", kind: "ghost", tip: "Leave it out" })))
+        .child(button(t, `train-up-${pr.number}`, [icon("up")], move(i, -1), { size: "sm", kind: "ghost", tip: "Earlier", disabled: i === 0 }))
+        .child(button(t, `train-down-${pr.number}`, [icon("down")], move(i, 1), { size: "sm", kind: "ghost", tip: "Later", disabled: i === prs.length - 1 }))))
+      .child(div().text_size(11).text_color(t.muted).child("Updates each branch, waits for its checks and stops at anything new."))
+      .child(h_flex().pt(2).gap(6).justify_end()
+        .child(button(t, "train-cancel", "Cancel", (cx) => { this.trainAsk = null; cx.notify(); }, { size: "sm" }))
+        .child(stale ? button(t, "train-refresh", "Read again", (cx) => ask(prs.map((pr) => now.get(pr.url)).filter(Boolean), cx), { size: "sm", kind: "solid", tip: "Shows the PRs as they are now" })
+          : button(t, "train-start", `Land ${prs.length}`, (cx) => this.startTrain(cx), { size: "sm", kind: "solid" }))));
+  }
+
+  trainActions(train) {
+    const running = train.status === "running" && !stalled(train), at = train.cars.find((c) => c.status !== "landed") ?? train.cars.at(-1);
+    const open = { id: `train-open-${train.id}`, key: "o", label: `Open #${at.number}`, run: () => openUrl(at.url) };
+    const merged = train.cars.filter((c) => c.status === "landed").map((c) => `#${c.number}`).join(", ");
+    return {
+      main: open,
+      actions: [train.status === "landed" ? this.tellAction(train.id, train.repo, `${merged} merged into ${train.base}.`) : null, open,
+        running ? { id: `train-stop-${train.id}`, label: "Stop", tip: "Nothing more merges; what landed stays", run: (cx) => this.removeTrain(train.id, cx) } : null].filter(Boolean),
+      mark: running ? null : { id: `train-done-${train.id}`, label: [icon("check")], tip: "Remove from the list", run: (cx) => this.removeTrain(train.id, cx) },
+    };
+  }
+
+  trainTurn(train) {
+    return train.status === "landed" ? "ready" : train.status === "running" && !stalled(train) ? "flight" : "me";
+  }
+
+  trainCard(t, train) {
+    const mark = { landed: ["check", t.done], paused: ["warn", t.blocked] };
+    return this.item(t, train.id, {
+      turn: this.trainTurn(train), kind: "land", title: `Land Train · ${shortName(train.repo)}`, age: ago(train.updatedAt, true), open: true,
+      // On its own line, where the reason it stopped is never cut.
+      lines: [div().min_w(0).text_size(13).text_color(this.trainTurn(train) === "me" ? t.blocked : t.muted).child(trainLine(train)), h_flex().gap(6).flex_wrap().text_size(11).text_color(t.muted)
+        .children(train.cars.map((c) => h_flex().id(`train-car-${c.number}`).gap(3).items_center().tooltip(c.title)
+          .when(Boolean(mark[c.status]), (el) => el.child(icon(...mark[c.status]))).child(`#${c.number}`)))],
+      ...this.trainActions(train),
+    });
   }
 
   landing() {
@@ -120,6 +284,7 @@ export class LandViews {
           if (now - e.at > CHECKING_FOR) this.setLanding(url, null);
           continue;
         }
+        if (e.phase === "queued") this.listenLanding(url, cx);
         if (e.phase === "queued" && now - e.at > QUEUED_FAST && now - (this.landAsked[url] ?? 0) < QUEUED_EVERY) continue;
         this.landAsked[url] = now;
         // One broken row must not stall the others.
@@ -245,10 +410,11 @@ export class LandViews {
   landActions(url, e) {
     const failed = e.phase === "failed", landed = e.phase === "landed";
     const run = failed && /^https:\/\//.test(e.failed?.url ?? "") ? { id: `land-run-${url}`, label: "Open run", run: () => openUrl(e.failed.url), kind: "go" } : null;
+    const tell = landed ? this.tellAction(`land-${url}`, e.repo, `PR #${e.number} merged into ${e.base ?? "its base"}.`) : null;
     const pr = { id: `land-pr-${url}`, key: "o", label: "Open PR", run: () => openUrl(url) };
     return {
       main: run ?? pr,
-      actions: [pr, e.phase === "queued" ? { id: `land-cancel-${url}`, label: "Cancel", run: (cx) => this.cancelAuto(url, e, cx), disabled: this.cancellingAuto?.has(url), tip: "Turns auto-merge off" } : null],
+      actions: [tell, pr, e.phase === "queued" ? { id: `land-cancel-${url}`, label: "Cancel", run: (cx) => this.cancelAuto(url, e, cx), disabled: this.cancellingAuto?.has(url), tip: "Turns auto-merge off" } : null].filter(Boolean),
       mark: failed || landed ? { id: `land-done-${url}`, label: [icon("check")], run: () => this.setLanding(url, null), tip: "Remove from the list" } : null,
     };
   }

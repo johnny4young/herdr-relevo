@@ -75,8 +75,9 @@ export function closeGoal(goal, at = new Date().toISOString()) {
     decisions: question ? [...goal.decisions, { text: question, resolved: false, at, revisions: [] }].slice(-100) : goal.decisions };
 }
 
+// `titled`: its title is no line of its prompt, so it may leave this computer (scripts/relevo-mcp.mjs).
 export function newGoal(id, title = "", sources = []) {
-  return { id, title, version: 0, state: "active", steps: [], priority: 2, owner: "", lead: "", decision: "", recommendation: "", criteria: "", sources, evidence: [], decisions: [] };
+  return { id, title, titled: Boolean(title), version: 0, state: "active", steps: [], priority: 2, owner: "", lead: "", decision: "", recommendation: "", criteria: "", sources, evidence: [], decisions: [] };
 }
 
 export function groupSources(doc, sources) {

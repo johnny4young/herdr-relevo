@@ -207,11 +207,18 @@ export class NowViews {
       add({ id: `land-${url}`, turn: e.phase === "failed" ? "me" : "flight", text: `${e.repo} ${e.number} ${e.title}`,
         draw: () => this.landCard(t, url, e), go: () => openUrl(e.failed?.url ?? url), keys: () => keysOf(this.landActions(url, e)) });
     }
+    const inTrain = new Set();
+    for (const train of Object.values(this.trains ?? {})) {
+      const turn = this.trainTurn(train);
+      if (turn === "flight") for (const c of train.cars) inTrain.add(c.url);
+      add({ id: train.id, turn, text: `${train.repo} ${train.cars.map((c) => `${c.number} ${c.title}`).join(" ")}`,
+        draw: () => this.trainCard(t, train), go: () => this.trainActions(train).main.run(), keys: () => keysOf(this.trainActions(train)) });
+    }
     for (const entry of this.openReviews()) add({ id: entry.id, turn: "me", text: `${entry.title} ${entry.detail ?? ""}`, draw: () => this.reviewRow(t, entry), go: entry.go,
       keys: () => keysOf(this.reviewActions(entry)) });
-    // A PR being landed shows as its landing, not twice.
+    // A PR being landed, alone or in a train, shows as its landing, not twice.
     const prs = [...v.requested.filter(recent).map((pr) => [pr, true]), ...[...v.mine, ...(v.ready ?? [])].filter(recent).map((pr) => [pr, false])]
-      .filter(([pr]) => !this.landing()[pr.url]);
+      .filter(([pr]) => !this.landing()[pr.url] && !inTrain.has(pr.url));
     const prEntry = (pr, requested, isReady = false) => {
       const id = `pr-${pr.url}`, label = pr.repo ? `${pr.repo.split("/")[1]} #${pr.number}` : pr.url;
       const runMain = (cx) => {
@@ -385,7 +392,7 @@ export class NowViews {
     for (const turn of GROUPS) {
       const list = entries.filter((e) => e.turn === turn);
       if (!list.length) continue;
-      els.push(...part(turn, [legHeader(t, `leg-${turn}`, TURN_LABEL[turn], list.length, { me: turn === "me" }), ...joined(t, list.map((e) => e.draw()))]));
+      els.push(...part(turn, [legHeader(t, `leg-${turn}`, TURN_LABEL[turn], list.length, { me: turn === "me" }), turn === "ready" ? this.trainBar(t, this.shown()) : null, ...joined(t, list.map((e) => e.draw()))].filter(Boolean)));
     }
     if (counts.open) {
       els.push(foldRow(this, t, "now-open", "now-open", `${counts.open} waiting on others`, { gap: true }));

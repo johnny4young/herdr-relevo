@@ -263,6 +263,8 @@ export class GoalEditor {
     const derivedTitle = prompt.split(/\r?\n/).find((line) => line.trim())?.trim().slice(0, 240) ?? "";
     const goal = { ...this.goal, ...Object.fromEntries(Object.entries(this.fields).map(([k, f]) => [k, f.value().trim()])),
       steps: this.steps.map(({ id, state, input }) => ({ id, state, title: input.value().trim() })) };
+    // Saving again without touching the title doesn't make it one the person wrote.
+    goal.titled = Boolean(submittedTitle) && (submittedTitle !== this.goal.title || this.goal.titled === true);
     if (isNewRun) {
       if (!prompt) { this.error = "Enter a prompt before saving this run."; cx.notify(); return; }
       goal.title = submittedTitle || derivedTitle;

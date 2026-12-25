@@ -16,6 +16,7 @@ import { openReviewer } from './open-reviewer.mjs';
 import { handoff, takeOutcomes } from './handoff.mjs';
 import { clearAndSend } from './clear-send.mjs';
 import { forkDesktop } from './fork-desktop.mjs';
+import { launchRunner, removeTrain, runTrain, startTrain } from './land-train.mjs';
 import { sweepDrops } from './secret-cli.mjs';
 import { sendPrompt, sweepPrompts } from './prompt-file.mjs';
 
@@ -295,6 +296,16 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     const send = { 'clear-and-send': clearAndSend, 'fork-desktop': forkDesktop }[parsed.payload.action];
     if (send) {
       return { code: 0, output: { result: await sendPrompt(send, { home: parsed.home, userHome: deps.userHome ?? os.homedir(), payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }) }) } };
+    }
+    if (parsed.payload.action === 'land-train-start') {
+      return { code: 0, output: { result: await startTrain({ home: parsed.home, payload: parsed.payload, launch: deps.launchTrain ?? launchRunner(parsed.home, cliPath) }) } };
+    }
+    if (parsed.payload.action === 'land-train-run') {
+      return { code: 0, output: { result: await runTrain({ home: parsed.home, id: parsed.payload.id, host: (deps.host ?? processHost)({ appHome: parsed.home }) }) } };
+    }
+    if (parsed.payload.action === 'land-train-remove') {
+      removeTrain(parsed.home, parsed.payload.id);
+      return { code: 0, output: { ok: true } };
     }
     if (parsed.payload.action === 'handoff-outcomes') {
       if (!parsed.payload.id) {

@@ -151,4 +151,6 @@ export const INBOX_SHORTCUT_ACTIONS = [
   { id: "relevo.launch-best", label: "Start best available account", section: "Relevo commands" },
   { id: "relevo.launch-personal", label: "Start personal Claude", section: "Relevo commands" },
   { id: "relevo.launch-codex", label: "Start Codex", section: "Relevo commands" },
+  { id: "relevo.dispatch", label: "Start agents in several repositories", section: "Relevo commands" },
+  { id: "relevo.fleet-wall", label: "Show the live agents side by side", section: "Relevo commands" },
 ];

@@ -19,7 +19,7 @@ const LAYOUTS = ['layouts/relevo.json', 'layouts/relevo.svg'];
 const CONFIG = 'mods/relevo/config.js';
 const STATE = 'relevo-install';
 const COMMUNITY = ['issues'];
-const HELP = `Usage: relevo.mjs <install|doctor|smoke|uninstall|glance|stats> [options]
+const HELP = `Usage: relevo.mjs <install|doctor|smoke|uninstall|glance|stats|mcp> [options]
 
   install     Install Relevo, or update it. A file you changed is kept, with the new one beside it as <file>.new.
   doctor      Check the installed files, the keys and the programs Relevo runs. Exits 1 when something is wrong.
@@ -28,6 +28,7 @@ const HELP = `Usage: relevo.mjs <install|doctor|smoke|uninstall|glance|stats> [o
   glance      Manage the opt-in loopback Glance SSE feed: glance <start|stop|status> [--port <n>] [--tailscale --tailscale-user <login>]
               and its webhook alert forwarder: glance forward [--url <https://...>|stop|status]
   stats       Show prompt-cache hit ratios and stuck/rejected run causes: stats [--days <n>] [--account <key>] [--json]
+  mcp         Answer an agent over MCP (stdio, read-only): account quotas, runs and Land Trains
 
   --dry-run        Say what would change and write nothing
   --root <dir>     The Herdr app folder (default: $HERDR_APP_HOME, else ~/.config/herdr-app)
@@ -343,6 +344,11 @@ export function main(argv, { log = console.log, env = process.env } = {}) {
   if (command === 'glance') {
     return import('../mods/relevo/runtime/glance-server.mjs')
       .then(({ runGlanceCli }) => runGlanceCli(rest, { log, env }))
+      .catch((error) => { log(`relevo: ${error.message}`); return 1; });
+  }
+  if (command === 'mcp') {
+    return import('./relevo-mcp.mjs')
+      .then(({ runMcpServer }) => runMcpServer({ env }))
       .catch((error) => { log(`relevo: ${error.message}`); return 1; });
   }
   for (let i = 0; i < rest.length; i++) {
