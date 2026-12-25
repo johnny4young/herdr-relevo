@@ -8,11 +8,24 @@ import { ago } from "./lib/time.js";
 import { RANGES, compact, summarize } from "./lib/usage.js";
 import { USAGE, USAGE_OPEN, readReport } from "./usage-scan.js";
 import { TURNS } from "./turns.js";
-import { button, dialogHeader, digit, grabFocus, held, overlayHeight, spinner, surface, titleText, withKey, icon } from "./ui.js";
+import { button, dialogHeader, digit, ease, emptyState, grabFocus, held, MOTION, overlayHeight, skeleton, skeletonRows, spinner, surface, titleText, withKey, icon } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const NEW_TIP = "New context: tokens cached for the first time. Rereading the cache costs far less, so this and output are what grow a session's cost";
 const QUOTA_TIP = "Tokens are not quota: Anthropic doesn't publish how a subscription weighs them";
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+// "2026-12-23" as "Dec 23", or "Wed, Dec 23" where there is room.
+const dayLabel = (key, long = false) => {
+  const [y, m, d] = key.split("-").map(Number), short = `${MONTHS[m - 1]} ${d}`;
+  return long ? `${WEEKDAYS[new Date(y, m - 1, d).getDay()]}, ${short}` : short;
+};
+// Which days the bottom axis names: both ends and up to three between, evenly apart.
+const dayTicks = (n, most = 5) => {
+  const count = Math.min(n, most);
+  return count < 2 ? [0] : Array.from({ length: count }, (_, i) => Math.round(i * (n - 1) / (count - 1)));
+};
+const PLOT_H = 72, AXIS_W = 38;
 const shareLabel = (ratio) => (ratio > 0 && ratio < 0.005 ? "<1%" : `${Math.round(ratio * 100)}%`);
 
 export function openUsage() {
@@ -78,6 +91,15 @@ export class UsageDialog {
     }));
   }
 
+  // The report cut to a range and an account, kept while neither changes: hovering the chart redraws without adding it up again.
+  summary(days) {
+    if (!this.report) return null;
+    const m = this.memo;
+    if (m?.report === this.report && m.days === days && m.account === this.account && m.day === new Date().getDate()) return m.summary;
+    this.memo = { report: this.report, days, account: this.account, day: new Date().getDate(), summary: summarize(this.report, days, this.account) };
+    return this.memo.summary;
+  }
+
   surface(t, s) {
     const cachePct = s.cacheHit != null ? `${Math.round(s.cacheHit * 100)}% cache` : null;
     const detail = [s.write > 0 ? `${compact(s.write)} new` : null, cachePct].filter(Boolean).join(" · ");
@@ -93,29 +115,63 @@ export class UsageDialog {
       .when(Boolean(detail), (el) => el.child(div().text_size(11).text_color(t.muted).truncate().child(detail)));
   }
 
-  // One hue for one measure; each bar says its day and numbers on hover.
+  // One hue for one measure, on a scale read at the left and days named below. The day under the pointer is
+  // read out over the chart at once, where the peak is said otherwise.
   chart(t, days) {
     if (!days?.length) return null;
-    const top = Math.max(1, ...days.map((d) => d.write));
+    const top = Math.max(1, ...days.map((d) => d.write)), peak = days.find((d) => d.write === top) ?? days[0];
+    const at = days.find((d) => d.key === this.hoverDay) ?? null;
+    const says = (d) => `${dayLabel(d.key, true)} · ${compact(d.write)} new context · ${compact(d.output)} output`;
+    const rule = (y) => div().absolute().left(0).top(y).w_full().h(1).bg(t.border).opacity(y === PLOT_H - 1 ? 1 : 0.45);
+    const scale = (words) => div().h(12).flex().items_center().justify_end().child(words);
     return v_flex().flex_none()
       .child(h_flex().justify_between().child(title(t, "NEW CONTEXT PER DAY", NEW_TIP))
-        .child(div().text_size(11).text_color(t.dim).child(`peak ${compact(top)}`)))
-      .child(h_flex().id("usage-days").h(56).gap(2).items_end()
-        .children(days.map((d) => div().id(`day-${d.key}`).flex_1().min_w(0).h_full().flex().flex_col().justify_end()
-          .tooltip(`${d.key} · ${compact(d.write)} new context · ${compact(d.output)} output`)
-          .child(div().w_full().rounded(2).bg(d.write ? t.accent : t.raised).h(Math.max(2, Math.round(52 * d.write / top)))))))
-      .child(h_flex().pt(3).justify_between().text_size(11).text_color(t.dim)
-        .child(days[0].key.slice(5)).child(days.at(-1).key.slice(5)));
+        .child(div().id("usage-readout").role("status").pb(4).text_size(11).text_color(at ? t.foreground : t.dim)
+          .child(at ? says(at) : `peak ${compact(top)} · ${dayLabel(peak.key)}`)))
+      .child(h_flex().items_start()
+        .child(v_flex().id("usage-scale").w(AXIS_W).h(PLOT_H + 12).pr(6).flex_none().justify_between().text_size(11).text_color(t.dim)
+          .child(scale(compact(top))).child(scale(compact(Math.round(top / 2)))).child(scale("0")))
+        .child(v_flex().flex_1().min_w(0).pt(6)
+          .child(div().id("usage-plot").relative().h(PLOT_H)
+            .child(rule(0)).child(rule(Math.round(PLOT_H / 2))).child(rule(PLOT_H - 1))
+            .child(h_flex().id("usage-days").absolute().left(0).top(0).w_full().h(PLOT_H).gap(2).items_end()
+              .children(days.map((d) => div().id(`day-${d.key}`).flex_1().min_w(0).h_full().flex().flex_col().justify_end().rounded(2)
+                .accessibility_label(says(d))
+                .when(at === d, (el) => el.bg(t.hover))
+                .on_hover((on, cx) => {
+                  // The next bar can report its enter before this one reports its leave.
+                  if (!on && this.hoverDay !== d.key) return;
+                  this.hoverDay = on ? d.key : null;
+                  cx.notify();
+                })
+                .child(div().id(`bar-${d.key}`).w_full().rounded(2).bg(d.write ? t.accent : t.raised).h(Math.max(2, Math.round((PLOT_H - 4) * d.write / top)))
+                  .transition("height", ease(MOTION.slow)))))))
+          .child(h_flex().id("usage-day-axis").pt(3).justify_between().text_size(11).text_color(t.dim)
+            .children(dayTicks(days.length).map((i) => div().flex_none().child(dayLabel(days[i].key)))))));
+  }
+
+  // The dialog's shape while the first report is read: its cards, its chart and its rows as bars.
+  reading(t) {
+    const heights = [22, 40, 30, 58, 36, 48, 26, 62, 44, 34, 52, 28, 46, 38];
+    const card = (i) => v_flex().id(`usage-loading-card-${i}`).flex_1().min_w(0).h(76).p(10).gap(8).rounded(8).bg(t.background).border_1().border_color(t.border)
+      .child(skeleton(t, 60)).child(skeleton(t, 90, { h: 10 })).child(skeleton(t, 70, { tone: t.hover }));
+    return v_flex().id("usage-loading").role("status").accessibility_label("Reading transcripts").flex_1().min_h(0).p(16).gap(14)
+      .child(h_flex().gap(8).children([0, 1, 2, 3].map(card)))
+      .child(h_flex().h(PLOT_H + 6).pl(AXIS_W).gap(2).items_end().children(heights.map((h) => div().flex_1().min_w(0).child(skeleton(t, "100%", { h, tone: t.raised })))))
+      .child(h_flex().gap(20).items_start()
+        .child(v_flex().flex_1().min_w(0).children(skeletonRows(t, "usage-loading-project", [[110, 260], [90, 200], [130, 150], [100, 90]], { h: 24 })))
+        .child(v_flex().w(320).flex_none().children(skeletonRows(t, "usage-loading-kind", [[150, 50], [120, 50], [170, 50]], { h: 22 }))));
   }
 
   projects(t, list) {
-    const top = Math.max(1, ...list.map((p) => p.write));
+    const top = Math.max(1, ...list.map((p) => p.write)), all = list.reduce((sum, p) => sum + p.write, 0);
     return v_flex().flex_1().min_w(0)
       .child(h_flex().gap(8).text_size(11).text_color(t.dim)
         .child(div().id("usage-h-project").flex_1().pb(4).child("BY PROJECT"))
         .child(div().id("usage-h-new").w(44).text_right().tooltip(NEW_TIP).child("New"))
         .child(div().w(44).text_right().child("Output")))
       .children(list.slice(0, 14).map((p) => h_flex().id(`pj-${p.key}`).h(24).flex_none().gap(8).items_center()
+        .tooltip(`${p.key} · ${compact(p.write)} new context${all ? ` (${shareLabel(p.write / all)})` : ""} · ${compact(p.output)} output`)
         .child(div().w(110).flex_none().truncate().text_size(13).child(p.key))
         .child(div().flex_1().min_w(0).h(4).rounded(2).bg(t.raised)
           .child(div().h(4).rounded(2).bg(t.accent).w(`${Math.max(1, Math.round(100 * p.write / top))}%`)))
@@ -170,7 +226,7 @@ export class UsageDialog {
     if (usage.updated && usage.updated !== this.loadedAt) this.load(cx);
     const reading = usage.total && usage.done < usage.total;
     const t = theme(), days = RANGES.find(([key]) => key === this.range)[2];
-    const s = this.report ? summarize(this.report, days, this.account) : null;
+    const s = this.summary(days);
     const active = agentAccounts().map((a) => [a.key, a.label]);
     if (!active.some(([k]) => k === "agy") && this.report?.rows?.some((r) => r.account === "agy")) active.push(["agy", "Antigravity"]);
     const accounts = [[null, "All"], ...active];
@@ -191,11 +247,11 @@ export class UsageDialog {
       .when(!reading && Boolean(this.report), (el) => el.child(div().text_size(11).text_color(t.dim).child(ago(this.report.updated))))
       .when(Boolean(usage.error), (el) => el.child(div().id("usage-error").text_size(11).text_color(t.blocked).tooltip(usage.error).child("Not saved")))
       .child(button(t, "usage-refresh", [icon("refresh")], () => run("relevo.usage-scan"), { tip: withKey("Read again", "relevo.usage"), disabled: Boolean(reading) }));
-    const center = (el) => h_flex().flex_1().justify_center().items_center().text_size(13).text_color(t.dim).child(el);
+    const none = (words) => emptyState(t, "usage-empty", words, { mark: icon("tokens", t.dim, 14) });
     const body = !s
-      ? center(reading || !this.loaded ? "Reading transcripts…" : "No tokens yet (Claude, Codex, Antigravity)")
+      ? (reading || !this.loaded ? this.reading(t) : none("No tokens yet (Claude, Codex, Antigravity)"))
       : empty
-        ? center(reading ? "Reading transcripts…" : "No tokens in this range")
+        ? (reading ? this.reading(t) : none("No tokens in this range"))
         : v_flex().id("usage-body").flex_1().min_h(0).overflow_y_scrollbar().p(16).gap(14)
           .child(h_flex().gap(8).children(s.surfaces.map((x) => this.surface(t, x))))
           .when(days > 1, (el) => el.child(this.chart(t, s.days)))

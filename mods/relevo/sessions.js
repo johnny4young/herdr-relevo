@@ -5,7 +5,7 @@ import { theme } from "./lib/readable.js";
 import { accountOf, chip, claudeAccounts, codexOn, launchArgv, openInFolder, resumeArgv } from "./accounts.js";
 import { contextOfPath, inFocus } from "./context.js";
 import { focusedCwd } from "./panelbar.js";
-import { fieldFrame, grabFocus, lit, spinner, surface } from "./ui.js";
+import { emptyState, fieldFrame, grabFocus, icon, lit, skeletonRows, surface } from "./ui.js";
 import { ago } from "./lib/time.js";
 import { SESSION_PROVIDERS, parseCodexIndex, parseIndex, parseDetails, titleOf, inRepo, matches } from "./lib/sessions.js";
 import { AGY_SESSIONS, agyAccount, agyConversations, resumeAgy } from "./agy-watch.js";
@@ -258,8 +258,8 @@ export class SessionFinder {
             })
             .child(label))))))
       .child(v_flex().id("sessions-list").flex_1().min_h(0).overflow_y_scrollbar()
-        .when(!this.all, (el) => el.child(h_flex().p(8).child(spinner(t.dim))))
-        .when(Boolean(this.all) && !rows.length, (el) => el.child(div().p(8).text_color(t.dim).child("No sessions")))
+        .when(!this.all, (el) => el.children(skeletonRows(t, "sessions-loading", [[220, 90], [170, 120], [250, 70], [190, 100]], { h: 34 })))
+        .when(Boolean(this.all) && !rows.length, (el) => el.child(emptyState(t, "sessions-empty", "No sessions", { mark: icon("search", t.dim, 14) })))
         .children(rows.map((r, i) => h_flex().id(`session-${r.account}-${r.id}`).h(34).px(8).gap(8).flex_none()
           .items_center().rounded(6)
           .when(i === this.at, (el) => el.bg(t.selected))

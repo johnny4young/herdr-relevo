@@ -9,7 +9,7 @@ import { reviewAlerts, prAlerts, mergedAlert } from "./alerts.js";
 import { REPOS_ROOT } from "./config.js";
 import * as config from "./config.js";
 import { LAUNCHED, SKILLS, configuredSkill, launched, launchSkill } from "./skills.js";
-import { spinner, withKey, icon, seg, diffRatio, openUrl, litInRow, cardTitle, cardFact } from "./ui.js";
+import { spinner, withKey, icon, seg, diffRatio, openUrl, litInRow, cardTitle, cardFact, isFilled } from "./ui.js";
 import { CI_WORDS, ciRunning, prFacts, prName, prReason, prTurn } from "./lib/lanes.js";
 import { BASE_CACHE_MS, applySystemicHolds, baseCheckVerdict, baseKey, failingCheckNames, onlyFailingCI } from "./lib/systemic-ci.js";
 import { STACK_CACHE_MS, detectMergedBase, isStackedPR, isValidRefName, restackNotice } from "./lib/stack.js";
@@ -515,7 +515,8 @@ export class PrViews {
           launchSkill(pr, s, pickAccount(pr.repo, this.quotas).key, this.clones[pr.repo]);
           this.publish();
         },
-        el: () => this.skillButton(t, pr, s, !seen && !requested && (s === "conflicts" || (pr.hot && s === "fix"))),
+        kind: !seen && !requested && (s === "conflicts" || (pr.hot && s === "fix")) ? "solid" : undefined,
+        el: (kind) => this.skillButton(t, pr, s, isFilled(kind)),
       }));
     }
     const review = this.clones[pr.repo]

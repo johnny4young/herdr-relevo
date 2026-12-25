@@ -13,7 +13,7 @@ import { openReview, REVIEW_SHORTCUT_ACTIONS } from "./review.js";
 import { askSecondOpinion, secondOpinionNotice } from "./second-opinion.js";
 import { openHandoff } from "./handoff.js";
 import { openReplies } from "./replies.js";
-import { button, ease, spinner, withKey, foldBody, foldRow, FOLDS, MOTION, shortcutBindings, icon, keycap, row, diffRatio, tabButton, keyBar, actionButton, paced, restingCard } from "./ui.js";
+import { button, ease, spinner, withKey, foldBody, foldRow, FOLDS, MOTION, shortcutBindings, icon, keycap, row, diffRatio, tabButton, keyBar, actionButton, paced, restingCard, oneFill } from "./ui.js";
 import { ShortcutHelp } from "./shortcut-help.js";
 import { INBOX_SHORTCUT_ACTIONS, barKeys } from "./lib/shortcut-help.js";
 import { AGENT_PRS, agentPRs, seconds } from "./lib/github.js";
@@ -493,15 +493,18 @@ export class Inbox {
     const sel = this.selected(id), tight = Boolean(this.tightInbox), words = typeof main?.label === "string" ? main.label : null;
     const edge = tight && !done && turn === "me" && main && !main.el
       ? { ...main, label: [icon("chevron-right")], tip: main.tip ?? words, accessibleLabel: main.accessibleLabel ?? words ?? main.tip } : main;
+    // One filled button in a row: its main action's, or the first of the rest when the main one is plain.
+    const fill = oneFill();
     const draw = (a) => {
-      const b = actionButton(t, { ...a, inRow: true });
+      const b = actionButton(t, { ...a, kind: fill(a.kind), inRow: true });
       return sel && a.key ? h_flex().gap(4).items_center().flex_none().child(keycap(t, a.key)).child(b) : b;
     };
+    const lead = main ? draw(edge) : null;
     const rest = sel ? [...actions.filter((a) => a && a !== main), mark].filter(Boolean).map(draw) : [];
     const below = sel || open ? [...(typeof lines === "function" ? lines() : lines).filter(Boolean), ...(rest.length ? [h_flex().flex_wrap().gap(5).pt(2).children(rest)] : [])] : [];
     return row(t, id, {
       turn: done ? "open" : turn, kind, title, detail: sel ? null : detail, twoLine: detail ? true : null, reason, age: status ?? (tight ? null : age), tip, card: card && !sel ? restingCard(this, id, card) : null, selected: sel, narrow: tight,
-      action: (turn === "flight" && !sel) || !main ? null : draw(edge),
+      action: turn === "flight" && !sel ? null : lead,
       onSelect: (cx) => this.pick(id, cx), machine,
       below: below.length ? below : null,
     });

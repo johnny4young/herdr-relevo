@@ -22,6 +22,9 @@ export function element(kind = "div") {
         else if (name === "accessibility_label") target.accessibleLabel = args[0];
         else if (name === "disabled") target.isDisabled = args[0];
         else if (name === "selected") target.isSelected = args[0];
+        else if (name === "checked") target.isChecked = args[0];
+        else if (name === "loop") target.pulse = { ...target.pulse, [args[0]]: args[1] };
+        else if (name === "role") target.roleName = args[0];
         else if (name === "tab_stop") target.tabStop = args[0];
         else if (name === "tab_index") target.tabIndex = args[0];
         else if (name === "focus") target.hasFocusStyle = true;
@@ -144,7 +147,8 @@ export function fakeCx() {
   return cx;
 }
 
-export const click = (node, cx) => node.handlers.on_click({}, cx);
+// A checkbox reports the value a click would give it, as Herdr's does.
+export const click = (node, cx) => (node.kind === "checkbox" ? node.handlers.on_change(!node.isChecked, cx) : node.handlers.on_click({}, cx));
 
 // Lets every spawned task run until it finishes or waits on something a test controls.
 export async function flush() {

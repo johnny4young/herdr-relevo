@@ -1,5 +1,5 @@
 import { div } from "gpui-kit";
-import { h_flex, v_flex, Button, HoverCard, ScrollHandle } from "gpui-base";
+import { h_flex, v_flex, Button, Checkbox, HoverCard, ScrollHandle } from "gpui-base";
 import { taskBag } from "./tasks.js";
 import { CARD, CONTROL, DIALOG, MENU, MOTION, PALETTE, RADIUS, TEXT } from "./scale.js";
 
@@ -37,6 +37,17 @@ const SIZES = {
 };
 
 const FILLED = { go: "blocked", accent: "accent" };
+export const isFilled = (kind) => kind === "solid" || Boolean(FILLED[kind]);
+// One filled button per group: the first kind that asks for a fill keeps it, a later one is outlined.
+export function oneFill() {
+  let taken = false;
+  return (kind) => {
+    if (!isFilled(kind)) return kind;
+    if (taken) return "outline";
+    taken = true;
+    return kind;
+  };
+}
 // The words of a label, with its tip; a label of icons alone is read as its tip.
 function spoken(label, tip, id) {
   const words = (Array.isArray(label) ? label : [label]).filter((part) => typeof part === "string").join(" ");
@@ -56,7 +67,7 @@ export function button(t, id, label, onClick, { kind = "outline", size = "md", t
     .when(!disabled && kind === "solid", (el) => el.bg(t.solid).text_color(t.solid_foreground).cursor_pointer())
     .when(!disabled && Boolean(FILLED[kind]), (el) => el.bg(t[FILLED[kind]]).text_color(t.solid_foreground).font_semibold().cursor_pointer())
     // A filled button keeps its color: it dims a little under the pointer and more while pressed.
-    .when(!disabled && (kind === "solid" || Boolean(FILLED[kind])), (el) => el.hover((st) => st.opacity(0.92)).active((st) => st.opacity(0.8)))
+    .when(!disabled && isFilled(kind), (el) => el.hover((st) => st.opacity(0.92)).active((st) => st.opacity(0.8)))
     .when(!disabled && kind === "outline", (el) => el.border_1().border_color(t.border).text_color(quiet).cursor_pointer()
       .hover((st) => st.bg(over).text_color(t.foreground)).active((st) => st.bg(down)))
     .when(!disabled && kind === "outline" && selected, (el) => el.bg(t.selected).border_color(t.accent).text_color(t.foreground))
@@ -70,6 +81,45 @@ export function button(t, id, label, onClick, { kind = "outline", size = "md", t
       onClick(cx);
     }))
     .children(Array.isArray(label) ? label : [label]);
+}
+
+// The box of a checkbox, drawn the same wherever something is ticked.
+export const checkMark = (t, on, tick) => div().size(14).flex().flex_none().items_center().justify_center().rounded(3).border_1()
+  .border_color(on ? t.accent : t.dim).when(on, (el) => el.bg(t.accent).child(tick));
+
+// A checkbox Herdr knows as one: a click or Space toggles it and a screen reader hears its state. `tick` is the mark inside the box.
+// It takes no tooltip of its own, so one goes on a frame around it.
+export function check(t, id, on, onChange, { tick, label = null, spoken: words = null, tip = null, disabled = false, inRow = false } = {}) {
+  const [over, down] = inRow ? seeThrough(t.accent) : [t.hover, t.selected];
+  const box = Checkbox.new(id).checked(on).disabled(disabled).tab_index(0).tab_stop(!disabled)
+    .accessibility_label(words ?? (typeof label === "string" ? label : id))
+    .h(CONTROL.sm).px(5).gap(6).flex().flex_none().items_center().rounded(RADIUS.control).text_size(TEXT.small).text_color(disabled ? t.dim : t.muted)
+    .focus((el) => el.border_2().border_color(t.accent))
+    .when(disabled, (el) => el.opacity(0.5))
+    .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(over).text_color(t.foreground)).active((s) => s.bg(down))
+      .on_change((next, cx) => {
+        cx.stop_propagation();
+        onChange(next, cx);
+      }))
+    .child(checkMark(t, on, tick))
+    .when(Boolean(label), (el) => el.child(label));
+  return tip ? div().id(`${id}-frame`).flex_none().tooltip(tip).child(box) : box;
+}
+
+// Where content will be once it is read: a grey bar that breathes. Herdr runs the pulse natively, only while drawn.
+export const skeleton = (t, w, { h = 8, tone = null } = {}) => div().w(w).h(h).flex_none().rounded(RADIUS.chip).bg(tone ?? t.border)
+  .loop("opacity", { from: 1, to: 0.45, period: 1400 });
+
+// The rows a list will have, as bars: one [name, detail] pair of widths for each.
+export const skeletonRows = (t, id, rows, { h = 28 } = {}) => rows.map(([a, b], i) => h_flex().id(`${id}-${i}`).h(h).px(8).gap(8).flex_none().items_center()
+  .child(skeleton(t, a)).when(Boolean(b), (el) => el.child(skeleton(t, b, { tone: t.hover }))));
+
+// A screen with nothing in it: a mark, what is missing in a few words, and at most one way on.
+export function emptyState(t, id, words, { mark = null, action = null } = {}) {
+  return v_flex().id(id).role("status").flex_1().w_full().p(DIALOG.pad).gap(10).items_center().justify_center()
+    .when(Boolean(mark), (el) => el.child(div().size(34).flex().flex_none().items_center().justify_center().rounded_full().bg(t.raised).child(mark)))
+    .child(div().text_size(TEXT.body).text_color(t.muted).child(words))
+    .when(Boolean(action), (el) => el.child(action));
 }
 
 // What an overlay draws inside Herdr's frame. kind: "menu", "palette", "dialog", or "page" (its own header, body and footer).

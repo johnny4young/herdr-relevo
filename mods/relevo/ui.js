@@ -3,12 +3,12 @@ import { h_flex, v_flex, Button } from "gpui-base";
 import { appHome, exec, readTextFile, settings, shared, setShared, window } from "herdr";
 import { relevoKeys, formatShortcut } from "./lib/keys.js";
 import { QUOTA_WARN } from "./lib/account-status.js";
-import { button, ease, hoverCard, keyCap, lit, reveal, tipKey } from "./lib/controls.js";
+import { button, check, checkMark, ease, hoverCard, keyCap, lit, reveal, tipKey } from "./lib/controls.js";
 import { MOTION } from "./lib/scale.js";
 
 export { MOTION } from "./lib/scale.js";
 export { button, ease, lit, litInRow, reveal, surface, menu, menuFocus, menuList, menuNav, menuItem, menuTitle, menuSeparator, dialogHeader, dialogTitle, fieldFrame, titleText,
-  hoverCard, restingCard, cardTitle, cardFact, cardKey, keyCap, tipKey } from "./lib/controls.js";
+  hoverCard, restingCard, cardTitle, cardFact, cardKey, keyCap, tipKey, oneFill, isFilled, skeleton, skeletonRows, emptyState } from "./lib/controls.js";
 
 // Opens only HTTPS links so untrusted PR/run data cannot invoke local schemes or open(1) flags.
 export function openUrl(url) {
@@ -138,13 +138,18 @@ export function row(t, id, { turn = "open", kind = null, title, detail = null, r
     .when(Boolean(onSelect) || Boolean(below), (el) => el.child(reveal(`${id}-below`, Boolean(below), (b) => b.pl(LANE + 19).pr(8).pb(8).gap(5).children(below))));
 }
 
+// A list with nothing in it: the ready glyph in the lane, as a row has its turn, and a few words.
+export const calmLine = (t, id, words) => h_flex().id(id).role("status").min_h(38).py(4).pr(8).gap(8).items_center()
+  .child(lane(t, "ready")).child(div().flex_1().min_w(0).text_size(13).text_color(t.muted).child(words));
+
 // Rows are separated by a hairline that starts at the body, past the lane; an inset of 0 runs edge to edge.
 export const hairline = (t, inset = LANE) => div().h(1).ml(inset).mr(inset ? 8 : 0).flex_none().bg(t.border).opacity(0.55);
 export const joined = (t, rows) => rows.filter(Boolean).flatMap((el, i) => (i ? [hairline(t), el] : [el]));
 
-// A row action as data, so its button, its key and its keycap come from one table; `el` is a control drawn elsewhere.
+// A row action as data, so its button, its key and its keycap come from one table; `el` is a control drawn elsewhere,
+// handed the kind the row left it: a control that fills itself says so in `kind`, and draws plain when the fill is taken.
 export function actionButton(t, a) {
-  if (a.el) return typeof a.el === "function" ? a.el() : a.el;
+  if (a.el) return typeof a.el === "function" ? a.el(a.kind) : a.el;
   const { kind, size, disabled, accessibleLabel, inRow } = a;
   // A keyed action says its key where the pointer rests, the same key its cap shows on the selected row.
   const tip = tipKey(a.tip ?? (a.key && typeof a.label === "string" ? a.label : null), a.key);
@@ -198,8 +203,10 @@ export function keyBar(t, id, keys, right = null) {
 export const tag = (t, label, tone = t.accent) => div().h(16).px(5).flex().flex_none().items_center().rounded(4)
   .bg(`${tone}26`).text_size(11).text_color(tone).child(label);
 
-export const checkbox = (t, on) => div().size(14).flex().flex_none().items_center().justify_center().rounded(3).border_1()
-  .border_color(on ? t.accent : t.dim).when(on, (el) => el.bg(t.accent).child(icon("check", t.solid_foreground, 10)));
+const tick = (t) => icon("check", t.solid_foreground, 10);
+export const checkbox = (t, on) => checkMark(t, on, tick(t));
+// A checkbox that toggles: see `check` in lib/controls.js.
+export const checkBox = (t, id, on, onChange, options = {}) => check(t, id, on, onChange, { ...options, tick: tick(t) });
 
 // One box per check, in run order: ok, bad, run, or not yet.
 export const seg = (t, states) => h_flex().gap(2).flex_none().children(states.map((s) => div().w(9).h(4).rounded(1).bg(stateTone(t, s, t.raised))));

@@ -3,7 +3,7 @@ import { h_flex, v_flex, InputState, Input, Scrollbar, TextView } from "gpui-bas
 import { exec, run, agents, panes, focused, props, settings, notify, shared, setShared, window } from "herdr";
 import { theme } from "./lib/readable.js";
 import { focusedCwd } from "./panelbar.js";
-import { button, checkbox, icon, tag, diffRatio, keycap, openUrl } from "./ui.js";
+import { button, checkBox, icon, tag, diffRatio, keycap, openUrl } from "./ui.js";
 import { ago } from "./lib/time.js";
 import { launchInRepo } from "./accounts.js";
 import { accountFor } from "./context.js";
@@ -828,8 +828,8 @@ export class ReviewDiff {
           .child(button(t, "rv-hunk-next", "›", (cx) => this.jumpHunk(1, cx), { kind: "ghost", size: "sm", tip: "Next hunk · n" }))))
         .child(button(t, "rv-search-open", [icon("search", this.searching ? t.accent : t.muted, 11)], (cx) => (this.searching ? this.closeSearch(cx) : this.openSearch(cx)),
           { kind: "ghost", size: "sm", tip: "Search in diff · /", accessibleLabel: "Search in diff" }))
-        .child(button(t, "rv-file-viewed", this.viewed(this.open.path) ? "Unviewed" : "Viewed", (cx) => this.toggleViewed(this.open.path, cx),
-          { size: "sm", disabled: !this.hashes.get(this.open.path), tip: this.viewed(this.open.path) ? "Mark file unviewed · v" : "Mark file viewed · v" }))
+        .child(checkBox(t, "rv-file-viewed", this.viewed(this.open.path), (_on, cx) => this.toggleViewed(this.open.path, cx),
+          { label: "Viewed", disabled: !this.hashes.get(this.open.path), tip: "Viewed until the file changes · v" }))
         .child(button(t, "rv-file-comment", "File note", (cx) => this.edit("file", cx), { size: "sm", tip: "Comment on file · c" })))
       .when(Boolean(this.searching), (el) => el.child(h_flex().id("rv-search").px(12).pb(6).gap(6).items_center()
         .child(h_flex().flex_1().min_w(0).h(26).px(8).gap(6).items_center().rounded(6).border_1().border_color(t.accent).bg(t.background)
@@ -870,8 +870,8 @@ export class ReviewDiff {
           .on_click((_e, cx) => taskBag(this).replace("file", cx.spawn(async (cx) => {
             await this.showFile(f, cx);
           })))
-          .child(button(t, `rv-viewed-${f.path}`, [checkbox(t, seen)], (cx) => this.toggleViewed(f.path, cx),
-            { size: "sm", selected: seen, disabled: !this.hashes.get(f.path), accessibleLabel: `${seen ? "Mark unviewed" : "Mark viewed"}: ${f.path}`, tip: "Viewed files become unviewed if their contents change" }))
+          .child(checkBox(t, `rv-viewed-${f.path}`, seen, (_on, cx) => this.toggleViewed(f.path, cx),
+            { inRow: true, disabled: !this.hashes.get(f.path), spoken: `Viewed: ${f.path}`, tip: "Viewed until the file changes" }))
           .child(h_flex().flex_1().min_w(0).gap(2).items_baseline().overflow_hidden()
             .when(cut > 0, (el) => el.child(div().min_w(0).truncate().text_size(11).text_color(t.dim).child(f.path.slice(0, cut))))
             .child(div().flex_none().text_size(13).text_color(seen ? t.dim : t.foreground).child(f.path.slice(cut))))

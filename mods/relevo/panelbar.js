@@ -5,7 +5,7 @@ import { theme } from "./lib/readable.js";
 import { inFolder, touchedAt } from "./worktrees.js";
 import { ago } from "./lib/time.js";
 import { refusal } from "./lib/trusted-git.js";
-import { spinner, shortcut, withKey, icon, grabFocus, paced, fieldFrame, menuFocus, menuList, menuNav, menuSeparator, menuTitle, surface } from "./ui.js";
+import { spinner, shortcut, withKey, icon, grabFocus, paced, fieldFrame, menuFocus, menuList, menuNav, menuSeparator, menuTitle, surface, emptyState, skeletonRows } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const MAX_FILES = 20000, SHOWN = 60;
@@ -227,8 +227,9 @@ export class FileFinder {
               : `${rows.length} of ${this.files.length}${this.files.length === MAX_FILES ? "+" : ""} files`))
       .child(v_flex().id("find-file-list").role("list_box").accessibility_label("Matching files").h(320).flex_none().overflow_y_scrollbar()
         .when(this.loadState === "error", (el) => el.child(div().p(8).text_color(t.ansi1).child(this.loadError)))
-        .when(this.loadState === "ready" && !this.files.length, (el) => el.child(div().p(8).text_color(t.dim).child("No files found in this repository")))
-        .when(this.loadState === "ready" && this.files.length > 0 && !rows.length, (el) => el.child(div().p(8).text_color(t.dim).child("No matching files")))
+        .when(this.loadState === "loading", (el) => el.children(skeletonRows(t, "find-file-loading", [[120, 200], [90, 260], [150, 170], [110, 230], [80, 190]])))
+        .when(this.loadState === "ready" && !this.files.length, (el) => el.child(emptyState(t, "find-file-empty", "No files found in this repository", { mark: icon("search", t.dim, 14) })))
+        .when(this.loadState === "ready" && this.files.length > 0 && !rows.length, (el) => el.child(emptyState(t, "find-file-none", "No matching files", { mark: icon("search", t.dim, 14) })))
         .children(rows.map((f, i) => {
           const cut = f.lastIndexOf("/") + 1;
           return h_flex().id(`ff-${f}`).role("list_box_option").accessibility_label(f).aria_selected(i === this.at)

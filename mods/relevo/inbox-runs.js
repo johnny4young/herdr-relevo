@@ -4,7 +4,7 @@ import { agents, appHome, exec, notify, panes, run, shared, setShared, terminals
 import { agentMarkdown } from "./lib/agent-markdown.js";
 import { isDocsOnlyChange } from "./lib/run-report.js";
 import { runtimeCommand } from "./runtime-cli.js";
-import { LANE, alertLine, button, foldBody, foldRow, icon, legHeader, legend, joined, keyBar, keycap, meTint, openUrl, plusMinus, row, onSubmitChord } from "./ui.js";
+import { LANE, alertLine, button, foldBody, foldRow, icon, legHeader, legend, joined, keyBar, keycap, meTint, oneFill, openUrl, plusMinus, row, onSubmitChord, calmLine, skeletonRows } from "./ui.js";
 import { openReview } from "./review.js";
 import { OPENING_LABEL, RUN_LAUNCH, answerTrust } from "./run-launch.js";
 import { GOAL_MODE, GOAL_SCOPE, workflowCommand } from "./inbox-goals.js";
@@ -419,8 +419,8 @@ export class RunViews {
     });
   }
 
-  retryReviewerButton(t, task, id) {
-    return button(t, id, "Try again", (cx) => this.retryReviewer(task, cx), { kind: "go", disabled: Boolean(this.runBusy) });
+  retryReviewerButton(t, task, id, kind = "go") {
+    return button(t, id, "Try again", (cx) => this.retryReviewer(task, cx), { kind, disabled: Boolean(this.runBusy) });
   }
 
   reviewsOf(task) {
@@ -503,7 +503,7 @@ export class RunViews {
   taskFiles(t, task) {
     const d = this.taskDiff?.taskId === task.id ? this.taskDiff : null;
     if (!d) return [];
-    if (d.loading) return [line("Reading the change…", t)];
+    if (d.loading) return [v_flex().id("task-files-loading").role("status").accessibility_label("Reading the change").pt(10).children(skeletonRows(t, "task-file-loading", [[130, 40], [90, 40], [160, 40]], { h: 22 }))];
     if (d.error) return [line(d.error, t)];
     const files = diffFiles(d.result), shown = files.list.slice(0, FILE_LINES), more = files.more + files.list.length - shown.length;
     return this.taskFilesView(t, task, files, shown, more);
@@ -708,7 +708,7 @@ export class RunViews {
         const shown = rows.filter(seen);
         return shown.length ? [legHeader(t, `runs-leg-${group}`, label, rows.filter((r) => !r.depth).length, { me: group === "me" }), ...joined(t, shown.map(draw))] : [];
       }),
-      ...(!runs.length ? [line("No runs yet", t)] : []),
+      ...(!runs.length ? [calmLine(t, "runs-empty", "No runs yet")] : []),
       ...(closed.length ? [foldRow(this, t, "runs-closed-fold", "runs-closed", `${closed.length} older finished ${closed.length === 1 ? "run" : "runs"}`, { gap: true })] : []),
       ...(this.expanded["runs-closed"] ? joined(t, tree.closed.filter(seen).map(draw)) : []),
       ...(this.expanded["runs-closed"] && closed.length > 1 ? [h_flex().px(8).pt(4).child(button(t, "runs-archive-all", this.archivingRuns ? "Archiving…" : `Archive all ${closed.length}`,
@@ -768,7 +768,7 @@ export class RunViews {
           .border_1().border_color(t.border).bg(t.background)
           .child(icon("search", t.dim, 11))
           .child(div().flex_1().min_w(0).child(Input.new(this.archiveQuery).id("runs-archive-query").h_full())) : null,
-        ...(this.archiveLoading ? [line("Reading archive…", t)]
+        ...(this.archiveLoading ? skeletonRows(t, "archive-loading", [[150, 60], [110, 80], [170, 50]]).map((el) => el.px(12))
           : !shown.length ? [line(all.length ? "No matching archived runs" : "No archived runs yet", t)]
             : shown.slice(0, 40).map((item) => h_flex().id(`archive-row-${item.id}`).min_h(28).px(12).py(3).gap(6).items_center().rounded(6)
               .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
@@ -894,7 +894,7 @@ export class RunViews {
     const findings = stuckFindings(task), more = findings.length - WHY_LINES;
     // A stuck PR review has nothing to retry into: it goes, and a new Deep review starts fresh.
     const next = task.pr ? button(t, `task-dismiss-${task.id}`, "Dismiss", (cx) => this.dismissReview(task, cx), { tip: "Cancels this reviewer's part; start Deep review again from the PR" })
-      : openFailed ? this.retryReviewerButton(t, task, `task-retry-reviewer-${task.id}`)
+      : openFailed ? this.retryReviewerButton(t, task, `task-retry-reviewer-${task.id}`, retry ? "outline" : "go")
       : followUpAvailable(task) ? this.followUpButton(t, goal, task, `task-follow-up-${task.id}`)
       : button(t, `task-retry-${task.id}`, "Retry in the run window", () => openWorkflow(goal.id, task.id), { tip: "It still has attempts left" });
     return [
@@ -910,7 +910,7 @@ export class RunViews {
 
   // What Send will ask for: the count of marked findings, an optional note, Send and Clear.
   // `plan`: { head, hint, send, run(cx) }; Clear shows only while something is marked.
-  picksBar(t, task, n, plan) {
+  picksBar(t, task, n, plan, kind = "solid") {
     return v_flex().id("task-picks").w_full().gap(6).p(8).rounded(6).bg(t.raised)
       .child(h_flex().gap(6).items_center().child(icon("check", t.done, 12))
         .child(div().flex_none().text_size(13).font_semibold().child(plan.head ?? `${n} to fix`))
@@ -918,7 +918,7 @@ export class RunViews {
       .child(Textarea.new(this.fixNote).id("task-picks-note").w_full().min_w(0).accessibility_label("Anything else?")
         .h(40).px(7).rounded(5).border(1).border_color(t.border).bg(t.background))
       .child(h_flex().gap(6)
-        .child(button(t, "task-picks-send", plan.send, (cx) => (plan.run ?? ((c) => this.sendRunChanges(c, true)))(cx), { kind: "solid", disabled: Boolean(this.runBusy), tip: "⌘Enter" }))
+        .child(button(t, "task-picks-send", plan.send, (cx) => (plan.run ?? ((c) => this.sendRunChanges(c, true)))(cx), { kind, disabled: Boolean(this.runBusy), tip: "⌘Enter" }))
         .when(n > 0, (el) => el.child(button(t, "task-picks-clear", "Clear", (cx) => { this.clearPicks(); cx.notify(); }, { kind: "ghost", disabled: Boolean(this.runBusy) }))));
   }
 
@@ -1062,8 +1062,10 @@ export class RunViews {
     const keyed = (cap, label) => [keycap(t, cap), label];
     const more = button(t, "task-more", "More", () => openWorkflow(goal.id, task.id), { kind: "ghost", tip: "Full report, evidence and activity in the run window" });
     const filesShown = !task.pr && this.taskDiff?.taskId === task.id && Boolean(this.taskDiff.result);
+    // One filled button in a task: what was marked to fix, else the decision it waits for, else what is left to do.
+    const fill = oneFill();
     const diff = filesShown ? null : button(t, "task-diff", keyed("d", "See the diff"), () => this.seeDiff(task),
-      { kind: waiting ? "solid" : "ghost", tip: task.worktree ? "Opens the change in the review pane beside the panel" : "Opens the run window on this task's result and diff" });
+      { kind: waiting ? "outline" : "ghost", tip: task.worktree ? "Opens the change in the review pane beside the panel" : "Opens the run window on this task's result and diff" });
     const retry = canTryAgain(task), picks = waiting || retry ? this.picksOf(task) : new Map(), all = retry ? taskNotes(task).findings.length : 0;
     const retryPlan = { head: picks.size ? `${picks.size} to fix` : all ? `All ${all} ${all === 1 ? "finding" : "findings"} to fix` : "Try again",
       hint: "One more try in its worktree: write, then review.", send: "Try again", run: (cx) => this.tryAgain(cx) };
@@ -1083,17 +1085,17 @@ export class RunViews {
       : task.worktree ? `Keeps worktree · commits to ${branch}` : "", acceptanceEffect(task, tasks, this.workflowEngine)].filter(Boolean).join(" · ");
     const push = task.state === "accepted" && task.worktree?.prHead && !task.worktree.pushed && !task.worktree.removed;
     return v_flex().id("task-decision").px(8).pt(8).gap(6)
-      .when(picks.size > 0 || retry, (el) => el.child(this.picksBar(t, task, picks.size, retry ? retryPlan : plan)))
+      .when(picks.size > 0 || retry, (el) => el.child(this.picksBar(t, task, picks.size, retry ? retryPlan : plan, fill("solid"))))
       .child(h_flex().flex_wrap().gap(6).items_center()
         .when(waiting, (bar) => bar
           .child(button(t, "task-accept", confirming ? keyed("enter", "Confirm accept") : keyed("a", task.worktree?.prHead ? `Accept and push to ${task.worktree.prHead}` : draftOnAccept(task, config.RUN_DRAFT_PR !== false) ? "Accept and open draft PR" : "Accept"), (cx) => this.acceptStep(task, cx),
-            { kind: "accent", disabled: Boolean(this.runBusy), tip: "A, then Enter" }))
+            { kind: fill("accent"), disabled: Boolean(this.runBusy), tip: "A, then Enter" }))
           .child(button(t, "task-changes", keyed("r", "Ask for changes"), (cx) => this.askRunChanges(task, cx), { disabled: Boolean(this.runBusy) }))
           .when(Boolean(diff), (b) => b.child(diff)))
-        .when(reviewerOpenFailed(task), (bar) => bar.child(this.retryReviewerButton(t, task, "task-retry-reviewer")))
+        .when(reviewerOpenFailed(task), (bar) => bar.child(this.retryReviewerButton(t, task, "task-retry-reviewer", fill("go"))))
         .when(followUpAvailable(task), (bar) => bar.child(this.followUpButton(t, goal, task, "task-follow-up")))
         .when(Boolean(push), (bar) => bar.child(button(t, "task-push", `Push to ${task.worktree?.prHead}`, (cx) => this.pushRun(task, cx),
-          { kind: "go", disabled: Boolean(this.runBusy), tip: "Adds the accepted commit to the pull request's branch on GitHub; never forced" })))
+          { kind: fill("go"), disabled: Boolean(this.runBusy), tip: "Adds the accepted commit to the pull request's branch on GitHub; never forced" })))
         .when(["accepted", "cancelled"].includes(task.state), (bar) => bar.child(button(t, "task-rerun", "Re-run with changes…",
           () => openWorkflow(goal.id, task.id, { followUp: "rerun" }), { tip: "Opens a new task with this one's prompt in the run window; nothing is sent until you start it" })))
         .when(canCompare(task), (bar) => bar.child(this.compareButton(t, task, "task-compare")))

@@ -15,7 +15,7 @@ import { ciOf, recent, seconds } from "./lib/github.js";
 import { prTurn } from "./lib/lanes.js";
 import { REBOOT_DROP, formatResumeCommand, normalizeAccount, stripResumeFlags } from "./lib/revive.js";
 import { dismissDroppedAgents, missingRebootAccount, restartDroppedAgent } from "./revive-watch.js";
-import { button, foldBody, foldRow, icon, joined, keycap, keysOf, LANE, laneGlyph, legend, legHeader, openUrl, saveFolds, TURN_LABEL } from "./ui.js";
+import { button, calmLine, foldBody, foldRow, icon, joined, keycap, keysOf, LANE, laneGlyph, legend, legHeader, openUrl, saveFolds, skeleton, TURN_LABEL } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 // Reviews has two views: Now, by whose turn it is, and Maintenance, for what can wait.
@@ -376,8 +376,8 @@ export class NowViews {
     return [legHeader(t, "leg-prs-loading", "Pull requests", "…"), ...joined(t, bars.map(([a, b], i) => h_flex().id(`pr-skeleton-${i}`).min_h(38).py(4).pr(8).items_center()
       .child(div().w(LANE).flex_none())
       .child(v_flex().pl(8).gap(6)
-        .child(div().w(a).h(8).rounded(4).bg(t.border))
-        .child(div().w(b).h(8).rounded(4).bg(t.hover)))))];
+        .child(skeleton(t, a))
+        .child(skeleton(t, b, { tone: t.hover })))))];
   }
 
   nowGroups(t, entries, part) {
@@ -485,9 +485,7 @@ export class NowViews {
     const snoozed = this.snoozedGroup ? this.snoozedGroup(t) : [];
     const empty = !m.count && !doneCount && !snoozed.length && !m.lanes.quiet.length && !this.backupsKb;
     return [
-      ...(empty ? [h_flex().id("maintenance-empty").px(16).py(12).gap(8).items_center()
-        .child(laneGlyph(t, "ready"))
-        .child(div().text_size(13).text_color(t.muted).child("All clean"))] : []),
+      ...(empty ? [calmLine(t, "maintenance-empty", "All clean")] : []),
       ...part("safe", trees.safe),
       ...part("look", trees.look),
       ...part("old", [oldCount ? legHeader(t, "leg-old", TURN_LABEL.old, oldCount) : null,
