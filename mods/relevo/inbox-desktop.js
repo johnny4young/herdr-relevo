@@ -8,9 +8,9 @@ import { desktopKey, isSettled } from "./lib/desktop.js";
 import { elsewhereKey, isElsewhereSettled } from "./lib/elsewhere.js";
 import { ago } from "./lib/time.js";
 
+// Each holds { session id: when it was settled }, so a session shows again once it does something later.
 const SETTLED = "relevo.desktop.settled";
 const ELSEWHERE_SETTLED = "relevo.elsewhere.settled";
-const SETTLE_ASK = "relevo.settle.ask";
 const RANK = { blocked: 0, review: 1 };
 
 export class DesktopViews {
@@ -24,41 +24,44 @@ export class DesktopViews {
       .sort((a, b) => RANK[a.state] - RANK[b.state] || b.at - a.at);
   }
 
-  // The agents list can't save, so it asks here. Taken once: an old ask would hide what the session did since.
-  takeSettleAsk(cx) {
-    const ask = shared(SETTLE_ASK);
-    if (!ask) return;
-    setShared(SETTLE_ASK, null);
-    if (Date.now() - ask.at > 60000) return;
-    if (ask.kind === "desktop") this.settleDesktop({ id: ask.id }, true, cx);
-    else this.settleBackground({ id: ask.id }, true, cx);
+  // The agents list settles a session in the shared marks, which work with Reviews off; here they join the saved ones.
+  takeSettled() {
+    if (!this.addressedRead) return false;
+    const next = { ...this.addressed };
+    for (const [key, keyOf] of [[SETTLED, desktopKey], [ELSEWHERE_SETTLED, elsewhereKey]]) {
+      for (const [id, at] of Object.entries(shared(key) ?? {})) if (at > (next[keyOf({ id })] ?? 0)) next[keyOf({ id })] = at;
+    }
+    if (Object.keys(next).every((k) => next[k] === this.addressed[k])) return false;
+    this.saveAddressed(next);
+    return true;
   }
 
   // The agents and spaces lists leave settled sessions out too.
   publishSettled() {
-    const ids = (shared(DESKTOP) ?? []).filter((s) => isSettled(s, this.addressed)).map((s) => s.id);
-    if (JSON.stringify(shared(SETTLED) ?? []) !== JSON.stringify(ids)) setShared(SETTLED, ids);
-    const bgIds = (shared(ELSEWHERE) ?? []).filter((s) => isElsewhereSettled(s, this.addressed)).map((s) => s.id);
-    if (JSON.stringify(shared(ELSEWHERE_SETTLED) ?? []) !== JSON.stringify(bgIds)) setShared(ELSEWHERE_SETTLED, bgIds);
+    if (!this.addressedRead) return;
+    this.takeSettled();
+    for (const [key, list, settled, keyOf] of [[SETTLED, DESKTOP, isSettled, desktopKey], [ELSEWHERE_SETTLED, ELSEWHERE, isElsewhereSettled, elsewhereKey]]) {
+      const marks = Object.fromEntries((shared(list) ?? []).filter((s) => settled(s, this.addressed)).map((s) => [s.id, this.addressed[keyOf(s)]]));
+      if (JSON.stringify(shared(key) ?? {}) !== JSON.stringify(marks)) setShared(key, marks);
+    }
   }
 
-  settleDesktop(s, on, cx) {
+  settleSession(shareKey, key, s, on, cx) {
     const next = { ...this.addressed };
-    if (on) next[desktopKey(s)] = Math.ceil(Date.now() / 1000);
-    else delete next[desktopKey(s)];
+    if (on) next[key] = Math.ceil(Date.now() / 1000);
+    else {
+      delete next[key];
+      const { [s.id]: _gone, ...marks } = shared(shareKey) ?? {};
+      setShared(shareKey, marks);
+    }
     this.saveAddressed(next);
     this.publish();
     cx.notify();
   }
 
-  settleBackground(s, on, cx) {
-    const next = { ...this.addressed };
-    if (on) next[elsewhereKey(s)] = Math.ceil(Date.now() / 1000);
-    else delete next[elsewhereKey(s)];
-    this.saveAddressed(next);
-    this.publish();
-    cx.notify();
-  }
+  settleDesktop(s, on, cx) { this.settleSession(SETTLED, desktopKey(s), s, on, cx); }
+
+  settleBackground(s, on, cx) { this.settleSession(ELSEWHERE_SETTLED, elsewhereKey(s), s, on, cx); }
 
   // What a Desktop row can do, for its buttons, its keys and its keycaps alike.
   desktopActions(s, settled = false) {

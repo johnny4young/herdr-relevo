@@ -317,14 +317,14 @@ export default class Agents extends View {
 
   // Claude Desktop's sessions that work, ask or wait for a review, from the Relevo mod; settled ones stay out.
   desktopSessions() {
-    const settled = new Set(shared("relevo.desktop.settled") ?? []);
-    return (shared("relevo.desktop") ?? []).filter((s) => DESKTOP_STATUS[s.state] && !settled.has(s.id));
+    const settled = shared("relevo.desktop.settled") ?? {};
+    return (shared("relevo.desktop") ?? []).filter((s) => DESKTOP_STATUS[s.state] && !(settled[s.id] >= s.at));
   }
 
   // Claude Code outside Herdr and CLI background sessions; settled ones stay out.
   elsewhereSessions() {
-    const settled = new Set(shared("relevo.elsewhere.settled") ?? []);
-    return (shared("relevo.elsewhere") ?? []).filter((s) => DESKTOP_STATUS[s.state] && !settled.has(s.id));
+    const settled = shared("relevo.elsewhere.settled") ?? {};
+    return (shared("relevo.elsewhere") ?? []).filter((s) => DESKTOP_STATUS[s.state] && !(settled[s.id] >= s.at));
   }
 
   // A session outside Herdr reads like an agent: what it does or needs. A click opens its last words here.
@@ -334,12 +334,11 @@ export default class Agents extends View {
     const said = open && s.said ? (s.said.length > 320 ? `${s.said.slice(0, 319)}…` : s.said) : null;
     const rowPad = this.compactRows ? 5 : ROW_PAD, rowH = this.compactRows ? 24 : 28;
     const settleOutside = (cx) => {
-      const key = settleKind === "desktop" ? "relevo.desktop.settled" : "relevo.elsewhere.settled";
-      const cur = shared(key) ?? [];
-      if (!cur.includes(s.id)) setShared(key, [...cur, s.id]);
-      setShared("relevo.settle.ask", { kind: settleKind, id: s.id, at: Date.now() });
+      // Reviews saves these marks; with it off they still hold here.
+      const list = `relevo.${settleKind}`, listed = new Set((shared(list) ?? []).map((x) => x.id));
+      const marks = Object.entries(shared(`${list}.settled`) ?? {}).filter(([id]) => listed.has(id));
+      setShared(`${list}.settled`, { ...Object.fromEntries(marks), [s.id]: Math.ceil(Date.now() / 1000) });
       if (this.openOutside === s.id) this.openOutside = null;
-      run("relevo.settle-start");
       cx.notify();
     };
     return v_flex()

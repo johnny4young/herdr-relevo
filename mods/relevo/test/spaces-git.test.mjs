@@ -51,6 +51,9 @@ test("a change to the git folder is read; one that names only objects or locks i
   };
   assert.equal(await change([`${dir}/objects/ab/cd`, `${dir}/index.lock`]), 0);
   assert.equal(await change([dir]), 1, "the folder itself means anything in it may have changed");
+  // A watch that ends at once is followed by a wait with none open, so whatever it names is read.
+  changeFolder(dir, [`${dir}/index.lock`]); await settle();
+  assert.equal(statusReads() - since, 2);
 });
 
 test("the first look reads at most four places at once", async () => {

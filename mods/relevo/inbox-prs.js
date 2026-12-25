@@ -64,6 +64,7 @@ export class PrViews {
         this.addressed = {};
       }
       if (taskBag(this).closed) return;
+      this.addressedRead = true;
       this.publish();
       cx.notify();
     }));
@@ -171,11 +172,12 @@ export class PrViews {
     this.ready = mapReady(data).filter((p) => !listed.has(p.url));
     this.drafts = mapDrafts(data);
     this.openPRs = openPRs(data);
+    // Before the first count: a PR that fails only because its base does is not yours to fix.
+    await this.refreshSystemic();
     this.prsTruncated = Boolean(data.truncated);
     this.prsAt = Date.now() / 1000;
-    // Publish core PR state before optional systemic/stacked network lookups finish.
+    // The clones and stacks read below can take a while; the lists don't need them.
     this.publish();
-    await this.refreshSystemic();
     const changes = prChanges(this.prState, data);
     this.prState = changes.state;
     this.away?.events.push(...changes.events);

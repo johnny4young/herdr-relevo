@@ -54,6 +54,20 @@ test("agentOnPR: at the PR's branch or commit, or at work on its base; another r
   assert.equal(agentOnPR({ ...pr, isCrossRepository: true }, [{ address: "t1", repo: "me/app", branch: "fix/round" }], () => "working"), null, "a fork's branch is pr-12 here");
 });
 
+test("a PR red only because its base is red never counts as yours, even while the base is read", async () => {
+  const red = { name: "lint", status: "COMPLETED", conclusion: "FAILURE" };
+  const pr = node({ commits: { nodes: [{ commit: { committedDate: new Date().toISOString(), statusCheckRollup: { state: "FAILURE", contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", ...red }] } } } }] } });
+  const { inbox, entry } = await open(pr);
+  const answer = fake.exec, turns = [];
+  inbox.baseChecks = {}; inbox.systemic = null; inbox.systemicHolds = {};
+  fake.exec = (cmd, args, options) => (args.join(" ").includes("/check-runs") ? { stdout: JSON.stringify({ check_runs: [{ ...red, conclusion: "failure", started_at: "2026-01-01T00:00:00Z" }] }) } : answer(cmd, args, options));
+  const publish = inbox.publish.bind(inbox);
+  inbox.publish = (...args) => { publish(...args); turns.push(entry()?.turn); };
+  await inbox.loadPRs();
+  assert.equal(inbox.systemic.byUrl.size, 1);
+  assert.deepEqual(turns, ["flight", "flight"], "said before the clones are read, and again after");
+});
+
 test("a row names the PR and shows its title; open, the title is only in its lines", async () => {
   const { inbox, ui } = await open(node());
   assert.equal(text(find(ui(), `${ROW}-detail`)), "Round invoices per line");

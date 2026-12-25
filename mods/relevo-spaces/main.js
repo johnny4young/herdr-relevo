@@ -49,8 +49,8 @@ const REPO_PRS = "relevo.repoPRs";
 const managed = () => new Set((shared("relevo.setup")?.contexts ?? []).map((c) => c.key));
 // Claude Desktop and other terminals' sessions keep their repo from going quiet; Agents lists them, not Spaces.
 const sessions = (key, settledKey = null) => {
-  const settled = settledKey ? new Set(shared(settledKey) ?? []) : null;
-  return (shared(key) ?? []).filter((s) => ["working", "blocked", "review"].includes(s.state) && !settled?.has(s.id));
+  const settled = (settledKey && shared(settledKey)) || {};
+  return (shared(key) ?? []).filter((s) => ["working", "blocked", "review"].includes(s.state) && !(settled[s.id] >= s.at));
 };
 // Spaces shows terminals and servers; agents and their sessions belong to Agents.
 const shows = (life) => life.terminals.length + life.servers.length > 0;
@@ -196,9 +196,10 @@ export default class Spaces extends View {
           this.watching.set(dir, pending);
           const changed = await pending;
           // A watch that ends at once (its folder gone, or taken back) waits before the next.
-          if (Date.now() - started < WATCH_GAP_MS) await cx.sleep(WATCH_GAP_MS);
-          // Nothing named: Herdr took the watch back, so what changed meanwhile is unknown.
-          if (changed?.length && !gitStateChanged(dir, changed)) continue;
+          const soon = Date.now() - started < WATCH_GAP_MS;
+          if (soon) await cx.sleep(WATCH_GAP_MS);
+          // After that wait, or with nothing named (Herdr took the watch back), what changed meanwhile is unknown.
+          if (!soon && changed?.length && !gitStateChanged(dir, changed)) continue;
           if (this.watching.has(dir) && !taskBag(this).closed) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.gitDir === dir), cx);
         }
       } catch { this.watching.delete(dir); }
