@@ -12,6 +12,7 @@ import { readGit } from "./git.js";
 import { aliveBySpace, branchNote, buildModel, duplicateSpaceIds, movesTo, mostUrgent, portsIn, quietSpaces, spaceTurn, where } from "./model.js";
 import { offeredShells, unusedShells } from "./lib/ended-shells.js";
 import { taskBag } from "./lib/tasks.js";
+import { button, dialogTitle, fieldFrame, menuItem, surface } from "./lib/controls.js";
 
 const readLayoutOptions = () => (typeof herdr.layoutOptions === "function" ? herdr.layoutOptions() ?? {} : {});
 
@@ -642,10 +643,8 @@ export default class Spaces extends View {
   folderMenu(t, id) {
     const f = folderData()?.list.find((x) => x.id === id);
     const close = () => closeOverlay(props().overlay);
-    const item = (key, label, act, danger = false) => h_flex().id(key).h(31).px(8).rounded(7).items_center()
-      .text_color(danger ? t.blocked : t.foreground).hover((el) => el.bg(t.hover))
-      .on_click(() => { act(); close(); }).child(label);
-    return v_flex().w_full().p(5).bg(t.popover).text_size(13)
+    const item = (key, label, act, danger = false) => menuItem(t, key, label, () => { act(); close(); }, { danger });
+    return surface(t, "folder-menu", "menu")
       .when(Boolean(f?.path), (el) => el.child(item("folder-space", "New space here", () => openSpaceIn(f.path))))
       .child(item("folder-edit", "Edit folder…", () => openOverlay({ mod: "relevo-spaces", kind: "dialog", width: 460, props: { editFolder: id } })))
       .when(Boolean(f) && !managed().has(id), (el) => el.child(item("folder-delete", "Delete folder", () => updateFolders((d) => ({
@@ -680,27 +679,23 @@ export default class Spaces extends View {
   editor(t, cx) {
     const field = (label, input) => v_flex().gap(5)
       .child(div().text_size(11).text_color(t.dim).child(label))
-      .child(h_flex().h(30).px(8).rounded(6).border_1().border_color(t.border).bg(t.background).items_center()
+      .child(fieldFrame(t, h_flex(), { quiet: true })
         .child(Input.new(input).w_full().text_size(13).text_color(t.foreground)));
-    const button = (key, label, act, primary = false) => div().id(key).h(28).px(12).flex().items_center().rounded(6)
-      .when(primary, (el) => el.bg(t.accent).text_color(t.background))
-      .when(!primary, (el) => el.border_1().border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover)))
-      .on_click(act).child(label);
-    return v_flex().w_full().p(16).gap(12).bg(t.popover).text_size(13).text_color(t.foreground)
-      .child(div().font_medium().child(this.editing ? "Edit folder" : "New folder"))
+    return surface(t, "folder-editor")
+      .child(dialogTitle(t, this.editing ? "Edit folder" : "New folder"))
       .child(field("Name", this.name))
       .child(h_flex().gap(6).items_end()
         .child(div().flex_1().child(field("Start new spaces in", this.path)))
-        .child(button("folder-pick", "Choose…", () => taskBag(this).track(cx.spawn(async (cx) => {
+        .child(button(t, "folder-pick", "Choose…", () => taskBag(this).track(cx.spawn(async (cx) => {
           const picked = await pickFolder({ prompt: "Start new spaces in" });
           if (picked && !taskBag(this).closed) { this.path.set_value(picked); cx.notify(); }
-        })))))
+        })), { size: "lg" })))
       .when(!managed().has(this.editing), (el) => el.child(field("Collect spaces from", this.match)))
       .child(h_flex().gap(8).children(COLORS.map((c) => div().id(`folder-color-${c}`).size(18).rounded_full().bg(paint(c))
         .when(c === this.color, (el) => el.border_2().border_color(t.foreground))
         .cursor_pointer().on_click((_e, cx) => { this.color = c; cx.notify(); }))))
       .child(h_flex().gap(8).justify_end()
-        .child(button("folder-cancel", "Cancel", () => closeOverlay(props().overlay)))
-        .child(button("folder-save", "Save", () => this.saveFolder(), true)));
+        .child(button(t, "folder-cancel", "Cancel", () => closeOverlay(props().overlay), { size: "lg" }))
+        .child(button(t, "folder-save", "Save", () => this.saveFolder(), { kind: "solid", size: "lg" })));
   }
 }

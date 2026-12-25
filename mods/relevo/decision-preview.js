@@ -28,7 +28,7 @@ function change(id, fn, notice, expectedRevision) {
 const current = () => get().items.find((i) => i.id === get().selected);
 const color = (t, status) => status === "passed" ? t.ansi2 : status === "failed" ? t.blocked : status === "pending" ? t.ansi3 : t.dim;
 const text = (value, size = 13, tint = null) => div().text_size(size).when(Boolean(tint), (el) => el.text_color(tint)).child(value);
-const pill = (t, label, tint = t.muted) => div().px(7).py(3).rounded(5).bg(t.raised).text_size(11).text_color(tint).child(label);
+const pill = (t, label, tint = t.muted) => div().px(7).py(3).rounded(4).bg(t.raised).text_size(11).text_color(tint).child(label);
 const frame = (t, id) => v_flex().id(id).size_full().min_w(0).min_h(0).rounded(10).overflow_hidden().bg(t.surface ?? t.chrome).border_1().border_color(t.border).text_color(t.foreground);
 const heading = (t, name, aside) => h_flex().h(36).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
   .child(text(name, 13).font_semibold()).child(div().flex_1()).child(text(aside, 11, t.dim));

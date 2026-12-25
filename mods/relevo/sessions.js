@@ -5,7 +5,7 @@ import { theme } from "./lib/readable.js";
 import { accountOf, chip, claudeAccounts, openInFolder, resumeArgv } from "./accounts.js";
 import { contextOfPath, inFocus } from "./context.js";
 import { focusedCwd } from "./panelbar.js";
-import { grabFocus, spinner } from "./ui.js";
+import { fieldFrame, grabFocus, spinner, surface } from "./ui.js";
 import { ago } from "./lib/time.js";
 import { parseIndex, parseDetails, titleOf, inRepo, matches } from "./lib/sessions.js";
 import { taskBag } from "./lib/tasks.js";
@@ -145,11 +145,9 @@ export class SessionFinder {
   render() {
     const t = theme(), rows = this.all ? this.rows() : [], top = props()?.top;
     const tabs = [["repo", top?.split("/").pop() ?? "This repo"], ["all", "All"]];
-    return v_flex().id("sessions").size_full().p(12).gap(8).bg(t.popover ?? t.surface).text_color(t.foreground)
-      .text_size(13).track_focus(this.h).on_key_down((e, cx) => this.key(e, cx))
+    return surface(t, "sessions", "palette").size_full().track_focus(this.h).on_key_down((e, cx) => this.key(e, cx))
       .child(h_flex().gap(8).items_center()
-        .child(div().id("sessions-query").flex_1().h(32).px(10).flex().items_center().rounded(6).border(1)
-          .border_color(t.accent).bg(t.background)
+        .child(fieldFrame(t, div().id("sessions-query").flex_1().flex())
           .child(Input.new(this.queryInput).id("sessions-query-input").accessibility_label("Filter sessions").h_full()))
         .when(Boolean(top), (el) => el.child(h_flex().id("sessions-scope").h(26).p(2).gap(2).rounded(6).bg(t.raised)
           .text_size(11).tooltip("Tab switches")

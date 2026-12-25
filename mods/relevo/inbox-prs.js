@@ -215,7 +215,7 @@ export class PrViews {
   openSkillMenu(pr, skill = pr.skills?.[0] ?? "review", reviews = false) {
     if (!this.clones[pr.repo]) return;
     const current = pickAccount(pr.repo, this.quotas).key;
-    openOverlay({ mod: "relevo", kind: "popup", width: 360, height: 170 + 34 * (reviews ? 6 : Object.keys(SKILLS).length),
+    openOverlay({ mod: "relevo", kind: "popup", width: 360, height: 176 + 34 * (reviews ? 6 : Object.keys(SKILLS).length),
       props: { role: "account-menu", pr: { url: pr.url, number: pr.number, repo: pr.repo, updatedAt: pr.updatedAt, title: pr.title,
         headRefName: pr.headRefName, baseRefName: pr.baseRefName, headRefOid: pr.headRefOid, isCrossRepository: pr.isCrossRepository, untrusted: Boolean(pr.untrusted) },
       skill, reviews, folder: this.clones[pr.repo], current } });

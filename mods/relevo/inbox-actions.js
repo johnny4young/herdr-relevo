@@ -244,7 +244,7 @@ export class ActionViews {
         .when(!list.length, (el) => el.child(div().p(6).text_size(11).text_color(t.dim).child("No matching actions")))
         .children(list.map((item, i) => {
           if (item.el && !item.run) {
-            return h_flex().id(`am-wrap-${item.id}`).px(4).py(2).rounded(5).items_center()
+            return h_flex().id(`am-wrap-${item.id}`).px(4).py(2).rounded(6).items_center()
               .when(i === at, (el) => el.bg(t.selected))
               .child(typeof item.el === "function" ? item.el() : item.el);
           }

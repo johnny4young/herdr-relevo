@@ -12,5 +12,5 @@ export default async function scene({ fake, load }) {
     [CODEX.key]: { updated: now - 2520, h5: w(12, 200, 0.3), d7: { pct: 64, resets: now + 6 * 86400, pace: 0.5, span: 30 * 86400 } },
   };
   fake.props = { overlay: "account-popup" };
-  return { el: view.render(), width: 420, height: 480 };
+  return { el: view.render(), width: 440, height: 480 };
 }
