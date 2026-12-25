@@ -2,7 +2,7 @@ import { GoalViews, GOAL_MODE } from "./inbox-goals.js";
 import { div } from "gpui-kit";
 import { PreviewInbox } from "./decision-preview.js";
 import { SnapshotInbox } from "./snapshot-preview.js";
-import { h_flex, v_flex, InputState, Input } from "gpui-base";
+import { h_flex, v_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { exec, home, run, agents, panes, readTextFile, terminals, shared, setShared, machines, setBadge } from "herdr";
 import { theme } from "./lib/readable.js";
 import { loadClaudeQuotas } from "./accounts.js";
@@ -13,7 +13,7 @@ import { openReview, REVIEW_SHORTCUT_ACTIONS } from "./review.js";
 import { askSecondOpinion, secondOpinionNotice } from "./second-opinion.js";
 import { openHandoff } from "./handoff.js";
 import { openReplies } from "./replies.js";
-import { button, ease, spinner, withKey, foldBody, foldRow, FOLDS, MOTION, shortcutBindings, icon, keycap, row, diffRatio, tabButton, keyBar, actionButton, paced } from "./ui.js";
+import { button, ease, spinner, withKey, foldBody, foldRow, FOLDS, MOTION, shortcutBindings, icon, keycap, row, diffRatio, tabButton, keyBar, actionButton, paced, restingCard } from "./ui.js";
 import { ShortcutHelp } from "./shortcut-help.js";
 import { INBOX_SHORTCUT_ACTIONS, barKeys } from "./lib/shortcut-help.js";
 import { AGENT_PRS, agentPRs, seconds } from "./lib/github.js";
@@ -134,6 +134,7 @@ export class Inbox {
     this.archiveQuery.on("change", (_e, cx) => cx.notify());
     this.snoozed = {};
     this.actionMenu = null;
+    this.menuScroll = ScrollHandle.new();
     this.today = [];
     this.digest = null;
     const panels = (shared("workspace.panels") ?? ["files", "changes"]).filter((p) => p !== "review");
@@ -460,7 +461,7 @@ export class Inbox {
   // `done` (marked addressed) waits on nobody, whatever its turn would be.
   // `main`, `actions` and `mark` are the row's action table (see actionButton); selected, keyed ones show their key.
   // `status` takes the age's place and stays at any width. At the narrowest, a me row's action is a chevron.
-  item(t, id, { turn, kind, title, detail = null, reason = null, age = null, status = null, tip = null, lines = [], main = null, actions = [], mark = null, open = false, done = false, machine = null }) {
+  item(t, id, { turn, kind, title, detail = null, reason = null, age = null, status = null, tip = null, card = null, lines = [], main = null, actions = [], mark = null, open = false, done = false, machine = null }) {
     if (this.hiddenIds?.has(id)) return null;
     const sel = this.selected(id), tight = Boolean(this.tightInbox), words = typeof main?.label === "string" ? main.label : null;
     const edge = tight && !done && turn === "me" && main && !main.el
@@ -472,7 +473,7 @@ export class Inbox {
     const rest = sel ? [...actions.filter((a) => a && a !== main), mark].filter(Boolean).map(draw) : [];
     const below = sel || open ? [...(typeof lines === "function" ? lines() : lines).filter(Boolean), ...(rest.length ? [h_flex().flex_wrap().gap(5).pt(2).children(rest)] : [])] : [];
     return row(t, id, {
-      turn: done ? "open" : turn, kind, title, detail: sel ? null : detail, twoLine: detail ? true : null, reason, age: status ?? (tight ? null : age), tip, selected: sel, narrow: tight,
+      turn: done ? "open" : turn, kind, title, detail: sel ? null : detail, twoLine: detail ? true : null, reason, age: status ?? (tight ? null : age), tip, card: card && !sel ? restingCard(this, id, card) : null, selected: sel, narrow: tight,
       action: (turn === "flight" && !sel) || !main ? null : draw(edge),
       onSelect: (cx) => this.pick(id, cx), machine,
       below: below.length ? below : null,

@@ -5,7 +5,7 @@ import { theme } from "./lib/readable.js";
 import { inFolder, touchedAt } from "./worktrees.js";
 import { ago } from "./lib/time.js";
 import { refusal } from "./lib/trusted-git.js";
-import { spinner, withKey, icon, grabFocus, paced, fieldFrame, menuItem, menuSeparator, menuTitle, surface } from "./ui.js";
+import { spinner, shortcut, withKey, icon, grabFocus, paced, fieldFrame, menuFocus, menuList, menuNav, menuSeparator, menuTitle, surface } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const MAX_FILES = 20000, SHOWN = 60;
@@ -93,7 +93,7 @@ export class PanelBar {
       .child(Button.new("find-file").id("find-file").flex().flex_1().min_w(0).h(26).px(8).gap(6).items_center().rounded(6)
         .tab_index(0).tab_stop(enabled).disabled(!enabled).accessibility_label("Find file")
         .focus((el) => el.border_2().border_color(t.accent))
-        .tooltip(`Find a file in ${root ?? "the focused repository"} (⌘O)`)
+        .tooltip(withKey(`Find a file in ${root ?? "the focused repository"}`, "relevo.find-file"))
         .border_1().border_color(t.border).bg(t.background)
         .cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .on_click((_e, cx) => { cx.stop_propagation(); if (enabled) openFinder(root); })
@@ -250,6 +250,7 @@ export class CheckoutMenu {
     const p = props() ?? {};
     this.rows = (p.list ?? []).map((c) => ({ ...c }));
     this.loaded = false;
+    taskBag(this).track(menuFocus(this, cx));
     taskBag(this).track(cx.spawn(async (cx) => {
       const at = await touchedAt(this.rows.map((c) => c.path));
       await Promise.all(this.rows.map(async (c) => {
@@ -276,7 +277,7 @@ export class CheckoutMenu {
     const row = (c) => {
       const on = c.path === p.top, folder = c.path.split("/").pop(), name = c.branch ?? folder;
       const mark = (color, words) => div().flex_none().text_size(11).text_color(color).child(words);
-      return menuItem(t, `co-${c.path}`, [
+      return { id: `co-${c.path}`, label: [
         v_flex().flex_1().min_w(0)
           .child(div().truncate().child(name))
           .when(folder !== name, (el) => el.child(div().truncate().text_size(11).text_color(t.dim).child(folder))),
@@ -285,27 +286,31 @@ export class CheckoutMenu {
         ...(c.ahead > 0 ? [mark(t.ansi2, `↑${c.ahead}`)] : []),
         ...(c.behind > 0 ? [mark(t.ansi1, `↓${c.behind}`)] : []),
         ...(c.at ? [mark(t.dim, ago(c.at).replace(" ago", "")).w(34).text_right()] : []),
-      ], () => {
+      ], run: () => {
         closeOverlay(p.overlay);
         if (!on) goTo(c.path);
-      }, {
-        icon: div().size(6).flex_none().rounded_full().bg(on ? t.accent : t.border),
-        selected: on,
-        tip: [c.path, c.refused].filter(Boolean).join(" · "),
-        spoken: [name, folder !== name && folder, on && "current", c.refused && "git not run"].filter(Boolean).join(", "),
-      });
+      },
+      icon: div().size(6).flex_none().rounded_full().bg(on ? t.accent : t.border),
+      selected: on,
+      tip: [c.path, c.refused].filter(Boolean).join(" · "),
+      spoken: [name, folder !== name && folder, on && "current", c.refused && "git not run"].filter(Boolean).join(", ") };
     };
-    return surface(t, "checkout-menu", "menu")
+    const nav = menuNav(t, this, [...this.rows.map(row), {
+      id: "co-new", label: "New worktree", icon: div().w(12).flex_none().text_color(t.muted).child("＋"),
+      keys: shortcut("relevo.worktree-new") || null, tip: "A new worktree of this repo",
+      run: () => {
+        closeOverlay(p.overlay);
+        openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480,
+          props: { folder: p.top, action: "new", space: spaces().find((s) => s.active)?.id } });
+      },
+    }]);
+    return surface(t, "checkout-menu", "menu").map(nav.keys)
       .child(h_flex().items_center().pr(8)
         .child(menuTitle(t, "co-title", `Checkouts of ${p.top?.split("/").pop() ?? ""}`).flex_1().min_w(0))
         .when(!this.loaded, (el) => el.child(spinner(t.dim, 10))))
       // A popup is as tall as its content, so the list has a ceiling rather than a flexible height.
-      .child(v_flex().id("co-list").max_h(340).overflow_y_scrollbar().gap(1).children(this.rows.map(row)))
+      .child(menuList(this, "co-list", nav.els.slice(0, -1), nav.at, 340).gap(1))
       .child(menuSeparator(t))
-      .child(menuItem(t, "co-new", "New worktree", () => {
-        closeOverlay(p.overlay);
-        openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480,
-          props: { folder: p.top, action: "new", space: spaces().find((s) => s.active)?.id } });
-      }, { icon: div().w(12).flex_none().text_color(t.muted).child("＋"), tip: withKey("A new worktree of this repo", "relevo.worktree-new") }));
+      .child(nav.els.at(-1));
   }
 }

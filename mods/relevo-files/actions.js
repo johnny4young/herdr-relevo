@@ -5,7 +5,7 @@ import { exec, writeTextFile, props, openOverlay, closeOverlay, notify, shared, 
 import { theme } from "./lib/readable.js";
 import { nameError, join, baseName, parentOf, targetFolder } from "./lib/paths.js";
 import { taskBag } from "./lib/tasks.js";
-import { dialogTitle, fieldFrame, menuItem, menuSeparator, surface } from "./lib/controls.js";
+import { dialogTitle, fieldFrame, menu, menuFocus, surface } from "./lib/controls.js";
 
 // Tells every tree copy what happened, so it can open, follow or drop the path.
 export function announce(event) {
@@ -40,6 +40,10 @@ async function trash(root, rel) {
 }
 
 export class FileMenu {
+  init(_props, cx) {
+    taskBag(this).track(menuFocus(this, cx));
+  }
+
   close() {
     taskBag(this).cancelAll();
   }
@@ -48,35 +52,39 @@ export class FileMenu {
     const t = theme(), p = props() ?? {}, { root, path = "", dir, local, overlay } = p;
     const abs = join(root, path), isRoot = !path;
     // An act that returns true closes the menu itself once its work is done.
-    const item = (id, label, act) => menuItem(t, `fm-${id}`, label, (cx) => {
+    const item = (id, label, act) => ({ id: `fm-${id}`, label, run: (cx) => {
       if (act(cx) !== true) closeOverlay(overlay);
-    });
+    } });
     const ask = (mode) => () => openOverlay({
       mod: "relevo-files", kind: "dialog", width: 380, props: { role: "name", mode, root, path, dir },
     });
-    return surface(t, "file-menu", "menu")
-      .when(local, (el) => el
-        .child(item("new-file", "New file", ask("new-file")))
-        .child(item("new-folder", "New folder", ask("new-folder")))
-        .when(!isRoot, (el) => el
-          .child(item("rename", "Rename", ask("rename")))
-          .child(item("trash", "Move to Trash", (cx) => {
-            cx.spawn(async () => {
-              try {
-                await trash(root, path);
-                announce({ kind: "trashed", root, path });
-                notify({ title: "Moved to Trash", body: baseName(path), level: "success", timeout: 2500 });
-              } catch (e) {
-                notify({ title: "Not moved to Trash", body: String(e?.message ?? e), level: "error" });
-              }
-              if (!taskBag(this).closed) closeOverlay(overlay);
-            });
-            return true;
-          })))
-        .child(menuSeparator(t))
-        .child(item("reveal", "Reveal in Finder", () => exec("open", ["-R", abs]))))
-      .child(item("copy", "Copy path", (cx) => cx.write_to_clipboard(abs)))
-      .when(!isRoot, (el) => el.child(item("copy-rel", "Copy relative path", (cx) => cx.write_to_clipboard(path))));
+    const toTrash = (cx) => {
+      if (this.trashing) return true;
+      this.trashing = true;
+      cx.spawn(async () => {
+        try {
+          await trash(root, path);
+          announce({ kind: "trashed", root, path });
+          notify({ title: "Moved to Trash", body: baseName(path), level: "success", timeout: 2500 });
+        } catch (e) {
+          notify({ title: "Not moved to Trash", body: String(e?.message ?? e), level: "error" });
+        }
+        if (!taskBag(this).closed) closeOverlay(overlay);
+      });
+      return true;
+    };
+    return menu(t, this, "file-menu", [
+      ...(local ? [
+        item("new-file", "New file", ask("new-file")),
+        item("new-folder", "New folder", ask("new-folder")),
+        !isRoot && item("rename", "Rename", ask("rename")),
+        !isRoot && item("trash", "Move to Trash", toTrash),
+        "-",
+        item("reveal", "Reveal in Finder", () => exec("open", ["-R", abs])),
+      ] : []),
+      item("copy", "Copy path", (cx) => cx.write_to_clipboard(abs)),
+      !isRoot && item("copy-rel", "Copy relative path", (cx) => cx.write_to_clipboard(path)),
+    ]);
   }
 }
 

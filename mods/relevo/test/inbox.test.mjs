@@ -1339,7 +1339,7 @@ test("a PR watched by an automated agent warns in the row and asks to confirm be
   // Second click confirms and launches the run with the automated-agent prompt warning.
   const armedBtn = find(inbox.render(cx), `fix-run-${url}`);
   assert.equal(text(armedBtn), "Confirm fix with a run");
-  assert.equal(armedBtn.stroke, theme().blocked, "armed confirmation uses danger styling");
+  assert.equal(armedBtn.ink, theme().blocked, "armed confirmation is red, as a menu row that destroys");
   click(armedBtn, cx);
   for (let i = 0; i < 8; i++) await flush();
   assert.equal(find(inbox.render(cx), "inbox-action-menu"), null, "menu closes on confirm");
