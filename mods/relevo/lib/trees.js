@@ -108,6 +108,19 @@ export function loseOf(w) {
 
 export const totalKb = (rows) => rows.reduce((sum, w) => sum + (w.kb ?? 0), 0);
 
+// Ephemeral agent scratch worktrees (Claude Code /tmp scratchpads, Antigravity brain worktrees) stay out of Maintenance.
+export function isEphemeralAgentWorktree(worktreePath, homeDir = "") {
+  const p = String(worktreePath ?? "");
+  if (!p) return false;
+  if (/^\/(?:private\/)?tmp\/claude-[^/]+(?:\/|$)/.test(p)) return true;
+  if (/^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\/claude-[^/]+(?:\/|$)/.test(p)) return true;
+  if (homeDir) {
+    const h = homeDir.replace(/\/+$/, "");
+    if (p.startsWith(`${h}/.gemini/antigravity/brain/`) || p.startsWith(`${h}/.gemini/antigravity-cli/brain/`)) return true;
+  }
+  return false;
+}
+
 // A worktree made outside Relevo that a run can take over; the coordinator checks it again against git.
 export const canAdoptWorktree = (w, tasks) => Boolean(w && !w.gone && !w.merged && !w.unreadable && w.path !== w.main) &&
   isSafeAdoptedBranch(w.branch, w.baseBranch) && !worktreeOwner(tasks, w.path);

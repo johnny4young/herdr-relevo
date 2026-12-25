@@ -59,7 +59,7 @@ test("a file one mod links from another is installed as a copy; a link out of th
   assert.equal(get("mods/relevo-spaces/a.js"), "a1\n");
   assert.ok(fs.lstatSync(path.join(root, "mods/relevo-spaces/a.js")).isFile());
   assert.equal(has("mods/relevo-spaces/b.js"), false);
-  for (const link of ["relevo-spaces/trusted-git.js", "relevo-files/lib/trusted-git.js", "relevo-agents/lib/tasks.js", "relevo-spaces/lib/tasks.js", "relevo-files/lib/tasks.js"]) {
+  for (const link of ["relevo-spaces/trusted-git.js", "relevo-files/lib/trusted-git.js", "relevo-agents/lib/tasks.js", "relevo-spaces/lib/tasks.js", "relevo-files/lib/tasks.js", "relevo-spaces/lib/ended-shells.js", "relevo-tabs/lib/ended-shells.js"]) {
     assert.ok(fs.realpathSync(path.join(REPO, "mods", link)).endsWith(`mods/relevo/lib/${path.basename(link)}`));
   }
 });

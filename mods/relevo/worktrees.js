@@ -4,11 +4,11 @@ import { mergedByHead } from "./lib/github.js";
 import { GIT_READ, githubRepo, originDefault, withoutLogin } from "./lib/git.js";
 import { HOOKS, NO_ATTRS, VERSION, refusal, sandbox } from "./lib/trusted-git.js";
 import { openTaskIn } from "./lib/run-folder.js";
-import { groupOf, justUsed } from "./lib/trees.js";
+import { groupOf, isEphemeralAgentWorktree, justUsed } from "./lib/trees.js";
 import { readRunState } from "./runtime-cli.js";
 
-// Every linked worktree of the clones in ROOT, as "<main>\t<porcelain line>".
-const LIST = 'for d in "$1"/*/; do [ -d "$d.git" ] || continue; git -C "$d" worktree list --porcelain 2>/dev/null | awk -v d="${d%/}" \'{ print d "\t" $0 }\'; done';
+// Every linked worktree of clones that actually have a .git/worktrees entry, skipping single-checkout repos with 0 forks.
+const LIST = 'for d in "$1"/*/; do [ -d "$d.git/worktrees" ] || continue; for _w in "$d.git/worktrees"/*; do [ -e "$_w" ] || continue; git -C "$d" worktree list --porcelain 2>/dev/null | awk -v d="${d%/}" \'{ print d "\t" $0 }\'; break; done; done';
 
 // The clones in ROOT, as full paths.
 const CLONES = 'for d in "$1"/*/; do [ ! -d "$d.git" ] || printf "%s\\n" "${d%/}"; done';
@@ -71,10 +71,15 @@ async function mergedBranches(main, force) {
   return out;
 }
 
-export async function scanWorktrees(force = false) {
-  const list = parse((await exec("sh", ["-c", LIST, "sh", `${home()}/${ROOT}`])).stdout);
+// An agent's own temporary worktrees are left out unless `scratch` asks for them: Land and a merged PR look in every one.
+// One whose folder is gone always counts, as git keeps its branch taken until it is forgotten.
+export async function scanWorktrees(force = false, { scratch = false } = {}) {
+  const userHome = home();
+  const all = parse((await exec("sh", ["-c", LIST, "sh", `${userHome}/${ROOT}`])).stdout);
+  for (const w of all) w.scratch = !w.missing && isEphemeralAgentWorktree(w.path, userHome);
+  const list = scratch ? all : all.filter((w) => !w.scratch);
   // macOS keeps the Trash unreadable, so a worktree there can only be forgotten, like one whose folder is gone.
-  for (const w of list) w.gone = w.missing ? "folder is gone" : w.path.startsWith(`${home()}/.Trash/`) ? "in the Trash" : null;
+  for (const w of list) w.gone = w.missing ? "folder is gone" : w.path.startsWith(`${userHome}/.Trash/`) ? "in the Trash" : null;
   const spaceList = spaces();
   const open = new Set([...spaceList.map((s) => s.folder), ...panes().map((p) => p.cwd)].filter(Boolean));
   const merged = {}, bases = {};

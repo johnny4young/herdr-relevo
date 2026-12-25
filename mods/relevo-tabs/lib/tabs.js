@@ -20,6 +20,12 @@ export function tabLabel(tab, panes, program = tabProgram(tab, panes)) {
   return tab.zoomed ? `${name} Z` : name;
 }
 
+// True when all a tab holds is shells an ended Claude session left (`ended`: their addresses).
+export function isTabEnded(tab, panes, ended) {
+  const own = panes.filter((p) => p.tab === tab.id);
+  return own.length > 0 && own.every((p) => ended.has(p.terminal));
+}
+
 export function dragMove(tabs, fromIndex, targetId) {
   if (fromIndex == null || fromIndex < 0 || fromIndex >= tabs.length) return null;
   const targetIndex = tabs.findIndex((x) => x.id === targetId);

@@ -65,7 +65,7 @@ test("a stop sets every label, background work counted most first", () => {
   assert.deepEqual(got.slice(0, 2), ["label", "t1"]);
   assert.deepEqual(labels(got), {
     "agent.wait": "watch", "agent.bg": "⧗ 2 shells · 1 agent · 1 task", "agent.account": "work",
-    "agent.jira": "ABC-12", "agent.transcript": "/t.jsonl", "agent.stop": "", "agent.mcp": "", "agent.ask": "",
+    "agent.jira": "ABC-12", "agent.transcript": "/t.jsonl", "agent.stop": "", "agent.mcp": "", "agent.ask": "", "agent.ended": "",
   });
 });
 
@@ -73,7 +73,7 @@ test("wakeups alone, the default account and a branch without a ticket", () => {
   const cwd = repo("feat/trim-ABC-12x");
   assert.deepEqual(labels(hook({ hook_event_name: "Stop", cwd, session_crons: [{}, {}] })), {
     "agent.wait": "timer", "agent.bg": "⏰ 2 wakeups", "agent.account": "personal", "agent.jira": "", "agent.transcript": "", "agent.stop": "",
-    "agent.mcp": "", "agent.ask": "",
+    "agent.mcp": "", "agent.ask": "", "agent.ended": "",
   });
 });
 
@@ -105,10 +105,13 @@ test("a turn that ends with a question labels its terminal and keeps the questio
   }
 });
 
-test("session end clears every label", () => {
+test("session end clears active labels and records agent.ended", () => {
   const got = labels(hook({ hook_event_name: "SessionEnd", transcript_path: "/t.jsonl", background_tasks: [{}] }));
-  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.mcp", "agent.ask"]);
-  assert.deepEqual(new Set(Object.values(got)), new Set([""]));
+  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.mcp", "agent.ask", "agent.ended"]);
+  for (const [k, v] of Object.entries(got)) {
+    if (k === "agent.ended") assert.match(v, /^\d+$/);
+    else assert.equal(v, "", k);
+  }
 });
 
 test("outside a Herdr terminal, or with input it can't read, it does nothing and exits 0", () => {
@@ -462,7 +465,7 @@ test("Notification handles MCP elicitation and quota auto-resume events inside a
   }
   resetLog();
   // A new prompt means the agent moved on from a limit cutoff or an MCP wait.
-  assert.deepEqual(labels(hook({ hook_event_name: "UserPromptSubmit", prompt: "go on" })), { "agent.stop": "", "agent.mcp": "", "agent.ask": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "UserPromptSubmit", prompt: "go on" })), { "agent.stop": "", "agent.mcp": "", "agent.ask": "", "agent.ended": "" });
   resetLog();
   assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_fired" })), { "agent.stop": "" });
   resetLog();

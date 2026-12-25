@@ -700,7 +700,7 @@ test("Reply on a finished agent's card opens the quick replies for that agent", 
   assert.equal(fake.overlays.at(-1).props.address, "t1");
 });
 
-test("a merged PR alerts once, and the Inbox shortcut lands on its worktree", async () => {
+for (const wt of ["/wt/x", "/private/tmp/claude-501/x"]) test(`a merged PR alerts once, and the Inbox shortcut lands on its worktree (${wt})`, async () => {
   let merged = false;
   const node = {
     url: "https://github.com/me/app/pull/7", number: 7, title: "x", isDraft: false, updatedAt: "2026-11-01T10:00:00Z",
@@ -715,7 +715,7 @@ test("a merged PR alerts once, and the Inbox shortcut lands on its worktree", as
     }
     if (cmd === "gh") return { stdout: JSON.stringify(merged ? [{ headRefName: "feat/x", isCrossRepository: false }] : []) };
     if (line.includes("worktree list --porcelain")) {
-      return { stdout: "/r/app\tworktree /r/app\n/r/app\tworktree /wt/x\n/r/app\tbranch refs/heads/feat/x\n" };
+      return { stdout: `/r/app\tworktree /r/app\n/r/app\tworktree ${wt}\n/r/app\tbranch refs/heads/feat/x\n` };
     }
     if (line.includes("get-url")) return { stdout: "git@github.com:me/app.git\n" };
     return null;
@@ -731,11 +731,11 @@ test("a merged PR alerts once, and the Inbox shortcut lands on its worktree", as
   assert.deepEqual(said[0].action, { name: "relevo.panel-reviews" });
   fake.stored["relevo.inbox.focus"] = { at: 1, pane: null };
   inbox.render(cx);
-  assert.equal(inbox.sel, "wt-/wt/x");
+  assert.equal(inbox.sel, `wt-${wt}`);
   assert.equal(fake.stored["relevo.inbox.view"], "maintenance");
   const shown = inbox.render(cx);
-  assert.equal(inbox.sel, "wt-/wt/x", "the selection survives the next draw");
-  assert.ok(find(shown, "wt-/wt/x"));
+  assert.equal(inbox.sel, `wt-${wt}`, "the selection survives the next draw");
+  assert.ok(find(shown, `wt-${wt}`));
   inbox.scanPRs(cx);
   await flush();
   assert.equal(fake.notices.filter((n) => n.title === "Merged · app #7").length, 1);
