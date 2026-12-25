@@ -190,7 +190,7 @@ export class RunCompareViews {
   pickBox(t, task) {
     const on = this.runPicked.includes(task.id);
     return button(t, `task-pick-${task.id}`, [checkbox(t, on)], (cx) => { this.togglePick(task); this.h.focus(); cx.notify(); },
-      { kind: "ghost", size: "sm", selected: on, accessibleLabel: `${on ? "Selected" : "Not selected"}: ${task.title}`, tip: "x" });
+      { inRow: true, kind: "ghost", size: "sm", selected: on, accessibleLabel: `${on ? "Selected" : "Not selected"}: ${task.title}`, tip: "x" });
   }
 
   // What sits past the Needs me header: the hint, or the repository of the selection.

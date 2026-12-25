@@ -466,7 +466,7 @@ export class Inbox {
     const edge = tight && !done && turn === "me" && main && !main.el
       ? { ...main, label: [icon("chevron-right")], tip: main.tip ?? words, accessibleLabel: main.accessibleLabel ?? words ?? main.tip } : main;
     const draw = (a) => {
-      const b = actionButton(t, a);
+      const b = actionButton(t, { ...a, inRow: true });
       return sel && a.key ? h_flex().gap(4).items_center().flex_none().child(keycap(t, a.key)).child(b) : b;
     };
     const rest = sel ? [...actions.filter((a) => a && a !== main), mark].filter(Boolean).map(draw) : [];

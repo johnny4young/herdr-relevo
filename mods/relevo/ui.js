@@ -145,10 +145,10 @@ export const joined = (t, rows) => rows.filter(Boolean).flatMap((el, i) => (i ? 
 // A row action as data, so its button, its key and its keycap come from one table; `el` is a control drawn elsewhere.
 export function actionButton(t, a) {
   if (a.el) return typeof a.el === "function" ? a.el() : a.el;
-  const { kind, size, disabled, accessibleLabel } = a;
+  const { kind, size, disabled, accessibleLabel, inRow } = a;
   // A keyed action says its key where the pointer rests, the same key its cap shows on the selected row.
   const tip = tipKey(a.tip ?? (a.key && typeof a.label === "string" ? a.label : null), a.key);
-  return button(t, a.id, a.label, a.run, { kind, size, tip, disabled, accessibleLabel });
+  return button(t, a.id, a.label, a.run, { kind, size, tip, disabled, accessibleLabel, inRow });
 }
 
 // The keys a row answers, from the same table its buttons come from.
