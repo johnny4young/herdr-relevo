@@ -10,6 +10,7 @@ import { folderColor, machineLook } from "./folder-colors.js";
 import { folderOfSpace, kidStatus, leadPanes, plainTurn, RANK, rankOf as baseRankOf, turnOf as agentTurnOf } from "./lib/grouping.js";
 import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
 import { taskBag } from "./lib/tasks.js";
+import { menuItem, menuTitle, surface } from "./lib/controls.js";
 
 export { leadPanes, folderOfSpace };
 
@@ -262,28 +263,16 @@ export default class Agents extends View {
 
   sortMenu(t) {
     const on = sortOf().id;
-    return v_flex()
-      .w_full()
-      .p(5)
-      .bg(t.popover)
-      .text_size(13)
-      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).child("Sort agents"))
-      .children(SORTS.map((s) => h_flex()
-        .id(`sort-${s.id}`)
-        .h(31)
-        .px(8)
-        .gap(9)
-        .rounded(7)
-        .items_center()
-        .text_color(t.foreground)
-        .hover((el) => el.bg(t.hover))
-        .on_click(() => {
-          setShared("agents.sort", s.id);
-          closeOverlay(props().overlay);
-        })
-        .child(svg(`mods/workspace-chrome/${s.icon}.svg`).size(14).flex_none().text_color(t.muted))
-        .child(div().flex_1().child(s.label))
-        .when(s.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground)))));
+    return surface(t, "sort-menu", "menu")
+      .child(menuTitle(t, "sort-title", "Sort agents"))
+      .children(SORTS.map((s) => menuItem(t, `sort-${s.id}`, s.label, () => {
+        setShared("agents.sort", s.id);
+        closeOverlay(props().overlay);
+      }, {
+        icon: svg(`mods/workspace-chrome/${s.icon}.svg`).size(14).flex_none().text_color(t.muted),
+        note: s.id === on ? svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground) : null,
+        spoken: s.id === on ? `${s.label}, current` : s.label,
+      })));
   }
 
   // Settled: out of the way under its own group until the agent works or asks again.
