@@ -1,76 +1,67 @@
-// Land Train state machine: merges >=2 ready PRs in order per repo, updating each next branch and verifying its
-// update commit before merging; pure for tests.
-import { mergeFlag, prMoves } from "./land.js";
+// A Land Train: several ready PRs of one base branch, merged in the order a person confirmed. Pure, for the tests.
+import { checksOf, unresolved } from "./github.js";
+import { prMoves } from "./land.js";
 
-export const TRAINS = "relevo.trains";
 export const TRAINS_FILE = "relevo-workflow/trains.json";
+// The runner writes at least this often while it lives; past it, its process is gone.
+export const STALLED_AFTER = 300;
 
-export const usesNativeMergeQueue = (pr) => Boolean(pr?.mergeQueueEntry || pr?.repository?.mergeQueue);
-
-// Groups ready-to-land PRs by repository, returning repos with >=2 eligible PRs (oldest first).
-export function trainEligible(prs) {
-  const byRepo = new Map();
-  for (const pr of prs ?? []) {
-    if (!pr?.repo || !pr?.url || usesNativeMergeQueue(pr)) continue;
-    if (!prMoves(pr).land) continue;
-    const list = byRepo.get(pr.repo) ?? [];
-    list.push(pr);
-    byRepo.set(pr.repo, list);
+// The PRs that could land one after another: two or more ready ones on the same base, oldest first. A base with a
+// merge queue orders its own.
+export function trainGroups(prs) {
+  const groups = new Map();
+  for (const pr of prs) {
+    if (!pr.id || !pr.headRefOid || pr.isMergeQueueEnabled || !prMoves(pr).land) continue;
+    const key = `${pr.repo}:${pr.baseRefName}`;
+    if (!groups.has(key)) groups.set(key, { repo: pr.repo, base: pr.baseRefName, prs: [] });
+    groups.get(key).prs.push(pr);
   }
-  const out = [];
-  for (const [repo, list] of byRepo) {
-    if (list.length < 2) continue;
-    const ordered = [...list].sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
-    out.push({ repo, base: ordered[0].baseRefName || "main", prs: ordered });
-  }
-  return out;
+  return [...groups.values()].filter((g) => g.prs.length > 1).map((g) => ({ ...g, prs: g.prs.sort((a, b) => a.number - b.number) }));
 }
 
-export function createTrain({ id, repo, base = "main", prs, now = Math.round(Date.now() / 1000) }) {
-  return {
-    id, repo, base, status: "running", index: 0, at: now, updatedAt: now,
-    cars: prs.map((pr) => ({
-      number: pr.number, url: pr.url, title: pr.title ?? `PR #${pr.number}`,
-      branch: pr.headRefName ?? null, headRefOid: pr.headRefOid ?? null,
-      mergeFlag: mergeFlag(pr.repository), status: "queued", note: null,
-    })),
-  };
+export function moveCar(cars, index, delta) {
+  const to = index + delta, next = [...cars];
+  if (!cars[index] || !cars[to]) return cars;
+  [next[index], next[to]] = [next[to], next[index]];
+  return next;
 }
 
-// Moves the car at `index` up (-1) or down (+1) in the confirmation sheet.
-export function reorderCars(cars, index, delta) {
-  const next = index + delta;
-  if (index < 0 || next < 0 || index >= cars.length || next >= cars.length) return cars;
-  const copy = [...cars];
-  const [moved] = copy.splice(index, 1);
-  copy.splice(next, 0, moved);
-  return copy;
-}
+// The commit GitHub's own Update branch makes: signed by GitHub, a merge of the base (`base`, read apart) into the head
+// the person confirmed. Anything else at the head is work nobody confirmed.
+export const isBranchUpdate = (commit, head) => commit?.parents?.length === 2 && commit.parents[0] === head
+  && commit.committer === "web-flow" && commit.verified === true;
 
-// Verifies that `gh pr update-branch` produced a pure merge/update commit from the reviewed head + new base tip,
-// refusing unexpected external commits pushed while the train was advancing.
-export function verifyUpdateCommit({ newHead, parents = [], expectedOldHead, expectedBaseTip = null }) {
-  if (!newHead || !expectedOldHead) return { ok: false, reason: "Missing commit SHA to verify" };
-  if (newHead === expectedOldHead) return { ok: true };
-  const list = (parents ?? []).filter(Boolean);
-  if (!list.length) return { ok: false, reason: "Could not read parent commits of updated branch" };
-  if (!list.includes(expectedOldHead)) {
-    return { ok: false, reason: "External commits pushed — review before landing" };
-  }
-  if (list.length === 1) return { ok: true };
-  if (list.length === 2 && (!expectedBaseTip || list.includes(expectedBaseTip))) return { ok: true };
-  return { ok: false, reason: "Unexpected merge parents after branch update" };
-}
+const passed = (pr) => checksOf(pr).filter((c) => c.state === "ok").map((c) => c.name);
 
-export function trainSummary(train) {
-  if (!train?.cars?.length) return "Empty train";
-  const total = train.cars.length;
-  const landed = train.cars.filter((c) => c.status === "landed").length;
-  const paused = train.cars.find((c) => c.status === "paused");
-  if (train.status === "landed" || landed === total) return `Landed all ${total} PRs`;
-  if (train.status === "cancelled") return `Cancelled (${landed} of ${total} landed)`;
-  if (paused) return `Paused on #${paused.number}: ${paused.note || "needs attention"}`;
-  const active = train.cars.find((c) => ["merging", "updating", "ci"].includes(c.status));
-  const verb = { merging: "merging", updating: "updating", ci: "waiting on CI for" }[active?.status];
-  return active ? `${landed} of ${total} landed · ${verb} #${active.number}` : `${landed} of ${total} landed`;
+// What the runner does next with a PR at a head it accepts: { do: "merge" | "update" | "wait" | "landed" } or { stop: why }.
+// `expected`: checks that passed at the confirmed head. A new head has none for a moment, which GitHub calls clean.
+export function nextStep(pr, { base, expected = [], update = false }) {
+  if (pr.state === "MERGED") return { do: "landed" };
+  if (pr.state !== "OPEN") return { stop: "Closed without merging" };
+  if (pr.isDraft) return { stop: "Turned into a draft" };
+  if (pr.baseRefName !== base) return { stop: `Now targets ${pr.baseRefName}` };
+  if (pr.isMergeQueueEnabled) return { stop: `${base} has a merge queue: add it there` };
+  if (pr.reviewDecision === "CHANGES_REQUESTED") return { stop: "Changes requested" };
+  if (unresolved(pr)) return { stop: "Has unresolved comments" };
+  const moves = prMoves(pr);
+  if (moves.conflict) return { stop: `Conflicts with ${base}` };
+  if (moves.rerun) return { stop: "Its checks failed" };
+  if (update || moves.update) return { do: "update" };
+  const done = passed(pr);
+  if (moves.land && expected.every((name) => done.includes(name))) return { do: "merge" };
+  return pr.reviewDecision === "REVIEW_REQUIRED" ? { stop: "Needs a review" } : { do: "wait" };
+}
+export const expectedChecks = passed;
+
+export const stalled = (train, now = Date.now() / 1000) => train.status === "running" && now - train.updatedAt > STALLED_AFTER;
+
+const DOING = { checking: "checking", updating: "updating", ci: "waiting for checks on", merging: "merging" };
+export function trainLine(train, now) {
+  const total = train.cars.length, landed = train.cars.filter((c) => c.status === "landed").length;
+  if (landed === total) return `Landed all ${total}`;
+  const count = `${landed} of ${total} landed`;
+  if (stalled(train, now)) return `Stopped: its process ended · ${count}`;
+  const paused = train.cars.find((c) => c.status === "paused"), active = train.cars.find((c) => DOING[c.status]);
+  if (paused) return `Stopped at #${paused.number}: ${paused.note} · ${count}`;
+  return active ? `${count} · ${DOING[active.status]} #${active.number}` : count;
 }

@@ -1,30 +1,17 @@
-// Real-time GitHub PR event streaming via `gh event listen`, with graceful timeout and fallback classification; pure.
+// `gh event listen`: waits for one change of a PR on github.com instead of asking again and again. What it prints carries
+// no detail, and it misses what happens before it attaches, so the caller reads the PR after it, and polls without it.
+const STATE = "com.github.pull_request.state.changed.v1";
+const CHECKS = "com.github.pull_request.check_suite.status.changed.v1";
+export const LANDED_EVENTS = [STATE], CHECK_EVENTS = [STATE, CHECKS];
+const TIMED_OUT = 8;
+const PR_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 
-export const PR_EVENTS = [
-  "com.github.pull_request.review.submitted.v1",
-  "com.github.pull_request.state.changed.v1",
-];
-
-// `gh event listen` exits 8 on --timeout expiry (normal: caller re-reads PR and optionally listens again).
-export const EVENT_TIMEOUT_CODE = 8;
-const UNSUPPORTED_RE = /unknown command|unknown flag|not found|requires.*scope|forbidden|403|404|unsupported/i;
-const PR_URL_RE = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
-
-export function eventListenArgs(prUrl, { events = PR_EVENTS, timeout = "15m" } = {}) {
-  if (!PR_URL_RE.test(String(prUrl ?? ""))) throw Error("Invalid GitHub PR URL");
-  return ["event", "listen", "--resource", prUrl, "--event", events.join(","), "--timeout", String(timeout)];
-}
-
-export function parsePrEventOutput({ code = 0, stdout = "", stderr = "" } = {}) {
-  if (code === EVENT_TIMEOUT_CODE) return { kind: "timeout", event: null, fallback: false };
-  if (code !== 0) {
-    return { kind: "error", event: null, fallback: UNSUPPORTED_RE.test(stderr), error: String(stderr ?? "").trim().split("\n")[0] || `exit ${code}` };
-  }
-  const line = String(stdout ?? "").split("\n").map((l) => l.trim()).find((l) => l.startsWith("{"));
-  if (!line) return { kind: "empty", event: null, fallback: false };
-  try {
-    return { kind: "event", event: JSON.parse(line), fallback: false };
-  } catch {
-    return { kind: "event", event: { raw: line }, fallback: false };
-  }
+// `exec` is the app's or the runtime's. Resolves to "event", "timeout", or null where gh can't listen (an older gh,
+// another host, no permission).
+export async function waitForPrEvent(exec, url, events, seconds) {
+  if (!PR_URL.test(url)) return null;
+  const r = await exec("gh", ["event", "listen", "--resource", url, "--event", events.join(","), "--timeout", `${seconds}s`],
+    { timeout: (seconds + 15) * 1000 }).catch(() => null);
+  if (r?.code === TIMED_OUT) return "timeout";
+  return r?.code === 0 && r.stdout.trim().startsWith("{") ? "event" : null;
 }

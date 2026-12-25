@@ -13,7 +13,9 @@
     "cmd-alt-e": "relevo.sessions",
     "cmd-alt-f": "relevo.focus-next",
     "cmd-alt-g": "relevo.open-pr",
+    "cmd-alt-k": "relevo.dispatch",
     "cmd-alt-n": "relevo.launch-best",
+    "cmd-alt-o": "relevo.fleet-wall",
     "cmd-alt-p": "relevo.launch-personal",
     "cmd-alt-r": "relevo.respond-pr",
     "cmd-alt-s": "relevo.quick-reply",
@@ -22,8 +24,6 @@
     "cmd-alt-w": "relevo.worktree-new",
     "cmd-alt-x": "relevo.launch-codex",
     "cmd-j": "relevo.next-waiting",
-    "cmd-o": "relevo.find-file",
-    "cmd-shift-d": "relevo.dispatch",
-    "cmd-shift-w": "relevo.fleet-wall"
+    "cmd-o": "relevo.find-file"
   }
 }

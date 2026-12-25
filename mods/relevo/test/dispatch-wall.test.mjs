@@ -1,114 +1,136 @@
-// Regression tests for Fleet Skill Dispatch (⌘⇧D) and Fleet Wall (⌘⇧W).
+// Dispatch starts agents only in the repositories picked, never beside one at work; Fleet Wall is a layout Herdr can draw.
 import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { URL } from "node:url";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, find, text, click, flush } from "./fake/ui.mjs";
-import { dispatchPlan, dispatchRepos, rankDispatchSkills, togglePrRepos } from "../lib/dispatch.js";
-import { WALL_KEY, WALL_PINS, WALL_SLOTS, buildWallLayout, rankWallAgents, wallGridSize } from "../lib/fleet-wall.js";
+import { dispatchRepos, dispatchSkills, togglePrs } from "../lib/dispatch.js";
+import { WALL_KEY, rankAgents, wallLayout, wallSize } from "../lib/fleet-wall.js";
 
-const { FleetDispatch } = await import("../dispatch.js");
-const { FleetWallHeader, openFleetWall, swapWallSlot, toggleWallPin } = await import("../fleet-wall.js");
+const { Dispatch } = await import("../dispatch.js");
+const { WallHeader, openFleetWall } = await import("../fleet-wall.js");
 
 beforeEach(() => resetFake());
 
-test("rankDispatchSkills extracts top recent slash skills and fills defaults", () => {
-  const now = Date.now();
-  const history = [
-    JSON.stringify({ display: "/cognosos-review PR #4", timestamp: now - 1000 }),
-    JSON.stringify({ display: "/cognosos-review PR #5", timestamp: now - 2000 }),
-    JSON.stringify({ display: "/testing fix flake", timestamp: now - 3000 }),
-    JSON.stringify({ display: "/clear", timestamp: now - 500 }),
-  ].join("\n");
-  const skills = rankDispatchSkills(history, { now });
-  assert.deepEqual(skills.slice(0, 2), ["/cognosos-review", "/testing"]);
-  assert.equal(skills.length, 4);
+test("the skills offered are the ones typed most, then the configured ones, never the CLI's own commands", () => {
+  assert.deepEqual(dispatchSkills({ clear: 90, model: 40, "acme-review": 7, testing: 9 }, ["review", "testing", "fix-ci"]), ["/testing", "/acme-review", "/review", "/fix-ci"]);
+  assert.deepEqual(dispatchSkills({}, ["review"]), ["/review"]);
 });
 
-test("dispatchRepos respects inFocus, flags busy agents, and dispatchPlan skips busy unless forced", () => {
+test("repositories come from this machine's spaces in focus, with their open PRs and an agent at work in them", () => {
   const repos = dispatchRepos({
-    spaces: [
-      { id: "s1", name: "api", folder: "/w/api", machine: null },
-      { id: "s2", name: "web", folder: "/w/web", machine: null },
-      { id: "s3", name: "other", folder: "/other/secret", machine: null },
-    ],
-    panes: [{ pane: "p1", cwd: "/w/api" }],
-    agents: [{ address: "a1", status: "working", pane: "p1" }],
-    prs: [{ repo: "acme/web", number: 4 }, { repo: "acme/api", number: 9 }],
-    inFocus: (ctx) => ctx === "work",
-    contextOfPath: (p) => (p.startsWith("/w/") ? "work" : "personal"),
+    spaces: [{ name: "api", folder: "/w/api/" }, { name: "web", folder: "/w/web" }, { name: "far", folder: "/w/far", machine: "box" }, { name: "home", folder: "/other/home" }],
+    panes: [{ pane: "p1", cwd: "/w/api/src" }], agents: [{ status: "working", pane: "p1" }, { status: "idle", cwd: "/w/web" }],
+    prs: { web: { open: 2, me: 0 } }, shown: (folder) => folder.startsWith("/w/"),
   });
-  assert.deepEqual(repos.map((r) => r.name), ["api", "web"]);
-  const selected = togglePrRepos(repos, new Set());
-  assert.equal(selected.size, 2);
-
-  const safe = dispatchPlan({ repos, selected, skill: "/review", account: "personal", forceBusy: false });
-  assert.deepEqual(safe.targets.map((t) => t.name), ["web"]);
-  assert.deepEqual(safe.skippedBusy.map((r) => r.name), ["api"]);
-
-  const forced = dispatchPlan({ repos, selected, skill: "/review", account: "personal", forceBusy: true });
-  assert.equal(forced.targets.length, 2);
+  assert.deepEqual(repos, [{ folder: "/w/web", name: "web", prs: 2, busy: null }, { folder: "/w/api", name: "api", prs: 0, busy: "working" }]);
+  const on = togglePrs(repos, new Set(["/w/api"]));
+  assert.deepEqual([...on], ["/w/api", "/w/web"]);
+  assert.deepEqual([...togglePrs(repos, on)], ["/w/api"]);
 });
 
-test("FleetDispatch cycles accounts with Tab, picks skills with 1-4, and launches in background (focus: false)", async () => {
-  fake.props = { overlay: "ov-disp", prs: [{ repo: "acme/web", number: 4 }], clones: {} };
-  fake.spaces = [
-    { id: "s1", name: "web", folder: "/w/web", machine: null },
-    { id: "s2", name: "cli", folder: "/w/cli", machine: null },
-  ];
-  fake.stored["relevo.machine.health"] = { local: { level: "warm", label: "Load 1.4×" } };
-  const view = new FleetDispatch(), cx = fakeCx();
+async function dispatch() {
+  fake.props = { overlay: "ov" };
+  fake.spaces = ["api", "web", "cli"].map((name) => ({ id: name, name, folder: `/w/${name}`, machine: null }));
+  fake.stored["relevo.repoPRs"] = { web: { open: 1, me: 0 }, api: { open: 1, me: 0 } };
+  const view = new Dispatch(), cx = fakeCx();
   view.init({}, cx);
   await flush();
-  const tree = view.render();
-  assert.match(text(find(tree, "dispatch-health")), /Load 1\.4×/);
-  view.key({ key: "2", modifiers: {} }, cx);
-  assert.equal(view.skill, view.skills[1]);
-  // Dispatch with Cmd+Enter launches background tab with focus: false.
-  view.key({ key: "enter", modifiers: { platform: true } }, cx);
-  assert.equal(fake.runs.at(-1)[0], "tab.new");
-  assert.equal(fake.runs.at(-1)[1].focus, false);
-  assert.deepEqual(fake.closedOverlays, ["ov-disp"]);
+  const press = (key, modifiers = {}) => view.key({ key, modifiers }, cx);
+  return { view, cx, press, opened: () => fake.runs.map(([name, args]) => [name, args.space, args.focus]) };
+}
+
+test("nothing starts until a prompt and a repository are picked", async () => {
+  const { view, press, opened } = await dispatch();
+  press("enter", { platform: true });
+  press("1");
+  press("enter", { platform: true });
+  assert.deepEqual(opened(), []);
+  assert.match(text(find(view.render(), "dispatch-go")), /Start 0 agents/);
+  press("space");
+  press("enter", { platform: true });
+  assert.deepEqual(opened(), [["tab.new", "api", false]]);
+  assert.deepEqual(fake.closedOverlays, ["ov"]);
   view.close();
 });
 
-test("Fleet Wall ranks agents by urgency, builds native 2x2/3x2 split layouts, and supports pin/swap/focus", () => {
-  assert.deepEqual(wallGridSize(1440), { cols: 2, rows: 2, max: 4 });
-  assert.deepEqual(wallGridSize(1920), { cols: 3, rows: 2, max: 6 });
+test("an agent that starts working after its repository was picked keeps a second one out", async () => {
+  const { view, press, opened } = await dispatch();
+  press("a");
+  press("1");
+  assert.match(text(find(view.render(), "dispatch-go")), /Start 2 agents/);
+  fake.agents = [{ address: "t1", status: "working", cwd: "/w/api" }];
+  press("enter", { platform: true });
+  assert.deepEqual(opened(), [["tab.new", "web", false]]);
+  assert.match(fake.notices.at(-1).body, /1 skipped/);
+  view.close();
+});
 
-  const list = [
-    { address: "t1", status: "idle", space_name: "docs", pane: "p1", seq: 1 },
-    { address: "t2", status: "working", space_name: "api", pane: "p2", seq: 2 },
-    { address: "t3", status: "blocked", space_name: "web", pane: "p3", seq: 3 },
-    { address: "t4", status: "done", space_name: "cli", pane: "p4", seq: 4 },
-    { address: "t5", status: "working", space_name: "mobile", pane: "p5", seq: 5 },
-  ];
-  const ranked = rankWallAgents(list);
-  assert.deepEqual(ranked.map((a) => a.address), ["t3", "t4", "t5", "t2", "t1"]);
+test("what is typed in the prompt is not a shortcut", async () => {
+  const { view, press } = await dispatch();
+  view.words.focused = () => true;
+  press("a");
+  press("1");
+  assert.deepEqual([view.selected.size, view.skill], [0, null]);
+  view.close();
+});
 
-  const layout = buildWallLayout(ranked.slice(0, 4), { cols: 2 });
-  assert.equal(layout.kind, "split");
-  assert.equal(layout.axis, "vertical");
-  assert.equal(layout.children.length, 2);
-  assert.equal(layout.children[0].children[0].children[1].terminal, "t3");
+test("the skill picked stays picked when the history is read after it", async (t) => {
+  // Past the hour the usage counts are kept.
+  const later = Date.now() + 2 * 3600e3;
+  t.mock.method(Date, "now", () => later);
+  let answer;
+  fake.exec = (_cmd, args) => (args.at(-1).endsWith("history.jsonl") ? new Promise((resolve) => { answer = resolve; }) : null);
+  const { view, press } = await dispatch();
+  press("2");
+  const picked = view.skill;
+  answer({ stdout: ["deploy", "docs", "bench", "testing"].map((name, i) => `  ${9 - i} "display":"/${name}`).join("\n") });
+  await flush();
+  assert.equal(view.skill, picked);
+  assert.deepEqual(view.skills, [picked, "/deploy", "/docs", "/bench"]);
+  view.close();
+});
 
-  fake.agents = list;
-  fake.window = { width: 1440, active: true };
-  assert.equal(openFleetWall(), true);
-  assert.equal(fake.overlays.at(-1).kind, "window");
-  assert.equal(fake.overlays.at(-1).key, WALL_KEY);
-  assert.deepEqual(fake.stored[WALL_SLOTS], ["t3", "t4", "t5", "t2"]);
+const agents = [["t1", "idle"], ["t2", "working"], ["t3", "blocked"], ["t4", "done"], ["t5", "working"]].map(([address, status], i) => ({ address, status, space_name: `r${i}`, pane: `p${i}` }));
 
-  assert.equal(toggleWallPin("t4"), true);
-  assert.deepEqual(fake.stored[WALL_PINS], ["t4"]);
+test("the wall is a Herdr layout: rows of columns, each a header block over its terminal", () => {
+  assert.deepEqual([wallSize(1440), wallSize(1920)], [{ cols: 2, max: 4 }, { cols: 3, max: 6 }]);
+  assert.deepEqual(rankAgents(agents, new Set(["t1"])).map((a) => a.address), ["t1", "t3", "t4", "t2", "t5"]);
+  const nodes = [], walk = (n) => { nodes.push(n); n.children?.forEach(walk); };
+  walk(wallLayout(["t3", "t4", "t2"], 2));
+  assert.equal(new Set(nodes.map((n) => n.id)).size, nodes.length);
+  for (const n of nodes) assert.ok(n.type === "block" ? n.content.mod === "relevo" || n.content.terminal : ["row", "column"].includes(n.type) && n.children.length, n.id);
+  assert.deepEqual(nodes.filter((n) => n.content?.terminal).map((n) => n.content.terminal), ["t3", "t4", "t2"]);
+  assert.deepEqual(nodes.filter((n) => n.content?.props?.close).map((n) => n.content.props.address), ["t4"]);
+});
 
-  assert.equal(swapWallSlot(3), true);
-  assert.deepEqual(fake.stored[WALL_SLOTS], ["t3", "t4", "t5", "t1"]);
+test("the wall opens with a size, swaps in an agent it doesn't show, and closes by its own id", () => {
+  openFleetWall();
+  assert.equal(fake.overlays.length, 0);
+  fake.agents = agents;
+  fake.window = { width: 1440 };
+  openFleetWall();
+  const { key, kind, width, height, layout } = fake.overlays.at(-1);
+  assert.deepEqual([key, kind], [WALL_KEY, "window"]);
+  assert.ok(width && height);
+  const cx = fakeCx(), header = (address) => {
+    fake.props = { ...layout.children.flatMap((r) => r.children).map((c) => c.children[0].content.props).find((p) => p.address === address), overlay: "ov-1" };
+    return new WallHeader().render();
+  };
+  // t3 ended since: the others keep their places.
+  fake.agents = agents.filter((a) => a.address !== "t3");
+  click(find(header("t2"), "wall-swap"), cx);
+  const shown = fake.overlays.at(-1).layout.children.flatMap((r) => r.children).map((c) => c.children[1].content.terminal);
+  assert.deepEqual(shown, ["t4", "t1", "t5"]);
+  click(find(header("t4"), "wall-go"), cx);
+  assert.deepEqual([fake.closedOverlays.at(-1), fake.runs.at(-1)], ["ov-1", ["agent.focus", { terminal: "t4" }]]);
+  click(find(header("t4"), "wall-close"), cx);
+  assert.deepEqual(fake.closedOverlays, ["ov-1", "ov-1"]);
+});
 
-  fake.props = { role: "fleet-wall-header", slot: 0, address: "t3", pane: "p3", name: "web" };
-  const hdr = new FleetWallHeader(), cx = fakeCx();
-  const el = hdr.render();
-  click(find(el, "wall-focus-t3"), cx);
-  assert.ok(fake.closedOverlays.includes(WALL_KEY));
-  assert.deepEqual(fake.runs.at(-1), ["pane.focus", { pane: "p3" }]);
+test("Relevo's keys leave Herdr's own Close pane and Split down alone", () => {
+  const ours = JSON.parse(readFileSync(new URL("../../../keys.json", import.meta.url), "utf8"))["layout:relevo"];
+  for (const combo of ["cmd-shift-w", "cmd-shift-d", "cmd-w", "cmd-d"]) assert.equal(ours[combo], undefined, combo);
 });

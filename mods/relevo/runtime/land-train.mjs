@@ -1,169 +1,145 @@
-// Detached Land Train coordinator: advances a repo's queued PRs in order in a single process, persisting state
-// atomically so closing Reviews never cuts a train short.
-import fs from "node:fs";
-import path from "node:path";
-import { atomic, privateDir } from "./store.mjs";
-import { TRAINS_FILE, createTrain, verifyUpdateCommit } from "../lib/land-train.js";
-import { waitForPrEvent } from "./pr-events.mjs";
+// Lands the PRs of a train one by one, in a process of its own: a train outlives Reviews, and exec's 10 minutes.
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { readRegularJson, updateLocked } from './store.mjs';
+import { detailsQuery } from '../lib/github.js';
+import { mergeFlag } from '../lib/land.js';
+import { CHECK_EVENTS, waitForPrEvent } from '../lib/gh-events.js';
+import { TRAINS_FILE, expectedChecks, isBranchUpdate, nextStep, stalled } from '../lib/land-train.js';
 
-const CI_POLL_MS = 15000;
-const CI_MAX_TRIES = 40;
-const REPO_RE = /^[\w.-]+\/[\w.-]+$/;
+const POLL_MS = 20000, EVENT_S = 60, SETTLE_MS = 3000;
+// Per PR: its checks can take an hour, and a base others merge to moves more than once.
+const WAIT_MS = 2 * 3600e3, MAX_UPDATES = 5, MAX_MISSES = 5;
+const KEPT = 86400;
+const REPO = /^[\w.-]+\/[\w.-]+$/, OID = /^[0-9a-f]{40}$/, NODE_ID = /^[\w=-]+$/;
 
-export function trainsPath(appHome) {
-  return path.join(appHome, TRAINS_FILE);
+const trainsFile = (home) => path.join(home, TRAINS_FILE);
+export function readTrains(home) {
+  const read = readRegularJson(trainsFile(home));
+  return read.status === 'ok' ? read.data : {};
+}
+const nowSeconds = () => Math.round(Date.now() / 1000);
+
+// Saves the confirmed train and starts its runner. Only what the person saw goes in: the PRs, their order and heads.
+export async function startTrain({ home, payload, launch }) {
+  const { id, repo, base, prs } = payload;
+  const valid = /^[\w-]{1,40}$/.test(id ?? '') && REPO.test(repo ?? '') && typeof base === 'string' && base && Array.isArray(prs) && prs.length > 1
+    && prs.every((p) => NODE_ID.test(p.id ?? '') && Number.isSafeInteger(p.number) && OID.test(p.head ?? ''));
+  if (!valid) throw Error('A Land Train needs a repository and two or more pull requests');
+  const at = nowSeconds();
+  const train = { id, repo, base, status: 'running', at, updatedAt: at,
+    cars: prs.map((p) => ({ id: p.id, number: p.number, title: String(p.title ?? '').slice(0, 200), url: `https://github.com/${repo}/pull/${p.number}`, head: p.head, status: 'queued', note: null })) };
+  updateLocked(trainsFile(home), (all) => {
+    const same = Object.values(all).filter((x) => x.repo === repo && x.status === 'running');
+    if (same.some((x) => !stalled(x))) throw Error(`A Land Train is already running in ${repo}`);
+    // One whose process ended could wake with the machine: without its entry it stops.
+    for (const x of same) delete all[x.id];
+    for (const x of Object.values(all)) if (x.status !== 'running' && at - x.updatedAt > KEPT) delete all[x.id];
+    all[id] = train;
+  });
+  try { await launch(id); } catch (error) { removeTrain(home, id); throw error; }
+  return train;
 }
 
-export function readTrains(appHome) {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(trainsPath(appHome), "utf8"));
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
+export const launchRunner = (home, cli) => (id) => new Promise((resolve, reject) => {
+  const child = spawn(process.execPath, [cli, '--home', home, 'command', JSON.stringify({ action: 'land-train-run', id })], { detached: true, stdio: 'ignore' });
+  child.on('error', reject);
+  child.on('spawn', () => { child.unref(); resolve(); });
+});
+
+// Takes a train off the list. A running one stops before its next merge or update, since each needs its entry.
+export function removeTrain(home, id) {
+  updateLocked(trainsFile(home), (all) => { delete all[id]; });
 }
 
-export function saveTrain(appHome, train) {
-  const file = trainsPath(appHome);
-  privateDir(path.dirname(file));
-  const all = readTrains(appHome);
-  if (train) all[train.id] = { ...train, updatedAt: Math.round(Date.now() / 1000) };
-  atomic(file, all);
-  return all;
-}
+export async function runTrain({ home, id, host }) {
+  const train = readTrains(home)[id];
+  if (train?.status !== 'running') return null;
+  let events = true;
+  // False once the person stopped the train.
+  const save = (car = null, change = {}) => {
+    if (car) Object.assign(car, change);
+    let kept = false;
+    updateLocked(trainsFile(home), (all) => {
+      kept = Boolean(all[id]);
+      if (kept) all[id] = { ...train, updatedAt: nowSeconds() };
+    });
+    return kept;
+  };
+  const gh = async (args) => {
+    const r = await host.exec('gh', args).catch((error) => ({ code: 1, stdout: '', stderr: String(error?.message ?? error) }));
+    return { ...r, why: r.stderr.trim().split('\n')[0] || 'GitHub did not answer' };
+  };
+  const json = async (args) => {
+    const r = await gh(args);
+    try { return r.code === 0 ? JSON.parse(r.stdout) : null; } catch { return null; }
+  };
+  const read = async (car) => (await json(['api', 'graphql', '-f', `query=${detailsQuery('train', [car.id])}`]))?.data?.nodes?.[0] ?? null;
+  const ours = async (car, sha) => {
+    const commit = await json(['api', `repos/${train.repo}/commits/${sha}`, '--jq', '{parents: [.parents[].sha], committer: .committer.login, verified: .commit.verification.verified}']);
+    if (!isBranchUpdate(commit, car.head)) return false;
+    const where = await json(['api', `repos/${train.repo}/compare/${encodeURIComponent(train.base)}...${commit.parents[1]}`, '--jq', '{status}']);
+    return where?.status === 'identical' || where?.status === 'behind';
+  };
+  const pause = async (car) => {
+    const heard = events ? await waitForPrEvent(host.exec, car.url, CHECK_EVENTS, EVENT_S) : null;
+    if (!heard) { events = false; await host.sleep(POLL_MS); }
+    else if (heard === 'event') await host.sleep(SETTLE_MS);
+  };
 
-export function cancelTrain(appHome, id) {
-  const all = readTrains(appHome);
-  const t = all[id];
-  if (!t) return null;
-  t.status = "cancelled";
-  saveTrain(appHome, t);
-  return t;
-}
-
-async function readPr(host, repo, number) {
-  const r = await host.exec("gh", ["pr", "view", String(number), "--repo", repo, "--json",
-    "state,headRefOid,baseRefName,mergeStateStatus,mergeable,statusCheckRollup,mergeQueueEntry"]);
-  if (r.code !== 0) return null;
-  try { return JSON.parse(r.stdout); } catch { return null; }
-}
-
-async function readCommitParents(host, repo, sha) {
-  const r = await host.exec("gh", ["api", `repos/${repo}/commits/${sha}`, "--jq", ".parents | map(.sha)"]);
-  if (r.code !== 0) return [];
-  try { return JSON.parse(r.stdout); } catch { return []; }
-}
-
-async function readBaseTip(host, repo, base) {
-  const r = await host.exec("gh", ["api", `repos/${repo}/git/ref/heads/${encodeURIComponent(base)}`, "--jq", ".object.sha"]);
-  return r.code === 0 ? r.stdout.trim() : null;
-}
-
-function rollupState(pr) {
-  const checks = pr?.statusCheckRollup ?? [];
-  if (!checks.length) return "SUCCESS";
-  if (checks.some((c) => ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED"].includes(c.conclusion || c.state))) return "FAILURE";
-  if (checks.some((c) => c.status !== "COMPLETED" && c.state !== "SUCCESS" && c.state !== "NEUTRAL" && c.state !== "SKIPPED")) return "PENDING";
-  return "SUCCESS";
-}
-
-async function waitForCi(host, repo, car, { useEvents = true } = {}) {
-  let eventsOk = useEvents;
-  for (let i = 0; i < CI_MAX_TRIES; i += 1) {
-    const pr = await readPr(host, repo, car.number);
-    if (!pr) return { ok: false, reason: "Could not read PR status" };
-    if (pr.state === "MERGED") return { ok: true, alreadyMerged: true };
-    if (pr.state !== "OPEN") return { ok: false, reason: `PR is ${pr.state.toLowerCase()}` };
-    if (pr.mergeable === "CONFLICTING") return { ok: false, reason: "Merge conflict after update" };
-    const ci = rollupState(pr);
-    if (ci === "FAILURE") return { ok: false, reason: "CI failed after update" };
-    if (ci === "SUCCESS" && ["CLEAN", "HAS_HOOKS", "UNKNOWN"].includes(pr.mergeStateStatus)) return { ok: true, pr };
-    if (eventsOk && car.url) {
-      const ev = await waitForPrEvent({ prUrl: car.url, timeout: "30s", exec: host.exec });
-      if (ev.fallback) eventsOk = false;
-      if (ev.kind === "event") continue;
-    }
-    await host.sleep(CI_POLL_MS);
-  }
-  return { ok: false, reason: "Timed out waiting for CI" };
-}
-
-export async function runLandTrain({ home: appHome, payload, host, useEvents = true }) {
-  const { id, repo, base = "main", prs = [] } = payload ?? {};
-  if (!id || !REPO_RE.test(String(repo ?? "")) || !Array.isArray(prs) || prs.length < 2) {
-    throw Error("Land Train requires a repository and at least two PRs");
-  }
-  const train = createTrain({ id, repo, base, prs });
-  saveTrain(appHome, train);
-
-  for (let i = 0; i < train.cars.length; i += 1) {
-    const latest = readTrains(appHome)[train.id];
-    if (latest?.status === "cancelled") return latest;
-    const car = train.cars[i];
-    train.index = i;
-
-    const current = await readPr(host, repo, car.number);
-    if (!current) {
-      car.status = "paused"; car.note = "Could not read PR"; train.status = "paused";
-      saveTrain(appHome, train); return train;
-    }
-    if (current.state === "MERGED") {
-      car.status = "landed"; saveTrain(appHome, train); continue;
-    }
-    if (current.mergeQueueEntry) {
-      car.status = "paused"; car.note = "Already in GitHub Merge Queue"; train.status = "paused";
-      saveTrain(appHome, train); return train;
-    }
-    if (current.state !== "OPEN" || (car.headRefOid && current.headRefOid !== car.headRefOid)) {
-      car.status = "paused"; car.note = current.state !== "OPEN" ? `PR is ${current.state.toLowerCase()}` : "New commits pushed — review first";
-      train.status = "paused"; saveTrain(appHome, train); return train;
-    }
-
-    // Subsequent cars (or behind branches) update onto the newly landed base tip, then verify the update commit parents.
-    if (i > 0 || current.mergeStateStatus === "BEHIND") {
-      car.status = "updating"; saveTrain(appHome, train);
-      const baseTip = await readBaseTip(host, repo, base);
-      const upd = await host.exec("gh", ["pr", "update-branch", String(car.number), "--repo", repo]);
-      if (upd.code !== 0) {
-        car.status = "paused"; car.note = upd.stderr?.trim().split("\n")[0] || "Branch update conflict";
-        train.status = "paused"; saveTrain(appHome, train); return train;
+  // Resolves to null once the PR landed, or to why the train stops there.
+  async function land(car, first) {
+    let expected = null, update = !first, updates = 0, misses = 0;
+    const until = Date.now() + WAIT_MS;
+    while (Date.now() < until) {
+      if (!save()) return 'stopped';
+      const pr = await read(car);
+      if (!pr) {
+        if (++misses > MAX_MISSES) return 'GitHub did not answer';
+        await host.sleep(POLL_MS);
+        continue;
       }
-      const after = await readPr(host, repo, car.number);
-      if (!after?.headRefOid) {
-        car.status = "paused"; car.note = "Could not verify updated branch";
-        train.status = "paused"; saveTrain(appHome, train); return train;
+      misses = 0;
+      if (pr.state === 'OPEN' && pr.headRefOid !== car.head) {
+        if (!updates || !await ours(car, pr.headRefOid)) return 'Has new commits: look at them first';
+        save(car, { head: pr.headRefOid });
       }
-      if (after.headRefOid !== car.headRefOid) {
-        const parents = await readCommitParents(host, repo, after.headRefOid);
-        const check = verifyUpdateCommit({ newHead: after.headRefOid, parents, expectedOldHead: car.headRefOid, expectedBaseTip: baseTip });
-        if (!check.ok) {
-          car.status = "paused"; car.note = check.reason;
-          train.status = "paused"; saveTrain(appHome, train); return train;
-        }
-        car.headRefOid = after.headRefOid;
+      expected ??= expectedChecks(pr);
+      const step = nextStep(pr, { base: train.base, expected, update });
+      if (step.stop) return step.stop;
+      if (step.do === 'landed') return null;
+      if (step.do === 'wait') { save(car, { status: 'ci' }); await pause(car); continue; }
+      if (step.do === 'update') {
+        if (++updates > MAX_UPDATES) return `${train.base} keeps moving`;
+        if (!save(car, { status: 'updating' })) return 'stopped';
+        const r = await gh(['pr', 'update-branch', String(car.number), '--repo', train.repo]);
+        if (r.code !== 0) return r.why;
+        update = false;
+        await host.sleep(SETTLE_MS);
+        continue;
       }
-      car.status = "ci"; saveTrain(appHome, train);
-      const ci = await waitForCi(host, repo, car, { useEvents });
-      if (!ci.ok) {
-        car.status = "paused"; car.note = ci.reason;
-        train.status = "paused"; saveTrain(appHome, train); return train;
-      }
-      if (ci.alreadyMerged) {
-        car.status = "landed"; saveTrain(appHome, train); continue;
-      }
+      if (!save(car, { status: 'merging' })) return 'stopped';
+      const r = await gh(['pr', 'merge', String(car.number), '--repo', train.repo, mergeFlag(pr.repository), '--match-head-commit', car.head]);
+      // A merge can fail to answer and still be done, or be told a moment late; only GitHub's word that it merged counts.
+      let after = await read(car);
+      for (let i = 0; r.code === 0 && after?.state !== 'MERGED' && i < 10; i++) { await host.sleep(SETTLE_MS); after = await read(car); }
+      if (after?.state === 'MERGED') return null;
+      if (r.code === 0) return 'GitHub has not merged it yet';
+      if (after?.state !== 'OPEN' || after.headRefOid === car.head) return r.why;
     }
-
-    car.status = "merging"; saveTrain(appHome, train);
-    const merged = await host.exec("gh", ["pr", "merge", String(car.number), "--repo", repo, car.mergeFlag || "--squash", "--match-head-commit", car.headRefOid]);
-    if (merged.code !== 0) {
-      car.status = "paused"; car.note = merged.stderr?.trim().split("\n")[0] || "Could not merge";
-      train.status = "paused"; saveTrain(appHome, train); return train;
-    }
-    car.status = "landed";
-    saveTrain(appHome, train);
+    return 'Its checks took too long';
   }
 
-  train.status = "landed";
-  saveTrain(appHome, train);
+  for (const [i, car] of train.cars.entries()) {
+    if (!save(car, { status: 'checking' })) return null;
+    const why = await land(car, i === 0);
+    if (why) {
+      train.status = 'paused';
+      return save(car, { status: 'paused', note: why }) ? train : null;
+    }
+    if (!save(car, { status: 'landed' })) return null;
+  }
+  train.status = 'landed';
+  save();
   return train;
 }

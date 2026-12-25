@@ -145,9 +145,9 @@ export const attachArgv = (key, jobId) => {
 // A tab in the folder's space, else in the repo's, else a new space.
 export function openInFolder({ name, folder, tab, argv, focus = true }) {
   const space = spaceFor(spaces(), { name, folder });
-  const focusOpt = focus === false ? { focus: false } : {};
-  if (space) run("tab.new", { space: space.id, name: tab, folder, argv, ...focusOpt });
-  else run("space.new", { name, folder, tab, argv, machine: "", ...focusOpt });
+  const behind = focus ? {} : { focus };
+  if (space) run("tab.new", { space: space.id, name: tab, folder, argv, ...behind });
+  else run("space.new", { name, folder, tab, argv, machine: "", ...behind });
 }
 
 // Runs in the repo's own space (or a new one), not in whichever space is shown.

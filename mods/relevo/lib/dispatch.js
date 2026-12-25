@@ -1,90 +1,39 @@
-// Fleet Skill Dispatch: ranks top skills from history, filters focus repos, and plans background launches; pure.
+// Dispatch: one skill or prompt for an agent in each of several repositories. Pure, for the tests.
 
-export const DEFAULT_DISPATCH_SKILLS = ["/review", "/test", "/fix-ci", "/audit"];
-const SLASH_RE = /^(\/[a-zA-Z][\w:-]{1,40})(?:\s|$)/;
-const DAY_MS = 86400e3;
+// What a CLI handles itself: typed often, and no work for an agent.
+const BUILT_IN = new Set(["add-dir", "agents", "bashes", "btw", "bug", "clear", "compact", "config", "context", "copy", "cost", "diff", "doctor", "effort",
+  "exit", "export", "fast", "feedback", "fork", "help", "hooks", "ide", "init", "install-github-app", "keybindings", "login", "logout", "mcp", "memory", "model",
+  "output-style", "permissions", "plan", "plugin", "plugins", "privacy-settings", "quit", "release-notes", "reload-plugins", "remote-control", "rename", "resume", "rewind",
+  "sandbox", "skills", "stats", "status", "statusline", "tasks", "terminal-setup", "theme", "todos", "upgrade", "usage", "vim", "voice"]);
 
-// Extracts top slash skills typed in the last 30 days, filled with defaults up to `limit`.
-export function rankDispatchSkills(historyText, { defaults = DEFAULT_DISPATCH_SKILLS, now = Date.now(), limit = 4 } = {}) {
-  const counts = new Map();
-  for (const raw of String(historyText ?? "").split("\n")) {
-    if (!raw || raw[0] !== "{") continue;
-    let d;
-    try { d = JSON.parse(raw); } catch { continue; }
-    const at = Number(d?.timestamp) || 0;
-    if (at && now - at > 30 * DAY_MS) continue;
-    const m = SLASH_RE.exec(String(d?.display ?? "").trim());
-    if (!m) continue;
-    const skill = m[1].toLowerCase();
-    if (skill === "/clear" || skill === "/exit" || skill === "/help") continue;
-    counts.set(skill, (counts.get(skill) ?? 0) + 1);
-  }
-  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([s]) => s);
-  const out = [...ranked];
-  for (const s of defaults) if (!out.includes(s)) out.push(s);
-  return out.slice(0, limit);
+// The skills you type most (`uses`: name -> times), then the configured ones, as slash commands.
+export function dispatchSkills(uses, configured, limit = 4) {
+  const typed = Object.entries(uses).filter(([name]) => !BUILT_IN.has(name)).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name]) => name);
+  return [...new Set([...typed, ...configured])].slice(0, limit).map((name) => `/${name}`);
 }
 
-// Deduplicates cloned local repos across spaces and PR clones, annotating open PR count and busy-agent state.
-export function dispatchRepos({ spaces = [], panes = [], agents = [], prs = [], clones = {}, inFocus = () => true, contextOfPath = () => "personal" }) {
-  const byFolder = new Map();
-  const norm = (p) => String(p ?? "").replace(/\/+$/, "");
-  const busyByCwd = new Map();
-  const paneCwd = new Map(panes.map((p) => [p.pane, norm(p.cwd)]));
-  for (const a of agents) {
-    if (a.status !== "working" && a.status !== "blocked") continue;
-    const cwd = paneCwd.get(a.pane) ?? norm(a.cwd);
-    if (cwd) busyByCwd.set(cwd, a);
-  }
-  const prCountByRepo = new Map();
-  for (const pr of prs) {
-    if (!pr?.repo) continue;
-    const short = pr.repo.split("/").pop().toLowerCase();
-    prCountByRepo.set(short, (prCountByRepo.get(short) ?? 0) + 1);
-  }
-  const add = (folder, name) => {
-    const f = norm(folder);
-    if (!f || byFolder.has(f) || !inFocus(contextOfPath(f))) return;
-    const short = name || f.split("/").pop();
-    const busy = busyByCwd.get(f) ?? [...busyByCwd.entries()].find(([cwd]) => cwd.startsWith(`${f}/`))?.[1] ?? null;
-    byFolder.set(f, {
-      folder: f,
-      name: short,
-      openPrs: prCountByRepo.get(short.toLowerCase()) ?? 0,
-      busyAgent: busy ? { address: busy.address, status: busy.status } : null,
-    });
-  };
+const BUSY = new Set(["working", "blocked"]);
+const norm = (path) => String(path ?? "").replace(/\/+$/, "");
+
+// The local folders with a space, those with open PRs first. `prs`: open ones by repository name; `busy`: the status of an
+// agent at work there.
+export function dispatchRepos({ spaces, panes, agents, prs, shown }) {
+  const cwds = new Map(panes.map((p) => [p.pane, p.cwd]));
+  const working = agents.filter((a) => BUSY.has(a.status)).map((a) => ({ cwd: norm(cwds.get(a.pane) ?? a.cwd), status: a.status }));
+  const rows = new Map();
   for (const s of spaces) {
-    if (s.machine || !s.folder) continue;
-    add(s.folder, s.name);
+    const folder = norm(s.folder);
+    if (s.machine || !folder || rows.has(folder) || !shown(folder)) continue;
+    const name = s.name || folder.split("/").pop();
+    rows.set(folder, { folder, name, prs: prs[name.toLowerCase()]?.open ?? 0, busy: working.find((w) => w.cwd === folder || w.cwd.startsWith(`${folder}/`))?.status ?? null });
   }
-  for (const [repo, folder] of Object.entries(clones)) {
-    add(folder, repo.split("/").pop());
-  }
-  return [...byFolder.values()].sort((a, b) => b.openPrs - a.openPrs || a.name.localeCompare(b.name));
+  return [...rows.values()].sort((a, b) => b.prs - a.prs || a.name.localeCompare(b.name));
 }
 
-export function togglePrRepos(repos, selected = new Set()) {
-  const prFolders = repos.filter((r) => r.openPrs > 0).map((r) => r.folder);
-  const allOn = prFolders.length > 0 && prFolders.every((f) => selected.has(f));
-  const next = new Set(selected);
-  for (const f of prFolders) {
-    if (allOn) next.delete(f);
-    else next.add(f);
-  }
+// The repositories with open PRs join the selection, or leave it when all are in.
+export function togglePrs(repos, selected) {
+  const folders = repos.filter((r) => r.prs).map((r) => r.folder), next = new Set(selected);
+  const all = folders.every((f) => next.has(f));
+  for (const f of folders) all ? next.delete(f) : next.add(f);
   return next;
-}
-
-export function dispatchPlan({ repos, selected, skill, extraPrompt = "", account, forceBusy = false }) {
-  const prompt = [String(skill ?? "").trim(), String(extraPrompt ?? "").trim()].filter(Boolean).join(" ").trim();
-  const targets = [], skippedBusy = [];
-  for (const r of repos) {
-    if (!selected.has(r.folder)) continue;
-    if (r.busyAgent && !forceBusy) {
-      skippedBusy.push(r);
-      continue;
-    }
-    targets.push({ name: r.name, folder: r.folder, account, prompt, tab: `${skill || "task"} · ${r.name}`.slice(0, 28) });
-  }
-  return { prompt, targets, skippedBusy };
 }

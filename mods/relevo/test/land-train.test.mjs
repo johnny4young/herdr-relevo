@@ -1,160 +1,244 @@
-// Regression tests for Land Train, verifyUpdateCommit safety, gh event listen, and Post-Merge Agent Relay.
+// Land Trains: only what was confirmed merges, at the heads confirmed or GitHub's own update of them, and a stop stops.
 import "./fake/register.mjs";
-import { test, beforeEach, afterEach } from "node:test";
+import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { URL, fileURLToPath } from "node:url";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fake, resetFake, calls } from "./fake/herdr.mjs";
 import { fakeCx, find, text, click, flush } from "./fake/ui.mjs";
-import { TRAINS, createTrain, reorderCars, trainEligible, trainSummary, usesNativeMergeQueue, verifyUpdateCommit } from "../lib/land-train.js";
-import { EVENT_TIMEOUT_CODE, eventListenArgs, parsePrEventOutput } from "../lib/gh-events.js";
-import { readTrains, runLandTrain } from "../runtime/land-train.mjs";
+import { STALLED_AFTER, isBranchUpdate, moveCar, trainGroups, trainLine } from "../lib/land-train.js";
+import { CHECK_EVENTS, waitForPrEvent } from "../lib/gh-events.js";
+import { readTrains, removeTrain, runTrain, startTrain } from "../runtime/land-train.mjs";
+import { main } from "../runtime/cli.mjs";
 
 const { Inbox } = await import("../inbox.js");
 const { LANDING } = await import("../inbox-land.js");
 
-let tempAppHome = null;
-
-beforeEach(() => {
-  resetFake();
-  tempAppHome = realpathSync(mkdtempSync(join(tmpdir(), "relevo-train-")));
+const oid = (n) => String(n).padStart(40, "0");
+const checks = (state = "SUCCESS", names = ["test"]) => ({ nodes: [{ commit: { statusCheckRollup: state && { state, contexts: { pageInfo: { hasNextPage: false },
+  nodes: names.map((name) => ({ name, status: state === "PENDING" ? "IN_PROGRESS" : "COMPLETED", conclusion: state === "PENDING" ? null : state })) } } } }] });
+const pr = (number, over = {}) => ({
+  id: `PR_${number}`, number, title: `Change ${number}`, repo: "acme/api", url: `https://github.com/acme/api/pull/${number}`, state: "OPEN", isDraft: false,
+  updatedAt: new Date().toISOString(), baseRefName: "main", headRefName: `feat-${number}`, headRefOid: oid(number), mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
+  reviewDecision: null, isMergeQueueEnabled: false, repository: { nameWithOwner: "acme/api", viewerDefaultMergeMethod: "REBASE", rebaseMergeAllowed: true },
+  commits: checks(), reviews: { nodes: [] }, reviewThreads: { nodes: [] }, ...over,
 });
 
-afterEach(() => {
-  if (tempAppHome) rmSync(tempAppHome, { recursive: true, force: true });
-  tempAppHome = null;
+// GitHub as the runner sees it. `on` changes it at a step: afterUpdate(pr), afterMerge(pr), onRead(pr, reads).
+function github(prs, on = {}) {
+  const commits = {}, merged = [], ran = [];
+  let reads = 0;
+  const out = (value) => ({ code: 0, stdout: typeof value === "string" ? value : JSON.stringify(value), stderr: "" });
+  const byNumber = (n) => prs.find((p) => p.number === Number(n));
+  const exec = async (_cmd, args) => {
+    ran.push(args.join(" "));
+    if (args[0] === "event") return { code: 1, stdout: "", stderr: 'unknown command "event" for "gh"' };
+    if (args[1] === "graphql") {
+      const p = prs.find((x) => x.id === JSON.parse(/ids: (\[.*?\])/.exec(args[3])[1])[0]);
+      on.onRead?.(p, ++reads);
+      return out({ data: { nodes: [JSON.parse(JSON.stringify(p))] } });
+    }
+    if (args[1] === "update-branch") {
+      const p = byNumber(args[2]), head = oid(p.number + 1000);
+      commits[head] = { parents: [p.headRefOid, oid(9999)], committer: "web-flow", verified: true };
+      Object.assign(p, { headRefOid: head, commits: checks() });
+      on.afterUpdate?.(p, commits);
+      return out("");
+    }
+    if (args[1].includes("/commits/")) return out(commits[args[1].split("/").at(-1)] ?? {});
+    if (args[1].includes("/compare/")) return out({ status: args[1].endsWith(oid(9999)) ? "behind" : "ahead" });
+    if (args[1] === "merge") {
+      const p = byNumber(args[2]), head = args[args.indexOf("--match-head-commit") + 1];
+      if (head !== p.headRefOid) return { code: 1, stdout: "", stderr: "Head branch was modified. Review and try the merge again." };
+      merged.push([p.number, head, args[5]]);
+      if (!on.queues) p.state = "MERGED";
+      on.afterMerge?.(p);
+      return out("");
+    }
+    throw Error(`unexpected gh ${args.join(" ")}`);
+  };
+  return { merged, ran, host: { exec, sleep: async () => {} } };
+}
+
+const appHome = (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "relevo-train-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+const payload = (prs, id = "train-1") => ({ id, repo: "acme/api", base: "main", prs: prs.map((p) => ({ id: p.id, number: p.number, title: p.title, head: p.headRefOid })) });
+async function ride(t, prs, on) {
+  const home = appHome(t), gh = github(prs, typeof on === "function" ? on(home) : on);
+  await startTrain({ home, payload: payload(prs), launch: async () => {} });
+  await runTrain({ home, id: "train-1", host: gh.host });
+  return { ...gh, home, train: readTrains(home)["train-1"] };
+}
+
+beforeEach(() => resetFake());
+
+test("a train is offered for two or more ready PRs of one base without a merge queue", () => {
+  const groups = trainGroups([pr(12), pr(10), pr(3, { repo: "acme/web" }), pr(20, { baseRefName: "feat-12" }), pr(21, { mergeStateStatus: "BLOCKED" }),
+    pr(1, { repo: "acme/queue", isMergeQueueEnabled: true }), pr(2, { repo: "acme/queue", isMergeQueueEnabled: true })]);
+  assert.deepEqual(groups.map((g) => [g.repo, g.base, g.prs.map((p) => p.number)]), [["acme/api", "main", [10, 12]]]);
+  assert.deepEqual(moveCar([1, 2, 3], 2, -1), [1, 3, 2]);
+  assert.deepEqual(moveCar([1, 2], 0, -1), [1, 2]);
 });
 
-const readyPr = (repo, number, extra = {}) => ({
-  repo, number, url: `https://github.com/${repo}/pull/${number}`, title: `PR ${number}`,
-  isDraft: false, mergeStateStatus: "CLEAN", mergeable: "MERGEABLE", baseRefName: "main",
-  headRefName: `feat-${number}`, headRefOid: `sha-${number}`, updatedAt: new Date().toISOString(),
-  repository: { squashMergeAllowed: true, viewerDefaultMergeMethod: "SQUASH" },
-  commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [] } } } }] },
-  reviewThreads: { nodes: [] },
-  ...extra,
+test("each PR merges in order: the first at its confirmed head, the next at GitHub's update of it, by the repo's method", async (t) => {
+  const { merged, train } = await ride(t, [pr(1), pr(2)]);
+  assert.deepEqual(merged, [[1, oid(1), "--rebase"], [2, oid(1002), "--rebase"]]);
+  assert.equal(train.status, "landed");
+  assert.equal(trainLine(train), "Landed all 2");
 });
 
-test("trainEligible groups >=2 ready PRs per repo and skips repos with native GitHub Merge Queue", () => {
-  const prs = [
-    readyPr("acme/api", 12),
-    readyPr("acme/api", 10),
-    readyPr("acme/web", 3),
-    readyPr("acme/queued", 1, { mergeQueueEntry: { position: 1 } }),
-    readyPr("acme/queued", 2, { mergeQueueEntry: { position: 2 } }),
-  ];
-  assert.equal(usesNativeMergeQueue(prs[3]), true);
-  const groups = trainEligible(prs);
-  assert.equal(groups.length, 1);
-  assert.equal(groups[0].repo, "acme/api");
-  assert.deepEqual(groups[0].prs.map((p) => p.number), [10, 12]);
-
-  const reordered = reorderCars(groups[0].prs, 1, -1);
-  assert.deepEqual(reordered.map((p) => p.number), [12, 10]);
+test("a PR with commits pushed since it was confirmed doesn't merge", async (t) => {
+  const { merged, train } = await ride(t, [pr(1), pr(2)], { onRead: (p, n) => { if (n === 1) p.headRefOid = oid(77); } });
+  assert.deepEqual(merged, []);
+  assert.match(trainLine(train), /^Stopped at #1: Has new commits/);
 });
 
-test("verifyUpdateCommit accepts pure merge/FF updates and refuses unexpected external commits", () => {
-  assert.equal(verifyUpdateCommit({ newHead: "h1", expectedOldHead: "h1" }).ok, true);
-  assert.equal(verifyUpdateCommit({ newHead: "h2", parents: ["h1", "base2"], expectedOldHead: "h1", expectedBaseTip: "base2" }).ok, true);
-  assert.equal(verifyUpdateCommit({ newHead: "h2", parents: ["h1"], expectedOldHead: "h1" }).ok, true);
-  const external = verifyUpdateCommit({ newHead: "h3", parents: ["rogue-commit"], expectedOldHead: "h1", expectedBaseTip: "base2" });
-  assert.equal(external.ok, false);
-  assert.match(external.reason, /External commits pushed/);
+test("only GitHub's own merge of the base is accepted as a new head", async (t) => {
+  const good = { parents: [oid(2), oid(9)], committer: "web-flow", verified: true };
+  assert.equal(isBranchUpdate(good, oid(2)), true);
+  assert.equal(isBranchUpdate({ ...good, parents: [oid(2)] }, oid(2)), false, "a commit pushed on top of the confirmed head");
+  assert.equal(isBranchUpdate({ ...good, committer: "someone" }, oid(2)), false, "a merge someone made");
+  assert.equal(isBranchUpdate({ ...good, parents: [oid(3), oid(9)] }, oid(2)), false, "an update of a head pushed meanwhile");
+  assert.equal(isBranchUpdate(null, oid(2)), false);
+  const pushed = await ride(t, [pr(1), pr(2)], { afterUpdate: (p, commits) => { commits[oid(66)] = { parents: [p.headRefOid], committer: "someone", verified: true }; p.headRefOid = oid(66); } });
+  assert.deepEqual(pushed.merged.map(([n]) => n), [1]);
+  const other = await ride(t, [pr(1), pr(2)], { afterUpdate: (p, commits) => { commits[p.headRefOid].parents[1] = oid(5); } });
+  assert.deepEqual(other.merged.map(([n]) => n), [1], "a merge of something that isn't on the base");
 });
 
-test("gh event listen args builder and output parser handle events, exit 8 timeout, and unsupported fallback", () => {
-  const url = "https://github.com/acme/api/pull/42";
-  const args = eventListenArgs(url, { timeout: "5m" });
-  assert.deepEqual(args.slice(0, 4), ["event", "listen", "--resource", url]);
-  assert.throws(() => eventListenArgs("http://evil.example/pr/1"), /Invalid GitHub PR URL/);
-
-  assert.equal(parsePrEventOutput({ code: EVENT_TIMEOUT_CODE }).kind, "timeout");
-  assert.equal(parsePrEventOutput({ code: 0, stdout: '{"event":"review"}\n' }).kind, "event");
-  const unsup = parsePrEventOutput({ code: 1, stderr: 'unknown command "event" for "gh"' });
-  assert.equal(unsup.fallback, true);
-});
-
-test("runLandTrain merges PR #1, updates PR #2, verifies commit parents, waits CI, and merges PR #2", async () => {
-  const merged = [];
-  let pr2Head = "sha-2";
-  const host = {
-    sleep: async () => {},
-    exec: async (_cmd, args) => {
-      if (args[0] === "pr" && args[1] === "view") {
-        const num = Number(args[2]);
-        const head = num === 1 ? "sha-1" : pr2Head;
-        return { code: 0, stdout: JSON.stringify({ state: "OPEN", headRefOid: head, baseRefName: "main", mergeStateStatus: "CLEAN", mergeable: "MERGEABLE", statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
-      }
-      if (args[0] === "api" && args[1]?.includes("git/ref/heads/main")) return { code: 0, stdout: "base-tip-2\n", stderr: "" };
-      if (args[0] === "pr" && args[1] === "update-branch") { pr2Head = "sha-2-updated"; return { code: 0, stdout: "", stderr: "" }; }
-      if (args[0] === "api" && args[1]?.includes("commits/sha-2-updated")) return { code: 0, stdout: JSON.stringify(["sha-2", "base-tip-2"]), stderr: "" };
-      if (args[0] === "pr" && args[1] === "merge") { merged.push([Number(args[2]), args.at(-1)]); return { code: 0, stdout: "", stderr: "" }; }
-      return { code: 0, stdout: "", stderr: "" };
+test("an updated head waits for the checks that passed before, though GitHub calls it clean without any", async (t) => {
+  let seen = 0;
+  const { merged, train } = await ride(t, [pr(1), pr(2, { commits: checks("SUCCESS", ["test", "lint"]) })], {
+    afterUpdate: (p) => { p.commits = checks(null); },
+    onRead: (p) => {
+      if (p.headRefOid !== oid(1002)) return;
+      seen++;
+      if (seen === 2) p.commits = checks("SUCCESS", ["lint"]);
+      if (seen === 3) p.commits = checks("PENDING", ["test", "lint"]);
+      if (seen === 4) p.commits = checks("SUCCESS", ["test", "lint"]);
     },
-  };
-  const result = await runLandTrain({
-    home: tempAppHome,
-    payload: { id: "t-ok", repo: "acme/api", base: "main", prs: [readyPr("acme/api", 1), readyPr("acme/api", 2)] },
-    host, useEvents: false,
   });
-  assert.equal(result.status, "landed");
-  assert.deepEqual(merged, [[1, "sha-1"], [2, "sha-2-updated"]]);
-  assert.equal(trainSummary(result), "Landed all 2 PRs");
-  assert.equal(readTrains(tempAppHome)["t-ok"].status, "landed");
+  assert.equal(train.status, "landed");
+  assert.deepEqual(merged.map(([n]) => n), [1, 2]);
+  assert.ok(seen >= 4);
 });
 
-test("runLandTrain pauses only the failing car if unexpected external commits appear after branch update", async () => {
-  let pr2Head = "sha-2";
-  const host = {
-    sleep: async () => {},
-    exec: async (_cmd, args) => {
-      if (args[0] === "pr" && args[1] === "view") {
-        const num = Number(args[2]);
-        return { code: 0, stdout: JSON.stringify({ state: "OPEN", headRefOid: num === 1 ? "sha-1" : pr2Head, baseRefName: "main", mergeStateStatus: "CLEAN", mergeable: "MERGEABLE", statusCheckRollup: [] }), stderr: "" };
-      }
-      if (args[0] === "api" && args[1]?.includes("git/ref/heads/main")) return { code: 0, stdout: "base-tip-2\n", stderr: "" };
-      if (args[0] === "pr" && args[1] === "update-branch") { pr2Head = "sha-rogue"; return { code: 0, stdout: "", stderr: "" }; }
-      if (args[0] === "api" && args[1]?.includes("commits/sha-rogue")) return { code: 0, stdout: JSON.stringify(["unrelated-sha"]), stderr: "" };
-      if (args[0] === "pr" && args[1] === "merge") return { code: 0, stdout: "", stderr: "" };
-      return { code: 0, stdout: "", stderr: "" };
-    },
-  };
-  const result = await runLandTrain({
-    home: tempAppHome,
-    payload: { id: "t-pause", repo: "acme/api", base: "main", prs: [readyPr("acme/api", 1), readyPr("acme/api", 2)] },
-    host, useEvents: false,
-  });
-  assert.equal(result.status, "paused");
-  assert.equal(result.cars[0].status, "landed");
-  assert.equal(result.cars[1].status, "paused");
-  assert.match(result.cars[1].note, /External commits pushed/);
+test("a red check, a conflict, changes asked for, a new comment or another base stops the train there", async (t) => {
+  const cases = [[{ commits: checks("FAILURE") }, /checks failed/], [{ mergeable: "CONFLICTING" }, /Conflicts with main/], [{ reviewDecision: "CHANGES_REQUESTED" }, /Changes requested/],
+    [{ reviewThreads: { nodes: [{ isResolved: false }] } }, /unresolved comments/], [{ baseRefName: "release" }, /Now targets release/], [{ isDraft: true }, /draft/],
+    [{ reviewDecision: "REVIEW_REQUIRED", mergeStateStatus: "BLOCKED" }, /Needs a review/]];
+  for (const [change, why] of cases) {
+    const { merged, train } = await ride(t, [pr(1), pr(2), pr(3)], { afterUpdate: (p) => Object.assign(p, change) });
+    assert.deepEqual(merged.map(([n]) => n), [1]);
+    assert.equal(train.status, "paused");
+    assert.match(trainLine(train), why);
+  }
 });
 
-test("Post-Merge Agent Relay offers Tell <agent> on landed PR and sends without --force", async () => {
-  const url = "https://github.com/acme/api/pull/77";
-  fake.agents = [{ address: "a1", status: "idle", space_name: "api", tab_name: "api-main", pane: "p1" }];
-  fake.panes = [{ pane: "p1", terminal: "a1", cwd: "/w/api" }];
-  fake.stored[LANDING] = {
-    [url]: { repo: "acme/api", number: 77, title: "Add rate limiter", base: "main", phase: "landed", done: Math.round(Date.now() / 1000), at: Math.round(Date.now() / 1000) },
-  };
-  fake.stored[TRAINS] = {
-    "tr-1": { ...createTrain({ id: "tr-1", repo: "acme/web", base: "main", prs: [readyPr("acme/web", 4), readyPr("acme/web", 5)] }), status: "running" },
-  };
+test("a merge GitHub only queued isn't called landed", async (t) => {
+  const { train } = await ride(t, [pr(1), pr(2)], { queues: true });
+  assert.equal(train.status, "paused");
+  assert.match(trainLine(train), /has not merged it yet · 0 of 2 landed/);
+});
+
+test("Stop holds although the runner saves its progress, and nothing more merges", async (t) => {
+  const { merged, train, ran } = await ride(t, [pr(1), pr(2)], (home) => ({ afterMerge: () => removeTrain(home, "train-1") }));
+  assert.deepEqual(merged.map(([n]) => n), [1]);
+  assert.equal(train, undefined);
+  assert.equal(ran.some((line) => line.startsWith("pr update-branch")), false);
+});
+
+test("one train at a time in a repository, unless the last one's process ended", async (t) => {
+  const home = appHome(t), launched = [], launchTrain = async (id) => { launched.push(id); };
+  const start = (id) => main(["--home", home, "command", JSON.stringify({ action: "land-train-start", ...payload([pr(1), pr(2)], id) })], { launchTrain });
+  assert.equal((await start("a")).code, 0);
+  assert.match((await start("b")).output.error, /already running/);
+  const later = Date.now() + (STALLED_AFTER + 10) * 1000;
+  t.mock.method(Date, "now", () => later);
+  assert.match(trainLine(readTrains(home).a), /its process ended/);
+  assert.equal((await start("c")).code, 0);
+  assert.deepEqual(Object.keys(readTrains(home)), ["c"]);
+  assert.deepEqual(launched, ["a", "c"]);
+});
+
+test("the train runs in a process that outlives the one that started it", async (t) => {
+  const home = appHome(t), closed = JSON.stringify({ data: { nodes: [pr(1, { state: "CLOSED" })] } });
+  writeFileSync(join(home, "gh"), `#!/bin/sh\ncat <<'EOF'\n${closed}\nEOF\n`, { mode: 0o755 });
+  const cli = fileURLToPath(new URL("../runtime/cli.mjs", import.meta.url)), command = JSON.stringify({ action: "land-train-start", ...payload([pr(1), pr(2)]) });
+  const out = execFileSync(process.execPath, [cli, "--home", home, "command", command], { env: { ...process.env, PATH: `${home}:${process.env.PATH}` }, encoding: "utf8" });
+  assert.equal(JSON.parse(out).result.status, "running");
+  for (let i = 0; i < 200 && readTrains(home)["train-1"].status === "running"; i++) await sleep(100);
+  assert.match(trainLine(readTrains(home)["train-1"]), /^Stopped at #1: Closed without merging/);
+});
+
+test("gh event listen is asked for checks with a limit, and anything but an event or its limit means polling", async () => {
+  const asked = [], answer = (r) => (cmd, args, options) => { asked.push([cmd, ...args]); assert.ok(options.timeout > 60000); return Promise.resolve({ stdout: "", stderr: "", ...r }); };
+  const url = "https://github.com/acme/api/pull/4", wait = (exec, on = url) => waitForPrEvent(exec, on, CHECK_EVENTS, 60);
+  assert.equal(await wait(answer({ code: 0, stdout: '{"type":"x"}\n' })), "event");
+  assert.deepEqual(asked[0], ["gh", "event", "listen", "--resource", url, "--event",
+    "com.github.pull_request.state.changed.v1,com.github.pull_request.check_suite.status.changed.v1", "--timeout", "60s"]);
+  assert.equal(await wait(answer({ code: 8 })), "timeout");
+  assert.equal(await wait(answer({ code: 1, stderr: "unknown command" })), null);
+  assert.equal(await wait(async () => { throw Error("no gh"); }), null);
+  assert.equal(await wait(() => assert.fail("not asked"), "https://ghe.example.com/a/b/pull/1"), null);
+});
+
+const train = (over = {}) => ({ id: "train-1", repo: "acme/api", base: "main", status: "running", at: 1, updatedAt: Math.round(Date.now() / 1000),
+  cars: [1, 2].map((n) => ({ number: n, title: `Change ${n}`, url: pr(n).url, head: oid(n), status: "landed", note: null })), ...over });
+const TRAINS = "/home/test/.config/herdr-app/relevo-workflow/trains.json";
+async function reviews(prs) {
+  fake.exec = (cmd, args) => (cmd === "gh" && args[1] === "graphql" ? { stdout: JSON.stringify({ data: { viewer: { login: "me", pullRequests: { nodes: prs }, merged: { nodes: [] } }, search: { nodes: [] } } }) }
+    : args.at(-1)?.includes?.("land-train-start") ? { stdout: JSON.stringify({ result: train({ cars: train().cars.map((c) => ({ ...c, status: "queued" })) }) }) } : null);
   const box = new Inbox(), cx = fakeCx();
   box.init({}, cx);
   await flush();
-  box.sel = `land-${url}`;
-  const tree = box.render(cx);
-  const tell = find(tree, `land-tell-${url}`);
-  assert.ok(tell);
-  assert.match(text(tell), /Tell api-main/);
-  assert.ok(find(tree, "train-tr-1"));
-  click(tell, cx);
+  await box.scanPRs(cx);
   await flush();
-  const sendCalls = calls(/^hc send a1 /);
-  assert.equal(sendCalls.length, 1);
-  assert.equal(sendCalls[0], "hc send a1 PR #77 merged into main.");
-  assert.doesNotMatch(sendCalls[0], /--force/);
+  return { box, cx };
+}
+
+test("Land N in order asks once with the order, sends the heads on screen, and then shows one card", async () => {
+  const { box, cx } = await reviews([pr(1), pr(2)]);
+  click(find(box.render(cx), "train-ask-acme/api-main"), cx);
+  assert.equal(calls(/land-train-start/).length, 0);
+  click(find(box.render(cx), "train-up-2"), cx);
+  click(find(box.render(cx), "train-start"), cx);
+  await flush();
+  const [line] = calls(/land-train-start/), sent = JSON.parse(line.slice(line.indexOf("{")));
+  assert.deepEqual(sent.prs, [2, 1].map((n) => ({ id: `PR_${n}`, number: n, title: `Change ${n}`, head: oid(n) })));
+  const tree = box.render(cx);
+  assert.match(text(find(tree, "train-1")), /0 of 2 landed/);
+  assert.equal(find(tree, `pr-${pr(1).url}`), null);
+  box.close();
+});
+
+test("a train that ended while Reviews was closed is there when it opens", async () => {
+  fake.files[TRAINS] = JSON.stringify({ "train-1": train({ status: "paused", cars: train().cars.map((c, i) => (i ? { ...c, status: "paused", note: "Its checks failed" } : c)) }) });
+  const { box, cx } = await reviews([]);
+  assert.match(text(find(box.render(cx), "train-1")), /Stopped at #2: Its checks failed · 1 of 2 landed/);
+  box.close();
+});
+
+test("t tells the agent at rest in the clone, once and without --force; Enter never sends", async () => {
+  fake.files[TRAINS] = JSON.stringify({ "train-1": train({ status: "landed" }) });
+  fake.panes = [{ pane: "p1", cwd: "/w/other/api" }, { pane: "p2", cwd: "/w/api/src" }];
+  fake.agents = [{ address: "a1", status: "idle", tab_name: "elsewhere", pane: "p1" }, { address: "a2", status: "idle", tab_name: "api", pane: "p2" }];
+  const now = Math.round(Date.now() / 1000), url = pr(7).url;
+  fake.stored[LANDING] = { [url]: { repo: "acme/api", number: 7, title: "x", base: "main", phase: "landed", at: now, done: now } };
+  const { box, cx } = await reviews([]);
+  box.clones = { "acme/api": "/w/api" };
+  assert.equal(box.landActions(url, box.landing()[url]).main.id, `land-pr-${url}`);
+  box.sel = "train-1";
+  click(find(box.render(cx), "tell-train-1"), cx);
+  await flush();
+  assert.deepEqual(calls(/^hc send/), ["hc send a2 #1, #2 merged into main."]);
+  assert.equal(find(box.render(cx), "tell-train-1"), null);
   box.close();
 });

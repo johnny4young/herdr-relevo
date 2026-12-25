@@ -28,7 +28,7 @@ const HELP = `Usage: relevo.mjs <install|doctor|smoke|uninstall|glance|stats|mcp
   glance      Manage the opt-in loopback Glance SSE feed: glance <start|stop|status> [--port <n>] [--tailscale --tailscale-user <login>]
               and its webhook alert forwarder: glance forward [--url <https://...>|stop|status]
   stats       Show prompt-cache hit ratios and stuck/rejected run causes: stats [--days <n>] [--account <key>] [--json]
-  mcp         Start the read-only local MCP server over stdio JSON-RPC (relevo_status, relevo_quotas, relevo_prs, relevo_agents)
+  mcp         Answer an agent over MCP (stdio, read-only): account quotas, runs and Land Trains
 
   --dry-run        Say what would change and write nothing
   --root <dir>     The Herdr app folder (default: $HERDR_APP_HOME, else ~/.config/herdr-app)

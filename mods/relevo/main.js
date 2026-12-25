@@ -27,8 +27,8 @@ import { Workflow, openWorkflow } from "./workflow.js";
 import { openBackgroundSession } from "./elsewhere.js";
 import { openAgySession } from "./agy-watch.js";
 import { pullDesktopSession } from "./inbox-desktop.js";
-import { FleetDispatch, openDispatch } from "./dispatch.js";
-import { FleetWallHeader, openFleetWall } from "./fleet-wall.js";
+import { Dispatch, openDispatch } from "./dispatch.js";
+import { WallHeader, openFleetWall } from "./fleet-wall.js";
 import { taskBag } from "./lib/tasks.js";
 
 const ROLES = {
@@ -38,7 +38,7 @@ const ROLES = {
   "panel-bar": PanelBar, "panel-toggle": PanelToggle, "find-file": FileFinder, "checkout-menu": CheckoutMenu,
   handoff: Handoff, "review-diff": ReviewDiff, "ledger-week": LedgerWeek, settings: Settings,
   "quick-replies": QuickReplies, sessions: SessionFinder, usage: UsageDialog,
-  dispatch: FleetDispatch, "fleet-wall-header": FleetWallHeader,
+  dispatch: Dispatch, "wall-header": WallHeader,
 };
 
 export default class Relevo extends View {

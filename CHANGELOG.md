@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, a new comment or a base with a merge queue. **Stop** ends it before the next merge.
+- **A landed pull request can be told to the agent in its clone.** `t` on a landed PR or a finished train sends the agent at rest there one line saying what merged.
+- **One skill or prompt can start in several repositories.** `⌥⌘K` lists the spaces of this computer: pick them (`a` takes those with open PRs), an account, and one of the skills you type most or your own prompt. Each gets an agent in a background tab, except where one is already working.
+- **The live agents fit side by side in one window.** `⌥⌘O` shows up to four terminals, six in a wide window, those that need you first. A header on each pins it, shows another agent in its place or goes to its tab.
+- **Relevo answers other agents over MCP.** `node scripts/relevo.mjs mcp` gives an MCP client, read-only and over stdio, your accounts' quotas, your runs and the PRs being landed. Prompts, session titles and paths stay out.
 - **Antigravity agents say what they do.** In Agents a live one shows its model, its context and what it is running, and a question it ends with shows in **Needs me**. A conversation you started in another terminal is listed too, with **Resume here**. Its conversations are read only when an Antigravity account is on, and Antigravity can now run the skills of a PR.
 - **Claude Desktop sessions can go on in Herdr.** In Reviews, **Pull here** (`p`) continues one in a tab, **Reply** (`r`) answers it from the card, and **Fork…** (`h`) continues it with another Claude account; **Pull here** is in Agents too. Each works on a copy, so Desktop keeps its own.
 - **A working agent says what it is doing, and when it went quiet.** Its row shows the last tool call, like "editing auth.js". When its screen and its transcript have not changed for 5 minutes, a yellow **quiet 6m** opens a peek at its terminal.

@@ -92,7 +92,7 @@
       "words": "relevo accounts config"
     },
     {
-      "title": "Fleet skill dispatch",
+      "title": "Dispatch to several repositories",
       "command": "relevo.dispatch",
       "group": "Relevo",
       "words": "relevo fleet dispatch skill repos batch"
