@@ -5,7 +5,7 @@ import { theme } from "./lib/readable.js";
 import { weekOf } from "./ledger.js";
 import { duration } from "./lib/time.js";
 import { weekTable } from "./lib/ledger.js";
-import { button, dialogHeader, spinner, surface, titleText } from "./ui.js";
+import { button, dialogHeader, emptyState, icon, skeletonRows, surface, titleText } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -79,9 +79,9 @@ export class LedgerWeek {
       .child(button(t, "week-next", "›", (cx) => this.move(1, cx), { tip: "Next week", disabled: this.offset >= 0 }))
       .child(button(t, "week-copy", "Copy", (cx) => this.copy(cx), { disabled: !w?.rows.length, tip: "Copy as a table" }));
     const body = !w
-      ? h_flex().flex_1().justify_center().items_center().child(spinner(t.dim))
+      ? v_flex().id("week-loading").role("status").accessibility_label("Reading the week").flex_1().p(6).children(skeletonRows(t, "week-loading-row", [[140, 300], [110, 340], [170, 260]]))
       : !w.rows.length
-        ? h_flex().flex_1().justify_center().items_center().text_size(13).text_color(t.dim).child("No agent time this week")
+        ? emptyState(t, "week-empty", "No agent time this week", { mark: icon("clock", t.dim, 14) })
         : v_flex().id("week-rows").flex_1().min_h(0).overflow_y_scrollbar().p(6)
           .child(h_flex().h(22).px(10).gap(4).items_center().text_size(11).text_color(t.dim)
             .child(div().flex_1().child("TICKET"))

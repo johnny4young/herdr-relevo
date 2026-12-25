@@ -3,6 +3,7 @@ import { element } from "./ui.mjs";
 export const h_flex = () => element("h_flex");
 export const v_flex = () => element("v_flex");
 export const Button = { new: (id) => element("button").id(id) };
+export const Checkbox = { new: (id) => element("checkbox").id(id) };
 export const HoverCard = { new: (id) => element("hovercard").id(id) };
 // `shown` lists the rows it was asked to reveal.
 export const ScrollHandle = { new: () => ({ shown: [], scroll_to_item(at) { this.shown.push(at); } }) };
