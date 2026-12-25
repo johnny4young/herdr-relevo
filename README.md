@@ -453,9 +453,13 @@ shows.
   agent's screen shows as "Can't read all of what this asks" instead of whole. The card only uses a note when it is the one request noted as the wait began and its end is
   exactly what the screen still shows. To set it up, tell your agent: `Read ~/.config/herdr-app/mods/relevo/hooks/HOOK.md and follow it.`
 
+## Website
+
+`site/` is the landing page: static HTML, CSS and one script, with no build step and nothing loaded from another host. Open `site/index.html`, or serve the folder. `node scripts/shots/site.mjs` redraws its pictures from the mods.
+
 ## Tests
 
-`node --test 'test/*.test.mjs'` from `mods/relevo`, `mods/relevo-files`, `mods/relevo-agents`, `mods/relevo-spaces` and `mods/relevo-tabs`, `node --test 'scripts/tests/*.test.mjs'` from the root (the installer, into throwaway folders), and `npx eslint@10.13.0 mods scripts` from the root for undefined names (Node from `.nvmrc`). CI runs all of them on every push.
+`node --test 'test/*.test.mjs'` from `mods/relevo`, `mods/relevo-files`, `mods/relevo-agents`, `mods/relevo-spaces` and `mods/relevo-tabs`, `node --test 'scripts/tests/*.test.mjs'` from the root (the installer, into throwaway folders), and `npx eslint@10.13.0 mods scripts site` from the root for undefined names (Node from `.nvmrc`). CI runs all of them on every push.
 
 ## License
 
