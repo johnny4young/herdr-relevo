@@ -24,6 +24,6 @@ export default async function scene({ theme: t, load }) {
         pr: { number: 142, ci: "FAILURE" }, machine: null,
       })))
       .child(open("account", Sidebar.prototype.accountCard(t, ACCOUNTS[0], { updated: now - 120, h5: w(72, 95, 0.55), d7: w(41, 4 * 1440, 0.4) }))),
-    width: 320, height: 420,
+    width: 320, height: 600,
   };
 }

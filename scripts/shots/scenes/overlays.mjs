@@ -1,4 +1,7 @@
 // One menu or dialog with demo data: OVERLAY names it (see OVERLAYS), default file-menu. MENU_AT=n draws a menu with the arrows on its row n.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 const ROOT = "/home/demo/code/api-gateway";
 const PR = { repo: "acme/api-gateway", number: 142, url: "https://github.com/acme/api-gateway/pull/142", title: "Rate limits for the public API", headRefName: "feat/rate-limits", headRefOid: "4f1c2a9" };
 
@@ -23,7 +26,7 @@ export const OVERLAYS = {
   "goal-editor": ["mods/relevo/goals-editor.js", "GoalEditor", { role: "goal-editor", newRun: true }, 620, 320],
 };
 
-export default async function scene({ fake, cx, flush, load }) {
+export default async function scene({ fake, cx, flush, load, repo }) {
   const name = process.env.OVERLAY ?? "file-menu", entry = OVERLAYS[name];
   if (!entry) throw new Error(`overlays: no overlay named ${name}; one of ${Object.keys(OVERLAYS).join(", ")}`);
   const [file, exported, props, width, height] = entry;
@@ -33,6 +36,9 @@ export default async function scene({ fake, cx, flush, load }) {
     ? { stdout: `worktree ${ROOT}\nHEAD 1111111\nbranch refs/heads/main\n\nworktree ${ROOT}-cache\nHEAD 2222222\nbranch refs/heads/fix/cache-auth\n` }
     : cmd === "git" && args.includes("ls-files") ? { stdout: ["src/limiter/clock.ts", "src/limiter/bucket.ts", "test/ratelimit.test.ts", "README.md"].join("\0") }
       : null);
+  // The repo's own bindings, so a row shows the key a new install gets.
+  fake.files["/home/demo/.config/herdr-app/keys.json"] = readFileSync(join(repo, "keys.json"), "utf8");
+  await (await load("mods/relevo/ui.js")).loadKeys();
   const View = (await load(file))[exported], view = new View();
   await view.init?.(fake.props, cx);
   await flush();
