@@ -85,7 +85,7 @@ export class Sidebar {
     }));
     readDesktop(cx);
     bag.track(cx.timer.every(30000, readDesktop));
-    bag.track(cx.spawn(async () => { await this.elsewhere.tickBg(); }));
+    bag.track(cx.spawn(async () => { await this.elsewhere.pollBg(); }));
     bag.track(cx.timer.every(30000, paced((cx) => bag.track(cx.spawn(async () => { await this.elsewhere.pollBg(); })), 4)));
     // A machine back on the network is logged in again as soon as its key allows, window in front or not.
     this.machineWatch = new MachineWatch();
@@ -98,7 +98,7 @@ export class Sidebar {
     this.alive = new AliveWatch();
     const readAlive = (cx) => bag.track(cx.spawn(async () => { await this.alive.tick(); }));
     readAlive(cx);
-    bag.track(cx.timer.every(10000, readAlive));
+    bag.track(cx.timer.every(30000, paced(readAlive, 2)));
     this.readTokens(cx);
     bag.track(cx.timer.every(300000, paced((cx) => this.readTokens(cx))));
     // After the window settles, so mods still loading don't count as errors.
@@ -237,7 +237,7 @@ export class Sidebar {
   focusPicker(t) {
     if (this.syntheticPreview) return div().text_size(11).text_color(t.ansi3).child("PREVIEW");
     const now = focus();
-    return h_flex().id("focus").h(18).p(1).gap(1).rounded(5).bg(t.raised).text_size(11)
+    return h_flex().id("focus").h(18).p(1).gap(1).rounded(4).bg(t.raised).text_size(11)
       .tooltip(withKey("Which context the Inbox and alerts show", "relevo.focus-next"))
       .children([["all", "All"], ...CONTEXTS.map((c) => [c.key, c.label])].map(([key, label]) =>
         div().id(`focus-${key}`).h_full().px(5).flex().items_center().rounded(4).cursor_pointer()

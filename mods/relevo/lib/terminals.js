@@ -5,6 +5,7 @@ import { machineOf } from "./machines.js";
 
 const SHELLS = new Set(["zsh", "bash", "fish", "sh", "dash", "nu", "login", "tcsh", "ksh"]);
 const DAY_MS = 24 * 3600e3;
+export const EXITED_AGENT_GRACE_MS = 60_000;
 export const base = (p) => String(p ?? "").split("/").pop().replace(/^-/, "");
 const isShell = (argv) => SHELLS.has(base(argv?.[0]));
 // "npm run dev", not the full paths of node and vite.js.
@@ -22,19 +23,32 @@ export function isAgent(k, agentAddresses = new Set()) {
   return agentAddresses.has(k.address) || Boolean(k.program?.agent) || (k.status !== null && typeof k.status === "object" && Boolean(k.status.app));
 }
 
+// Live resting shell whose Claude session exited cleanly past the grace window.
+export function isExitedAgent(k, now = Date.now()) {
+  const raw = k?.labels?.["agent.ended"];
+  if (!raw || k.state !== "live" || !isShell(k.argv)) return false;
+  const fg = k.foreground ?? null;
+  if (Boolean(fg?.pid) && fg.pid !== k.pid) return false;
+  const sec = Number(String(raw).split(":")[0]);
+  if (!Number.isFinite(sec) || sec <= 0) return false;
+  return now - sec * 1000 >= EXITED_AGENT_GRACE_MS;
+}
+
 // One terminal as a row, or null for an agent. state: running | idle | old | failed | done.
-export function terminalRow(k, { agents = new Set(), panes = [], now = Date.now() } = {}) {
+export function terminalRow(k, { agents = new Set(), panes = [], paneByTerminal = null, now = Date.now() } = {}) {
   if (!k?.address || isAgent(k, agents)) return null;
-  const pane = panes.find((p) => p.terminal === k.address) ?? null, shell = isShell(k.argv), wrapped = wrappedCommand(k.argv);
+  const pane = paneByTerminal ? (paneByTerminal.get(k.address) ?? null) : (panes.find((p) => p.terminal === k.address) ?? null);
+  const shell = isShell(k.argv), wrapped = wrappedCommand(k.argv);
   const fg = k.foreground ?? null, busy = Boolean(fg?.pid) && fg.pid !== k.pid;
   const live = k.state === "live";
+  const exitedAgent = isExitedAgent(k, now);
   const state = !live ? (shell || k.exit_code === 0 || k.exit_code == null ? "done" : "failed")
     : busy || !shell ? "running" : now - (k.created_ms ?? now) > DAY_MS ? "old" : "idle";
   const [space, tab] = String(k.labels?.where ?? "").split(" / ");
   const title = k.name && !/^relevo-[0-9a-f]+$/.test(k.name) ? k.name : busy ? command(fg.argv) || base(fg.name)
     : wrapped?.length ? command(wrapped) : shell ? base(k.argv[0]) : command(k.argv) || "terminal";
   return {
-    id: `term-${k.address}`, address: k.address, machine: machineOf(k.address), title, state, live, shell, background: live && !pane,
+    id: `term-${k.address}`, address: k.address, machine: machineOf(k.address), title, state, live, shell, exitedAgent, background: live && !pane,
     pane: pane?.pane ?? null, branch: pane?.branch ?? null, cwd: fg?.cwd ?? k.cwd ?? null, space: space || base(k.cwd) || "Elsewhere", tab: tab ?? null,
     spaceId: k.labels?.["herdr.space"] ?? null, argv: k.argv ?? [], name: k.name ?? null, exit: k.exit_code ?? null,
     pids: [k.pid, fg?.pid].filter(Boolean), at: (live ? k.created_ms : k.finished_ms ?? k.created_ms) ?? now,
@@ -48,12 +62,35 @@ export function terminalRow(k, { agents = new Set(), panes = [], now = Date.now(
 // `lsof -nP -iTCP -sTCP:LISTEN -Fpn` → [{ pid, port }].
 export function parseListening(text) {
   const out = [];
+  const seen = new Set();
   let pid = null;
   for (const line of String(text ?? "").split("\n")) {
     if (line.startsWith("p")) pid = Number(line.slice(1));
     else if (line.startsWith("n") && pid) {
       const port = Number(/:(\d+)$/.exec(line)?.[1]);
-      if (port && !out.some((x) => x.pid === pid && x.port === port)) out.push({ pid, port });
+      const key = `${pid}:${port}`;
+      if (port && !seen.has(key)) {
+        seen.add(key);
+        out.push({ pid, port });
+      }
+    }
+  }
+  return out;
+}
+
+// macOS `netstat -anv -p tcp` LISTEN rows → [{ pid, port }] without scanning every process's FD table.
+export function parseNetstatListening(text) {
+  const out = [];
+  const seen = new Set();
+  for (const line of String(text ?? "").split("\n")) {
+    if (!line.includes("LISTEN")) continue;
+    const m = /^tcp\S*\s+\d+\s+\d+\s+\S+?[.:](\d+)\s+\S+\s+LISTEN\s+\d+\s+\d+(?:\s+\d+\s+\d+)?\s+(?:.*?:)?(\d+)\s+[0-9a-f]{4,}\b/.exec(line.trim());
+    if (!m) continue;
+    const port = Number(m[1]), pid = Number(m[2]);
+    const key = `${pid}:${port}`;
+    if (port && pid && !seen.has(key)) {
+      seen.add(key);
+      out.push({ pid, port });
     }
   }
   return out;
@@ -111,6 +148,20 @@ export function appOf(pid, procs) {
     if (app) return app;
   }
   return null;
+}
+
+// PIDs that may be outside servers, skipping Herdr-owned trees, Claude sessions, and ephemeral ports before lsof -d cwd.
+export function filterStrayPids(listening, procs, owned) {
+  const ownedBy = (pid) => {
+    for (let at = pid, hops = 0; at > 1 && hops < 32; at = procs.get(at)?.ppid, hops++) if (owned.has(at)) return true;
+    return false;
+  };
+  const pids = new Set();
+  for (const { pid, port } of listening) {
+    if (port >= DYNAMIC_PORT || ownedBy(pid) || base(procs.get(pid)?.comm) === "claude") continue;
+    pids.add(pid);
+  }
+  return [...pids];
 }
 
 // Listening processes no Herdr terminal owns, one per process with all its ports: a server started in another app.

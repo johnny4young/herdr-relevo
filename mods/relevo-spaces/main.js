@@ -9,7 +9,7 @@ import { agents, exec, home, machines, spaces, terminals, panes, run, openOverla
 import { theme } from "./lib/readable.js";
 import { COLORS, folderData, folderFor, loadFolders, logIn, machineLook, newSpace, openSpaceIn, paint, updateFolders } from "./folders.js";
 import { readGit } from "./git.js";
-import { aliveBySpace, branchNote, buildModel, movesTo, mostUrgent, portsIn, quietSpaces, spaceTurn, where } from "./model.js";
+import { aliveBySpace, branchNote, buildModel, duplicateSpaceIds, movesTo, mostUrgent, portsIn, quietSpaces, spaceTurn, where } from "./model.js";
 import { taskBag } from "./lib/tasks.js";
 
 const readLayoutOptions = () => (typeof herdr.layoutOptions === "function" ? herdr.layoutOptions() ?? {} : {});
@@ -454,6 +454,11 @@ export default class Spaces extends View {
         .text_size(11).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")
         .when(Boolean(look), (a) => a.child(this.machineDot(t, look, 8)))))
       .child(div().flex_shrink(0).max_w(tree ? 120 : 130).truncate().font_medium().text_color(t.foreground).child(tree && g?.branch ? g.branch : w.name))
+      .when(Boolean(this.frame?.duplicates?.has(w.id)), (el) => el.child(div().id(`dup-${w.id}`).flex_none().px(4).h(15).flex().items_center().rounded(4)
+        .bg(t.raised).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .tooltip("Duplicate folder space · click to focus primary")
+        .on_click((_e, cx) => { cx.stop_propagation(); run("space.select", { id: this.frame.duplicates.get(w.id) }); })
+        .child("dup")))
       .child(h_flex().flex_1().min_w(0).gap(5).justify_end().items_center().text_size(11).text_color(t.dim)
         .when(gone, (el) => el.child(div().flex_none().text_color(t.blocked).child("folder gone")))
         .when(Boolean(g?.refused) && !gone, (el) => el.child(div().flex_none().text_color(t.blocked).child("git not run")))
@@ -488,6 +493,12 @@ export default class Spaces extends View {
     // Every row reads these; once per draw is enough.
     this.frame = { colors: shared("space.colors") ?? {}, prs: shared(REPO_PRS) ?? {}, machines: machines(), away: shared("relevo.machines") ?? {}, health: shared("relevo.machine.health") ?? {} };
     const collapsed = narrow(), m = this.model(), localHealth = this.frame.health?.local ?? null;
+    const allRows = m.groups.flatMap((g) => g.rows);
+    this.frame.duplicates = duplicateSpaceIds(allRows);
+    const activePane = (panes() ?? []).find((p) => p.focused)?.terminal ?? null;
+    const zombieTerms = (shared("relevo.alive")?.terminals ?? []).filter((x) => x.live && x.exitedAgent && x.address !== activePane);
+    const tidyId = "spaces-tidy-zombies";
+    const tidyArmed = this.armed === tidyId && Date.now() - (this.armedAt ?? 0) < ARM_MS;
     const count = m.groups.reduce((n, g) => n + g.rows.filter((r) => !r.tree).length, 0);
     let i = 0;
     const body = collapsed
@@ -500,6 +511,23 @@ export default class Spaces extends View {
         .when(!collapsed, (el) => el.child(div().font_medium().child("Spaces")).child(div().child(String(count)))
           .when(Boolean(localHealth?.label), (h) => h.child(div().id("machine-health-pill").flex_none().px(6).h(18).flex().items_center().rounded(4)
             .bg(`${healthTone}26`).text_size(11).font_semibold().text_color(healthTone).tooltip(localHealth.detail ?? localHealth.label).child(localHealth.label)))
+          .when(zombieTerms.length > 0, (h) => h.child(div().id(tidyId).flex_none().px(5).h(18).flex().items_center().rounded(4).cursor_pointer()
+            .bg(tidyArmed ? `${t.blocked}26` : t.raised).text_size(11).text_color(tidyArmed ? t.blocked : t.muted)
+            .hover((s) => s.bg(t.hover).text_color(tidyArmed ? t.blocked : t.foreground))
+            .tooltip(tidyArmed ? `Click again to close ${zombieTerms.length} ended-session shell${zombieTerms.length === 1 ? "" : "s"}` : "Close idle shells left by ended agent sessions")
+            .on_click((_e, cx) => {
+              cx.stop_propagation();
+              if (!tidyArmed) {
+                Object.assign(this, { armed: tidyId, armedAt: Date.now() });
+                taskBag(this).replace("arm", cx.timer.after(ARM_MS + 50, (cx) => cx.notify()));
+                cx.notify();
+                return;
+              }
+              this.armed = null;
+              for (const z of zombieTerms) run("terminal.kill", { terminal: z.address });
+              cx.notify();
+            })
+            .child(tidyArmed ? `Tidy ${zombieTerms.length}?` : `Tidy ${zombieTerms.length}`)))
           .child(div().flex_1())
           .child(div().id("folder-add").size(24).flex_none().flex().items_center().justify_center().rounded(6)
             .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("New folder")

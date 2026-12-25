@@ -1,13 +1,29 @@
 // Why another machine is away, for Spaces and Agents, and the login Herdr waits for once an SSH key would do it.
-import { exec, machines, setShared, shared } from "herdr";
+import { exec, home, machines, setShared, shared } from "herdr";
 import * as config from "./config.js";
-import { MACHINE_HEALTH, alertBadge } from "./lib/machine-health.js";
-import { runtimeCommand } from "./runtime-cli.js";
+import { MACHINE_HEALTH, alertBadge, parseNativeHealth } from "./lib/machine-health.js";
 
 export const MACHINES = "relevo.machines";
 export { MACHINE_HEALTH };
 const RETRY_MS = 120000;
 const HEALTH_MS = 45000;
+
+// Samples host load, memory, and disk in one shell invocation (~20 ms) without booting Node.js.
+const NATIVE_HEALTH_SCRIPT = [
+  'os=$(uname -s); printf -- "---OS---\\n%s\\n" "$os"',
+  'if [ "$os" = Darwin ]; then',
+  '  printf -- "---SYSCTL---\\n"',
+  '  sysctl -n vm.loadavg hw.ncpu hw.memsize 2>/dev/null',
+  '  lvl=$(sysctl -n kern.memorystatus_level 2>/dev/null || true)',
+  '  printf "%s\\n" "$lvl"',
+  '  if [ -z "$lvl" ]; then printf -- "---VMSTAT---\\n"; vm_stat 2>/dev/null || true; fi',
+  'else',
+  '  printf -- "---LOAD---\\n"; cat /proc/loadavg 2>/dev/null || true',
+  '  printf -- "---CORES---\\n"; nproc 2>/dev/null || echo 1',
+  '  printf -- "---MEMINFO---\\n"; cat /proc/meminfo 2>/dev/null || true',
+  'fi',
+  'printf -- "---DF---\\n"; df -k "$1" /tmp 2>/dev/null || true',
+].join("\n");
 
 export class MachineWatch {
   constructor() {
@@ -22,9 +38,14 @@ export class MachineWatch {
     this.healthBusy = true;
     this.healthAt = now;
     try {
-      const r = await runtimeCommand({ action: "machine-health" }).catch(() => null);
+      const r = await exec("sh", ["-c", NATIVE_HEALTH_SCRIPT, "sh", home()], { timeout: 5000 }).catch(() => null);
       let sample = null;
-      try { sample = JSON.parse(r?.stdout ?? "{}")?.result ?? null; } catch { sample = null; }
+      if (r?.code === 0 && r.stdout) {
+        sample = parseNativeHealth(r.stdout, now);
+        if (!sample) {
+          try { sample = JSON.parse(r.stdout)?.result ?? null; } catch { sample = null; }
+        }
+      }
       if (!sample) {
         if (this.healthOkAt && now - this.healthOkAt > HEALTH_MS * 2 && Object.keys(shared(MACHINE_HEALTH) ?? {}).length) {
           setShared(MACHINE_HEALTH, {});

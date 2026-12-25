@@ -10,6 +10,7 @@ import {
   DAY_MS,
   branchNote,
   buildModel,
+  duplicateSpaceIds,
   mostUrgent,
   movesTo,
   portsIn,
@@ -170,5 +171,16 @@ describe("spaces model helpers", () => {
     assert.equal(quiet.has("dirty-old"), false);
     assert.equal(quiet.has("fresh"), false);
     assert.deepEqual(changed.sort(), ["dirty-old", "fresh"]);
+  });
+
+  it("identifies duplicate local folder spaces and ignores remote machines", () => {
+    const rows = [
+      { w: { id: "s1", name: "relevo" }, g: { top: "/srv/relevo" }, path: "/srv/relevo" },
+      { w: { id: "s2", name: "relevo" }, g: null, path: "/srv/relevo/" },
+      { w: { id: "vps/s3", name: "relevo", machine: "vps" }, g: null, path: "/srv/relevo" },
+    ];
+    const dups = duplicateSpaceIds(rows);
+    assert.equal(dups.size, 1);
+    assert.equal(dups.get("s2"), "s1");
   });
 });

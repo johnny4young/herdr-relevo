@@ -69,6 +69,21 @@ export const mostUrgent = (statuses) => statuses.reduce((m, s) => ((RANK[s] ?? 0
 
 export const within = (path, root) => Boolean(path && root) && (path === root || path.startsWith(`${root}/`));
 const base = (path) => String(path ?? "").replace(/\/+$/, "").split("/").pop();
+const normPath = (path) => String(path ?? "").replace(/\/+$/, "");
+
+// Secondary local spaces that point at the exact same folder as an earlier space: secondary id -> primary id.
+export function duplicateSpaceIds(rows) {
+  const firstByFolder = new Map();
+  const dups = new Map();
+  for (const r of rows) {
+    if (r.w.machine) continue;
+    const key = normPath(r.g?.top ?? r.path);
+    if (!key) continue;
+    if (firstByFolder.has(key)) dups.set(r.w.id, firstByFolder.get(key));
+    else firstByFolder.set(key, r.w.id);
+  }
+  return dups;
+}
 
 // Everything alive under the space whose repo (or folder) holds it, the deepest first so a worktree keeps its own.
 // What no space holds comes back as `loose`, one entry per project.

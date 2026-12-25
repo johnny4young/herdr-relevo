@@ -132,16 +132,29 @@ export class ElsewhereWatch {
   async pollBg() {
     const now = Date.now(), accounts = this.launchers().filter((a) => now >= (this.bgBackoff.get(a.launcher) ?? 0));
     const marks = await this.jobMarks(accounts);
-    const due = accounts.filter((a) => {
+    const due = [];
+    for (const a of accounts) {
       const read = this.bgRead.get(a.launcher), mark = marks.get(a.launcher);
-      if (!read || mark === undefined || mark !== read.mark) return true;
-      const live = this.bgCache.get(a.launcher)?.sessions.some((s) => s.state !== "review");
-      return now - read.at >= (live ? BG_LIVE_RECHECK_MS : BG_RECHECK_MS);
-    });
-    if (due.length) await this.tickBg({ only: new Set(due.map((a) => a.launcher)) });
+      // Startup with confirmed zero job files: seed empty cache without spawning a login shell + claude.
+      if (!read && mark === "") {
+        this.bgRead.set(a.launcher, { mark: "", at: now });
+        if (!this.bgCache.has(a.launcher)) this.bgCache.set(a.launcher, { sessions: [], interactiveIds: [] });
+        continue;
+      }
+      if (!read || mark === undefined || mark !== read.mark) {
+        due.push(a);
+        continue;
+      }
+      const cached = this.bgCache.get(a.launcher)?.sessions ?? [];
+      // No job files on disk and no cached sessions: nothing can die silently, so skip periodic re-polling.
+      if (mark === "" && cached.length === 0) continue;
+      const live = cached.some((s) => s.state !== "review");
+      if (now - read.at >= (live ? BG_LIVE_RECHECK_MS : BG_RECHECK_MS)) due.push(a);
+    }
+    if (due.length) await this.tickBg({ only: new Set(due.map((a) => a.launcher)), prefetchedMarks: marks });
   }
 
-  async tickBg({ dirty = false, manual = false, only = null } = {}) {
+  async tickBg({ dirty = false, manual = false, only = null, prefetchedMarks = null } = {}) {
     if (this.bgBusy && Date.now() - this.bgBusySince < 60000) {
       if (dirty || manual) {
         this.bgPending = true;
@@ -156,10 +169,10 @@ export class ElsewhereWatch {
       // This poll covers any dirty mark already written.
       this.lastDirty = await this.readDirty() ?? this.lastDirty;
       const launchers = this.launchers().filter((a) => !only || only.has(a.launcher));
-      // Read before asking, so a change made meanwhile is still news next time.
-      const marks = await this.jobMarks(launchers);
-      for (const a of launchers) {
-        if (!manual && Date.now() < (this.bgBackoff.get(a.launcher) ?? 0)) continue;
+      // Reuse marks from pollBg when present; otherwise read before asking so mid-poll changes stay news.
+      const marks = prefetchedMarks ?? await this.jobMarks(launchers);
+      const active = launchers.filter((a) => manual || Date.now() >= (this.bgBackoff.get(a.launcher) ?? 0));
+      await Promise.all(active.map(async (a) => {
         const [cmd, ...args] = shellArgv(`builtin print -r -- $'\\n'"${AGENTS_MARK}" && ${a.launcher} agents --all --json`);
         const r = await exec(cmd, args, { timeout: BG_TIMEOUT_MS }).catch(() => null);
         if (r?.code === 0) {
@@ -175,7 +188,7 @@ export class ElsewhereWatch {
             this.bgCache.set(a.launcher, { sessions: [], interactiveIds: [] });
           }
         }
-      }
+      }));
       await this.tick();
     } finally {
       if (gen === this.bgGen) this.bgBusy = false;

@@ -176,7 +176,7 @@ async function agy() {
   const r = await exec(cmd, args, { timeout: 95000 });
   const limits = r.code === 0 ? agyUsage(r.stdout, settings.model ?? "") : null;
   if (!limits) throw new Error(r.code === 0 ? "no usage report" : `agy exited ${r.code}`);
-  agyLast = { at: now, limits };
+  agyLast = { at: Date.now() / 1000, limits };
   return limits;
 }
 
