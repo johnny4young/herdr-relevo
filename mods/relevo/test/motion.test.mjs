@@ -10,6 +10,7 @@ import { fakeCx, find, flush } from "./fake/ui.mjs";
 const ui = await import("../ui.js");
 const { Inbox } = await import("../inbox.js");
 const { PrViews } = await import("../inbox-prs.js");
+const { TreeViews } = await import("../inbox-trees.js");
 const t = new Proxy({}, { get: (_x, name) => (typeof name === "string" ? `#${name}` : undefined) });
 const EASED = { duration: ui.MOTION.slow, easing: "ease-out" };
 
@@ -59,6 +60,23 @@ test("each half of a split button lights apart from the row it sits on", () => {
       assert.notEqual(half.pressed.fill, under.pressed.fill, id);
     }
   }
+});
+
+test("an unfilled button in a row tints see-through, red when it destroys", () => {
+  for (const [kind, ink] of [["outline", t.accent], ["ghost", t.accent], ["danger", t.blocked]]) {
+    const b = ui.button(t, "b", "Go", () => {}, { kind, inRow: true });
+    assert.deepEqual([b.hovered.fill, b.pressed.fill], [`${ink}1f`, `${ink}33`], kind);
+  }
+  assert.equal(ui.button(t, "b", "Go", () => {}, { kind: "go", inRow: true }).hovered.fill, null);
+  assert.equal(ui.button(t, "b", "Go", () => {}).hovered.fill, t.hover);
+});
+
+test("the buttons a row draws are tinted as in a row, a pending confirm included", () => {
+  const inside = (node) => assert.notEqual(node.hovered.fill, t.hover, node.key);
+  const trees = Object.assign(new TreeViews(), { deleteAsk: { path: "/w", text: "Delete it?" } });
+  for (const id of ["wt-delete-go-/w", "wt-cancel-/w"]) inside(find(trees.actionsLine(t, { path: "/w" }, {}), id));
+  inside(trees.openButton(t, { path: "/w" }));
+  inside(find(Inbox.prototype.item.call({ selected: () => false }, t, "i", { turn: "me", title: "T", main: { id: "go", label: "Go" } }), "go"));
 });
 
 test("a selected row's extra lines fade in from a container that was already there", () => {

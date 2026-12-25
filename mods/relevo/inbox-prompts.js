@@ -94,7 +94,7 @@ export class PromptViews {
           .child(button(t, `note-clear-${a.address}`, [icon("x")], (cx) => {
             this.notes.delete(a.address);
             cx.notify();
-          }, { size: "sm", tip: "Drop the note" })) : null,
+          }, { size: "sm", inRow: true, tip: "Drop the note" })) : null,
         // A click in the field must not reach the row, which would toggle it and take the focus.
         replying ? div().id(`reply-field-${a.address}`).mt(2).h(28).px(8).flex().items_center().rounded(6).border_1()
           .border_color(t.accent).bg(t.background).on_click((_e, cx) => cx.stop_propagation()).child(Input.new(this.reply).h_full()) : null,

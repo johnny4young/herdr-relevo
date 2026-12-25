@@ -487,12 +487,12 @@ export class TreeViews {
     const words = keyed ? [keycap(t, "d"), lost ? "Delete forever" : verb] : verb;
     const confirm = keyed ? [keycap(t, "enter", { tone: t.blocked }), "Confirm"] : "Confirm";
     return button(t, `wt-rm-${w.path}`, sure ? confirm : words, (cx) => this.removeTree(w, cx), {
-      size: "sm", tip: w.gone ? TIPS.forget : w.group === "pushed" ? TIPS.pushed : TIPS.remove, kind: sure || (keyed && lost) ? "danger" : "outline", disabled: this.treeBusy?.has(w.path),
+      size: "sm", inRow: true, tip: w.gone ? TIPS.forget : w.group === "pushed" ? TIPS.pushed : TIPS.remove, kind: sure || (keyed && lost) ? "danger" : "outline", disabled: this.treeBusy?.has(w.path),
     });
   }
 
   openButton(t, w) {
-    return button(t, `wt-open-${w.path}`, w.space ? "Go" : "Open", () => this.openTree(w), { size: "sm", tip: w.space ? "Go to its space" : "Open a space here" });
+    return button(t, `wt-open-${w.path}`, w.space ? "Go" : "Open", () => this.openTree(w), { size: "sm", inRow: true, tip: w.space ? "Go to its space" : "Open a space here" });
   }
 
   // Under a selected row: the question before a push or a delete, else every action with its key.
@@ -502,20 +502,20 @@ export class TreeViews {
     const cancel = (key) => button(t, id("cancel"), "Cancel", (cx) => {
       this[key] = null;
       cx.notify();
-    }, { size: "sm" });
+    }, { size: "sm", inRow: true });
     const say = (text) => div().min_w(0).text_size(11).text_color(t.blocked).child(text);
     if (this.deleteAsk?.path === w.path) {
       return line([say(this.deleteAsk.text), button(t, id("delete-go"), [keycap(t, "enter", { tone: t.blocked }), "Delete forever"], (cx) => this.askDelete(w, cx), {
-        size: "sm", kind: "danger", disabled: busy,
+        size: "sm", inRow: true, kind: "danger", disabled: busy,
         tip: this.deleteAsk.ignored?.length ? `Ignored: ${this.deleteAsk.ignored.slice(0, 8).join(", ")}` : null,
       }), cancel("deleteAsk")]);
     }
     if (this.pushAsk?.path === w.path) {
       return line([say(this.pushAsk.text), button(t, id("push-go"), this.pushAsk.label, (cx) => this.askPush(w, cx), {
-        size: "sm", kind: "danger", disabled: busy,
+        size: "sm", inRow: true, kind: "danger", disabled: busy,
       }), cancel("pushAsk")]);
     }
-    const act = (name, label, onClick, kind = "outline") => onClick && button(t, id(name), label, onClick, { size: "sm", tip: TIPS[name] ?? w.path, kind, disabled: busy });
+    const act = (name, label, onClick, kind = "outline") => onClick && button(t, id(name), label, onClick, { size: "sm", inRow: true, tip: TIPS[name] ?? w.path, kind, disabled: busy });
     return line([
       act("adopt", "Adopt as run", moves.adopt, "solid"),
       act("patch", [keycap(t, "s"), "Save patch"], moves.patch),
@@ -523,7 +523,7 @@ export class TreeViews {
       act("push", "Push backup", moves.push),
       open && !w.gone && this.openButton(t, w),
       act("folder", [keycap(t, "o"), "Open folder"], moves.folder),
-      remove && moves.forever && button(t, id("delete"), [keycap(t, "d"), "Delete forever"], moves.remove, { size: "sm", tip: TIPS.forever, kind: "danger", disabled: busy }),
+      remove && moves.forever && button(t, id("delete"), [keycap(t, "d"), "Delete forever"], moves.remove, { size: "sm", inRow: true, tip: TIPS.forever, kind: "danger", disabled: busy }),
       remove && moves.offers && this.removeButton(t, w, { keyed: true, sure }),
     ]);
   }
@@ -556,7 +556,7 @@ export class TreeViews {
         : lane === "quiet" ? this.openButton(t, w)
           : sel || asking ? null
             : w.group === "pushed" ? this.openButton(t, w)
-              : button(t, `wt-look-${w.path}`, "Look", (cx) => this.pick(id, cx), { size: "sm", tip: "What removing it would lose" });
+              : button(t, `wt-look-${w.path}`, "Look", (cx) => this.pick(id, cx), { size: "sm", inRow: true, tip: "What removing it would lose" });
     const below = [
       err || warn ? div().id(`wt-note-${w.path}`).min_w(0).text_size(11).text_color(t.blocked).child(err ?? warn) : null,
       ...(sel || asking ? [...this.loseLines(t, w), this.actionsLine(t, w, moves, { open: lane !== "quiet", remove: !moves.direct, sure })] : []),
