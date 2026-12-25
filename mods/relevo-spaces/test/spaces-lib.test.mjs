@@ -175,8 +175,10 @@ describe("spaces model helpers", () => {
 
   it("identifies duplicate local folder spaces and ignores remote machines", () => {
     const rows = [
-      { w: { id: "s1", name: "relevo" }, g: { top: "/srv/relevo" }, path: "/srv/relevo" },
-      { w: { id: "s2", name: "relevo" }, g: null, path: "/srv/relevo/" },
+      { w: { id: "s1", name: "relevo", folder: "/srv/relevo" }, g: { top: "/srv/relevo" }, path: "/srv/relevo" },
+      { w: { id: "s2", name: "relevo", folder: "/srv/relevo/" }, g: null, path: "/srv/relevo/" },
+      { w: { id: "s5", name: "web", folder: "/srv/relevo" }, g: null, path: "/srv/web" },
+      { w: { id: "s4", name: "docs", folder: "/srv/relevo/docs" }, g: { top: "/srv/relevo" }, path: "/srv/relevo/docs" },
       { w: { id: "vps/s3", name: "relevo", machine: "vps" }, g: null, path: "/srv/relevo" },
     ];
     const dups = duplicateSpaceIds(rows);

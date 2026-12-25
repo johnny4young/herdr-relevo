@@ -4,7 +4,7 @@ import { agents, props, openOverlay, closeOverlay, exec, pickFiles, run, setShar
 import { theme } from "./lib/readable.js";
 import { readRunState } from "./runtime-cli.js";
 import { TEXT_MAX } from "./lib/run-report.js";
-import { button, overlayHeight, onSubmitChord } from "./ui.js";
+import { button, overlayHeight, onSubmitChord, surface, titleText } from "./ui.js";
 import { newGoal, webLink, GOAL_STATES, STEP_STATES, goalState, withFiles } from "./lib/goals.js";
 import { readGoals, writeGoal } from "./goals-store.js";
 import { linkedDecision } from "./lib/goal-workflow.js";
@@ -381,17 +381,17 @@ export class GoalEditor {
     // own accessible name, even when the native frame supplies it.
     const field = (key, input, label) => v_flex().id(`goal-field-group-${key}`).role("group").accessibility_label(label).gap(4).child(row(label, t))
       .when(Boolean(goal), (el) => el.child((multiline.has(key) ? Textarea : Input).new(input).id(`goal-field-${key}`).disabled(this.busy).accessibility_label(label)
-        .h(multiline.has(key) ? 76 : 32).px(8).rounded(5).border(1).border_color(t.border).bg(t.background)));
+        .h(multiline.has(key) ? 76 : 32).px(8).rounded(6).border(1).border_color(t.border).bg(t.background)));
     const choice = (id, label, selected, action, tip) => button(t, id, label, action,
       { kind: selected ? "solid" : "outline", selected, disabled: this.busy, tip });
     const isNewRun = this.loadContext.mode === "run";
-    return v_flex().id("goal-editor").role("dialog").accessibility_label(isNewRun ? "New run" : "Run details").track_focus(this.h)
+    return surface(t, "goal-editor").role("dialog").accessibility_label(isNewRun ? "New run" : "Run details").track_focus(this.h)
       .on_key_down((e, cx) => {
         const platformChord = e.modifiers?.platform && !e.modifiers?.alt && !e.modifiers?.control;
         if (platformChord && (e.key === "s" || e.key === "enter")) { cx.stop_propagation(); this.save(cx); }
       })
-      .w_full().h(overlayHeight(isNewRun ? 320 : p?.goalId ? 620 : 440)).max_h_full().min_h(0).p(14).gap(10).bg(t.popover ?? t.surface).text_color(t.foreground).text_size(13)
-      .child(h_flex().gap(8).items_center().child(div().flex_1().font_semibold().child(isNewRun ? "New run" : "Run details"))
+      .w_full().h(overlayHeight(isNewRun ? 320 : p?.goalId ? 620 : 440)).max_h_full().min_h(0)
+      .child(h_flex().gap(8).items_center().child(titleText(isNewRun ? "New run" : "Run details").flex_1())
         .child(button(t, "goal-cancel", "Close", () => closeOverlay(p?.overlay), { tip: this.busy && !this.loading ? "Close this editor. A save already started may still complete." : "Close without saving these edits" })))
       // Steps, owner, priority and lead stay out of the way until a run uses them or the person asks.
       .when(!isNewRun, (el) => el.child(h_flex().gap(6)
@@ -431,7 +431,7 @@ export class GoalEditor {
                 cx.notify();
               }, { size: "sm", disabled: this.busy || this.issueBusy, tip: "Import a GitHub issue (#123 or URL) into this run prompt" })))
             .when(this.issueOpen, (content) => content.child(h_flex().id("new-run-issue-bar").gap(6).items_center()
-              .child(div().flex_1().min_w(0).h(30).px(8).flex().items_center().rounded(5).border(1).border_color(t.accent).bg(t.background)
+              .child(div().flex_1().min_w(0).h(30).px(8).flex().items_center().rounded(6).border(1).border_color(t.accent).bg(t.background)
                 .child(Input.new(this.issueRef).id("new-run-issue-input").disabled(this.issueBusy).w_full()))
               .child(button(t, "new-run-issue-load", this.issueBusy ? "Loading…" : "Load", (cx) => this.importIssue(cx),
                 { size: "sm", kind: "solid", disabled: this.busy || this.issueBusy }))))

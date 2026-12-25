@@ -95,38 +95,23 @@ fi
 mv -f "$req.tmp" "$req" 2>/dev/null || exit 0
 
 armed=0
+began=$SECONDS
+last="" status=""
 
-# Parse hc get JSON in pure bash (compatible with macOS bash 3.2) to avoid spawning jq on every poll.
+# Sets `status`. While you decide the record stays the same, so jq runs only when it changes.
 hc_status() {
-  local out compact
-  out=$("$hc" get "$t" --json 2>/dev/null) || out=""
-  [ -n "$out" ] || return 0
-  compact="${out//[[:space:]]/}"
-  case "$compact" in
-    *'"state":"live"'*)
-      case "$compact" in
-        *'"status":{"state":"blocked"'*|*'"status":"blocked"'*) printf 'blocked\n' ;;
-        *'"status":{"state":"working"'*|*'"status":"working"'*) printf 'working\n' ;;
-        *'"status":{"state":"idle"'*|*'"status":"idle"'*) printf 'idle\n' ;;
-        *'"status":{"state":"done"'*|*'"status":"done"'*) printf 'done\n' ;;
-      esac
-      ;;
-    *'"kind":"not_found"'*|*'"state":"'*) printf 'gone\n' ;;
-  esac
+  local now
+  now=$("$hc" get "$t" --json 2>/dev/null)
+  [ "$now" = "$last" ] && return
+  last=$now
+  status=$("$jq" -r '
+    if .state == "live" then
+      (.status | if type == "object" then .state else . end) // ""
+    elif ((.state // "") != "" or .kind == "not_found") then
+      "gone"
+    else "" end
+  ' <<<"$now" 2>/dev/null)
 }
-
-now_epoch() {
-  if [ -n "${EPOCHSECONDS:-}" ]; then
-    printf '%s\n' "$EPOCHSECONDS"
-  else
-    date +%s
-  fi
-}
-
-# Check ans/<id>.json every poll (0 forks), but query hc/time every 4th tick (~1s at default 0.25s poll).
-check_every="${RELEVO_ASK_CHECK_EVERY:-4}"
-[[ $check_every =~ ^[1-9][0-9]*$ ]] || check_every=4
-tick=0
 
 while :; do
   if [ -s "$ans" ]; then
@@ -134,27 +119,20 @@ while :; do
     cleanup
     exit 0
   fi
-  if [ $((tick % check_every)) -eq 0 ]; then
-    if [ "$tick" -eq 0 ]; then
-      elapsed=0
-    else
-      now_ts=$(now_epoch)
-      elapsed=$((now_ts - start_ts))
-    fi
-    if [ "$elapsed" -ge "$timeout_s" ]; then
-      finish timeout
-    fi
-    if [ "$watch" = 1 ]; then
-      case "$(hc_status)" in
-        blocked) armed=1 ;;
-        gone) finish gone ;;
-        working | idle | done)
-          [ "$armed" = 1 ] && finish answered_in_terminal
-          [ "$elapsed" -ge "$((10#$unseen_s))" ] && finish not_prompted
-          ;;
-      esac
-    fi
+  elapsed=$((SECONDS - began))
+  if [ "$elapsed" -ge "$timeout_s" ]; then
+    finish timeout
   fi
-  tick=$((tick + 1))
+  if [ "$watch" = 1 ]; then
+    hc_status
+    case "$status" in
+      blocked) armed=1 ;;
+      gone) finish gone ;;
+      working | idle | done)
+        [ "$armed" = 1 ] && finish answered_in_terminal
+        [ "$elapsed" -ge "$((10#$unseen_s))" ] && finish not_prompted
+        ;;
+    esac
+  fi
   sleep "$poll"
 done

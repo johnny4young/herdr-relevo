@@ -164,7 +164,7 @@ Colors are the theme's, except `dim` and `muted`: every panel raises them toward
   what it asks, or its last words, from the end of its local transcript. A click opens its last message in place, with
   **Open in Claude Desktop** or **Show <app>**.
 - **Settings dialog** (800×700, gear button in the bottom status bar): accounts (chip preview, label, letter, launcher, Claude
-  dir, colors), Codex's launcher, OTHER CLIS (launcher, On/Off, × and **Offer again** for an ignored one), contexts (label, account, orgs), fallback order, repos root, skills, review owners, live **HEALTH** diagnostics (git, gh auth, hc, hook, runs runtime, account quotas) and **ABOUT**; Save.
+  dir, colors), Codex's launcher, OTHER CLIS (launcher, On/Off, × and **Offer again** for an ignored one), contexts (label, account, orgs), fallback order, repos root, skills, review owners, live **HEALTH** diagnostics (git, gh auth, hc, hook, Codex CLI, runs runtime, account quotas) and **ABOUT**; Save.
 - **Week dialog** (720×460): `Agent time · week of <date>` with ‹ › and **Copy**, a table of tickets × Mon–Sun
   plus total, today's column in the accent color.
 - **Handoff popup** (340px): "Continue <tab> with…", then one 46px row per account, Codex included: a number
@@ -177,7 +177,7 @@ Colors are the theme's, except `dim` and `muted`: every panel raises them toward
   label: the focused repository's account adds its name; from 50% the ring is `ansi3`, with no number; from 80% the
   item is tinted and adds the percent, and "resets 23:00" from 360px; a reading older than 30 min has a dim ring and
   its age ("42m"); an account with no reading has an empty ring with "?"; at 150px or less only chips and rings show.
-- **Account usage popup** (420px, up to 500px tall): a header with "Account usage", the age of the newest reading
+- **Account usage popup** (440px, up to 500px tall): a header with "Account usage", the age of the newest reading
   ("read 2m ago"), **Settings** and **Refresh** (`R`); the focus picker; then one section per account, with
   hairlines between them. A section has the chip, the label, one note and a numbered button; under it a "5h" and a
   "Weekly" row (the window's real length when it is longer, "30d"), each a band with a pace tick and "12% · resets
@@ -415,9 +415,13 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
   Every space, the folders, the quiet line and the "no space" rows start open; a chevron closes one and localStorage
   `closed` remembers it. An open space lists its terminals that run, listen or failed (not a resting shell) and outside
   servers from `aliveBySpace` (servers by folder, the deepest space's repo; terminals by space); agents and Claude
-  sessions are placed too, but only to keep a space from going quiet, and are drawn in Agents alone. The data comes from shared `relevo.alive`, which the Relevo mod's `AliveWatch` (`alive.js`) writes every 10 s while the
+  sessions are placed too, but only to keep a space from going quiet, and are drawn in Agents alone. The data comes from shared `relevo.alive`, which the Relevo mod's `AliveWatch` (`alive.js`) writes every 30 s while the
   window is in front (terminal rows with ports, and `outsideServers`: listening processes no Herdr terminal owns, run from
   home, with the `.app` they came from). Terminal actions go back as `relevo.term-<open|peek|restart|stop|close>-<address>`.
+  **Tidy N** in the header, pressed twice, closes the shells an ended Claude session left (label `agent.ended`): on this
+  machine, for over a minute, with no input later than 5 s after (Claude still reads the terminal as it leaves), no process or live terminal under them, and not the focused one. The second press
+  closes only what the first one counted, after reading the processes again (`lib/ended-shells.js`). Tabs dims the same shells. A `dup` chip
+  marks a space made for the folder of an earlier one and still in the same place, and selects that one.
   A row's PR chip reads shared `relevo.repoPRs` (Reviews' Now PR rows by repo name: open, and how many need me); a
   click sends `relevo.reviews-for-<repo>`, which lands on Now with the filter set to it. `quietSpaces` keeps when each
   space was last busy (active, an agent not idle, changed files, a session, a port, a running terminal or a PR that needs

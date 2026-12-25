@@ -30,33 +30,9 @@ export async function staleOf(main, force = true) {
   return { main, list };
 }
 
-// Single-branch repos cannot have stale non-default branches; pre-filter without spawning git per repo.
-const MULTI_BRANCH = [
-  'for d in "$@"; do',
-  '  [ -d "$d/.git" ] || { printf "%s\\n" "$d"; continue; }',
-  '  n=0',
-  '  if [ -d "$d/.git/refs/heads" ]; then n=$(find "$d/.git/refs/heads" -type f 2>/dev/null | wc -l | tr -d " "); fi',
-  '  if [ "$n" -le 1 ] && [ -f "$d/.git/packed-refs" ]; then',
-  '    p=$(grep -c " refs/heads/" "$d/.git/packed-refs" 2>/dev/null || echo 0)',
-  '    n=$((n + p))',
-  '  fi',
-  '  [ "$n" -gt 1 ] && printf "%s\\n" "$d"',
-  'done',
-  'printf "END\\n"',
-].join("\n");
-
 // Every clone, AT_ONCE at a time, in the clones' order: the branches, and the repos that could not be read.
 export async function scanStale(force = false) {
-  const allMains = await clones();
-  let mains = allMains;
-  if (allMains.length) {
-    const pre = await exec("sh", ["-c", MULTI_BRANCH, "sh", ...allMains]).catch(() => null);
-    const lines = String(pre?.stdout ?? "").trim().split("\n");
-    if (pre?.code === 0 && lines.at(-1) === "END") {
-      mains = lines.slice(0, -1).filter(Boolean);
-    }
-  }
-  const read = new Array(mains.length);
+  const mains = await clones(), read = new Array(mains.length);
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(AT_ONCE, mains.length) }, async () => {
     while (next < mains.length) {

@@ -5,7 +5,6 @@ import { machineOf } from "./machines.js";
 
 const SHELLS = new Set(["zsh", "bash", "fish", "sh", "dash", "nu", "login", "tcsh", "ksh"]);
 const DAY_MS = 24 * 3600e3;
-export const EXITED_AGENT_GRACE_MS = 60_000;
 export const base = (p) => String(p ?? "").split("/").pop().replace(/^-/, "");
 const isShell = (argv) => SHELLS.has(base(argv?.[0]));
 // "npm run dev", not the full paths of node and vite.js.
@@ -23,17 +22,6 @@ export function isAgent(k, agentAddresses = new Set()) {
   return agentAddresses.has(k.address) || Boolean(k.program?.agent) || (k.status !== null && typeof k.status === "object" && Boolean(k.status.app));
 }
 
-// Live resting shell whose Claude session exited cleanly past the grace window.
-export function isExitedAgent(k, now = Date.now()) {
-  const raw = k?.labels?.["agent.ended"];
-  if (!raw || k.state !== "live" || !isShell(k.argv)) return false;
-  const fg = k.foreground ?? null;
-  if (Boolean(fg?.pid) && fg.pid !== k.pid) return false;
-  const sec = Number(String(raw).split(":")[0]);
-  if (!Number.isFinite(sec) || sec <= 0) return false;
-  return now - sec * 1000 >= EXITED_AGENT_GRACE_MS;
-}
-
 // One terminal as a row, or null for an agent. state: running | idle | old | failed | done.
 export function terminalRow(k, { agents = new Set(), panes = [], paneByTerminal = null, activeSpaceId = null, now = Date.now() } = {}) {
   if (!k?.address || isAgent(k, agents)) return null;
@@ -41,7 +29,6 @@ export function terminalRow(k, { agents = new Set(), panes = [], paneByTerminal 
   const shell = isShell(k.argv), wrapped = wrappedCommand(k.argv);
   const fg = k.foreground ?? null, busy = Boolean(fg?.pid) && fg.pid !== k.pid;
   const live = k.state === "live";
-  const exitedAgent = isExitedAgent(k, now);
   const inActiveSpace = Boolean(pane && activeSpaceId && k.labels?.["herdr.space"] === activeSpaceId);
   const state = !live ? (shell || k.exit_code === 0 || k.exit_code == null ? "done" : "failed")
     : busy || !shell ? "running" : !inActiveSpace && now - (k.created_ms ?? now) > DAY_MS ? "old" : "idle";
@@ -49,7 +36,7 @@ export function terminalRow(k, { agents = new Set(), panes = [], paneByTerminal 
   const title = k.name && !/^relevo-[0-9a-f]+$/.test(k.name) ? k.name : busy ? command(fg.argv) || base(fg.name)
     : wrapped?.length ? command(wrapped) : shell ? base(k.argv[0]) : command(k.argv) || "terminal";
   return {
-    id: `term-${k.address}`, address: k.address, machine: machineOf(k.address), title, state, live, shell, exitedAgent, background: live && !pane,
+    id: `term-${k.address}`, address: k.address, machine: machineOf(k.address), title, state, live, shell, background: live && !pane,
     pane: pane?.pane ?? null, branch: pane?.branch ?? null, cwd: fg?.cwd ?? k.cwd ?? null, space: space || base(k.cwd) || "Elsewhere", tab: tab ?? null,
     spaceId: k.labels?.["herdr.space"] ?? null, argv: k.argv ?? [], name: k.name ?? null, exit: k.exit_code ?? null,
     pids: [k.pid, fg?.pid].filter(Boolean), at: (live ? k.created_ms : k.finished_ms ?? k.created_ms) ?? now,
@@ -80,7 +67,9 @@ export function parseListening(text) {
 }
 
 // macOS `netstat -anv -p tcp` LISTEN rows → [{ pid, port }] without scanning every process's FD table.
+// Only the layout with a `process:pid` column: older macOS versions print others, which read as nothing.
 export function parseNetstatListening(text) {
+  if (!/\bprocess:pid\b/.test(text ?? "")) return [];
   const out = [];
   const seen = new Set();
   for (const line of String(text ?? "").split("\n")) {
@@ -151,32 +140,22 @@ export function appOf(pid, procs) {
   return null;
 }
 
-// PIDs that may be outside servers, skipping Herdr-owned trees, Claude sessions, and ephemeral ports before lsof -d cwd.
-export function filterStrayPids(listening, procs, owned) {
+// Ports from 49152 up are handed out by the system (an editor's or an agent's side channel), not a server someone started.
+export const DYNAMIC_PORT = 49152;
+
+// The listeners no Herdr terminal owns. Claude sessions show as sessions, not as servers.
+export function strayListeners(listening, procs, owned) {
   const ownedBy = (pid) => {
     for (let at = pid, hops = 0; at > 1 && hops < 32; at = procs.get(at)?.ppid, hops++) if (owned.has(at)) return true;
     return false;
   };
-  const pids = new Set();
-  for (const { pid, port } of listening) {
-    if (port >= DYNAMIC_PORT || ownedBy(pid) || base(procs.get(pid)?.comm) === "claude") continue;
-    pids.add(pid);
-  }
-  return [...pids];
+  return listening.filter(({ pid, port }) => port < DYNAMIC_PORT && !ownedBy(pid) && base(procs.get(pid)?.comm) !== "claude");
 }
 
 // Listening processes no Herdr terminal owns, one per process with all its ports: a server started in another app.
-// Ports from 49152 up are handed out by the system (an editor's or an agent's side channel), not a server someone started.
-export const DYNAMIC_PORT = 49152;
 export function outsideServers(listening, procs, owned, cwds, home) {
-  const ownedBy = (pid) => {
-    for (let at = pid, hops = 0; at > 1 && hops < 32; at = procs.get(at)?.ppid, hops++) if (owned.has(at)) return true;
-    return false;
-  };
   const byPid = new Map();
-  for (const { pid, port } of listening) {
-    // Claude sessions show as sessions, not as servers.
-    if (port >= DYNAMIC_PORT || ownedBy(pid) || base(procs.get(pid)?.comm) === "claude") continue;
+  for (const { pid, port } of strayListeners(listening, procs, owned)) {
     const cwd = cwds.get(pid);
     // Only the person's own servers: system services run from / or outside home.
     if (!cwd || !(cwd === home || cwd.startsWith(`${home}/`))) continue;

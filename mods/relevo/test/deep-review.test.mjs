@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fake, resetFake, calls, theme } from "./fake/herdr.mjs";
-import { fakeCx, flush, find, text } from "./fake/ui.mjs";
+import { click, fakeCx, flush, find, text } from "./fake/ui.mjs";
 import { newGoal, saveGoal, emptyGoals } from "../lib/goals.js";
 import { prepareReview } from "../runtime/worktree.mjs";
 import { draftReview, findingsPrompt, mergedFindings } from "../lib/deep-review.js";
@@ -430,6 +430,49 @@ test("the deep review dialog: how many reviewers, each one's account, model and 
   inbox.takeDeepAsk(icx);
   assert.equal(inbox.deepFor, PR.url, "the Inbox opens the reviewers");
   assert.equal(fake.stored[DEEP_ASK], null);
+});
+
+test("Enter on a focused option of the deep review dialog picks it and starts nothing", async () => {
+  const { DeepReviewDialog, DEEP_ASK } = await import("../deep-review-dialog.js");
+  fake.props = { pr: { url: PR.url, number: 7, repo: "me/app", headRefOid: "a".repeat(40) }, folder: "/work/app", overlay: 9 };
+  const d = new DeepReviewDialog(), cx = fakeCx();
+  d.init({}, cx); await flush();
+  let onDialog = true;
+  d.h = { focus() { onDialog = true; }, is_focused: () => onDialog, release() {} };
+  click(find(d.render(cx), "deep-0-effort"), cx);
+  const option = find(d.render(cx), "deep-0-effort-xhigh");
+  assert.deepEqual([option.kind, option.accessibleLabel], ["button", "xhigh"]);
+  onDialog = false;
+  d.key({ key: "enter" }, cx);
+  assert.equal(fake.stored[DEEP_ASK], undefined);
+  assert.deepEqual(fake.closedOverlays, []);
+  click(option, cx);
+  assert.equal(onDialog, true, "the dialog takes the keyboard back from the row that closed");
+  d.key({ key: "enter" }, cx);
+  assert.equal(fake.stored[DEEP_ASK].setup[0].effort, "xhigh");
+});
+
+test("the deep review dialog keeps the keyboard when what held the focus goes away", async () => {
+  const { DeepReviewDialog } = await import("../deep-review-dialog.js");
+  fake.props = { pr: { url: PR.url, number: 7, repo: "me/app", headRefOid: "a".repeat(40) }, folder: "/work/app", overlay: 9 };
+  const d = new DeepReviewDialog(), cx = fakeCx();
+  d.init({}, cx); await flush();
+  let onDialog = true;
+  d.h = { focus() { onDialog = true; }, is_focused: () => onDialog, release() {} };
+  const press = (id) => click(find(d.render(cx), id), cx);
+  for (const [how, act] of [["Escape", () => d.key({ key: "escape" }, cx)], ["+", () => d.key({ key: "+" }, cx)], ["a digit", () => d.key({ key: "2" }, cx)],
+    ["Remove", () => press("deep-1-remove")], ["another menu", () => press("deep-0-account")]]) {
+    d.menu = null;
+    press("deep-0-effort");
+    onDialog = false;
+    act();
+    assert.equal(find(d.render(cx), "deep-0-effort-xhigh"), null, `${how} closes the menu`);
+    assert.equal(onDialog, true, how);
+  }
+  assert.deepEqual(fake.closedOverlays, []);
+  onDialog = false;
+  d.switchTightAccounts(cx);
+  assert.equal(onDialog, true, "Switch to");
 });
 
 test("a machine without the codex command never offers Codex", async () => {

@@ -104,6 +104,7 @@ test('under the cap the band is the accent; with no cap there is no band, and a 
   let { v, cx } = await opened([twice()], [{ ...goal, maxAgentMinutes: 60 }]);
   let tree = v.render(cx);
   assert.equal(find(tree, 'run-cost-band').items[0].items[1].fill, t.accent);
+  assert.equal(find(tree, 'run-cost-band').items[0].items[1].key, `run-cost-${goal.id}-fill`, 'another run does not slide from this bar');
   assert.equal(find(tree, 'run-cost-minutes').ink, null);
   assert.equal(text(find(tree, 'run-cost')), '27 of 60 agent min · 2 attempts · 1 of 1 check passed Pause automation');
   resetFake();

@@ -172,7 +172,7 @@ test("coordinator holds dispatch while machine is busy and reaps idle finished t
 
 test("MachineWatch.tickHealth publishes badge on pressure and clears when healthy or stale", async () => {
   const watch = new MachineWatch();
-  fake.exec = () => ({ code: 0, stdout: JSON.stringify({ result: { cores: 8, load: 1, cpu: 12, memory: 91, disk: 40, at: 1000 } }) });
+  fake.exec = () => ({ code: 0, stdout: "---OS---\nDarwin\n---SYSCTL---\n{ 1.00 1.00 1.00 }\n8\n17179869184\n9\n---DF---\n/dev/disk3 100 40 60 40% /\n" });
   await watch.tickHealth(50000);
   assert.equal(fake.stored[MACHINE_HEALTH].local.level, "over");
   assert.equal(fake.stored[MACHINE_HEALTH].local.label, "RAM 91%");

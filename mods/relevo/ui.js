@@ -3,6 +3,11 @@ import { h_flex, v_flex, Button } from "gpui-base";
 import { appHome, exec, readTextFile, settings, shared, setShared, window } from "herdr";
 import { relevoKeys, formatShortcut } from "./lib/keys.js";
 import { QUOTA_WARN } from "./lib/account-status.js";
+import { button, ease, lit, reveal } from "./lib/controls.js";
+import { MOTION } from "./lib/scale.js";
+
+export { MOTION } from "./lib/scale.js";
+export { button, ease, lit, litInRow, reveal, surface, menuItem, menuTitle, menuSeparator, dialogHeader, dialogTitle, fieldFrame, titleText } from "./lib/controls.js";
 
 // Opens only HTTPS links so untrusted PR/run data cannot invoke local schemes or open(1) flags.
 export function openUrl(url) {
@@ -23,12 +28,6 @@ export function paced(fn, slower = 0) {
   };
 }
 
-const SIZES = {
-  sm: { h: 24, px: 7, text: 11, radius: 5 },
-  md: { h: 28, px: 9, text: 13, radius: 6 },
-  lg: { h: 32, px: 12, text: 13, radius: 6 },
-};
-
 export function overlayHeight(preferred, fraction = 0.85) {
   if (!Number.isFinite(preferred) || preferred <= 0 || !Number.isFinite(fraction) || fraction <= 0 || fraction > 1) return preferred;
   try {
@@ -38,39 +37,6 @@ export function overlayHeight(preferred, fraction = 0.85) {
   } catch {
     return preferred;
   }
-}
-
-const FILLED = { go: "blocked", accent: "accent" };
-// The words of a label, with its tip; a label of icons alone is read as its tip.
-function spoken(label, tip, id) {
-  const words = (Array.isArray(label) ? label : [label]).filter((part) => typeof part === "string").join(" ");
-  return words ? (tip ? `${words}. ${tip}` : words) : tip ?? id;
-}
-
-// kind: "outline" (default), "solid", "go" (the one action of a row that waits on you), "accent", "ghost" (no frame until hovered or selected) or "danger". A disabled button keeps its place and ignores clicks.
-export function button(t, id, label, onClick, { kind = "outline", size = "md", tip = null, disabled = false, selected = false, accessibleLabel = null } = {}) {
-  const s = SIZES[size];
-  const quiet = size === "sm" ? t.muted : t.foreground;
-  return Button.new(id).id(id).h(s.h).px(s.px).flex_none().flex().items_center().gap(5).rounded(s.radius).text_size(s.text)
-    .disabled(disabled).selected(selected).tab_index(0).tab_stop(!disabled)
-    .accessibility_label(accessibleLabel ?? spoken(label, tip, id))
-    .focus((el) => el.border_2().border_color(t.accent))
-    .when(disabled, (el) => el.bg(t.raised).text_color(t.dim))
-    .when(!disabled && kind === "solid", (el) => el.bg(t.solid).text_color(t.solid_foreground).cursor_pointer())
-    .when(!disabled && Boolean(FILLED[kind]), (el) => el.bg(t[FILLED[kind]]).text_color(t.solid_foreground).font_semibold().cursor_pointer())
-    .when(!disabled && kind === "outline", (el) => el.border_1().border_color(t.border).text_color(quiet).cursor_pointer()
-      .hover((st) => st.bg(t.hover).text_color(t.foreground)))
-    .when(!disabled && kind === "outline" && selected, (el) => el.bg(t.selected).border_color(t.accent).text_color(t.foreground))
-    .when(!disabled && kind === "ghost", (el) => el.text_color(selected ? t.foreground : quiet).cursor_pointer()
-      .when(selected, (g) => g.bg(t.selected)).hover((st) => st.bg(t.hover).text_color(t.foreground)))
-    .when(!disabled && kind === "danger", (el) => el.border_1().border_color(t.blocked).text_color(t.blocked).cursor_pointer()
-      .hover((st) => st.bg(t.hover)))
-    .when(Boolean(tip), (el) => el.tooltip(tip))
-    .when(!disabled, (el) => el.on_click((_e, cx) => {
-      cx.stop_propagation();
-      onClick(cx);
-    }))
-    .children(Array.isArray(label) ? label : [label]);
 }
 
 // A small status label; tone colors the text, the surface stays neutral.
@@ -147,7 +113,7 @@ export function row(t, id, { turn = "open", kind = null, title, detail = null, r
   const where = machine ? `${machine.name}${machine.away ? " (offline)" : ""}` : null;
   return v_flex().id(id).flex_none().rounded(6).border_1().border_color(selected ? t.accent : `${t.accent}00`)
     .when(selected, (el) => el.bg(t.selected))
-    .when(Boolean(onSelect), (el) => el.cursor_pointer().on_click((_e, cx) => onSelect(cx)))
+    .when(Boolean(onSelect), (el) => el.cursor_pointer().when(!selected, (r) => r.map(lit(t))).on_click((_e, cx) => onSelect(cx)))
     .when(Boolean(tip || where), (el) => el.tooltip([where, tip].filter(Boolean).join(" · ")))
     .child(v_flex().min_h(38).py(4).pr(8).gap(2).justify_center()
       .child(h_flex().gap(8).items_center().min_w(0)
@@ -166,7 +132,7 @@ export function row(t, id, { turn = "open", kind = null, title, detail = null, r
         .text_color(hot ? t.blocked : t.muted).tooltip(reason).child(reason)))
       .when(Boolean(sub), (el) => el.child(h_flex().pl(LANE + 8 + 19).gap(7).items_center().min_w(0).text_size(11).text_color(t.muted).child(sub)))
       .when(Boolean(lines), (el) => el.child(v_flex().pl(LANE + 8).min_w(0).gap(2).children(lines))))
-    .when(Boolean(below), (el) => el.child(v_flex().pl(LANE + 19).pr(8).pb(8).gap(5).children(below)));
+    .when(Boolean(onSelect) || Boolean(below), (el) => el.child(reveal(`${id}-below`, Boolean(below), (b) => b.pl(LANE + 19).pr(8).pb(8).gap(5).children(below))));
 }
 
 // Rows are separated by a hairline that starts at the body, past the lane; an inset of 0 runs edge to edge.
@@ -176,8 +142,8 @@ export const joined = (t, rows) => rows.filter(Boolean).flatMap((el, i) => (i ? 
 // A row action as data, so its button, its key and its keycap come from one table; `el` is a control drawn elsewhere.
 export function actionButton(t, a) {
   if (a.el) return typeof a.el === "function" ? a.el() : a.el;
-  const { kind, size, tip, disabled, accessibleLabel } = a;
-  return button(t, a.id, a.label, a.run, { kind, size, tip, disabled, accessibleLabel });
+  const { kind, size, tip, disabled, accessibleLabel, inRow } = a;
+  return button(t, a.id, a.label, a.run, { kind, size, tip, disabled, accessibleLabel, inRow });
 }
 
 // The keys a row answers, from the same table its buttons come from.
@@ -261,13 +227,15 @@ export const legs = (t, list, { bare = false } = {}) => h_flex().gap(bare ? 2 : 
 
 // A usage window: fill to the level, a tick where its time is (pace 0–1, like a quota window's).
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
-export function band(t, width, pct, pace = null, { thin = false, tone = null } = {}) {
+export function band(t, width, pct, pace = null, { thin = false, tone = null, id = null } = {}) {
   const [bar, box, top] = thin ? [2, 5, 1.5] : [3, 7, 2], fill = clamp(pct, 0, 100);
+  // With an id, the fill and the tick slide to a new reading instead of jumping.
+  const slide = (el, part, property) => (id ? el.id(`${id}-${part}`).transition(property, ease(MOTION.slow)) : el);
   return div().relative().w(width).h(box).flex_none()
     .child(div().absolute().left(0).top(top).w(width).h(bar).rounded(2).bg(t.raised))
-    .child(div().absolute().left(0).top(top).h(bar).rounded(2).bg(tone ?? quotaTone(t, fill)).w(Math.max(fill ? 2 : 0, Math.round((width * fill) / 100))))
-    .when(pace != null, (el) => el.child(div().absolute().top(0).w(1).h(box).bg(t.foreground).opacity(0.7)
-      .left(Math.round(width * clamp(pace, 0, 1)))));
+    .child(slide(div().absolute().left(0).top(top).h(bar).rounded(2).bg(tone ?? quotaTone(t, fill)).w(Math.max(fill ? 2 : 0, Math.round((width * fill) / 100))), "fill", "width"))
+    .when(pace != null, (el) => el.child(slide(div().absolute().top(0).w(1).h(box).bg(t.foreground).opacity(0.7)
+      .left(Math.round(width * clamp(pace, 0, 1))), "tick", "left")));
 }
 
 // What a popup's key handler asks first: a chord is the app's, and 1–9 pick a numbered row.
@@ -318,6 +286,9 @@ export function foldRow(view, t, id, key, label, { gap = false, onOpen = null, a
   return h_flex().min_h(28).pl(LANE).pr(8).when(gap, (el) => el.pt(6)).when(!gap, (el) => el.py(2))
     .items_center().gap(6).child(trigger).child(after);
 }
+
+// A fold's rows under its line, fading in as it opens.
+export const foldBody = (view, key, rows, gap = 2) => reveal(`fold-${key}`, Boolean(view.expanded[key]), (el) => el.flex_none().gap(gap).children(rows().filter(Boolean)));
 
 // A text field keeps ⌘Enter from the window: a textarea inserts the line break, then emits submit.
 export function onSubmitChord(state, run) {

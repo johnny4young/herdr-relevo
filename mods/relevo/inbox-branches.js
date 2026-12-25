@@ -112,7 +112,7 @@ export class BranchViews {
       turn: "old", kind: "tree", title: b.repo, reason: `${b.name} · ${staleReason(b, now)}`, tip: b.main, selected: this.selected(id),
       onSelect: this.pick ? (cx) => this.pick(id, cx) : null,
       action: button(t, `br-del-${b.main}:${b.name}`, ask ? "Confirm" : "Delete branch", (cx) => this.deleteStale(b, cx), {
-        size: "sm", disabled: this.staleBusy?.has(id), kind: ask ? "danger" : "outline",
+        size: "sm", inRow: true, disabled: this.staleBusy?.has(id), kind: ask ? "danger" : "outline",
         tip: ask ? "Runs git branch -D; its commit goes to deletions.log" : "Runs git branch -d, which keeps a branch whose commits are not merged",
       }),
       below: note ? [div().id(`br-note-${b.main}:${b.name}`).min_w(0).text_size(11).text_color(t.blocked).child(note)] : null,

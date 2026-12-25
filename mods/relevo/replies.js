@@ -5,7 +5,7 @@ import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
 import { claudeAccounts } from "./accounts.js";
 import { contextOfPath } from "./context.js";
-import { grabFocus } from "./ui.js";
+import { fieldFrame, grabFocus, surface } from "./ui.js";
 import { historySuggestions, rankReplies, recordUse, normal } from "./lib/replies.js";
 import { taskBag } from "./lib/tasks.js";
 
@@ -149,10 +149,9 @@ export class QuickReplies {
 
   render() {
     const t = theme(), p = props(), typed = Boolean(this.input.value().trim());
-    return v_flex().id("quick-replies").size_full().p(12).gap(8)
-      .bg(t.popover ?? t.surface).text_color(t.foreground).text_size(13)
+    return surface(t, "quick-replies", "palette").size_full()
       .child(div().text_size(11).text_color(t.dim).truncate().child(`To ${p?.name ?? ""}`))
-      .child(Input.new(this.input).id("reply-input").disabled(this.sending).h(32).px(10).items_center().rounded(6).border(1).border_color(t.accent).bg(t.background))
+      .child(fieldFrame(t, Input.new(this.input).id("reply-input").disabled(this.sending)))
       .when(this.sending, (el) => el.child(div().id("reply-send-status").role("status").text_size(11).text_color(t.muted)
         .child("Sending…")))
       .when(Boolean(this.error), (el) => el.child(div().id("reply-send-error").role("alert").text_size(11).text_color(t.blocked).child(this.error)))
@@ -161,7 +160,7 @@ export class QuickReplies {
         .children(this.list().map(({ text, uses }, i) => h_flex().id(`reply-${i}`).h(30).px(8).gap(8).flex_none().items_center().rounded(6)
           .when(!this.sending, (el) => el.cursor_pointer())
           .when(i === this.at && !typed, (el) => el.bg(t.selected))
-          .hover((s) => s.bg(t.hover))
+          .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
           .when(Boolean(uses), (el) => el.tooltip(`From your history · ${uses} times`))
           .when(!this.sending, (el) => el.on_click((_e, cx) => this.send(text, cx)))
           .child(div().w(10).flex_none().text_size(11).text_color(t.dim).child(i < 9 ? String(i + 1) : ""))

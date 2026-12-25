@@ -223,7 +223,7 @@ export class FileEditor {
     const button = (id, label, onClick, strong) => div().id(id).h(22).px(8).flex_none().flex().items_center().rounded(5)
       .cursor_pointer().text_size(11)
       .when(strong, (el) => el.bg(t.solid ?? t.accent).text_color(t.solid_foreground ?? t.accent_foreground))
-      .when(!strong, (el) => el.border(1).border_color(t.border).text_color(t.muted).hover((s) => s.bg(t.hover)))
+      .when(!strong, (el) => el.border(1).border_color(t.border).text_color(t.muted).hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)))
       .on_click((_e, cx) => onClick(cx))
       .child(label);
     return h_flex().flex_none().gap(6).items_center()
@@ -243,7 +243,7 @@ export class FileEditor {
           .child(this.disk === null ? "Deleted on disk" : "Changed on disk"))
         // Nothing to reload from a deleted file, and it would discard the edits.
         .when(this.disk !== null, (el) => el.child(div().id("fe-reload").px(8).h(22).flex().items_center().rounded(5).cursor_pointer()
-          .border(1).border_color(t.border).hover((s) => s.bg(t.hover))
+          .border(1).border_color(t.border).hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
           .on_click((_e, cx) => taskBag(this).track(cx.spawn(async (cx) => this.reload(cx)))).child("Reload")))
         .child(div().id("fe-keep").px(8).h(22).flex().items_center().rounded(5).cursor_pointer()
           .bg(t.solid ?? t.accent).text_color(t.solid_foreground ?? t.accent_foreground)

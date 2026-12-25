@@ -1,5 +1,5 @@
 import { div } from "gpui-kit";
-import { h_flex, v_flex, Button } from "gpui-base";
+import { h_flex, Button } from "gpui-base";
 import { props, closeOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
 import { windowLabel } from "./lib/time.js";
@@ -8,7 +8,7 @@ import { accountFor } from "./context.js";
 import { SKILLS, configuredSkill, launchSkill } from "./skills.js";
 import { skillUses, openPrSession } from "./prsession.js";
 import { rankSkills, localBranch, reviewSkills } from "./lib/prmenu.js";
-import { alertLine, grabFocus, held, spinner } from "./ui.js";
+import { alertLine, grabFocus, held, menuItem, menuSeparator, spinner, surface } from "./ui.js";
 import { openSettings } from "./settings.js";
 import { deepSetup } from "./deep-review.js";
 import { setupLine } from "./lib/deep-setup.js";
@@ -161,7 +161,7 @@ export class AccountMenu {
         .min_w(28).min_h(28).p(2).rounded(6).cursor_pointer()
         .when(a.key === this.account, (el) => el.bg(t.selected))
         .when(chipPaused && a.key !== this.account, (el) => el.opacity(0.6))
-        .hover((s) => s.bg(t.hover))
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .tooltip(`${a.label}${a.key === base ? " · repo default" : ""}${chipPaused ? " · routing paused" : ""}`)
         .on_click((_e, cx) => {
           if (this.opening || this.busy) return;
@@ -173,18 +173,11 @@ export class AccountMenu {
     };
     const enabledIds = this.menuItems(p).filter((x) => x.enabled).map((x) => x.id);
     const activeId = enabledIds[Math.min(this.at ?? 0, Math.max(0, enabledIds.length - 1))] ?? null;
-    const row = (id, label, note, onClick, enabled = true) => Button.new(id).id(id).tab_index(0).tab_stop(enabled).disabled(!enabled)
-      .accessibility_label(`${label}${note ? `. ${note}` : ""}`).tooltip(label)
-      .focus((s) => s.border_2().border_color(t.accent)).flex().h(32).px(8).gap(8).items_center().rounded(6)
-      .text_size(13).text_color(enabled ? t.foreground : t.dim)
-      .when(enabled && id === activeId, (el) => el.bg(t.selected))
-      .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); }))
-      .child(div().flex_1().min_w(0).truncate().child(label))
-      .when(Boolean(note), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(note)));
+    const row = (id, label, note, onClick, enabled = true) => menuItem(t, id, label, onClick, { note: note || null, disabled: !enabled, selected: enabled && id === activeId, tip: label });
     // For conflicts the full PR fix is the other way to go.
     const skills = p.reviews ? [] : rankSkills(p.skill, SKILLS, this.uses ?? {}, p.skill === "conflicts" ? ["fix"] : []);
     const commands = p.reviews ? reviewSkills(this.uses) : [];
-    return v_flex().id("account-menu").w_full().p(4).gap(1).bg(t.popover ?? t.surface).text_color(t.foreground)
+    return surface(t, "account-menu", "menu")
       .when(Boolean(this.h), (el) => el.track_focus(this.h))
       .on_key_down((e, cx) => this.key(e, cx))
       .child(h_flex().px(8).pt(4).pb(4).gap(6).items_center()
@@ -197,16 +190,16 @@ export class AccountMenu {
           .accessibility_label(paused ? `Resume automatic routing for ${acct.label}` : `Pause automatic routing for ${acct.label}`)
           .tooltip(paused ? `${acct.label} is excluded from automatic quota routing. Click to resume.` : `Temporarily exclude ${acct.label} from automatic quota routing`)
           .focus((s) => s.border_2().border_color(t.accent))
-          .flex_none().h(20).px(6).flex().items_center().rounded(5).cursor_pointer().text_size(11)
+          .flex_none().h(20).px(6).flex().items_center().rounded(4).cursor_pointer().text_size(11)
           .when(paused, (b) => b.bg(t.selected).text_color(t.foreground))
-          .when(!paused, (b) => b.text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+          .when(!paused, (b) => b.text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected)))
           .on_click((_e, cx) => {
             cx.stop_propagation();
             toggleRoutingPause(this.account);
             cx.notify();
           })
           .child(paused ? "Routing paused" : "Pause routing"))))
-      .child(div().h(1).mx(6).my(2).bg(t.border))
+      .child(menuSeparator(t))
       .when(!p.reviews && !configuredSkill(p.skill), (el) => el.child(div().id("menu-skill-unavailable").role("status").px(8).py(4).text_size(11).text_color(t.muted)
         .child("Recommended action is not configured. Choose another listed action or open a session.")))
       .when(this.historyError, (el) => el.child(div().id("menu-history-unavailable").role("status").px(8).py(4).text_size(11).text_color(t.muted)
@@ -224,7 +217,7 @@ export class AccountMenu {
         canSkill && !this.opening && !this.busy && !p.pr.untrusted)))
       .when(Boolean(p.reviews) && this.uses && !commands.length, (el) => el.child(div().px(8).py(4).text_size(11).text_color(t.dim).child("No review skills in your history yet")))
       .when(!canSkill, (el) => el.child(div().px(8).pb(2).text_size(11).text_color(t.dim).child("Skills run on Claude accounts")))
-      .child(div().h(1).mx(6).my(2).bg(t.border))
+      .child(menuSeparator(t))
       .child(row("menu-session", this.busy ? "Creating the worktree…" : `New session in a worktree of ${localBranch(p.pr)}`,
         null, (cx) => this.session(cx), !this.busy && !this.opening && !p.pr.untrusted))
       .when(Boolean(p.pr.untrusted), (el) => el.child(div().px(8).pb(4).text_size(11).text_color(t.dim).child("Someone else's fork: check it out yourself")))

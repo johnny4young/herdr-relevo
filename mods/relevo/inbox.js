@@ -13,7 +13,7 @@ import { openReview, REVIEW_SHORTCUT_ACTIONS } from "./review.js";
 import { askSecondOpinion, secondOpinionNotice } from "./second-opinion.js";
 import { openHandoff } from "./handoff.js";
 import { openReplies } from "./replies.js";
-import { button, spinner, withKey, foldRow, FOLDS, shortcutBindings, icon, keycap, row, diffRatio, tabButton, keyBar, actionButton, paced } from "./ui.js";
+import { button, ease, spinner, withKey, foldBody, foldRow, FOLDS, MOTION, shortcutBindings, icon, keycap, row, diffRatio, tabButton, keyBar, actionButton, paced } from "./ui.js";
 import { ShortcutHelp } from "./shortcut-help.js";
 import { INBOX_SHORTCUT_ACTIONS, barKeys } from "./lib/shortcut-help.js";
 import { AGENT_PRS, agentPRs, seconds } from "./lib/github.js";
@@ -54,6 +54,7 @@ import { machineLook, machineOf } from "./lib/machines.js";
 import { GlanceExporter, glanceEnabled } from "./glance-export.js";
 
 const LOCAL_STUCK = 60000;
+const VIEW_TAB_H = 30, VIEW_TAB_GAP = 6;
 const HEAD_FOR = 15000;
 const hc = (args) => exec("hc", args);
 // Why each waiting agent waits: address -> a short line, for the agents list.
@@ -174,9 +175,9 @@ export class Inbox {
         after: h_flex().flex_1().justify_end()
           .child(button(t, "week-open", "Week", () => openWeek(), { size: "sm", tip: "Agent time per ticket and day" })),
       }),
-      v_flex().children((this.expanded.today ? list : []).map((d) => h_flex().id(`day-${d.key}`).h(24).px(8).gap(8).items_center().rounded(6)
+      foldBody(this, "today", () => list.map((d) => h_flex().id(`day-${d.key}`).h(24).px(8).gap(8).items_center().rounded(6)
         .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(d.key))
-        .child(div().flex_none().text_size(11).text_color(t.muted).child(duration(d.seconds))))),
+        .child(div().flex_none().text_size(11).text_color(t.muted).child(duration(d.seconds)))), 0),
     ];
   }
 
@@ -478,7 +479,7 @@ export class Inbox {
     const edge = tight && !done && turn === "me" && main && !main.el
       ? { ...main, label: [icon("chevron-right")], tip: main.tip ?? words, accessibleLabel: main.accessibleLabel ?? words ?? main.tip } : main;
     const draw = (a) => {
-      const b = actionButton(t, a);
+      const b = actionButton(t, { ...a, inRow: true });
       return sel && a.key ? h_flex().gap(4).items_center().flex_none().child(keycap(t, a.key)).child(b) : b;
     };
     const rest = sel ? [...actions.filter((a) => a && a !== main), mark].filter(Boolean).map(draw) : [];
@@ -740,8 +741,9 @@ export class Inbox {
       .child(h_flex().h(38).flex_none().px(8).gap(6).items_center()
         .when(goalMode, (el) => el.children([...runLeft, ...runRight]))
         .when(!goalMode, (el) => el
-          .child(this.viewTab(t, "now", "Now", firstRead ? "…" : counts.me + counts.flight + counts.ready, "What needs you, what is in flight and what is ready"))
-          .child(this.viewTab(t, "maintenance", "Maintenance", firstRead ? "…" : upkeep.count, "What can wait: old PRs, worktrees, what you marked addressed"))
+          .child(this.viewTabs(t, [
+            ["now", "Now", firstRead ? "…" : counts.me + counts.flight + counts.ready, "What needs you, what is in flight and what is ready"],
+            ["maintenance", "Maintenance", firstRead ? "…" : upkeep.count, "What can wait: old PRs, worktrees, what you marked addressed"]]))
           .child(div().flex_1()))
         .child(button(t, "goal-key-help", "?", (cx) => {
           this.goalHelp = !this.goalHelp;
@@ -791,11 +793,29 @@ export class Inbox {
     return keyBar(t, "list-keys", barKeys(INBOX_SHORTCUT_ACTIONS, view), [["?"], "keys"]);
   }
 
+  // The views of Reviews. Once each tab has been measured, one underline slides to the open one; until then each tab draws its own.
+  viewTabs(t, tabs) {
+    const widths = this.tabWidths ?? {}, slid = tabs.every(([view]) => widths[view] > 0), at = tabs.findIndex(([view]) => view === this.reviewView());
+    const left = tabs.slice(0, Math.max(at, 0)).reduce((sum, [view]) => sum + widths[view] + VIEW_TAB_GAP, 0);
+    return h_flex().id("view-tabs").relative().flex_none().gap(VIEW_TAB_GAP).items_center()
+      .children(tabs.map(([view, label, n, tip]) => div().id(`view-${view}-box`).flex_none()
+        .on_size_change((size, cx) => {
+          const width = Math.round(size.width);
+          if (this.tabWidths?.[view] === width) return;
+          this.tabWidths = { ...this.tabWidths, [view]: width };
+          cx.notify();
+        })
+        .child(this.viewTab(t, view, label, n, tip, slid))))
+      .when(slid && at >= 0, (el) => el.child(div().id("view-underline").absolute().left(left).top(VIEW_TAB_H - 2).w(widths[tabs[at][0]]).h(2).bg(t.accent)
+        .transition("left", ease(MOTION.slow)).transition("width", ease(MOTION.slow))));
+  }
+
   // A view of Reviews as an underlined tab with its count.
-  viewTab(t, view, label, n, tip) {
+  viewTab(t, view, label, n, tip, slid = false) {
     const on = this.reviewView() === view;
     return tabButton(t, `view-${view}`, [div().child(label), div().text_size(11).text_color(t.muted).child(String(n))],
-      on, (cx) => this.setReviewView(view, cx), tip).h(30).px(8).gap(6).when(on, (el) => el.font_semibold());
+      on, (cx) => this.setReviewView(view, cx), tip).h(VIEW_TAB_H).px(8).gap(6).when(on, (el) => el.font_semibold())
+      .when(slid, (el) => el.border_color(t.background));
   }
 }
 

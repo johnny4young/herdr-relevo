@@ -222,7 +222,7 @@ test('the status item has six states, each drawn and each said', () => {
 
 test('status popup omits fixed height and explains unknown usage in its tooltip', () => {
   openAccountStatus();
-  assert.deepEqual(fake.overlays.at(-1), { mod: 'relevo', kind: 'popup', width: 420, props: { role: 'account-status', detail: true } });
+  assert.deepEqual(fake.overlays.at(-1), { mod: 'relevo', kind: 'popup', width: 440, props: { role: 'account-status', detail: true } });
   const view = new AccountStatus(); view.detail = false; view.quota = {};
   const trigger = find(view.render(), `account-status-${ACCOUNTS[0].key}`);
   assert.match(trigger.tip, /usage unavailable/);

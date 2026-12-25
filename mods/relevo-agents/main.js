@@ -10,6 +10,7 @@ import { folderColor, machineLook } from "./folder-colors.js";
 import { folderOfSpace, kidStatus, leadPanes, plainTurn, RANK, rankOf as baseRankOf, turnOf as agentTurnOf } from "./lib/grouping.js";
 import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
 import { taskBag } from "./lib/tasks.js";
+import { menuItem, menuTitle, surface } from "./lib/controls.js";
 
 export { leadPanes, folderOfSpace };
 
@@ -268,28 +269,16 @@ export default class Agents extends View {
 
   sortMenu(t) {
     const on = sortOf().id;
-    return v_flex()
-      .w_full()
-      .p(5)
-      .bg(t.popover)
-      .text_size(13)
-      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).child("Sort agents"))
-      .children(SORTS.map((s) => h_flex()
-        .id(`sort-${s.id}`)
-        .h(31)
-        .px(8)
-        .gap(9)
-        .rounded(7)
-        .items_center()
-        .text_color(t.foreground)
-        .hover((el) => el.bg(t.hover))
-        .on_click(() => {
-          setShared("agents.sort", s.id);
-          closeOverlay(props().overlay);
-        })
-        .child(svg(`mods/workspace-chrome/${s.icon}.svg`).size(14).flex_none().text_color(t.muted))
-        .child(div().flex_1().child(s.label))
-        .when(s.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground)))));
+    return surface(t, "sort-menu", "menu")
+      .child(menuTitle(t, "sort-title", "Sort agents"))
+      .children(SORTS.map((s) => menuItem(t, `sort-${s.id}`, s.label, () => {
+        setShared("agents.sort", s.id);
+        closeOverlay(props().overlay);
+      }, {
+        icon: svg(`mods/workspace-chrome/${s.icon}.svg`).size(14).flex_none().text_color(t.muted),
+        note: s.id === on ? svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground) : null,
+        spoken: s.id === on ? `${s.label}, current` : s.label,
+      })));
   }
 
   // Settled: out of the way under its own group until the agent works or asks again.
@@ -302,7 +291,7 @@ export default class Agents extends View {
       .text_size(13)
       .text_color(on ? t.accent : t.dim)
       .cursor_pointer()
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
       .tooltip(on ? "Back to the list" : "Settle: out of the way until it works or asks again")
       .on_click((_e, cx) => {
         cx.stop_propagation();
@@ -349,7 +338,7 @@ export default class Agents extends View {
       .border_color(open ? t.accent : `${t.accent}00`)
       .when(open, (el) => el.bg(t.selected))
       .cursor_pointer()
-      .hover((el) => el.bg(t.hover))
+      .hover((el) => el.bg(t.hover)).active((el) => el.bg(t.selected))
       .tooltip(s.title || s.cwd || s.project)
       .on_click((_e, cx) => { this.openOutside = open ? null : s.id; cx.notify(); })
       .child(h_flex().h(rowH).flex_none().items_center().gap(8)
@@ -366,11 +355,11 @@ export default class Agents extends View {
         .when(Boolean(said), (c) => c.child(div().id(`${prefix}-said-${s.id}`).text_color(t.foreground).child(said)))
         .when(Boolean(go || settleKind), (c) => c.child(h_flex().gap(6).items_center()
           .when(Boolean(go), (b) => b.child(div().id(`${prefix}-open-${s.id}`).px(6).h(22).flex().items_center().rounded(5).border_1()
-            .border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover))
+            .border_color(t.border).text_color(t.foreground).hover((b) => b.bg(t.hover)).active((b) => b.bg(t.selected))
             .on_click((_e, cx) => { cx.stop_propagation(); go.run(); })
             .child(go.label)))
           .when(Boolean(settleKind) && s.state !== "working", (b) => b.child(div().id(`${prefix}-settle-${s.id}`).px(6).h(22).flex().items_center().rounded(5).border_1()
-            .border_color(t.border).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .border_color(t.border).text_color(t.muted).hover((b) => b.bg(t.hover).text_color(t.foreground)).active((b) => b.bg(t.selected))
             .tooltip("Settle: hide until this session does something new")
             .on_click((_e, cx) => { cx.stop_propagation(); settleOutside(cx); })
             .child("✓ Settle")))))));
@@ -443,7 +432,7 @@ export default class Agents extends View {
       .items_center()
       .text_size(13)
       .when(on, (el) => el.bg(t.raised))
-      .hover((s) => s.bg(t.hover))
+      .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
       .on_click(() => this.peek(k.address))
       .children(s.lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
@@ -525,7 +514,7 @@ export default class Agents extends View {
         .text_size(11)
         .text_color(open ? t.dim : (t[top] ?? t.dim))
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
         .on_click((_e, cx) => {
           cx.stop_propagation();
           toggleHelperFold(this.helperToggled, a.address);
@@ -576,7 +565,7 @@ export default class Agents extends View {
           .flex_none()
           .items_center()
           .gap(4)
-          .hover((s) => s.bg(t.hover))
+          .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
           .on_click(() => run("pane.focus", { pane: a.pane }))
           .when(away, (el) => el.opacity(0.5))
           .when(Boolean(look), (el) => el.child(dot(6)))
@@ -596,7 +585,7 @@ export default class Agents extends View {
         .rounded(4)
         .text_color(t.dim)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
         .tooltip(isPinned ? "Unpin" : "Pin to the top")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -614,7 +603,7 @@ export default class Agents extends View {
         .text_size(13)
         .text_color(t.dim)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
         .tooltip("Send a message or a quick reply")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -696,7 +685,7 @@ export default class Agents extends View {
         .border_color(selected ? t.accent : `${t.accent}00`)
         .when(selected, (el) => el.bg(t.selected))
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover))
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .on_hover((on, cx) => {
           // Moving to the next row redraws once, on its enter; leaving the list redraws a moment later.
           const seq = this.hoverSeq = (this.hoverSeq ?? 0) + 1;
