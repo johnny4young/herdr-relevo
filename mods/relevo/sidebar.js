@@ -20,7 +20,7 @@ import { CONTEXTS, FALLBACK } from "./config.js";
 import { mostMargin } from "./lib/margin.js";
 import { bestAlternate } from "./lib/quota-routing.js";
 import { ledgerTick } from "./ledger.js";
-import { spinner, withKey, quotaTone, paced } from "./ui.js";
+import { spinner, shortcut, withKey, quotaTone, paced, hoverCard, cardTitle, cardFact, cardKey } from "./ui.js";
 import { openSettings } from "./settings.js";
 import { UsageScanner, ContextWatch } from "./usage-scan.js";
 import { DesktopWatch } from "./desktop.js";
@@ -206,6 +206,19 @@ export class Sidebar {
             .left(Math.round(barWidth * w.pace)))));
   }
 
+  // The card beside an account: each window with its reset and pace, how fresh the reading is, and the key that starts it.
+  accountCard(t, p, q) {
+    const windows = (w, name = null) => [["5h", w?.h5], [windowLabel(w?.d7, "7d"), w?.d7]].filter(([, x]) => x)
+      .map(([label, x]) => cardFact(t, name ? `${name} ${label}` : label, `${x.pct}% · ${meterTip(x, label)}`));
+    const app = providerFor(p.key).short, key = shortcut(`relevo.launch-${p.key}`);
+    return [
+      cardTitle(p.label, chip(div, p)),
+      ...(q?.groups?.length > 1 ? q.groups.flatMap((g) => windows(g, g.label)) : windows(q)),
+      div().text_color(t.dim).child(q ? `Updated ${ago(q.updated)}` : "No data yet"),
+      key && cardKey(t, `Start ${app} here`, key),
+    ];
+  }
+
   // One row per account, or per quota group of an account whose models draw on separate quotas; only the first has the chip.
   rows(t, p, q, barWidth) {
     if (!(q?.groups?.length > 1)) return [this.row(t, p, q, barWidth)];
@@ -255,7 +268,7 @@ export class Sidebar {
           .child(label)));
   }
 
-  // The folded sidebar: chips with one bar for the fuller window, details in the tooltip.
+  // The folded sidebar: chips with one bar for the fuller window, details in a card beside them.
   rail(t) {
     const cell = (p) => {
       const q = this.quota[p.key], w = [q?.h5, q?.d7].filter(Boolean).sort((a, b) => b.pct - a.pct)[0];
@@ -263,15 +276,16 @@ export class Sidebar {
       const level = !w || stale ? t.dim : quotaTone(t, w.pct);
       const windows = (w) => [w?.h5 ? `5h ${w.h5.pct}%` : null, w?.d7 ? `${windowLabel(w.d7, "7d")} ${w.d7.pct}%` : null].filter(Boolean).join(" · ");
       const usage = (q?.groups?.length > 1 ? q.groups.map((g) => `${g.label} ${windows(g)}`).join(" · ") : windows(q)) || "no data";
-      return v_flex().id(`account-${p.key}`).w_full().py(3).gap(3).items_center().rounded(6)
+      const chipCell = v_flex().id(`account-${p.key}`).w_full().py(3).gap(3).items_center().rounded(6)
         .cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
-        .tooltip(withKey(`${p.label} · ${usage}`, `relevo.launch-${p.key}`))
+        .accessibility_label(`${p.label}, ${usage}`)
         .on_click(() => this.launch(p.key))
         .child(chip(div, p, 20))
         .child(div().relative().w(20).h(3).rounded(2).bg(t.raised)
           .when(Boolean(w?.pct), (el) => el.child(
             div().absolute().left(0).top(0).h(3).rounded(2).bg(level)
               .w(Math.max(2, 20 * Math.min(w.pct, 100) / 100)))));
+      return hoverCard(t, `account-card-${p.key}`, chipCell, this.accountCard(t, p, q));
     };
     return v_flex().id("relevo-accounts").size_full().px(6).pt(4).gap(2).bg(t.chrome).text_color(t.foreground)
       .on_size_change((size, cx) => {

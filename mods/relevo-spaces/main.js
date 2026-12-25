@@ -13,7 +13,7 @@ import { aliveBySpace, applyQuiet, branchNote, buildModel, duplicateSpaceIds, mo
 import { offeredShells, unusedShells } from "./lib/ended-shells.js";
 import { gitStateChanged } from "./lib/refresh.js";
 import { taskBag } from "./lib/tasks.js";
-import { button, dialogTitle, fieldFrame, litInRow, menuItem, surface } from "./lib/controls.js";
+import { button, dialogTitle, fieldFrame, litInRow, menu, menuFocus, surface } from "./lib/controls.js";
 
 const readLayoutOptions = () => (typeof herdr.layoutOptions === "function" ? herdr.layoutOptions() ?? {} : {});
 
@@ -73,7 +73,7 @@ function stored(key, fallback) {
 export default class Spaces extends View {
   init(_props, cx) {
     const p = props() ?? {};
-    if (p.folderMenu) return;
+    if (p.folderMenu) return void taskBag(this).track(menuFocus(this, cx));
     if (p.editFolder !== undefined) return this.initEditor(p.editFolder, cx);
     this.git = {}; // where() -> git info, null: not a repo
     this.checked = {};
@@ -652,13 +652,16 @@ export default class Spaces extends View {
   folderMenu(t, id) {
     const f = folderData()?.list.find((x) => x.id === id);
     const close = () => closeOverlay(props().overlay);
-    const item = (key, label, act, danger = false) => menuItem(t, key, label, () => { act(); close(); }, { danger });
-    return surface(t, "folder-menu", "menu")
-      .when(Boolean(f?.path), (el) => el.child(item("folder-space", "New space here", () => openSpaceIn(f.path))))
-      .child(item("folder-edit", "Edit folder…", () => openOverlay({ mod: "relevo-spaces", kind: "dialog", width: 460, props: { editFolder: id } })))
-      .when(Boolean(f) && !managed().has(id), (el) => el.child(item("folder-delete", "Delete folder", () => updateFolders((d) => ({
+    const item = (key, label, act, danger = false) => ({ id: key, label, run: () => { act(); close(); }, danger });
+    const mine = Boolean(f) && !managed().has(id);
+    return menu(t, this, "folder-menu", [
+      f?.path && item("folder-space", "New space here", () => openSpaceIn(f.path)),
+      item("folder-edit", "Edit folder…", () => openOverlay({ mod: "relevo-spaces", kind: "dialog", width: 460, props: { editFolder: id } })),
+      mine && "-",
+      mine && item("folder-delete", "Delete folder", () => updateFolders((d) => ({
         list: d.list.filter((x) => x.id !== id), of: Object.fromEntries(Object.entries(d.of).filter(([, v]) => v !== id)),
-      })), true)));
+      })), true),
+    ]);
   }
 
   initEditor(id, cx) {

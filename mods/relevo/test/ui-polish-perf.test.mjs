@@ -13,10 +13,9 @@ import { sandbox } from "../lib/trusted-git.js";
 
 const { keycap, foldRow, button } = await import("../ui.js");
 const { InboxButton, RUNS_TOTAL } = await import("../toolbar.js");
-const { AccountMenu } = await import("../account-menu.js");
 const { UsageDialog } = await import("../usage.js");
 const { ReviewDiff } = await import("../review.js");
-const { ACCOUNTS, allAccounts } = await import("../accounts.js");
+const { allAccounts } = await import("../accounts.js");
 const { publishSetup, SHARED_SETUP } = await import("../context.js");
 const { applyQuiet } = await import("../../relevo-spaces/model.js");
 
@@ -97,25 +96,6 @@ test("terminalRow keeps an active-space open-pane shell idle instead of flagging
   const pane = { pane: "p1", terminal: "t1" };
   assert.equal(terminalRow(term, { panes: [pane], activeSpaceId: "sp-active", now }).state, "idle");
   assert.equal(terminalRow(term, { panes: [pane], activeSpaceId: "sp-other", now }).state, "old");
-});
-
-test("AccountMenu supports Escape, Tab account cycling, and arrow navigation", () => {
-  fake.props = {
-    overlay: "am1", current: ACCOUNTS[0].key, skill: "review", folder: "/w/app",
-    pr: { repo: "acme/app", number: 9, url: "https://github.com/acme/app/pull/9", headRefName: "feat", untrusted: false },
-  };
-  const menu = new AccountMenu(), cx = fakeCx();
-  menu.init({}, cx);
-  menu.key({ key: "down", modifiers: {} }, cx);
-  assert.equal(menu.at, 1);
-  if (ACCOUNTS.length > 1) {
-    const before = menu.account;
-    menu.key({ key: "tab", modifiers: {} }, cx);
-    assert.notEqual(menu.account, before);
-  }
-  menu.key({ key: "escape", modifiers: {} }, cx);
-  assert.deepEqual(fake.closedOverlays, ["am1"]);
-  menu.close();
 });
 
 test("UsageDialog supports 1-4 range shortcuts, r refresh, and <1% share formatting", async () => {

@@ -231,7 +231,7 @@ export class FileEditor {
       .when(this.dirty, (el) => el.child(div().size(7).rounded_full().bg(t.ansi3).tooltip("Unsaved changes")))
       .when(this.editable && !this.editing, (el) => el.child(button("fe-edit", "Edit", (cx) => this.edit(cx))))
       .when(this.editing && this.dirty, (el) => el.child(
-        button("fe-save", "Save", (cx) => cx.spawn(async (cx) => this.save(cx)), true).tooltip("⌘S")));
+        button("fe-save", "Save", (cx) => cx.spawn(async (cx) => this.save(cx)), true).tooltip("Save · ⌘S")));
   }
 
   body(t) {

@@ -150,6 +150,12 @@ test("⌘K opens contextual Action Panel, m toggles Now/Maintenance, empty state
   const panel = find(inbox.render(cx), "inbox-action-menu");
   assert.ok(panel);
   assert.ok(find(panel, `copy-url-pr-${pr.url}`));
+  const { shown } = find(panel, "action-menu-list").scroll;
+  inbox.actionMenuKey({ key: "up" }, cx);
+  inbox.render(cx);
+  assert.deepEqual(shown, [0, inbox.filteredActionMenu().length - 1], "the list scrolls to the selected row");
+  inbox.actionMenuKey({ key: "enter", is_held: true }, cx);
+  assert.ok(inbox.actionMenu, "held Enter runs nothing");
   inbox.actionMenuKey({ key: "escape" }, cx);
   assert.equal(inbox.actionMenu, null);
 

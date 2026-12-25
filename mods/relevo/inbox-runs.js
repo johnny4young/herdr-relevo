@@ -662,7 +662,7 @@ export class RunViews {
     if (task) return [[back("task-back", "Tasks", () => this.leaveTask()), title("task-title", task.pr ? reviewTitle(task.pr) : task.title)], []];
     if (scope) return [[back("runs-back", "Runs", () => this.leaveRun()), title("run-title", scope.title)], this.runTools(t, scope)];
     return [[div().id("runs-title").pl(8).flex_1().text_size(13).font_semibold().child("Runs")],
-    [button(t, "goal-new", [keycap(t, "n"), "New run"], () => openGoal(), { size: "sm", tip: "New run" })]];
+    [button(t, "goal-new", [keycap(t, "n"), "New run"], () => openGoal(), { size: "sm", tip: "New run · n" })]];
   }
 
   runsLegend(t, runs) {

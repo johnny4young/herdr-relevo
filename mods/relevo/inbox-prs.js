@@ -9,8 +9,8 @@ import { reviewAlerts, prAlerts, mergedAlert } from "./alerts.js";
 import { REPOS_ROOT } from "./config.js";
 import * as config from "./config.js";
 import { LAUNCHED, SKILLS, configuredSkill, launched, launchSkill } from "./skills.js";
-import { spinner, withKey, icon, seg, diffRatio, openUrl, litInRow } from "./ui.js";
-import { CI_WORDS, ciRunning, prName, prReason, prTurn } from "./lib/lanes.js";
+import { spinner, withKey, icon, seg, diffRatio, openUrl, litInRow, cardTitle, cardFact } from "./ui.js";
+import { CI_WORDS, ciRunning, prFacts, prName, prReason, prTurn } from "./lib/lanes.js";
 import { BASE_CACHE_MS, applySystemicHolds, baseCheckVerdict, baseKey, failingCheckNames, onlyFailingCI } from "./lib/systemic-ci.js";
 import { STACK_CACHE_MS, detectMergedBase, isStackedPR, isValidRefName, restackNotice } from "./lib/stack.js";
 import { runtimeCommand } from "./runtime-cli.js";
@@ -42,6 +42,13 @@ const contextKey = (repo) => contextFor(repo).key;
 const STUCK_MS = 120000;
 // A half of a filled split button keeps its color, as a filled button does.
 const solidHalf = (fill) => (el) => el.hover((s) => s.bg(fill)).active((s) => s.opacity(0.8));
+
+// The card beside a PR's row: its whole title, then what the row has no room for.
+export const prHover = (t, pr) => [
+  cardTitle(pr.title),
+  div().text_color(t.dim).child(`${pr.repo} #${pr.number} · updated ${ago(seconds(pr.updatedAt))}`),
+  ...prFacts({ ...pr, ci: pr.ci ?? ciOf(pr) }).map(([label, value]) => cardFact(t, label, value)),
+];
 
 export class PrViews {
   // Launched skills, read once per render.
@@ -377,7 +384,7 @@ export class PrViews {
 
   draftCard(t, pr) {
     return this.item(t, `pr-${pr.url}`, {
-      turn: "open", kind: "pr", title: prName(pr), detail: pr.title, reason: "draft", tip: pr.title, age: ago(seconds(pr.updatedAt), true),
+      turn: "open", kind: "pr", title: prName(pr), detail: pr.title, reason: "draft", tip: pr.title, card: () => prHover(t, pr), age: ago(seconds(pr.updatedAt), true),
       lines: this.prLines(t, pr),
       ...this.draftActions(pr),
     });
@@ -757,7 +764,7 @@ export class PrViews {
     const systemic = !requested ? this.systemic?.byUrl?.get(pr.url) ?? null : null;
     return this.item(t, `pr-${pr.url}`, {
       turn: prTurn(pr, { requested, seen, busy, ready, systemic }), done: addressed, kind: requested ? "review" : "pr",
-      title: prName(pr), detail: pr.title, reason: prReason(pr, { requested, ready, systemic, other }), tip: pr.title,
+      title: prName(pr), detail: pr.title, reason: prReason(pr, { requested, ready, systemic, other }), tip: pr.title, card: () => prHover(t, pr),
       age: ago(seconds(pr.updatedAt), true),
       lines: () => this.prLines(t, pr, l && (seen || busy)
         ? div().text_size(11).text_color(working ? t.working : t.dim).child(this.agentLine(pr, agent)) : null, { requested }),
