@@ -207,11 +207,24 @@ export class NowViews {
       add({ id: `land-${url}`, turn: e.phase === "failed" ? "me" : "flight", text: `${e.repo} ${e.number} ${e.title}`,
         draw: () => this.landCard(t, url, e), go: () => openUrl(e.failed?.url ?? url), keys: () => keysOf(this.landActions(url, e)) });
     }
+    const trainUrls = new Set();
+    for (const train of Object.values(this.trains?.() ?? {})) {
+      if (train.status === "cancelled") continue;
+      if (train.status === "running") for (const c of train.cars ?? []) trainUrls.add(c.url);
+      add({
+        id: `train-${train.id}`, repo: train.repo,
+        turn: train.status === "paused" ? "me" : train.status === "landed" ? "ready" : "flight",
+        text: `land train ${train.repo} ${(train.cars ?? []).map((c) => `#${c.number} ${c.title}`).join(" ")}`,
+        draw: () => this.trainCard(t, train),
+        go: () => { const c = (train.cars ?? []).find((x) => x.status === "paused") ?? train.cars?.[0]; if (c?.url) openUrl(c.url); },
+        keys: () => keysOf(this.trainActions(train)),
+      });
+    }
     for (const entry of this.openReviews()) add({ id: entry.id, turn: "me", text: `${entry.title} ${entry.detail ?? ""}`, draw: () => this.reviewRow(t, entry), go: entry.go,
       keys: () => keysOf(this.reviewActions(entry)) });
-    // A PR being landed shows as its landing, not twice.
+    // A PR being landed (or queued in an active Land Train) shows as its landing/train, not twice.
     const prs = [...v.requested.filter(recent).map((pr) => [pr, true]), ...[...v.mine, ...(v.ready ?? [])].filter(recent).map((pr) => [pr, false])]
-      .filter(([pr]) => !this.landing()[pr.url]);
+      .filter(([pr]) => !this.landing()[pr.url] && !trainUrls.has(pr.url));
     const prEntry = (pr, requested, isReady = false) => {
       const id = `pr-${pr.url}`, label = pr.repo ? `${pr.repo.split("/")[1]} #${pr.number}` : pr.url;
       const runMain = (cx) => {
@@ -382,10 +395,18 @@ export class NowViews {
         .child(button(t, "now-clear-filter", "Clear", (cx) => this.leaveFilter(cx, { clear: true }), { size: "sm" }))];
     }
     if (this.calm) els.push(...part("me", [this.calmBlock(t, this.calm)]));
+    const trainBtns = this.trainGroups?.(this.shown()) ?? [];
     for (const turn of GROUPS) {
       const list = entries.filter((e) => e.turn === turn);
       if (!list.length) continue;
-      els.push(...part(turn, [legHeader(t, `leg-${turn}`, TURN_LABEL[turn], list.length, { me: turn === "me" }), ...joined(t, list.map((e) => e.draw()))]));
+      const trainBar = turn === "ready" && trainBtns.length && !this.trainConfirm
+        ? h_flex().id("land-train-bar").pl(LANE).pr(8).pb(4).gap(6).flex_wrap().items_center()
+          .children(trainBtns.map((g) => button(t, `land-train-open-${g.repo}`, `Land ${g.prs.length} in order · ${g.repo.split("/")[1]}`, (cx) => this.openTrainConfirm(g, cx), {
+            size: "sm", kind: "outline", tip: `Queue ${g.prs.length} ready PRs in ${g.repo.split("/")[1]} as a Land Train`,
+          })))
+        : null;
+      const confirmSheet = turn === "ready" ? this.trainConfirmSheet?.(t) : null;
+      els.push(...part(turn, [legHeader(t, `leg-${turn}`, TURN_LABEL[turn], list.length, { me: turn === "me" }), ...(trainBar ? [trainBar] : []), ...(confirmSheet ? [confirmSheet] : []), ...joined(t, list.map((e) => e.draw()))]));
     }
     if (counts.open) {
       els.push(foldRow(this, t, "now-open", "now-open", `${counts.open} waiting on others`, { gap: true }));

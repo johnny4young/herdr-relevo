@@ -1,14 +1,17 @@
 // Land from the Inbox: merge a PR, follow the workflows its merge starts, then remove its worktree when nothing
 // is lost. Mixed into Inbox, so `this` is the Inbox.
 import { div } from "gpui-kit";
-import { exec, notify, panes, run, shared, setShared, spaces } from "herdr";
+import { h_flex, v_flex } from "gpui-base";
+import { agents, exec, notify, panes, run, shared, setShared, spaces } from "herdr";
 import { ARM_MS, landLine, mergeFlag, redRun, runsPhase } from "./lib/land.js";
+import { TRAINS, reorderCars, trainEligible, trainSummary } from "./lib/land-train.js";
 import { localBranch } from "./lib/prmenu.js";
 import { ago } from "./lib/time.js";
 import { ignoredSummary } from "./lib/trees.js";
 import { scanWorktrees, removalCheck, removeWorktree, runIn } from "./worktrees.js";
 import { headOf, logRemoval } from "./worktree-actions.js";
-import { icon, openUrl } from "./ui.js";
+import { runtimeCommand } from "./runtime-cli.js";
+import { button, icon, openUrl } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 export const LANDING = "relevo.landing";
@@ -32,7 +35,198 @@ const first = (r) => (r?.stderr ?? "").trim().split("\n")[0];
 
 export class LandViews {
   startLand(cx) {
-    taskBag(this).track(cx.timer.every(TICK_MS, (cx) => this.landTick(cx)));
+    this.eventListening = new Set();
+    this.eventUnsupported = false;
+    this.relayed = new Set();
+    this.trainConfirm = null;
+    taskBag(this).track(cx.timer.every(TICK_MS, (cx) => {
+      this.landTick(cx);
+      this.syncTrains(cx);
+    }));
+  }
+
+  trains() {
+    return shared(TRAINS) ?? {};
+  }
+
+  // Finds a resting local agent in the repository so a landed PR can offer Post-Merge Agent Relay.
+  restingAgentFor(repo) {
+    const short = String(repo ?? "").split("/").pop().toLowerCase();
+    if (!short) return null;
+    const byPane = new Map(panes().map((p) => [p.pane, p]));
+    return agents().find((a) => {
+      if (a.status !== "idle" && a.status !== "done") return false;
+      const cwd = byPane.get(a.pane)?.cwd ?? a.cwd ?? "";
+      return a.space_name?.toLowerCase() === short || cwd.toLowerCase().endsWith(`/${short}`);
+    }) ?? null;
+  }
+
+  relayMerge(target, agent, cx) {
+    if (!agent?.address) return;
+    const msg = target.train
+      ? `Land Train merged ${target.numbers.map((n) => `#${n}`).join(", ")} into ${target.base || "main"}.`
+      : `PR #${target.number} merged into ${target.base || "main"}.`;
+    const key = target.key;
+    cx.spawn(async (c) => {
+      // Never use --force: never interrupt a dialog that appeared right after merge.
+      const r = await exec("hc", ["send", agent.address, msg]).catch(() => null);
+      if (r?.code !== 0) {
+        notify({ title: `Could not notify ${agent.tab_name || agent.space_name}`, body: first(r), level: "warning" });
+        return;
+      }
+      this.relayed?.add(key);
+      notify({ title: `Notified ${agent.tab_name || agent.space_name}`, body: msg, level: "success", timeout: 2500 });
+      if (!taskBag(this).closed) c.notify();
+    });
+  }
+
+  // Feature-detected `gh event listen` acceleration for an active landing PR; silently falls back to polling.
+  listenLandingEvent(url, cx) {
+    if (this.eventUnsupported || this.eventListening?.has(url)) return;
+    this.eventListening?.add(url);
+    taskBag(this).track(cx.spawn(async (c) => {
+      try {
+        const r = await runtimeCommand({ action: "wait-pr-event", prUrl: url, timeout: "5m" }, { timeout: 310000 }).catch(() => null);
+        const out = JSON.parse(r?.stdout || "{}")?.result;
+        if (out?.fallback) this.eventUnsupported = true;
+        else if (out?.kind === "event" && !taskBag(this).closed) await this.landTick(c);
+      } catch { /* polling fallback handles it */ }
+      finally { this.eventListening?.delete(url); }
+    }));
+  }
+
+  syncTrains(cx) {
+    if (!Object.values(this.trains()).some((tr) => tr.status === "running")) return;
+    taskBag(this).replace("trains-sync", cx.spawn(async (c) => {
+      const r = await runtimeCommand({ action: "land-train-read" }).catch(() => null);
+      if (!r || r.code !== 0 || taskBag(this).closed) return;
+      try {
+        const next = JSON.parse(r.stdout)?.result;
+        if (next && JSON.stringify(next) !== JSON.stringify(shared(TRAINS) ?? {})) {
+          setShared(TRAINS, next);
+          c.notify();
+        }
+      } catch { /* keep current */ }
+    }));
+  }
+
+  trainGroups(v) {
+    const activeRepos = new Set(Object.values(this.trains()).filter((tr) => tr.status === "running").map((tr) => tr.repo));
+    const pool = [...(v.ready ?? []), ...(v.mine ?? [])].filter((pr) => !this.landing()[pr.url] && !activeRepos.has(pr.repo));
+    return trainEligible(pool);
+  }
+
+  openTrainConfirm(group, cx) {
+    this.trainConfirm = { repo: group.repo, base: group.base, prs: [...group.prs] };
+    cx.notify();
+  }
+
+  moveTrainCar(index, delta, cx) {
+    if (!this.trainConfirm) return;
+    this.trainConfirm = { ...this.trainConfirm, prs: reorderCars(this.trainConfirm.prs, index, delta) };
+    cx.notify();
+  }
+
+  startTrain(cx) {
+    const draft = this.trainConfirm;
+    if (!draft || draft.prs.length < 2) return;
+    const id = `train-${Date.now().toString(36)}`;
+    this.trainConfirm = null;
+    const initial = {
+      id, repo: draft.repo, base: draft.base, status: "running", index: 0, at: Math.round(Date.now() / 1000),
+      cars: draft.prs.map((pr) => ({ number: pr.number, url: pr.url, title: pr.title, headRefOid: pr.headRefOid, status: "queued", note: null })),
+    };
+    setShared(TRAINS, { ...this.trains(), [id]: initial });
+    cx.notify();
+    // Runs in one detached process so closing Reviews never cuts the train short.
+    cx.spawn(async (c) => {
+      const r = await runtimeCommand({ action: "land-train-start", id, repo: draft.repo, base: draft.base, prs: draft.prs }, { timeout: 1800000 }).catch(() => null);
+      let finalTrain = null;
+      try { finalTrain = JSON.parse(r?.stdout || "{}")?.result ?? null; } catch { /* handled via sync */ }
+      if (finalTrain) {
+        setShared(TRAINS, { ...this.trains(), [id]: finalTrain });
+        notify({
+          title: `Land Train · ${draft.repo.split("/")[1]}`,
+          body: trainSummary(finalTrain),
+          level: finalTrain.status === "landed" ? "success" : "warning",
+          action: { name: "relevo.panel-reviews" },
+        });
+      }
+      if (!taskBag(this).closed) {
+        this.scanPRs(c);
+        c.notify();
+      }
+    });
+  }
+
+  cancelTrainById(id, cx) {
+    cx.spawn(async (c) => {
+      const r = await runtimeCommand({ action: "land-train-cancel", id }).catch(() => null);
+      let updated = null;
+      try { updated = JSON.parse(r?.stdout || "{}")?.result ?? null; } catch { /* ignore */ }
+      const next = { ...this.trains() };
+      if (updated) next[id] = updated;
+      else delete next[id];
+      setShared(TRAINS, next);
+      if (!taskBag(this).closed) c.notify();
+    });
+  }
+
+  trainConfirmSheet(t) {
+    const draft = this.trainConfirm;
+    if (!draft) return null;
+    return v_flex().id(`train-confirm-${draft.repo}`).mx(4).my(4).p(8).gap(6).rounded(6).border_1().border_color(t.accent).bg(t.raised)
+      .child(h_flex().items_center().justify_between().gap(6)
+        .child(div().text_size(13).font_semibold().child(`Land Train · ${draft.repo.split("/")[1]} (${draft.prs.length} PRs → ${draft.base})`))
+        .child(button(t, "train-confirm-cancel", "Cancel", (cx) => { this.trainConfirm = null; cx.notify(); }, { size: "sm", kind: "ghost" })))
+      .children(draft.prs.map((pr, i) => h_flex().id(`train-draft-${pr.number}`).h(26).px(6).gap(6).items_center().rounded(5).bg(t.background)
+        .child(div().w(16).flex_none().text_size(11).text_color(t.dim).child(`${i + 1}.`))
+        .child(div().flex_none().text_size(11).font_semibold().text_color(t.accent).child(`#${pr.number}`))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.foreground).child(pr.title))
+        .child(button(t, `train-up-${pr.number}`, "↑", (cx) => this.moveTrainCar(i, -1, cx), { size: "sm", kind: "ghost", disabled: i === 0 }))
+        .child(button(t, `train-down-${pr.number}`, "↓", (cx) => this.moveTrainCar(i, 1, cx), { size: "sm", kind: "ghost", disabled: i === draft.prs.length - 1 }))))
+      .child(h_flex().justify_end().gap(6)
+        .child(button(t, "train-confirm-start", `Start train (${draft.prs.length})`, (cx) => this.startTrain(cx), { kind: "solid", size: "sm" })));
+  }
+
+  trainActions(train) {
+    const paused = train.status === "paused", landed = train.status === "landed";
+    const agent = landed ? this.restingAgentFor(train.repo) : null;
+    const relayKey = `train:${train.id}`;
+    const tell = agent && !this.relayed?.has(relayKey)
+      ? { id: `train-tell-${train.id}`, key: "t", label: `Tell ${agent.tab_name || agent.space_name}`, kind: "outline",
+        tip: "Notify the resting repo agent that the train merged",
+        run: (cx) => this.relayMerge({ train: true, key: relayKey, base: train.base, numbers: train.cars.filter((c) => c.status === "landed").map((c) => c.number) }, agent, cx) }
+      : null;
+    const firstCar = train.cars.find((c) => c.status === "paused") ?? train.cars[0];
+    const open = firstCar?.url ? { id: `train-open-${train.id}`, key: "o", label: `Open #${firstCar.number}`, run: () => openUrl(firstCar.url), kind: paused ? "go" : "outline" } : null;
+    const cancel = train.status === "running"
+      ? { id: `train-cancel-${train.id}`, label: "Stop train", run: (cx) => this.cancelTrainById(train.id, cx), tip: "Stop before advancing to the next PR" }
+      : null;
+    const dismiss = train.status !== "running"
+      ? { id: `train-dismiss-${train.id}`, label: [icon("check")], tip: "Remove from the list", run: () => {
+        const next = { ...this.trains() };
+        delete next[train.id];
+        setShared(TRAINS, next);
+      } }
+      : null;
+    return { main: tell ?? open, actions: [tell, open, cancel].filter(Boolean), mark: dismiss };
+  }
+
+  trainCard(t, train) {
+    const paused = train.status === "paused", landed = train.status === "landed";
+    const statusGlyph = { landed: "✓", merging: "●", updating: "↻", ci: "◌", paused: "!", queued: "·" };
+    return this.item(t, `train-${train.id}`, {
+      turn: paused ? "me" : landed ? "ready" : "flight", kind: "land", open: true,
+      title: `Land Train · ${train.repo.split("/")[1]}`, reason: trainSummary(train),
+      age: ago(train.updatedAt ?? train.at, true),
+      lines: [h_flex().gap(6).flex_wrap().text_size(11)
+        .children(train.cars.map((c) => div().id(`train-car-${c.number}`).px(5).h(18).flex().items_center().rounded(4)
+          .bg(c.status === "paused" ? `${t.blocked}26` : c.status === "landed" ? `${t.done}26` : t.raised)
+          .text_color(c.status === "paused" ? t.blocked : c.status === "landed" ? t.done : t.muted)
+          .child(`${statusGlyph[c.status] ?? "·"} #${c.number}`)))],
+      ...this.trainActions(train),
+    });
   }
 
   landing() {
@@ -100,6 +294,7 @@ export class LandViews {
         return notify({ title: `Could not merge ${name}`, body: first(r), level: "warning" });
       }
       this.setLanding(pr.url, { phase: auto ? "queued" : "merging", at: Math.round(Date.now() / 1000) });
+      if (auto) this.listenLandingEvent(pr.url, cx);
       await this.landTick(cx);
     });
   }
@@ -245,10 +440,17 @@ export class LandViews {
   landActions(url, e) {
     const failed = e.phase === "failed", landed = e.phase === "landed";
     const run = failed && /^https:\/\//.test(e.failed?.url ?? "") ? { id: `land-run-${url}`, label: "Open run", run: () => openUrl(e.failed.url), kind: "go" } : null;
+    const agent = landed ? this.restingAgentFor(e.repo) : null;
+    const relayKey = `pr:${url}`;
+    const tell = agent && !this.relayed?.has(relayKey)
+      ? { id: `land-tell-${url}`, key: "t", label: `Tell ${agent.tab_name || agent.space_name}`, kind: "outline",
+        tip: `Send "PR #${e.number} merged into ${e.base || "main"}." to ${agent.tab_name || agent.space_name}`,
+        run: (cx) => this.relayMerge({ key: relayKey, number: e.number, base: e.base }, agent, cx) }
+      : null;
     const pr = { id: `land-pr-${url}`, key: "o", label: "Open PR", run: () => openUrl(url) };
     return {
-      main: run ?? pr,
-      actions: [pr, e.phase === "queued" ? { id: `land-cancel-${url}`, label: "Cancel", run: (cx) => this.cancelAuto(url, e, cx), disabled: this.cancellingAuto?.has(url), tip: "Turns auto-merge off" } : null],
+      main: run ?? tell ?? pr,
+      actions: [tell, pr, e.phase === "queued" ? { id: `land-cancel-${url}`, label: "Cancel", run: (cx) => this.cancelAuto(url, e, cx), disabled: this.cancellingAuto?.has(url), tip: "Turns auto-merge off" } : null].filter(Boolean),
       mark: failed || landed ? { id: `land-done-${url}`, label: [icon("check")], run: () => this.setLanding(url, null), tip: "Remove from the list" } : null,
     };
   }

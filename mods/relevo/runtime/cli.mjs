@@ -16,6 +16,8 @@ import { openReviewer } from './open-reviewer.mjs';
 import { handoff, takeOutcomes } from './handoff.mjs';
 import { clearAndSend } from './clear-send.mjs';
 import { forkDesktop } from './fork-desktop.mjs';
+import { cancelTrain, readTrains, runLandTrain } from './land-train.mjs';
+import { waitForPrEvent } from './pr-events.mjs';
 import { sweepDrops } from './secret-cli.mjs';
 
 const cliPath = fileURLToPath(import.meta.url);
@@ -301,6 +303,19 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (parsed.payload.action === 'fork-desktop') {
       return { code: 0, output: { result: await forkDesktop({ userHome: deps.userHome ?? os.homedir(), payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }) }) } };
     }
+    if (parsed.payload.action === 'land-train-start') {
+      return { code: 0, output: { result: await runLandTrain({ home: parsed.home, payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }) }) } };
+    }
+    if (parsed.payload.action === 'land-train-read') {
+      return { code: 0, output: { result: readTrains(parsed.home) } };
+    }
+    if (parsed.payload.action === 'land-train-cancel') {
+      return { code: 0, output: { result: cancelTrain(parsed.home, parsed.payload.id) } };
+    }
+    if (parsed.payload.action === 'wait-pr-event') {
+      const host = (deps.host ?? processHost)({ appHome: parsed.home });
+      return { code: 0, output: { result: await waitForPrEvent({ prUrl: parsed.payload.prUrl, timeout: parsed.payload.timeout ?? '15m', exec: host.exec }) } };
+    }
     if (parsed.payload.action === 'handoff-outcomes') {
       if (!parsed.payload.id) {
         sweepDrops(deps.userHome);
@@ -359,5 +374,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === cliPath) {
   const result = await main();
   process.exitCode = result.code;
   // One that reached its time limit can still have a command out: it ends with its answer.
-  process.stdout.write(`${JSON.stringify(result.output)}\n`, () => { if (['handoff', 'open-reviewer', 'clear-and-send', 'fork-desktop'].includes(actionOf(process.argv))) process.exit(); });
+  process.stdout.write(`${JSON.stringify(result.output)}\n`, () => { if (['handoff', 'open-reviewer', 'clear-and-send', 'fork-desktop', 'land-train-start', 'wait-pr-event'].includes(actionOf(process.argv))) process.exit(); });
 }

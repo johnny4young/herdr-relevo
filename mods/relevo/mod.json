@@ -90,6 +90,18 @@
       "command": "relevo.settings",
       "group": "Relevo",
       "words": "relevo accounts config"
+    },
+    {
+      "title": "Fleet skill dispatch",
+      "command": "relevo.dispatch",
+      "group": "Relevo",
+      "words": "relevo fleet dispatch skill repos batch"
+    },
+    {
+      "title": "Fleet wall",
+      "command": "relevo.fleet-wall",
+      "group": "Relevo",
+      "words": "relevo fleet wall grid terminals monitor"
     }
   ]
 }

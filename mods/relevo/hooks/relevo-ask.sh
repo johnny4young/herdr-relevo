@@ -141,9 +141,6 @@ while :; do
       now_ts=$(now_epoch)
       elapsed=$((now_ts - start_ts))
     fi
-    if [ "$elapsed" -ge "$timeout_s" ]; then
-      finish timeout
-    fi
     if [ "$watch" = 1 ]; then
       case "$(hc_status)" in
         blocked) armed=1 ;;
@@ -153,6 +150,9 @@ while :; do
           [ "$elapsed" -ge "$((10#$unseen_s))" ] && finish not_prompted
           ;;
       esac
+    fi
+    if [ "$elapsed" -ge "$timeout_s" ]; then
+      finish timeout
     fi
   fi
   tick=$((tick + 1))

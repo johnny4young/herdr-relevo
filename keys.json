@@ -22,6 +22,8 @@
     "cmd-alt-w": "relevo.worktree-new",
     "cmd-alt-x": "relevo.launch-codex",
     "cmd-j": "relevo.next-waiting",
-    "cmd-o": "relevo.find-file"
+    "cmd-o": "relevo.find-file",
+    "cmd-shift-d": "relevo.dispatch",
+    "cmd-shift-w": "relevo.fleet-wall"
   }
 }
