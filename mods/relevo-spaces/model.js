@@ -71,27 +71,18 @@ export const within = (path, root) => Boolean(path && root) && (path === root ||
 const base = (path) => String(path ?? "").replace(/\/+$/, "").split("/").pop();
 const normPath = (path) => String(path ?? "").replace(/\/+$/, "");
 
-// Secondary local spaces that point at the exact same folder as an earlier space: secondary id -> primary id.
+// Local spaces made for the same folder as an earlier one, and still in the same place: secondary id -> primary id.
 export function duplicateSpaceIds(rows) {
   const firstByFolder = new Map();
   const dups = new Map();
   for (const r of rows) {
     if (r.w.machine) continue;
-    const key = normPath(r.w.folder ?? r.path);
-    if (!key) continue;
+    if (!r.w.folder && !r.path) continue;
+    const key = JSON.stringify([normPath(r.w.folder ?? r.path), normPath(r.path ?? r.w.folder)]);
     if (firstByFolder.has(key)) dups.set(r.w.id, firstByFolder.get(key));
     else firstByFolder.set(key, r.w.id);
   }
   return dups;
-}
-
-// The shells an ended agent session left, as they are now: `alive` can be a minute old, and one may be in use again.
-export function endedShells(alive, terms, focused = null) {
-  const now = new Map(terms.map((k) => [k.address, k]));
-  return (alive?.terminals ?? []).filter((x) => {
-    const k = now.get(x.address), fg = k?.foreground?.pid;
-    return x.exitedAgent && x.address !== focused && k?.state === "live" && Boolean(k.labels?.["agent.ended"]) && (!fg || fg === k.pid);
-  }).map((x) => x.address);
 }
 
 // Everything alive under the space whose repo (or folder) holds it, the deepest first so a worktree keeps its own.

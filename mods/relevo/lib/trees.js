@@ -113,7 +113,7 @@ export function isEphemeralAgentWorktree(worktreePath, homeDir = "") {
   const p = String(worktreePath ?? "");
   if (!p) return false;
   if (/^\/(?:private\/)?tmp\/claude-[^/]+(?:\/|$)/.test(p)) return true;
-  if (/^\/var\/folders\/[^/]+\/[^/]+\/T\/claude-[^/]+(?:\/|$)/.test(p)) return true;
+  if (/^\/(?:private\/)?var\/folders\/[^/]+\/[^/]+\/T\/claude-[^/]+(?:\/|$)/.test(p)) return true;
   if (homeDir) {
     const h = homeDir.replace(/\/+$/, "");
     if (p.startsWith(`${h}/.gemini/antigravity/brain/`) || p.startsWith(`${h}/.gemini/antigravity-cli/brain/`)) return true;

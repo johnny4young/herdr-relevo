@@ -95,18 +95,22 @@ fi
 mv -f "$req.tmp" "$req" 2>/dev/null || exit 0
 
 armed=0
-# The answer is looked for on every poll; hc, jq and the clock only every 4th, about once a second.
-check_every=4
-tick=0
+began=$SECONDS
+last="" status=""
 
+# Sets `status`. While you decide the record stays the same, so jq runs only when it changes.
 hc_status() {
-  "$hc" get "$t" --json 2>/dev/null | "$jq" -r '
+  local now
+  now=$("$hc" get "$t" --json 2>/dev/null)
+  [ "$now" = "$last" ] && return
+  last=$now
+  status=$("$jq" -r '
     if .state == "live" then
       (.status | if type == "object" then .state else . end) // ""
     elif ((.state // "") != "" or .kind == "not_found") then
       "gone"
     else "" end
-  ' 2>/dev/null
+  ' <<<"$now" 2>/dev/null)
 }
 
 while :; do
@@ -115,17 +119,13 @@ while :; do
     cleanup
     exit 0
   fi
-  if [ $((tick++ % check_every)) -ne 0 ]; then
-    sleep "$poll"
-    continue
-  fi
-  now_ts=$(date +%s)
-  elapsed=$((now_ts - start_ts))
+  elapsed=$((SECONDS - began))
   if [ "$elapsed" -ge "$timeout_s" ]; then
     finish timeout
   fi
   if [ "$watch" = 1 ]; then
-    case "$(hc_status)" in
+    hc_status
+    case "$status" in
       blocked) armed=1 ;;
       gone) finish gone ;;
       working | idle | done)

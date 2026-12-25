@@ -11,7 +11,6 @@ import {
   branchNote,
   buildModel,
   duplicateSpaceIds,
-  endedShells,
   mostUrgent,
   movesTo,
   portsIn,
@@ -178,20 +177,12 @@ describe("spaces model helpers", () => {
     const rows = [
       { w: { id: "s1", name: "relevo", folder: "/srv/relevo" }, g: { top: "/srv/relevo" }, path: "/srv/relevo" },
       { w: { id: "s2", name: "relevo", folder: "/srv/relevo/" }, g: null, path: "/srv/relevo/" },
+      { w: { id: "s5", name: "web", folder: "/srv/relevo" }, g: null, path: "/srv/web" },
       { w: { id: "s4", name: "docs", folder: "/srv/relevo/docs" }, g: { top: "/srv/relevo" }, path: "/srv/relevo/docs" },
       { w: { id: "vps/s3", name: "relevo", machine: "vps" }, g: null, path: "/srv/relevo" },
     ];
     const dups = duplicateSpaceIds(rows);
     assert.equal(dups.size, 1);
     assert.equal(dups.get("s2"), "s1");
-  });
-
-  it("offers an ended agent's shell for closing only while it still rests and is not focused", () => {
-    const row = (address) => ({ address, live: true, exitedAgent: true });
-    const term = (address, over = {}) => ({ address, state: "live", pid: 10, foreground: { pid: 10 }, labels: { "agent.ended": "1700000000" }, ...over });
-    const alive = { terminals: ["rests", "focused", "vim", "resumed", "closed"].map(row) };
-    const terms = [term("rests"), term("focused"), term("vim", { foreground: { pid: 99 } }), term("resumed", { labels: {} }), term("closed", { state: "finished" })];
-    assert.deepEqual(endedShells(alive, terms, "focused"), ["rests"]);
-    assert.deepEqual(endedShells(null, terms), []);
   });
 });

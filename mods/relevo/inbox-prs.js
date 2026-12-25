@@ -204,8 +204,9 @@ export class PrViews {
     let tree = null;
     if (e.head) {
       this.treesAt = Date.now();
-      this.worktrees = await scanWorktrees(true).catch(() => this.worktrees);
-      tree = this.worktrees.find((w) => w.merged && w.branch === e.head && (clone ? w.main === clone : w.repo === name)) ?? null;
+      const all = await scanWorktrees(true, { scratch: true }).catch(() => this.worktrees);
+      tree = all.find((w) => w.merged && w.branch === e.head && (clone ? w.main === clone : w.repo === name)) ?? null;
+      this.worktrees = all.filter((w) => !w.scratch || w === tree);
     }
     if (tree) this.pendingSel = { id: `wt-${tree.path}`, at: Date.now() };
     mergedAlert(e, tree, contextKey);

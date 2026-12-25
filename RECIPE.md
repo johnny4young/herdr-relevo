@@ -418,8 +418,10 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
   sessions are placed too, but only to keep a space from going quiet, and are drawn in Agents alone. The data comes from shared `relevo.alive`, which the Relevo mod's `AliveWatch` (`alive.js`) writes every 30 s while the
   window is in front (terminal rows with ports, and `outsideServers`: listening processes no Herdr terminal owns, run from
   home, with the `.app` they came from). Terminal actions go back as `relevo.term-<open|peek|restart|stop|close>-<address>`.
-  **Tidy N** in the header, pressed twice, closes the shells an ended Claude session left (label `agent.ended`, for over a
-  minute, nothing running in them, not the focused one). A `dup` chip marks a space made for a folder an earlier one has, and selects that one.
+  **Tidy N** in the header, pressed twice, closes the shells an ended Claude session left (label `agent.ended`): on this
+  machine, for over a minute, with no input since, no process or live terminal under them, and not the focused one. The second press
+  closes only what the first one counted, after reading the processes again (`lib/ended-shells.js`). Tabs dims the same shells. A `dup` chip
+  marks a space made for the folder of an earlier one and still in the same place, and selects that one.
   A row's PR chip reads shared `relevo.repoPRs` (Reviews' Now PR rows by repo name: open, and how many need me); a
   click sends `relevo.reviews-for-<repo>`, which lands on Now with the filter set to it. `quietSpaces` keeps when each
   space was last busy (active, an agent not idle, changed files, a session, a port, a running terminal or a PR that needs

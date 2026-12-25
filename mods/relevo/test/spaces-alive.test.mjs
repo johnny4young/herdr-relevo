@@ -200,3 +200,43 @@ test("a terminal action runs on the terminal as it is now", async () => {
   assert.equal(terminalAction("open", "t404"), null);
   await flush();
 });
+
+const ENDED = { labels: { "agent.ended": "1700000000" }, state: "live", argv: ["/bin/zsh"], pid: 10, foreground: { pid: 10 } };
+const left = (...ids) => {
+  fake.terminals = ids.map((address) => ({ address, ...ENDED }));
+  fake.stored["relevo.alive"] = { terminals: ids.map((address) => ({ address, live: true, state: "idle", exitedAgent: true })), outside: [] };
+};
+const killed = () => fake.runs.filter(([name]) => name === "terminal.kill").map(([, a]) => a.terminal);
+
+test("Tidy closes on the second click only the shells the first one counted, and only those still unused", async () => {
+  const { cx, ui } = await open([space("api", "api", "/home/test/code/api", { active: true })]);
+  // Focus is per tab: a pane focused in another tab is not where the person is.
+  fake.panes = [{ pane: "p1", tab: "x", terminal: "t1", focused: true }, { pane: "p2", tab: "y", terminal: "t5", focused: true }];
+  fake.focused = { space: "api", tab: "y", pane: "p2", terminal: "t5", shown: null };
+  let unused = "t1\nt4\n";
+  fake.exec = (cmd) => (cmd === "bash" ? { stdout: unused } : null);
+  const press = async () => { find(ui(), "spaces-tidy").handlers.on_click({}, cx); await flush(); };
+  left("t1", "t2", "t5");
+  assert.match(text(find(ui(), "spaces-tidy")), /Tidy 2/);
+  await press();
+  left("t1", "t2", "t4", "t5");
+  assert.match(text(find(ui(), "spaces-tidy")), /Tidy 2\?/);
+  assert.deepEqual(killed(), []);
+  await press();
+  assert.deepEqual(killed(), ["t1"], "t2 got a job since the last reading, t4 came after the first click");
+  unused = "";
+  await press();
+  await press();
+  assert.deepEqual(killed(), ["t1"]);
+  assert.equal(fake.notices.at(-1).title, "Nothing was closed");
+});
+
+test("the dup chip selects the first space without starting a drag of its row", async () => {
+  const at = "/home/test/code/api";
+  const { cx, ui } = await open([space("a", "api", at, { active: true }), space("b", "api", `${at}/`)]);
+  const chip = find(ui(), "dup-b"), stopped = [];
+  for (const on of ["on_mouse_down:left", "on_mouse_up:left"]) chip.handlers[on]({}, { ...cx, stop_propagation: () => stopped.push(on) });
+  assert.equal(stopped.length, 2);
+  chip.handlers.on_click({}, cx);
+  assert.deepEqual(fake.runs.at(-1), ["space.select", { id: "a" }]);
+});

@@ -5,7 +5,6 @@ import { machineOf } from "./machines.js";
 
 const SHELLS = new Set(["zsh", "bash", "fish", "sh", "dash", "nu", "login", "tcsh", "ksh"]);
 const DAY_MS = 24 * 3600e3;
-export const EXITED_AGENT_GRACE_MS = 60_000;
 export const base = (p) => String(p ?? "").split("/").pop().replace(/^-/, "");
 const isShell = (argv) => SHELLS.has(base(argv?.[0]));
 // "npm run dev", not the full paths of node and vite.js.
@@ -23,17 +22,6 @@ export function isAgent(k, agentAddresses = new Set()) {
   return agentAddresses.has(k.address) || Boolean(k.program?.agent) || (k.status !== null && typeof k.status === "object" && Boolean(k.status.app));
 }
 
-// Live resting shell whose Claude session exited cleanly past the grace window.
-export function isExitedAgent(k, now = Date.now()) {
-  const raw = k?.labels?.["agent.ended"];
-  if (!raw || k.state !== "live" || !isShell(k.argv)) return false;
-  const fg = k.foreground ?? null;
-  if (Boolean(fg?.pid) && fg.pid !== k.pid) return false;
-  const sec = Number(String(raw).split(":")[0]);
-  if (!Number.isFinite(sec) || sec <= 0) return false;
-  return now - sec * 1000 >= EXITED_AGENT_GRACE_MS;
-}
-
 // One terminal as a row, or null for an agent. state: running | idle | old | failed | done.
 export function terminalRow(k, { agents = new Set(), panes = [], paneByTerminal = null, now = Date.now() } = {}) {
   if (!k?.address || isAgent(k, agents)) return null;
@@ -41,14 +29,13 @@ export function terminalRow(k, { agents = new Set(), panes = [], paneByTerminal 
   const shell = isShell(k.argv), wrapped = wrappedCommand(k.argv);
   const fg = k.foreground ?? null, busy = Boolean(fg?.pid) && fg.pid !== k.pid;
   const live = k.state === "live";
-  const exitedAgent = isExitedAgent(k, now);
   const state = !live ? (shell || k.exit_code === 0 || k.exit_code == null ? "done" : "failed")
     : busy || !shell ? "running" : now - (k.created_ms ?? now) > DAY_MS ? "old" : "idle";
   const [space, tab] = String(k.labels?.where ?? "").split(" / ");
   const title = k.name && !/^relevo-[0-9a-f]+$/.test(k.name) ? k.name : busy ? command(fg.argv) || base(fg.name)
     : wrapped?.length ? command(wrapped) : shell ? base(k.argv[0]) : command(k.argv) || "terminal";
   return {
-    id: `term-${k.address}`, address: k.address, machine: machineOf(k.address), title, state, live, shell, exitedAgent, background: live && !pane,
+    id: `term-${k.address}`, address: k.address, machine: machineOf(k.address), title, state, live, shell, background: live && !pane,
     pane: pane?.pane ?? null, branch: pane?.branch ?? null, cwd: fg?.cwd ?? k.cwd ?? null, space: space || base(k.cwd) || "Elsewhere", tab: tab ?? null,
     spaceId: k.labels?.["herdr.space"] ?? null, argv: k.argv ?? [], name: k.name ?? null, exit: k.exit_code ?? null,
     pids: [k.pid, fg?.pid].filter(Boolean), at: (live ? k.created_ms : k.finished_ms ?? k.created_ms) ?? now,
@@ -79,7 +66,9 @@ export function parseListening(text) {
 }
 
 // macOS `netstat -anv -p tcp` LISTEN rows → [{ pid, port }] without scanning every process's FD table.
+// Only the layout with a `process:pid` column: older macOS versions print others, which read as nothing.
 export function parseNetstatListening(text) {
+  if (!/\bprocess:pid\b/.test(text ?? "")) return [];
   const out = [];
   const seen = new Set();
   for (const line of String(text ?? "").split("\n")) {

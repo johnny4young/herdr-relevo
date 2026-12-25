@@ -155,16 +155,19 @@ test("relevo-ask.sh exits silently when answered directly in terminal", async ()
   assert.equal(fs.readFileSync(path.join(home, ASK_END_DIR, id), "utf8").trim(), "answered_in_terminal");
 });
 
-test("while it waits, relevo-ask.sh asks for the terminal's status on one poll in four", async () => {
+test("while it waits, relevo-ask.sh reads the terminal on every poll and runs jq only when it changed", async () => {
   const log = path.join(home, "log");
   fs.writeFileSync(path.join(home, "bin/hc"), `#!/bin/sh\necho hc >>'${log}'\ncat '${hcStatusFile}'\n`, { mode: 0o755 });
-  fs.writeFileSync(path.join(home, "bin/sleep"), `#!/bin/sh\necho sleep >>'${log}'\nexec /bin/sleep "$@"\n`, { mode: 0o755 });
+  for (const [name, real] of [["sleep", "/bin/sleep"], ["jq", spawnSync("which", ["jq"], { encoding: "utf8" }).stdout.trim()]]) {
+    fs.writeFileSync(path.join(home, "bin", name), `#!/bin/sh\necho ${name} >>'${log}'\nexec ${real} "$@"\n`, { mode: 0o755 });
+  }
+  const count = (word) => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter((l) => l === word).length : 0);
   const child = spawn("bash", [askScript], { env: env() });
   child.stdin.end(JSON.stringify({ hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "ls" } }));
-  const count = (word) => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter((l) => l === word).length : 0);
   try {
     assert.ok(await waitFor(() => count("sleep") >= 8, 5000));
-    assert.ok(count("hc") >= 2 && count("hc") <= Math.ceil(count("sleep") / 4) + 1, `${count("hc")} status reads in ${count("sleep")} polls`);
+    assert.ok(count("hc") >= 8, `${count("hc")} status reads`);
+    assert.equal(count("jq"), 3, "two for the request, one for the status");
   } finally { child.kill("SIGTERM"); }
 });
 

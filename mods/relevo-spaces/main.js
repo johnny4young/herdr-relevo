@@ -5,11 +5,12 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import * as herdr from "herdr";
-import { agents, exec, home, machines, spaces, terminals, panes, run, openOverlay, closeOverlay, props, shared, setShared, watchFolder, window, layout, pickFolder } from "herdr";
+import { agents, exec, focused, home, machines, notify, spaces, terminals, panes, run, openOverlay, closeOverlay, props, shared, setShared, watchFolder, window, layout, pickFolder } from "herdr";
 import { theme } from "./lib/readable.js";
 import { COLORS, folderData, folderFor, loadFolders, logIn, machineLook, newSpace, openSpaceIn, paint, updateFolders } from "./folders.js";
 import { readGit } from "./git.js";
-import { aliveBySpace, branchNote, buildModel, duplicateSpaceIds, endedShells, movesTo, mostUrgent, portsIn, quietSpaces, spaceTurn, where } from "./model.js";
+import { aliveBySpace, branchNote, buildModel, duplicateSpaceIds, movesTo, mostUrgent, portsIn, quietSpaces, spaceTurn, where } from "./model.js";
+import { offeredShells, unusedShells } from "./lib/ended-shells.js";
 import { taskBag } from "./lib/tasks.js";
 
 const readLayoutOptions = () => (typeof herdr.layoutOptions === "function" ? herdr.layoutOptions() ?? {} : {});
@@ -457,6 +458,8 @@ export default class Spaces extends View {
       .when(Boolean(this.frame?.duplicates?.has(w.id)), (el) => el.child(div().id(`dup-${w.id}`).flex_none().px(4).h(15).flex().items_center().rounded(4)
         .bg(t.raised).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
         .tooltip("Duplicate folder space · click to focus primary")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => { cx.stop_propagation(); run("space.select", { id: this.frame.duplicates.get(w.id) }); })
         .child("dup")))
       .child(h_flex().flex_1().min_w(0).gap(5).justify_end().items_center().text_size(11).text_color(t.dim)
@@ -493,12 +496,8 @@ export default class Spaces extends View {
     // Every row reads these; once per draw is enough.
     this.frame = { colors: shared("space.colors") ?? {}, prs: shared(REPO_PRS) ?? {}, machines: machines(), away: shared("relevo.machines") ?? {}, health: shared("relevo.machine.health") ?? {} };
     const collapsed = narrow(), m = this.model(), localHealth = this.frame.health?.local ?? null;
-    const allRows = m.groups.flatMap((g) => g.rows);
-    this.frame.duplicates = duplicateSpaceIds(allRows);
-    const readEnded = () => endedShells(shared("relevo.alive"), terminals(), panes().find((p) => p.focused)?.terminal);
-    const ended = readEnded();
-    const tidyId = "spaces-tidy";
-    const tidyArmed = this.armed === tidyId && Date.now() - (this.armedAt ?? 0) < ARM_MS;
+    const tidy = this.tidyPill(t);
+    this.frame.duplicates = duplicateSpaceIds(m.groups.flatMap((g) => g.rows));
     const count = m.groups.reduce((n, g) => n + g.rows.filter((r) => !r.tree).length, 0);
     let i = 0;
     const body = collapsed
@@ -511,23 +510,7 @@ export default class Spaces extends View {
         .when(!collapsed, (el) => el.child(div().font_medium().child("Spaces")).child(div().child(String(count)))
           .when(Boolean(localHealth?.label), (h) => h.child(div().id("machine-health-pill").flex_none().px(6).h(18).flex().items_center().rounded(4)
             .bg(`${healthTone}26`).text_size(11).font_semibold().text_color(healthTone).tooltip(localHealth.detail ?? localHealth.label).child(localHealth.label)))
-          .when(ended.length > 0, (h) => h.child(div().id(tidyId).flex_none().px(5).h(18).flex().items_center().rounded(4).cursor_pointer()
-            .bg(tidyArmed ? `${t.blocked}26` : t.raised).text_size(11).text_color(tidyArmed ? t.blocked : t.muted)
-            .hover((s) => s.bg(t.hover).text_color(tidyArmed ? t.blocked : t.foreground))
-            .tooltip(tidyArmed ? `Click again to close ${ended.length} ended-session shell${ended.length === 1 ? "" : "s"}` : "Close idle shells left by ended agent sessions")
-            .on_click((_e, cx) => {
-              cx.stop_propagation();
-              if (!tidyArmed) {
-                Object.assign(this, { armed: tidyId, armedAt: Date.now() });
-                taskBag(this).replace("arm", cx.timer.after(ARM_MS + 50, (cx) => cx.notify()));
-                cx.notify();
-                return;
-              }
-              this.armed = null;
-              for (const terminal of readEnded()) run("terminal.kill", { terminal });
-              cx.notify();
-            })
-            .child(tidyArmed ? `Tidy ${ended.length}?` : `Tidy ${ended.length}`)))
+          .when(Boolean(tidy), (h) => h.child(tidy))
           .child(div().flex_1())
           .child(div().id("folder-add").size(24).flex_none().flex().items_center().justify_center().rounded(6)
             .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("New folder")
@@ -548,6 +531,39 @@ export default class Spaces extends View {
   firstSeen(id) {
     const started = terminals().filter((k) => k.labels?.["herdr.space"] === id).map((k) => k.created_ms ?? 0);
     return started.length ? Math.max(...started) : Date.now();
+  }
+
+  // The shells ended Claude sessions left: a second click closes the ones the first one counted, if still unused.
+  tidyPill(t) {
+    const id = "spaces-tidy", offered = offeredShells(shared("relevo.alive"), terminals(), focused()).map((k) => k.address);
+    const kept = this.armed === id && Date.now() - (this.armedAt ?? 0) < ARM_MS ? offered.filter((a) => this.armedIds.includes(a)) : [];
+    const armed = kept.length > 0, ids = armed ? kept : offered;
+    if (!ids.length) return null;
+    return div().id(id).flex_none().px(5).h(18).flex().items_center().rounded(4).cursor_pointer()
+      .bg(armed ? `${t.blocked}26` : t.raised).text_size(11).text_color(armed ? t.blocked : t.muted)
+      .hover((s) => s.bg(t.hover).text_color(armed ? t.blocked : t.foreground))
+      .tooltip(armed ? `Click again to close ${ids.length} ended-session shell${ids.length === 1 ? "" : "s"}` : "Close idle shells left by ended agent sessions")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        if (!armed) {
+          Object.assign(this, { armed: id, armedAt: Date.now(), armedIds: ids });
+          taskBag(this).replace("arm", cx.timer.after(ARM_MS + 50, (cx) => cx.notify()));
+        } else {
+          this.armed = null;
+          taskBag(this).track(cx.spawn(async () => { await this.closeEnded(ids); }));
+        }
+        cx.notify();
+      })
+      .child(armed ? `Tidy ${ids.length}?` : `Tidy ${ids.length}`);
+  }
+
+  // The last reading can be minutes old, so the processes are read now, and Herdr's records once more after that.
+  async closeEnded(ids) {
+    const offered = () => offeredShells(shared("relevo.alive"), terminals(), focused()).filter((k) => ids.includes(k.address));
+    const unused = new Set((await unusedShells(exec, offered())).map((k) => k.address));
+    const ready = offered().filter((k) => unused.has(k.address));
+    for (const k of ready) run("terminal.kill", { terminal: k.address });
+    if (!ready.length) notify({ title: "Nothing was closed", body: "Those shells are in use again.", level: "info" });
   }
 
   // Spaces quiet for over a day go last in their folder under one line that folds them; Close N closes them all on a second click. Never on its own.
