@@ -128,12 +128,23 @@ test("the usage chart has a scale at the left, named days below and says its pea
   const { view, cx } = usage([tokens(0, 2000, 300), tokens(2, 4000, 100)]);
   const tree = view.render(cx);
   assert.equal(text(find(tree, "usage-scale")), "4k 2k 0");
-  const axis = find(tree, "usage-day-axis").items.map(text);
-  assert.equal(axis.length, 5, "both ends and three between");
-  assert.match(axis[0], /^[A-Z][a-z]{2} \d{1,2}$/);
+  const axis = find(tree, "usage-day-axis").items.map(text), bars = find(tree, "usage-days").items;
+  assert.equal(axis.length, bars.length, "a place under each bar");
+  assert.equal(axis.filter(Boolean).length, 5, "both ends and three between are named");
+  axis.forEach((words, i) => words && assert.ok(bars[i].accessibleLabel.includes(`, ${words} ·`), `${words} is under its own bar`));
   assert.match(text(find(tree, "usage-readout")), /^peak 4k · [A-Z][a-z]{2} \d{1,2}$/);
   assert.equal(find(tree, "usage-days").items.length, 7);
   assert.deepEqual(find(tree, `bar-${day(2)}`).motion.height, { duration: ui.MOTION.slow, easing: "ease-out" });
+  view.close();
+});
+
+test("with no new context in range, as with Codex alone, the chart names no scale and no peak", () => {
+  const { view, cx } = usage([{ ...tokens(0, 0, 300), account: "codex", surface: "codex" }]);
+  const tree = view.render(cx);
+  assert.equal(text(find(tree, "usage-scale")).trim(), "0");
+  assert.equal(text(find(tree, "usage-readout")), "none in this range");
+  find(tree, `day-${day(0)}`).handlers.on_hover(true, cx);
+  assert.match(text(find(view.render(cx), "usage-readout")), /0 new context · 300 output$/, "a day still says its output");
   view.close();
 });
 
