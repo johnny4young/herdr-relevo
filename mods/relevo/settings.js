@@ -4,7 +4,8 @@ import { exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextF
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
 import { WRITE_SCRIPT, QUOTA_POLLING_MODES, configuredQuotaPolling, configuredQuotaStrategy, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
-import { agentAccounts, chip, loadClaudeQuotas } from "./accounts.js";
+import { agentAccounts, chip, codexOn, loadClaudeQuotas } from "./accounts.js";
+import { readCodexHealth } from "./codex-health.js";
 import { quotaPollingMode } from "./quota.js";
 import { summarizeDiagnostics } from "./lib/diagnostics.js";
 import { taskBag } from "./lib/tasks.js";
@@ -85,7 +86,7 @@ export class Settings {
       try {
         const hookPath = `${appHome()}/mods/relevo/hooks/relevo-labels.sh`;
         const rulesSource = this.cfg.REVIEW_RULES_SOURCE ?? null;
-        const [git, ghAuth, hc, hook, rawState, quotas, rules] = await Promise.all([
+        const [git, ghAuth, hc, hook, rawState, quotas, rules, codex] = await Promise.all([
           exec("git", ["--version"], { timeout: 4000 }).catch(() => ({ code: 1 })),
           exec("gh", ["auth", "status"], { timeout: 5000 }).catch(() => ({ code: 1 })),
           exec("hc", ["--version"], { timeout: 4000 }).catch(() => ({ code: 1 })),
@@ -93,11 +94,12 @@ export class Settings {
           readRunState().catch(() => null),
           loadClaudeQuotas().catch(() => ({})),
           rulesSource ? loadConfiguredReviewRules({ source: rulesSource }) : null,
+          codexOn() ? readCodexHealth().catch(() => null) : null,
         ]);
         if (this.closed || taskBag(this).closed) return;
         let state = null;
         try { state = rawState ? JSON.parse(rawState) : null; } catch { state = null; }
-        this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(), quotaMode: quotaPollingMode(this.cfg), repoRuns: this.cfg.REPO_RUNS, rules });
+        this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(), quotaMode: quotaPollingMode(this.cfg), repoRuns: this.cfg.REPO_RUNS, rules, codex });
       } finally {
         this.healthBusy = false;
         if (!this.closed && !taskBag(this).closed) cx.notify();
