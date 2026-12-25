@@ -46,7 +46,11 @@ test('new comments have no Delete button and deferred focus never targets a canc
 });
 test('selected-file and bulk viewed controls update marks, not checkpoints, and changes invalidate marks', () => {
   const { v, cx } = review(); fake.stored['relevo.review.viewed'] = { '/other': { 'c.js': 'ccc' } };
+  assert.deepEqual([find(v.render(), 'rv-file-viewed').kind, find(v.render(), 'rv-file-viewed').isChecked, find(v.render(), 'rv-viewed-a.js').kind], ['checkbox', false, 'checkbox']);
   click(find(v.render(), 'rv-file-viewed'), cx); assert.equal(v.viewed('a.js'), true); assert.equal(v.viewed('b.js'), false);
+  assert.deepEqual([find(v.render(), 'rv-file-viewed').isChecked, find(v.render(), 'rv-viewed-a.js').isChecked, find(v.render(), 'rv-viewed-b.js').isChecked], [true, true, false]);
+  click(find(v.render(), 'rv-viewed-b.js'), cx); assert.equal(v.viewed('b.js'), true);
+  click(find(v.render(), 'rv-viewed-b.js'), cx); assert.equal(v.viewed('b.js'), false);
   click(find(v.render(), 'rv-mark-all-viewed'), cx); assert.match(text(v.header({})), /2 of 2 viewed/);
   assert.equal(find(v.render(), 'rv-mark-all-viewed').isDisabled, true);
   v.hashes.set('a.js', 'changed'); assert.equal(v.viewed('a.js'), false); assert.equal(v.viewed('b.js'), true);

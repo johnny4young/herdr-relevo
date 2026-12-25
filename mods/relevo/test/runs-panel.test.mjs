@@ -583,7 +583,12 @@ test('a fix run says how many deep review majors are left; Ask to fix marks find
   assert.equal(text(find(tree, 'task-fix-outcome-ask-all')), 'Ask to fix all (2)');
   assert.equal(text(find(tree, 'notes-a-ask-all')), 'Ask to fix all (2)');
   assert.equal(find(tree, 'task-picks'), null, 'nothing marked, no Send');
+  assert.equal(find(tree, 'task-accept').fill, t.accent, 'the decision is the one filled button');
+  assert.equal(find(tree, 'task-diff').fill, null, 'beside it, the diff is outlined');
   click(find(tree, 'task-fix-outcome-left-0-ask'), cx); tree = v.render(cx);
+  assert.equal(find(tree, 'task-picks-send').fill, t.solid, 'with something marked to fix, Send takes the fill');
+  assert.equal(find(tree, 'task-accept').fill, null);
+  assert.equal(find(tree, 'task-accept').stroke, t.border);
   assert.equal(text(find(tree, 'task-fix-outcome-left-0-ask')), 'To fix');
   assert.equal(v.runChangeFor, null, 'marking opens no text field');
   assert.match(text(find(tree, 'task-picks')), /^1 to fix Starts 2nd try \(last\)/);
