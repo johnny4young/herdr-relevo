@@ -4,7 +4,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, appHome, exec, notify, panes, readTextFile, run, shared, setShared, spaces } from "herdr";
 import { ARM_MS, landLine, mergeFlag, redRun, runsPhase } from "./lib/land.js";
-import { TRAINS_FILE, moveCar, stalled, trainGroups, trainLine } from "./lib/land-train.js";
+import { TRAINS_FILE, checkNames, moveCar, stalled, trainGroups, trainLine } from "./lib/land-train.js";
 import { LANDED_EVENTS, waitForPrEvent } from "./lib/gh-events.js";
 import { localBranch } from "./lib/prmenu.js";
 import { ago } from "./lib/time.js";
@@ -110,7 +110,7 @@ export class LandViews {
   startTrain(cx) {
     const { repo, base, prs } = this.trainAsk;
     this.trainAsk = null;
-    const train = { id: `train-${Date.now().toString(36)}`, repo, base, prs: prs.map((pr) => ({ id: pr.id, number: pr.number, title: pr.title, head: pr.headRefOid })) };
+    const train = { id: `train-${Date.now().toString(36)}`, repo, base, prs: prs.map((pr) => ({ id: pr.id, number: pr.number, title: pr.title, head: pr.headRefOid, checks: checkNames(pr) })) };
     cx.notify();
     cx.spawn(async (cx) => {
       const r = await runtimeCommand({ action: "land-train-start", ...train }).catch((e) => ({ code: 1, stdout: "", stderr: e.message }));

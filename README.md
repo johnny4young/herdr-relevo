@@ -224,7 +224,7 @@ when nothing would be lost; the card reads "Landing…" from the confirming clic
 
 **Land N in order** shows above the ready PRs when a base branch has two or more: arrange them and confirm once. Each
 merges at the commit you saw. From the second on, Relevo first updates the branch with GitHub's **Update branch** and
-waits for the checks that had passed; the only new commit it accepts is that update. New commits, a conflict, a red
+waits for the checks that had passed; the only new commit it accepts is that update, with the PR's change as you confirmed it. New commits, a conflict, a red
 check, a review or comment to answer, or a base with a merge queue stop it there. It goes on with Reviews closed;
 **Stop** ends it before the next merge. A train's PRs keep their worktrees. `t` on what landed tells the agent at rest in the clone.
 
@@ -410,7 +410,7 @@ shows.
   ids, models, token numbers, folders, session titles), and Claude Desktop's session files in
   `~/Library/Application Support/Claude/claude-code-sessions` (title, folder, and whether a session asks or waits for
   a review). Keeps the counts in `~/.local/state/relevo/usage/` and snoozed items in `~/.local/state/relevo/snoozed.json`.
-- Merges, updates and marks PRs ready only when you click (`gh pr merge`, `gh pr update-branch`, `gh pr ready`). A Land Train does the first two after your one confirmation,
+- Merges, updates and marks PRs ready only when you click (`gh pr merge`, `gh pr update-branch`, `gh pr ready`). A Land Train merges and updates after your one confirmation,
   for the PRs you confirmed, in a `node` process of its own that ends with the train; it keeps their titles, commits and state in
   `~/.config/herdr-app/relevo-workflow/trains.json`. While a PR waits to merge, `gh event listen`, where your `gh` has it, says when it or its checks change, which adds a
   subscription to your GitHub account for 24 hours; without it Relevo asks every 20 seconds or so. Relevo
