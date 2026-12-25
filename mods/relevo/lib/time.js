@@ -49,12 +49,16 @@ export function windowOf(pct, resets, length) {
 export const windowLabel = (w, fallback) => (w?.span > 8 * 86400 ? `${Math.round(w.span / 86400)}d` : fallback);
 
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+// Spelled out: Herdr's runtime ignores toLocaleString's options.
+export const weekday = (d) => DAYS[d.getDay()];
+export const monthDay = (d) => `${MONTHS[d.getMonth()]} ${d.getDate()}`;
 const pad = (n) => String(n).padStart(2, "0");
 
 export function clock(seconds) {
   const d = new Date(seconds * 1000);
   const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  return d.toDateString() === new Date().toDateString() ? time : `${DAYS[d.getDay()]} ${time}`;
+  return d.toDateString() === new Date().toDateString() ? time : `${weekday(d)} ${time}`;
 }
 
 export const resetClock = (w) => (w?.resets ? clock(w.resets) : null);
