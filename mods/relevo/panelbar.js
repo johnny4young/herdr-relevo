@@ -5,7 +5,7 @@ import { theme } from "./lib/readable.js";
 import { inFolder, touchedAt } from "./worktrees.js";
 import { ago } from "./lib/time.js";
 import { refusal } from "./lib/trusted-git.js";
-import { spinner, withKey, icon, grabFocus, paced } from "./ui.js";
+import { spinner, withKey, icon, grabFocus, paced, fieldFrame, menuItem, menuSeparator, menuTitle, surface } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const MAX_FILES = 20000, SHOWN = 60;
@@ -198,10 +198,9 @@ export class FileFinder {
   render() {
     const t = theme(), rows = this.shown();
     const matches = this.memo?.query === this.query && this.memo.files === this.files ? this.memo.matches : rows.length;
-    return v_flex().id("find-file-popup").role("dialog").accessibility_label("Find file").size_full().p(12).gap(8)
-      .bg(t.popover ?? t.surface).text_color(t.foreground).text_size(13)
+    return surface(t, "find-file-popup", "palette").role("dialog").accessibility_label("Find file").size_full()
       .on_key_down((e, cx) => this.key(e, cx))
-      .child(Input.new(this.input).id("find-file-input").accessibility_label("Find a file by name or path").h(32).px(10).items_center().rounded(6).border(1).border_color(t.accent).bg(t.background))
+      .child(fieldFrame(t, Input.new(this.input).id("find-file-input").accessibility_label("Find a file by name or path")))
       .child(h_flex().id("find-file-status").role("status").h(20).flex_none().items_center().px(2).text_size(11).text_color(t.dim)
         .child(this.loadState === "loading" ? "Loading files…"
           : this.loadState === "error" ? this.loadError
@@ -240,7 +239,7 @@ export async function openCheckoutsHere() {
 
 export function openCheckouts(top, list) {
   openOverlay({
-    mod: "relevo", kind: "popup", width: 380, height: Math.min(440, 74 + list.length * 34),
+    mod: "relevo", kind: "popup", width: 380, height: Math.min(440, 84 + list.length * 34),
     props: { role: "checkout-menu", top, list },
   });
 }
@@ -295,20 +294,17 @@ export class CheckoutMenu {
         .when(Boolean(c.at), (el) => el.child(div().flex_none().w(34).text_right().text_size(11).text_color(t.dim)
           .child(ago(c.at).replace(" ago", ""))));
     };
-    return v_flex().id("checkout-menu").w_full().p(4).gap(1).bg(t.popover ?? t.surface).text_color(t.foreground)
-      .child(h_flex().px(8).pt(4).pb(6).gap(6).items_center().text_size(11).text_color(t.dim)
-        .child(div().flex_1().child(`Checkouts of ${p.top?.split("/").pop() ?? ""}`))
+    return surface(t, "checkout-menu", "menu")
+      .child(h_flex().items_center().pr(8)
+        .child(menuTitle(t, "co-title", `Checkouts of ${p.top?.split("/").pop() ?? ""}`).flex_1().min_w(0))
         .when(!this.loaded, (el) => el.child(spinner(t.dim, 10))))
       // A popup is as tall as its content, so the list has a ceiling rather than a flexible height.
       .child(v_flex().id("co-list").max_h(340).overflow_y_scrollbar().gap(1).children(this.rows.map(row)))
-      .child(h_flex().id("co-new").h(30).mt(2).px(8).gap(6).items_center().rounded(6).cursor_pointer()
-        .border_t(1).border_color(t.border).hover((s) => s.bg(t.hover)).text_size(11).text_color(t.muted)
-        .tooltip(withKey("A new worktree of this repo", "relevo.worktree-new"))
-        .on_click(() => {
-          closeOverlay(p.overlay);
-          openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480,
-            props: { folder: p.top, action: "new", space: spaces().find((s) => s.active)?.id } });
-        })
-        .child("＋ New worktree"));
+      .child(menuSeparator(t))
+      .child(menuItem(t, "co-new", "New worktree", () => {
+        closeOverlay(p.overlay);
+        openOverlay({ mod: "worktree", kind: "dialog", width: 560, height: 480,
+          props: { folder: p.top, action: "new", space: spaces().find((s) => s.active)?.id } });
+      }, { icon: div().w(12).flex_none().text_color(t.muted).child("＋"), tip: withKey("A new worktree of this repo", "relevo.worktree-new") }));
   }
 }

@@ -1,0 +1,40 @@
+// One menu or dialog with demo data: OVERLAY names it (see OVERLAYS), default file-menu.
+const ROOT = "/home/demo/code/api-gateway";
+const PR = { repo: "acme/api-gateway", number: 142, url: "https://github.com/acme/api-gateway/pull/142", title: "Rate limits for the public API", headRefName: "feat/rate-limits", headRefOid: "4f1c2a9" };
+
+// name: [module, export, props, width, height]
+export const OVERLAYS = {
+  "file-menu": ["mods/relevo-files/actions.js", "FileMenu", { role: "menu", root: ROOT, path: "src/limiter/clock.ts", local: true }, 210, 260],
+  "name-dialog": ["mods/relevo-files/actions.js", "NameDialog", { role: "name", mode: "rename", root: ROOT, path: "src/limiter/clock.ts" }, 380, 120],
+  "folder-menu": ["mods/relevo-spaces/main.js", "default", { folderMenu: "work" }, 200, 160],
+  "folder-editor": ["mods/relevo-spaces/main.js", "default", { editFolder: null }, 460, 330],
+  "sort-menu": ["mods/relevo-agents/main.js", "default", { sortMenu: true }, 200, 140],
+  "account-menu": ["mods/relevo/account-menu.js", "AccountMenu", { role: "account-menu", pr: PR, skill: "fix" }, 360, 380],
+  "checkout-menu": ["mods/relevo/panelbar.js", "CheckoutMenu", { role: "checkout-menu", top: ROOT }, 320, 220],
+  "find-file": ["mods/relevo/panelbar.js", "FileFinder", { role: "find-file", root: ROOT }, 640, 460],
+  handoff: ["mods/relevo/handoff.js", "Handoff", { role: "handoff", terminal: "t1", tab: "api-gateway" }, 420, 220],
+  replies: ["mods/relevo/replies.js", "QuickReplies", { role: "quick-replies", terminal: "t1", name: "api-gateway" }, 420, 300],
+  sessions: ["mods/relevo/sessions.js", "SessionFinder", { role: "sessions", top: ROOT }, 760, 460],
+  week: ["mods/relevo/week.js", "LedgerWeek", { role: "ledger-week" }, 720, 460],
+  usage: ["mods/relevo/usage.js", "UsageDialog", { role: "usage" }, 880, 620],
+  settings: ["mods/relevo/settings.js", "Settings", { role: "settings" }, 760, 620],
+  "deep-review": ["mods/relevo/deep-review-dialog.js", "DeepReviewDialog", { role: "deep-review", pr: PR, folder: ROOT }, 620, 300],
+  "account-status": ["mods/relevo/account-status.js", "AccountStatus", { role: "account-status", detail: true }, 440, 480],
+  "goal-editor": ["mods/relevo/goals-editor.js", "GoalEditor", { role: "goal-editor", newRun: true }, 620, 320],
+};
+
+export default async function scene({ fake, cx, flush, load }) {
+  const name = process.env.OVERLAY ?? "file-menu", entry = OVERLAYS[name];
+  if (!entry) throw new Error(`overlays: no overlay named ${name}; one of ${Object.keys(OVERLAYS).join(", ")}`);
+  const [file, exported, props, width, height] = entry;
+  fake.props = { overlay: "shot", ...props };
+  fake.stored["space-folders"] = { list: [{ id: "work", name: "Work", color: "blue", path: "/home/demo/code" }], of: {} };
+  fake.exec = (cmd, args) => (cmd === "git" && args.includes("worktree")
+    ? { stdout: `worktree ${ROOT}\nHEAD 1111111\nbranch refs/heads/main\n\nworktree ${ROOT}-cache\nHEAD 2222222\nbranch refs/heads/fix/cache-auth\n` }
+    : cmd === "git" && args.includes("ls-files") ? { stdout: ["src/limiter/clock.ts", "src/limiter/bucket.ts", "test/ratelimit.test.ts", "README.md"].join("\0") }
+      : null);
+  const View = (await load(file))[exported], view = new View();
+  await view.init?.(fake.props, cx);
+  await flush();
+  return { el: view.render(cx), width, height };
+}

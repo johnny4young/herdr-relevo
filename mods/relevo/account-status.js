@@ -9,7 +9,7 @@ import { openSettings } from './settings.js';
 import { openUsage } from './usage.js';
 import { openWeek } from './week.js';
 import { handoffAgent, handoffFrom } from './handoff.js';
-import { band, button, digit, grabFocus, hairline, held, icon, keycap, meTint, overlayHeight, quotaTone, withKey } from './ui.js';
+import { band, button, digit, grabFocus, hairline, held, icon, keycap, meTint, overlayHeight, quotaTone, surface, withKey } from './ui.js';
 import { duration, resetClock, resetText, windowLabel } from './lib/time.js';
 import { HANDOFF_AT, QUOTA_WARN, accountNote, quotaRingDots, quotaStatusText, quotaSummary, readAge } from './lib/account-status.js';
 import { taskBag } from './lib/tasks.js';
@@ -19,7 +19,7 @@ const BAND = 150;
 const PART = { pad: 8, gap: 5, chip: 14, ring: 18, pct: 30, reset: 100, age: 36, char: 7, name: 80, between: 3 };
 
 export function openAccountStatus() {
-  openOverlay({ mod: 'relevo', kind: 'popup', width: 420, props: { role: 'account-status', detail: true } });
+  openOverlay({ mod: 'relevo', kind: 'popup', width: 440, props: { role: 'account-status', detail: true } });
 }
 
 export class AccountStatus extends Sidebar {
@@ -229,7 +229,7 @@ export class AccountStatus extends Sidebar {
   detailView(t) {
     const current = this.focusedAccount(), list = this.accounts();
     const read = Math.max(...list.map((account) => this.quota?.[account.key]?.updated).filter(Number.isFinite));
-    return v_flex().id('account-status-detail').w_full().h(overlayHeight(500, 0.85)).overflow_hidden().p(9).gap(6).bg(t.popover ?? t.surface).text_color(t.foreground)
+    return surface(t, 'account-status-detail', 'palette').h(overlayHeight(500, 0.85)).overflow_hidden()
       .when(Boolean(this.h), (el) => el.track_focus(this.h))
       .on_key_down((e, cx) => this.key(e, cx))
       .child(h_flex().items_center().gap(8)

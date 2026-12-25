@@ -3,6 +3,9 @@ import { h_flex, v_flex, Button } from "gpui-base";
 import { appHome, exec, readTextFile, settings, shared, setShared, window } from "herdr";
 import { relevoKeys, formatShortcut } from "./lib/keys.js";
 import { QUOTA_WARN } from "./lib/account-status.js";
+import { button } from "./lib/controls.js";
+
+export { button, surface, menuItem, menuTitle, menuSeparator, dialogHeader, dialogTitle, fieldFrame, titleText } from "./lib/controls.js";
 
 // Opens only HTTPS links so untrusted PR/run data cannot invoke local schemes or open(1) flags.
 export function openUrl(url) {
@@ -23,12 +26,6 @@ export function paced(fn, slower = 0) {
   };
 }
 
-const SIZES = {
-  sm: { h: 24, px: 7, text: 11, radius: 5 },
-  md: { h: 28, px: 9, text: 13, radius: 6 },
-  lg: { h: 32, px: 12, text: 13, radius: 6 },
-};
-
 export function overlayHeight(preferred, fraction = 0.85) {
   if (!Number.isFinite(preferred) || preferred <= 0 || !Number.isFinite(fraction) || fraction <= 0 || fraction > 1) return preferred;
   try {
@@ -38,39 +35,6 @@ export function overlayHeight(preferred, fraction = 0.85) {
   } catch {
     return preferred;
   }
-}
-
-const FILLED = { go: "blocked", accent: "accent" };
-// The words of a label, with its tip; a label of icons alone is read as its tip.
-function spoken(label, tip, id) {
-  const words = (Array.isArray(label) ? label : [label]).filter((part) => typeof part === "string").join(" ");
-  return words ? (tip ? `${words}. ${tip}` : words) : tip ?? id;
-}
-
-// kind: "outline" (default), "solid", "go" (the one action of a row that waits on you), "accent", "ghost" (no frame until hovered or selected) or "danger". A disabled button keeps its place and ignores clicks.
-export function button(t, id, label, onClick, { kind = "outline", size = "md", tip = null, disabled = false, selected = false, accessibleLabel = null } = {}) {
-  const s = SIZES[size];
-  const quiet = size === "sm" ? t.muted : t.foreground;
-  return Button.new(id).id(id).h(s.h).px(s.px).flex_none().flex().items_center().gap(5).rounded(s.radius).text_size(s.text)
-    .disabled(disabled).selected(selected).tab_index(0).tab_stop(!disabled)
-    .accessibility_label(accessibleLabel ?? spoken(label, tip, id))
-    .focus((el) => el.border_2().border_color(t.accent))
-    .when(disabled, (el) => el.bg(t.raised).text_color(t.dim))
-    .when(!disabled && kind === "solid", (el) => el.bg(t.solid).text_color(t.solid_foreground).cursor_pointer())
-    .when(!disabled && Boolean(FILLED[kind]), (el) => el.bg(t[FILLED[kind]]).text_color(t.solid_foreground).font_semibold().cursor_pointer())
-    .when(!disabled && kind === "outline", (el) => el.border_1().border_color(t.border).text_color(quiet).cursor_pointer()
-      .hover((st) => st.bg(t.hover).text_color(t.foreground)))
-    .when(!disabled && kind === "outline" && selected, (el) => el.bg(t.selected).border_color(t.accent).text_color(t.foreground))
-    .when(!disabled && kind === "ghost", (el) => el.text_color(selected ? t.foreground : quiet).cursor_pointer()
-      .when(selected, (g) => g.bg(t.selected)).hover((st) => st.bg(t.hover).text_color(t.foreground)))
-    .when(!disabled && kind === "danger", (el) => el.border_1().border_color(t.blocked).text_color(t.blocked).cursor_pointer()
-      .hover((st) => st.bg(t.hover)))
-    .when(Boolean(tip), (el) => el.tooltip(tip))
-    .when(!disabled, (el) => el.on_click((_e, cx) => {
-      cx.stop_propagation();
-      onClick(cx);
-    }))
-    .children(Array.isArray(label) ? label : [label]);
 }
 
 // A small status label; tone colors the text, the surface stays neutral.

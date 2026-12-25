@@ -13,7 +13,7 @@ import { loadConfiguredReviewRules } from "./review-rules.js";
 import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, speedsFor } from "./lib/deep-setup.js";
 import { PROVIDERS } from "./lib/providers.js";
 import { replies } from "./replies.js";
-import { button, icon, spinner } from "./ui.js";
+import { button, dialogHeader, icon, spinner, surface, titleText } from "./ui.js";
 import { PANELS, PANELS_FILE, findNode, panelCommands, panelShown, panelsText } from "./lib/panels.js";
 
 const COLORS = ["ansi2", "ansi4", "ansi5", "ansi6", "ansi3", "ansi1"];
@@ -500,9 +500,8 @@ export class Settings {
       .child(button(t, "settings-cancel", "Cancel", () => closeOverlay(props()?.overlay), { size: "lg" }))
       .child(button(t, "settings-save", "Save", (cx) => this.save(cx),
         { kind: "solid", size: "lg", disabled: Boolean(this.saving) }));
-    return v_flex().id("settings").size_full().bg(t.popover ?? t.surface).text_color(t.foreground)
-      .child(h_flex().h(44).flex_none().px(16).items_center().border_b(1).border_color(t.border)
-        .child(div().font_semibold().text_size(13).child("Relevo settings")))
+    return surface(t, "settings", "page").size_full()
+      .child(dialogHeader(t).child(titleText("Relevo settings")))
       .child(body)
       .child(footer);
   }

@@ -4,7 +4,7 @@ import { appHome, exec, run, home, agents, panes, terminals, notify, props, open
 import { theme } from "./lib/readable.js";
 import { resetClock } from "./lib/time.js";
 import { ACCOUNTS, accountOf, agentAccounts, loadClaudeQuotas, chip, full, routing } from "./accounts.js";
-import { band, digit, grabFocus, held, keycap, spinner } from "./ui.js";
+import { band, digit, grabFocus, held, keycap, menuTitle, spinner, surface } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
 import { bestAlternate, expiringReason, rankAlternates } from "./lib/quota-routing.js";
 import { tightestWindow } from "./lib/account-status.js";
@@ -218,11 +218,11 @@ export class Handoff {
     if (!p?.terminal) return div();
     const rows = this.rows();
     const noneOpen = Boolean(this.quotas) && !rows.some((r) => !r.leaving && !r.isFull);
-    return v_flex().id("handoff").size_full().p(4).gap(1).bg(t.popover ?? t.surface).text_color(t.foreground)
+    return surface(t, "handoff", "menu").size_full().gap(1)
       .when(Boolean(this.h), (el) => el.track_focus(this.h))
       .on_key_down((e, cx) => this.key(e, cx))
-      .child(div().id("handoff-title").px(8).pt(4).pb(6).text_size(11).text_color(this.error || noneOpen ? t.blocked : t.dim).truncate()
-        .child(this.error ?? (noneOpen ? "Every other account is full" : `Continue ${p.tab || "this agent"} with…`)))
+      .child(menuTitle(t, "handoff-title", this.error ?? (noneOpen ? "Every other account is full" : `Continue ${p.tab || "this agent"} with…`))
+        .when(Boolean(this.error) || noneOpen, (el) => el.text_color(t.blocked)))
       .children(rows.map((r) => this.row(t, r)));
   }
 }

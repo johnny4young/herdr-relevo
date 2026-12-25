@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Menus and dialogs share one set of sizes.** Each one drew its own frame: seven different paddings, rows of 28 to 32 px and titles the size of body text. Relevo's menus now measure like Herdr's own (31 px rows), every dialog has the same padding and a 15 px title, text fields and buttons are the same height everywhere, and a menu row can be reached with Tab. The Account usage popup is 20 px wider so the age of its reading fits.
 - **Relevo starts Claude far less often in the background.** To list background sessions (`claude --bg`) it opened a login shell and ran `claude agents` for each account every 30 seconds, even with nothing new. It now looks at when their job files last changed, and asks only the accounts with news. An account is still asked every 10 minutes, or every 2 while one of its sessions works or waits for you.
 - **Quiet text is readable in every theme.** Ages, section names, branches and other secondary text took the theme's quietest colors as they came: in Tokyo Night Moon they had 2.3:1 contrast, and 1.9:1 on a selected row. Every panel now raises them toward the text color until they reach at least 4.5:1 on any row. Your theme file and Herdr's own screens don't change.
 
