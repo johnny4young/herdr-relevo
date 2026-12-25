@@ -174,8 +174,9 @@ export class LandViews {
   trainCard(t, train) {
     const mark = { landed: ["check", t.done], paused: ["warn", t.blocked] };
     return this.item(t, train.id, {
-      turn: this.trainTurn(train), kind: "land", title: `Land Train · ${shortName(train.repo)}`, reason: trainLine(train), age: ago(train.updatedAt, true), open: true,
-      lines: [h_flex().gap(6).flex_wrap().text_size(11).text_color(t.muted)
+      turn: this.trainTurn(train), kind: "land", title: `Land Train · ${shortName(train.repo)}`, age: ago(train.updatedAt, true), open: true,
+      // On its own line, where the reason it stopped is never cut.
+      lines: [div().min_w(0).text_size(13).text_color(this.trainTurn(train) === "me" ? t.blocked : t.muted).child(trainLine(train)), h_flex().gap(6).flex_wrap().text_size(11).text_color(t.muted)
         .children(train.cars.map((c) => h_flex().id(`train-car-${c.number}`).gap(3).items_center().tooltip(c.title)
           .when(Boolean(mark[c.status]), (el) => el.child(icon(...mark[c.status]))).child(`#${c.number}`)))],
       ...this.trainActions(train),
