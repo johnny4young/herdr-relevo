@@ -188,7 +188,7 @@ export class DeepReviewDialog {
         .when(speeds.length > 1, (el) => el.child(this.pill(t, i, "speed", [div().text_size(13).child(r.speed ?? "standard")], 92)))
         .child(div().flex_1())
         .when(this.rows.length > 1, (el) => el.child(div().id(`deep-${i}-remove`).size(24).flex().items_center().justify_center().rounded(6)
-          .text_color(t.dim).cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground)).tooltip("Remove this reviewer")
+          .text_color(t.dim).cursor_pointer().hover((st) => st.bg(t.hover).text_color(t.foreground)).active((st) => st.bg(t.selected)).tooltip("Remove this reviewer")
           .on_click((_e, cx) => this.remove(i, cx)).child("×"))))
       .when(this.menu?.i === i, (el) => el.child(div().pl(26).child(this.menuView(t, r, i))));
   }

@@ -9,7 +9,7 @@ import { openTaskIn } from "./lib/run-folder.js";
 import { openGoal } from "./goals-editor.js";
 import { workflowCommand } from "./inbox-goals.js";
 import { backupsRoot, backupsSize, deleteCheck, deleteWorktree, headOf, logRemoval, pushBackup, pushPlan, savedState, saveCommits, savePatch } from "./worktree-actions.js";
-import { button, checkbox, foldRow, joined, keycap, legHeader, row, spinner, LANE } from "./ui.js";
+import { button, checkbox, ease, foldBody, foldRow, joined, keycap, legHeader, row, spinner, LANE, MOTION } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const deletes = (files) => `deletes ${ignoredSummary(files)}`;
@@ -585,7 +585,7 @@ export class TreeViews {
     const gone = this.gone.has(w.path);
     return h_flex().id(`wt-${w.path}`).h(gone ? 0 : 38).pl(LANE).pr(8).gap(7).items_center().rounded(6).overflow_hidden()
       .opacity(gone ? 0 : 0.6)
-      .transition("opacity", { duration: 200 }).transition("height", { duration: 220, easing: "ease-out" })
+      .transition("opacity", ease(MOTION.slow)).transition("height", ease(MOTION.slow))
       .child(div().flex_none().font_semibold().text_size(13).child(w.repo))
       .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(w.branch ?? w.name))
       .child(h_flex().flex_none().gap(5).items_center().text_size(11).text_color(t.blocked)
@@ -619,7 +619,7 @@ export class TreeViews {
     const label = [recent ? `${recent} recent` : null, checking ? `${recent ? "checking" : "Checking"} ${checking}` : null].filter(Boolean).join(" · ");
     const quiet = lanes.quiet.length ? [
       foldRow(this, t, "loose-recent", "loose-recent", label, { gap: true, after: checking ? spinner(t.dim, 10) : null }),
-      ...(this.expanded["loose-recent"] ? rows(lanes.quiet) : []),
+      foldBody(this, "loose-recent", () => rows(lanes.quiet)),
     ] : [];
     if (this.backupsKb) quiet.push(this.backupsRow(t));
     return { safe, look, quiet };

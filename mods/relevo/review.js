@@ -725,7 +725,7 @@ export class ReviewDiff {
       const hunks = hunkIndices(this.rows), active = this.hunkAt >= 0 && hunks[this.hunkAt] === i;
       return div().w_full().px(12).h(20).flex_none().truncate().bg(active ? t.selected : t.raised).text_color(active ? t.foreground : t.dim).child(r.text);
     }
-    return h_flex().w_full().h(20).flex_none().gap(6).cursor_pointer().hover((s) => s.bg(t.hover))
+    return h_flex().w_full().h(20).flex_none().gap(6).cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
       .when(r.kind === "+", (el) => el.bg(t.ansi2 + "18"))
       .when(r.kind === "-", (el) => el.bg(t.ansi1 + "18"))
       .when(matched && !marked, (el) => el.bg(t.ansi3 + (activeMatch ? "40" : "22")))
@@ -855,7 +855,7 @@ export class ReviewDiff {
     return v_flex().id("rv-files").flex_none().h(Math.min(150, Math.max(40, rows * 24 + 9))).overflow_y_scrollbar().p(4).border_b(1).border_color(t.border)
       .when(Boolean(this.about), (el) => el.child(h_flex().id("rv-about-row").h(24).flex_none().px(8).gap(8).items_center().rounded(6).cursor_pointer()
         .when(Boolean(this.reading), (r) => r.bg(t.selected))
-        .hover((s) => s.bg(t.hover))
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .on_click((_e, cx) => this.showAbout(cx))
         .child(icon("note", this.reading ? t.foreground : t.muted, 14))
         .child(div().flex_1().min_w(0).truncate().text_size(13).child("Description"))))
@@ -865,7 +865,7 @@ export class ReviewDiff {
         const seen = this.viewed(f.path), cut = f.path.lastIndexOf("/") + 1;
         return h_flex().id(`rv-file-${f.path}`).h(24).flex_none().px(8).gap(8).items_center().rounded(6).cursor_pointer()
           .when(!this.reading && this.open?.path === f.path, (el) => el.bg(t.selected))
-          .hover((s) => s.bg(t.hover))
+          .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
           .on_click((_e, cx) => taskBag(this).replace("file", cx.spawn(async (cx) => {
             await this.showFile(f, cx);
           })))

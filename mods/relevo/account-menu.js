@@ -120,7 +120,7 @@ export class AccountMenu {
         .min_w(28).min_h(28).p(2).rounded(6).cursor_pointer()
         .when(a.key === this.account, (el) => el.bg(t.selected))
         .when(chipPaused && a.key !== this.account, (el) => el.opacity(0.6))
-        .hover((s) => s.bg(t.hover))
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .tooltip(`${a.label}${a.key === base ? " · repo default" : ""}${chipPaused ? " · routing paused" : ""}`)
         .on_click((_e, cx) => {
           if (this.opening || this.busy) return;
@@ -147,7 +147,7 @@ export class AccountMenu {
           .focus((s) => s.border_2().border_color(t.accent))
           .flex_none().h(20).px(6).flex().items_center().rounded(4).cursor_pointer().text_size(11)
           .when(paused, (b) => b.bg(t.selected).text_color(t.foreground))
-          .when(!paused, (b) => b.text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)))
+          .when(!paused, (b) => b.text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected)))
           .on_click((_e, cx) => {
             cx.stop_propagation();
             toggleRoutingPause(this.account);

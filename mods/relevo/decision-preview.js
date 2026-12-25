@@ -67,7 +67,7 @@ export class PreviewInbox {
         .children(list.map((i) => {
           const selected = i.id === s.selected, fresh = evidenceCurrent(i);
           return v_flex().id(`preview-item-${i.id}`).w_full().min_w(0).p(10).gap(7).rounded(8).border_1().border_color(selected ? t.accent : t.border)
-            .bg(selected ? t.selected : t.background).cursor_pointer().hover((el) => el.bg(t.hover)).on_click(() => select(i.id))
+            .bg(selected ? t.selected : t.background).cursor_pointer().hover((el) => el.bg(t.hover)).active((el) => el.bg(t.selected)).on_click(() => select(i.id))
             .child(text(i.task.title, 13).font_semibold())
             .child(h_flex().justify_between().gap(6).child(text(i.project, 11, t.dim)).child(text(i.revision, 11, t.dim)))
             .child(text(`Goal: ${i.goal.title}`, 11, t.muted))

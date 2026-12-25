@@ -234,7 +234,7 @@ export class PrViews {
         .accessibility_label(available ? `Run ${action.name} with ${acct.label}. ${tip}` : `Skill unavailable. ${tip}`).focus((s) => s.border_2().border_color(t.accent))
         .flex().h_full().pl(9).pr(7).gap(5).items_center().cursor_pointer()
         .text_size(11).text_color(available ? fg : t.dim)
-        .tooltip(tip).hover((s) => s.bg(solid ? t.solid : t.hover))
+        .tooltip(tip).hover((s) => s.bg(solid ? t.solid : t.hover)).active((s) => (solid ? s.opacity(0.8) : s.bg(t.selected)))
         .when(available, (el) => el.on_click((_e, cx) => {
           cx.stop_propagation();
           launchSkill(pr, skill, pick.key, folder);
@@ -248,7 +248,7 @@ export class PrViews {
         .h_full().px(6).flex().items_center().cursor_pointer()
         .text_size(11).text_color(fg)
         .border_l(1).border_color(solid ? t.solid_foreground : t.border)
-        .hover((s) => s.bg(solid ? t.solid : t.hover)).tooltip("Choose the account")
+        .hover((s) => s.bg(solid ? t.solid : t.hover)).active((s) => (solid ? s.opacity(0.8) : s.bg(t.selected))).tooltip("Choose the account")
         .on_click((_e, cx) => {
           cx.stop_propagation();
           this.openSkillMenu(pr, skill);
@@ -262,14 +262,14 @@ export class PrViews {
     return h_flex().id(`deep-${pr.url}`).h(24).flex_none().rounded(6).overflow_hidden().border_1().border_color(t.border)
       .child(Button.new(`deep-run-${pr.url}`).id(`deep-run-${pr.url}`).tab_index(0).disabled(busy).accessibility_label("Deep review")
         .focus((s) => s.border_2().border_color(t.accent)).flex().h_full().px(9).items_center().cursor_pointer()
-        .text_size(11).text_color(busy ? t.dim : t.foreground).hover((s) => s.bg(t.hover))
+        .text_size(11).text_color(busy ? t.dim : t.foreground).hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .tooltip("Claude and Codex each review the whole PR against its base after its tests run; their findings wait in Runs")
         .on_click((_e, cx) => { cx.stop_propagation(); openDeepReview(pr, this.clones[pr.repo]); })
         .child(busy ? "Starting review…" : "Deep review"))
       .child(Button.new(`deep-pick-${pr.url}`).id(`deep-pick-${pr.url}`).tab_index(0).accessibility_label("Choose a review skill")
         .focus((s) => s.border_2().border_color(t.accent)).h_full().px(6).flex().items_center().cursor_pointer()
         .text_size(11).text_color(t.foreground).border_l(1).border_color(t.border)
-        .hover((s) => s.bg(t.hover)).tooltip("Your most used review skills")
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)).tooltip("Your most used review skills")
         .on_click((_e, cx) => { cx.stop_propagation(); this.openSkillMenu(pr, null, true); })
         .child(icon("chevron-down", null, 10)));
   }

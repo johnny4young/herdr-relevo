@@ -4,7 +4,7 @@ import { agents, appHome, exec, notify, panes, run, shared, setShared, terminals
 import { agentMarkdown } from "./lib/agent-markdown.js";
 import { isDocsOnlyChange } from "./lib/run-report.js";
 import { runtimeCommand } from "./runtime-cli.js";
-import { LANE, alertLine, button, foldRow, icon, legHeader, legend, joined, keyBar, keycap, meTint, openUrl, plusMinus, row, onSubmitChord } from "./ui.js";
+import { LANE, alertLine, button, foldBody, foldRow, icon, legHeader, legend, joined, keyBar, keycap, meTint, openUrl, plusMinus, row, onSubmitChord } from "./ui.js";
 import { openReview } from "./review.js";
 import { OPENING_LABEL, RUN_LAUNCH, answerTrust } from "./run-launch.js";
 import { GOAL_MODE, GOAL_SCOPE, workflowCommand } from "./inbox-goals.js";
@@ -557,7 +557,7 @@ export class RunViews {
         .when(Boolean(preview?.button), (el) => el.child(preview.button))
         .child(button(t, "task-diff", [keycap(t, "d"), "Review"], () => this.seeDiff(task),
           { kind: task.state === "needs_you" ? "solid" : "ghost", tip: task.worktree ? "Opens the change in the review pane beside the panel" : "Opens the run window on this task's result and diff" })))
-      .children(shown.map((file, i) => h_flex().id(`task-file-${i}`).gap(6).items_center().cursor_pointer().rounded(4).hover((s) => s.bg(t.hover))
+      .children(shown.map((file, i) => h_flex().id(`task-file-${i}`).gap(6).items_center().cursor_pointer().rounded(4).hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .on_click(() => this.seeDiff(task, file.path))
         .child(div().flex_1().min_w(0).truncate().text_size(13).tooltip(file.path).child(file.path))
         .children(file.binary ? [div().flex_none().text_size(11).text_color(t.dim).child("binary")] : plusMinus(t, file.added, file.removed))))
@@ -753,7 +753,7 @@ export class RunViews {
     const label = this.archivedRuns ? `Archive · ${all.length}` : "Archive";
     return [
       h_flex().id("runs-archive-fold").h(28).px(8).gap(6).items_center().mt(8).cursor_pointer().rounded(6)
-        .hover((s) => s.bg(t.hover))
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .on_click((_e, cx) => {
           this.expanded["runs-archive"] = !open;
           if (!open) this.loadArchive(cx);
@@ -771,7 +771,7 @@ export class RunViews {
         ...(this.archiveLoading ? [line("Reading archive…", t)]
           : !shown.length ? [line(all.length ? "No matching archived runs" : "No archived runs yet", t)]
             : shown.slice(0, 40).map((item) => h_flex().id(`archive-row-${item.id}`).min_h(28).px(12).py(3).gap(6).items_center().rounded(6)
-              .hover((s) => s.bg(t.hover))
+              .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
               .child(v_flex().flex_1().min_w(0).gap(1)
                 .child(div().truncate().text_size(13).text_color(t.foreground).tooltip(item.title).child(item.title))
                 .child(div().truncate().text_size(11).text_color(t.dim)
@@ -840,7 +840,7 @@ export class RunViews {
       ...(this.workflowError ? [line(this.workflowError, t, true)] : []),
       ...group("me", "Needs me"), ...group("stuck", "Stuck"), ...group("flight", "In flight"),
       ...(rest.length ? [foldRow(this, t, "run-rest-fold", REST, `${bucket.open.length} not started · ${bucket.done.length} done`, { gap: true })] : []),
-      ...(this.expanded[REST] ? rows(rest) : []),
+      ...(rest.length ? [foldBody(this, REST, () => rows(rest))] : []),
     ];
   }
 
