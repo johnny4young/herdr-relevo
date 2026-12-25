@@ -309,26 +309,30 @@ export class Inbox {
         const marked = (a) => (this.addressedLabel(a.address) ? 1 : 0);
         const places = [];
         const localAgents = all.filter((a) => !a.address.includes("/") && byPane.get(a.pane)?.cwd);
-        const probePlace = async (a) => {
-          const pane = byPane.get(a.pane);
-          if (!this.tops.has(pane.cwd)) {
+        const placeOf = async (cwd) => {
+          if (!this.tops.has(cwd)) {
             // A folder that is gone (a removed worktree) rejects: that agent goes without a repo, the scan goes on.
-            const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: pane.cwd }).catch(() => null);
-            if (r) this.tops.set(pane.cwd, r.stdout.trim());
+            const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd }).catch(() => null);
+            if (r) this.tops.set(cwd, r.stdout.trim());
           }
-          const top = this.tops.get(pane.cwd) ?? "";
+          const top = this.tops.get(cwd) ?? "";
           // A worktree's folder isn't named after its repo, so origin says which it is.
           if (top && !this.origins.has(top)) {
             const origin = await exec("git", ["-C", top, "remote", "get-url", "origin"]).catch(() => null);
-            if (!origin) { this.tops.delete(pane.cwd); return null; }
+            if (!origin) { this.tops.delete(cwd); return null; }
             this.origins.set(top, githubRepo(withoutLogin(origin.stdout)));
           }
           const head = top ? await this.headOf(top) : "";
-          return { address: a.address, repo: this.origins.get(top), branch: pane.branch, head };
+          return { repo: this.origins.get(top), head };
         };
-        for (let idx = 0; idx < localAgents.length; idx += 4) {
-          const batch = await Promise.all(localAgents.slice(idx, idx + 4).map(probePlace));
-          for (const p of batch) if (p) places.push(p);
+        // Agents often share a folder, so each folder is asked once, four at a time.
+        const folders = [...new Set(localAgents.map((a) => byPane.get(a.pane).cwd))], placeIn = new Map();
+        for (let i = 0; i < folders.length; i += 4) {
+          await Promise.all(folders.slice(i, i + 4).map(async (cwd) => placeIn.set(cwd, await placeOf(cwd))));
+        }
+        for (const a of localAgents) {
+          const pane = byPane.get(a.pane), place = placeIn.get(pane.cwd);
+          if (place) places.push({ address: a.address, branch: pane.branch, ...place });
         }
         this.places = places;
         // Another machine's agent can still ask: its question is read over Herdr; its diff would need that machine's git.
@@ -682,7 +686,6 @@ export class Inbox {
   }
 
   draw(cx) {
-    this.takeSettleAsk?.(cx);
     const t = theme(), v = this.shown(), entries = this.nowEntries(t, v);
     // Avoid full publish() serialization on pure j/k selection moves when queue data hasn't changed.
     const pubSign = `${entries.map((e) => `${e.id}:${e.turn}`).join("|")}#${(this.workflowTasks ?? []).map((x) => `${x.id}:${x.state}:${taskTurn(x)}:${Boolean(x.pr)}`).join(",")}#${this.local.length}#${(v.desktopDone ?? []).map((s) => s.id).join(",")}#${(v.backgroundDone ?? []).map((s) => s.id).join(",")}`;

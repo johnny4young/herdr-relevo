@@ -446,10 +446,7 @@ export class PromptViews {
     const now = Date.now();
     if (now - (this.askActiveAt ?? 0) < 10000) return;
     this.askActiveAt = now;
-    const path = `${home()}/${ASK_UI_ACTIVE}`;
-    writeTextFile(path, `${Math.floor(now / 1000)}\n`).catch(() =>
-      exec("sh", ["-c", TOUCH_ASK_FILE_SCRIPT, "sh", path]).catch(() => {}),
-    );
+    exec("sh", ["-c", TOUCH_ASK_FILE_SCRIPT, "sh", `${home()}/${ASK_UI_ACTIVE}`]).catch(() => {});
   }
 
   async readHookAsk(address, prompt) {

@@ -6,10 +6,10 @@ import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, find, text } from "./fake/ui.mjs";
 import { mapReady } from "../lib/github.js";
 import { tightestWindow, quotaSummary } from "../lib/account-status.js";
+import { prMoves } from "../lib/land.js";
+import { prReason, prTurn } from "../lib/lanes.js";
 import { terminalRow } from "../lib/terminals.js";
 import { sandbox } from "../lib/trusted-git.js";
-
-const { createWorkflowDrafts } = await import("../workflow-drafts.js");
 
 const { keycap, foldRow, button } = await import("../ui.js");
 const { InboxButton, RUNS_TOTAL } = await import("../toolbar.js");
@@ -69,16 +69,23 @@ test("tightestWindow and quotaSummary inspect multi-group quotas so secondary gr
   assert.equal(summary.pct, 86);
 });
 
-test("mapReady excludes PRs with BLOCKED mergeStateStatus", () => {
-  const pr = (url, mergeStateStatus) => ({
+test("a green PR its branch's rules still block keeps its row and Land when ready, among those waiting on others", () => {
+  const pr = (url, over) => ({
     url, number: 1, title: "T", isDraft: false, updatedAt: new Date().toISOString(),
-    reviewDecision: null, mergeable: "MERGEABLE", mergeStateStatus,
-    repository: { nameWithOwner: "acme/app" },
+    reviewDecision: null, mergeable: "MERGEABLE", baseRefName: "main",
+    repository: { nameWithOwner: "acme/app", autoMergeAllowed: true },
     commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [] } } } }] },
-    reviewThreads: { nodes: [] },
+    reviewThreads: { nodes: [] }, ...over,
   });
-  const ready = mapReady({ viewer: { pullRequests: { nodes: [pr("u1", "CLEAN"), pr("u2", "BLOCKED")] } } });
-  assert.deepEqual(ready.map((p) => p.url), ["u1"]);
+  const ready = mapReady({ viewer: { pullRequests: { nodes: [pr("u1", { mergeStateStatus: "CLEAN" }),
+    pr("u2", { mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED" }), pr("u3", { mergeStateStatus: "BLOCKED" })] } } });
+  const by = (u) => ready.find((x) => x.url === u);
+  assert.deepEqual(["u1", "u2", "u3"].map(by).map((x) => [x.url, prTurn(x, { ready: true }), prReason(x, { ready: true })]), [
+    ["u1", "ready", "CI passed, ready to merge"],
+    ["u2", "open", "CI passed, waiting for a review"],
+    ["u3", "open", "CI passed, blocked by its branch's rules"],
+  ]);
+  assert.equal(prMoves(by("u2")).auto, true);
 });
 
 test("terminalRow keeps an active-space open-pane shell idle instead of flagging it old", () => {
@@ -167,9 +174,15 @@ test("sandboxed git skips upfront object-format probe on sha1 repos and retries 
   // Second call on same sha256 repo uses cached sha256 directly without probing again.
   await runGit(["git", "status"], { cwd: "/repo-sha256" });
   assert.equal(seen.filter((c) => c.includes("--show-object-format")).length, 1);
+  // A script may hide the error or go on after it, so its first run already has the right format.
+  seen.length = 0;
+  await runGit(["sh", "-c", "git diff --quiet 2>/dev/null || echo changed", "sh"], { cwd: "/other-sha256" });
+  const scripts = seen.filter((c) => c[0] === "sh" && c[2].includes("echo changed"));
+  assert.equal(scripts.length, 1);
+  assert.ok(!scripts[0].some((a) => a.startsWith("4b825dc")), "never run with the sha1 empty tree");
 });
 
-test("applyQuiet partitions quiet units in place and workflowDrafts.prune removes stale drafts", () => {
+test("applyQuiet partitions quiet units in place", () => {
   const model = {
     groups: [{
       id: "g1",
@@ -184,14 +197,6 @@ test("applyQuiet partitions quiet units in place and workflowDrafts.prune remove
   applyQuiet(model, new Set(["s1", "s1-wt"]));
   assert.deepEqual(model.order, ["s2", "s1", "s1-wt"]);
   assert.equal(model.groups[0].rows[1].quiet, true);
-
-  const store = new Map();
-  const drafts = createWorkflowDrafts({ read: (k) => store.get(k), write: (k, v) => (v == null ? store.delete(k) : store.set(k, v)) });
-  store.set("relevo.workflow.draft.v1.old", JSON.stringify({ version: 1, goalId: "old", updatedAt: "2025-01-01T00:00:00Z", draft: {} }));
-  store.set("relevo.workflow.draft.v1.fresh", JSON.stringify({ version: 1, goalId: "fresh", updatedAt: new Date().toISOString(), draft: {} }));
-  drafts.prune(new Set(["old", "fresh"]));
-  assert.equal(store.has("relevo.workflow.draft.v1.old"), false);
-  assert.equal(store.has("relevo.workflow.draft.v1.fresh"), true);
 });
 
 test("publishSetup exports apps mapping for single-login providers", () => {

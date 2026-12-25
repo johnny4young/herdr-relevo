@@ -11,6 +11,7 @@ import { COLORS, folderData, folderFor, loadFolders, logIn, machineLook, newSpac
 import { readGit } from "./git.js";
 import { aliveBySpace, applyQuiet, branchNote, buildModel, duplicateSpaceIds, movesTo, mostUrgent, portsIn, quietSpaces, spaceTurn, where } from "./model.js";
 import { offeredShells, unusedShells } from "./lib/ended-shells.js";
+import { gitStateChanged } from "./lib/refresh.js";
 import { taskBag } from "./lib/tasks.js";
 import { button, dialogTitle, fieldFrame, litInRow, menuItem, surface } from "./lib/controls.js";
 
@@ -30,15 +31,6 @@ const ICON = (name) => `mods/relevo/icons/${name}.svg`;
 const CHROME = (name) => `mods/workspace-chrome/${name}.svg`;
 // Changes made outside Herdr (an editor's save, a commit elsewhere): looked for this often while the window is in front.
 const FALLBACK_MS = 60000;
-const gitStateChanged = (dir, paths) => {
-  if (!Array.isArray(paths) || !paths.length) return true;
-  const prefix = `${dir.replace(/\/+$/, "")}/`;
-  return paths.some((raw) => {
-    const rel = String(raw ?? "").startsWith(prefix) ? String(raw).slice(prefix.length) : String(raw ?? "");
-    return rel === "HEAD" || rel === "index" || rel === "MERGE_HEAD" || rel === "REBASE_HEAD"
-      || rel === "packed-refs" || rel.startsWith("refs/") || rel.startsWith("worktrees/");
-  });
-};
 // A space quiet for over a day is looked at less often, and the fallback takes a few places per tick so every repo's
 // git doesn't run at the same moment; at most this many places are read at once.
 const QUIET_FALLBACK_MS = 300000, FALLBACK_PER_TICK = 2, AT_ONCE = 4;
@@ -205,7 +197,8 @@ export default class Spaces extends View {
           const changed = await pending;
           // A watch that ends at once (its folder gone, or taken back) waits before the next.
           if (Date.now() - started < WATCH_GAP_MS) await cx.sleep(WATCH_GAP_MS);
-          if (!gitStateChanged(dir, changed)) continue;
+          // Nothing named: Herdr took the watch back, so what changed meanwhile is unknown.
+          if (changed?.length && !gitStateChanged(dir, changed)) continue;
           if (this.watching.has(dir) && !taskBag(this).closed) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.gitDir === dir), cx);
         }
       } catch { this.watching.delete(dir); }

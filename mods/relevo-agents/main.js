@@ -63,7 +63,8 @@ function modelName(id) {
 }
 const kTokens = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 const WINDOW = 200000, LONG_WINDOW = 1000000, BAND = 28;
-const hasLongWindow = (model) => /^claude-(?:opus|sonnet)-(?:4-[6-9]|4-\d{2,}|[5-9])/.test(model ?? "");
+// Claude models before 4.6 have the standard window; later ones the long one.
+const hasLongWindow = (model) => /^claude-(?!3|[a-z]+-(?:3|4-[0-5]|4-\d{8})(?!\d))/.test(model ?? "");
 
 // Model and context from the agent's transcript (the Relevo mod reads it); while it rests, how long its
 // prompt cache lasts, since the next message after that writes the whole context again.
@@ -327,6 +328,7 @@ export default class Agents extends View {
       if (!cur.includes(s.id)) setShared(key, [...cur, s.id]);
       setShared("relevo.settle.ask", { kind: settleKind, id: s.id, at: Date.now() });
       if (this.openOutside === s.id) this.openOutside = null;
+      run("relevo.settle-start");
       cx.notify();
     };
     return v_flex()

@@ -317,6 +317,21 @@ test("a save keeps every file under 1 MiB, and a save in the older two-file layo
   assert.equal(sum(JSON.parse(read("report.json")).rows, "write"), 200, "the message seen before is not counted twice");
 });
 
+test("a saved file that readTextFile may have cut at 1 MiB is read whole", async () => {
+  const { home, projects } = realHome();
+  writeFileSync(join(projects, "a.jsonl"), line(1, stamp()));
+  await new UsageScanner().scan();
+  const f = join(usageDir(home), readdirSync(usageDir(home)).find((n) => n.startsWith("seen-"))), ids = readFileSync(f, "utf8");
+  writeFileSync(f, `${"x ".repeat(MIB / 2)}${ids}`);
+  const whole = fake.read;
+  fake.read = (path) => whole(path)?.slice(0, MIB) ?? null;
+  const run = fake.exec;
+  fake.exec = (cmd, args) => (cmd === "cat" ? { code: 0, stdout: whole(args[0]) } : run(cmd, args));
+  const scanner = new UsageScanner();
+  await scanner.load();
+  assert.ok(Object.values(scanner.state.seen)[0].endsWith(ids));
+});
+
 test("between reads the scanner keeps only the saved lists, and a copied message still counts once", async () => {
   const { projects } = realHome();
   writeFileSync(join(projects, "a.jsonl"), line(1, stamp()));

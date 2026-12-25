@@ -401,12 +401,10 @@ export class NowViews {
       ...[...v.mine, ...(v.ready ?? [])].filter((p) => !recent(p)).map((p) => [p, false])];
   }
 
-  // What Maintenance shows, read once per draw: the worktree lanes, the old PRs, stale branches (when unfolded)
-  // and terminals to tidy. The legend, the tab's count, the groups and the keyboard all take it from here.
+  // What Maintenance shows, read once per draw: the worktree lanes, the old PRs, the stale branches read so far
+  // and the terminals to tidy. The legend, the tab's count, the groups and the keyboard all take it from here.
   maintenanceModel(v) {
-    const lanes = this.treeLanes(v.worktrees), old = this.oldPRs(v);
-    const oldCount = old.length + (this.expanded.stale ? this.staleShown().length : 0);
-    const tidy = this.tidyTerminals();
+    const lanes = this.treeLanes(v.worktrees), old = this.oldPRs(v), oldCount = old.length + this.staleShown().length, tidy = this.tidyTerminals();
     return { lanes, old, oldCount, tidy, count: lanes.safe.length + lanes.look.length + oldCount + tidy.count };
   }
 

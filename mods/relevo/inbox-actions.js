@@ -262,7 +262,7 @@ export class ActionViews {
     return Object.entries(pruneSnoozed(this.snoozed)).filter(([id]) => !this.wokenSnoozes?.has(id)).map(([id]) => ({
       id: `snoozed-row-${id}`, section: "done",
       go: (cx) => this.unsnoozeRow(id, cx),
-      keys: () => ({ u: (cx) => this.unsnoozeRow(id, cx), d: (cx) => this.unsnoozeRow(id, cx) }),
+      keys: () => ({ u: (cx) => this.unsnoozeRow(id, cx) }),
     }));
   }
 

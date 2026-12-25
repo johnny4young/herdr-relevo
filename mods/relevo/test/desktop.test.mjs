@@ -48,6 +48,21 @@ async function inbox() {
   return { box, cx, ui: () => box.render(cx) };
 }
 
+test("Settle in the agents list is saved once: what the session does later shows again", async (t) => {
+  const now = Date.now() / 1000;
+  fake.stored[DESKTOP] = [session({ at: now - 60 })];
+  const { box, cx } = await inbox();
+  fake.stored["relevo.settle.ask"] = { kind: "desktop", id: "local_1", at: Date.now() };
+  box.takeSettleAsk(cx);
+  assert.deepEqual(fake.stored["relevo.desktop.settled"], ["local_1"]);
+  // The panel opens again 30 seconds later, after the session asked something new.
+  t.mock.method(Date, "now", () => (now + 30) * 1000);
+  fake.stored[DESKTOP] = [session({ at: now + 20 })];
+  const again = await inbox();
+  again.box.takeSettleAsk(again.cx);
+  assert.ok(find(again.ui(), "dk-local_1"));
+});
+
 test("a waiting session shows in the Inbox and counts", async () => {
   fake.stored[DESKTOP] = [session({ at: Date.now() / 1000 })];
   const { ui, box } = await inbox();

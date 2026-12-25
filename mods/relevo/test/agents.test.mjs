@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
 import { fake, resetFake } from "./fake/herdr.mjs";
-import { fakeCx, find, flush, text } from "./fake/ui.mjs";
+import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
 
 const { default: Agents, folderNote, folderOfSpace, leadPanes } = await import("../../relevo-agents/main.js");
 const pins = () => fake.runs.filter(([name]) => name === "terminal.pin").map(([, args]) => args);
@@ -244,6 +244,16 @@ test("Claude Desktop sessions that work, ask or wait for review join the section
   assert.equal(find(ui(), "dk-said-local_1"), null, "a second click closes it");
 });
 
+test("Settle on an opened Desktop session hides it and asks Reviews to save it", async () => {
+  fake.stored["relevo.desktop"] = [{ id: "local_1", project: "app", state: "blocked", at: Date.now() / 1000, needs: "Pick one" }];
+  const { ui, cx } = await open([]);
+  click(find(ui(), "dk-local_1"), cx);
+  click(find(ui(), "dk-settle-local_1"), cx);
+  assert.equal(find(ui(), "dk-local_1"), null);
+  assert.deepEqual([fake.stored["relevo.settle.ask"].kind, fake.stored["relevo.settle.ask"].id], ["desktop", "local_1"]);
+  assert.equal(fake.runs.at(-1)[0], "relevo.settle-start");
+});
+
 test("Claude in a terminal outside Herdr joins the section of its state, with its app, and a click offers to show that app", async () => {
   const now = Date.now() / 1000;
   fake.stored["relevo.elsewhere"] = [
@@ -287,6 +297,12 @@ test("an agent's row says its model, context and how long its cache lasts while 
   assert.equal(find(ui(), "ctx-t1").items[1].items[0].fill, "#accent");
   fake.stored["relevo.agentContext"].t1.at = now - 4000;
   assert.match(text(find(ui(), "ctx-t1")), /cache gone/);
+  const share = (model) => {
+    fake.stored["relevo.agentContext"].t1 = { model, context: 100000, ttl: 3600, at: now };
+    return /(\d+)% of its window/.exec(find(ui(), "ctx-t1").tip)[1];
+  };
+  assert.deepEqual(["claude-opus-4-6", "claude-sonnet-5", "claude-fable-5-1", "claude-haiku-5-5"].map(share), ["10", "10", "10", "10"]);
+  assert.deepEqual(["claude-haiku-4-5-20251001", "claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219"].map(share), ["50", "50", "50"]);
 });
 
 const glance = () => {

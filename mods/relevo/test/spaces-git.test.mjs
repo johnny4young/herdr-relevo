@@ -3,7 +3,7 @@ import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers";
-import { fake, resetFake, calls } from "./fake/herdr.mjs";
+import { fake, resetFake, calls, changeFolder, watched } from "./fake/herdr.mjs";
 import { fakeCx, flush } from "./fake/ui.mjs";
 
 const { default: Spaces } = await import("../../relevo-spaces/main.js");
@@ -38,6 +38,20 @@ async function open(ids) {
 }
 const statusReads = () => calls(/ status --porcelain/).length;
 const settle = async () => { for (let i = 0; i < 20; i += 1) await flush(); };
+
+test("a change to the git folder is read; one that names only objects or locks isn't", async () => {
+  await open(["a"]);
+  const dir = watched()[0], since = statusReads(), realNow = Date.now;
+  const change = async (paths) => {
+    // Past the wait of a watch that ends at once.
+    Date.now = () => realNow() + 60000;
+    changeFolder(dir, paths); await settle();
+    Date.now = realNow;
+    return statusReads() - since;
+  };
+  assert.equal(await change([`${dir}/objects/ab/cd`, `${dir}/index.lock`]), 0);
+  assert.equal(await change([dir]), 1, "the folder itself means anything in it may have changed");
+});
 
 test("the first look reads at most four places at once", async () => {
   await open(["a", "b", "c", "d", "e", "f", "g", "h"]);

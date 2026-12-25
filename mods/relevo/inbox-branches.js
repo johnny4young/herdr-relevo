@@ -70,10 +70,7 @@ export class BranchViews {
   }
 
   staleNav() {
-    return this.expanded.stale ? this.staleShown().map((b) => ({
-      id: idOf(b), section: "old", go: () => {},
-      keys: () => ({ d: (cx) => this.deleteStale(b, cx) }),
-    })) : [];
+    return this.expanded.stale ? this.staleShown().map((b) => ({ id: idOf(b), section: "old", go: () => {} })) : [];
   }
 
   deleteStale(b, cx) {

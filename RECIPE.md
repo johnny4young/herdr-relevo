@@ -177,6 +177,8 @@ Colors are the theme's, except `dim` and `muted`: every panel raises them toward
   label: the focused repository's account adds its name; from 50% the ring is `ansi3`, with no number; from 80% the
   item is tinted and adds the percent, and "resets 23:00" from 360px; a reading older than 30 min has a dim ring and
   its age ("42m"); an account with no reading has an empty ring with "?"; at 150px or less only chips and rings show.
+  Short of space, the reset times go first, then the repository name. An account with two model groups has a ring for
+  each, with the group's initial inside.
 - **Account usage popup** (440px, up to 500px tall): a header with "Account usage", the age of the newest reading
   ("read 2m ago"), **Settings** and **Refresh** (`R`); the focus picker; then one section per account, with
   hairlines between them. A section has the chip, the label, one note and a numbered button; under it a "5h" and a
