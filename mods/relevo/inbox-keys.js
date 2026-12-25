@@ -106,6 +106,15 @@ export class KeyNav {
       cx.stop_propagation();
       return this.leaveFilter(cx, { clear: true });
     }
+    // While a Desktop fork reply is typed, the field owns the keys; Esc drops it.
+    if (this.dkReplying) {
+      if (e.key !== "escape") return;
+      this.dkReplying = null;
+      this.dkReply?.blur?.();
+      this.h.focus();
+      cx.stop_propagation();
+      return cx.notify();
+    }
     // While a reply is typed, the field owns the keys; Esc drops the reply.
     if (this.replying) {
       if (e.key !== "escape") return;

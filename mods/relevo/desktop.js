@@ -1,6 +1,7 @@
 import { exec, home, notify, readTextFile, shared, setShared } from "herdr";
 import { contextOfPath, inFocus } from "./context.js";
-import { desktopActivity, desktopChanges, desktopLink, desktopSession, parseStat, showable } from "./lib/desktop.js";
+import { accountFromTranscript, desktopActivity, desktopChanges, desktopLink, desktopSession, parseStat, showable } from "./lib/desktop.js";
+import { claudeAccounts } from "./accounts.js";
 
 export const DESKTOP = "relevo.desktop";
 const LIST = 'd="$1/claude-code-sessions"; [ -d "$d" ] && find "$d" -name "local_*.json" -type f -mtime -7 -exec stat -f "%m %N" {} +';
@@ -72,7 +73,12 @@ export class DesktopWatch {
     if (!ids.length) return out;
     const r = await exec("sh", ["-c", TRANSCRIPTS, "sh", home(), ...ids]).catch(() => null);
     await readTails(this.tails, parseStat(r?.stdout ?? ""));
-    for (const [path, x] of this.tails) out.set(path.split("/").pop().replace(/\.jsonl$/, ""), x.activity);
+    const accounts = claudeAccounts(), userHome = home();
+    for (const [path, x] of this.tails) {
+      const id = path.split("/").pop().replace(/\.jsonl$/, "");
+      const account = accountFromTranscript(path, accounts, userHome);
+      out.set(id, { ...x.activity, transcript: path, ...(account ? { account } : {}) });
+    }
     return out;
   }
 

@@ -25,6 +25,8 @@ import { SessionFinder, openSessions } from "./sessions.js";
 import { UsageDialog, openUsage } from "./usage.js";
 import { Workflow, openWorkflow } from "./workflow.js";
 import { openBackgroundSession } from "./elsewhere.js";
+import { openAgySession } from "./agy-watch.js";
+import { pullDesktopSession } from "./inbox-desktop.js";
 import { taskBag } from "./lib/tasks.js";
 
 const ROLES = {
@@ -109,6 +111,8 @@ export default class Relevo extends View {
     else if (name.startsWith("panel-")) showPanel(name.slice(6));
     else if (name.startsWith("launch-")) this.part.launch(name.slice(7));
     else if (name.startsWith("attach-bg-")) openBackgroundSession(name.slice(10));
+    else if (name.startsWith("open-agy-")) openAgySession(name.slice(9));
+    else if (name.startsWith("pull-desktop-")) pullDesktopSession(name.slice(13));
     else if (name === "elsewhere-refresh") this.part.refreshElsewhere?.(cx);
     else if (name === "deep-review-start") this.part.takeDeepAsk?.(cx);
     else if (name === "run-start") this.part.takeRunStart?.(cx);

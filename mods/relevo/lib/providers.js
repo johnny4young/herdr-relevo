@@ -230,7 +230,7 @@ export const PROVIDERS = {
     models: ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-argon-high", "gemini-4-hydrogen-high", "gemini-3.8-flash-high"],
     efforts: ["low", "medium", "high", "xhigh", "max"],
     speeds: ["standard"],
-    caps: { accounts: false, fork: false, quota: true, usage: true, skills: false, writer: false, runs: true },
+    caps: { accounts: false, fork: false, quota: true, usage: true, skills: true, writer: false, runs: true },
     reportsQuota: true,
     promptArgs: (prompt) => ["-i", prompt],
     defaultModel: () => "",

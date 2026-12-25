@@ -11,6 +11,7 @@ import { VERDICT } from "./lib/run-words.js";
 import { lastReview } from "./lib/workflow-navigation.js";
 import { HANDOFF_AT } from "./lib/account-status.js";
 import { MCP_WAIT_REASON, stopReason } from "./lib/elsewhere.js";
+import { cacheState, kTokens } from "./lib/pulse.js";
 
 const ALERTED = "relevo.alerted";
 const KNOWN = "relevo.reviews.known";
@@ -103,6 +104,38 @@ export class AgentWatch {
     }
     this.before = next;
   }
+}
+
+// One alert per (agent, message) when a large (>=150k) 1h prompt cache has <=10 min left before expiring.
+const CACHE_ALERTED = "relevo.cache.alerted";
+export function cacheExpiryAlerts(contexts, agentsList = agents(), panesList = panes(), nowSec = Date.now() / 1000) {
+  if (!contexts) return;
+  const seen = { ...(shared(CACHE_ALERTED) ?? {}) };
+  const paneCwd = new Map(panesList.map((p) => [p.pane, p.cwd]));
+  let changed = false;
+  for (const a of agentsList) {
+    const ctx = contexts[a.address];
+    if (!ctx) continue;
+    const state = cacheState(ctx, a.status, nowSec);
+    if (!state.expiring || seen[a.address] === ctx.at) continue;
+    const cwd = paneCwd.get(a.pane) ?? a.cwd;
+    if (!inFocus(contextOfPath(cwd))) continue;
+    seen[a.address] = ctx.at;
+    changed = true;
+    const name = a.tab_name || a.space_name || a.address;
+    const mins = Math.max(1, Math.ceil(state.left / 60));
+    notify({
+      title: `${name} prompt cache expires in ${mins}m`,
+      body: `${kTokens(ctx.context)} context will rewrite on the next message unless you reply soon.`,
+      level: "warning",
+      action: { name: "agent.focus", args: { terminal: a.address } },
+    });
+  }
+  const active = new Set(agentsList.map((a) => a.address));
+  for (const addr of Object.keys(seen)) {
+    if (!active.has(addr)) { delete seen[addr]; changed = true; }
+  }
+  if (changed) setShared(CACHE_ALERTED, seen);
 }
 
 // A background task (⧗) that finished: the hook clears agent.wait on the next Stop.

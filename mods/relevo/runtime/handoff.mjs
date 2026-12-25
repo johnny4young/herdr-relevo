@@ -105,15 +105,19 @@ async function writeNote(host, { terminal, cwd, from, history = 0 }, to) {
 // The old agent stops first, so two can never edit the same tree, and the next one gets its last turn.
 // Stopping only ends a turn: if the rest fails, that agent can simply be told to go on.
 async function move(host, p, result, over) {
-  const { to } = p;
-  if (!await host.canOpenIn(p.space)) throw Error("Herdr can't open a tab beside this agent, so it wasn't stopped");
-  if (!await stopAgent(host, p.terminal)) throw Error("Couldn't stop this agent, so nothing started");
-  const plan = handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: host.home() });
+  const { to, source = null } = p;
+  const fromDesktop = source === 'desktop';
+  if (!fromDesktop) {
+    if (!await host.canOpenIn(p.space)) throw Error("Herdr can't open a tab beside this agent, so it wasn't stopped");
+    if (!await stopAgent(host, p.terminal)) throw Error("Couldn't stop this agent, so nothing started");
+  }
+  const plan = p.reason === 'cache' ? { mode: 'note' } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: host.home() });
   let argv;
   if (plan.mode === 'resume' && seedResume(plan)) {
     const env = providerFor(to).key === 'claude' ? { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '1' } : null;
     argv = launchArgv(to, resumePrompt(accountOf(to).label, p.reason === 'quota'), ['--resume', plan.id, '--fork-session'], { env });
   } else {
+    if (fromDesktop) throw Error('Could not fork this Claude Desktop session to that account');
     const file = await writeNote(host, p, to);
     if (!file) throw Error('Could not write the handoff note');
     argv = launchArgv(to, notePrompt(providerFor(p.from).name, file));
@@ -121,14 +125,16 @@ async function move(host, p, result, over) {
   if (over()) return;
   // From here a limit means "check its tab", not that nothing started.
   result.opened = true;
-  const address = await host.openTab({ name: null, folder: p.cwd, tab: result.tab, argv, space: p.space })
+  const name = fromDesktop ? path.basename(p.cwd) : null;
+  const address = await host.openTab({ name, folder: p.cwd, tab: result.tab, argv, space: fromDesktop ? null : p.space })
     .catch((error) => { result.opened = false; throw error; });
   result.next = await started(host, address).catch(() => null);
 }
 
 export async function handoff({ home, payload, host, limitMs = HANDOFF_LIMIT_MS }) {
-  const { terminal, to, from = null, cwd, space, tab } = payload;
-  if (!text(terminal, 120) || !/^[\w./-]+$/.test(terminal) || !findAccount(to) || (from != null && !text(from, 100)) || !path.isAbsolute(cwd ?? '') || !text(space, 200) || (tab != null && !text(tab, 500))) throw Error('Choose an agent and an account to hand it to');
+  const { terminal, to, from = null, cwd, space = null, tab, source = null } = payload;
+  const fromDesktop = source === 'desktop';
+  if (!text(terminal, 120) || !/^[\w.:/-]+$/.test(terminal) || !findAccount(to) || (from != null && !text(from, 100)) || !path.isAbsolute(cwd ?? '') || (!fromDesktop && !text(space, 200)) || (tab != null && !text(tab, 500))) throw Error('Choose an agent and an account to hand it to');
   // Two panels, or two clicks, start one next agent.
   const lock = acquireOwned(privateDir(path.join(stateDir(home), 'handoff')), terminal.replaceAll('/', '~'), { reclaimAbandoned: true, errors: LOCKS });
   const id = outcomeId(payload.id) ?? randomUUID(), file = path.join(outcomesFolder(home), `${id}.json`), result = { id, kind: 'handoff', terminal, to, tab: `${tab || 'handoff'} · ${accountOf(to).letter}`, next: null };

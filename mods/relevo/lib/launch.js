@@ -1,7 +1,7 @@
 // The configured accounts and the command that starts an agent on one: the app and the runtime's own processes read both here.
 import { ACCOUNTS as CONFIGURED, CODEX as CODEX_ACCOUNT } from "../config.js";
 import * as config from "../config.js";
-import { providerOf } from "./providers.js";
+import { PROVIDERS, providerOf } from "./providers.js";
 import { shellArgv } from "./session-env.js";
 
 // `file` is the statusline's quota snapshot for that account.
@@ -14,7 +14,11 @@ export const OTHERS = (config.OTHER_CLIS ?? []).map((a) => withFile(a, a.provide
 // Every account the config names, on or off.
 export const allAccounts = () => [...ACCOUNTS, CODEX, ...OTHERS];
 export const findAccount = (key) => allAccounts().find((p) => p.key === key) ?? null;
-export const accountOf = (key) => findAccount(key) ?? ACCOUNTS[0];
+const defaultProviderAccount = (key) => {
+  const p = PROVIDERS[key];
+  return p && !p.caps.accounts && p.chip ? withFile({ key: p.key, provider: p.key, launcher: p.bin, ...p.chip }, p.key) : null;
+};
+export const accountOf = (key) => findAccount(key) ?? defaultProviderAccount(key) ?? ACCOUNTS[0];
 export const providerFor = (key) => providerOf(accountOf(key));
 
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;

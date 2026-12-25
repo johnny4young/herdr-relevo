@@ -33,6 +33,19 @@ export function openHandoff(address = null, reason = null) {
   });
 }
 
+export function openDesktopHandoff(session) {
+  if (!session?.cwd) return notify({ title: "Desktop session has no folder", level: "info" });
+  const rows = agentAccounts().length;
+  openOverlay({
+    mod: "relevo", kind: "popup", width: 380, height: 44 + rows * 48,
+    props: {
+      role: "handoff", source: "desktop", terminal: `desktop:${session.id}`, space: null,
+      tab: session.title || session.project || "Desktop", cwd: session.cwd,
+      from: session.account ?? null, transcript: session.transcript ?? null, reason: "desktop",
+    },
+  });
+}
+
 // From a full account: its focused agent, else one waiting on you, else one still working.
 export function handoffAgent(account) {
   const mine = new Set(terminals().filter((k) => terminalAccount(k) === account).map((k) => k.address));
@@ -114,8 +127,8 @@ export class Handoff {
       const id = newOutcomeId();
       let result;
       try {
-        const { terminal, space, tab, cwd, from, transcript, reason } = p;
-        const r = await runtimeCommand({ action: "handoff", id, terminal, to, space, tab, cwd, from, transcript, reason, history: safeHistory(terminal, 400) }, { timeout: HANDOFF_MS });
+        const { terminal, space, tab, cwd, from, transcript, reason, source = null } = p;
+        const r = await runtimeCommand({ action: "handoff", id, terminal, to, space, tab, cwd, from, transcript, reason, source, history: source === "desktop" ? 0 : safeHistory(terminal, 400) }, { timeout: HANDOFF_MS });
         const out = JSON.parse(r.stdout || "{}");
         if (r.code !== 0 || !out.result) throw Error(out.error || r.stderr || "The handoff did not answer");
         ({ result } = out);
@@ -136,7 +149,7 @@ export class Handoff {
 
   // Accounts with room first, numbered; full ones after them, and the one being left last.
   rows() {
-    const p = props(), plan = (to) => handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: home() });
+    const p = props(), plan = (to) => (p.reason === "cache" ? { mode: "note" } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: home() }));
     const { strategy, disabled } = routing({ strategy: p.strategy });
     const list = agentAccounts().map((acct) => {
       const q = this.quotas?.[acct.key], leaving = acct.key === p.from, isFull = Boolean(full(q));

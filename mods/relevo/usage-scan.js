@@ -1,8 +1,13 @@
 // Reads token usage from Claude's and Codex's transcripts into a saved state, a range of bytes at a time, so
 // the first read of months of files spreads over many short commands and later reads only take what was added.
-import { agents, appHome, exec, home, readTextFile, writeTextFile, setShared, terminals, shared, window } from "herdr";
+import { agents, appHome, exec, home, panes, readTextFile, writeTextFile, setShared, terminals, shared, window } from "herdr";
 import { allAccounts, providerFor } from "./accounts.js";
-import { PROVIDERS, providerOf } from "./lib/providers.js";
+import { PROVIDERS, providerOf, providerOfApp } from "./lib/providers.js";
+import { desktopActivity } from "./lib/desktop.js";
+import { matchAgyTerminal } from "./lib/agy.js";
+import { detectStall } from "./lib/pulse.js";
+import { AGY_SESSIONS } from "./agy-watch.js";
+import { readTerminalRows } from "./terminal-io.js";
 import {
   AWK, AGY_AWK, AGY_SCAN, CLAUDE_SCAN, CODEX_SCAN, CONTEXT_SCAN, LIST, addAgy, addClaude, addCodex, contextOf, cutDay, emptyState, parseList,
   parseScan, plan, projectFromPath, prune, reportOf, runFolders, SeenIds,
@@ -265,12 +270,13 @@ export async function readReport() {
   }
 }
 
-// Each live agent's model, context and cache life, from the end of its transcript, for the agents list. Only a
-// transcript whose agent worked or took a turn since the last read is read again; the others keep their values.
+// Each live agent's model, context, live tool activity, silent stall state and cache life, for the agents list.
 export class ContextWatch {
   constructor() {
     // address -> "path|turn" when last read
     this.read = new Map();
+    // address -> stall tracking state from detectStall()
+    this.stalls = new Map();
   }
 
   async tick() {
@@ -284,8 +290,12 @@ export class ContextWatch {
   }
 
   async publish() {
-    const live = terminals().filter((k) => k.state === "live" && k.labels?.["agent.transcript"]);
-    const working = new Set(agents().filter((a) => a.status === "working").map((a) => a.address));
+    const allTerms = terminals().filter((k) => k.state === "live");
+    const live = allTerms.filter((k) => k.labels?.["agent.transcript"]);
+    const agyLive = allTerms.filter((k) => !k.labels?.["agent.transcript"] && providerOfApp(k.agent)?.key === "agy");
+    const agentList = agents();
+    const statusByAddr = new Map(agentList.map((a) => [a.address, a.status]));
+    const working = new Set(agentList.filter((a) => a.status === "working").map((a) => a.address));
     const sign = (k) => `${k.labels["agent.transcript"]}|${k.turn ?? ""}`;
     const stale = live.filter((k) => working.has(k.address) || this.read.get(k.address) !== sign(k));
     const before = shared(AGENT_CONTEXT) ?? {}, next = {};
@@ -295,16 +305,71 @@ export class ContextWatch {
       const r = await exec("sh", ["-c", CONTEXT_SCAN, "sh", AWK, ...paths]).catch(() => null);
       if (!r) return;
       const found = new Map(parseScan(r.stdout).map((f) => [f.path, contextOf(f)]));
+      // Extract live tool verb for working Claude terminals from the tail of their transcript.
+      const doingByPath = new Map();
+      const workingPaths = [...new Set(stale.filter((k) => working.has(k.address)).map((k) => k.labels["agent.transcript"]))];
+      await Promise.all(workingPaths.map(async (p) => {
+        const tail = await exec("tail", ["-c", "65536", "--", p]).catch(() => null);
+        if (tail?.stdout) {
+          const act = desktopActivity(tail.stdout);
+          if (act.doing) doingByPath.set(p, act.doing);
+        }
+      }));
       for (const k of stale) {
-        const c = found.get(k.labels["agent.transcript"]);
-        if (c) next[k.address] = c;
+        const p = k.labels["agent.transcript"];
+        const c = found.get(p);
+        if (c) {
+          const doing = working.has(k.address) ? (doingByPath.get(p) ?? null) : null;
+          next[k.address] = { ...c, ...(doing ? { doing } : {}) };
+        }
         this.read.set(k.address, sign(k));
       }
     }
-    for (const address of this.read.keys()) if (!live.some((k) => k.address === address)) this.read.delete(address);
+    // Match live Herdr Antigravity terminals against scanned brain transcripts.
+    const agySessions = shared(AGY_SESSIONS) ?? [];
+    if (agyLive.length && agySessions.length) {
+      const paneCwd = new Map(panes().map((p) => [p.terminal, p.cwd]));
+      for (const k of agyLive) {
+        const match = matchAgyTerminal(agySessions, k, paneCwd.get(k.address) ?? k.cwd);
+        if (!match) continue;
+        next[k.address] = {
+          id: match.id, model: match.model || "antigravity", at: match.at, context: match.context,
+          maxWindow: match.maxWindow, ttl: match.ttl, provider: "agy",
+          ...(working.has(k.address) && match.doing ? { doing: match.doing } : {}),
+          ...(match.question ? { question: match.question } : {}),
+        };
+      }
+    }
+    // Track silent stalls on working agents via terminal screen fingerprint + transcript timestamp.
+    const nowMs = Date.now();
+    const liveAddrs = new Set(allTerms.map((k) => k.address));
+    for (const addr of this.stalls.keys()) if (!liveAddrs.has(addr)) this.stalls.delete(addr);
+    for (const addr of this.read.keys()) if (!live.some((k) => k.address === addr)) this.read.delete(addr);
+    await Promise.all(Object.entries(next).map(async ([addr, ctx]) => {
+      const status = statusByAddr.get(addr) ?? "idle";
+      if (status !== "working") {
+        this.stalls.delete(addr);
+        delete ctx.stalled;
+        delete ctx.quietMs;
+        return;
+      }
+      const rows = readTerminalRows(addr, 12);
+      const screen = rows ? rows.join("\n") : "";
+      const st = detectStall(this.stalls.get(addr), { screen, at: ctx.at, status, nowMs });
+      this.stalls.set(addr, st);
+      if (st.stalled) {
+        ctx.stalled = true;
+        ctx.quietMs = st.quietMs;
+      } else {
+        delete ctx.stalled;
+        delete ctx.quietMs;
+      }
+    }));
     const value = Object.keys(next).length ? next : null;
     const prev = shared(AGENT_CONTEXT) ?? null;
-    const displaySig = (map) => !map ? null : Object.fromEntries(Object.entries(map).map(([k, v]) => [k, [v.model, Math.round((v.context ?? 0) / 1000), v.ttl, Math.floor((v.at ?? 0) / 60)]]));
+    const displaySig = (map) => !map ? null : Object.fromEntries(Object.entries(map).map(([k, v]) => [
+      k, [v.model, Math.round((v.context ?? 0) / 1000), v.ttl, Math.floor((v.at ?? 0) / 60), v.doing ?? null, Boolean(v.stalled), v.question ?? null],
+    ]));
     if (JSON.stringify(displaySig(value)) !== JSON.stringify(displaySig(prev))) setShared(AGENT_CONTEXT, value);
   }
 }

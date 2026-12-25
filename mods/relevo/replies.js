@@ -1,12 +1,16 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, notify, props, agents, panes, home, readTextFile, writeTextFile, openOverlay, closeOverlay } from "herdr";
+import { exec, notify, props, agents, panes, home, readTextFile, writeTextFile, openOverlay, closeOverlay, shared } from "herdr";
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
-import { claudeAccounts } from "./accounts.js";
+import { claudeAccounts, writePrivatePrompt } from "./accounts.js";
 import { contextOfPath } from "./context.js";
-import { grabFocus } from "./ui.js";
+import { button, grabFocus } from "./ui.js";
 import { historySuggestions, rankReplies, recordUse, normal } from "./lib/replies.js";
+import { cacheState, kTokens } from "./lib/pulse.js";
+import { AGENT_CONTEXT } from "./usage-scan.js";
+import { openHandoff } from "./handoff.js";
+import { runtimeCommand } from "./runtime-cli.js";
 import { taskBag } from "./lib/tasks.js";
 
 // Older config.js files have no REPLIES; a missing named import would stop the whole mod.
@@ -63,10 +67,27 @@ export async function openReplies(address = agents().find((a) => a.focused)?.add
   const currentCwd = panes().find((p) => p.pane === current.pane)?.cwd ?? current.cwd;
   if (contextOfPath(currentCwd) !== context) return notify({ title: "Agent context changed", body: "Open replies again to refresh the suggestions.", level: "info" });
   const list = rankReplies(replies(), usage, history, Date.now());
+  const ctx = shared(AGENT_CONTEXT)?.[address] ?? null;
+  const cold = cacheState(ctx, current.status).cold;
   openOverlay({
-    mod: "relevo", kind: "dialog", width: 480, height: 148 + 30 * Math.max(list.length, 5),
-    props: { role: "quick-replies", address, name: nameOf(current), replies: list },
+    mod: "relevo", kind: "dialog", width: 480, height: (cold ? 186 : 148) + 30 * Math.max(list.length, 5),
+    props: { role: "quick-replies", address, name: nameOf(current), replies: list, coldContext: cold ? ctx.context : 0 },
   });
+}
+
+// Sends /clear then the message in one detached runtime process so closing the overlay never drops the message.
+export async function clearAndSendTo(address, name, text) {
+  const promptFile = await writePrivatePrompt(text);
+  const r = await runtimeCommand({ action: "clear-and-send", address, promptFile }, { timeout: 35000 }).catch(() => null);
+  let out = {};
+  try { out = JSON.parse(r?.stdout || "{}"); } catch { /* handled below */ }
+  if (r?.code !== 0 || !out.result?.ok) {
+    notify({ title: `Could not clear & send to ${name}`, body: out.error || r?.stderr?.trim().split("\n")[0] || "Check the agent", level: "warning" });
+    return false;
+  }
+  notify({ title: `Cleared & sent to ${name}`, body: text, level: "success", timeout: 2000 });
+  await countUse(text);
+  return true;
 }
 
 // Without --force, hc won't type into a question the agent is asking; a working agent queues the message.
@@ -87,6 +108,7 @@ export class QuickReplies {
   init(_props, cx) {
     this.closed = false;
     this.sending = false;
+    this.clearFirst = false;
     this.error = null;
     this.at = 0;
     this.h = cx.focus_handle();
@@ -116,7 +138,7 @@ export class QuickReplies {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const sent = await sendTo(address, name, text);
+        const sent = this.clearFirst ? await clearAndSendTo(address, name, text) : await sendTo(address, name, text);
         if (this.closed) return;
         if (sent) closeOverlay(overlay);
         else this.error = "Delivery not confirmed. Check the agent before sending again.";
@@ -148,13 +170,24 @@ export class QuickReplies {
   }
 
   render() {
-    const t = theme(), p = props(), typed = Boolean(this.input.value().trim());
+    const t = theme(), p = props(), typed = Boolean(this.input.value().trim()), cold = Number(p?.coldContext) > 0;
     return v_flex().id("quick-replies").size_full().p(12).gap(8)
       .bg(t.popover ?? t.surface).text_color(t.foreground).text_size(13)
       .child(div().text_size(11).text_color(t.dim).truncate().child(`To ${p?.name ?? ""}`))
+      .when(cold, (el) => el.child(h_flex().id("reply-cache-guard").px(8).py(5).gap(6).items_center().rounded(6).bg(t.raised)
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.ansi3)
+          .child(`Cache cold · ${kTokens(p.coldContext)} ctx`))
+        .child(button(t, "reply-clear-first", this.clearFirst ? "✓ /clear first" : "↺ /clear first", (cx) => {
+          this.clearFirst = !this.clearFirst;
+          cx.notify();
+        }, { size: "sm", kind: this.clearFirst ? "solid" : "outline", tip: "Run /clear and wait for idle before sending your reply" }))
+        .child(button(t, "reply-compact-handoff", "Compact → new", () => {
+          closeOverlay(p.overlay);
+          openHandoff(p.address, "cache");
+        }, { size: "sm", kind: "outline", tip: "Start a fresh agent from a concise handoff note" }))))
       .child(Input.new(this.input).id("reply-input").disabled(this.sending).h(32).px(10).items_center().rounded(6).border(1).border_color(t.accent).bg(t.background))
       .when(this.sending, (el) => el.child(div().id("reply-send-status").role("status").text_size(11).text_color(t.muted)
-        .child("Sending…")))
+        .child(this.clearFirst ? "Clearing & sending…" : "Sending…")))
       .when(Boolean(this.error), (el) => el.child(div().id("reply-send-error").role("alert").text_size(11).text_color(t.blocked).child(this.error)))
       // Not around the field: its keys would reach this handler too.
       .child(v_flex().id("quick-replies-list").flex_none().track_focus(this.h).on_key_down((e, cx) => this.key(e, cx))
