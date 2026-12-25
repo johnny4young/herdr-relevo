@@ -2,11 +2,12 @@
 
 Draws Relevo's real mod code to pictures: the mods load under Node with recording fakes for `herdr`, `gpui-kit` and
 `gpui-base`, the element tree becomes HTML with inline styles, and headless Chrome takes the picture. The README's
-preview and pictures come from here.
+preview and pictures and the landing page's (`site/shots`) come from here.
 
 ```sh
 node scripts/shots/readme.mjs                 # every README picture, written in place
 node scripts/shots/readme.mjs --only runs     # the ones whose file name holds "runs"
+node scripts/shots/site.mjs                   # every picture of the landing page, into site/shots
 cd scripts/shots
 node --import ./register.mjs shoot.mjs scenes/inbox-today.mjs /tmp/now.png           # one panel, PNG and HTML
 THEME=day node --import ./register.mjs shoot.mjs scenes/agents-today.mjs /tmp/a.png --width 268 --height 600
@@ -14,12 +15,15 @@ node gaps.mjs   # builder methods used in the mods that kit.mjs has no CSS for
 ```
 
 `readme.mjs` lists each panel (scene, size, environment) and each picture (page size, frames); a frame is a panel or a
-drawn terminal from `terms/`. Run it after a change to a screen the README shows, look at every picture, and commit the
+drawn terminal from `terms/`. `site.mjs` lists the landing page's the same way: its pictures are cut to their frames
+on no backdrop (page size `auto`, `PAD=0`, `BACKDROP=none`), and `site/index.html` sets each at half its pixels,
+so change the width and height there when a size changes (`scripts/tests/site.test.mjs` checks them). Run it after a change to a screen the README shows, look at every picture, and commit the
 ones that changed for a reason (a clock in a panel changes on every run). `shoot.mjs` writes `x.png` and `x.html`; open
 the HTML to inspect an element (each has `data-id` and `data-kind`). `--html-only` skips Chrome.
 
 Env: `THEME=moon|graphite|day` (default moon), `LINE_HEIGHT` (default 1.618, GPUI's default), `RELEVO_REPO` (another
-checkout to draw), `HERDR_APP_HOME` (where app icons such as `mods/workspace-chrome/*.svg` are read from), `CHROME`.
+checkout to draw), `HERDR_APP_HOME` (where app icons such as `mods/workspace-chrome/*.svg` are read from), `CHROME`,
+`PAD` and `BACKDROP` (a picture's margin, default 24, and the color behind its frames, or `none`).
 Scenes take their own switches: `STATE` (states), `RUN`, `TASK`, `TWICE`, `COMPARE`, `PICK` (runs), `SEL` (inbox),
 `OPEN_DESK` (agents), `OVERLAY` and `MENU_AT=<row id>` (overlays), `STATE` and `HOVER=<days back>` (usage).
 
