@@ -3,13 +3,12 @@ import { h_flex, v_flex } from "gpui-base";
 import { notify, openOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
 import { weekOf } from "./ledger.js";
-import { duration } from "./lib/time.js";
+import { duration, monthDay } from "./lib/time.js";
 import { weekTable } from "./lib/ledger.js";
 import { button, dialogHeader, emptyState, icon, skeletonRows, surface, titleText } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const label = (s, i) => `${DAYS[i]} ${new Date(s * 1000).getDate()}`;
 const COL = 52;
 
@@ -54,7 +53,7 @@ export class LedgerWeek {
   title() {
     if (!this.data) return "Agent time";
     const d = new Date(this.data.days[0] * 1000);
-    return `Agent time · week of ${MONTHS[d.getMonth()]} ${d.getDate()}`;
+    return `Agent time · week of ${monthDay(d)}`;
   }
 
   row(t, id, name, sub, cells, total, strong = false) {

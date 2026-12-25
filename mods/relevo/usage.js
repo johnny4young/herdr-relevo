@@ -4,7 +4,7 @@ import { run, openOverlay, closeOverlay, props, shared } from "herdr";
 import { theme } from "./lib/readable.js";
 import { setSharedIfChanged } from "./shared-state.js";
 import { agentAccounts } from "./accounts.js";
-import { ago } from "./lib/time.js";
+import { ago, monthDay, weekday } from "./lib/time.js";
 import { RANGES, compact, summarize } from "./lib/usage.js";
 import { USAGE, USAGE_OPEN, readReport } from "./usage-scan.js";
 import { TURNS } from "./turns.js";
@@ -13,12 +13,10 @@ import { taskBag } from "./lib/tasks.js";
 
 const NEW_TIP = "New context: tokens cached for the first time. Rereading the cache costs far less, so this and output are what grow a session's cost";
 const QUOTA_TIP = "Tokens are not quota: Anthropic doesn't publish how a subscription weighs them";
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 // "2026-12-23" as "Dec 23", or "Wed, Dec 23" where there is room.
 const dayLabel = (key, long = false) => {
-  const [y, m, d] = key.split("-").map(Number), short = `${MONTHS[m - 1]} ${d}`;
-  return long ? `${WEEKDAYS[new Date(y, m - 1, d).getDay()]}, ${short}` : short;
+  const [y, m, d] = key.split("-").map(Number), date = new Date(y, m - 1, d);
+  return long ? `${weekday(date)}, ${monthDay(date)}` : monthDay(date);
 };
 // Which days the bottom axis names: both ends and up to three between, evenly apart.
 const dayTicks = (n, most = 5) => {
