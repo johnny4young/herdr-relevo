@@ -1,11 +1,16 @@
 import { exec, home, notify, readTextFile, shared, setShared } from "herdr";
 import { contextOfPath, inFocus } from "./context.js";
-import { desktopActivity, desktopChanges, desktopLink, desktopSession, parseStat, showable } from "./lib/desktop.js";
+import { accountFromTranscript, desktopActivity, desktopChanges, desktopLink, desktopSession, parseStat, showable } from "./lib/desktop.js";
+import { SEED_MARK } from "./lib/handoff.js";
+import { claudeAccounts } from "./accounts.js";
 
 export const DESKTOP = "relevo.desktop";
 const LIST = 'd="$1/claude-code-sessions"; [ -d "$d" ] && find "$d" -name "local_*.json" -type f -mtime -7 -exec stat -f "%m %N" {} +';
 // Each session's Claude Code transcript, in whichever account folder it lives.
-const TRANSCRIPTS = 'h=$1; shift; for id in "$@"; do for f in "$h"/.claude*/projects/*/"$id".jsonl; do [ -f "$f" ] && stat -f "%m %N" -- "$f"; done; done';
+// A copy Relevo made for another account is not the session Desktop writes, unless it grew past the size in its mark.
+const TRANSCRIPTS = 'h=$1; m=$2; shift 2; for id in "$@"; do for f in "$h"/.claude*/projects/*/"$id".jsonl; do [ -f "$f" ] || continue; '
+  + 'c="${f%/*}/$m$id"; [ -e "$c" ] && ! [ "$(($(wc -c < "$f")))" -gt "$(cat "$c")" ] 2>/dev/null && continue; '
+  + 'stat -c "%Y %n" -- "$f" 2>/dev/null || stat -f "%m %N" -- "$f"; done; done; true';
 const TAIL_BYTES = 131072;
 
 export const openDesktop = (id) => exec("open", [desktopLink(id)]);
@@ -70,9 +75,13 @@ export class DesktopWatch {
   async activity(ids) {
     const out = new Map();
     if (!ids.length) return out;
-    const r = await exec("sh", ["-c", TRANSCRIPTS, "sh", home(), ...ids]).catch(() => null);
+    const r = await exec("sh", ["-c", TRANSCRIPTS, "sh", home(), SEED_MARK, ...ids]).catch(() => null);
     await readTails(this.tails, parseStat(r?.stdout ?? ""));
-    for (const [path, x] of this.tails) out.set(path.split("/").pop().replace(/\.jsonl$/, ""), x.activity);
+    // With its account and file, a copy of the session can go on here. Of two files, the one last written counts.
+    for (const [path, x] of [...this.tails].sort((a, b) => a[1].mtime - b[1].mtime)) {
+      const account = accountFromTranscript(path, claudeAccounts(), home());
+      out.set(path.split("/").pop().replace(/\.jsonl$/, ""), { ...x.activity, ...(account ? { account, transcript: path } : {}) });
+    }
     return out;
   }
 

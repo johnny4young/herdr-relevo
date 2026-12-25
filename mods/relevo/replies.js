@@ -1,12 +1,18 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, notify, props, agents, panes, home, readTextFile, writeTextFile, openOverlay, closeOverlay } from "herdr";
+import { exec, notify, props, agents, panes, home, readTextFile, writeTextFile, openOverlay, closeOverlay, shared } from "herdr";
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
 import { claudeAccounts } from "./accounts.js";
 import { contextOfPath } from "./context.js";
-import { fieldFrame, grabFocus, surface } from "./ui.js";
+import { button, fieldFrame, grabFocus, surface } from "./ui.js";
 import { historySuggestions, rankReplies, recordUse, normal } from "./lib/replies.js";
+import { cacheState, kTokens } from "./lib/pulse.js";
+import { AGENT_CONTEXT, freshContext } from "./usage-scan.js";
+import { openHandoff } from "./handoff.js";
+import { readyToSend, runtimeSend } from "./runtime-cli.js";
+import { sendNotice } from "./lib/handoff.js";
+import { RADIUS } from "./lib/scale.js";
 import { taskBag } from "./lib/tasks.js";
 
 // Older config.js files have no REPLIES; a missing named import would stop the whole mod.
@@ -63,15 +69,29 @@ export async function openReplies(address = agents().find((a) => a.focused)?.add
   const currentCwd = panes().find((p) => p.pane === current.pane)?.cwd ?? current.cwd;
   if (contextOfPath(currentCwd) !== context) return notify({ title: "Agent context changed", body: "Open replies again to refresh the suggestions.", level: "info" });
   const list = rankReplies(replies(), usage, history, Date.now());
+  let ctx = shared(AGENT_CONTEXT)?.[address] ?? null;
+  // What is shared can be older than the agent's last message: /clear is offered only on a reading of now.
+  if (cacheState(ctx, current.status).cold) ctx = await freshContext(address);
+  if (request !== openingRequest) return;
+  const cold = cacheState(ctx, current.status).cold;
   openOverlay({
-    mod: "relevo", kind: "dialog", width: 480, height: 148 + 30 * Math.max(list.length, 5),
-    props: { role: "quick-replies", address, name: nameOf(current), replies: list },
+    mod: "relevo", kind: "dialog", width: 480, height: (cold ? 186 : 148) + 30 * Math.max(list.length, 5),
+    props: { role: "quick-replies", address, name: nameOf(current), replies: list, coldContext: cold ? ctx.context : 0 },
   });
+}
+
+// One process sends both and says how it ended (runtime/clear-send.mjs), so the dialog can close at any point.
+export async function clearAndSendTo(address, name, text) {
+  const r = await runtimeSend({ action: "clear-and-send", address, name }, text, { timeout: 90000 });
+  if (!r.told) notify(sendNotice(r, text));
+  if (r.error) return false;
+  await countUse(text);
+  return true;
 }
 
 // Without --force, hc won't type into a question the agent is asking; a working agent queues the message.
 export async function sendTo(address, name, text) {
-  const r = await exec("hc", ["send", address, text]);
+  const r = await exec("hc", ["send", "--", address, text]);
   if (r.code !== 0) {
     notify({ title: `Could not send to ${name}`, body: r.stderr.trim().split("\n")[0], level: "warning" });
     return false;
@@ -87,12 +107,14 @@ export class QuickReplies {
   init(_props, cx) {
     this.closed = false;
     this.sending = false;
+    this.clearFirst = false;
     this.error = null;
     this.at = 0;
     this.h = cx.focus_handle();
     this.input = InputState.new({ value: "", placeholder: "Type to write a message" });
     this.input.on("change", (_e, cx) => cx.notify());
     this.input.on("submit", (_e, cx) => this.send(this.input.value().trim() || this.list()[this.at]?.text, cx));
+    if (props()?.coldContext) readyToSend().catch(() => null);
     taskBag(this).track(grabFocus(this.h, cx, () => !this.closed && !this.sending && !this.input.value()));
   }
 
@@ -116,7 +138,7 @@ export class QuickReplies {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const sent = await sendTo(address, name, text);
+        const sent = this.clearFirst ? await clearAndSendTo(address, name, text) : await sendTo(address, name, text);
         if (this.closed) return;
         if (sent) closeOverlay(overlay);
         else this.error = "Delivery not confirmed. Check the agent before sending again.";
@@ -148,12 +170,23 @@ export class QuickReplies {
   }
 
   render() {
-    const t = theme(), p = props(), typed = Boolean(this.input.value().trim());
+    const t = theme(), p = props(), typed = Boolean(this.input.value().trim()), cold = Number(p?.coldContext) > 0;
     return surface(t, "quick-replies", "palette").size_full()
       .child(div().text_size(11).text_color(t.dim).truncate().child(`To ${p?.name ?? ""}`))
+      .when(cold, (el) => el.child(h_flex().id("reply-cache-guard").px(8).py(5).gap(6).items_center().rounded(RADIUS.control).bg(t.raised)
+        .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.ansi3)
+          .child(`Cache gone · ${kTokens(p.coldContext)}`))
+        .child(button(t, "reply-clear-first", "/clear first", (cx) => {
+          this.clearFirst = !this.clearFirst;
+          cx.notify();
+        }, { size: "sm", selected: this.clearFirst, tip: "Send /clear, then your message" }))
+        .child(button(t, "reply-compact-handoff", "Continue in new…", () => {
+          closeOverlay(p.overlay);
+          openHandoff(p.address, "cache");
+        }, { size: "sm", tip: "Continue in a new agent from a note" }))))
       .child(fieldFrame(t, Input.new(this.input).id("reply-input").disabled(this.sending)))
       .when(this.sending, (el) => el.child(div().id("reply-send-status").role("status").text_size(11).text_color(t.muted)
-        .child("Sending…")))
+        .child(this.clearFirst ? "Clearing & sending…" : "Sending…")))
       .when(Boolean(this.error), (el) => el.child(div().id("reply-send-error").role("alert").text_size(11).text_color(t.blocked).child(this.error)))
       // Not around the field: its keys would reach this handler too.
       .child(v_flex().id("quick-replies-list").flex_none().track_focus(this.h).on_key_down((e, cx) => this.key(e, cx))

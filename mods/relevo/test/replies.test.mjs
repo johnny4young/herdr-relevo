@@ -28,7 +28,7 @@ test("a click sends that reply without --force, so a question on screen is never
   view.init({}, cx);
   click(find(view.render(cx), "reply-0"), cx);
   await flush();
-  assert.deepEqual(calls(SEND), [`hc send t2 ${replies()[0]}`]);
+  assert.deepEqual(calls(SEND), [`hc send -- t2 ${replies()[0]}`]);
   assert.equal(fake.notices.at(-1).title, "Sent to web");
 });
 
@@ -54,7 +54,7 @@ test("the keyboard picks a reply: arrows and Enter, or its number", async () => 
   await flush();
   press(view, cx, "3");
   await flush();
-  assert.deepEqual(calls(SEND), [`hc send t2 ${replies()[1]}`, `hc send t2 ${replies()[2]}`]);
+  assert.deepEqual(calls(SEND), [`hc send -- t2 ${replies()[1]}`, `hc send -- t2 ${replies()[2]}`]);
 });
 
 test("a held modifier or a number past the list sends nothing, and typing moves to the field", async () => {

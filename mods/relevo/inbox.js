@@ -18,7 +18,7 @@ import { ShortcutHelp } from "./shortcut-help.js";
 import { INBOX_SHORTCUT_ACTIONS, barKeys } from "./lib/shortcut-help.js";
 import { AGENT_PRS, agentPRs, seconds } from "./lib/github.js";
 import { isAddressed } from "./lib/addressed.js";
-import { ASKED, QUESTIONS, asksInProse, questionOf } from "./lib/agent-ask.js";
+import { ASKED, QUESTIONS, agyQuestion, asksInProse, questionOf } from "./lib/agent-ask.js";
 import { capMap } from "./lib/cache.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
 import { refusal } from "./lib/trusted-git.js";
@@ -42,6 +42,7 @@ import { LiveViews } from "./inbox-live.js";
 import { LocalAddressed } from "./inbox-addressed.js";
 import { AwayViews } from "./inbox-away.js";
 import { DesktopViews } from "./inbox-desktop.js";
+import { AGENT_CONTEXT } from "./usage-scan.js";
 import { isElsewhereSettled } from "./lib/elsewhere.js";
 import { LandViews, LANDING } from "./inbox-land.js";
 import { NowViews, NOW_SECTIONS, MAINTENANCE_SECTIONS } from "./inbox-now.js";
@@ -117,6 +118,9 @@ export class Inbox {
     this.nextAt = new Map();
     this.reply = InputState.new({ value: "", placeholder: "Reply · Enter sends, Esc cancels" });
     this.reply.on("submit", (_e, cx) => this.sendReply(cx));
+    this.dkReply = InputState.new({ value: "", placeholder: "Reply · Enter sends, Esc cancels" });
+    this.dkReply.on("submit", (_e, cx) => this.sendDesktopReply(cx));
+    this.dkReplying = null;
     this.secretField = InputState.new({ value: "", placeholder: "Paste secret · Enter saves to Keychain" });
     this.secretField.set_masked?.(true);
     this.secretField.on("submit", (_e, cx) => {
@@ -338,11 +342,12 @@ export class Inbox {
         this.places = places;
         // Another machine's agent can still ask: its question is read over Herdr; its diff would need that machine's git.
         const known = machines(), termsByAddr = new Map(terminals().map((k) => [k.address, k]));
+        const ctxMap = shared(AGENT_CONTEXT) ?? {};
         for (const a of [...all].sort((x, y) => marked(x) - marked(y))) {
           const labels = termsByAddr.get(a.address)?.labels;
           const stopError = labels?.["agent.stop"] || null;
           const mcpWait = Boolean(labels?.["agent.mcp"]);
-          const asked = asksInProse(a, labels);
+          const asked = asksInProse(a, labels, ctxMap[a.address]);
           const urgent = a.status === "blocked" || Boolean(stopError) || mcpWait || asked;
           const url = byTab.get(a.tab_name);
           if (url) {
@@ -377,8 +382,8 @@ export class Inbox {
             continue;
           }
           if (asked) {
-            // Another machine keeps its question; the row still says there is one.
-            const line = machine ? null : await readTextFile(`${home()}/${QUESTIONS}/${a.address}`).catch(() => null);
+            // Another machine keeps its question; Antigravity questions come from transcript context.
+            const line = agyQuestion(ctxMap[a.address]) ?? (machine ? null : await readTextFile(`${home()}/${QUESTIONS}/${a.address}`).catch(() => null));
             items.push({ kind: "asked", agent: a, top, repo, branch: pane?.branch, machine: look, asked: line?.trim() || null, reason: questionOf(line) || ASKED });
             continue;
           }
@@ -515,6 +520,8 @@ export class Inbox {
     this.h?.release();
     this.reply?.blur?.();
     this.reply.release();
+    this.dkReply?.blur?.();
+    this.dkReply?.release();
     this.secretField?.set_value("");
     this.secretField?.blur?.();
     this.secretField?.release();

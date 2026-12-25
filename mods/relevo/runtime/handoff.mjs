@@ -8,7 +8,7 @@ import { acquireOwned, atomic, privateDir, releaseOwned, stateDir } from './stor
 import { withLimit } from './host.mjs';
 import { statusOf } from './validation.mjs';
 import { ACCOUNTS, accountOf, findAccount, launchArgv, providerFor } from '../lib/launch.js';
-import { NOTES, OUTCOME_COMMAND, handoffPlan, notePrompt, outcomeId, outcomesFolder, resumePrompt } from '../lib/handoff.js';
+import { NOTES, OUTCOME_COMMAND, SEED_MARK, handoffPlan, notePrompt, outcomeId, outcomesFolder, resumePrompt } from '../lib/handoff.js';
 import { refusal, sandbox } from '../lib/trusted-git.js';
 
 export const HANDOFF_LIMIT_MS = 180000;
@@ -56,20 +56,38 @@ async function started(host, address) {
   return { address, blocked: current.status === 'blocked' };
 }
 
+const stampOf = (file) => { const s = fs.lstatSync(file, { throwIfNoEntry: false }); return s ? `${s.ino} ${s.size} ${s.mtimeMs}` : null; };
+const isCopy = (file) => fs.existsSync(path.join(path.dirname(file), `${SEED_MARK}${path.basename(file, '.jsonl')}`));
+
 // A copy of the session file in the next account's config dir, so it can resume that conversation.
-// Replacing an earlier copy is fine: --fork-session writes the new turns under another id.
-// Copied beside it and renamed into place, so a link already there is replaced, not written through.
-function seedResume(plan) {
-  let tmp = null;
+// A file already there is replaced only while the source has all its turns, so none is lost. The mark beside a copy holds
+// its size: once the file grows, the copy went on by itself (desktop.js).
+export function seedResume(plan) {
+  const tmp = path.join(plan.dir, `.relevo-seed.${randomUUID()}`);
   try {
     if (!fs.lstatSync(plan.src).isFile()) return false;
     fs.mkdirSync(plan.dir, { recursive: true, mode: 0o700 });
-    tmp = path.join(plan.dir, `.relevo-seed.${randomUUID()}`);
+    const file = path.join(plan.dir, `${plan.id}.jsonl`), mark = path.join(plan.dir, `${SEED_MARK}${plan.id}`);
+    const before = stampOf(file);
+    if (before) {
+      // Two accounts can share one folder, or link to it.
+      if (fs.realpathSync(file) === fs.realpathSync(plan.src)) return true;
+      if (!fs.lstatSync(file).isFile()) return false;
+      const old = fs.readFileSync(file), now = fs.readFileSync(plan.src);
+      if (!now.subarray(0, old.length).equals(old)) return false;
+      if (now.length === old.length) return true;
+      // A copy that went on never goes over the session it came from.
+      if (isCopy(plan.src) && !isCopy(file)) return false;
+    }
     fs.copyFileSync(plan.src, tmp, fs.constants.COPYFILE_EXCL);
     fs.chmodSync(tmp, 0o600);
-    fs.renameSync(tmp, path.join(plan.dir, `${plan.id}.jsonl`));
+    fs.writeFileSync(`${tmp}.mark`, String(fs.statSync(tmp).size), { flag: 'wx', mode: 0o600 });
+    // Its account may have written a turn meanwhile.
+    if (stampOf(file) !== before) return false;
+    fs.renameSync(tmp, file);
+    fs.renameSync(`${tmp}.mark`, mark);
     return true;
-  } catch { if (tmp) fs.rmSync(tmp, { force: true }); return false; }
+  } catch { return false; } finally { for (const left of [tmp, `${tmp}.mark`]) fs.rmSync(left, { force: true }); }
 }
 
 // A fence longer than any backtick run inside text keeps untrusted terminal/git text from breaking out.
@@ -105,15 +123,19 @@ async function writeNote(host, { terminal, cwd, from, history = 0 }, to) {
 // The old agent stops first, so two can never edit the same tree, and the next one gets its last turn.
 // Stopping only ends a turn: if the rest fails, that agent can simply be told to go on.
 async function move(host, p, result, over) {
-  const { to } = p;
-  if (!await host.canOpenIn(p.space)) throw Error("Herdr can't open a tab beside this agent, so it wasn't stopped");
-  if (!await stopAgent(host, p.terminal)) throw Error("Couldn't stop this agent, so nothing started");
-  const plan = handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: host.home() });
+  const { to, source = null } = p;
+  const fromDesktop = source === 'desktop';
+  if (!fromDesktop) {
+    if (!await host.canOpenIn(p.space)) throw Error("Herdr can't open a tab beside this agent, so it wasn't stopped");
+    if (!await stopAgent(host, p.terminal)) throw Error("Couldn't stop this agent, so nothing started");
+  }
+  const plan = p.reason === 'cache' ? { mode: 'note' } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: host.home() });
   let argv;
   if (plan.mode === 'resume' && seedResume(plan)) {
     const env = providerFor(to).key === 'claude' ? { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '1' } : null;
     argv = launchArgv(to, resumePrompt(accountOf(to).label, p.reason === 'quota'), ['--resume', plan.id, '--fork-session'], { env });
   } else {
+    if (fromDesktop) throw Error('That account has turns of its own in this session, or it could not be copied');
     const file = await writeNote(host, p, to);
     if (!file) throw Error('Could not write the handoff note');
     argv = launchArgv(to, notePrompt(providerFor(p.from).name, file));
@@ -121,14 +143,16 @@ async function move(host, p, result, over) {
   if (over()) return;
   // From here a limit means "check its tab", not that nothing started.
   result.opened = true;
-  const address = await host.openTab({ name: null, folder: p.cwd, tab: result.tab, argv, space: p.space })
+  const name = fromDesktop ? path.basename(p.cwd) : null;
+  const address = await host.openTab({ name, folder: p.cwd, tab: result.tab, argv, space: fromDesktop ? null : p.space })
     .catch((error) => { result.opened = false; throw error; });
   result.next = await started(host, address).catch(() => null);
 }
 
 export async function handoff({ home, payload, host, limitMs = HANDOFF_LIMIT_MS }) {
-  const { terminal, to, from = null, cwd, space, tab } = payload;
-  if (!text(terminal, 120) || !/^[\w./-]+$/.test(terminal) || !findAccount(to) || (from != null && !text(from, 100)) || !path.isAbsolute(cwd ?? '') || !text(space, 200) || (tab != null && !text(tab, 500))) throw Error('Choose an agent and an account to hand it to');
+  const { terminal, to, from = null, cwd, space = null, tab, source = null } = payload;
+  const fromDesktop = source === 'desktop';
+  if (!text(terminal, 120) || !/^[\w.:/-]+$/.test(terminal) || !findAccount(to) || (from != null && !text(from, 100)) || !path.isAbsolute(cwd ?? '') || (!fromDesktop && !text(space, 200)) || (tab != null && !text(tab, 500))) throw Error('Choose an agent and an account to hand it to');
   // Two panels, or two clicks, start one next agent.
   const lock = acquireOwned(privateDir(path.join(stateDir(home), 'handoff')), terminal.replaceAll('/', '~'), { reclaimAbandoned: true, errors: LOCKS });
   const id = outcomeId(payload.id) ?? randomUUID(), file = path.join(outcomesFolder(home), `${id}.json`), result = { id, kind: 'handoff', terminal, to, tab: `${tab || 'handoff'} · ${accountOf(to).letter}`, next: null };
@@ -157,7 +181,7 @@ export function takeOutcomes(home, id = null, { ownerAlive = sameProcessOwner } 
       // Read again: it may have ended well since.
       const { pid, started: _started, ...result } = JSON.parse(fs.readFileSync(taken, 'utf8'));
       fs.unlinkSync(taken);
-      return [pid ? { ...result, error: `It was cut short. Check this agent and its tab, ${result.tab}.` } : result];
+      return [pid ? { ...result, error: result.error ?? `It was cut short. Check this agent and its tab, ${result.tab}.` } : result];
     } catch { return []; }
   });
 }

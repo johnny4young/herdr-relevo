@@ -14,7 +14,7 @@ import { AccountMenu } from "./account-menu.js";
 import { DeepReviewDialog } from "./deep-review-dialog.js";
 import { PanelBar, FileFinder, CheckoutMenu, openFinder, openCheckoutsHere } from "./panelbar.js";
 import { nextWaiting, openPR, respondPR, worktrees } from "./commands.js";
-import { Handoff, openHandoff, handoffFrom, closeHandedOff, tellHandoff, tellHandoffs } from "./handoff.js";
+import { Handoff, openHandoff, handoffFrom, closeHandedOff, tellHandoff, tellHandoffs, copyMessage } from "./handoff.js";
 import { ReviewDiff, openReview } from "./review.js";
 import { loadKeys } from "./ui.js";
 import { LedgerWeek, openWeek } from "./week.js";
@@ -25,6 +25,8 @@ import { SessionFinder, openSessions } from "./sessions.js";
 import { UsageDialog, openUsage } from "./usage.js";
 import { Workflow, openWorkflow } from "./workflow.js";
 import { openBackgroundSession } from "./elsewhere.js";
+import { openAgySession } from "./agy-watch.js";
+import { pullDesktopSession } from "./inbox-desktop.js";
 import { taskBag } from "./lib/tasks.js";
 
 const ROLES = {
@@ -83,6 +85,7 @@ export default class Relevo extends View {
     else if (name === "next-waiting") nextWaiting();
     else if (name === "handoff") openHandoff();
     else if (name.startsWith("outcome-")) taskBag(this).track(cx.spawn(async (cx) => { await tellHandoff(name.slice(8), cx); }));
+    else if (name.startsWith("copy-message-")) cx.spawn(async () => { await copyMessage(name.slice(13)); });
     else if (name === "ledger-week") openWeek();
     else if (name === "checkouts") cx.spawn(async () => {
       await openCheckoutsHere();
@@ -109,6 +112,8 @@ export default class Relevo extends View {
     else if (name.startsWith("panel-")) showPanel(name.slice(6));
     else if (name.startsWith("launch-")) this.part.launch(name.slice(7));
     else if (name.startsWith("attach-bg-")) openBackgroundSession(name.slice(10));
+    else if (name.startsWith("open-agy-")) openAgySession(name.slice(9));
+    else if (name.startsWith("pull-desktop-")) pullDesktopSession(name.slice(13));
     else if (name === "elsewhere-refresh") this.part.refreshElsewhere?.(cx);
     else if (name === "deep-review-start") this.part.takeDeepAsk?.(cx);
     else if (name === "run-start") this.part.takeRunStart?.(cx);

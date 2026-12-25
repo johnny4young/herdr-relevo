@@ -14,7 +14,10 @@ import { checksStopped, needsEngine } from '../lib/engine.js';
 import { processHost } from './host.mjs';
 import { openReviewer } from './open-reviewer.mjs';
 import { handoff, takeOutcomes } from './handoff.mjs';
+import { clearAndSend } from './clear-send.mjs';
+import { forkDesktop } from './fork-desktop.mjs';
 import { sweepDrops } from './secret-cli.mjs';
+import { sendPrompt, sweepPrompts } from './prompt-file.mjs';
 
 const cliPath = fileURLToPath(import.meta.url);
 const liveTerminal = (value) => ['live', 'idle', 'working'].includes(value?.state) || ['live', 'idle', 'working'].includes(value?.status);
@@ -289,9 +292,14 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (parsed.payload.action === 'handoff') {
       return { code: 0, output: { result: await handoff({ home: parsed.home, payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }), ...deps.handoffOptions }) } };
     }
+    const send = { 'clear-and-send': clearAndSend, 'fork-desktop': forkDesktop }[parsed.payload.action];
+    if (send) {
+      return { code: 0, output: { result: await sendPrompt(send, { home: parsed.home, userHome: deps.userHome ?? os.homedir(), payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }) }) } };
+    }
     if (parsed.payload.action === 'handoff-outcomes') {
       if (!parsed.payload.id) {
         sweepDrops(deps.userHome);
+        sweepPrompts(deps.userHome ?? os.homedir());
         await (deps.host ?? processHost)({ appHome: parsed.home }).sweepLaunches();
       }
       return { code: 0, output: { result: takeOutcomes(parsed.home, parsed.payload.id) } };
@@ -347,5 +355,5 @@ if (process.argv[1] && path.resolve(process.argv[1]) === cliPath) {
   const result = await main();
   process.exitCode = result.code;
   // One that reached its time limit can still have a command out: it ends with its answer.
-  process.stdout.write(`${JSON.stringify(result.output)}\n`, () => { if (['handoff', 'open-reviewer'].includes(actionOf(process.argv))) process.exit(); });
+  process.stdout.write(`${JSON.stringify(result.output)}\n`, () => { if (['handoff', 'open-reviewer', 'clear-and-send', 'fork-desktop'].includes(actionOf(process.argv))) process.exit(); });
 }

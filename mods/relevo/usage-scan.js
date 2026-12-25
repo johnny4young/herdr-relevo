@@ -3,6 +3,10 @@
 import { agents, appHome, exec, home, readTextFile, writeTextFile, setShared, terminals, shared, window } from "herdr";
 import { allAccounts, providerFor } from "./accounts.js";
 import { PROVIDERS, providerOf } from "./lib/providers.js";
+import { desktopActivity } from "./lib/desktop.js";
+import { STALL_MS, quietSince } from "./lib/pulse.js";
+import { liveAgySessions } from "./agy-watch.js";
+import { readTerminalTail } from "./terminal-io.js";
 import {
   AWK, AGY_AWK, AGY_SCAN, CLAUDE_SCAN, CODEX_SCAN, CONTEXT_SCAN, LIST, addAgy, addClaude, addCodex, contextOf, cutDay, emptyState, parseList,
   parseScan, plan, projectFromPath, prune, reportOf, runFolders, SeenIds,
@@ -14,6 +18,7 @@ export const REPORT = `${DIR}/report.json`;
 export const USAGE = "relevo.usage";
 export const USAGE_OPEN = "relevo.usage.open";
 export const AGENT_CONTEXT = "relevo.agentContext";
+const SCREEN_AFTER_MS = 60000;
 const SAVE_EVERY = 5;
 const PROGRESS_EVERY = 1000;
 const STUCK_MS = 15 * 60e3;
@@ -266,12 +271,25 @@ export async function readReport() {
   }
 }
 
-// Each live agent's model, context and cache life, from the end of its transcript, for the agents list. Only a
+// Each live agent's model, context, cache life, what it is doing and since when it is quiet, for the agents list. Only a
 // transcript whose agent worked or took a turn since the last read is read again; the others keep their values.
+// One agent's context read now: ContextWatch waits while the window is inactive, and the agent may have worked since.
+export async function freshContext(address) {
+  const path = terminals().find((k) => k.address === address)?.labels?.["agent.transcript"];
+  const r = path ? await exec("sh", ["-c", CONTEXT_SCAN, "sh", AWK, path]).catch(() => null) : null;
+  const [file] = parseScan(r?.stdout ?? ""), c = file ? contextOf(file) : null;
+  if (!c) return null;
+  const all = shared(AGENT_CONTEXT) ?? {}, next = { ...all[address], ...c };
+  if (all[address]?.at !== c.at) setShared(AGENT_CONTEXT, { ...all, [address]: next });
+  return next;
+}
+
 export class ContextWatch {
   constructor() {
     // address -> "path|turn" when last read
     this.read = new Map();
+    // address -> quietSince()'s answer
+    this.quiet = new Map();
   }
 
   async tick() {
@@ -296,16 +314,39 @@ export class ContextWatch {
       const r = await exec("sh", ["-c", CONTEXT_SCAN, "sh", AWK, ...paths]).catch(() => null);
       if (!r) return;
       const found = new Map(parseScan(r.stdout).map((f) => [f.path, contextOf(f)]));
+      const doing = new Map(await Promise.all([...new Set(stale.filter((k) => working.has(k.address)).map((k) => k.labels["agent.transcript"]))].map(async (path) => {
+        const tail = await exec("tail", ["-c", "65536", "--", path]).catch(() => null);
+        return [path, desktopActivity(tail?.stdout).doing];
+      })));
       for (const k of stale) {
-        const c = found.get(k.labels["agent.transcript"]);
-        if (c) next[k.address] = c;
+        const path = k.labels["agent.transcript"], c = found.get(path);
+        if (c) next[k.address] = { ...c, doing: doing.get(path) ?? null };
         this.read.set(k.address, sign(k));
       }
     }
     for (const address of this.read.keys()) if (!live.some((k) => k.address === address)) this.read.delete(address);
+    for (const [address, s] of liveAgySessions()) {
+      next[address] = { provider: "agy", model: s.model, at: s.at, context: s.context, question: s.question, doing: working.has(address) ? s.doing : null };
+    }
+    await this.markQuiet(next, working);
     const value = Object.keys(next).length ? next : null;
     const prev = shared(AGENT_CONTEXT) ?? null;
-    const displaySig = (map) => !map ? null : Object.fromEntries(Object.entries(map).map(([k, v]) => [k, [v.model, Math.round((v.context ?? 0) / 1000), v.ttl, Math.floor((v.at ?? 0) / 60)]]));
+    const displaySig = (map) => !map ? null : Object.fromEntries(Object.entries(map).map(([k, v]) => [k,
+      [v.model, Math.round((v.context ?? 0) / 1000), v.ttl, Math.floor((v.at ?? 0) / 60), v.doing ?? null, v.quietSince ?? null, v.question ?? null]]));
     if (JSON.stringify(displaySig(value)) !== JSON.stringify(displaySig(prev))) setShared(AGENT_CONTEXT, value);
+  }
+
+  // A transcript also stands still while a command runs, so the screen decides; it is read only once the transcript stops.
+  async markQuiet(next, working) {
+    const now = Date.now();
+    const still = Object.entries(next).filter(([address, c]) => working.has(address) && now - c.at * 1000 > SCREEN_AFTER_MS);
+    for (const address of this.quiet.keys()) if (!still.some(([a]) => a === address)) this.quiet.delete(address);
+    await Promise.all(still.map(async ([address, c]) => {
+      const screen = await readTerminalTail(address, 0);
+      if (!screen.trim()) return this.quiet.delete(address);
+      const q = quietSince(this.quiet.get(address), screen, c.at, now);
+      this.quiet.set(address, q);
+      if (now - q.since >= STALL_MS) c.quietSince = q.since;
+    }));
   }
 }

@@ -106,6 +106,13 @@ export class KeyNav {
       cx.stop_propagation();
       return this.leaveFilter(cx, { clear: true });
     }
+    // The same for a reply to a Claude Desktop session.
+    this.dropGoneReply(cx);
+    if (this.dkReplying) {
+      if (e.key !== "escape") return;
+      cx.stop_propagation();
+      return this.endDesktopReply(cx);
+    }
     // While a reply is typed, the field owns the keys; Esc drops the reply.
     if (this.replying) {
       if (e.key !== "escape") return;

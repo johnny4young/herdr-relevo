@@ -1,13 +1,15 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, home, props, terminals, openOverlay, closeOverlay } from "herdr";
+import { exec, home, panes, props, shared, terminals, openOverlay, closeOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
-import { accountOf, chip, claudeAccounts, openInFolder, resumeArgv } from "./accounts.js";
+import { accountOf, chip, claudeAccounts, codexOn, launchArgv, openInFolder, resumeArgv } from "./accounts.js";
 import { contextOfPath, inFocus } from "./context.js";
 import { focusedCwd } from "./panelbar.js";
-import { fieldFrame, grabFocus, spinner, surface } from "./ui.js";
+import { fieldFrame, grabFocus, lit, spinner, surface } from "./ui.js";
 import { ago } from "./lib/time.js";
-import { parseIndex, parseDetails, titleOf, inRepo, matches } from "./lib/sessions.js";
+import { SESSION_PROVIDERS, parseCodexIndex, parseIndex, parseDetails, titleOf, inRepo, matches } from "./lib/sessions.js";
+import { AGY_SESSIONS, agyAccount, agyConversations, resumeAgy } from "./agy-watch.js";
+import { providerOfApp } from "./lib/providers.js";
 import { taskBag } from "./lib/tasks.js";
 
 const SHOWN = 60, CHECKED = 150, FIRST_BATCH = 25, INDEX_TTL_MS = 60000;
@@ -27,6 +29,29 @@ const DETAILS = 'for s; do k=${s%%|*}; id=${s##*|}; d=${s#*|}; d=${d%|*}; key="$
 
 const MISSING = 'for p; do [ -d "$p" ] || printf "%s\\n" "$p"; done';
 const STAT_HISTORY = 'for s; do f=${s#*|}; [ -f "$f" ] && stat -f "%m:%z" "$f" 2>/dev/null || stat -c "%Y:%s" "$f" 2>/dev/null; done';
+// Codex sessions a person had, by their first line, with the names Codex gives them: scripts (`codex exec`) write there too.
+export const CODEX_INDEX = 'h=$1/.codex; d="$h/sessions"; [ -d "$d" ] && '
+  + 'find "$d" -name "*.jsonl" -type f -mtime -30 -exec env LC_ALL=C awk \'FNR == 1 && /"source":"(cli|vscode)"/ && match($0, /"cwd":"[^"]*"/) '
+  + '{ print FILENAME "\t" substr($0, RSTART + 7, RLENGTH - 8) } { nextfile }\' {} + | while IFS="$(printf "\\t")" read -r f cwd; do '
+  + 'printf "%s\\t%s\\t%s\\n" "$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")" "$f" "$cwd"; done; '
+  + 'tail -c 1048576 "$h/session_index.jsonl" 2>/dev/null; true';
+
+const folderOf = (path) => String(path ?? "").replace(/\/+$/, "");
+const RECENT_MS = 15 * 60000;
+// These CLIs don't say which session a terminal has. Its command or labels may name it, and one of its folder that moved
+// since it started is taken as its own. An older one of that folder, or one that moved a moment ago, may be open.
+function withOpen(app, sessions) {
+  const cwdOf = new Map(panes().map((p) => [p.terminal, p.cwd]));
+  const live = terminals().filter((k) => k.state === "live" && providerOfApp(k.agent)?.key === app).map((k) => ({
+    at: k.created_ms ?? 0, names: JSON.stringify([k.argv, k.foreground?.argv, k.labels]),
+    folders: new Set([cwdOf.get(k.address), k.foreground?.cwd, k.cwd].filter(Boolean).map(folderOf)),
+  }));
+  return sessions.flatMap((s) => {
+    const here = live.filter((k) => k.folders.has(folderOf(s.project)));
+    if (live.some((k) => k.names.includes(s.id)) || here.some((k) => s.at >= k.at)) return [];
+    return [here.length || Date.now() - s.at < RECENT_MS ? { ...s, maybeOpen: true } : s];
+  });
+}
 
 export async function openSessions() {
   const cwd = focusedCwd();
@@ -50,11 +75,13 @@ export class SessionFinder {
     this.queryInput.on("submit", () => this.open(this.rows()[this.at]));
     this.at = 0;
     this.scope = props()?.top ? "repo" : "all";
+    this.provider = "all";
     this.all = null;
     this.details = {};
     this.missing = new Set();
     taskBag(this).track(grabFocus(this.queryInput, cx, () => !this.gone));
     taskBag(this).track(cx.spawn(async (cx) => {
+      const others = this.otherSessions();
       const specs = claudeAccounts().map((a) => `${a.key}|${home()}/${a.claudeDir}/history.jsonl`);
       let sig = "";
       if (indexCache && Date.now() - indexCache.at < INDEX_TTL_MS) {
@@ -85,9 +112,30 @@ export class SessionFinder {
         return id ? `${roots.find((d) => transcript.startsWith(`${d}/projects/`)) ?? "*"}/${id}` : null;
       }).filter(Boolean));
       this.all = parsed
-        .filter((s) => !running.has(`${rootOf(accountOf(s.account))}/${s.id}`) && !running.has(`*/${s.id}`));
+        .filter((s) => !running.has(`${rootOf(accountOf(s.account))}/${s.id}`) && !running.has(`*/${s.id}`))
+        .map((s) => ({ ...s, provider: "claude" }));
       await this.loadDetails(cx);
+      const more = await others;
+      if (taskBag(this).closed || !more.length) return;
+      // The highlighted row stays the same one as these join the list.
+      const chosen = this.rows()[this.at];
+      this.all = [...this.all, ...more].sort((a, b) => b.at - a.at);
+      await this.loadDetails(cx);
+      if (chosen) this.at = Math.max(0, this.rows().findIndex((r) => keyOf(r) === keyOf(chosen)));
+      cx.notify();
     }));
+  }
+
+  // Antigravity's and Codex's. One open in a tab here is left out; one that may be open says so.
+  async otherSessions() {
+    const [agy, codex] = await Promise.all([
+      agyConversations().catch(() => ({ list: [] })),
+      codexOn() ? exec("sh", ["-c", CODEX_INDEX, "sh", home()]).catch(() => null) : null,
+    ]);
+    const working = new Set((shared(AGY_SESSIONS) ?? []).filter((s) => s.state === "working").map((s) => s.id));
+    const typed = agy.list.filter((s) => !working.has(s.id))
+      .map((s) => ({ account: agyAccount().key, provider: "agy", at: Math.max(s.at, agy.times.get(s.path) * 1000), project: s.cwd, id: s.id, title: s.title }));
+    return [...withOpen("agy", typed), ...withOpen("codex", parseCodexIndex(codex?.stdout ?? ""))];
   }
 
   close() {
@@ -103,22 +151,26 @@ export class SessionFinder {
 
   inScope() {
     const top = props()?.top, name = top?.split("/").pop();
-    return (this.all ?? []).filter((s) => (this.scope === "repo"
-      ? inRepo(s.project, top, name, home())
-      : inFocus(contextOfPath(s.project))));
+    return (this.all ?? []).filter((s) => {
+      if (this.provider !== "all" && s.provider !== this.provider) return false;
+      return this.scope === "repo"
+        ? inRepo(s.project, top, name, home())
+        : inFocus(contextOfPath(s.project));
+    });
   }
 
   async loadBatch(want, cx) {
     if (!want.length) return;
+    const claude = want.filter((s) => s.provider === "claude");
     const dir = (s) => `${home()}/${accountOf(s.account).claudeDir}`;
     const [d, m] = await Promise.all([
-      exec("sh", ["-c", DETAILS, "sh", ...want.map((s) => `${s.account}|${dir(s)}|${s.id}`)]),
+      claude.length ? exec("sh", ["-c", DETAILS, "sh", ...claude.map((s) => `${s.account}|${dir(s)}|${s.id}`)]) : { stdout: "" },
       exec("sh", ["-c", MISSING, "sh", ...new Set(want.map((s) => s.project))]),
     ]);
     if (taskBag(this).closed) return;
     const found = parseDetails(d.stdout ?? "");
     // Claude deletes old transcripts; without one there is nothing to resume.
-    for (const s of want) this.details[keyOf(s)] = found[keyOf(s)] ?? null;
+    for (const s of want) this.details[keyOf(s)] = s.provider === "claude" ? found[keyOf(s)] ?? null : { file: true, customTitle: s.title };
     for (const p of (m.stdout ?? "").split("\n").filter(Boolean)) this.missing.add(p);
     cx.notify();
   }
@@ -145,8 +197,15 @@ export class SessionFinder {
     if (!row || row.gone || this.opened) return;
     this.opened = true;
     closeOverlay(props().overlay);
-    const name = row.project.split("/").pop();
-    openInFolder({ name, folder: row.project, tab: `${row.title.slice(0, 24)} · ${accountOf(row.account).letter}`, argv: resumeArgv(row.account, row.id) });
+    if (row.provider === "agy") return resumeAgy({ id: row.id, cwd: row.project, title: row.title });
+    const argv = row.provider === "codex" ? launchArgv(row.account, null, ["resume", row.id]) : resumeArgv(row.account, row.id);
+    openInFolder({ name: row.project.split("/").pop(), folder: row.project, tab: `${row.title.slice(0, 24)} · ${accountOf(row.account).letter}`, argv });
+  }
+
+  setProvider(key, cx) {
+    this.provider = key;
+    this.at = 0;
+    taskBag(this).replace("details", cx.spawn(async (cx) => this.loadDetails(cx)));
   }
 
   key(e, cx) {
@@ -154,7 +213,10 @@ export class SessionFinder {
     if (e.key === "escape") return closeOverlay(props().overlay);
     if ((e.key === "down" || e.key === "up") && n) this.at = (this.at + (e.key === "down" ? 1 : n - 1)) % n;
     else if (e.key === "enter") this.open(rows[this.at]);
-    else if (e.key === "tab" && props()?.top) {
+    else if (e.key === "tab" && e.modifiers?.shift) {
+      const i = SESSION_PROVIDERS.findIndex((p) => p.key === this.provider);
+      this.setProvider(SESSION_PROVIDERS[(i + 1) % SESSION_PROVIDERS.length].key, cx);
+    } else if (e.key === "tab" && props()?.top) {
       this.scope = this.scope === "repo" ? "all" : "repo";
       this.at = 0;
       taskBag(this).replace("details", cx.spawn(async (cx) => this.loadDetails(cx)));
@@ -176,6 +238,14 @@ export class SessionFinder {
       .child(h_flex().gap(8).items_center()
         .child(fieldFrame(t, div().id("sessions-query").flex_1().flex())
           .child(Input.new(this.queryInput).id("sessions-query-input").accessibility_label("Filter sessions").h_full()))
+        .child(h_flex().id("sessions-provider").h(26).p(2).gap(2).rounded(6).bg(t.raised)
+          .text_size(11).tooltip("⇧Tab switches provider")
+          .children(SESSION_PROVIDERS.map(({ key, label }) => div().id(`provider-${key}`).h_full().px(7).flex().items_center().rounded(4)
+            .cursor_pointer().text_color(this.provider === key ? t.foreground : t.dim)
+            .when(this.provider === key, (s) => s.bg(t.selected))
+            .map(lit(t))
+            .on_click((_e, cx) => this.setProvider(key, cx))
+            .child(label))))
         .when(Boolean(top), (el) => el.child(h_flex().id("sessions-scope").h(26).p(2).gap(2).rounded(6).bg(t.raised)
           .text_size(11).tooltip("Tab switches")
           .children(tabs.map(([key, label]) => div().id(`scope-${key}`).h_full().px(8).flex().items_center().rounded(4)
@@ -197,6 +267,8 @@ export class SessionFinder {
           .when(r.gone, (el) => el.opacity(0.5).tooltip("Its folder is gone"))
           .child(chip(div, accountOf(r.account), 15))
           .child(div().flex_1().min_w(0).truncate().child(r.title))
+          .when(Boolean(r.maybeOpen), (el) => el.child(div().id(`session-open-${r.id}`).flex_none().text_size(11).text_color(t.blocked)
+            .tooltip("Another program may have it: close it there first").child("may be open")))
           .child(div().flex_none().max_w(220).truncate().text_size(11).text_color(t.dim)
             .child(`${r.project.split("/").pop()}${r.branch ? ` · ${r.branch}` : ""}`))
           .when(Boolean(r.pr), (el) => el.child(div().flex_none().text_size(11).text_color(t.muted).child(`#${r.pr}`)))

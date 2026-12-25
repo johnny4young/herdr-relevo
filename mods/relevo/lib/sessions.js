@@ -1,6 +1,13 @@
-// Past Claude sessions to resume: what the history and session files say, pure for the tests.
+// Past Claude, Antigravity and Codex sessions to resume; pure for the tests.
 
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+export const SESSION_PROVIDERS = [
+  { key: "all", label: "All" },
+  { key: "claude", label: "Claude" },
+  { key: "agy", label: "Agy" },
+  { key: "codex", label: "Codex" },
+];
 
 // "account\tms\tproject\tid" lines, newest first, one per account and session.
 export function parseIndex(text) {
@@ -12,6 +19,20 @@ export function parseIndex(text) {
     if ((by.get(key)?.at ?? 0) < at) by.set(key, { account, at, project, id });
   }
   return [...by.values()].sort((a, b) => b.at - a.at);
+}
+
+// "seconds\tpath\tfolder" lines, then the lines of Codex's own index, which names each session.
+export function parseCodexIndex(text) {
+  const out = [], names = new Map();
+  for (const line of text.split("\n")) {
+    if (line.startsWith("{")) {
+      try { const e = JSON.parse(line); names.set(e.id, e.thread_name); } catch { /* a cut line */ }
+      continue;
+    }
+    const [sec, path, project] = line.split("\t"), id = /([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/.exec(path ?? "")?.[1];
+    if (id && project && Number(sec)) out.push({ account: "codex", provider: "codex", at: Number(sec) * 1000, project, id });
+  }
+  return out.map((s) => ({ ...s, title: String(names.get(s.id) ?? "").replace(/\s+/g, " ").trim().slice(0, 120) })).sort((a, b) => b.at - a.at);
 }
 
 // One `"name":value` pair; a string cut short gets its quote back, minus any half escape.
@@ -45,9 +66,9 @@ export const titleOf = (d) => (d?.customTitle || d?.lastPrompt || "").replace(/\
 export const inRepo = (project, top, name, home) => Boolean(top)
   && (project === top || project.startsWith(`${top}/`) || project.startsWith(`${home}/.herdr/worktrees/${name}/`));
 
-// Every word of the query, in any order, in the title, folder, branch or account.
+// Every word of the query, in any order, in the title, folder, branch, account or provider.
 export function matches(row, query) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const hay = `${row.title} ${row.project.split("/").pop()} ${row.branch ?? ""} ${row.account}`.toLowerCase();
+  const hay = `${row.title} ${row.project.split("/").pop()} ${row.branch ?? ""} ${row.account} ${row.provider ?? ""}`.toLowerCase();
   return words.every((w) => hay.includes(w));
 }

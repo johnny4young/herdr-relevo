@@ -9,6 +9,8 @@ import { theme } from "./lib/readable.js";
 import { folderColor, machineLook } from "./folder-colors.js";
 import { folderOfSpace, kidStatus, leadPanes, plainTurn, RANK, rankOf as baseRankOf, turnOf as agentTurnOf } from "./lib/grouping.js";
 import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
+import { cacheState, contextWindowFor, formatModelName, kTokens } from "./lib/pulse.js";
+import { RADIUS } from "./lib/scale.js";
 import { taskBag } from "./lib/tasks.js";
 import { cardFact, cardTitle, hoverCard, menu, menuFocus, menuTitle } from "./lib/controls.js";
 
@@ -56,26 +58,19 @@ export function folderNote(cwd, space) {
 // The Inbox's "addressed" mark: `<ms>:<turn>`, cleared when the agent works or asks again.
 const SETTLED = "relevo.addressed";
 const DESKTOP_STATUS = { working: "working", blocked: "blocked", review: "done" };
-// claude-opus-5-5 -> Opus 5.5, as the Relevo mod's Tokens shows it.
-function modelName(id) {
-  const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{6,})?$/.exec(id ?? "");
-  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}` : id ?? "";
-}
-const kTokens = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
-const WINDOW = 200000, LONG_WINDOW = 1000000, BAND = 28;
-// Claude models before 4.6 have the standard window; later ones the long one.
-const hasLongWindow = (model) => /^claude-(?!3|[a-z]+-(?:3|4-[0-5]|4-\d{8})(?!\d))/.test(model ?? "");
+const BAND = 28;
 
 // Model and context from the agent's transcript (the Relevo mod reads it); while it rests, how long its
 // prompt cache lasts, since the next message after that writes the whole context again.
 function contextTag(t, a, c, now) {
-  const left = a.status === "working" ? null : Math.max(0, c.at + c.ttl - now / 1000);
+  const { left } = cacheState(c, a.status, now / 1000);
   const cache = left === null ? null : left > 0 ? `· cache ${Math.ceil(left / 60)}m` : "· cache gone";
-  const maxWin = c.context > WINDOW || hasLongWindow(c.model) ? LONG_WINDOW : WINDOW;
+  const maxWin = contextWindowFor(c.model, c.context);
   const pct = Math.min(100, (c.context / maxWin) * 100);
+  const label = formatModelName(c.model) || "Antigravity";
   return h_flex().id(`ctx-${a.address}`).flex_none().gap(5).items_center().text_color(left > 0 && left < 600 ? t.ansi3 : t.dim)
-    .tooltip(`${modelName(c.model)} · ${c.context.toLocaleString("en-US")} tokens of context (${Math.round(pct)}% of its window). Its prompt cache lasts ${c.ttl / 60} min after the last message; past that, the next message writes it all again.`)
-    .child(modelName(c.model))
+    .tooltip(`${label} · ${c.context.toLocaleString("en-US")} tokens of context (${Math.round(pct)}% of its window).${c.ttl ? ` Its prompt cache lasts ${c.ttl / 60} min after the last message; past that, the next message writes it all again.` : ""}`)
+    .child(label)
     .child(div().relative().w(BAND).h(3).flex_none().rounded(2).bg(t.raised)
       .child(div().absolute().left(0).top(0).h(3).rounded(2).bg(pct >= CTX_WARN ? t.ansi3 : t.accent).w(Math.max(3, Math.round((BAND * pct) / 100)))))
     .child(kTokens(c.context))
@@ -321,14 +316,18 @@ export default class Agents extends View {
     return (shared("relevo.desktop") ?? []).filter((s) => DESKTOP_STATUS[s.state] && !(settled[s.id] >= s.at));
   }
 
-  // Claude Code outside Herdr and CLI background sessions; settled ones stay out.
-  elsewhereSessions() {
-    const settled = shared("relevo.elsewhere.settled") ?? {};
-    return (shared("relevo.elsewhere") ?? []).filter((s) => DESKTOP_STATUS[s.state] && !(settled[s.id] >= s.at));
+  // Claude Code outside Herdr, CLI background sessions and Antigravity ones; settled ones stay out. A folder with a live
+  // Antigravity agent keeps its conversations there: they can't be told from that agent's.
+  elsewhereSessions(agyFolders = new Set()) {
+    const open = (key) => {
+      const settled = shared(`${key}.settled`) ?? {};
+      return (shared(key) ?? []).filter((s) => DESKTOP_STATUS[s.state] && !(settled[s.id] >= s.at));
+    };
+    return [...open("relevo.elsewhere"), ...open("relevo.agy").filter((s) => !agyFolders.has(s.cwd))];
   }
 
   // A session outside Herdr reads like an agent: what it does or needs. A click opens its last words here.
-  outsideRow(t, s, now, { prefix, where = null, whereIcon = null, open: go = null, settleKind = null }) {
+  outsideRow(t, s, now, { prefix, where = null, whereIcon = null, open: go = null, secondary = null, settleKind = null }) {
     const turn = plainTurn(DESKTOP_STATUS[s.state]), open = this.openOutside === s.id, me = turn === "me";
     const what = s.state === "working" ? s.doing ?? firstLine(s.said) ?? "working" : s.state === "blocked" ? s.needs || "asks you" : firstLine(s.said) || s.detail || s.title;
     const said = open && s.said ? (s.said.length > 320 ? `${s.said.slice(0, 319)}…` : s.said) : null;
@@ -365,23 +364,36 @@ export default class Agents extends View {
       .when(open, (el) => el.child(v_flex().id(`${prefix}-more-${s.id}`).pl(GUTTER).pb(6).gap(5).text_size(11).text_color(t.muted)
         .when(Boolean(s.title) && s.title !== s.project, (c) => c.child(div().truncate().text_color(t.dim).child(s.title)))
         .when(Boolean(said), (c) => c.child(div().id(`${prefix}-said-${s.id}`).text_color(t.foreground).child(said)))
-        .when(Boolean(go || settleKind), (c) => c.child(h_flex().gap(6).items_center()
-          .when(Boolean(go), (b) => b.child(div().id(`${prefix}-open-${s.id}`).px(6).h(22).flex().items_center().rounded(5).border_1()
+        .when(Boolean(go || secondary || settleKind), (c) => c.child(h_flex().gap(6).items_center().flex_wrap()
+          .when(Boolean(secondary), (b) => b.child(div().id(`${prefix}-pull-${s.id}`).px(6).h(22).flex().flex_none().items_center().whitespace_nowrap().rounded(5).border_1()
+            .border_color(t.accent).text_color(t.foreground).hover((b) => b.bg(t.hover)).active((b) => b.bg(t.selected))
+            .on_click((_e, cx) => { cx.stop_propagation(); secondary.run(); settleOutside(cx); })
+            .child(secondary.label)))
+          .when(Boolean(go), (b) => b.child(div().id(`${prefix}-open-${s.id}`).px(6).h(22).flex().flex_none().items_center().whitespace_nowrap().rounded(5).border_1()
             .border_color(t.border).text_color(t.foreground).hover((b) => b.bg(t.hover)).active((b) => b.bg(t.selected))
+            .when(Boolean(go.tip), (el) => el.tooltip(go.tip))
             .on_click((_e, cx) => { cx.stop_propagation(); go.run(); })
             .child(go.label)))
-          .when(Boolean(settleKind) && s.state !== "working", (b) => b.child(div().id(`${prefix}-settle-${s.id}`).px(6).h(22).flex().items_center().rounded(5).border_1()
+          .when(Boolean(settleKind) && s.state !== "working", (b) => b.child(div().id(`${prefix}-settle-${s.id}`).px(6).h(22).flex().flex_none().items_center().whitespace_nowrap().rounded(5).border_1()
             .border_color(t.border).text_color(t.muted).hover((b) => b.bg(t.hover).text_color(t.foreground)).active((b) => b.bg(t.selected))
             .tooltip("Settle: hide until this session does something new")
             .on_click((_e, cx) => { cx.stop_propagation(); settleOutside(cx); })
             .child("✓ Settle")))))));
   }
 
-  desktopRow(t, s, now) {
-    return this.outsideRow(t, s, now, { prefix: "dk", settleKind: "desktop", open: { label: "Open in Claude Desktop", run: () => exec("open", [desktopLink(s.id)]) } });
+  desktopRow(t, s, now, where = {}) {
+    return this.outsideRow(t, s, now, { prefix: "dk", settleKind: "desktop", ...where,
+      // Its transcript was found in one of your accounts, so a copy can go on here.
+      secondary: s.account ? { label: "Pull here", run: () => run(`relevo.pull-desktop-${s.id}`) } : null,
+      open: { label: "Desktop", tip: "Open in Claude Desktop", run: () => exec("open", [desktopLink(s.id)]) } });
   }
 
   elsewhereRow(t, s, now) {
+    if (s.provider === "agy") {
+      return this.outsideRow(t, s, now, { prefix: "ew", where: "Antigravity", settleKind: "agy",
+        // While a turn runs, another program has it.
+        open: s.state === "working" ? null : { label: "Resume here", run: () => run(`relevo.open-agy-${s.id}`) } });
+    }
     if (s.background === true) {
       return this.outsideRow(t, s, now, { prefix: "ew", where: "Background", settleKind: "elsewhere",
         open: { label: "Open here", run: () => run(`relevo.attach-bg-${s.id}`) } });
@@ -392,8 +404,7 @@ export default class Agents extends View {
 
   // One section per state, everything shown. Claude Desktop and other terminals' sessions join the section of theirs.
   byState(t, { pinned, rest, settled, desktop, elsewhere, header, withKids, rankOf, now }) {
-    const outside = [...desktop.map((s) => ({ s, row: () => this.outsideRow(t, s, now, { prefix: "dk", where: "Claude Desktop", whereIcon: "desktop", settleKind: "desktop",
-      open: { label: "Open in Claude Desktop", run: () => exec("open", [desktopLink(s.id)]) } }) })),
+    const outside = [...desktop.map((s) => ({ s, row: () => this.desktopRow(t, s, now, { where: "Claude Desktop", whereIcon: "desktop" }) })),
     ...elsewhere.map((s) => ({ s, row: () => this.elsewhereRow(t, s, now) }))];
     const turnOf = (x) => (x.s ? plainTurn(DESKTOP_STATUS[x.s.state]) : this.turnOf(x));
     const section = (rank) => {
@@ -627,18 +638,26 @@ export default class Agents extends View {
       const full = byPriority || isPinned;
       const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
       const cwd = paneOf.get(a.pane)?.cwd ?? a.cwd;
-      const pr = agentPRs[a.address];
+      const pr = agentPRs[a.address], ctx = contexts[a.address];
       // What it is doing or needs; skip generic program/space stutter ("gos · claude").
       const lower = (s) => String(s ?? "").trim().toLowerCase();
       const redundant = more && (lower(more) === lower(name) || lower(more) === lower(a.program?.name) || lower(more) === lower(a.program?.key));
       const told = full && more && !redundant ? more : null;
       const helper = me && a.status !== "blocked" && a.status !== "done" ? "a helper needs you"
         : turn === "flight" && a.status !== "working" ? "a helper is working" : null;
+      const liveDoing = a.status === "working" ? (ctx?.doing ?? null) : null;
       const what = a.status === "blocked" ? reasons[a.address] ?? told ?? "needs an answer"
         : helper ?? (a.status === "done" ? (pr ? `finished #${pr.number}` : told ?? "finished")
-        : pr ? `${a.status === "working" ? "writing" : "finished"} #${pr.number}` : told);
+        : liveDoing ?? (pr ? `${a.status === "working" ? "writing" : "finished"} #${pr.number}` : told));
       const selected = Boolean(a.focused);
       const rested = a.status === "idle" || a.status === "done";
+      const quiet = a.status === "working" && ctx?.quietSince ? duration(now - ctx.quietSince) : null;
+      const quietTag = quiet ? div().id(`quiet-${a.address}`).flex_none().px(5).h(17).flex().items_center().rounded(RADIUS.chip)
+        .bg(`${t.ansi3}26`).text_size(11).font_medium().text_color(t.ansi3).cursor_pointer()
+        .hover((el) => el.bg(`${t.ansi3}40`)).active((el) => el.bg(`${t.ansi3}59`))
+        .tooltip(`Its screen and transcript have not changed for ${quiet} · Click to peek`)
+        .on_click((_e, cx) => { cx.stop_propagation(); this.peek(a.address); })
+        .child(`quiet ${quiet}`) : null;
       const line = h_flex().id(`line-${a.address}`)
         .h(rowH)
         .flex_none()
@@ -656,6 +675,7 @@ export default class Agents extends View {
             .text_color(idle ? t.muted : t.foreground).child(name))
           .when(Boolean(what), el => el.child(div().id(`what-${a.address}`).flex_1().min_w(0).truncate()
             .text_color(me ? t.blocked : t.muted).child(what))))
+        .when(Boolean(quietTag), el => el.child(quietTag))
         .when(Boolean(bg), el => el.child(bg))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
         .when(away, el => el.child(div().id(`offline-${a.address}`).flex_none().text_size(11).text_color(t.blocked).child(awayWord)))
@@ -755,8 +775,10 @@ export default class Agents extends View {
     };
     if (settled.length) groups.push({ id: "settled", label: "Settled", status: null, members: settled, turn: (a) => plainTurn(a.status) });
     const members = (g) => g.members.flatMap(withKids);
+    const agyFolders = new Set(live.filter((k) => k.agent === "agy" || k.agent === "antigravity")
+      .map((k) => (ps.find((p) => p.terminal === k.address)?.cwd ?? k.cwd ?? "").replace(/\/+$/, "")));
     const desktop = collapsed ? [] : this.desktopSessions();
-    const elsewhere = collapsed ? [] : this.elsewhereSessions();
+    const elsewhere = collapsed ? [] : this.elsewhereSessions(agyFolders);
     const rows = collapsed
       ? list.flatMap(withKids)
       : byPriority ? this.byState(t, { pinned, rest, settled, desktop, elsewhere, header, withKids, rankOf, now })

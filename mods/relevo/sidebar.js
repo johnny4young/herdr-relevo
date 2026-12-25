@@ -1,9 +1,9 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { run, focused, panes, notify, agents, terminals } from "herdr";
+import { run, focused, panes, notify, agents, terminals, shared } from "herdr";
 import { theme } from "./lib/readable.js";
 import { setSharedIfChanged } from "./shared-state.js";
-import { AgentWatch, BackgroundWatch, quotaAlerts } from "./alerts.js";
+import { AgentWatch, BackgroundWatch, cacheExpiryAlerts, quotaAlerts } from "./alerts.js";
 import { ACCOUNTS, API_QUOTAS, agentAccounts, allAccounts, launchArgv, chip, full, loadClaudeQuotas, providerFor, routing } from "./accounts.js";
 import { FOCUS, focus, publishSetup, contextOfPath } from "./context.js";
 import { ago, resetText, resetClock, runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
@@ -22,9 +22,10 @@ import { bestAlternate } from "./lib/quota-routing.js";
 import { ledgerTick } from "./ledger.js";
 import { spinner, shortcut, withKey, quotaTone, paced, hoverCard, cardTitle, cardFact, cardKey } from "./ui.js";
 import { openSettings } from "./settings.js";
-import { UsageScanner, ContextWatch } from "./usage-scan.js";
+import { AGENT_CONTEXT, UsageScanner, ContextWatch } from "./usage-scan.js";
 import { DesktopWatch } from "./desktop.js";
 import { ElsewhereWatch } from "./elsewhere.js";
+import { AgyWatch } from "./agy-watch.js";
 import { AliveWatch } from "./alive.js";
 import { MachineWatch } from "./machine-watch.js";
 import { ReviveWatch } from "./revive-watch.js";
@@ -70,6 +71,9 @@ export class Sidebar {
       this.agentWatch.tick(snap);
       this.turns.agents(agentsList, labels);
       bag.track(cx.spawn(async () => {
+        await cacheExpiryAlerts(shared(AGENT_CONTEXT), agentsList, panesList);
+      }));
+      bag.track(cx.spawn(async () => {
         await ledgerTick(snap);
       }));
       bag.track(cx.spawn(async () => {
@@ -81,10 +85,12 @@ export class Sidebar {
     })))));
     this.desktop = new DesktopWatch(this.turns);
     this.elsewhere = new ElsewhereWatch();
+    this.agy = new AgyWatch();
     // Elsewhere leaves out what Desktop lists, so Desktop is read first.
     const readDesktop = (cx) => bag.track(cx.spawn(async () => {
       await this.desktop.tick();
       await this.elsewhere.tick();
+      await this.agy.tick();
     }));
     readDesktop(cx);
     bag.track(cx.timer.every(30000, paced(readDesktop, 2)));

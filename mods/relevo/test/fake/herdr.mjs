@@ -79,7 +79,10 @@ export const setAgentOrder = (order) => { fake.orders.push(order); return null; 
 export const nextCommand = hostCall(() => never);
 export const readTextFile = hostCall(async (path) => (fake.read ? fake.read(path) : fake.files[path] ?? null));
 export const writeTextFile = hostCall(async (path, body, expected) => {
+  // Herdr replaces a file only when it still says what the caller last read; null is one that isn't there.
+  if (expected === undefined) throw Error(`writeTextFile without what ${path} says now`);
   if (fake.write) return fake.write(path, body, expected);
+  if ((fake.files[path] ?? null) !== expected) throw Error(`${path} changed`);
   fake.files[path] = body;
 });
 // A test sees git as if no sandbox were there; one that runs real git sets `fake.whole` to sandbox it too.

@@ -74,6 +74,10 @@ export function toolWords({ name = "", input = {} }) {
   return `using ${mcp ? mcp[1].replace(/^claude_ai_/, "").replace(/_/g, " ") : name}`;
 }
 
+// The account whose folder holds a transcript, or null.
+export const accountFromTranscript = (path, accounts, home) =>
+  accounts.find((a) => path.startsWith(`${home}/${a.claudeDir.replace(/\/+$/, "")}/projects/`))?.key ?? null;
+
 // The tail of a session's transcript: what the agent does now (its last block is a tool call) and its last words.
 export function desktopActivity(text) {
   let doing, said = null;

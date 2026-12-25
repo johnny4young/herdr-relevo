@@ -12,7 +12,7 @@ import { PROVIDERS, providerOf, providerOfApp, quotaOf } from "./lib/providers.j
 export const API_QUOTAS = "relevo.quota.api";
 export const quotaError = (key) => shared(API_QUOTAS)?.[key]?.error ?? null;
 
-export { ACCOUNTS, CODEX, OTHERS, accountOf, allAccounts, findAccount, launchArgv, providerFor } from "./lib/launch.js";
+export { ACCOUNTS, CODEX, OTHERS, accountOf, allAccounts, findAccount, forkArgv, launchArgv, providerFor } from "./lib/launch.js";
 export const knownAccount = (key) => allAccounts().some((a) => a.key === key);
 // The accounts whose own Claude Code files (history, transcripts) Relevo reads.
 export const claudeAccounts = () => ACCOUNTS.filter((a) => providerOf(a) === PROVIDERS.claude && a.claudeDir);
