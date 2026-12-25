@@ -83,7 +83,7 @@ test("Maintenance offers the terminals to tidy, each with its action and d twice
   const ui = () => inbox.render(cx), key = (k) => { inbox.navKey({ key: k }, cx); return ui(); };
   const tree = ui();
   assert.equal(text(find(tree, "leg-terms")), "TERMINALS TO TIDY 5");
-  assert.match(text(find(tree, "term-f1")), /npm test · app exited 1 .*Restart/);
+  assert.match(text(find(tree, "term-f1")), /npm test · app .*Restart exited 1/);
   assert.match(text(find(tree, "term-finished")), /2 finished zsh, npm run build .*Close 2/);
   assert.match(text(find(tree, "term-b1")), /^api-server · api no pane 3h$/, "in flight, its action waits for the selection");
   assert.equal(find(tree, "term-b2"), null, "running with no pane for less than an hour is not clutter yet");

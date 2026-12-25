@@ -16,10 +16,11 @@ import { formatTerminalRows, tailRange } from "../lib/terminal-rows.js";
 
 const now = () => Math.floor(Date.now() / 1000);
 
-test("ago: minutes, then hours up to two days, then days", () => {
+test("ago: minutes, then hours up to a day, then days", () => {
   assert.equal(ago(now() - 30), "now");
   assert.equal(ago(now() - 5 * 60), "5m ago");
-  assert.equal(ago(now() - 47 * 3600), "47h ago");
+  assert.equal(ago(now() - 23 * 3600), "23h ago");
+  assert.equal(ago(now() - 47 * 3600), "1d ago");
   assert.equal(ago(now() - 3 * 86400), "3d ago");
 });
 
@@ -221,8 +222,8 @@ test("mapMine: a PR opened in the last day shows even when it only waits for the
   ] } } };
   const byUrl = Object.fromEntries(mapMine(data, now).map((p) => [p.url, p]));
   assert.deepEqual(Object.keys(byUrl).sort(), ["new", "running"]);
-  assert.deepEqual(byUrl.new.reasons, ["new, CI passed"]);
-  assert.deepEqual(byUrl.running.reasons, ["new, CI running"]);
+  assert.deepEqual(byUrl.new.reasons, ["CI passed"]);
+  assert.deepEqual(byUrl.running.reasons, ["CI running"]);
   assert.equal(byUrl.new.fresh, true);
 });
 

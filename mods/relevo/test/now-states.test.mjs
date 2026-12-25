@@ -31,8 +31,8 @@ async function open() {
 const parentOf = (node, id) => (node?.items ?? []).some((k) => k?.key === id) ? node
   : (node?.items ?? []).reduce((hit, k) => hit ?? (typeof k === "object" ? parentOf(k, id) : null), null);
 
-// The glyph in a row's lane.
-const lane = (row) => row.items[0].items[0].items[0];
+// The glyph in a row's lane (or a plain block like now-empty).
+const lane = (row) => row.items[0]?.items?.[0]?.items?.[0]?.items?.[0] ?? row.items[0].items[0].items[0];
 
 test("nothing needs you: a calm block with no sentence when nothing is in flight", async () => {
   const { ui } = await open();
@@ -150,9 +150,9 @@ test("could not read: one row per source, with how old its last read is, above e
   inbox.local = [{ kind: "blocked", top: "/work/app", repo: "app", agent: { address: "t1", status: "blocked", pane: "p-t1" }, at: 1 }];
   const view = ui();
   assert.equal(words(find(view, "leg-errors")), "COULD NOT READ 3");
-  assert.equal(words(find(view, "error-prs")), "GitHub PRs · me PRs are 12 min old Retry");
-  assert.equal(words(find(view, "error-local")), "Local agents Agents are 3 min old Retry");
-  assert.equal(words(find(view, "error-workflow")), "Runs never read Retry");
+  assert.equal(words(find(view, "error-prs")), "GitHub PRs · me Retry PRs are 12 min old");
+  assert.equal(words(find(view, "error-local")), "Local agents Retry Agents are 3 min old");
+  assert.equal(words(find(view, "error-workflow")), "Runs Retry never read");
   assert.equal(find(view, "error-prs").tip, "HTTP 401: Bad credentials");
   assert.match(lane(find(view, "error-prs")).src, /warn\.svg$/);
   assert.equal(find(view, "local-error"), null, "no red line in Now");
@@ -247,7 +247,7 @@ test("at the narrowest: short legend labels, no age, and a me row's action is a 
   inbox.mine = [pr(12, running)];
   inbox.ready = [pr(14)];
   let view = ui();
-  assert.match(words(find(view, "in-t2")), /\d+d Review$/);
+  assert.match(words(find(view, "in-t2")), /\d+d Review\b/);
   find(view, "relevo-inbox").handlers.on_size_change({ width: 280 }, cx);
   assert.equal(inbox.tightInbox, true);
   view = ui();

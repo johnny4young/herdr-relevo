@@ -80,7 +80,7 @@ test("an agent on the PR's branch puts it in flight, with the agent first and l 
 test("an agent at work on the base branch may be merging: the row says so and goes to it first", async () => {
   const { inbox, cx, ui, entry, main } = await open(node(), [["working", "main"]]);
   assert.deepEqual([entry().turn, main()], ["ready", "agent"]);
-  assert.equal(text(find(ui(), `${ROW}-reason`)), "ready to merge · agent at work on main");
+  assert.equal(text(find(ui(), `${ROW}-reason`)), "ready to merge · agent on main");
   entry().go(cx);
   assert.deepEqual(fake.runs.at(-1), ["agent.focus", { terminal: "t0" }]);
   inbox.sel = ROW;

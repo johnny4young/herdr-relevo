@@ -229,7 +229,8 @@ test("Claude Desktop sessions that work, ask or wait for review join the section
   fake.stored["relevo.desktop.settled"] = ["local_2"];
   const { ui, cx } = await open([]);
   assert.match(text(find(ui(), "sec-me")), /^NEEDS ME 1$/);
-  assert.match(text(find(ui(), "dk-local_1")), /^app Pick one Desktop/);
+  assert.match(text(find(ui(), "dk-local_1")), /^app Pick one /);
+  assert.ok(find(ui(), "dk-local_1").items[0].items.some((el) => el?.tip === "Claude Desktop"), "uses desktop icon instead of text");
   assert.equal(find(ui(), "dk-local_2"), null);
   assert.equal(find(ui(), "dk-local_3"), null);
   assert.equal(find(ui(), "dk-said-local_1"), null);
@@ -342,7 +343,7 @@ test("the glyph says whose turn it is: a disc needs me, the spinner works, a che
   assert.deepEqual(glyph("t1").box, { w: 8, h: 8 });
   assert.equal(glyph("t2").src, "mods/relevo/spinner.svg");
   assert.equal(glyph("t2").spinning, true);
-  assert.equal(glyph("t3").src, "mods/relevo/icons/check.svg");
+  assert.equal(glyph("t3").fill, "#idle", "idle agent shows dim dot instead of green check");
   // A result not yet seen is done: a check, its name in bold, under DONE.
   assert.equal(glyph("t4").src, "mods/relevo/icons/check.svg");
   assert.equal(text(find(drawn, "what-t4")), "t4", "its tab or title says what it was doing");
@@ -379,7 +380,7 @@ test("what waits on me carries its age, branch, PR and model below", async () =>
   fake.stored["relevo.agentContext"] = { t1: { model: "claude-opus-5-5", context: 172000, ttl: 3600, at: now } };
   const drawn = ui();
   assert.equal(text(find(drawn, "more-t1")), "<1m feat/limits Opus 5.5 172k · cache 60m");
-  assert.match(find(drawn, "ctx-t1").tip, /86% of its window/);
+  assert.match(find(drawn, "ctx-t1").tip, /17% of its window/);
   assert.match(text(find(drawn, "more-t2")), /#81 ✓ \+64 −9/);
   assert.doesNotMatch(text(find(drawn, "more-t2")), /main/);
 });
@@ -426,7 +427,7 @@ test("a parent shows the turn of a helper that asks or works, and says so", asyn
   assert.equal(glyph("t2").spinning, true);
   assert.equal(text(find(drawn, "what-t2")), "a helper is working");
   assert.equal(find(drawn, "what-t2").ink, "#muted");
-  assert.equal(glyph("t5").src, "mods/relevo/icons/check.svg");
+  assert.equal(glyph("t5").fill, "#idle");
   assert.equal(text(find(drawn, "what-t5")), "t5");
   // Folded, a space says its most urgent turn, a helper's included.
   fake.stored["agents.sort"] = "grouped";

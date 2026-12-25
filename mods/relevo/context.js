@@ -9,9 +9,15 @@ export { contextFor };
 // account, which no repository owns, so it is never borrowed.
 export const SHARED_SETUP = "relevo.setup";
 export function publishSetup(accounts) {
+  const apps = {};
+  for (const a of accounts) {
+    const p = providerOf(a);
+    if (!p.caps.accounts) for (const app of p.apps ?? []) apps[app] = a.key;
+  }
   const setup = {
     accounts: Object.fromEntries(accounts.map((a) => [a.key, { letter: a.letter, bg: a.bg, fg: a.fg, label: a.label, single: !providerOf(a).caps.accounts }])),
     contexts: CONTEXTS.map((c) => ({ key: c.key, account: c.account })),
+    apps,
   };
   if (JSON.stringify(shared(SHARED_SETUP)) !== JSON.stringify(setup)) setShared(SHARED_SETUP, setup);
 }

@@ -23,6 +23,17 @@ export class DesktopViews {
       .sort((a, b) => RANK[a.state] - RANK[b.state] || b.at - a.at);
   }
 
+  // Persists settle clicks originating from the relevo-agents sidebar.
+  takeSettleAsk(cx) {
+    const ask = shared("relevo.settle.ask");
+    if (!ask?.id || !ask?.kind || ask.at === this.lastSettleAsk) return;
+    this.lastSettleAsk = ask.at;
+    const list = shared(ask.kind === "desktop" ? DESKTOP : ELSEWHERE) ?? [];
+    const target = list.find((s) => s.id === ask.id) ?? { id: ask.id };
+    if (ask.kind === "desktop") this.settleDesktop(target, true, cx);
+    else this.settleBackground(target, true, cx);
+  }
+
   // The agents and spaces lists leave settled sessions out too.
   publishSettled() {
     const ids = (shared(DESKTOP) ?? []).filter((s) => isSettled(s, this.addressed)).map((s) => s.id);
@@ -52,7 +63,7 @@ export class DesktopViews {
   // What a Desktop row can do, for its buttons, its keys and its keycaps alike.
   desktopActions(s, settled = false) {
     return {
-      main: { id: `dk-open-${s.id}`, key: "o", label: "Open in Claude Desktop", run: () => openDesktop(s.id), kind: s.state === "blocked" ? "go" : "outline" },
+      main: { id: `dk-open-${s.id}`, key: "o", label: "Desktop", tip: "Open in Claude Desktop", run: () => openDesktop(s.id), kind: s.state === "blocked" ? "go" : "outline" },
       mark: this.markAction(s.id, settled, (on, cx) => this.settleDesktop(s, on, cx), "Addressed: hide until the session does something new",
         { on: "dk-settle", off: "dk-undo" }),
     };

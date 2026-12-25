@@ -9,7 +9,7 @@ import { conflictsPrompt } from "./lib/prmenu.js";
 export const LAUNCHED = "relevo.launched";
 // Merge conflicts have a built-in prompt; a configured skill takes its place.
 export const SKILLS = {
-  conflicts: { name: "resolve conflicts", verb: "conflicts" },
+  conflicts: { name: "Fix conflicts", verb: "conflicts" },
   ...Object.fromEntries(Object.entries(SKILL_NAMES).filter(([, name]) => name).map(([verb, name]) => [verb, { name, verb, command: name }])),
 };
 export const configuredSkill = (verb) => Object.hasOwn(SKILLS, verb) ? SKILLS[verb] : null;

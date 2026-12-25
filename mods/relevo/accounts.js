@@ -50,17 +50,18 @@ export function currentWindow(sources, name, now) {
 
 // The usage endpoint (shared state) and the statusline snapshot (file), window by window.
 export async function loadClaudeQuotas() {
-  const out = {}, api = shared(API_QUOTAS) ?? {};
-  for (const p of allAccounts()) {
+  const out = {}, api = shared(API_QUOTAS) ?? {}, allTerms = terminals(), userHome = home();
+  const now = Date.now() / 1000;
+  await Promise.all(allAccounts().map(async (p) => {
     // What an agent just reported beats a usage report read minutes ago.
-    const reported = providerOf(p).reportsQuota ? reportedQuota(providerOf(p), terminals()) : null;
+    const reported = providerOf(p).reportsQuota ? reportedQuota(providerOf(p), allTerms) : null;
     if (reported) {
       out[p.key] = reported;
-      continue;
+      return;
     }
     let file = null;
     try {
-      file = JSON.parse(await readTextFile(`${home()}/.cache/herdr-relevo/${p.file}`) ?? "null");
+      file = JSON.parse(await readTextFile(`${userHome}/.cache/herdr-relevo/${p.file}`) ?? "null");
     } catch {
       file = null;
     }
@@ -68,9 +69,9 @@ export async function loadClaudeQuotas() {
     const sources = [fromApi, file].filter(Boolean).sort((a, b) => (b.updated || 0) - (a.updated || 0));
     if (!sources.length) {
       out[p.key] = null;
-      continue;
+      return;
     }
-    const now = Date.now() / 1000, groups = sources.find((s) => s.rate_limits?.groups)?.rate_limits.groups;
+    const groups = sources.find((s) => s.rate_limits?.groups)?.rate_limits.groups;
     out[p.key] = fromClaude({
       updated: sources[0].updated,
       rate_limits: { five_hour: currentWindow(sources, "five_hour", now), seven_day: currentWindow(sources, "seven_day", now) },
@@ -79,7 +80,7 @@ export async function loadClaudeQuotas() {
     if (groups?.length > 1) {
       out[p.key].groups = groups.map((g) => ({ name: g.name, label: g.label, ...fromClaude({ updated: sources[0].updated, rate_limits: g }) }));
     }
-  }
+  }));
   return out;
 }
 

@@ -162,9 +162,11 @@ export class PrViews {
     this.ready = mapReady(data).filter((p) => !listed.has(p.url));
     this.drafts = mapDrafts(data);
     this.openPRs = openPRs(data);
-    await this.refreshSystemic();
     this.prsTruncated = Boolean(data.truncated);
     this.prsAt = Date.now() / 1000;
+    // Publish core PR state before optional systemic/stacked network lookups finish.
+    this.publish();
+    await this.refreshSystemic();
     const changes = prChanges(this.prState, data);
     this.prState = changes.state;
     this.away?.events.push(...changes.events);
@@ -226,15 +228,16 @@ export class PrViews {
     const pick = pickAccount(pr.repo, this.quotas), acct = accountOf(pick.key);
     const tip = available ? pick.note ?? `Runs with ${acct.label}, the account for ${pr.repo.split("/")[0]}` : "This action is no longer configured. Choose another action from the picker.";
     const fg = solid ? t.solid_foreground : t.foreground;
+    const fill = skill === "conflicts" ? t.blocked : t.solid;
     return h_flex().id(`skill-${skill}-${pr.url}`).h(24).flex_none().rounded(6).overflow_hidden()
-      .when(solid, (el) => el.bg(t.solid))
+      .when(solid, (el) => el.bg(fill))
       .when(!solid, (el) => el.border_1().border_color(t.border))
       .child(Button.new(`run-${skill}-${pr.url}`).id(`run-${skill}-${pr.url}`).tab_index(0)
         .disabled(!available).tab_stop(available)
         .accessibility_label(available ? `Run ${action.name} with ${acct.label}. ${tip}` : `Skill unavailable. ${tip}`).focus((s) => s.border_2().border_color(t.accent))
         .flex().h_full().pl(9).pr(7).gap(5).items_center().cursor_pointer()
-        .text_size(11).text_color(available ? fg : t.dim)
-        .tooltip(tip).hover((s) => s.bg(solid ? t.solid : t.hover))
+        .text_size(11).text_color(available ? fg : t.dim).when(solid && skill === "conflicts", (el) => el.font_semibold())
+        .tooltip(tip).hover((s) => s.bg(solid ? fill : t.hover))
         .when(available, (el) => el.on_click((_e, cx) => {
           cx.stop_propagation();
           launchSkill(pr, skill, pick.key, folder);
@@ -248,7 +251,7 @@ export class PrViews {
         .h_full().px(6).flex().items_center().cursor_pointer()
         .text_size(11).text_color(fg)
         .border_l(1).border_color(solid ? t.solid_foreground : t.border)
-        .hover((s) => s.bg(solid ? t.solid : t.hover)).tooltip("Choose the account")
+        .hover((s) => s.bg(solid ? fill : t.hover)).tooltip("Choose the account")
         .on_click((_e, cx) => {
           cx.stop_propagation();
           this.openSkillMenu(pr, skill);
@@ -395,7 +398,7 @@ export class PrViews {
       ? line(`steward-${pr.url}`, icon("warn", t.ansi3), "An automated agent is watching this PR", t.ansi3).tooltip(`Label: ${watchedBy}`)
       : null;
     return [
-      div().min_w(0).truncate().text_size(13).text_color(t.foreground).child(pr.title),
+      div().min_w(0).text_size(13).text_color(t.foreground).child(pr.title),
       ...(checks.length ? [
         failed.length ? line(`ci-failed-${pr.url}`, icon("x", t.blocked), `${failed.join(", ")} failed`, t.blocked, passed.length ? null : boxes) : null,
         cancelled.length ? line(`ci-cancelled-${pr.url}`, icon("warn", t.ansi3), `${cancelled.join(", ")} cancelled`) : null,
@@ -405,7 +408,7 @@ export class PrViews {
         // Past the first 50 checks the names say too little: the rollup has the last word.
         checksCut(pr) ? ciLine : null,
       ] : [ciLine]),
-      h_flex().id(`size-${pr.url}`).gap(6).items_center().min_w(0).overflow_hidden().text_size(11).text_color(t.muted)
+      h_flex().id(`size-${pr.url}`).flex_wrap().gap(6).items_center().min_w(0).text_size(11).text_color(t.muted)
         .child(icon("file", t.muted))
         .when(Boolean(files), (el) => el.child(div().flex_none().child(files)))
         .when(Number.isFinite(pr.additions), (el) => el.child(div().flex_none().text_color(t.ansi2).child(`+${pr.additions}`))
@@ -425,11 +428,14 @@ export class PrViews {
     return labels?.["agent.wait"] === "watch" ? labels["agent.bg"] ?? "" : null;
   }
 
-  // An agent you didn't launch from here, at work on the PR or on its base branch.
+  // An agent you didn't launch from here, at work on the PR or on its base branch. Cached per render frame.
   otherAgent(pr) {
     if (this.prAgents?.[pr.url]) return null;
-    const status = new Map(agents().map((a) => [a.address, a.status]));
-    return agentOnPR(pr, this.places ?? [], (address) => status.get(address));
+    if (this.snap?.otherAgent?.has(pr.url)) return this.snap.otherAgent.get(pr.url);
+    const status = this.snap?.agentStatus ?? new Map(agents().map((a) => [a.address, a.status]));
+    const found = agentOnPR(pr, this.places ?? [], (address) => status.get(address));
+    this.snap?.otherAgent?.set(pr.url, found);
+    return found;
   }
 
   // An agent is still on it: working, asking, or waiting on something it started.
@@ -522,6 +528,9 @@ export class PrViews {
     }
     const moves = requested ? {} : prMoves(pr);
     let land = null;
+    const baseAgent = !agent && !busy && other && !other.on
+      ? { id: `agent-${pr.url}`, label: `Agent (${pr.baseRefName})`, run: () => run("agent.focus", { terminal: other.address }), tip: `An agent is working on ${pr.baseRefName} here` }
+      : null;
     if ((moves.land || moves.auto) && !this.landing()[pr.url]) {
       const key = `land-${pr.url}`, armed = this.armed(key), how = mergeFlag(pr.repository).slice(2);
       const label = moves.land ? "Land" : "Land when ready";
@@ -536,6 +545,8 @@ export class PrViews {
       if (busy) all.splice(1, 0, land);
       else if (other) all.unshift({ id: `agent-${pr.url}`, label: "Agent", run: () => run("agent.focus", { terminal: other.address }), tip: `An agent is working on ${pr.baseRefName} here and may merge it` }, land);
       else all.unshift(land);
+    } else if (baseAgent) {
+      all.push(baseAgent);
     }
     // What the row's reason asks for goes first when nothing else of yours comes before it.
     const fixes = [];

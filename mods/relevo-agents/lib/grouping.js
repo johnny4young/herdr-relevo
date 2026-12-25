@@ -38,7 +38,7 @@ export function folderOfSpace(s, all, ps) {
 }
 
 export const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
-export const TURN = { blocked: "me", working: "flight", done: "ready", idle: "ready" };
+export const TURN = { blocked: "me", working: "flight", done: "ready", idle: "old" };
 export const plainTurn = (status) => TURN[status] ?? "open";
 
 // A sub-agent without a pane isn't in agents(): its raw word, error counting as

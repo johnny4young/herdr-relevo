@@ -97,11 +97,11 @@ test("/ opens a filter that narrows Now to matching rows; Esc clears it", async 
 
 test("each list says its keys at its foot", async () => {
   const { inbox, cx } = await open();
-  assert.match(text(find(inbox.render(cx), "list-keys")), /^j k move h snooze cmd-k actions do the action tab maintenance \? keys$/);
+  assert.match(text(find(inbox.render(cx), "list-keys")), /^j k move open ⌘K actions h snooze tab maintenance \? keys$/);
   fake.stored["relevo.inbox.view"] = "maintenance";
   assert.match(text(find(inbox.render(cx), "list-keys")), /tab now/);
   fake.stored[GOAL_MODE] = true;
-  assert.match(text(find(inbox.render(cx), "list-keys")), /open the run n new run/);
+  assert.match(text(find(inbox.render(cx), "list-keys")), /open n new run/);
 });
 
 test("the review pane: c comments on the file, v marks it viewed, ] and [ move between files", async () => {

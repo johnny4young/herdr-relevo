@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { shared, readTextFile, appHome } from "herdr";
+import { shared, readTextFile, appHome, window } from "herdr";
 import { setSharedIfChanged } from "./shared-state.js";
 import { readRunState, runtimeCommand } from "./runtime-cli.js";
 import { accountFor, inFocus } from "./context.js";
@@ -37,8 +37,15 @@ export class GoalViews {
   startGoals(cx) {
     this.goalDoc = emptyGoals();
     this.loadGoals(cx);
-    // A bounded local metadata read also catches edits by an external lead agent.
-    taskBag(this).track(cx.timer.every(5000, (cx) => { this.loadGoals(cx); this.wakeEngine(cx); }));
+    // A bounded local metadata read also catches edits by an external lead agent; pace down when hidden with no open runs.
+    let hiddenTicks = 0;
+    taskBag(this).track(cx.timer.every(5000, (cx) => {
+      const hasOpen = (this.workflowTasks ?? []).some((t) => !["accepted", "cancelled"].includes(t.state));
+      if (!hasOpen && window?.()?.visible === false && ++hiddenTicks < 6) return;
+      hiddenTicks = 0;
+      this.loadGoals(cx);
+      this.wakeEngine(cx);
+    }));
   }
 
   // The CLI starts a coordinator only when none is alive, so a killed one or a reboot does not leave runs waiting.

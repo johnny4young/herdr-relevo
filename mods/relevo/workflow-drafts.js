@@ -79,5 +79,18 @@ export function createWorkflowDrafts({ read = shared, write = setShared } = {}) 
     return { ok: true, draft };
   };
   const clear = (goalId) => write(workflowDraftKey(goalId), null);
-  return { load, save, clear, snapshot: load };
+  const prune = (activeGoalIds = new Set(), maxAgeMs = 7 * 86400e3, now = Date.now()) => {
+    for (const goalId of activeGoalIds) {
+      const raw = read(workflowDraftKey(goalId));
+      if (!raw) continue;
+      try {
+        const record = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        const ts = Date.parse(record?.updatedAt ?? '');
+        if (!Number.isFinite(ts) || now - ts > maxAgeMs) write(workflowDraftKey(goalId), null);
+      } catch {
+        write(workflowDraftKey(goalId), null);
+      }
+    }
+  };
+  return { load, save, clear, prune, snapshot: load };
 }

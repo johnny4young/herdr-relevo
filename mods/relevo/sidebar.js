@@ -63,11 +63,14 @@ export class Sidebar {
     this.turns = new TurnWatch();
     this.contexts = new ContextWatch();
     bag.track(cx.timer.every(3000, (cx) => {
-      this.watch.tick();
-      this.agentWatch.tick();
-      this.turns.agents(agents(), new Map(terminals().map((k) => [k.address, k.labels ?? {}])));
+      const agentsList = agents(), termsList = terminals(), panesList = panes();
+      const labels = new Map(termsList.map((k) => [k.address, k.labels ?? {}]));
+      const snap = { agentsList, termsList, panesList, labels };
+      this.watch.tick(snap);
+      this.agentWatch.tick(snap);
+      this.turns.agents(agentsList, labels);
       bag.track(cx.spawn(async () => {
-        await ledgerTick();
+        await ledgerTick(snap);
       }));
       bag.track(cx.spawn(async () => {
         await this.elsewhere?.checkDirty();
@@ -84,7 +87,7 @@ export class Sidebar {
       await this.elsewhere.tick();
     }));
     readDesktop(cx);
-    bag.track(cx.timer.every(30000, readDesktop));
+    bag.track(cx.timer.every(30000, paced(readDesktop, 2)));
     bag.track(cx.spawn(async () => { await this.elsewhere.pollBg(); }));
     bag.track(cx.timer.every(30000, paced((cx) => bag.track(cx.spawn(async () => { await this.elsewhere.pollBg(); })), 4)));
     // A machine back on the network is logged in again as soon as its key allows, window in front or not.

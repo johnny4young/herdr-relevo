@@ -23,7 +23,7 @@ export function prTurn(pr, { requested = false, seen = false, busy = false, read
 // other: an agent at work on it, or on its base branch, where it may be merging (agentOnPR).
 export function prReason(pr, { requested = false, ready = false, systemic = null, other = null } = {}) {
   if (other?.on) return "an agent is on it";
-  const agent = other && !requested ? `agent at work on ${pr.baseRefName}` : null;
+  const agent = other && !requested ? `agent on ${pr.baseRefName}` : null;
   const threads = pr.threads ? `${pr.threads} ${pr.threads === 1 ? "comment" : "comments"}` : null;
   if (pr.answer) return `${ANSWERS[pr.answer] ?? "you answered"} · waiting on ${pr.author?.login ?? "its author"}`;
   if (requested) return [`${pr.author?.login ?? "someone"} ${pr.unasked ? "opened a PR" : "asks for your review"}`, threads].filter(Boolean).join(" · ");

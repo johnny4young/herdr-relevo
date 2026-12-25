@@ -54,6 +54,11 @@ export class InboxButton {
     const n = shared(COUNT) ?? 0;
     const runsNeed = shared(RUNS_COUNT) ?? 0, runsFlight = shared(RUNS_FLIGHT) ?? 0;
     const showRuns = shared(RUNS_TOTAL) !== 0 || runsNeed > 0 || runsFlight > 0 || (on && runs);
+    const wantPx = showRuns ? 184 : 104, btnNode = find(layout(), "inbox-button");
+    if (btnNode && btnNode.size?.px !== wantPx && this.resizedPx !== wantPx) {
+      this.resizedPx = wantPx;
+      run("layout.resize", { id: "inbox-button", px: wantPx });
+    }
     // Track last-seen count locally so render() never emits a cascading setShared() across all mods.
     const seen = this.seenCount ?? n;
     if (this.seenCount == null || (reviewsOn ? seen !== n : n < seen)) this.seenCount = n;

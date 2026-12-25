@@ -210,7 +210,7 @@ test("a deep review is one row in its run, and Done closes every reviewer's part
   v.navKey({ key: "j" }, cx); v.navKey({ key: "enter" }, cx);
   let tree = v.render(cx);
   assert.deepEqual(v.nav.map((entry) => entry.id), [`task-${claude.id}`]);
-  assert.match(text(find(tree, `task-${claude.id}`)), /^Deep review · app #7 1 of 2 reviewers done/);
+  assert.match(text(find(tree, `task-${claude.id}`)), /^Deep review · app #7 Review 1 of 2 reviewers done/);
   v.navKey({ key: "enter" }, cx); tree = v.render(cx);
   assert.match(text(find(tree, "task-effect")), /^Codex is still reviewing/);
   const sent = [];

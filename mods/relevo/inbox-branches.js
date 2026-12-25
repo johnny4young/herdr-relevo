@@ -5,7 +5,7 @@ import { notify } from "herdr";
 import { contextOfPath, inFocus } from "./context.js";
 import { deleteBranch, scanStale, staleOf } from "./branches.js";
 import { staleReason } from "./lib/branches.js";
-import { button, foldRow, joined, row, spinner, toggleFold, LANE } from "./ui.js";
+import { button, foldRow, joined, row, spinner, LANE } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const idOf = (b) => `br-${b.main}:${b.name}`;
@@ -70,7 +70,10 @@ export class BranchViews {
   }
 
   staleNav() {
-    return this.expanded.stale ? this.staleShown().map((b) => ({ id: idOf(b), section: "old", go: () => {} })) : [];
+    return this.expanded.stale ? this.staleShown().map((b) => ({
+      id: idOf(b), section: "old", go: () => {},
+      keys: () => ({ d: (cx) => this.deleteStale(b, cx) }),
+    })) : [];
   }
 
   deleteStale(b, cx) {
@@ -124,9 +127,7 @@ export class BranchViews {
     const scan = (cx) => this.scanStale(cx);
     const fold = foldRow(this, t, "stale-branches", "stale", label, {
       gap: !under, onOpen: scan,
-      after: h_flex().flex_1().gap(6).justify_end().items_center()
-        .when(Boolean(this.scanningStale), (el) => el.child(spinner(t.dim, 10)))
-        .child(button(t, "stale-show", open ? "Hide" : "Show", (cx) => toggleFold(this, "stale", cx, scan), { size: "sm" })),
+      after: this.scanningStale ? h_flex().flex_none().items_center().child(spinner(t.dim, 10)) : null,
     });
     if (!open) return [fold];
     const now = Date.now() / 1000;

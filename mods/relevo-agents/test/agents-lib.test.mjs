@@ -103,7 +103,7 @@ describe("relevo-agents grouping and ranking (lib/grouping.js)", () => {
     assert.equal(plainTurn("blocked"), "me");
     assert.equal(plainTurn("working"), "flight");
     assert.equal(plainTurn("done"), "ready");
-    assert.equal(plainTurn("idle"), "ready");
+    assert.equal(plainTurn("idle"), "old");
     assert.equal(plainTurn("unknown"), "open");
 
     const subs = new Map([

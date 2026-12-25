@@ -9,12 +9,14 @@ import { openSettings } from './settings.js';
 import { openUsage } from './usage.js';
 import { openWeek } from './week.js';
 import { handoffAgent, handoffFrom } from './handoff.js';
-import { band, button, digit, grabFocus, hairline, held, icon, keycap, meTint, overlayHeight, quotaTone, withKey } from './ui.js';
+import { band, button, digit, grabFocus, hairline, held, icon, keycap, meTint, overlayHeight, paced, quotaTone, withKey } from './ui.js';
 import { duration, resetClock, resetText, windowLabel } from './lib/time.js';
 import { HANDOFF_AT, QUOTA_WARN, accountNote, quotaRingDots, quotaStatusText, quotaSummary, readAge } from './lib/account-status.js';
 import { taskBag } from './lib/tasks.js';
 
-const BAND = 150;
+const BAND = 108;
+// Group initial inside an 18px ring, not prose text.
+const RING_LETTER = 8;
 // Rough widths of a status item's parts, to pick the fullest look in which every account fits the block.
 const PART = { pad: 8, gap: 5, chip: 14, ring: 18, pct: 30, reset: 100, age: 36, char: 7, name: 80, between: 3 };
 
@@ -30,7 +32,7 @@ export class AccountStatus extends Sidebar {
       // Status bar width comes from its own on_size_change, not Sidebar's 240px default.
       this.width = undefined;
       // A stale item shows its reading's age, which keeps changing while the reading doesn't.
-      if (!this.syntheticPreview) taskBag(this).track(cx.timer.every(60000, (cx) => cx.notify()));
+      if (!this.syntheticPreview) taskBag(this).track(cx.timer.every(60000, paced((cx) => cx.notify())));
       return;
     }
     this.quota = {};
@@ -68,14 +70,14 @@ export class AccountStatus extends Sidebar {
   // An account whose models draw on separate quotas (Antigravity: Gemini, Claude/GPT) has a reading for each.
   groups(account) {
     const quota = this.quota?.[account.key];
-    return quota?.groups?.length > 1 ? quota.groups.map((g) => ({ g, s: quotaSummary({ ...quota, h5: g.h5, d7: g.d7 }) })) : null;
+    return quota?.groups?.length > 1 ? quota.groups.map((g) => ({ g, s: quotaSummary({ updated: quota.updated, h5: g.h5, d7: g.d7 }) })) : null;
   }
 
-  // What one item takes in a look: `narrow` is chips and rings, `roomy` adds the reset time.
-  itemWidth(account, { current, narrow, roomy }) {
+  // What one item takes in a look: `narrow` is chips and rings, `hideName` drops the repo name first, `roomy` adds reset time.
+  itemWidth(account, { current, narrow, roomy, hideName = false }) {
     const quota = this.quota?.[account.key], s = this.summary(account), rings = this.groups(account)?.length ?? 1;
     const parts = [PART.chip, ...Array(rings).fill(PART.ring),
-      !narrow && account.key === current.key ? Math.min(PART.name, account.label.length * PART.char) : 0,
+      !narrow && !hideName && account.key === current.key ? Math.min(PART.name, account.label.length * PART.char) : 0,
       !narrow && s.warn ? PART.pct : 0, roomy && s.warn && resetClock(s.window) ? PART.reset : 0,
       !narrow && s.stale && Number.isFinite(quota?.updated) ? PART.age : 0].filter(Boolean);
     return PART.pad + parts.reduce((sum, w) => sum + w, 0) + PART.gap * (parts.length - 1);
@@ -85,8 +87,11 @@ export class AccountStatus extends Sidebar {
   look(width, current) {
     const list = this.accounts();
     const fits = (look) => list.reduce((sum, account) => sum + this.itemWidth(account, look) + PART.between, 0) <= width;
-    return [{ narrow: false, roomy: true }, { narrow: false, roomy: false }].map((look) => ({ current, ...look })).find(fits)
-      ?? { current, narrow: true, roomy: false };
+    return [
+      { narrow: false, roomy: true, hideName: false },
+      { narrow: false, roomy: false, hideName: false },
+      { narrow: false, roomy: false, hideName: true },
+    ].map((look) => ({ current, ...look })).find(fits) ?? { current, narrow: true, roomy: false, hideName: true };
   }
 
   freshnessText(account, quota, s) {
@@ -99,22 +104,24 @@ export class AccountStatus extends Sidebar {
     return s.stale && !s.warn ? t.dim : quotaTone(t, s.pct);
   }
 
-  ring(t, s, id) {
+  ring(t, s, id, badge = null) {
     const color = this.level(t, s);
     return div().id(id).relative().size(18).flex_none()
       .children(quotaRingDots(s.pct).map((dot) => div().id(`${id}-dot-${dot.index}`).absolute().left(dot.x).top(dot.y).size(2).rounded(1)
         .bg(dot.active ? color : t.raised)))
       .when(!s.known, (el) => el.child(div().id(`${id}-marker`).absolute().left(0).top(0).size(18).flex().items_center().justify_center()
-        .text_size(11).text_color(t.dim).child('?')));
+        .text_size(11).text_color(t.dim).child('?')))
+      .when(s.known && Boolean(badge), (el) => el.child(div().id(`${id}-badge`).absolute().left(0).top(0).size(18).flex().items_center().justify_center()
+        .text_size(RING_LETTER).font_semibold().text_color(s.warn ? color : t.dim).child(badge)));
   }
 
   // One account in the status bar. Every state it draws is also said in its label.
-  statusItem(t, account, { current, narrow, roomy }) {
+  statusItem(t, account, { current, narrow, roomy, hideName = false }) {
     const quota = this.quota?.[account.key], s = this.summary(account), { known, stale, warn, pct } = s, groups = this.groups(account);
     const isFocused = account.key === current.key, reset = resetClock(s.window), color = this.level(t, s);
     // `detail` already carries the reset and the age of the reading, so the states only name themselves.
     const detail = groups
-      ? `${account.label} · ${groups.map(({ g, s: gs }) => `${g.label} ${gs.known ? quotaStatusText({ ...quota, h5: g.h5, d7: g.d7 }, gs.freshness) : 'usage unavailable'}`).join(' · ')}`
+      ? `${account.label} · ${groups.map(({ g, s: gs }) => `${g.label} ${gs.known ? quotaStatusText({ updated: quota.updated, h5: g.h5, d7: g.d7 }, gs.freshness) : 'usage unavailable'}`).join(' · ')}`
       : this.freshnessText(account, quota, s);
     const says = [
       isFocused ? 'Focused repository' : null,
@@ -126,8 +133,8 @@ export class AccountStatus extends Sidebar {
     const id = `account-status-${account.key}`;
     return button(t, id,
       [chip(div, account, 14),
-        isFocused && !narrow ? div().id(`${id}-name`).max_w(80).min_w(0).truncate().text_size(11).text_color(t.foreground).child(account.label) : null,
-        ...(groups ? groups.map(({ s: gs }, i) => this.ring(t, gs, `account-status-ring-${account.key}-${i}`)) : [this.ring(t, s, `account-status-ring-${account.key}`)]),
+        isFocused && !narrow && !hideName ? div().id(`${id}-name`).max_w(80).min_w(0).truncate().text_size(11).text_color(t.foreground).child(account.label) : null,
+        ...(groups ? groups.map(({ g, s: gs }, i) => this.ring(t, gs, `account-status-ring-${account.key}-${i}`, g.label?.[0] ?? null)) : [this.ring(t, s, `account-status-ring-${account.key}`)]),
         warn && !narrow ? div().id(`${id}-pct`).text_size(11).font_semibold().text_color(color).child(`${Math.round(pct)}%`) : null,
         warn && roomy && reset ? div().id(`${id}-reset`).flex_none().text_size(11).text_color(color).child(`resets ${reset}`) : null,
         stale && !narrow && Number.isFinite(quota.updated)
@@ -141,7 +148,7 @@ export class AccountStatus extends Sidebar {
     const showTools = !Number.isFinite(this.width) || this.width >= 340;
     const state = this.look(Math.max(0, (this.width ?? Infinity) - (showTools ? 54 : 0)), this.focusedAccount());
     // The status row's line runs on under the accounts, as over the workspace status beside them.
-    return h_flex().id('account-status').w_full().h_full().px(3).gap(3).items_center().bg(t.chrome).border_t(1).border_color(t.border)
+    return h_flex().id('account-status').w_full().h_full().px(3).gap(3).items_center().justify_end().bg(t.chrome).border_t(1).border_color(t.border)
       .on_size_change((size, cx) => {
         if (size.width === this.width) return;
         this.width = size.width;
@@ -149,7 +156,7 @@ export class AccountStatus extends Sidebar {
       })
       .children(this.accounts().map((account) => this.statusItem(t, account, state)))
       .when(showTools, (el) => el
-        .child(button(t, 'account-status-bar-usage', [icon('clock', t.muted, 12)], () => openUsage(),
+        .child(button(t, 'account-status-bar-usage', [icon('tokens', t.muted, 12)], () => openUsage(),
           { kind: 'ghost', size: 'sm', tip: withKey('Tokens & Usage', 'relevo.usage'), accessibleLabel: 'Open Tokens & Usage' }).h(22).px(4))
         .child(button(t, 'account-status-bar-settings', [icon('gear', t.muted, 12)], () => openSettings(),
           { kind: 'ghost', size: 'sm', tip: 'Relevo settings', accessibleLabel: 'Open Relevo settings' }).h(22).px(4)));
@@ -191,9 +198,9 @@ export class AccountStatus extends Sidebar {
     const value = known ? `${Math.round(w.pct)}%${reset ? ` · resets ${reset}` : ''}` : 'no data';
     return h_flex().id(`account-status-${account.key}-${group ? `${group.i}-` : ''}${name}`).h(18).gap(8).items_center()
       .tooltip(known ? `${group ? `${group.name} · ` : ''}${label} window · ${s.stale ? 'stale reading' : 'current reading'} · ${resetText(w)}` : `${label} window unavailable`)
-      .child(div().w(group ? 110 : 52).flex_none().truncate().text_size(13).text_color(t.muted).child(label))
+      .child(div().w(group ? 102 : 48).flex_none().truncate().text_size(11).text_color(t.muted).child(label))
       .when(known, (el) => el.child(band(t, BAND, w.pct, w.pace, { tone: faded ? t.dim : quotaTone(t, w.pct) })))
-      .child(div().flex_1().min_w(0).truncate().text_right().text_size(13)
+      .child(div().flex_1().min_w(0).truncate().text_right().text_size(11)
         .text_color(hot ? quotaTone(t, w.pct) : faded || !known ? t.dim : t.muted).when(hot, (el) => el.font_semibold()).child(value));
   }
 
@@ -240,7 +247,9 @@ export class AccountStatus extends Sidebar {
           .child(button(t, 'account-status-week', 'Time', () => { this.dismiss(); openWeek(); }, { kind: 'ghost', size: 'sm', tip: 'Agent time this week' }))
           .child(button(t, 'account-status-settings', 'Settings', () => { this.dismiss(); openSettings(); }, { kind: 'ghost', size: 'sm', tip: 'Configure accounts and repository contexts' }))
           .child(button(t, 'account-status-refresh', [keycap(t, 'R'), 'Refresh'], (cx) => this.load(cx), { size: 'sm', tip: 'Read the latest available quota snapshot' }))))
-      .child(this.focusPicker(t))
+      .child(h_flex().items_center().gap(8).px(2)
+        .child(div().flex_none().text_size(11).text_color(t.dim).child('Focus'))
+        .child(this.focusPicker(t)))
       .child(v_flex().id('account-status-details-scroll').flex_1().min_h(0).overflow_y_scrollbar().gap(3)
         .children(list.flatMap((account, index) => [
           index ? hairline(t, 0) : null,

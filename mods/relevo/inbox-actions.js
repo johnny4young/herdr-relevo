@@ -257,6 +257,15 @@ export class ActionViews {
         })));
   }
 
+  snoozedNav() {
+    if (!this.expanded?.["maintenance-snoozed"]) return [];
+    return Object.entries(pruneSnoozed(this.snoozed)).filter(([id]) => !this.wokenSnoozes?.has(id)).map(([id]) => ({
+      id: `snoozed-row-${id}`, section: "done",
+      go: (cx) => this.unsnoozeRow(id, cx),
+      keys: () => ({ u: (cx) => this.unsnoozeRow(id, cx), d: (cx) => this.unsnoozeRow(id, cx) }),
+    }));
+  }
+
   snoozedGroup(t) {
     const entries = Object.entries(pruneSnoozed(this.snoozed)).filter(([id]) => !this.wokenSnoozes?.has(id));
     if (!entries.length) return [];
@@ -265,6 +274,7 @@ export class ActionViews {
       foldRow(this, t, "maintenance-snoozed", "maintenance-snoozed", `${entries.length} snoozed`, { gap: true }),
       ...(this.expanded["maintenance-snoozed"] ? entries.map(([id, entry]) => h_flex().id(`snoozed-row-${id}`)
         .h(30).pl(24).pr(8).gap(8).items_center().rounded(6)
+        .when(this.selected?.(`snoozed-row-${id}`), (el) => el.bg(t.selected))
         .child(div().flex_1().min_w(0).truncate().text_size(13).child(entry.label || id))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(snoozeLabel(entry, now)))
         .child(button(t, `unsnooze-${id}`, "Wake", (cx) => this.unsnoozeRow(id, cx), { size: "sm", tip: "Return to Now" }))) : []),

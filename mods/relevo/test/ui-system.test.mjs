@@ -42,7 +42,7 @@ test("a row reads lane, kind, what, why, age and its one action", () => {
   let picked = 0;
   const action = ui.button(t, "fix", "Fix CI", () => {});
   const el = ui.row(t, "row-142", { turn: "me", kind: "pr", title: "billing #142", reason: "CI failing: unit", age: "1h", action, onSelect: () => { picked += 1; } });
-  assert.equal(text(el), "billing #142 CI failing: unit 1h Fix CI");
+  assert.equal(text(el), "billing #142 1h Fix CI CI failing: unit");
   assert.deepEqual(svgs(el), ["mods/relevo/icons/pr.svg"]);
   assert.equal(el.fill, null, "a row waiting on you says so with its glyph and words; only the open row is shaded");
   assert.equal(ui.row(t, "row-143", { turn: "me", title: "x", selected: true }).fill, t.selected);

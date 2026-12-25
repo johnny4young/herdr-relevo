@@ -41,6 +41,26 @@ export function buildModel({ spaces: sp, panes: ps, git = {}, folders = null, qu
   return { groups, order };
 }
 
+// Re-partitions each group's top units by `quiet` in place without rebuilding the model twice.
+export function applyQuiet(model, quiet) {
+  if (!quiet?.size) return model;
+  for (const g of model.groups) {
+    const units = [];
+    for (const r of g.rows) {
+      if (!r.tree) units.push([r]);
+      else if (units.length) units.at(-1).push(r);
+      else units.push([r]);
+    }
+    const tagged = units.map((u) => {
+      const still = u.every((x) => quiet.has(x.w.id));
+      return u.map((x) => ({ ...x, quiet: still }));
+    });
+    g.rows = [...tagged.filter((u) => !u[0].quiet), ...tagged.filter((u) => u[0].quiet)].flat();
+  }
+  model.order = model.groups.flatMap((g) => g.rows.map((r) => r.w.id));
+  return model;
+}
+
 // The space.move calls that turn `current` into `target`, each index counting the moves before it.
 export function movesTo(current, target) {
   const order = [...current], out = [];

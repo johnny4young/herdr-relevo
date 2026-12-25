@@ -711,6 +711,7 @@ export class ReviewDiff {
     else if (e.key === "n") this.jumpHunk(1, cx);
     else if (e.key === "p") this.jumpHunk(-1, cx);
     else if (e.key === "/") this.openSearch(cx);
+    else if ((e.key === "g" || e.key === "home") && this.viewStart > 0) { this.viewStart = 0; cx.notify(); }
     else if (step < 0 && at === 0 && this.about) this.showAbout(cx);
     else if (step && this.files[at + step]) taskBag(this).replace("file", cx.spawn(async (cx) => { await this.showFile(this.files[at + step], cx); }));
     else return false;
@@ -827,9 +828,9 @@ export class ReviewDiff {
           .child(button(t, "rv-hunk-next", "›", (cx) => this.jumpHunk(1, cx), { kind: "ghost", size: "sm", tip: "Next hunk · n" }))))
         .child(button(t, "rv-search-open", [icon("search", this.searching ? t.accent : t.muted, 11)], (cx) => (this.searching ? this.closeSearch(cx) : this.openSearch(cx)),
           { kind: "ghost", size: "sm", tip: "Search in diff · /", accessibleLabel: "Search in diff" }))
-        .child(button(t, "rv-file-viewed", this.viewed(this.open.path) ? "Mark unviewed" : "Mark file viewed", (cx) => this.toggleViewed(this.open.path, cx),
-          { size: "sm", disabled: !this.hashes.get(this.open.path), tip: "Change the viewed status of the selected file" }))
-        .child(button(t, "rv-file-comment", "Comment on file", (cx) => this.edit("file", cx), { size: "sm" })))
+        .child(button(t, "rv-file-viewed", this.viewed(this.open.path) ? "Unviewed" : "Viewed", (cx) => this.toggleViewed(this.open.path, cx),
+          { size: "sm", disabled: !this.hashes.get(this.open.path), tip: this.viewed(this.open.path) ? "Mark file unviewed · v" : "Mark file viewed · v" }))
+        .child(button(t, "rv-file-comment", "File note", (cx) => this.edit("file", cx), { size: "sm", tip: "Comment on file · c" })))
       .when(Boolean(this.searching), (el) => el.child(h_flex().id("rv-search").px(12).pb(6).gap(6).items_center()
         .child(h_flex().flex_1().min_w(0).h(26).px(8).gap(6).items_center().rounded(6).border_1().border_color(t.accent).bg(t.background)
           .on_key_down((e, cx) => {
@@ -941,12 +942,20 @@ export class ReviewDiff {
       .child(TextView.markdown("rv-about-body", this.about.body).selectable(true).on_link_click(() => {}).w_full().text_size(13).text_color(t.foreground));
   }
 
+  statusStrip(t) {
+    if (!this.note) return null;
+    return h_flex().id("rv-status-strip").min_h(24).flex_none().px(12).py(3).gap(8).items_center()
+      .border_t(1).border_color(t.border).bg(t.raised).text_size(11).text_color(t.muted)
+      .child(div().flex_1().min_w(0).truncate().tooltip(this.note).child(this.note))
+      .child(button(t, "rv-status-dismiss", [icon("x")], (cx) => { this.note = null; cx.notify(); }, { kind: "ghost", size: "sm", tip: "Dismiss" }));
+  }
+
   footer(t, agent, n, ready, mine = []) {
     return h_flex().h(44).flex_none().px(10).gap(8).items_center().border_t(1).border_color(t.border)
       .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted)
-        .child(this.note ?? (agent
+        .child(agent
           ? `${n} ${n === 1 ? "comment" : "comments"} for ${agent.tab_name || agent.address}`
-          : this.pr ? "A new agent will take them" : "No agent in this folder")))
+          : this.pr ? "A new agent will take them" : "No agent in this folder"))
       .when(mine.length > 0, (el) => el.child(button(t, "rv-saved-toggle", `${mine.length} here ${this.savedOpen ? "▴" : "▾"}`, (cx) => {
         this.savedOpen = !this.savedOpen;
         cx.notify();
@@ -990,6 +999,7 @@ export class ReviewDiff {
       .when(!this.reading, (el) => el.child(this.diff(t, font)))
       .when(!this.reading && Boolean(this.savedOpen) && mine.length > 0, (el) => el.child(this.savedStrip(t, font, mine)))
       .when(!this.reading && this.editing !== null, (el) => el.child(this.commentEditor(t, font)))
+      .when(Boolean(this.note) && !this.range, (el) => el.child(this.statusStrip(t)))
       // A run's change has no agent to send comments to.
       .when(!this.range, (el) => el.child(this.footer(t, agent, n, ready, mine)));
   }

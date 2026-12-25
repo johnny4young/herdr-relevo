@@ -8,7 +8,7 @@ import { accountFor } from "./context.js";
 import { SKILLS, configuredSkill, launchSkill } from "./skills.js";
 import { skillUses, openPrSession } from "./prsession.js";
 import { rankSkills, localBranch, reviewSkills } from "./lib/prmenu.js";
-import { alertLine, spinner } from "./ui.js";
+import { alertLine, grabFocus, held, spinner } from "./ui.js";
 import { openSettings } from "./settings.js";
 import { deepSetup } from "./deep-review.js";
 import { setupLine } from "./lib/deep-setup.js";
@@ -25,6 +25,9 @@ export class AccountMenu {
     this.quotaError = false;
     this.historyError = false;
     this.account = props()?.current ?? ACCOUNTS[0]?.key;
+    this.at = 0;
+    this.h = cx.focus_handle?.() ?? null;
+    if (this.h) taskBag(this).track(grabFocus(this.h, cx, () => !this.closed));
     // Optional context must not block another source or turn a failed read
     // into an endless spinner. Never change the person's selected account.
     for (const [field, errorField, load] of [
@@ -43,7 +46,45 @@ export class AccountMenu {
     }));
   }
 
-  close() { taskBag(this).cancelAll(); this.closed = true; }
+  close() { taskBag(this).cancelAll(); this.closed = true; this.h?.release(); }
+
+  menuItems(p) {
+    const canSkill = providerFor(this.account).caps.skills;
+    const busy = Boolean(this.opening || this.busy);
+    const skills = p.reviews ? [] : rankSkills(p.skill, SKILLS, this.uses ?? {}, p.skill === "conflicts" ? ["fix"] : []);
+    const commands = p.reviews ? reviewSkills(this.uses) : [];
+    return [
+      ...skills.map(({ verb }) => ({ id: `menu-skill-${verb}`, enabled: canSkill && !busy, run: (cx) => this.runSkill(verb, cx) })),
+      ...commands.map(({ name }) => ({ id: `menu-command-${name}`, enabled: canSkill && !busy && !p.pr.untrusted, run: (cx) => this.runCommand(name, cx) })),
+      { id: "menu-session", enabled: !busy && !p.pr.untrusted, run: (cx) => this.session(cx) },
+    ];
+  }
+
+  key(e, cx) {
+    if (this.closed || held(e)) return;
+    const p = props();
+    if (e.key === "escape") { closeOverlay(p?.overlay); cx.stop_propagation(); return; }
+    if (e.key === "tab") {
+      if (this.opening || this.busy) return;
+      const list = agentAccounts(), idx = list.findIndex((a) => a.key === this.account);
+      if (list.length > 1) {
+        this.account = list[(idx + 1) % list.length].key;
+        cx.stop_propagation();
+        cx.notify();
+      }
+      return;
+    }
+    const items = p?.pr ? this.menuItems(p).filter((x) => x.enabled) : [];
+    if (!items.length) return;
+    if (e.key === "down" || e.key === "up") {
+      this.at = ((this.at ?? 0) + (e.key === "down" ? 1 : items.length - 1)) % items.length;
+      cx.stop_propagation();
+      cx.notify();
+    } else if (e.key === "enter") {
+      items[Math.min(this.at ?? 0, items.length - 1)]?.run(cx);
+      cx.stop_propagation();
+    }
+  }
 
   // Keep failures in the picker. Closing it does not cancel an already
   // requested session, but a late result must not touch the disposed menu.
@@ -130,10 +171,13 @@ export class AccountMenu {
         })
         .child(chip(div, a));
     };
+    const enabledIds = this.menuItems(p).filter((x) => x.enabled).map((x) => x.id);
+    const activeId = enabledIds[Math.min(this.at ?? 0, Math.max(0, enabledIds.length - 1))] ?? null;
     const row = (id, label, note, onClick, enabled = true) => Button.new(id).id(id).tab_index(0).tab_stop(enabled).disabled(!enabled)
       .accessibility_label(`${label}${note ? `. ${note}` : ""}`).tooltip(label)
       .focus((s) => s.border_2().border_color(t.accent)).flex().h(32).px(8).gap(8).items_center().rounded(6)
       .text_size(13).text_color(enabled ? t.foreground : t.dim)
+      .when(enabled && id === activeId, (el) => el.bg(t.selected))
       .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); }))
       .child(div().flex_1().min_w(0).truncate().child(label))
       .when(Boolean(note), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(note)));
@@ -141,6 +185,8 @@ export class AccountMenu {
     const skills = p.reviews ? [] : rankSkills(p.skill, SKILLS, this.uses ?? {}, p.skill === "conflicts" ? ["fix"] : []);
     const commands = p.reviews ? reviewSkills(this.uses) : [];
     return v_flex().id("account-menu").w_full().p(4).gap(1).bg(t.popover ?? t.surface).text_color(t.foreground)
+      .when(Boolean(this.h), (el) => el.track_focus(this.h))
+      .on_key_down((e, cx) => this.key(e, cx))
       .child(h_flex().px(8).pt(4).pb(4).gap(6).items_center()
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${p.pr.repo.split("/").pop()} #${p.pr.number} with`))
         .children(agentAccounts().map(pickChip)))

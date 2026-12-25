@@ -62,14 +62,15 @@ function modelName(id) {
 }
 const kTokens = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 const WINDOW = 200000, LONG_WINDOW = 1000000, BAND = 28;
+const hasLongWindow = (model) => /^claude-(?:opus|sonnet)-(?:4-[6-9]|4-\d{2,}|[5-9])/.test(model ?? "");
 
 // Model and context from the agent's transcript (the Relevo mod reads it); while it rests, how long its
 // prompt cache lasts, since the next message after that writes the whole context again.
 function contextTag(t, a, c, now) {
   const left = a.status === "working" ? null : Math.max(0, c.at + c.ttl - now / 1000);
   const cache = left === null ? null : left > 0 ? `· cache ${Math.ceil(left / 60)}m` : "· cache gone";
-  // The transcript doesn't say the window: past the standard one it can only be the long one.
-  const pct = Math.min(100, (c.context / (c.context > WINDOW ? LONG_WINDOW : WINDOW)) * 100);
+  const maxWin = c.context > WINDOW || hasLongWindow(c.model) ? LONG_WINDOW : WINDOW;
+  const pct = Math.min(100, (c.context / maxWin) * 100);
   return h_flex().id(`ctx-${a.address}`).flex_none().gap(5).items_center().text_color(left > 0 && left < 600 ? t.ansi3 : t.dim)
     .tooltip(`${modelName(c.model)} · ${c.context.toLocaleString("en-US")} tokens of context (${Math.round(pct)}% of its window). Its prompt cache lasts ${c.ttl / 60} min after the last message; past that, the next message writes it all again.`)
     .child(modelName(c.model))
@@ -87,7 +88,7 @@ const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[
 // Herdr's own states, one section each; done means a result not seen yet.
 const SECTION = {
   4: { id: "sec-me", label: "Needs me", status: "blocked" }, 3: { id: "sec-done", label: "Done", status: "done" },
-  2: { id: "sec-flight", label: "Working", status: "working" }, 1: { id: "sec-idle", label: "Idle", status: null },
+  2: { id: "sec-flight", label: "Working", status: null }, 1: { id: "sec-idle", label: "Idle", status: null },
 };
 // Past this share of its window an agent's context band turns yellow.
 const CTX_WARN = 80;
@@ -99,6 +100,7 @@ const URGENT = { me: 2, flight: 1 };
 export function laneGlyph(t, turn) {
   if (turn === "flight") return svg("mods/relevo/spinner.svg").size(12).flex_none().text_color(t.working).spin(900);
   if (turn === "ready") return svg("mods/relevo/icons/check.svg").size(13).flex_none().text_color(t.done);
+  if (turn === "old") return div().size(6).flex_none().rounded_full().bg(t.idle).opacity(0.6);
   if (turn === "me") return div().size(8).flex_none().rounded_full().bg(t.blocked);
   return div().size(8).flex_none().rounded_full().border_1().border_color(t.accent);
 }
@@ -152,10 +154,13 @@ function backgroundTag(t, a, labels) {
 const CHIP_LETTER = 9;
 
 function accountTag(t, a, labels, pane, { ticket = true } = {}) {
-  const accounts = setup().accounts, acc = accounts[labels["agent.account"]], jira = ticket ? labels["agent.jira"] : null;
+  const { accounts, apps } = setup();
+  const appKey = apps?.[a.program?.key ?? a.app] ?? null;
+  const acctKey = labels["agent.account"] || appKey;
+  const acc = accounts[acctKey], jira = ticket ? labels["agent.jira"] : null;
   if (!acc && !jira) return null;
-  // A repo's account is a Claude one, so Codex can't be borrowing it.
-  const borrowed = acc && !acc.single && labels["agent.account"] !== repoAccount(pane?.cwd ?? a.cwd);
+  // A repo's account is a Claude one, so Codex or Antigravity can't be borrowing it.
+  const borrowed = acc && !acc.single && acctKey !== repoAccount(pane?.cwd ?? a.cwd);
   const tip = [acc && `${acc.label} account${borrowed ? `, borrowed: this repo uses ${accounts[repoAccount(pane?.cwd ?? a.cwd)]?.label ?? "another"}` : ""}`, jira].filter(Boolean).join(" · ");
   // Local agents only: a handoff reads and starts things on this computer.
   const canMove = Boolean(acc) && !a.address.includes("/");
@@ -220,8 +225,9 @@ export default class Agents extends View {
 
   // Keep offline pins until their terminal returns, and keep each pending until
   // core echoes the label so a failed write doesn't erase the old pin.
-  migratePins(all) {
-    const listed = new Map(all.filter((t) => t.state === "live").map((t) => [t.address, t]));
+  migratePins(live) {
+    if (!this.pendingPins.length) return;
+    const listed = new Map(live.map((t) => [t.address, t]));
     const pending = this.pendingPins.filter((address) => {
       const terminal = listed.get(address);
       if (!terminal) return true;
@@ -321,11 +327,19 @@ export default class Agents extends View {
   }
 
   // A session outside Herdr reads like an agent: what it does or needs. A click opens its last words here.
-  outsideRow(t, s, now, { prefix, where = null, open: go = null }) {
+  outsideRow(t, s, now, { prefix, where = null, whereIcon = null, open: go = null, settleKind = null }) {
     const turn = plainTurn(DESKTOP_STATUS[s.state]), open = this.openOutside === s.id, me = turn === "me";
     const what = s.state === "working" ? s.doing ?? firstLine(s.said) ?? "working" : s.state === "blocked" ? s.needs || "asks you" : firstLine(s.said) || s.detail || s.title;
     const said = open && s.said ? (s.said.length > 320 ? `${s.said.slice(0, 319)}…` : s.said) : null;
     const rowPad = this.compactRows ? 5 : ROW_PAD, rowH = this.compactRows ? 24 : 28;
+    const settleOutside = (cx) => {
+      const key = settleKind === "desktop" ? "relevo.desktop.settled" : "relevo.elsewhere.settled";
+      const cur = shared(key) ?? [];
+      if (!cur.includes(s.id)) setShared(key, [...cur, s.id]);
+      setShared("relevo.settle.ask", { kind: settleKind, id: s.id, at: Date.now() });
+      if (this.openOutside === s.id) this.openOutside = null;
+      cx.notify();
+    };
     return v_flex()
       .id(`${prefix}-${s.id}`)
       .px(rowPad)
@@ -343,33 +357,41 @@ export default class Agents extends View {
         .child(h_flex().flex_1().min_w(0).gap(7).items_center()
           .child(div().flex_none().max_w(what ? 130 : 220).truncate().font_medium().text_color(t.foreground).child(s.project))
           .when(Boolean(what), (el) => el.child(div().id(`${prefix}-what-${s.id}`).flex_1().min_w(0).truncate().text_color(me ? t.blocked : t.muted).child(what))))
-        .when(Boolean(where), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(where)))
+        .when(Boolean(whereIcon), (el) => el.child(div().flex_none().tooltip(where || "Claude Desktop")
+          .child(svg(`mods/relevo/icons/${whereIcon}.svg`).size(12).flex_none().text_color(t.dim))))
+        .when(!whereIcon && Boolean(where), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(where)))
         .when(s.state !== "working", (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - s.at * 1000)))))
       .when(open, (el) => el.child(v_flex().id(`${prefix}-more-${s.id}`).pl(GUTTER).pb(6).gap(5).text_size(11).text_color(t.muted)
         .when(Boolean(s.title) && s.title !== s.project, (c) => c.child(div().truncate().text_color(t.dim).child(s.title)))
         .when(Boolean(said), (c) => c.child(div().id(`${prefix}-said-${s.id}`).text_color(t.foreground).child(said)))
-        .when(Boolean(go), (c) => c.child(h_flex().child(div().id(`${prefix}-open-${s.id}`).px(6).h(22).flex().items_center().rounded(5).border_1()
-          .border_color(t.border).text_color(t.foreground).hover((b) => b.bg(t.hover))
-          .on_click((_e, cx) => { cx.stop_propagation(); go.run(); })
-          .child(go.label))))));
+        .when(Boolean(go || settleKind), (c) => c.child(h_flex().gap(6).items_center()
+          .when(Boolean(go), (b) => b.child(div().id(`${prefix}-open-${s.id}`).px(6).h(22).flex().items_center().rounded(5).border_1()
+            .border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => { cx.stop_propagation(); go.run(); })
+            .child(go.label)))
+          .when(Boolean(settleKind) && s.state !== "working", (b) => b.child(div().id(`${prefix}-settle-${s.id}`).px(6).h(22).flex().items_center().rounded(5).border_1()
+            .border_color(t.border).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .tooltip("Settle: hide until this session does something new")
+            .on_click((_e, cx) => { cx.stop_propagation(); settleOutside(cx); })
+            .child("✓ Settle")))))));
   }
 
   desktopRow(t, s, now) {
-    return this.outsideRow(t, s, now, { prefix: "dk", open: { label: "Open in Claude Desktop", run: () => exec("open", [desktopLink(s.id)]) } });
+    return this.outsideRow(t, s, now, { prefix: "dk", settleKind: "desktop", open: { label: "Open in Claude Desktop", run: () => exec("open", [desktopLink(s.id)]) } });
   }
 
   elsewhereRow(t, s, now) {
     if (s.background === true) {
-      return this.outsideRow(t, s, now, { prefix: "ew", where: "Background",
+      return this.outsideRow(t, s, now, { prefix: "ew", where: "Background", settleKind: "elsewhere",
         open: { label: "Open here", run: () => run(`relevo.attach-bg-${s.id}`) } });
     }
-    return this.outsideRow(t, s, now, { prefix: "ew", where: s.app || null,
+    return this.outsideRow(t, s, now, { prefix: "ew", where: s.app || null, settleKind: "elsewhere",
       open: s.bundle ? { label: `Show ${s.app || "the app"}`, run: () => exec("open", ["-b", s.bundle]) } : null });
   }
 
   // One section per state, everything shown. Claude Desktop and other terminals' sessions join the section of theirs.
   byState(t, { pinned, rest, settled, desktop, elsewhere, header, withKids, rankOf, now }) {
-    const outside = [...desktop.map((s) => ({ s, row: () => this.outsideRow(t, s, now, { prefix: "dk", where: "Desktop",
+    const outside = [...desktop.map((s) => ({ s, row: () => this.outsideRow(t, s, now, { prefix: "dk", where: "Claude Desktop", whereIcon: "desktop", settleKind: "desktop",
       open: { label: "Open in Claude Desktop", run: () => exec("open", [desktopLink(s.id)]) } }) })),
     ...elsewhere.map((s) => ({ s, row: () => this.elsewhereRow(t, s, now) }))];
     const turnOf = (x) => (x.s ? plainTurn(DESKTOP_STATUS[x.s.state]) : this.turnOf(x));
@@ -453,21 +475,21 @@ export default class Agents extends View {
     const sort = sortOf();
     let list = agents();
     this.listed = new Map(list.map((a) => [a.address, a.status]));
-    const all = terminals();
+    const all = terminals(), live = all.filter((k) => k.state === "live");
     // Children by parent once per render; tree() runs for every agent, twice.
     this.kids = new Map();
-    for (const k of all) if (k.parent && k.state === "live") this.kids.set(k.parent, [...(this.kids.get(k.parent) ?? []), k]);
+    for (const k of live) if (k.parent) this.kids.set(k.parent, [...(this.kids.get(k.parent) ?? []), k]);
     const shown = focused()?.agent;
     const now = Date.now();
     this.track(list, now);
     this.hold(list);
     const byPriority = sort.id === "priority";
-    this.subStates = new Map(list.map((a) => [a.address, this.tree(all, a.address).map((s) => kidStatus(s.t, this.listed))]));
+    this.subStates = new Map(list.map((a) => [a.address, this.tree(live, a.address).map((s) => kidStatus(s.t, this.listed))]));
     const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.subStates.get(a.address).map((s) => RANK[s] ?? 0))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
-    this.migratePins(all);
-    const marks = new Map(all.map((k) => [k.address, k.labels?.[SETTLED] ?? ""]));
+    this.migratePins(live);
+    const marks = new Map(live.map((k) => [k.address, k.labels?.[SETTLED] ?? ""]));
     const isSettled = (a) => Boolean(marks.get(a.address)) && a.status !== "working" && a.status !== "blocked";
     const pinned = list.filter((a) => a.pinned);
     const rest = list.filter((a) => !a.pinned && !isSettled(a));
@@ -529,7 +551,7 @@ export default class Agents extends View {
       if (detail.get(a.address) == null && seen[`${a.space_name}\u0000`] > 1) detail.set(a.address, label(a));
     }
 
-    const labels = new Map(all.map((k) => [k.address, k.labels ?? {}]));
+    const labels = new Map(live.map((k) => [k.address, k.labels ?? {}]));
     // What every row reads from the Relevo mod, once per render.
     const reasons = shared("relevo.reasons") ?? {}, folders = shared("space-folders"), agentPRs = shared("relevo.agentPRs") ?? {};
     const contexts = shared("relevo.agentContext") ?? {}, machineList = machines(), awayWhy = shared("relevo.machines") ?? {};
@@ -605,8 +627,10 @@ export default class Agents extends View {
       const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
       const cwd = paneOf.get(a.pane)?.cwd ?? a.cwd;
       const pr = agentPRs[a.address];
-      // What it is doing or needs; the detail stands in when nothing shorter says it.
-      const told = full && more ? more : null;
+      // What it is doing or needs; skip generic program/space stutter ("gos · claude").
+      const lower = (s) => String(s ?? "").trim().toLowerCase();
+      const redundant = more && (lower(more) === lower(name) || lower(more) === lower(a.program?.name) || lower(more) === lower(a.program?.key));
+      const told = full && more && !redundant ? more : null;
       const helper = me && a.status !== "blocked" && a.status !== "done" ? "a helper needs you"
         : turn === "flight" && a.status !== "working" ? "a helper is working" : null;
       const what = a.status === "blocked" ? reasons[a.address] ?? told ?? "needs an answer"
@@ -772,7 +796,7 @@ export default class Agents extends View {
         ),
       )
       .when(list.length === 0 && !desktop.length && !elsewhere.length && !collapsed, (el) =>
-        el.child(div().px(12).text_size(13).text_color(t.dim).child("No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.")),
+        el.child(div().px(12).text_size(13).text_color(t.dim).child("No active agents")),
       )
       .child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").children(rows))
       .when(collapsed, (el) =>

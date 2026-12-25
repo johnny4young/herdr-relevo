@@ -17,8 +17,8 @@ const nameOf = (a) => a.tab_name || a.space_name || a.address;
 const USAGE = ".local/state/relevo/replies.json";
 const HOUR = 3600e3;
 
-// Only short single-line prompts reach the parser; the history files run to megabytes.
-const SHORT = 'for f; do [ -f "$f" ] && LC_ALL=C grep -E \'^\\{"display":"[^"\\\\/!\\[][^"\\\\]{1,160}",\' "$f"; done';
+// Only short single-line prompts from the recent 2 MiB tail reach the parser; history files run to megabytes.
+const SHORT = 'for f; do [ -f "$f" ] && tail -c 2097152 "$f" | LC_ALL=C grep -E \'^\\{"display":"[^"\\\\/!\\[][^"\\\\]{1,160}",\'; done';
 const suggested = new Map();
 let openingRequest = 0;
 
@@ -64,7 +64,7 @@ export async function openReplies(address = agents().find((a) => a.focused)?.add
   if (contextOfPath(currentCwd) !== context) return notify({ title: "Agent context changed", body: "Open replies again to refresh the suggestions.", level: "info" });
   const list = rankReplies(replies(), usage, history, Date.now());
   openOverlay({
-    mod: "relevo", kind: "dialog", width: 480, height: 148 + 30 * list.length,
+    mod: "relevo", kind: "dialog", width: 480, height: 148 + 30 * Math.max(list.length, 5),
     props: { role: "quick-replies", address, name: nameOf(current), replies: list },
   });
 }
@@ -154,7 +154,7 @@ export class QuickReplies {
       .child(div().text_size(11).text_color(t.dim).truncate().child(`To ${p?.name ?? ""}`))
       .child(Input.new(this.input).id("reply-input").disabled(this.sending).h(32).px(10).items_center().rounded(6).border(1).border_color(t.accent).bg(t.background))
       .when(this.sending, (el) => el.child(div().id("reply-send-status").role("status").text_size(11).text_color(t.muted)
-        .child("Sending… Closing does not cancel a submitted message.")))
+        .child("Sending…")))
       .when(Boolean(this.error), (el) => el.child(div().id("reply-send-error").role("alert").text_size(11).text_color(t.blocked).child(this.error)))
       // Not around the field: its keys would reach this handler too.
       .child(v_flex().id("quick-replies-list").flex_none().track_focus(this.h).on_key_down((e, cx) => this.key(e, cx))

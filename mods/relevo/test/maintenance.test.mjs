@@ -145,11 +145,11 @@ test("Maintenance reads as a legend and three groups, and the keyboard walks the
   assert.deepEqual(inbox.nav.map((n) => n.id), ids);
   assert.deepEqual(drawn(find(view, "inbox-list"), new Set(["leg-safe", "leg-look", "loose-recent", ...ids])),
     ["leg-safe", ...ids.slice(0, 2), "leg-look", ...ids.slice(2), "loose-recent"]);
-  assert.equal(text(find(view, "wt-/w/a")), "app a · merged #38 212 MB Remove");
-  assert.equal(text(find(view, "wt-/w/idle")), "app idle · not merged, nothing to lose 84 MB Remove");
-  assert.equal(text(find(view, "wt-/w/env")), "app env · merged #38, but has files git ignores 1.1 GB Look");
-  assert.equal(text(find(view, "wt-/w/dirty")), "app dirty · work that is not saved anywhere 6 MB Look");
-  assert.equal(text(find(view, "wt-/w/pushed")), "app pushed · pushed, not merged Open");
+  assert.equal(text(find(view, "wt-/w/a")), "app 212 MB Remove a · merged #38");
+  assert.equal(text(find(view, "wt-/w/idle")), "app 84 MB Remove idle · not merged, nothing to lose");
+  assert.equal(text(find(view, "wt-/w/env")), "app 1.1 GB Look env · merged #38, but has files git ignores");
+  assert.equal(text(find(view, "wt-/w/dirty")), "app 6 MB Look dirty · work that is not saved anywhere");
+  assert.equal(text(find(view, "wt-/w/pushed")), "app Open pushed · pushed, not merged");
   assert.equal(text(find(view, "view-maintenance")), "Maintenance 6", "the tab is the legend's sum");
   inbox.expanded["loose-recent"] = true;
   ui();
@@ -372,8 +372,8 @@ test("a narrow panel keeps glyphs, counts and actions, and drops labels and size
   assert.equal(text(find(view, "maintenance-legend")).replace(/\s+/g, " "), "2 4 0");
   assert.equal(find(view, "maintenance-legend-ready").tip, "Safe to remove");
   assert.equal(text(find(view, "leg-safe")), "SAFE TO REMOVE 2 Remove 2");
-  assert.equal(text(find(view, "wt-/w/a")), "app a · merged #38 Remove");
-  assert.equal(text(find(view, "wt-/w/env")), "app env · merged #38, but has files git ignores Look");
+  assert.equal(text(find(view, "wt-/w/a")), "app Remove a · merged #38");
+  assert.equal(text(find(view, "wt-/w/env")), "app Look env · merged #38, but has files git ignores");
   assert.equal(text(find(key("x", { shift: true }), "bulk-bar")), "2 selected esc Cancel d Remove 2");
 });
 
@@ -485,23 +485,19 @@ test("a repo git can't read is named with Retry, never shown as no stale branche
   await settled();
   view = ui();
   assert.equal(find(view, `stale-miss-${main}`), null);
-  assert.match(text(find(view, "stale-branches")), /^1 branch nobody touched in 30 days Hide$/);
+  assert.equal(text(find(view, "stale-branches")), "1 branch nobody touched in 30 days");
   assert.ok(find(view, `br-${main}:old/plain`));
 });
 
-test("Show and the fold row are one switch: either opens it and reads, either shuts it without reading", async () => {
+test("the fold row toggles stale branches cleanly without re-reading on close", async () => {
   repo("switch");
   const { inbox, cx, ui } = await open();
-  click(find(ui(), "stale-show"), cx);
+  click(find(ui(), "stale-branches"), cx);
   await settled();
   assert.deepEqual([inbox.expanded.stale, fake.stored["relevo.inbox.folds"].stale, calls(/committerdate/).length], [true, true, 1]);
   click(find(ui(), "stale-branches"), cx);
   await settled();
   assert.deepEqual([inbox.expanded.stale, calls(/committerdate/).length], [false, 1]);
-  click(find(ui(), "stale-branches"), cx);
-  await settled();
-  click(find(ui(), "stale-show"), cx);
-  assert.equal(inbox.expanded.stale, false);
   assert.equal(fake.stored["relevo.inbox.folds"].stale, undefined);
 });
 
@@ -528,12 +524,12 @@ test("the fold reads the branches when it opens; Delete branch runs git branch -
   const main = repo("fold");
   const { inbox, cx, ui } = await open();
   let view = ui();
-  assert.match(text(find(view, "stale-branches")), /^Branches nobody touched in 30 days Show$/);
+  assert.equal(text(find(view, "stale-branches")), "Branches nobody touched in 30 days");
   assert.equal(calls(/committerdate/).length, 0, "nothing is read before the fold opens");
-  click(find(view, "stale-show"), cx);
+  click(find(view, "stale-branches"), cx);
   await settled();
   view = ui();
-  assert.match(text(find(view, "stale-branches")), /^3 branches nobody touched in 30 days Hide$/);
+  assert.equal(text(find(view, "stale-branches")), "3 branches nobody touched in 30 days");
   assert.equal(text(find(view, "leg-old")), "OLD 3");
   assert.match(text(find(view, "maintenance-legend")), /Old 3$/);
   assert.equal(text(find(view, "view-maintenance")), "Maintenance 3");

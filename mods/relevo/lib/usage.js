@@ -1,6 +1,6 @@
 // What the scanner's rows add up to; pure, so the tests can feed it fixtures.
 
-export const RANGES = [["today", "Today", 1], ["7d", "7 days", 7], ["14d", "14 days", 14], ["30d", "30 days", 30]];
+export const RANGES = [["today", "1d", 1], ["7d", "7d", 7], ["14d", "14d", 14], ["30d", "30d", 30]];
 
 const SURFACES = [["desktop", "Desktop"], ["terminal", "Terminal"], ["automatic", "Automatic"], ["codex", "Codex"], ["agy", "Antigravity"]];
 const SHOWN_SUBAGENTS = 4;

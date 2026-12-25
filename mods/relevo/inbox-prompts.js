@@ -21,6 +21,7 @@ import { nodeBin } from "./runtime-cli.js";
 import { readPrompt, samePrompt, sameChoicesBut, submitKeys, freeOption, moveKeys, reasonOf } from "./lib/prompt.js";
 import { MCP_WAIT_REASON } from "./lib/elsewhere.js";
 import { button, checkbox, icon, keycap } from "./ui.js";
+import { readTerminalRows } from "./terminal-io.js";
 import { taskBag } from "./lib/tasks.js";
 
 const SETTLE_TRIES = 8;
@@ -72,7 +73,8 @@ export class PromptViews {
       .when(Boolean(o.detail), (el) => el.child(
         div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(o.detail)));
     // The question shows whole below, so the row names only what kind of ask it is.
-    const short = shared(REASONS)?.[a.address] ?? (reasonOf(p, terminals().find((k) => k.address === a.address)?.report) || (item.mcpWait ? MCP_WAIT_REASON : ""));
+    const term = this.snap?.terms ? this.snap.terms.get(a.address) : terminals().find((k) => k.address === a.address);
+    const short = shared(REASONS)?.[a.address] ?? (reasonOf(p, term?.report) || (item.mcpWait ? MCP_WAIT_REASON : ""));
     const kindOfAsk = p.question && short && p.question.startsWith(short.replace(/…$/, "")) ? (p.options.length ? "asks you to choose" : "waits for your reply") : short;
     return this.item(t, `in-${a.address}`, {
       turn: "me", kind: "agent", title: item.repo, reason: kindOfAsk, tip: a.tab_name || item.branch || null, open: true, machine: item.machine,
@@ -103,7 +105,7 @@ export class PromptViews {
   }
 
   secretAsks() {
-    return extractSecretAsks(terminals());
+    return extractSecretAsks(this.snap?.termsList ?? terminals());
   }
 
   saveSecretAsk(ask, cx) {
@@ -444,7 +446,10 @@ export class PromptViews {
     const now = Date.now();
     if (now - (this.askActiveAt ?? 0) < 10000) return;
     this.askActiveAt = now;
-    exec("sh", ["-c", TOUCH_ASK_FILE_SCRIPT, "sh", `${home()}/${ASK_UI_ACTIVE}`]).catch(() => {});
+    const path = `${home()}/${ASK_UI_ACTIVE}`;
+    writeTextFile(path, `${Math.floor(now / 1000)}\n`).catch(() =>
+      exec("sh", ["-c", TOUCH_ASK_FILE_SCRIPT, "sh", path]).catch(() => {}),
+    );
   }
 
   async readHookAsk(address, prompt) {
@@ -482,10 +487,14 @@ export class PromptViews {
   }
 
   async rereadPrompt(address) {
-    const r = await hc(["read", address, "--lines", "0"]);
-    if (r.code !== 0 || !r.stdout.trim()) return false;
+    let screen = readTerminalRows(address, 0);
+    if (screen === null) {
+      const r = await hc(["read", address, "--lines", "0"]);
+      if (r.code !== 0 || !r.stdout.trim()) return false;
+      screen = r.stdout;
+    }
     const was = this.prompts.get(address);
-    const prompt = await this.promptOf(address, r.stdout);
+    const prompt = await this.promptOf(address, screen);
     this.prompts.set(address, { since: was?.since, prompt, free: freeOption(prompt, was?.free) });
     for (const i of this.local) if (i.agent.address === address) i.prompt = this.prompts.get(address).prompt;
     return true;

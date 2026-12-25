@@ -180,6 +180,15 @@ export class Inbox {
     ];
   }
 
+  loadToday(cx) {
+    taskBag(this).replace("today", cx.spawn(async (cx) => {
+      const list = await today();
+      if (taskBag(this).closed) return;
+      this.today = list;
+      cx.notify();
+    }));
+  }
+
   // Today's tokens, read again when the sidebar's scan writes a new report.
   loadQuotas(cx) {
     taskBag(this).replace("quotas", cx.spawn(async (cx) => {
@@ -298,9 +307,9 @@ export class Inbox {
         // A repo's one card goes to an agent not marked addressed, if it has one.
         const marked = (a) => (this.addressedLabel(a.address) ? 1 : 0);
         const places = [];
-        for (const a of all) {
+        const localAgents = all.filter((a) => !a.address.includes("/") && byPane.get(a.pane)?.cwd);
+        const probePlace = async (a) => {
           const pane = byPane.get(a.pane);
-          if (a.address.includes("/") || !pane?.cwd) continue;
           if (!this.tops.has(pane.cwd)) {
             // A folder that is gone (a removed worktree) rejects: that agent goes without a repo, the scan goes on.
             const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: pane.cwd }).catch(() => null);
@@ -310,11 +319,15 @@ export class Inbox {
           // A worktree's folder isn't named after its repo, so origin says which it is.
           if (top && !this.origins.has(top)) {
             const origin = await exec("git", ["-C", top, "remote", "get-url", "origin"]).catch(() => null);
-            if (!origin) { this.tops.delete(pane.cwd); continue; }
+            if (!origin) { this.tops.delete(pane.cwd); return null; }
             this.origins.set(top, githubRepo(withoutLogin(origin.stdout)));
           }
           const head = top ? await this.headOf(top) : "";
-          places.push({ address: a.address, repo: this.origins.get(top), branch: pane.branch, head });
+          return { address: a.address, repo: this.origins.get(top), branch: pane.branch, head };
+        };
+        for (let idx = 0; idx < localAgents.length; idx += 4) {
+          const batch = await Promise.all(localAgents.slice(idx, idx + 4).map(probePlace));
+          for (const p of batch) if (p) places.push(p);
         }
         this.places = places;
         // Another machine's agent can still ask: its question is read over Herdr; its diff would need that machine's git.
@@ -394,7 +407,7 @@ export class Inbox {
           });
         }
         this.prAgents = prAgents;
-        this.today = await today();
+        if (this.reviewView?.() === "maintenance" || this.expanded?.today) this.today = await today();
         for (const i of items) i.at = since[`${i.agent.address}:${i.agent.status}`];
         const rank = (k) => (k === "blocked" ? 0 : k !== "diff" ? 1 : 2);
         const local = items.sort((x, y) => rank(x.kind) - rank(y.kind) || y.at - x.at);
@@ -651,7 +664,15 @@ export class Inbox {
 
   render(cx) {
     if (this.preview) return this.preview.render(cx);
-    this.snap = { launched: launched(), landing: shared(LANDING) ?? {} };
+    const termsList = terminals();
+    this.snap = {
+      launched: launched(),
+      landing: shared(LANDING) ?? {},
+      agentStatus: new Map(agents().map((a) => [a.address, a.status])),
+      termsList,
+      terms: new Map(termsList.map((k) => [k.address, k])),
+      otherAgent: new Map(),
+    };
     try {
       return this.draw(cx);
     } finally {
@@ -660,6 +681,7 @@ export class Inbox {
   }
 
   draw(cx) {
+    this.takeSettleAsk?.(cx);
     const t = theme(), v = this.shown(), entries = this.nowEntries(t, v);
     // Avoid full publish() serialization on pure j/k selection moves when queue data hasn't changed.
     const pubSign = `${entries.map((e) => `${e.id}:${e.turn}`).join("|")}#${(this.workflowTasks ?? []).map((x) => `${x.id}:${x.state}:${taskTurn(x)}:${Boolean(x.pr)}`).join(",")}#${this.local.length}#${(v.desktopDone ?? []).map((s) => s.id).join(",")}#${(v.backgroundDone ?? []).map((s) => s.id).join(",")}`;

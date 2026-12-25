@@ -69,9 +69,9 @@ export class AgentWatch {
     this.asked = new Set();
   }
 
-  tick() {
-    const now = new Map(agents().map((a) => [a.address, a]));
-    const terms = new Map(terminals().map((k) => [k.address, k]));
+  tick(snap = null) {
+    const now = new Map((snap?.agentsList ?? agents()).map((a) => [a.address, a]));
+    const terms = new Map((snap?.termsList ?? terminals()).map((k) => [k.address, k]));
     const snapOf = (address, a) => {
       const labels = terms.get(address)?.labels;
       const stop = labels?.["agent.stop"] ? stopReason(labels["agent.stop"]) : null;
@@ -80,7 +80,7 @@ export class AgentWatch {
     };
     const next = new Map([...now].map(([address, a]) => [address, snapOf(address, a)]));
     if (this.before) {
-      const folders = new Map(panes().map((p) => [p.pane, p.cwd]));
+      const folders = new Map((snap?.panesList ?? panes()).map((p) => [p.pane, p.cwd]));
       for (const [address, a] of now) {
         const was = this.before.get(address), cur = next.get(address), group = `relevo-${address}`;
         if (!was || (was.status === cur.status && was.stop === cur.stop && was.mcp === cur.mcp && was.ask === cur.ask)) continue;
@@ -111,8 +111,8 @@ export class BackgroundWatch {
     this.waiting = new Map();
   }
 
-  tick() {
-    const now = new Map(terminals().filter((k) => k.state === "live").map((k) => [k.address, k]));
+  tick(snap = null) {
+    const now = new Map((snap?.termsList ?? terminals()).filter((k) => k.state === "live").map((k) => [k.address, k]));
     for (const [address, before] of this.waiting) {
       const k = now.get(address);
       if (!k || k.labels?.["agent.wait"] === "watch" || !inFocus(contextOfPath(k.cwd))) continue;

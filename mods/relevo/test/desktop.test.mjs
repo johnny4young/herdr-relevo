@@ -52,7 +52,7 @@ test("a waiting session shows in the Inbox and counts", async () => {
   fake.stored[DESKTOP] = [session({ at: Date.now() / 1000 })];
   const { ui, box } = await inbox();
   const row = find(ui(), "dk-local_1");
-  assert.match(text(row), /app Pick one/);
+  assert.match(text(row), /^app now Desktop Pick one$/);
   assert.equal(row.tip, "Fix login");
   box.sel = "dk-local_1";
   assert.match(text(find(ui(), "dk-says-local_1")), /Fix login/);

@@ -10,8 +10,9 @@ import { ago } from "./lib/time.js";
 import { parseIndex, parseDetails, titleOf, inRepo, matches } from "./lib/sessions.js";
 import { taskBag } from "./lib/tasks.js";
 
-const SHOWN = 60, CHECKED = 150;
+const SHOWN = 60, CHECKED = 150, FIRST_BATCH = 25, INDEX_TTL_MS = 60000;
 const keyOf = (s) => `${s.account}/${s.id}`;
+let indexCache = null;
 
 // The last line per session in each account's history: "account\tms\tproject\tid".
 const INDEX = 'for s; do k=${s%%|*}; f=${s#*|}; [ -f "$f" ] || continue; '
@@ -25,6 +26,7 @@ const DETAILS = 'for s; do k=${s%%|*}; id=${s##*|}; d=${s#*|}; d=${d%|*}; key="$
   + '| awk -v id="$key" \'{ print id "\\t" $0 }\'; done; done';
 
 const MISSING = 'for p; do [ -d "$p" ] || printf "%s\\n" "$p"; done';
+const STAT_HISTORY = 'for s; do f=${s#*|}; [ -f "$f" ] && stat -f "%m:%z" "$f" 2>/dev/null || stat -c "%Y:%s" "$f" 2>/dev/null; done';
 
 export async function openSessions() {
   const cwd = focusedCwd();
@@ -54,8 +56,25 @@ export class SessionFinder {
     taskBag(this).track(grabFocus(this.queryInput, cx, () => !this.gone));
     taskBag(this).track(cx.spawn(async (cx) => {
       const specs = claudeAccounts().map((a) => `${a.key}|${home()}/${a.claudeDir}/history.jsonl`);
-      const r = await exec("sh", ["-c", INDEX, "sh", ...specs]);
-      if (taskBag(this).closed) return;
+      let sig = "";
+      if (indexCache && Date.now() - indexCache.at < INDEX_TTL_MS) {
+        const st = await exec("sh", ["-c", STAT_HISTORY, "sh", ...specs]).catch(() => null);
+        sig = st?.stdout?.trim() ?? "";
+      }
+      const cacheKey = `${specs.join("\0")}\0${sig}`;
+      let parsed;
+      if (sig && indexCache && indexCache.key === cacheKey && Date.now() - indexCache.at < INDEX_TTL_MS) {
+        parsed = indexCache.rows;
+      } else {
+        const [r, st] = await Promise.all([
+          exec("sh", ["-c", INDEX, "sh", ...specs]),
+          exec("sh", ["-c", STAT_HISTORY, "sh", ...specs]).catch(() => null),
+        ]);
+        if (taskBag(this).closed) return;
+        parsed = parseIndex(r.stdout ?? "");
+        const freshSig = st?.stdout?.trim() ?? "";
+        if (freshSig) indexCache = { key: `${specs.join("\0")}\0${freshSig}`, at: Date.now(), rows: parsed };
+      }
       // Keyed by config dir, so accounts sharing one hide the same copy.
       const rootOf = (a) => `${home()}/${a.claudeDir.replace(/\/+$/, "")}`;
       const roots = claudeAccounts().map(rootOf);
@@ -65,7 +84,7 @@ export class SessionFinder {
         // An unrecognized path still hides that id rather than offering an active conversation.
         return id ? `${roots.find((d) => transcript.startsWith(`${d}/projects/`)) ?? "*"}/${id}` : null;
       }).filter(Boolean));
-      this.all = parseIndex(r.stdout ?? "")
+      this.all = parsed
         .filter((s) => !running.has(`${rootOf(accountOf(s.account))}/${s.id}`) && !running.has(`*/${s.id}`));
       await this.loadDetails(cx);
     }));
@@ -89,21 +108,29 @@ export class SessionFinder {
       : inFocus(contextOfPath(s.project))));
   }
 
+  async loadBatch(want, cx) {
+    if (!want.length) return;
+    const dir = (s) => `${home()}/${accountOf(s.account).claudeDir}`;
+    const [d, m] = await Promise.all([
+      exec("sh", ["-c", DETAILS, "sh", ...want.map((s) => `${s.account}|${dir(s)}|${s.id}`)]),
+      exec("sh", ["-c", MISSING, "sh", ...new Set(want.map((s) => s.project))]),
+    ]);
+    if (taskBag(this).closed) return;
+    const found = parseDetails(d.stdout ?? "");
+    // Claude deletes old transcripts; without one there is nothing to resume.
+    for (const s of want) this.details[keyOf(s)] = found[keyOf(s)] ?? null;
+    for (const p of (m.stdout ?? "").split("\n").filter(Boolean)) this.missing.add(p);
+    cx.notify();
+  }
+
   async loadDetails(cx) {
     const want = this.inScope().slice(0, CHECKED).filter((s) => !(keyOf(s) in this.details));
-    if (want.length) {
-      const dir = (s) => `${home()}/${accountOf(s.account).claudeDir}`;
-      const [d, m] = await Promise.all([
-        exec("sh", ["-c", DETAILS, "sh", ...want.map((s) => `${s.account}|${dir(s)}|${s.id}`)]),
-        exec("sh", ["-c", MISSING, "sh", ...new Set(want.map((s) => s.project))]),
-      ]);
-      if (taskBag(this).closed) return;
-      const found = parseDetails(d.stdout ?? "");
-      // Claude deletes old transcripts; without one there is nothing to resume.
-      for (const s of want) this.details[keyOf(s)] = found[keyOf(s)] ?? null;
-      for (const p of (m.stdout ?? "").split("\n").filter(Boolean)) this.missing.add(p);
+    if (!want.length) {
+      if (!taskBag(this).closed) cx.notify();
+      return;
     }
-    if (!taskBag(this).closed) cx.notify();
+    await this.loadBatch(want.slice(0, FIRST_BATCH), cx);
+    if (want.length > FIRST_BATCH && !taskBag(this).closed) await this.loadBatch(want.slice(FIRST_BATCH), cx);
   }
 
   rows() {
