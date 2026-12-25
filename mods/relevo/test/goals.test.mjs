@@ -365,6 +365,8 @@ test('closing a run cancels its open tasks after confirmation and folds it', asy
   let tree = view.render(cx);
   click(find(tree, 'goal-close-g1'), cx); tree = view.render(cx);
   assert.match(text(tree), /Cancel 2 open tasks and close this run\?/);
+  assert.ok(find(tree, 'goal-action-g1').fill, "the row's own action keeps the fill");
+  assert.equal(find(tree, 'goal-close-yes-g1').fill, null, 'so its confirmation is outlined');
   assert.equal(calls(/cli\.mjs/).length, 0);
   click(find(tree, 'goal-close-yes-g1'), cx); await flush();
   const cancels = calls(/"action":"cancel"/);

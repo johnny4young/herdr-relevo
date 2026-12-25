@@ -334,12 +334,12 @@ export class GoalViews {
     this.archiveRuns(this.goalDoc.goals.filter((g) => ids.has(g.id)), cx, { quiet: true });
   }
 
-  closeConfirm(t, goal) {
+  closeConfirm(t, goal, kind = "solid") {
     const open = this.openTasks(goal.id).length, busy = this.closingRun === goal.id;
     return h_flex().id(`goal-close-confirm-${goal.id}`).flex_wrap().gap(6).items_center().role("alert")
       .child(div().flex_1().min_w(0).text_size(11).text_color(t.blocked)
         .child(open ? `Cancel ${open} open ${open === 1 ? "task" : "tasks"} and close this run?` : "Close this run?"))
       .child(button(t, `goal-close-keep-${goal.id}`, "Keep", (cx) => { this.confirmClose = null; cx.notify(); }, { size: "sm", disabled: busy }))
-      .child(button(t, `goal-close-yes-${goal.id}`, busy ? "Closing…" : "Close run", (cx) => this.closeRun(goal, cx), { kind: "solid", size: "sm", disabled: busy }));
+      .child(button(t, `goal-close-yes-${goal.id}`, busy ? "Closing…" : "Close run", (cx) => this.closeRun(goal, cx), { kind, size: "sm", disabled: busy }));
   }
 }

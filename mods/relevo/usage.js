@@ -4,7 +4,7 @@ import { run, openOverlay, closeOverlay, props, shared } from "herdr";
 import { theme } from "./lib/readable.js";
 import { setSharedIfChanged } from "./shared-state.js";
 import { agentAccounts } from "./accounts.js";
-import { ago } from "./lib/time.js";
+import { ago, monthDay, weekday } from "./lib/time.js";
 import { RANGES, compact, summarize } from "./lib/usage.js";
 import { USAGE, USAGE_OPEN, readReport } from "./usage-scan.js";
 import { TURNS } from "./turns.js";
@@ -13,14 +13,12 @@ import { taskBag } from "./lib/tasks.js";
 
 const NEW_TIP = "New context: tokens cached for the first time. Rereading the cache costs far less, so this and output are what grow a session's cost";
 const QUOTA_TIP = "Tokens are not quota: Anthropic doesn't publish how a subscription weighs them";
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 // "2026-12-23" as "Dec 23", or "Wed, Dec 23" where there is room.
 const dayLabel = (key, long = false) => {
-  const [y, m, d] = key.split("-").map(Number), short = `${MONTHS[m - 1]} ${d}`;
-  return long ? `${WEEKDAYS[new Date(y, m - 1, d).getDay()]}, ${short}` : short;
+  const [y, m, d] = key.split("-").map(Number), date = new Date(y, m - 1, d);
+  return long ? `${weekday(date)}, ${monthDay(date)}` : monthDay(date);
 };
-// Which days the bottom axis names: both ends and up to three between, evenly apart.
+// Which days the bottom axis names: both ends and up to three between, about evenly apart.
 const dayTicks = (n, most = 5) => {
   const count = Math.min(n, most);
   return count < 2 ? [0] : Array.from({ length: count }, (_, i) => Math.round(i * (n - 1) / (count - 1)));
@@ -116,10 +114,10 @@ export class UsageDialog {
   }
 
   // One hue for one measure, on a scale read at the left and days named below. The day under the pointer is
-  // read out over the chart at once, where the peak is said otherwise.
+  // read out over the chart at once, where the peak is said otherwise. Codex reports no new context, so alone it has no scale.
   chart(t, days) {
     if (!days?.length) return null;
-    const top = Math.max(1, ...days.map((d) => d.write)), peak = days.find((d) => d.write === top) ?? days[0];
+    const top = Math.max(1, ...days.map((d) => d.write)), peak = days.find((d) => d.write === top), named = new Set(dayTicks(days.length));
     const at = days.find((d) => d.key === this.hoverDay) ?? null;
     const says = (d) => `${dayLabel(d.key, true)} · ${compact(d.write)} new context · ${compact(d.output)} output`;
     const rule = (y) => div().absolute().left(0).top(y).w_full().h(1).bg(t.border).opacity(y === PLOT_H - 1 ? 1 : 0.45);
@@ -127,13 +125,13 @@ export class UsageDialog {
     return v_flex().flex_none()
       .child(h_flex().justify_between().child(title(t, "NEW CONTEXT PER DAY", NEW_TIP))
         .child(div().id("usage-readout").role("status").pb(4).text_size(11).text_color(at ? t.foreground : t.dim)
-          .child(at ? says(at) : `peak ${compact(top)} · ${dayLabel(peak.key)}`)))
+          .child(at ? says(at) : peak ? `peak ${compact(top)} · ${dayLabel(peak.key)}` : "none in this range")))
       .child(h_flex().items_start()
         .child(v_flex().id("usage-scale").w(AXIS_W).h(PLOT_H + 12).pr(6).flex_none().justify_between().text_size(11).text_color(t.dim)
-          .child(scale(compact(top))).child(scale(compact(Math.round(top / 2)))).child(scale("0")))
+          .child(scale(peak ? compact(top) : "")).child(scale(peak ? compact(Math.round(top / 2)) : "")).child(scale("0")))
         .child(v_flex().flex_1().min_w(0).pt(6)
           .child(div().id("usage-plot").relative().h(PLOT_H)
-            .child(rule(0)).child(rule(Math.round(PLOT_H / 2))).child(rule(PLOT_H - 1))
+            .when(Boolean(peak), (el) => el.child(rule(0)).child(rule(Math.round(PLOT_H / 2)))).child(rule(PLOT_H - 1))
             .child(h_flex().id("usage-days").absolute().left(0).top(0).w_full().h(PLOT_H).gap(2).items_end()
               .children(days.map((d) => div().id(`day-${d.key}`).flex_1().min_w(0).h_full().flex().flex_col().justify_end().rounded(2)
                 .accessibility_label(says(d))
@@ -146,8 +144,9 @@ export class UsageDialog {
                 })
                 .child(div().id(`bar-${d.key}`).w_full().rounded(2).bg(d.write ? t.accent : t.raised).h(Math.max(2, Math.round((PLOT_H - 4) * d.write / top)))
                   .transition("height", ease(MOTION.slow)))))))
-          .child(h_flex().id("usage-day-axis").pt(3).justify_between().text_size(11).text_color(t.dim)
-            .children(dayTicks(days.length).map((i) => div().flex_none().child(dayLabel(days[i].key)))))));
+          .child(h_flex().id("usage-day-axis").pt(3).gap(2).text_size(11).text_color(t.dim)
+            .children(days.map((d, i) => h_flex().flex_1().min_w(0).justify_center().whitespace_nowrap()
+              .when(named.has(i), (el) => el.child(div().flex_none().child(dayLabel(d.key)))))))));
   }
 
   // The dialog's shape while the first report is read: its cards, its chart and its rows as bars.
