@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, find, text, click, flush } from "./fake/ui.mjs";
 import { cacheState, contextWindowFor, formatModelName } from "../lib/pulse.js";
+import { sendNotice } from "../lib/handoff.js";
 import { clearAndSend } from "../runtime/clear-send.mjs";
 
 const { ACCOUNTS } = await import("../accounts.js");
@@ -154,4 +155,26 @@ test("/clear goes only to a resting agent, and the message only once it rests ag
   assert.deepEqual(await send("idle", "working", "idle"), { sent: ["/clear", "- go on"], error: null });
   assert.deepEqual(await send("working"), { sent: [], error: "The agent is working, so nothing was cleared" });
   assert.deepEqual((await send("done", "blocked")).sent, ["/clear"]);
+});
+
+test("a message that may have arrived is never said not to have been sent", async () => {
+  const never = new Promise(() => {}), sent = [], end = async ({ get = async () => ({ status: "idle" }), answer = () => ({ code: 0 }) }) => {
+    sent.length = 0;
+    const host = { exec: async (_cmd, args) => { sent.push(args.at(-1)); return args.at(-1) === "/clear" ? { code: 0 } : answer(); }, record: get, sleep: async () => {} };
+    return clearAndSend({ payload: { address: "t1" }, prompt: "Go on", host, limitMs: 30, sendMs: 30 }).then(() => null, (e) => e);
+  };
+  // The send answers late, or its own limit ends it: it may have gone.
+  for (const answer of [() => never, () => ({ code: 124 })]) {
+    const error = await end({ answer });
+    assert.deepEqual([error.message, error.unconfirmed], ["Delivery not confirmed", true]);
+    assert.match(sendNotice({ name: "api", error: error.message, unconfirmed: true }).title, /Check if api got/);
+  }
+  assert.equal((await end({ answer: () => ({ code: 1, stderr: "t1 is blocked" }) })).unconfirmed, undefined);
+  // The limit passes while the agent's state is read: nothing goes later.
+  let release;
+  const late = new Promise((resolve) => { release = resolve; }), states = [{ status: "idle" }, late, { status: "idle" }];
+  assert.match((await end({ get: async () => states.shift() })).message, /was not sent/);
+  release({ status: "working" });
+  await flush();
+  assert.deepEqual([sent, states], [["/clear"], [{ status: "idle" }]], "nor is it asked again");
 });

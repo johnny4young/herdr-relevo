@@ -37,24 +37,28 @@ export async function takeOutcomes(id = null) {
 }
 
 // Called as the field for a message opens, so that sending it waits for nothing.
+// The message's file is made here, empty and private: Herdr keeps the mode of a file it replaces.
 let ready = null;
-const promptsFolder = () => `${home()}/${PROMPTS}`;
+const READY_MS = 3600000;
 export async function readyToSend() {
-  const dir = promptsFolder();
-  const [node, made] = await Promise.all([nodeBin(), exec("sh", ["-c", 'umask 077; mkdir -p "$1" && chmod 700 "$1"', "sh", dir])]);
+  const dir = `${home()}/${PROMPTS}`, now = Date.now();
+  if (ready?.dir === dir && now - ready.at < READY_MS) return ready;
+  const id = newOutcomeId();
+  const [node, made] = await Promise.all([nodeBin(), exec("sh", ["-c", 'umask 077; mkdir -p "$1" && chmod 700 "$1" && : > "$1/$2.json"', "sh", dir, id])]);
   if (made.code !== 0) throw Error("The message could not be saved");
-  return ready = { dir, node };
+  return ready = { dir, node, id, at: now };
 }
 
 // Sends a message to an agent from a process of its own, and returns how it ended: `error` when it failed, `told` when
 // another copy already said so. The message goes in a file, since any program can read a process's arguments.
 export async function runtimeSend(payload, text, opts = undefined) {
-  let node, dir;
-  try { ({ node, dir } = ready?.dir === promptsFolder() ? ready : await readyToSend()); } catch (e) { return { name: payload.name, error: String(e?.message ?? e) }; }
-  const id = newOutcomeId();
+  let made;
+  try { made = await readyToSend(); } catch (e) { return { name: payload.name, error: String(e?.message ?? e) }; }
+  const { node, dir, id } = made;
+  ready = null;
   // The process starts first, with no await before the write: a view that closes can't come between them.
   const sending = exec(node, commandArgs({ ...payload, id }), opts);
-  writeTextFile(`${dir}/${id}.json`, JSON.stringify(text), null).catch(() => { ready = null; }); // the process tells that it never came
+  writeTextFile(`${dir}/${id}.json`, JSON.stringify(text), "").catch(() => null); // the process tells that it never came
   const r = await sending.catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
   let out = {};
   try { out = JSON.parse(r.stdout || "{}"); } catch { /* told below */ }

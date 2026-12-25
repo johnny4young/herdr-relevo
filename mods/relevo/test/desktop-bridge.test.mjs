@@ -94,12 +94,15 @@ test("a reply the runtime could not send comes back to the field", async () => {
 // The process that sends, real but for Herdr. `host` replaces parts of it.
 const appHome = () => join(root, "app");
 const outcome = () => readdirSync(outcomesFolder(appHome())).map((name) => JSON.parse(readFileSync(join(outcomesFolder(appHome()), name), "utf8")));
+let modes = [];
 function sends(work, host = {}, { late = null } = {}) {
+  modes = [];
   Object.assign(fake, { home: root, appHome: appHome() });
-  fake.write = (path, body, expected) => { assert.equal(expected, null); writeFileSync(path, body, { flag: "wx" }); };
+  // Herdr replaces the file and keeps its mode.
+  fake.write = (path, body, expected) => { assert.equal(readFileSync(path, "utf8"), expected); writeFileSync(path, body); modes.push(statSync(path).mode & 0o777); };
   const real = fakeHost({ home: root, appHome: appHome(), sleep: (ms) => sleep(Math.min(ms, 5)), ...host });
   const run = async (payload) => { await late; return sendPrompt(work, { home: appHome(), userHome: root, payload, host: { ...real, ...host } }); };
-  fake.exec = withProcesses({ "fork-desktop": run, "clear-and-send": run }, appHome(), (cmd, args) => (cmd === "sh" ? { stdout: execFileSync(cmd, args, { encoding: "utf8" }) } : null));
+  fake.exec = withProcesses({ "fork-desktop": run, "clear-and-send": run }, appHome(), (cmd, args) => (args[1]?.includes("pbcopy") ? { code: 0 } : cmd === "sh" ? { stdout: execFileSync(cmd, args, { encoding: "utf8" }) } : null));
 }
 const kept = () => readdirSync(join(root, ".local/state/relevo/prompts"));
 const until = async (done) => { for (let i = 0; i < 200 && !done(); i++) await sleep(5); };
@@ -114,6 +117,7 @@ test("a message reaches the runtime in a private folder, never in the command, a
   });
   const result = await runtimeSend({ action: "fork-desktop", name: "app" }, "a secret plan");
   assert.deepEqual([got, result.error, result.told, kept(), outcome()], ["a secret plan", undefined, false, [], []]);
+  assert.deepEqual(modes, [0o600]);
   assert.ok(!fake.execs.some((line) => line.includes("secret plan")));
 });
 
@@ -126,6 +130,7 @@ test("a message that was not sent is kept a day, and its notice copies it", asyn
   assert.equal(sendNotice(result).action.name, `relevo.copy-message-${file.replace(".txt", "")}`);
   await copyMessage(result.id);
   assert.ok(fake.execs.some((line) => line.includes("pbcopy") && line.includes(path)));
+  assert.equal(fake.notices.at(-1).title, "Message copied");
   sweepPrompts(root);
   assert.equal(kept().length, 1);
   utimesSync(path, 1, 1);
@@ -172,12 +177,35 @@ test("a process killed midway is told as not sent, with its message", () => {
   });
 });
 
+test("a session that starts to work while you answer it keeps the field and what you typed", async () => {
+  const s = session({ account: acct.key, transcript }), { box, cx, row } = await inbox([s]);
+  box.startDesktopReply(s, cx);
+  box.dkReply.set_value("Ship");
+  fake.stored[DESKTOP] = [{ ...s, state: "working" }];
+  box.navKey({ key: "x", modifiers: {} }, cx);
+  // Whichever context Relevo shows.
+  for (const focus of ["all", "personal", "work"]) {
+    fake.stored["relevo.focus"] = focus;
+    assert.ok(find(row("local_1"), "dk-reply-field-local_1"), focus);
+  }
+  // Gone for good: the next Reply starts from it.
+  fake.stored[DESKTOP] = [];
+  box.navKey({ key: "x", modifiers: {} }, cx);
+  assert.equal(box.dkReplying, null);
+  box.startDesktopReply(s, cx);
+  assert.equal(box.dkReply.value(), "Ship");
+  box.endDesktopReply(cx);
+  box.startDesktopReply(s, cx);
+  assert.equal(box.dkReply.value(), "", "Esc drops it");
+  box.close();
+});
+
 test("a reply field whose session left the list gives the keyboard back", async () => {
   const { box, cx } = await inbox([session({ account: acct.key, transcript })]);
   box.startDesktopReply(session({ account: acct.key, transcript }), cx);
   box.navKey({ key: "x", modifiers: {} }, cx);
   assert.equal(box.dkReplying, "local_1");
-  fake.stored[DESKTOP] = [session({ state: "working" })];
+  fake.stored[DESKTOP] = [];
   box.navKey({ key: "x", modifiers: {} }, cx);
   assert.equal(box.dkReplying, null);
   box.close();
@@ -195,6 +223,9 @@ test("a session copied to another account stays with the account Desktop writes 
     assert.ok(seedResume({ src: file(from), dir: join(file(to), ".."), id: CLI }));
     // Newer or older, the copy is never the session.
     assert.deepEqual([(await of()).account, (await of()).transcript], [from.key, file(from)]);
+    // The person goes on in the copy itself: it is a session now.
+    writeFileSync(file(to), "{}\n{}\n");
+    assert.equal((await of()).account, to.key);
     // Two files Relevo made neither of: the one last written.
     for (const name of readdirSync(join(file(to), ".."))) if (name.startsWith(".relevo")) rmSync(join(file(to), "..", name));
     assert.equal((await of()).account, to.key);

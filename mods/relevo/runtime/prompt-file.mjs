@@ -42,14 +42,14 @@ export async function sendPrompt(work, { home, userHome, payload, host, waitMs =
   const id = outcomeId(payload.id ?? '');
   if (!id) throw Error('Unknown message');
   const file = path.join(privateDir(outcomesFolder(home)), `${id}.json`), result = { id, kind: 'send', name: String(payload.name || 'the agent').slice(0, 120) };
-  atomic(file, { ...result, error: 'It stopped midway', kept: true, pid: process.pid, started: selfProcessIdentity()?.started });
+  atomic(file, { ...result, error: 'It stopped midway', unconfirmed: true, kept: true, pid: process.pid, started: selfProcessIdentity()?.started });
   let prompt = null;
   try {
     sweepPrompts(userHome);
     prompt = await takePrompt(userHome, id, host, waitMs);
     await work({ payload, host, prompt: prompt.text });
     prompt.done();
-  } catch (error) { Object.assign(result, { error: String(error?.message ?? error).slice(0, 160), kept: Boolean(prompt) }); }
+  } catch (error) { Object.assign(result, { error: String(error?.message ?? error).slice(0, 160), kept: Boolean(prompt), ...(error?.unconfirmed ? { unconfirmed: true } : {}) }); }
   atomic(file, { ...result, at: Date.now() });
   await host.app(`${OUTCOME_COMMAND}${id}`).catch(() => null); // else read when a panel next opens
   return result;

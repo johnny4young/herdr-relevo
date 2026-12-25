@@ -188,7 +188,7 @@ doing or asks, and a click opens its last message in place, with **Desktop** (op
 While a tab is attached to a background job, Reviews leaves that job out. Switching sessions inside `claude attach` keeps
 the first job hidden and can list the new one twice. Background jobs get no tab labels or permission-request notes.
 
-A Desktop session whose transcript is in one of your Claude accounts can also go on in Herdr: **Pull here** opens it in a tab, **Reply** answers it from its card, and **Fork…** hands it to another Claude account. Each starts Claude with `--resume` and `--fork-session`, so it works on a copy and Desktop's session stays as it was. **Fork…** is refused when the other account already has a file for that session that Relevo did not copy, or whose copy went on by itself.
+A Desktop session whose transcript is in one of your Claude accounts can also go on in Herdr: **Pull here** opens it in a tab, **Reply** answers it from its card, and **Fork…** hands it to another Claude account. Each starts Claude with `--resume` and `--fork-session`, so it works on a copy and Desktop's session stays as it was. **Fork…** is refused when the other account's file for that session has turns this one lacks.
 
 With an Antigravity account, the conversations you typed in with its CLI outside Herdr are listed in Agents too, with **Resume here** once their turn ends. Those of its IDE are not: its CLI can't resume them.
 
@@ -413,8 +413,8 @@ shows.
   addressed) and `~/.local/state/relevo/handoff/` (handoff notes). A reply to a Desktop session, or one sent after `/clear`, waits in a private file in
   `~/.local/state/relevo/prompts/` until it is sent. One that fails is kept there for a day, and its notice copies it to the clipboard; a PR session adds a worktree under
   `~/.herdr/worktrees/`;
-  a handoff between Claude accounts copies the session file into the next account's `projects/` folder, with an empty `.relevo-copy.<session>` beside it,
-  and never over a session that account has of its own;
+  a handoff between Claude accounts copies the session file into the next account's `projects/` folder, with its size in `.relevo-copy.<session>` beside it,
+  and never over a file with turns the source lacks;
   the folders in `~/.config/herdr-space-folders.json`, and files you create, rename or save in Files.
 - Sets a `relevo.addressed` terminal label on local work you mark addressed, and watches the git folders of repos
   with a resting agent. Its repeated git reads write nothing there.

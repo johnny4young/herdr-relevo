@@ -82,7 +82,7 @@ export async function openReplies(address = agents().find((a) => a.focused)?.add
 
 // One process sends both and says how it ended (runtime/clear-send.mjs), so the dialog can close at any point.
 export async function clearAndSendTo(address, name, text) {
-  const r = await runtimeSend({ action: "clear-and-send", address, name }, text, { timeout: 60000 });
+  const r = await runtimeSend({ action: "clear-and-send", address, name }, text, { timeout: 90000 });
   if (!r.told) notify(sendNotice(r, text));
   if (r.error) return false;
   await countUse(text);
