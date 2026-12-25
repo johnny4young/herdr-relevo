@@ -4,7 +4,7 @@ import { agents, appHome, exec, notify, panes, run, shared, setShared, terminals
 import { agentMarkdown } from "./lib/agent-markdown.js";
 import { isDocsOnlyChange } from "./lib/run-report.js";
 import { runtimeCommand } from "./runtime-cli.js";
-import { LANE, alertLine, button, foldRow, icon, legHeader, legend, joined, keyBar, keycap, meTint, openUrl, plusMinus, row, onSubmitChord } from "./ui.js";
+import { LANE, alertLine, button, foldBody, foldRow, icon, legHeader, legend, joined, keyBar, keycap, meTint, openUrl, plusMinus, row, onSubmitChord } from "./ui.js";
 import { openReview } from "./review.js";
 import { OPENING_LABEL, RUN_LAUNCH, answerTrust } from "./run-launch.js";
 import { GOAL_MODE, GOAL_SCOPE, workflowCommand } from "./inbox-goals.js";
@@ -557,7 +557,7 @@ export class RunViews {
         .when(Boolean(preview?.button), (el) => el.child(preview.button))
         .child(button(t, "task-diff", [keycap(t, "d"), "Review"], () => this.seeDiff(task),
           { kind: task.state === "needs_you" ? "solid" : "ghost", tip: task.worktree ? "Opens the change in the review pane beside the panel" : "Opens the run window on this task's result and diff" })))
-      .children(shown.map((file, i) => h_flex().id(`task-file-${i}`).gap(6).items_center().cursor_pointer().rounded(4).hover((s) => s.bg(t.hover))
+      .children(shown.map((file, i) => h_flex().id(`task-file-${i}`).gap(6).items_center().cursor_pointer().rounded(4).hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .on_click(() => this.seeDiff(task, file.path))
         .child(div().flex_1().min_w(0).truncate().text_size(13).tooltip(file.path).child(file.path))
         .children(file.binary ? [div().flex_none().text_size(11).text_color(t.dim).child("binary")] : plusMinus(t, file.added, file.removed))))
@@ -619,7 +619,7 @@ export class RunViews {
     return true;
   }
 
-  runAction(t, entry, id) {
+  runAction(t, entry, id, inRow = false) {
     const { goal, action } = entry;
     const act = { review: (cx) => this.openRun(goal, cx), why: (cx) => this.openRun(goal, cx, action.taskId), open: (cx) => this.openRun(goal, cx),
       decide: () => openGoal(goal.id, null, "decision"), changes: () => this.showRunReviews(goal), plan: () => openWorkflow(goal.id),
@@ -632,7 +632,7 @@ export class RunViews {
           finally { this.trustBusy = false; if (!taskBag(this).closed) cx.notify(); }
         });
       } }[action.kind];
-    return button(t, id, action.label, act, { kind: ["review", "why", "decide", "trust", "retry-reviewer"].includes(action.kind) ? "go" : "outline",
+    return button(t, id, action.label, act, { inRow, kind: ["review", "why", "decide", "trust", "retry-reviewer"].includes(action.kind) ? "go" : "outline",
       ...(action.kind === "retry-reviewer" ? { disabled: Boolean(this.runBusy) } : {}),
       ...(action.kind === "trust" ? { disabled: Boolean(this.trustBusy), tip: "Answers yes in the agent's tab: it may then read, edit and run files in the run's worktree" } : {}) });
   }
@@ -753,7 +753,7 @@ export class RunViews {
     const label = this.archivedRuns ? `Archive · ${all.length}` : "Archive";
     return [
       h_flex().id("runs-archive-fold").h(28).px(8).gap(6).items_center().mt(8).cursor_pointer().rounded(6)
-        .hover((s) => s.bg(t.hover))
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .on_click((_e, cx) => {
           this.expanded["runs-archive"] = !open;
           if (!open) this.loadArchive(cx);
@@ -771,7 +771,7 @@ export class RunViews {
         ...(this.archiveLoading ? [line("Reading archive…", t)]
           : !shown.length ? [line(all.length ? "No matching archived runs" : "No archived runs yet", t)]
             : shown.slice(0, 40).map((item) => h_flex().id(`archive-row-${item.id}`).min_h(28).px(12).py(3).gap(6).items_center().rounded(6)
-              .hover((s) => s.bg(t.hover))
+              .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
               .child(v_flex().flex_1().min_w(0).gap(1)
                 .child(div().truncate().text_size(13).text_color(t.foreground).tooltip(item.title).child(item.title))
                 .child(div().truncate().text_size(11).text_color(t.dim)
@@ -785,11 +785,11 @@ export class RunViews {
     const busy = Boolean(this.archivingRuns);
     if (this.confirmDelete === goal.id) return h_flex().gap(5).items_center()
       .child(div().text_size(11).text_color(t.blocked).child("Delete it and its worktrees?"))
-      .child(button(t, `goal-delete-no-${goal.id}`, "Keep", (cx) => { this.confirmDelete = null; cx.notify(); }, { size: "sm", disabled: busy }))
-      .child(button(t, `goal-delete-yes-${goal.id}`, "Delete", (cx) => this.archiveRuns([goal], cx, { remove: true }), { size: "sm", kind: "danger", disabled: busy }));
+      .child(button(t, `goal-delete-no-${goal.id}`, "Keep", (cx) => { this.confirmDelete = null; cx.notify(); }, { size: "sm", inRow: true, disabled: busy }))
+      .child(button(t, `goal-delete-yes-${goal.id}`, "Delete", (cx) => this.archiveRuns([goal], cx, { remove: true }), { size: "sm", inRow: true, kind: "danger", disabled: busy }));
     return h_flex().gap(5)
-      .child(button(t, `goal-archive-${goal.id}`, "Archive", (cx) => this.archiveRuns([goal], cx), { size: "sm", disabled: busy, tip: "A · files it away; its history stays in the runs archive" }))
-      .child(button(t, `goal-delete-${goal.id}`, "Delete", (cx) => { this.confirmDelete = goal.id; cx.notify(); }, { size: "sm", kind: "ghost", disabled: busy, tip: "Also removes its worktrees, unless one has uncommitted work" }));
+      .child(button(t, `goal-archive-${goal.id}`, "Archive", (cx) => this.archiveRuns([goal], cx), { size: "sm", inRow: true, disabled: busy, tip: "A · files it away; its history stays in the runs archive" }))
+      .child(button(t, `goal-delete-${goal.id}`, "Delete", (cx) => { this.confirmDelete = goal.id; cx.notify(); }, { size: "sm", inRow: true, kind: "ghost", disabled: busy, tip: "Also removes its worktrees, unless one has uncommitted work" }));
   }
 
   // A run answers three questions: what it is, what it does or wants now, and what it shipped.
@@ -808,8 +808,8 @@ export class RunViews {
       action: entry.closed ? this.closedActions(t, goal)
         : entry.group === "ready" && goalState(goal) !== "completed" && !this.openTasks(goal.id).length
         ? button(t, `goal-close-row-${goal.id}`, this.closingRun === goal.id ? "Closing…" : "Close", (cx) => this.closeRun(goal, cx),
-          { size: "sm", disabled: Boolean(this.closingRun), tip: "Nothing is left open: this files it under older finished runs" })
-        : entry.group !== "flight" || sel ? this.runAction(t, entry, `goal-action-${goal.id}`) : null,
+          { size: "sm", inRow: true, disabled: Boolean(this.closingRun), tip: "Nothing is left open: this files it under older finished runs" })
+        : entry.group !== "flight" || sel ? this.runAction(t, entry, `goal-action-${goal.id}`, true) : null,
       below: sel ? [h_flex().gap(5).children(this.runTools(t, goal)), this.confirmClose === goal.id ? this.closeConfirm(t, goal) : null].filter(Boolean) : null,
     });
   }
@@ -840,7 +840,7 @@ export class RunViews {
       ...(this.workflowError ? [line(this.workflowError, t, true)] : []),
       ...group("me", "Needs me"), ...group("stuck", "Stuck"), ...group("flight", "In flight"),
       ...(rest.length ? [foldRow(this, t, "run-rest-fold", REST, `${bucket.open.length} not started · ${bucket.done.length} done`, { gap: true })] : []),
-      ...(this.expanded[REST] ? rows(rest) : []),
+      ...(rest.length ? [foldBody(this, REST, () => rows(rest))] : []),
     ];
   }
 

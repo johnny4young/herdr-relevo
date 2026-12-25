@@ -133,7 +133,7 @@ export class AccountStatus extends Sidebar {
         stale && !narrow && Number.isFinite(quota.updated)
           ? div().id(`${id}-age`).flex_none().text_size(11).text_color(t.dim).child(duration(Date.now() / 1000 - quota.updated)) : null].filter(Boolean),
       () => openAccountStatus(), { kind: 'ghost', tip: detail, accessibleLabel: `${[detail, ...says].join('. ')}. Open account usage` })
-      .h(22).px(4).gap(5).rounded(6).when(warn, (el) => el.bg(meTint(t))).hover((st) => st.bg(t.hover));
+      .h(22).px(4).gap(5).rounded(6).when(warn, (el) => el.bg(meTint(t))).hover((st) => st.bg(t.hover)).active((st) => st.bg(t.selected));
   }
 
   statusLeaf(t) {
@@ -189,10 +189,11 @@ export class AccountStatus extends Sidebar {
     const label = `${group ? `${group.label} ` : ''}${name === 'h5' ? '5h' : windowLabel(w, 'Weekly')}`, known = Number.isFinite(w?.pct);
     const hot = known && w.pct >= QUOTA_WARN, reset = resetClock(w), faded = s.stale && !hot;
     const value = known ? `${Math.round(w.pct)}%${reset ? ` · resets ${reset}` : ''}` : 'no data';
-    return h_flex().id(`account-status-${account.key}-${group ? `${group.i}-` : ''}${name}`).h(18).gap(8).items_center()
+    const id = `account-status-${account.key}-${group ? `${group.i}-` : ''}${name}`;
+    return h_flex().id(id).h(18).gap(8).items_center()
       .tooltip(known ? `${group ? `${group.name} · ` : ''}${label} window · ${s.stale ? 'stale reading' : 'current reading'} · ${resetText(w)}` : `${label} window unavailable`)
       .child(div().w(group ? 110 : 52).flex_none().truncate().text_size(13).text_color(t.muted).child(label))
-      .when(known, (el) => el.child(band(t, BAND, w.pct, w.pace, { tone: faded ? t.dim : quotaTone(t, w.pct) })))
+      .when(known, (el) => el.child(band(t, BAND, w.pct, w.pace, { tone: faded ? t.dim : quotaTone(t, w.pct), id: `${id}-band` })))
       .child(div().flex_1().min_w(0).truncate().text_right().text_size(13)
         .text_color(hot ? quotaTone(t, w.pct) : faded || !known ? t.dim : t.muted).when(hot, (el) => el.font_semibold()).child(value));
   }

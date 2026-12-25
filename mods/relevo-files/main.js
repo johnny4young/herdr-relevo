@@ -236,7 +236,7 @@ export class Files {
 
   row(t, { path, depth, entry }) {
     const open = this.folders.has(path), mark = this.marks[`${this.root}/${path}`];
-    return h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover))
+    return h_flex().id(`file-${path}`).h(28).flex_none().pl(8 + depth * 18).pr(8).gap(7).items_center().rounded(7).cursor_pointer().hover(s => s.bg(t.hover)).active((s) => s.bg(t.selected))
       .child(entry.dir ? svg(`mods/relevo-files/chevron-${open ? "down" : "right"}.svg`).size(12).flex_none().text_color(t.dim) : div().w(12).flex_none())
       .child(svg(`mods/relevo-files/${entry.dir ? "folder" : "file"}.svg`).size(14).flex_none().text_color(t.muted))
       .child(div().flex_1().min_w(0).truncate().child(entry.name))
@@ -283,7 +283,7 @@ export class Files {
         .when(Boolean(ed), el => el.child(ed.controls(t))))
       .when(this.leaving, el => el.child(h_flex().h(32).flex_none().px(12).gap(8).items_center().bg(t.raised ?? t.surface).border_b(1).border_color(t.border).text_size(13)
         .child(div().flex_1().child("Unsaved changes"))
-        .child(div().id("files-discard").px(8).h(22).flex().items_center().rounded(5).cursor_pointer().border(1).border_color(t.border).hover(s => s.bg(t.hover))
+        .child(div().id("files-discard").px(8).h(22).flex().items_center().rounded(5).cursor_pointer().border(1).border_color(t.border).hover(s => s.bg(t.hover)).active((s) => s.bg(t.selected))
           .on_click((_e, cx) => { this.show(null); cx.notify(); }).child("Discard"))
         .child(div().id("files-save").px(8).h(22).flex().items_center().rounded(5).cursor_pointer().bg(t.solid ?? t.accent).text_color(t.solid_foreground ?? t.accent_foreground)
           .on_click((_e, cx) => cx.spawn(async cx => { await ed.save(cx); if (taskBag(this).closed) return; if (!ed.dirty) { this.show(null); cx.notify(); } })).child("Save"))))

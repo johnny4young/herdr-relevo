@@ -216,7 +216,7 @@ export class Sidebar {
       : stale ? `Last updated ${ago(q.updated)}; the usage endpoint did not answer since` : `Updated ${ago(q.updated)}`;
     const hovered = this.hovered === id, app = providerFor(p.key).short;
     return h_flex().id(`account-${id}`).h(30).px(8).gap(8).items_center().rounded(6)
-      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
       .on_click(() => this.launch(p.key))
       .on_hover((on, cx) => {
         this.hovered = on ? id : this.hovered === id ? null : this.hovered;
@@ -261,7 +261,7 @@ export class Sidebar {
       const windows = (w) => [w?.h5 ? `5h ${w.h5.pct}%` : null, w?.d7 ? `${windowLabel(w.d7, "7d")} ${w.d7.pct}%` : null].filter(Boolean).join(" · ");
       const usage = (q?.groups?.length > 1 ? q.groups.map((g) => `${g.label} ${windows(g)}`).join(" · ") : windows(q)) || "no data";
       return v_flex().id(`account-${p.key}`).w_full().py(3).gap(3).items_center().rounded(6)
-        .cursor_pointer().hover((s) => s.bg(t.hover))
+        .cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .tooltip(withKey(`${p.label} · ${usage}`, `relevo.launch-${p.key}`))
         .on_click(() => this.launch(p.key))
         .child(chip(div, p, 20))
@@ -307,7 +307,7 @@ export class Sidebar {
         .child(h_flex().gap(4).items_center()
           .child("ACCOUNTS")
           .child(div().id("relevo-settings").size(16).flex().items_center().justify_center().rounded(4).cursor_pointer()
-            .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
             .tooltip(withKey("Settings", "relevo.settings"))
             .on_click((_e, cx) => {
               cx.stop_propagation();

@@ -240,3 +240,23 @@ test("the dup chip selects the first space without starting a drag of its row", 
   chip.handlers.on_click({}, cx);
   assert.deepEqual(fake.runs.at(-1), ["space.select", { id: "a" }]);
 });
+
+test("a space dropped on a control of another row reaches that row", async () => {
+  const at = "/home/test/code/api";
+  const { mod, cx, ui } = await open([space("a", "api", at, { active: true }), space("b", "api", `${at}/`), space("c", "web", "/home/test/code/web")], {
+    alive: { terminals: [{ address: "t9", title: "npm run dev", state: "running", live: true, spaceId: "b", ports: [3000] }], outside: [] } });
+  fake.stored["relevo.repoPRs"] = { api: { open: 1, me: 0 } };
+  for (const id of ["dup-b", "open-b", "prs-b"]) {
+    const up = (pressed) => {
+      let stopped = false;
+      Object.assign(mod, { pressed, over: JSON.stringify({ space: "b" }) });
+      find(ui(), id).handlers["on_mouse_up:left"]({}, { ...cx, stop_propagation: () => { stopped = true; } });
+      return stopped;
+    };
+    assert.deepEqual([up(null), up("c")], [true, false], id);
+  }
+  mod.over = JSON.stringify({ space: "b" });
+  find(ui(), "space-b").handlers["on_mouse_up:left"]({}, cx);
+  assert.equal(mod.pressed, null);
+  assert.deepEqual(fake.runs.at(-1), ["space.move", { id: "c", index: 2 }]);
+});

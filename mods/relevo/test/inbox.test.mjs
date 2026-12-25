@@ -326,6 +326,13 @@ const DB = " Which database?\n › 1. Postgres\n   2. SQLite\n";
 const DELETE = " Delete the staging data?\n › 1. Yes\n   2. No\n";
 const sent = () => [...calls(/^hc keys t1/), ...calls(/^hc send/)];
 
+test("an answer lights apart from the card it sits on", async () => {
+  const { ui } = await waiting(DB);
+  const card = find(ui(), "in-t1"), answer = find(ui(), "answer-t1-2");
+  assert.notEqual(answer.hovered.fill, card.hovered.fill);
+  assert.notEqual(answer.pressed.fill, card.pressed.fill);
+});
+
 test("a choice is pressed when the question is still the one the card showed", async () => {
   const { ui, cx, screen } = await waiting(DB);
   const row = find(ui(), "answer-t1-2");

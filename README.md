@@ -365,7 +365,7 @@ shows.
 - Every 30 seconds while the window is in front it runs `netstat -anv -p tcp` (`lsof -iTCP -sTCP:LISTEN` where that
   can't name each port's process), `ps -ax -o pid,ppid,comm` and `lsof -d cwd` for the listening processes, to show each
   terminal's ports and servers started in other apps under your home folder. For a shell an ended Claude session left it
-  also asks `ps`, `stat` and `pgrep` if anyone typed in it since or something runs in it, again when you press **Tidy**.
+  also asks `ps`, `stat` and `pgrep` if anyone typed in it later than 5 seconds after that or something runs in it, again when you press **Tidy**.
   Nothing is written.
 - Every 45 seconds while the window can be seen it reads CPU load, memory and disk for the pressure pill with `sysctl`
   (`vm_stat` without a memory level) and `df`, or `/proc` and `df` on Linux.

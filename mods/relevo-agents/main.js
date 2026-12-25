@@ -285,7 +285,7 @@ export default class Agents extends View {
       .text_size(13)
       .text_color(on ? t.accent : t.dim)
       .cursor_pointer()
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
       .tooltip(on ? "Back to the list" : "Settle: out of the way until it works or asks again")
       .on_click((_e, cx) => {
         cx.stop_propagation();
@@ -324,7 +324,7 @@ export default class Agents extends View {
       .border_color(open ? t.accent : `${t.accent}00`)
       .when(open, (el) => el.bg(t.selected))
       .cursor_pointer()
-      .hover((el) => el.bg(t.hover))
+      .hover((el) => el.bg(t.hover)).active((el) => el.bg(t.selected))
       .tooltip(s.title || s.cwd || s.project)
       .on_click((_e, cx) => { this.openOutside = open ? null : s.id; cx.notify(); })
       .child(h_flex().h(rowH).flex_none().items_center().gap(8)
@@ -338,7 +338,7 @@ export default class Agents extends View {
         .when(Boolean(s.title) && s.title !== s.project, (c) => c.child(div().truncate().text_color(t.dim).child(s.title)))
         .when(Boolean(said), (c) => c.child(div().id(`${prefix}-said-${s.id}`).text_color(t.foreground).child(said)))
         .when(Boolean(go), (c) => c.child(h_flex().child(div().id(`${prefix}-open-${s.id}`).px(6).h(22).flex().items_center().rounded(5).border_1()
-          .border_color(t.border).text_color(t.foreground).hover((b) => b.bg(t.hover))
+          .border_color(t.border).text_color(t.foreground).hover((b) => b.bg(t.hover)).active((b) => b.bg(t.selected))
           .on_click((_e, cx) => { cx.stop_propagation(); go.run(); })
           .child(go.label))))));
   }
@@ -410,7 +410,7 @@ export default class Agents extends View {
       .items_center()
       .text_size(13)
       .when(on, (el) => el.bg(t.raised))
-      .hover((s) => s.bg(t.hover))
+      .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
       .on_click(() => this.peek(k.address))
       .children(s.lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
@@ -492,7 +492,7 @@ export default class Agents extends View {
         .text_size(11)
         .text_color(open ? t.dim : (t[top] ?? t.dim))
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
         .on_click((_e, cx) => {
           cx.stop_propagation();
           toggleHelperFold(this.helperToggled, a.address);
@@ -543,7 +543,7 @@ export default class Agents extends View {
           .flex_none()
           .items_center()
           .gap(4)
-          .hover((s) => s.bg(t.hover))
+          .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
           .on_click(() => run("pane.focus", { pane: a.pane }))
           .when(away, (el) => el.opacity(0.5))
           .when(Boolean(look), (el) => el.child(dot(6)))
@@ -563,7 +563,7 @@ export default class Agents extends View {
         .rounded(4)
         .text_color(t.dim)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
         .tooltip(isPinned ? "Unpin" : "Pin to the top")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -581,7 +581,7 @@ export default class Agents extends View {
         .text_size(13)
         .text_color(t.dim)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
         .tooltip("Send a message or a quick reply")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -661,7 +661,7 @@ export default class Agents extends View {
         .border_color(selected ? t.accent : `${t.accent}00`)
         .when(selected, (el) => el.bg(t.selected))
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover))
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .on_hover((on, cx) => {
           // Moving to the next row redraws once, on its enter; leaving the list redraws a moment later.
           const seq = this.hoverSeq = (this.hoverSeq ?? 0) + 1;

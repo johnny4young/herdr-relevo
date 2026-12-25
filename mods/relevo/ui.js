@@ -3,9 +3,11 @@ import { h_flex, v_flex, Button } from "gpui-base";
 import { appHome, exec, readTextFile, settings, shared, setShared, window } from "herdr";
 import { relevoKeys, formatShortcut } from "./lib/keys.js";
 import { QUOTA_WARN } from "./lib/account-status.js";
-import { button } from "./lib/controls.js";
+import { button, ease, lit, reveal } from "./lib/controls.js";
+import { MOTION } from "./lib/scale.js";
 
-export { button, surface, menuItem, menuTitle, menuSeparator, dialogHeader, dialogTitle, fieldFrame, titleText } from "./lib/controls.js";
+export { MOTION } from "./lib/scale.js";
+export { button, ease, lit, litInRow, reveal, surface, menuItem, menuTitle, menuSeparator, dialogHeader, dialogTitle, fieldFrame, titleText } from "./lib/controls.js";
 
 // Opens only HTTPS links so untrusted PR/run data cannot invoke local schemes or open(1) flags.
 export function openUrl(url) {
@@ -111,7 +113,7 @@ export function row(t, id, { turn = "open", kind = null, title, detail = null, r
   const where = machine ? `${machine.name}${machine.away ? " (offline)" : ""}` : null;
   return v_flex().id(id).flex_none().rounded(6).border_1().border_color(selected ? t.accent : `${t.accent}00`)
     .when(selected, (el) => el.bg(t.selected))
-    .when(Boolean(onSelect), (el) => el.cursor_pointer().on_click((_e, cx) => onSelect(cx)))
+    .when(Boolean(onSelect), (el) => el.cursor_pointer().when(!selected, (r) => r.map(lit(t))).on_click((_e, cx) => onSelect(cx)))
     .when(Boolean(tip || where), (el) => el.tooltip([where, tip].filter(Boolean).join(" · ")))
     .child(h_flex().min_h(38).py(4).pr(8).gap(8).items_center()
       .child(lane(t, turn))
@@ -130,7 +132,7 @@ export function row(t, id, { turn = "open", kind = null, title, detail = null, r
         .when(Boolean(lines), (el) => el.children(lines)))
       .when(age != null, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(age)))
       .when(Boolean(action), (el) => el.child(action)))
-    .when(Boolean(below), (el) => el.child(v_flex().pl(LANE + 19).pr(8).pb(8).gap(5).children(below)));
+    .when(Boolean(onSelect) || Boolean(below), (el) => el.child(reveal(`${id}-below`, Boolean(below), (b) => b.pl(LANE + 19).pr(8).pb(8).gap(5).children(below))));
 }
 
 // Rows are separated by a hairline that starts at the body, past the lane; an inset of 0 runs edge to edge.
@@ -140,8 +142,8 @@ export const joined = (t, rows) => rows.filter(Boolean).flatMap((el, i) => (i ? 
 // A row action as data, so its button, its key and its keycap come from one table; `el` is a control drawn elsewhere.
 export function actionButton(t, a) {
   if (a.el) return typeof a.el === "function" ? a.el() : a.el;
-  const { kind, size, tip, disabled, accessibleLabel } = a;
-  return button(t, a.id, a.label, a.run, { kind, size, tip, disabled, accessibleLabel });
+  const { kind, size, tip, disabled, accessibleLabel, inRow } = a;
+  return button(t, a.id, a.label, a.run, { kind, size, tip, disabled, accessibleLabel, inRow });
 }
 
 // The keys a row answers, from the same table its buttons come from.
@@ -224,13 +226,15 @@ export const legs = (t, list, { bare = false } = {}) => h_flex().gap(bare ? 2 : 
 
 // A usage window: fill to the level, a tick where its time is (pace 0–1, like a quota window's).
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
-export function band(t, width, pct, pace = null, { thin = false, tone = null } = {}) {
+export function band(t, width, pct, pace = null, { thin = false, tone = null, id = null } = {}) {
   const [bar, box, top] = thin ? [2, 5, 1.5] : [3, 7, 2], fill = clamp(pct, 0, 100);
+  // With an id, the fill and the tick slide to a new reading instead of jumping.
+  const slide = (el, part, property) => (id ? el.id(`${id}-${part}`).transition(property, ease(MOTION.slow)) : el);
   return div().relative().w(width).h(box).flex_none()
     .child(div().absolute().left(0).top(top).w(width).h(bar).rounded(2).bg(t.raised))
-    .child(div().absolute().left(0).top(top).h(bar).rounded(2).bg(tone ?? quotaTone(t, fill)).w(Math.max(fill ? 2 : 0, Math.round((width * fill) / 100))))
-    .when(pace != null, (el) => el.child(div().absolute().top(0).w(1).h(box).bg(t.foreground).opacity(0.7)
-      .left(Math.round(width * clamp(pace, 0, 1)))));
+    .child(slide(div().absolute().left(0).top(top).h(bar).rounded(2).bg(tone ?? quotaTone(t, fill)).w(Math.max(fill ? 2 : 0, Math.round((width * fill) / 100))), "fill", "width"))
+    .when(pace != null, (el) => el.child(slide(div().absolute().top(0).w(1).h(box).bg(t.foreground).opacity(0.7)
+      .left(Math.round(width * clamp(pace, 0, 1))), "tick", "left")));
 }
 
 // What a popup's key handler asks first: a chord is the app's, and 1–9 pick a numbered row.
@@ -277,6 +281,9 @@ export function foldRow(view, t, id, key, label, { gap = false, onOpen = null, a
     .child(label)
     .when(Boolean(after), (el) => el.child(after));
 }
+
+// A fold's rows under its line, fading in as it opens.
+export const foldBody = (view, key, rows, gap = 2) => reveal(`fold-${key}`, Boolean(view.expanded[key]), (el) => el.flex_none().gap(gap).children(rows().filter(Boolean)));
 
 // A text field keeps ⌘Enter from the window: a textarea inserts the line break, then emits submit.
 export function onSubmitChord(state, run) {
