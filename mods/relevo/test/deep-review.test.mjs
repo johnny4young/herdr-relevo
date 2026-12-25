@@ -452,6 +452,29 @@ test("Enter on a focused option of the deep review dialog picks it and starts no
   assert.equal(fake.stored[DEEP_ASK].setup[0].effort, "xhigh");
 });
 
+test("the deep review dialog keeps the keyboard when what held the focus goes away", async () => {
+  const { DeepReviewDialog } = await import("../deep-review-dialog.js");
+  fake.props = { pr: { url: PR.url, number: 7, repo: "me/app", headRefOid: "a".repeat(40) }, folder: "/work/app", overlay: 9 };
+  const d = new DeepReviewDialog(), cx = fakeCx();
+  d.init({}, cx); await flush();
+  let onDialog = true;
+  d.h = { focus() { onDialog = true; }, is_focused: () => onDialog, release() {} };
+  const press = (id) => click(find(d.render(cx), id), cx);
+  for (const [how, act] of [["Escape", () => d.key({ key: "escape" }, cx)], ["+", () => d.key({ key: "+" }, cx)], ["a digit", () => d.key({ key: "2" }, cx)],
+    ["Remove", () => press("deep-1-remove")], ["another menu", () => press("deep-0-account")]]) {
+    d.menu = null;
+    press("deep-0-effort");
+    onDialog = false;
+    act();
+    assert.equal(find(d.render(cx), "deep-0-effort-xhigh"), null, `${how} closes the menu`);
+    assert.equal(onDialog, true, how);
+  }
+  assert.deepEqual(fake.closedOverlays, []);
+  onDialog = false;
+  d.switchTightAccounts(cx);
+  assert.equal(onDialog, true, "Switch to");
+});
+
 test("a machine without the codex command never offers Codex", async () => {
   const { agentAccounts, codexOn, CLI_FOUND } = await import("../accounts.js");
   fake.stored[CLI_FOUND] = { claude: true, codex: false };

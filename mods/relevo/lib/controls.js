@@ -9,6 +9,9 @@ export const ease = (ms = MOTION.base) => ({ duration: ms, easing: "ease-out" })
 // What a clickable row shows under the pointer and while pressed.
 export const lit = (t) => (el) => el.hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected));
 
+// The same for a control inside such a row: a see-through accent stands out where the row takes those colors.
+export const litInRow = (t) => (el) => el.hover((s) => s.bg(`${t.accent}1f`)).active((s) => s.bg(`${t.accent}33`));
+
 // Content that fades in as it opens. Shut, it stays in the tree empty and clear, so the fade has a start.
 export function reveal(id, open, fill) {
   const el = v_flex().id(id).opacity(open ? 1 : 0).transition("opacity", ease());

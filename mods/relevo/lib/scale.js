@@ -9,5 +9,5 @@ export const DIALOG = { pad: 16, gap: 12 };
 // A hover card: a few facts beside what the pointer rests on.
 export const CARD = { w: 280, pad: 10, gap: 6, label: 56 };
 
-// How long a change takes: the answer to a press, a small change, a move across a panel.
-export const MOTION = { fast: 120, base: 160, slow: 220 };
+// How long a change takes: a small change, or a move across a panel.
+export const MOTION = { base: 160, slow: 220 };

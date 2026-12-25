@@ -9,7 +9,7 @@ import { reviewAlerts, prAlerts, mergedAlert } from "./alerts.js";
 import { REPOS_ROOT } from "./config.js";
 import * as config from "./config.js";
 import { LAUNCHED, SKILLS, configuredSkill, launched, launchSkill } from "./skills.js";
-import { spinner, withKey, icon, seg, diffRatio, openUrl, cardTitle, cardFact } from "./ui.js";
+import { spinner, withKey, icon, seg, diffRatio, openUrl, litInRow, cardTitle, cardFact } from "./ui.js";
 import { CI_WORDS, ciRunning, prFacts, prName, prReason, prTurn } from "./lib/lanes.js";
 import { BASE_CACHE_MS, applySystemicHolds, baseCheckVerdict, baseKey, failingCheckNames, onlyFailingCI } from "./lib/systemic-ci.js";
 import { STACK_CACHE_MS, detectMergedBase, isStackedPR, isValidRefName, restackNotice } from "./lib/stack.js";
@@ -40,6 +40,8 @@ const ADDRESSED = ".local/state/relevo/addressed.json";
 
 const contextKey = (repo) => contextFor(repo).key;
 const STUCK_MS = 120000;
+// A half of a filled split button keeps its color, as a filled button does.
+const solidHalf = (t) => (el) => el.hover((s) => s.bg(t.solid)).active((s) => s.opacity(0.8));
 
 // The card beside a PR's row: its whole title, then what the row has no room for.
 export const prHover = (t, pr) => [
@@ -241,7 +243,7 @@ export class PrViews {
         .accessibility_label(available ? `Run ${action.name} with ${acct.label}. ${tip}` : `Skill unavailable. ${tip}`).focus((s) => s.border_2().border_color(t.accent))
         .flex().h_full().pl(9).pr(7).gap(5).items_center().cursor_pointer()
         .text_size(11).text_color(available ? fg : t.dim)
-        .tooltip(tip).hover((s) => s.bg(solid ? t.solid : t.hover)).active((s) => (solid ? s.opacity(0.8) : s.bg(t.selected)))
+        .tooltip(tip).map(solid ? solidHalf(t) : litInRow(t))
         .when(available, (el) => el.on_click((_e, cx) => {
           cx.stop_propagation();
           launchSkill(pr, skill, pick.key, folder);
@@ -255,7 +257,7 @@ export class PrViews {
         .h_full().px(6).flex().items_center().cursor_pointer()
         .text_size(11).text_color(fg)
         .border_l(1).border_color(solid ? t.solid_foreground : t.border)
-        .hover((s) => s.bg(solid ? t.solid : t.hover)).active((s) => (solid ? s.opacity(0.8) : s.bg(t.selected))).tooltip("Choose the account")
+        .map(solid ? solidHalf(t) : litInRow(t)).tooltip("Choose the account")
         .on_click((_e, cx) => {
           cx.stop_propagation();
           this.openSkillMenu(pr, skill);
@@ -269,14 +271,14 @@ export class PrViews {
     return h_flex().id(`deep-${pr.url}`).h(24).flex_none().rounded(6).overflow_hidden().border_1().border_color(t.border)
       .child(Button.new(`deep-run-${pr.url}`).id(`deep-run-${pr.url}`).tab_index(0).disabled(busy).accessibility_label("Deep review")
         .focus((s) => s.border_2().border_color(t.accent)).flex().h_full().px(9).items_center().cursor_pointer()
-        .text_size(11).text_color(busy ? t.dim : t.foreground).hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
+        .text_size(11).text_color(busy ? t.dim : t.foreground).map(litInRow(t))
         .tooltip("Claude and Codex each review the whole PR against its base after its tests run; their findings wait in Runs")
         .on_click((_e, cx) => { cx.stop_propagation(); openDeepReview(pr, this.clones[pr.repo]); })
         .child(busy ? "Starting review…" : "Deep review"))
       .child(Button.new(`deep-pick-${pr.url}`).id(`deep-pick-${pr.url}`).tab_index(0).accessibility_label("Choose a review skill")
         .focus((s) => s.border_2().border_color(t.accent)).h_full().px(6).flex().items_center().cursor_pointer()
         .text_size(11).text_color(t.foreground).border_l(1).border_color(t.border)
-        .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)).tooltip("Your most used review skills")
+        .map(litInRow(t)).tooltip("Your most used review skills")
         .on_click((_e, cx) => { cx.stop_propagation(); this.openSkillMenu(pr, null, true); })
         .child(icon("chevron-down", null, 10)));
   }

@@ -7,7 +7,7 @@ import { button, ease, hoverCard, keyCap, lit, reveal, tipKey } from "./lib/cont
 import { MOTION } from "./lib/scale.js";
 
 export { MOTION } from "./lib/scale.js";
-export { button, ease, lit, reveal, surface, menu, menuFocus, menuNav, menuItem, menuTitle, menuSeparator, dialogHeader, dialogTitle, fieldFrame, titleText,
+export { button, ease, lit, litInRow, reveal, surface, menu, menuFocus, menuNav, menuItem, menuTitle, menuSeparator, dialogHeader, dialogTitle, fieldFrame, titleText,
   hoverCard, restingCard, cardTitle, cardFact, cardKey, keyCap, tipKey } from "./lib/controls.js";
 
 // Opens only HTTPS links so untrusted PR/run data cannot invoke local schemes or open(1) flags.

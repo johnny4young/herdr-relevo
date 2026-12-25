@@ -20,7 +20,7 @@ import {
 import { nodeBin } from "./runtime-cli.js";
 import { readPrompt, samePrompt, sameChoicesBut, submitKeys, freeOption, moveKeys, reasonOf } from "./lib/prompt.js";
 import { MCP_WAIT_REASON } from "./lib/elsewhere.js";
-import { button, checkbox, icon, keycap } from "./ui.js";
+import { button, checkbox, icon, keycap, litInRow } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const SETTLE_TRIES = 8;
@@ -58,7 +58,7 @@ export class PromptViews {
     const free = this.prompts.get(a.address)?.free;
     const choice = (o) => h_flex().id(`answer-${a.address}-${o.n}`).h(24).px(6).gap(7).items_center().rounded(5)
       .cursor_pointer()
-      .when(p.cursor === o.n, (el) => el.bg(t.selected)).hover((st) => st.bg(t.hover)).active((st) => st.bg(t.selected))
+      .when(p.cursor === o.n, (el) => el.bg(t.selected)).map(litInRow(t))
       .tooltip(o.detail ? `${o.label} · ${o.detail}` : o.label)
       .accessibility_label(`${o.n}. ${o.label}${"checked" in o ? (o.checked ? ", checked" : ", not checked") : ""}`)
       .on_click((_e, cx) => {
