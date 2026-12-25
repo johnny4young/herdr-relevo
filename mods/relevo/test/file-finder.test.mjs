@@ -3,7 +3,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { fake, resetFake } from './fake/herdr.mjs';
 import { fakeCx, flush, find, click, text } from './fake/ui.mjs';
-const { FileFinder, PanelBar, openFinder } = await import('../panelbar.js');
+const { CheckoutMenu, FileFinder, PanelBar, openFinder } = await import('../panelbar.js');
 
 beforeEach(() => {
   resetFake();
@@ -86,4 +86,16 @@ test('closing during file loading suppresses late redraws and releases the input
   assert.equal(released, 1);
   assert.equal(cx.notified, notified);
   finder.close(); assert.equal(released, 1);
+});
+
+test('each checkout in the menu can be reached with Tab and says which one is current', () => {
+  fake.props = { top: '/work/repo', overlay: 'checkouts' };
+  const menu = new CheckoutMenu(), cx = fakeCx();
+  menu.rows = [{ path: '/work/repo', branch: 'main' }, { path: '/work/repo-cache', branch: 'fix/cache', refused: 'its config names a program' }];
+  const tree = menu.render(cx), rows = menu.rows.map((c) => find(tree, `co-${c.path}`));
+  assert.deepEqual(rows.map((r) => [r.kind, r.tabStop, r.accessibleLabel]),
+    [['button', true, 'main, repo, current'], ['button', true, 'fix/cache, repo-cache, git not run']]);
+  assert.match(rows[1].tip, /its config names a program/);
+  click(rows[0], cx);
+  assert.deepEqual(fake.closedOverlays, ['checkouts']);
 });
