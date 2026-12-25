@@ -179,10 +179,12 @@ export const PROVIDERS = {
         ];
       }
       const approveForMe = role === "executor" && config?.RUN_CODEX_APPROVAL === "approve-for-me";
+      const sandbox = role === "executor" && !sandboxed ? "danger-full-access" : "workspace-write";
+      // With workspace-write and no reviewer named, Codex 0.180 answers its own approvals. Only -c names one here:
+      // --approvals-reviewer is for `codex exec`.
       const modeArgs = approveForMe
         ? ["--approve-for-me"]
-        : ["--sandbox", role === "executor" && !sandboxed ? "danger-full-access" : "workspace-write",
-          "--ask-for-approval", "on-request"];
+        : ["--sandbox", sandbox, "--ask-for-approval", "on-request", ...(sandbox === "workspace-write" ? ["-c", 'approvals_reviewer="user"'] : [])];
       return ["-m", this.defaultModel(config), ...modeArgs, "--add-dir", reports];
     },
     // The CLI's arguments to try a reviewer's permissions on its checkout, with the trust `args` gives it. Its config sets
