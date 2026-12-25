@@ -4,7 +4,7 @@ import { after, afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers";
 import { execFileSync, spawnSync } from "node:child_process";
-import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fake, resetFake, calls } from "./fake/herdr.mjs";
@@ -680,19 +680,42 @@ test("a copy for another account never replaces a session that account has of it
   for (const d of ["a", "b"]) mkdirSync(join(home, d));
   writeFileSync(src, "one\n");
   writeFileSync(file, "one\n");
-  assert.equal(seedResume(plan), false, "not a copy Relevo made, even with the same turns");
-  rmSync(file);
-  assert.equal(seedResume(plan), true);
+  // Copies made before the mark existed have none.
+  assert.equal(seedResume(plan), true, "the same turns");
+  writeFileSync(src, "one\ntwo\n");
+  assert.equal(seedResume(plan), true, "nothing the source lacks");
   writeFileSync(src, "one\ntwo\n");
   assert.equal(seedResume(plan), true, "its own copy, with nothing the source lacks");
   assert.equal(readFileSync(file, "utf8"), "one\ntwo\n");
   writeFileSync(file, "one\ntwo\nthree\n");
   assert.equal(seedResume(plan), false, "its own copy went on by itself");
-  // Back to where the session came from: that file has turns the copy lacks.
+  // Back to where the session came from, whether that file has turns the copy lacks or not.
+  assert.equal(seedResume({ src: file, dir: join(home, "a"), id: UUID }), false);
+  assert.equal(readFileSync(src, "utf8"), "one\ntwo\n");
   writeFileSync(src, "one\ntwo\nfour\n");
   assert.equal(seedResume({ src: file, dir: join(home, "a"), id: UUID }), false);
   assert.deepEqual([readFileSync(src, "utf8"), readFileSync(file, "utf8")], ["one\ntwo\nfour\n", "one\ntwo\nthree\n"]);
   assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith(".relevo-seed")), []);
+});
+
+test("two accounts on one folder, or a link to it, already share the session", (t) => {
+  const { home } = tempHome(t), dir = join(home, "a"), src = join(dir, `${UUID}.jsonl`);
+  mkdirSync(dir);
+  writeFileSync(src, "one\n");
+  symlinkSync(dir, join(home, "b"));
+  for (const to of [dir, join(home, "b")]) assert.equal(seedResume({ src, dir: to, id: UUID }), true);
+  assert.deepEqual(readdirSync(dir), [`${UUID}.jsonl`]);
+});
+
+test("a turn written in the account while its copy is made is not lost", (t) => {
+  const { home } = tempHome(t), src = join(home, "a.jsonl"), file = join(home, "b", `${UUID}.jsonl`), real = fs.copyFileSync;
+  mkdirSync(join(home, "b"));
+  writeFileSync(src, "one\ntwo\n");
+  writeFileSync(file, "one\n");
+  t.mock.method(fs, "copyFileSync", (...args) => { real(...args); fs.appendFileSync(file, "mine\n"); });
+  assert.equal(seedResume({ src, dir: join(home, "b"), id: UUID }), false);
+  assert.equal(readFileSync(file, "utf8"), "one\nmine\n");
+  assert.deepEqual(readdirSync(join(home, "b")), [`${UUID}.jsonl`]);
 });
 
 test("a leftover that can't be removed, or that goes meanwhile, doesn't keep the others", (t) => {

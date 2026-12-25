@@ -29,7 +29,9 @@ export function pullDesktopSession(id) {
 
 export class DesktopViews {
   desktopSessions() {
-    return (shared(DESKTOP) ?? []).filter((s) => s.state !== "working" && inFocus(contextOfPath(s.cwd)))
+    // The one being answered stays where it was while you type, whatever it does meanwhile.
+    return (shared(DESKTOP) ?? []).map((s) => (s.id === this.dkReplying && s.state === "working" ? { ...s, state: this.dkReplyState } : s))
+      .filter((s) => s.id === this.dkReplying || (s.state !== "working" && inFocus(contextOfPath(s.cwd))))
       .sort((a, b) => RANK[a.state] - RANK[b.state] || b.at - a.at);
   }
 
@@ -81,7 +83,9 @@ export class DesktopViews {
   startDesktopReply(s, cx, text = "") {
     this.sel = `dk-${s.id}`;
     this.dkReplying = s.id;
-    this.dkReply.set_value(text);
+    this.dkReplyState = s.state;
+    this.dkReply.set_value(text || (this.dkDraft?.id === s.id ? this.dkDraft.text : ""));
+    this.dkDraft = null;
     this.dkReply.focus();
     readyToSend().catch(() => null);
     cx.notify();
@@ -91,9 +95,13 @@ export class DesktopViews {
     return this.desktopSessions().some((s) => s.id === id);
   }
 
-  // A session that left the list takes its field along, and the reply would keep holding the keyboard.
+  // A session Desktop no longer lists takes its field along, and the reply would keep holding the keyboard. Its next Reply
+  // starts from what was typed.
   dropGoneReply(cx) {
-    if (this.dkReplying && !this.replyListed(this.dkReplying)) this.endDesktopReply(cx);
+    if (!this.dkReplying || this.replyListed(this.dkReplying)) return false;
+    this.dkDraft = { id: this.dkReplying, text: this.dkReply.value() };
+    this.endDesktopReply(cx);
+    return true;
   }
 
   endDesktopReply(cx) {
@@ -105,15 +113,16 @@ export class DesktopViews {
 
   // Answers from a copy in a tab here. The tab opens from a process of its own (runtime/fork-desktop.mjs).
   sendDesktopReply(cx) {
-    const s = (shared(DESKTOP) ?? []).find((x) => x.id === this.dkReplying), text = this.dkReply.value().trim();
+    const gone = this.dropGoneReply(cx), s = (shared(DESKTOP) ?? []).find((x) => x.id === this.dkReplying), text = this.dkReply.value().trim();
     if (s && !text) return;
-    this.endDesktopReply(cx);
+    if (!gone) this.endDesktopReply(cx);
     if (!s?.account) return notify({ title: "That session is no longer listed", body: "Nothing was sent.", level: "warning" });
     cx.spawn(async (cx) => {
       const r = await runtimeSend({ action: "fork-desktop", name: s.project, account: s.account, sessionId: s.cli, cwd: s.cwd, title: s.title }, text, { timeout: 60000 });
       if (!r.told) notify(sendNotice(r, text));
       if (!r.error) this.settleDesktop(s, true, cx);
       else if (!this.dkReplying && !this.replying && this.replyListed(s.id)) this.startDesktopReply(s, cx, text);
+      else this.dkDraft = { id: s.id, text };
     });
   }
 

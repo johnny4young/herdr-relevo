@@ -42,9 +42,9 @@ export const newOutcomeId = () => "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace
 export const outcomeId = (value) => (/^[0-9a-f-]{36}$/.test(value) ? value : null);
 
 // How a message a panel sent through the runtime ended. One that failed is kept a day (runtime/prompt-file.mjs).
-export function sendNotice({ id, name, error, kept = false }, text = "") {
+export function sendNotice({ id, name, error, kept = false, unconfirmed = false }, text = "") {
   if (!error) return { title: `Sent to ${name}`, ...(text ? { body: text } : {}), level: "success", timeout: 2000 };
-  return { title: `Could not send to ${name}`, body: kept ? `${error}. Click to copy your message.` : error, level: "warning",
+  return { title: unconfirmed ? `Check if ${name} got your message` : `Could not send to ${name}`, body: kept ? `${error}. Click to copy your message.` : error, level: "warning",
     ...(kept ? { timeout: 20000, action: { name: `relevo.copy-message-${id}` } } : {}) };
 }
 

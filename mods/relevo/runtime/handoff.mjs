@@ -56,27 +56,38 @@ async function started(host, address) {
   return { address, blocked: current.status === 'blocked' };
 }
 
+const stampOf = (file) => { const s = fs.lstatSync(file, { throwIfNoEntry: false }); return s ? `${s.ino} ${s.size} ${s.mtimeMs}` : null; };
+const isCopy = (file) => fs.existsSync(path.join(path.dirname(file), `${SEED_MARK}${path.basename(file, '.jsonl')}`));
+
 // A copy of the session file in the next account's config dir, so it can resume that conversation.
-// Only an earlier copy whose turns the source still has is replaced: any other file there is a session of its own. The
-// mark beside it says it is a copy, here and to desktop.js.
+// A file already there is replaced only while the source has all its turns, so none is lost. The mark beside a copy holds
+// its size: once the file grows, the copy went on by itself (desktop.js).
 export function seedResume(plan) {
-  let tmp = null;
+  const tmp = path.join(plan.dir, `.relevo-seed.${randomUUID()}`);
   try {
     if (!fs.lstatSync(plan.src).isFile()) return false;
     fs.mkdirSync(plan.dir, { recursive: true, mode: 0o700 });
     const file = path.join(plan.dir, `${plan.id}.jsonl`), mark = path.join(plan.dir, `${SEED_MARK}${plan.id}`);
-    if (fs.lstatSync(file, { throwIfNoEntry: false })) {
-      if (!fs.existsSync(mark) || !fs.lstatSync(file).isFile()) return false;
-      const old = fs.readFileSync(file);
-      if (!fs.readFileSync(plan.src).subarray(0, old.length).equals(old)) return false;
+    const before = stampOf(file);
+    if (before) {
+      // Two accounts can share one folder, or link to it.
+      if (fs.realpathSync(file) === fs.realpathSync(plan.src)) return true;
+      if (!fs.lstatSync(file).isFile()) return false;
+      const old = fs.readFileSync(file), now = fs.readFileSync(plan.src);
+      if (!now.subarray(0, old.length).equals(old)) return false;
+      if (now.length === old.length) return true;
+      // A copy that went on never goes over the session it came from.
+      if (isCopy(plan.src) && !isCopy(file)) return false;
     }
-    tmp = path.join(plan.dir, `.relevo-seed.${randomUUID()}`);
     fs.copyFileSync(plan.src, tmp, fs.constants.COPYFILE_EXCL);
     fs.chmodSync(tmp, 0o600);
-    fs.writeFileSync(mark, '', { mode: 0o600 });
+    fs.writeFileSync(`${tmp}.mark`, String(fs.statSync(tmp).size), { flag: 'wx', mode: 0o600 });
+    // Its account may have written a turn meanwhile.
+    if (stampOf(file) !== before) return false;
     fs.renameSync(tmp, file);
+    fs.renameSync(`${tmp}.mark`, mark);
     return true;
-  } catch { if (tmp) fs.rmSync(tmp, { force: true }); return false; }
+  } catch { return false; } finally { for (const left of [tmp, `${tmp}.mark`]) fs.rmSync(left, { force: true }); }
 }
 
 // A fence longer than any backtick run inside text keeps untrusted terminal/git text from breaking out.
@@ -124,7 +135,7 @@ async function move(host, p, result, over) {
     const env = providerFor(to).key === 'claude' ? { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '1' } : null;
     argv = launchArgv(to, resumePrompt(accountOf(to).label, p.reason === 'quota'), ['--resume', plan.id, '--fork-session'], { env });
   } else {
-    if (fromDesktop) throw Error('That account has its own copy of this session, or it could not be copied');
+    if (fromDesktop) throw Error('That account has turns of its own in this session, or it could not be copied');
     const file = await writeNote(host, p, to);
     if (!file) throw Error('Could not write the handoff note');
     argv = launchArgv(to, notePrompt(providerFor(p.from).name, file));
