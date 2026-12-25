@@ -1,16 +1,17 @@
-// Wave 1 regression tests: netstat parsing, stray PID filtering, native health sampling,
-// ephemeral agent worktree exclusion, exited-agent shell detection, startup bg poll skip, and spaceFor normalization.
+// What Relevo runs in the background, and the leftovers of ended agents.
 import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import os from "node:os";
+import { spawnSync } from "node:child_process";
 import { fake, resetFake } from "./fake/herdr.mjs";
-import { filterStrayPids, isExitedAgent, parseNetstatListening, parseProcs } from "../lib/terminals.js";
+import { isExitedAgent, parseNetstatListening } from "../lib/terminals.js";
 import { parseNativeHealth } from "../lib/machine-health.js";
 import { isEphemeralAgentWorktree } from "../lib/trees.js";
 import { spaceFor } from "../lib/launch.js";
 
 const { AliveWatch, ALIVE } = await import("../alive.js");
-const { MachineWatch, MACHINE_HEALTH } = await import("../machine-watch.js");
+const { MachineWatch, MACHINE_HEALTH, NATIVE_HEALTH_SCRIPT } = await import("../machine-watch.js");
 const { ElsewhereWatch, AGENTS_MARK } = await import("../elsewhere.js");
 const { scanWorktrees } = await import("../worktrees.js");
 
@@ -31,24 +32,6 @@ test("parseNetstatListening extracts IPv4, IPv6, and spaced process:pid LISTEN s
     { pid: 2345, port: 5173 },
     { pid: 3456, port: 8080 },
   ]);
-});
-
-test("filterStrayPids excludes Herdr-owned descendants, claude processes, and dynamic ports", () => {
-  const procs = parseProcs([
-    "  500     1 /Applications/Ghostty.app/Contents/MacOS/ghostty",
-    "  520   500 node",
-    "  700     1 herdr-core",
-    "  710   700 -zsh",
-    "  720   710 node",
-    "  800   500 claude",
-  ].join("\n"));
-  const listening = [
-    { pid: 520, port: 5173 },
-    { pid: 520, port: 55000 },
-    { pid: 720, port: 3000 },
-    { pid: 800, port: 8123 },
-  ];
-  assert.deepEqual(filterStrayPids(listening, procs, new Set([710])), [520]);
 });
 
 test("AliveWatch prefers netstat over lsof, skips finished dead terminals, and skips lsof -d cwd when no strays exist", async () => {
@@ -73,6 +56,34 @@ test("AliveWatch prefers netstat over lsof, skips finished dead terminals, and s
   await watch.tick();
   assert.equal(ran.some(([c]) => c === "lsof"), false, "no lsof spawned when netstat succeeds and no stray servers exist");
   assert.deepEqual(fake.stored[ALIVE].terminals.map((r) => [r.address, r.ports]), [["t-live", [3000]]]);
+});
+
+test("AliveWatch asks lsof when netstat prints another system's format", async () => {
+  fake.window = { ...fake.window, active: true };
+  fake.terminals = [{ address: "t1", state: "live", argv: ["node", "dev.js"], pid: 720, labels: {}, created_ms: Date.now() }];
+  fake.exec = (cmd) => {
+    if (cmd === "netstat") return { code: 0, stdout: "Active Internet connections (servers and established)\ntcp 0 0 127.0.0.1:3000 0.0.0.0:* LISTEN off (0.00/0/0)\n" };
+    if (cmd === "lsof") return { code: 0, stdout: "p720\nn*:3000\n" };
+    return cmd === "ps" ? { code: 0, stdout: "  720     1 node\n" } : null;
+  };
+  await new AliveWatch().tick();
+  assert.deepEqual(fake.stored[ALIVE].terminals.map((r) => r.ports), [[3000]]);
+});
+
+test("a shell an agent left is not offered for closing while a job runs in its background", async () => {
+  fake.window = { ...fake.window, active: true };
+  const shell = (address, pid) => ({ address, state: "live", argv: ["/bin/zsh", "-l"], pid, foreground: { pid }, labels: { "agent.ended": "1700000000" }, created_ms: Date.now() });
+  fake.terminals = [shell("resting", 710), shell("busy", 810), shell("vps/t1", 910)];
+  fake.exec = (cmd) => (cmd === "ps" ? { code: 0, stdout: "  710     1 -zsh\n  810     1 -zsh\n  820   810 make\n" } : { code: 0, stdout: "" });
+  await new AliveWatch().tick();
+  assert.deepEqual(fake.stored[ALIVE].terminals.map((r) => r.address), ["resting"]);
+});
+
+test("the machine sample reads this machine, whatever its decimal comma", () => {
+  const r = spawnSync("sh", ["-c", NATIVE_HEALTH_SCRIPT, "sh", os.homedir()], { encoding: "utf8", env: { ...process.env, LC_ALL: "es_ES.UTF-8" } });
+  assert.doesNotMatch(r.stdout, /\d,\d/);
+  const h = parseNativeHealth(r.stdout);
+  assert.ok(h.cores >= 1 && h.memory > 0 && h.disk > 0, JSON.stringify(h));
 });
 
 test("parseNativeHealth parses macOS sysctl+df and Linux /proc+df outputs", () => {
@@ -177,8 +188,10 @@ test("ElsewhereWatch.pollBg skips startup and periodic claude agents calls when 
     if (cmd === "sh" && args[1]?.includes("/jobs/")) return { code: 0, stdout: "end\n", stderr: "" };
     return { code: 0, stdout: "", stderr: "" };
   };
+  fake.files["/home/test/.local/state/relevo/elsewhere/.bg-dirty"] = "1-1\n";
   const watch = new ElsewhereWatch();
   await watch.pollBg();
+  await watch.checkDirty();
   assert.deepEqual(asked, [], "zero job files on startup skips spawning claude agents");
   t.mock.timers.tick(15 * 60_000);
   await watch.pollBg();

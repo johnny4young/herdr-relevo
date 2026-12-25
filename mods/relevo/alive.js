@@ -1,17 +1,16 @@
 // What runs besides agents, for the Spaces list: every terminal with its ports, and servers started in other apps.
 import { agents, exec, home, panes, setShared, shared, terminals, window } from "herdr";
-import { filterStrayPids, outsideServers, parseCwds, parseListening, parseNetstatListening, parseProcs, portsOf, terminalRow } from "./lib/terminals.js";
+import { outsideServers, parseCwds, parseListening, parseNetstatListening, parseProcs, portsOf, strayListeners, terminalRow } from "./lib/terminals.js";
 
 export const ALIVE = "relevo.alive";
 const KEEP = ["address", "title", "state", "live", "exitedAgent", "background", "pane", "branch", "cwd", "spaceId", "canRestart", "canStop", "ended", "at"];
 const STUCK_MS = 60000;
 
 async function readListening() {
-  // Prefer macOS netstat -anv -p tcp (~5-20x faster than scanning all process FDs with lsof); fall back to lsof.
+  // macOS's netstat is much faster than lsof, which walks every process. Another netstat's format reads as nothing.
   const ns = await exec("netstat", ["-anv", "-p", "tcp"]).catch(() => null);
-  if (ns?.code === 0 && /Active Internet connections|LISTEN/.test(ns.stdout ?? "")) {
-    return parseNetstatListening(ns.stdout);
-  }
+  const open = ns?.code === 0 ? parseNetstatListening(ns.stdout) : [];
+  if (open.length) return open;
   const ls = await exec("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpn"]).catch(() => null);
   return ls ? parseListening(ls.stdout) : null;
 }
@@ -22,9 +21,7 @@ export class AliveWatch {
     const agentSet = new Set(agents().map((a) => a.address));
     const paneByTerminal = new Map((panes() ?? []).map((p) => [p.terminal, p]));
     const now = Date.now();
-    // Skip clean finished terminals so dead history never bloats shared.json or triggers repaints.
-    const relevant = allTerms.filter((k) => k.state === "live" || (k.exit_code != null && k.exit_code !== 0));
-    const rows = relevant.map((k) => terminalRow(k, { agents: agentSet, paneByTerminal, now })).filter(Boolean);
+    const rows = allTerms.map((k) => terminalRow(k, { agents: agentSet, paneByTerminal, now })).filter(Boolean);
     const [open, ps] = await Promise.all([
       readListening(),
       exec("ps", ["-ax", "-o", "pid=,ppid=,comm="]).catch(() => null),
@@ -35,8 +32,12 @@ export class AliveWatch {
     const ports = portsOf(rows, open, parents);
     // Every Herdr terminal's process, agents too: a server an agent started is the agent's, not another app's.
     const owned = new Set(allTerms.filter((k) => k.state === "live").flatMap((k) => [k.pid, k.foreground?.pid]).filter(Boolean));
-    const strays = filterStrayPids(open, procs, owned);
+    const strays = [...new Set(strayListeners(open, procs, owned).map((l) => l.pid))];
     const cwds = strays.length ? parseCwds((await exec("lsof", ["-a", "-d", "cwd", "-p", strays.join(","), "-Fpn"]).catch(() => null))?.stdout) : new Map();
+    // A shell with a job in the background is still in use, and another machine's jobs can't be seen from here.
+    const parentPids = new Set(parents.values());
+    for (const r of rows) r.exitedAgent &&= !r.machine && !r.pids.some((pid) => parentPids.has(pid));
+    // Only what Spaces draws, so finished history never bloats shared state or repaints it.
     const published = rows.filter((r) => (r.live && (r.state === "running" || (ports.get(r.address)?.length ?? 0) > 0 || r.exitedAgent)) || r.state === "failed");
     return {
       terminals: published.map((r) => ({ ...Object.fromEntries(KEEP.map((k) => [k, r[k]])), ports: ports.get(r.address) ?? [] })),

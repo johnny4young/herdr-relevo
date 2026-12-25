@@ -131,6 +131,8 @@ export class ElsewhereWatch {
   // The timer's turn: `claude agents` takes a login shell and a Claude start per account, so only those with news are asked.
   async pollBg() {
     const now = Date.now(), accounts = this.launchers().filter((a) => now >= (this.bgBackoff.get(a.launcher) ?? 0));
+    // The dirty mark a past session left is not news at startup: the job files read next already cover it.
+    this.lastDirty ??= await this.readDirty();
     const marks = await this.jobMarks(accounts);
     const due = [];
     for (const a of accounts) {

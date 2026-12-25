@@ -150,32 +150,22 @@ export function appOf(pid, procs) {
   return null;
 }
 
-// PIDs that may be outside servers, skipping Herdr-owned trees, Claude sessions, and ephemeral ports before lsof -d cwd.
-export function filterStrayPids(listening, procs, owned) {
+// Ports from 49152 up are handed out by the system (an editor's or an agent's side channel), not a server someone started.
+export const DYNAMIC_PORT = 49152;
+
+// The listeners no Herdr terminal owns. Claude sessions show as sessions, not as servers.
+export function strayListeners(listening, procs, owned) {
   const ownedBy = (pid) => {
     for (let at = pid, hops = 0; at > 1 && hops < 32; at = procs.get(at)?.ppid, hops++) if (owned.has(at)) return true;
     return false;
   };
-  const pids = new Set();
-  for (const { pid, port } of listening) {
-    if (port >= DYNAMIC_PORT || ownedBy(pid) || base(procs.get(pid)?.comm) === "claude") continue;
-    pids.add(pid);
-  }
-  return [...pids];
+  return listening.filter(({ pid, port }) => port < DYNAMIC_PORT && !ownedBy(pid) && base(procs.get(pid)?.comm) !== "claude");
 }
 
 // Listening processes no Herdr terminal owns, one per process with all its ports: a server started in another app.
-// Ports from 49152 up are handed out by the system (an editor's or an agent's side channel), not a server someone started.
-export const DYNAMIC_PORT = 49152;
 export function outsideServers(listening, procs, owned, cwds, home) {
-  const ownedBy = (pid) => {
-    for (let at = pid, hops = 0; at > 1 && hops < 32; at = procs.get(at)?.ppid, hops++) if (owned.has(at)) return true;
-    return false;
-  };
   const byPid = new Map();
-  for (const { pid, port } of listening) {
-    // Claude sessions show as sessions, not as servers.
-    if (port >= DYNAMIC_PORT || ownedBy(pid) || base(procs.get(pid)?.comm) === "claude") continue;
+  for (const { pid, port } of strayListeners(listening, procs, owned)) {
     const cwd = cwds.get(pid);
     // Only the person's own servers: system services run from / or outside home.
     if (!cwd || !(cwd === home || cwd.startsWith(`${home}/`))) continue;

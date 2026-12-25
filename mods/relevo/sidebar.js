@@ -237,7 +237,7 @@ export class Sidebar {
   focusPicker(t) {
     if (this.syntheticPreview) return div().text_size(11).text_color(t.ansi3).child("PREVIEW");
     const now = focus();
-    return h_flex().id("focus").h(18).p(1).gap(1).rounded(4).bg(t.raised).text_size(11)
+    return h_flex().id("focus").h(18).p(1).gap(1).rounded(5).bg(t.raised).text_size(11)
       .tooltip(withKey("Which context the Inbox and alerts show", "relevo.focus-next"))
       .children([["all", "All"], ...CONTEXTS.map((c) => [c.key, c.label])].map(([key, label]) =>
         div().id(`focus-${key}`).h_full().px(5).flex().items_center().rounded(4).cursor_pointer()

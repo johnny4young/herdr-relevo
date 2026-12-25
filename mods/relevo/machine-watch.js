@@ -9,7 +9,9 @@ const RETRY_MS = 120000;
 const HEALTH_MS = 45000;
 
 // Samples host load, memory, and disk in one shell invocation (~20 ms) without booting Node.js.
-const NATIVE_HEALTH_SCRIPT = [
+// LC_ALL=C: sysctl prints the load with the person's decimal comma otherwise.
+export const NATIVE_HEALTH_SCRIPT = [
+  'export LC_ALL=C',
   'os=$(uname -s); printf -- "---OS---\\n%s\\n" "$os"',
   'if [ "$os" = Darwin ]; then',
   '  printf -- "---SYSCTL---\\n"',
@@ -39,13 +41,7 @@ export class MachineWatch {
     this.healthAt = now;
     try {
       const r = await exec("sh", ["-c", NATIVE_HEALTH_SCRIPT, "sh", home()], { timeout: 5000 }).catch(() => null);
-      let sample = null;
-      if (r?.code === 0 && r.stdout) {
-        sample = parseNativeHealth(r.stdout, now);
-        if (!sample) {
-          try { sample = JSON.parse(r.stdout)?.result ?? null; } catch { sample = null; }
-        }
-      }
+      const sample = r?.code === 0 ? parseNativeHealth(r.stdout, now) : null;
       if (!sample) {
         if (this.healthOkAt && now - this.healthOkAt > HEALTH_MS * 2 && Object.keys(shared(MACHINE_HEALTH) ?? {}).length) {
           setShared(MACHINE_HEALTH, {});

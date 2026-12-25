@@ -273,10 +273,6 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       await serve(parsed.home, deps);
       return { code: 0, output: { ok: true } };
     }
-    if (parsed.payload.action === 'machine-health') {
-      const sampler = deps.healthImpl ?? sampleHealth;
-      return { code: 0, output: { ok: true, result: await sampler() } };
-    }
     if (parsed.payload.action === 'snooze-update') {
       const targetHome = deps.userHome ?? parsed.payload.homeDir ?? os.homedir();
       const nowSec = Number.isFinite(parsed.payload.now) ? parsed.payload.now : undefined;
