@@ -48,7 +48,7 @@ test("a selected PR names what failed and what passed, with its size and whether
   const wrap = { items: tree.filter(Boolean) };
   assert.equal(text(find(wrap, `ci-failed-${url}`)), "unit failed");
   assert.match(text(find(wrap, `ci-passed-${url}`)), /^lint, build passed/);
-  assert.match(text(find(wrap, `size-${url}`)), /^3 files \+48 −6 nobody reviewed it yet opened 24h ago$/);
+  assert.match(text(find(wrap, `size-${url}`)), /^3 files \+48 −6 nobody reviewed it yet opened 1d ago$/);
 });
 
 test("a stale check is not running, and a cut list keeps the rollup's word", () => {

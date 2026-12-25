@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, writeTextFile } from "herdr";
+import { exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile } from "herdr";
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
 import { WRITE_SCRIPT, QUOTA_POLLING_MODES, configuredQuotaPolling, configuredQuotaStrategy, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
@@ -14,7 +14,7 @@ import { loadConfiguredReviewRules } from "./review-rules.js";
 import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, speedsFor } from "./lib/deep-setup.js";
 import { PROVIDERS } from "./lib/providers.js";
 import { replies } from "./replies.js";
-import { button, dialogHeader, icon, spinner, surface, titleText } from "./ui.js";
+import { button, dialogHeader, grabFocus, icon, overlayHeight, spinner, surface, titleText } from "./ui.js";
 import { PANELS, PANELS_FILE, findNode, panelCommands, panelShown, panelsText } from "./lib/panels.js";
 
 const COLORS = ["ansi2", "ansi4", "ansi5", "ansi6", "ansi3", "ansi1"];
@@ -34,7 +34,7 @@ async function installedVersions() {
 }
 
 export function openSettings() {
-  openOverlay({ mod: "relevo", kind: "dialog", width: 800, height: 700, props: { role: "settings" } });
+  openOverlay({ mod: "relevo", kind: "dialog", width: 800, height: overlayHeight(700, 0.85), props: { role: "settings" } });
 }
 
 const text = (state) => state.value().trim();
@@ -71,6 +71,8 @@ export class Settings {
     this.about = null;
     this.health = null;
     this.healthBusy = false;
+    this.h = cx.focus_handle?.() ?? null;
+    if (this.h) taskBag(this).track(grabFocus(this.h, cx, () => !this.closed));
     taskBag(this).track(cx.spawn(async (cx) => {
       this.about = aboutLine(await installedVersions());
       if (!this.closed && !taskBag(this).closed) cx.notify();
@@ -151,7 +153,7 @@ export class Settings {
   deepRowView(t, row, i) {
     const accounts = [["repo", "Repo's"], ...this.accounts.map((a) => [this.keyOf(a), text(a.inputs.label) || "?"]), ...(this.useCodex || row.account === this.cfg.CODEX.key ? [[this.cfg.CODEX.key, "Codex"]] : []),
       ...this.clis.filter((r) => PROVIDERS[r.orig.provider]?.caps.runs && (r.on || row.account === r.orig.key)).map((r) => [r.orig.key, PROVIDERS[r.orig.provider].short])];
-    return h_flex().id(`settings-deep-${row.id}`).gap(6).items_center()
+    return h_flex().id(`settings-deep-${row.id}`).flex_wrap().gap(6).items_center()
       .child(this.choice(t, `sd-account-${row.id}`, accounts, row.account, (account, cx) => this.changeDeep(row, { account }, cx), this.bad(`deepReview.${i}.account`)))
       .child(this.field(t, `sd-model-${row.id}`, row.inputs.model, `deepReview.${i}.model`, COLS.model))
       .child(this.choice(t, `sd-effort-${row.id}`, effortsFor(row.account, this.deepAccounts()).map((e) => [e, e]), row.effort, (effort, cx) => this.changeDeep(row, { effort }, cx),
@@ -304,10 +306,14 @@ export class Settings {
     this.saving = true;
     cx.notify();
     const path = `${appHome()}/mods/relevo/config.js`;
+    // One program, started at once: closing the dialog stops this view's tasks, but not that.
+    const on = this.panels && PANELS.filter((p) => this.panels[p.key]).map((p) => p.key);
+    const writing = exec("sh", ["-c", WRITE_SCRIPT, "sh", path, renderConfig({ ...this.cfg, ...this.collect() }), ...(on ? [`${appHome()}/${PANELS_FILE}`, panelsText(on)] : [])])
+      .catch((e) => ({ code: 1, stderr: String(e) }));
+    // The window changes now; the file is what the next install writes into the layout.
+    if (on) for (const [name, args] of panelCommands(layout(), on)) run(name, args);
     cx.spawn(async (cx) => {
-      if (this.panels) await this.applyPanels();
-      const r = await exec("sh", ["-c", WRITE_SCRIPT, "sh", path, renderConfig({ ...this.cfg, ...this.collect() })])
-        .catch((e) => ({ code: 1, stderr: String(e) }));
+      const r = await writing;
       if (r.code === 0) return closeOverlay(props()?.overlay);
       this.saving = false;
       this.errors = [{ at: "write", message: r.stderr.trim() || "Could not write config.js" }];
@@ -315,19 +321,21 @@ export class Settings {
     });
   }
 
-  // The window changes now; the file is what the next install writes into the layout.
-  async applyPanels() {
-    const on = PANELS.filter((p) => this.panels[p.key]).map((p) => p.key);
-    for (const [name, args] of panelCommands(layout(), on)) run(name, args);
-    const file = `${appHome()}/${PANELS_FILE}`, was = await readTextFile(file);
-    if (was !== panelsText(on)) await writeTextFile(file, panelsText(on), was).catch(() => {});
-  }
-
   close() {
     taskBag(this).cancelAll();
     this.closed = true;
+    this.h?.release();
     for (const s of this.states) s.release();
     this.states.clear();
+  }
+
+  key(e, cx) {
+    // Herdr closes the dialog on Esc; not while it saves, which would hide a write that failed.
+    if (e.key === "escape" && this.saving) return cx.stop_propagation();
+    if (e.key === "s" && e.modifiers?.platform && !e.modifiers?.alt && !e.modifiers?.control && !e.modifiers?.shift) {
+      this.save(cx);
+      cx.stop_propagation();
+    }
   }
 
   bad(at) {
@@ -480,7 +488,7 @@ export class Settings {
       ]))
       .child(this.section(t, "settings-health", "HEALTH", [], [
         h_flex().gap(8).items_center()
-          .child(div().flex_1().text_size(11).text_color(t.dim).child(this.health ? "Live environment diagnostics" : "Checking tools, auth, hook and quotas…"))
+          .child(div().flex_1().text_size(11).text_color(t.dim).child(this.health ? "" : "Checking…"))
           .child(button(t, "settings-health-refresh", this.healthBusy ? "Checking…" : "Refresh", (cx) => this.loadHealth(cx),
             { size: "sm", disabled: Boolean(this.healthBusy) })),
         ...(this.health ?? []).map((item) => h_flex().id(`settings-health-${item.id}`).gap(8).items_center().text_size(13)
@@ -499,10 +507,12 @@ export class Settings {
         .when(!failed && this.errors.length > 0, (el) => el.text_color(t.blocked)
           .child(`${this.errors.length} to fix before saving`)))
       .when(Boolean(this.saving), (el) => el.child(spinner(t.dim)))
-      .child(button(t, "settings-cancel", "Cancel", () => closeOverlay(props()?.overlay), { size: "lg" }))
+      .child(button(t, "settings-cancel", "Cancel", () => closeOverlay(props()?.overlay), { size: "lg", disabled: Boolean(this.saving) }))
       .child(button(t, "settings-save", "Save", (cx) => this.save(cx),
         { kind: "solid", size: "lg", disabled: Boolean(this.saving) }));
     return surface(t, "settings", "page").size_full()
+      .when(Boolean(this.h), (el) => el.track_focus(this.h))
+      .on_key_down((e, cx) => this.key(e, cx))
       .child(dialogHeader(t).child(titleText("Relevo settings")))
       .child(body)
       .child(footer);

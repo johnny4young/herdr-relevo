@@ -138,10 +138,12 @@ test("a port opens in the browser; a terminal's actions go to the Relevo mod, cl
 test("a repo with a server but no space shows as a row with no space, in the folder that takes its path", async () => {
   const { cx, ui } = await open([space("api", "api", "/home/test/code/api", { active: true })], { alive: ALIVE_NOW });
   const ghost = find(ui(), "ghost-billing");
-  assert.match(text(ghost), /billing :5173 no space/);
+  assert.match(text(ghost), /billing no space/);
+  assert.doesNotMatch(text(ghost), /:5173/, "expanded ghost row leaves the port to its child server row");
   assert.match(text(find(ui(), "sv-ghost-billing-520")), /vite in Ghostty :5173/);
   ghost.handlers.on_click({}, cx);
   assert.equal(find(ui(), "sv-ghost-billing-520"), null);
+  assert.match(text(find(ui(), "ghost-billing")), /billing :5173 no space/, "collapsed ghost row shows its port");
   find(ui(), "ghost-billing-new").handlers.on_click({ }, cx);
   await flush();
   assert.deepEqual(fake.runs.at(-1), ["space.new", { folder: "/home/test/code/billing", machine: "" }]);
@@ -164,8 +166,10 @@ test("an unsettled background session keeps its space alive, and marking it sett
   ];
   const { mod } = await open([sp]);
   assert.equal(mod.model().life.by.get("api").sessions.length, 1);
-  fake.stored["relevo.elsewhere.settled"] = ["bg-1"];
+  fake.stored["relevo.elsewhere.settled"] = { "bg-1": Number.MAX_SAFE_INTEGER };
   assert.equal(mod.model().life.by.get("api").sessions.length, 0);
+  fake.stored["relevo.elsewhere.settled"] = { "bg-1": 1 };
+  assert.equal(mod.model().life.by.get("api").sessions.length, 1, "it did something after it was settled");
 });
 
 test("the watch publishes terminals with their ports and outside servers, only while the window is in front and when they change", async () => {

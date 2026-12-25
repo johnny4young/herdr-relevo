@@ -34,16 +34,16 @@ function projectOf(cwd) {
 }
 
 // Open stretches live in shared state, so a reload keeps counting.
-export function ledgerTick() {
-  const run = tickChain.then(runLedgerTick, runLedgerTick);
+export function ledgerTick(snap = null) {
+  const run = tickChain.then(() => runLedgerTick(snap), () => runLedgerTick(snap));
   tickChain = run.catch(() => null);
   return run;
 }
 
-async function runLedgerTick() {
-  const byPane = new Map(panes().map((p) => [p.pane, p]));
-  const labels = new Map(terminals().map((k) => [k.address, k.labels ?? {}]));
-  const working = new Map(agents().filter((a) => a.status === "working").map((a) => [a.address, a]));
+async function runLedgerTick(snap = null) {
+  const byPane = new Map((snap?.panesList ?? panes()).map((p) => [p.pane, p]));
+  const labels = snap?.labels ?? new Map((snap?.termsList ?? terminals()).map((k) => [k.address, k.labels ?? {}]));
+  const working = new Map((snap?.agentsList ?? agents()).filter((a) => a.status === "working").map((a) => [a.address, a]));
   const started = shared(OPEN) ?? {};
   const cwds = [...working.values()].filter((a) => !started[a.address]).map((a) => byPane.get(a.pane)?.cwd).filter(Boolean);
   const names = new Map(await Promise.all(cwds.map(async (cwd) => [cwd, await projectOf(cwd)])));
@@ -68,12 +68,16 @@ async function runLedgerTick() {
   return append(closed);
 }
 
+// Scan backward via lastIndexOf so large ledger files stop at the first line before `since` without splitting all lines.
 function collectLinesSince(text, since, rows) {
-  const lines = text.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (!lines[i]) continue;
+  let end = text.length;
+  while (end > 0) {
+    const nl = text.lastIndexOf("\n", end - 1);
+    const line = text.slice(nl + 1, end);
+    end = nl;
+    if (!line) continue;
     let r;
-    try { r = JSON.parse(lines[i]); } catch { continue; }
+    try { r = JSON.parse(line); } catch { continue; }
     if (r.end <= since) return true;
     rows.push(r);
   }

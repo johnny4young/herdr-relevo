@@ -60,25 +60,31 @@ export function sandbox(exec) {
     }).then((p) => { if (p.why) found.delete(key); return p; }, (e) => { found.delete(key); throw e; }));
     return found.get(key);
   };
-  // Asked once per folder that is a repository; a plain folder is asked again, as it may become one.
-  const formatOf = async (p, rules, options) => {
-    const key = `${options.on ?? ""}\0${options.cwd ?? ""}`;
-    if (formats.has(key)) return formats.get(key);
-    const r = await exec(SANDBOX, ["-p", rules, p.git, ...QUIET, ...FORMAT], options).catch(() => null);
-    const format = r?.code === 0 && r.stdout.trim() === "sha256" ? "sha256" : "sha1";
-    // A folder that isn't a repository is asked once too; a wrong guess fails as "bad --attr-source", which forgets it.
-    if (r) { if (formats.size > 1000) formats.clear(); formats.set(key, format); }
-    return format;
+  // One git command guesses sha1, and a wrong guess fails as "bad --attr-source" and is asked. A script is asked first:
+  // it may hide that error, or go on after it.
+  const probing = new Map();
+  const probeFormat = (key, p, rules, options) => {
+    if (!probing.has(key)) {
+      const task = exec(SANDBOX, ["-p", rules, p.git, ...QUIET, ...FORMAT], options).catch(() => null).then((r) => {
+        const format = r?.code === 0 && r.stdout.trim() === "sha256" ? "sha256" : "sha1";
+        if (r) { if (formats.size > 1000) formats.clear(); formats.set(key, format); }
+        return format;
+      }).finally(() => probing.delete(key));
+      probing.set(key, task);
+    }
+    return probing.get(key);
   };
   // `ownHooks`: the script turns the config's hooks off itself.
-  const once = async ([cmd, ...args], { writes = [], attributes = false, programs = [], ownHooks = false, ...options }) => {
+  const once = async ([cmd, ...args], { writes = [], attributes = false, programs = [], ownHooks = false, ...options }, forceProbe = false) => {
     // A machine that can't be reached throws, as exec does; one that can't sandbox git says why.
     const p = await paths(options.on);
     if (p.why) return refused(p.why);
     let rules;
     try { rules = profile(p, programs); } catch (e) { return refused(String(e?.message ?? e)); }
     const on = { cwd: options.cwd, on: options.on, ...(options.env ? { env: options.env } : {}) };
-    const attrs = attributes ? "" : NO_ATTRS[await formatOf(p, rules, on)];
+    const key = `${on.on ?? ""}\0${on.cwd ?? ""}`;
+    const format = attributes ? null : formats.get(key) ?? (forceProbe || cmd !== "git" ? await probeFormat(key, p, rules, on) : "sha1");
+    const attrs = attributes ? "" : NO_ATTRS[format];
     const [script, rest] = cmd === "git" ? ['git "$@"', args] : [args[1], args.slice(3)];
     if (cmd === "git" && !writes.length) return exec(SANDBOX, ["-p", rules, p.git, ...(attrs ? [`--attr-source=${attrs}`] : []), ...QUIET, ...args], options);
     // A hook that can't start would stop the change.
@@ -86,9 +92,14 @@ export function sandbox(exec) {
     return exec("sh", ["-c", PRELUDE + script, "sh", rules, p.git, attrs, hooks, String(writes.length), ...writes, ...rest], options);
   };
   return async (command, options = {}) => {
+    let probed = false;
     for (let tries = 0; ; tries++) {
-      const r = await once(command, options);
-      if (/bad --attr-source/.test(r.stderr ?? "")) formats.delete(`${options.on ?? ""}\0${options.cwd ?? ""}`);
+      const r = await once(command, options, probed);
+      if (r.code !== 0 && /bad --attr-source/.test(r.stderr ?? "")) {
+        formats.delete(`${options.on ?? ""}\0${options.cwd ?? ""}`);
+        // Never a script: what it did before failing would be done twice.
+        if (!probed && command[0] === "git") { probed = true; continue; }
+      }
       const said = r.code !== 0 && String(r.stderr ?? "").split("\n").find((l) => l.startsWith("sandbox-exec: "));
       if (!said) return r;
       // git moved, as an upgrade does: found again once.

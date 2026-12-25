@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Button, InputState, Input } from "gpui-base";
-import { exec, run, spaces, panes, focused, props, openOverlay, closeOverlay, notify } from "herdr";
+import { exec, run, spaces, panes, focused, layout, props, openOverlay, closeOverlay, notify } from "herdr";
 import { theme } from "./lib/readable.js";
 import { inFolder, touchedAt } from "./worktrees.js";
 import { ago } from "./lib/time.js";
@@ -9,6 +9,24 @@ import { spinner, shortcut, withKey, icon, grabFocus, paced, fieldFrame, menuFoc
 import { taskBag } from "./lib/tasks.js";
 
 const MAX_FILES = 20000, SHOWN = 60;
+
+const findNode = (node, id) => {
+  if (!node || typeof node !== "object") return null;
+  if (node.id === id) return node;
+  for (const child of node.children ?? []) {
+    const hit = findNode(child, id);
+    if (hit) return hit;
+  }
+  return null;
+};
+
+function barVisible() {
+  const tree = layout?.();
+  if (!tree) return true;
+  const panel = findNode(tree, "panel"), bar = findNode(tree, "panel-bar");
+  if (!panel) return true;
+  return !panel.hidden && !bar?.hidden;
+}
 
 // A mod pane has no folder; a terminal beside it in the same tab speaks for it.
 export function focusedCwd() {
@@ -59,6 +77,7 @@ export class PanelBar {
   }
 
   refresh(cx) {
+    if (!barVisible()) return;
     // A mod pane (a file or a review) has no folder; keep showing the last repo.
     const cwd = focusedCwd() ?? this.cwd;
     if (cwd === this.cwd || this.loading) return;
@@ -204,8 +223,8 @@ export class FileFinder {
       .child(h_flex().id("find-file-status").role("status").h(20).flex_none().items_center().px(2).text_size(11).text_color(t.dim)
         .child(this.loadState === "loading" ? "Loading files…"
           : this.loadState === "error" ? this.loadError
-            : this.query ? `${rows.length} shown · ${matches} matches · ↑↓ move, Enter open, Esc close`
-              : `${rows.length} shown · ${this.files.length}${this.files.length === MAX_FILES ? "+" : ""} files · ↑↓ move, Enter open, Esc close`))
+            : this.query ? `${rows.length} of ${matches} matches`
+              : `${rows.length} of ${this.files.length}${this.files.length === MAX_FILES ? "+" : ""} files`))
       .child(v_flex().id("find-file-list").role("list_box").accessibility_label("Matching files").h(320).flex_none().overflow_y_scrollbar()
         .when(this.loadState === "error", (el) => el.child(div().p(8).text_color(t.ansi1).child(this.loadError)))
         .when(this.loadState === "ready" && !this.files.length, (el) => el.child(div().p(8).text_color(t.dim).child("No files found in this repository")))

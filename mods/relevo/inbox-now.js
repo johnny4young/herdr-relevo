@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, machines, notify, panes, run, settings, shared, setShared, terminals } from "herdr";
+import { agents, machines, notify, panes, run, settings, shared, setShared, spaces, terminals } from "herdr";
 import { theme } from "./lib/readable.js";
 import { openReview } from "./review.js";
 import { REVIEW_VIEW } from "./toolbar.js";
@@ -56,6 +56,7 @@ export class NowViews {
       saveFolds(this.expanded);
       this.loadTreeStates(cx);
     }
+    if (view === "maintenance" && !this.today?.length && this.loadToday) this.loadToday(cx);
     cx.notify();
   }
 
@@ -400,8 +401,8 @@ export class NowViews {
       ...[...v.mine, ...(v.ready ?? [])].filter((p) => !recent(p)).map((p) => [p, false])];
   }
 
-  // What Maintenance shows, read once per draw: the worktree lanes, the old PRs and the stale branches read so
-  // far. The legend, the tab's count, the groups and the keyboard all take it from here.
+  // What Maintenance shows, read once per draw: the worktree lanes, the old PRs, the stale branches read so far
+  // and the terminals to tidy. The legend, the tab's count, the groups and the keyboard all take it from here.
   maintenanceModel(v) {
     const lanes = this.treeLanes(v.worktrees), old = this.oldPRs(v), oldCount = old.length + this.staleShown().length, tidy = this.tidyTerminals();
     return { lanes, old, oldCount, tidy, count: lanes.safe.length + lanes.look.length + oldCount + tidy.count };
@@ -409,8 +410,10 @@ export class NowViews {
 
   tidyTerminals() {
     const mine = new Set(agents().map((a) => a.address)), list = panes(), now = Date.now();
+    const paneByTerminal = new Map(list.filter((p) => p.terminal).map((p) => [p.terminal, p]));
+    const activeSpaceId = spaces?.().find((s) => s.active)?.id ?? null;
     const known = machines(), away = new Set(known.filter((m) => m.layout === "unavailable").map((m) => m.name));
-    const rows = terminals().map((k) => terminalRow(k, { agents: mine, panes: list, now })).filter(Boolean)
+    const rows = terminals().map((k) => terminalRow(k, { agents: mine, panes: list, paneByTerminal, activeSpaceId, now })).filter(Boolean)
       .map((r) => (r.machine ? { ...r, look: machineLook(r.machine, known) } : r));
     return tidyRows(rows, now, away);
   }
@@ -464,6 +467,7 @@ export class NowViews {
     return legend(t, "maintenance-legend", [
       { turn: "ready", label: "Safe to remove", n: m.lanes.safe.length }, { turn: "open", label: "Needs a look", n: m.lanes.look.length },
       { turn: "old", n: m.oldCount },
+      ...(m.tidy.count > 0 ? [{ turn: m.tidy.failed.length ? "stuck" : "flight", label: "Terminals", n: m.tidy.count }] : []),
     ], { narrow: Boolean(this.tightInbox) });
   }
 
@@ -516,6 +520,7 @@ export class NowViews {
       ...this.doneReviews().map((entry) => ({ id: entry.id, go: entry.go, keys: () => keysOf(this.reviewActions(entry, true)) })),
       ...Object.entries(this.landing()).filter(([, e]) => e.phase === "landed").map(([url, e]) => ({ id: `land-${url}`, go: () => openUrl(url), keys: () => keysOf(this.landActions(url, e)) })),
     ].map((item) => ({ ...item, section: "done" }));
-    return [...trees("safe"), ...trees("look"), ...old, ...this.staleNav(), ...this.tidyNav(m.tidy), ...trees("quiet"), ...done];
+    const snoozed = this.snoozedNav?.() ?? [];
+    return [...trees("safe"), ...trees("look"), ...old, ...this.staleNav(), ...this.tidyNav(m.tidy), ...trees("quiet"), ...snoozed, ...done];
   }
 }

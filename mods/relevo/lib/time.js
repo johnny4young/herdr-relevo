@@ -7,7 +7,7 @@ export function ago(seconds, short = false) {
   const s = Math.max(0, Math.floor(Date.now() / 1000 - seconds)), end = short ? "" : " ago";
   if (s < 60) return "now";
   if (s < 3600) return `${Math.floor(s / 60)}m${end}`;
-  if (s <= 2 * 86400) return `${Math.floor(s / 3600)}h${end}`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h${end}`;
   return `${Math.floor(s / 86400)}d${end}`;
 }
 

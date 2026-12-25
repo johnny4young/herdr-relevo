@@ -14,9 +14,10 @@ export function quotaRingDots(pct) {
   });
 }
 
-// The window closest to its limit is the one that stops work, whichever it is.
+// The window closest to its limit is the one that stops work, across top-level or grouped quotas.
 export function tightestWindow(quota) {
-  const windows = ['h5', 'd7'].filter((name) => Number.isFinite(quota?.[name]?.pct)).map((name) => ({ name, ...quota[name] }));
+  const from = (q) => ['h5', 'd7'].filter((name) => Number.isFinite(q?.[name]?.pct)).map((name) => ({ name, ...q[name] }));
+  const windows = quota?.groups?.length > 1 ? quota.groups.flatMap(from) : from(quota);
   return windows.sort((a, b) => b.pct - a.pct)[0] ?? null;
 }
 

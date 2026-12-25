@@ -23,14 +23,15 @@ export function isAgent(k, agentAddresses = new Set()) {
 }
 
 // One terminal as a row, or null for an agent. state: running | idle | old | failed | done.
-export function terminalRow(k, { agents = new Set(), panes = [], paneByTerminal = null, now = Date.now() } = {}) {
+export function terminalRow(k, { agents = new Set(), panes = [], paneByTerminal = null, activeSpaceId = null, now = Date.now() } = {}) {
   if (!k?.address || isAgent(k, agents)) return null;
   const pane = paneByTerminal ? (paneByTerminal.get(k.address) ?? null) : (panes.find((p) => p.terminal === k.address) ?? null);
   const shell = isShell(k.argv), wrapped = wrappedCommand(k.argv);
   const fg = k.foreground ?? null, busy = Boolean(fg?.pid) && fg.pid !== k.pid;
   const live = k.state === "live";
+  const inActiveSpace = Boolean(pane && activeSpaceId && k.labels?.["herdr.space"] === activeSpaceId);
   const state = !live ? (shell || k.exit_code === 0 || k.exit_code == null ? "done" : "failed")
-    : busy || !shell ? "running" : now - (k.created_ms ?? now) > DAY_MS ? "old" : "idle";
+    : busy || !shell ? "running" : !inActiveSpace && now - (k.created_ms ?? now) > DAY_MS ? "old" : "idle";
   const [space, tab] = String(k.labels?.where ?? "").split(" / ");
   const title = k.name && !/^relevo-[0-9a-f]+$/.test(k.name) ? k.name : busy ? command(fg.argv) || base(fg.name)
     : wrapped?.length ? command(wrapped) : shell ? base(k.argv[0]) : command(k.argv) || "terminal";

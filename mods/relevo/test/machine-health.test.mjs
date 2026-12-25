@@ -65,7 +65,7 @@ test("alertBadge stays quiet when ok and escalates busy -> over on worst metric"
   assert.equal(busy.label, "RAM 84%");
   const over = alertBadge({ cores: 8, load: 14, cpu: 175, memory: 84, disk: 50 });
   assert.equal(over.level, "over");
-  assert.equal(over.label, "CPU 175%");
+  assert.equal(over.label, "Load 1.8×");
 });
 
 test("memoryGuardStep applies hysteresis, reaps idle terminals first, and respects alert cooldown", () => {

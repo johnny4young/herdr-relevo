@@ -299,16 +299,17 @@ test('every account fits the status block, and one with two quotas shows a ring 
     return { view, tree: view.render() };
   };
   const total = (view, look) => [...ACCOUNTS, CODEX].reduce((sum, a) => sum + view.itemWidth(a, look) + 3, 0);
-  for (const width of [140, 360, 600]) {
+  for (const width of [140, 360, 700]) {
     const { view, tree } = leaf(width), look = view.look(width, view.focusedAccount());
     assert.ok(look.narrow || total(view, look) <= width, `fits ${width}`);
     for (const a of [...ACCOUNTS, CODEX]) assert.ok(find(tree, `account-status-${a.key}`), `${a.key} at ${width}`);
   }
-  // A short block drops the resets and numbers before any account.
-  assert.deepEqual([140, 360, 600].map((w) => { const { view } = leaf(w), l = view.look(w, view.focusedAccount()); return [l.narrow, l.roomy]; }),
+  // A short block drops the resets and numbers before any account; all three accounts warn (including CODEX's 91% group).
+  assert.deepEqual([140, 360, 700].map((w) => { const { view } = leaf(w), l = view.look(w, view.focusedAccount()); return [l.narrow, l.roomy]; }),
     [[true, false], [false, false], [false, true]]);
-  const { tree } = leaf(600);
+  const { tree } = leaf(700);
   assert.ok(find(tree, `account-status-ring-${CODEX.key}-0`) && find(tree, `account-status-ring-${CODEX.key}-1`));
+  assert.equal(find(tree, `account-status-${CODEX.key}`).fill, meTint(theme()), 'secondary group >=80% tints the status item');
   assert.match(find(tree, `account-status-${CODEX.key}`).accessibleLabel, /Gemini 7d 91% used.*Claude\/GPT 5h 40% used/);
   // The popup lists each group's windows.
   const popup = new AccountStatus();

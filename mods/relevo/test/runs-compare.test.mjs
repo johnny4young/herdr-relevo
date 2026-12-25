@@ -78,6 +78,11 @@ test('the cost line: agent minutes and tokens against their caps, attempts, test
 
 test('an open run shows its cost under the summary; over the cap the band and the number turn red', async () => {
   const pr = 'https://github.com/acme/app/pull/38';
+  let reportReads = 0;
+  fake.read = (p) => {
+    if (p === REPORT) reportReads += 1;
+    return fake.files[p] ?? null;
+  };
   fake.files[REPORT] = JSON.stringify({ updated: 1, rows: [], sessions: [], runs: sessions });
   fake.stored[MERGED] = { [pr]: true };
   const { v, cx } = await opened([twice()], [{ ...newGoal('g', 'Capped', [`pr:${pr}`]), maxAgentMinutes: 20, maxTokens: 10000000 }]);
@@ -87,10 +92,10 @@ test('an open run shows its cost under the summary; over the cap the band and th
   assert.equal(find(tree, 'run-cost-minutes').ink, t.blocked); assert.equal(find(tree, 'run-cost-tokens').ink, null);
   for (let i = 0; i < 3; i++) v.render(cx);
   await flush();
-  assert.equal(calls(/^cat .*usage\/report\.json$/).length, 1, 'the report is read once');
+  assert.equal(reportReads, 1, 'the report is read once');
   fake.files[REPORT] = JSON.stringify({ updated: 2, rows: [], sessions: [], runs: [] }); fake.stored['relevo.usage'] = { updated: 2 };
   v.render(cx); await flush(); tree = v.render(cx);
-  assert.equal(calls(/^cat .*usage\/report\.json$/).length, 2, 'and again when the scanner wrote a newer one');
+  assert.equal(reportReads, 2, 'and again when the scanner wrote a newer one');
   assert.equal(find(tree, 'run-cost-tokens').ink, null);
   assert.match(text(find(tree, 'run-cost')), /^27 of 20 agent min · 0 of 10\.0M tokens/);
 });
@@ -249,7 +254,7 @@ test('x selects results, X every one of the same repository; Enter previews, the
   v.navKey({ key: 'x' }, cx); tree = v.render(cx);
   assert.deepEqual(v.runPicked, ['a']);
   assert.equal(text(find(tree, 'run-leg-me')), 'NEEDS ME 3 same repository: app');
-  assert.match(text(find(tree, 'task-a')), /^Task a then: done/);
+  assert.match(text(find(tree, 'task-a')), /^Task a \S+ then: done/);
   assert.equal(find(tree, 'task-review-a'), null);
   assert.equal(find(tree, 'task-pick-a').items[0].fill, t.accent); assert.equal(find(tree, 'task-pick-b').items[0].fill, null);
   assert.equal(find(tree, 'task-pick-a').accessibleLabel, 'Selected: Task a');

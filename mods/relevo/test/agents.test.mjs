@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
 import { fake, resetFake } from "./fake/herdr.mjs";
-import { fakeCx, find, flush, text } from "./fake/ui.mjs";
+import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
 
 const { default: Agents, folderNote, folderOfSpace, leadPanes } = await import("../../relevo-agents/main.js");
 const pins = () => fake.runs.filter(([name]) => name === "terminal.pin").map(([, args]) => args);
@@ -237,10 +237,11 @@ test("Claude Desktop sessions that work, ask or wait for review join the section
     { id: "local_2", project: "web", title: "Done one", state: "review", at: now },
     { id: "local_3", project: "web", title: "Idle", state: "idle", at: now },
   ];
-  fake.stored["relevo.desktop.settled"] = ["local_2"];
+  fake.stored["relevo.desktop.settled"] = { local_2: now };
   const { ui, cx } = await open([]);
   assert.match(text(find(ui(), "sec-me")), /^NEEDS ME 1$/);
-  assert.match(text(find(ui(), "dk-local_1")), /^app Pick one Desktop/);
+  assert.match(text(find(ui(), "dk-local_1")), /^app Pick one /);
+  assert.ok(find(ui(), "dk-local_1").items[0].items.some((el) => el?.tip === "Claude Desktop"), "uses desktop icon instead of text");
   assert.equal(find(ui(), "dk-local_2"), null);
   assert.equal(find(ui(), "dk-local_3"), null);
   assert.equal(find(ui(), "dk-said-local_1"), null);
@@ -252,6 +253,16 @@ test("Claude Desktop sessions that work, ask or wait for review join the section
   assert.equal(fake.execs.at(-1), "open claude://code/continue?session=local_1");
   find(ui(), "dk-local_1").handlers.on_click({}, cx);
   assert.equal(find(ui(), "dk-said-local_1"), null, "a second click closes it");
+});
+
+test("Settle hides a session until it does something new, with no Reviews panel to say so", async () => {
+  fake.stored["relevo.desktop"] = [{ id: "local_1", project: "app", state: "blocked", at: Date.now() / 1000, needs: "Pick one" }];
+  const { ui, cx } = await open([]);
+  click(find(ui(), "dk-local_1"), cx);
+  click(find(ui(), "dk-settle-local_1"), cx);
+  assert.equal(find(ui(), "dk-local_1"), null);
+  fake.stored["relevo.desktop"] = [{ ...fake.stored["relevo.desktop"][0], at: Date.now() / 1000 + 2, needs: "Pick again" }];
+  assert.ok(find(ui(), "dk-local_1"));
 });
 
 test("Claude in a terminal outside Herdr joins the section of its state, with its app, and a click offers to show that app", async () => {
@@ -277,7 +288,7 @@ test("CLI background sessions offer Open here via relevo.attach-bg-<id> and leav
     { id: "548a2836-9d40-415b-9556-8b9529e025ac", jobId: "548a2836", project: "app", cwd: "/w/app", title: "Fix CI", app: "Background", background: true, state: "blocked", at: now, needs: "needs input", said: "Approve?" },
     { id: "31cd5ea2-7711-464b-a9a5-5ec1b99c529f", jobId: "31cd5ea2", project: "web", cwd: "/w/web", app: "Background", background: true, state: "review", at: now },
   ];
-  fake.stored["relevo.elsewhere.settled"] = ["31cd5ea2-7711-464b-a9a5-5ec1b99c529f"];
+  fake.stored["relevo.elsewhere.settled"] = { "31cd5ea2-7711-464b-a9a5-5ec1b99c529f": Number.MAX_SAFE_INTEGER };
   const { ui, cx } = await open([]);
   assert.match(text(find(ui(), "sec-me")), /^NEEDS ME 1$/);
   assert.match(text(find(ui(), "ew-548a2836-9d40-415b-9556-8b9529e025ac")), /^app needs input Background/);
@@ -297,6 +308,12 @@ test("an agent's row says its model, context and how long its cache lasts while 
   assert.equal(find(ui(), "ctx-t1").items[1].items[0].fill, "#accent");
   fake.stored["relevo.agentContext"].t1.at = now - 4000;
   assert.match(text(find(ui(), "ctx-t1")), /cache gone/);
+  const share = (model) => {
+    fake.stored["relevo.agentContext"].t1 = { model, context: 100000, ttl: 3600, at: now };
+    return /(\d+)% of its window/.exec(find(ui(), "ctx-t1").tip)[1];
+  };
+  assert.deepEqual(["claude-opus-4-6", "claude-sonnet-5", "claude-fable-5-1", "claude-haiku-5-5"].map(share), ["10", "10", "10", "10"]);
+  assert.deepEqual(["claude-haiku-4-5-20251001", "claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219"].map(share), ["50", "50", "50"]);
 });
 
 const glance = () => {
@@ -353,7 +370,7 @@ test("the glyph says whose turn it is: a disc needs me, the spinner works, a che
   assert.deepEqual(glyph("t1").box, { w: 8, h: 8 });
   assert.equal(glyph("t2").src, "mods/relevo/spinner.svg");
   assert.equal(glyph("t2").spinning, true);
-  assert.equal(glyph("t3").src, "mods/relevo/icons/check.svg");
+  assert.equal(glyph("t3").fill, "#idle", "idle agent shows dim dot instead of green check");
   // A result not yet seen is done: a check, its name in bold, under DONE.
   assert.equal(glyph("t4").src, "mods/relevo/icons/check.svg");
   assert.equal(text(find(drawn, "what-t4")), "t4", "its tab or title says what it was doing");
@@ -390,7 +407,7 @@ test("what waits on me carries its age, branch, PR and model below", async () =>
   fake.stored["relevo.agentContext"] = { t1: { model: "claude-opus-5-5", context: 172000, ttl: 3600, at: now } };
   const drawn = ui();
   assert.equal(text(find(drawn, "more-t1")), "<1m feat/limits Opus 5.5 172k · cache 60m");
-  assert.match(find(drawn, "ctx-t1").tip, /86% of its window/);
+  assert.match(find(drawn, "ctx-t1").tip, /17% of its window/);
   assert.match(text(find(drawn, "more-t2")), /#81 ✓ \+64 −9/);
   assert.doesNotMatch(text(find(drawn, "more-t2")), /main/);
 });
@@ -437,7 +454,7 @@ test("a parent shows the turn of a helper that asks or works, and says so", asyn
   assert.equal(glyph("t2").spinning, true);
   assert.equal(text(find(drawn, "what-t2")), "a helper is working");
   assert.equal(find(drawn, "what-t2").ink, "#muted");
-  assert.equal(glyph("t5").src, "mods/relevo/icons/check.svg");
+  assert.equal(glyph("t5").fill, "#idle");
   assert.equal(text(find(drawn, "what-t5")), "t5");
   // Folded, a space says its most urgent turn, a helper's included.
   fake.stored["agents.sort"] = "grouped";

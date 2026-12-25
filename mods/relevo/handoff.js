@@ -25,7 +25,7 @@ export function openHandoff(address = null, reason = null) {
   const k = terminals().find((x) => x.address === a.address), from = terminalAccount(k);
   const rows = agentAccounts().length;
   openOverlay({
-    mod: "relevo", kind: "popup", width: 340, height: 44 + rows * 48,
+    mod: "relevo", kind: "popup", width: 380, height: 44 + rows * 48,
     props: {
       role: "handoff", terminal: a.address, space: a.space, tab: a.tab_name, cwd,
       from, transcript: k?.labels?.["agent.transcript"] || null, reason,
@@ -200,17 +200,15 @@ export class Handoff {
       : paused ? `Routing paused. Continues ${how}` : `Continues ${how}`;
     return h_flex().id(`handoff-row-${acct.key}`).h(46).px(8).gap(8).items_center().rounded(6)
       .accessibility_label(`${acct.label}. ${this.quotas ? right : "reading usage"}. ${then}`)
-      .when(off, (el) => el.opacity(0.55))
-      .when(!off && paused, (el) => el.opacity(0.75))
       .when(!off && Boolean(this.quotas), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)).on_click((_e, cx) => this.go(acct.key, cx)))
       .child(h_flex().w(17).flex_none().when(Number.isInteger(n) && n <= 9, (el) => el.child(keycap(t, String(n)))))
       .child(chip(div, acct))
       .child(v_flex().flex_1().min_w(0).gap(5)
-        .child(div().truncate().text_size(13).child(this.busy === acct.key ? "Starting…" : acct.label))
-        .child(band(t, 120, w?.pct ?? 0, w?.pace ?? null, { thin: true, id: `handoff-band-${acct.key}` })))
+        .child(div().truncate().text_size(13).text_color(off ? t.dim : paused ? t.muted : t.foreground).child(this.busy === acct.key ? "Starting…" : acct.label))
+        .child(band(t, 120, w?.pct ?? 0, w?.pace ?? null, { thin: true, tone: off ? t.dim : null, id: `handoff-band-${acct.key}` })))
       .child(v_flex().flex_none().items_end().gap(2)
-        .child(div().text_size(13).text_color(isFull ? t.blocked : t.foreground).child(this.quotas ? right : spinner(t.dim, 10)))
-        .child(div().text_size(11).text_color(t.muted).child(sub)));
+        .child(div().text_size(13).text_color(isFull ? t.blocked : off ? t.dim : paused ? t.muted : t.foreground).child(this.quotas ? right : spinner(t.dim, 10)))
+        .child(div().text_size(11).text_color(off ? t.dim : t.muted).child(sub)));
   }
 
   render() {

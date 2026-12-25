@@ -9,8 +9,9 @@ import { agents, exec, focused, home, machines, notify, spaces, terminals, panes
 import { theme } from "./lib/readable.js";
 import { COLORS, folderData, folderFor, loadFolders, logIn, machineLook, newSpace, openSpaceIn, paint, updateFolders } from "./folders.js";
 import { readGit } from "./git.js";
-import { aliveBySpace, branchNote, buildModel, duplicateSpaceIds, movesTo, mostUrgent, portsIn, quietSpaces, spaceTurn, where } from "./model.js";
+import { aliveBySpace, applyQuiet, branchNote, buildModel, duplicateSpaceIds, movesTo, mostUrgent, portsIn, quietSpaces, spaceTurn, where } from "./model.js";
 import { offeredShells, unusedShells } from "./lib/ended-shells.js";
+import { gitStateChanged } from "./lib/refresh.js";
 import { taskBag } from "./lib/tasks.js";
 import { button, dialogTitle, fieldFrame, litInRow, menu, menuFocus, surface } from "./lib/controls.js";
 
@@ -48,8 +49,8 @@ const REPO_PRS = "relevo.repoPRs";
 const managed = () => new Set((shared("relevo.setup")?.contexts ?? []).map((c) => c.key));
 // Claude Desktop and other terminals' sessions keep their repo from going quiet; Agents lists them, not Spaces.
 const sessions = (key, settledKey = null) => {
-  const settled = settledKey ? new Set(shared(settledKey) ?? []) : null;
-  return (shared(key) ?? []).filter((s) => ["working", "blocked", "review"].includes(s.state) && !settled?.has(s.id));
+  const settled = (settledKey && shared(settledKey)) || {};
+  return (shared(key) ?? []).filter((s) => ["working", "blocked", "review"].includes(s.state) && !(settled[s.id] >= s.at));
 };
 // Spaces shows terminals and servers; agents and their sessions belong to Agents.
 const shows = (life) => life.terminals.length + life.servers.length > 0;
@@ -99,6 +100,11 @@ export default class Spaces extends View {
   }
 
   tick(cx) {
+    if (window?.()?.visible === false) {
+      this.hiddenTicks = (this.hiddenTicks ?? 0) + 1;
+      if (this.hiddenTicks < 6) return;
+    }
+    this.hiddenTicks = 0;
     const now = Date.now(), sp = spaces(), ps = panes();
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const due = this.due(now, sp, ps);
@@ -188,9 +194,12 @@ export default class Spaces extends View {
         while (this.watching.has(dir) && !taskBag(this).closed) {
           const pending = watchFolder(dir), started = Date.now();
           this.watching.set(dir, pending);
-          await pending;
+          const changed = await pending;
           // A watch that ends at once (its folder gone, or taken back) waits before the next.
-          if (Date.now() - started < WATCH_GAP_MS) await cx.sleep(WATCH_GAP_MS);
+          const soon = Date.now() - started < WATCH_GAP_MS;
+          if (soon) await cx.sleep(WATCH_GAP_MS);
+          // After that wait, or with nothing named (Herdr took the watch back), what changed meanwhile is unknown.
+          if (!soon && changed?.length && !gitStateChanged(dir, changed)) continue;
           if (this.watching.has(dir) && !taskBag(this).closed) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.gitDir === dir), cx);
         }
       } catch { this.watching.delete(dir); }
@@ -228,7 +237,7 @@ export default class Spaces extends View {
     if (sp.length) for (const id of Object.keys(this.touched)) if (!sp.some((w) => w.id === id)) { delete this.touched[id]; changed.push(id); }
     if (changed.length) localStorage.setItem("touched", JSON.stringify(this.touched));
     this.quiet = quiet;
-    const m = quiet.size ? buildModel({ spaces: sp, panes: ps, git: this.git, folders: folderData(), quiet }) : base;
+    const m = applyQuiet(base, quiet);
     m.life = life;
     const current = sp.map((w) => w.id), key = JSON.stringify([current, m.order]);
     if (current.every((id, i) => id === m.order[i])) this.ordering = null;
@@ -425,12 +434,13 @@ export default class Spaces extends View {
         .text_size(11).font_bold().text_color(t.dim).child([...entry.project][0]?.toUpperCase() ?? "?"))
       .child(div().flex_shrink(0).max_w(120).truncate().font_medium().text_color(t.muted).child(entry.project))
       .child(h_flex().flex_1().min_w(0).gap(5).justify_end().items_center().text_size(11).text_color(t.dim)
-        .when(ports.length > 0, (el) => el.child(portTag(t, ports[0], `${id}-port`)))
+        .when(ports.length > 0 && !open, (el) => el.child(portTag(t, ports[0], `${id}-port`)))
         .child(div().flex_none().child("no space")))
       .when(Boolean(entry.cwd), (el) => el.child(div().id(`${id}-new`).flex_none().px(4).rounded(4).text_size(13).text_color(t.dim)
         .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected)).tooltip(`New space in ${entry.cwd}`)
         .on_click((_e, cx) => { cx.stop_propagation(); openSpaceIn(entry.cwd); })
-        .child("+"))),
+        .child("+")))
+      .child(this.chevron(t, id, open)),
     ...(open ? this.lifeRows(t, id, entry) : [])];
   }
 

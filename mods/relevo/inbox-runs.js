@@ -661,9 +661,8 @@ export class RunViews {
       div().id("compare-attempts").flex_none().text_size(11).text_color(t.muted).child(tookWords(compared))], []];
     if (task) return [[back("task-back", "Tasks", () => this.leaveTask()), title("task-title", task.pr ? reviewTitle(task.pr) : task.title)], []];
     if (scope) return [[back("runs-back", "Runs", () => this.leaveRun()), title("run-title", scope.title)], this.runTools(t, scope)];
-    return [[div().id("runs-title").pl(8).flex_none().text_size(13).font_semibold().child("Runs"),
-      div().flex_1().min_w(0).truncate().text_size(11).text_color(t.muted).child(this.narrowInbox ? "" : "a run is a goal you gave your agents")],
-    [button(t, "goal-new", [keycap(t, "n"), "New run"], () => openGoal(), { size: "sm", tip: "Write a prompt, choose agents, then start when ready" })]];
+    return [[div().id("runs-title").pl(8).flex_1().text_size(13).font_semibold().child("Runs")],
+    [button(t, "goal-new", [keycap(t, "n"), "New run"], () => openGoal(), { size: "sm", tip: "New run · n" })]];
   }
 
   runsLegend(t, runs) {

@@ -155,7 +155,7 @@ test('Run card uses live blocker state and keeps saved acceptance details in Edi
   assert.equal(fake.execs.length, sent);
   const run = v.render(cx);
   assert.equal(v.sel, 'task-blocked');
-  assert.match(text(find(run, 'task-blocked')), /Repair handoff could not finish, no attempts left|Repair handoff could not finish/);
+  assert.match(text(find(run, 'task-blocked')), /Repair handoff.*could not finish/);
   click(find(run, 'goal-edit-g'), cx);
   assert.equal(fake.overlays.at(-1).props.goalId, 'g');
   assert.equal(v.goalDoc.goals[0].decision, 'Accept the old result');

@@ -32,8 +32,14 @@ class Saved {
     this.text = null;
   }
 
-  // cat, because readTextFile stops at 1 MiB.
+  // readTextFile starts no program but stops at 1 MiB; a character takes at most 3 bytes per unit of length, so a
+  // text this short came whole. cat reads the rest.
   async read() {
+    const fast = await readTextFile(this.path).catch(() => null);
+    if (typeof fast === "string" && fast.length * 3 < 1024 * 1024) {
+      this.text = fast;
+      return this.text;
+    }
     const r = await exec("cat", [this.path]).catch(() => null);
     this.text = r?.code === 0 ? r.stdout : null;
     return this.text;
@@ -62,13 +68,21 @@ export class UsageScanner {
     this.days = new Map();
     try {
       // An older save kept the offsets in state.json and every day's ids in seen.json; both still load.
-      this.state = { ...emptyState(), ...JSON.parse(await this.files.state.read() ?? "{}"), seen: {} };
-      for (const part of this.parts) Object.assign(this.state.files, JSON.parse(await part.read() ?? "{}"));
-      const names = await exec("sh", ["-c", 'cd "$1" && for f in seen-*.json; do [ -f "$f" ] && printf "%s\\n" "$f"; done', "sh", dir]).catch(() => null);
-      for (const name of (names?.stdout ?? "").split("\n").filter(Boolean)) {
+      const [rawState, partTexts, names] = await Promise.all([
+        this.files.state.read(),
+        Promise.all(this.parts.map((part) => part.read())),
+        exec("sh", ["-c", 'cd "$1" && for f in seen-*.json; do [ -f "$f" ] && printf "%s\\n" "$f"; done', "sh", dir]).catch(() => null),
+      ]);
+      this.state = { ...emptyState(), ...JSON.parse(rawState ?? "{}"), seen: {} };
+      for (const rawPart of partTexts) Object.assign(this.state.files, JSON.parse(rawPart ?? "{}"));
+      const seenNames = (names?.stdout ?? "").split("\n").filter(Boolean);
+      const seenEntries = await Promise.all(seenNames.map(async (name) => {
         const saved = new Saved(`${dir}/${name}`);
-        this.days.set(name.slice(5, 15), saved);
-        this.state.seen[name.slice(5, 15)] = await saved.read() ?? "";
+        return [name.slice(5, 15), saved, await saved.read() ?? ""];
+      }));
+      for (const [day, saved, content] of seenEntries) {
+        this.days.set(day, saved);
+        this.state.seen[day] = content;
       }
       if (!this.days.size) {
         const old = await new Saved(`${dir}/seen.json`).read();
@@ -220,11 +234,11 @@ export class UsageScanner {
     try {
       const parts = Array.from({ length: PARTS }, () => ({}));
       for (const [path, file] of Object.entries(files)) parts[partOf(path)][path] = file;
-      for (const [i, part] of parts.entries()) await this.parts[i].write(JSON.stringify(part));
-      for (const [day, ids] of Object.entries(seen)) {
+      await Promise.all(parts.map((part, i) => this.parts[i].write(JSON.stringify(part))));
+      await Promise.all(Object.entries(seen).map(([day, ids]) => {
         if (!this.days.has(day)) this.days.set(day, new Saved(`${this.dir}/seen-${day}.json`));
-        await this.days.get(day).write(ids);
-      }
+        return this.days.get(day).write(ids);
+      }));
       const gone = [...this.days.keys()].filter((day) => !(day in seen));
       if (gone.length || this.legacy) {
         await exec("rm", ["-f", ...gone.map((day) => this.days.get(day).path), ...(this.legacy ? [`${this.dir}/seen.json`] : [])]);
@@ -232,7 +246,9 @@ export class UsageScanner {
         this.legacy = false;
       }
       await this.files.state.write(JSON.stringify(rest));
-      await this.files.report.write(JSON.stringify(reportOf(this.state, now, await this.keptRuns())));
+      if (finished || shared(USAGE_OPEN) === true || !this.files.report.text) {
+        await this.files.report.write(JSON.stringify(reportOf(this.state, now, await this.keptRuns())));
+      }
     } catch (e) {
       setShared(USAGE, { ...(shared(USAGE) ?? {}), done: 0, total: 0, error: `Token usage could not be saved: ${e?.message ?? e}` });
       return;
@@ -288,6 +304,8 @@ export class ContextWatch {
     }
     for (const address of this.read.keys()) if (!live.some((k) => k.address === address)) this.read.delete(address);
     const value = Object.keys(next).length ? next : null;
-    if (JSON.stringify(value) !== JSON.stringify(shared(AGENT_CONTEXT) ?? null)) setShared(AGENT_CONTEXT, value);
+    const prev = shared(AGENT_CONTEXT) ?? null;
+    const displaySig = (map) => !map ? null : Object.fromEntries(Object.entries(map).map(([k, v]) => [k, [v.model, Math.round((v.context ?? 0) / 1000), v.ttl, Math.floor((v.at ?? 0) / 60)]]));
+    if (JSON.stringify(displaySig(value)) !== JSON.stringify(displaySig(prev))) setShared(AGENT_CONTEXT, value);
   }
 }

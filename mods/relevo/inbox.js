@@ -182,6 +182,15 @@ export class Inbox {
     ];
   }
 
+  loadToday(cx) {
+    taskBag(this).replace("today", cx.spawn(async (cx) => {
+      const list = await today();
+      if (taskBag(this).closed) return;
+      this.today = list;
+      cx.notify();
+    }));
+  }
+
   // Today's tokens, read again when the sidebar's scan writes a new report.
   loadQuotas(cx) {
     taskBag(this).replace("quotas", cx.spawn(async (cx) => {
@@ -300,23 +309,31 @@ export class Inbox {
         // A repo's one card goes to an agent not marked addressed, if it has one.
         const marked = (a) => (this.addressedLabel(a.address) ? 1 : 0);
         const places = [];
-        for (const a of all) {
-          const pane = byPane.get(a.pane);
-          if (a.address.includes("/") || !pane?.cwd) continue;
-          if (!this.tops.has(pane.cwd)) {
+        const localAgents = all.filter((a) => !a.address.includes("/") && byPane.get(a.pane)?.cwd);
+        const placeOf = async (cwd) => {
+          if (!this.tops.has(cwd)) {
             // A folder that is gone (a removed worktree) rejects: that agent goes without a repo, the scan goes on.
-            const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: pane.cwd }).catch(() => null);
-            if (r) this.tops.set(pane.cwd, r.stdout.trim());
+            const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd }).catch(() => null);
+            if (r) this.tops.set(cwd, r.stdout.trim());
           }
-          const top = this.tops.get(pane.cwd) ?? "";
+          const top = this.tops.get(cwd) ?? "";
           // A worktree's folder isn't named after its repo, so origin says which it is.
           if (top && !this.origins.has(top)) {
             const origin = await exec("git", ["-C", top, "remote", "get-url", "origin"]).catch(() => null);
-            if (!origin) { this.tops.delete(pane.cwd); continue; }
+            if (!origin) { this.tops.delete(cwd); return null; }
             this.origins.set(top, githubRepo(withoutLogin(origin.stdout)));
           }
           const head = top ? await this.headOf(top) : "";
-          places.push({ address: a.address, repo: this.origins.get(top), branch: pane.branch, head });
+          return { repo: this.origins.get(top), head };
+        };
+        // Agents often share a folder, so each folder is asked once, four at a time.
+        const folders = [...new Set(localAgents.map((a) => byPane.get(a.pane).cwd))], placeIn = new Map();
+        for (let i = 0; i < folders.length; i += 4) {
+          await Promise.all(folders.slice(i, i + 4).map(async (cwd) => placeIn.set(cwd, await placeOf(cwd))));
+        }
+        for (const a of localAgents) {
+          const pane = byPane.get(a.pane), place = placeIn.get(pane.cwd);
+          if (place) places.push({ address: a.address, branch: pane.branch, ...place });
         }
         this.places = places;
         // Another machine's agent can still ask: its question is read over Herdr; its diff would need that machine's git.
@@ -396,7 +413,7 @@ export class Inbox {
           });
         }
         this.prAgents = prAgents;
-        this.today = await today();
+        if (this.reviewView?.() === "maintenance" || this.expanded?.today) this.today = await today();
         for (const i of items) i.at = since[`${i.agent.address}:${i.agent.status}`];
         const rank = (k) => (k === "blocked" ? 0 : k !== "diff" ? 1 : 2);
         const local = items.sort((x, y) => rank(x.kind) - rank(y.kind) || y.at - x.at);
@@ -653,7 +670,15 @@ export class Inbox {
 
   render(cx) {
     if (this.preview) return this.preview.render(cx);
-    this.snap = { launched: launched(), landing: shared(LANDING) ?? {} };
+    const termsList = terminals();
+    this.snap = {
+      launched: launched(),
+      landing: shared(LANDING) ?? {},
+      agentStatus: new Map(agents().map((a) => [a.address, a.status])),
+      termsList,
+      terms: new Map(termsList.map((k) => [k.address, k])),
+      otherAgent: new Map(),
+    };
     try {
       return this.draw(cx);
     } finally {

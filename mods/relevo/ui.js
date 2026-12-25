@@ -77,7 +77,7 @@ export const spinner = (color, size = 11) => svg("mods/relevo/spinner.svg").size
 
 // A glyph from icons/ on a 12 px grid; with no colour it takes the text colour, so it follows button states.
 export const ICONS = ["agent", "ask", "check", "chevron-down", "chevron-right", "clock", "comment", "desktop", "down", "enter", "file",
-  "folder", "gear", "handoff", "land", "more", "note", "pr", "refresh", "relay", "relevo", "review", "run", "search", "server", "tree", "up", "warn", "x"];
+  "folder", "gear", "handoff", "land", "more", "note", "pr", "refresh", "relay", "relevo", "review", "run", "search", "server", "tokens", "tree", "up", "warn", "x"];
 export const icon = (name, color = null, size = 12) => svg(`mods/relevo/icons/${name}.svg`).size(size).flex_none()
   .when(Boolean(color), (el) => el.text_color(color));
 export const chevron = (open, color = null, size = 12) => icon(open ? "chevron-down" : "chevron-right", color, size);
@@ -112,10 +112,10 @@ export function row(t, id, { turn = "open", kind = null, title, detail = null, r
   const stacked = Boolean(reason) && (twoLine ?? (hot || Boolean(detail)));
   // Another machine's row wears that machine's Spaces color as a dot before its title.
   const where = machine ? `${machine.name}${machine.away ? " (offline)" : ""}` : null;
-  const head = h_flex().id(`${id}-head`).min_h(38).py(4).pr(8).gap(8).items_center()
-    .child(lane(t, turn))
-    .child(v_flex().flex_1().min_w(0).gap(2)
-      .child(h_flex().gap(7).items_center().min_w(0)
+  const head = v_flex().id(`${id}-head`).min_h(38).py(4).pr(8).gap(2).justify_center()
+    .child(h_flex().gap(8).items_center().min_w(0)
+      .child(lane(t, turn))
+      .child(h_flex().flex_1().min_w(0).gap(7).items_center()
         .when(Boolean(kind), (el) => el.child(icon(kind, hot ? t.blocked : t.muted)))
         .when(Boolean(machine), (el) => el.child(div().id(`${id}-machine`).size(7).flex_none().rounded_full().bg(machine.color).accessibility_label(where)))
         .child(div().min_w(narrow ? 48 : 0).when(stacked && !detail, (el) => el.flex_1()).truncate().font_semibold().text_size(13).child(title))
@@ -123,12 +123,12 @@ export function row(t, id, { turn = "open", kind = null, title, detail = null, r
         .when(Boolean(reason) && !stacked, (el) => el.child(div().min_w(0).truncate().text_size(13)
           .when(narrow, (r) => r.max_w(100)).when(!narrow, (r) => r.flex_1())
           .text_color(hot ? t.blocked : t.muted).child(reason))))
-      .when(stacked, (el) => el.child(div().id(`${id}-reason`).pl(kind ? 19 : 0).min_w(0).truncate().text_size(11)
-        .text_color(hot ? t.blocked : t.muted).tooltip(reason).child(reason)))
-      .when(Boolean(sub), (el) => el.child(h_flex().pl(19).gap(7).items_center().min_w(0).text_size(11).text_color(t.muted).child(sub)))
-      .when(Boolean(lines), (el) => el.children(lines)))
-    .when(age != null, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(age)))
-    .when(Boolean(action), (el) => el.child(action));
+      .when(age != null, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(age)))
+      .when(Boolean(action), (el) => el.child(action)))
+    .when(stacked, (el) => el.child(div().id(`${id}-reason`).pl(LANE + 8 + (kind ? 19 : 0)).min_w(0).truncate().text_size(11)
+      .text_color(hot ? t.blocked : t.muted).tooltip(reason).child(reason)))
+    .when(Boolean(sub), (el) => el.child(h_flex().pl(LANE + 8 + 19).gap(7).items_center().min_w(0).text_size(11).text_color(t.muted).child(sub)))
+    .when(Boolean(lines), (el) => el.child(v_flex().pl(LANE + 8).min_w(0).gap(2).children(lines)));
   return v_flex().id(id).flex_none().rounded(6).border_1().border_color(selected ? t.accent : `${t.accent}00`)
     .when(selected, (el) => el.bg(t.selected))
     .when(Boolean(onSelect), (el) => el.cursor_pointer().when(!selected, (r) => r.map(lit(t))).on_click((_e, cx) => onSelect(cx)))
@@ -176,7 +176,8 @@ export const legend = (t, id, counts, { narrow = false, dots = false } = {}) => 
 
 const monoFont = () => settings().font_family ?? "JetBrains Mono";
 export function keycap(t, label, { tone = null, font = monoFont() } = {}) {
-  return keyCap(t, label === "enter" ? icon("enter", tone ?? t.muted, 10) : label, { tone, font });
+  const shown = typeof label === "string" && /^(?:cmd|ctrl|alt|shift)-/.test(label) ? formatShortcut(label) : label;
+  return keyCap(t, shown === "enter" ? icon("enter", tone ?? t.muted, 10) : shown, { tone, font });
 }
 
 // The keys that work in this list, at its foot; `right`, like each key, is [caps, label] and sits at the far edge.
@@ -268,11 +269,13 @@ export function toggleFold(view, key, cx, onOpen = null) {
 }
 
 // A "N things" line that folds a list open or shut; `key` names its state in view.expanded.
+// `after` sits beside the fold button rather than inside it so sibling buttons never nest.
 export function foldRow(view, t, id, key, label, { gap = false, onOpen = null, after = null } = {}) {
   const open = Boolean(view.expanded[key]);
-  return Button.new(id).id(id).tab_index(0).selected(open).accessibility_label(`${label}. ${open ? "Collapse" : "Expand"}`)
+  const trigger = Button.new(id).id(id).tab_index(0).selected(open).accessibility_label(`${label}. ${open ? "Collapse" : "Expand"}`)
     .tooltip(`${open ? "Collapse" : "Expand"} ${label}`).focus((el) => el.border_2().border_color(t.accent))
-    .min_h(28).pl(LANE).pr(8).when(gap, (el) => el.pt(6)).when(!gap, (el) => el.py(2))
+    .min_h(28).when(!after, (el) => el.pl(LANE).pr(8).when(gap, (e) => e.pt(6)).when(!gap, (e) => e.py(2)))
+    .when(Boolean(after), (el) => el.flex_1().min_w(0))
     .flex().items_center().gap(5).text_size(11).text_color(t.dim).cursor_pointer()
     .hover((s) => s.text_color(t.muted))
     .on_click((_e, cx) => {
@@ -280,8 +283,10 @@ export function foldRow(view, t, id, key, label, { gap = false, onOpen = null, a
       toggleFold(view, key, cx, onOpen);
     })
     .child(chevron(open))
-    .child(label)
-    .when(Boolean(after), (el) => el.child(after));
+    .child(label);
+  if (!after) return trigger;
+  return h_flex().min_h(28).pl(LANE).pr(8).when(gap, (el) => el.pt(6)).when(!gap, (el) => el.py(2))
+    .items_center().gap(6).child(trigger).child(after);
 }
 
 // A fold's rows under its line, fading in as it opens.

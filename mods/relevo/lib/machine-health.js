@@ -121,15 +121,17 @@ export function alertBadge(sample, limits = null) {
   const cpuPct = Math.round(sample.cpu ?? ((sample.load ?? 0) * 100) / cores);
   const memPct = Math.round(sample.memory ?? 0);
   const diskPct = Math.round(sample.disk ?? 0);
+  const loadRatio = (sample.load ?? 0) / cores;
+  const cpuLabel = loadRatio > 1 ? `Load ${loadRatio.toFixed(1)}×` : `CPU ${cpuPct}%`;
   const metrics = [
-    { key: "RAM", pct: memPct, level: levelOf(memPct, lim.startMemory, ALERT_LIMITS.memory) },
-    { key: "CPU", pct: cpuPct, level: levelOf(sample.load ?? 0, lim.startLoad === null ? null : lim.startLoad * cores, ALERT_LIMITS.load * cores) },
-    { key: "Disk", pct: diskPct, level: levelOf(diskPct, lim.startDisk, ALERT_LIMITS.disk) },
+    { key: "RAM", label: `RAM ${memPct}%`, level: levelOf(memPct, lim.startMemory, ALERT_LIMITS.memory) },
+    { key: "CPU", label: cpuLabel, level: levelOf(sample.load ?? 0, lim.startLoad === null ? null : lim.startLoad * cores, ALERT_LIMITS.load * cores) },
+    { key: "Disk", label: `Disk ${diskPct}%`, level: levelOf(diskPct, lim.startDisk, ALERT_LIMITS.disk) },
   ];
   const worst = metrics.reduce((best, cur) => (RANK[cur.level] > RANK[best.level] ? cur : best), metrics[0]);
   if (worst.level === "ok") return null;
-  const detail = `Memory ${memPct}% · CPU ${cpuPct}% · Disk ${diskPct}%`;
-  return { level: worst.level, label: `${worst.key} ${worst.pct}%`, detail };
+  const detail = `Memory ${memPct}% · Load ${(sample.load ?? 0).toFixed(1)}/${cores} (${cpuPct}%) · Disk ${diskPct}%`;
+  return { level: worst.level, label: worst.label, detail };
 }
 
 // Memory pressure state machine with hysteresis: reaps idle finished-run terminals before alerting,

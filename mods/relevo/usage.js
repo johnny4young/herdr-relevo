@@ -8,14 +8,15 @@ import { ago } from "./lib/time.js";
 import { RANGES, compact, summarize } from "./lib/usage.js";
 import { USAGE, USAGE_OPEN, readReport } from "./usage-scan.js";
 import { TURNS } from "./turns.js";
-import { button, dialogHeader, grabFocus, held, spinner, surface, titleText, withKey, icon } from "./ui.js";
+import { button, dialogHeader, digit, grabFocus, held, overlayHeight, spinner, surface, titleText, withKey, icon } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const NEW_TIP = "New context: tokens cached for the first time. Rereading the cache costs far less, so this and output are what grow a session's cost";
 const QUOTA_TIP = "Tokens are not quota: Anthropic doesn't publish how a subscription weighs them";
+const shareLabel = (ratio) => (ratio > 0 && ratio < 0.005 ? "<1%" : `${Math.round(ratio * 100)}%`);
 
 export function openUsage() {
-  openOverlay({ mod: "relevo", kind: "dialog", width: 880, height: 620, props: { role: "usage" } });
+  openOverlay({ mod: "relevo", kind: "dialog", width: 880, height: overlayHeight(620, 0.85), props: { role: "usage" } });
 }
 
 const segment = (t, id, options, on, pick) => h_flex().id(id).flex_none().h(22).p(1).gap(1).rounded(6).bg(t.raised).text_size(11)
@@ -47,10 +48,24 @@ export class UsageDialog {
   }
 
   key(e, cx) {
-    if (held(e) || e.key !== "escape") return;
-    const overlay = props()?.overlay;
-    if (overlay) closeOverlay(overlay);
-    cx.stop_propagation();
+    if (held(e)) return;
+    if (e.key === "escape") {
+      const overlay = props()?.overlay;
+      if (overlay) closeOverlay(overlay);
+      cx.stop_propagation();
+      return;
+    }
+    if (e.key === "r") {
+      run("relevo.usage-scan");
+      cx.stop_propagation();
+      return;
+    }
+    const n = digit(e);
+    if (n && n <= RANGES.length) {
+      this.range = RANGES[n - 1][0];
+      cx.stop_propagation();
+      cx.notify();
+    }
   }
 
   load(cx) {
@@ -73,7 +88,7 @@ export class UsageDialog {
     return v_flex().id(`usage-${s.key}`).flex_1().min_w(0).h(76).p(10).gap(2).rounded(8).bg(t.background).border_1().border_color(t.border)
       .tooltip(tip)
       .child(h_flex().justify_between().text_size(11).text_color(t.muted)
-        .child(s.label).child(`${Math.round(s.share * 100)}%`))
+        .child(s.label).child(shareLabel(s.share)))
       .child(div().text_size(13).font_semibold().child(`${compact(s.output)} output`))
       .when(Boolean(detail), (el) => el.child(div().text_size(11).text_color(t.muted).truncate().child(detail)));
   }
@@ -125,7 +140,7 @@ export class UsageDialog {
   }
 
   kinds(t, s) {
-    const share = (n) => (s.total.write ? `${Math.round(100 * n / s.total.write)}%` : "");
+    const share = (n) => (s.total.write ? shareLabel(n / s.total.write) : "");
     return v_flex()
       .child(title(t, "WHAT FILLED IT", NEW_TIP))
       .children(s.kinds.map((k) => h_flex().id(`kind-${k.key}`).h(22).flex_none().gap(8).items_center()

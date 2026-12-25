@@ -34,14 +34,16 @@ export class LiveViews {
   liveSigns(ps) {
     const cwd = new Map(ps.map((p) => [p.pane, p.cwd]));
     const terms = new Map(terminals().map((k) => [k.address, k]));
+    const list = agents();
     return {
-      agents: agents().map((a) => {
+      list,
+      agents: list.map((a) => {
         const k = terms.get(a.address);
         return `${a.address}:${a.status}:${cwd.get(a.pane) ?? ""}:${k?.turn ?? ""}:${k?.labels?.[ADDRESSED_LABEL] ?? ""}:${k?.labels?.["agent.stop"] ?? ""}:${k?.labels?.["agent.mcp"] ?? ""}:${k?.labels?.[ASK_LABEL] ?? ""}`;
       }).join("|"),
       spaces: spaces().map((s) => s.folder).join("|"),
-      working: new Set(agents().filter((a) => a.status === "working").map((a) => a.address)),
-      resting: new Set(agents().filter((a) => a.status === "idle" || a.status === "done").map((a) => a.address)),
+      working: new Set(list.filter((a) => a.status === "working").map((a) => a.address)),
+      resting: new Set(list.filter((a) => a.status === "idle" || a.status === "done").map((a) => a.address)),
     };
   }
 
@@ -55,8 +57,9 @@ export class LiveViews {
   watchLive(cx) {
     this.takeDeepAsk?.(cx);
     this.takeRunStart?.(cx);
+    if (this.takeSettled?.()) { this.publish(); cx.notify(); }
     const ps = panes(), now = this.liveSigns(ps), was = this.live, running = runningCommands(ps);
-    this.trackAway(agents(), cx);
+    this.trackAway(now.list, cx);
     const repos = endedFolders(this.commands, running).map((f) => repoOf(f, this.tops.values())).filter(Boolean);
     for (const top of repos) this.dirty.add(top);
     this.live = now;

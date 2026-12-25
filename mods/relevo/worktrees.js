@@ -144,8 +144,12 @@ export async function treeState(w) {
   try {
     const git = (args) => inTree(w, "git", ...args);
     const base = await baseBranch(w.main);
-    const status = await statusOf(w), pushed = await git(["rev-list", "--count", "HEAD", "--not", "--remotes"]);
-    const cherry = base ? await git(["cherry", base, "HEAD"]) : { code: 1 }, ignored = await ignoredFiles(w);
+    const [status, pushed, cherry, ignored] = await Promise.all([
+      statusOf(w),
+      git(["rev-list", "--count", "HEAD", "--not", "--remotes"]),
+      base ? git(["cherry", base, "HEAD"]) : Promise.resolve({ code: 1 }),
+      ignoredFiles(w),
+    ]);
     if (refusal(status)) return { unreadable: refusal(status) };
     if (!base || [status, pushed, cherry, ignored].some((r) => r.code !== 0)) return { unreadable: true };
     return {

@@ -193,7 +193,10 @@ export function mapMine(data, now = Date.now() / 1000) {
     if (reviewers.length) reasons.push(`review from ${reviewers.join(", ")}`);
     if (p.reviewDecision === "CHANGES_REQUESTED" || reviewers.length || threads) skills.push("comments");
     const fresh = !reasons.length && !threads && now - seconds(p.createdAt) < NEW_FOR;
-    if (fresh) reasons.push(ci === "SUCCESS" ? "new, CI passed" : ci === "PENDING" || ci === "EXPECTED" ? "new, CI running" : "new");
+    if (fresh) {
+      reasons.push(ci === "SUCCESS" ? (p.reviewDecision === "APPROVED" ? "approved, CI passed" : "CI passed")
+        : ci === "PENDING" || ci === "EXPECTED" ? "CI running" : "open");
+    }
     return { ...p, repo: p.repository.nameWithOwner, reasons, skills, threads, fresh, hot: skills.includes("fix"), reviewed: reviewedBy(p, me) };
   }).filter((p) => p.reasons.length || p.threads);
   return list.sort(newest);
@@ -206,7 +209,8 @@ export function mapDrafts(data) {
     .sort(newest);
 }
 
-// Your open PRs with nothing left but the merge: CI green, no changes asked, no open threads, no conflicts.
+// Your open PRs with nothing left but the merge: CI green, no changes asked, no open threads, no conflicts. One its branch's
+// rules still block stays here, so it keeps its row and Land when ready; prTurn puts it among those waiting on others.
 export function mapReady(data) {
   return data.viewer.pullRequests.nodes.filter((p) => !p.isDraft && ciOf(p) === "SUCCESS"
     && p.reviewDecision !== "CHANGES_REQUESTED" && !unresolved(p)
