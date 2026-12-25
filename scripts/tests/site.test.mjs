@@ -39,6 +39,7 @@ test("every picture is set at half its pixels, so nothing moves when it loads, a
 
 test("the page loads its files from its own folder and nowhere else", () => {
   const loads = [...tags("script"), ...tags("link"), ...tags("img"), ...tags("source")]
+    .filter((tag) => attr(tag, "rel") !== "canonical")
     .map((tag) => attr(tag, "src") ?? attr(tag, "srcset") ?? attr(tag, "href"));
   for (const file of loads) {
     assert.doesNotMatch(file, /^([a-z]+:)?\/\/|^\//, file);
@@ -46,6 +47,17 @@ test("the page loads its files from its own folder and nowhere else", () => {
   }
   assert.doesNotMatch(readFileSync(join(site, "site.css"), "utf8"), /url\(|@import/);
   assert.doesNotMatch(readFileSync(join(site, "site.js"), "utf8"), /\bimport\b|fetch\(|https?:/);
+});
+
+// A share card needs absolute addresses, and the picture's real size.
+test("the page names the address it is published at, and a picture of its own for the share card", () => {
+  const address = "https://johnny4young.github.io/herdr-relevo/";
+  const meta = (name) => attr(tags("meta").find((tag) => attr(tag, "property") === name) ?? "", "content");
+  assert.equal(attr(tags("link").find((tag) => attr(tag, "rel") === "canonical"), "href"), address);
+  assert.equal(meta("og:url"), address);
+  const image = meta("og:image");
+  assert.ok(image.startsWith(`${address}shots/`), image);
+  assert.deepEqual([Number(meta("og:image:width")), Number(meta("og:image:height"))], size(image.slice(address.length)));
 });
 
 // Chrome blocks module scripts on file:// pages, and the README says to open index.html from disk.
