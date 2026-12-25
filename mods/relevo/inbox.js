@@ -118,7 +118,7 @@ export class Inbox {
     this.nextAt = new Map();
     this.reply = InputState.new({ value: "", placeholder: "Reply · Enter sends, Esc cancels" });
     this.reply.on("submit", (_e, cx) => this.sendReply(cx));
-    this.dkReply = InputState.new({ value: "", placeholder: "Reply in Herdr fork · Enter sends, Esc cancels" });
+    this.dkReply = InputState.new({ value: "", placeholder: "Reply · Enter sends, Esc cancels" });
     this.dkReply.on("submit", (_e, cx) => this.sendDesktopReply(cx));
     this.dkReplying = null;
     this.secretField = InputState.new({ value: "", placeholder: "Paste secret · Enter saves to Keychain" });

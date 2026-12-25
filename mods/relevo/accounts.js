@@ -1,4 +1,4 @@
-import { exec, home, readTextFile, run, setShared, spaces, shared, terminals, writeTextFile } from "herdr";
+import { home, readTextFile, run, setShared, spaces, shared, terminals } from "herdr";
 import { FALLBACK } from "./config.js";
 import * as config from "./config.js";
 import { FIVE_HOURS, WEEK, windowOf, windowLabel } from "./lib/time.js";
@@ -12,7 +12,7 @@ import { PROVIDERS, providerOf, providerOfApp, quotaOf } from "./lib/providers.j
 export const API_QUOTAS = "relevo.quota.api";
 export const quotaError = (key) => shared(API_QUOTAS)?.[key]?.error ?? null;
 
-export { ACCOUNTS, CODEX, OTHERS, accountOf, allAccounts, findAccount, launchArgv, providerFor } from "./lib/launch.js";
+export { ACCOUNTS, CODEX, OTHERS, accountOf, allAccounts, findAccount, forkArgv, launchArgv, providerFor } from "./lib/launch.js";
 export const knownAccount = (key) => allAccounts().some((a) => a.key === key);
 // The accounts whose own Claude Code files (history, transcripts) Relevo reads.
 export const claudeAccounts = () => ACCOUNTS.filter((a) => providerOf(a) === PROVIDERS.claude && a.claudeDir);
@@ -129,25 +129,6 @@ export const resumeArgv = (key, id, { env = null } = {}) => {
   const { prefix, values } = envPrefix(env, 1);
   return shellArgv(`${prefix}${accountOf(key).launcher} --resume ${pos(values.length + 1)}`, ...values, id);
 };
-
-// Always passes --fork-session so Herdr never races Claude Desktop on the same session file.
-export const forkResumeArgv = (key, id, { env = null } = {}) => {
-  if (!SESSION_UUID.test(String(id ?? ""))) throw Error("Invalid session id");
-  const merged = providerOf(accountOf(key)).key === "claude" ? { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1", ...(env ?? {}) } : env;
-  const { prefix, values } = envPrefix(merged, 1);
-  return shellArgv(`${prefix}${accountOf(key).launcher} --resume ${pos(values.length + 1)} --fork-session`, ...values, id);
-};
-
-// Writes prompt text to a private 0600 file without ever passing the text in process argv.
-export async function writePrivatePrompt(text) {
-  const id = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  const dir = `${home()}/.local/state/relevo/prompts`;
-  const file = `${dir}/${id}.txt`;
-  await exec("sh", ["-c", 'mkdir -p "$1" && chmod 700 "$1"', "sh", dir]).catch(() => null);
-  await writeTextFile(file, String(text ?? ""));
-  await exec("chmod", ["600", file]).catch(() => null);
-  return file;
-}
 
 // Attaches to a Claude background session, tagging this terminal while attached so Reviews hides the duplicate.
 export const attachArgv = (key, jobId) => {

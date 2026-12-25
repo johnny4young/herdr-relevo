@@ -1,13 +1,12 @@
 // Reads token usage from Claude's and Codex's transcripts into a saved state, a range of bytes at a time, so
 // the first read of months of files spreads over many short commands and later reads only take what was added.
-import { agents, appHome, exec, home, panes, readTextFile, writeTextFile, setShared, terminals, shared, window } from "herdr";
+import { agents, appHome, exec, home, readTextFile, writeTextFile, setShared, terminals, shared, window } from "herdr";
 import { allAccounts, providerFor } from "./accounts.js";
-import { PROVIDERS, providerOf, providerOfApp } from "./lib/providers.js";
+import { PROVIDERS, providerOf } from "./lib/providers.js";
 import { desktopActivity } from "./lib/desktop.js";
-import { matchAgyTerminal } from "./lib/agy.js";
-import { detectStall } from "./lib/pulse.js";
-import { AGY_SESSIONS } from "./agy-watch.js";
-import { readTerminalRows } from "./terminal-io.js";
+import { STALL_MS, quietSince } from "./lib/pulse.js";
+import { liveAgySessions } from "./agy-watch.js";
+import { readTerminalTail } from "./terminal-io.js";
 import {
   AWK, AGY_AWK, AGY_SCAN, CLAUDE_SCAN, CODEX_SCAN, CONTEXT_SCAN, LIST, addAgy, addClaude, addCodex, contextOf, cutDay, emptyState, parseList,
   parseScan, plan, projectFromPath, prune, reportOf, runFolders, SeenIds,
@@ -19,6 +18,7 @@ export const REPORT = `${DIR}/report.json`;
 export const USAGE = "relevo.usage";
 export const USAGE_OPEN = "relevo.usage.open";
 export const AGENT_CONTEXT = "relevo.agentContext";
+const SCREEN_AFTER_MS = 60000;
 const SAVE_EVERY = 5;
 const PROGRESS_EVERY = 1000;
 const STUCK_MS = 15 * 60e3;
@@ -271,13 +271,14 @@ export async function readReport() {
   }
 }
 
-// Each live agent's model, context, live tool activity, silent stall state and cache life, for the agents list.
+// Each live agent's model, context, cache life, what it is doing and since when it is quiet, for the agents list. Only a
+// transcript whose agent worked or took a turn since the last read is read again; the others keep their values.
 export class ContextWatch {
   constructor() {
     // address -> "path|turn" when last read
     this.read = new Map();
-    // address -> stall tracking state from detectStall()
-    this.stalls = new Map();
+    // address -> quietSince()'s answer
+    this.quiet = new Map();
   }
 
   async tick() {
@@ -291,12 +292,8 @@ export class ContextWatch {
   }
 
   async publish() {
-    const allTerms = terminals().filter((k) => k.state === "live");
-    const live = allTerms.filter((k) => k.labels?.["agent.transcript"]);
-    const agyLive = allTerms.filter((k) => !k.labels?.["agent.transcript"] && providerOfApp(k.agent)?.key === "agy");
-    const agentList = agents();
-    const statusByAddr = new Map(agentList.map((a) => [a.address, a.status]));
-    const working = new Set(agentList.filter((a) => a.status === "working").map((a) => a.address));
+    const live = terminals().filter((k) => k.state === "live" && k.labels?.["agent.transcript"]);
+    const working = new Set(agents().filter((a) => a.status === "working").map((a) => a.address));
     const sign = (k) => `${k.labels["agent.transcript"]}|${k.turn ?? ""}`;
     const stale = live.filter((k) => working.has(k.address) || this.read.get(k.address) !== sign(k));
     const before = shared(AGENT_CONTEXT) ?? {}, next = {};
@@ -306,71 +303,39 @@ export class ContextWatch {
       const r = await exec("sh", ["-c", CONTEXT_SCAN, "sh", AWK, ...paths]).catch(() => null);
       if (!r) return;
       const found = new Map(parseScan(r.stdout).map((f) => [f.path, contextOf(f)]));
-      // Extract live tool verb for working Claude terminals from the tail of their transcript.
-      const doingByPath = new Map();
-      const workingPaths = [...new Set(stale.filter((k) => working.has(k.address)).map((k) => k.labels["agent.transcript"]))];
-      await Promise.all(workingPaths.map(async (p) => {
-        const tail = await exec("tail", ["-c", "65536", "--", p]).catch(() => null);
-        if (tail?.stdout) {
-          const act = desktopActivity(tail.stdout);
-          if (act.doing) doingByPath.set(p, act.doing);
-        }
-      }));
+      const doing = new Map(await Promise.all([...new Set(stale.filter((k) => working.has(k.address)).map((k) => k.labels["agent.transcript"]))].map(async (path) => {
+        const tail = await exec("tail", ["-c", "65536", "--", path]).catch(() => null);
+        return [path, desktopActivity(tail?.stdout).doing];
+      })));
       for (const k of stale) {
-        const p = k.labels["agent.transcript"];
-        const c = found.get(p);
-        if (c) {
-          const doing = working.has(k.address) ? (doingByPath.get(p) ?? null) : null;
-          next[k.address] = { ...c, ...(doing ? { doing } : {}) };
-        }
+        const path = k.labels["agent.transcript"], c = found.get(path);
+        if (c) next[k.address] = { ...c, doing: doing.get(path) ?? null };
         this.read.set(k.address, sign(k));
       }
     }
-    // Match live Herdr Antigravity terminals against scanned brain transcripts.
-    const agySessions = shared(AGY_SESSIONS) ?? [];
-    if (agyLive.length && agySessions.length) {
-      const paneCwd = new Map(panes().map((p) => [p.terminal, p.cwd]));
-      for (const k of agyLive) {
-        const match = matchAgyTerminal(agySessions, k, paneCwd.get(k.address) ?? k.cwd);
-        if (!match) continue;
-        next[k.address] = {
-          id: match.id, model: match.model || "antigravity", at: match.at, context: match.context,
-          maxWindow: match.maxWindow, ttl: match.ttl, provider: "agy",
-          ...(working.has(k.address) && match.doing ? { doing: match.doing } : {}),
-          ...(match.question ? { question: match.question } : {}),
-        };
-      }
+    for (const address of this.read.keys()) if (!live.some((k) => k.address === address)) this.read.delete(address);
+    for (const [address, s] of liveAgySessions()) {
+      next[address] = { provider: "agy", model: s.model, at: s.at, context: s.context, question: s.question, doing: working.has(address) ? s.doing : null };
     }
-    // Track silent stalls on working agents via terminal screen fingerprint + transcript timestamp.
-    const nowMs = Date.now();
-    const liveAddrs = new Set(allTerms.map((k) => k.address));
-    for (const addr of this.stalls.keys()) if (!liveAddrs.has(addr)) this.stalls.delete(addr);
-    for (const addr of this.read.keys()) if (!live.some((k) => k.address === addr)) this.read.delete(addr);
-    await Promise.all(Object.entries(next).map(async ([addr, ctx]) => {
-      const status = statusByAddr.get(addr) ?? "idle";
-      if (status !== "working") {
-        this.stalls.delete(addr);
-        delete ctx.stalled;
-        delete ctx.quietMs;
-        return;
-      }
-      const rows = readTerminalRows(addr, 12);
-      const screen = rows ? rows.join("\n") : "";
-      const st = detectStall(this.stalls.get(addr), { screen, at: ctx.at, status, nowMs });
-      this.stalls.set(addr, st);
-      if (st.stalled) {
-        ctx.stalled = true;
-        ctx.quietMs = st.quietMs;
-      } else {
-        delete ctx.stalled;
-        delete ctx.quietMs;
-      }
-    }));
+    await this.markQuiet(next, working);
     const value = Object.keys(next).length ? next : null;
     const prev = shared(AGENT_CONTEXT) ?? null;
-    const displaySig = (map) => !map ? null : Object.fromEntries(Object.entries(map).map(([k, v]) => [
-      k, [v.model, Math.round((v.context ?? 0) / 1000), v.ttl, Math.floor((v.at ?? 0) / 60), v.doing ?? null, Boolean(v.stalled), v.question ?? null],
-    ]));
+    const displaySig = (map) => !map ? null : Object.fromEntries(Object.entries(map).map(([k, v]) => [k,
+      [v.model, Math.round((v.context ?? 0) / 1000), v.ttl, Math.floor((v.at ?? 0) / 60), v.doing ?? null, v.quietSince ?? null, v.question ?? null]]));
     if (JSON.stringify(displaySig(value)) !== JSON.stringify(displaySig(prev))) setShared(AGENT_CONTEXT, value);
+  }
+
+  // A transcript also stands still while a command runs, so the screen decides; it is read only once the transcript stops.
+  async markQuiet(next, working) {
+    const now = Date.now();
+    const still = Object.entries(next).filter(([address, c]) => working.has(address) && now - c.at * 1000 > SCREEN_AFTER_MS);
+    for (const address of this.quiet.keys()) if (!still.some(([a]) => a === address)) this.quiet.delete(address);
+    await Promise.all(still.map(async ([address, c]) => {
+      const screen = await readTerminalTail(address, 0);
+      if (!screen.trim()) return this.quiet.delete(address);
+      const q = quietSince(this.quiet.get(address), screen, c.at, now);
+      this.quiet.set(address, q);
+      if (now - q.since >= STALL_MS) c.quietSince = q.since;
+    }));
   }
 }

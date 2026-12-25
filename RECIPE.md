@@ -84,7 +84,7 @@ Colors are the theme's, except `dim` and `muted`: every panel raises them toward
     base branch's newer run of the same workflow when that one passed or is running, and a failed card is read again every
     2 min, so a rerun that passes lands it.
   - `IN DESKTOP`: a row per Claude Desktop session that asks something; the ones ready for review fold under "▸ N ready for review": `project
-    · title`, its question or summary, its last message when selected, **Open in Claude Desktop** and ✓, which folds it under "▸ N addressed" until it does
+    · title`, its question or summary, its last message when selected, **Desktop** (`o`), **Pull here** (`p`), **Reply** (`r`), **Fork…** (`h`) and ✓, which folds it under "▸ N addressed" until it does
     something new.
   - "▸ Agent time today · <total>" with **Week** on the line; open, one row per project with today's time, tickets included. The name and the time, nothing else.
   - **Maintenance** also lists TERMINALS TO TIDY, from the same terminal records as Spaces: a command that failed
@@ -162,7 +162,8 @@ Colors are the theme's, except `dim` and `muted`: every panel raises them toward
   outside Herdr (Terminal, iTerm, VS Code, Ghostty…, noted by the hook, with the app's name) join the section of their
   state. A ✓ on hover settles an idle or done agent under a **SETTLED** group, last and open. Each reads like an agent: what it is doing now ("editing ui.js"),
   what it asks, or its last words, from the end of its local transcript. A click opens its last message in place, with
-  **Open in Claude Desktop** or **Show <app>**.
+  **Pull here** and **Desktop**, **Resume here** (Antigravity) or **Show <app>**. A working agent whose screen and transcript stand still for
+  5 minutes gets a `quiet 6m` tag in `ansi3`; a click on it peeks at the terminal.
 - **Settings dialog** (800×700, gear button in the bottom status bar): accounts (chip preview, label, letter, launcher, Claude
   dir, colors), Codex's launcher, OTHER CLIS (launcher, On/Off, × and **Offer again** for an ignored one), contexts (label, account, orgs), fallback order, repos root, skills, review owners, live **HEALTH** diagnostics (git, gh auth, hc, hook, Codex CLI, runs runtime, account quotas) and **ABOUT**; Save.
 - **Week dialog** (720×460): `Agent time · week of <date>` with ‹ › and **Copy**, a table of tickets × Mon–Sun
@@ -283,8 +284,8 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
 - **While you were away**: back after 10 minutes or more behind other apps (or with the Mac asleep), a card tops
   Reviews with the agents that finished (and their last line), the ones waiting, what changed on your PRs, the
   quota each account spent and the agent time. Each row goes to its agent or PR; **✓** dismisses it.
-- **Sessions**: `⌥⌘E` lists past Claude sessions of the focused repo (its worktrees included), newest first, with
-  title, folder, branch, PR and account; Tab switches to every repo. Typing filters, Enter resumes the session in its
+- **Sessions**: `⌥⌘E` lists past Claude, Antigravity and Codex sessions of the focused repo (its worktrees included), newest first, with
+  title, folder, branch, PR and account; Tab switches to every repo and ⇧Tab to one CLI. Typing filters, Enter resumes the session in its
   folder with its account (`--resume`). Running sessions and ones whose transcript Claude deleted aren't offered.
 - **Quick replies**: `⌥⌘S`, ↩ beside an agent in the list, or **Reply** on a Reviews card opens a field with the
   replies from `config.js` (`REPLIES`, editable in Settings). The list has the keyboard: ↑/↓ and Enter, or a

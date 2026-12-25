@@ -3,14 +3,15 @@ import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { exec, notify, props, agents, panes, home, readTextFile, writeTextFile, openOverlay, closeOverlay, shared } from "herdr";
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
-import { claudeAccounts, writePrivatePrompt } from "./accounts.js";
+import { claudeAccounts } from "./accounts.js";
 import { contextOfPath } from "./context.js";
 import { button, fieldFrame, grabFocus, surface } from "./ui.js";
 import { historySuggestions, rankReplies, recordUse, normal } from "./lib/replies.js";
 import { cacheState, kTokens } from "./lib/pulse.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
 import { openHandoff } from "./handoff.js";
-import { runtimeCommand } from "./runtime-cli.js";
+import { runtimeSend } from "./runtime-cli.js";
+import { RADIUS } from "./lib/scale.js";
 import { taskBag } from "./lib/tasks.js";
 
 // Older config.js files have no REPLIES; a missing named import would stop the whole mod.
@@ -75,17 +76,15 @@ export async function openReplies(address = agents().find((a) => a.focused)?.add
   });
 }
 
-// Sends /clear then the message in one detached runtime process so closing the overlay never drops the message.
+// One process sends both (runtime/clear-send.mjs), so closing the dialog can't leave the agent cleared without its message.
 export async function clearAndSendTo(address, name, text) {
-  const promptFile = await writePrivatePrompt(text);
-  const r = await runtimeCommand({ action: "clear-and-send", address, promptFile }, { timeout: 35000 }).catch(() => null);
-  let out = {};
-  try { out = JSON.parse(r?.stdout || "{}"); } catch { /* handled below */ }
-  if (r?.code !== 0 || !out.result?.ok) {
-    notify({ title: `Could not clear & send to ${name}`, body: out.error || r?.stderr?.trim().split("\n")[0] || "Check the agent", level: "warning" });
+  try {
+    await runtimeSend({ action: "clear-and-send", address }, text, { timeout: 35000 });
+  } catch (e) {
+    notify({ title: `Could not send to ${name}`, body: e.message, level: "warning" });
     return false;
   }
-  notify({ title: `Cleared & sent to ${name}`, body: text, level: "success", timeout: 2000 });
+  notify({ title: `Sent to ${name}`, body: text, level: "success", timeout: 2000 });
   await countUse(text);
   return true;
 }
@@ -173,17 +172,17 @@ export class QuickReplies {
     const t = theme(), p = props(), typed = Boolean(this.input.value().trim()), cold = Number(p?.coldContext) > 0;
     return surface(t, "quick-replies", "palette").size_full()
       .child(div().text_size(11).text_color(t.dim).truncate().child(`To ${p?.name ?? ""}`))
-      .when(cold, (el) => el.child(h_flex().id("reply-cache-guard").px(8).py(5).gap(6).items_center().rounded(6).bg(t.raised)
+      .when(cold, (el) => el.child(h_flex().id("reply-cache-guard").px(8).py(5).gap(6).items_center().rounded(RADIUS.control).bg(t.raised)
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.ansi3)
-          .child(`Cache cold · ${kTokens(p.coldContext)} ctx`))
-        .child(button(t, "reply-clear-first", this.clearFirst ? "✓ /clear first" : "↺ /clear first", (cx) => {
+          .child(`Cache gone · ${kTokens(p.coldContext)}`))
+        .child(button(t, "reply-clear-first", "/clear first", (cx) => {
           this.clearFirst = !this.clearFirst;
           cx.notify();
-        }, { size: "sm", kind: this.clearFirst ? "solid" : "outline", tip: "Run /clear and wait for idle before sending your reply" }))
-        .child(button(t, "reply-compact-handoff", "Compact → new", () => {
+        }, { size: "sm", selected: this.clearFirst, tip: "Send /clear, then your message" }))
+        .child(button(t, "reply-compact-handoff", "Continue in new…", () => {
           closeOverlay(p.overlay);
           openHandoff(p.address, "cache");
-        }, { size: "sm", kind: "outline", tip: "Start a fresh agent from a concise handoff note" }))))
+        }, { size: "sm", tip: "Continue in a new agent from a note" }))))
       .child(fieldFrame(t, Input.new(this.input).id("reply-input").disabled(this.sending)))
       .when(this.sending, (el) => el.child(div().id("reply-send-status").role("status").text_size(11).text_color(t.muted)
         .child(this.clearFirst ? "Clearing & sending…" : "Sending…")))

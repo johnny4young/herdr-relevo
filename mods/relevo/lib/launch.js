@@ -3,6 +3,7 @@ import { ACCOUNTS as CONFIGURED, CODEX as CODEX_ACCOUNT } from "../config.js";
 import * as config from "../config.js";
 import { PROVIDERS, providerOf } from "./providers.js";
 import { shellArgv } from "./session-env.js";
+import { SESSION_UUID } from "./elsewhere.js";
 
 // `file` is the statusline's quota snapshot for that account.
 const withFile = (a, provider) => ({ ...a, provider: a.provider ?? provider, file: `quota-${a.key}.json` });
@@ -14,11 +15,12 @@ export const OTHERS = (config.OTHER_CLIS ?? []).map((a) => withFile(a, a.provide
 // Every account the config names, on or off.
 export const allAccounts = () => [...ACCOUNTS, CODEX, ...OTHERS];
 export const findAccount = (key) => allAccounts().find((p) => p.key === key) ?? null;
-const defaultProviderAccount = (key) => {
-  const p = PROVIDERS[key];
-  return p && !p.caps.accounts && p.chip ? withFile({ key: p.key, provider: p.key, launcher: p.bin, ...p.chip }, p.key) : null;
+// A one-login CLI running here without its account in the config is still itself, not the first Claude account.
+const unlisted = (key) => {
+  const p = Object.hasOwn(PROVIDERS, key ?? "") ? PROVIDERS[key] : null;
+  return p?.chip && !p.caps.accounts ? withFile({ key: p.key, launcher: p.bin, ...p.chip }, p.key) : null;
 };
-export const accountOf = (key) => findAccount(key) ?? defaultProviderAccount(key) ?? ACCOUNTS[0];
+export const accountOf = (key) => findAccount(key) ?? unlisted(key) ?? ACCOUNTS[0];
 export const providerFor = (key) => providerOf(accountOf(key));
 
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
@@ -59,6 +61,15 @@ export function launchArgv(key, prompt, args = [], { guardBin = null, env = null
     ...lead,
     ...args,
   );
+}
+
+// Where a panel leaves a message for the runtime to send, under the home folder.
+export const PROMPTS = ".local/state/relevo/prompts";
+
+// A copy of a Claude session that goes on by itself: two programs writing one session file would damage it.
+export function forkArgv(key, id, prompt = null) {
+  if (!SESSION_UUID.test(id ?? "")) throw Error("Invalid session id");
+  return launchArgv(key, prompt, ["--resume", id, "--fork-session"], { env: { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" } });
 }
 
 // Agents write only their checkout and the reports folder, each by its own CLI's flags (lib/providers.js). `root` is

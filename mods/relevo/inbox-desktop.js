@@ -1,37 +1,28 @@
 // Claude Desktop and CLI background sessions in the Inbox: what asks you something or waits for your review. Mixed into Inbox.
 import { div } from "gpui-kit";
 import { Input } from "gpui-base";
-import { home, notify, shared, setShared } from "herdr";
+import { notify, shared, setShared } from "herdr";
 import { DESKTOP, openDesktop } from "./desktop.js";
 import { ELSEWHERE, openBackgroundSession } from "./elsewhere.js";
-import { accountFor, contextOfPath, inFocus } from "./context.js";
-import { accountOf, forkResumeArgv, openInFolder, writePrivatePrompt } from "./accounts.js";
+import { contextOfPath, inFocus } from "./context.js";
+import { AGY_SESSIONS, AGY_SETTLED } from "./agy-watch.js";
+import { accountOf, claudeAccounts, forkArgv, openInFolder } from "./accounts.js";
 import { openDesktopHandoff } from "./handoff.js";
-import { runtimeCommand } from "./runtime-cli.js";
+import { runtimeSend } from "./runtime-cli.js";
 import { desktopKey, isSettled } from "./lib/desktop.js";
-import { SESSION_UUID, elsewhereKey, isElsewhereSettled } from "./lib/elsewhere.js";
+import { elsewhereKey, isElsewhereSettled } from "./lib/elsewhere.js";
 import { ago } from "./lib/time.js";
-import { taskBag } from "./lib/tasks.js";
 
 // Each holds { session id: when it was settled }, so a session shows again once it does something later.
 const SETTLED = "relevo.desktop.settled";
 const ELSEWHERE_SETTLED = "relevo.elsewhere.settled";
 const RANK = { blocked: 0, review: 1 };
 
-// Opens a safe --fork-session Herdr tab for a Claude Desktop session and marks it settled.
-export function pullDesktopSession(sessionOrId) {
-  const target = typeof sessionOrId === "string" ? sessionOrId : sessionOrId?.id;
-  if (!target) return false;
-  const s = (shared(DESKTOP) ?? []).find((x) => x.id === target) ?? (typeof sessionOrId === "object" ? sessionOrId : null);
-  if (!s || !SESSION_UUID.test(s.cli ?? "")) return false;
-  const folder = s.cwd || home();
-  const acct = s.account || accountFor(folder);
-  const name = s.project || folder.split("/").pop() || "Desktop";
-  openInFolder({
-    name, folder, tab: `${(s.title || name).slice(0, 24)} · ${accountOf(acct).letter}`,
-    argv: forkResumeArgv(acct, s.cli),
-  });
-  setShared("relevo.settle.ask", { kind: "desktop", id: s.id, at: Date.now() });
+// Goes on with a Claude Desktop session in a tab here, from a copy; Desktop keeps its own.
+export function pullDesktopSession(id) {
+  const s = (shared(DESKTOP) ?? []).find((x) => x.id === id);
+  if (!s?.account || !s.cwd) return false;
+  openInFolder({ name: s.project, folder: s.cwd, tab: `${(s.title || s.project).slice(0, 24)} · ${accountOf(s.account).letter}`, argv: forkArgv(s.account, s.cli) });
   return true;
 }
 
@@ -50,7 +41,7 @@ export class DesktopViews {
   takeSettled() {
     if (!this.addressedRead) return false;
     const next = { ...this.addressed };
-    for (const [key, keyOf] of [[SETTLED, desktopKey], [ELSEWHERE_SETTLED, elsewhereKey]]) {
+    for (const [key, keyOf] of [[SETTLED, desktopKey], [ELSEWHERE_SETTLED, elsewhereKey], [AGY_SETTLED, elsewhereKey]]) {
       for (const [id, at] of Object.entries(shared(key) ?? {})) if (at > (next[keyOf({ id })] ?? 0)) next[keyOf({ id })] = at;
     }
     if (Object.keys(next).every((k) => next[k] === this.addressed[k])) return false;
@@ -62,7 +53,8 @@ export class DesktopViews {
   publishSettled() {
     if (!this.addressedRead) return;
     this.takeSettled();
-    for (const [key, list, settled, keyOf] of [[SETTLED, DESKTOP, isSettled, desktopKey], [ELSEWHERE_SETTLED, ELSEWHERE, isElsewhereSettled, elsewhereKey]]) {
+    for (const [key, list, settled, keyOf] of [[SETTLED, DESKTOP, isSettled, desktopKey],
+      [ELSEWHERE_SETTLED, ELSEWHERE, isElsewhereSettled, elsewhereKey], [AGY_SETTLED, AGY_SESSIONS, isElsewhereSettled, elsewhereKey]]) {
       const marks = Object.fromEntries((shared(list) ?? []).filter((s) => settled(s, this.addressed)).map((s) => [s.id, this.addressed[keyOf(s)]]));
       if (JSON.stringify(shared(key) ?? {}) !== JSON.stringify(marks)) setShared(key, marks);
     }
@@ -85,71 +77,50 @@ export class DesktopViews {
 
   settleBackground(s, on, cx) { this.settleSession(ELSEWHERE_SETTLED, elsewhereKey(s), s, on, cx); }
 
-  startDesktopReply(s, cx) {
+  startDesktopReply(s, cx, text = "") {
     this.sel = `dk-${s.id}`;
     this.dkReplying = s.id;
-    this.dkReply?.set_value("");
-    this.dkReply?.focus();
+    this.dkReply.set_value(text);
+    this.dkReply.focus();
     cx.notify();
   }
 
-  sendDesktopReply(cx) {
-    const id = this.dkReplying;
-    const text = String(this.dkReply?.value() ?? "").trim();
-    if (!id || !text) return;
-    const s = (shared(DESKTOP) ?? []).find((x) => x.id === id);
+  endDesktopReply(cx) {
     this.dkReplying = null;
-    this.dkReply?.set_value("");
-    this.dkReply?.blur?.();
-    this.h?.focus();
+    this.dkReply.blur?.();
+    this.h.focus();
     cx.notify();
-    if (!s || !SESSION_UUID.test(s.cli ?? "")) return;
-    const folder = s.cwd || home();
-    const acct = s.account || accountFor(folder);
-    cx.spawn(async (c) => {
+  }
+
+  // Answers from a copy in a tab here. The tab opens from a process of its own (runtime/fork-desktop.mjs).
+  sendDesktopReply(cx) {
+    const s = (shared(DESKTOP) ?? []).find((x) => x.id === this.dkReplying), text = this.dkReply.value().trim();
+    if (s && !text) return;
+    this.endDesktopReply(cx);
+    if (!s?.account) return notify({ title: "That session is no longer listed", body: "Nothing was sent.", level: "warning" });
+    cx.spawn(async (cx) => {
       try {
-        const promptFile = await writePrivatePrompt(text);
-        const r = await runtimeCommand({
-          action: "fork-desktop", account: acct, sessionId: s.cli,
-          cwd: folder, project: s.project, title: s.title, promptFile,
-        }, { timeout: 30000 });
-        const out = JSON.parse(r?.stdout || "{}");
-        if (r?.code !== 0 || !out.result?.ok) throw Error(out.error || r?.stderr || "Could not fork Desktop session");
-        if (!taskBag(this).closed) this.settleDesktop(s, true, c);
-        notify({ title: `Replied in Herdr · ${s.project}`, body: text, level: "success", timeout: 2500 });
-      } catch (err) {
-        notify({ title: `Could not reply to ${s.project}`, body: String(err?.message ?? err).slice(0, 120), level: "warning" });
+        await runtimeSend({ action: "fork-desktop", account: s.account, sessionId: s.cli, cwd: s.cwd, title: s.title }, text, { timeout: 30000 });
+        notify({ title: `Sent to ${s.project}`, body: text, level: "success", timeout: 2000 });
+        this.settleDesktop(s, true, cx);
+      } catch (e) {
+        notify({ title: `Could not reply to ${s.project}`, body: e.message, level: "warning" });
+        if (!this.dkReplying && !this.replying) this.startDesktopReply(s, cx, text);
       }
     });
   }
 
-  // What a Desktop row can do: when the CLI transcript UUID is known, Pull / Reply / Fork work safely via --fork-session.
+  // What a Desktop row can do, for its buttons, its keys and its keycaps alike. A copy goes on here only when the session's
+  // transcript was found in one of your accounts.
   desktopActions(s, settled = false) {
-    const canBridge = SESSION_UUID.test(s.cli ?? "");
-    const open = { id: `dk-open-${s.id}`, key: "o", label: "Desktop", tip: "Open in Claude Desktop", run: () => openDesktop(s.id), kind: s.state === "blocked" ? "go" : "outline" };
-    const actions = [];
-    if (canBridge) {
-      actions.push({
-        id: `dk-pull-${s.id}`, key: "p", label: "Pull here", kind: "outline",
-        tip: "Fork into a Herdr tab (--resume --fork-session) and settle this row",
-        run: (cx) => { if (pullDesktopSession(s)) this.settleDesktop(s, true, cx); },
-      });
-      actions.push({
-        id: `dk-reply-${s.id}`, key: "r", label: "Reply", kind: "outline",
-        tip: "Reply inline and continue in a forked Herdr tab",
-        run: (cx) => this.startDesktopReply(s, cx),
-      });
-      if (s.transcript && s.account) {
-        actions.push({
-          id: `dk-fork-${s.id}`, key: "h", label: "Fork…", kind: "outline",
-          tip: "Fork this Desktop conversation onto another Claude account",
-          run: () => openDesktopHandoff(s),
-        });
-      }
-    }
     return {
-      main: open,
-      actions,
+      main: { id: `dk-open-${s.id}`, key: "o", label: "Desktop", tip: "Open in Claude Desktop", run: () => openDesktop(s.id), kind: s.state === "blocked" ? "go" : "outline" },
+      actions: !s.account ? [] : [
+        { id: `dk-pull-${s.id}`, key: "p", label: "Pull here", tip: "Continue in a tab here, from a copy", kind: "outline",
+          run: (cx) => { if (pullDesktopSession(s.id)) this.settleDesktop(s, true, cx); } },
+        { id: `dk-reply-${s.id}`, key: "r", label: "Reply", tip: "Answer in a tab here, from a copy", kind: "outline", run: (cx) => this.startDesktopReply(s, cx) },
+        ...(claudeAccounts().length > 1 ? [{ id: `dk-fork-${s.id}`, key: "h", label: "Fork…", tip: "Continue a copy with another account", kind: "outline", run: () => openDesktopHandoff(s) }] : []),
+      ],
       mark: this.markAction(s.id, settled, (on, cx) => this.settleDesktop(s, on, cx), "Addressed: hide until the session does something new",
         { on: "dk-settle", off: "dk-undo" }),
     };
@@ -172,6 +143,7 @@ export class DesktopViews {
       lines: [
         named ? div().id(`dk-says-${s.id}`).truncate().text_size(11).text_color(t.muted).child(named) : null,
         s.said ? div().id(`dk-said-${s.id}`).text_size(11).text_color(t.foreground).child(s.said.length > 320 ? `${s.said.slice(0, 319)}…` : s.said) : null,
+        // A click in the field must not reach the row, which would toggle it and take the focus.
         replying ? div().id(`dk-reply-field-${s.id}`).mt(2).h(28).px(8).flex().items_center().rounded(6).border_1()
           .border_color(t.accent).bg(t.background).on_click((_e, cx) => cx.stop_propagation()).child(Input.new(this.dkReply).h_full()) : null,
       ],

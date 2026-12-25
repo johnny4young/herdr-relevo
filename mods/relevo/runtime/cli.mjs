@@ -291,11 +291,9 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (parsed.payload.action === 'handoff') {
       return { code: 0, output: { result: await handoff({ home: parsed.home, payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }), ...deps.handoffOptions }) } };
     }
-    if (parsed.payload.action === 'clear-and-send') {
-      return { code: 0, output: { result: await clearAndSend({ userHome: deps.userHome ?? os.homedir(), payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }) }) } };
-    }
-    if (parsed.payload.action === 'fork-desktop') {
-      return { code: 0, output: { result: await forkDesktop({ userHome: deps.userHome ?? os.homedir(), payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }) }) } };
+    const send = { 'clear-and-send': clearAndSend, 'fork-desktop': forkDesktop }[parsed.payload.action];
+    if (send) {
+      return { code: 0, output: { result: await send({ userHome: deps.userHome ?? os.homedir(), payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }) }) } };
     }
     if (parsed.payload.action === 'handoff-outcomes') {
       if (!parsed.payload.id) {

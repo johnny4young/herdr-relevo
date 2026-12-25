@@ -1,15 +1,14 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, home, props, shared, terminals, openOverlay, closeOverlay } from "herdr";
+import { exec, home, props, terminals, openOverlay, closeOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
-import { accountOf, chip, claudeAccounts, openInFolder, resumeArgv, shellArgv } from "./accounts.js";
+import { accountOf, chip, claudeAccounts, codexOn, launchArgv, openInFolder, resumeArgv } from "./accounts.js";
 import { contextOfPath, inFocus } from "./context.js";
 import { focusedCwd } from "./panelbar.js";
-import { fieldFrame, grabFocus, spinner, surface } from "./ui.js";
+import { fieldFrame, grabFocus, lit, spinner, surface } from "./ui.js";
 import { ago } from "./lib/time.js";
-import { SESSION_PROVIDERS, parseCodexIndex, parseIndex, parseDetails, providerOfSession, titleOf, inRepo, matches } from "./lib/sessions.js";
-import { agyResumeArgv } from "./lib/agy.js";
-import { AGY_SESSIONS } from "./agy-watch.js";
+import { SESSION_PROVIDERS, parseCodexIndex, parseIndex, parseDetails, titleOf, inRepo, matches } from "./lib/sessions.js";
+import { agyAccount, agyConversations, liveAgySessions, resumeAgy } from "./agy-watch.js";
 import { taskBag } from "./lib/tasks.js";
 
 const SHOWN = 60, CHECKED = 150, FIRST_BATCH = 25, INDEX_TTL_MS = 60000;
@@ -29,11 +28,12 @@ const DETAILS = 'for s; do k=${s%%|*}; id=${s##*|}; d=${s#*|}; d=${d%|*}; key="$
 
 const MISSING = 'for p; do [ -d "$p" ] || printf "%s\\n" "$p"; done';
 const STAT_HISTORY = 'for s; do f=${s#*|}; [ -f "$f" ] && stat -f "%m:%z" "$f" 2>/dev/null || stat -c "%Y:%s" "$f" 2>/dev/null; done';
-const CODEX_INDEX = 'h=$1; for d in "$h/.codex/sessions" "$h/.codex/archived_sessions"; do [ -d "$d" ] || continue; '
-  + 'find "$d" -name "*.jsonl" -type f -mtime -30 2>/dev/null | head -n 40 | while IFS= read -r f; do '
-  + 'm=$(stat -f "%m" "$f" 2>/dev/null || stat -c "%Y" "$f" 2>/dev/null); '
-  + 'cwd=$(head -c 65536 "$f" | LC_ALL=C grep -ao \'"cwd":"[^"]*"\' | head -n 1 | sed \'s/^"cwd":"//;s/"$//\'); '
-  + '[ -n "$cwd" ] && printf "%s\\t%s\\t%s\\t\\n" "$m" "$f" "$cwd"; done; done';
+// Codex sessions a person had, by their first line, with the names Codex gives them: scripts (`codex exec`) write there too.
+export const CODEX_INDEX = 'h=$1/.codex; for d in "$h/sessions" "$h/archived_sessions"; do [ -d "$d" ] || continue; '
+  + 'find "$d" -name "*.jsonl" -type f -mtime -30 -exec env LC_ALL=C awk \'FNR == 1 && /"source":"(cli|vscode)"/ && match($0, /"cwd":"[^"]*"/) '
+  + '{ print FILENAME "\t" substr($0, RSTART + 7, RLENGTH - 8) } { nextfile }\' {} +; done | while IFS="$(printf "\\t")" read -r f cwd; do '
+  + 'printf "%s\\t%s\\t%s\\n" "$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")" "$f" "$cwd"; done; '
+  + 'tail -c 1048576 "$h/session_index.jsonl" 2>/dev/null; true';
 
 export async function openSessions() {
   const cwd = focusedCwd();
@@ -63,6 +63,7 @@ export class SessionFinder {
     this.missing = new Set();
     taskBag(this).track(grabFocus(this.queryInput, cx, () => !this.gone));
     taskBag(this).track(cx.spawn(async (cx) => {
+      const others = this.otherSessions();
       const specs = claudeAccounts().map((a) => `${a.key}|${home()}/${a.claudeDir}/history.jsonl`);
       let sig = "";
       if (indexCache && Date.now() - indexCache.at < INDEX_TTL_MS) {
@@ -92,21 +93,32 @@ export class SessionFinder {
         // An unrecognized path still hides that id rather than offering an active conversation.
         return id ? `${roots.find((d) => transcript.startsWith(`${d}/projects/`)) ?? "*"}/${id}` : null;
       }).filter(Boolean));
-      const claudeRows = parsed
-        .filter((s) => !running.has(`${rootOf(accountOf(s.account))}/${s.id}`) && !running.has(`*/${s.id}`));
-      // Merge Antigravity sessions (already scanned by AgyWatch) and recent Codex sessions.
-      const agyRows = (shared(AGY_SESSIONS) ?? []).filter((s) => s.id && s.cwd).map((s) => ({
-        account: "agy", provider: "agy", id: s.id, at: (s.at ?? 0) * 1000, project: s.cwd, title: s.title || s.project,
-      }));
-      const codexOut = await exec("sh", ["-c", CODEX_INDEX, "sh", home()]).catch(() => null);
-      if (taskBag(this).closed) return;
-      const codexRows = parseCodexIndex(codexOut?.stdout ?? "");
-      for (const s of [...agyRows, ...codexRows]) {
-        this.details[keyOf(s)] = { file: true, customTitle: s.title };
-      }
-      this.all = [...claudeRows, ...agyRows, ...codexRows].sort((a, b) => b.at - a.at);
+      this.all = parsed
+        .filter((s) => !running.has(`${rootOf(accountOf(s.account))}/${s.id}`) && !running.has(`*/${s.id}`))
+        .map((s) => ({ ...s, provider: "claude" }));
       await this.loadDetails(cx);
+      const more = await others;
+      if (taskBag(this).closed || !more.length) return;
+      // The highlighted row stays the same one as these join the list.
+      const chosen = this.rows()[this.at];
+      this.all = [...this.all, ...more].sort((a, b) => b.at - a.at);
+      await this.loadDetails(cx);
+      if (chosen) this.at = Math.max(0, this.rows().findIndex((r) => keyOf(r) === keyOf(chosen)));
+      cx.notify();
     }));
+  }
+
+  // Antigravity's and Codex's; one running in a tab here is left out.
+  async otherSessions() {
+    const [agy, codex] = await Promise.all([
+      agyConversations().catch(() => ({ list: [] })),
+      codexOn() ? exec("sh", ["-c", CODEX_INDEX, "sh", home()]).catch(() => null) : null,
+    ]);
+    const live = new Set([...liveAgySessions().values()].map((s) => s.id));
+    return [
+      ...agy.list.filter((s) => !live.has(s.id)).map((s) => ({ account: agyAccount().key, provider: "agy", at: s.at, project: s.cwd, id: s.id, title: s.title })),
+      ...parseCodexIndex(codex?.stdout ?? ""),
+    ];
   }
 
   close() {
@@ -123,7 +135,7 @@ export class SessionFinder {
   inScope() {
     const top = props()?.top, name = top?.split("/").pop();
     return (this.all ?? []).filter((s) => {
-      if (this.provider !== "all" && providerOfSession(s) !== this.provider) return false;
+      if (this.provider !== "all" && s.provider !== this.provider) return false;
       return this.scope === "repo"
         ? inRepo(s.project, top, name, home())
         : inFocus(contextOfPath(s.project));
@@ -132,16 +144,16 @@ export class SessionFinder {
 
   async loadBatch(want, cx) {
     if (!want.length) return;
-    const claudeOnly = want.filter((s) => providerOfSession(s) === "claude");
+    const claude = want.filter((s) => s.provider === "claude");
     const dir = (s) => `${home()}/${accountOf(s.account).claudeDir}`;
     const [d, m] = await Promise.all([
-      claudeOnly.length ? exec("sh", ["-c", DETAILS, "sh", ...claudeOnly.map((s) => `${s.account}|${dir(s)}|${s.id}`)]) : Promise.resolve({ stdout: "" }),
+      claude.length ? exec("sh", ["-c", DETAILS, "sh", ...claude.map((s) => `${s.account}|${dir(s)}|${s.id}`)]) : { stdout: "" },
       exec("sh", ["-c", MISSING, "sh", ...new Set(want.map((s) => s.project))]),
     ]);
     if (taskBag(this).closed) return;
     const found = parseDetails(d.stdout ?? "");
     // Claude deletes old transcripts; without one there is nothing to resume.
-    for (const s of claudeOnly) this.details[keyOf(s)] = found[keyOf(s)] ?? null;
+    for (const s of want) this.details[keyOf(s)] = s.provider === "claude" ? found[keyOf(s)] ?? null : { file: true, customTitle: s.title };
     for (const p of (m.stdout ?? "").split("\n").filter(Boolean)) this.missing.add(p);
     cx.notify();
   }
@@ -168,13 +180,15 @@ export class SessionFinder {
     if (!row || row.gone || this.opened) return;
     this.opened = true;
     closeOverlay(props().overlay);
-    const name = row.project.split("/").pop(), prov = providerOfSession(row);
-    const argv = prov === "agy"
-      ? agyResumeArgv(row.id)
-      : prov === "codex"
-        ? shellArgv(`${accountOf("codex").launcher} resume "$1"`, row.id)
-        : resumeArgv(row.account, row.id);
-    openInFolder({ name, folder: row.project, tab: `${row.title.slice(0, 24)} · ${accountOf(row.account).letter}`, argv });
+    if (row.provider === "agy") return resumeAgy({ id: row.id, cwd: row.project, title: row.title });
+    const argv = row.provider === "codex" ? launchArgv(row.account, null, ["resume", row.id]) : resumeArgv(row.account, row.id);
+    openInFolder({ name: row.project.split("/").pop(), folder: row.project, tab: `${row.title.slice(0, 24)} · ${accountOf(row.account).letter}`, argv });
+  }
+
+  setProvider(key, cx) {
+    this.provider = key;
+    this.at = 0;
+    taskBag(this).replace("details", cx.spawn(async (cx) => this.loadDetails(cx)));
   }
 
   key(e, cx) {
@@ -183,10 +197,8 @@ export class SessionFinder {
     if ((e.key === "down" || e.key === "up") && n) this.at = (this.at + (e.key === "down" ? 1 : n - 1)) % n;
     else if (e.key === "enter") this.open(rows[this.at]);
     else if (e.key === "tab" && e.modifiers?.shift) {
-      const idx = SESSION_PROVIDERS.findIndex((p) => p.key === this.provider);
-      this.provider = SESSION_PROVIDERS[(idx + 1) % SESSION_PROVIDERS.length].key;
-      this.at = 0;
-      taskBag(this).replace("details", cx.spawn(async (cx) => this.loadDetails(cx)));
+      const i = SESSION_PROVIDERS.findIndex((p) => p.key === this.provider);
+      this.setProvider(SESSION_PROVIDERS[(i + 1) % SESSION_PROVIDERS.length].key, cx);
     } else if (e.key === "tab" && props()?.top) {
       this.scope = this.scope === "repo" ? "all" : "repo";
       this.at = 0;
@@ -214,11 +226,8 @@ export class SessionFinder {
           .children(SESSION_PROVIDERS.map(({ key, label }) => div().id(`provider-${key}`).h_full().px(7).flex().items_center().rounded(4)
             .cursor_pointer().text_color(this.provider === key ? t.foreground : t.dim)
             .when(this.provider === key, (s) => s.bg(t.selected))
-            .on_click((_e, cx) => {
-              this.provider = key;
-              this.at = 0;
-              taskBag(this).replace("details", cx.spawn(async (cx) => this.loadDetails(cx)));
-            })
+            .map(lit(t))
+            .on_click((_e, cx) => this.setProvider(key, cx))
             .child(label))))
         .when(Boolean(top), (el) => el.child(h_flex().id("sessions-scope").h(26).p(2).gap(2).rounded(6).bg(t.raised)
           .text_size(11).tooltip("Tab switches")

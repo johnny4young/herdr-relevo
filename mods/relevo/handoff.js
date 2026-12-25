@@ -3,7 +3,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { appHome, exec, run, home, agents, panes, terminals, notify, props, openOverlay, closeOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
 import { resetClock } from "./lib/time.js";
-import { ACCOUNTS, accountOf, agentAccounts, loadClaudeQuotas, chip, full, routing } from "./accounts.js";
+import { ACCOUNTS, accountOf, agentAccounts, claudeAccounts, loadClaudeQuotas, chip, full, routing } from "./accounts.js";
 import { band, digit, grabFocus, held, keycap, menuTitle, spinner, surface } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
 import { bestAlternate, expiringReason, rankAlternates } from "./lib/quota-routing.js";
@@ -33,16 +33,11 @@ export function openHandoff(address = null, reason = null) {
   });
 }
 
-export function openDesktopHandoff(session) {
-  if (!session?.cwd) return notify({ title: "Desktop session has no folder", level: "info" });
-  const rows = agentAccounts().length;
+// Another Claude account goes on from a copy of a Desktop session; nothing stops in Desktop.
+export function openDesktopHandoff({ id, title, project, cwd, account, transcript }) {
   openOverlay({
-    mod: "relevo", kind: "popup", width: 380, height: 44 + rows * 48,
-    props: {
-      role: "handoff", source: "desktop", terminal: `desktop:${session.id}`, space: null,
-      tab: session.title || session.project || "Desktop", cwd: session.cwd,
-      from: session.account ?? null, transcript: session.transcript ?? null, reason: "desktop",
-    },
+    mod: "relevo", kind: "popup", width: 380, height: 44 + claudeAccounts().length * 48,
+    props: { role: "handoff", source: "desktop", terminal: `desktop:${id}`, tab: title || project, cwd, from: account, transcript },
   });
 }
 
@@ -151,8 +146,10 @@ export class Handoff {
   rows() {
     const p = props(), plan = (to) => (p.reason === "cache" ? { mode: "note" } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: home() }));
     const { strategy, disabled } = routing({ strategy: p.strategy });
-    const list = agentAccounts().map((acct) => {
-      const q = this.quotas?.[acct.key], leaving = acct.key === p.from, isFull = Boolean(full(q));
+    // A heavy context with no cache can start again on its own account too. A Desktop session only goes on as a copy.
+    const offered = agentAccounts().filter((a) => p.source !== "desktop" || a.key === p.from || plan(a.key).mode === "resume");
+    const list = offered.map((acct) => {
+      const q = this.quotas?.[acct.key], leaving = acct.key === p.from && p.reason !== "cache", isFull = Boolean(full(q));
       const paused = !leaving && !isFull && disabled.has(acct.key);
       const how = leaving ? null : plan(acct.key).mode === "resume" ? "same conversation" : "from a note";
       const reason = !leaving && !isFull && !paused && strategy === "expiring-first" ? expiringReason(q) : null;
@@ -188,7 +185,8 @@ export class Handoff {
     }
     if (e.key === "enter" && !held(e)) {
       const open = this.rows().filter((r) => r.n);
-      const best = bestAlternate(props()?.from, open.map((r) => r.acct.key), this.quotas, routing({ strategy: props()?.strategy }))?.key
+      const own = props()?.reason === "cache" ? open.find((r) => r.acct.key === props().from)?.acct.key : null;
+      const best = own ?? bestAlternate(props()?.from, open.map((r) => r.acct.key), this.quotas, routing({ strategy: props()?.strategy }))?.key
         ?? open.find((r) => !r.paused)?.acct.key ?? open[0]?.acct.key;
       if (!best) return;
       cx.stop_propagation();
