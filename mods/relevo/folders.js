@@ -35,7 +35,7 @@ function save(next) {
 
 // Folder rules can only match paths, so each context's folder lists the clones its orgs own.
 async function reposByContext() {
-  const script = 'for d in "$1"/*/; do u=$(git -C "$d" remote get-url origin 2>/dev/null) && printf "%s\\t%s\\n" "$(basename "$d")" "$u"; done';
+  const script = 'for d in "$1"/*/; do n=${d%/}; n=${n##*/}; u=$(git -C "$d" remote get-url origin 2>/dev/null) && printf "%s\\t%s\\n" "$n" "$u"; done';
   const r = await exec("sh", ["-c", script, "sh", `${home()}/${ROOT}`]);
   const out = Object.fromEntries(BASE.map((b) => [b.id, []]));
   for (const line of r.stdout.split("\n").filter(Boolean).sort()) {

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
 
-import { dragMove, find, tabLabel, tabProgram, trafficLightsPadding } from "../lib/tabs.js";
+import { dragMove, find, isTabEnded, tabLabel, tabProgram, trafficLightsPadding } from "../lib/tabs.js";
 
 describe("relevo-tabs pure module isolation", () => {
   it("lib/tabs.js does not import herdr, gpui or main.js", () => {
@@ -96,5 +96,13 @@ describe("trafficLightsPadding", () => {
     assert.equal(trafficLightsPadding(noSidebar, { ...macWin, platform: "linux" }, 1), 10);
     assert.equal(trafficLightsPadding(noSidebar, { ...macWin, platform: "windows" }, 1), 10);
     assert.equal(trafficLightsPadding({ children: [] }, macWin, 1), 10);
+  });
+});
+
+describe("isTabEnded", () => {
+  it("marks a tab only when every terminal in it is a shell an ended session left", () => {
+    const panes = [{ tab: "t1", terminal: "a1" }, { tab: "t2", terminal: "a1" }, { tab: "t2", terminal: "a2" }];
+    const ended = new Set(["a1"]);
+    assert.deepEqual(["t1", "t2", "t3"].map((id) => isTabEnded({ id }, panes, ended)), [true, false, false]);
   });
 });

@@ -57,6 +57,42 @@ export function parseLinuxMeminfo(text) {
   return { total, used, pct: Math.round((used * 100) / total) };
 }
 
+function parseDfPct(text) {
+  let maxPct = 0;
+  for (const line of String(text ?? "").split("\n")) {
+    const m = /\b(\d{1,3})%\s+/.exec(line);
+    if (m) maxPct = Math.max(maxPct, Math.min(100, Number(m[1])));
+  }
+  return maxPct;
+}
+
+// Parses compact native shell output (macOS sysctl+df or Linux /proc+df) without booting Node.js.
+export function parseNativeHealth(text, now = Date.now()) {
+  const src = String(text ?? "");
+  const sections = Object.fromEntries(
+    src.split(/^---([A-Z]+)---$/m).slice(1).reduce((acc, part, idx, arr) => {
+      if (idx % 2 === 0) acc.push([part, (arr[idx + 1] ?? "").trim()]);
+      return acc;
+    }, []),
+  );
+  if (!sections.OS) return null;
+  const disk = parseDfPct(sections.DF);
+  if (sections.OS === "Darwin") {
+    const lines = (sections.SYSCTL ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
+    const loadMatch = /\{\s*([0-9.]+)/.exec(lines[0] ?? "") ?? /^([0-9.]+)/.exec(lines[0] ?? "");
+    const load = loadMatch ? Number(loadMatch[1]) : 0;
+    const cores = Math.max(1, Number(lines[1]) || 1);
+    const mem = parseMacMemory(lines[2], lines[3], sections.VMSTAT ?? "");
+    if (!mem.total) return null;
+    return { cores, load, cpu: Math.round((load * 100) / cores), memory: mem.pct, disk, at: now };
+  }
+  const load = Number((sections.LOAD ?? "").split(/\s+/)[0]) || 0;
+  const cores = Math.max(1, Number(sections.CORES) || 1);
+  const mem = parseLinuxMeminfo(sections.MEMINFO ?? "");
+  if (!mem.total) return null;
+  return { cores, load, cpu: Math.round((load * 100) / cores), memory: mem.pct, disk, at: now };
+}
+
 // Plain reason a queued run waits on this machine, or null when resources are within limits.
 export function holdReason(sample, limits = null) {
   if (!sample || typeof sample !== "object") return null;

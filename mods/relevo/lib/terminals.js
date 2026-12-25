@@ -23,9 +23,10 @@ export function isAgent(k, agentAddresses = new Set()) {
 }
 
 // One terminal as a row, or null for an agent. state: running | idle | old | failed | done.
-export function terminalRow(k, { agents = new Set(), panes = [], now = Date.now() } = {}) {
+export function terminalRow(k, { agents = new Set(), panes = [], paneByTerminal = null, now = Date.now() } = {}) {
   if (!k?.address || isAgent(k, agents)) return null;
-  const pane = panes.find((p) => p.terminal === k.address) ?? null, shell = isShell(k.argv), wrapped = wrappedCommand(k.argv);
+  const pane = paneByTerminal ? (paneByTerminal.get(k.address) ?? null) : (panes.find((p) => p.terminal === k.address) ?? null);
+  const shell = isShell(k.argv), wrapped = wrappedCommand(k.argv);
   const fg = k.foreground ?? null, busy = Boolean(fg?.pid) && fg.pid !== k.pid;
   const live = k.state === "live";
   const state = !live ? (shell || k.exit_code === 0 || k.exit_code == null ? "done" : "failed")
@@ -48,12 +49,37 @@ export function terminalRow(k, { agents = new Set(), panes = [], now = Date.now(
 // `lsof -nP -iTCP -sTCP:LISTEN -Fpn` → [{ pid, port }].
 export function parseListening(text) {
   const out = [];
+  const seen = new Set();
   let pid = null;
   for (const line of String(text ?? "").split("\n")) {
     if (line.startsWith("p")) pid = Number(line.slice(1));
     else if (line.startsWith("n") && pid) {
       const port = Number(/:(\d+)$/.exec(line)?.[1]);
-      if (port && !out.some((x) => x.pid === pid && x.port === port)) out.push({ pid, port });
+      const key = `${pid}:${port}`;
+      if (port && !seen.has(key)) {
+        seen.add(key);
+        out.push({ pid, port });
+      }
+    }
+  }
+  return out;
+}
+
+// macOS `netstat -anv -p tcp` LISTEN rows → [{ pid, port }] without scanning every process's FD table.
+// Only the layout with a `process:pid` column: older macOS versions print others, which read as nothing.
+export function parseNetstatListening(text) {
+  if (!/\bprocess:pid\b/.test(text ?? "")) return [];
+  const out = [];
+  const seen = new Set();
+  for (const line of String(text ?? "").split("\n")) {
+    if (!line.includes("LISTEN")) continue;
+    const m = /^tcp\S*\s+\d+\s+\d+\s+\S+?[.:](\d+)\s+\S+\s+LISTEN\s+\d+\s+\d+(?:\s+\d+\s+\d+)?\s+(?:.*?:)?(\d+)\s+[0-9a-f]{4,}\b/.exec(line.trim());
+    if (!m) continue;
+    const port = Number(m[1]), pid = Number(m[2]);
+    const key = `${pid}:${port}`;
+    if (port && pid && !seen.has(key)) {
+      seen.add(key);
+      out.push({ pid, port });
     }
   }
   return out;
@@ -113,18 +139,22 @@ export function appOf(pid, procs) {
   return null;
 }
 
-// Listening processes no Herdr terminal owns, one per process with all its ports: a server started in another app.
 // Ports from 49152 up are handed out by the system (an editor's or an agent's side channel), not a server someone started.
 export const DYNAMIC_PORT = 49152;
-export function outsideServers(listening, procs, owned, cwds, home) {
+
+// The listeners no Herdr terminal owns. Claude sessions show as sessions, not as servers.
+export function strayListeners(listening, procs, owned) {
   const ownedBy = (pid) => {
     for (let at = pid, hops = 0; at > 1 && hops < 32; at = procs.get(at)?.ppid, hops++) if (owned.has(at)) return true;
     return false;
   };
+  return listening.filter(({ pid, port }) => port < DYNAMIC_PORT && !ownedBy(pid) && base(procs.get(pid)?.comm) !== "claude");
+}
+
+// Listening processes no Herdr terminal owns, one per process with all its ports: a server started in another app.
+export function outsideServers(listening, procs, owned, cwds, home) {
   const byPid = new Map();
-  for (const { pid, port } of listening) {
-    // Claude sessions show as sessions, not as servers.
-    if (port >= DYNAMIC_PORT || ownedBy(pid) || base(procs.get(pid)?.comm) === "claude") continue;
+  for (const { pid, port } of strayListeners(listening, procs, owned)) {
     const cwd = cwds.get(pid);
     // Only the person's own servers: system services run from / or outside home.
     if (!cwd || !(cwd === home || cwd.startsWith(`${home}/`))) continue;

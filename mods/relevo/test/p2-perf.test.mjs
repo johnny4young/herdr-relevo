@@ -188,7 +188,7 @@ test("AliveWatch, DesktopWatch and ElsewhereWatch guard overlapping ticks with b
   fake.exec = () => { callsCount++; return new Promise(() => {}); };
   const alive = new AliveWatch();
   alive.tick(); alive.tick();
-  assert.equal(callsCount, 2, "second tick skipped while busy (first tick runs lsof + ps)");
+  assert.equal(callsCount, 1, "second tick skipped while busy (the first waits for ps)");
   const desk = new DesktopWatch();
   desk.busy = true; desk.busySince = Date.now();
   await desk.tick();

@@ -71,6 +71,11 @@ export const runTab = (role, branch) => `${role === "reviewer" ? "Reviewer" : "W
 export const guardBinOf = (appHome) => `${appHome}/relevo-workflow/guard/bin`;
 export const reportsFolderOf = (appHome) => `${appHome}/relevo-workflow/reports`;
 
+const normFolder = (p) => String(p ?? "").replace(/\/+$/, "");
+
 // The space an agent's tab goes in: the folder's own, else the repo's; none asks for a new space.
-export const spaceFor = (spaces, { name, folder }) => spaces.find((s) => !s.machine && s.folder === folder)
-  ?? spaces.find((s) => !s.machine && s.name === name) ?? null;
+export const spaceFor = (spaces, { name, folder }) => {
+  const target = normFolder(folder);
+  return spaces.find((s) => !s.machine && target && normFolder(s.folder) === target)
+    ?? spaces.find((s) => !s.machine && s.name === name) ?? null;
+};

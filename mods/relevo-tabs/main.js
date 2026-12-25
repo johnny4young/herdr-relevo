@@ -1,8 +1,9 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, run, openOverlay, window, shared, layout, settings } from "herdr";
+import { spaces, panes, terminals, run, openOverlay, window, shared, layout, settings } from "herdr";
+import { offeredShells } from "./lib/ended-shells.js";
 import { theme } from "./lib/readable.js";
-import { dragMove, find, tabLabel, tabProgram, trafficLightsPadding } from "./lib/tabs.js";
+import { dragMove, find, isTabEnded, tabLabel, tabProgram, trafficLightsPadding } from "./lib/tabs.js";
 
 export default class Tabs extends View {
   // Herdr's tabs remember the side panel per space and restore it on every switch, so moving between agents
@@ -19,12 +20,15 @@ export default class Tabs extends View {
     const button = (id, label, action) => div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
       .on_mouse_down("left", stop).on_click(action).child(label);
     const ps = panes();
+    const ended = new Set(offeredShells(shared("relevo.alive"), terminals()).map((k) => k.address));
     const item = (c, i) => {
       const program = tabProgram(c, ps);
       const label = tabLabel(c, ps, program);
+      const exited = isTabEnded(c, ps, ended);
       return h_flex().id(`tab-${c.id}`).h(29).px(10).gap(7).rounded(7).items_center().flex_none().text_size(12.8)
-        .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : t.muted)
+        .border(1).border_color(c.active ? t.border : t.chrome).bg(c.active ? t.raised : t.chrome).text_color(c.active ? t.foreground : exited ? t.dim : t.muted)
         .hover(s => s.bg(t.hover)).active((s) => s.bg(t.selected))
+        .when(exited, el => el.tooltip("Session ended · close or resume"))
         .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.pressed = i; if (e.click_count === 2) run("tab.rename", { id: c.id }); })
         .on_mouse_up("left", () => {
           const from = this.pressed; this.pressed = null;
