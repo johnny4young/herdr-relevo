@@ -107,7 +107,7 @@ export class UsageDialog {
       `${s.label}: ${Math.round(s.share * 100)}% of the output`,
       cachePct ? `${cachePct} hit (${compact(s.read)} read)` : null,
     ].filter(Boolean).join(" · ");
-    return v_flex().id(`usage-${s.key}`).flex_1().min_w(0).h(76).p(10).gap(2).rounded(8).bg(t.background).border_1().border_color(t.border)
+    return v_flex().id(`usage-${s.key}`).flex_1().min_w(0).h(84).p(10).gap(2).rounded(8).bg(t.background).border_1().border_color(t.border)
       .tooltip(tip)
       .child(h_flex().justify_between().text_size(11).text_color(t.muted)
         .child(s.label).child(shareLabel(s.share)))
@@ -153,7 +153,7 @@ export class UsageDialog {
   // The dialog's shape while the first report is read: its cards, its chart and its rows as bars.
   reading(t) {
     const heights = [22, 40, 30, 58, 36, 48, 26, 62, 44, 34, 52, 28, 46, 38];
-    const card = (i) => v_flex().id(`usage-loading-card-${i}`).flex_1().min_w(0).h(76).p(10).gap(8).rounded(8).bg(t.background).border_1().border_color(t.border)
+    const card = (i) => v_flex().id(`usage-loading-card-${i}`).flex_1().min_w(0).h(84).p(10).gap(8).rounded(8).bg(t.background).border_1().border_color(t.border)
       .child(skeleton(t, 60)).child(skeleton(t, 90, { h: 10 })).child(skeleton(t, 70, { tone: t.hover }));
     return v_flex().id("usage-loading").role("status").accessibility_label("Reading transcripts").flex_1().min_h(0).p(16).gap(14)
       .child(h_flex().gap(8).children([0, 1, 2, 3].map(card)))
