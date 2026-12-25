@@ -620,7 +620,7 @@ export class RunViews {
     return true;
   }
 
-  runAction(t, entry, id, inRow = false) {
+  runAction(t, entry, id, { inRow = false, fill = oneFill() } = {}) {
     const { goal, action } = entry;
     const act = { review: (cx) => this.openRun(goal, cx), why: (cx) => this.openRun(goal, cx, action.taskId), open: (cx) => this.openRun(goal, cx),
       decide: () => openGoal(goal.id, null, "decision"), changes: () => this.showRunReviews(goal), plan: () => openWorkflow(goal.id),
@@ -633,7 +633,7 @@ export class RunViews {
           finally { this.trustBusy = false; if (!taskBag(this).closed) cx.notify(); }
         });
       } }[action.kind];
-    return button(t, id, action.label, act, { inRow, kind: ["review", "why", "decide", "trust", "retry-reviewer"].includes(action.kind) ? "go" : "outline",
+    return button(t, id, action.label, act, { inRow, kind: fill(["review", "why", "decide", "trust", "retry-reviewer"].includes(action.kind) ? "go" : "outline"),
       ...(action.kind === "retry-reviewer" ? { disabled: Boolean(this.runBusy) } : {}),
       ...(action.kind === "trust" ? { disabled: Boolean(this.trustBusy), tip: "Answers yes in the agent's tab: it may then read, edit and run files in the run's worktree" } : {}) });
   }
@@ -795,6 +795,8 @@ export class RunViews {
   // A run answers three questions: what it is, what it does or wants now, and what it shipped.
   runCard(t, entry, child = false) {
     const { goal, shipped, hot } = entry, id = `goal-${goal.id}`, sel = this.selected(id), launch = this.liveLaunch(goal.id);
+    // One filled button in the row: its action's, drawn first, else the close confirmation's.
+    const fill = oneFill();
     const answer = (key, label, value, tone) => labelled(t, `${key}-${goal.id}`, label,
       div().flex_1().min_w(0).truncate().text_size(13).text_color(tone).tooltip(value).child(value));
     return row(t, id, {
@@ -809,8 +811,8 @@ export class RunViews {
         : entry.group === "ready" && goalState(goal) !== "completed" && !this.openTasks(goal.id).length
         ? button(t, `goal-close-row-${goal.id}`, this.closingRun === goal.id ? "Closing…" : "Close", (cx) => this.closeRun(goal, cx),
           { size: "sm", inRow: true, disabled: Boolean(this.closingRun), tip: "Nothing is left open: this files it under older finished runs" })
-        : entry.group !== "flight" || sel ? this.runAction(t, entry, `goal-action-${goal.id}`, true) : null,
-      below: sel ? [h_flex().gap(5).children(this.runTools(t, goal)), this.confirmClose === goal.id ? this.closeConfirm(t, goal) : null].filter(Boolean) : null,
+        : entry.group !== "flight" || sel ? this.runAction(t, entry, `goal-action-${goal.id}`, { inRow: true, fill }) : null,
+      below: sel ? [h_flex().gap(5).children(this.runTools(t, goal)), this.confirmClose === goal.id ? this.closeConfirm(t, goal, fill("solid")) : null].filter(Boolean) : null,
     });
   }
 
