@@ -208,7 +208,7 @@ export class NowViews {
         draw: () => this.landCard(t, url, e), go: () => openUrl(e.failed?.url ?? url), keys: () => keysOf(this.landActions(url, e)) });
     }
     const inTrain = new Set();
-    for (const train of Object.values(this.trains)) {
+    for (const train of Object.values(this.trains ?? {})) {
       const turn = this.trainTurn(train);
       if (turn === "flight") for (const c of train.cars) inTrain.add(c.url);
       add({ id: train.id, turn, text: `${train.repo} ${train.cars.map((c) => `${c.number} ${c.title}`).join(" ")}`,
