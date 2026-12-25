@@ -2,7 +2,8 @@
 import { spawnSync } from "node:child_process";
 import { URL, fileURLToPath } from "node:url";
 import { hostCall } from "./life.mjs";
-import { FIND, FORMAT, HOOKS, PRELUDE, QUIET, SANDBOX } from "../../lib/trusted-git.js";
+import { FIND, FORMAT, HOOKS, PRELUDE, SANDBOX } from "../../lib/trusted-git.js";
+import { unsandboxed } from "./sandbox.mjs";
 import { prAnswer } from "./github.mjs";
 
 // This machine's git, found once: the sandbox remembers it for every test after. Without sandbox-exec (Linux, or
@@ -90,7 +91,7 @@ export const exec = hostCall(async (cmd, args = [], options = {}) => {
   if (cmd === "sh" && args[1] === FIND) return { code: FOUND.status, stdout: FOUND.stdout, stderr: FOUND.stderr };
   const unwrap = !fake.whole || !SANDBOXED;
   if (unwrap && cmd === SANDBOX) {
-    [cmd, ...args] = ["git", ...args.slice(3 + (args[3]?.startsWith("--attr-source=") ? 1 : 0) + QUIET.length)];
+    [cmd, ...args] = unsandboxed(cmd, args);
     // What the sandbox asks for itself: an ordinary repository with no hooks.
     if ([FORMAT, HOOKS].some((q) => q.join(" ") === args.join(" "))) return { code: 0, stdout: "", stderr: "" };
   }

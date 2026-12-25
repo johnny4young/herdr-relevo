@@ -155,7 +155,7 @@
         <li><h3>Runs git in a sandbox</h3><p>The panels' git runs in macOS's <code>sandbox-exec</code>: only git's own programs, no network, and writes only where that action needs.</p></li>
         <li><h3>Keeps credentials from reviewers</h3><p>A reviewer can't read <code>~/.ssh</code>, <code>~/.aws</code> or the <code>.env</code> in its checkout.</p></li>
         <li><h3>Asks before it trusts a folder</h3><p>A new worktree waits under Needs me with Trust and continue. Nothing is trusted without that click.</p></li>
-        <li><h3>Never forces a push</h3><p>A branch that moved on GitHub refuses the push, and the button stays to try again.</p></li>
+        <li><h3>Won't push over new commits</h3><p>A run never forces a push. Restack rewrites the branch you confirm, and stops if it moved on GitHub.</p></li>
       </ul>
       <a class="more" href="https://github.com/johnny4young/herdr-relevo#what-it-reads-and-runs">Read what it runs</a>
     </div>
@@ -166,7 +166,7 @@
       <div class="close__text">
         <h2>Install Relevo from a clone</h2>
         <p>The dry run says what it would copy into <code>~/.config/herdr-app</code>. A key you already use stays yours.</p>
-        <p class="fact">Needs Herdr Desktop 0.1.19 or later with its issues mod, Node, git 2.40, the GitHub CLI and <code>claude</code>. <code>codex</code> is optional.</p>
+        <p class="fact">Needs Herdr Desktop 0.1.19 or later with the community issues mod, Node, git 2.40, the GitHub CLI and <code>claude</code>. <code>codex</code> is optional.</p>
         <a class="btn" href="https://github.com/johnny4young/herdr-relevo#install">Read the install guide</a>
       </div>
       <div class="code">
