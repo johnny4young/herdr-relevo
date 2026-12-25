@@ -10,7 +10,7 @@ export default [
   {
     files: ["site/**/*.js"],
     languageOptions: {
-      ecmaVersion: "latest", sourceType: "module",
+      ecmaVersion: "latest", sourceType: "script",
       globals: Object.fromEntries(["document", "window", "navigator", "Image", "IntersectionObserver", "requestAnimationFrame", "setTimeout", "clearTimeout"].map((name) => [name, "readonly"])),
     },
     rules: { "no-undef": "error", "no-unused-vars": ["error", { args: "none" }] },

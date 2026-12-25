@@ -48,6 +48,14 @@ test("the page loads its files from its own folder and nowhere else", () => {
   assert.doesNotMatch(readFileSync(join(site, "site.js"), "utf8"), /\bimport\b|fetch\(|https?:/);
 });
 
+// Chrome blocks module scripts on file:// pages, and the README says to open index.html from disk.
+test("the page's script runs when the page is opened from disk", () => {
+  for (const tag of tags("script")) {
+    assert.equal(attr(tag, "type"), undefined, tag);
+    assert.match(tag, /\sdefer\b/, tag);
+  }
+});
+
 test("every link inside the page lands, and every control finds what it names", () => {
   const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
   const hrefs = tags("a").map((tag) => attr(tag, "href"));
