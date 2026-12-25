@@ -10,7 +10,9 @@ import { folderColor, machineLook } from "./folder-colors.js";
 import { folderOfSpace, kidStatus, leadPanes, plainTurn, RANK, rankOf as baseRankOf, turnOf as agentTurnOf } from "./lib/grouping.js";
 import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
 import { cacheState, contextWindowFor, formatModelName, kTokens } from "./lib/pulse.js";
+import { RADIUS } from "./lib/scale.js";
 import { taskBag } from "./lib/tasks.js";
+import { cardFact, cardTitle, hoverCard, menu, menuFocus, menuTitle } from "./lib/controls.js";
 
 export { leadPanes, folderOfSpace };
 
@@ -61,14 +63,13 @@ const BAND = 28;
 // Model and context from the agent's transcript (the Relevo mod reads it); while it rests, how long its
 // prompt cache lasts, since the next message after that writes the whole context again.
 function contextTag(t, a, c, now) {
-  const cs = cacheState(c, a.status, now / 1000);
-  const left = cs.left;
+  const { left } = cacheState(c, a.status, now / 1000);
   const cache = left === null ? null : left > 0 ? `· cache ${Math.ceil(left / 60)}m` : "· cache gone";
-  const maxWin = contextWindowFor(c.model, c.context, c.maxWindow);
+  const maxWin = contextWindowFor(c.model, c.context);
   const pct = Math.min(100, (c.context / maxWin) * 100);
-  const label = formatModelName(c.model);
-  return h_flex().id(`ctx-${a.address}`).flex_none().gap(5).items_center().text_color(cs.expiring || (left > 0 && left < 600) ? t.ansi3 : t.dim)
-    .tooltip(`${label} · ${c.context.toLocaleString("en-US")} tokens of context (${Math.round(pct)}% of its window). Its prompt cache lasts ${c.ttl / 60} min after the last message; past that, the next message writes it all again.`)
+  const label = formatModelName(c.model) || "Antigravity";
+  return h_flex().id(`ctx-${a.address}`).flex_none().gap(5).items_center().text_color(left > 0 && left < 600 ? t.ansi3 : t.dim)
+    .tooltip(`${label} · ${c.context.toLocaleString("en-US")} tokens of context (${Math.round(pct)}% of its window).${c.ttl ? ` Its prompt cache lasts ${c.ttl / 60} min after the last message; past that, the next message writes it all again.` : ""}`)
     .child(label)
     .child(div().relative().w(BAND).h(3).flex_none().rounded(2).bg(t.raised)
       .child(div().absolute().left(0).top(0).h(3).rounded(2).bg(pct >= CTX_WARN ? t.ansi3 : t.accent).w(Math.max(3, Math.round((BAND * pct) / 100)))))
@@ -175,6 +176,17 @@ const CI = {
   PENDING: ["◌", "ansi3", "CI running"], EXPECTED: ["◌", "ansi3", "CI running"], CANCELLED: ["⊘", "ansi3", "CI cancelled"],
 };
 
+// The card beside an agent's row: what the row shortens or has no room for.
+export const agentCard = (t, { name, what, account, cwd, branch, pr, machine }) => [
+  cardTitle(name),
+  what && div().text_color(t.muted).child(what),
+  account && cardFact(t, "Account", account),
+  cwd && cardFact(t, "Folder", cwd),
+  branch && cardFact(t, "Branch", branch),
+  pr && cardFact(t, "PR", `#${pr.number}${CI[pr.ci] ? ` · ${CI[pr.ci][2]}` : ""}`),
+  machine && cardFact(t, "Machine", machine),
+];
+
 // The agent's PR: number, CI and size. A click opens it instead of focusing the agent.
 function prTag(t, a, pr) {
   const [glyph, color, says] = CI[pr.ci] ?? [];
@@ -196,7 +208,7 @@ function storedJson(key, fallback) {
 
 export default class Agents extends View {
   init(_props, cx) {
-    if (props()?.sortMenu) return;
+    if (props()?.sortMenu) return void taskBag(this).track(menuFocus(this, cx));
     this.folded = new Set();
     this.helperToggled = new Set();
     this.lastFoldHelpers = null;
@@ -264,28 +276,16 @@ export default class Agents extends View {
 
   sortMenu(t) {
     const on = sortOf().id;
-    return v_flex()
-      .w_full()
-      .p(5)
-      .bg(t.popover)
-      .text_size(13)
-      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).child("Sort agents"))
-      .children(SORTS.map((s) => h_flex()
-        .id(`sort-${s.id}`)
-        .h(31)
-        .px(8)
-        .gap(9)
-        .rounded(7)
-        .items_center()
-        .text_color(t.foreground)
-        .hover((el) => el.bg(t.hover))
-        .on_click(() => {
-          setShared("agents.sort", s.id);
-          closeOverlay(props().overlay);
-        })
-        .child(svg(`mods/workspace-chrome/${s.icon}.svg`).size(14).flex_none().text_color(t.muted))
-        .child(div().flex_1().child(s.label))
-        .when(s.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground)))));
+    return menu(t, this, "sort-menu", [{ el: menuTitle(t, "sort-title", "Sort agents") }, ...SORTS.map((s) => ({
+      id: `sort-${s.id}`, label: s.label,
+      run: () => {
+        setShared("agents.sort", s.id);
+        closeOverlay(props().overlay);
+      },
+      icon: svg(`mods/workspace-chrome/${s.icon}.svg`).size(14).flex_none().text_color(t.muted),
+      note: s.id === on ? svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground) : null,
+      spoken: s.id === on ? `${s.label}, current` : s.label,
+    }))]);
   }
 
   // Settled: out of the way under its own group until the agent works or asks again.
@@ -298,7 +298,7 @@ export default class Agents extends View {
       .text_size(13)
       .text_color(on ? t.accent : t.dim)
       .cursor_pointer()
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
       .tooltip(on ? "Back to the list" : "Settle: out of the way until it works or asks again")
       .on_click((_e, cx) => {
         cx.stop_propagation();
@@ -312,16 +312,18 @@ export default class Agents extends View {
 
   // Claude Desktop's sessions that work, ask or wait for a review, from the Relevo mod; settled ones stay out.
   desktopSessions() {
-    const settled = new Set(shared("relevo.desktop.settled") ?? []);
-    return (shared("relevo.desktop") ?? []).filter((s) => DESKTOP_STATUS[s.state] && !settled.has(s.id));
+    const settled = shared("relevo.desktop.settled") ?? {};
+    return (shared("relevo.desktop") ?? []).filter((s) => DESKTOP_STATUS[s.state] && !(settled[s.id] >= s.at));
   }
 
-  // Claude Code outside Herdr, CLI background sessions, and outside-Herdr Antigravity sessions; settled ones stay out.
-  elsewhereSessions(liveAgyIds = new Set()) {
-    const settled = new Set(shared("relevo.elsewhere.settled") ?? []);
-    const claudeElsewhere = (shared("relevo.elsewhere") ?? []).filter((s) => DESKTOP_STATUS[s.state] && !settled.has(s.id));
-    const agyElsewhere = (shared("relevo.agy") ?? []).filter((s) => DESKTOP_STATUS[s.state] && !settled.has(s.id) && !liveAgyIds.has(s.id));
-    return [...claudeElsewhere, ...agyElsewhere];
+  // Claude Code outside Herdr, CLI background sessions and Antigravity ones; settled ones stay out. A folder with a live
+  // Antigravity agent keeps its conversations there: they can't be told from that agent's.
+  elsewhereSessions(agyFolders = new Set()) {
+    const open = (key) => {
+      const settled = shared(`${key}.settled`) ?? {};
+      return (shared(key) ?? []).filter((s) => DESKTOP_STATUS[s.state] && !(settled[s.id] >= s.at));
+    };
+    return [...open("relevo.elsewhere"), ...open("relevo.agy").filter((s) => !agyFolders.has(s.cwd))];
   }
 
   // A session outside Herdr reads like an agent: what it does or needs. A click opens its last words here.
@@ -331,10 +333,10 @@ export default class Agents extends View {
     const said = open && s.said ? (s.said.length > 320 ? `${s.said.slice(0, 319)}…` : s.said) : null;
     const rowPad = this.compactRows ? 5 : ROW_PAD, rowH = this.compactRows ? 24 : 28;
     const settleOutside = (cx) => {
-      const key = settleKind === "desktop" ? "relevo.desktop.settled" : "relevo.elsewhere.settled";
-      const cur = shared(key) ?? [];
-      if (!cur.includes(s.id)) setShared(key, [...cur, s.id]);
-      setShared("relevo.settle.ask", { kind: settleKind, id: s.id, at: Date.now() });
+      // Reviews saves these marks; with it off they still hold here.
+      const list = `relevo.${settleKind}`, listed = new Set((shared(list) ?? []).map((x) => x.id));
+      const marks = Object.entries(shared(`${list}.settled`) ?? {}).filter(([id]) => listed.has(id));
+      setShared(`${list}.settled`, { ...Object.fromEntries(marks), [s.id]: Math.ceil(Date.now() / 1000) });
       if (this.openOutside === s.id) this.openOutside = null;
       cx.notify();
     };
@@ -347,7 +349,7 @@ export default class Agents extends View {
       .border_color(open ? t.accent : `${t.accent}00`)
       .when(open, (el) => el.bg(t.selected))
       .cursor_pointer()
-      .hover((el) => el.bg(t.hover))
+      .hover((el) => el.bg(t.hover)).active((el) => el.bg(t.selected))
       .tooltip(s.title || s.cwd || s.project)
       .on_click((_e, cx) => { this.openOutside = open ? null : s.id; cx.notify(); })
       .child(h_flex().h(rowH).flex_none().items_center().gap(8)
@@ -364,33 +366,31 @@ export default class Agents extends View {
         .when(Boolean(said), (c) => c.child(div().id(`${prefix}-said-${s.id}`).text_color(t.foreground).child(said)))
         .when(Boolean(go || secondary || settleKind), (c) => c.child(h_flex().gap(6).items_center().flex_wrap()
           .when(Boolean(secondary), (b) => b.child(div().id(`${prefix}-pull-${s.id}`).px(6).h(22).flex().flex_none().items_center().whitespace_nowrap().rounded(5).border_1()
-            .border_color(t.accent).text_color(t.foreground).hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => { cx.stop_propagation(); secondary.run(); })
+            .border_color(t.accent).text_color(t.foreground).hover((b) => b.bg(t.hover)).active((b) => b.bg(t.selected))
+            .on_click((_e, cx) => { cx.stop_propagation(); secondary.run(); settleOutside(cx); })
             .child(secondary.label)))
           .when(Boolean(go), (b) => b.child(div().id(`${prefix}-open-${s.id}`).px(6).h(22).flex().flex_none().items_center().whitespace_nowrap().rounded(5).border_1()
-            .border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover))
+            .border_color(t.border).text_color(t.foreground).hover((b) => b.bg(t.hover)).active((b) => b.bg(t.selected))
             .when(Boolean(go.tip), (el) => el.tooltip(go.tip))
             .on_click((_e, cx) => { cx.stop_propagation(); go.run(); })
             .child(go.label)))
           .when(Boolean(settleKind) && s.state !== "working", (b) => b.child(div().id(`${prefix}-settle-${s.id}`).px(6).h(22).flex().flex_none().items_center().whitespace_nowrap().rounded(5).border_1()
-            .border_color(t.border).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .border_color(t.border).text_color(t.muted).hover((b) => b.bg(t.hover).text_color(t.foreground)).active((b) => b.bg(t.selected))
             .tooltip("Settle: hide until this session does something new")
             .on_click((_e, cx) => { cx.stop_propagation(); settleOutside(cx); })
             .child("✓ Settle")))))));
   }
 
-  desktopRow(t, s, now) {
-    const canPull = /^[0-9a-f-]{36}$/i.test(s.cli ?? "");
-    return this.outsideRow(t, s, now, {
-      prefix: "dk", settleKind: "desktop",
-      secondary: canPull ? { label: "Pull here", run: () => run(`relevo.pull-desktop-${s.id}`) } : null,
-      open: { label: "Desktop", tip: "Open in Claude Desktop", run: () => exec("open", [desktopLink(s.id)]) },
-    });
+  desktopRow(t, s, now, where = {}) {
+    return this.outsideRow(t, s, now, { prefix: "dk", settleKind: "desktop", ...where,
+      // Its transcript was found in one of your accounts, so a copy can go on here.
+      secondary: s.account ? { label: "Pull here", run: () => run(`relevo.pull-desktop-${s.id}`) } : null,
+      open: { label: "Desktop", tip: "Open in Claude Desktop", run: () => exec("open", [desktopLink(s.id)]) } });
   }
 
   elsewhereRow(t, s, now) {
     if (s.provider === "agy") {
-      return this.outsideRow(t, s, now, { prefix: "ew", where: "Antigravity", settleKind: "elsewhere",
+      return this.outsideRow(t, s, now, { prefix: "ew", where: "Antigravity", settleKind: "agy",
         open: { label: "Resume here", run: () => run(`relevo.open-agy-${s.id}`) } });
     }
     if (s.background === true) {
@@ -403,14 +403,7 @@ export default class Agents extends View {
 
   // One section per state, everything shown. Claude Desktop and other terminals' sessions join the section of theirs.
   byState(t, { pinned, rest, settled, desktop, elsewhere, header, withKids, rankOf, now }) {
-    const outside = [...desktop.map((s) => {
-      const canPull = /^[0-9a-f-]{36}$/i.test(s.cli ?? "");
-      return { s, row: () => this.outsideRow(t, s, now, {
-        prefix: "dk", where: "Claude Desktop", whereIcon: "desktop", settleKind: "desktop",
-        secondary: canPull ? { label: "Pull here", run: () => run(`relevo.pull-desktop-${s.id}`) } : null,
-        open: { label: "Desktop", tip: "Open in Claude Desktop", run: () => exec("open", [desktopLink(s.id)]) },
-      }) };
-    }),
+    const outside = [...desktop.map((s) => ({ s, row: () => this.desktopRow(t, s, now, { where: "Claude Desktop", whereIcon: "desktop" }) })),
     ...elsewhere.map((s) => ({ s, row: () => this.elsewhereRow(t, s, now) }))];
     const turnOf = (x) => (x.s ? plainTurn(DESKTOP_STATUS[x.s.state]) : this.turnOf(x));
     const section = (rank) => {
@@ -461,7 +454,7 @@ export default class Agents extends View {
       .items_center()
       .text_size(13)
       .when(on, (el) => el.bg(t.raised))
-      .hover((s) => s.bg(t.hover))
+      .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
       .on_click(() => this.peek(k.address))
       .children(s.lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
@@ -543,7 +536,7 @@ export default class Agents extends View {
         .text_size(11)
         .text_color(open ? t.dim : (t[top] ?? t.dim))
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
         .on_click((_e, cx) => {
           cx.stop_propagation();
           toggleHelperFold(this.helperToggled, a.address);
@@ -594,7 +587,7 @@ export default class Agents extends View {
           .flex_none()
           .items_center()
           .gap(4)
-          .hover((s) => s.bg(t.hover))
+          .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
           .on_click(() => run("pane.focus", { pane: a.pane }))
           .when(away, (el) => el.opacity(0.5))
           .when(Boolean(look), (el) => el.child(dot(6)))
@@ -614,7 +607,7 @@ export default class Agents extends View {
         .rounded(4)
         .text_color(t.dim)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
         .tooltip(isPinned ? "Unpin" : "Pin to the top")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -632,7 +625,7 @@ export default class Agents extends View {
         .text_size(13)
         .text_color(t.dim)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
         .tooltip("Send a message or a quick reply")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -657,12 +650,13 @@ export default class Agents extends View {
         : liveDoing ?? (pr ? `${a.status === "working" ? "writing" : "finished"} #${pr.number}` : told));
       const selected = Boolean(a.focused);
       const rested = a.status === "idle" || a.status === "done";
-      const stalled = a.status === "working" && Boolean(ctx?.stalled);
-      const stallTag = stalled ? div().id(`stall-${a.address}`).flex_none().px(5).h(17).flex().items_center().rounded(4)
+      const quiet = a.status === "working" && ctx?.quietSince ? duration(now - ctx.quietSince) : null;
+      const quietTag = quiet ? div().id(`quiet-${a.address}`).flex_none().px(5).h(17).flex().items_center().rounded(RADIUS.chip)
         .bg(`${t.ansi3}26`).text_size(11).font_medium().text_color(t.ansi3).cursor_pointer()
-        .tooltip(`No screen or transcript activity for ${duration(ctx.quietMs ?? 0)} · Click to peek`)
+        .hover((el) => el.bg(`${t.ansi3}40`)).active((el) => el.bg(`${t.ansi3}59`))
+        .tooltip(`Its screen and transcript have not changed for ${quiet} · Click to peek`)
         .on_click((_e, cx) => { cx.stop_propagation(); this.peek(a.address); })
-        .child(`quiet ${duration(ctx.quietMs ?? 0)}`) : null;
+        .child(`quiet ${quiet}`) : null;
       const line = h_flex().id(`line-${a.address}`)
         .h(rowH)
         .flex_none()
@@ -680,7 +674,7 @@ export default class Agents extends View {
             .text_color(idle ? t.muted : t.foreground).child(name))
           .when(Boolean(what), el => el.child(div().id(`what-${a.address}`).flex_1().min_w(0).truncate()
             .text_color(me ? t.blocked : t.muted).child(what))))
-        .when(Boolean(stallTag), el => el.child(stallTag))
+        .when(Boolean(quietTag), el => el.child(quietTag))
         .when(Boolean(bg), el => el.child(bg))
         .when(subs.length > 0, el => el.child(fold(a, subs)))
         .when(away, el => el.child(div().id(`offline-${a.address}`).flex_none().text_size(11).text_color(t.blocked).child(awayWord)))
@@ -722,19 +716,21 @@ export default class Agents extends View {
         .border_color(selected ? t.accent : `${t.accent}00`)
         .when(selected, (el) => el.bg(t.selected))
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover))
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .on_hover((on, cx) => {
           // Moving to the next row redraws once, on its enter; leaving the list redraws a moment later.
           const seq = this.hoverSeq = (this.hoverSeq ?? 0) + 1;
-          if (on) { this.hovered = a.address; cx.notify(); return; }
+          if (on) { this.hovered = this.cardFor = a.address; cx.notify(); return; }
           if (this.hovered !== a.address) return;
           this.hovered = null;
           taskBag(this).replace("hover", cx.timer.after(HOVER_SETTLE_MS, (cx) => { if (seq === this.hoverSeq) cx.notify(); }));
         })
         .on_click(() => run("pane.focus", { pane: a.pane }))
         .when(away, (el) => el.opacity(0.5))
-        .when(Boolean(cwd || machine), (el) => el.tooltip([machineTip, cwd].filter(Boolean).join(" · ")))
-        .child(line)
+        // Entering a row redraws it, so only that row builds its card, and keeps it when the pointer leaves for the card.
+        .child(hoverCard(t, `card-${a.address}`, line, this.cardFor === a.address ? agentCard(t, {
+          name, what, account: setup().accounts[own["agent.account"]]?.label, cwd, branch: paneOf.get(a.pane)?.branch, pr, machine: machineTip,
+        }) : []))
         .when(Boolean(second), (el) => el.child(second));
     };
 
@@ -778,12 +774,10 @@ export default class Agents extends View {
     };
     if (settled.length) groups.push({ id: "settled", label: "Settled", status: null, members: settled, turn: (a) => plainTurn(a.status) });
     const members = (g) => g.members.flatMap(withKids);
-    const liveAgyIds = new Set(Object.values(contexts).filter((c) => c?.provider === "agy" && c?.id).map((c) => c.id));
-    const liveAgyCwds = new Set(live.filter((k) => k.agent === "agy" || k.agent === "antigravity").map((k) => (k.cwd ?? "").replace(/\/+$/, "")).filter(Boolean));
-    const agyShown = (shared("relevo.agy") ?? []).filter((s) => liveAgyCwds.has((s.cwd ?? "").replace(/\/+$/, "")));
-    for (const s of agyShown) liveAgyIds.add(s.id);
+    const agyFolders = new Set(live.filter((k) => k.agent === "agy" || k.agent === "antigravity")
+      .map((k) => (ps.find((p) => p.terminal === k.address)?.cwd ?? k.cwd ?? "").replace(/\/+$/, "")));
     const desktop = collapsed ? [] : this.desktopSessions();
-    const elsewhere = collapsed ? [] : this.elsewhereSessions(liveAgyIds);
+    const elsewhere = collapsed ? [] : this.elsewhereSessions(agyFolders);
     const rows = collapsed
       ? list.flatMap(withKids)
       : byPriority ? this.byState(t, { pinned, rest, settled, desktop, elsewhere, header, withKids, rankOf, now })

@@ -398,7 +398,7 @@ export class LandViews {
   // Only a worktree whose HEAD is the commit that merged, with nothing uncommitted or ignored worth keeping, goes.
   async cleanUp(e, cx) {
     if (!e.clone || !e.branch) return null;
-    const w = (await scanWorktrees(true).catch(() => [])).find((x) => x.branch === e.branch && x.main === e.clone && x.path !== x.main);
+    const w = (await scanWorktrees(true, { scratch: true }).catch(() => [])).find((x) => x.branch === e.branch && x.main === e.clone && x.path !== x.main);
     if (!w) return null;
     if (await headOf(w) !== e.oid) return "kept its worktree: it has commits the PR doesn't";
     if (await runIn(w.path).catch(() => true)) return "kept its worktree: a run is open there";

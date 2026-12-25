@@ -95,7 +95,7 @@ The separate run window is for planning (prompt, repository, agents, plan) and f
 
 **Files a worktree needs.** A new worktree has only tracked files. List the ignored files a run needs, such as `.env`, in a `.worktreeinclude` at the repository root, in `.gitignore` syntax; they are copied into each run's worktree.
 
-**What a run agent can touch.** Its worktree and its own report, nothing else. Codex runs with `workspace-write`; set `RUN_CODEX_MODEL` in `config.js` to choose its model. Claude runs in auto mode, and with `RUN_SANDBOX = true` in `config.js` its Bash also stays in the OS sandbox with `allowNewRepositories` disabled (overriding user settings), where auto mode still reviews each command (Claude Code 2.1.345 and later), so a command it blocks fails the step as it would without the sandbox; its file tools cannot edit Relevo's state, mods or settings, and writing its progress and report never asks. A reviewer also can't read credentials such as `~/.ssh`, `~/.aws` or the `.env` in its checkout: Claude's reads nothing outside its checkout unless your own rules allow it, Codex's nothing else in your home folder, and Antigravity's is only kept from those credentials. Codex reviewers also force the checkout untrusted (`projects.<root>.trust_level="untrusted"`), so project-local `.codex/config.toml` (including repo-declared MCP servers and hooks) does not load while your user-level Codex settings stay intact. Relevo verifies both before opening or restarting a Codex reviewer — trying its file permissions on the checkout with `codex sandbox -P` and checking via `codex app-server` that the override took effect and no project config layer is active — and refuses to open one where either check fails or the Codex CLI does not support them. Nor does it open one when your Codex `launcher` has `--sandbox` (`-s`), `--yolo` or `--approve-for-me`, which don't go with those permissions; it can't see them inside an alias or a wrapper script. With `--add-dir` in that launcher, Codex itself refuses to start a reviewer. A `--profile` (`-p`) there stays, but the `codex app-server` check runs without it, as Codex takes none there: it doesn't see what the profile sets, such as its own MCP servers, though a profile can't make the checkout trusted again. One hidden in an alias or a wrapper script makes that check fail, so no reviewer opens. A Claude reviewer has no shell at all and starts without your hooks; a Codex reviewer never stops to ask, so what your hooks or instructions start outside its sandbox just fails.
+**What a run agent can touch.** Its worktree and its own report, nothing else. Codex runs with `workspace-write`; set `RUN_CODEX_MODEL` in `config.js` to choose its model. With `RUN_SANDBOX = true`, what Codex asks for goes to you, even if your own Codex config names another reviewer; `RUN_CODEX_APPROVAL = "approve-for-me"` lets Codex review it instead. Claude runs in auto mode, and with `RUN_SANDBOX = true` in `config.js` its Bash also stays in the OS sandbox with `allowNewRepositories` disabled (overriding user settings), where auto mode still reviews each command (Claude Code 2.1.345 and later), so a command it blocks fails the step as it would without the sandbox; its file tools cannot edit Relevo's state, mods or settings, and writing its progress and report never asks. A reviewer also can't read credentials such as `~/.ssh`, `~/.aws` or the `.env` in its checkout: Claude's reads nothing outside its checkout unless your own rules allow it, Codex's nothing else in your home folder, and Antigravity's is only kept from those credentials. Codex reviewers also force the checkout untrusted (`projects.<root>.trust_level="untrusted"`), so project-local `.codex/config.toml` (including repo-declared MCP servers and hooks) does not load while your user-level Codex settings stay intact. Relevo verifies both before opening or restarting a Codex reviewer — trying its file permissions on the checkout with `codex sandbox -P` and checking via `codex app-server` that the override took effect and no project config layer is active — and refuses to open one where either check fails or the Codex CLI does not support them. Nor does it open one when your Codex `launcher` has `--sandbox` (`-s`), `--yolo` or `--approve-for-me`, which don't go with those permissions; it can't see them inside an alias or a wrapper script. With `--add-dir` in that launcher, Codex itself refuses to start a reviewer. A `--profile` (`-p`) there stays, but the `codex app-server` check runs without it, as Codex takes none there: it doesn't see what the profile sets, such as its own MCP servers, though a profile can't make the checkout trusted again. One hidden in an alias or a wrapper script makes that check fail, so no reviewer opens. A Claude reviewer has no shell at all and starts without your hooks; a Codex reviewer never stops to ask, so what your hooks or instructions start outside its sandbox just fails.
 
 **Starting a run.** A new worktree makes writers (and Claude or Antigravity reviewers) ask whether to trust it. Runs shows that under Needs me with **Trust and continue**, which answers yes in the agent's tab; nothing is trusted without that click. Codex reviewers keep the folder untrusted and open restricted automatically without changing saved trust, also when restarted after a reboot; Relevo tells you if a restarted one doesn't get past that, unless you closed it. If a reviewer still asks to be trusted while a run starts, **Trust and continue** first checks that the checkout has no Codex config that would load. A restarted reviewer's question doesn't show in Runs: you answer it in its tab, without that check. A reviewer that doesn't open leaves its task stuck under Needs me, with the reason and **Try again**. The terminal that opening left closes once the task moves on, unless it is in use.
 
@@ -147,7 +147,8 @@ them on a click and offers **close 3** (it asks once more). Nothing closes on it
 
 A waiting agent's question shows in Reviews with its choices, its preview and a note field. Click a choice and
 the agent continues; multiple choice gets a Submit. Any other time, `⌥⌘S` sends a message or one of your saved
-replies, like "commit and push". `⌥⌘E` finds a past session of this repo and resumes it with its account.
+replies, like "commit and push". `⌥⌘E` finds a past Claude, Antigravity or Codex session of this repo and resumes it with its account.
+When an agent rests with 150k tokens or more of context and its prompt cache is gone, `⌥⌘S` also offers **/clear first** and a new agent from a note.
 
 ![An agent's question answered from Reviews](screenshots/answer.png)
 
@@ -183,9 +184,13 @@ with the last screen and the working tree. The popup shows how much room each ac
 
 Claude Desktop sessions and Claude Code background sessions (`claude --bg`, `/background`) that ask you something or wait for a review show in Reviews and in the Agents section of their state,
 and so does Claude Code started in Terminal, iTerm, VS Code or any terminal outside Herdr. Each says what it is
-doing or asks, and a click opens its last message in place, with **Open in Claude Desktop**, **Open here** (which runs `claude attach` in a tab of its repo space), or **Show <app>**. With Herdr behind another app, alerts reach macOS; with `terminal-notifier`, a click lands on the agent.
+doing or asks, and a click opens its last message in place, with **Desktop** (opens it in Claude Desktop), **Open here** (which runs `claude attach` in a tab of its repo space), or **Show <app>**. With Herdr behind another app, alerts reach macOS; with `terminal-notifier`, a click lands on the agent.
 While a tab is attached to a background job, Reviews leaves that job out. Switching sessions inside `claude attach` keeps
 the first job hidden and can list the new one twice. Background jobs get no tab labels or permission-request notes.
+
+A Desktop session whose transcript is in one of your Claude accounts can also go on in Herdr: **Pull here** opens it in a tab, **Reply** answers it from its card, and **Fork…** hands it to another Claude account. Each starts Claude with `--resume` and `--fork-session`, so it works on a copy and Desktop's session stays as it was.
+
+With an Antigravity account, the conversations you typed in with its CLI outside Herdr are listed in Agents too, with **Resume here**. Those of its IDE are not: its CLI can't resume them.
 
 ### In the Dock and the command palette
 
@@ -362,11 +367,16 @@ shows.
   `.git` link or a nested submodule isn't supported. A second opinion can't run while a file another filter handles
   looks changed or is new, and isn't committed for you: Relevo names the files before it reads any of them into the
   repository. Deleting one needs no filter and goes through.
-- Every 10 seconds while the window is in front it runs `lsof -iTCP -sTCP:LISTEN`, `ps -ax -o pid,ppid,comm` and
-  `lsof -d cwd` for the listening processes, to show each terminal's ports and servers started in other apps under
-  your home folder. Nothing is written.
+- Every 30 seconds while the window is in front it runs `netstat -anv -p tcp` (`lsof -iTCP -sTCP:LISTEN` where that
+  can't name each port's process), `ps -ax -o pid,ppid,comm` and `lsof -d cwd` for the listening processes, to show each
+  terminal's ports and servers started in other apps under your home folder. For a shell an ended Claude session left it
+  also asks `ps`, `stat` and `pgrep` if anyone typed in it later than 5 seconds after that or something runs in it, again when you press **Tidy**.
+  Nothing is written.
+- Every 45 seconds while the window can be seen it reads CPU load, memory and disk for the pressure pill with `sysctl`
+  (`vm_stat` without a memory level) and `df`, or `/proc` and `df` on Linux.
 - Once when Reviews opens, and on its refresh, runs `command -v` for each known agent CLI and `herdr integration status` in your
   login shell; **Update hook** runs `herdr integration install <cli>`.
+- When Settings opens, and on Health's **Refresh**, runs your Codex `launcher` with `--version` and, once per version, `codex features list` with the arguments Relevo gives a writer and a reviewer. That opens no session and sends no prompt. **Health** says if Codex refuses one of them or calls it deprecated; what Codex checks only as its screen opens is not covered.
 - A `--profile` (`-p`) in your Codex `launcher` is left out where Relevo asks `codex app-server`, which refuses it: the reviewer's config check and the quota read. That needs `codex` or `codex@version` as the command (a path to it works too), alone or after `VAR=value`, `command`, `exec`, `nohup`, `noglob`, `nocorrect`, `time`, `env` (`-i`, `-u NAME`), `nice` (`-n N`), `caffeinate` (`-dimsu`), `npx` (`-y`, `--yes`), `bunx`, `mise exec --` or `op run --`, and `-p` needs its value right after it. Written another way, such as `codex-nightly`, `npx -p` or a wrapper that passes `-p` on, those reads fail and the Codex reviewer doesn't open.
 - Runs `git`, `gh`, `hc`, `node` (for `codex app-server` quota reads and the Runs coordinator), `cat` (the hook's notes of a permission the screen cuts), `find` (to look for repos in a worktree's ignored folders) and the launchers in `config.js`; Files runs `/usr/bin/trash`, `open -R`, `mv -n` and `mkdir`. When the optional `relevo-labels.sh` hook is installed alongside `relevo-ask.sh` and Reviews is open, `PermissionRequest` approvals can be answered directly via the hook's official decision JSON instead of terminal keypresses. Run and Deep review agents start with a small `PATH` guard (`relevo-workflow/guard/bin`) that prevents accidental `hc server stop|restart|update` or `pkill herdr-core` calls from terminating the live Herdr session.
 - Quotas (`QUOTA_POLLING` and `QUOTA_STRATEGY` in `config.js` / Settings):
@@ -376,7 +386,11 @@ shows.
   - **Quota routing (`QUOTA_STRATEGY`)**: `"least-used"` (default) picks the alternate with the most quota left; `"expiring-first"` prefers the alternate whose weekly quota resets soonest when rerouting or picking the best account (showing its reset hint in handoffs and alerts). Any Claude account can also be temporarily paused from automatic routing (including runs and Deep review defaults) in the accounts menu or Account usage popup until Herdr restarts or you resume it, without editing `config.js`.
 - Reads each Claude account's `history.jsonl` to rank the skills a PR's menu offers (counts only), its short
   one-line prompts to suggest quick replies you keep typing, and its sessions for `⌥⌘E`, with the title, branch and
-  PR from the end of each session file (in memory, never written anywhere).
+  PR from the end of each session file (in memory, never written anywhere). `⌥⌘E` also reads the first line of Codex's sessions of the last 30 days
+  and the names in `~/.codex/session_index.jsonl`.
+- When an Antigravity account is configured, reads `~/.gemini/antigravity-cli/history.jsonl` (what you typed, and in which folder) and the end of
+  those conversations' transcripts under `~/.gemini/antigravity-cli/brain/`, for what each does, asks and last said. Kept in memory only.
+- Reads the end of each working Claude agent's transcript for what it is doing, and its screen when the transcript stands still for a minute.
 - Reads every Claude account's `projects/` transcripts, Codex's `~/.codex/sessions`, and (when an Antigravity account is configured) `~/.gemini/antigravity/brain/` for token counts (message
   ids, models, token numbers, folders, session titles), and Claude Desktop's session files in
   `~/Library/Application Support/Claude/claude-code-sessions` (title, folder, and whether a session asks or waits for
@@ -396,7 +410,8 @@ shows.
 - Writes `~/relevo-backups/deletions.log` (each worktree it removes: time, repo, path, branch, commit, and any ignored files you confirmed deleting),
   `~/.local/state/relevo/ledger.jsonl` (agent time), `~/.local/state/relevo/replies.json` (how often you send
   each saved quick reply), `~/.local/state/relevo/addressed.json` (PRs marked
-  addressed) and `~/.local/state/relevo/handoff/` (handoff notes); a PR session adds a worktree under
+  addressed) and `~/.local/state/relevo/handoff/` (handoff notes). A reply to a Desktop session, or one sent after `/clear`, waits in a private file in
+  `~/.local/state/relevo/prompts/` that is deleted as it is read; a PR session adds a worktree under
   `~/.herdr/worktrees/`;
   a handoff between Claude accounts copies the session file into the next account's `projects/` folder;
   the folders in `~/.config/herdr-space-folders.json`, and files you create, rename or save in Files.

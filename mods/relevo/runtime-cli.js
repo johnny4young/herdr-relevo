@@ -1,4 +1,5 @@
-import { appHome, exec, readTextFile } from "herdr";
+import { appHome, exec, home, readTextFile, writeTextFile } from "herdr";
+import { PROMPTS } from "./lib/launch.js";
 
 // The Herdr app's PATH lacks what a login shell adds (fnm, nvm, Homebrew); the installer records the node it ran with.
 let found = null;
@@ -25,4 +26,19 @@ export async function readRunState(rev) {
 // Runs one command of the run coordinator (runtime/cli.mjs) and returns exec's result.
 export async function runtimeCommand(payload, opts = undefined) {
   return exec(await nodeBin(), [`${appHome()}/mods/relevo/runtime/cli.mjs`, "--home", appHome(), "command", JSON.stringify(payload)], opts);
+}
+
+// The same with a message for an agent, which goes in a private file the runtime deletes as it reads it. Returns its
+// result, or throws with what to tell the person.
+export async function runtimeSend(payload, text, opts = undefined) {
+  const dir = `${home()}/${PROMPTS}`, promptFile = `${dir}/${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  const made = await exec("sh", ["-c", 'umask 077; mkdir -p "$1" && chmod 700 "$1" && : > "$2"', "sh", dir, promptFile]);
+  if (made.code !== 0) throw Error("The message could not be saved");
+  await writeTextFile(promptFile, text);
+  await exec("chmod", ["600", promptFile]);
+  const r = await runtimeCommand({ ...payload, promptFile }, opts);
+  let out = {};
+  try { out = JSON.parse(r.stdout || "{}"); } catch { /* told below */ }
+  if (r.code !== 0 || !out.result) throw Error(String(out.error || r.stderr || "Relevo did not answer").trim().split("\n")[0].slice(0, 160));
+  return out.result;
 }

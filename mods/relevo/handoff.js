@@ -3,8 +3,8 @@ import { h_flex, v_flex } from "gpui-base";
 import { appHome, exec, run, home, agents, panes, terminals, notify, props, openOverlay, closeOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
 import { resetClock } from "./lib/time.js";
-import { ACCOUNTS, accountOf, agentAccounts, loadClaudeQuotas, chip, full, routing } from "./accounts.js";
-import { band, digit, grabFocus, held, keycap, spinner } from "./ui.js";
+import { ACCOUNTS, accountOf, agentAccounts, claudeAccounts, loadClaudeQuotas, chip, full, routing } from "./accounts.js";
+import { band, digit, grabFocus, held, keycap, menuTitle, spinner, surface } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
 import { bestAlternate, expiringReason, rankAlternates } from "./lib/quota-routing.js";
 import { tightestWindow } from "./lib/account-status.js";
@@ -33,16 +33,11 @@ export function openHandoff(address = null, reason = null) {
   });
 }
 
-export function openDesktopHandoff(session) {
-  if (!session?.cwd) return notify({ title: "Desktop session has no folder", level: "info" });
-  const rows = agentAccounts().length;
+// Another Claude account goes on from a copy of a Desktop session; nothing stops in Desktop.
+export function openDesktopHandoff({ id, title, project, cwd, account, transcript }) {
   openOverlay({
-    mod: "relevo", kind: "popup", width: 380, height: 44 + rows * 48,
-    props: {
-      role: "handoff", source: "desktop", terminal: `desktop:${session.id}`, space: null,
-      tab: session.title || session.project || "Desktop", cwd: session.cwd,
-      from: session.account ?? null, transcript: session.transcript ?? null, reason: "desktop",
-    },
+    mod: "relevo", kind: "popup", width: 380, height: 44 + claudeAccounts().length * 48,
+    props: { role: "handoff", source: "desktop", terminal: `desktop:${id}`, tab: title || project, cwd, from: account, transcript },
   });
 }
 
@@ -151,8 +146,10 @@ export class Handoff {
   rows() {
     const p = props(), plan = (to) => (p.reason === "cache" ? { mode: "note" } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: home() }));
     const { strategy, disabled } = routing({ strategy: p.strategy });
-    const list = agentAccounts().map((acct) => {
-      const q = this.quotas?.[acct.key], leaving = acct.key === p.from, isFull = Boolean(full(q));
+    // A heavy context with no cache can start again on its own account too. A Desktop session only goes on as a copy.
+    const offered = agentAccounts().filter((a) => p.source !== "desktop" || a.key === p.from || plan(a.key).mode === "resume");
+    const list = offered.map((acct) => {
+      const q = this.quotas?.[acct.key], leaving = acct.key === p.from && p.reason !== "cache", isFull = Boolean(full(q));
       const paused = !leaving && !isFull && disabled.has(acct.key);
       const how = leaving ? null : plan(acct.key).mode === "resume" ? "same conversation" : "from a note";
       const reason = !leaving && !isFull && !paused && strategy === "expiring-first" ? expiringReason(q) : null;
@@ -188,7 +185,8 @@ export class Handoff {
     }
     if (e.key === "enter" && !held(e)) {
       const open = this.rows().filter((r) => r.n);
-      const best = bestAlternate(props()?.from, open.map((r) => r.acct.key), this.quotas, routing({ strategy: props()?.strategy }))?.key
+      const own = props()?.reason === "cache" ? open.find((r) => r.acct.key === props().from)?.acct.key : null;
+      const best = own ?? bestAlternate(props()?.from, open.map((r) => r.acct.key), this.quotas, routing({ strategy: props()?.strategy }))?.key
         ?? open.find((r) => !r.paused)?.acct.key ?? open[0]?.acct.key;
       if (!best) return;
       cx.stop_propagation();
@@ -213,12 +211,12 @@ export class Handoff {
       : paused ? `Routing paused. Continues ${how}` : `Continues ${how}`;
     return h_flex().id(`handoff-row-${acct.key}`).h(46).px(8).gap(8).items_center().rounded(6)
       .accessibility_label(`${acct.label}. ${this.quotas ? right : "reading usage"}. ${then}`)
-      .when(!off && Boolean(this.quotas), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.go(acct.key, cx)))
+      .when(!off && Boolean(this.quotas), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)).on_click((_e, cx) => this.go(acct.key, cx)))
       .child(h_flex().w(17).flex_none().when(Number.isInteger(n) && n <= 9, (el) => el.child(keycap(t, String(n)))))
       .child(chip(div, acct))
       .child(v_flex().flex_1().min_w(0).gap(5)
         .child(div().truncate().text_size(13).text_color(off ? t.dim : paused ? t.muted : t.foreground).child(this.busy === acct.key ? "Starting…" : acct.label))
-        .child(band(t, 120, w?.pct ?? 0, w?.pace ?? null, { thin: true, tone: off ? t.dim : null })))
+        .child(band(t, 120, w?.pct ?? 0, w?.pace ?? null, { thin: true, tone: off ? t.dim : null, id: `handoff-band-${acct.key}` })))
       .child(v_flex().flex_none().items_end().gap(2)
         .child(div().text_size(13).text_color(isFull ? t.blocked : off ? t.dim : paused ? t.muted : t.foreground).child(this.quotas ? right : spinner(t.dim, 10)))
         .child(div().text_size(11).text_color(off ? t.dim : t.muted).child(sub)));
@@ -229,11 +227,11 @@ export class Handoff {
     if (!p?.terminal) return div();
     const rows = this.rows();
     const noneOpen = Boolean(this.quotas) && !rows.some((r) => !r.leaving && !r.isFull);
-    return v_flex().id("handoff").size_full().p(4).gap(1).bg(t.popover ?? t.surface).text_color(t.foreground)
+    return surface(t, "handoff", "menu").size_full().gap(1)
       .when(Boolean(this.h), (el) => el.track_focus(this.h))
       .on_key_down((e, cx) => this.key(e, cx))
-      .child(div().id("handoff-title").px(8).pt(4).pb(6).text_size(11).text_color(this.error || noneOpen ? t.blocked : t.dim).truncate()
-        .child(this.error ?? (noneOpen ? "Every other account is full" : `Continue ${p.tab || "this agent"} with…`)))
+      .child(menuTitle(t, "handoff-title", this.error ?? (noneOpen ? "Every other account is full" : `Continue ${p.tab || "this agent"} with…`))
+        .when(Boolean(this.error) || noneOpen, (el) => el.text_color(t.blocked)))
       .children(rows.map((r) => this.row(t, r)));
   }
 }

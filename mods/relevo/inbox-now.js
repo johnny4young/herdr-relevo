@@ -15,7 +15,7 @@ import { ciOf, recent, seconds } from "./lib/github.js";
 import { prTurn } from "./lib/lanes.js";
 import { REBOOT_DROP, formatResumeCommand, normalizeAccount, stripResumeFlags } from "./lib/revive.js";
 import { dismissDroppedAgents, missingRebootAccount, restartDroppedAgent } from "./revive-watch.js";
-import { button, foldRow, icon, joined, keycap, keysOf, LANE, laneGlyph, legend, legHeader, openUrl, saveFolds, TURN_LABEL } from "./ui.js";
+import { button, foldBody, foldRow, icon, joined, keycap, keysOf, LANE, laneGlyph, legend, legHeader, openUrl, saveFolds, TURN_LABEL } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 // Reviews has two views: Now, by whose turn it is, and Maintenance, for what can wait.
@@ -410,7 +410,7 @@ export class NowViews {
     }
     if (counts.open) {
       els.push(foldRow(this, t, "now-open", "now-open", `${counts.open} waiting on others`, { gap: true }));
-      if (this.expanded["now-open"]) els.push(...joined(t, entries.filter((e) => e.turn === "open").map((e) => e.draw())));
+      els.push(foldBody(this, "now-open", () => joined(t, entries.filter((e) => e.turn === "open").map((e) => e.draw()))));
     }
     return els;
   }
@@ -422,12 +422,10 @@ export class NowViews {
       ...[...v.mine, ...(v.ready ?? [])].filter((p) => !recent(p)).map((p) => [p, false])];
   }
 
-  // What Maintenance shows, read once per draw: the worktree lanes, the old PRs, stale branches (when unfolded)
-  // and terminals to tidy. The legend, the tab's count, the groups and the keyboard all take it from here.
+  // What Maintenance shows, read once per draw: the worktree lanes, the old PRs, the stale branches read so far
+  // and the terminals to tidy. The legend, the tab's count, the groups and the keyboard all take it from here.
   maintenanceModel(v) {
-    const lanes = this.treeLanes(v.worktrees), old = this.oldPRs(v);
-    const oldCount = old.length + (this.expanded.stale ? this.staleShown().length : 0);
-    const tidy = this.tidyTerminals();
+    const lanes = this.treeLanes(v.worktrees), old = this.oldPRs(v), oldCount = old.length + this.staleShown().length, tidy = this.tidyTerminals();
     return { lanes, old, oldCount, tidy, count: lanes.safe.length + lanes.look.length + oldCount + tidy.count };
   }
 
@@ -513,7 +511,7 @@ export class NowViews {
       ...part("done", snoozed),
       ...part("done", doneCount ? [
         foldRow(this, t, "maintenance-done", "maintenance-done", `${doneCount} marked addressed or landed`, { gap: true }),
-        ...(this.expanded["maintenance-done"] ? [
+        foldBody(this, "maintenance-done", () => [
           ...v.localDone.map((i) => this.localCard(t, i, true)),
           ...v.requestedDone.map((p) => this.prCard(t, p, true, true)),
           ...v.mineDone.map((p) => this.prCard(t, p, false, true)),
@@ -521,7 +519,7 @@ export class NowViews {
           ...(v.backgroundDone ?? []).map((s) => this.backgroundCard(t, s, true)),
           ...this.doneReviews().map((entry) => this.reviewRow(t, entry, true)),
           ...landed.map(([url, e]) => this.landCard(t, url, e)),
-        ] : []),
+        ]),
       ] : []),
       ...part("today", this.todayGroup(t, v.today)),
     ].filter(Boolean);

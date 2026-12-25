@@ -209,11 +209,12 @@ export function mapDrafts(data) {
     .sort(newest);
 }
 
-// Your open PRs with nothing left but the merge: CI green, no changes asked, no open threads, no conflicts or branch blocks.
+// Your open PRs with nothing left but the merge: CI green, no changes asked, no open threads, no conflicts. One its branch's
+// rules still block stays here, so it keeps its row and Land when ready; prTurn puts it among those waiting on others.
 export function mapReady(data) {
   return data.viewer.pullRequests.nodes.filter((p) => !p.isDraft && ciOf(p) === "SUCCESS"
     && p.reviewDecision !== "CHANGES_REQUESTED" && !unresolved(p)
-    && p.mergeable !== "CONFLICTING" && p.mergeStateStatus !== "DIRTY" && p.mergeStateStatus !== "BEHIND" && p.mergeStateStatus !== "BLOCKED")
+    && p.mergeable !== "CONFLICTING" && p.mergeStateStatus !== "DIRTY" && p.mergeStateStatus !== "BEHIND")
     .map((p) => ({
       ...p, repo: p.repository.nameWithOwner, skills: [], threads: 0, hot: false,
       reasons: [p.reviewDecision === "APPROVED" ? "approved, CI passed" : "CI passed"],

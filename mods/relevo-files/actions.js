@@ -1,10 +1,11 @@
 // The right-click menu on the tree and the name dialog behind New file, New folder and Rename.
 import { div } from "gpui-kit";
-import { h_flex, v_flex, InputState, Input } from "gpui-base";
+import { InputState, Input } from "gpui-base";
 import { exec, writeTextFile, props, openOverlay, closeOverlay, notify, shared, setShared } from "herdr";
 import { theme } from "./lib/readable.js";
 import { nameError, join, baseName, parentOf, targetFolder } from "./lib/paths.js";
 import { taskBag } from "./lib/tasks.js";
+import { dialogTitle, fieldFrame, menu, menuFocus, surface } from "./lib/controls.js";
 
 // Tells every tree copy what happened, so it can open, follow or drop the path.
 export function announce(event) {
@@ -39,6 +40,10 @@ async function trash(root, rel) {
 }
 
 export class FileMenu {
+  init(_props, cx) {
+    taskBag(this).track(menuFocus(this, cx));
+  }
+
   close() {
     taskBag(this).cancelAll();
   }
@@ -47,39 +52,39 @@ export class FileMenu {
     const t = theme(), p = props() ?? {}, { root, path = "", dir, local, overlay } = p;
     const abs = join(root, path), isRoot = !path;
     // An act that returns true closes the menu itself once its work is done.
-    const item = (id, label, act) => div().id(`fm-${id}`).h(28).px(10).flex().items_center().rounded(6).cursor_pointer()
-      .hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => {
-        if (act(cx) !== true) closeOverlay(overlay);
-      })
-      .child(label);
+    const item = (id, label, act) => ({ id: `fm-${id}`, label, run: (cx) => {
+      if (act(cx) !== true) closeOverlay(overlay);
+    } });
     const ask = (mode) => () => openOverlay({
       mod: "relevo-files", kind: "dialog", width: 380, props: { role: "name", mode, root, path, dir },
     });
-    const sep = () => div().h(1).my(4).mx(6).bg(t.border);
-    return v_flex().id("file-menu").w_full().p(4).bg(t.popover ?? t.surface).text_color(t.foreground).text_size(13)
-      .when(local, (el) => el
-        .child(item("new-file", "New file", ask("new-file")))
-        .child(item("new-folder", "New folder", ask("new-folder")))
-        .when(!isRoot, (el) => el
-          .child(item("rename", "Rename", ask("rename")))
-          .child(item("trash", "Move to Trash", (cx) => {
-            cx.spawn(async () => {
-              try {
-                await trash(root, path);
-                announce({ kind: "trashed", root, path });
-                notify({ title: "Moved to Trash", body: baseName(path), level: "success", timeout: 2500 });
-              } catch (e) {
-                notify({ title: "Not moved to Trash", body: String(e?.message ?? e), level: "error" });
-              }
-              if (!taskBag(this).closed) closeOverlay(overlay);
-            });
-            return true;
-          })))
-        .child(sep())
-        .child(item("reveal", "Reveal in Finder", () => exec("open", ["-R", abs]))))
-      .child(item("copy", "Copy path", (cx) => cx.write_to_clipboard(abs)))
-      .when(!isRoot, (el) => el.child(item("copy-rel", "Copy relative path", (cx) => cx.write_to_clipboard(path))));
+    const toTrash = (cx) => {
+      if (this.trashing) return true;
+      this.trashing = true;
+      cx.spawn(async () => {
+        try {
+          await trash(root, path);
+          announce({ kind: "trashed", root, path });
+          notify({ title: "Moved to Trash", body: baseName(path), level: "success", timeout: 2500 });
+        } catch (e) {
+          notify({ title: "Not moved to Trash", body: String(e?.message ?? e), level: "error" });
+        }
+        if (!taskBag(this).closed) closeOverlay(overlay);
+      });
+      return true;
+    };
+    return menu(t, this, "file-menu", [
+      ...(local ? [
+        item("new-file", "New file", ask("new-file")),
+        item("new-folder", "New folder", ask("new-folder")),
+        !isRoot && item("rename", "Rename", ask("rename")),
+        !isRoot && item("trash", "Move to Trash", toTrash),
+        "-",
+        item("reveal", "Reveal in Finder", () => exec("open", ["-R", abs])),
+      ] : []),
+      item("copy", "Copy path", (cx) => cx.write_to_clipboard(abs)),
+      !isRoot && item("copy-rel", "Copy relative path", (cx) => cx.write_to_clipboard(path)),
+    ]);
   }
 }
 
@@ -133,13 +138,10 @@ export class NameDialog {
   render() {
     const t = theme(), { mode, path = "", dir } = props() ?? {};
     const where = mode === "rename" ? parentOf(path) : targetFolder({ path, dir });
-    return v_flex().id("name-dialog").w_full().p(16).gap(10).bg(t.popover ?? t.surface).text_color(t.foreground).text_size(13)
+    return surface(t, "name-dialog")
       .on_key_down((e) => { if (e.key === "escape") closeOverlay(props().overlay); })
-      .child(h_flex().gap(6).items_center()
-        .child(div().font_semibold().child(TITLES[mode] ?? ""))
-        .when(Boolean(where), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`in ${where}`))))
-      .child(Input.new(this.input).h(32).px(10).items_center().rounded(6).border(1)
-        .border_color(this.error ? t.ansi1 : t.accent).bg(t.background))
-      .when(Boolean(this.error), (el) => el.child(div().text_size(11).text_color(t.ansi1).child(this.error)));
+      .child(dialogTitle(t, TITLES[mode] ?? "", where ? `in ${where}` : null))
+      .child(fieldFrame(t, Input.new(this.input), { error: Boolean(this.error) }))
+      .when(Boolean(this.error), (el) => el.child(div().text_size(11).text_color(t.blocked).child(this.error)));
   }
 }

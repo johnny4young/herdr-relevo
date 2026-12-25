@@ -51,6 +51,6 @@ export function handoffNotice({ terminal, tab, next, error, at }, label, helpers
     level: "warning",
   };
   if (helpers) return { title: `Continued on ${label}`, body: "The previous agent's helpers keep running.", level: "warning" };
-  if (at && now - at > CLOSE_OFFERED_MS) return { title: `Continued on ${label}`, body: `It is in ${tab}.`, level: "success" };
+  if (terminal.startsWith("desktop:") || (at && now - at > CLOSE_OFFERED_MS)) return { title: `Continued on ${label}`, body: `It is in ${tab}.`, level: "success" };
   return { title: `Continued on ${label}`, body: "Click to close the previous agent", level: "success", timeout: 20000, action: { name: `relevo.handoff-close-${terminal}:${next.address}` } };
 }

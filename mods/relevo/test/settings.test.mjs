@@ -126,6 +126,21 @@ test("WRITE_SCRIPT: replaces the file in one rename, text passed as argv", async
   }
 });
 
+test("WRITE_SCRIPT: writes the panels before the config, and the config even when they can't be", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "relevo-write-"));
+  try {
+    const file = join(dir, "config.js"), panels = join(dir, "install", "panels.json");
+    execFileSync("sh", ["-c", WRITE_SCRIPT, "sh", file, "one", panels, "on"]);
+    assert.deepEqual([await readFile(file, "utf8"), await readFile(panels, "utf8")], ["one", "on"]);
+    execFileSync("sh", ["-c", WRITE_SCRIPT, "sh", file, "two", dir, "on"]);
+    assert.equal(await readFile(file, "utf8"), "two");
+    assert.throws(() => execFileSync("sh", ["-c", WRITE_SCRIPT, "sh", dir, "three", panels, "off"], { stdio: "ignore" }));
+    assert.equal(await readFile(panels, "utf8"), "off", "first, before the config is tried");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("newer: compares x.y.z numerically, and anything else is never newer", () => {
   assert.equal(newer("0.15.10", "0.15.9"), true);
   assert.equal(newer("v1.0.0", "0.99.99"), true);
@@ -188,6 +203,30 @@ test("Settings UI: unset QUOTA_POLLING shows neither option selected with notice
   assert.ok(written, "config.js was written");
   assert.match(written, /export const BACKUPS_ROOT = "custom-backups";/);
   assert.equal(written.includes("QUOTA_POLLING"), false);
+  s.close();
+});
+
+test("Settings UI: Save starts its only program at once, and holds Esc and Cancel until it ends", async () => {
+  let end, writes = 0;
+  fake.exec = (cmd, args) => {
+    if (cmd !== "sh" || args[1] !== WRITE_SCRIPT) return { code: 0, stdout: "", stderr: "" };
+    writes += 1;
+    return new Promise((resolve) => { end = () => resolve({ code: 1, stdout: "", stderr: "disk full" }); });
+  };
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: plain(example) }, cx);
+  const esc = () => { let kept = false; s.key({ key: "escape", modifiers: {} }, { ...cx, stop_propagation: () => { kept = true; } }); return kept; };
+  assert.equal(esc(), false, "Herdr closes it");
+  s.key({ key: "s", modifiers: { platform: true } }, { ...cx, spawn: () => {} });
+  assert.equal(writes, 1, "started even if the view's tasks never run");
+  assert.equal(esc(), true);
+  assert.equal(find(s.render(), "settings-cancel").isDisabled, true);
+  s.saving = false;
+  s.save(cx);
+  await flush();
+  end();
+  await flush();
+  assert.deepEqual([esc(), s.errors[0].message], [false, "disk full"]);
   s.close();
 });
 

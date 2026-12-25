@@ -73,11 +73,10 @@ export class DesktopWatch {
     if (!ids.length) return out;
     const r = await exec("sh", ["-c", TRANSCRIPTS, "sh", home(), ...ids]).catch(() => null);
     await readTails(this.tails, parseStat(r?.stdout ?? ""));
-    const accounts = claudeAccounts(), userHome = home();
+    // With its account and file, a copy of the session can go on here.
     for (const [path, x] of this.tails) {
-      const id = path.split("/").pop().replace(/\.jsonl$/, "");
-      const account = accountFromTranscript(path, accounts, userHome);
-      out.set(id, { ...x.activity, transcript: path, ...(account ? { account } : {}) });
+      const account = accountFromTranscript(path, claudeAccounts(), home());
+      out.set(path.split("/").pop().replace(/\.jsonl$/, ""), { ...x.activity, ...(account ? { account, transcript: path } : {}) });
     }
     return out;
   }

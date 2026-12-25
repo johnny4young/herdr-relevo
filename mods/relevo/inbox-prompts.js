@@ -20,7 +20,7 @@ import {
 import { nodeBin } from "./runtime-cli.js";
 import { readPrompt, samePrompt, sameChoicesBut, submitKeys, freeOption, moveKeys, reasonOf } from "./lib/prompt.js";
 import { MCP_WAIT_REASON } from "./lib/elsewhere.js";
-import { button, checkbox, icon, keycap } from "./ui.js";
+import { button, checkbox, icon, keycap, litInRow } from "./ui.js";
 import { readTerminalRows } from "./terminal-io.js";
 import { taskBag } from "./lib/tasks.js";
 
@@ -59,7 +59,7 @@ export class PromptViews {
     const free = this.prompts.get(a.address)?.free;
     const choice = (o) => h_flex().id(`answer-${a.address}-${o.n}`).h(24).px(6).gap(7).items_center().rounded(5)
       .cursor_pointer()
-      .when(p.cursor === o.n, (el) => el.bg(t.selected)).hover((st) => st.bg(t.hover))
+      .when(p.cursor === o.n, (el) => el.bg(t.selected)).map(litInRow(t))
       .tooltip(o.detail ? `${o.label} · ${o.detail}` : o.label)
       .accessibility_label(`${o.n}. ${o.label}${"checked" in o ? (o.checked ? ", checked" : ", not checked") : ""}`)
       .on_click((_e, cx) => {
@@ -96,7 +96,7 @@ export class PromptViews {
           .child(button(t, `note-clear-${a.address}`, [icon("x")], (cx) => {
             this.notes.delete(a.address);
             cx.notify();
-          }, { size: "sm", tip: "Drop the note" })) : null,
+          }, { size: "sm", inRow: true, tip: "Drop the note" })) : null,
         // A click in the field must not reach the row, which would toggle it and take the focus.
         replying ? div().id(`reply-field-${a.address}`).mt(2).h(28).px(8).flex().items_center().rounded(6).border_1()
           .border_color(t.accent).bg(t.background).on_click((_e, cx) => cx.stop_propagation()).child(Input.new(this.reply).h_full()) : null,
@@ -446,10 +446,7 @@ export class PromptViews {
     const now = Date.now();
     if (now - (this.askActiveAt ?? 0) < 10000) return;
     this.askActiveAt = now;
-    const path = `${home()}/${ASK_UI_ACTIVE}`;
-    writeTextFile(path, `${Math.floor(now / 1000)}\n`).catch(() =>
-      exec("sh", ["-c", TOUCH_ASK_FILE_SCRIPT, "sh", path]).catch(() => {}),
-    );
+    exec("sh", ["-c", TOUCH_ASK_FILE_SCRIPT, "sh", `${home()}/${ASK_UI_ACTIVE}`]).catch(() => {});
   }
 
   async readHookAsk(address, prompt) {

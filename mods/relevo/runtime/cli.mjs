@@ -277,10 +277,6 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       await serve(parsed.home, deps);
       return { code: 0, output: { ok: true } };
     }
-    if (parsed.payload.action === 'machine-health') {
-      const sampler = deps.healthImpl ?? sampleHealth;
-      return { code: 0, output: { ok: true, result: await sampler() } };
-    }
     if (parsed.payload.action === 'snooze-update') {
       const targetHome = deps.userHome ?? parsed.payload.homeDir ?? os.homedir();
       const nowSec = Number.isFinite(parsed.payload.now) ? parsed.payload.now : undefined;
@@ -297,11 +293,9 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (parsed.payload.action === 'handoff') {
       return { code: 0, output: { result: await handoff({ home: parsed.home, payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }), ...deps.handoffOptions }) } };
     }
-    if (parsed.payload.action === 'clear-and-send') {
-      return { code: 0, output: { result: await clearAndSend({ userHome: deps.userHome ?? os.homedir(), payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }) }) } };
-    }
-    if (parsed.payload.action === 'fork-desktop') {
-      return { code: 0, output: { result: await forkDesktop({ userHome: deps.userHome ?? os.homedir(), payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }) }) } };
+    const send = { 'clear-and-send': clearAndSend, 'fork-desktop': forkDesktop }[parsed.payload.action];
+    if (send) {
+      return { code: 0, output: { result: await send({ userHome: deps.userHome ?? os.homedir(), payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }) }) } };
     }
     if (parsed.payload.action === 'land-train-start') {
       return { code: 0, output: { result: await runLandTrain({ home: parsed.home, payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }) }) } };

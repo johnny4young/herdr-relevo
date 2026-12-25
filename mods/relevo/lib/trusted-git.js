@@ -60,7 +60,8 @@ export function sandbox(exec) {
     }).then((p) => { if (p.why) found.delete(key); return p; }, (e) => { found.delete(key); throw e; }));
     return found.get(key);
   };
-  // Optimistically defaults to sha1 (zero extra sandbox fork per repo); only probes FORMAT once after "bad --attr-source".
+  // One git command guesses sha1, and a wrong guess fails as "bad --attr-source" and is asked. A script is asked first:
+  // it may hide that error, or go on after it.
   const probing = new Map();
   const probeFormat = (key, p, rules, options) => {
     if (!probing.has(key)) {
@@ -82,7 +83,7 @@ export function sandbox(exec) {
     try { rules = profile(p, programs); } catch (e) { return refused(String(e?.message ?? e)); }
     const on = { cwd: options.cwd, on: options.on, ...(options.env ? { env: options.env } : {}) };
     const key = `${on.on ?? ""}\0${on.cwd ?? ""}`;
-    const format = attributes ? null : forceProbe ? await probeFormat(key, p, rules, on) : (formats.get(key) ?? "sha1");
+    const format = attributes ? null : formats.get(key) ?? (forceProbe || cmd !== "git" ? await probeFormat(key, p, rules, on) : "sha1");
     const attrs = attributes ? "" : NO_ATTRS[format];
     const [script, rest] = cmd === "git" ? ['git "$@"', args] : [args[1], args.slice(3)];
     if (cmd === "git" && !writes.length) return exec(SANDBOX, ["-p", rules, p.git, ...(attrs ? [`--attr-source=${attrs}`] : []), ...QUIET, ...args], options);
@@ -94,10 +95,10 @@ export function sandbox(exec) {
     let probed = false;
     for (let tries = 0; ; tries++) {
       const r = await once(command, options, probed);
-      if (!probed && /bad --attr-source/.test(r.stderr ?? "")) {
+      if (r.code !== 0 && /bad --attr-source/.test(r.stderr ?? "")) {
         formats.delete(`${options.on ?? ""}\0${options.cwd ?? ""}`);
-        probed = true;
-        continue;
+        // Never a script: what it did before failing would be done twice.
+        if (!probed && command[0] === "git") { probed = true; continue; }
       }
       const said = r.code !== 0 && String(r.stderr ?? "").split("\n").find((l) => l.startsWith("sandbox-exec: "));
       if (!said) return r;

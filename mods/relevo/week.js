@@ -5,7 +5,7 @@ import { theme } from "./lib/readable.js";
 import { weekOf } from "./ledger.js";
 import { duration } from "./lib/time.js";
 import { weekTable } from "./lib/ledger.js";
-import { button, spinner } from "./ui.js";
+import { button, dialogHeader, spinner, surface, titleText } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -73,8 +73,8 @@ export class LedgerWeek {
 
   render() {
     const t = theme(), w = this.data;
-    const header = h_flex().h(44).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
-      .child(div().flex_1().font_semibold().text_size(13).child(this.title()))
+    const header = dialogHeader(t)
+      .child(titleText(this.title()).flex_1())
       .child(button(t, "week-prev", "‹", (cx) => this.move(-1, cx), { tip: "Previous week" }))
       .child(button(t, "week-next", "›", (cx) => this.move(1, cx), { tip: "Next week", disabled: this.offset >= 0 }))
       .child(button(t, "week-copy", "Copy", (cx) => this.copy(cx), { disabled: !w?.rows.length, tip: "Copy as a table" }));
@@ -89,7 +89,7 @@ export class LedgerWeek {
             .child(div().w(COL + 8).flex_none().text_right().child("TOTAL")))
           .children(w.rows.map((r) => this.row(t, `week-${r.key}`, r.key, r.jira ? r.repo : null, r.days, r.total)))
           .child(this.row(t, "week-total", "Total", null, w.dayTotals, w.total, true));
-    return v_flex().id("ledger-week").size_full().bg(t.popover ?? t.surface).text_color(t.foreground)
+    return surface(t, "ledger-week", "page").size_full()
       .child(header)
       .child(body);
   }

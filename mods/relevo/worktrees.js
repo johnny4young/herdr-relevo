@@ -71,10 +71,13 @@ async function mergedBranches(main, force) {
   return out;
 }
 
-export async function scanWorktrees(force = false) {
+// An agent's own temporary worktrees are left out unless `scratch` asks for them: Land and a merged PR look in every one.
+// One whose folder is gone always counts, as git keeps its branch taken until it is forgotten.
+export async function scanWorktrees(force = false, { scratch = false } = {}) {
   const userHome = home();
-  const list = parse((await exec("sh", ["-c", LIST, "sh", `${userHome}/${ROOT}`])).stdout)
-    .filter((w) => !isEphemeralAgentWorktree(w.path, userHome));
+  const all = parse((await exec("sh", ["-c", LIST, "sh", `${userHome}/${ROOT}`])).stdout);
+  for (const w of all) w.scratch = !w.missing && isEphemeralAgentWorktree(w.path, userHome);
+  const list = scratch ? all : all.filter((w) => !w.scratch);
   // macOS keeps the Trash unreadable, so a worktree there can only be forgotten, like one whose folder is gone.
   for (const w of list) w.gone = w.missing ? "folder is gone" : w.path.startsWith(`${userHome}/.Trash/`) ? "in the Trash" : null;
   const spaceList = spaces();

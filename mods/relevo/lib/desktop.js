@@ -74,36 +74,22 @@ export function toolWords({ name = "", input = {} }) {
   return `using ${mcp ? mcp[1].replace(/^claude_ai_/, "").replace(/_/g, " ") : name}`;
 }
 
-// Infers the Claude account owning a transcript path (`<home>/<claudeDir>/projects/...`).
-export function accountFromTranscript(transcriptPath, accounts, homeDir) {
-  if (!transcriptPath || !homeDir) return null;
-  const normHome = String(homeDir).replace(/\/+$/, "");
-  for (const a of accounts ?? []) {
-    if (!a?.claudeDir) continue;
-    const prefix = `${normHome}/${String(a.claudeDir).replace(/^\/+|\/+$/g, "")}/projects/`;
-    if (transcriptPath.startsWith(prefix)) return a.key;
-  }
-  return null;
-}
+// The account whose folder holds a transcript, or null.
+export const accountFromTranscript = (path, accounts, home) =>
+  accounts.find((a) => path.startsWith(`${home}/${a.claudeDir.replace(/\/+$/, "")}/projects/`))?.key ?? null;
 
-// The tail of a session's transcript: what the agent does now (its last block is a tool call), last words, model and context.
+// The tail of a session's transcript: what the agent does now (its last block is a tool call) and its last words.
 export function desktopActivity(text) {
-  let doing, said = null, model = null, context = 0;
+  let doing, said = null;
   const lines = String(text ?? "").split("\n");
-  for (let i = lines.length - 1; i >= 0 && (doing === undefined || said === null || model === null); i--) {
+  for (let i = lines.length - 1; i >= 0 && (doing === undefined || said === null); i--) {
     let e;
     try { e = JSON.parse(lines[i]); } catch { continue; }
-    if (e?.type !== "assistant") continue;
-    if (model === null && e.message?.model && e.message.model !== "<synthetic>") {
-      model = e.message.model;
-      const u = e.message.usage;
-      if (u) context = (Number(u.input_tokens) || 0) + (Number(u.cache_creation_input_tokens) || 0) + (Number(u.cache_read_input_tokens) || 0);
-    }
-    if (!Array.isArray(e.message?.content)) continue;
+    if (e?.type !== "assistant" || !Array.isArray(e.message?.content)) continue;
     for (const c of [...e.message.content].reverse()) {
       if (doing === undefined) doing = c.type === "tool_use" ? toolWords(c) : null;
       if (said === null && c.type === "text" && c.text?.trim()) said = clip(plain(c.text), 600);
     }
   }
-  return { doing: doing ?? null, said, ...(model ? { model, context } : {}) };
+  return { doing: doing ?? null, said };
 }

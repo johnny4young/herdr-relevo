@@ -46,8 +46,6 @@ function keep(timeout, grace, method, params, [cmd, ...args]) {
   // In / so no project's .codex or .env applies.
   const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], detached: true, cwd: '/' });
   let out = '', err = '', server = null, said = null, ending = false, stopping = false;
-  let resolveExit;
-  const childExited = new Promise((resolve) => { resolveExit = resolve; });
 
   const say = (code, answer = '') => (said ??= new Promise((resolve) => {
     process.stdout.write(`${JSON.stringify({ code, out: answer && `${answer}\n`, err })}\n`, resolve);
@@ -76,9 +74,7 @@ function keep(timeout, grace, method, params, [cmd, ...args]) {
     if (ending) return;
     ending = true;
     child.stdin.end();
-    // Skip the grace wait and ps scan when the server exits cleanly on stdin EOF.
-    await Promise.race([childExited, sleep(grace)]);
-    if (child.exitCode !== null || child.signalCode !== null) process.exit();
+    await sleep(grace);
     stopping = true;
     const pids = serverPids(), left = () => group().map(([pid]) => pid).filter((pid) => pids.includes(pid));
     for (const pid of pids) signal(pid, 'SIGTERM');
@@ -123,9 +119,9 @@ function keep(timeout, grace, method, params, [cmd, ...args]) {
     out = lines.pop();
     for (const line of lines) handle(line.trim());
   });
-  child.on('error', (e) => { resolveExit(); void gone(e.code === 'ENOENT' ? 127 : 1); });
-  child.on('close', (code) => { resolveExit(); void gone(code); });
-  child.on('exit', (code) => { resolveExit(); setTimeout(() => void gone(code), 200); });
+  child.on('error', (e) => void gone(e.code === 'ENOENT' ? 127 : 1));
+  child.on('close', (code) => void gone(code));
+  child.on('exit', (code) => setTimeout(() => void gone(code), 200));
   process.stdout.on('error', () => {});
   process.stdin.resume().on('close', () => void end());
   for (const name of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.on(name, () => void end());

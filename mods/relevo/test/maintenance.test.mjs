@@ -543,11 +543,14 @@ test("the fold reads the branches when it opens; Delete branch runs git branch -
   view = ui();
   assert.equal(find(view, id), null);
   assert.match(text(find(view, "stale-branches")), /^2 branches/);
-  // Enter on a branch row never deletes.
+  // Neither Enter nor d on a branch row deletes.
   inbox.sel = `br-${main}:old/kept`;
   inbox.navKey({ key: "enter" }, cx);
+  inbox.navKey({ key: "d" }, cx);
   await settled();
   assert.equal(calls(/ branch /).length, 1);
+  click(find(ui(), "stale-branches"), cx);
+  assert.equal(text(find(ui(), "view-maintenance")), "Maintenance 2", "the branches read still count with their fold shut");
 });
 
 test("an unmerged branch turns its Delete branch into Confirm in place, with what it would lose", async () => {

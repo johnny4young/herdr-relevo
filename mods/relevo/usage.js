@@ -8,7 +8,7 @@ import { ago } from "./lib/time.js";
 import { RANGES, compact, summarize } from "./lib/usage.js";
 import { USAGE, USAGE_OPEN, readReport } from "./usage-scan.js";
 import { TURNS } from "./turns.js";
-import { button, digit, grabFocus, held, overlayHeight, spinner, withKey, icon } from "./ui.js";
+import { button, dialogHeader, digit, grabFocus, held, overlayHeight, spinner, surface, titleText, withKey, icon } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const NEW_TIP = "New context: tokens cached for the first time. Rereading the cache costs far less, so this and output are what grow a session's cost";
@@ -19,7 +19,7 @@ export function openUsage() {
   openOverlay({ mod: "relevo", kind: "dialog", width: 880, height: overlayHeight(620, 0.85), props: { role: "usage" } });
 }
 
-const segment = (t, id, options, on, pick) => h_flex().id(id).flex_none().h(22).p(1).gap(1).rounded(5).bg(t.raised).text_size(11)
+const segment = (t, id, options, on, pick) => h_flex().id(id).flex_none().h(22).p(1).gap(1).rounded(6).bg(t.raised).text_size(11)
   .children(options.map(([key, label]) => div().id(`${id}-${key ?? "all"}`).h_full().px(7).flex().items_center().rounded(4).cursor_pointer()
     .text_color(on === key ? t.foreground : t.muted).when(on === key, (el) => el.bg(t.selected))
     .on_click((_e, cx) => pick(key, cx))
@@ -175,8 +175,8 @@ export class UsageDialog {
     if (!active.some(([k]) => k === "agy") && this.report?.rows?.some((r) => r.account === "agy")) active.push(["agy", "Antigravity"]);
     const accounts = [[null, "All"], ...active];
     const empty = s && !s.total.output && !s.total.write;
-    const header = h_flex().h(44).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
-      .child(div().id("usage-title").font_semibold().text_size(13).tooltip(QUOTA_TIP).child("Tokens & Usage"))
+    const header = dialogHeader(t)
+      .child(titleText("Tokens & Usage").id("usage-title").flex_none().tooltip(QUOTA_TIP))
       .child(segment(t, "usage-range", RANGES, this.range, (key, cx) => {
         this.range = key;
         cx.notify();
@@ -196,7 +196,7 @@ export class UsageDialog {
       ? center(reading || !this.loaded ? "Reading transcripts…" : "No tokens yet (Claude, Codex, Antigravity)")
       : empty
         ? center(reading ? "Reading transcripts…" : "No tokens in this range")
-        : v_flex().id("usage-body").flex_1().min_h(0).overflow_y_scrollbar().p(12).gap(14)
+        : v_flex().id("usage-body").flex_1().min_h(0).overflow_y_scrollbar().p(16).gap(14)
           .child(h_flex().gap(8).children(s.surfaces.map((x) => this.surface(t, x))))
           .when(days > 1, (el) => el.child(this.chart(t, s.days)))
           .child(h_flex().gap(20).items_start()
@@ -204,7 +204,7 @@ export class UsageDialog {
             .child(v_flex().w(320).flex_none().gap(14)
               .child(this.kinds(t, s))
               .when(s.sessions.length > 0, (el) => el.child(this.sessions(t, s.sessions)))));
-    return v_flex().id("relevo-usage").size_full().bg(t.popover ?? t.surface).text_color(t.foreground)
+    return surface(t, "relevo-usage", "page").size_full()
       .when(Boolean(this.h), (el) => el.track_focus(this.h))
       .on_key_down((e, cx) => this.key(e, cx))
       .child(header).child(body);

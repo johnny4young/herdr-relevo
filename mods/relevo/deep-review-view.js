@@ -17,7 +17,7 @@ const shortWhere = (where) => String(where).split("/").pop();
 function pickChip(t, id, list, ui, label) {
   const on = list.length > 0 && list.every((f) => ui.picked(findingKey(f)));
   return h_flex().id(id).flex_none().gap(4).px(6).h(20).items_center().rounded(5).border_1().border_color(on ? `${t.done}66` : t.border)
-    .when(on, (el) => el.bg(`${t.done}1f`)).text_size(11).text_color(on ? t.done : t.foreground).cursor_pointer().hover((s) => s.bg(t.hover))
+    .when(on, (el) => el.bg(`${t.done}1f`)).text_size(11).text_color(on ? t.done : t.foreground).cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
     .on_click((_e, cx) => { cx.stop_propagation(); ui.pick(list, cx); })
     .when(on, (el) => el.child(icon("check", t.done, 10))).child(on ? (list.length > 1 ? `All to fix (${list.length})` : "To fix") : label);
 }

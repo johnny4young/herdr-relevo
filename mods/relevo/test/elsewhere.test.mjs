@@ -333,7 +333,7 @@ test("Inbox surfaces background sessions in Needs me and Ready, publishes relevo
 
   // Clicking Addressed settles the session and publishes relevo.elsewhere.settled.
   inbox.settleBackground(fake.stored[ELSEWHERE][0], true, cx);
-  assert.deepEqual(fake.stored["relevo.elsewhere.settled"], ["bg-ask"]);
+  assert.deepEqual(Object.keys(fake.stored["relevo.elsewhere.settled"]), ["bg-ask"]);
   assert.equal(find(inbox.render(cx), "bg-bg-ask"), null);
 
   // Maintenance shows settled background card under maintenance-done.

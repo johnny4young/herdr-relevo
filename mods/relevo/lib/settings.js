@@ -11,9 +11,10 @@ const WIDTH = 130;
 const SKILL_KEYS = ["review", "fix", "comments"];
 const ACCOUNT_FIELDS = ["key", "label", "letter", "launcher", "bg", "fg"];
 
-// sh -c WRITE_SCRIPT sh <path> <text>: a hidden temp file in the same folder, then one rename,
-// so the mod never reloads a half-written config.
-export const WRITE_SCRIPT = ATOMIC_WRITE_SCRIPT;
+// sh -c WRITE_SCRIPT sh <path> <text> [<panels path> <panels text>]: a hidden temp file in the same folder,
+// then one rename, so the mod never reloads a half-written config. That reload stops the view, so the
+// panels go first; if they can't be written, the config still is.
+export const WRITE_SCRIPT = `if [ "$#" = 4 ]; then (set -- "$3" "$4"; ${ATOMIC_WRITE_SCRIPT}) 2>/dev/null; fi; ${ATOMIC_WRITE_SCRIPT}`;
 
 export const slug =(label) => (label ?? "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "")
   .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
@@ -82,7 +83,7 @@ export { QUOTA_STRATEGIES };
 export const configuredQuotaStrategy = (c) => (QUOTA_STRATEGIES.includes(c?.QUOTA_STRATEGY) ? c.QUOTA_STRATEGY : null);
 const NOTES = {
   RUN_CODEX_MODEL: "// The model a run's Codex agent uses.",
-  RUN_CODEX_APPROVAL: "// \"approve-for-me\": Codex executors use --approve-for-me (implies workspace-write) instead of --ask-for-approval on-request.",
+  RUN_CODEX_APPROVAL: "// \"approve-for-me\": Codex executors use --approve-for-me (implies workspace-write) instead of --ask-for-approval on-request. Without it, what Codex asks for goes to you.",
   RUN_MUST_FIX: "// A run's reviewer sends the work back only for findings at this level or above: \"blocker\", \"major\" or \"minor\".",
   RUN_DRAFT_PR: "// false: accepting a run in its own worktree only commits to its branch, without opening the draft pull request.",
   RUN_SANDBOX: "// true: a run's agents also keep Bash in the OS sandbox, where builds that need the network fail. Claude's auto mode still reviews each command.",

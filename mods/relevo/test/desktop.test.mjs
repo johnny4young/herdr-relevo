@@ -48,6 +48,22 @@ async function inbox() {
   return { box, cx, ui: () => box.render(cx) };
 }
 
+test("sessions settled in the agents list are all saved, and one that asks again later shows again", async (t) => {
+  const now = Date.now() / 1000, at = Math.ceil(now) - 5;
+  fake.stored[DESKTOP] = ["a", "b", "c"].map((id) => session({ id, at: now - 60 }));
+  // Settled with Reviews off, before its saved marks are read.
+  fake.stored["relevo.desktop.settled"] = { a: at };
+  const { box, cx, ui } = await inbox();
+  // Two more between polls; b has asked something else since its click.
+  fake.stored["relevo.desktop.settled"] = { ...fake.stored["relevo.desktop.settled"], b: at, c: at };
+  fake.stored[DESKTOP][1] = session({ id: "b", at: at + 2 });
+  box.watchLive(cx);
+  assert.deepEqual(fake.stored["relevo.desktop.settled"], { a: at, c: at });
+  assert.deepEqual(["a", "b", "c"].map((id) => Boolean(find(ui(), `dk-${id}`))), [false, true, false]);
+  await flush();
+  assert.match(calls(/addressed/).at(-1), /desktop:a.*desktop:c/);
+});
+
 test("a waiting session shows in the Inbox and counts", async () => {
   fake.stored[DESKTOP] = [session({ at: Date.now() / 1000 })];
   const { ui, box } = await inbox();
@@ -76,7 +92,7 @@ test("marking one addressed folds it and frees the count", async () => {
   await flush();
   assert.equal(find(ui(), "dk-local_1"), null);
   assert.equal(fake.stored["relevo.inbox.count"], 0);
-  assert.deepEqual(fake.stored["relevo.desktop.settled"], ["local_1"]);
+  assert.deepEqual(Object.keys(fake.stored["relevo.desktop.settled"]), ["local_1"]);
   assert.equal(find(ui(), "leg-me"), null);
   click(find(ui(), "view-maintenance"), cx);
   assert.match(text(find(ui(), "maintenance-done")), /^1 marked addressed or landed/);
@@ -86,7 +102,7 @@ test("marking one addressed folds it and frees the count", async () => {
   click(find(ui(), "view-now"), cx);
   assert.ok(find(ui(), "dk-local_1"));
   assert.equal(fake.stored["relevo.inbox.count"], 1);
-  assert.deepEqual(fake.stored["relevo.desktop.settled"], []);
+  assert.deepEqual(fake.stored["relevo.desktop.settled"], {});
 });
 
 const FILE = "/home/test/Library/Application Support/Claude/claude-code-sessions/o/a/local_1.json";
