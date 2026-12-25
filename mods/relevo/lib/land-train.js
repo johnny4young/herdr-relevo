@@ -40,9 +40,12 @@ export const sameChange = (a, b) => typeof a === "string" && typeof b === "strin
 
 // The checks a head has, once per check: two workflows can each have a "test".
 export const checkNames = (pr) => checksOf(pr).map((c) => c.name);
-function allPassed(pr, expected) {
-  const passed = checksOf(pr).filter((c) => c.state === "ok").map((c) => c.name), count = (list, name) => list.filter((n) => n === name).length;
-  return expected.every((name) => count(passed, name) >= count(expected, name));
+// The confirmed checks that haven't passed, and those of them that aren't even there. Some run only when a PR opens or
+// is edited, so an update never starts them again.
+export function openChecks(pr, expected) {
+  const all = checksOf(pr), names = [...new Set(expected)], count = (list, name) => list.filter((n) => n === name).length, ok = all.filter((c) => c.state === "ok");
+  const short = (list) => names.filter((name) => count(list.map((c) => c.name), name) < count(expected, name));
+  return { waiting: short(ok), missing: short(all), running: all.some((c) => c.state === "run") };
 }
 
 const seenWhole = (pr) => !checksCut(pr) && !checkNodes(pr).includes(null) && !pr.reviewThreads?.pageInfo?.hasNextPage;
@@ -90,7 +93,7 @@ export function nextStep(pr, { base, expected, seen }) {
   if (moves.rerun) return { stop: "Its checks failed" };
   // GitHub says UNKNOWN while it works a merge out; Land asks again by hand, a train waits.
   const clean = pr.mergeStateStatus === "CLEAN" || pr.mergeStateStatus === "HAS_HOOKS";
-  return { do: moves.land && clean && allPassed(pr, expected) ? "merge" : "wait" };
+  return { do: moves.land && clean && !openChecks(pr, expected).waiting.length ? "merge" : "wait" };
 }
 
 export const stalled = (train, now = Date.now() / 1000) => train.status === "running" && now - train.updatedAt > STALLED_AFTER;

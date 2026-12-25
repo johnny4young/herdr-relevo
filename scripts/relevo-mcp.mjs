@@ -13,15 +13,17 @@ const SECRET = /\b(?:sk-[\w-]{16,}|gh[pousr]_\w{16,}|github_pat_\w{16,}|xox[abpr
 // A title someone typed can hold one by mistake.
 const title = (text) => String(text ?? "").replace(SECRET, "[redacted]");
 
+// A file that isn't there is empty; one that can't be read is an error, not an empty answer.
+const absent = (error) => { if (error.code !== "ENOENT") throw error; };
 function readJson(file) {
-  try { return JSON.parse(fs.readFileSync(file, "utf8")) ?? {}; } catch { return {}; }
+  try { return JSON.parse(fs.readFileSync(file, "utf8")) ?? {}; } catch (error) { absent(error); return {}; }
 }
 
 const window = (w) => (w ? { used_percentage: w.used_percentage ?? null, resets_at: w.resets_at ?? null } : null);
 function quotas({ home }) {
   const dir = path.join(home, ".cache", "herdr-relevo"), out = {};
   let names = [];
-  try { names = fs.readdirSync(dir); } catch { /* no snapshot yet */ }
+  try { names = fs.readdirSync(dir); } catch (error) { absent(error); }
   for (const name of names) {
     const account = /^quota-([\w-]+)\.json$/.exec(name)?.[1];
     if (!account) continue;
@@ -33,13 +35,21 @@ function quotas({ home }) {
   return out;
 }
 
+// A run saved without a title is named by the first line of its prompt, and its branch by its title. Those stay here:
+// only a run marked as titled shows them, and never one that opens its prompt.
+const words = (text) => String(text ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+const opens = (name, prompt) => !words(name) || words(prompt).startsWith(words(name));
+
 function runs({ appHome }) {
   const tasks = readJson(path.join(appHome, "relevo-workflow", "state.json")).tasks ?? [], goals = readJson(path.join(appHome, "relevo-goals.json")).goals ?? [];
-  const names = new Map(goals.map((g) => [g.id, g.title]));
-  return tasks.map((task) => ({
-    run: title(names.get(task.goalId)), task: title(task.title), state: task.state, paused: Boolean(task.paused), attempt: task.round ?? null,
-    writer: task.executor?.label ?? null, reviewer: task.reviewer?.label ?? null, branch: task.worktree?.branch ?? null, pull_request: task.worktree?.prUrl ?? null,
-  }));
+  const byId = new Map(goals.map((g) => [g.id, g]));
+  return tasks.map((task) => {
+    const goal = byId.get(task.goalId), named = goal?.titled === true && !opens(goal.title, goal.criteria) && !opens(goal.title, task.criteria), own = named && !opens(task.title, task.criteria);
+    return {
+      run: named ? title(goal.title) : task.goalId, task: own ? title(task.title) : task.id, state: task.state, paused: Boolean(task.paused), attempt: task.round ?? null,
+      writer: task.executor?.label ?? null, reviewer: task.reviewer?.label ?? null, branch: own ? task.worktree?.branch ?? null : null, pull_request: task.worktree?.prUrl ?? null,
+    };
+  });
 }
 
 // A car's note is Relevo's own words; what gh said is in `detail`, and stays on this computer.
@@ -56,7 +66,7 @@ export const TOOLS = [
 ];
 
 export function handleMessage(msg, ctx) {
-  if (msg?.jsonrpc !== "2.0") return { jsonrpc: "2.0", id: msg?.id ?? null, error: { code: -32600, message: "Invalid Request" } };
+  if (msg?.jsonrpc !== "2.0" || typeof msg.method !== "string") return { jsonrpc: "2.0", id: msg?.id ?? null, error: { code: -32600, message: "Invalid Request" } };
   // A notification has no id and takes no answer.
   if (msg.id === undefined) return null;
   const ok = (result) => ({ jsonrpc: "2.0", id: msg.id, result }), fail = (code, message) => ({ jsonrpc: "2.0", id: msg.id, error: { code, message } });
@@ -65,7 +75,7 @@ export function handleMessage(msg, ctx) {
   if (msg.method === "tools/list") return ok({ tools: TOOLS.map(({ read: _read, ...shown }) => shown) });
   if (msg.method !== "tools/call") return fail(-32601, `Method not found: ${msg.method}`);
   const asked = TOOLS.find((x) => x.name === msg.params?.name);
-  if (!asked) return fail(-32602, `Unknown tool: ${msg.params?.name}`);
+  if (!asked) return fail(-32602, typeof msg.params?.name === "string" ? `Unknown tool: ${msg.params.name}` : "Name a tool");
   try {
     return ok({ content: [{ type: "text", text: JSON.stringify(asked.read(ctx), null, 2) }] });
   } catch {

@@ -5,11 +5,11 @@ import { readRegularJson, updateLocked } from './store.mjs';
 import { detailsQuery, parseGraphqlResponse } from '../lib/github.js';
 import { mergeFlag } from '../lib/land.js';
 import { CHECK_EVENTS, waitForPrEvent } from '../lib/gh-events.js';
-import { TRAINS_FILE, checkNames, isBranchUpdate, nextStep, readWhole, sameChange, stalled } from '../lib/land-train.js';
+import { TRAINS_FILE, checkNames, isBranchUpdate, nextStep, openChecks, readWhole, sameChange, stalled } from '../lib/land-train.js';
 
 const POLL_MS = 20000, EVENT_S = 60, SETTLE_MS = 3000;
 // Per PR: its checks can take an hour, and a base others merge to moves more than once.
-const WAIT_MS = 2 * 3600e3, UPDATE_MS = 120000, MAX_UPDATES = 5, MAX_MISSES = 5;
+const WAIT_MS = 2 * 3600e3, MISSING_MS = 5 * 60000, MERGED_MS = 120000, UPDATE_MS = 120000, MAX_UPDATES = 5, MAX_MISSES = 5;
 const KEPT = 86400;
 const SLEPT = 'The computer slept', NO_ANSWER = 'GitHub did not answer in full', NEW = 'Has new commits: look at them first';
 // Past this the host cuts what a command says.
@@ -103,7 +103,7 @@ export async function runTrain({ home, id, host }) {
     const before = await diff(from, car.head), after = await diff(from, sha);
     if (before.tooLarge || after.tooLarge) return 'Its diff is too large to compare after the update';
     if (before.text === null || after.text === null) return null;
-    return sameChange(before.text, after.text) ? '' : NEW;
+    return sameChange(before.text, after.text) ? '' : 'The update changed its diff: look at it first';
   };
   const pause = async (car) => {
     const heard = events ? await waitForPrEvent(host.exec, car.url, CHECK_EVENTS, EVENT_S) : null;
@@ -114,7 +114,7 @@ export async function runTrain({ home, id, host }) {
   // Resolves to null once the PR landed, or to { note, detail? }: why the train stops there, and GitHub's own words.
   // `asked`: when this train asked GitHub to update the branch, until that one new head is in. Any other new head stops it.
   async function land(car, first) {
-    let asked = null, fresh = first, updates = 0, misses = 0;
+    let asked = null, fresh = first, updates = 0, misses = 0, missingFrom = null;
     const until = Date.now() + WAIT_MS;
     for (;;) {
       if (!save()) return { note: SLEPT };
@@ -156,7 +156,10 @@ export async function runTrain({ home, id, host }) {
         continue;
       }
       if (nextStep(pr, { base: train.base, expected: car.checks, seen: car.seen }).do !== 'merge') {
-        if (Date.now() > until) return { note: 'Its checks took too long' };
+        const { waiting, missing, running } = openChecks(pr, car.checks), names = (list) => list.slice(0, 3).map((name) => `“${name}”`).join(', ');
+        missingFrom = missing.length && !running ? missingFrom ?? Date.now() : null;
+        if (missingFrom !== null && Date.now() - missingFrom > MISSING_MS) return { note: `${names(missing)} didn't run${updates ? ' on the updated branch' : ''}` };
+        if (Date.now() > until) return { note: waiting.length ? `It waited too long for ${names(waiting)}` : 'GitHub took too long to call it ready' };
         save(car, { status: 'ci' });
         await pause(car);
         continue;
@@ -164,9 +167,11 @@ export async function runTrain({ home, id, host }) {
       if (!save(car, { status: 'merging' })) return { note: SLEPT };
       const r = await gh(['pr', 'merge', String(car.number), '--repo', train.repo, mergeFlag(pr.repository), '--match-head-commit', car.head]);
       // A merge can fail to answer and still be done, or be told a moment late; only GitHub's word that it merged counts.
+      const from = Date.now();
       let after = await read(car);
-      for (let i = 0; r.code === 0 && after?.state !== 'MERGED' && i < 10; i++) { await host.sleep(SETTLE_MS); after = await read(car); }
+      for (let i = 0; after?.state !== 'MERGED' && i < 10 && Date.now() - from < MERGED_MS; i++) { await host.sleep(SETTLE_MS); after = await read(car); }
       if (after?.state === 'MERGED') return null;
+      if (!after) return { note: 'GitHub did not say if it merged: look at it there', detail: r.code === 0 ? null : r.why };
       return r.code === 0 ? { note: 'GitHub has not merged it yet' } : { note: 'It did not merge', detail: r.why };
     }
   }

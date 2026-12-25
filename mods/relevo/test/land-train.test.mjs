@@ -63,7 +63,7 @@ function github(prs, on = {}) {
       merged.push([p.number, head, args[5]]);
       if (!on.queues) p.state = "MERGED";
       on.afterMerge?.(p);
-      return out("");
+      return on.cutMerge ? { code: 124, stdout: "", stderr: "gh did not answer in 30 s" } : out("");
     }
     throw Error(`unexpected gh ${args.join(" ")}`);
   };
@@ -144,6 +144,7 @@ test("a merge of the base with other content, or a second one this train didn't 
   assert.equal(sameChange(null, null), false, "a diff GitHub didn't give");
   const resolved = await ride(t, [pr(1), pr(2)], { diff: (head) => (head === oid(1002) ? "diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+resolved by hand\n" : null) });
   assert.deepEqual(resolved.merged.map(([n]) => n), [1]);
+  assert.match(trainLine(resolved.train), /^Stopped at #2: The update changed its diff/);
   let again = false;
   const twice = await ride(t, [pr(1), pr(2)], (home) => ({
     afterUpdate: (p, commits) => { p.commits = checks("PENDING"); commits[oid(3002)] = { parents: [p.headRefOid, oid(9999)], committer: "web-flow", verified: true }; },
@@ -228,7 +229,33 @@ test("checks a long time running end the wait, on a fresh read", async (t) => {
   t.mock.method(Date, "now", () => now);
   const { merged, train } = await ride(t, [pr(1, { commits: checks("PENDING") }), pr(2)], { sleep: () => { now += 100000; } });
   assert.deepEqual(merged, []);
-  assert.match(trainLine(train), /Its checks took too long/);
+  assert.match(trainLine(train), /It waited too long for “test”/);
+});
+
+test("a confirmed check that doesn't run on the updated branch is named, once the others end", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const start = now, both = pr(2, { commits: checks("SUCCESS", ["test", "title"]) }), sleep = () => { now += 20000; };
+  const { merged, train } = await ride(t, [pr(1), { ...both }], { afterUpdate: (p) => { p.commits = checks("SUCCESS", ["test"]); }, sleep });
+  assert.deepEqual(merged.map(([n]) => n), [1]);
+  assert.match(trainLine(train), /^Stopped at #2: “title” didn't run on the updated branch/);
+  assert.ok(now - start > 5 * 60000 && now - start < 10 * 60000);
+  const from = now;
+  const busy = await ride(t, [pr(1), { ...both }], { sleep, afterUpdate: (p) => { p.commits = checks("PENDING", ["test"]); },
+    onRead: (p) => { if (p.number === 2 && now - from > 20 * 60000) p.commits = checks("SUCCESS", ["test", "title"]); } });
+  assert.equal(busy.train.status, "landed", "while others run, it may still start");
+});
+
+test("a merge command cut off is asked about until GitHub tells, and is unknown when it never does", async (t) => {
+  let after = 0;
+  const cut = (on) => ride(t, [pr(1), pr(2)], { ...on, afterMerge: (p) => { p.late = true; p.state = "OPEN"; } });
+  const late = await cut({ cutMerge: true, onRead: (p) => { if (p.late && ++after === 3) p.state = "MERGED"; if (p.late && after > 3) after = 0; } });
+  assert.equal(late.train.cars[0].status, "landed");
+  const mute = await cut({ cutMerge: true, answer: (p) => ({ nodes: [p.late ? null : p] }) });
+  assert.deepEqual(mute.merged.map(([n]) => n), [1]);
+  assert.match(trainLine(mute.train), /^Stopped at #1: GitHub did not say if it merged/);
+  const open = await cut({ cutMerge: true });
+  assert.match(trainLine(open.train), /^Stopped at #1: It did not merge: gh did not answer/);
 });
 
 test("an answer in part is read as Reviews reads it, and one without what the merge depends on merges nothing", async (t) => {

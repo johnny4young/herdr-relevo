@@ -113,6 +113,22 @@ test('new run accepts an optional title and requires the prompt before writing',
   assert.deepEqual(fake.overlays, []); empty.close(); editor.close();
 });
 
+test('a run named by its prompt says so until the person writes its title', async () => {
+  const save = async (more, set) => {
+    fake.props = { mode: 'run', overlay: 'run', ...more };
+    const editor = new GoalEditor(), cx = fakeCx(); editor.init({}, cx); await flush();
+    for (const [key, value] of Object.entries(set)) editor.fields[key].set_value(value);
+    editor.save(cx); await flush(); editor.close();
+    return (await readGoals()).doc.goals.at(-1);
+  };
+  const made = await save({}, { criteria: 'Fix the login\nand more' });
+  assert.deepEqual([made.title, made.titled], ['Fix the login', false]);
+  const edited = await save({ goalId: made.id }, { criteria: 'Something else' });
+  assert.deepEqual([edited.title, edited.titled], ['Fix the login', false]);
+  assert.equal((await save({ goalId: made.id }, { title: 'Login' })).titled, true);
+  assert.equal((await save({ goalId: made.id }, { criteria: 'Again' })).titled, true);
+});
+
 test('a failed new run write keeps the prompt open and does not open task setup', async () => {
   fake.props = { overlay: 'new-run', mode: 'run' }; fake.write = async () => { throw Error('disk full'); };
   const editor = new GoalEditor(), cx = fakeCx(); editor.init({}, cx); await flush();
