@@ -8,9 +8,10 @@ import { contextOfPath } from "./context.js";
 import { button, fieldFrame, grabFocus, surface } from "./ui.js";
 import { historySuggestions, rankReplies, recordUse, normal } from "./lib/replies.js";
 import { cacheState, kTokens } from "./lib/pulse.js";
-import { AGENT_CONTEXT } from "./usage-scan.js";
+import { AGENT_CONTEXT, freshContext } from "./usage-scan.js";
 import { openHandoff } from "./handoff.js";
-import { runtimeSend } from "./runtime-cli.js";
+import { readyToSend, runtimeSend } from "./runtime-cli.js";
+import { sendNotice } from "./lib/handoff.js";
 import { RADIUS } from "./lib/scale.js";
 import { taskBag } from "./lib/tasks.js";
 
@@ -68,7 +69,10 @@ export async function openReplies(address = agents().find((a) => a.focused)?.add
   const currentCwd = panes().find((p) => p.pane === current.pane)?.cwd ?? current.cwd;
   if (contextOfPath(currentCwd) !== context) return notify({ title: "Agent context changed", body: "Open replies again to refresh the suggestions.", level: "info" });
   const list = rankReplies(replies(), usage, history, Date.now());
-  const ctx = shared(AGENT_CONTEXT)?.[address] ?? null;
+  let ctx = shared(AGENT_CONTEXT)?.[address] ?? null;
+  // What is shared can be older than the agent's last message: /clear is offered only on a reading of now.
+  if (cacheState(ctx, current.status).cold) ctx = await freshContext(address);
+  if (request !== openingRequest) return;
   const cold = cacheState(ctx, current.status).cold;
   openOverlay({
     mod: "relevo", kind: "dialog", width: 480, height: (cold ? 186 : 148) + 30 * Math.max(list.length, 5),
@@ -76,22 +80,18 @@ export async function openReplies(address = agents().find((a) => a.focused)?.add
   });
 }
 
-// One process sends both (runtime/clear-send.mjs), so closing the dialog can't leave the agent cleared without its message.
+// One process sends both and says how it ended (runtime/clear-send.mjs), so the dialog can close at any point.
 export async function clearAndSendTo(address, name, text) {
-  try {
-    await runtimeSend({ action: "clear-and-send", address }, text, { timeout: 35000 });
-  } catch (e) {
-    notify({ title: `Could not send to ${name}`, body: e.message, level: "warning" });
-    return false;
-  }
-  notify({ title: `Sent to ${name}`, body: text, level: "success", timeout: 2000 });
+  const r = await runtimeSend({ action: "clear-and-send", address, name }, text, { timeout: 60000 });
+  if (!r.told) notify(sendNotice(r, text));
+  if (r.error) return false;
   await countUse(text);
   return true;
 }
 
 // Without --force, hc won't type into a question the agent is asking; a working agent queues the message.
 export async function sendTo(address, name, text) {
-  const r = await exec("hc", ["send", address, text]);
+  const r = await exec("hc", ["send", "--", address, text]);
   if (r.code !== 0) {
     notify({ title: `Could not send to ${name}`, body: r.stderr.trim().split("\n")[0], level: "warning" });
     return false;
@@ -114,6 +114,7 @@ export class QuickReplies {
     this.input = InputState.new({ value: "", placeholder: "Type to write a message" });
     this.input.on("change", (_e, cx) => cx.notify());
     this.input.on("submit", (_e, cx) => this.send(this.input.value().trim() || this.list()[this.at]?.text, cx));
+    if (props()?.coldContext) readyToSend().catch(() => null);
     taskBag(this).track(grabFocus(this.h, cx, () => !this.closed && !this.sending && !this.input.value()));
   }
 

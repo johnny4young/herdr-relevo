@@ -68,6 +68,15 @@ test("an agent that starts working after its repository was picked keeps a secon
   view.close();
 });
 
+test("a prompt that starts with a dash is no option of the CLI", async () => {
+  const { view, press } = await dispatch();
+  view.words.set_value("--version of the API: document it");
+  press("space");
+  press("enter", { platform: true });
+  assert.ok(fake.runs[0][1].argv.includes(" --version of the API: document it"));
+  view.close();
+});
+
 test("what is typed in the prompt is not a shortcut", async () => {
   const { view, press } = await dispatch();
   view.words.focused = () => true;

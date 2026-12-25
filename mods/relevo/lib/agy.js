@@ -15,6 +15,8 @@ const cliFolder = (home) => `${home}/.gemini/antigravity-cli`;
 export const agyHistoryPath = (home) => `${cliFolder(home)}/history.jsonl`;
 export const agyTranscriptPath = (home, id) => `${cliFolder(home)}/brain/${id}/.system_generated/logs/transcript.jsonl`;
 
+const COMMANDS = new Set(["slash_command", "shell"]);
+
 // history.jsonl has what a person typed, with its folder. The brain folders also hold every scripted `agy -p` and helper,
 // and no folder, so conversations come from here. Newest first.
 export function parseAgyHistory(text) {
@@ -26,9 +28,11 @@ export function parseAgyHistory(text) {
     if (!SESSION_UUID.test(id ?? "") || !cwd.startsWith("/") || !Number.isFinite(e.timestamp)) continue;
     const was = by.get(id);
     if (was && was.at > e.timestamp) continue;
-    by.set(id, { id, cwd, at: e.timestamp, title: clip(firstLine(plain(e.display)), 120) || was?.title || basename(cwd) });
+    // "/quit" and shell lines say when it moved, not what it is about.
+    const title = COMMANDS.has(e.type) ? "" : clip(firstLine(plain(e.display)), 120);
+    by.set(id, { id, cwd, at: e.timestamp, title: title || was?.title });
   }
-  return [...by.values()].sort((a, b) => b.at - a.at);
+  return [...by.values()].map((s) => ({ ...s, title: s.title || basename(s.cwd) })).sort((a, b) => b.at - a.at);
 }
 
 // Args reach the transcript as JSON-encoded strings.
@@ -94,14 +98,14 @@ export function agySession(entry, tail, mtime, now = Date.now() / 1000) {
   };
 }
 
-// Terminal address -> its conversation: the newest in its folder that moved since the terminal started. Two agents in one
-// folder can't be told apart, so neither gets one.
+// Terminal address -> its conversation: the only one of its folder that moved since the terminal started. With two, or with
+// two agents there, one may belong to another program, and a reply to its question would reach the wrong agent.
 export function matchAgyTerminals(sessions, live) {
   const folder = (k) => String(k.cwd ?? "").replace(/\/+$/, ""), out = new Map();
   for (const k of live) {
     if (live.some((o) => o !== k && folder(o) === folder(k))) continue;
-    const own = sessions.filter((s) => s.cwd === folder(k) && s.at * 1000 >= (k.created_ms ?? 0)).sort((a, b) => b.at - a.at)[0];
-    if (own) out.set(k.address, own);
+    const since = (k.created_ms ?? 0) / 1000, [own, other] = sessions.filter((s) => s.cwd === folder(k) && s.at >= since);
+    if (own && !other && !(own.rival && own.rival >= since)) out.set(k.address, own);
   }
   return out;
 }

@@ -18,6 +18,7 @@ import { clearAndSend } from './clear-send.mjs';
 import { forkDesktop } from './fork-desktop.mjs';
 import { launchRunner, removeTrain, runTrain, startTrain } from './land-train.mjs';
 import { sweepDrops } from './secret-cli.mjs';
+import { sendPrompt, sweepPrompts } from './prompt-file.mjs';
 
 const cliPath = fileURLToPath(import.meta.url);
 const liveTerminal = (value) => ['live', 'idle', 'working'].includes(value?.state) || ['live', 'idle', 'working'].includes(value?.status);
@@ -294,7 +295,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     }
     const send = { 'clear-and-send': clearAndSend, 'fork-desktop': forkDesktop }[parsed.payload.action];
     if (send) {
-      return { code: 0, output: { result: await send({ userHome: deps.userHome ?? os.homedir(), payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }) }) } };
+      return { code: 0, output: { result: await sendPrompt(send, { home: parsed.home, userHome: deps.userHome ?? os.homedir(), payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }) }) } };
     }
     if (parsed.payload.action === 'land-train-start') {
       return { code: 0, output: { result: await startTrain({ home: parsed.home, payload: parsed.payload, launch: deps.launchTrain ?? launchRunner(parsed.home, cliPath) }) } };
@@ -309,6 +310,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (parsed.payload.action === 'handoff-outcomes') {
       if (!parsed.payload.id) {
         sweepDrops(deps.userHome);
+        sweepPrompts(deps.userHome ?? os.homedir());
         await (deps.host ?? processHost)({ appHome: parsed.home }).sweepLaunches();
       }
       return { code: 0, output: { result: takeOutcomes(parsed.home, parsed.payload.id) } };

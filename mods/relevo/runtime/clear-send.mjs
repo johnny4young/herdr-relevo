@@ -1,16 +1,15 @@
-// `/clear`, then the message, in one process: closing the dialog between the two would leave the agent cleared and idle.
+// `/clear`, then the message, in one process: a dialog that closes between the two would leave the agent cleared and idle.
 import { withLimit } from './host.mjs';
-import { takePrompt } from './prompt-file.mjs';
 
 const LIMIT_MS = 30000, STEP_MS = 400;
 const resting = (record) => ['idle', 'done'].includes(record?.status);
 
-export async function clearAndSend({ userHome, payload, host, limitMs = LIMIT_MS }) {
-  const { address, promptFile } = payload;
+export async function clearAndSend({ payload, prompt, host, limitMs = LIMIT_MS }) {
+  const { address } = payload;
   if (typeof address !== 'string' || !/^\w[\w./-]{0,119}$/.test(address)) throw Error('Choose an agent');
-  const prompt = takePrompt(userHome, promptFile);
+  // `hc send` takes the text only as an argument, so another program can read it while that command runs.
   const send = async (text) => {
-    const r = await host.exec('hc', ['send', address, text]);
+    const r = await host.exec('hc', ['send', '--', address, text]);
     if (r.code !== 0) throw Error(r.stderr?.trim().split('\n')[0] || 'The agent did not take it');
   };
   return withLimit(limitMs, 'It was cleared but is still busy, so the message was not sent', async (over) => {

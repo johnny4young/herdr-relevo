@@ -61,7 +61,7 @@ test('successful submitted text and overlay remain bound to the original recipie
   const { view, cx } = start(); view.send(view.input.value(), cx); await flush();
   fake.props.address = 'other-agent'; fake.props.name = 'Other'; fake.props.overlay = 'other-overlay';
   wait.resolve({ code: 0 }); await flush();
-  assert.deepEqual(calls(/^hc send/), ['hc send t-synthetic Keep this draft']);
+  assert.deepEqual(calls(/^hc send/), ['hc send -- t-synthetic Keep this draft']);
   assert.deepEqual(fake.closedOverlays, ['own-overlay']); view.close();
 });
 

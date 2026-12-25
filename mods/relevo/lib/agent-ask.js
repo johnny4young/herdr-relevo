@@ -7,10 +7,12 @@ export const QUESTIONS = ".local/state/relevo/questions";
 export const ASKED = "asked you something";
 
 const RESTING = new Set(["idle", "done"]);
-export const asksInProse = (agent, labels) => RESTING.has(agent.status) && Boolean(labels?.[ASK_LABEL]);
+// Antigravity has no hook: its question comes with its context (relevo.agentContext).
+export const agyQuestion = (context) => (context?.provider === "agy" ? context.question : null) || null;
+export const asksInProse = (agent, labels, context = null) => RESTING.has(agent.status) && Boolean(labels?.[ASK_LABEL] || agyQuestion(context));
 
 // Whether ⌘J stops at it: a dialog, or a question you didn't mark addressed.
-export const waitsForYou = (agent, labels) => agent.status === "blocked" || (asksInProse(agent, labels) && !labels[ADDRESSED_LABEL]);
+export const waitsForYou = (agent, labels, context = null) => agent.status === "blocked" || (asksInProse(agent, labels, context) && !labels?.[ADDRESSED_LABEL]);
 
 // The question itself, out of the line it ends: what comes before it is context.
 export function questionOf(line) {

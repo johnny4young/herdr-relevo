@@ -79,7 +79,8 @@ export class Dispatch {
     const targets = this.targets(), prompt = this.prompt();
     if (!targets.length || !prompt) return;
     const what = prompt.startsWith("/") ? prompt.split(/\s/)[0] : "Prompt", { key, label, letter } = this.account;
-    for (const { name, folder } of targets) openInFolder({ name, folder, tab: `${what} · ${letter}`, argv: launchArgv(key, prompt), focus: false });
+    // A CLI would take a prompt that starts with a dash as an option.
+    for (const { name, folder } of targets) openInFolder({ name, folder, tab: `${what} · ${letter}`, argv: launchArgv(key, prompt.startsWith("-") ? ` ${prompt}` : prompt), focus: false });
     closeOverlay(props().overlay);
     const skipped = this.selected.size - targets.length;
     notify({ title: `${what} started in ${targets.map((r) => r.name).join(", ")}`, body: skipped ? `${label} · ${skipped} skipped: an agent is working there` : label, level: "success", timeout: 3000 });

@@ -107,6 +107,7 @@ export class KeyNav {
       return this.leaveFilter(cx, { clear: true });
     }
     // The same for a reply to a Claude Desktop session.
+    this.dropGoneReply(cx);
     if (this.dkReplying) {
       if (e.key !== "escape") return;
       cx.stop_propagation();

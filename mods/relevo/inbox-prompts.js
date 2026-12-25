@@ -534,7 +534,7 @@ export class PromptViews {
       const keys = (list) => (list.length ? hc(["keys", address, ...list]) : null);
       const moved = key && p?.multi ? await keys(moveKeys(p, key)) : key && p?.cursor !== key ? await keys([String(key)]) : null;
       if (failed(moved)) return;
-      if (failed(await hc(["send", "--force", address, text]))) return;
+      if (failed(await hc(["send", "--force", "--", address, text]))) return;
       if (key && p?.multi) {
         await cx.sleep(250);
         await this.rereadPrompt(address);

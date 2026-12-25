@@ -391,7 +391,8 @@ export default class Agents extends View {
   elsewhereRow(t, s, now) {
     if (s.provider === "agy") {
       return this.outsideRow(t, s, now, { prefix: "ew", where: "Antigravity", settleKind: "agy",
-        open: { label: "Resume here", run: () => run(`relevo.open-agy-${s.id}`) } });
+        // While a turn runs, another program has it.
+        open: s.state === "working" ? null : { label: "Resume here", run: () => run(`relevo.open-agy-${s.id}`) } });
     }
     if (s.background === true) {
       return this.outsideRow(t, s, now, { prefix: "ew", where: "Background", settleKind: "elsewhere",

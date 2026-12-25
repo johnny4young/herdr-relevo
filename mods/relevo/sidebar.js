@@ -70,7 +70,9 @@ export class Sidebar {
       this.watch.tick(snap);
       this.agentWatch.tick(snap);
       this.turns.agents(agentsList, labels);
-      cacheExpiryAlerts(shared(AGENT_CONTEXT), agentsList, panesList);
+      bag.track(cx.spawn(async () => {
+        await cacheExpiryAlerts(shared(AGENT_CONTEXT), agentsList, panesList);
+      }));
       bag.track(cx.spawn(async () => {
         await ledgerTick(snap);
       }));

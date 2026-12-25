@@ -283,7 +283,7 @@ test("t tells the agent at rest in the clone, once and without --force; Enter ne
   box.sel = "train-1";
   click(find(box.render(cx), "tell-train-1"), cx);
   await flush();
-  assert.deepEqual(calls(/^hc send/), ["hc send a2 #1, #2 merged into main."]);
+  assert.deepEqual(calls(/^hc send/), ["hc send -- a2 #1, #2 merged into main."]);
   assert.equal(find(box.render(cx), "tell-train-1"), null);
   box.close();
 });

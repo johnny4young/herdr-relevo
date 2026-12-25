@@ -8,9 +8,10 @@ import { band, digit, grabFocus, held, keycap, menuTitle, spinner, surface } fro
 import { marginOf } from "./lib/margin.js";
 import { bestAlternate, expiringReason, rankAlternates } from "./lib/quota-routing.js";
 import { tightestWindow } from "./lib/account-status.js";
-import { terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder } from "./lib/handoff.js";
+import { terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder, sendNotice } from "./lib/handoff.js";
 import { dropFolder } from "./lib/secrets.js";
-import { runtimeCommand } from "./runtime-cli.js";
+import { PROMPTS } from "./lib/launch.js";
+import { runtimeCommand, takeOutcomes } from "./runtime-cli.js";
 import { taskBag } from "./lib/tasks.js";
 import { safeHistory } from "./terminal-io.js";
 
@@ -78,26 +79,26 @@ export function closeHandedOff(old, next) {
   else run("terminal.kill", { terminal: old });
 }
 
-// The results nobody told yet, the one named or all; each comes once, however many copies ask (runtime/handoff.mjs).
-async function takeOutcomes(id = null) {
-  const r = await runtimeCommand({ action: "handoff-outcomes", id }).catch(() => null);
-  try { return r?.code === 0 ? JSON.parse(r.stdout).result : []; } catch { return []; }
-}
+const noticeOf = (result) => result.kind === "send" ? sendNotice(result) : handoffNotice(result, accountOf(result.to).label, hasHelpers(result.terminal));
 
-const noticeOf = (result) => handoffNotice(result, accountOf(result.to).label, hasHelpers(result.terminal));
-
-// For the copy that listens: tells a handoff whose popup closed. The popup, if still open, takes its result first.
+// For the copy that listens: tells a handoff, or a message, whose panel closed. The panel, if still open, takes its result first.
 export async function tellHandoff(id, cx) {
   if (id && !outcomeId(id)) return;
   await cx.sleep(POPUP_FIRST_MS);
   for (const result of await takeOutcomes(id)) notify(noticeOf(result));
 }
 
-// The ones that ended while no copy listened. It also removes the launch files whose terminal ended, and what a killed
-// secret save left.
+// From the notice of a message that was not sent.
+export async function copyMessage(id) {
+  const r = outcomeId(id) ? await exec("sh", ["-c", 'pbcopy < "$1"', "sh", `${home()}/${PROMPTS}/${id}.txt`]).catch(() => null) : null;
+  notify(r?.code === 0 ? { title: "Message copied", level: "success", timeout: 2000 } : { title: "That message is no longer kept", level: "info" });
+}
+
+// The ones that ended while no copy listened. It also removes the launch files whose terminal ended, what a killed
+// secret save left, and messages not sent a day ago.
 export async function tellHandoffs(cx) {
-  const r = await exec("ls", [outcomesFolder(appHome()), launchesFolder(appHome()), dropFolder(home())]).catch(() => null);
-  if (/\.(json|sh)$|^ask[-.]/m.test(r?.stdout ?? "")) await tellHandoff(null, cx);
+  const r = await exec("ls", [outcomesFolder(appHome()), launchesFolder(appHome()), dropFolder(home()), `${home()}/${PROMPTS}`]).catch(() => null);
+  if (/\.(json|sh|txt)$|^ask[-.]/m.test(r?.stdout ?? "")) await tellHandoff(null, cx);
 }
 
 export class Handoff {
