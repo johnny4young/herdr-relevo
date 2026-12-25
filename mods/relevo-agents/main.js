@@ -10,7 +10,7 @@ import { folderColor, machineLook } from "./folder-colors.js";
 import { folderOfSpace, kidStatus, leadPanes, plainTurn, RANK, rankOf as baseRankOf, turnOf as agentTurnOf } from "./lib/grouping.js";
 import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
 import { taskBag } from "./lib/tasks.js";
-import { menu, menuFocus, menuTitle } from "./lib/controls.js";
+import { cardFact, cardTitle, hoverCard, menu, menuFocus, menuTitle } from "./lib/controls.js";
 
 export { leadPanes, folderOfSpace };
 
@@ -174,6 +174,17 @@ const CI = {
   SUCCESS: ["✓", "ansi2", "CI passed"], FAILURE: ["✕", "ansi1", "CI failed"], ERROR: ["✕", "ansi1", "CI failed"],
   PENDING: ["◌", "ansi3", "CI running"], EXPECTED: ["◌", "ansi3", "CI running"], CANCELLED: ["⊘", "ansi3", "CI cancelled"],
 };
+
+// The card beside an agent's row: what the row shortens or has no room for.
+export const agentCard = (t, { name, what, account, cwd, branch, pr, machine }) => [
+  cardTitle(name),
+  what && div().text_color(t.muted).child(what),
+  account && cardFact(t, "Account", account),
+  cwd && cardFact(t, "Folder", cwd),
+  branch && cardFact(t, "Branch", branch),
+  pr && cardFact(t, "PR", `#${pr.number}${CI[pr.ci] ? ` · ${CI[pr.ci][2]}` : ""}`),
+  machine && cardFact(t, "Machine", machine),
+];
 
 // The agent's PR: number, CI and size. A click opens it instead of focusing the agent.
 function prTag(t, a, pr) {
@@ -672,8 +683,10 @@ export default class Agents extends View {
         })
         .on_click(() => run("pane.focus", { pane: a.pane }))
         .when(away, (el) => el.opacity(0.5))
-        .when(Boolean(cwd || machine), (el) => el.tooltip([machineTip, cwd].filter(Boolean).join(" · ")))
-        .child(line)
+        // The row already redraws when the pointer enters it, so only that row builds its card.
+        .child(hoverCard(t, `card-${a.address}`, line, this.hovered === a.address ? agentCard(t, {
+          name, what, account: setup().accounts[own["agent.account"]]?.label, cwd, branch: paneOf.get(a.pane)?.branch, pr, machine: machineTip,
+        }) : []))
         .when(Boolean(second), (el) => el.child(second));
     };
 

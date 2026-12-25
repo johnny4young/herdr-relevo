@@ -1,4 +1,4 @@
-// One menu or dialog with demo data: OVERLAY names it (see OVERLAYS), default file-menu.
+// One menu or dialog with demo data: OVERLAY names it (see OVERLAYS), default file-menu. MENU_AT=n draws a menu with the arrows on its row n.
 const ROOT = "/home/demo/code/api-gateway";
 const PR = { repo: "acme/api-gateway", number: 142, url: "https://github.com/acme/api-gateway/pull/142", title: "Rate limits for the public API", headRefName: "feat/rate-limits", headRefOid: "4f1c2a9" };
 
@@ -36,5 +36,6 @@ export default async function scene({ fake, cx, flush, load }) {
   const View = (await load(file))[exported], view = new View();
   await view.init?.(fake.props, cx);
   await flush();
+  if (process.env.MENU_AT) (view.part ?? view).menuAt = Number(process.env.MENU_AT);
   return { el: view.render(cx), width, height };
 }

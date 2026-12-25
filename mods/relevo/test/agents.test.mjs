@@ -144,7 +144,7 @@ test("a waiting agent's row says why, in its own line and colour; another's old 
 
 test("a row says its folder only when the space's name doesn't, selected or not", async () => {
   const list = [agent("t1", { space_name: "gos", cwd: "/home/test/code/repos", focused: true }), agent("t2", { space_name: "app", cwd: "/home/test/code/repos/app" })];
-  const { ui } = await open(list);
+  const { ui, cx } = await open(list);
   let drawn = ui();
   assert.equal(text(find(drawn, "folder-t1")), "code/repos");
   list[0].focused = false;
@@ -153,9 +153,17 @@ test("a row says its folder only when the space's name doesn't, selected or not"
   list[0].focused = true;
   drawn = ui();
   assert.equal(text(find(drawn, "folder-t1")), "code/repos");
-  assert.equal(find(drawn, "ag-t1").tip, "/home/test/code/repos");
   assert.equal(find(drawn, "folder-t2"), null);
-  assert.equal(find(drawn, "ag-t2").tip, "/home/test/code/repos/app");
+  // The whole path is in the row's card, built once the pointer is on the row.
+  assert.equal(find(drawn, "ag-t1").tip, null);
+  assert.equal(find(drawn, "card-t1").card, null);
+  find(drawn, "ag-t1").handlers.on_hover(true, cx);
+  drawn = ui();
+  assert.equal(find(drawn, "card-t1").side, "left_center");
+  assert.match(text(find(drawn, "card-t1").card), /Folder \/home\/test\/code\/repos$/);
+  assert.equal(find(drawn, "card-t2").card, null);
+  find(drawn, "ag-t2").handlers.on_hover(true, cx);
+  assert.match(text(find(ui(), "card-t2").card), /Folder \/home\/test\/code\/repos\/app$/);
 });
 
 test("folderNote: home, a subfolder and another machine", () => {

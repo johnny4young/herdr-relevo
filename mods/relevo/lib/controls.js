@@ -1,5 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Button, HoverCard } from "gpui-base";
+import { taskBag } from "./tasks.js";
 import { CARD, CONTROL, DIALOG, MENU, MOTION, PALETTE, RADIUS, TEXT } from "./scale.js";
 
 // A change eases out; Herdr runs it natively and skips it when the system reduces motion.
@@ -140,13 +141,25 @@ export function menu(t, view, id, items) {
 // What rests on a trigger for a moment: a card beside it, where a tooltip would only fit a line.
 // side: "right" or "left" of the trigger, or "below". The card stays while the pointer is on it.
 const SIDES = { right: "left_center", left: "right_center", below: "top_left" };
-export function hoverCard(t, id, trigger, lines, { side = "right", width = CARD.w } = {}) {
+export function hoverCard(t, id, trigger, lines, { side = "right", width = CARD.w, onHover = null } = {}) {
+  const shown = lines.filter(Boolean), card = HoverCard.new(id).anchor(SIDES[side]).open_delay(450).close_delay(150).trigger(onHover ? trigger.on_hover(onHover) : trigger);
+  if (!shown.length) return card;
   // The gap is inside the card's own frame, so the pointer can cross it without the card closing.
-  const card = v_flex().id(`${id}-card`).w(width).p(CARD.pad).gap(CARD.gap).rounded(RADIUS.block).border_1().border_color(t.border)
+  return card.content(v_flex().id(`${id}-card`).w(width).p(CARD.pad).gap(CARD.gap).rounded(RADIUS.block).border_1().border_color(t.border)
     .bg(t.popover ?? t.surface).text_color(t.foreground).text_size(TEXT.small).shadow_md()
     .map((el) => (side === "right" ? el.ml(6) : side === "left" ? el.mr(6) : el.mt(4)))
-    .children(lines.filter(Boolean));
-  return HoverCard.new(id).anchor(SIDES[side]).open_delay(450).close_delay(150).trigger(trigger).content(card);
+    .children(shown));
+}
+
+// In a long list, a card is built only for the row the pointer rested on: one redraw per rest, none while it sweeps past.
+export function restingCard(view, id, lines) {
+  return {
+    lines: view.cardFor === id ? lines() : [],
+    onHover: (on, cx) => taskBag(view).replace("card", on && view.cardFor !== id ? cx.timer.after(250, (cx) => {
+      view.cardFor = id;
+      cx.notify();
+    }) : null),
+  };
 }
 
 // A card's lines: its name, a fact as a dim label and its value, and a key that acts on it.

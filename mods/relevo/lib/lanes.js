@@ -4,6 +4,15 @@ import { ciOf, recent } from "./github.js";
 export const ciRunning = (ci) => ci === "PENDING" || ci === "EXPECTED";
 export const prName = (pr) => `${pr.repo.split("/")[1]} #${pr.number}`;
 export const CI_WORDS = { SUCCESS: "CI passed", FAILURE: "CI failing", ERROR: "CI failing", CANCELLED: "CI cancelled", PENDING: "CI running", EXPECTED: "CI running" };
+const REVIEWS = { APPROVED: "approved", CHANGES_REQUESTED: "changes requested", REVIEW_REQUIRED: "review required" };
+// What a PR's card says beside its row, as label and value; a fact it does not have is left out.
+export const prFacts = (pr) => [
+  ["Author", pr.author?.login],
+  ["Branch", pr.headRefName && pr.baseRefName ? `${pr.headRefName} → ${pr.baseRefName}` : pr.headRefName],
+  ["Checks", CI_WORDS[pr.ci]],
+  ["Review", pr.isDraft ? "draft" : REVIEWS[pr.reviewDecision]],
+  ["Changes", Number.isFinite(pr.additions) ? `+${pr.additions} −${pr.deletions ?? 0}${Number.isFinite(pr.changedFiles) ? ` in ${pr.changedFiles} ${pr.changedFiles === 1 ? "file" : "files"}` : ""}` : null],
+].filter(([, value]) => value);
 const ANSWERS = { CHANGES_REQUESTED: "changes requested", APPROVED: "approved", COMMENTED: "you commented", DISMISSED: "review dismissed" };
 
 // seen: you ran its skill and nothing changed since; busy: its agent is on it; ready: only the merge is left.

@@ -3,7 +3,7 @@ import { h_flex, v_flex, Input } from "gpui-base";
 import { exec, home, readTextFile, notify } from "herdr";
 import { SNOOZE_PRESETS, isSnoozed, nextWake, pruneSnoozed, snoozeLabel, snoozeUntil } from "./lib/snooze.js";
 import { runtimeCommand } from "./runtime-cli.js";
-import { button, foldBody, foldRow, icon, keycap } from "./ui.js";
+import { button, foldBody, foldRow, icon, menuItem } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const SNOOZE_FILE = ".local/state/relevo/snoozed.json";
@@ -248,12 +248,9 @@ export class ActionViews {
               .when(i === at, (el) => el.bg(t.selected))
               .child(typeof item.el === "function" ? item.el() : item.el);
           }
-          return button(t, item.id, [
-            item.key ? keycap(t, item.key) : null,
-            div().flex_1().min_w(0).truncate().child(item.label),
-          ].filter(Boolean), (cx) => this.runActionMenu(cx, item), {
-            kind: item.kind === "danger" ? "danger" : "ghost", size: "sm", disabled: item.disabled, selected: i === at, tip: item.tip,
-          }).w_full().justify_start();
+          return menuItem(t, item.id, typeof item.label === "string" ? item.label : [item.label].flat(), (cx) => this.runActionMenu(cx, item), {
+            keys: item.key ?? null, danger: item.kind === "danger", disabled: item.disabled, selected: i === at, tip: item.tip, spoken: item.accessibleLabel ?? null,
+          });
         })));
   }
 
