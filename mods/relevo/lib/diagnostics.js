@@ -7,7 +7,18 @@ const hookProblem = (hook) => {
   return (lines.find((l) => !/: (installed|no such folder, skipped)$/.test(l)) ?? lines[0] ?? "missing or outdated").slice(0, 80);
 };
 
-export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts = [], quotaMode = null, repoRuns = null, rules = null }) {
+// Says only what was tried: Codex checks some arguments when its screen opens (codex-health.js).
+function codexRow({ version, role, problem, notice }) {
+  const who = role === "reviewer" ? "a reviewer" : "a writer";
+  const [status, detail] = !version ? ["warn", "codex did not say its version"]
+    : problem ? ["bad", `codex ${version} refuses how ${who} starts: ${problem}`]
+      : problem === "" ? ["warn", `codex ${version} did not answer for ${who}`]
+        : notice ? ["warn", `codex ${version}: ${notice}`]
+          : ["ok", `codex ${version} takes Relevo's options`];
+  return { id: "codex", label: "Codex CLI", status, detail: detail.slice(0, 200) };
+}
+
+export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts = [], quotaMode = null, repoRuns = null, rules = null, codex = null }) {
   const rows = [];
   const gitVer = /\d+\.\d+\.\d+/.exec(git?.stdout ?? "")?.[0];
   rows.push({
@@ -43,6 +54,7 @@ export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, acc
         : hookProblem(hook),
     });
   }
+  if (codex) rows.push(codexRow(codex));
   const tasks = Array.isArray(state?.tasks) ? state.tasks : null;
   const active = tasks ? tasks.filter((t) => !["accepted", "cancelled"].includes(t.state)).length : 0;
   rows.push({

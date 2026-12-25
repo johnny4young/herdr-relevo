@@ -182,6 +182,13 @@ test("Codex approve-for-me is opt-in and provider speeds emit native tier flags"
   assert.ok(!optInArgs.includes("--ask-for-approval"));
   assert.ok(!optInArgs.includes("--sandbox"), "Codex rejects --sandbox alongside --approve-for-me");
 
+  // Codex 0.180 reviews workspace-write approvals itself unless told who does.
+  const sandboxedArgs = (config) => PROVIDERS.codex.runArgs({ role: "executor", home: "/h", sandboxed: true, config });
+  assert.deepEqual(sandboxedArgs({}).slice(2, -2),
+    ["--sandbox", "workspace-write", "--ask-for-approval", "on-request", "-c", 'approvals_reviewer="user"']);
+  assert.ok(!sandboxedArgs({ RUN_CODEX_APPROVAL: "approve-for-me" }).some((a) => a.startsWith("approvals_reviewer")), "the opt-in keeps Codex's review");
+  assert.ok(!defaultArgs.some((a) => a.startsWith("approvals_reviewer")), "without the sandbox Codex already asks the person");
+
   // Reviewer always stays --ask-for-approval never even when RUN_CODEX_APPROVAL is set.
   const reviewerArgs = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/h", root: "/wt", sandboxed: false, config: { RUN_CODEX_APPROVAL: "approve-for-me" } });
   assert.ok(reviewerArgs.includes("--ask-for-approval"));
