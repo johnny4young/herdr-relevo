@@ -157,10 +157,10 @@ export class UsageDialog {
       .child(skeleton(t, 60)).child(skeleton(t, 90, { h: 10 })).child(skeleton(t, 70, { tone: t.hover }));
     return v_flex().id("usage-loading").role("status").accessibility_label("Reading transcripts").flex_1().min_h(0).p(16).gap(14)
       .child(h_flex().gap(8).children([0, 1, 2, 3].map(card)))
-      .child(h_flex().h(PLOT_H + 6).pl(AXIS_W).gap(2).items_end().children(heights.map((h) => div().flex_1().min_w(0).child(skeleton(t, "100%", { h, tone: t.raised })))))
+      .child(h_flex().h(PLOT_H + 6).pl(AXIS_W).gap(2).items_end().children(heights.map((h) => div().flex_1().min_w(0).child(skeleton(t, "100%", { h, tone: t.hover })))))
       .child(h_flex().gap(20).items_start()
-        .child(v_flex().flex_1().min_w(0).children(skeletonRows(t, "usage-loading-project", [[110, 260], [90, 200], [130, 150], [100, 90]], { h: 24 })))
-        .child(v_flex().w(320).flex_none().children(skeletonRows(t, "usage-loading-kind", [[150, 50], [120, 50], [170, 50]], { h: 22 }))));
+        .child(v_flex().flex_1().min_w(0).children(skeletonRows(t, "usage-loading-project", [[110, 260], [90, 200], [130, 150], [100, 90]], { h: 24 }).map((el) => el.px(0))))
+        .child(v_flex().w(320).flex_none().children(skeletonRows(t, "usage-loading-kind", [[150, 50], [120, 50], [170, 50]], { h: 22 }).map((el) => el.px(0)))));
   }
 
   projects(t, list) {

@@ -57,9 +57,10 @@ function field(node, theme) {
   return `${open(node, box)}<span style="${esc(css(words))}">${esc(shown)}</span></div>`;
 }
 
+// A Switch has no drawing of its own in a mod yet. A Checkbox is unstyled: the mod draws its box, as any element's children.
 function toggle(node, theme) {
-  const on = Boolean(node.isSelected ?? node.isChecked), sw = node.kind === "switch";
-  const box = { width: sw ? "28px" : "14px", height: sw ? "16px" : "14px", flex: "none", "border-radius": sw ? "8px" : "3px",
+  const on = Boolean(node.isSelected ?? node.isChecked);
+  const box = { width: "28px", height: "16px", flex: "none", "border-radius": "8px",
     border: `1px solid ${on ? theme.accent : theme.border}`, background: on ? theme.accent : "transparent", ...node.style };
   return `${open(node, box)}</div>`;
 }
@@ -75,7 +76,7 @@ function draw(node, theme, parent) {
   if (node.kind === "svg") return icon(node);
   if (node.kind === "image") return picture(node);
   if (node.kind === "input" || node.kind === "textarea" || node.kind === "editor") return field(node, theme);
-  if (node.kind === "checkbox" || node.kind === "switch") return toggle(node, theme);
+  if (node.kind === "switch") return toggle(node, theme);
   if (node.kind === "scrollbar") return "";
   return `${open(node, node.style)}${node.items.map((n) => draw(n, theme, node)).join("")}</div>`;
 }

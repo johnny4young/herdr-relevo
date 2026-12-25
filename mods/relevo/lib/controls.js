@@ -117,7 +117,7 @@ export const skeletonRows = (t, id, rows, { h = 28 } = {}) => rows.map(([a, b], 
 // A screen with nothing in it: a mark, what is missing in a few words, and at most one way on.
 export function emptyState(t, id, words, { mark = null, action = null } = {}) {
   return v_flex().id(id).role("status").flex_1().w_full().p(DIALOG.pad).gap(10).items_center().justify_center()
-    .when(Boolean(mark), (el) => el.child(div().size(34).flex().flex_none().items_center().justify_center().rounded_full().bg(t.raised).child(mark)))
+    .when(Boolean(mark), (el) => el.child(div().size(34).flex().flex_none().items_center().justify_center().rounded_full().bg(t.background).border_1().border_color(t.border).child(mark)))
     .child(div().text_size(TEXT.body).text_color(t.muted).child(words))
     .when(Boolean(action), (el) => el.child(action));
 }
