@@ -21,7 +21,7 @@ the HTML to inspect an element (each has `data-id` and `data-kind`). `--html-onl
 Env: `THEME=moon|graphite|day` (default moon), `LINE_HEIGHT` (default 1.618, GPUI's default), `RELEVO_REPO` (another
 checkout to draw), `HERDR_APP_HOME` (where app icons such as `mods/workspace-chrome/*.svg` are read from), `CHROME`.
 Scenes take their own switches: `STATE` (states), `RUN`, `TASK`, `TWICE`, `COMPARE`, `PICK` (runs), `SEL` (inbox),
-`OPEN_DESK` (agents), `OVERLAY` and `MENU_AT` (overlays).
+`OPEN_DESK` (agents), `OVERLAY` and `MENU_AT=<row id>` (overlays).
 
 ## Writing a scene
 

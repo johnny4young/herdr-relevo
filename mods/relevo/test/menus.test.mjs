@@ -29,9 +29,8 @@ test("a menu takes the keyboard as it opens, and asks again once for a popup tha
   assert.equal(focused, 1);
   cx.fireAfter(300);
   assert.equal(focused, 2);
-  view.menuAt = 0;
   ui.menuFocus(view, cx);
-  view.menuAt = 1;
+  view.menuAt = "a";
   cx.fireAfter(300);
   assert.equal(focused, 3, "a menu the arrows already moved in keeps its focus where it is");
 });
@@ -60,6 +59,18 @@ test("the arrows walk the rows that act, past separators, notes and disabled row
   assert.equal(find(m.draw(), "c").ink, t.blocked, "a row that destroys is red");
   assert.equal(find(m.draw(), "b").isDisabled, true);
   assert.deepEqual(ran, []);
+});
+
+test("a menu that sorts itself keeps the arrows on the same row, and Enter runs that row", () => {
+  const ran = [];
+  const items = ["a", "b"].map((id) => ({ id, label: id, run: () => ran.push(id) }));
+  const m = openMenu(items);
+  m.press("down");
+  items.reverse();
+  assert.equal(find(m.draw(), "a").fill, t.hover);
+  m.view.menuHandle.is_focused = () => true;
+  m.press("enter");
+  assert.deepEqual(ran, ["a"]);
 });
 
 test("up from a fresh menu starts at its last row", () => {
@@ -133,6 +144,20 @@ test("in a list, a card is built for the row the pointer rested on, and a sweep 
   assert.equal(built, 1);
   draw("b").onHover(true, cx);
   assert.equal(cx.timers.filter((timer) => !timer.is_done()).length, 0, "the row that has its card does not ask again");
+});
+
+test("a row left after the next one is entered does not cancel that one's card", () => {
+  const cx = fakeCx(), view = {};
+  const hover = (id, on) => ui.restingCard(view, id, () => []).onHover(on, cx);
+  hover("a", true);
+  hover("b", true);
+  hover("a", false);
+  cx.fireAfter(250);
+  assert.equal(view.cardFor, "b");
+  hover("c", true);
+  hover("c", false);
+  cx.fireAfter(250);
+  assert.equal(view.cardFor, "b", "a row left before its rest ended opens nothing");
 });
 
 test("a row with a card hands its header to the card and drops the tooltip", () => {

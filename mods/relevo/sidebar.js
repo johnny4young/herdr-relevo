@@ -212,7 +212,7 @@ export class Sidebar {
       cardTitle(p.label, chip(div, p)),
       ...(q?.groups?.length > 1 ? q.groups.flatMap((g) => windows(g, g.label)) : windows(q)),
       div().text_color(t.dim).child(q ? `Updated ${ago(q.updated)}` : "No data yet"),
-      key ? cardKey(t, `Start ${app} here`, key) : div().text_color(t.muted).child(`Click to start ${app} here`),
+      key && cardKey(t, `Start ${app} here`, key),
     ];
   }
 

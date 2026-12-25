@@ -108,23 +108,23 @@ export const menuSeparator = (t) => div().h(1).mx(7).my(4).flex_none().bg(t.bord
 // A menu takes the keyboard as it opens; asked twice, because a popup can take focus after its first frame.
 export function menuFocus(view, cx) {
   view.menuHandle = cx.focus_handle();
-  view.menuAt = -1;
+  view.menuAt = null;
   view.menuHandle.focus();
   return cx.timer.after(300, () => {
-    if (view.menuAt === -1) view.menuHandle.focus();
+    if (view.menuAt === null) view.menuHandle.focus();
   });
 }
 
 // A menu's rows from a list: a row ({ id, label, run, … as menuItem takes }), "-" for a separator, { el } for anything else.
-// ↑ and ↓ walk the rows that act and Enter runs the one they are on. `keys` puts that on the element that holds the rows.
+// ↑ and ↓ walk the rows that act and Enter runs the one they are on, kept by id: a menu can sort itself once it has read more. `keys` puts that on the element that holds the rows.
 export function menuNav(t, view, items) {
   const rows = items.filter(Boolean), live = rows.filter((r) => r.run && !r.disabled);
-  const handle = view.menuHandle, at = live[view.menuAt] ? view.menuAt : -1;
+  const handle = view.menuHandle, at = live.findIndex((r) => r.id === view.menuAt);
   const onKey = (e, cx) => {
     const step = { down: 1, up: -1 }[e.key];
     if (step && live.length) {
       cx.stop_propagation();
-      view.menuAt = at < 0 ? (step > 0 ? 0 : live.length - 1) : (at + step + live.length) % live.length;
+      view.menuAt = live[at < 0 ? (step > 0 ? 0 : live.length - 1) : (at + step + live.length) % live.length].id;
       handle.focus();
       return cx.notify();
     }
@@ -163,10 +163,15 @@ export function hoverCard(t, id, trigger, lines, { side = "right", width = CARD.
 export function restingCard(view, id, lines) {
   return {
     lines: view.cardFor === id ? lines() : [],
-    onHover: (on, cx) => taskBag(view).replace("card", on && view.cardFor !== id ? cx.timer.after(250, (cx) => {
-      view.cardFor = id;
-      cx.notify();
-    }) : null),
+    // The next row can report its enter before this one reports its leave, which must not cancel that row's rest.
+    onHover: (on, cx) => {
+      if (!on && view.cardRest !== id) return;
+      view.cardRest = on ? id : null;
+      taskBag(view).replace("card", on && view.cardFor !== id ? cx.timer.after(250, (cx) => {
+        view.cardFor = id;
+        cx.notify();
+      }) : null);
+    },
   };
 }
 

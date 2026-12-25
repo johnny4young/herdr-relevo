@@ -162,6 +162,9 @@ test("a row says its folder only when the space's name doesn't, selected or not"
   assert.equal(find(drawn, "card-t1").side, "left_center");
   assert.match(text(find(drawn, "card-t1").card), /Folder \/home\/test\/code\/repos$/);
   assert.equal(find(drawn, "card-t2").card, null);
+  find(drawn, "ag-t1").handlers.on_hover(false, cx);
+  drawn = ui();
+  assert.ok(find(drawn, "card-t1").card, "the card stays when the pointer leaves the row to reach it");
   find(drawn, "ag-t2").handlers.on_hover(true, cx);
   assert.match(text(find(ui(), "card-t2").card), /Folder \/home\/test\/code\/repos\/app$/);
 });

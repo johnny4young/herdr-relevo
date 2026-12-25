@@ -1,4 +1,4 @@
-// One menu or dialog with demo data: OVERLAY names it (see OVERLAYS), default file-menu. MENU_AT=n draws a menu with the arrows on its row n.
+// One menu or dialog with demo data: OVERLAY names it (see OVERLAYS), default file-menu. MENU_AT=<row id> draws a menu with the arrows on that row.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -42,6 +42,6 @@ export default async function scene({ fake, cx, flush, load, repo }) {
   const View = (await load(file))[exported], view = new View();
   await view.init?.(fake.props, cx);
   await flush();
-  if (process.env.MENU_AT) (view.part ?? view).menuAt = Number(process.env.MENU_AT);
+  if (process.env.MENU_AT) (view.part ?? view).menuAt = process.env.MENU_AT;
   return { el: view.render(cx), width, height };
 }

@@ -676,15 +676,15 @@ export default class Agents extends View {
         .on_hover((on, cx) => {
           // Moving to the next row redraws once, on its enter; leaving the list redraws a moment later.
           const seq = this.hoverSeq = (this.hoverSeq ?? 0) + 1;
-          if (on) { this.hovered = a.address; cx.notify(); return; }
+          if (on) { this.hovered = this.cardFor = a.address; cx.notify(); return; }
           if (this.hovered !== a.address) return;
           this.hovered = null;
           taskBag(this).replace("hover", cx.timer.after(HOVER_SETTLE_MS, (cx) => { if (seq === this.hoverSeq) cx.notify(); }));
         })
         .on_click(() => run("pane.focus", { pane: a.pane }))
         .when(away, (el) => el.opacity(0.5))
-        // The row already redraws when the pointer enters it, so only that row builds its card.
-        .child(hoverCard(t, `card-${a.address}`, line, this.hovered === a.address ? agentCard(t, {
+        // Entering a row redraws it, so only that row builds its card, and keeps it when the pointer leaves for the card.
+        .child(hoverCard(t, `card-${a.address}`, line, this.cardFor === a.address ? agentCard(t, {
           name, what, account: setup().accounts[own["agent.account"]]?.label, cwd, branch: paneOf.get(a.pane)?.branch, pr, machine: machineTip,
         }) : []))
         .when(Boolean(second), (el) => el.child(second));
