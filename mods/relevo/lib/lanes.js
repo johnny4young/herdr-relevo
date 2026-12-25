@@ -16,6 +16,7 @@ export const prFacts = (pr) => [
 const ANSWERS = { CHANGES_REQUESTED: "changes requested", APPROVED: "approved", COMMENTED: "you commented", DISMISSED: "review dismissed" };
 
 // Green, but the branch's rules still ask for something: a review, another check.
+const freshGreen = (pr) => Boolean(pr.fresh) && ciOf(pr) === "SUCCESS";
 const ruledOut = (pr) => pr.mergeStateStatus === "BLOCKED";
 
 // seen: you ran its skill and nothing changed since; busy: its agent is on it; ready: only the merge is left.
@@ -27,7 +28,7 @@ export function prTurn(pr, { requested = false, seen = false, busy = false, read
   if (requested) return "me";
   if (systemic && !pr.threads) return "flight";
   const ci = ciOf(pr);
-  if (ready || (pr.fresh && ci === "SUCCESS")) return ruledOut(pr) ? "open" : "ready";
+  if (ready || freshGreen(pr)) return ruledOut(pr) ? "open" : "ready";
   if (pr.threads || (!pr.fresh && pr.reasons?.length)) return "me";
   return ciRunning(ci) ? "flight" : "open";
 }
@@ -43,7 +44,7 @@ export function prReason(pr, { requested = false, ready = false, systemic = null
     const names = (systemic.checks ?? []).slice(0, 2).join(", ");
     return [`base ${systemic.base} failing${names ? ` (${names})` : ""}`, threads].filter(Boolean).join(" · ");
   }
-  if (ready && ruledOut(pr)) return [pr.reviewDecision === "REVIEW_REQUIRED" ? "CI passed, waiting for a review" : "CI passed, blocked by its branch's rules", agent].filter(Boolean).join(" · ");
+  if ((ready || freshGreen(pr)) && ruledOut(pr)) return [pr.reviewDecision === "REVIEW_REQUIRED" ? "CI passed, waiting for a review" : "CI passed, blocked by its branch's rules", agent].filter(Boolean).join(" · ");
   if (ready) return agent ? `ready to merge · ${agent}` : "CI passed, ready to merge";
   const own = [...(pr.reasons ?? []), threads].filter(Boolean);
   return [...(own.length ? own : [CI_WORDS[ciOf(pr)] ?? "open"]), agent].filter(Boolean).join(" · ");

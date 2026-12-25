@@ -85,6 +85,8 @@ test("a green PR its branch's rules still block keeps its row and Land when read
     ["u3", "open", "CI passed, blocked by its branch's rules"],
   ]);
   assert.equal(prMoves(by("u2")).auto, true);
+  const fresh = { ...by("u2"), fresh: true, reasons: ["CI passed"] };
+  assert.deepEqual([prTurn(fresh), prReason(fresh)], ["open", "CI passed, waiting for a review"]);
 });
 
 test("terminalRow keeps an active-space open-pane shell idle instead of flagging it old", () => {

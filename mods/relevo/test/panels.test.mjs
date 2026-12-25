@@ -8,6 +8,7 @@ import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, find, flush, text } from "./fake/ui.mjs";
 import { PANELS, PANELS_FILE, PANEL_KEYS, applyPanels, findNode, panelCommands, panelShown, panelsText, parsePanels, readPanels } from "../lib/panels.js";
 
+const { WRITE_SCRIPT } = await import("../lib/settings.js");
 const { Settings } = await import("../settings.js");
 const LAYOUT = JSON.parse(readFileSync(new URL("../../../layouts/relevo.json", import.meta.url), "utf8"));
 const clone = (v) => JSON.parse(JSON.stringify(v));
@@ -56,14 +57,17 @@ test("the window gets only the changes, and a panel showing what goes off falls 
 test("Settings shows each panel as the window has it and applies the choice on save", async () => {
   fake.layout = clone(LAYOUT);
   findNode(fake.layout, "agents").hidden = true;
+  let args;
+  fake.exec = (_cmd, a) => { if (a[1] === WRITE_SCRIPT) args = a; return null; };
   const s = new Settings();
   s.init({}, fakeCx());
   assert.deepEqual(s.panels, { spaces: true, agents: false, tabs: true, files: true, reviews: true });
   s.panels.agents = true;
   s.panels.tabs = false;
-  await s.applyPanels();
+  s.save(fakeCx());
   assert.deepEqual(fake.runs, [["layout.show", { id: "agents" }], ["layout.hide", { id: "tabs" }]]);
-  assert.deepEqual(readPanels(fake.files[`${HOME}/${PANELS_FILE}`]), ["spaces", "agents", "files", "reviews"]);
+  assert.equal(args[5], `${HOME}/${PANELS_FILE}`);
+  assert.deepEqual(readPanels(args[6]), ["spaces", "agents", "files", "reviews"]);
 });
 
 test("Settings leaves panels alone in a layout without Relevo's blocks", () => {

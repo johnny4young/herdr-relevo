@@ -237,7 +237,7 @@ test("Claude Desktop sessions that work, ask or wait for review join the section
     { id: "local_2", project: "web", title: "Done one", state: "review", at: now },
     { id: "local_3", project: "web", title: "Idle", state: "idle", at: now },
   ];
-  fake.stored["relevo.desktop.settled"] = ["local_2"];
+  fake.stored["relevo.desktop.settled"] = { local_2: now };
   const { ui, cx } = await open([]);
   assert.match(text(find(ui(), "sec-me")), /^NEEDS ME 1$/);
   assert.match(text(find(ui(), "dk-local_1")), /^app Pick one /);
@@ -255,14 +255,14 @@ test("Claude Desktop sessions that work, ask or wait for review join the section
   assert.equal(find(ui(), "dk-said-local_1"), null, "a second click closes it");
 });
 
-test("Settle on an opened Desktop session hides it and asks Reviews to save it", async () => {
+test("Settle hides a session until it does something new, with no Reviews panel to say so", async () => {
   fake.stored["relevo.desktop"] = [{ id: "local_1", project: "app", state: "blocked", at: Date.now() / 1000, needs: "Pick one" }];
   const { ui, cx } = await open([]);
   click(find(ui(), "dk-local_1"), cx);
   click(find(ui(), "dk-settle-local_1"), cx);
   assert.equal(find(ui(), "dk-local_1"), null);
-  assert.deepEqual([fake.stored["relevo.settle.ask"].kind, fake.stored["relevo.settle.ask"].id], ["desktop", "local_1"]);
-  assert.equal(fake.runs.at(-1)[0], "relevo.settle-start");
+  fake.stored["relevo.desktop"] = [{ ...fake.stored["relevo.desktop"][0], at: Date.now() / 1000 + 2, needs: "Pick again" }];
+  assert.ok(find(ui(), "dk-local_1"));
 });
 
 test("Claude in a terminal outside Herdr joins the section of its state, with its app, and a click offers to show that app", async () => {
@@ -288,7 +288,7 @@ test("CLI background sessions offer Open here via relevo.attach-bg-<id> and leav
     { id: "548a2836-9d40-415b-9556-8b9529e025ac", jobId: "548a2836", project: "app", cwd: "/w/app", title: "Fix CI", app: "Background", background: true, state: "blocked", at: now, needs: "needs input", said: "Approve?" },
     { id: "31cd5ea2-7711-464b-a9a5-5ec1b99c529f", jobId: "31cd5ea2", project: "web", cwd: "/w/web", app: "Background", background: true, state: "review", at: now },
   ];
-  fake.stored["relevo.elsewhere.settled"] = ["31cd5ea2-7711-464b-a9a5-5ec1b99c529f"];
+  fake.stored["relevo.elsewhere.settled"] = { "31cd5ea2-7711-464b-a9a5-5ec1b99c529f": Number.MAX_SAFE_INTEGER };
   const { ui, cx } = await open([]);
   assert.match(text(find(ui(), "sec-me")), /^NEEDS ME 1$/);
   assert.match(text(find(ui(), "ew-548a2836-9d40-415b-9556-8b9529e025ac")), /^app needs input Background/);

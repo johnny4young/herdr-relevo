@@ -166,8 +166,10 @@ test("an unsettled background session keeps its space alive, and marking it sett
   ];
   const { mod } = await open([sp]);
   assert.equal(mod.model().life.by.get("api").sessions.length, 1);
-  fake.stored["relevo.elsewhere.settled"] = ["bg-1"];
+  fake.stored["relevo.elsewhere.settled"] = { "bg-1": Number.MAX_SAFE_INTEGER };
   assert.equal(mod.model().life.by.get("api").sessions.length, 0);
+  fake.stored["relevo.elsewhere.settled"] = { "bg-1": 1 };
+  assert.equal(mod.model().life.by.get("api").sessions.length, 1, "it did something after it was settled");
 });
 
 test("the watch publishes terminals with their ports and outside servers, only while the window is in front and when they change", async () => {

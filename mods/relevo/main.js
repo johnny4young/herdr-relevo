@@ -116,7 +116,6 @@ export default class Relevo extends View {
     else if (name === "elsewhere-refresh") this.part.refreshElsewhere?.(cx);
     else if (name === "deep-review-start") this.part.takeDeepAsk?.(cx);
     else if (name === "run-start") this.part.takeRunStart?.(cx);
-    else if (name === "settle-start") this.part.takeSettleAsk?.(cx);
   }
 
   async close(cx) {
