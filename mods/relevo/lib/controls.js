@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
-import { h_flex, v_flex, Button } from "gpui-base";
-import { CONTROL, DIALOG, MENU, MOTION, PALETTE, RADIUS, TEXT } from "./scale.js";
+import { h_flex, v_flex, Button, HoverCard } from "gpui-base";
+import { CARD, CONTROL, DIALOG, MENU, MOTION, PALETTE, RADIUS, TEXT } from "./scale.js";
 
 // A change eases out; Herdr runs it natively and skips it when the system reduces motion.
 export const ease = (ms = MOTION.base) => ({ duration: ms, easing: "ease-out" });
@@ -13,6 +13,14 @@ export function reveal(id, open, fill) {
   const el = v_flex().id(id).opacity(open ? 1 : 0).transition("opacity", ease());
   return open ? fill(el) : el.absolute();
 }
+
+// A key as a small cap, the same in a row, a menu and a tooltip's neighbour.
+export const keyCap = (t, label, { tone = null, font = null } = {}) => div().min_w(17).h(17).px(4).flex().flex_none().items_center().justify_center()
+  .rounded(RADIUS.chip).border_1().border_b(2).border_color(tone ?? t.border).bg(t.background).text_size(TEXT.small).text_color(tone ?? t.muted)
+  .when(Boolean(font), (el) => el.font_family(font)).child(label);
+
+// A tooltip names the key that does the same, after a dot; a tip that already ends with it is left alone.
+export const tipKey = (tip, key) => (!key || !tip || tip.endsWith(` · ${key}`) ? tip : `${tip} · ${key}`);
 
 const SIZES = {
   sm: { h: CONTROL.sm, px: 7, text: TEXT.small },
@@ -62,15 +70,17 @@ export function surface(t, id, kind = "dialog") {
   return v_flex().id(id).w_full().p(pad).gap(gap).bg(t.popover ?? t.surface).text_color(t.foreground).text_size(TEXT.body);
 }
 
-// One menu row: an icon, the label, then a dim note or shortcut at the far edge. `label` may be elements, read as `spoken`.
-export function menuItem(t, id, label, onClick, { icon = null, note = null, danger = false, selected = false, disabled = false, tip = null, spoken: words = null } = {}) {
-  const said = words ?? (typeof label === "string" ? label : id);
+// One menu row: an icon, the label, then a dim note and its key at the far edge. `label` may be elements, read as `spoken`.
+// `at` is the row the arrow keys are on; it looks like the row under the pointer.
+export function menuItem(t, id, label, onClick, { icon = null, note = null, keys = null, danger = false, selected = false, at = false, disabled = false, tip = null, spoken: words = null } = {}) {
+  const said = [words ?? (typeof label === "string" ? label : id), keys].filter(Boolean).join(", ");
   return Button.new(id).id(id).tab_index(0).tab_stop(!disabled).disabled(disabled).selected(selected)
     .accessibility_label(typeof note === "string" ? `${said}. ${note}` : said)
     .focus((el) => el.border_2().border_color(t.accent))
     .h(MENU.row).px(MENU.px).gap(MENU.gap).flex().flex_none().items_center().rounded(RADIUS.menu)
     .text_size(TEXT.body).text_color(disabled ? t.dim : danger ? t.blocked : t.foreground)
     .when(selected, (el) => el.bg(t.selected))
+    .when(at, (el) => el.bg(t.hover))
     .when(!disabled, (el) => el.cursor_pointer().map(lit(t)).on_click((_e, cx) => {
       cx.stop_propagation();
       onClick(cx);
@@ -78,12 +88,76 @@ export function menuItem(t, id, label, onClick, { icon = null, note = null, dang
     .when(Boolean(tip), (el) => el.tooltip(tip))
     .when(Boolean(icon), (el) => el.child(icon))
     .child(typeof label === "string" ? div().flex_1().min_w(0).truncate().child(label) : h_flex().flex_1().min_w(0).gap(6).items_center().children(label))
-    .when(Boolean(note), (el) => el.child(typeof note === "string" ? div().flex_none().text_size(TEXT.small).text_color(t.dim).child(note) : note));
+    .when(Boolean(note), (el) => el.child(typeof note === "string" ? div().flex_none().text_size(TEXT.small).text_color(t.dim).child(note) : note))
+    .when(Boolean(keys), (el) => el.child(keyCap(t, keys)));
 }
 
 // The dim line that says what a menu is for.
 export const menuTitle = (t, id, text) => div().id(id).px(MENU.px).pt(4).pb(6).truncate().text_size(TEXT.small).text_color(t.dim).child(text);
 export const menuSeparator = (t) => div().h(1).mx(7).my(4).flex_none().bg(t.border);
+
+// A menu takes the keyboard as it opens; asked twice, because a popup can take focus after its first frame.
+export function menuFocus(view, cx) {
+  view.menuHandle = cx.focus_handle();
+  view.menuAt = -1;
+  view.menuHandle.focus();
+  return cx.timer.after(300, () => {
+    if (view.menuAt === -1) view.menuHandle.focus();
+  });
+}
+
+// A menu's rows from a list: a row ({ id, label, run, … as menuItem takes }), "-" for a separator, { el } for anything else.
+// ↑ and ↓ walk the rows that act and Enter runs the one they are on. `keys` puts that on the element that holds the rows.
+export function menuNav(t, view, items) {
+  const rows = items.filter(Boolean), live = rows.filter((r) => r.run && !r.disabled);
+  const handle = view.menuHandle, at = live[view.menuAt] ? view.menuAt : -1;
+  const onKey = (e, cx) => {
+    const step = { down: 1, up: -1 }[e.key];
+    if (step && live.length) {
+      cx.stop_propagation();
+      view.menuAt = at < 0 ? (step > 0 ? 0 : live.length - 1) : (at + step + live.length) % live.length;
+      handle.focus();
+      return cx.notify();
+    }
+    // On a row that holds the focus, Enter is that row's.
+    if (e.key === "enter" && live[at] && handle.is_focused()) {
+      cx.stop_propagation();
+      live[at].run(cx);
+    }
+  };
+  return {
+    els: rows.map((r) => (r === "-" ? menuSeparator(t) : r.el ?? menuItem(t, r.id, r.label, r.run ?? (() => {}), { ...r, at: at >= 0 && r === live[at] }))),
+    keys: (el) => (handle ? el.track_focus(handle).on_key_down(onKey) : el),
+  };
+}
+
+// One menu: the surface, its rows and their keys.
+export function menu(t, view, id, items) {
+  const nav = menuNav(t, view, items);
+  return surface(t, id, "menu").map(nav.keys).children(nav.els);
+}
+
+// What rests on a trigger for a moment: a card beside it, where a tooltip would only fit a line.
+// side: "right" or "left" of the trigger, or "below". The card stays while the pointer is on it.
+const SIDES = { right: "left_center", left: "right_center", below: "top_left" };
+export function hoverCard(t, id, trigger, lines, { side = "right", width = CARD.w } = {}) {
+  // The gap is inside the card's own frame, so the pointer can cross it without the card closing.
+  const card = v_flex().id(`${id}-card`).w(width).p(CARD.pad).gap(CARD.gap).rounded(RADIUS.block).border_1().border_color(t.border)
+    .bg(t.popover ?? t.surface).text_color(t.foreground).text_size(TEXT.small).shadow_md()
+    .map((el) => (side === "right" ? el.ml(6) : side === "left" ? el.mr(6) : el.mt(4)))
+    .children(lines.filter(Boolean));
+  return HoverCard.new(id).anchor(SIDES[side]).open_delay(450).close_delay(150).trigger(trigger).content(card);
+}
+
+// A card's lines: its name, a fact as a dim label and its value, and a key that acts on it.
+export const cardTitle = (title, mark = null) => h_flex().gap(6).items_center().min_w(0)
+  .when(Boolean(mark), (el) => el.child(mark))
+  .child(div().flex_1().min_w(0).font_semibold().text_size(TEXT.body).child(title));
+export const cardFact = (t, label, value) => h_flex().gap(8).items_start().min_w(0)
+  .child(div().w(CARD.label).flex_none().text_color(t.dim).child(label))
+  .child(typeof value === "string" ? div().flex_1().min_w(0).child(value) : value);
+export const cardKey = (t, words, key) => h_flex().gap(6).items_center().pt(2).text_color(t.muted)
+  .child(div().flex_1().min_w(0).truncate().child(words)).child(keyCap(t, key));
 
 // An overlay's name; a dialog puts a dim note after it, a page puts it in a header bar over its body.
 export const titleText = (title) => div().min_w(0).truncate().font_semibold().text_size(TEXT.title).child(title);

@@ -3,11 +3,12 @@ import { h_flex, v_flex, Button } from "gpui-base";
 import { appHome, exec, readTextFile, settings, shared, setShared, window } from "herdr";
 import { relevoKeys, formatShortcut } from "./lib/keys.js";
 import { QUOTA_WARN } from "./lib/account-status.js";
-import { button, ease, lit, reveal } from "./lib/controls.js";
+import { button, ease, keyCap, lit, reveal, tipKey } from "./lib/controls.js";
 import { MOTION } from "./lib/scale.js";
 
 export { MOTION } from "./lib/scale.js";
-export { button, ease, lit, reveal, surface, menuItem, menuTitle, menuSeparator, dialogHeader, dialogTitle, fieldFrame, titleText } from "./lib/controls.js";
+export { button, ease, lit, reveal, surface, menu, menuFocus, menuNav, menuItem, menuTitle, menuSeparator, dialogHeader, dialogTitle, fieldFrame, titleText,
+  hoverCard, cardTitle, cardFact, cardKey, keyCap, tipKey } from "./lib/controls.js";
 
 // Opens only HTTPS links so untrusted PR/run data cannot invoke local schemes or open(1) flags.
 export function openUrl(url) {
@@ -142,7 +143,9 @@ export const joined = (t, rows) => rows.filter(Boolean).flatMap((el, i) => (i ? 
 // A row action as data, so its button, its key and its keycap come from one table; `el` is a control drawn elsewhere.
 export function actionButton(t, a) {
   if (a.el) return typeof a.el === "function" ? a.el() : a.el;
-  const { kind, size, tip, disabled, accessibleLabel } = a;
+  const { kind, size, disabled, accessibleLabel } = a;
+  // A keyed action says its key where the pointer rests, the same key its cap shows on the selected row.
+  const tip = tipKey(a.tip ?? (a.key && typeof a.label === "string" ? a.label : null), a.key);
   return button(t, a.id, a.label, a.run, { kind, size, tip, disabled, accessibleLabel });
 }
 
@@ -171,10 +174,7 @@ export const legend = (t, id, counts, { narrow = false, dots = false } = {}) => 
 
 const monoFont = () => settings().font_family ?? "JetBrains Mono";
 export function keycap(t, label, { tone = null, font = monoFont() } = {}) {
-  const ink = tone ?? t.muted;
-  return div().min_w(17).h(17).px(4).flex().flex_none().items_center().justify_center()
-    .rounded(4).border_1().border_b(2).border_color(tone ?? t.border).bg(t.background).text_size(11).text_color(ink)
-    .font_family(font).child(label === "enter" ? icon("enter", ink, 10) : label);
+  return keyCap(t, label === "enter" ? icon("enter", tone ?? t.muted, 10) : label, { tone, font });
 }
 
 // The keys that work in this list, at its foot; `right`, like each key, is [caps, label] and sits at the far edge.
