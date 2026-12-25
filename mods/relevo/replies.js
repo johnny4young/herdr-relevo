@@ -160,7 +160,7 @@ export class QuickReplies {
         .children(this.list().map(({ text, uses }, i) => h_flex().id(`reply-${i}`).h(30).px(8).gap(8).flex_none().items_center().rounded(6)
           .when(!this.sending, (el) => el.cursor_pointer())
           .when(i === this.at && !typed, (el) => el.bg(t.selected))
-          .hover((s) => s.bg(t.hover))
+          .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
           .when(Boolean(uses), (el) => el.tooltip(`From your history · ${uses} times`))
           .when(!this.sending, (el) => el.on_click((_e, cx) => this.send(text, cx)))
           .child(div().w(10).flex_none().text_size(11).text_color(t.dim).child(i < 9 ? String(i + 1) : ""))

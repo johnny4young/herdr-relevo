@@ -1,6 +1,25 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Button } from "gpui-base";
-import { CONTROL, DIALOG, MENU, PALETTE, RADIUS, TEXT } from "./scale.js";
+import { CONTROL, DIALOG, MENU, MOTION, PALETTE, RADIUS, TEXT } from "./scale.js";
+
+// A change eases out; Herdr runs it natively and skips it when the system reduces motion.
+export const ease = (ms = MOTION.base) => ({ duration: ms, easing: "ease-out" });
+
+// What a clickable row shows under the pointer and while pressed.
+export const lit = (t) => (el) => el.hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected));
+
+// A control inside such a row tints see-through instead, so it stands out where the row takes those colors.
+const seeThrough = (color) => [`${color}1f`, `${color}33`];
+export const litInRow = (t) => (el) => {
+  const [over, down] = seeThrough(t.accent);
+  return el.hover((s) => s.bg(over)).active((s) => s.bg(down));
+};
+
+// Content that fades in as it opens. Shut, it stays in the tree empty and clear, so the fade has a start.
+export function reveal(id, open, fill) {
+  const el = v_flex().id(id).opacity(open ? 1 : 0).transition("opacity", ease());
+  return open ? fill(el) : el.absolute();
+}
 
 const SIZES = {
   sm: { h: CONTROL.sm, px: 7, text: TEXT.small },
@@ -16,8 +35,9 @@ function spoken(label, tip, id) {
 }
 
 // kind: "outline" (default), "solid", "go" (the one action of a row that waits on you), "accent", "ghost" (no frame until hovered or selected) or "danger". A disabled button keeps its place and ignores clicks.
-export function button(t, id, label, onClick, { kind = "outline", size = "md", tip = null, disabled = false, selected = false, accessibleLabel = null } = {}) {
+export function button(t, id, label, onClick, { kind = "outline", size = "md", tip = null, disabled = false, selected = false, accessibleLabel = null, inRow = false } = {}) {
   const s = SIZES[size];
+  const [over, down] = inRow ? seeThrough(kind === "danger" ? t.blocked : t.accent) : [t.hover, t.selected];
   const quiet = size === "sm" ? t.muted : t.foreground;
   return Button.new(id).id(id).h(s.h).px(s.px).flex_none().flex().items_center().gap(5).rounded(RADIUS.control).text_size(s.text)
     .disabled(disabled).selected(selected).tab_index(0).tab_stop(!disabled)
@@ -26,13 +46,15 @@ export function button(t, id, label, onClick, { kind = "outline", size = "md", t
     .when(disabled, (el) => el.bg(t.raised).text_color(t.dim))
     .when(!disabled && kind === "solid", (el) => el.bg(t.solid).text_color(t.solid_foreground).cursor_pointer())
     .when(!disabled && Boolean(FILLED[kind]), (el) => el.bg(t[FILLED[kind]]).text_color(t.solid_foreground).font_semibold().cursor_pointer())
+    // A filled button keeps its color: it dims a little under the pointer and more while pressed.
+    .when(!disabled && (kind === "solid" || Boolean(FILLED[kind])), (el) => el.hover((st) => st.opacity(0.92)).active((st) => st.opacity(0.8)))
     .when(!disabled && kind === "outline", (el) => el.border_1().border_color(t.border).text_color(quiet).cursor_pointer()
-      .hover((st) => st.bg(t.hover).text_color(t.foreground)))
+      .hover((st) => st.bg(over).text_color(t.foreground)).active((st) => st.bg(down)))
     .when(!disabled && kind === "outline" && selected, (el) => el.bg(t.selected).border_color(t.accent).text_color(t.foreground))
     .when(!disabled && kind === "ghost", (el) => el.text_color(selected ? t.foreground : quiet).cursor_pointer()
-      .when(selected, (g) => g.bg(t.selected)).hover((st) => st.bg(t.hover).text_color(t.foreground)))
+      .when(selected, (g) => g.bg(t.selected)).hover((st) => st.bg(over).text_color(t.foreground)).active((st) => st.bg(down)))
     .when(!disabled && kind === "danger", (el) => el.border_1().border_color(t.blocked).text_color(t.blocked).cursor_pointer()
-      .hover((st) => st.bg(t.hover)))
+      .hover((st) => st.bg(over)).active((st) => st.bg(down)))
     .when(Boolean(tip), (el) => el.tooltip(tip))
     .when(!disabled, (el) => el.on_click((_e, cx) => {
       cx.stop_propagation();
@@ -57,7 +79,7 @@ export function menuItem(t, id, label, onClick, { icon = null, note = null, dang
     .h(MENU.row).px(MENU.px).gap(MENU.gap).flex().flex_none().items_center().rounded(RADIUS.menu)
     .text_size(TEXT.body).text_color(disabled ? t.dim : danger ? t.blocked : t.foreground)
     .when(selected, (el) => el.bg(t.selected))
-    .when(!disabled, (el) => el.cursor_pointer().hover((st) => st.bg(t.hover)).on_click((_e, cx) => {
+    .when(!disabled, (el) => el.cursor_pointer().map(lit(t)).on_click((_e, cx) => {
       cx.stop_propagation();
       onClick(cx);
     }))

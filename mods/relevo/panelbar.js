@@ -79,7 +79,7 @@ export class PanelBar {
     const here = this.list.find((c) => c.path === this.top);
     const name = here ? here.branch ?? here.path.split("/").pop() : this.loading ? "…" : "No repository";
     return h_flex().id("checkout-selector").h(26).px(8).gap(5).flex_none().max_w(150).items_center().rounded(6)
-      .border_1().border_color(t.border).cursor_pointer().hover((s) => s.bg(t.hover))
+      .border_1().border_color(t.border).cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
       .tooltip(this.list.length > 1 ? `${this.list.length} checkouts of ${this.top?.split("/").pop()}` : this.top ?? "")
       .on_click(() => this.list.length && openCheckouts(this.top, this.list))
       .child(div().flex_1().min_w(0).truncate().text_size(11).child(name))
@@ -95,7 +95,7 @@ export class PanelBar {
         .focus((el) => el.border_2().border_color(t.accent))
         .tooltip(`Find a file in ${root ?? "the focused repository"} (⌘O)`)
         .border_1().border_color(t.border).bg(t.background)
-        .cursor_pointer().hover((s) => s.bg(t.hover))
+        .cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .on_click((_e, cx) => { cx.stop_propagation(); if (enabled) openFinder(root); })
         .child(div().text_color(t.dim).child("⌕"))
         .child(div().text_size(11).text_color(t.muted).child("Find file…"))
@@ -215,7 +215,7 @@ export class FileFinder {
           return h_flex().id(`ff-${f}`).role("list_box_option").accessibility_label(f).aria_selected(i === this.at)
             .h(28).px(8).gap(8).flex_none().items_center().rounded(6).cursor_pointer()
             .when(i === this.at, (el) => el.bg(t.selected))
-            .when(i !== this.at, (el) => el.hover((s) => s.bg(t.hover)))
+            .when(i !== this.at, (el) => el.hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)))
             .on_click(() => this.open(f))
             .child(div().flex_none().child(f.slice(cut)))
             .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(f.slice(0, cut)));

@@ -166,7 +166,7 @@ export class SessionFinder {
         .children(rows.map((r, i) => h_flex().id(`session-${r.account}-${r.id}`).h(34).px(8).gap(8).flex_none()
           .items_center().rounded(6)
           .when(i === this.at, (el) => el.bg(t.selected))
-          .when(!r.gone, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click(() => this.open(r)))
+          .when(!r.gone, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)).on_click(() => this.open(r)))
           .when(r.gone, (el) => el.opacity(0.5).tooltip("Its folder is gone"))
           .child(chip(div, accountOf(r.account), 15))
           .child(div().flex_1().min_w(0).truncate().child(r.title))

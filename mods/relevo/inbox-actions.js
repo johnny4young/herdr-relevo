@@ -3,7 +3,7 @@ import { h_flex, v_flex, Input } from "gpui-base";
 import { exec, home, readTextFile, notify } from "herdr";
 import { SNOOZE_PRESETS, isSnoozed, nextWake, pruneSnoozed, snoozeLabel, snoozeUntil } from "./lib/snooze.js";
 import { runtimeCommand } from "./runtime-cli.js";
-import { button, foldRow, icon, keycap } from "./ui.js";
+import { button, foldBody, foldRow, icon, keycap } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const SNOOZE_FILE = ".local/state/relevo/snoozed.json";
@@ -263,11 +263,11 @@ export class ActionViews {
     const now = Date.now() / 1000;
     return [
       foldRow(this, t, "maintenance-snoozed", "maintenance-snoozed", `${entries.length} snoozed`, { gap: true }),
-      ...(this.expanded["maintenance-snoozed"] ? entries.map(([id, entry]) => h_flex().id(`snoozed-row-${id}`)
+      foldBody(this, "maintenance-snoozed", () => entries.map(([id, entry]) => h_flex().id(`snoozed-row-${id}`)
         .h(30).pl(24).pr(8).gap(8).items_center().rounded(6)
         .child(div().flex_1().min_w(0).truncate().text_size(13).child(entry.label || id))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(snoozeLabel(entry, now)))
-        .child(button(t, `unsnooze-${id}`, "Wake", (cx) => this.unsnoozeRow(id, cx), { size: "sm", tip: "Return to Now" }))) : []),
+        .child(button(t, `unsnooze-${id}`, "Wake", (cx) => this.unsnoozeRow(id, cx), { size: "sm", tip: "Return to Now" })))),
     ];
   }
 }
