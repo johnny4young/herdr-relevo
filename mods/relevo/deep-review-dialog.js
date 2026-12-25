@@ -52,19 +52,24 @@ export class DeepReviewDialog {
     return this.rows.map((r) => ({ account: r.account, model: r.model.value().trim(), effort: r.effort, ...(r.speed && r.speed !== "standard" ? { speed: r.speed } : {}) }));
   }
 
+  // What closes may hold the focus, so the dialog takes the keyboard back.
+  show(menu, cx) {
+    this.menu = menu;
+    this.h.focus();
+    cx.notify();
+  }
+
   count(n, cx) {
     n = Math.max(1, Math.min(MAX_REVIEWERS, n));
     while (this.rows.length < n) this.rows.push(this.row({ ...this.setup().at(-1) }));
     while (this.rows.length > n) this.rows.pop().model.release();
-    this.menu = null;
-    cx.notify();
+    this.show(null, cx);
   }
 
   remove(i, cx) {
     if (this.rows.length < 2) return;
     this.rows.splice(i, 1)[0].model.release();
-    this.menu = null;
-    cx.notify();
+    this.show(null, cx);
   }
 
   pick(row, change, cx) {
@@ -102,6 +107,7 @@ export class DeepReviewDialog {
     for (const item of this.quotaAdvice()) {
       if (item.alt) this.pick(item.row, { account: item.alt.key }, cx);
     }
+    this.h.focus();
   }
 
   // The Inbox outlives this dialog: it takes the ask and opens the reviewers.
@@ -114,7 +120,7 @@ export class DeepReviewDialog {
   }
 
   key(e, cx) {
-    if (e.key === "escape") { cx.stop_propagation(); if (this.menu) { this.menu = null; return cx.notify(); } return closeOverlay(props().overlay); }
+    if (e.key === "escape") { cx.stop_propagation(); if (this.menu) return this.show(null, cx); return closeOverlay(props().overlay); }
     if (e.key === "enter" && !held(e)) {
       // On a focused button or menu row, Enter is that row's.
       if (!this.h.is_focused() && !this.typing()) return;
@@ -137,7 +143,7 @@ export class DeepReviewDialog {
     const open = this.menu?.i === i && this.menu.field === field;
     return h_flex().id(`deep-${i}-${field}`).w(width).flex_none().h(28).px(8).gap(6).items_center().rounded(6).border_1()
       .border_color(open ? t.accent : t.border).bg(open ? t.selected : t.background).cursor_pointer().hover((st) => st.border_color(t.accent))
-      .on_click((_e, cx) => { this.menu = open ? null : { i, field }; cx.notify(); })
+      .on_click((_e, cx) => this.show(open ? null : { i, field }, cx))
       .child(h_flex().flex_1().min_w(0).gap(6).items_center().children(content))
       .child(div().flex_none().text_size(11).text_color(t.dim).child("▾"));
   }
@@ -163,10 +169,7 @@ export class DeepReviewDialog {
     const field = this.menu?.field, provider = providerFor(r.account), pickable = provider.models.length > 0;
     const option = (id, said, content, on, pick) => menuItem(t, id, content, (cx) => {
       pick(cx);
-      this.menu = null;
-      // The row that held the focus is gone.
-      this.h.focus();
-      cx.notify();
+      this.show(null, cx);
     }, { selected: on, spoken: said });
     // Codex installed but off in Settings shows, dimmed, with the way to turn it on.
     const codexOff = !codexOn() && config.USE_CODEX === false && cliFound("codex");
