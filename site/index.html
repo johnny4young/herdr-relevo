@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relevo: a Herdr layout for running several coding agents</title>
+<meta name="description" content="Relevo sorts every agent, run and pull request by whose turn it is. Five mods for Herdr Desktop, Apache 2.0.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#14151f">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Relevo: a Herdr layout for running several coding agents">
+<meta property="og:description" content="Relevo sorts every agent, run and pull request by whose turn it is. Five mods for Herdr Desktop, Apache 2.0.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="site.css">
+<script defer src="site.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <div class="wrap nav__row">
+    <a class="brand" href="#top">
+      <svg viewBox="0 0 28 28" width="28" height="28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="#222436"/><circle cx="9.5" cy="14" r="4" fill="#ff757f"/><circle cx="19" cy="14" r="3.25" fill="none" stroke="#c8d3f5" stroke-width="1.5"/></svg>
+      Relevo
+    </a>
+    <nav class="nav__links" aria-label="Sections">
+      <a href="#lanes">Lanes</a>
+      <a href="#runs">Runs</a>
+      <a href="#review">Review</a>
+      <a href="#quota">Quota</a>
+      <a href="#safety">Safety</a>
+    </nav>
+    <a class="btn btn--solid btn--small" href="#install">Install Relevo</a>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero" id="top">
+    <div class="wrap">
+      <div class="head">
+        <h1>A Herdr layout for running several coding agents</h1>
+        <div class="head__side">
+          <p class="lede">Relevo sorts every agent, run and pull request by whose turn it is. Answer a waiting agent from the panel and switch Claude accounts before a quota fills.</p>
+          <div class="actions">
+            <a class="btn btn--solid" href="#install">Install Relevo</a>
+            <a class="btn" href="https://github.com/johnny4young/herdr-relevo">Read the source</a>
+          </div>
+          <p class="fact">Five mods for Herdr Desktop 0.1.19 or later. Apache 2.0.</p>
+        </div>
+      </div>
+      <picture class="hero__shot">
+        <source media="(max-width: 760px)" srcset="shots/now.png" width="382" height="604">
+        <img class="shot" src="shots/app.png" width="1394" height="604" fetchpriority="high"
+          alt="Relevo in Herdr: spaces and agents on the left, an agent's terminal in the middle, and the Reviews panel listing an agent's question, a failing pull request and finished work.">
+      </picture>
+    </div>
+  </section>
+
+  <section class="screen" id="lanes">
+    <div class="wrap split">
+      <div class="split__text">
+        <h2>Four lanes, sorted by whose turn it is</h2>
+        <p>Every agent, run and pull request sits in one of four lanes, and each row reads the same way: who holds it, what it is, its age and the one action.</p>
+        <dl class="lanes">
+          <div><dt><span class="glyph glyph--me" aria-hidden="true"></span>Needs me</dt><dd>An agent asked, a result waits, or your pull request is failing.</dd></div>
+          <div><dt><span class="glyph glyph--flight" aria-hidden="true"></span>In flight</dt><dd>Agents are working, CI is running, a merge is landing.</dd></div>
+          <div><dt><span class="glyph glyph--ready" aria-hidden="true"></span>Ready</dt><dd>One key from done: land the pull request, open the session.</dd></div>
+          <div><dt><span class="glyph glyph--later" aria-hidden="true"></span>Maintenance</dt><dd>Everything that can wait: merged worktrees, old pull requests, stale branches.</dd></div>
+        </dl>
+      </div>
+      <div class="split__shot">
+        <img class="shot" id="turns" src="shots/turns.png" width="382" height="604" loading="lazy" decoding="async"
+          alt="The Reviews panel with two rows under Needs me, a pull request with CI running under In flight and one to land under Ready.">
+        <div class="themes" role="group" aria-labelledby="themes-label">
+          <span id="themes-label">Theme</span>
+          <button type="button" aria-pressed="true" data-shot="shots/turns.png">Moon</button>
+          <button type="button" aria-pressed="false" data-shot="shots/turns-graphite.png">Graphite</button>
+          <button type="button" aria-pressed="false" data-shot="shots/turns-day.png">Day</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="screen band" id="runs">
+    <div class="wrap split split--wide">
+      <div class="split__text">
+        <h2>Runs hand one task to two agents</h2>
+        <p>One agent writes it in its own worktree, your tests run, a second agent reviews it, and the result waits for your decision.</p>
+        <div class="relay" id="relay">
+          <ol>
+            <li><b>Writer</b>in a worktree</li>
+            <li><b>Your tests</b>on the result</li>
+            <li><b>Reviewer</b>lists findings</li>
+            <li class="relay__you"><b>You</b>accept or ask</li>
+          </ol>
+          <span class="relay__track" aria-hidden="true"><span class="relay__pulse"></span></span>
+        </div>
+        <p class="aside">Accepting commits exactly the tree the reviewer saw.</p>
+      </div>
+      <div class="pair">
+        <img class="shot" src="shots/run.png" width="402" height="604" loading="lazy" decoding="async"
+          alt="A run open in the panel: its tasks grouped under Needs me, Stuck and In flight, with what the run cost.">
+        <img class="shot" src="shots/task.png" width="402" height="604" loading="lazy" decoding="async"
+          alt="One task of the run: who wrote it, the tests, who reviewed it, and Accept and open draft PR.">
+      </div>
+    </div>
+  </section>
+
+  <section class="screen" id="review">
+    <div class="wrap split split--flip">
+      <div class="split__text">
+        <h2>Review sends your diff comments to the agent</h2>
+        <p>Click a line or shift-click a range, write the comment and press Send to agent. Post draft review saves them as a pending GitHub review instead.</p>
+        <ul class="keys">
+          <li><span><kbd>n</kbd><kbd>p</kbd></span>Next and previous hunk</li>
+          <li><span><kbd>/</kbd></span>Search the diff</li>
+          <li><span><kbd>[</kbd><kbd>]</kbd></span>Switch files</li>
+          <li><span><kbd>v</kbd></span>Mark a file viewed</li>
+        </ul>
+      </div>
+      <picture class="split__shot">
+        <source media="(max-width: 760px)" srcset="shots/diff-narrow.png" width="402" height="564">
+        <img class="shot" src="shots/diff.png" width="702" height="464" loading="lazy" decoding="async"
+          alt="The review pane: three changed files with a Viewed checkbox each, a diff with a file note and a comment on lines 4 to 6, and Send to agent.">
+      </picture>
+    </div>
+  </section>
+
+  <section class="screen band" id="quota">
+    <div class="wrap">
+      <div class="head">
+        <h2>Quota bars that say when they run out</h2>
+        <div class="head__side">
+          <p>Each bar projects when its account fills at the current pace. Continue an agent with another Claude account and it resumes the same conversation. Tokens &amp; Usage reads the transcripts on your Mac and sends nothing anywhere.</p>
+        </div>
+      </div>
+      <div class="duo">
+        <img class="shot" src="shots/accounts.png" width="442" height="344" loading="lazy" decoding="async"
+          alt="Account usage: the 5 hour and weekly bars of three accounts, one marked full in 8 minutes at this pace.">
+        <img class="shot" src="shots/usage.png" width="882" height="454" loading="lazy" decoding="async"
+          alt="Tokens and Usage: output by surface, new context per day as a bar chart with one day read out, and a table by project.">
+      </div>
+    </div>
+  </section>
+
+  <section class="plain" id="safety">
+    <div class="wrap">
+      <div class="head">
+        <h2>What Relevo reads, writes and runs</h2>
+        <div class="head__side">
+          <p>An agent can edit a repository's config, hooks and filters, so Relevo treats every folder an agent can write to as untrusted.</p>
+        </div>
+      </div>
+      <ul class="cards">
+        <li><h3>Runs git in a sandbox</h3><p>The panels' git runs in macOS's <code>sandbox-exec</code>: only git's own programs, no network, and writes only where that action needs.</p></li>
+        <li><h3>Keeps credentials from reviewers</h3><p>A reviewer can't read <code>~/.ssh</code>, <code>~/.aws</code> or the <code>.env</code> in its checkout.</p></li>
+        <li><h3>Asks before it trusts a folder</h3><p>A new worktree waits under Needs me with Trust and continue. Nothing is trusted without that click.</p></li>
+        <li><h3>Won't push over new commits</h3><p>A run never forces a push. Restack rewrites the branch you confirm, and stops if it moved on GitHub.</p></li>
+      </ul>
+      <a class="more" href="https://github.com/johnny4young/herdr-relevo#what-it-reads-and-runs">Read what it runs</a>
+    </div>
+  </section>
+
+  <section class="plain band" id="install">
+    <div class="wrap close">
+      <div class="close__text">
+        <h2>Install Relevo from a clone</h2>
+        <p>The dry run says what it would copy into <code>~/.config/herdr-app</code>. A key you already use stays yours.</p>
+        <p class="fact">Needs Herdr Desktop 0.1.19 or later with the community issues mod, Node, git 2.40, the GitHub CLI and <code>claude</code>. <code>codex</code> is optional.</p>
+        <a class="btn" href="https://github.com/johnny4young/herdr-relevo#install">Read the install guide</a>
+      </div>
+      <div class="code">
+        <pre><code id="install-commands">git clone https://github.com/johnny4young/herdr-relevo
+cd herdr-relevo
+./install.sh --dry-run
+./install.sh</code></pre>
+        <span class="copy">
+          <button type="button" class="btn btn--small" command="--copy" commandfor="install-commands">Copy the commands</button>
+          <span class="copy__tip" role="status"></span>
+        </span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot__row">
+    <p class="foot__brand">Relevo <span>Apache 2.0</span></p>
+    <nav class="foot__links" aria-label="Project">
+      <a href="https://github.com/johnny4young/herdr-relevo">Read the source</a>
+      <a href="https://github.com/johnny4young/herdr-relevo/blob/main/CHANGELOG.md">Read the changelog</a>
+      <a href="https://github.com/johnny4young/herdr-relevo/blob/main/LICENSE">See the license</a>
+    </nav>
+  </div>
+</footer>
+</body>
+</html>

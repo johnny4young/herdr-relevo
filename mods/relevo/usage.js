@@ -23,7 +23,8 @@ const dayTicks = (n, most = 5) => {
   const count = Math.min(n, most);
   return count < 2 ? [0] : Array.from({ length: count }, (_, i) => Math.round(i * (n - 1) / (count - 1)));
 };
-const PLOT_H = 72, AXIS_W = 38;
+// A card holds three lines, its padding and its border.
+const PLOT_H = 72, AXIS_W = 38, CARD_H = 84;
 const shareLabel = (ratio) => (ratio > 0 && ratio < 0.005 ? "<1%" : `${Math.round(ratio * 100)}%`);
 
 export function openUsage() {
@@ -105,7 +106,7 @@ export class UsageDialog {
       `${s.label}: ${Math.round(s.share * 100)}% of the output`,
       cachePct ? `${cachePct} hit (${compact(s.read)} read)` : null,
     ].filter(Boolean).join(" · ");
-    return v_flex().id(`usage-${s.key}`).flex_1().min_w(0).h(76).p(10).gap(2).rounded(8).bg(t.background).border_1().border_color(t.border)
+    return v_flex().id(`usage-${s.key}`).flex_1().min_w(0).h(CARD_H).p(10).gap(2).rounded(8).bg(t.background).border_1().border_color(t.border)
       .tooltip(tip)
       .child(h_flex().justify_between().text_size(11).text_color(t.muted)
         .child(s.label).child(shareLabel(s.share)))
@@ -142,7 +143,7 @@ export class UsageDialog {
                   this.hoverDay = on ? d.key : null;
                   cx.notify();
                 })
-                .child(div().id(`bar-${d.key}`).w_full().rounded(2).bg(d.write ? t.accent : t.raised).h(Math.max(2, Math.round((PLOT_H - 4) * d.write / top)))
+                .child(div().id(`bar-${d.key}`).w_full().rounded(2).bg(d.write ? t.accent : t.raised).h(Math.max(2, Math.round(PLOT_H * d.write / top)))
                   .transition("height", ease(MOTION.slow)))))))
           .child(h_flex().id("usage-day-axis").pt(3).gap(2).text_size(11).text_color(t.dim)
             .children(days.map((d, i) => h_flex().flex_1().min_w(0).justify_center().whitespace_nowrap()
@@ -152,7 +153,7 @@ export class UsageDialog {
   // The dialog's shape while the first report is read: its cards, its chart and its rows as bars.
   reading(t) {
     const heights = [22, 40, 30, 58, 36, 48, 26, 62, 44, 34, 52, 28, 46, 38];
-    const card = (i) => v_flex().id(`usage-loading-card-${i}`).flex_1().min_w(0).h(76).p(10).gap(8).rounded(8).bg(t.background).border_1().border_color(t.border)
+    const card = (i) => v_flex().id(`usage-loading-card-${i}`).flex_1().min_w(0).h(CARD_H).p(10).gap(8).rounded(8).bg(t.background).border_1().border_color(t.border)
       .child(skeleton(t, 60)).child(skeleton(t, 90, { h: 10 })).child(skeleton(t, 70, { tone: t.hover }));
     return v_flex().id("usage-loading").role("status").accessibility_label("Reading transcripts").flex_1().min_h(0).p(16).gap(14)
       .child(h_flex().gap(8).children([0, 1, 2, 3].map(card)))

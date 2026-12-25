@@ -8,6 +8,14 @@ export default [
     rules: { "no-undef": "error", "no-unused-vars": ["error", { args: "none", varsIgnorePattern: "^_" }] },
   },
   {
+    files: ["site/**/*.js"],
+    languageOptions: {
+      ecmaVersion: "latest", sourceType: "script",
+      globals: Object.fromEntries(["document", "window", "navigator", "Image", "IntersectionObserver", "requestAnimationFrame", "setTimeout", "clearTimeout"].map((name) => [name, "readonly"])),
+    },
+    rules: { "no-undef": "error", "no-unused-vars": ["error", { args: "none" }] },
+  },
+  {
     files: ["mods/**/*.mjs", "scripts/**/*.mjs"],
     languageOptions: { ecmaVersion: "latest", sourceType: "module", globals: { ...shared, process: "readonly", Buffer: "readonly" } },
     rules: { "no-undef": "error" },

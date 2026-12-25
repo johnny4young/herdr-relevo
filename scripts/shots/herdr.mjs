@@ -1,5 +1,7 @@
 // The app's API over state a scene sets (same shape as the repo's test fake), with real palettes from the design boards.
 import { prAnswer } from "../../mods/relevo/test/fake/github.mjs";
+import { unsandboxed } from "../../mods/relevo/test/fake/sandbox.mjs";
+import { FIND } from "../../mods/relevo/lib/trusted-git.js";
 
 const never = new Promise(() => {});
 const blank = () => ({
@@ -86,6 +88,9 @@ export const writeTextFile = async (path, body, expected) => {
 };
 export const exec = async (cmd, args = [], options = {}) => {
   fake.execs.push([cmd, ...args].join(" "));
+  // The panels' git runs in a sandbox: it is found here, and a scene answers the git inside it.
+  if (cmd === "sh" && args[1] === FIND) return { code: 0, stdout: "/usr/bin/git\n/usr/libexec/git-core\n", stderr: "" };
+  [cmd, ...args] = unsandboxed(cmd, args);
   const answer = await fake.exec(cmd, args, options);
   return { code: 0, stdout: "", stderr: "", ...(cmd === "gh" ? prAnswer(args, answer) : answer) };
 };

@@ -15,7 +15,7 @@ Before a pull request, as CI does:
 ```bash
 for mod in mods/*/; do (cd "$mod" && node --test 'test/*.test.mjs') || break; done
 node --test 'scripts/tests/*.test.mjs'
-npx --yes eslint@10.13.0 mods scripts
+npx --yes eslint@10.13.0 mods scripts site
 ! grep -rIn --exclude-dir=test -e '/Users/' -e '/home/[a-z]' mods layouts keys.json
 ```
 

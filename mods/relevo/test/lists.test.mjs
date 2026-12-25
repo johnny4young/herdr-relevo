@@ -134,7 +134,19 @@ test("the usage chart has a scale at the left, named days below and says its pea
   axis.forEach((words, i) => words && assert.ok(bars[i].accessibleLabel.includes(`, ${words} ·`), `${words} is under its own bar`));
   assert.match(text(find(tree, "usage-readout")), /^peak 4k · [A-Z][a-z]{2} \d{1,2}$/);
   assert.equal(find(tree, "usage-days").items.length, 7);
+  assert.deepEqual([2, 0].map((back) => find(tree, `bar-${day(back)}`).box.h), [72, 36], "each bar ends on the line that names its value");
   assert.deepEqual(find(tree, `bar-${day(2)}`).motion.height, { duration: ui.MOTION.slow, easing: "ease-out" });
+  view.close();
+});
+
+test("a surface's card is as tall as its three lines, read or still reading", () => {
+  const { view, cx } = usage([{ ...tokens(0, 2000, 300), read: 4000 }]);
+  // Lines of 18, 21 and 18 with 2 between, 10 of padding and a border.
+  const needs = 18 + 21 + 18 + 2 * 2 + 2 * 10 + 2;
+  assert.ok(find(view.render(cx), "usage-terminal").box.h >= needs);
+  view.loaded = false;
+  view.report = null;
+  assert.ok(find(view.render(cx), "usage-loading-card-0").box.h >= needs);
   view.close();
 });
 

@@ -1,9 +1,9 @@
 // node scripts/shots/readme.mjs [--only name,name]: draws the README's preview and pictures from the mods with demo data.
 // Needs Google Chrome (CHROME names another); fails when a picture comes out empty.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { URL, fileURLToPath } from "node:url";
 
 const here = fileURLToPath(new URL(".", import.meta.url)), repo = fileURLToPath(new URL("../..", import.meta.url));
@@ -32,28 +32,37 @@ export const PICTURES = [
   ["screenshots/spaces.png", "624x688", ["spaces:268x640", "agents638:268x640"]],
 ];
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  if (!existsSync(CHROME)) { console.error(`readme: needs Google Chrome at ${CHROME} (or CHROME=...)`); process.exit(1); }
-  const only = process.argv.includes("--only") ? process.argv[process.argv.indexOf("--only") + 1].split(",") : null;
-  const pictures = PICTURES.filter(([file]) => !only || only.some((n) => file.includes(n)));
-  if (!pictures.length) { console.error(`readme: no picture matches ${only}`); process.exit(1); }
-  const work = mkdtempSync(join(tmpdir(), "relevo-readme-"));
+// Draws the pictures' panels, composes each picture and writes it under dest. env reaches the composer; a picture's own env reaches both.
+export function draw({ panels, pictures, dest, env = {} }) {
+  const work = mkdtempSync(join(tmpdir(), "relevo-shots-"));
   try {
     const wanted = new Set(pictures.flatMap(([, , frames]) => frames.filter((f) => !f.startsWith("term:")).map((f) => f.split(":")[0])));
-    for (const [name, scene, size, env = {}] of PANELS.filter(([name]) => wanted.has(name))) {
+    for (const [name, scene, size, own = {}] of panels.filter(([name]) => wanted.has(name))) {
       const [width, height] = size.split("x");
       execFileSync(process.execPath, ["--import", join(here, "register.mjs"), join(here, "shoot.mjs"), join(here, "scenes", `${scene}.mjs`), join(work, `${name}.png`),
-        "--width", width, "--height", height, "--html-only"], { env: { ...process.env, ...env }, stdio: ["ignore", "ignore", "inherit"] });
+        "--width", width, "--height", height, "--html-only"], { env: { ...process.env, ...own }, stdio: ["ignore", "ignore", "inherit"] });
     }
-    for (const [file, size, frames] of pictures) {
+    for (const [file, size, frames, own = {}] of pictures) {
       const args = frames.map((f) => (f.startsWith("term:") ? `term:${join(here, "terms", `${f.split(":")[1]}.txt`)}:${f.split(":")[2]}` : `${join(work, `${f.split(":")[0]}.html`)}:${f.split(":")[1]}`));
       const out = join(work, file.replaceAll("/", "-"));
-      execFileSync(process.execPath, [join(here, "compose.mjs"), out, size, ...args], { stdio: ["ignore", "ignore", "inherit"] });
-      if (!statSync(out, { throwIfNoEntry: false })?.size) throw new Error(`readme: ${file} came out empty`);
-      copyFileSync(out, join(repo, file));
+      execFileSync(process.execPath, [join(here, "compose.mjs"), out, size, ...args], { env: { ...process.env, ...env, ...own }, stdio: ["ignore", "ignore", "inherit"] });
+      if (!statSync(out, { throwIfNoEntry: false })?.size) throw new Error(`${file} came out empty`);
+      mkdirSync(dirname(join(dest, file)), { recursive: true });
+      copyFileSync(out, join(dest, file));
       console.log(file);
     }
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
 }
+
+// The command line of readme.mjs and site.mjs: --only narrows the pictures, and matching none is an error.
+export function main(label, { panels, pictures, dest, env }) {
+  const only = process.argv.includes("--only") ? process.argv[process.argv.indexOf("--only") + 1].split(",") : null;
+  const chosen = pictures.filter(([file]) => !only || only.some((n) => file.includes(n)));
+  if (!chosen.length) { console.error(`${label}: no picture matches ${only}`); process.exit(1); }
+  if (!existsSync(CHROME)) { console.error(`${label}: needs Google Chrome at ${CHROME} (or CHROME=...)`); process.exit(1); }
+  draw({ panels, pictures: chosen, dest, env });
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) main("readme", { panels: PANELS, pictures: PICTURES, dest: repo });
