@@ -3,7 +3,7 @@ import { h_flex, v_flex, Input } from "gpui-base";
 import { exec, home, readTextFile, notify } from "herdr";
 import { SNOOZE_PRESETS, isSnoozed, nextWake, pruneSnoozed, snoozeLabel, snoozeUntil } from "./lib/snooze.js";
 import { runtimeCommand } from "./runtime-cli.js";
-import { button, foldBody, foldRow, icon, menuItem } from "./ui.js";
+import { button, foldBody, foldRow, icon, menuItem, menuList } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const SNOOZE_FILE = ".local/state/relevo/snoozed.json";
@@ -156,6 +156,7 @@ export class ActionViews {
     const items = this.actionMenuItems(entry, mode);
     if (!items.length) return;
     this.actionMenu = { entry, mode };
+    this.menuShown = null;
     this.actionAt = 0;
     this.actionQuery?.set_value("");
     // Snooze mode draws no filter field, so the list keeps the keys.
@@ -218,7 +219,7 @@ export class ActionViews {
       return true;
     }
     if (e.key === "enter" && n) {
-      this.runActionMenu(cx);
+      if (!e.is_held) this.runActionMenu(cx);
       cx.stop_propagation();
       return true;
     }
@@ -240,18 +241,17 @@ export class ActionViews {
       .when(this.actionMenu.mode !== "snooze", (el) => el.child(h_flex().id("action-menu-filter").h(28).px(8).gap(6)
         .items_center().rounded(6).border_1().border_color(t.border).bg(t.background)
         .child(icon("search", t.dim)).child(div().flex_1().min_w(0).child(Input.new(this.actionQuery).h_full()))))
-      .child(v_flex().id("action-menu-list").max_h(220).overflow_y_scrollbar().gap(2)
-        .when(!list.length, (el) => el.child(div().p(6).text_size(11).text_color(t.dim).child("No matching actions")))
-        .children(list.map((item, i) => {
-          if (item.el && !item.run) {
-            return h_flex().id(`am-wrap-${item.id}`).px(4).py(2).rounded(6).items_center()
-              .when(i === at, (el) => el.bg(t.selected))
-              .child(typeof item.el === "function" ? item.el() : item.el);
-          }
-          return menuItem(t, item.id, typeof item.label === "string" ? item.label : [item.label].flat(), (cx) => this.runActionMenu(cx, item), {
-            keys: item.key ?? null, danger: item.kind === "danger", disabled: item.disabled, selected: i === at, tip: item.tip, spoken: item.accessibleLabel ?? null,
-          });
-        })));
+      .when(!list.length, (el) => el.child(div().p(6).text_size(11).text_color(t.dim).child("No matching actions")))
+      .child(menuList(this, "action-menu-list", list.map((item, i) => {
+        if (item.el && !item.run) {
+          return h_flex().id(`am-wrap-${item.id}`).px(4).py(2).rounded(6).items_center()
+            .when(i === at, (el) => el.bg(t.selected))
+            .child(typeof item.el === "function" ? item.el() : item.el);
+        }
+        return menuItem(t, item.id, typeof item.label === "string" ? item.label : [item.label].flat(), (cx) => this.runActionMenu(cx, item), {
+          keys: item.key ?? null, danger: item.kind === "danger", disabled: item.disabled, selected: i === at, tip: item.tip, spoken: item.accessibleLabel ?? null,
+        });
+      }), at, 280).gap(2));
   }
 
   snoozedGroup(t) {

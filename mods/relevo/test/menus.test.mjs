@@ -4,10 +4,12 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { URL } from "node:url";
-import { resetFake } from "./fake/herdr.mjs";
-import { fakeCx, find, text } from "./fake/ui.mjs";
+import { fake, resetFake } from "./fake/herdr.mjs";
+import { fakeCx, find, flush, text } from "./fake/ui.mjs";
 
 const ui = await import("../ui.js");
+const { CheckoutMenu } = await import("../panelbar.js");
+const { FileMenu } = await import("../../relevo-files/actions.js");
 const { prFacts } = await import("../lib/lanes.js");
 const t = new Proxy({}, { get: (_x, name) => (typeof name === "string" ? `#${name}` : undefined) });
 const key = (name) => ({ key: name });
@@ -91,6 +93,44 @@ test("Enter runs the lit row while the menu holds the focus, and leaves a focuse
   m.view.menuHandle.is_focused = () => true;
   m.press("enter");
   assert.deepEqual(ran, ["a"]);
+});
+
+test("held Enter runs a row once", () => {
+  let ran = 0;
+  const m = openMenu([{ id: "a", label: "A", run: () => { ran += 1; } }]);
+  m.view.menuHandle.is_focused = () => true;
+  m.press("down");
+  m.press("enter");
+  m.draw().handlers.on_key_down({ key: "enter", is_held: true }, m.cx);
+  assert.equal(ran, 1);
+});
+
+test("Move to Trash runs once while its first run is pending", async () => {
+  fake.props = { root: "/work", path: "a.txt", dir: false, local: true, overlay: "o" };
+  const menu = new FileMenu(), cx = fakeCx();
+  menu.init({}, cx);
+  const row = find(menu.render(), "fm-trash");
+  row.handlers.on_click({}, cx);
+  row.handlers.on_click({}, cx);
+  for (let i = 0; i < 4; i++) await flush();
+  assert.equal(fake.execs.filter((line) => line.includes("trash")).length, 1);
+  assert.deepEqual(fake.notices.map((n) => n.title), ["Moved to Trash"]);
+});
+
+test("a long checkouts list scrolls to the row the arrows are on, also when it sorts itself", () => {
+  fake.props = { top: "/w/0", list: Array.from({ length: 15 }, (_x, i) => ({ path: `/w/${i}`, branch: `b${i}` })), overlay: "o" };
+  const menu = new CheckoutMenu(), cx = fakeCx();
+  menu.init({}, cx);
+  const press = (name) => { menu.render().handlers.on_key_down(key(name), cx); menu.render(); };
+  const { shown } = find(menu.render(), "co-list").scroll;
+  press("up");
+  assert.deepEqual(shown, [], "New worktree sits under the list, always in view");
+  press("up");
+  menu.render();
+  assert.deepEqual(shown, [14], "one request per move, so the wheel is left alone");
+  menu.rows.reverse();
+  menu.render();
+  assert.deepEqual(shown, [14, 0]);
 });
 
 test("a menu drawn for a view with no handle still draws, without keys", () => {

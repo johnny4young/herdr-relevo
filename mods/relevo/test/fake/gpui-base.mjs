@@ -4,6 +4,8 @@ export const h_flex = () => element("h_flex");
 export const v_flex = () => element("v_flex");
 export const Button = { new: (id) => element("button").id(id) };
 export const HoverCard = { new: (id) => element("hovercard").id(id) };
+// `shown` lists the rows it was asked to reveal.
+export const ScrollHandle = { new: () => ({ shown: [], scroll_to_item(at) { this.shown.push(at); } }) };
 export const Scrollbar = { vertical: () => element("scrollbar"), horizontal: () => element("scrollbar") };
 
 const field = (options = {}) => {

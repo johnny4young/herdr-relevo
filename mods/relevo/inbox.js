@@ -2,7 +2,7 @@ import { GoalViews, GOAL_MODE } from "./inbox-goals.js";
 import { div } from "gpui-kit";
 import { PreviewInbox } from "./decision-preview.js";
 import { SnapshotInbox } from "./snapshot-preview.js";
-import { h_flex, v_flex, InputState, Input } from "gpui-base";
+import { h_flex, v_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { exec, home, run, agents, panes, readTextFile, terminals, shared, setShared, machines, setBadge } from "herdr";
 import { theme } from "./lib/readable.js";
 import { loadClaudeQuotas } from "./accounts.js";
@@ -134,6 +134,7 @@ export class Inbox {
     this.archiveQuery.on("change", (_e, cx) => cx.notify());
     this.snoozed = {};
     this.actionMenu = null;
+    this.menuScroll = ScrollHandle.new();
     this.today = [];
     this.digest = null;
     const panels = (shared("workspace.panels") ?? ["files", "changes"]).filter((p) => p !== "review");

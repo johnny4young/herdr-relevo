@@ -1,5 +1,5 @@
 import { div } from "gpui-kit";
-import { h_flex, v_flex, Button, HoverCard } from "gpui-base";
+import { h_flex, v_flex, Button, HoverCard, ScrollHandle } from "gpui-base";
 import { taskBag } from "./tasks.js";
 import { CARD, CONTROL, DIALOG, MENU, MOTION, PALETTE, RADIUS, TEXT } from "./scale.js";
 
@@ -109,6 +109,7 @@ export const menuSeparator = (t) => div().h(1).mx(7).my(4).flex_none().bg(t.bord
 export function menuFocus(view, cx) {
   view.menuHandle = cx.focus_handle();
   view.menuAt = null;
+  view.menuScroll = ScrollHandle.new();
   view.menuHandle.focus();
   return cx.timer.after(300, () => {
     if (view.menuAt === null) view.menuHandle.focus();
@@ -131,13 +132,24 @@ export function menuNav(t, view, items) {
     // On a row that holds the focus, Enter is that row's.
     if (e.key === "enter" && live[at] && handle.is_focused()) {
       cx.stop_propagation();
-      live[at].run(cx);
+      if (!e.is_held) live[at].run(cx);
     }
   };
   return {
+    at: at < 0 ? -1 : rows.indexOf(live[at]),
     els: rows.map((r) => (r === "-" ? menuSeparator(t) : r.el ?? menuItem(t, r.id, r.label, r.run ?? (() => {}), { ...r, at: at >= 0 && r === live[at] }))),
     keys: (el) => (handle ? el.track_focus(handle).on_key_down(onKey) : el),
   };
+}
+
+// Rows under a ceiling, scrolled to the lit one, `at`, when it changes. `view.menuScroll` is made in init, as Herdr asks.
+export function menuList(view, id, els, at, max) {
+  const scroll = view.menuScroll;
+  if (scroll && view.menuShown !== at) {
+    view.menuShown = at;
+    if (at >= 0 && at < els.length) scroll.scroll_to_item(at);
+  }
+  return v_flex().id(id).max_h(max).overflow_y_scrollbar().when(Boolean(scroll), (el) => el.track_scroll(scroll)).children(els);
 }
 
 // One menu: the surface, its rows and their keys.

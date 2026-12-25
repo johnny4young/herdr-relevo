@@ -5,7 +5,7 @@ import { theme } from "./lib/readable.js";
 import { inFolder, touchedAt } from "./worktrees.js";
 import { ago } from "./lib/time.js";
 import { refusal } from "./lib/trusted-git.js";
-import { spinner, shortcut, withKey, icon, grabFocus, paced, fieldFrame, menuFocus, menuNav, menuSeparator, menuTitle, surface } from "./ui.js";
+import { spinner, shortcut, withKey, icon, grabFocus, paced, fieldFrame, menuFocus, menuList, menuNav, menuSeparator, menuTitle, surface } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
 const MAX_FILES = 20000, SHOWN = 60;
@@ -309,7 +309,7 @@ export class CheckoutMenu {
         .child(menuTitle(t, "co-title", `Checkouts of ${p.top?.split("/").pop() ?? ""}`).flex_1().min_w(0))
         .when(!this.loaded, (el) => el.child(spinner(t.dim, 10))))
       // A popup is as tall as its content, so the list has a ceiling rather than a flexible height.
-      .child(v_flex().id("co-list").max_h(340).overflow_y_scrollbar().gap(1).children(nav.els.slice(0, -1)))
+      .child(menuList(this, "co-list", nav.els.slice(0, -1), nav.at, 340).gap(1))
       .child(menuSeparator(t))
       .child(nav.els.at(-1));
   }

@@ -59,6 +59,8 @@ export class FileMenu {
       mod: "relevo-files", kind: "dialog", width: 380, props: { role: "name", mode, root, path, dir },
     });
     const toTrash = (cx) => {
+      if (this.trashing) return true;
+      this.trashing = true;
       cx.spawn(async () => {
         try {
           await trash(root, path);
