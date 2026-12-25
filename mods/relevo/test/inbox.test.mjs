@@ -421,7 +421,7 @@ test("Reply on a card without choices sends, but not once a menu has appeared", 
   screen.now = "Thinking about it.\nShould I also update the docs?\n";
   inbox.sendReply(cx);
   await flush();
-  assert.deepEqual(calls(/^hc send/), ["hc send --force t1 yes"]);
+  assert.deepEqual(calls(/^hc send/), ["hc send --force -- t1 yes"]);
   fake.execs.length = 0;
   click(find(ui(), "reply-t1"), cx);
   inbox.reply.set_value("yes");

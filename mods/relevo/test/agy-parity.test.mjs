@@ -9,11 +9,13 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, find, text, click, flush } from "./fake/ui.mjs";
-import { agyToolWords, matchAgyTerminals, parseAgyTail } from "../lib/agy.js";
+import { agyToolWords, matchAgyTerminals, parseAgyHistory, parseAgyTail } from "../lib/agy.js";
 import { newAccount } from "../lib/clis.js";
 
 const { AGY_SESSIONS, AgyWatch, openAgySession } = await import("../agy-watch.js");
 const { OTHERS, accountOf } = await import("../accounts.js");
+const { AgentWatch } = await import("../alerts.js");
+const { nextWaiting } = await import("../commands.js");
 const { SessionFinder } = await import("../sessions.js");
 const { Inbox } = await import("../inbox.js");
 const { AGENT_CONTEXT, ContextWatch } = await import("../usage-scan.js");
@@ -58,12 +60,16 @@ test("only conversations a person typed in are listed, each in the folder it was
     [[id(1), "/work/app", "app", "Fix the auth middleware", "working", "editing auth.js"]]);
 });
 
-test("without an Antigravity account none of its files are read", async () => {
-  OTHERS.length = 0;
+test("without an Antigravity account that is on, none of its files are read and nothing resumes", async () => {
   typed([1, "/work/app", "Hi"]);
   transcript(1, [says("Done.")]);
-  assert.deepEqual(await new AgyWatch().sessions(), []);
-  assert.deepEqual(fake.execs, []);
+  fake.stored[AGY_SESSIONS] = [{ id: id(1), cwd: "/work/app", title: "Hi", state: "review" }];
+  for (const off of [() => { OTHERS[0] = { ...OTHERS[0], on: false }; }, () => { OTHERS.length = 0; }]) {
+    off();
+    assert.deepEqual(await new AgyWatch().sessions(), []);
+    openAgySession(id(1));
+    assert.deepEqual([fake.execs, fake.runs], [[], []]);
+  }
 });
 
 test("a turn that stopped without an end is no longer working, though its file did not change", async (t) => {
@@ -91,6 +97,24 @@ test("a terminal gets the conversation of its folder only when nothing else coul
   // One from before the terminal started is somebody else's.
   assert.equal(matchAgyTerminals([s], [term("t1", "/work/app", 300000)]).size, 0);
   assert.equal(matchAgyTerminals([s], [term("t1"), term("t2")]).size, 0);
+  // Two that moved since: one is open in another program. `rival` stands for one too old to be listed.
+  assert.equal(matchAgyTerminals([s, { ...s, id: id(2), at: 150 }], [term("t1")]).size, 0);
+  assert.equal(matchAgyTerminals([{ ...s, rival: 150 }], [term("t1")]).size, 0);
+  assert.equal(matchAgyTerminals([{ ...s, rival: 50 }, { ...s, id: id(2), at: 50 }], [term("t1")]).size, 1);
+});
+
+test("a conversation knows when another of its folder moved, even one no longer listed", async () => {
+  typed([1, "/work/app", "Go"], [2, "/work/app", "Old"], [3, "/work/web", "Other"]);
+  const old = now() - 30 * 3600;
+  for (const [n, at] of [[1, now()], [2, old], [3, now()]]) transcript(n, [says("Done.", at)], at);
+  assert.deepEqual((await new AgyWatch().sessions()).map((s) => [s.id, s.rival]).sort(), [[id(1), old], [id(3), 0]]);
+});
+
+test("a conversation is titled with what was asked, not with the command that ended it", () => {
+  const line = (display, timestamp, type) => JSON.stringify({ display, timestamp, type, workspace: "/work/app", conversationId: id(1) });
+  assert.deepEqual(parseAgyHistory([line("Fix the login", 1000), line("ls", 2000, "shell"), line("/quit", 3000, "slash_command")].join("\n")),
+    [{ id: id(1), cwd: "/work/app", at: 3000, title: "Fix the login" }]);
+  assert.equal(parseAgyHistory(line("/quit", 1000, "slash_command"))[0].title, "app");
 });
 
 test("Agents lists an Antigravity session, and settling it lasts past a restart", () => {
@@ -129,6 +153,18 @@ test("an Antigravity agent's question reaches Needs me", async () => {
   await flush();
   assert.match(text(find(inbox.render(cx), "in-t9")), /Ship with the default timeout\?/);
   inbox.close();
+  // ⌘J and the alert behind another app count it too.
+  nextWaiting();
+  assert.deepEqual(fake.runs.at(-1), ["agent.focus", { terminal: "t9" }]);
+  fake.window = { active: false };
+  fake.exec = (cmd, args) => (cmd === "sh" && String(args[1]).includes("terminal-notifier") ? { stdout: "/bin/notifier\n/bin/herdr-app\n" } : null);
+  const watch = new AgentWatch(), [agent] = fake.agents;
+  fake.agents = [{ ...agent, status: "working" }];
+  watch.tick();
+  fake.agents = [agent];
+  watch.tick();
+  await flush();
+  assert.match(fake.execs.find((line) => line.includes("-message")), /agy needs you/);
 });
 
 test("past sessions add Antigravity's and Codex's own, ⇧Tab filters them, and each resumes with its CLI", async () => {
@@ -159,6 +195,40 @@ test("past sessions add Antigravity's and Codex's own, ⇧Tab filters them, and 
   finder.open(finder.rows()[0]);
   assert.deepEqual(fake.runs.at(-1)[1].argv.slice(-2), ["resume", id(2)]);
   finder.close();
+});
+
+test("a session a tab here has is not offered, and one that may be open says so", async () => {
+  const hour = 3600, codex = (n, cwd, ago) => save(join(root, `.codex/sessions/2026/rollout-${id(n)}.jsonl`), `{"type":"session_meta","payload":{"id":"${id(n)}","cwd":"${cwd}","source":"cli"}}\n`, now() - ago);
+  codex(1, "/work/app", hour); // moved since the tab in its folder started
+  codex(2, "/work/app", 9 * hour); // from before it: it may have been opened there
+  codex(3, "/work/web", 9 * hour); // named by a tab in another folder
+  codex(4, "/work/web", 8 * hour);
+  codex(5, "/work/web", 60);
+  codex(6, "/work/web", 7 * hour);
+  save(join(root, `.codex/archived_sessions/rollout-${id(6)}.jsonl`), "{}");
+  save(join(root, `.codex/archived_sessions/rollout-${id(7)}.jsonl`), `{"payload":{"cwd":"/work/web","source":"cli"}}\n`);
+  typed([11, "/work/app", "Agent here"], [12, "/work/docs", "Works elsewhere"], [13, "/work/docs", "Free"]);
+  for (const n of [11, 12, 13]) transcript(n, [says("Done.", now() - 5 * hour)], now() - 5 * hour);
+  fake.stored[AGY_SESSIONS] = [{ id: id(12), cwd: "/work/docs", state: "working" }];
+  const since = (hours) => Date.now() - hours * hour * 1000;
+  fake.terminals = [{ address: "t1", state: "live", agent: "codex", cwd: "/work/app", created_ms: since(2), labels: {} },
+    { address: "t2", state: "live", agent: "codex", cwd: "/tmp", argv: ["codex", "resume", id(3)], created_ms: since(1), labels: {} },
+    { address: "t3", state: "live", agent: "agy", cwd: "/x", created_ms: since(48), labels: {} }, { address: "t4", state: "live", agent: "agy", cwd: "/work/app", created_ms: since(24), labels: {} }];
+  fake.panes = [{ pane: "p3", terminal: "t3", cwd: "/work/app" }];
+  const list = await SessionFinder.prototype.otherSessions.call({});
+  assert.deepEqual(list.map((s) => [Number(s.id.slice(0, 8)), Boolean(s.maybeOpen)]).sort((a, b) => a[0] - b[0]), [[2, true], [4, false], [5, true], [6, false], [13, true]]);
+});
+
+test("a conversation whose turn runs in another program can't be resumed here", () => {
+  fake.stored[AGY_SESSIONS] = [{ id: id(1), provider: "agy", cwd: "/w/web", project: "web", title: "Audit", state: "working", at: now(), doing: "running tests" }];
+  const mod = new Agents(), cx = fakeCx();
+  mod.init({}, cx);
+  click(find(mod.render(cx), `ew-${id(1)}`), cx);
+  assert.ok(find(mod.render(cx), `ew-settle-${id(1)}`) || find(mod.render(cx), `ew-${id(1)}`));
+  assert.doesNotMatch(text(mod.render(cx)), /Resume here/);
+  openAgySession(id(1));
+  assert.deepEqual(fake.runs, []);
+  mod.close();
 });
 
 test("Resume here opens only a listed conversation, and an agent without a configured account is still Antigravity", () => {

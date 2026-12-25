@@ -147,7 +147,7 @@ them on a click and offers **close 3** (it asks once more). Nothing closes on it
 
 A waiting agent's question shows in Reviews with its choices, its preview and a note field. Click a choice and
 the agent continues; multiple choice gets a Submit. Any other time, `⌥⌘S` sends a message or one of your saved
-replies, like "commit and push". `⌥⌘E` finds a past Claude, Antigravity or Codex session of this repo and resumes it with its account.
+replies, like "commit and push". `⌥⌘E` finds a past Claude, Antigravity or Codex session of this repo and resumes it with its account. An Antigravity or Codex session a tab here has is left out, and one that another program may have says **may be open**.
 When an agent rests with 150k tokens or more of context and its prompt cache is gone, `⌥⌘S` also offers **/clear first** and a new agent from a note.
 
 ![An agent's question answered from Reviews](screenshots/answer.png)
@@ -188,9 +188,9 @@ doing or asks, and a click opens its last message in place, with **Desktop** (op
 While a tab is attached to a background job, Reviews leaves that job out. Switching sessions inside `claude attach` keeps
 the first job hidden and can list the new one twice. Background jobs get no tab labels or permission-request notes.
 
-A Desktop session whose transcript is in one of your Claude accounts can also go on in Herdr: **Pull here** opens it in a tab, **Reply** answers it from its card, and **Fork…** hands it to another Claude account. Each starts Claude with `--resume` and `--fork-session`, so it works on a copy and Desktop's session stays as it was.
+A Desktop session whose transcript is in one of your Claude accounts can also go on in Herdr: **Pull here** opens it in a tab, **Reply** answers it from its card, and **Fork…** hands it to another Claude account. Each starts Claude with `--resume` and `--fork-session`, so it works on a copy and Desktop's session stays as it was. **Fork…** is refused when the other account already has a file for that session that Relevo did not copy, or whose copy went on by itself.
 
-With an Antigravity account, the conversations you typed in with its CLI outside Herdr are listed in Agents too, with **Resume here**. Those of its IDE are not: its CLI can't resume them.
+With an Antigravity account, the conversations you typed in with its CLI outside Herdr are listed in Agents too, with **Resume here** once their turn ends. Those of its IDE are not: its CLI can't resume them.
 
 ### In the Dock and the command palette
 
@@ -386,9 +386,9 @@ shows.
   - **Quota routing (`QUOTA_STRATEGY`)**: `"least-used"` (default) picks the alternate with the most quota left; `"expiring-first"` prefers the alternate whose weekly quota resets soonest when rerouting or picking the best account (showing its reset hint in handoffs and alerts). Any Claude account can also be temporarily paused from automatic routing (including runs and Deep review defaults) in the accounts menu or Account usage popup until Herdr restarts or you resume it, without editing `config.js`.
 - Reads each Claude account's `history.jsonl` to rank the skills a PR's menu offers (counts only), its short
   one-line prompts to suggest quick replies you keep typing, and its sessions for `⌥⌘E`, with the title, branch and
-  PR from the end of each session file (in memory, never written anywhere). `⌥⌘E` also reads the first line of Codex's sessions of the last 30 days
+  PR from the end of each session file (in memory, never written anywhere). `⌥⌘E` also reads the first line of Codex's sessions of the last 30 days, archived ones aside,
   and the names in `~/.codex/session_index.jsonl`.
-- When an Antigravity account is configured, reads `~/.gemini/antigravity-cli/history.jsonl` (what you typed, and in which folder) and the end of
+- When an Antigravity account is on, reads `~/.gemini/antigravity-cli/history.jsonl` (what you typed, and in which folder) and the end of
   those conversations' transcripts under `~/.gemini/antigravity-cli/brain/`, for what each does, asks and last said. Kept in memory only.
 - Reads the end of each working Claude agent's transcript for what it is doing, and its screen when the transcript stands still for a minute.
 - Reads every Claude account's `projects/` transcripts, Codex's `~/.codex/sessions`, and (when an Antigravity account is configured) `~/.gemini/antigravity/brain/` for token counts (message
@@ -411,9 +411,10 @@ shows.
   `~/.local/state/relevo/ledger.jsonl` (agent time), `~/.local/state/relevo/replies.json` (how often you send
   each saved quick reply), `~/.local/state/relevo/addressed.json` (PRs marked
   addressed) and `~/.local/state/relevo/handoff/` (handoff notes). A reply to a Desktop session, or one sent after `/clear`, waits in a private file in
-  `~/.local/state/relevo/prompts/` that is deleted as it is read; a PR session adds a worktree under
+  `~/.local/state/relevo/prompts/` until it is sent. One that fails is kept there for a day, and its notice copies it to the clipboard; a PR session adds a worktree under
   `~/.herdr/worktrees/`;
-  a handoff between Claude accounts copies the session file into the next account's `projects/` folder;
+  a handoff between Claude accounts copies the session file into the next account's `projects/` folder, with an empty `.relevo-copy.<session>` beside it,
+  and never over a session that account has of its own;
   the folders in `~/.config/herdr-space-folders.json`, and files you create, rename or save in Files.
 - Sets a `relevo.addressed` terminal label on local work you mark addressed, and watches the git folders of repos
   with a resting agent. Its repeated git reads write nothing there.

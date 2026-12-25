@@ -14,7 +14,7 @@ import { AccountMenu } from "./account-menu.js";
 import { DeepReviewDialog } from "./deep-review-dialog.js";
 import { PanelBar, FileFinder, CheckoutMenu, openFinder, openCheckoutsHere } from "./panelbar.js";
 import { nextWaiting, openPR, respondPR, worktrees } from "./commands.js";
-import { Handoff, openHandoff, handoffFrom, closeHandedOff, tellHandoff, tellHandoffs } from "./handoff.js";
+import { Handoff, openHandoff, handoffFrom, closeHandedOff, tellHandoff, tellHandoffs, copyMessage } from "./handoff.js";
 import { ReviewDiff, openReview } from "./review.js";
 import { loadKeys } from "./ui.js";
 import { LedgerWeek, openWeek } from "./week.js";
@@ -85,6 +85,7 @@ export default class Relevo extends View {
     else if (name === "next-waiting") nextWaiting();
     else if (name === "handoff") openHandoff();
     else if (name.startsWith("outcome-")) taskBag(this).track(cx.spawn(async (cx) => { await tellHandoff(name.slice(8), cx); }));
+    else if (name.startsWith("copy-message-")) cx.spawn(async () => { await copyMessage(name.slice(13)); });
     else if (name === "ledger-week") openWeek();
     else if (name === "checkouts") cx.spawn(async () => {
       await openCheckoutsHere();

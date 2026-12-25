@@ -18,7 +18,7 @@ import { ShortcutHelp } from "./shortcut-help.js";
 import { INBOX_SHORTCUT_ACTIONS, barKeys } from "./lib/shortcut-help.js";
 import { AGENT_PRS, agentPRs, seconds } from "./lib/github.js";
 import { isAddressed } from "./lib/addressed.js";
-import { ASKED, QUESTIONS, asksInProse, questionOf } from "./lib/agent-ask.js";
+import { ASKED, QUESTIONS, agyQuestion, asksInProse, questionOf } from "./lib/agent-ask.js";
 import { capMap } from "./lib/cache.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
 import { refusal } from "./lib/trusted-git.js";
@@ -347,8 +347,7 @@ export class Inbox {
           const labels = termsByAddr.get(a.address)?.labels;
           const stopError = labels?.["agent.stop"] || null;
           const mcpWait = Boolean(labels?.["agent.mcp"]);
-          const agyQuestion = ctxMap[a.address]?.provider === "agy" ? ctxMap[a.address]?.question : null;
-          const asked = asksInProse(a, labels) || (["idle", "done"].includes(a.status) && Boolean(agyQuestion));
+          const asked = asksInProse(a, labels, ctxMap[a.address]);
           const urgent = a.status === "blocked" || Boolean(stopError) || mcpWait || asked;
           const url = byTab.get(a.tab_name);
           if (url) {
@@ -384,7 +383,7 @@ export class Inbox {
           }
           if (asked) {
             // Another machine keeps its question; Antigravity questions come from transcript context.
-            const line = agyQuestion ?? (machine ? null : await readTextFile(`${home()}/${QUESTIONS}/${a.address}`).catch(() => null));
+            const line = agyQuestion(ctxMap[a.address]) ?? (machine ? null : await readTextFile(`${home()}/${QUESTIONS}/${a.address}`).catch(() => null));
             items.push({ kind: "asked", agent: a, top, repo, branch: pane?.branch, machine: look, asked: line?.trim() || null, reason: questionOf(line) || ASKED });
             continue;
           }

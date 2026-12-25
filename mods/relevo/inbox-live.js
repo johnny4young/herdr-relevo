@@ -57,6 +57,7 @@ export class LiveViews {
   watchLive(cx) {
     this.takeDeepAsk?.(cx);
     this.takeRunStart?.(cx);
+    this.dropGoneReply?.(cx);
     if (this.takeSettled?.()) { this.publish(); cx.notify(); }
     const ps = panes(), now = this.liveSigns(ps), was = this.live, running = runningCommands(ps);
     this.trackAway(now.list, cx);

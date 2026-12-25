@@ -12,7 +12,7 @@ import { fakeCx, find, text, flush as settle } from "./fake/ui.mjs";
 import { fakeHost, tempHome, withProcesses } from "./fake/process.mjs";
 
 const { Handoff, openHandoff, handoffFrom, closeHandedOff } = await import("../handoff.js");
-const { handoff, takeOutcomes } = await import("../runtime/handoff.mjs");
+const { handoff, seedResume, takeOutcomes } = await import("../runtime/handoff.mjs");
 const { handoffNotice, outcomesFolder } = await import("../lib/handoff.js");
 const { main } = await import("../runtime/cli.mjs");
 const { dropFolder } = await import("../lib/secrets.js");
@@ -675,6 +675,26 @@ test("asking for every outcome also removes the launch files nobody uses and wha
   assert.deepEqual([await took({}), sweeps, readdirSync(drop).sort()], [[], 1, ["ask.new", "other"]]);
 });
 
+test("a copy for another account never replaces a session that account has of its own", (t) => {
+  const { home } = tempHome(t), src = join(home, "a", `${UUID}.jsonl`), dir = join(home, "b"), file = join(dir, `${UUID}.jsonl`), plan = { src, dir, id: UUID };
+  for (const d of ["a", "b"]) mkdirSync(join(home, d));
+  writeFileSync(src, "one\n");
+  writeFileSync(file, "one\n");
+  assert.equal(seedResume(plan), false, "not a copy Relevo made, even with the same turns");
+  rmSync(file);
+  assert.equal(seedResume(plan), true);
+  writeFileSync(src, "one\ntwo\n");
+  assert.equal(seedResume(plan), true, "its own copy, with nothing the source lacks");
+  assert.equal(readFileSync(file, "utf8"), "one\ntwo\n");
+  writeFileSync(file, "one\ntwo\nthree\n");
+  assert.equal(seedResume(plan), false, "its own copy went on by itself");
+  // Back to where the session came from: that file has turns the copy lacks.
+  writeFileSync(src, "one\ntwo\nfour\n");
+  assert.equal(seedResume({ src: file, dir: join(home, "a"), id: UUID }), false);
+  assert.deepEqual([readFileSync(src, "utf8"), readFileSync(file, "utf8")], ["one\ntwo\nfour\n", "one\ntwo\nthree\n"]);
+  assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith(".relevo-seed")), []);
+});
+
 test("a leftover that can't be removed, or that goes meanwhile, doesn't keep the others", (t) => {
   const { home } = tempHome(t), drop = dropFolder(home), left = ["ask-1.tmp", "ask.gone", "ask.locked", "ask.z"], real = fs.lstatSync;
   mkdirSync(drop, { recursive: true });
@@ -696,12 +716,12 @@ test("each hour the copy that listens asks again, when a file waits", async () =
   await settle();
   const mine = () => asked.filter((x) => x === "took" || x.some((dir) => dir.startsWith(outcomesFolder(APP))));
   assert.equal(mine().length, 1);
-  for (const name of ["abc.sh", "ask.a1B2c3", "ask-1.tmp"]) {
+  for (const name of ["abc.sh", "ask.a1B2c3", "ask-1.tmp", "abc.txt"]) {
     asked.length = 0;
     listing = `/x:\n${name}\n`;
     cx.fire(3600000);
     await settle();
-    assert.deepEqual(mine(), [[outcomesFolder(APP), join(APP, "relevo-workflow/launch"), dropFolder(HOME)], "took"]);
+    assert.deepEqual(mine(), [[outcomesFolder(APP), join(APP, "relevo-workflow/launch"), dropFolder(HOME), join(HOME, ".local/state/relevo/prompts")], "took"]);
   }
   relevo.close?.();
 });

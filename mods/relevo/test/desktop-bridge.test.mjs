@@ -3,29 +3,34 @@ import "./fake/register.mjs";
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, find, click, flush } from "./fake/ui.mjs";
+import { fakeHost, withProcesses } from "./fake/process.mjs";
 import { accountFromTranscript } from "../lib/desktop.js";
-import { handoffNotice } from "../lib/handoff.js";
+import { handoffNotice, outcomesFolder, sendNotice } from "../lib/handoff.js";
 import { forkArgv } from "../lib/launch.js";
 import { forkDesktop } from "../runtime/fork-desktop.mjs";
-import { takePrompt } from "../runtime/prompt-file.mjs";
+import { clearAndSend } from "../runtime/clear-send.mjs";
+import { seedResume, takeOutcomes } from "../runtime/handoff.mjs";
+import { sendPrompt, sweepPrompts } from "../runtime/prompt-file.mjs";
 
 const { ACCOUNTS } = await import("../accounts.js");
-const { DESKTOP } = await import("../desktop.js");
-const { Handoff } = await import("../handoff.js");
+const { DESKTOP, DesktopWatch } = await import("../desktop.js");
+const { Handoff, copyMessage, tellHandoff } = await import("../handoff.js");
 const { Inbox } = await import("../inbox.js");
-const { runtimeSend } = await import("../runtime-cli.js");
+const { QuickReplies } = await import("../replies.js");
+const { readyToSend, runtimeSend } = await import("../runtime-cli.js");
 
 const CLI = "33c41124-baa5-4535-944e-803e82d86ccc", [acct] = ACCOUNTS;
 const transcript = `/home/test/${acct.claudeDir}/projects/-w-app/${CLI}.jsonl`;
 let root;
 beforeEach(() => {
   resetFake();
-  root = mkdtempSync(join(tmpdir(), "relevo-desktop-"));
+  root = realpathSync(mkdtempSync(join(tmpdir(), "relevo-desktop-")));
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -79,44 +84,133 @@ test("a reply the runtime could not send comes back to the field", async () => {
   assert.ok(find(row("local_1"), "dk-reply-field-local_1"));
   box.dkReply.set_value("Ship it");
   box.sendDesktopReply(cx);
-  for (let i = 0; i < 5; i++) await flush();
+  for (let i = 0; i < 8; i++) await flush();
   assert.equal(fake.notices.at(-1).body, "No tab");
   assert.deepEqual([box.dkReplying, box.dkReply.value()], ["local_1", "Ship it"]);
   assert.equal(box.addressed["desktop:local_1"], undefined);
   box.close();
 });
 
-test("a message reaches the runtime in a private file, never in the command, and is deleted as it is read", async () => {
-  fake.home = root;
-  let sent;
-  fake.write = (path, body) => writeFileSync(path, body);
-  fake.exec = (cmd, args) => {
-    if (["sh", "chmod"].includes(cmd)) return { stdout: execFileSync(cmd, args, { encoding: "utf8" }) };
-    sent = args.join(" ");
-    const { promptFile } = JSON.parse(args.at(-1));
-    assert.equal(statSync(promptFile).mode & 0o777, 0o600);
-    assert.equal(statSync(join(promptFile, "..")).mode & 0o777, 0o700);
-    assert.equal(readFileSync(promptFile, "utf8"), "a secret plan");
-    // One whose panel closed before it was sent goes too.
-    const left = join(promptFile, "../left");
-    writeFileSync(left, "old");
-    utimesSync(left, 1, 1);
-    assert.equal(takePrompt(root, promptFile), "a secret plan");
-    assert.deepEqual([existsSync(promptFile), existsSync(left)], [false, false]);
-    return { stdout: JSON.stringify({ result: { ok: true } }) };
-  };
-  await runtimeSend({ action: "fork-desktop" }, "a secret plan");
-  assert.doesNotMatch(sent, /secret/);
-  writeFileSync(join(root, "other"), "x");
-  assert.throws(() => takePrompt(root, join(root, "other")), /unsafe/);
+// The process that sends, real but for Herdr. `host` replaces parts of it.
+const appHome = () => join(root, "app");
+const outcome = () => readdirSync(outcomesFolder(appHome())).map((name) => JSON.parse(readFileSync(join(outcomesFolder(appHome()), name), "utf8")));
+function sends(work, host = {}, { late = null } = {}) {
+  Object.assign(fake, { home: root, appHome: appHome() });
+  fake.write = (path, body, expected) => { assert.equal(expected, null); writeFileSync(path, body, { flag: "wx" }); };
+  const real = fakeHost({ home: root, appHome: appHome(), sleep: (ms) => sleep(Math.min(ms, 5)), ...host });
+  const run = async (payload) => { await late; return sendPrompt(work, { home: appHome(), userHome: root, payload, host: { ...real, ...host } }); };
+  fake.exec = withProcesses({ "fork-desktop": run, "clear-and-send": run }, appHome(), (cmd, args) => (cmd === "sh" ? { stdout: execFileSync(cmd, args, { encoding: "utf8" }) } : null));
+}
+const kept = () => readdirSync(join(root, ".local/state/relevo/prompts"));
+const until = async (done) => { for (let i = 0; i < 200 && !done(); i++) await sleep(5); };
+
+test("a message reaches the runtime in a private folder, never in the command, and is gone once it was sent", async () => {
+  let got;
+  sends(async ({ payload, prompt }) => {
+    got = prompt;
+    assert.doesNotMatch(JSON.stringify(payload), /secret/);
+    assert.equal(statSync(join(root, ".local/state/relevo/prompts")).mode & 0o777, 0o700);
+    assert.equal(statSync(join(root, ".local/state/relevo/prompts", `${payload.id}.txt`)).mode & 0o777, 0o600);
+  });
+  const result = await runtimeSend({ action: "fork-desktop", name: "app" }, "a secret plan");
+  assert.deepEqual([got, result.error, result.told, kept(), outcome()], ["a secret plan", undefined, false, [], []]);
+  assert.ok(!fake.execs.some((line) => line.includes("secret plan")));
+});
+
+test("a message that was not sent is kept a day, and its notice copies it", async () => {
+  sends(async () => { throw Error("No tab"); });
+  const result = await runtimeSend({ action: "fork-desktop", name: "app" }, "a secret plan");
+  assert.equal(result.error, "No tab");
+  const [file] = kept(), path = join(root, ".local/state/relevo/prompts", file);
+  assert.equal(readFileSync(path, "utf8"), "a secret plan");
+  assert.equal(sendNotice(result).action.name, `relevo.copy-message-${file.replace(".txt", "")}`);
+  await copyMessage(result.id);
+  assert.ok(fake.execs.some((line) => line.includes("pbcopy") && line.includes(path)));
+  sweepPrompts(root);
+  assert.equal(kept().length, 1);
+  utimesSync(path, 1, 1);
+  sweepPrompts(root);
+  assert.deepEqual(kept(), []);
+});
+
+test("Quick replies closed while it clears and sends: the message still goes, and the copy that listens tells it", async () => {
+  let go;
+  const sent = [], late = new Promise((resolve) => { go = resolve; });
+  sends(clearAndSend, { exec: async (_cmd, args) => { sent.push(args.at(-1)); return { code: 0 }; }, record: async () => ({ status: "idle" }) }, { late });
+  await readyToSend();
+  fake.props = { address: "t1", name: "api", coldContext: 195000, overlay: "qr" };
+  const view = new QuickReplies(), cx = fakeCx();
+  view.init({}, cx);
+  view.clearFirst = true;
+  view.send("Go on", cx);
+  // Esc is a later event than Enter; by then the process has started and its file is written.
+  await Promise.resolve();
+  await Promise.resolve();
+  view.key({ key: "escape", modifiers: {} }, cx);
+  view.close();
+  cx.dispose();
+  go();
+  await until(() => fake.runs.some(([name]) => name.startsWith("relevo.outcome-")));
+  assert.deepEqual(sent, ["/clear", "Go on"]);
+  assert.deepEqual([fake.notices, outcome().length], [[], 1]);
+  await tellHandoff(outcome()[0].id, fakeCx());
+  assert.deepEqual([fake.notices.at(-1).title, outcome()], ["Sent to api", []]);
+});
+
+test("a process killed midway is told as not sent, with its message", () => {
+  const id = "33c41124-baa5-4535-944e-803e82d86ccd", dir = outcomesFolder(appHome());
+  mkdirSync(dir, { recursive: true });
+  let during;
+  return sendPrompt(async () => { [during] = outcome(); }, { home: appHome(), userHome: root, payload: { id, name: "api" }, host: { sleep, app: async () => {} }, waitMs: 0 }).then(async (result) => {
+    assert.match(result.error, /could not be saved/, "a message that never came is an error too");
+    mkdirSync(join(root, ".local/state/relevo/prompts"), { recursive: true });
+    writeFileSync(join(root, ".local/state/relevo/prompts", `${id}.json`), JSON.stringify("Go on"));
+    await sendPrompt(async () => { [during] = outcome(); }, { home: appHome(), userHome: root, payload: { id, name: "api" }, host: { sleep, app: async () => {} } });
+    writeFileSync(join(dir, `${id}.json`), JSON.stringify(during));
+    const [result2] = takeOutcomes(appHome(), id, { ownerAlive: () => false });
+    assert.match(sendNotice(result2).body, /stopped midway.*copy/);
+  });
+});
+
+test("a reply field whose session left the list gives the keyboard back", async () => {
+  const { box, cx } = await inbox([session({ account: acct.key, transcript })]);
+  box.startDesktopReply(session({ account: acct.key, transcript }), cx);
+  box.navKey({ key: "x", modifiers: {} }, cx);
+  assert.equal(box.dkReplying, "local_1");
+  fake.stored[DESKTOP] = [session({ state: "working" })];
+  box.navKey({ key: "x", modifiers: {} }, cx);
+  assert.equal(box.dkReplying, null);
+  box.close();
+});
+
+test("a session copied to another account stays with the account Desktop writes in", async () => {
+  Object.assign(fake, { home: root });
+  fake.exec = (cmd, args) => (["sh", "tail"].includes(cmd) ? { stdout: execFileSync(cmd, args, { encoding: "utf8" }) } : null);
+  const [a, b] = ACCOUNTS, file = (x) => join(root, x.claudeDir, "projects/-w-app", `${CLI}.jsonl`), of = async () => (await new DesktopWatch().activity([CLI])).get(CLI);
+  for (const [from, to] of [[a, b], [b, a]]) {
+    for (const x of [a, b]) rmSync(join(root, x.claudeDir), { recursive: true, force: true });
+    mkdirSync(join(file(from), ".."), { recursive: true });
+    writeFileSync(file(from), "{}\n");
+    utimesSync(file(from), 1000, 1000);
+    assert.ok(seedResume({ src: file(from), dir: join(file(to), ".."), id: CLI }));
+    // Newer or older, the copy is never the session.
+    assert.deepEqual([(await of()).account, (await of()).transcript], [from.key, file(from)]);
+    // Two files Relevo made neither of: the one last written.
+    for (const name of readdirSync(join(file(to), ".."))) if (name.startsWith(".relevo")) rmSync(join(file(to), "..", name));
+    assert.equal((await of()).account, to.key);
+    utimesSync(file(to), 500, 500);
+    assert.equal((await of()).account, from.key);
+  }
 });
 
 test("the runtime opens the copy with the reply, and refuses an id that isn't a session's", async () => {
-  const dir = join(root, ".local/state/relevo/prompts"), promptFile = join(dir, "a"), opened = [];
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(promptFile, "Ship it with tests");
-  await forkDesktop({ userHome: root, payload: { account: acct.key, sessionId: CLI, cwd: "/w/app", title: "Bridge", promptFile }, host: { openTab: async (o) => { opened.push(o); } } });
+  const opened = [], host = { openTab: async (o) => { opened.push(o); } };
+  const payload = { account: acct.key, sessionId: CLI, cwd: "/w/app", title: "Bridge" };
+  await forkDesktop({ payload, prompt: "Ship it with tests", host });
   assert.deepEqual([opened[0].folder, opened[0].name], ["/w/app", "app"]);
   assert.deepEqual(opened[0].argv.slice(-4), ["Ship it with tests", "--resume", CLI, "--fork-session"]);
+  // Claude would read a leading dash as an option.
+  await forkDesktop({ payload, prompt: "- fix the tests", host });
+  assert.equal(opened[1].argv.at(-4), " - fix the tests");
   assert.throws(() => forkArgv(acct.key, "x; rm"), /Invalid session id/);
 });

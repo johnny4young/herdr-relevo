@@ -273,6 +273,17 @@ export async function readReport() {
 
 // Each live agent's model, context, cache life, what it is doing and since when it is quiet, for the agents list. Only a
 // transcript whose agent worked or took a turn since the last read is read again; the others keep their values.
+// One agent's context read now: ContextWatch waits while the window is inactive, and the agent may have worked since.
+export async function freshContext(address) {
+  const path = terminals().find((k) => k.address === address)?.labels?.["agent.transcript"];
+  const r = path ? await exec("sh", ["-c", CONTEXT_SCAN, "sh", AWK, path]).catch(() => null) : null;
+  const [file] = parseScan(r?.stdout ?? ""), c = file ? contextOf(file) : null;
+  if (!c) return null;
+  const all = shared(AGENT_CONTEXT) ?? {}, next = { ...all[address], ...c };
+  if (all[address]?.at !== c.at) setShared(AGENT_CONTEXT, { ...all, [address]: next });
+  return next;
+}
+
 export class ContextWatch {
   constructor() {
     // address -> "path|turn" when last read

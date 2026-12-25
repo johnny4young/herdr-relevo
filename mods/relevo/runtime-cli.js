@@ -1,4 +1,5 @@
 import { appHome, exec, home, readTextFile, writeTextFile } from "herdr";
+import { newOutcomeId } from "./lib/handoff.js";
 import { PROMPTS } from "./lib/launch.js";
 
 // The Herdr app's PATH lacks what a login shell adds (fnm, nvm, Homebrew); the installer records the node it ran with.
@@ -24,21 +25,40 @@ export async function readRunState(rev) {
 }
 
 // Runs one command of the run coordinator (runtime/cli.mjs) and returns exec's result.
+const commandArgs = (payload) => [`${appHome()}/mods/relevo/runtime/cli.mjs`, "--home", appHome(), "command", JSON.stringify(payload)];
 export async function runtimeCommand(payload, opts = undefined) {
-  return exec(await nodeBin(), [`${appHome()}/mods/relevo/runtime/cli.mjs`, "--home", appHome(), "command", JSON.stringify(payload)], opts);
+  return exec(await nodeBin(), commandArgs(payload), opts);
 }
 
-// The same with a message for an agent, which goes in a private file the runtime deletes as it reads it. Returns its
-// result, or throws with what to tell the person.
-export async function runtimeSend(payload, text, opts = undefined) {
-  const dir = `${home()}/${PROMPTS}`, promptFile = `${dir}/${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-  const made = await exec("sh", ["-c", 'umask 077; mkdir -p "$1" && chmod 700 "$1" && : > "$2"', "sh", dir, promptFile]);
+// The results nobody told yet, the one named or all; each comes once, however many copies ask (runtime/handoff.mjs).
+export async function takeOutcomes(id = null) {
+  const r = await runtimeCommand({ action: "handoff-outcomes", id }).catch(() => null);
+  try { return r?.code === 0 ? JSON.parse(r.stdout).result : []; } catch { return []; }
+}
+
+// Called as the field for a message opens, so that sending it waits for nothing.
+let ready = null;
+const promptsFolder = () => `${home()}/${PROMPTS}`;
+export async function readyToSend() {
+  const dir = promptsFolder();
+  const [node, made] = await Promise.all([nodeBin(), exec("sh", ["-c", 'umask 077; mkdir -p "$1" && chmod 700 "$1"', "sh", dir])]);
   if (made.code !== 0) throw Error("The message could not be saved");
-  await writeTextFile(promptFile, text);
-  await exec("chmod", ["600", promptFile]);
-  const r = await runtimeCommand({ ...payload, promptFile }, opts);
+  return ready = { dir, node };
+}
+
+// Sends a message to an agent from a process of its own, and returns how it ended: `error` when it failed, `told` when
+// another copy already said so. The message goes in a file, since any program can read a process's arguments.
+export async function runtimeSend(payload, text, opts = undefined) {
+  let node, dir;
+  try { ({ node, dir } = ready?.dir === promptsFolder() ? ready : await readyToSend()); } catch (e) { return { name: payload.name, error: String(e?.message ?? e) }; }
+  const id = newOutcomeId();
+  // The process starts first, with no await before the write: a view that closes can't come between them.
+  const sending = exec(node, commandArgs({ ...payload, id }), opts);
+  writeTextFile(`${dir}/${id}.json`, JSON.stringify(text), null).catch(() => { ready = null; }); // the process tells that it never came
+  const r = await sending.catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
   let out = {};
   try { out = JSON.parse(r.stdout || "{}"); } catch { /* told below */ }
-  if (r.code !== 0 || !out.result) throw Error(String(out.error || r.stderr || "Relevo did not answer").trim().split("\n")[0].slice(0, 160));
-  return out.result;
+  const [kept] = await takeOutcomes(id), result = kept ?? out.result;
+  if (result) return { ...result, told: !kept };
+  return { name: payload.name, error: String(out.error || r.stderr || "Relevo did not answer").trim().split("\n")[0].slice(0, 160) };
 }

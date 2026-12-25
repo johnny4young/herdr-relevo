@@ -12,6 +12,7 @@ import { lastReview } from "./lib/workflow-navigation.js";
 import { HANDOFF_AT } from "./lib/account-status.js";
 import { MCP_WAIT_REASON, stopReason } from "./lib/elsewhere.js";
 import { cacheState, kTokens } from "./lib/pulse.js";
+import { AGENT_CONTEXT, freshContext } from "./usage-scan.js";
 
 const ALERTED = "relevo.alerted";
 const KNOWN = "relevo.reviews.known";
@@ -73,11 +74,12 @@ export class AgentWatch {
   tick(snap = null) {
     const now = new Map((snap?.agentsList ?? agents()).map((a) => [a.address, a]));
     const terms = new Map((snap?.termsList ?? terminals()).map((k) => [k.address, k]));
+    const contexts = shared(AGENT_CONTEXT) ?? {};
     const snapOf = (address, a) => {
       const labels = terms.get(address)?.labels;
       const stop = labels?.["agent.stop"] ? stopReason(labels["agent.stop"]) : null;
       const mcp = labels?.["agent.mcp"] ? MCP_WAIT_REASON : null;
-      return { status: a.status, stop, mcp, ask: asksInProse(a, labels) ? ASKED : null };
+      return { status: a.status, stop, mcp, ask: asksInProse(a, labels, contexts[address]) ? ASKED : null };
     };
     const next = new Map([...now].map(([address, a]) => [address, snapOf(address, a)]));
     if (this.before) {
@@ -108,8 +110,9 @@ export class AgentWatch {
 
 // One alert per (agent, message) when a large (>=150k) 1h prompt cache has <=10 min left before expiring.
 const CACHE_ALERTED = "relevo.cache.alerted";
-export function cacheExpiryAlerts(contexts, agentsList = agents(), panesList = panes(), nowSec = Date.now() / 1000) {
+export async function cacheExpiryAlerts(contexts, agentsList = agents(), panesList = panes(), nowSec = Date.now() / 1000) {
   if (!contexts) return;
+  const due = [];
   const seen = { ...(shared(CACHE_ALERTED) ?? {}) };
   const paneCwd = new Map(panesList.map((p) => [p.pane, p.cwd]));
   let changed = false;
@@ -117,11 +120,23 @@ export function cacheExpiryAlerts(contexts, agentsList = agents(), panesList = p
     const ctx = contexts[a.address];
     if (!ctx) continue;
     const state = cacheState(ctx, a.status, nowSec);
-    if (!state.expiring || seen[a.address] === ctx.at) continue;
+    if (!(state.expiring || state.cold) || seen[a.address] === ctx.at) continue;
     const cwd = paneCwd.get(a.pane) ?? a.cwd;
     if (!inFocus(contextOfPath(cwd))) continue;
     seen[a.address] = ctx.at;
     changed = true;
+    due.push(a);
+  }
+  const active = new Set(agentsList.map((a) => a.address));
+  for (const addr of Object.keys(seen)) {
+    if (!active.has(addr)) { delete seen[addr]; changed = true; }
+  }
+  if (changed) setShared(CACHE_ALERTED, seen);
+  // The shared reading stops while the window is inactive, so each one is read again before saying anything.
+  for (const a of due) {
+    const ctx = await freshContext(a.address), state = cacheState(ctx, a.status, nowSec);
+    if (!state.expiring) continue;
+    setShared(CACHE_ALERTED, { ...shared(CACHE_ALERTED), [a.address]: ctx.at });
     const name = a.tab_name || a.space_name || a.address;
     const mins = Math.max(1, Math.ceil(state.left / 60));
     notify({
@@ -131,11 +146,6 @@ export function cacheExpiryAlerts(contexts, agentsList = agents(), panesList = p
       action: { name: "agent.focus", args: { terminal: a.address } },
     });
   }
-  const active = new Set(agentsList.map((a) => a.address));
-  for (const addr of Object.keys(seen)) {
-    if (!active.has(addr)) { delete seen[addr]; changed = true; }
-  }
-  if (changed) setShared(CACHE_ALERTED, seen);
 }
 
 // A background task (⧗) that finished: the hook clears agent.wait on the next Stop.

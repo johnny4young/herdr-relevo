@@ -8,7 +8,8 @@ import { contextOfPath, inFocus } from "./context.js";
 import { AGY_SESSIONS, AGY_SETTLED } from "./agy-watch.js";
 import { accountOf, claudeAccounts, forkArgv, openInFolder } from "./accounts.js";
 import { openDesktopHandoff } from "./handoff.js";
-import { runtimeSend } from "./runtime-cli.js";
+import { readyToSend, runtimeSend } from "./runtime-cli.js";
+import { sendNotice } from "./lib/handoff.js";
 import { desktopKey, isSettled } from "./lib/desktop.js";
 import { elsewhereKey, isElsewhereSettled } from "./lib/elsewhere.js";
 import { ago } from "./lib/time.js";
@@ -82,7 +83,17 @@ export class DesktopViews {
     this.dkReplying = s.id;
     this.dkReply.set_value(text);
     this.dkReply.focus();
+    readyToSend().catch(() => null);
     cx.notify();
+  }
+
+  replyListed(id) {
+    return this.desktopSessions().some((s) => s.id === id);
+  }
+
+  // A session that left the list takes its field along, and the reply would keep holding the keyboard.
+  dropGoneReply(cx) {
+    if (this.dkReplying && !this.replyListed(this.dkReplying)) this.endDesktopReply(cx);
   }
 
   endDesktopReply(cx) {
@@ -99,14 +110,10 @@ export class DesktopViews {
     this.endDesktopReply(cx);
     if (!s?.account) return notify({ title: "That session is no longer listed", body: "Nothing was sent.", level: "warning" });
     cx.spawn(async (cx) => {
-      try {
-        await runtimeSend({ action: "fork-desktop", account: s.account, sessionId: s.cli, cwd: s.cwd, title: s.title }, text, { timeout: 30000 });
-        notify({ title: `Sent to ${s.project}`, body: text, level: "success", timeout: 2000 });
-        this.settleDesktop(s, true, cx);
-      } catch (e) {
-        notify({ title: `Could not reply to ${s.project}`, body: e.message, level: "warning" });
-        if (!this.dkReplying && !this.replying) this.startDesktopReply(s, cx, text);
-      }
+      const r = await runtimeSend({ action: "fork-desktop", name: s.project, account: s.account, sessionId: s.cli, cwd: s.cwd, title: s.title }, text, { timeout: 60000 });
+      if (!r.told) notify(sendNotice(r, text));
+      if (!r.error) this.settleDesktop(s, true, cx);
+      else if (!this.dkReplying && !this.replying && this.replyListed(s.id)) this.startDesktopReply(s, cx, text);
     });
   }
 

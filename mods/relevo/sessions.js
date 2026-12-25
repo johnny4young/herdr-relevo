@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, home, props, terminals, openOverlay, closeOverlay } from "herdr";
+import { exec, home, panes, props, shared, terminals, openOverlay, closeOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
 import { accountOf, chip, claudeAccounts, codexOn, launchArgv, openInFolder, resumeArgv } from "./accounts.js";
 import { contextOfPath, inFocus } from "./context.js";
@@ -8,7 +8,8 @@ import { focusedCwd } from "./panelbar.js";
 import { fieldFrame, grabFocus, lit, spinner, surface } from "./ui.js";
 import { ago } from "./lib/time.js";
 import { SESSION_PROVIDERS, parseCodexIndex, parseIndex, parseDetails, titleOf, inRepo, matches } from "./lib/sessions.js";
-import { agyAccount, agyConversations, liveAgySessions, resumeAgy } from "./agy-watch.js";
+import { AGY_SESSIONS, agyAccount, agyConversations, resumeAgy } from "./agy-watch.js";
+import { providerOfApp } from "./lib/providers.js";
 import { taskBag } from "./lib/tasks.js";
 
 const SHOWN = 60, CHECKED = 150, FIRST_BATCH = 25, INDEX_TTL_MS = 60000;
@@ -29,11 +30,28 @@ const DETAILS = 'for s; do k=${s%%|*}; id=${s##*|}; d=${s#*|}; d=${d%|*}; key="$
 const MISSING = 'for p; do [ -d "$p" ] || printf "%s\\n" "$p"; done';
 const STAT_HISTORY = 'for s; do f=${s#*|}; [ -f "$f" ] && stat -f "%m:%z" "$f" 2>/dev/null || stat -c "%Y:%s" "$f" 2>/dev/null; done';
 // Codex sessions a person had, by their first line, with the names Codex gives them: scripts (`codex exec`) write there too.
-export const CODEX_INDEX = 'h=$1/.codex; for d in "$h/sessions" "$h/archived_sessions"; do [ -d "$d" ] || continue; '
+export const CODEX_INDEX = 'h=$1/.codex; d="$h/sessions"; [ -d "$d" ] && '
   + 'find "$d" -name "*.jsonl" -type f -mtime -30 -exec env LC_ALL=C awk \'FNR == 1 && /"source":"(cli|vscode)"/ && match($0, /"cwd":"[^"]*"/) '
-  + '{ print FILENAME "\t" substr($0, RSTART + 7, RLENGTH - 8) } { nextfile }\' {} +; done | while IFS="$(printf "\\t")" read -r f cwd; do '
+  + '{ print FILENAME "\t" substr($0, RSTART + 7, RLENGTH - 8) } { nextfile }\' {} + | while IFS="$(printf "\\t")" read -r f cwd; do '
   + 'printf "%s\\t%s\\t%s\\n" "$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")" "$f" "$cwd"; done; '
   + 'tail -c 1048576 "$h/session_index.jsonl" 2>/dev/null; true';
+
+const folderOf = (path) => String(path ?? "").replace(/\/+$/, "");
+const RECENT_MS = 15 * 60000;
+// These CLIs don't say which session a terminal has. Its command or labels may name it, and one of its folder that moved
+// since it started is taken as its own. An older one of that folder, or one that moved a moment ago, may be open.
+function withOpen(app, sessions) {
+  const cwdOf = new Map(panes().map((p) => [p.terminal, p.cwd]));
+  const live = terminals().filter((k) => k.state === "live" && providerOfApp(k.agent)?.key === app).map((k) => ({
+    at: k.created_ms ?? 0, names: JSON.stringify([k.argv, k.foreground?.argv, k.labels]),
+    folders: new Set([cwdOf.get(k.address), k.foreground?.cwd, k.cwd].filter(Boolean).map(folderOf)),
+  }));
+  return sessions.flatMap((s) => {
+    const here = live.filter((k) => k.folders.has(folderOf(s.project)));
+    if (live.some((k) => k.names.includes(s.id)) || here.some((k) => s.at >= k.at)) return [];
+    return [here.length || Date.now() - s.at < RECENT_MS ? { ...s, maybeOpen: true } : s];
+  });
+}
 
 export async function openSessions() {
   const cwd = focusedCwd();
@@ -108,17 +126,16 @@ export class SessionFinder {
     }));
   }
 
-  // Antigravity's and Codex's; one running in a tab here is left out.
+  // Antigravity's and Codex's. One open in a tab here is left out; one that may be open says so.
   async otherSessions() {
     const [agy, codex] = await Promise.all([
       agyConversations().catch(() => ({ list: [] })),
       codexOn() ? exec("sh", ["-c", CODEX_INDEX, "sh", home()]).catch(() => null) : null,
     ]);
-    const live = new Set([...liveAgySessions().values()].map((s) => s.id));
-    return [
-      ...agy.list.filter((s) => !live.has(s.id)).map((s) => ({ account: agyAccount().key, provider: "agy", at: s.at, project: s.cwd, id: s.id, title: s.title })),
-      ...parseCodexIndex(codex?.stdout ?? ""),
-    ];
+    const working = new Set((shared(AGY_SESSIONS) ?? []).filter((s) => s.state === "working").map((s) => s.id));
+    const typed = agy.list.filter((s) => !working.has(s.id))
+      .map((s) => ({ account: agyAccount().key, provider: "agy", at: Math.max(s.at, agy.times.get(s.path) * 1000), project: s.cwd, id: s.id, title: s.title }));
+    return [...withOpen("agy", typed), ...withOpen("codex", parseCodexIndex(codex?.stdout ?? ""))];
   }
 
   close() {
@@ -250,6 +267,8 @@ export class SessionFinder {
           .when(r.gone, (el) => el.opacity(0.5).tooltip("Its folder is gone"))
           .child(chip(div, accountOf(r.account), 15))
           .child(div().flex_1().min_w(0).truncate().child(r.title))
+          .when(Boolean(r.maybeOpen), (el) => el.child(div().id(`session-open-${r.id}`).flex_none().text_size(11).text_color(t.blocked)
+            .tooltip("Another program may have it: close it there first").child("may be open")))
           .child(div().flex_none().max_w(220).truncate().text_size(11).text_color(t.dim)
             .child(`${r.project.split("/").pop()}${r.branch ? ` · ${r.branch}` : ""}`))
           .when(Boolean(r.pr), (el) => el.child(div().flex_none().text_size(11).text_color(t.muted).child(`#${r.pr}`)))

@@ -2,7 +2,8 @@
 import "./fake/register.mjs";
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fake, resetFake } from "./fake/herdr.mjs";
@@ -87,18 +88,44 @@ test("Agents shows what a working agent does and how long it has been quiet", ()
   mod.close();
 });
 
-test("a heavy cache about to expire is told once per message", () => {
-  const contexts = { t1: { at: 6700, ttl: 3600, context: 210000 } }, list = [{ address: "t1", status: "done", tab_name: "api", pane: "p1" }];
-  for (const now of [10000, 10030]) cacheExpiryAlerts(contexts, list, [{ pane: "p1", cwd: "/w/api" }], now);
+// An agent whose transcript's last message was `ago` seconds ago, whatever the shared reading says.
+function lastMessage(t, ago) {
+  const root = mkdtempSync(join(tmpdir(), "relevo-cache-")), path = join(root, "s.jsonl"), at = Math.floor(Date.now() / 1000) - ago;
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path, `${JSON.stringify({ parentUuid: null, isSidechain: false, message: { model: "claude-opus-4-6", id: "msg_00000000000001", type: "message", role: "assistant", content: [],
+    usage: { input_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 195000, cache_creation: { ephemeral_1h_input_tokens: 10, ephemeral_5m_input_tokens: 0 }, output_tokens: 9 } },
+    requestId: "req_1", type: "assistant", uuid: "u", timestamp: new Date(at * 1000).toISOString(), entrypoint: "cli", cwd: "/w/api", sessionId: "s" })}\n`);
+  fake.exec = (cmd, args) => (cmd === "sh" && args.at(-1) === path ? { stdout: execFileSync(cmd, args, { encoding: "utf8" }) } : null);
+  fake.terminals = [{ address: "t1", state: "live", labels: { "agent.account": ACCOUNTS[0].key, "agent.transcript": path } }];
+  return at;
+}
+const shares = (at) => { fake.stored[AGENT_CONTEXT] = { t1: { model: "claude-opus-4-6", context: 195000, ttl: 3600, at } }; };
+
+test("a heavy cache about to expire is told once per message, and never from an old reading", async (t) => {
+  const list = [{ address: "t1", status: "done", tab_name: "api", pane: "p1" }], tick = () => cacheExpiryAlerts(fake.stored[AGENT_CONTEXT], list, [{ pane: "p1", cwd: "/w/api" }]);
+  // The window was inactive while the agent worked: its last message is 10 minutes old, not 55.
+  const at = lastMessage(t, 600);
+  shares(at - 2700);
+  await tick();
+  assert.deepEqual([fake.notices, fake.stored[AGENT_CONTEXT].t1.at], [[], at]);
+  shares(lastMessage(t, 3305));
+  for (let i = 0; i < 2; i++) await tick();
   assert.equal(fake.notices.length, 1);
   assert.match(fake.notices[0].title, /5m/);
 });
 
-test("Quick replies on a cold heavy context offers /clear first, or a new agent on any account, its own included", async () => {
+test("Quick replies never offers to clear a cache that is still warm", async (t) => {
   fake.agents = [{ address: "t1", status: "idle", tab_name: "api", pane: "p1", focused: true, space: "sp1" }];
   fake.panes = [{ pane: "p1", cwd: "/w/api" }];
-  fake.terminals = [{ address: "t1", state: "live", labels: { "agent.account": ACCOUNTS[0].key } }];
-  fake.stored[AGENT_CONTEXT] = { t1: { model: "claude-opus-4-6", context: 195000, ttl: 3600, at: Math.floor(Date.now() / 1000) - 5000 } };
+  shares(lastMessage(t, 600) - 5000);
+  await openReplies("t1");
+  assert.equal(fake.overlays.at(-1).props.coldContext, 0);
+});
+
+test("Quick replies on a cold heavy context offers /clear first, or a new agent on any account, its own included", async (t) => {
+  fake.agents = [{ address: "t1", status: "idle", tab_name: "api", pane: "p1", focused: true, space: "sp1" }];
+  fake.panes = [{ pane: "p1", cwd: "/w/api" }];
+  shares(lastMessage(t, 5000));
   await openReplies("t1");
   fake.props = { ...fake.overlays.at(-1).props, overlay: "qr" };
   const view = new QuickReplies(), cx = fakeCx();
@@ -117,18 +144,14 @@ test("Quick replies on a cold heavy context offers /clear first, or a new agent 
   popup.close();
 });
 
-test("/clear goes only to a resting agent, and the message only once it rests again", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "relevo-clear-")), dir = join(root, ".local/state/relevo/prompts"), promptFile = join(dir, "a");
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  mkdirSync(dir, { recursive: true });
+test("/clear goes only to a resting agent, and the message only once it rests again", async () => {
   const send = async (...statuses) => {
     const sent = [];
-    writeFileSync(promptFile, "Go on");
-    const host = { exec: async (_cmd, args) => { sent.push(args.at(-1)); return { code: 0 }; }, record: async () => ({ status: statuses.shift() }), sleep: async () => {} };
-    const error = await clearAndSend({ userHome: root, payload: { address: "t1", promptFile }, host }).then(() => null, (e) => e.message);
+    const host = { exec: async (_cmd, args) => { assert.deepEqual(args.slice(0, 3), ["send", "--", "t1"]); sent.push(args.at(-1)); return { code: 0 }; }, record: async () => ({ status: statuses.shift() }), sleep: async () => {} };
+    const error = await clearAndSend({ payload: { address: "t1" }, prompt: "- go on", host }).then(() => null, (e) => e.message);
     return { sent, error };
   };
-  assert.deepEqual(await send("idle", "working", "idle"), { sent: ["/clear", "Go on"], error: null });
+  assert.deepEqual(await send("idle", "working", "idle"), { sent: ["/clear", "- go on"], error: null });
   assert.deepEqual(await send("working"), { sent: [], error: "The agent is working, so nothing was cleared" });
   assert.deepEqual((await send("done", "blocked")).sent, ["/clear"]);
 });

@@ -69,7 +69,8 @@ export const PROMPTS = ".local/state/relevo/prompts";
 // A copy of a Claude session that goes on by itself: two programs writing one session file would damage it.
 export function forkArgv(key, id, prompt = null) {
   if (!SESSION_UUID.test(id ?? "")) throw Error("Invalid session id");
-  return launchArgv(key, prompt, ["--resume", id, "--fork-session"], { env: { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" } });
+  // Claude would take a message that starts with a dash as an option.
+  return launchArgv(key, prompt?.startsWith("-") ? ` ${prompt}` : prompt, ["--resume", id, "--fork-session"], { env: { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" } });
 }
 
 // Agents write only their checkout and the reports folder, each by its own CLI's flags (lib/providers.js). `root` is
