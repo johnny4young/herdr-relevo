@@ -7,7 +7,7 @@ import { button, ease, lit, reveal } from "./lib/controls.js";
 import { MOTION } from "./lib/scale.js";
 
 export { MOTION } from "./lib/scale.js";
-export { button, ease, lit, reveal, surface, menuItem, menuTitle, menuSeparator, dialogHeader, dialogTitle, fieldFrame, titleText } from "./lib/controls.js";
+export { button, ease, lit, litInRow, reveal, surface, menuItem, menuTitle, menuSeparator, dialogHeader, dialogTitle, fieldFrame, titleText } from "./lib/controls.js";
 
 // Opens only HTTPS links so untrusted PR/run data cannot invoke local schemes or open(1) flags.
 export function openUrl(url) {

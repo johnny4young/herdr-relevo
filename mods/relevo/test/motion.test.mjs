@@ -9,6 +9,7 @@ import { fakeCx, find, flush } from "./fake/ui.mjs";
 
 const ui = await import("../ui.js");
 const { Inbox } = await import("../inbox.js");
+const { PrViews } = await import("../inbox-prs.js");
 const t = new Proxy({}, { get: (_x, name) => (typeof name === "string" ? `#${name}` : undefined) });
 const EASED = { duration: ui.MOTION.slow, easing: "ease-out" };
 
@@ -45,6 +46,19 @@ test("a menu row and a row you can select show the pointer; the selected row sta
   assert.equal(open.pressed.fill, t.selected);
   assert.equal(ui.row(t, "r-on", { title: "PR 1", onSelect: () => {}, selected: true }).hovered, null);
   assert.equal(ui.row(t, "r-still", { title: "PR 1" }).hovered, null);
+});
+
+test("each half of a split button lights apart from the row it sits on", () => {
+  const view = Object.assign(new PrViews(), { clones: {}, quotas: {} });
+  const pr = { url: "https://github.com/acme/app/pull/1", repo: "acme/app" };
+  const under = ui.row(t, "r", { title: "PR 1", onSelect: () => {} });
+  for (const [split, ids] of [[view.skillButton(t, pr, "fix", false), ["run-fix-", "pick-fix-"]], [view.deepButton(t, pr), ["deep-run-", "deep-pick-"]]]) {
+    for (const id of ids) {
+      const half = find(split, `${id}${pr.url}`);
+      assert.notEqual(half.hovered.fill, under.hovered.fill, id);
+      assert.notEqual(half.pressed.fill, under.pressed.fill, id);
+    }
+  }
 });
 
 test("a selected row's extra lines fade in from a container that was already there", () => {
