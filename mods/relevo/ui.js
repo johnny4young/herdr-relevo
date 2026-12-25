@@ -3,6 +3,12 @@ import { h_flex, v_flex, Button } from "gpui-base";
 import { appHome, exec, readTextFile, settings, shared, setShared, window } from "herdr";
 import { relevoKeys, formatShortcut } from "./lib/keys.js";
 import { QUOTA_WARN } from "./lib/account-status.js";
+import { button, ease, hoverCard, keyCap, lit, reveal, tipKey } from "./lib/controls.js";
+import { MOTION } from "./lib/scale.js";
+
+export { MOTION } from "./lib/scale.js";
+export { button, ease, lit, litInRow, reveal, surface, menu, menuFocus, menuList, menuNav, menuItem, menuTitle, menuSeparator, dialogHeader, dialogTitle, fieldFrame, titleText,
+  hoverCard, restingCard, cardTitle, cardFact, cardKey, keyCap, tipKey } from "./lib/controls.js";
 
 // Opens only HTTPS links so untrusted PR/run data cannot invoke local schemes or open(1) flags.
 export function openUrl(url) {
@@ -23,12 +29,6 @@ export function paced(fn, slower = 0) {
   };
 }
 
-const SIZES = {
-  sm: { h: 24, px: 7, text: 11, radius: 5 },
-  md: { h: 28, px: 9, text: 13, radius: 6 },
-  lg: { h: 32, px: 12, text: 13, radius: 6 },
-};
-
 export function overlayHeight(preferred, fraction = 0.85) {
   if (!Number.isFinite(preferred) || preferred <= 0 || !Number.isFinite(fraction) || fraction <= 0 || fraction > 1) return preferred;
   try {
@@ -38,39 +38,6 @@ export function overlayHeight(preferred, fraction = 0.85) {
   } catch {
     return preferred;
   }
-}
-
-const FILLED = { go: "blocked", accent: "accent" };
-// The words of a label, with its tip; a label of icons alone is read as its tip.
-function spoken(label, tip, id) {
-  const words = (Array.isArray(label) ? label : [label]).filter((part) => typeof part === "string").join(" ");
-  return words ? (tip ? `${words}. ${tip}` : words) : tip ?? id;
-}
-
-// kind: "outline" (default), "solid", "go" (the one action of a row that waits on you), "accent", "ghost" (no frame until hovered or selected) or "danger". A disabled button keeps its place and ignores clicks.
-export function button(t, id, label, onClick, { kind = "outline", size = "md", tip = null, disabled = false, selected = false, accessibleLabel = null } = {}) {
-  const s = SIZES[size];
-  const quiet = size === "sm" ? t.muted : t.foreground;
-  return Button.new(id).id(id).h(s.h).px(s.px).flex_none().flex().items_center().gap(5).rounded(s.radius).text_size(s.text)
-    .disabled(disabled).selected(selected).tab_index(0).tab_stop(!disabled)
-    .accessibility_label(accessibleLabel ?? spoken(label, tip, id))
-    .focus((el) => el.border_2().border_color(t.accent))
-    .when(disabled, (el) => el.bg(t.raised).text_color(t.dim))
-    .when(!disabled && kind === "solid", (el) => el.bg(t.solid).text_color(t.solid_foreground).cursor_pointer())
-    .when(!disabled && Boolean(FILLED[kind]), (el) => el.bg(t[FILLED[kind]]).text_color(t.solid_foreground).font_semibold().cursor_pointer())
-    .when(!disabled && kind === "outline", (el) => el.border_1().border_color(t.border).text_color(quiet).cursor_pointer()
-      .hover((st) => st.bg(t.hover).text_color(t.foreground)))
-    .when(!disabled && kind === "outline" && selected, (el) => el.bg(t.selected).border_color(t.accent).text_color(t.foreground))
-    .when(!disabled && kind === "ghost", (el) => el.text_color(selected ? t.foreground : quiet).cursor_pointer()
-      .when(selected, (g) => g.bg(t.selected)).hover((st) => st.bg(t.hover).text_color(t.foreground)))
-    .when(!disabled && kind === "danger", (el) => el.border_1().border_color(t.blocked).text_color(t.blocked).cursor_pointer()
-      .hover((st) => st.bg(t.hover)))
-    .when(Boolean(tip), (el) => el.tooltip(tip))
-    .when(!disabled, (el) => el.on_click((_e, cx) => {
-      cx.stop_propagation();
-      onClick(cx);
-    }))
-    .children(Array.isArray(label) ? label : [label]);
 }
 
 // A small status label; tone colors the text, the surface stays neutral.
@@ -140,33 +107,35 @@ export const meTint = (t) => `${t.blocked}12`;
 // lane · body (kind, what, why) · edge (age, the one action). `lines` always show under the title;
 // `below` holds the selected row's extra lines. Needs me/stuck/worktrees put `reason` on a second line so narrow panels never clip it.
 export function row(t, id, { turn = "open", kind = null, title, detail = null, reason = null, sub = null, lines = null, age = null, action = null,
-  selected = false, onSelect = null, below = null, tip = null, narrow = false, machine = null, twoLine = null } = {}) {
+  selected = false, onSelect = null, below = null, tip = null, card = null, narrow = false, machine = null, twoLine = null } = {}) {
   const hot = turn === "me" || turn === "stuck";
   const stacked = Boolean(reason) && (twoLine ?? (hot || Boolean(detail)));
   // Another machine's row wears that machine's Spaces color as a dot before its title.
   const where = machine ? `${machine.name}${machine.away ? " (offline)" : ""}` : null;
+  const head = v_flex().id(`${id}-head`).min_h(38).py(4).pr(8).gap(2).justify_center()
+    .child(h_flex().gap(8).items_center().min_w(0)
+      .child(lane(t, turn))
+      .child(h_flex().flex_1().min_w(0).gap(7).items_center()
+        .when(Boolean(kind), (el) => el.child(icon(kind, hot ? t.blocked : t.muted)))
+        .when(Boolean(machine), (el) => el.child(div().id(`${id}-machine`).size(7).flex_none().rounded_full().bg(machine.color).accessibility_label(where)))
+        .child(div().min_w(narrow ? 48 : 0).when(stacked && !detail, (el) => el.flex_1()).truncate().font_semibold().text_size(13).child(title))
+        .when(Boolean(detail), (el) => el.child(div().id(`${id}-detail`).flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(detail)))
+        .when(Boolean(reason) && !stacked, (el) => el.child(div().min_w(0).truncate().text_size(13)
+          .when(narrow, (r) => r.max_w(100)).when(!narrow, (r) => r.flex_1())
+          .text_color(hot ? t.blocked : t.muted).child(reason))))
+      .when(age != null, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(age)))
+      .when(Boolean(action), (el) => el.child(action)))
+    .when(stacked, (el) => el.child(div().id(`${id}-reason`).pl(LANE + 8 + (kind ? 19 : 0)).min_w(0).truncate().text_size(11)
+      .text_color(hot ? t.blocked : t.muted).tooltip(reason).child(reason)))
+    .when(Boolean(sub), (el) => el.child(h_flex().pl(LANE + 8 + 19).gap(7).items_center().min_w(0).text_size(11).text_color(t.muted).child(sub)))
+    .when(Boolean(lines), (el) => el.child(v_flex().pl(LANE + 8).min_w(0).gap(2).children(lines)));
   return v_flex().id(id).flex_none().rounded(6).border_1().border_color(selected ? t.accent : `${t.accent}00`)
     .when(selected, (el) => el.bg(t.selected))
-    .when(Boolean(onSelect), (el) => el.cursor_pointer().on_click((_e, cx) => onSelect(cx)))
-    .when(Boolean(tip || where), (el) => el.tooltip([where, tip].filter(Boolean).join(" · ")))
-    .child(v_flex().min_h(38).py(4).pr(8).gap(2).justify_center()
-      .child(h_flex().gap(8).items_center().min_w(0)
-        .child(lane(t, turn))
-        .child(h_flex().flex_1().min_w(0).gap(7).items_center()
-          .when(Boolean(kind), (el) => el.child(icon(kind, hot ? t.blocked : t.muted)))
-          .when(Boolean(machine), (el) => el.child(div().id(`${id}-machine`).size(7).flex_none().rounded_full().bg(machine.color).accessibility_label(where)))
-          .child(div().min_w(narrow ? 48 : 0).when(stacked && !detail, (el) => el.flex_1()).truncate().font_semibold().text_size(13).child(title))
-          .when(Boolean(detail), (el) => el.child(div().id(`${id}-detail`).flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(detail)))
-          .when(Boolean(reason) && !stacked, (el) => el.child(div().min_w(0).truncate().text_size(13)
-            .when(narrow, (r) => r.max_w(100)).when(!narrow, (r) => r.flex_1())
-            .text_color(hot ? t.blocked : t.muted).child(reason))))
-        .when(age != null, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(age)))
-        .when(Boolean(action), (el) => el.child(action)))
-      .when(stacked, (el) => el.child(div().id(`${id}-reason`).pl(LANE + 8 + (kind ? 19 : 0)).min_w(0).truncate().text_size(11)
-        .text_color(hot ? t.blocked : t.muted).tooltip(reason).child(reason)))
-      .when(Boolean(sub), (el) => el.child(h_flex().pl(LANE + 8 + 19).gap(7).items_center().min_w(0).text_size(11).text_color(t.muted).child(sub)))
-      .when(Boolean(lines), (el) => el.child(v_flex().pl(LANE + 8).min_w(0).gap(2).children(lines))))
-    .when(Boolean(below), (el) => el.child(v_flex().pl(LANE + 19).pr(8).pb(8).gap(5).children(below)));
+    .when(Boolean(onSelect), (el) => el.cursor_pointer().when(!selected, (r) => r.map(lit(t))).on_click((_e, cx) => onSelect(cx)))
+    .when(!card && Boolean(tip || where), (el) => el.tooltip([where, tip].filter(Boolean).join(" · ")))
+    // `card` (see restingCard) takes the tooltip's place, beside the list instead of over it.
+    .child(card ? hoverCard(t, `${id}-hover`, head, card.lines, { side: "left", onHover: card.onHover }) : head)
+    .when(Boolean(onSelect) || Boolean(below), (el) => el.child(reveal(`${id}-below`, Boolean(below), (b) => b.pl(LANE + 19).pr(8).pb(8).gap(5).children(below))));
 }
 
 // Rows are separated by a hairline that starts at the body, past the lane; an inset of 0 runs edge to edge.
@@ -176,8 +145,10 @@ export const joined = (t, rows) => rows.filter(Boolean).flatMap((el, i) => (i ? 
 // A row action as data, so its button, its key and its keycap come from one table; `el` is a control drawn elsewhere.
 export function actionButton(t, a) {
   if (a.el) return typeof a.el === "function" ? a.el() : a.el;
-  const { kind, size, tip, disabled, accessibleLabel } = a;
-  return button(t, a.id, a.label, a.run, { kind, size, tip, disabled, accessibleLabel });
+  const { kind, size, disabled, accessibleLabel, inRow } = a;
+  // A keyed action says its key where the pointer rests, the same key its cap shows on the selected row.
+  const tip = tipKey(a.tip ?? (a.key && typeof a.label === "string" ? a.label : null), a.key);
+  return button(t, a.id, a.label, a.run, { kind, size, tip, disabled, accessibleLabel, inRow });
 }
 
 // The keys a row answers, from the same table its buttons come from.
@@ -205,11 +176,8 @@ export const legend = (t, id, counts, { narrow = false, dots = false } = {}) => 
 
 const monoFont = () => settings().font_family ?? "JetBrains Mono";
 export function keycap(t, label, { tone = null, font = monoFont() } = {}) {
-  const ink = tone ?? t.muted;
   const shown = typeof label === "string" && /^(?:cmd|ctrl|alt|shift)-/.test(label) ? formatShortcut(label) : label;
-  return div().min_w(17).h(17).px(4).flex().flex_none().items_center().justify_center()
-    .rounded(4).border_1().border_b(2).border_color(tone ?? t.border).bg(t.background).text_size(11).text_color(ink)
-    .font_family(font).child(shown === "enter" ? icon("enter", ink, 10) : shown);
+  return keyCap(t, shown === "enter" ? icon("enter", tone ?? t.muted, 10) : shown, { tone, font });
 }
 
 // The keys that work in this list, at its foot; `right`, like each key, is [caps, label] and sits at the far edge.
@@ -261,13 +229,15 @@ export const legs = (t, list, { bare = false } = {}) => h_flex().gap(bare ? 2 : 
 
 // A usage window: fill to the level, a tick where its time is (pace 0–1, like a quota window's).
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
-export function band(t, width, pct, pace = null, { thin = false, tone = null } = {}) {
+export function band(t, width, pct, pace = null, { thin = false, tone = null, id = null } = {}) {
   const [bar, box, top] = thin ? [2, 5, 1.5] : [3, 7, 2], fill = clamp(pct, 0, 100);
+  // With an id, the fill and the tick slide to a new reading instead of jumping.
+  const slide = (el, part, property) => (id ? el.id(`${id}-${part}`).transition(property, ease(MOTION.slow)) : el);
   return div().relative().w(width).h(box).flex_none()
     .child(div().absolute().left(0).top(top).w(width).h(bar).rounded(2).bg(t.raised))
-    .child(div().absolute().left(0).top(top).h(bar).rounded(2).bg(tone ?? quotaTone(t, fill)).w(Math.max(fill ? 2 : 0, Math.round((width * fill) / 100))))
-    .when(pace != null, (el) => el.child(div().absolute().top(0).w(1).h(box).bg(t.foreground).opacity(0.7)
-      .left(Math.round(width * clamp(pace, 0, 1)))));
+    .child(slide(div().absolute().left(0).top(top).h(bar).rounded(2).bg(tone ?? quotaTone(t, fill)).w(Math.max(fill ? 2 : 0, Math.round((width * fill) / 100))), "fill", "width"))
+    .when(pace != null, (el) => el.child(slide(div().absolute().top(0).w(1).h(box).bg(t.foreground).opacity(0.7)
+      .left(Math.round(width * clamp(pace, 0, 1))), "tick", "left")));
 }
 
 // What a popup's key handler asks first: a chord is the app's, and 1–9 pick a numbered row.
@@ -318,6 +288,9 @@ export function foldRow(view, t, id, key, label, { gap = false, onOpen = null, a
   return h_flex().min_h(28).pl(LANE).pr(8).when(gap, (el) => el.pt(6)).when(!gap, (el) => el.py(2))
     .items_center().gap(6).child(trigger).child(after);
 }
+
+// A fold's rows under its line, fading in as it opens.
+export const foldBody = (view, key, rows, gap = 2) => reveal(`fold-${key}`, Boolean(view.expanded[key]), (el) => el.flex_none().gap(gap).children(rows().filter(Boolean)));
 
 // A text field keeps ⌘Enter from the window: a textarea inserts the line break, then emits submit.
 export function onSubmitChord(state, run) {

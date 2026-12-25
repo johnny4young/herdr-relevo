@@ -82,7 +82,7 @@ export { QUOTA_STRATEGIES };
 export const configuredQuotaStrategy = (c) => (QUOTA_STRATEGIES.includes(c?.QUOTA_STRATEGY) ? c.QUOTA_STRATEGY : null);
 const NOTES = {
   RUN_CODEX_MODEL: "// The model a run's Codex agent uses.",
-  RUN_CODEX_APPROVAL: "// \"approve-for-me\": Codex executors use --approve-for-me (implies workspace-write) instead of --ask-for-approval on-request.",
+  RUN_CODEX_APPROVAL: "// \"approve-for-me\": Codex executors use --approve-for-me (implies workspace-write) instead of --ask-for-approval on-request. Without it, what Codex asks for goes to you.",
   RUN_MUST_FIX: "// A run's reviewer sends the work back only for findings at this level or above: \"blocker\", \"major\" or \"minor\".",
   RUN_DRAFT_PR: "// false: accepting a run in its own worktree only commits to its branch, without opening the draft pull request.",
   RUN_SANDBOX: "// true: a run's agents also keep Bash in the OS sandbox, where builds that need the network fail. Claude's auto mode still reviews each command.",

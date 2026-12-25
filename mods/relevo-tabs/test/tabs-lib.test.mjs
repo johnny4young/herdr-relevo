@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
 
-import { dragMove, find, isTabExitedAgent, tabLabel, tabProgram, trafficLightsPadding } from "../lib/tabs.js";
+import { dragMove, find, isTabEnded, tabLabel, tabProgram, trafficLightsPadding } from "../lib/tabs.js";
 
 describe("relevo-tabs pure module isolation", () => {
   it("lib/tabs.js does not import herdr, gpui or main.js", () => {
@@ -99,21 +99,10 @@ describe("trafficLightsPadding", () => {
   });
 });
 
-describe("isTabExitedAgent", () => {
-  it("marks live idle shell tabs labeled agent.ended and skips busy or active agent tabs", () => {
-    const panes = [
-      { tab: "t1", terminal: "a1" },
-      { tab: "t2", terminal: "a2" },
-      { tab: "t3", terminal: "a3" },
-    ];
-    const terms = new Map([
-      ["a1", { address: "a1", state: "live", pid: 10, foreground: { pid: 10 }, labels: { "agent.ended": "1700000000" } }],
-      ["a2", { address: "a2", state: "live", pid: 10, foreground: { pid: 99 }, labels: { "agent.ended": "1700000000" } }],
-      ["a3", { address: "a3", state: "live", pid: 10, foreground: { pid: 10 }, labels: {} }],
-    ]);
-    assert.equal(isTabExitedAgent({ id: "t1", status: null }, panes, terms), true);
-    assert.equal(isTabExitedAgent({ id: "t1", status: "working" }, panes, terms), false);
-    assert.equal(isTabExitedAgent({ id: "t2", status: null }, panes, terms), false);
-    assert.equal(isTabExitedAgent({ id: "t3", status: null }, panes, terms), false);
+describe("isTabEnded", () => {
+  it("marks a tab only when every terminal in it is a shell an ended session left", () => {
+    const panes = [{ tab: "t1", terminal: "a1" }, { tab: "t2", terminal: "a1" }, { tab: "t2", terminal: "a2" }];
+    const ended = new Set(["a1"]);
+    assert.deepEqual(["t1", "t2", "t3"].map((id) => isTabEnded({ id }, panes, ended)), [true, false, false]);
   });
 });

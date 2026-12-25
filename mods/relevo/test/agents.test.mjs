@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
 import { fake, resetFake } from "./fake/herdr.mjs";
-import { fakeCx, find, flush, text } from "./fake/ui.mjs";
+import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
 
 const { default: Agents, folderNote, folderOfSpace, leadPanes } = await import("../../relevo-agents/main.js");
 const pins = () => fake.runs.filter(([name]) => name === "terminal.pin").map(([, args]) => args);
@@ -144,7 +144,7 @@ test("a waiting agent's row says why, in its own line and colour; another's old 
 
 test("a row says its folder only when the space's name doesn't, selected or not", async () => {
   const list = [agent("t1", { space_name: "gos", cwd: "/home/test/code/repos", focused: true }), agent("t2", { space_name: "app", cwd: "/home/test/code/repos/app" })];
-  const { ui } = await open(list);
+  const { ui, cx } = await open(list);
   let drawn = ui();
   assert.equal(text(find(drawn, "folder-t1")), "code/repos");
   list[0].focused = false;
@@ -153,9 +153,20 @@ test("a row says its folder only when the space's name doesn't, selected or not"
   list[0].focused = true;
   drawn = ui();
   assert.equal(text(find(drawn, "folder-t1")), "code/repos");
-  assert.equal(find(drawn, "ag-t1").tip, "/home/test/code/repos");
   assert.equal(find(drawn, "folder-t2"), null);
-  assert.equal(find(drawn, "ag-t2").tip, "/home/test/code/repos/app");
+  // The whole path is in the row's card, built once the pointer is on the row.
+  assert.equal(find(drawn, "ag-t1").tip, null);
+  assert.equal(find(drawn, "card-t1").card, null);
+  find(drawn, "ag-t1").handlers.on_hover(true, cx);
+  drawn = ui();
+  assert.equal(find(drawn, "card-t1").side, "left_center");
+  assert.match(text(find(drawn, "card-t1").card), /Folder \/home\/test\/code\/repos$/);
+  assert.equal(find(drawn, "card-t2").card, null);
+  find(drawn, "ag-t1").handlers.on_hover(false, cx);
+  drawn = ui();
+  assert.ok(find(drawn, "card-t1").card, "the card stays when the pointer leaves the row to reach it");
+  find(drawn, "ag-t2").handlers.on_hover(true, cx);
+  assert.match(text(find(ui(), "card-t2").card), /Folder \/home\/test\/code\/repos\/app$/);
 });
 
 test("folderNote: home, a subfolder and another machine", () => {
@@ -244,6 +255,16 @@ test("Claude Desktop sessions that work, ask or wait for review join the section
   assert.equal(find(ui(), "dk-said-local_1"), null, "a second click closes it");
 });
 
+test("Settle on an opened Desktop session hides it and asks Reviews to save it", async () => {
+  fake.stored["relevo.desktop"] = [{ id: "local_1", project: "app", state: "blocked", at: Date.now() / 1000, needs: "Pick one" }];
+  const { ui, cx } = await open([]);
+  click(find(ui(), "dk-local_1"), cx);
+  click(find(ui(), "dk-settle-local_1"), cx);
+  assert.equal(find(ui(), "dk-local_1"), null);
+  assert.deepEqual([fake.stored["relevo.settle.ask"].kind, fake.stored["relevo.settle.ask"].id], ["desktop", "local_1"]);
+  assert.equal(fake.runs.at(-1)[0], "relevo.settle-start");
+});
+
 test("Claude in a terminal outside Herdr joins the section of its state, with its app, and a click offers to show that app", async () => {
   const now = Date.now() / 1000;
   fake.stored["relevo.elsewhere"] = [
@@ -287,6 +308,12 @@ test("an agent's row says its model, context and how long its cache lasts while 
   assert.equal(find(ui(), "ctx-t1").items[1].items[0].fill, "#accent");
   fake.stored["relevo.agentContext"].t1.at = now - 4000;
   assert.match(text(find(ui(), "ctx-t1")), /cache gone/);
+  const share = (model) => {
+    fake.stored["relevo.agentContext"].t1 = { model, context: 100000, ttl: 3600, at: now };
+    return /(\d+)% of its window/.exec(find(ui(), "ctx-t1").tip)[1];
+  };
+  assert.deepEqual(["claude-opus-4-6", "claude-sonnet-5", "claude-fable-5-1", "claude-haiku-5-5"].map(share), ["10", "10", "10", "10"]);
+  assert.deepEqual(["claude-haiku-4-5-20251001", "claude-sonnet-4-20250514", "claude-3-7-sonnet-20250219"].map(share), ["50", "50", "50"]);
 });
 
 const glance = () => {

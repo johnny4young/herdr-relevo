@@ -18,7 +18,7 @@ const SHADOWS = { xs: "0 1px 1px #0000000d", sm: "0 1px 2px #0000001a", md: "0 4
 const QUIET = new Set([
   "tooltip", "accessibility_label", "accessibility_description", "role", "tab_index", "tab_stop", "track_focus", "track_scroll",
   "hover", "focus", "focus_visible", "active", "group", "group_hover", "loop", "transition", "mode", "selectable", "occlude",
-  "key_context", "debug_selector", "visible_on_hover", "window_drag",
+  "key_context", "debug_selector", "visible_on_hover", "window_drag", "anchor", "open_delay", "close_delay",
 ]);
 
 const set = (css) => (n) => void Object.assign(n.style, css);
@@ -120,6 +120,9 @@ export function element(kind = "div", extra = {}) {
         if (name === "id") target.key = args[0];
         else if (name === "child") target.items.push(args[0]);
         else if (name === "children") target.items.push(...args[0]);
+        else if (name === "trigger") target.items.push(args[0]);
+        // A hover card's lines are not in a still picture; a scene can draw `card` itself.
+        else if (name === "content") target.card = args[0];
         else if (name === "when") { if (args[0]) args[1](el); }
         else if (name === "when_some") { if (args[0] != null) args[1](el, args[0]); }
         else if (name === "map") return args[0](el);

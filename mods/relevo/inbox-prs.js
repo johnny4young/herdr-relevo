@@ -9,8 +9,8 @@ import { reviewAlerts, prAlerts, mergedAlert } from "./alerts.js";
 import { REPOS_ROOT } from "./config.js";
 import * as config from "./config.js";
 import { LAUNCHED, SKILLS, configuredSkill, launched, launchSkill } from "./skills.js";
-import { spinner, withKey, icon, seg, diffRatio, openUrl } from "./ui.js";
-import { CI_WORDS, ciRunning, prName, prReason, prTurn } from "./lib/lanes.js";
+import { spinner, withKey, icon, seg, diffRatio, openUrl, litInRow, cardTitle, cardFact } from "./ui.js";
+import { CI_WORDS, ciRunning, prFacts, prName, prReason, prTurn } from "./lib/lanes.js";
 import { BASE_CACHE_MS, applySystemicHolds, baseCheckVerdict, baseKey, failingCheckNames, onlyFailingCI } from "./lib/systemic-ci.js";
 import { STACK_CACHE_MS, detectMergedBase, isStackedPR, isValidRefName, restackNotice } from "./lib/stack.js";
 import { runtimeCommand } from "./runtime-cli.js";
@@ -40,6 +40,15 @@ const ADDRESSED = ".local/state/relevo/addressed.json";
 
 const contextKey = (repo) => contextFor(repo).key;
 const STUCK_MS = 120000;
+// A half of a filled split button keeps its color, as a filled button does.
+const solidHalf = (fill) => (el) => el.hover((s) => s.bg(fill)).active((s) => s.opacity(0.8));
+
+// The card beside a PR's row: its whole title, then what the row has no room for.
+export const prHover = (t, pr) => [
+  cardTitle(pr.title),
+  div().text_color(t.dim).child(`${pr.repo} #${pr.number} · updated ${ago(seconds(pr.updatedAt))}`),
+  ...prFacts({ ...pr, ci: pr.ci ?? ciOf(pr) }).map(([label, value]) => cardFact(t, label, value)),
+];
 
 export class PrViews {
   // Launched skills, read once per render.
@@ -206,8 +215,9 @@ export class PrViews {
     let tree = null;
     if (e.head) {
       this.treesAt = Date.now();
-      this.worktrees = await scanWorktrees(true).catch(() => this.worktrees);
-      tree = this.worktrees.find((w) => w.merged && w.branch === e.head && (clone ? w.main === clone : w.repo === name)) ?? null;
+      const all = await scanWorktrees(true, { scratch: true }).catch(() => this.worktrees);
+      tree = all.find((w) => w.merged && w.branch === e.head && (clone ? w.main === clone : w.repo === name)) ?? null;
+      this.worktrees = all.filter((w) => !w.scratch || w === tree);
     }
     if (tree) this.pendingSel = { id: `wt-${tree.path}`, at: Date.now() };
     mergedAlert(e, tree, contextKey);
@@ -216,7 +226,7 @@ export class PrViews {
   openSkillMenu(pr, skill = pr.skills?.[0] ?? "review", reviews = false) {
     if (!this.clones[pr.repo]) return;
     const current = pickAccount(pr.repo, this.quotas).key;
-    openOverlay({ mod: "relevo", kind: "popup", width: 360, height: 170 + 34 * (reviews ? 6 : Object.keys(SKILLS).length),
+    openOverlay({ mod: "relevo", kind: "popup", width: 360, height: 176 + 34 * (reviews ? 6 : Object.keys(SKILLS).length),
       props: { role: "account-menu", pr: { url: pr.url, number: pr.number, repo: pr.repo, updatedAt: pr.updatedAt, title: pr.title,
         headRefName: pr.headRefName, baseRefName: pr.baseRefName, headRefOid: pr.headRefOid, isCrossRepository: pr.isCrossRepository, untrusted: Boolean(pr.untrusted) },
       skill, reviews, folder: this.clones[pr.repo], current } });
@@ -237,7 +247,7 @@ export class PrViews {
         .accessibility_label(available ? `Run ${action.name} with ${acct.label}. ${tip}` : `Skill unavailable. ${tip}`).focus((s) => s.border_2().border_color(t.accent))
         .flex().h_full().pl(9).pr(7).gap(5).items_center().cursor_pointer()
         .text_size(11).text_color(available ? fg : t.dim).when(solid && skill === "conflicts", (el) => el.font_semibold())
-        .tooltip(tip).hover((s) => s.bg(solid ? fill : t.hover))
+        .tooltip(tip).map(solid ? solidHalf(fill) : litInRow(t))
         .when(available, (el) => el.on_click((_e, cx) => {
           cx.stop_propagation();
           launchSkill(pr, skill, pick.key, folder);
@@ -251,7 +261,7 @@ export class PrViews {
         .h_full().px(6).flex().items_center().cursor_pointer()
         .text_size(11).text_color(fg)
         .border_l(1).border_color(solid ? t.solid_foreground : t.border)
-        .hover((s) => s.bg(solid ? fill : t.hover)).tooltip("Choose the account")
+        .map(solid ? solidHalf(fill) : litInRow(t)).tooltip("Choose the account")
         .on_click((_e, cx) => {
           cx.stop_propagation();
           this.openSkillMenu(pr, skill);
@@ -265,14 +275,14 @@ export class PrViews {
     return h_flex().id(`deep-${pr.url}`).h(24).flex_none().rounded(6).overflow_hidden().border_1().border_color(t.border)
       .child(Button.new(`deep-run-${pr.url}`).id(`deep-run-${pr.url}`).tab_index(0).disabled(busy).accessibility_label("Deep review")
         .focus((s) => s.border_2().border_color(t.accent)).flex().h_full().px(9).items_center().cursor_pointer()
-        .text_size(11).text_color(busy ? t.dim : t.foreground).hover((s) => s.bg(t.hover))
+        .text_size(11).text_color(busy ? t.dim : t.foreground).map(litInRow(t))
         .tooltip("Claude and Codex each review the whole PR against its base after its tests run; their findings wait in Runs")
         .on_click((_e, cx) => { cx.stop_propagation(); openDeepReview(pr, this.clones[pr.repo]); })
         .child(busy ? "Starting review…" : "Deep review"))
       .child(Button.new(`deep-pick-${pr.url}`).id(`deep-pick-${pr.url}`).tab_index(0).accessibility_label("Choose a review skill")
         .focus((s) => s.border_2().border_color(t.accent)).h_full().px(6).flex().items_center().cursor_pointer()
         .text_size(11).text_color(t.foreground).border_l(1).border_color(t.border)
-        .hover((s) => s.bg(t.hover)).tooltip("Your most used review skills")
+        .map(litInRow(t)).tooltip("Your most used review skills")
         .on_click((_e, cx) => { cx.stop_propagation(); this.openSkillMenu(pr, null, true); })
         .child(icon("chevron-down", null, 10)));
   }
@@ -374,7 +384,7 @@ export class PrViews {
 
   draftCard(t, pr) {
     return this.item(t, `pr-${pr.url}`, {
-      turn: "open", kind: "pr", title: prName(pr), detail: pr.title, reason: "draft", tip: pr.title, age: ago(seconds(pr.updatedAt), true),
+      turn: "open", kind: "pr", title: prName(pr), detail: pr.title, reason: "draft", tip: pr.title, card: () => prHover(t, pr), age: ago(seconds(pr.updatedAt), true),
       lines: this.prLines(t, pr),
       ...this.draftActions(pr),
     });
@@ -754,7 +764,7 @@ export class PrViews {
     const systemic = !requested ? this.systemic?.byUrl?.get(pr.url) ?? null : null;
     return this.item(t, `pr-${pr.url}`, {
       turn: prTurn(pr, { requested, seen, busy, ready, systemic }), done: addressed, kind: requested ? "review" : "pr",
-      title: prName(pr), detail: pr.title, reason: prReason(pr, { requested, ready, systemic, other }), tip: pr.title,
+      title: prName(pr), detail: pr.title, reason: prReason(pr, { requested, ready, systemic, other }), tip: pr.title, card: () => prHover(t, pr),
       age: ago(seconds(pr.updatedAt), true),
       lines: () => this.prLines(t, pr, l && (seen || busy)
         ? div().text_size(11).text_color(working ? t.working : t.dim).child(this.agentLine(pr, agent)) : null, { requested }),

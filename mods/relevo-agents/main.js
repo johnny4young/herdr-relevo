@@ -11,6 +11,7 @@ import { folderOfSpace, kidStatus, leadPanes, plainTurn, RANK, rankOf as baseRan
 import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
 import { cacheState, contextWindowFor, formatModelName, kTokens } from "./lib/pulse.js";
 import { taskBag } from "./lib/tasks.js";
+import { cardFact, cardTitle, hoverCard, menu, menuFocus, menuTitle } from "./lib/controls.js";
 
 export { leadPanes, folderOfSpace };
 
@@ -175,6 +176,17 @@ const CI = {
   PENDING: ["◌", "ansi3", "CI running"], EXPECTED: ["◌", "ansi3", "CI running"], CANCELLED: ["⊘", "ansi3", "CI cancelled"],
 };
 
+// The card beside an agent's row: what the row shortens or has no room for.
+export const agentCard = (t, { name, what, account, cwd, branch, pr, machine }) => [
+  cardTitle(name),
+  what && div().text_color(t.muted).child(what),
+  account && cardFact(t, "Account", account),
+  cwd && cardFact(t, "Folder", cwd),
+  branch && cardFact(t, "Branch", branch),
+  pr && cardFact(t, "PR", `#${pr.number}${CI[pr.ci] ? ` · ${CI[pr.ci][2]}` : ""}`),
+  machine && cardFact(t, "Machine", machine),
+];
+
 // The agent's PR: number, CI and size. A click opens it instead of focusing the agent.
 function prTag(t, a, pr) {
   const [glyph, color, says] = CI[pr.ci] ?? [];
@@ -196,7 +208,7 @@ function storedJson(key, fallback) {
 
 export default class Agents extends View {
   init(_props, cx) {
-    if (props()?.sortMenu) return;
+    if (props()?.sortMenu) return void taskBag(this).track(menuFocus(this, cx));
     this.folded = new Set();
     this.helperToggled = new Set();
     this.lastFoldHelpers = null;
@@ -264,28 +276,16 @@ export default class Agents extends View {
 
   sortMenu(t) {
     const on = sortOf().id;
-    return v_flex()
-      .w_full()
-      .p(5)
-      .bg(t.popover)
-      .text_size(13)
-      .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).child("Sort agents"))
-      .children(SORTS.map((s) => h_flex()
-        .id(`sort-${s.id}`)
-        .h(31)
-        .px(8)
-        .gap(9)
-        .rounded(7)
-        .items_center()
-        .text_color(t.foreground)
-        .hover((el) => el.bg(t.hover))
-        .on_click(() => {
-          setShared("agents.sort", s.id);
-          closeOverlay(props().overlay);
-        })
-        .child(svg(`mods/workspace-chrome/${s.icon}.svg`).size(14).flex_none().text_color(t.muted))
-        .child(div().flex_1().child(s.label))
-        .when(s.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground)))));
+    return menu(t, this, "sort-menu", [{ el: menuTitle(t, "sort-title", "Sort agents") }, ...SORTS.map((s) => ({
+      id: `sort-${s.id}`, label: s.label,
+      run: () => {
+        setShared("agents.sort", s.id);
+        closeOverlay(props().overlay);
+      },
+      icon: svg(`mods/workspace-chrome/${s.icon}.svg`).size(14).flex_none().text_color(t.muted),
+      note: s.id === on ? svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground) : null,
+      spoken: s.id === on ? `${s.label}, current` : s.label,
+    }))]);
   }
 
   // Settled: out of the way under its own group until the agent works or asks again.
@@ -298,7 +298,7 @@ export default class Agents extends View {
       .text_size(13)
       .text_color(on ? t.accent : t.dim)
       .cursor_pointer()
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
       .tooltip(on ? "Back to the list" : "Settle: out of the way until it works or asks again")
       .on_click((_e, cx) => {
         cx.stop_propagation();
@@ -336,6 +336,7 @@ export default class Agents extends View {
       if (!cur.includes(s.id)) setShared(key, [...cur, s.id]);
       setShared("relevo.settle.ask", { kind: settleKind, id: s.id, at: Date.now() });
       if (this.openOutside === s.id) this.openOutside = null;
+      run("relevo.settle-start");
       cx.notify();
     };
     return v_flex()
@@ -347,7 +348,7 @@ export default class Agents extends View {
       .border_color(open ? t.accent : `${t.accent}00`)
       .when(open, (el) => el.bg(t.selected))
       .cursor_pointer()
-      .hover((el) => el.bg(t.hover))
+      .hover((el) => el.bg(t.hover)).active((el) => el.bg(t.selected))
       .tooltip(s.title || s.cwd || s.project)
       .on_click((_e, cx) => { this.openOutside = open ? null : s.id; cx.notify(); })
       .child(h_flex().h(rowH).flex_none().items_center().gap(8)
@@ -364,16 +365,16 @@ export default class Agents extends View {
         .when(Boolean(said), (c) => c.child(div().id(`${prefix}-said-${s.id}`).text_color(t.foreground).child(said)))
         .when(Boolean(go || secondary || settleKind), (c) => c.child(h_flex().gap(6).items_center().flex_wrap()
           .when(Boolean(secondary), (b) => b.child(div().id(`${prefix}-pull-${s.id}`).px(6).h(22).flex().flex_none().items_center().whitespace_nowrap().rounded(5).border_1()
-            .border_color(t.accent).text_color(t.foreground).hover((s) => s.bg(t.hover))
+            .border_color(t.accent).text_color(t.foreground).hover((b) => b.bg(t.hover)).active((b) => b.bg(t.selected))
             .on_click((_e, cx) => { cx.stop_propagation(); secondary.run(); })
             .child(secondary.label)))
           .when(Boolean(go), (b) => b.child(div().id(`${prefix}-open-${s.id}`).px(6).h(22).flex().flex_none().items_center().whitespace_nowrap().rounded(5).border_1()
-            .border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover))
+            .border_color(t.border).text_color(t.foreground).hover((b) => b.bg(t.hover)).active((b) => b.bg(t.selected))
             .when(Boolean(go.tip), (el) => el.tooltip(go.tip))
             .on_click((_e, cx) => { cx.stop_propagation(); go.run(); })
             .child(go.label)))
           .when(Boolean(settleKind) && s.state !== "working", (b) => b.child(div().id(`${prefix}-settle-${s.id}`).px(6).h(22).flex().flex_none().items_center().whitespace_nowrap().rounded(5).border_1()
-            .border_color(t.border).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .border_color(t.border).text_color(t.muted).hover((b) => b.bg(t.hover).text_color(t.foreground)).active((b) => b.bg(t.selected))
             .tooltip("Settle: hide until this session does something new")
             .on_click((_e, cx) => { cx.stop_propagation(); settleOutside(cx); })
             .child("✓ Settle")))))));
@@ -461,7 +462,7 @@ export default class Agents extends View {
       .items_center()
       .text_size(13)
       .when(on, (el) => el.bg(t.raised))
-      .hover((s) => s.bg(t.hover))
+      .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
       .on_click(() => this.peek(k.address))
       .children(s.lines.map(l => div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(l), el => el.border_l(1.5).border_color(t.input))
@@ -543,7 +544,7 @@ export default class Agents extends View {
         .text_size(11)
         .text_color(open ? t.dim : (t[top] ?? t.dim))
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
         .on_click((_e, cx) => {
           cx.stop_propagation();
           toggleHelperFold(this.helperToggled, a.address);
@@ -594,7 +595,7 @@ export default class Agents extends View {
           .flex_none()
           .items_center()
           .gap(4)
-          .hover((s) => s.bg(t.hover))
+          .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
           .on_click(() => run("pane.focus", { pane: a.pane }))
           .when(away, (el) => el.opacity(0.5))
           .when(Boolean(look), (el) => el.child(dot(6)))
@@ -614,7 +615,7 @@ export default class Agents extends View {
         .rounded(4)
         .text_color(t.dim)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
         .tooltip(isPinned ? "Unpin" : "Pin to the top")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -632,7 +633,7 @@ export default class Agents extends View {
         .text_size(13)
         .text_color(t.dim)
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected))
         .tooltip("Send a message or a quick reply")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -722,19 +723,21 @@ export default class Agents extends View {
         .border_color(selected ? t.accent : `${t.accent}00`)
         .when(selected, (el) => el.bg(t.selected))
         .cursor_pointer()
-        .hover((s) => s.bg(t.hover))
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .on_hover((on, cx) => {
           // Moving to the next row redraws once, on its enter; leaving the list redraws a moment later.
           const seq = this.hoverSeq = (this.hoverSeq ?? 0) + 1;
-          if (on) { this.hovered = a.address; cx.notify(); return; }
+          if (on) { this.hovered = this.cardFor = a.address; cx.notify(); return; }
           if (this.hovered !== a.address) return;
           this.hovered = null;
           taskBag(this).replace("hover", cx.timer.after(HOVER_SETTLE_MS, (cx) => { if (seq === this.hoverSeq) cx.notify(); }));
         })
         .on_click(() => run("pane.focus", { pane: a.pane }))
         .when(away, (el) => el.opacity(0.5))
-        .when(Boolean(cwd || machine), (el) => el.tooltip([machineTip, cwd].filter(Boolean).join(" · ")))
-        .child(line)
+        // Entering a row redraws it, so only that row builds its card, and keeps it when the pointer leaves for the card.
+        .child(hoverCard(t, `card-${a.address}`, line, this.cardFor === a.address ? agentCard(t, {
+          name, what, account: setup().accounts[own["agent.account"]]?.label, cwd, branch: paneOf.get(a.pane)?.branch, pr, machine: machineTip,
+        }) : []))
         .when(Boolean(second), (el) => el.child(second));
     };
 

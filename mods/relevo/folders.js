@@ -33,58 +33,10 @@ function save(next) {
   return exec("sh", atomicWriteArgv(filePath(), `${JSON.stringify(next)}\n`));
 }
 
-// Reads [remote "origin"] url directly from each clone's .git/config in one awk pass,
-// falling back to `git remote get-url origin` only for repos with include/includeIf or no inline origin URL.
-const FAST_ORIGINS = [
-  'root="$1"; [ -d "$root" ] || exit 0',
-  'stat -f "%m %z" "$root" 2>/dev/null || stat -c "%Y %s" "$root" 2>/dev/null || echo "0 0"',
-  'printf -- "---\\n"',
-  'awk \'',
-  '  FNR == 1 {',
-  '    if (repo != "") { if (inc || url == "") print "FALLBACK\t" repo; else print repo "\t" url }',
-  '    n = split(FILENAME, p, "/"); repo = p[n - 2]; in_origin = 0; inc = 0; url = ""',
-  '  }',
-  '  /^\\[/ { in_origin = ($0 ~ /^\\[remote[[:space:]]+"origin"\\]/); if ($0 ~ /^\\[include/) inc = 1; next }',
-  '  in_origin && /^[[:space:]]*url[[:space:]]*=/ { sub(/^[[:space:]]*url[[:space:]]*=[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); url = $0 }',
-  '  END { if (repo != "") { if (inc || url == "") print "FALLBACK\t" repo; else print repo "\t" url } }',
-  '\' "$root"/*/.git/config 2>/dev/null',
-].join("\n");
-
-let cachedRootSig = null;
-let cachedRepos = null;
-
 // Folder rules can only match paths, so each context's folder lists the clones its orgs own.
 async function reposByContext() {
-  const root = `${home()}/${ROOT}`;
-  const fast = await exec("sh", ["-c", FAST_ORIGINS, "sh", root]).catch(() => null);
-  const raw = String(fast?.stdout ?? "");
-  const sep = raw.indexOf("\n---\n");
-  if (fast?.code === 0 && sep !== -1) {
-    const sig = raw.slice(0, sep).trim();
-    const body = raw.slice(sep + 5);
-    if (sig && sig === cachedRootSig && cachedRepos && !body.includes("FALLBACK\t")) return cachedRepos;
-    const out = Object.fromEntries(BASE.map((b) => [b.id, []]));
-    const fallbacks = [];
-    for (const line of body.split("\n").filter(Boolean)) {
-      const [first, second] = line.split("\t");
-      if (first === "FALLBACK") fallbacks.push(second);
-      else if (first && second) out[contextFor(second).key].push(first);
-    }
-    if (fallbacks.length) {
-      const fbScript = 'root="$1"; shift; for n in "$@"; do u=$(git -C "$root/$n" remote get-url origin 2>/dev/null) && printf "%s\\t%s\\n" "$n" "$u"; done';
-      const fb = await exec("sh", ["-c", fbScript, "sh", root, ...fallbacks]).catch(() => null);
-      for (const line of String(fb?.stdout ?? "").split("\n").filter(Boolean)) {
-        const [name, url] = line.split("\t");
-        if (name && url) out[contextFor(url).key].push(name);
-      }
-    }
-    for (const key of Object.keys(out)) out[key].sort();
-    cachedRootSig = sig;
-    cachedRepos = out;
-    return out;
-  }
-  const script = 'for d in "$1"/*/; do u=$(git -C "$d" remote get-url origin 2>/dev/null) && printf "%s\\t%s\\n" "$(basename "$d")" "$u"; done';
-  const r = await exec("sh", ["-c", script, "sh", root]);
+  const script = 'for d in "$1"/*/; do n=${d%/}; n=${n##*/}; u=$(git -C "$d" remote get-url origin 2>/dev/null) && printf "%s\\t%s\\n" "$n" "$u"; done';
+  const r = await exec("sh", ["-c", script, "sh", `${home()}/${ROOT}`]);
   const out = Object.fromEntries(BASE.map((b) => [b.id, []]));
   for (const line of r.stdout.split("\n").filter(Boolean).sort()) {
     const [name, url] = line.split("\t");

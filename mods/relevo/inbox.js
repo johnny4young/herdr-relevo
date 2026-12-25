@@ -2,7 +2,7 @@ import { GoalViews, GOAL_MODE } from "./inbox-goals.js";
 import { div } from "gpui-kit";
 import { PreviewInbox } from "./decision-preview.js";
 import { SnapshotInbox } from "./snapshot-preview.js";
-import { h_flex, v_flex, InputState, Input } from "gpui-base";
+import { h_flex, v_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { exec, home, run, agents, panes, readTextFile, terminals, shared, setShared, machines, setBadge } from "herdr";
 import { theme } from "./lib/readable.js";
 import { loadClaudeQuotas } from "./accounts.js";
@@ -13,7 +13,7 @@ import { openReview, REVIEW_SHORTCUT_ACTIONS } from "./review.js";
 import { askSecondOpinion, secondOpinionNotice } from "./second-opinion.js";
 import { openHandoff } from "./handoff.js";
 import { openReplies } from "./replies.js";
-import { button, spinner, withKey, foldRow, FOLDS, shortcutBindings, icon, keycap, row, diffRatio, tabButton, keyBar, actionButton, paced } from "./ui.js";
+import { button, ease, spinner, withKey, foldBody, foldRow, FOLDS, MOTION, shortcutBindings, icon, keycap, row, diffRatio, tabButton, keyBar, actionButton, paced, restingCard } from "./ui.js";
 import { ShortcutHelp } from "./shortcut-help.js";
 import { INBOX_SHORTCUT_ACTIONS, barKeys } from "./lib/shortcut-help.js";
 import { AGENT_PRS, agentPRs, seconds } from "./lib/github.js";
@@ -55,6 +55,7 @@ import { machineLook, machineOf } from "./lib/machines.js";
 import { GlanceExporter, glanceEnabled } from "./glance-export.js";
 
 const LOCAL_STUCK = 60000;
+const VIEW_TAB_H = 30, VIEW_TAB_GAP = 6;
 const HEAD_FOR = 15000;
 const hc = (args) => exec("hc", args);
 // Why each waiting agent waits: address -> a short line, for the agents list.
@@ -137,6 +138,7 @@ export class Inbox {
     this.archiveQuery.on("change", (_e, cx) => cx.notify());
     this.snoozed = {};
     this.actionMenu = null;
+    this.menuScroll = ScrollHandle.new();
     this.today = [];
     this.digest = null;
     const panels = (shared("workspace.panels") ?? ["files", "changes"]).filter((p) => p !== "review");
@@ -178,9 +180,9 @@ export class Inbox {
         after: h_flex().flex_1().justify_end()
           .child(button(t, "week-open", "Week", () => openWeek(), { size: "sm", tip: "Agent time per ticket and day" })),
       }),
-      v_flex().children((this.expanded.today ? list : []).map((d) => h_flex().id(`day-${d.key}`).h(24).px(8).gap(8).items_center().rounded(6)
+      foldBody(this, "today", () => list.map((d) => h_flex().id(`day-${d.key}`).h(24).px(8).gap(8).items_center().rounded(6)
         .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(t.muted).child(d.key))
-        .child(div().flex_none().text_size(11).text_color(t.muted).child(duration(d.seconds))))),
+        .child(div().flex_none().text_size(11).text_color(t.muted).child(duration(d.seconds)))), 0),
     ];
   }
 
@@ -312,26 +314,30 @@ export class Inbox {
         const marked = (a) => (this.addressedLabel(a.address) ? 1 : 0);
         const places = [];
         const localAgents = all.filter((a) => !a.address.includes("/") && byPane.get(a.pane)?.cwd);
-        const probePlace = async (a) => {
-          const pane = byPane.get(a.pane);
-          if (!this.tops.has(pane.cwd)) {
+        const placeOf = async (cwd) => {
+          if (!this.tops.has(cwd)) {
             // A folder that is gone (a removed worktree) rejects: that agent goes without a repo, the scan goes on.
-            const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: pane.cwd }).catch(() => null);
-            if (r) this.tops.set(pane.cwd, r.stdout.trim());
+            const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd }).catch(() => null);
+            if (r) this.tops.set(cwd, r.stdout.trim());
           }
-          const top = this.tops.get(pane.cwd) ?? "";
+          const top = this.tops.get(cwd) ?? "";
           // A worktree's folder isn't named after its repo, so origin says which it is.
           if (top && !this.origins.has(top)) {
             const origin = await exec("git", ["-C", top, "remote", "get-url", "origin"]).catch(() => null);
-            if (!origin) { this.tops.delete(pane.cwd); return null; }
+            if (!origin) { this.tops.delete(cwd); return null; }
             this.origins.set(top, githubRepo(withoutLogin(origin.stdout)));
           }
           const head = top ? await this.headOf(top) : "";
-          return { address: a.address, repo: this.origins.get(top), branch: pane.branch, head };
+          return { repo: this.origins.get(top), head };
         };
-        for (let idx = 0; idx < localAgents.length; idx += 4) {
-          const batch = await Promise.all(localAgents.slice(idx, idx + 4).map(probePlace));
-          for (const p of batch) if (p) places.push(p);
+        // Agents often share a folder, so each folder is asked once, four at a time.
+        const folders = [...new Set(localAgents.map((a) => byPane.get(a.pane).cwd))], placeIn = new Map();
+        for (let i = 0; i < folders.length; i += 4) {
+          await Promise.all(folders.slice(i, i + 4).map(async (cwd) => placeIn.set(cwd, await placeOf(cwd))));
+        }
+        for (const a of localAgents) {
+          const pane = byPane.get(a.pane), place = placeIn.get(pane.cwd);
+          if (place) places.push({ address: a.address, branch: pane.branch, ...place });
         }
         this.places = places;
         // Another machine's agent can still ask: its question is read over Herdr; its diff would need that machine's git.
@@ -478,19 +484,19 @@ export class Inbox {
   // `done` (marked addressed) waits on nobody, whatever its turn would be.
   // `main`, `actions` and `mark` are the row's action table (see actionButton); selected, keyed ones show their key.
   // `status` takes the age's place and stays at any width. At the narrowest, a me row's action is a chevron.
-  item(t, id, { turn, kind, title, detail = null, reason = null, age = null, status = null, tip = null, lines = [], main = null, actions = [], mark = null, open = false, done = false, machine = null }) {
+  item(t, id, { turn, kind, title, detail = null, reason = null, age = null, status = null, tip = null, card = null, lines = [], main = null, actions = [], mark = null, open = false, done = false, machine = null }) {
     if (this.hiddenIds?.has(id)) return null;
     const sel = this.selected(id), tight = Boolean(this.tightInbox), words = typeof main?.label === "string" ? main.label : null;
     const edge = tight && !done && turn === "me" && main && !main.el
       ? { ...main, label: [icon("chevron-right")], tip: main.tip ?? words, accessibleLabel: main.accessibleLabel ?? words ?? main.tip } : main;
     const draw = (a) => {
-      const b = actionButton(t, a);
+      const b = actionButton(t, { ...a, inRow: true });
       return sel && a.key ? h_flex().gap(4).items_center().flex_none().child(keycap(t, a.key)).child(b) : b;
     };
     const rest = sel ? [...actions.filter((a) => a && a !== main), mark].filter(Boolean).map(draw) : [];
     const below = sel || open ? [...(typeof lines === "function" ? lines() : lines).filter(Boolean), ...(rest.length ? [h_flex().flex_wrap().gap(5).pt(2).children(rest)] : [])] : [];
     return row(t, id, {
-      turn: done ? "open" : turn, kind, title, detail: sel ? null : detail, twoLine: detail ? true : null, reason, age: status ?? (tight ? null : age), tip, selected: sel, narrow: tight,
+      turn: done ? "open" : turn, kind, title, detail: sel ? null : detail, twoLine: detail ? true : null, reason, age: status ?? (tight ? null : age), tip, card: card && !sel ? restingCard(this, id, card) : null, selected: sel, narrow: tight,
       action: (turn === "flight" && !sel) || !main ? null : draw(edge),
       onSelect: (cx) => this.pick(id, cx), machine,
       below: below.length ? below : null,
@@ -689,7 +695,6 @@ export class Inbox {
   }
 
   draw(cx) {
-    this.takeSettleAsk?.(cx);
     const t = theme(), v = this.shown(), entries = this.nowEntries(t, v);
     // Avoid full publish() serialization on pure j/k selection moves when queue data hasn't changed.
     const pubSign = `${entries.map((e) => `${e.id}:${e.turn}`).join("|")}#${(this.workflowTasks ?? []).map((x) => `${x.id}:${x.state}:${taskTurn(x)}:${Boolean(x.pr)}`).join(",")}#${this.local.length}#${(v.desktopDone ?? []).map((s) => s.id).join(",")}#${(v.backgroundDone ?? []).map((s) => s.id).join(",")}`;
@@ -748,8 +753,9 @@ export class Inbox {
       .child(h_flex().h(38).flex_none().px(8).gap(6).items_center()
         .when(goalMode, (el) => el.children([...runLeft, ...runRight]))
         .when(!goalMode, (el) => el
-          .child(this.viewTab(t, "now", "Now", firstRead ? "…" : counts.me + counts.flight + counts.ready, "What needs you, what is in flight and what is ready"))
-          .child(this.viewTab(t, "maintenance", "Maintenance", firstRead ? "…" : upkeep.count, "What can wait: old PRs, worktrees, what you marked addressed"))
+          .child(this.viewTabs(t, [
+            ["now", "Now", firstRead ? "…" : counts.me + counts.flight + counts.ready, "What needs you, what is in flight and what is ready"],
+            ["maintenance", "Maintenance", firstRead ? "…" : upkeep.count, "What can wait: old PRs, worktrees, what you marked addressed"]]))
           .child(div().flex_1()))
         .child(button(t, "goal-key-help", "?", (cx) => {
           this.goalHelp = !this.goalHelp;
@@ -799,11 +805,29 @@ export class Inbox {
     return keyBar(t, "list-keys", barKeys(INBOX_SHORTCUT_ACTIONS, view), [["?"], "keys"]);
   }
 
+  // The views of Reviews. Once each tab has been measured, one underline slides to the open one; until then each tab draws its own.
+  viewTabs(t, tabs) {
+    const widths = this.tabWidths ?? {}, slid = tabs.every(([view]) => widths[view] > 0), at = tabs.findIndex(([view]) => view === this.reviewView());
+    const left = tabs.slice(0, Math.max(at, 0)).reduce((sum, [view]) => sum + widths[view] + VIEW_TAB_GAP, 0);
+    return h_flex().id("view-tabs").relative().flex_none().gap(VIEW_TAB_GAP).items_center()
+      .children(tabs.map(([view, label, n, tip]) => div().id(`view-${view}-box`).flex_none()
+        .on_size_change((size, cx) => {
+          const width = Math.round(size.width);
+          if (this.tabWidths?.[view] === width) return;
+          this.tabWidths = { ...this.tabWidths, [view]: width };
+          cx.notify();
+        })
+        .child(this.viewTab(t, view, label, n, tip, slid))))
+      .when(slid && at >= 0, (el) => el.child(div().id("view-underline").absolute().left(left).top(VIEW_TAB_H - 2).w(widths[tabs[at][0]]).h(2).bg(t.accent)
+        .transition("left", ease(MOTION.slow)).transition("width", ease(MOTION.slow))));
+  }
+
   // A view of Reviews as an underlined tab with its count.
-  viewTab(t, view, label, n, tip) {
+  viewTab(t, view, label, n, tip, slid = false) {
     const on = this.reviewView() === view;
     return tabButton(t, `view-${view}`, [div().child(label), div().text_size(11).text_color(t.muted).child(String(n))],
-      on, (cx) => this.setReviewView(view, cx), tip).h(30).px(8).gap(6).when(on, (el) => el.font_semibold());
+      on, (cx) => this.setReviewView(view, cx), tip).h(VIEW_TAB_H).px(8).gap(6).when(on, (el) => el.font_semibold())
+      .when(slid, (el) => el.border_color(t.background));
   }
 }
 

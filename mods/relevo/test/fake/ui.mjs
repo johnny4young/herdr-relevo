@@ -3,7 +3,7 @@ import { hostCall, inTask } from "./life.mjs";
 
 // Elements that record what a mod builds: any style call is accepted and ignored.
 export function element(kind = "div") {
-  const node = { kind, key: null, items: [], handlers: {}, tip: null, fill: null, stroke: null, ink: null, box: {} };
+  const node = { kind, key: null, items: [], handlers: {}, tip: null, fill: null, stroke: null, ink: null, box: {}, alpha: null, motion: null, hovered: null, pressed: null, card: null, side: null, focusHandle: null, scroll: null };
   const el = new Proxy(node, {
     get(target, name) {
       if (name in target) return target[name];
@@ -13,6 +13,12 @@ export function element(kind = "div") {
         else if (name === "child") target.items.push(args[0]);
         else if (name === "children") target.items.push(...args[0]);
         else if (name === "tooltip") target.tip = args[0];
+        // A hover card's trigger is on screen; its card is kept aside, as it only shows on hover.
+        else if (name === "trigger") target.items.push(args[0]);
+        else if (name === "content") target.card = args[0];
+        else if (name === "anchor") target.side = args[0];
+        else if (name === "track_scroll") target.scroll = args[0];
+        else if (name === "track_focus") target.focusHandle = args[0];
         else if (name === "accessibility_label") target.accessibleLabel = args[0];
         else if (name === "disabled") target.isDisabled = args[0];
         else if (name === "selected") target.isSelected = args[0];
@@ -21,13 +27,19 @@ export function element(kind = "div") {
         else if (name === "focus") target.hasFocusStyle = true;
         else if (name === "spin") target.spinning = true;
         else if (name === "bg") target.fill = args[0];
-        else if (name === "w" || name === "h" || name === "px") target.box[name] = args[0];
+        else if (name === "w" || name === "h" || name === "px" || name === "left" || name === "top") target.box[name] = args[0];
+        else if (name === "opacity") target.alpha = args[0];
+        else if (name === "transition") target.motion = { ...target.motion, [args[0]]: args[1] };
         else if (name === "size") target.box = { w: args[0], h: args[0] };
         else if (name === "border_color") target.stroke = args[0];
         else if (name === "text_color") target.ink = args[0];
         else if (name === "when") { if (args[0]) args[1](el); }
         else if (name === "map") return args[0](el);
-        else if (name === "hover" || name === "active") args[0](element());
+        else if (name === "hover" || name === "active") {
+          const state = element();
+          args[0](state);
+          target[name === "hover" ? "hovered" : "pressed"] = state;
+        }
         else if (name.startsWith("on_")) target.handlers[typeof args[0] === "string" ? `${name}:${args[0]}` : name] = args.at(-1);
         return el;
       };

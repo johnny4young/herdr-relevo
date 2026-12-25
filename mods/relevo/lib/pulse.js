@@ -6,11 +6,8 @@ export const STALL_MS = 5 * 60 * 1000;
 export const CACHE_GUARD_TOKENS = 150000;
 export const CACHE_WARN_LEFT_S = 600;
 
-export function hasLongWindow(model) {
-  const m = String(model ?? "");
-  return /^claude-(?:opus|sonnet)-(?:4-[6-9]|4-\d{2,}|[5-9])/.test(m)
-    || /^gemini-/.test(m);
-}
+// Claude models before 4.6 have the standard window; later ones, and Gemini, the long one.
+export const hasLongWindow = (model) => /^(?:gemini-|claude-(?!3|[a-z]+-(?:3|4-[0-5]|4-\d{8})(?!\d)))/.test(model ?? "");
 
 export function contextWindowFor(model, context = 0, explicit = null) {
   if (explicit && explicit > 0) return explicit;

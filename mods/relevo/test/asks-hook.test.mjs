@@ -26,8 +26,8 @@ beforeEach(() => {
   fs.copyFileSync(ASK_SRC, askScript);
   fs.chmodSync(askScript, 0o755);
   hcStatusFile = path.join(home, "hc-status.json");
-  fs.writeFileSync(hcStatusFile, JSON.stringify({ state: "live", status: { state: "blocked" }, argv: ["claude"] }));
-  fs.writeFileSync(path.join(home, "bin/hc"), `#!/bin/sh\nif [ "$1" = "get" ]; then cat '${hcStatusFile}'; fi\n`, { mode: 0o755 });
+  fs.writeFileSync(hcStatusFile, JSON.stringify({ state: "live", status: { app: "claude-code", state: "blocked" }, argv: ["claude"] }));
+  fs.writeFileSync(path.join(home, "bin/hc"), `#!/bin/sh\nif [ "$1" = "get" ]; then cat '${hcStatusFile}'; echo >>'${hcStatusFile}.read'; fi\n`, { mode: 0o755 });
 });
 
 afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -146,13 +146,29 @@ test("relevo-ask.sh exits silently when answered directly in terminal", async ()
   assert.ok(reqFile);
   const id = reqFile.replace(/\.json$/, "");
 
-  await delay(150);
-  fs.writeFileSync(hcStatusFile, JSON.stringify({ state: "live", status: { state: "working" }, argv: ["claude"] }));
+  assert.ok(await waitFor(() => fs.existsSync(`${hcStatusFile}.read`)), "the hook saw the prompt");
+  fs.writeFileSync(hcStatusFile, JSON.stringify({ state: "live", status: { app: "claude-code", state: "working" }, argv: ["claude"] }));
 
   const code = await new Promise((resolve) => child.on("close", resolve));
   assert.equal(code, 0);
   assert.equal(stdout, "");
   assert.equal(fs.readFileSync(path.join(home, ASK_END_DIR, id), "utf8").trim(), "answered_in_terminal");
+});
+
+test("while it waits, relevo-ask.sh reads the terminal on every poll and runs jq only when it changed", async () => {
+  const log = path.join(home, "log");
+  fs.writeFileSync(path.join(home, "bin/hc"), `#!/bin/sh\necho hc >>'${log}'\ncat '${hcStatusFile}'\n`, { mode: 0o755 });
+  for (const [name, real] of [["sleep", "/bin/sleep"], ["jq", spawnSync("which", ["jq"], { encoding: "utf8" }).stdout.trim()]]) {
+    fs.writeFileSync(path.join(home, "bin", name), `#!/bin/sh\necho ${name} >>'${log}'\nexec ${real} "$@"\n`, { mode: 0o755 });
+  }
+  const count = (word) => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter((l) => l === word).length : 0);
+  const child = spawn("bash", [askScript], { env: env() });
+  child.stdin.end(JSON.stringify({ hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "ls" } }));
+  try {
+    assert.ok(await waitFor(() => count("sleep") >= 8, 5000));
+    assert.ok(count("hc") >= 8, `${count("hc")} status reads`);
+    assert.equal(count("jq"), 3, "two for the request, one for the status");
+  } finally { child.kill("SIGTERM"); }
 });
 
 test("relevo-ask.sh exits immediately without blocking for Codex requests", () => {
@@ -190,7 +206,7 @@ test("relevo-labels.sh execs relevo-ask.sh when ui-active is fresh and cleans up
 });
 
 test("relevo-ask.sh stops waiting when the terminal never shows a prompt", async () => {
-  fs.writeFileSync(hcStatusFile, JSON.stringify({ state: "live", status: { state: "working" }, argv: ["claude"] }));
+  fs.writeFileSync(hcStatusFile, JSON.stringify({ state: "live", status: { app: "claude-code", state: "working" }, argv: ["claude"] }));
   const child = spawn("bash", [askScript], { env: env({ RELEVO_ASK_TIMEOUT_S: "60", RELEVO_ASK_UNSEEN_S: "1" }) });
   child.stdin.end(JSON.stringify({ hook_event_name: "PermissionRequest", cwd: "/repo", tool_name: "Bash", tool_input: { command: "npm test" } }));
   const ended = () => { const dir = path.join(home, ASK_END_DIR); return fs.existsSync(dir) && fs.readdirSync(dir).find((f) => !f.endsWith(".tmp")); };

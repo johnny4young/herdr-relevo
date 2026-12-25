@@ -174,7 +174,7 @@ export function launchInRepo({ repo, folder, tab, account, prompt }) {
 }
 
 export function chip(div, p, size = 17) {
-  return div().size(size).flex_none().rounded(5).bg(p.bg).text_color(p.fg).text_size(size * 0.6).font_semibold()
+  return div().size(size).flex_none().rounded(4).bg(p.bg).text_color(p.fg).text_size(size * 0.6).font_semibold()
     .flex().items_center().justify_center()
     .child(p.letter);
 }

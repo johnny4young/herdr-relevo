@@ -15,6 +15,7 @@ import { taskBag } from "./lib/tasks.js";
 
 const SETTLED = "relevo.desktop.settled";
 const ELSEWHERE_SETTLED = "relevo.elsewhere.settled";
+const SETTLE_ASK = "relevo.settle.ask";
 const RANK = { blocked: 0, review: 1 };
 
 // Opens a safe --fork-session Herdr tab for a Claude Desktop session and marks it settled.
@@ -45,15 +46,14 @@ export class DesktopViews {
       .sort((a, b) => RANK[a.state] - RANK[b.state] || b.at - a.at);
   }
 
-  // Persists settle clicks originating from the relevo-agents sidebar or pullDesktopSession.
+  // The agents list can't save, so it asks here. Taken once: an old ask would hide what the session did since.
   takeSettleAsk(cx) {
-    const ask = shared("relevo.settle.ask");
-    if (!ask?.id || !ask?.kind || ask.at === this.lastSettleAsk) return;
-    this.lastSettleAsk = ask.at;
-    const list = shared(ask.kind === "desktop" ? DESKTOP : ELSEWHERE) ?? [];
-    const target = list.find((s) => s.id === ask.id) ?? { id: ask.id };
-    if (ask.kind === "desktop") this.settleDesktop(target, true, cx);
-    else this.settleBackground(target, true, cx);
+    const ask = shared(SETTLE_ASK);
+    if (!ask) return;
+    setShared(SETTLE_ASK, null);
+    if (Date.now() - ask.at > 60000) return;
+    if (ask.kind === "desktop") this.settleDesktop({ id: ask.id }, true, cx);
+    else this.settleBackground({ id: ask.id }, true, cx);
   }
 
   // The agents and spaces lists leave settled sessions out too.

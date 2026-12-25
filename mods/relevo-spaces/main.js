@@ -5,12 +5,15 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import * as herdr from "herdr";
-import { agents, exec, home, machines, spaces, terminals, panes, run, openOverlay, closeOverlay, props, shared, setShared, watchFolder, window, layout, pickFolder } from "herdr";
+import { agents, exec, focused, home, machines, notify, spaces, terminals, panes, run, openOverlay, closeOverlay, props, shared, setShared, watchFolder, window, layout, pickFolder } from "herdr";
 import { theme } from "./lib/readable.js";
 import { COLORS, folderData, folderFor, loadFolders, logIn, machineLook, newSpace, openSpaceIn, paint, updateFolders } from "./folders.js";
 import { readGit } from "./git.js";
 import { aliveBySpace, applyQuiet, branchNote, buildModel, duplicateSpaceIds, movesTo, mostUrgent, portsIn, quietSpaces, spaceTurn, where } from "./model.js";
+import { offeredShells, unusedShells } from "./lib/ended-shells.js";
+import { gitStateChanged } from "./lib/refresh.js";
 import { taskBag } from "./lib/tasks.js";
+import { button, dialogTitle, fieldFrame, litInRow, menu, menuFocus, surface } from "./lib/controls.js";
 
 const readLayoutOptions = () => (typeof herdr.layoutOptions === "function" ? herdr.layoutOptions() ?? {} : {});
 
@@ -28,15 +31,6 @@ const ICON = (name) => `mods/relevo/icons/${name}.svg`;
 const CHROME = (name) => `mods/workspace-chrome/${name}.svg`;
 // Changes made outside Herdr (an editor's save, a commit elsewhere): looked for this often while the window is in front.
 const FALLBACK_MS = 60000;
-const gitStateChanged = (dir, paths) => {
-  if (!Array.isArray(paths) || !paths.length) return true;
-  const prefix = `${dir.replace(/\/+$/, "")}/`;
-  return paths.some((raw) => {
-    const rel = String(raw ?? "").startsWith(prefix) ? String(raw).slice(prefix.length) : String(raw ?? "");
-    return rel === "HEAD" || rel === "index" || rel === "MERGE_HEAD" || rel === "REBASE_HEAD"
-      || rel === "packed-refs" || rel.startsWith("refs/") || rel.startsWith("worktrees/");
-  });
-};
 // A space quiet for over a day is looked at less often, and the fallback takes a few places per tick so every repo's
 // git doesn't run at the same moment; at most this many places are read at once.
 const QUIET_FALLBACK_MS = 300000, FALLBACK_PER_TICK = 2, AT_ONCE = 4;
@@ -61,7 +55,7 @@ const sessions = (key, settledKey = null) => {
 // Spaces shows terminals and servers; agents and their sessions belong to Agents.
 const shows = (life) => life.terminals.length + life.servers.length > 0;
 const portTag = (t, port, key) => div().id(key).h(16).px(5).flex().flex_none().items_center().rounded(4).bg(`${t.working}26`)
-  .text_size(11).text_color(t.working).cursor_pointer().hover((s) => s.bg(`${t.working}40`)).tooltip(`Open http://localhost:${port}`)
+  .text_size(11).text_color(t.working).cursor_pointer().hover((s) => s.bg(`${t.working}40`)).active((s) => s.opacity(0.8)).tooltip(`Open http://localhost:${port}`)
   .on_click((_e, cx) => { cx.stop_propagation(); exec("open", [`http://localhost:${port}`]); })
   .child(`:${port}`);
 // A plain shell says nothing; what runs, what failed and what ended each have a mark.
@@ -79,7 +73,7 @@ function stored(key, fallback) {
 export default class Spaces extends View {
   init(_props, cx) {
     const p = props() ?? {};
-    if (p.folderMenu) return;
+    if (p.folderMenu) return void taskBag(this).track(menuFocus(this, cx));
     if (p.editFolder !== undefined) return this.initEditor(p.editFolder, cx);
     this.git = {}; // where() -> git info, null: not a repo
     this.checked = {};
@@ -203,7 +197,8 @@ export default class Spaces extends View {
           const changed = await pending;
           // A watch that ends at once (its folder gone, or taken back) waits before the next.
           if (Date.now() - started < WATCH_GAP_MS) await cx.sleep(WATCH_GAP_MS);
-          if (!gitStateChanged(dir, changed)) continue;
+          // Nothing named: Herdr took the watch back, so what changed meanwhile is unknown.
+          if (changed?.length && !gitStateChanged(dir, changed)) continue;
           if (this.watching.has(dir) && !taskBag(this).closed) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.gitDir === dir), cx);
         }
       } catch { this.watching.delete(dir); }
@@ -296,7 +291,7 @@ export default class Spaces extends View {
     const hot = this.pressed !== null && this.over === JSON.stringify(target);
     return this.dragHandlers(h_flex().id(`folder-${g.id}`).h(this.compactRows ? 22 : 26).mt(6).px(8).gap(7).flex_none().items_center().rounded(6)
       .when(hot, (el) => el.bg(t.hover))
-      .cursor_pointer().hover((s) => s.bg(t.hover))
+      .cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
       .on_click((_e, cx) => {
         if (this.pressed !== null) return;
         if (f) this.toggleFolder(f.id);
@@ -313,12 +308,12 @@ export default class Spaces extends View {
         .when(Boolean(look.why), (w) => w.tooltip(look.why)).child(look.word)))
       .child(div().flex_1())
       .when(look?.word === "needs login", (el) => el.child(div().id(`login-${g.id}`).flex_none().px(6).rounded(4).text_size(11).text_color(t.accent)
-        .hover((s) => s.bg(t.hover)).tooltip(`Type its password in a new space here: hc machine login ${look.name}`)
+        .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)).tooltip(`Type its password in a new space here: hc machine login ${look.name}`)
         .on_click((_e, cx) => { cx.stop_propagation(); logIn(look.name); })
         .child("Log in")))
       .when(!open && Boolean(spaceTurn(top)), (el) => el.child(laneGlyph(t, spaceTurn(top))))
       .when(Boolean(f?.path), (el) => el.child(div().id(`folder-new-${g.id}`).flex_none().px(4).rounded(4).text_size(13).text_color(t.dim)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(`New space in ${f.path}`)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected)).tooltip(`New space in ${f.path}`)
         .on_click((_e, cx) => { cx.stop_propagation(); openSpaceIn(f.path); })
         .child("+"))), target, m);
   }
@@ -349,11 +344,15 @@ export default class Spaces extends View {
     localStorage.setItem("closed", JSON.stringify([...this.closed]));
   }
 
+  // A press on a control inside a row starts no drag there, but a space dropped on it still reaches the row.
+  ownPress(el) {
+    return el.on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_up("left", (_e, cx) => { if (this.pressed === null) cx.stop_propagation(); });
+  }
+
   chevron(t, id, open) {
-    return div().id(`open-${id}`).size(16).flex().flex_none().items_center().justify_center().rounded(4).text_color(t.dim)
-      .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(open ? "Hide what runs here" : "Show what runs here")
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
+    return this.ownPress(div().id(`open-${id}`)).size(16).flex().flex_none().items_center().justify_center().rounded(4).text_color(t.dim)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected)).tooltip(open ? "Hide what runs here" : "Show what runs here")
       .on_click((_e, cx) => { cx.stop_propagation(); this.toggle(id); cx.notify(); })
       .child(svg(ICON(`chevron-${open ? "down" : "right"}`)).size(10));
   }
@@ -361,10 +360,8 @@ export default class Spaces extends View {
   // The repo's open PRs in Reviews, red when one needs you; a click opens Reviews showing only them.
   prChip(t, id, repo, prs) {
     const tone = prs.me > 0 ? t.blocked : t.dim;
-    return h_flex().id(`prs-${id}`).flex_none().gap(3).items_center().px(2).rounded(4).cursor_pointer().text_color(tone)
-      .hover((s) => s.bg(t.hover)).tooltip(`${prs.open} open PR${prs.open === 1 ? "" : "s"}${prs.me ? `, ${prs.me} need${prs.me === 1 ? "s" : ""} you` : ""} · Show in Reviews`)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_mouse_up("left", (_e, cx) => cx.stop_propagation())
+    return this.ownPress(h_flex().id(`prs-${id}`)).flex_none().gap(3).items_center().px(2).rounded(4).cursor_pointer().text_color(tone)
+      .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)).tooltip(`${prs.open} open PR${prs.open === 1 ? "" : "s"}${prs.me ? `, ${prs.me} need${prs.me === 1 ? "s" : ""} you` : ""} · Show in Reviews`)
       .on_click((_e, cx) => { cx.stop_propagation(); run(`relevo.reviews-for-${repo}`); })
       .child(svg(ICON("pr")).size(11).flex_none())
       .child(div().child(String(prs.open)));
@@ -374,7 +371,7 @@ export default class Spaces extends View {
   child(t, key, { glyph, title, what = null, hot = false, edge = [], onClick = null, actions = [], deep = false, tip = null }) {
     const hovered = this.hovered === key;
     return h_flex().id(key).h(this.compactRows ? 22 : 25).ml(deep ? 44 : 28).px(6).gap(7).flex_none().items_center().rounded(6)
-      .hover((s) => s.bg(t.hover))
+      .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
       .on_hover((on, cx) => { if (on) this.hovered = key; else if (this.hovered === key) { this.hovered = null; this.armed = null; } cx.notify(); })
       .when(Boolean(onClick), (el) => el.cursor_pointer().on_click((_e, cx) => onClick(cx)))
       .when(Boolean(tip), (el) => el.tooltip(tip))
@@ -387,7 +384,7 @@ export default class Spaces extends View {
 
   action(t, key, icon, tip, act, danger = false) {
     return div().id(key).size(18).flex().flex_none().items_center().justify_center().rounded(4)
-      .text_color(danger ? t.blocked : t.dim).hover((s) => s.bg(t.hover).text_color(danger ? t.blocked : t.foreground)).tooltip(tip)
+      .text_color(danger ? t.blocked : t.dim).hover((s) => s.bg(t.hover).text_color(danger ? t.blocked : t.foreground)).active((s) => s.bg(t.selected)).tooltip(tip)
       .on_click((_e, cx) => { cx.stop_propagation(); act(cx); cx.notify(); })
       .child(svg(icon.includes("/") ? icon : ICON(icon)).size(11));
   }
@@ -429,7 +426,7 @@ export default class Spaces extends View {
   ghost(t, entry) {
     const id = `ghost-${entry.project}`, open = this.isOpen(id);
     const ports = portsIn(entry);
-    return [h_flex().id(id).h(this.compactRows ? 25 : 30).px(6).gap(8).flex_none().items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
+    return [h_flex().id(id).h(this.compactRows ? 25 : 30).px(6).gap(8).flex_none().items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
       .tooltip(entry.cwd ?? entry.project)
       .on_click((_e, cx) => { this.toggle(id); cx.notify(); })
       .child(h_flex().size(18).flex_none().rounded(5).border_1().border_color(t.dim).items_center().justify_center()
@@ -439,7 +436,7 @@ export default class Spaces extends View {
         .when(ports.length > 0 && !open, (el) => el.child(portTag(t, ports[0], `${id}-port`)))
         .child(div().flex_none().child("no space")))
       .when(Boolean(entry.cwd), (el) => el.child(div().id(`${id}-new`).flex_none().px(4).rounded(4).text_size(13).text_color(t.dim)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(`New space in ${entry.cwd}`)
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected)).tooltip(`New space in ${entry.cwd}`)
         .on_click((_e, cx) => { cx.stop_propagation(); openSpaceIn(entry.cwd); })
         .child("+")))
       .child(this.chevron(t, id, open)),
@@ -459,7 +456,7 @@ export default class Spaces extends View {
     const tip = [w.machine && `${w.machine}${look.away ? ` (${look.word})` : ""}`, r.path, gone ? "folder moved or deleted" : g?.refused ?? (g?.branch && `on ${g.branch}`)].filter(Boolean).join(" · ");
     return this.dragHandlers(h_flex().id(`space-${w.id}`).relative().h(this.compactRows ? (tree ? 22 : 25) : (tree ? 26 : 30)).px(6).gap(8).flex_none().items_center().rounded(6)
       .when(w.active, (el) => el.bg(t.selected))
-      .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
+      .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)))
       .when((this.pressed === w.id && this.over !== JSON.stringify(target)) || Boolean(look?.away), (el) => el.opacity(0.5))
       .when(hot, (el) => el.child(div().absolute().left(0).right(0).top(0).h(2).bg(t.accent)))
       .when(Boolean(tip), (el) => el.tooltip(tip))
@@ -470,8 +467,8 @@ export default class Spaces extends View {
         .text_size(11).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")
         .when(Boolean(look), (a) => a.child(this.machineDot(t, look, 8)))))
       .child(div().flex_shrink(0).max_w(tree ? 120 : 130).truncate().font_medium().text_color(t.foreground).child(tree && g?.branch ? g.branch : w.name))
-      .when(Boolean(this.frame?.duplicates?.has(w.id)), (el) => el.child(div().id(`dup-${w.id}`).flex_none().px(4).h(15).flex().items_center().rounded(4)
-        .bg(t.raised).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .when(Boolean(this.frame?.duplicates?.has(w.id)), (el) => el.child(this.ownPress(div().id(`dup-${w.id}`)).flex_none().px(4).h(15).flex().items_center().rounded(4)
+        .bg(t.raised).text_size(11).text_color(t.dim).cursor_pointer().map(litInRow(t))
         .tooltip("Duplicate folder space · click to focus primary")
         .on_click((_e, cx) => { cx.stop_propagation(); run("space.select", { id: this.frame.duplicates.get(w.id) }); })
         .child("dup")))
@@ -494,7 +491,7 @@ export default class Spaces extends View {
       .when(Boolean(look), (el) => el.tooltip(`${w.name} · ${w.machine}${look.away ? ` (${look.word})` : ""}`).opacity(look.away ? 0.5 : 1)
         .child(div().absolute().left(4).bottom(4).size(6).rounded_full().bg(look.color)))
       .when(w.active, (el) => el.bg(t.selected))
-      .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
+      .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)))
       .on_click(() => run("space.select", { id: w.id }))
       .child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
       .when(Boolean(turn), (el) => el.child(div().absolute().right(3).child(laneGlyph(t, turn)))));
@@ -509,12 +506,8 @@ export default class Spaces extends View {
     // Every row reads these; once per draw is enough.
     this.frame = { colors: shared("space.colors") ?? {}, prs: shared(REPO_PRS) ?? {}, machines: machines(), away: shared("relevo.machines") ?? {}, health: shared("relevo.machine.health") ?? {} };
     const collapsed = narrow(), m = this.model(), localHealth = this.frame.health?.local ?? null;
-    const allRows = m.groups.flatMap((g) => g.rows);
-    this.frame.duplicates = duplicateSpaceIds(allRows);
-    const activePane = (panes() ?? []).find((p) => p.focused)?.terminal ?? null;
-    const zombieTerms = (shared("relevo.alive")?.terminals ?? []).filter((x) => x.live && x.exitedAgent && x.address !== activePane);
-    const tidyId = "spaces-tidy-zombies";
-    const tidyArmed = this.armed === tidyId && Date.now() - (this.armedAt ?? 0) < ARM_MS;
+    const tidy = this.tidyPill(t);
+    this.frame.duplicates = duplicateSpaceIds(m.groups.flatMap((g) => g.rows));
     const count = m.groups.reduce((n, g) => n + g.rows.filter((r) => !r.tree).length, 0);
     let i = 0;
     const body = collapsed
@@ -527,30 +520,14 @@ export default class Spaces extends View {
         .when(!collapsed, (el) => el.child(div().font_medium().child("Spaces")).child(div().child(String(count)))
           .when(Boolean(localHealth?.label), (h) => h.child(div().id("machine-health-pill").flex_none().px(6).h(18).flex().items_center().rounded(4)
             .bg(`${healthTone}26`).text_size(11).font_semibold().text_color(healthTone).tooltip(localHealth.detail ?? localHealth.label).child(localHealth.label)))
-          .when(zombieTerms.length > 0, (h) => h.child(div().id(tidyId).flex_none().px(5).h(18).flex().items_center().rounded(4).cursor_pointer()
-            .bg(tidyArmed ? `${t.blocked}26` : t.raised).text_size(11).text_color(tidyArmed ? t.blocked : t.muted)
-            .hover((s) => s.bg(t.hover).text_color(tidyArmed ? t.blocked : t.foreground))
-            .tooltip(tidyArmed ? `Click again to close ${zombieTerms.length} ended-session shell${zombieTerms.length === 1 ? "" : "s"}` : "Close idle shells left by ended agent sessions")
-            .on_click((_e, cx) => {
-              cx.stop_propagation();
-              if (!tidyArmed) {
-                Object.assign(this, { armed: tidyId, armedAt: Date.now() });
-                taskBag(this).replace("arm", cx.timer.after(ARM_MS + 50, (cx) => cx.notify()));
-                cx.notify();
-                return;
-              }
-              this.armed = null;
-              for (const z of zombieTerms) run("terminal.kill", { terminal: z.address });
-              cx.notify();
-            })
-            .child(tidyArmed ? `Tidy ${zombieTerms.length}?` : `Tidy ${zombieTerms.length}`)))
+          .when(Boolean(tidy), (h) => h.child(tidy))
           .child(div().flex_1())
           .child(div().id("folder-add").size(24).flex_none().flex().items_center().justify_center().rounded(6)
-            .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("New folder")
+            .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected)).tooltip("New folder")
             .on_click(() => openOverlay({ mod: "relevo-spaces", kind: "dialog", width: 460, props: { editFolder: null } }))
             .child(svg(CHROME("folder-plus")).size(14))))
         .child(div().id("space-new").size(24).flex_none().flex().items_center().justify_center().rounded(6)
-          .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("New space")
+          .hover((s) => s.bg(t.hover).text_color(t.foreground)).active((s) => s.bg(t.selected)).tooltip("New space")
           .on_click(() => newSpace()).child(svg(CHROME("plus")).size(14))))
       .child(v_flex().id("spaces-list").flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always")
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.over = null; cx.notify(); })
@@ -566,6 +543,39 @@ export default class Spaces extends View {
     return started.length ? Math.max(...started) : Date.now();
   }
 
+  // The shells ended Claude sessions left: a second click closes the ones the first one counted, if still unused.
+  tidyPill(t) {
+    const id = "spaces-tidy", offered = offeredShells(shared("relevo.alive"), terminals(), focused()).map((k) => k.address);
+    const kept = this.armed === id && Date.now() - (this.armedAt ?? 0) < ARM_MS ? offered.filter((a) => this.armedIds.includes(a)) : [];
+    const armed = kept.length > 0, ids = armed ? kept : offered;
+    if (!ids.length) return null;
+    return div().id(id).flex_none().px(5).h(18).flex().items_center().rounded(4).cursor_pointer()
+      .bg(armed ? `${t.blocked}26` : t.raised).text_size(11).text_color(armed ? t.blocked : t.muted)
+      .hover((s) => s.bg(t.hover).text_color(armed ? t.blocked : t.foreground)).active((s) => s.bg(t.selected))
+      .tooltip(armed ? `Click again to close ${ids.length} ended-session shell${ids.length === 1 ? "" : "s"}` : "Close idle shells left by ended agent sessions")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        if (!armed) {
+          Object.assign(this, { armed: id, armedAt: Date.now(), armedIds: ids });
+          taskBag(this).replace("arm", cx.timer.after(ARM_MS + 50, (cx) => cx.notify()));
+        } else {
+          this.armed = null;
+          taskBag(this).track(cx.spawn(async () => { await this.closeEnded(ids); }));
+        }
+        cx.notify();
+      })
+      .child(armed ? `Tidy ${ids.length}?` : `Tidy ${ids.length}`);
+  }
+
+  // The last reading can be minutes old, so the processes are read now, and Herdr's records once more after that.
+  async closeEnded(ids) {
+    const offered = () => offeredShells(shared("relevo.alive"), terminals(), focused()).filter((k) => ids.includes(k.address));
+    const unused = new Set((await unusedShells(exec, offered())).map((k) => k.address));
+    const ready = offered().filter((k) => unused.has(k.address));
+    for (const k of ready) run("terminal.kill", { terminal: k.address });
+    if (!ready.length) notify({ title: "Nothing was closed", body: "Those shells are in use again.", level: "info" });
+  }
+
   // Spaces quiet for over a day go last in their folder under one line that folds them; Close N closes them all on a second click. Never on its own.
   quietFold(t, g, m, draw) {
     const rows = g.rows.filter((r) => r.quiet);
@@ -573,12 +583,12 @@ export default class Spaces extends View {
     const id = `quiet-${g.id}`, open = this.isOpen(id), ids = rows.filter((r) => !r.tree).map((r) => r.w.id);
     const armed = this.armed === id && Date.now() - (this.armedAt ?? 0) < ARM_MS && JSON.stringify(this.armedIds) === JSON.stringify(ids);
     return [h_flex().id(id).h(26).px(6).gap(7).flex_none().items_center().rounded(6).cursor_pointer().text_size(11).text_color(t.dim)
-      .hover((s) => s.bg(t.hover))
+      .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
       .on_click((_e, cx) => { this.toggle(id); cx.notify(); })
       .child(h_flex().w(18).flex_none().justify_center().child(svg(ICON(`chevron-${open ? "down" : "right"}`)).size(10)))
       .child(div().flex_1().min_w(0).truncate().child(`${ids.length} quiet for over a day`))
       .child(div().id(`${id}-close`).flex_none().px(5).h(18).flex().items_center().rounded(4)
-        .text_color(armed ? t.blocked : t.dim).hover((s) => s.bg(t.hover).text_color(armed ? t.blocked : t.foreground))
+        .text_color(armed ? t.blocked : t.dim).hover((s) => s.bg(t.hover).text_color(armed ? t.blocked : t.foreground)).active((s) => s.bg(t.selected))
         .tooltip(armed ? `Click again to close ${ids.length} space${ids.length === 1 ? "" : "s"} and their terminals` : "Close these spaces")
         .on_click((_e, cx) => {
           cx.stop_propagation();
@@ -642,15 +652,16 @@ export default class Spaces extends View {
   folderMenu(t, id) {
     const f = folderData()?.list.find((x) => x.id === id);
     const close = () => closeOverlay(props().overlay);
-    const item = (key, label, act, danger = false) => h_flex().id(key).h(31).px(8).rounded(7).items_center()
-      .text_color(danger ? t.blocked : t.foreground).hover((el) => el.bg(t.hover))
-      .on_click(() => { act(); close(); }).child(label);
-    return v_flex().w_full().p(5).bg(t.popover).text_size(13)
-      .when(Boolean(f?.path), (el) => el.child(item("folder-space", "New space here", () => openSpaceIn(f.path))))
-      .child(item("folder-edit", "Edit folder…", () => openOverlay({ mod: "relevo-spaces", kind: "dialog", width: 460, props: { editFolder: id } })))
-      .when(Boolean(f) && !managed().has(id), (el) => el.child(item("folder-delete", "Delete folder", () => updateFolders((d) => ({
+    const item = (key, label, act, danger = false) => ({ id: key, label, run: () => { act(); close(); }, danger });
+    const mine = Boolean(f) && !managed().has(id);
+    return menu(t, this, "folder-menu", [
+      f?.path && item("folder-space", "New space here", () => openSpaceIn(f.path)),
+      item("folder-edit", "Edit folder…", () => openOverlay({ mod: "relevo-spaces", kind: "dialog", width: 460, props: { editFolder: id } })),
+      mine && "-",
+      mine && item("folder-delete", "Delete folder", () => updateFolders((d) => ({
         list: d.list.filter((x) => x.id !== id), of: Object.fromEntries(Object.entries(d.of).filter(([, v]) => v !== id)),
-      })), true)));
+      })), true),
+    ]);
   }
 
   initEditor(id, cx) {
@@ -680,27 +691,23 @@ export default class Spaces extends View {
   editor(t, cx) {
     const field = (label, input) => v_flex().gap(5)
       .child(div().text_size(11).text_color(t.dim).child(label))
-      .child(h_flex().h(30).px(8).rounded(6).border_1().border_color(t.border).bg(t.background).items_center()
+      .child(fieldFrame(t, h_flex(), { quiet: true })
         .child(Input.new(input).w_full().text_size(13).text_color(t.foreground)));
-    const button = (key, label, act, primary = false) => div().id(key).h(28).px(12).flex().items_center().rounded(6)
-      .when(primary, (el) => el.bg(t.accent).text_color(t.background))
-      .when(!primary, (el) => el.border_1().border_color(t.border).text_color(t.foreground).hover((s) => s.bg(t.hover)))
-      .on_click(act).child(label);
-    return v_flex().w_full().p(16).gap(12).bg(t.popover).text_size(13).text_color(t.foreground)
-      .child(div().font_medium().child(this.editing ? "Edit folder" : "New folder"))
+    return surface(t, "folder-editor")
+      .child(dialogTitle(t, this.editing ? "Edit folder" : "New folder"))
       .child(field("Name", this.name))
       .child(h_flex().gap(6).items_end()
         .child(div().flex_1().child(field("Start new spaces in", this.path)))
-        .child(button("folder-pick", "Choose…", () => taskBag(this).track(cx.spawn(async (cx) => {
+        .child(button(t, "folder-pick", "Choose…", () => taskBag(this).track(cx.spawn(async (cx) => {
           const picked = await pickFolder({ prompt: "Start new spaces in" });
           if (picked && !taskBag(this).closed) { this.path.set_value(picked); cx.notify(); }
-        })))))
+        })), { size: "lg" })))
       .when(!managed().has(this.editing), (el) => el.child(field("Collect spaces from", this.match)))
       .child(h_flex().gap(8).children(COLORS.map((c) => div().id(`folder-color-${c}`).size(18).rounded_full().bg(paint(c))
         .when(c === this.color, (el) => el.border_2().border_color(t.foreground))
         .cursor_pointer().on_click((_e, cx) => { this.color = c; cx.notify(); }))))
       .child(h_flex().gap(8).justify_end()
-        .child(button("folder-cancel", "Cancel", () => closeOverlay(props().overlay)))
-        .child(button("folder-save", "Save", () => this.saveFolder(), true)));
+        .child(button(t, "folder-cancel", "Cancel", () => closeOverlay(props().overlay), { size: "lg" }))
+        .child(button(t, "folder-save", "Save", () => this.saveFolder(), { kind: "solid", size: "lg" })));
   }
 }

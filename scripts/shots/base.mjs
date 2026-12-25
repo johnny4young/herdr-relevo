@@ -4,6 +4,8 @@ import { element } from "./kit.mjs";
 export const h_flex = () => element("h_flex");
 export const v_flex = () => element("v_flex");
 export const Button = { new: (id) => element("button").id(id) };
+// Still pictures show the trigger alone.
+export const HoverCard = { new: (id) => element("div").id(id) };
 export const Link = { new: (id) => element("button").id(id) };
 export const Checkbox = { new: (id) => element("checkbox").id(id) };
 export const Switch = { new: (id) => element("switch").id(id) };

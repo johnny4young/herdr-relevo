@@ -37,10 +37,11 @@ class Saved {
     this.text = null;
   }
 
-  // Prefer native readTextFile (<1 MiB, zero subprocess); fall back to cat only if readTextFile returns null.
+  // readTextFile starts no program but stops at 1 MiB; a character takes at most 3 bytes per unit of length, so a
+  // text this short came whole. cat reads the rest.
   async read() {
     const fast = await readTextFile(this.path).catch(() => null);
-    if (typeof fast === "string") {
+    if (typeof fast === "string" && fast.length * 3 < 1024 * 1024) {
       this.text = fast;
       return this.text;
     }

@@ -126,6 +126,17 @@ test("a landed PR keeps the worktree of a run still open there, and its terminal
   assert.equal(await box.cleanUp(landed, cx), "worktree removed");
 });
 
+test("a landed PR's worktree goes from an agent's temporary folder too", async () => {
+  const { box, cx } = await inbox();
+  const { exec } = fake, there = "/private/tmp/claude-501/s/feat", swap = (text, a, b) => text?.replaceAll(a, b);
+  fake.exec = (cmd, args, options) => {
+    const r = exec(cmd, args.map((x) => swap(x, there, WT)), options);
+    return r?.stdout ? { ...r, stdout: swap(r.stdout, WT, there) } : r;
+  };
+  assert.equal(await box.cleanUp({ clone: MAIN, branch: "feat", oid: OID }, cx), "worktree removed");
+  assert.equal(calls(/worktree remove/).some((line) => line.includes(there)), true);
+});
+
 test("a landed PR whose worktree holds only the merged commit loses its worktree and branch", async () => {
   const { box, cx } = await inbox();
   click(find(box.render(cx), `land-btn-${URL}`), cx);
