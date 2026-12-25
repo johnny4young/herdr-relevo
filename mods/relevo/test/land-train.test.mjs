@@ -25,10 +25,11 @@ const pr = (number, over = {}) => ({
   id: `PR_${number}`, number, title: `Change ${number}`, repo: "acme/api", url: `https://github.com/acme/api/pull/${number}`, state: "OPEN", isDraft: false,
   updatedAt: new Date().toISOString(), baseRefName: "main", headRefName: `feat-${number}`, headRefOid: oid(number), mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
   reviewDecision: null, isMergeQueueEnabled: false, repository: { nameWithOwner: "acme/api", viewerDefaultMergeMethod: "REBASE", rebaseMergeAllowed: true },
-  commits: checks(), reviews: { nodes: [] }, reviewThreads: { nodes: [] }, ...over,
+  commits: checks(), reviews: { nodes: [] }, reviewThreads: { nodes: [] }, comments: { nodes: [] }, said: { nodes: [] }, ...over,
 });
 
-// GitHub as the runner sees it. `on` changes it at a step: afterUpdate(pr), afterMerge(pr), onRead(pr, reads).
+// GitHub as the runner sees it. `on` changes it at a step: afterUpdate(pr), afterMerge(pr),
+// onRead(pr, reads), sleep(), and fails(line) for a call that fails: what gh prints.
 function github(prs, on = {}) {
   const commits = {}, merged = [], ran = [];
   let reads = 0;
@@ -36,11 +37,14 @@ function github(prs, on = {}) {
   const byNumber = (n) => prs.find((p) => p.number === Number(n));
   const exec = async (_cmd, args) => {
     ran.push(args.join(" "));
+    const broken = on.fails?.(args.join(" "));
+    if (broken) return { code: 1, stdout: "", stderr: broken };
     if (args[0] === "event") return { code: 1, stdout: "", stderr: 'unknown command "event" for "gh"' };
     if (args[1] === "graphql") {
       const p = prs.find((x) => x.id === JSON.parse(/ids: (\[.*?\])/.exec(args[3])[1])[0]);
       on.onRead?.(p, ++reads);
-      return out({ data: { nodes: [JSON.parse(JSON.stringify(p))] } });
+      const said = on.answer?.(p) ?? { nodes: [p] };
+      return { ...out(JSON.stringify(said.errors ? { data: { nodes: said.nodes }, errors: said.errors } : { data: said })), code: said.errors ? 1 : 0 };
     }
     if (args.at(-3)?.endsWith("/update-branch")) {
       const p = byNumber(/pulls\/(\d+)/.exec(args.at(-3))[1]), head = oid(p.number + 1000);
@@ -63,7 +67,7 @@ function github(prs, on = {}) {
     }
     throw Error(`unexpected gh ${args.join(" ")}`);
   };
-  return { merged, ran, host: { exec, sleep: async () => {} } };
+  return { merged, ran, host: { exec, sleep: async () => on.sleep?.() } };
 }
 
 const appHome = (t) => {
@@ -71,7 +75,7 @@ const appHome = (t) => {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 };
-const payload = (prs, id = "train-1") => ({ id, repo: "acme/api", base: "main", prs: prs.map((p) => ({ id: p.id, number: p.number, title: p.title, head: p.headRefOid, checks: checkNames(p) })) });
+const payload = (prs, id = "train-1") => ({ id, repo: "acme/api", base: "main", prs: prs.map((p) => ({ id: p.id, number: p.number, title: p.title, head: p.headRefOid, checks: checkNames(p), seen: p.updatedAt })) });
 async function ride(t, prs, on) {
   const home = appHome(t), gh = github(prs, typeof on === "function" ? on(home) : on);
   await startTrain({ home, payload: payload(prs), launch: async () => {} });
@@ -151,7 +155,7 @@ test("a merge of the base with other content, or a second one this train didn't 
 });
 
 test("nothing merges while a review is required or GitHub hasn't said the merge is clean", () => {
-  const step = (over) => nextStep(pr(1, over), { base: "main", expected: ["test"] });
+  const step = (over) => nextStep(pr(1, over), { base: "main", expected: ["test"], seen: pr(1).updatedAt });
   assert.deepEqual(step({}), { do: "merge" });
   assert.deepEqual(step({ reviewDecision: "REVIEW_REQUIRED", mergeStateStatus: "UNKNOWN" }), { stop: "Needs a review" });
   assert.deepEqual(step({ reviewDecision: "REVIEW_REQUIRED" }), { stop: "Needs a review" });
@@ -187,6 +191,77 @@ test("a red check, a conflict, changes asked for, a new comment or another base 
   }
 });
 
+test("what others said after the PR on screen stops the train, and so does a thread list cut short", async (t) => {
+  const old = pr(2).updatedAt, later = new Date(Date.now() + 60000).toISOString(), said = (state, at = later, viewerDidAuthor = false) => ({ said: { nodes: [{ state, submittedAt: at, viewerDidAuthor }] } });
+  const comment = (at, viewerDidAuthor = false) => ({ comments: { nodes: [{ createdAt: at, viewerDidAuthor }] } });
+  for (const [change, why] of [[comment(later), /new comment or review/], [said("COMMENTED"), /new comment or review/], [{ reviewThreads: { pageInfo: { hasNextPage: true }, nodes: [] } }, /more checks or comments/]]) {
+    const { merged, train } = await ride(t, [pr(1), pr(2)], { afterUpdate: (p) => Object.assign(p, change) });
+    assert.deepEqual(merged.map(([n]) => n), [1]);
+    assert.match(trainLine(train), why);
+  }
+  for (const change of [comment(old), comment(later, true), said("APPROVED"), said("COMMENTED", later, true)]) {
+    assert.equal((await ride(t, [pr(1), pr(2, { updatedAt: old })], { afterUpdate: (p) => Object.assign(p, change) })).train.status, "landed", JSON.stringify(change));
+  }
+  assert.deepEqual(trainGroups([pr(1), pr(2, { reviewThreads: { pageInfo: { hasNextPage: true }, nodes: [] } })]), []);
+});
+
+test("after the computer sleeps the train is over: what merged counts, and nothing else merges", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const nap = (ms) => { now += ms; };
+  for (const ms of [(STALLED_AFTER + 60) * 1000, 3 * 3600e3]) {
+    let slept = false;
+    const waiting = await ride(t, [pr(1), pr(2)], { afterUpdate: (p) => { p.commits = checks("PENDING"); }, sleep: () => { if (slept) return; slept = true; nap(ms); },
+      onRead: (p) => { if (slept) p.commits = checks(); } });
+    assert.deepEqual(waiting.merged.map(([n]) => n), [1]);
+    assert.match(trainLine(waiting.train), /^Stopped at #2: The computer slept · 1 of 2 landed/);
+  }
+  const merging = await ride(t, [pr(1), pr(2)], { afterMerge: () => nap(3600e3) });
+  assert.deepEqual(merging.merged.map(([n]) => n), [1]);
+  assert.match(trainLine(merging.train), /^Stopped at #2: The computer slept · 1 of 2 landed/);
+  const at = Math.round(now / 1000);
+  assert.match(trainLine({ status: "running", updatedAt: at - STALLED_AFTER - 1, cars: [{ number: 1, status: "merging" }] }, at), /^Stopped while merging #1/);
+});
+
+test("checks a long time running end the wait, on a fresh read", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { merged, train } = await ride(t, [pr(1, { commits: checks("PENDING") }), pr(2)], { sleep: () => { now += 100000; } });
+  assert.deepEqual(merged, []);
+  assert.match(trainLine(train), /Its checks took too long/);
+});
+
+test("an answer in part is read as Reviews reads it, and one without what the merge depends on merges nothing", async (t) => {
+  const withheld = { path: ["nodes", 0, "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts", "nodes", 0, "checkSuite"] };
+  const part = await ride(t, [pr(1), pr(2)], { answer: (p) => ({ nodes: [p], errors: [withheld] }) });
+  assert.equal(part.train.status, "landed");
+  const holes = [{ said: undefined }, { comments: { nodes: [null] } }, { isMergeQueueEnabled: undefined }, { reviewDecision: undefined }, { reviewThreads: null },
+    { commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [null] } } } }] } }];
+  for (const hole of holes) {
+    const { merged, train } = await ride(t, [pr(1), pr(2)], { answer: (p) => ({ nodes: [p.state === "OPEN" ? { ...p, ...hole } : p], errors: [withheld] }) });
+    assert.deepEqual(merged, [], JSON.stringify(hole));
+    assert.match(trainLine(train), /GitHub did not answer in full/);
+  }
+  const other = await ride(t, [pr(1), pr(2)], { answer: (p) => ({ nodes: [p], errors: [{ path: ["nodes", 0, "reviewDecision"] }] }) });
+  assert.deepEqual(other.merged, []);
+});
+
+test("one failed call after the update is asked again; without the proof nothing merges", async (t) => {
+  for (const call of ["/commits/", "{status}", "vnd.github.diff", "{behind_by}"]) {
+    let failed = 0;
+    const once = await ride(t, [pr(1), pr(2)], { fails: (line) => (line.includes(call) && !failed++ ? "gh: Server Error (HTTP 502)" : null) });
+    assert.equal(once.train.status, "landed", call);
+    const always = await ride(t, [pr(1), pr(2)], { fails: (line) => (line.includes(call) ? "gh: Server Error (HTTP 502)" : null) });
+    assert.deepEqual(always.merged.map(([n]) => n), [1], call);
+    assert.match(trainLine(always.train), /GitHub did not answer in full/, call);
+  }
+  const large = await ride(t, [pr(1), pr(2)], { fails: (line) => (line.includes("vnd.github.diff") ? "gh: Sorry, the diff exceeded the maximum number of lines (20000) (HTTP 406)" : null) });
+  assert.deepEqual(large.merged.map(([n]) => n), [1]);
+  assert.match(trainLine(large.train), /diff is too large/);
+  const refused = await ride(t, [pr(1), pr(2)], { fails: (line) => (line.startsWith("pr merge") ? "/w/secret: refused" : null) });
+  assert.deepEqual([refused.train.cars[0].note, refused.train.cars[0].detail], ["It did not merge", "/w/secret: refused"]);
+});
+
 test("a merge GitHub only queued isn't called landed", async (t) => {
   const { train } = await ride(t, [pr(1), pr(2)], { queues: true });
   assert.equal(train.status, "paused");
@@ -207,7 +282,7 @@ test("one train at a time in a repository, unless the last one's process ended",
   assert.match((await start("b")).output.error, /already running/);
   const later = Date.now() + (STALLED_AFTER + 10) * 1000;
   t.mock.method(Date, "now", () => later);
-  assert.match(trainLine(readTrains(home).a), /its process ended/);
+  assert.match(trainLine(readTrains(home).a), /no sign of it for 5 minutes/);
   assert.equal((await start("c")).code, 0);
   assert.deepEqual(Object.keys(readTrains(home)), ["c"]);
   assert.deepEqual(launched, ["a", "c"]);
@@ -250,17 +325,57 @@ async function reviews(prs) {
 }
 
 test("Land N in order asks once with the order, sends the heads on screen, and then shows one card", async () => {
-  const { box, cx } = await reviews([pr(1), pr(2)]);
+  const prs = [pr(1), pr(2)], { box, cx } = await reviews(prs);
   click(find(box.render(cx), "train-ask-acme/api-main"), cx);
   assert.equal(calls(/land-train-start/).length, 0);
   click(find(box.render(cx), "train-up-2"), cx);
   click(find(box.render(cx), "train-start"), cx);
   await flush();
   const [line] = calls(/land-train-start/), sent = JSON.parse(line.slice(line.indexOf("{")));
-  assert.deepEqual(sent.prs, [2, 1].map((n) => ({ id: `PR_${n}`, number: n, title: `Change ${n}`, head: oid(n), checks: ["test"] })));
+  assert.deepEqual(sent.prs, [2, 1].map((n) => ({ id: `PR_${n}`, number: n, title: `Change ${n}`, head: oid(n), checks: ["test"], seen: prs[n - 1].updatedAt })));
   const tree = box.render(cx);
   assert.match(text(find(tree, "train-1")), /0 of 2 landed/);
   assert.equal(find(tree, `pr-${pr(1).url}`), null);
+  box.close();
+});
+
+test("a snoozed PR, or one with an agent on it or on its base, isn't in the train", async () => {
+  const prs = [1, 2, 3, 4].map((n) => pr(n)), { box, cx } = await reviews(prs);
+  const offered = () => box.trainGroups(box.shown()).flatMap((g) => g.prs.map((p) => p.number));
+  assert.deepEqual(offered(), [1, 2, 3, 4]);
+  box.snoozeRow(`pr-${prs[0].url}`, "tomorrow", { id: `pr-${prs[0].url}`, ci: "SUCCESS", updatedAt: Math.floor(Date.parse(prs[0].updatedAt) / 1000), label: "api #1" }, cx);
+  fake.agents = [{ address: "a1", status: "working", tab_name: "x", pane: "p1" }];
+  box.places = [{ address: "a1", repo: "acme/api", branch: "feat-2", head: oid(2) }];
+  assert.deepEqual(offered(), [3, 4]);
+  box.places = [{ address: "a1", repo: "acme/api", branch: "main", head: oid(9) }];
+  assert.deepEqual(offered(), []);
+  box.close();
+});
+
+test("the sheet shows each commit and its checks, drops a PR, and starts nothing while one of them changed", async () => {
+  const prs = [pr(1), pr(2), pr(3)], { box, cx } = await reviews(prs), sheet = () => find(box.render(cx), "train-sheet");
+  click(find(box.render(cx), "train-ask-acme/api-main"), cx);
+  assert.match(text(find(sheet(), "train-pr-1")), /0000000 · 1 check/);
+  click(find(sheet(), "train-drop-1"), cx);
+  assert.equal(find(sheet(), "train-pr-1"), null);
+  assert.equal(find(sheet(), "train-drop-2"), null);
+  Object.assign(prs[1], { headRefOid: oid(77), updatedAt: new Date(Date.now() + 5000).toISOString() });
+  await box.scanPRs(cx);
+  await flush();
+  assert.match(text(find(sheet(), "train-pr-2")), /New commits/);
+  assert.equal(find(sheet(), "train-start"), null);
+  click(find(sheet(), "train-refresh"), cx);
+  click(find(sheet(), "train-start"), cx);
+  await flush();
+  const [line] = calls(/land-train-start/);
+  assert.deepEqual(JSON.parse(line.slice(line.indexOf("{"))).prs.map((p) => p.head), [oid(77), oid(3)]);
+  box.close();
+});
+
+test("a PR a train landed counts as merged for its run", async () => {
+  fake.files[TRAINS] = JSON.stringify({ "train-1": train({ status: "paused", cars: train().cars.map((c, i) => (i ? { ...c, status: "paused", note: "x" } : c)) }) });
+  const { box } = await reviews([]);
+  assert.deepEqual(box.mergedUrls(), { [pr(1).url]: true });
   box.close();
 });
 
@@ -274,7 +389,7 @@ test("a train that ended while Reviews was closed is there when it opens", async
 test("t tells the agent at rest in the clone, once and without --force; Enter never sends", async () => {
   fake.files[TRAINS] = JSON.stringify({ "train-1": train({ status: "landed" }) });
   fake.panes = [{ pane: "p1", cwd: "/w/other/api" }, { pane: "p2", cwd: "/w/api/src" }];
-  fake.agents = [{ address: "a1", status: "idle", tab_name: "elsewhere", pane: "p1" }, { address: "a2", status: "idle", tab_name: "api", pane: "p2" }];
+  fake.agents = [{ address: "vps/a2", status: "idle", tab_name: "remote", pane: "p2" }, { address: "a1", status: "idle", tab_name: "elsewhere", pane: "p1" }, { address: "a2", status: "idle", tab_name: "api", pane: "p2" }];
   const now = Math.round(Date.now() / 1000), url = pr(7).url;
   fake.stored[LANDING] = { [url]: { repo: "acme/api", number: 7, title: "x", base: "main", phase: "landed", at: now, done: now } };
   const { box, cx } = await reviews([]);

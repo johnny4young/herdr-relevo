@@ -61,10 +61,11 @@ export class RunViews {
     this.runPicked = [];
   }
 
-  // URLs known to have merged: the remembered ones and what the landing list shows now.
+  // URLs known to have merged: the remembered ones and what the landing list and the Land Trains show now.
   mergedUrls() {
     const merged = { ...shared(MERGED) };
     for (const [url, entry] of Object.entries(this.landing())) if (isMerged(entry)) merged[url] = true;
+    for (const train of Object.values(this.trains ?? {})) for (const car of train.cars) if (car.status === "landed") merged[car.url] = true;
     return merged;
   }
 

@@ -222,14 +222,16 @@ account counts as full until the reset time it gives. Settings turns each one on
 **Land** merges a ready PR at the commit you saw, follows the workflows the merge starts and removes its worktree
 when nothing would be lost; the card reads "Landing…" from the confirming click and stays a minute once landed.
 
-**Land N in order** shows above the ready PRs when a base branch has two or more: arrange them and confirm once. Each
-merges at the commit you saw. From the second on, Relevo first updates the branch with GitHub's **Update branch** and
-waits for the checks that had passed; the only new commit it accepts is that update, with the PR's change as you confirmed it. New commits, a conflict, a red
-check, a review or comment to answer, or a base with a merge queue stop it there. It goes on with Reviews closed;
-**Stop** ends it before the next merge. A train's PRs keep their worktrees. `t` on what landed tells the agent at rest in the clone.
+**Land N in order** shows above the ready PRs when a base branch has two or more: arrange them, leave some out, and
+confirm once. Snoozed PRs, and those with an agent at work on them or on their base, aren't offered. Each merges at the
+commit the list shows. From the second on, Relevo first updates the branch with GitHub's **Update branch** and waits for
+the checks that had passed; the only new commit it accepts is that update, with the PR's change as you confirmed it. It
+stops, and says why, at new commits, a conflict, a red check, an unresolved comment, a comment or review someone else left
+since the PR you saw (an approval doesn't count), or a base with a merge queue, and when the computer sleeps for more than
+five minutes. It goes on with Reviews closed; **Stop** ends it before the next merge. A train's PRs keep their worktrees.
+`t` on what landed tells the agent at rest in the clone.
 
-The
-review pane colors code by language and, with nothing uncommitted, opens on the branch's changes. **Since I looked**
+The review pane colors code by language and, with nothing uncommitted, opens on the branch's changes. **Since I looked**
 shows only what the agent changed after your last look, and **Viewed** marks files until they change.
 
 ![A selected PR names the check that failed, with Land on l](screenshots/land.png)
@@ -240,7 +242,8 @@ shows only what the agent changed after your last look, and **Viewed** marks fil
 
 `⌥⌘K` opens **Dispatch**: pick repositories among this computer's spaces (`a` takes those with open PRs), an account, and
 a skill you type often or a prompt of your own; `⌘↵` starts an agent in each, in background tabs. A repository where an agent
-is working is left out. `⌥⌘O` opens **Fleet Wall**, up to four live terminals side by side (six in a wide window), those that
+is working is left out. The CLIs take a first prompt only as an argument, which your other programs can read, so keep
+secrets out of it. `⌥⌘O` opens **Fleet Wall**, up to four live terminals side by side (six in a wide window), those that
 need you first.
 
 ### Deep review a pull request
@@ -424,7 +427,7 @@ shows.
   - **Secrets CLI (`node scripts/relevo-secret.mjs`)**: stores secrets in macOS Keychain (up to about 2.7 KB each; for a longer one, save its `op://` reference), runs subprocesses with streaming stdout/stderr redaction, and lets agents request missing secrets via a masked card in Reviews without ever putting values in chat.
   - **Stacked PR restack**: detects PRs whose base branch already merged and offers a 2-step **Restack** action that rebases inside a temporary detached worktree, pushes with `--force-with-lease`, and retargets the PR base.
   - **Post-reboot revive**: records active agent sessions against the host boot ID and offers one-click **Restart all** / **Dismiss** in Reviews after a machine restart.
-  - **MCP server (`node scripts/relevo.mjs mcp`)**: runs only while an MCP client you set up starts it, for example `claude mcp add relevo -- node <this folder>/scripts/relevo.mjs mcp`. It talks over stdio, opens no port and changes nothing. It reads the quota snapshots, the runs and the Land Trains, and answers with percentages and reset times, run and task titles, states, account names, branches and PR links. The client sends those to its model's provider, for all your accounts alike. Prompts, commands, session titles and paths are left out.
+  - **MCP server (`node scripts/relevo.mjs mcp`)**: runs only while an MCP client you set up starts it, for example `claude mcp add relevo -- node <this folder>/scripts/relevo.mjs mcp`. It talks over stdio, opens no port and changes nothing. It reads the quota snapshots, the runs and the Land Trains, and answers with percentages and reset times, run and task titles, states, account names, branches, PR links and why a train stopped, in Relevo's words. The client sends those to its model's provider, for all your accounts alike. Prompts, commands, session titles and paths are left out.
   - **Opt-in Glance SSE feed (`GLANCE_ENABLED = true`)**: exports a compact (≤15 KB) status snapshot of Relevo's PR queue, Runs, quotas, and machine health to `~/.local/state/relevo/glance/snapshot.json` and pairs with `node scripts/relevo.mjs glance start` (`127.0.0.1:7790`, `0600` Bearer token, optional `--tailscale` pinning) for menu bars, Raycast, Shortcuts, or scripts. Remote single-turn Allow/Deny works for Claude Code `PermissionRequest` hooks (`answer`) and, only with `GLANCE_CODEX_APPROVALS = true` (off by default, because the command goes to every Glance client), Codex command approvals (`screen-answer`, which re-verifies the live screen's prompt hash before pressing any key and discards stale answers without sending keys); Antigravity waits, truncated commands (>240 chars) and multi-line Codex commands stay read-only. See [docs/glance.md](docs/glance.md) for setup, schema, `curl` examples, and how it compares to Herdr's official mobile app.
 - Writes `~/relevo-backups/deletions.log` (each worktree it removes: time, repo, path, branch, commit, and any ignored files you confirmed deleting),
   `~/.local/state/relevo/ledger.jsonl` (agent time), `~/.local/state/relevo/replies.json` (how often you send

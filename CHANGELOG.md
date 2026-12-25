@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, a new comment or a base with a merge queue. **Stop** ends it before the next merge.
+- **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.
 - **A landed pull request can be told to the agent in its clone.** `t` on a landed PR or a finished train sends the agent at rest there one line saying what merged.
 - **One skill or prompt can start in several repositories.** `⌥⌘K` lists the spaces of this computer: pick them (`a` takes those with open PRs), an account, and one of the skills you type most or your own prompt. Each gets an agent in a background tab, except where one is already working.
 - **The live agents fit side by side in one window.** `⌥⌘O` shows up to four terminals, six in a wide window, those that need you first. A header on each pins it, shows another agent in its place or goes to its tab.

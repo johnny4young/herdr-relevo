@@ -6,7 +6,7 @@ import { theme } from "./lib/readable.js";
 import { SKILLS } from "./config.js";
 import { agentAccounts, chip, launchArgv, openInFolder, providerFor } from "./accounts.js";
 import { contextOfPath, inFocus } from "./context.js";
-import { REPO_PRS } from "./inbox.js";
+import { CLONE_PRS } from "./inbox.js";
 import { skillUses } from "./prsession.js";
 import { button, checkbox, dialogTitle, digit, fieldFrame, grabFocus, held, keycap, menuItem, menuList, onSubmitChord, surface, tag } from "./ui.js";
 import { dispatchRepos, dispatchSkills, togglePrs } from "./lib/dispatch.js";
@@ -51,7 +51,7 @@ export class Dispatch {
 
   // Read live: an agent may start working while this is open.
   repos() {
-    return dispatchRepos({ spaces: spaces(), panes: panes(), agents: agents(), prs: shared(REPO_PRS) ?? {}, shown: (folder) => inFocus(contextOfPath(folder)) });
+    return dispatchRepos({ spaces: spaces(), panes: panes(), agents: agents(), prs: shared(CLONE_PRS) ?? {}, shown: (folder) => inFocus(contextOfPath(folder)) });
   }
 
   typing() {
@@ -77,7 +77,9 @@ export class Dispatch {
 
   launch() {
     const targets = this.targets(), prompt = this.prompt();
-    if (!targets.length || !prompt) return;
+    // The dialog takes a moment to close, and a second press would start them all again.
+    if (this.started || !targets.length || !prompt) return;
+    this.started = true;
     const what = prompt.startsWith("/") ? prompt.split(/\s/)[0] : "Prompt", { key, label, letter } = this.account;
     // A CLI would take a prompt that starts with a dash as an option.
     for (const { name, folder } of targets) openInFolder({ name, folder, tab: `${what} · ${letter}`, argv: launchArgv(key, prompt.startsWith("-") ? ` ${prompt}` : prompt), focus: false });
@@ -115,9 +117,10 @@ export class Dispatch {
 
   repoRow(t, r, i) {
     const label = [checkbox(t, this.selected.has(r.folder) && !r.busy), div().min_w(0).truncate().child(r.name),
+      ...(r.note ? [div().min_w(0).truncate().text_color(t.dim).child(r.note)] : []),
       ...(r.prs ? [tag(t, `${r.prs} ${r.prs === 1 ? "PR" : "PRs"}`)] : [])];
     return menuItem(t, `dispatch-repo-${r.folder}`, label, (cx) => { this.at = i; this.toggle(r); cx.notify(); },
-      { at: i === this.at, disabled: Boolean(r.busy), note: r.busy ? (r.busy === "blocked" ? "agent waiting" : "agent working") : null, spoken: r.name });
+      { at: i === this.at, disabled: Boolean(r.busy), note: r.busy ? (r.busy === "blocked" ? "agent waiting" : "agent working") : null, spoken: r.note ?? r.name });
   }
 
   render() {

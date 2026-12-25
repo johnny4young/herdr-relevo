@@ -8,7 +8,10 @@ const MINE_FIELDS = `id number title url isDraft createdAt updatedAt reviewDecis
     labels(first: 50) { nodes { name } }
     commits(last: 1) { nodes { commit { committedDate ${ROLLUP} } } }
     reviews(last: 10) { nodes { author { login } state submittedAt } }
-    reviewThreads(first: 50) { nodes { isResolved } }`;
+    reviewThreads(first: 50) { pageInfo { hasNextPage } nodes { isResolved } }`;
+// What a Land Train also reads before it merges: what others said on the PR.
+const SAID = `comments(last: 50) { nodes { viewerDidAuthor createdAt } }
+    said: reviews(last: 50) { nodes { viewerDidAuthor state submittedAt } }`;
 
 // GitHub takes seconds for every PR's checks and reviews, so a scan first asks what each PR is at, and then for the whole
 // of those that changed.
@@ -39,7 +42,7 @@ export const othersQuery = (owners = ["@me"]) => `query {
 
 // GitHub gives a query about 10 s, and one of your PRs in full costs about 0.2 s.
 export const DETAILS = 10;
-const DETAIL_FIELDS = { mine: MINE_FIELDS, train: `state ${MINE_FIELDS}`, others: OTHER_FIELDS, gone: "id state url number headRefName isCrossRepository mergedAt repository { nameWithOwner }" };
+const DETAIL_FIELDS = { mine: MINE_FIELDS, train: `state ${MINE_FIELDS} ${SAID}`, others: OTHER_FIELDS, gone: "id state url number headRefName isCrossRepository mergedAt repository { nameWithOwner }" };
 export const detailsQuery = (kind, ids) => `query {
   nodes(ids: ${JSON.stringify(ids)}) { ... on PullRequest { ${DETAIL_FIELDS[kind]} } }
 }`;

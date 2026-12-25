@@ -10,6 +10,7 @@ import { dispatchRepos, dispatchSkills, togglePrs } from "../lib/dispatch.js";
 import { WALL_KEY, rankAgents, wallLayout, wallSize } from "../lib/fleet-wall.js";
 
 const { Dispatch } = await import("../dispatch.js");
+const { Inbox } = await import("../inbox.js");
 const { WallHeader, openFleetWall } = await import("../fleet-wall.js");
 
 beforeEach(() => resetFake());
@@ -22,8 +23,8 @@ test("the skills offered are the ones typed most, then the configured ones, neve
 test("repositories come from this machine's spaces in focus, with their open PRs and an agent at work in them", () => {
   const repos = dispatchRepos({
     spaces: [{ name: "api", folder: "/w/api/" }, { name: "web", folder: "/w/web" }, { name: "far", folder: "/w/far", machine: "box" }, { name: "home", folder: "/other/home" }],
-    panes: [{ pane: "p1", cwd: "/w/api/src" }], agents: [{ status: "working", pane: "p1" }, { status: "idle", cwd: "/w/web" }],
-    prs: { web: { open: 2, me: 0 } }, shown: (folder) => folder.startsWith("/w/"),
+    panes: [{ pane: "p1", cwd: "/w/api/src" }], agents: [{ status: "working", pane: "p1" }, { status: "idle", cwd: "/w/web" }, { address: "vps/t7", status: "working", cwd: "/w/web" }],
+    prs: { "/w/web": { repo: "acme/web", open: 2 } }, shown: (folder) => folder.startsWith("/w/"),
   });
   assert.deepEqual(repos, [{ folder: "/w/web", name: "web", prs: 2, busy: null }, { folder: "/w/api", name: "api", prs: 0, busy: "working" }]);
   const on = togglePrs(repos, new Set(["/w/api"]));
@@ -31,10 +32,24 @@ test("repositories come from this machine's spaces in focus, with their open PRs
   assert.deepEqual([...togglePrs(repos, on)], ["/w/api"]);
 });
 
+test("two repositories of one name keep their own PRs and show their owners", () => {
+  const repos = dispatchRepos({ spaces: ["/w/api", "/x/api", "/y/api"].map((folder) => ({ name: "api", folder })), panes: [], agents: [], shown: () => true,
+    prs: { "/w/api": { repo: "acme/api", open: 0 }, "/x/api": { repo: "other/api", open: 3 } } });
+  assert.deepEqual(repos.map((r) => [r.folder, r.prs, r.note]), [["/x/api", 3, "other/api"], ["/w/api", 0, "acme/api"], ["/y/api", 0, "y/api"]]);
+  assert.deepEqual([...togglePrs(repos, new Set())], ["/x/api"]);
+});
+
+test("Reviews tells Dispatch the open PRs of each clone it checked", () => {
+  const box = new Inbox();
+  box.clones = { "acme/api": "/w/api", "other/api": null };
+  box.publishRepoPRs([{ repo: "acme/api" }, { repo: "acme/api" }, { repo: "other/api" }]);
+  assert.deepEqual(fake.stored["relevo.clonePRs"], { "/w/api": { repo: "acme/api", open: 2 } });
+});
+
 async function dispatch() {
   fake.props = { overlay: "ov" };
   fake.spaces = ["api", "web", "cli"].map((name) => ({ id: name, name, folder: `/w/${name}`, machine: null }));
-  fake.stored["relevo.repoPRs"] = { web: { open: 1, me: 0 }, api: { open: 1, me: 0 } };
+  fake.stored["relevo.clonePRs"] = { "/w/web": { repo: "acme/web", open: 1 }, "/w/api": { repo: "acme/api", open: 1 } };
   const view = new Dispatch(), cx = fakeCx();
   view.init({}, cx);
   await flush();
@@ -51,7 +66,8 @@ test("nothing starts until a prompt and a repository are picked", async () => {
   assert.match(text(find(view.render(), "dispatch-go")), /Start 0 agents/);
   press("space");
   press("enter", { platform: true });
-  assert.deepEqual(opened(), [["tab.new", "api", false]]);
+  press("enter", { platform: true });
+  assert.deepEqual(opened(), [["tab.new", "api", false]], "a second press starts nothing more");
   assert.deepEqual(fake.closedOverlays, ["ov"]);
   view.close();
 });

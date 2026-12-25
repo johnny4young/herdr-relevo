@@ -3,15 +3,16 @@ import { checksCut, checksOf, unresolved } from "./github.js";
 import { prMoves } from "./land.js";
 
 export const TRAINS_FILE = "relevo-workflow/trains.json";
-// The runner writes at least this often while it lives; past it, its process is gone.
+// The runner writes at least this often. Past it, it is gone or the computer slept, and its train is over either way: readers
+// say it stopped, and a runner that wakes later stops too.
 export const STALLED_AFTER = 300;
 
 // The PRs that could land one after another: two or more ready ones on the same base, oldest first. A base with a
-// merge queue orders its own, and a PR whose checks don't all fit in one read can't be watched.
+// merge queue orders its own, and a PR whose checks or comments don't all fit in one read can't be watched.
 export function trainGroups(prs) {
   const groups = new Map();
   for (const pr of prs) {
-    if (!pr.id || !pr.headRefOid || pr.isMergeQueueEnabled || !prMoves(pr).land || !REVIEWED(pr) || checksCut(pr)) continue;
+    if (!pr.id || !pr.headRefOid || pr.isMergeQueueEnabled || !prMoves(pr).land || !REVIEWED(pr) || !seenWhole(pr)) continue;
     const key = `${pr.repo}:${pr.baseRefName}`;
     if (!groups.has(key)) groups.set(key, { repo: pr.repo, base: pr.baseRefName, prs: [] });
     groups.get(key).prs.push(pr);
@@ -44,11 +45,37 @@ function allPassed(pr, expected) {
   return expected.every((name) => count(passed, name) >= count(expected, name));
 }
 
+const seenWhole = (pr) => !checksCut(pr) && !checkNodes(pr).includes(null) && !pr.reviewThreads?.pageInfo?.hasNextPage;
+const checkNodes = (pr) => pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? [];
+
+// GitHub can answer in part. Without every field the merge depends on, the answer counts as none.
+export function readWhole(pr) {
+  if (pr?.state !== "OPEN") return Boolean(pr?.state);
+  const commit = pr.commits?.nodes?.[0]?.commit, rollup = commit?.statusCheckRollup, lists = [pr.reviewThreads, pr.comments, pr.said, ...(rollup ? [rollup.contexts] : [])];
+  return [pr.headRefOid, pr.baseRefName, pr.mergeable, pr.mergeStateStatus].every((x) => typeof x === "string") && [pr.isDraft, pr.isMergeQueueEnabled].every((x) => typeof x === "boolean")
+    && pr.reviewDecision !== undefined && Boolean(commit) && rollup !== undefined && lists.every((l) => Array.isArray(l?.nodes) && !l.nodes.includes(null));
+}
+
+// Something others said after `seen`, when the PR on screen was last updated. An approval asks for nothing.
+function answered(pr, seen) {
+  const after = (at) => !(Date.parse(at) <= Date.parse(seen));
+  return pr.comments.nodes.some((c) => !c.viewerDidAuthor && after(c.createdAt))
+    || pr.said.nodes.some((r) => !r.viewerDidAuthor && r.state !== "APPROVED" && r.state !== "DISMISSED" && after(r.submittedAt));
+}
+
 const REVIEWED = (pr) => pr.reviewDecision !== "REVIEW_REQUIRED" && pr.reviewDecision !== "CHANGES_REQUESTED";
+
+// How a PR of the sheet differs from what the scan reads now, or null: the person confirms what they see.
+export function changedSince(asked, now) {
+  if (!now) return "Not ready now";
+  if (now.headRefOid !== asked.headRefOid) return "New commits";
+  return JSON.stringify(checkNames(now).sort()) === JSON.stringify(checkNames(asked).sort()) ? null : "Its checks changed";
+}
 
 // What the runner does next with a PR at a head it accepts: { do: "merge" | "wait" | "landed" } or { stop: why }.
 // `expected`: the checks of the head the person confirmed. A new head has none for a moment, which GitHub calls clean.
-export function nextStep(pr, { base, expected }) {
+// `seen`: when the PR they confirmed was last updated.
+export function nextStep(pr, { base, expected, seen }) {
   if (pr.state === "MERGED") return { do: "landed" };
   if (pr.state !== "OPEN") return { stop: "Closed without merging" };
   if (pr.isDraft) return { stop: "Turned into a draft" };
@@ -56,6 +83,8 @@ export function nextStep(pr, { base, expected }) {
   if (pr.isMergeQueueEnabled) return { stop: `${base} has a merge queue: add it there` };
   if (!REVIEWED(pr)) return { stop: pr.reviewDecision === "REVIEW_REQUIRED" ? "Needs a review" : "Changes requested" };
   if (unresolved(pr)) return { stop: "Has unresolved comments" };
+  if (answered(pr, seen)) return { stop: "Has a new comment or review" };
+  if (!seenWhole(pr)) return { stop: "Has more checks or comments than Relevo reads" };
   const moves = prMoves(pr);
   if (moves.conflict) return { stop: `Conflicts with ${base}` };
   if (moves.rerun) return { stop: "Its checks failed" };
@@ -71,8 +100,9 @@ export function trainLine(train, now) {
   const total = train.cars.length, landed = train.cars.filter((c) => c.status === "landed").length;
   if (landed === total) return `Landed all ${total}`;
   const count = `${landed} of ${total} landed`;
-  if (stalled(train, now)) return `Stopped: its process ended · ${count}`;
   const paused = train.cars.find((c) => c.status === "paused"), active = train.cars.find((c) => DOING[c.status]);
-  if (paused) return `Stopped at #${paused.number}: ${paused.note} · ${count}`;
+  // GitHub may still finish the merge it was asked for.
+  if (stalled(train, now)) return active?.status === "merging" ? `Stopped while merging #${active.number}: look at it on GitHub · ${count}` : `Stopped: no sign of it for 5 minutes · ${count}`;
+  if (paused) return `Stopped at #${paused.number}: ${[paused.note, paused.detail].filter(Boolean).join(": ")} · ${count}`;
   return active ? `${count} · ${DOING[active.status]} #${active.number}` : count;
 }

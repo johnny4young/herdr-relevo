@@ -25,16 +25,16 @@ function quotas({ home }) {
   for (const name of names) {
     const account = /^quota-([\w-]+)\.json$/.exec(name)?.[1];
     if (!account) continue;
-    const { updated = null, rate_limits: limits = {} } = readJson(path.join(dir, name));
+    // Claude Code writes null until its first answer.
+    const read = readJson(path.join(dir, name)), updated = read.updated ?? null, limits = read.rate_limits ?? {};
     out[account] = { updated, five_hour: window(limits.five_hour), seven_day: window(limits.seven_day),
-      ...(Array.isArray(limits.groups) ? { groups: limits.groups.map((g) => ({ name: g.name ?? null, five_hour: window(g.five_hour), seven_day: window(g.seven_day) })) } : {}) };
+      ...(Array.isArray(limits.groups) ? { groups: limits.groups.filter(Boolean).map((g) => ({ name: g.name ?? null, five_hour: window(g.five_hour), seven_day: window(g.seven_day) })) } : {}) };
   }
   return out;
 }
 
 function runs({ appHome }) {
-  const { tasks = [] } = readJson(path.join(appHome, "relevo-workflow", "state.json"));
-  const { goals = [] } = readJson(path.join(appHome, "relevo-goals.json"));
+  const tasks = readJson(path.join(appHome, "relevo-workflow", "state.json")).tasks ?? [], goals = readJson(path.join(appHome, "relevo-goals.json")).goals ?? [];
   const names = new Map(goals.map((g) => [g.id, g.title]));
   return tasks.map((task) => ({
     run: title(names.get(task.goalId)), task: title(task.title), state: task.state, paused: Boolean(task.paused), attempt: task.round ?? null,
@@ -42,9 +42,10 @@ function runs({ appHome }) {
   }));
 }
 
+// A car's note is Relevo's own words; what gh said is in `detail`, and stays on this computer.
 const trains = ({ appHome }) => Object.values(readJson(path.join(appHome, TRAINS_FILE))).map((train) => ({
   repository: train.repo, base: train.base, status: stalled(train) ? "stopped" : train.status, updated: train.updatedAt,
-  pull_requests: train.cars.map((car) => ({ number: car.number, title: title(car.title), url: car.url, status: car.status, note: car.note })),
+  pull_requests: train.cars.map((car) => ({ number: car.number, title: title(car.title), url: car.url, status: car.status, note: car.note ? title(car.note) : null })),
 }));
 
 const tool = (name, description, read) => ({ name, description, read, inputSchema: { type: "object", properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } });
@@ -64,7 +65,12 @@ export function handleMessage(msg, ctx) {
   if (msg.method === "tools/list") return ok({ tools: TOOLS.map(({ read: _read, ...shown }) => shown) });
   if (msg.method !== "tools/call") return fail(-32601, `Method not found: ${msg.method}`);
   const asked = TOOLS.find((x) => x.name === msg.params?.name);
-  return asked ? ok({ content: [{ type: "text", text: JSON.stringify(asked.read(ctx), null, 2) }] }) : fail(-32602, `Unknown tool: ${msg.params?.name}`);
+  if (!asked) return fail(-32602, `Unknown tool: ${msg.params?.name}`);
+  try {
+    return ok({ content: [{ type: "text", text: JSON.stringify(asked.read(ctx), null, 2) }] });
+  } catch {
+    return fail(-32603, `Relevo could not read what ${asked.name} answers with`);
+  }
 }
 
 export async function runMcpServer({ env = process.env, input = process.stdin, output = process.stdout } = {}) {

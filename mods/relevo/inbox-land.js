@@ -4,9 +4,11 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { agents, appHome, exec, notify, panes, readTextFile, run, shared, setShared, spaces } from "herdr";
 import { ARM_MS, landLine, mergeFlag, redRun, runsPhase } from "./lib/land.js";
-import { TRAINS_FILE, checkNames, moveCar, stalled, trainGroups, trainLine } from "./lib/land-train.js";
+import { TRAINS_FILE, changedSince, checkNames, moveCar, stalled, trainGroups, trainLine } from "./lib/land-train.js";
 import { LANDED_EVENTS, waitForPrEvent } from "./lib/gh-events.js";
 import { localBranch } from "./lib/prmenu.js";
+import { ciOf, seconds } from "./lib/github.js";
+import { machineOf } from "./lib/machines.js";
 import { ago } from "./lib/time.js";
 import { ignoredSummary } from "./lib/trees.js";
 import { scanWorktrees, removalCheck, removeWorktree, runIn } from "./worktrees.js";
@@ -70,7 +72,7 @@ export class LandViews {
     const clone = this.clones[repo];
     if (!clone) return null;
     const cwds = new Map(panes().map((p) => [p.pane, p.cwd]));
-    return agents().find((a) => (a.status === "idle" || a.status === "done") && within(cwds.get(a.pane) ?? a.cwd, clone)) ?? null;
+    return agents().find((a) => !machineOf(a.address) && (a.status === "idle" || a.status === "done") && within(cwds.get(a.pane) ?? a.cwd, clone)) ?? null;
   }
 
   // `t` on what landed: tells that agent, once.
@@ -102,15 +104,21 @@ export class LandViews {
     }));
   }
 
+  // A PR you snoozed, or with an agent on it or on its base, doesn't go in a train.
+  leftOut(pr) {
+    const id = `pr-${pr.url}`;
+    return Boolean(this.landing()[pr.url]) || this.isRowSnoozed(id, { id, ci: pr.ci ?? ciOf(pr), updatedAt: seconds(pr.updatedAt) }) || this.prBusy(pr) || Boolean(this.otherAgent(pr));
+  }
+
   trainGroups(v) {
     const busy = new Set(Object.values(this.trains).filter((x) => x.status === "running" && !stalled(x)).map((x) => x.repo));
-    return trainGroups([...(v.ready ?? []), ...v.mine].filter((pr) => !this.landing()[pr.url] && !busy.has(pr.repo)));
+    return trainGroups([...(v.ready ?? []), ...v.mine].filter((pr) => !busy.has(pr.repo) && !this.leftOut(pr)));
   }
 
   startTrain(cx) {
     const { repo, base, prs } = this.trainAsk;
     this.trainAsk = null;
-    const train = { id: `train-${Date.now().toString(36)}`, repo, base, prs: prs.map((pr) => ({ id: pr.id, number: pr.number, title: pr.title, head: pr.headRefOid, checks: checkNames(pr) })) };
+    const train = { id: `train-${Date.now().toString(36)}`, repo, base, prs: prs.map((pr) => ({ id: pr.id, number: pr.number, title: pr.title, head: pr.headRefOid, checks: checkNames(pr), seen: pr.updatedAt })) };
     cx.notify();
     cx.spawn(async (cx) => {
       const r = await runtimeCommand({ action: "land-train-start", ...train }).catch((e) => ({ code: 1, stdout: "", stderr: e.message }));
@@ -133,26 +141,34 @@ export class LandViews {
 
   // Above the ready PRs: a button for each base with several, or the one question once it was pressed.
   trainBar(t, v) {
-    if (this.trainAsk) return this.trainSheet(t);
     const groups = this.trainGroups(v);
+    if (this.trainAsk) return this.trainSheet(t, groups);
     return groups.length ? h_flex().id("train-bar").pl(LANE).pr(8).pb(4).gap(6).flex_wrap()
       .children(groups.map((g) => button(t, `train-ask-${g.repo}-${g.base}`, `Land ${g.prs.length} in order · ${shortName(g.repo)}`, (cx) => { this.trainAsk = g; cx.notify(); }, { size: "sm" }))) : null;
   }
 
-  trainSheet(t) {
+  // It shows what will merge, so a PR that changes under it is marked, and nothing starts until the list is read again.
+  trainSheet(t, groups) {
     const { repo, base, prs } = this.trainAsk;
-    const move = (i, by) => (cx) => { this.trainAsk = { repo, base, prs: moveCar(prs, i, by) }; cx.notify(); };
+    const ask = (next, cx) => { this.trainAsk = next.length > 1 ? { repo, base, prs: next } : null; cx.notify(); };
+    const move = (i, by) => (cx) => ask(moveCar(prs, i, by), cx);
+    const now = new Map((groups.find((g) => g.repo === repo && g.base === base)?.prs ?? []).map((pr) => [pr.url, pr]));
+    const changed = new Map(prs.map((pr) => [pr.url, changedSince(pr, now.get(pr.url))])), stale = [...changed.values()].some(Boolean);
+    const about = (pr) => { const n = checkNames(pr).length; return `${pr.headRefOid.slice(0, 7)} · ${n ? `${n} ${n === 1 ? "check" : "checks"}` : "no checks"}`; };
     return div().px(6).pb(6).child(v_flex().id("train-sheet").p(10).gap(6).rounded(8).border_1().border_color(t.border).bg(t.raised)
       .child(div().font_semibold().text_size(13).child(`Merge ${prs.length} into ${base} · ${shortName(repo)}`))
       .children(prs.map((pr, i) => h_flex().id(`train-pr-${pr.number}`).gap(6).items_center().min_w(0).text_size(13)
         .child(div().flex_none().text_color(t.muted).child(`#${pr.number}`))
-        .child(div().flex_1().min_w(0).truncate().child(pr.title))
+        .child(v_flex().flex_1().min_w(0).child(div().truncate().child(pr.title))
+          .child(div().text_size(11).text_color(changed.get(pr.url) ? t.blocked : t.muted).child(changed.get(pr.url) ?? about(pr))))
+        .when(prs.length > 2, (el) => el.child(button(t, `train-drop-${pr.number}`, [icon("x")], (cx) => ask(prs.filter((x) => x !== pr), cx), { size: "sm", kind: "ghost", tip: "Leave it out" })))
         .child(button(t, `train-up-${pr.number}`, [icon("up")], move(i, -1), { size: "sm", kind: "ghost", tip: "Earlier", disabled: i === 0 }))
         .child(button(t, `train-down-${pr.number}`, [icon("down")], move(i, 1), { size: "sm", kind: "ghost", tip: "Later", disabled: i === prs.length - 1 }))))
       .child(div().text_size(11).text_color(t.muted).child("Updates each branch, waits for its checks and stops at anything new."))
       .child(h_flex().pt(2).gap(6).justify_end()
         .child(button(t, "train-cancel", "Cancel", (cx) => { this.trainAsk = null; cx.notify(); }, { size: "sm" }))
-        .child(button(t, "train-start", `Land ${prs.length}`, (cx) => this.startTrain(cx), { size: "sm", kind: "solid" }))));
+        .child(stale ? button(t, "train-refresh", "Read again", (cx) => ask(prs.map((pr) => now.get(pr.url)).filter(Boolean), cx), { size: "sm", kind: "solid", tip: "Shows the PRs as they are now" })
+          : button(t, "train-start", `Land ${prs.length}`, (cx) => this.startTrain(cx), { size: "sm", kind: "solid" }))));
   }
 
   trainActions(train) {

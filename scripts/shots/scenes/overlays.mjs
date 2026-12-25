@@ -36,7 +36,7 @@ export default async function scene({ fake, cx, flush, load, repo }) {
   if (name === "dispatch") {
     fake.spaces = ["api-gateway", "web-app", "docs-site", "billing"].map((repo, i) => ({ id: `s${i}`, name: repo, folder: `/home/demo/code/${repo}`, machine: null }));
     fake.agents = [{ address: "t9", status: "working", cwd: "/home/demo/code/billing" }];
-    fake.stored["relevo.repoPRs"] = { "api-gateway": { open: 2, me: 1 }, "web-app": { open: 1, me: 0 } };
+    fake.stored["relevo.clonePRs"] = { "/home/demo/code/api-gateway": { repo: "acme/api-gateway", open: 2 }, "/home/demo/code/web-app": { repo: "acme/web-app", open: 1 } };
   }
   fake.exec = (cmd, args) => (cmd === "git" && args.includes("worktree")
     ? { stdout: `worktree ${ROOT}\nHEAD 1111111\nbranch refs/heads/main\n\nworktree ${ROOT}-cache\nHEAD 2222222\nbranch refs/heads/fix/cache-auth\n` }
