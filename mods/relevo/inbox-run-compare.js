@@ -61,7 +61,7 @@ export class RunCompareViews {
     const part = (id, meter) => div().id(id).flex_none().when(meter.over, (el) => el.font_semibold().text_color(t.blocked)).child(meter.text);
     return h_flex().id("run-cost").flex_wrap().px(8).pb(4).gap(6).items_center().text_size(11).text_color(t.muted)
       .when(cost.minutes.cap != null, (el) => el.child(div().id("run-cost-band").flex_none()
-        .child(band(t, 44, cost.minutes.pct, null, { thin: true, tone: cost.minutes.over ? t.blocked : t.accent, id: "run-cost" }))))
+        .child(band(t, 44, cost.minutes.pct, null, { thin: true, tone: cost.minutes.over ? t.blocked : t.accent, id: `run-cost-${goal.id}` }))))
       .child(part("run-cost-minutes", cost.minutes))
       .when(Boolean(cost.tokens), (el) => el.child(div().child("·")).child(part("run-cost-tokens", cost.tokens)))
       .children(cost.rest.map((words) => div().flex_none().child(`· ${words}`)))
