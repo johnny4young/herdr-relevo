@@ -10,7 +10,7 @@ export const OVERLAYS = {
   "folder-editor": ["mods/relevo-spaces/main.js", "default", { editFolder: null }, 460, 330],
   "sort-menu": ["mods/relevo-agents/main.js", "default", { sortMenu: true }, 200, 140],
   "account-menu": ["mods/relevo/account-menu.js", "AccountMenu", { role: "account-menu", pr: PR, skill: "fix" }, 360, 380],
-  "checkout-menu": ["mods/relevo/panelbar.js", "CheckoutMenu", { role: "checkout-menu", top: ROOT }, 320, 220],
+  "checkout-menu": ["mods/relevo/panelbar.js", "CheckoutMenu", { role: "checkout-menu", top: ROOT, list: [{ path: ROOT, branch: "main" }, { path: `${ROOT}-cache`, branch: "fix/cache-auth" }] }, 320, 220],
   "find-file": ["mods/relevo/panelbar.js", "FileFinder", { role: "find-file", root: ROOT }, 640, 460],
   handoff: ["mods/relevo/handoff.js", "Handoff", { role: "handoff", terminal: "t1", tab: "api-gateway" }, 420, 220],
   replies: ["mods/relevo/replies.js", "QuickReplies", { role: "quick-replies", terminal: "t1", name: "api-gateway" }, 420, 300],

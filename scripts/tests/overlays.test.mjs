@@ -7,21 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { URL, fileURLToPath } from "node:url";
 import { OVERLAYS } from "../shots/scenes/overlays.mjs";
-import { RADIUS, TEXT, inRadiusScale, inTextScale } from "../../mods/relevo/lib/scale.js";
+import { RADIUS, TEXT } from "../../mods/relevo/lib/scale.js";
 
 const shots = fileURLToPath(new URL("../shots/", import.meta.url));
 const styles = (html) => [...html.matchAll(/style="([^"]*)"/g)].map((m) => m[1]);
 const px = (style, property) => [...style.matchAll(new RegExp(`(?:^|;)${property}:\\s*([\\d.]+)px`, "g"))].map((m) => Number(m[1]));
 // An avatar's letter is sized from its box (0.6 of it), not from the scale.
 const avatar = (style) => { const [w] = px(style, "width"), [h] = px(style, "height"), [size] = px(style, "font-size"); return w === h && Math.abs(size - w * 0.6) < 0.01; };
-const off = (values, inScale) => [...new Set(values.filter((v) => !inScale(v)))];
-
-test("the scale takes its own steps and marks up to 3 px, and nothing between", () => {
-  assert.ok(Object.values(RADIUS).every(inRadiusScale) && [0, 1, 2, 3].every(inRadiusScale));
-  assert.ok(![5, 9, 12].some(inRadiusScale));
-  assert.ok(Object.values(TEXT).every(inTextScale));
-  assert.ok(![12, 12.8, 14].some(inTextScale));
-});
+const off = (values, scale) => [...new Set(values.filter((v) => !Object.values(scale).includes(v)))];
 
 test("every overlay draws on the popover surface with radii and text sizes from the scale", () => {
   assert.ok(Object.keys(OVERLAYS).length >= 17);
@@ -33,10 +26,10 @@ test("every overlay draws on the popover surface with radii and text sizes from 
       const html = readFileSync(join(work, `${name}.html`), "utf8");
       assert.match(html, /data-kind=/, name);
       assert.doesNotMatch(html, /\/Users\//, `${name} carries no machine path`);
-      // rounded_full is drawn as 9999 px.
+      // Marks and micro charts keep radii up to 3 px; rounded_full is drawn as 9999.
       const drawn = styles(html);
-      assert.deepEqual(off(drawn.flatMap((s) => px(s, "border(?:-[a-z]+-[a-z]+)?-radius")).filter((r) => r < 9999), inRadiusScale), [], `${name}: radius off the scale`);
-      assert.deepEqual(off(drawn.filter((s) => !avatar(s)).flatMap((s) => px(s, "font-size")), inTextScale), [], `${name}: text size off the scale`);
+      assert.deepEqual(off(drawn.flatMap((s) => px(s, "border(?:-[a-z]+-[a-z]+)?-radius")).filter((r) => r > 3 && r < 9999), RADIUS), [], `${name}: radius off the scale`);
+      assert.deepEqual(off(drawn.filter((s) => !avatar(s)).flatMap((s) => px(s, "font-size")), TEXT), [], `${name}: text size off the scale`);
     }
   } finally {
     rmSync(work, { recursive: true, force: true });

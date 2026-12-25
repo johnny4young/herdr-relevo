@@ -115,7 +115,12 @@ export class DeepReviewDialog {
 
   key(e, cx) {
     if (e.key === "escape") { cx.stop_propagation(); if (this.menu) { this.menu = null; return cx.notify(); } return closeOverlay(props().overlay); }
-    if (e.key === "enter" && !held(e)) { cx.stop_propagation(); return this.start(); }
+    if (e.key === "enter" && !held(e)) {
+      // On a focused button or menu row, Enter is that row's.
+      if (!this.h.is_focused() && !this.typing()) return;
+      cx.stop_propagation();
+      return this.start();
+    }
     if (this.typing() || held(e)) return;
     const n = digit(e);
     if (n && n <= MAX_REVIEWERS) { cx.stop_propagation(); this.count(n, cx); }
@@ -156,7 +161,13 @@ export class DeepReviewDialog {
 
   menuView(t, r, i) {
     const field = this.menu?.field, provider = providerFor(r.account), pickable = provider.models.length > 0;
-    const option = (id, said, content, on, pick) => menuItem(t, id, content, (cx) => { pick(cx); this.menu = null; cx.notify(); }, { selected: on, spoken: said });
+    const option = (id, said, content, on, pick) => menuItem(t, id, content, (cx) => {
+      pick(cx);
+      this.menu = null;
+      // The row that held the focus is gone.
+      this.h.focus();
+      cx.notify();
+    }, { selected: on, spoken: said });
     // Codex installed but off in Settings shows, dimmed, with the way to turn it on.
     const codexOff = !codexOn() && config.USE_CODEX === false && cliFound("codex");
     const list = field === "account" ? [...["repo", ...runnableAccounts().map((a) => a.key)].map((key) => option(`deep-${i}-account-${key}`, key === "repo" ? "Repository default" : accountOf(key).label, this.accountChoice(t, key), r.account === key,

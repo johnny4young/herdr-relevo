@@ -9,7 +9,3 @@ export const DIALOG = { pad: 16, gap: 12 };
 
 // How long a change takes: the answer to a press, a small change, a move across a panel.
 export const MOTION = { fast: 120, base: 160, slow: 220 };
-
-// Marks and micro charts keep radii up to 3; a round shape is `rounded_full`.
-export const inRadiusScale = (px) => px <= 3 || Object.values(RADIUS).includes(px);
-export const inTextScale = (px) => Object.values(TEXT).includes(px);

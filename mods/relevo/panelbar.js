@@ -274,25 +274,26 @@ export class CheckoutMenu {
   render() {
     const t = theme(), p = props() ?? {};
     const row = (c) => {
-      const on = c.path === p.top;
-      return h_flex().id(`co-${c.path}`).h(32).px(8).gap(8).items_center().rounded(6).cursor_pointer()
-        .when(on, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
-        .tooltip([c.path, c.refused].filter(Boolean).join(" · "))
-        .on_click(() => {
-          closeOverlay(p.overlay);
-          if (!on) goTo(c.path);
-        })
-        .child(div().size(6).flex_none().rounded_full().bg(on ? t.accent : t.border))
-        .child(v_flex().flex_1().min_w(0)
-          .child(div().truncate().text_size(13).text_color(t.foreground).child(c.branch ?? c.path.split("/").pop()))
-          .when(Boolean(c.branch) && c.path.split("/").pop() !== c.branch, (el) => el.child(
-            div().truncate().text_size(11).text_color(t.dim).child(c.path.split("/").pop()))))
-        .when(Boolean(c.refused), (el) => el.child(div().flex_none().text_size(11).text_color(t.blocked).child("git not run")))
-        .when(c.dirty > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi3).child(`● ${c.dirty}`)))
-        .when(c.ahead > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`↑${c.ahead}`)))
-        .when(c.behind > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`↓${c.behind}`)))
-        .when(Boolean(c.at), (el) => el.child(div().flex_none().w(34).text_right().text_size(11).text_color(t.dim)
-          .child(ago(c.at).replace(" ago", ""))));
+      const on = c.path === p.top, folder = c.path.split("/").pop(), name = c.branch ?? folder;
+      const mark = (color, words) => div().flex_none().text_size(11).text_color(color).child(words);
+      return menuItem(t, `co-${c.path}`, [
+        v_flex().flex_1().min_w(0)
+          .child(div().truncate().child(name))
+          .when(folder !== name, (el) => el.child(div().truncate().text_size(11).text_color(t.dim).child(folder))),
+        ...(c.refused ? [mark(t.blocked, "git not run")] : []),
+        ...(c.dirty > 0 ? [mark(t.ansi3, `● ${c.dirty}`)] : []),
+        ...(c.ahead > 0 ? [mark(t.ansi2, `↑${c.ahead}`)] : []),
+        ...(c.behind > 0 ? [mark(t.ansi1, `↓${c.behind}`)] : []),
+        ...(c.at ? [mark(t.dim, ago(c.at).replace(" ago", "")).w(34).text_right()] : []),
+      ], () => {
+        closeOverlay(p.overlay);
+        if (!on) goTo(c.path);
+      }, {
+        icon: div().size(6).flex_none().rounded_full().bg(on ? t.accent : t.border),
+        selected: on,
+        tip: [c.path, c.refused].filter(Boolean).join(" · "),
+        spoken: [name, folder !== name && folder, on && "current", c.refused && "git not run"].filter(Boolean).join(", "),
+      });
     };
     return surface(t, "checkout-menu", "menu")
       .child(h_flex().items_center().pr(8)
