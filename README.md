@@ -325,8 +325,10 @@ makes the same choice at install; later installs keep it, and `--only all` bring
   - `0.1.19+`: native `AgentInfo.since`, `terminalRows` / `terminal.send_key`, `.blur()`, and **Settings › Look** layout options (`Compact sidebar`, `Fold sub-agents`, `Pane gaps`).
 - **CLI tools:** `git`, the GitHub CLI (`gh auth login`), `claude`, and optionally `codex` on your `PATH`. Run `node scripts/relevo.mjs doctor` to check installed files, keys and required tools.
 
-Waiting agents' questions are answered from Reviews for Claude Code and Codex. Codex only asks them in Plan mode;
-outside it, it decides on its own.
+Waiting agents are answered from Reviews for Claude Code and Codex. Codex asks open questions only in Plan mode; in any
+mode, it can also stop to ask for command approval depending on your approval settings (and `RUN_CODEX_APPROVAL` for
+runs). Remote approval answers in [Glance](docs/glance.md) are off by default — leave them off while any Codex agent has
+network access.
 
 ## Update
 
