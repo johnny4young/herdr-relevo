@@ -8,12 +8,16 @@ import { fakeCx, flush } from "./fake/ui.mjs";
 const { default: Relevo } = await import("../main.js");
 const { default: Agents } = await import("../../relevo-agents/main.js");
 const { default: Files } = await import("../../relevo-files/main.js");
+const { default: Spaces } = await import("../../relevo-spaces/main.js");
+const { default: Tabs } = await import("../../relevo-tabs/main.js");
 
 const PR = { url: "https://github.com/acme/app/pull/1", number: 1, repo: "acme/app", title: "Fix", updatedAt: "2026-01-01T00:00:00Z" };
 const { loadKeys, shortcut } = await import("../ui.js");
 
 const ROLES = {
   accounts: {}, "account-status": {}, inbox: {}, "inbox-button": {}, "panel-bar": {}, "panel-toggle": {}, settings: {},
+  workflow: {}, "goal-editor": {}, "quick-replies": { terminal: "t1" }, sessions: {}, dispatch: {}, "wall-header": { terminal: "t1" },
+  "deep-review": { pr: PR, folder: "/work/app" },
   "account-menu": { pr: PR, skill: "review", folder: "/work/app", current: "personal" },
   "find-file": { root: "/work/app" }, "checkout-menu": { top: "/work/app", list: [] },
   handoff: { terminal: "t1", cwd: "/work/app" }, "review-diff": { folder: "/work/app" }, "ledger-week": {}, usage: {},
@@ -42,6 +46,8 @@ for (const [role, props] of Object.entries(ROLES)) {
 }
 test("relevo-agents draws", () => draw(Agents, {}));
 test("relevo-files draws", () => draw(Files, {}));
+test("relevo-spaces draws", () => draw(Spaces, {}));
+test("relevo-tabs draws", () => draw(Tabs, {}));
 
 test("tooltips read a key from the layout's section of keys.json", async () => {
   fake.files["/home/test/.config/herdr-app/keys.json"] = JSON.stringify({ "layout:relevo": { "cmd-j": "relevo.next-waiting" } });

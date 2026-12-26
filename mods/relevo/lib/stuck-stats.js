@@ -2,8 +2,6 @@
 import { WORKTREES } from "./run-folder.js";
 import { compact } from "./usage.js";
 
-export const STUCK_CAUSES = ["plan-limit", "reviewer-rejected", "timeout", "test-fail", "git-or-ci", "delivery-lost", "other"];
-
 const STUCK_STATES = new Set(["blocked", "failed"]);
 const REJECTED = new Set(["changes_requested", "blocked"]);
 const MIN_CACHE_PROJECT_TOKENS = 10_000;
