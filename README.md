@@ -455,7 +455,7 @@ shows.
 
 ## Website
 
-`site/` is the landing page: static HTML, CSS and one script, with no build step and nothing loaded from another host. Open `site/index.html`, or serve the folder. `node scripts/shots/site.mjs` redraws its pictures from the mods.
+`site/` is the landing page, published at <https://johnny4young.github.io/herdr-relevo/> on every push to `main` that changes it: static HTML, CSS and one script, with no build step and nothing loaded from another host. Open `site/index.html`, or serve the folder. `node scripts/shots/site.mjs` redraws its pictures from the mods.
 
 ## Tests
 

@@ -694,7 +694,9 @@ test("the coordinator's timer picks up a resume whose wake was lost, and then re
   await new Promise((resolve) => setTimeout(resolve, 300));
   await f.runtime.command({ action: "resume", taskId: id });
   assert.ok(await until(() => checks === 1, 3000), "the checks must start");
-  await new Promise((resolve) => setTimeout(resolve, 800));
+  // A slow machine takes longer to get there: wait for the ticks to stop, then watch that they stay stopped.
+  let seen = ticks, since = Date.now();
+  assert.ok(await until(() => { if (ticks !== seen) { seen = ticks; since = Date.now(); } return Date.now() - since >= 500; }, 8000), "the coordinator must come to rest");
   const before = ticks; await new Promise((resolve) => setTimeout(resolve, 600));
   assert.equal(ticks, before, "a wait that changes nothing causes no ticks");
 });

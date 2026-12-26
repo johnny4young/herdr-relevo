@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Relevo has a landing page.** `site/` is a static page with pictures drawn from the mods by `node scripts/shots/site.mjs`. It loads nothing from another host and is not published yet.
+- **Relevo has a landing page.** `site/` is a static page with pictures drawn from the mods by `node scripts/shots/site.mjs`. It loads nothing from another host and is published at <https://johnny4young.github.io/herdr-relevo/>.
 - **Tokens & Usage no longer cuts the last line of a surface's card.** The cards are tall enough for their three lines, and the peak day's bar reaches the top of the scale.
 - **Lists show their shape while they load, and a chart you can read.** Pull requests, the session and file finders, the week, a run's archive and Tokens & Usage draw grey bars that breathe where their rows will be, instead of a spinner or a line of text, and say what is missing in one place when there is nothing. Tokens & Usage's chart has a scale and named days, and reads out the day under the pointer at once. A row has one filled button, its main action; in a task, Send takes it from Accept once you mark something to fix. The review pane's Viewed is a checkbox: Space toggles it and a screen reader hears its state.
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.
