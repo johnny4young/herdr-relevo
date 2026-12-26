@@ -1,0 +1,23 @@
+name: Feature request
+description: Propose an improvement or new capability for Relevo
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow gap
+      description: What slows you down or cannot be done today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How should Relevo behave? Include UX, config, or safety expectations.
+    validations:
+      required: true
+  - type: textarea
+    id: criteria
+    attributes:
+      label: Acceptance criteria
+      description: Concrete conditions that define "done".

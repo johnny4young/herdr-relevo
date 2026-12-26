@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Relevo overview & landing page
+    url: https://johnny4young.github.io/herdr-relevo/
+    about: Visual tour of Relevo panels, Runs, Review, Quotas, and safety model.
+  - name: Installation & troubleshooting
+    url: https://github.com/johnny4young/herdr-relevo#install
+    about: Requirements, Herdr Desktop compatibility, and doctor checks.
