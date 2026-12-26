@@ -8,6 +8,9 @@ export { duration } from "./lib/time.js";
 // One JSON line per stretch an agent worked: {start, end, jira, repo, branch, account}.
 export const LEDGER = ".local/state/relevo/ledger.jsonl";
 const OPEN = "relevo.ledger.open";
+const TICK = "relevo.ledger.tick";
+// Gaps longer than this mean ticks paused (e.g. Mac slept), so open stretches close at the last tick.
+export const SLEEP_GAP_S = 120;
 const JIRA = /\b([A-Z][A-Z0-9]+-\d+)\b/;
 
 // readTextFile stops at 1 MiB, so past ROTATE_AT the older half of the lines moves to ledger.old.jsonl.
@@ -47,11 +50,21 @@ async function runLedgerTick(snap = null) {
   const started = shared(OPEN) ?? {};
   const cwds = [...working.values()].filter((a) => !started[a.address]).map((a) => byPane.get(a.pane)?.cwd).filter(Boolean);
   const names = new Map(await Promise.all(cwds.map(async (cwd) => [cwd, await projectOf(cwd)])));
-  const open = { ...(shared(OPEN) ?? {}) }, now = Math.round(Date.now() / 1000), closed = [];
-  for (const [address, entry] of Object.entries(open)) {
-    if (working.has(address)) continue;
-    closed.push({ ...entry, end: now });
-    delete open[address];
+  const prevOpen = shared(OPEN) ?? {}, open = { ...prevOpen };
+  const now = Math.round(Date.now() / 1000), last = shared(TICK), slept = Number.isFinite(last) && now - last > SLEEP_GAP_S;
+  const closed = [];
+  if (slept) {
+    for (const [address, entry] of Object.entries(open)) {
+      closed.push({ ...entry, end: Math.max(entry.start, last) });
+      if (working.has(address)) open[address] = { ...entry, start: now };
+      else delete open[address];
+    }
+  } else {
+    for (const [address, entry] of Object.entries(open)) {
+      if (working.has(address)) continue;
+      closed.push({ ...entry, end: now });
+      delete open[address];
+    }
   }
   for (const [address, a] of working) {
     if (open[address]) continue;
@@ -64,7 +77,8 @@ async function runLedgerTick(snap = null) {
       account: l["agent.account"] || accountOfApp(a.app),
     };
   }
-  if (closed.length || Object.keys(open).length !== Object.keys(shared(OPEN) ?? {}).length) setShared(OPEN, open);
+  if (now !== last) setShared(TICK, now);
+  if (closed.length || Object.keys(open).length !== Object.keys(prevOpen).length) setShared(OPEN, open);
   return append(closed);
 }
 
@@ -86,7 +100,8 @@ function collectLinesSince(text, since, rows) {
 
 // Ledger lines that ended after `since`, plus the stretches still open.
 async function rowsSince(since) {
-  const now = Date.now() / 1000, rows = Object.values(shared(OPEN) ?? {}).map((e) => ({ ...e, end: now }));
+  const now = Date.now() / 1000, last = shared(TICK), cap = Number.isFinite(last) && now - last > SLEEP_GAP_S ? last : now;
+  const rows = Object.values(shared(OPEN) ?? {}).map((e) => ({ ...e, end: Math.max(e.start, cap) }));
   const path = `${home()}/${LEDGER}`;
   const text = (await readTextFile(path).catch(() => null)) ?? "";
   // Lines are appended in end order, so stop at the first one from before `since`; read rotated tail if needed.

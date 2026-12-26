@@ -647,7 +647,7 @@ export class Inbox {
         const cwd = panes().find((p) => p.pane === a.pane)?.cwd ?? a.cwd ?? item.top;
         this.opinionFor = a.address; cx.notify();
         cx.spawn(async (cx) => {
-          try { await askSecondOpinion(a, cwd, cx); } catch (error) { secondOpinionNotice(error); }
+          try { await askSecondOpinion(a, cwd, cx, item.top); } catch (error) { secondOpinionNotice(error); }
           this.opinionFor = null;
           if (!taskBag(this).closed) cx.notify();
         });

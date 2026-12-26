@@ -876,3 +876,33 @@ test('coordinator adopt-worktree enforces ownership, preserves adopted flag, and
   assert.equal(fs.readFileSync(path.join(wtPath, 'y.txt'), 'utf8'), 'wip\n');
   assert.equal(out(root, 'rev-parse', '--verify', 'refs/heads/feat/y').length, 40);
 });
+
+test('prepareSnapshotReview accepts a subfolder of a repo or linked worktree and rejects folders outside git', async (t) => {
+  const { base, root, home } = repo();
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const sub = path.join(root, 'packages', 'api');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(sub, 'index.js'), 'export const v = 1;\n');
+  const snap = await prepareSnapshotReview({ root: sub, home });
+  assert.equal(snap.source, fs.realpathSync(root));
+  assert.equal(snap.subdir, path.join('packages', 'api'));
+  assert.equal(fs.readFileSync(path.join(snap.path, 'packages', 'api', 'index.js'), 'utf8'), 'export const v = 1;\n');
+  await removeSnapshotReview({ base: snap.source, path: snap.path });
+
+  // Linked worktree subfolder.
+  const wt = path.join(base, 'wt-sub');
+  execFileSync('git', ['-C', root, 'worktree', 'add', '-q', '-b', 'feat/sub', wt]);
+  const wtSub = path.join(wt, 'packages', 'web');
+  fs.mkdirSync(wtSub, { recursive: true });
+  fs.writeFileSync(path.join(wtSub, 'app.js'), 'console.log(1);\n');
+  const wtSnap = await prepareSnapshotReview({ root: wtSub, home });
+  assert.equal(wtSnap.source, fs.realpathSync(wt));
+  assert.equal(wtSnap.subdir, path.join('packages', 'web'));
+  assert.equal(fs.readFileSync(path.join(wtSnap.path, 'packages', 'web', 'app.js'), 'utf8'), 'console.log(1);\n');
+  await removeSnapshotReview({ base: wtSnap.source, path: wtSnap.path });
+
+  // Outside any git repository: rejected clearly with the folder named.
+  const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-outside-')));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  await assert.rejects(prepareSnapshotReview({ root: outside, home }), new RegExp(`Choose the repository root \\(${outside.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\)`));
+});

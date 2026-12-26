@@ -366,3 +366,65 @@ test("a listing that fails keeps that account's offsets instead of reading it al
   await scanner.scan();
   assert.equal(scans(), before);
 });
+
+test("Codex sessions do not double-count when archived, unarchived, or forked", () => {
+  const ts1 = stamp(2), ts2 = stamp(1);
+  const codexMeta = (id, cwd, extra = {}) => `${JSON.stringify({ timestamp: ts1, type: "session_meta", payload: { id, cwd, ...extra } })}\n`;
+  const codexTok = (ts, total, last = null) => `${JSON.stringify({
+    timestamp: ts,
+    type: "event_msg",
+    payload: { type: "token_count", info: { total_token_usage: total, ...(last ? { last_token_usage: last } : {}) } },
+  })}\n`;
+
+  const sessDir = join(dir, "sessions"), archDir = join(dir, "archived_sessions");
+  mkdirSync(sessDir, { recursive: true });
+  mkdirSync(archDir, { recursive: true });
+
+  const f1 = join(sessDir, "rollout-s1.jsonl");
+  writeFileSync(f1, codexMeta("sid-1", "/w/app") + codexTok(ts1, { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 400 }, { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 400 }));
+
+  const scanCodex = (filePath) => parseScan(sh(CODEX_SCAN, `${filePath}|0|${readFileSync(filePath).length}`))[0];
+  const state = emptyState();
+  const opts = { project: () => "app", cut: CUT };
+
+  addCodex(state, scanCodex(f1), opts);
+  assert.equal(sum(reportOf(state, 0).rows, "output"), 400);
+
+  // Move to archived_sessions and prune old path: totals stay unchanged.
+  const f1Arch = join(archDir, "rollout-s1.jsonl");
+  writeFileSync(f1Arch, readFileSync(f1));
+  prune(state, CUT, new Set([f1Arch]));
+  addCodex(state, scanCodex(f1Arch), opts);
+  assert.equal(sum(reportOf(state, 0).rows, "output"), 400, "archiving does not double-count");
+
+  // Unarchive back to sessions and append a new turn: only the new turn counts.
+  appendFileSync(f1, codexTok(ts2, { input_tokens: 1500, cached_input_tokens: 300, output_tokens: 650 }, { input_tokens: 500, cached_input_tokens: 100, output_tokens: 250 }));
+  prune(state, CUT, new Set([f1]));
+  addCodex(state, scanCodex(f1), opts);
+  assert.equal(sum(reportOf(state, 0).rows, "output"), 650, "unarchiving plus one turn adds only the new turn");
+
+  // Forked session starts with inherited total (2500 output) and its own last_token_usage (150 output): only 150 counts.
+  const fFork = join(sessDir, "rollout-fork.jsonl");
+  writeFileSync(fFork,
+    codexMeta("sid-fork", "/w/app", { forked_from_id: "sid-1" })
+    + codexTok(ts1, { input_tokens: 5000, cached_input_tokens: 1000, output_tokens: 2500 }, { input_tokens: 300, cached_input_tokens: 50, output_tokens: 150 })
+    + codexTok(ts2, { input_tokens: 5400, cached_input_tokens: 1100, output_tokens: 2700 }, { input_tokens: 400, cached_input_tokens: 100, output_tokens: 200 }));
+  addCodex(state, scanCodex(fFork), opts);
+  assert.equal(sum(reportOf(state, 0).rows, "output"), 650 + 150 + 200, "fork counts only its own turns");
+});
+
+test("an older saved usage state version is rebuilt once cleanly on load", async () => {
+  const { home, projects } = realHome();
+  const f = join(projects, "a.jsonl");
+  writeFileSync(f, line(1, stamp(), { write: 100 }));
+  const udir = join(home, ".local/state/relevo/usage");
+  mkdirSync(udir, { recursive: true });
+  // Seed a v1 state with inflated duplicate totals.
+  writeFileSync(join(udir, "state.json"), JSON.stringify({ v: 1, projects: {}, rows: { [`${CUT}\tcodex\tcodex\tapp\tmain\tcodex`]: [0, 0, 0, 99999, 1, 0, 0] }, sessions: {}, runs: {} }));
+  const scanner = new UsageScanner();
+  await scanner.scan();
+  const report = JSON.parse(fake.read("/home/test/.local/state/relevo/usage/report.json"));
+  assert.equal(sum(report.rows, "write"), 100);
+  assert.equal(sum(report.rows, "output"), 10, "stale v1 rows were discarded on rebuild");
+  assert.equal(JSON.parse(readFileSync(join(udir, "state.json"), "utf8")).v, 2);
+});
