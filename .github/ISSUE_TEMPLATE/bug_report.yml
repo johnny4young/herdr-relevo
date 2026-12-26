@@ -1,0 +1,35 @@
+name: Bug report
+description: Report a bug or regression in Relevo
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps to trigger the issue.
+      placeholder: |
+        1. Open Reviews / Runs
+        2. Click ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions (Relevo, herdr-app, hc, Node, OS)
+      placeholder: "Relevo 0.30.0 · herdr-app 0.1.21 · hc 0.1.23 · Node 26.15.1 · macOS 15.x"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Doctor output (redact personal paths or tokens)
+      description: Output of `node scripts/relevo.mjs doctor` or relevant error message.
+      render: shell
