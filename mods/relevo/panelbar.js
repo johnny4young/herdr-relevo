@@ -7,18 +7,9 @@ import { ago } from "./lib/time.js";
 import { refusal } from "./lib/trusted-git.js";
 import { spinner, shortcut, withKey, icon, grabFocus, paced, fieldFrame, menuFocus, menuList, menuNav, menuSeparator, menuTitle, surface, emptyState, skeletonRows } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
+import { findNode } from "./lib/panels.js";
 
 const MAX_FILES = 20000, SHOWN = 60;
-
-const findNode = (node, id) => {
-  if (!node || typeof node !== "object") return null;
-  if (node.id === id) return node;
-  for (const child of node.children ?? []) {
-    const hit = findNode(child, id);
-    if (hit) return hit;
-  }
-  return null;
-};
 
 function barVisible() {
   const tree = layout?.();

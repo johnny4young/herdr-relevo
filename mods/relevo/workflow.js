@@ -113,7 +113,7 @@ export class Workflow extends WorkflowDetail {
   // Opening a run that already has a pane focuses it and asks it to show one task.
   takeRequest(cx) {
     const request = shared(RUN_REQUEST);
-    if (request?.goalId !== this.goalId || !(request.at > this.lastRequest)) return;
+    if (!request || request.goalId !== this.goalId || !(request.at > this.lastRequest)) return;
     this.lastRequest = request.at;
     this.applyRequest(request);
     // Called from render, where focus can't move: schedule a single one-shot tick instead of a 10 Hz timer.
