@@ -43,6 +43,17 @@ test("a second opinion carries the rules and the note", async () => {
   assert.deepEqual(created(), [[RULES, NOTE]]);
 });
 
+test("a second opinion from a subfolder resolves the repository root for snapshot and review rules", async () => {
+  answer("/work/opinion");
+  await askSecondOpinion({ address: "t1", name: "t1" }, "/work/app/packages/api", fakeCx(), "/work/app");
+  const prep = sent.find((p) => p.action === "prepare-snapshot-review");
+  const rules = sent.find((p) => p.action === "load-review-rules");
+  const task = sent.find((p) => p.action === "create").task;
+  assert.equal(prep.root, "/work/app");
+  assert.equal(rules.root, "/work/app");
+  assert.match(task.criteria, /packages\/api/);
+});
+
 test("every reviewer of a deep review carries the rules and the note", async () => {
   answer("/work/review");
   await startDeepReview({ repo: "acme/app", number: 7, url: "https://github.com/acme/app/pull/7", title: "Fix", headRefOid: "b".repeat(40), headRefName: "fix", baseRefName: "main" }, "/work/app", fakeCx());

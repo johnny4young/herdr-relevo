@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Agent time and turn receipts no longer count hours the Mac was asleep.** A gap over two minutes closes open stretches at the last tick and opens a fresh stretch on wake, and turn receipts subtract sleep gaps from `took`.
+- **Tokens & Usage no longer double-counts Codex sessions when archived, unarchived, or forked.** Codex progress is now tracked by session id rather than file path, forked sessions count only their own turn (`last_token_usage`), and saved usage state rebuilds once cleanly on upgrade.
+- **Second opinion works when an agent runs in a repository subfolder.** Relevo resolves the enclosing repository, worktree, or submodule root for the snapshot and review rules while noting the subfolder in the review instructions.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.

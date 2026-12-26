@@ -118,7 +118,7 @@ export async function checkoutRepo(dir, base = null) {
   if (base) { const common = await commonOf(base); return { common, env: await trustedEnv({ base, common, path: dir }) }; }
   // Each path as the disk spells it, so a name in other letter case is still the same folder.
   const top = fs.realpathSync.native(dir), dotGit = path.join(top, '.git'), stat = fs.lstatSync(dotGit, { throwIfNoEntry: false });
-  if (!stat) throw Error('Choose the repository root');
+  if (!stat) throw Error(`Choose the repository root (${dir})`);
   if (stat.isSymbolicLink()) throw Error(LAYOUT);
   if (stat.isDirectory()) {
     // A `commondir` there would make git use another repository's objects, refs and config. A run's worktree has a
@@ -430,18 +430,29 @@ async function createSnapshotCommit(top, repo, scratch) {
   return { head, commit, dirty: tree !== headTree };
 }
 
+function enclosingCheckoutRoot(dir) {
+  for (let cur = dir; ; ) {
+    if (fs.lstatSync(path.join(cur, '.git'), { throwIfNoEntry: false })) return cur;
+    const parent = path.dirname(cur);
+    if (parent === cur) throw Error(`Choose the repository root (${dir})`);
+    cur = parent;
+  }
+}
+
 // A detached worktree at a commit capturing the checkout's current working tree (tracked, staged and untracked)
 // without touching its real index or working tree. `base`: the repository Relevo recorded for a run's checkout.
 export async function prepareSnapshotReview({ root, home, base = null }) {
   if (!path.isAbsolute(root ?? '')) throw Error('Choose a repository');
-  const top = fs.realpathSync(root), repo = await checkoutRepo(top, base);
+  const realRoot = fs.realpathSync(root);
+  const top = base ? realRoot : enclosingCheckoutRoot(realRoot), repo = await checkoutRepo(top, base);
+  const subdir = path.relative(top, realRoot);
   const { head, commit, dirty } = await createSnapshotCommit(top, repo, scratchOf(home));
   const dest = worktreePath(top, `opinion-${commit.slice(0, 7)}-${randomUUID().slice(0, 6)}`, home);
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
   await addTree(top, ['--detach', dest, commit], dest, { lfs: true, repo });
   try {
     await copyIncluded(top, dest, repo.env);
-    return { path: fs.realpathSync(dest), head: commit, base: head, source: fs.realpathSync(top), dirty };
+    return { path: fs.realpathSync(dest), head: commit, base: head, source: fs.realpathSync(top), dirty, ...(subdir ? { subdir } : {}) };
   } catch (err) {
     await removeTree(top, real(dest), ['--force'], repo).catch(() => null);
     throw err;

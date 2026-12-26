@@ -5,6 +5,7 @@ import { claudeAccounts } from "./accounts.js";
 import { compact } from "./lib/usage.js";
 import { AWK, CLAUDE_SCAN, parseList, parseScan, plan } from "./lib/usage-scan.js";
 import { SIZES, heavy, keepReceipts, receiptOf, turnRanges } from "./lib/turns.js";
+import { SLEEP_GAP_S } from "./ledger.js";
 
 export const TURNS = "relevo.turns";
 const FIND = 'for p; do for f in $p; do [ -f "$f" ] && echo "$f"; done; done';
@@ -24,10 +25,19 @@ async function measure(before, transcript, since) {
 
 export class TurnWatch {
   constructor() {
-    // key -> { transcript, sizes at the start, when }
+    // key -> { transcript, sizes at the start, when, slept }
     this.open = new Map();
     this.paths = new Map();
     this.desktopTick = 0;
+    this.lastTick = null;
+  }
+
+  noteTick(nowSec = Date.now() / 1000) {
+    if (this.lastTick !== null && nowSec - this.lastTick > SLEEP_GAP_S) {
+      const gap = nowSec - this.lastTick;
+      for (const turn of this.open.values()) turn.slept = (turn.slept ?? 0) + gap;
+    }
+    this.lastTick = nowSec;
   }
 
   // Marked open at once, so a second tick before the sizes arrive doesn't start it again.
@@ -35,7 +45,7 @@ export class TurnWatch {
     if (!transcript || this.open.get(key)?.transcript === transcript) return;
     // A terminal can start a new session between polls without ever looking idle.
     if (this.open.has(key)) this.end(key);
-    this.open.set(key, { transcript, where, surface, before: sizes(transcript), at: Date.now() / 1000 });
+    this.open.set(key, { transcript, where, surface, before: sizes(transcript), at: Date.now() / 1000, slept: 0 });
   }
 
   async end(key) {
@@ -45,7 +55,8 @@ export class TurnWatch {
     this.open.delete(key);
     const r = await measure(await turn.before, turn.transcript, turn.at - 1);
     if (!r.write && !r.output) return;
-    const receipt = { ...r, where, surface, at: Math.round(Date.now() / 1000), took: Math.round(Date.now() / 1000 - turn.at) };
+    const nowSec = Date.now() / 1000;
+    const receipt = { ...r, where, surface, at: Math.round(nowSec), took: Math.max(0, Math.round(nowSec - turn.at - (turn.slept ?? 0))) };
     setShared(TURNS, keepReceipts(shared(TURNS), receipt));
     if (!heavy(r)) return;
     const subs = r.subs ? `${r.subs} ${r.subs === 1 ? "subagent" : "subagents"}: ${compact(r.subWrite + r.subOutput)} · ` : "";
@@ -60,6 +71,7 @@ export class TurnWatch {
   // Herdr's agents: a turn runs while the agent works; a question pauses it rather than ending it.
   // An agent that left the list ended its turn too.
   agents(list, labels) {
+    this.noteTick();
     const listed = new Set(list.map((a) => a.address));
     for (const a of list) {
       const transcript = labels.get(a.address)?.["agent.transcript"];
@@ -72,6 +84,7 @@ export class TurnWatch {
   // Desktop's sessions, from its own files; the transcript is found once by the session's CLI id.
   // A finished session leaves the list Relevo shows, so anything not working now ends its turn.
   async desktop(sessions) {
+    this.noteTick();
     const tick = ++this.desktopTick;
     const working = new Set();
     for (const s of sessions.filter((x) => x.state === "working")) {

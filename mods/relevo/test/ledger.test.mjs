@@ -155,3 +155,48 @@ test("past its limit the ledger keeps its newest half and moves the rest to ledg
   assert.equal(kept.at(-1), 6);
   assert.ok(kept.length < 6);
 });
+
+test("sleep gaps close open stretches at the last tick instead of counting overnight sleep", async (t) => {
+  const start = new Date().setHours(18, 0, 0, 0);
+  mock.timers.enable({ apis: ["Date"], now: start });
+  t.after(() => mock.timers.reset());
+  const { main } = repos(t);
+  const appended = [];
+  const baseExec = fake.exec;
+  fake.exec = (cmd, args, options) => {
+    if (cmd === "sh" && args[1]?.includes("ledger")) {
+      appended.push(...args[4].split("\n").map((l) => JSON.parse(l)));
+      return { code: 0, stdout: "" };
+    }
+    return baseExec(cmd, args, options);
+  };
+
+  // 5 minutes of real work, ticking every 30s (does not split).
+  working(["t1", main], ["t2", main]);
+  await ledgerTick();
+  for (let i = 0; i < 10; i++) {
+    mock.timers.tick(30_000);
+    await ledgerTick();
+  }
+  assert.equal(appended.length, 0, "30-second gaps do not split stretches");
+
+  // 14 hours of Mac sleep with no ticks; t2 stopped during sleep, t1 is still working.
+  mock.timers.tick(14 * 3600_000);
+  // Before the next tick runs, today() clamps open stretches to the last tick.
+  const onWake = await today();
+  assert.ok((onWake[0]?.seconds ?? 0) <= 305, `wake view should not include 14h sleep (${onWake[0]?.seconds}s)`);
+
+  working(["t1", main]);
+  await ledgerTick();
+  assert.equal(appended.length, 2, "both open stretches closed at the last tick before sleep");
+  for (const row of appended) assert.equal(row.end - row.start, 300, "each pre-sleep stretch is 5 minutes");
+  assert.deepEqual(Object.keys(opened()), ["t1"], "only the still-working agent reopened after wake");
+
+  // 2 more minutes of real work after waking, then finish.
+  mock.timers.tick(120_000);
+  working();
+  await ledgerTick();
+  const t1Rows = appended.filter((r) => r.end - r.start !== 300);
+  assert.equal(t1Rows.length, 1);
+  assert.equal(t1Rows[0].end - t1Rows[0].start, 120);
+});

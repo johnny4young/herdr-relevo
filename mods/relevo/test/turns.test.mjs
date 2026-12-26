@@ -232,3 +232,23 @@ test("TurnWatch times a turn from when it first sees it, the same start its toke
   assert.equal(r.write, 4_000);
   assert.ok(r.took <= 5, `took counts from first sight, not a.since (${r.took}s)`);
 });
+
+test("TurnWatch subtracts sleep gaps from a turn receipt's took duration", async (t) => {
+  const start = Date.parse("2026-11-05T18:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const main = join(dir, "sleep.jsonl");
+  writeFileSync(main, "");
+  const watch = new TurnWatch(), labels = new Map([["t1", { "agent.transcript": main }]]);
+  watch.agents([{ address: "t1", status: "working", tab_name: "sleepy" }], labels);
+  await settle();
+  t.mock.timers.tick(60_000);
+  watch.agents([{ address: "t1", status: "working", tab_name: "sleepy" }], labels);
+  // 2 hours without ticks (Mac slept).
+  t.mock.timers.tick(2 * 3600_000);
+  appendFileSync(main, line(1, 5000));
+  watch.agents([{ address: "t1", status: "done", tab_name: "sleepy" }], labels);
+  await settle();
+  const [r] = fake.stored[TURNS];
+  assert.equal(r.write, 5000);
+  assert.ok(r.took >= 55 && r.took <= 65, `expected ~60s active work, got ${r.took}s`);
+});

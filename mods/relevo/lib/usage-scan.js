@@ -72,9 +72,14 @@ export const CODEX_SCAN = String.raw`${READ}for spec; do
   case "$start:$end" in ""|*[!0-9:]*) continue ;; esac
   [ -n "$start" ] && [ -n "$end" ] && [ -f "$f" ] || continue
   printf 'F\t%s\t%s\t' "$f" "$end"
-  if [ "$start" = 0 ]; then head -c 65536 "$f" | LC_ALL=C grep -ao '"cwd":"[^"]*"' | head -n 1 | tr -d '\n'; fi
-  printf '\n'
-  from "$f" "$start" "$end" | LC_ALL=C grep -a '"token_count"' | LC_ALL=C grep -aoE '"timestamp":"[^"]*"|"total_token_usage":\{[^}]*\}'
+  if [ "$start" = 0 ]; then
+    head -c 65536 "$f" | LC_ALL=C grep -ao '"cwd":"[^"]*"' | head -n 1 | tr -d '\n'
+    printf '\n'
+    head -c 65536 "$f" | LC_ALL=C grep -a '"session_meta"' | head -n 1 | LC_ALL=C grep -aoE '"id":"[^"]*"|"forked_from_id":"[^"]*"' | sed 's/^/S	/'
+  else
+    printf '\n'
+  fi
+  from "$f" "$start" "$end" | LC_ALL=C grep -a '"token_count"' | LC_ALL=C grep -aoE '"timestamp":"[^"]*"|"total_token_usage":\{[^}]*\}|"last_token_usage":\{[^}]*\}'
 done`;
 
 // Antigravity compact transcripts: PLANNER_RESPONSE lines carry created_at, model, input_tokens, cache_read_tokens and output_tokens.
@@ -184,11 +189,26 @@ export function parseScan(text) {
       cur.agy.push({ step: Number(p[1]), ts: p[2], model: p[3], input, read, output });
     } else if ((p[0] === "C" || p[0] === "D") && p[1]) {
       if (!cur.cwd) cur.cwd = p[0] === "C" ? unjson(p[1]).replace(/\/[^/]+$/, "") : unjson(p[1]);
+    } else if (p[0] === "S" && p[1]) {
+      try {
+        const meta = JSON.parse(`{${p[1]}}`);
+        if (meta.id && !cur.sid) cur.sid = meta.id;
+        if (meta.forked_from_id) cur.forkedFrom = meta.forked_from_id;
+      } catch {
+        // ignore truncated metadata
+      }
     } else if (p[0] === "T" && p[1] && p[2]) {
       cur.titles.push({ sid: p[1], title: unjson(p[2]) });
-    } else if (line.startsWith('"timestamp"') || line.startsWith('"total_token_usage"')) {
+    } else if (line.startsWith('"timestamp"') || line.startsWith('"total_token_usage"') || line.startsWith('"last_token_usage"')) {
       try {
-        cur.events.push(JSON.parse(`{${line}}`));
+        const ev = JSON.parse(`{${line}}`);
+        if (ev.last_token_usage) {
+          const prev = cur.events.at(-1);
+          if (prev?.total_token_usage && !prev.last_token_usage) prev.last_token_usage = ev.last_token_usage;
+          else cur.events.push(ev);
+        } else {
+          cur.events.push(ev);
+        }
       } catch {
         // a cut line says nothing
       }
@@ -206,7 +226,8 @@ export function projectFromPath(cwd) {
   return null;
 }
 
-export const emptyState = () => ({ v: 1, files: {}, projects: {}, rows: {}, sessions: {}, runs: {}, seen: {} });
+export const STATE_VERSION = 2;
+export const emptyState = () => ({ v: STATE_VERSION, files: {}, codex: {}, projects: {}, rows: {}, sessions: {}, runs: {}, seen: {} });
 
 // A transcript's session: its file name without the extension.
 export const sessionOf = (path) => path.split("/").pop().replace(/\.jsonl$/, "");
@@ -289,28 +310,48 @@ export function addClaude(state, seen, file, { account, kind, project, cut }) {
   f.size = file.size;
 }
 
-// One Codex session's new events: each total, minus the one before it.
+// One Codex session's new events: keyed by session id so archiving, unarchiving or forking never counts a session twice.
 export function addCodex(state, file, { project, cut }) {
-  const f = state.files[file.path] ?? (state.files[file.path] = { size: 0, cwd: null, total: {} });
+  const f = state.files[file.path] ?? (state.files[file.path] = { size: 0, cwd: null, sid: null, forked: false });
   if (file.cwd) f.cwd = file.cwd;
+  if (file.sid) f.sid = file.sid;
+  if (file.forkedFrom) f.forked = true;
+  const sid = f.sid || sessionOf(file.path);
+  const codex = state.codex ?? (state.codex = {});
+  const sess = codex[sid] ?? (codex[sid] = { total: null, last: null });
   let ts = null;
   for (const e of file.events) {
     if (e.timestamp) {
       ts = e.timestamp;
       continue;
     }
-    const total = e.total_token_usage, was = f.total ?? {};
+    const total = e.total_token_usage;
     if (!total || !ts) continue;
-    const delta = (k) => (total[k] ?? 0) - (was[k] ?? 0);
-    const input = delta("input_tokens"), cached = delta("cached_input_tokens"), output = delta("output_tokens");
-    // An event read again from the start of its block adds nothing and mustn't rewind the total.
-    if (input <= 0 && cached <= 0 && output <= 0) continue;
-    f.total = total;
+    let input, cached, output;
+    if (!sess.total && f.forked && e.last_token_usage) {
+      // A forked session starts with its parent's total; count only the fork's own turn.
+      input = e.last_token_usage.input_tokens ?? 0;
+      cached = e.last_token_usage.cached_input_tokens ?? 0;
+      output = e.last_token_usage.output_tokens ?? 0;
+    } else {
+      const was = sess.total ?? {};
+      const delta = (k) => (total[k] ?? 0) - (was[k] ?? 0);
+      input = delta("input_tokens");
+      cached = delta("cached_input_tokens");
+      output = delta("output_tokens");
+    }
+    // An event read again from the start of its block, or moved between sessions and archived_sessions, adds nothing.
+    if (input <= 0 && cached <= 0 && output <= 0) {
+      if (!sess.total) sess.total = total;
+      continue;
+    }
+    sess.total = total;
+    sess.last = ts;
     const day = dayKey(new Date(ts));
     if (day < cut) continue;
     const tokens = [Math.max(0, input - cached), 0, Math.max(0, cached), Math.max(0, output)];
     addRow(state, [day, "codex", "codex", project(f.cwd), "main", "codex"].join("\t"), [...tokens, 1, 0, 0]);
-    addRun(state, sessionOf(file.path), f.cwd, ts, tokens[0] + tokens[2], tokens[3]);
+    addRun(state, sid, f.cwd, ts, tokens[0] + tokens[2], tokens[3]);
   }
   f.size = file.size;
 }
@@ -350,6 +391,7 @@ export function prune(state, cut, listed) {
   // Without a listing (one failed), every file keeps its offset rather than being read again from the start.
   if (listed) for (const path of Object.keys(state.files)) if (!listed.has(path)) drop(state.files, path);
   for (const [id, s] of Object.entries(state.sessions)) if (!s.last || s.last.slice(0, 10) < cut) drop(state.sessions, id);
+  for (const [id, s] of Object.entries(state.codex ?? {})) if (s.last && dayKey(new Date(s.last)) < cut) drop(state.codex, id);
   for (const [key, s] of Object.entries(state.runs ?? {})) if (dayKey(new Date(s.last)) < cut) drop(state.runs, key);
   return gone;
 }

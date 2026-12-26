@@ -8,7 +8,7 @@ import { STALL_MS, quietSince } from "./lib/pulse.js";
 import { liveAgySessions } from "./agy-watch.js";
 import { readTerminalTail } from "./terminal-io.js";
 import {
-  AWK, AGY_AWK, AGY_SCAN, CLAUDE_SCAN, CODEX_SCAN, CONTEXT_SCAN, LIST, addAgy, addClaude, addCodex, contextOf, cutDay, emptyState, parseList,
+  AWK, AGY_AWK, AGY_SCAN, CLAUDE_SCAN, CODEX_SCAN, CONTEXT_SCAN, LIST, STATE_VERSION, addAgy, addClaude, addCodex, contextOf, cutDay, emptyState, parseList,
   parseScan, plan, projectFromPath, prune, reportOf, runFolders, SeenIds,
 } from "./lib/usage-scan.js";
 
@@ -78,20 +78,25 @@ export class UsageScanner {
         Promise.all(this.parts.map((part) => part.read())),
         exec("sh", ["-c", 'cd "$1" && for f in seen-*.json; do [ -f "$f" ] && printf "%s\\n" "$f"; done', "sh", dir]).catch(() => null),
       ]);
-      this.state = { ...emptyState(), ...JSON.parse(rawState ?? "{}"), seen: {} };
-      for (const rawPart of partTexts) Object.assign(this.state.files, JSON.parse(rawPart ?? "{}"));
+      const parsed = rawState ? JSON.parse(rawState) : null;
       const seenNames = (names?.stdout ?? "").split("\n").filter(Boolean);
       const seenEntries = await Promise.all(seenNames.map(async (name) => {
         const saved = new Saved(`${dir}/${name}`);
         return [name.slice(5, 15), saved, await saved.read() ?? ""];
       }));
-      for (const [day, saved, content] of seenEntries) {
-        this.days.set(day, saved);
-        this.state.seen[day] = content;
-      }
-      if (!this.days.size) {
-        const old = await new Saved(`${dir}/seen.json`).read();
-        if (old) { this.state.seen = JSON.parse(old); this.legacy = true; }
+      for (const [day, saved] of seenEntries) this.days.set(day, saved);
+      if (parsed && parsed.v !== STATE_VERSION) {
+        // Older state version: rebuild once cleanly so schema fixes drop prior duplicates.
+        this.state = emptyState();
+        this.legacy = true;
+      } else {
+        this.state = { ...emptyState(), ...(parsed ?? {}), seen: {} };
+        for (const rawPart of partTexts) Object.assign(this.state.files, JSON.parse(rawPart ?? "{}"));
+        for (const [day, , content] of seenEntries) this.state.seen[day] = content;
+        if (!this.days.size) {
+          const old = await new Saved(`${dir}/seen.json`).read();
+          if (old) { this.state.seen = JSON.parse(old); this.legacy = true; }
+        }
       }
     } catch {
       // A broken save starts over; the ids it held go with it.

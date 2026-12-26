@@ -1,7 +1,8 @@
 // A second opinion: another model reviews an open agent's uncommitted work in a detached snapshot worktree, so it
 // never shares a checkout with the writer. The coordinator runs the repository's tests, sends the diff and brings the
 // verdict to Runs.
-import { appHome, notify, run, terminals } from "herdr";
+import { appHome, exec, notify, run, terminals } from "herdr";
+import { sandbox } from "./lib/trusted-git.js";
 import { setSharedIfChanged } from "./shared-state.js";
 import { accountOf, runnableAccounts, full, launchArgv, loadClaudeQuotas, providerFor } from "./accounts.js";
 import { RUN_LAUNCH, openAgent, repoChecks } from "./run-launch.js";
@@ -14,6 +15,19 @@ import { noteUse } from "./run-usage.js";
 import { loadConfiguredReviewRules } from "./review-rules.js";
 
 const parseJson = (text) => { try { return JSON.parse(text || "{}"); } catch { return {}; } };
+const inSandbox = sandbox(exec);
+const trimSlash = (p) => String(p ?? "").replace(/\/+$/, "");
+const isWithin = (child, parent) => Boolean(parent) && (child === parent || child.startsWith(`${parent}/`));
+
+async function resolveTop(cwd, fallbackTop = null) {
+  const clean = trimSlash(cwd);
+  const probed = await inSandbox(["git", "rev-parse", "--show-toplevel"], { cwd: clean }).catch(() => null);
+  const top = probed?.code === 0 ? trimSlash(probed.stdout.trim()) : "";
+  if (top && isWithin(clean, top)) return top;
+  const fallback = trimSlash(fallbackTop);
+  if (fallback && isWithin(clean, fallback)) return fallback;
+  return clean;
+}
 
 // Who reviews: another provider than the writer's when it has quota, else another account that does.
 export function opinionAccount(writer, quotas) {
@@ -25,14 +39,17 @@ export function opinionAccount(writer, quotas) {
 }
 
 // `agent` is the one whose work is reviewed; `cwd` its folder. Returns the task id, or throws with what went wrong.
-export async function askSecondOpinion(agent, cwd, cx) {
+export async function askSecondOpinion(agent, cwd, cx, fallbackTop = null) {
   noteUse("opinion");
   const writer = terminals().find((k) => k.address === agent.address)?.labels?.["agent.account"] ?? null;
   const reviewer = opinionAccount(writer, await loadClaudeQuotas().catch(() => ({})));
   if (!reviewer) throw Error("Every other account is out of quota");
-  const repo = cwd.replace(/\/+$/, "").split("/").pop(), tab = `${repo} · second opinion`, label = accountOf(reviewer).label;
+  const cleanCwd = trimSlash(cwd), repoRoot = await resolveTop(cleanCwd, fallbackTop);
+  const sub = cleanCwd.startsWith(`${repoRoot}/`) ? cleanCwd.slice(repoRoot.length + 1) : "";
+  const repo = repoRoot.split("/").pop(), tab = `${repo} · second opinion`, label = accountOf(reviewer).label;
+  const where = sub ? `${repo} (started in ${sub})` : repo;
   const goal = { ...newGoal(`goal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, `Second opinion · ${repo}`),
-    criteria: `Review the uncommitted work of ${agent.name ?? agent.address} in ${repo}: is it correct, complete and safe to keep?` };
+    criteria: `Review the uncommitted work of ${agent.name ?? agent.address} in ${where}: is it correct, complete and safe to keep?` };
   await writeGoal(goal, 0);
   const launch = (words, trust = null) => setSharedIfChanged(RUN_LAUNCH, { goalId: goal.id, words, trust, at });
   const at = Date.now();
@@ -40,8 +57,8 @@ export async function askSecondOpinion(agent, cwd, cx) {
   let tree = null, found = null, saved = false;
   try {
     const [prep, { rules, note }] = await Promise.all([
-      runtimeCommand({ action: "prepare-snapshot-review", root: cwd }),
-      loadConfiguredReviewRules({ root: cwd }),
+      runtimeCommand({ action: "prepare-snapshot-review", root: repoRoot }),
+      loadConfiguredReviewRules({ root: repoRoot }),
     ]);
     const prepOut = parseJson(prep.stdout);
     if (prep.code !== 0 || prepOut.error || !prepOut.result?.path) {
