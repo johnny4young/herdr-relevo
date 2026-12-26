@@ -1,15 +1,19 @@
 // What an agent's context says: its window, its model's name, how long its prompt cache lasts, and whether it went quiet.
 
-const WINDOW = 200000, LONG_WINDOW = 1000000;
+const WINDOW = 200000, MID_WINDOW = 512000, LONG_WINDOW = 1000000;
 export const STALL_MS = 5 * 60 * 1000;
 // Rewriting less than this costs too little to interrupt anyone.
 const HEAVY_TOKENS = 150000;
 const HOUR_S = 3600, EXPIRING_S = 600;
 
-// Claude models before 4.6 have the standard window; later ones, and Gemini, the long one.
-const hasLongWindow = (model) => /^(?:gemini-|claude-(?!3|[a-z]+-(?:3|4-[0-5]|4-\d{8})(?!\d)))/.test(model ?? "");
+const hasMidWindow = (model) => /^gemini-4(?:\b|-)/.test(model ?? "");
+// Claude models before 4.6 have the standard window; Gemini 4 uses 512K; later Claude and other Gemini models use 1M.
+const hasLongWindow = (model) => /^(?:gemini-(?!4(?:\b|-))|claude-(?!3|[a-z]+-(?:3|4-[0-5]|4-\d{8})(?!\d)))/.test(model ?? "");
 
-export const contextWindowFor = (model, context = 0) => (context > WINDOW || hasLongWindow(model) ? LONG_WINDOW : WINDOW);
+export const contextWindowFor = (model, context = 0) => {
+  if (hasMidWindow(model)) return context > MID_WINDOW ? LONG_WINDOW : MID_WINDOW;
+  return context > WINDOW || hasLongWindow(model) ? LONG_WINDOW : WINDOW;
+};
 
 const named = (word) => `${word[0].toUpperCase()}${word.slice(1)}`;
 // claude-opus-5-5 -> Opus 5.5, gemini-4-neon-high -> Gemini 4 Neon.

@@ -18,10 +18,10 @@ const SAFE_CLAUDE_DIR = /^(?!(?:.*\/)?\.\.?(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za-z0
 const DIRTY = ".local/state/relevo/elsewhere/.bg-dirty";
 // Every note, one per line; a note a week old belongs to a session that ended without saying so.
 const NOTES = 'd="$1/.local/state/relevo/elsewhere"; [ -d "$d" ] || exit 0; find "$d" -name "*.json" -mtime +7 -delete; for f in "$d"/*.json; do [ -f "$f" ] && head -c 4096 "$f" && echo; done';
-const STAT = 'for f in "$@"; do [ -f "$f" ] && stat -f "%m %N" -- "$f"; done';
+const STAT = 'for f in "$@"; do [ -f "$f" ] && { stat -c "%Y %n" -- "$f" 2>/dev/null || stat -f "%m %N" -- "$f" 2>/dev/null; }; done';
 // Each account's background jobs by modification time and size, without starting Claude or a login shell.
-const JOBS = 'h=$1; shift; for d in "$@"; do for f in "$h/$d"/jobs/*/state.json; do [ -f "$f" ] && echo "$d $(stat -f "%Fm %z %N" -- "$f")"; done; done; echo end';
-const BG_TRANSCRIPTS = 'h=$1; shift; for pair in "$@"; do d=${pair%%:*}; id=${pair#*:}; for f in "$h"/"$d"/projects/*/"$id".jsonl; do [ -f "$f" ] && stat -f "%m %N" -- "$f"; done; done';
+const JOBS = 'h=$1; shift; for d in "$@"; do for f in "$h/$d"/jobs/*/state.json; do [ -f "$f" ] || continue; m=$(stat -c "%Y %s %n" -- "$f" 2>/dev/null || stat -f "%Fm %z %N" -- "$f" 2>/dev/null) && echo "$d $m" || echo "$d ERR"; done; done; echo end';
+const BG_TRANSCRIPTS = 'h=$1; shift; for pair in "$@"; do d=${pair%%:*}; id=${pair#*:}; for f in "$h"/"$d"/projects/*/"$id".jsonl; do [ -f "$f" ] && { stat -c "%Y %n" -- "$f" 2>/dev/null || stat -f "%m %N" -- "$f" 2>/dev/null; }; done; done';
 
 // Attaches to a background Claude session in a Herdr tab inside its repo space.
 export function openBackgroundSession(sessionOrId) {
@@ -125,7 +125,13 @@ export class ElsewhereWatch {
     const r = await exec("sh", ["-c", JOBS, "sh", home(), ...new Set(known.map(dirOf))]).catch(() => null);
     const lines = String(r?.stdout ?? "").trim().split("\n");
     if (r?.code !== 0 || lines.pop() !== "end") return new Map();
-    return new Map(known.map((a) => [a.launcher, lines.filter((l) => l.startsWith(`${dirOf(a)} `)).join("\n")]));
+    const out = new Map();
+    for (const a of known) {
+      const own = lines.filter((l) => l.startsWith(`${dirOf(a)} `));
+      if (own.includes(`${dirOf(a)} ERR`)) continue;
+      out.set(a.launcher, own.join("\n"));
+    }
+    return out;
   }
 
   // The timer's turn: `claude agents` takes a login shell and a Claude start per account, so only those with news are asked.

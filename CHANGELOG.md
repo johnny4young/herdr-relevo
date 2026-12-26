@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Antigravity CLI transcripts count in Tokens & Usage, and Gemini 4 context bars measure against 512K.** `PROVIDERS.agy.usageDirs` now includes `~/.gemini/antigravity-cli/brain`, Gemini 4 models measure context against 512K (expanding to 1M if observed higher), and switching a Deep review reviewer to Antigravity picks an Antigravity model instead of `"sonnet"`.
+- **Maintenance's Remove refuses a worktree where an agent is waiting for your answer**, matching Land.
+- **Cross-platform shell portability and cleanup.** `elsewhere.js` and `ended-shells.js` now support GNU `stat -c` alongside BSD `stat -f` (failing open when `stat` fails on a job file), `importObjects` avoids `set -o pipefail` for POSIX `/bin/sh` (`dash`) compatibility, `relevo-labels.sh` prunes orphaned question files older than 7 days, and `codex-rpc.mjs` still tears down its child process group if `ps` fails.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.

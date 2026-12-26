@@ -704,3 +704,13 @@ test('an import that runs out of time leaves no git of its own running', { ...ma
   for (let i = 0; i < 5 && running(); i++) await new Promise((resolve) => globalThis.setTimeout(resolve, 50));
   assert.equal(running(), '');
 });
+
+test('importObjects propagates pack-objects failure without relying on set -o pipefail', mac, async (t) => {
+  const f = setup(t), repo = await checkoutRepo(f.root), store = path.join(f.base, 'store');
+  fs.mkdirSync(path.join(store, 'info'), { recursive: true });
+  // Requesting a non-existent object makes pack-objects exit non-zero while unpack-objects sees empty stdin (exit 0).
+  await assert.rejects(
+    importObjects(f.root, store, `${'a'.repeat(40)}\n`, { env: repo.env, writes: [path.join(repo.common, 'objects')] }),
+    /unable to read|unpack-objects/,
+  );
+});

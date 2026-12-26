@@ -105,7 +105,7 @@ export async function sandboxGit(cwd, args, { env, writes = [], encoding, timeou
 // Objects `input` names, from the object store `from` into the repository's, by a pack git streams from one sandboxed
 // git to another: none passes through Relevo, and the one that takes them works out each id again. They land loose, so
 // a repack running meanwhile can't drop them before a ref holds them; the pack is only a pipe, so it isn't compressed.
-const IMPORT = `set -o pipefail 2>/dev/null; f=$1; ( GIT_OBJECT_DIRECTORY=$f; export GIT_OBJECT_DIRECTORY; git -c pack.compression=0 pack-objects -q --stdout --window=0 ) | git unpack-objects -q`;
+const IMPORT = `f=$1; exec 4>&1; rc=$(exec 3>&1; ( ( GIT_OBJECT_DIRECTORY=$f; export GIT_OBJECT_DIRECTORY; git -c pack.compression=0 pack-objects -q --stdout --window=0 3>&- ); printf '%s ' $? >&3 ) | git unpack-objects -q >&4 3>&-; printf '%s ' $? >&3); set -- $rc; [ "$#" -eq 2 ] && [ "$1" -eq 0 ] && [ "$2" -eq 0 ]`;
 export async function importObjects(cwd, from, input, { env, writes, timeout } = {}) {
   const r = bare ? await exec('sh', ['-c', IMPORT, 'sh', from], { cwd, env, timeout, input, group: true })
     : await inSandbox(['sh', '-c', IMPORT, 'sh', from], { cwd, env, writes, timeout, input, group: true });
