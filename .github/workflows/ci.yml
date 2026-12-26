@@ -5,39 +5,87 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v7
+      - name: Detect docs-only pull request
+        id: scope
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "run_full=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --jq '.[].filename' 2>/dev/null || true)
+          if [ -z "$files" ]; then
+            echo "run_full=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if printf '%s\n' "$files" | grep -vqE '^(docs/|screenshots/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md)|[^/]+\.md$|LICENSE$|NOTICE$)'; then
+            echo "run_full=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Docs-only pull request detected; skipping full test suite."
+            echo "run_full=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@v7
+        if: steps.scope.outputs.run_full == 'true'
         with:
           node-version-file: .nvmrc
           check-latest: true
-      - name: Tests
-        working-directory: mods/relevo
+      - name: Cache npx eslint
+        if: steps.scope.outputs.run_full == 'true'
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm/_npx
+          key: ${{ runner.os }}-npx-eslint-10.17.0
+      - name: Tests, lint and hygiene
+        if: steps.scope.outputs.run_full == 'true'
         # Linux has no sandbox-exec: the runs' git runs unsandboxed there, and the sandbox tests run on a Mac.
         env:
           RELEVO_TEST_NO_SANDBOX: "1"
-        run: ls test/*.test.mjs > /dev/null && node --test 'test/*.test.mjs'
-      - name: Tests (relevo-files)
-        working-directory: mods/relevo-files
-        run: ls test/*.test.mjs > /dev/null && node --test 'test/*.test.mjs'
-      - name: Tests (relevo-agents)
-        working-directory: mods/relevo-agents
-        run: ls test/*.test.mjs > /dev/null && node --test 'test/*.test.mjs'
-      - name: Tests (relevo-spaces)
-        working-directory: mods/relevo-spaces
-        run: ls test/*.test.mjs > /dev/null && node --test 'test/*.test.mjs'
-      - name: Tests (relevo-tabs)
-        working-directory: mods/relevo-tabs
-        run: ls test/*.test.mjs > /dev/null && node --test 'test/*.test.mjs'
-      - name: Launcher and rollback tests
-        run: ls scripts/tests/*.test.mjs > /dev/null && node --test 'scripts/tests/*.test.mjs'
-      - name: Lint
-        run: npx --yes eslint@10.13.0 mods scripts site
+        run: |
+          set -u
+          side_log=$(mktemp)
+          trap 'rm -f "$side_log"' EXIT
+
+          (
+            set -e
+            for mod in relevo-files relevo-agents relevo-spaces relevo-tabs; do
+              echo "=== Tests ($mod) ==="
+              (cd "mods/$mod" && ls test/*.test.mjs > /dev/null && node --test 'test/*.test.mjs')
+            done
+            echo "=== Launcher and rollback tests ==="
+            ls scripts/tests/*.test.mjs > /dev/null && node --test 'scripts/tests/*.test.mjs'
+            echo "=== Lint ==="
+            npx --yes eslint@10.17.0 mods scripts site
+            echo "=== No machine paths in the mods ==="
+            ! grep -rIn --exclude-dir=test -e '/Users/' -e '/home/[a-z]' mods layouts keys.json
+          ) > "$side_log" 2>&1 &
+          side_pid=$!
+
+          echo "=== Tests (relevo) ==="
+          relevo_rc=0
+          (cd mods/relevo && ls test/*.test.mjs > /dev/null && node --test 'test/*.test.mjs') || relevo_rc=$?
+
+          side_rc=0
+          wait "$side_pid" || side_rc=$?
+          cat "$side_log"
+
+          [ "$relevo_rc" -eq 0 ] && [ "$side_rc" -eq 0 ]
       - name: No machine paths in the mods
+        if: steps.scope.outputs.run_full == 'false'
         run: "! grep -rIn --exclude-dir=test -e '/Users/' -e '/home/[a-z]' mods layouts keys.json"
