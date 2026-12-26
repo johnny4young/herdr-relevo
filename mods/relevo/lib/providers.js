@@ -236,7 +236,7 @@ export const PROVIDERS = {
     reportsQuota: true,
     promptArgs: (prompt) => ["-i", prompt],
     defaultModel: () => "",
-    usageDirs: (_a, home) => [`${home}/.gemini/antigravity/brain`],
+    usageDirs: (_a, home) => [`${home}/.gemini/antigravity/brain`, `${home}/.gemini/antigravity-cli/brain`],
     modelArgs: (r, base) => [...base, ...(r.model ? ["--model", r.model] : []), ...(r.effort ? ["--effort", r.effort] : [])],
     // Auto mode approves edits and safe commands for writers. Not plan mode for reviewers: it asks before writing the
     // report. agy reads anywhere unless denied, a deny beats any allow, and its rules take absolute paths, not ~ or **.

@@ -77,7 +77,10 @@ export class DeepReviewDialog {
     const { efforts, models, speeds = ["standard"] } = providerFor(row.account);
     if (!efforts.includes(row.effort)) row.effort = "high";
     if (!speeds.includes(row.speed)) row.speed = "standard";
-    if (change.account) row.model.set_value(!models.length ? "" : models.includes(row.model.value()) ? row.model.value() : "sonnet");
+    if (change.account) {
+      const current = row.model.value();
+      row.model.set_value(!models.length ? "" : models.includes(current) ? current : (models.includes("sonnet") ? "sonnet" : models[0]));
+    }
     cx.notify();
   }
 

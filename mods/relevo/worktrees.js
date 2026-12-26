@@ -225,6 +225,7 @@ export async function removalCheck(w) {
       return { error: "open in a terminal" };
     }
     if (here.some((p) => p.status === "working")) return { error: "an agent is working here" };
+    if (here.some((p) => p.status === "blocked")) return { error: "an agent is waiting for you here" };
     if (await isLocked(w)) return { error: "locked" };
     const at = (await touchedAt([w.path])).get(w.path) ?? 0;
     // Land already proved its HEAD is the merged commit, so recent use loses nothing.

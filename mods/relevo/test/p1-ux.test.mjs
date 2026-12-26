@@ -34,7 +34,7 @@ beforeEach(() => {
 
 test("Antigravity token transcripts are scanned cleanly without double-counting and appear in Usage summary", () => {
   assert.equal(PROVIDERS.agy.caps.usage, true);
-  assert.deepEqual(PROVIDERS.agy.usageDirs({}, "/h"), ["/h/.gemini/antigravity/brain"]);
+  assert.deepEqual(PROVIDERS.agy.usageDirs({}, "/h"), ["/h/.gemini/antigravity/brain", "/h/.gemini/antigravity-cli/brain"]);
   const conv = join(dir, "brain", "16a41124-baa5-4535-944e-803e82d86fdf", ".system_generated", "logs");
   mkdirSync(conv, { recursive: true });
   const file = join(conv, "transcript.jsonl");

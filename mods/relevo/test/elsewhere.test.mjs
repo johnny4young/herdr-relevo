@@ -500,3 +500,23 @@ test("the sidebar reads Claude Desktop before the hook notes, so a Desktop sessi
   await Promise.all(runs);
   assert.deepEqual(order, ["desktop", "desktop done", "elsewhere"]);
 });
+
+test("ElsewhereWatch.jobMarks fails open when stat fails on an existing job file so pollBg still polls", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_900_000_000_000 });
+  const asked = [];
+  fake.exec = (cmd, args) => {
+    if (cmd === "/usr/bin/env") {
+      asked.push(args[args.indexOf("-ilc") + 1].includes("CLAUDE_CONFIG_DIR") ? "work" : "personal");
+      return { code: 0, stdout: `${AGENTS_MARK}\n[]`, stderr: "" };
+    }
+    if (cmd === "sh" && args[1]?.includes("/jobs/")) {
+      assert.match(args[1], /stat -c "%Y %s %n"/, "supports GNU stat on Linux");
+      assert.match(args[1], /stat -f "%Fm %z %N"/, "supports BSD stat on macOS");
+      return { code: 0, stdout: ".claude ERR\nend\n", stderr: "" };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const watch = new ElsewhereWatch();
+  await watch.pollBg();
+  assert.deepEqual(asked, ["personal"], "only the account whose stat failed is polled; empty-dir work is seeded without spawning claude");
+});

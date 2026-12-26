@@ -103,6 +103,16 @@ test("a turn that ends with a question labels its terminal and keeps the questio
     assert.equal(labels(hook({ hook_event_name: event }))["agent.ask"], "", event);
     assert.equal(fs.existsSync(file), false, event);
   }
+
+  // Orphaned question files older than 7 days are pruned when a new question is recorded.
+  const stale = path.join(home, ".local/state/relevo/questions/dead-terminal");
+  fs.mkdirSync(path.dirname(stale), { recursive: true });
+  fs.writeFileSync(stale, "Old question?\n");
+  const tenDaysAgo = (Date.now() - 10 * 86400_000) / 1000;
+  fs.utimesSync(stale, tenDaysAgo, tenDaysAgo);
+  stop("Still waiting?");
+  assert.equal(fs.existsSync(stale), false);
+  assert.equal(fs.existsSync(file), true);
 });
 
 test("session end clears active labels and records agent.ended", () => {

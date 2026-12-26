@@ -480,6 +480,13 @@ test("removalCheck allows idle foreign agents only when allowIdleAgents is set",
 
   fake.panes = [{ pane: "p1", tab: "other", cwd: PATH, status: "working", program: { agent: "claude" } }];
   assert.equal((await removalCheck({ ...w, allowIdleAgents: true })).error, "an agent is working here");
+
+  fake.spaces = [{ id: "sp1", folder: PATH, tabs: [{ id: "tab1" }] }];
+  fake.panes = [{ pane: "p1", tab: "tab1", cwd: PATH, status: "blocked", program: { agent: "claude" } }];
+  assert.equal((await removalCheck(w)).error, "an agent is waiting for you here");
+
+  fake.panes = [{ pane: "p1", tab: "tab1", cwd: PATH, status: "done", program: { agent: "claude" } }];
+  assert.equal((await removalCheck(w)).error, undefined);
 });
 
 test("confirmed Remove logs the full ignored file list, while plain Remove omits ignored", async () => {

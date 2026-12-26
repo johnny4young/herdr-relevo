@@ -22,7 +22,7 @@ export function offeredShells(alive, terms, focus = null, now = Date.now()) {
 
 // Prints the address of each shell with no process under it, whose terminal took no input since Claude left.
 export const UNUSED = 'for a; do IFS=: read -r t pid at <<< "$a"; tty=$(ps -o tty= -p "$pid" | tr -d " "); [ -n "$tty" ] || continue; '
-  + 'used=$(stat -f %a "/dev/$tty" 2>/dev/null) || continue; [ "$used" -le "$at" ] 2>/dev/null || continue; '
+  + 'used=$(stat -c %X "/dev/$tty" 2>/dev/null || stat -f %a "/dev/$tty" 2>/dev/null) || continue; [ "$used" -le "$at" ] 2>/dev/null || continue; '
   + 'pgrep -P "$pid" >/dev/null; [ $? = 1 ] && echo "$t"; done; exit 0';
 export async function unusedShells(exec, shells) {
   if (!shells.length) return [];

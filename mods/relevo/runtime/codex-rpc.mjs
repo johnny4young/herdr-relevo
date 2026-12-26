@@ -53,8 +53,12 @@ function keep(timeout, grace, method, params, [cmd, ...args]) {
 
   // The server's processes, or all of the group while it isn't known. Only this group: a pid can be another's by now.
   const group = () => {
-    const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,pgid='], { encoding: 'utf8' }).split('\n').map((line) => line.trim().split(/\s+/).map(Number));
-    return rows.filter(([, , pgid]) => pgid === child.pid);
+    try {
+      const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,pgid='], { encoding: 'utf8' }).split('\n').map((line) => line.trim().split(/\s+/).map(Number));
+      return rows.filter(([, , pgid]) => pgid === child.pid);
+    } catch {
+      return [];
+    }
   };
   const serverPids = () => {
     const rows = group();

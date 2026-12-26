@@ -23,7 +23,11 @@ beforeEach(() => resetFake());
 
 test("models have their name and window, and a cache expires only where its CLI says how long it lasts", () => {
   assert.deepEqual(["claude-opus-4-6-20260101", "gemini-4-neon-high", "other"].map(formatModelName), ["Opus 4.6", "Gemini 4 Neon", "other"]);
-  assert.deepEqual(["gemini-4-neon-high", "claude-opus-5", "claude-haiku-4-5"].map((m) => contextWindowFor(m, 50000)), [1000000, 1000000, 200000]);
+  assert.deepEqual(
+    ["gemini-4-neon-high", "gemini-3.8-flash-high", "claude-opus-5", "claude-haiku-4-5"].map((m) => contextWindowFor(m, 50000)),
+    [512000, 1000000, 1000000, 200000],
+  );
+  assert.equal(contextWindowFor("gemini-4-neon-high", 600000), 1000000);
   const state = (ago, more = {}, status = "idle") => cacheState({ at: 10000 - ago, ttl: 3600, context: 180000, ...more }, status, 10000);
   assert.deepEqual(state(3300), { left: 300, expiring: true, cold: false });
   assert.deepEqual(state(4000), { left: 0, expiring: false, cold: true });
