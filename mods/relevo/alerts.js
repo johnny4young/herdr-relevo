@@ -26,6 +26,7 @@ const HERDR_APP = "dev.herdr.app";
 // terminal-notifier lets a click bring Herdr forward and run the alert's action; osascript can only show it.
 // Only a find is kept, so installing it later works without a restart.
 let tools = null;
+let toolsPending = null;
 let nextGen = 0;
 const posted = new Map();
 const hasSystemNotify = () => typeof herdr.systemNotify === "function";
@@ -38,13 +39,20 @@ function isFocusedAgent(foc, address, a) {
   return Boolean(a?.pane && foc.pane === a.pane);
 }
 
-const findTools = async () => tools ?? herdr.exec("sh", ["-c", 'printf "%s\\n%s\\n" "$(command -v terminal-notifier)" "$(command -v herdr-app)"'])
-  .then((r) => {
-    const [notifier, app] = r.stdout.split("\n");
-    const found = { notifier: notifier || null, app: app || null };
-    if (found.notifier) tools = found;
-    return found;
-  }, () => ({ notifier: null, app: null }));
+const findTools = () => {
+  if (tools) return Promise.resolve(tools);
+  if (!toolsPending) {
+    toolsPending = herdr.exec("sh", ["-c", 'printf "%s\\n%s\\n" "$(command -v terminal-notifier)" "$(command -v herdr-app)"'])
+      .then((r) => {
+        const [notifier, app] = r.stdout.split("\n");
+        const found = { notifier: notifier || null, app: app || null };
+        if (found.notifier) tools = found;
+        return found;
+      }, () => ({ notifier: null, app: null }))
+      .finally(() => { toolsPending = null; });
+  }
+  return toolsPending;
+};
 
 const quote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
 
@@ -105,6 +113,7 @@ export function withdrawTag(tag) {
 export function resetAlertsForTest() {
   posted.clear();
   tools = null;
+  toolsPending = null;
   nextGen = 0;
 }
 

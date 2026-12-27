@@ -565,9 +565,9 @@ test("rejecting or null/undefined-resolving nextSystemNotificationClick exits th
 
 test("dismissing a legacy banner while findTools() is pending prevents spawning the dismissed alert", async () => {
   fake.window = { active: false };
-  let resolveTools;
+  const toolResolvers = [];
   fake.exec = (cmd) => {
-    if (cmd === "sh") return new Promise((resolve) => { resolveTools = resolve; });
+    if (cmd === "sh") return new Promise((resolve) => { toolResolvers.push(resolve); });
     return null;
   };
   fake.panes = [{ pane: "p1", cwd: "/w/app" }];
@@ -577,11 +577,13 @@ test("dismissing a legacy banner while findTools() is pending prevents spawning 
   aw.tick();
   fake.agents = [{ address: "t1", status: "blocked", pane: "p1", tab_name: "fix" }];
   aw.tick();
-  assert.ok(resolveTools, "legacy banner should be awaiting findTools()");
+  assert.equal(toolResolvers.length, 1, "legacy banner should be awaiting findTools()");
 
-  // Dismiss while findTools() is still pending
+  // Dismiss while findTools() is still pending, then settle every pending findTools() call
   assert.equal(dismissPosted("agent:t1"), true);
-  resolveTools({ stdout: "/opt/bin/terminal-notifier\n/opt/bin/herdr-app\n" });
+  while (toolResolvers.length) {
+    toolResolvers.shift()({ stdout: "/opt/bin/terminal-notifier\n/opt/bin/herdr-app\n" });
+  }
   await flush();
   assert.equal(calls(/^\/opt\/bin\/terminal-notifier -title/).length, 0, "dismissed legacy banner must not resurrect");
   assert.equal(calls(/^osascript /).length, 0);
