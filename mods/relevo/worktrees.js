@@ -1,11 +1,14 @@
-import { exec, home, notify, spaces, panes } from "herdr";
+import { exec, home, notify, spaces, panes, writeTextFile } from "herdr";
 import { REPOS_ROOT as ROOT } from "./config.js";
 import { mergedByHead } from "./lib/github.js";
 import { GIT_READ, githubRepo, originDefault, withoutLogin } from "./lib/git.js";
+import { REMOVE_CLI_TIMEOUT, REMOVE_TIMEOUT, STAGE_ENTRY_SCRIPT } from "./lib/deletion-log.js";
 import { HOOKS, NO_ATTRS, VERSION, refusal, sandbox } from "./lib/trusted-git.js";
 import { openTaskIn } from "./lib/run-folder.js";
 import { groupOf, isEphemeralAgentWorktree, justUsed } from "./lib/trees.js";
-import { readRunState } from "./runtime-cli.js";
+import { nodeBin, readRunState, runtimeCommand } from "./runtime-cli.js";
+
+export { REMOVE_CLI_TIMEOUT, REMOVE_TIMEOUT };
 
 // Every linked worktree of clones that actually have a .git/worktrees entry, skipping single-checkout repos with 0 forks.
 const LIST = 'for d in "$1"/*/; do [ -d "$d.git/worktrees" ] || continue; for _w in "$d.git/worktrees"/*; do [ -e "$_w" ] || continue; git -C "$d" worktree list --porcelain 2>/dev/null | awk -v d="${d%/}" \'{ print d "\t" $0 }\'; break; done; done';
@@ -257,19 +260,57 @@ export async function removalCheck(w) {
   }
 }
 
+async function stageDeletionEntry(entry) {
+  let entryFile = null;
+  try {
+    const [, made] = await Promise.all([nodeBin(), exec("sh", ["-c", STAGE_ENTRY_SCRIPT])]);
+    const path = made.code === 0 ? made.stdout.trim() : "";
+    if (!path.startsWith("/")) return { entryFile: null, failed: true };
+    entryFile = path;
+    await writeTextFile(entryFile, JSON.stringify(entry), "");
+    return { entryFile, failed: false };
+  } catch {
+    return { entryFile, failed: true };
+  }
+}
+
+// Runs a removal action in one Node process so deletions.log and branch cleanup finish even if the view closes.
+export async function runRemoval(action, payload, {
+  log = null,
+  timeout = REMOVE_CLI_TIMEOUT,
+  fallback = "removal failed",
+  branch = null,
+  silent = false,
+  logTitle = "Removed, but not written to deletions.log",
+  logBody = payload.path,
+} = {}) {
+  let entryFile = null, stagedFailed = false;
+  if (log) ({ entryFile, failed: stagedFailed } = await stageDeletionEntry(log.entry));
+  const r = await runtimeCommand(
+    { action, ...payload, ...(log ? { logRoot: log.root, ...(entryFile ? { entryFile } : {}) } : {}) },
+    { timeout },
+  ).catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+  let parsed = null;
+  try { parsed = JSON.parse(r?.stdout || ""); } catch { parsed = null; }
+  if (r?.code !== 0 || parsed?.ok !== true) {
+    const msg = String(parsed?.error || r?.stderr || "").trim().split("\n")[0] || fallback;
+    return { ok: false, error: msg };
+  }
+  const logFailed = Boolean(log && (parsed.logFailed || stagedFailed));
+  if (logFailed) notify({ title: logTitle, body: logBody, level: "warning" });
+  if (parsed.branchKept && !silent) notify({ title: `Kept branch ${branch}`, body: parsed.branchKept, level: "warning" });
+  return { ok: true, said: parsed.said ?? "", logFailed };
+}
+
 // git's record of a worktree that is gone or in the Trash, removed the way `git worktree prune` would; its files
 // stay where they are. Its branch goes only with -d.
-const FORGET = 'for a in "$1"/*/; do [ "$(cat "$a/gitdir" 2>/dev/null)" = "$2" ] && exec rm -rf "${a%/}"; done; echo "git has no record of it" >&2; exit 1';
-export async function forgetWorktree(w) {
-  const common = await exec("git", ["-C", w.main, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-  if (common.code !== 0) return "could not read the repo";
-  const r = await exec("sh", ["-c", FORGET, "sh", `${common.stdout.trim()}/worktrees`, `${w.path}/.git`]);
-  if (r.code !== 0) return r.stderr.trim().split("\n")[0] || "could not forget it";
-  if (w.branch) {
-    const b = await deleteLocalBranch(w.main, w.branch);
-    if (b.code !== 0) notify({ title: `Kept branch ${w.branch}`, body: b.stderr.trim().split("\n")[0], level: "warning" });
-  }
-  return null;
+export async function forgetWorktree(w, { log = null } = {}) {
+  const r = await runRemoval(
+    "forget-worktree",
+    { main: w.main, path: w.path, branch: w.branch ?? null },
+    { log, fallback: "could not forget it", branch: w.branch },
+  );
+  return r.ok ? null : r.error;
 }
 
 // Every local branch delete goes through here. -d unless the caller proved the branch can't hold work git still needs.
@@ -277,9 +318,6 @@ export const deleteLocalBranch = (main, name, force = false) => {
   if (!name || name.startsWith("-")) return Promise.resolve({ code: 1, stdout: "", stderr: "invalid branch name" });
   return exec("git", ["-C", main, "branch", force ? "-D" : "-d", name]);
 };
-
-// A build folder of many GB takes git longer than exec's 30 s default to delete.
-export const REMOVE_TIMEOUT = 600_000;
 
 // A worktree record's path to its `.git`, absolute: a relative one is from the record's own folder.
 const RECORD = 'g=$(head -c 4096 "$f"); case $g in /*) ;; *) g=${f%/gitdir}/$g;; esac; ';
@@ -340,15 +378,13 @@ export async function outsideGit(clone) {
 
 // Never forced: git keeps a worktree with changes, and -d keeps a branch with unmerged commits. A branch whose
 // tip is the PR head that merged goes with -D, since a squash or rebase merge leaves it looking unmerged.
-export async function removeWorktree(w, merged = null) {
-  const r = await removeTree(w.main, w.path);
-  if (r.code !== 0) return r.stderr.trim().split("\n")[0] || "git worktree remove failed";
-  if (w.branch) {
-    const tip = merged ? (await exec("git", ["-C", w.main, "rev-parse", `refs/heads/${w.branch}`])).stdout.trim() : "";
-    const b = await deleteLocalBranch(w.main, w.branch, Boolean(tip) && tip === merged);
-    if (b.code !== 0) notify({ title: `Kept branch ${w.branch}`, body: b.stderr.trim().split("\n")[0], level: "warning" });
-  }
-  return null;
+export async function removeWorktree(w, merged = null, { log = null, forceBranch = false, silent = false } = {}) {
+  const r = await runRemoval(
+    "remove-worktree",
+    { main: w.main, path: w.path, branch: w.branch ?? null, merged, forceBranch, silent },
+    { log, fallback: "git worktree remove failed", branch: w.branch, silent },
+  );
+  return r.ok ? null : r.error;
 }
 
 // Where a branch is checked out: the clone itself or one of its worktrees; null when nowhere.

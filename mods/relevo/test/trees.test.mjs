@@ -3,16 +3,16 @@ import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, realpathSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, rmSync, existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fake, resetFake, calls } from "./fake/herdr.mjs";
+import { fake, resetFake, calls, runtimeCli } from "./fake/herdr.mjs";
 import { fakeCx, flush, text } from "./fake/ui.mjs";
 
 const { TreeViews } = await import("../inbox-trees.js");
 const { removalCheck, forgetWorktree, scanWorktrees, REMOVE_TIMEOUT } = await import("../worktrees.js");
 const { ignoredSummary, laneOf, reasonOf } = await import("../lib/trees.js");
-const { logRemoval } = await import("../worktree-actions.js");
+const { deleteWorktree, logRemoval } = await import("../worktree-actions.js");
 const PATH = "/work/wt", REMOVE = /worktree remove/;
 const tree = (over = {}) => ({ main: "/work/app", path: PATH, branch: "feat", repo: "app", name: "wt", merged: true, at: 1, ...over });
 
@@ -311,8 +311,14 @@ function realTree(t, ignore = ".env\nbuild/\nnode_modules/\n") {
   git(main, "worktree", "add", "-q", path, "-b", "feat");
   fake.whole = true;
   fake.exec = (cmd, args, options) => {
-    const r = spawnSync(cmd, args, { cwd: options?.cwd, encoding: "utf8" });
+    const r = spawnSync(...runtimeCli(cmd, args), { cwd: options?.cwd, encoding: "utf8" });
     return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+  };
+  fake.write = (file, body, expected) => {
+    let cur = null;
+    try { cur = readFileSync(file, "utf8"); } catch { cur = null; }
+    if (cur !== expected) throw Error(`${file} changed`);
+    writeFileSync(file, body);
   };
   return { w: { main, path, branch: "feat" }, path, git: (...args) => git(path, ...args) };
 }
@@ -527,4 +533,111 @@ test("removeChecked syncs w.ignored so stale ignored files do not leak into dele
   assert.equal(entry.said, "Remove");
   assert.equal("ignored" in entry, false);
   assert.deepEqual(w.ignored, []);
+});
+
+test("closing the view mid-Remove still writes deletions.log and deletes the branch", async () => {
+  const w = tree({ ignored: [".env.local"] }), v = view(w), cx = fakeCx();
+  fake.exec = (cmd, args) => {
+    if (args.includes("remove")) { cx.dispose(); return null; }
+    if (cmd === "sh" && args[1]?.includes("deletions.log")) return null;
+    if (cmd === "sh") return { stdout: `${args.at(-1)}\t1\n` };
+    if (args.includes("rev-parse")) return { stdout: "abc123\n" };
+    return null;
+  };
+  cx.spawn((taskCx) => v.removeOne(w, taskCx));
+  await flush();
+  assert.equal(calls(REMOVE).length, 1);
+  const [entry] = logged();
+  assert.equal(entry?.head, "abc123");
+  assert.deepEqual(entry?.ignored, [".env.local"]);
+  assert.equal(calls(/branch -d feat/).length, 1);
+});
+
+test("closing the view mid-Delete forever still logs, removes Codex parent, and force-deletes branch", async () => {
+  const codexPath = "/home/test/.codex/worktrees/task1/app";
+  const w = tree({ path: codexPath }), v = view(w), cx = fakeCx();
+  fake.exec = (cmd, args) => {
+    if (args.includes("remove")) { cx.dispose(); return null; }
+    if (args.includes("symbolic-ref")) return { stdout: "origin/main\n" };
+    if (cmd === "sh" && args[1]?.includes("deletions.log")) return null;
+    if (cmd === "sh") return { stdout: `${args.at(-1)}\t1\n` };
+    if (args.includes("rev-parse")) return { stdout: "abc123\n" };
+    return null;
+  };
+  cx.spawn((taskCx) => v.removeOne(w, taskCx, deleteWorktree, "Delete forever", [".env.local"]));
+  await flush();
+  assert.equal(calls(/worktree remove --force/).length, 1);
+  const [entry] = logged();
+  assert.equal(entry?.said, "Delete forever");
+  assert.deepEqual(entry?.ignored, [".env.local"]);
+  assert.equal(calls(/rmdir \/home\/test\/\.codex\/worktrees\/task1/).length, 1);
+  assert.equal(calls(/branch -D feat/).length, 1);
+});
+
+test("closing the view mid-Forget still writes deletions.log and deletes the branch with -d", async () => {
+  const w = tree({ gone: "in the Trash" }), v = view(w), cx = fakeCx();
+  fake.exec = (cmd, args) => {
+    if (args.includes("--git-common-dir")) return { stdout: "/work/app/.git\n" };
+    if (cmd === "sh" && args[1]?.includes("exec rm -rf")) { cx.dispose(); return null; }
+    if (cmd === "sh" && args[1]?.includes("deletions.log")) return null;
+    if (args.includes("rev-parse")) return { stdout: "abc123\n" };
+    return null;
+  };
+  cx.spawn((taskCx) => v.removeOne(w, taskCx, forgetWorktree, "Forget", []));
+  await flush();
+  assert.equal(calls(/exec rm -rf/).length, 1);
+  const [entry] = logged();
+  assert.equal(entry?.said, "Forget");
+  assert.equal(calls(/branch -d feat/).length, 1);
+});
+
+test("refused removal writes no deletions.log entry and keeps the branch", async () => {
+  removable({ remove: { code: 1, stderr: "fatal: dirty\n" } });
+  const w = tree(), v = view(w), cx = fakeCx();
+  await v.removeOne(w, cx);
+  assert.equal(v.wtError[w.path], "fatal: dirty");
+  assert.equal(logged().length, 0);
+  assert.equal(calls(/branch -[dD]/).length, 0);
+});
+
+test("real git: Forget works with a symlink at the old path or an unreadable parent folder", async (t) => {
+  {
+    const { w, path } = realTree(t);
+    rmSync(path, { recursive: true, force: true });
+    symlinkSync(w.main, path);
+    assert.equal(await forgetWorktree(w), null);
+    assert.ok(lstatSync(path).isSymbolicLink(), "symlink at the old path stays untouched");
+    assert.doesNotMatch(execFileSync("git", ["worktree", "list"], { cwd: w.main, encoding: "utf8" }), /\/wt\s/);
+    assert.equal(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/heads/feat"], { cwd: w.main }).status, 1);
+  }
+  {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "relevo-forget-")));
+    t.after(() => { try { chmodSync(join(root, "locked"), 0o755); } catch {} rmSync(root, { recursive: true, force: true }); });
+    const main = join(root, "main"), locked = join(root, "locked"), wt = join(locked, "wt");
+    const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, encoding: "utf8" });
+    mkdirSync(main); mkdirSync(locked);
+    git(main, "init", "-q");
+    writeFileSync(join(main, "a.txt"), "a\n");
+    git(main, "add", "."); git(main, "commit", "-qm", "i");
+    git(main, "worktree", "add", "-q", wt, "-b", "feat");
+    fake.whole = true;
+    fake.exec = (cmd, args, options) => {
+      const r = spawnSync(...runtimeCli(cmd, args), { cwd: options?.cwd, encoding: "utf8" });
+      return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+    };
+    fake.write = (file, body, expected) => {
+      let cur = null;
+      try { cur = readFileSync(file, "utf8"); } catch { cur = null; }
+      if (cur !== expected) throw Error(`${file} changed`);
+      writeFileSync(file, body);
+    };
+    chmodSync(locked, 0o000);
+    try {
+      assert.equal(await forgetWorktree({ main, path: wt, branch: "feat" }), null);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+    assert.doesNotMatch(execFileSync("git", ["worktree", "list"], { cwd: main, encoding: "utf8" }), /\/wt\s/);
+    assert.equal(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/heads/feat"], { cwd: main }).status, 1);
+  }
 });

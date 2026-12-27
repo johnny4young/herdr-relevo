@@ -9,6 +9,7 @@ import { attemptDue, createRuntime } from './coordinator.mjs';
 import { sampleHealth } from './health.mjs';
 import { updateSnoozedFile } from './snooze-store.mjs';
 import { backupRemote, pushBackup } from './worktree.mjs';
+import { deleteBranchAction, forgetWorktreeAction, removeWorktreeAction } from './remove.mjs';
 import { acquireOwned, alive, privateDir, readState, releaseOwned, stateDir, transaction } from './store.mjs';
 import { checksStopped, needsEngine } from '../lib/engine.js';
 import { processHost } from './host.mjs';
@@ -286,9 +287,21 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       }, { nowSec });
       return { code: 0, output: { ok: true, snoozed } };
     }
-    // Maintenance's worktree backups touch no run state.
+    // Maintenance's worktree backups and removals touch no run state.
     if (parsed.payload.action === 'backup-remote') return { code: 0, output: { ok: true, urls: await backupRemote(parsed.payload) } };
     if (parsed.payload.action === 'backup-push') return { code: 0, output: { ok: true, ...(await pushBackup(parsed.payload)) } };
+    if (parsed.payload.action === 'remove-worktree') {
+      const res = await removeWorktreeAction(parsed.payload);
+      return { code: res.ok ? 0 : 1, output: res };
+    }
+    if (parsed.payload.action === 'forget-worktree') {
+      const res = await forgetWorktreeAction(parsed.payload);
+      return { code: res.ok ? 0 : 1, output: res };
+    }
+    if (parsed.payload.action === 'delete-branch') {
+      const res = await deleteBranchAction(parsed.payload);
+      return { code: res.ok ? 0 : 1, output: res };
+    }
     // These go on whatever happens to the panel that asked.
     if (parsed.payload.action === 'handoff') {
       return { code: 0, output: { result: await handoff({ home: parsed.home, payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }), ...deps.handoffOptions }) } };

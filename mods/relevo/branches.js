@@ -1,9 +1,10 @@
 // Stale local branches of the clones in ROOT: read, and deleted only the way git allows.
-import { exec, notify } from "herdr";
+import { exec } from "herdr";
 import { GIT_READ } from "./lib/git.js";
+import { buildDeletionEntry } from "./lib/deletion-log.js";
 import { REFS_FORMAT, checkedOut, staleBranches } from "./lib/branches.js";
-import { baseBranch, clones, deleteLocalBranch } from "./worktrees.js";
-import { logRemoval } from "./worktree-actions.js";
+import { baseBranch, clones, deleteLocalBranch, runRemoval } from "./worktrees.js";
+import { backupsRoot } from "./worktree-actions.js";
 import { plural } from "./lib/trees.js";
 
 const STALE_TTL = 15 * 60 * 1000;
@@ -47,15 +48,20 @@ export async function scanStale(force = false) {
 // forces it, and the tip goes to deletions.log so it can come back.
 export async function deleteBranch(b, sure = null) {
   if (sure) {
-    const tip = await tipOf(b);
-    if (tip !== sure) return { error: "changed, look again" };
-    const r = await deleteLocalBranch(b.main, b.name, true);
-    if (r.code !== 0) return { error: firstLine(r.stderr, "git branch -D failed") };
+    const entry = buildDeletionEntry({ repo: b.repo, path: b.main, branch: b.name }, sure, `Delete branch, ${b.ask ?? "unmerged"}`);
+    const r = await runRemoval(
+      "delete-branch",
+      { main: b.main, name: b.name, sure },
+      {
+        log: { entry, root: backupsRoot() },
+        logTitle: "Deleted, but not written to deletions.log",
+        logBody: `${b.name} was ${sure}`,
+        fallback: "git branch -D failed",
+      },
+    );
+    if (!r.ok) return { error: r.error };
     kept.delete(b.main);
-    if (!await logRemoval({ repo: b.repo, path: b.main, branch: b.name }, tip, `Delete branch, ${b.ask ?? "unmerged"}`)) {
-      notify({ title: "Deleted, but not written to deletions.log", body: `${b.name} was ${tip}`, level: "warning" });
-    }
-    return { said: r.stdout.trim() };
+    return { said: r.said };
   }
   const r = await deleteLocalBranch(b.main, b.name);
   if (r.code === 0) {

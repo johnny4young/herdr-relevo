@@ -8,7 +8,8 @@ import { actionsOf, bulkPlan, canAdoptWorktree, groupOf, ignoredSummary, justUse
 import { openTaskIn } from "./lib/run-folder.js";
 import { openGoal } from "./goals-editor.js";
 import { workflowCommand } from "./inbox-goals.js";
-import { backupsRoot, backupsSize, deleteCheck, deleteWorktree, headOf, logRemoval, pushBackup, pushPlan, savedState, saveCommits, savePatch } from "./worktree-actions.js";
+import { buildDeletionEntry } from "./lib/deletion-log.js";
+import { backupsRoot, backupsSize, deleteCheck, deleteWorktree, headOf, pushBackup, pushPlan, savedState, saveCommits, savePatch } from "./worktree-actions.js";
 import { button, checkbox, ease, foldBody, foldRow, joined, keycap, legHeader, row, spinner, LANE, MOTION } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
@@ -280,9 +281,9 @@ export class TreeViews {
     try {
       if (w.space) run("space.close", { id: w.space, confirmed: true });
       const head = await headOf(w);
-      const err = await remove(w);
+      const log = { entry: buildDeletionEntry(w, head, said, ignored), root: backupsRoot() };
+      const err = await (remove === removeWorktree ? remove(w, null, { log }) : remove(w, { log }));
       if (!err) {
-        if (!await logRemoval(w, head, said, backupsRoot(), ignored)) notify({ title: "Removed, but not written to deletions.log", body: w.path, level: "warning" });
         this.backupsKb = await backupsSize();
         if (!taskBag(this).closed) {
           // The row folds away natively before it leaves the list.

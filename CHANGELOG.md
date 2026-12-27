@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Worktree and branch removals finish even if you close the panel.** Remove, Delete forever, Forget, Land cleanup, unmerged branch deletion, and Cancel start now run the git removal, `deletions.log` entry, and local branch cleanup in one process so closing Herdr mid-removal cannot leave the branch behind or drop the commit from `deletions.log`.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.

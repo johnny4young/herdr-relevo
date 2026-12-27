@@ -2,8 +2,8 @@
 import "./fake/register.mjs";
 import { test, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync, rmSync, realpathSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync, rmSync, realpathSync } from "node:fs";
 import { Buffer } from "node:buffer";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,7 @@ import { actionsOf, canAdoptWorktree, groupOf, whyOf, sizeOf } from "../lib/tree
 import { githubRepo, withoutLogin } from "../lib/git.js";
 
 const { TreeViews } = await import("../inbox-trees.js");
-const { REMOVE_TIMEOUT, removalCheck, treeState } = await import("../worktrees.js");
+const { REMOVE_CLI_TIMEOUT, removalCheck, removeWorktree, treeState } = await import("../worktrees.js");
 const { backupsSize, deleteCheck, deleteWorktree, logRemoval, pushBackup, pushPlan, savedState, saveCommits, savePatch } = await import("../worktree-actions.js");
 const settled = async () => { for (let i = 0; i < 12; i++) await flush(); };
 
@@ -201,6 +201,12 @@ function realTree(t) {
     return { code: r.status, stdout: r.stdout, stderr: r.stderr };
   };
   fake.read = (file) => { try { return readFileSync(file, "utf8"); } catch { return null; } };
+  fake.write = (file, body, expected) => {
+    let cur = null;
+    try { cur = readFileSync(file, "utf8"); } catch { cur = null; }
+    if (cur !== expected) throw Error(`${file} changed`);
+    writeFileSync(file, body);
+  };
   const w = { main, path, branch: "feat" };
   const commit = (name) => {
     writeFileSync(join(path, name), "x\n");
@@ -537,12 +543,15 @@ test("real git: Delete says what goes, refuses what's in use, then takes everyth
 test("Delete gives a big checkout longer than exec's default", async () => {
   const seen = [];
   fake.whole = true;
-  fake.exec = (cmd, args, options) => {
-    if (args.includes("remove")) seen.push(options?.timeout);
+  fake.exec = (_cmd, args, options) => {
+    if (args.some((a) => a.includes('"remove-worktree"'))) {
+      seen.push(options?.timeout);
+      return { code: 0, stdout: '{"ok":true}\n', stderr: "" };
+    }
     return null;
   };
   assert.equal(await deleteWorktree({ main: "/w/app", path: "/w/big", branch: null }), null);
-  assert.deepEqual(seen, [REMOVE_TIMEOUT]);
+  assert.deepEqual(seen, [REMOVE_CLI_TIMEOUT]);
 });
 
 test("real git: Delete through the row logs what it said, and the commit restores the branch", async (t) => {
@@ -551,7 +560,7 @@ test("real git: Delete through the row logs what it said, and the commit restore
   const head = git("rev-parse", "HEAD").trim();
   later();
   const real = fake.exec;
-  fake.exec = (cmd, args, options) => real(cmd, args.map((a) => (a === "/home/test/relevo-backups" ? root : a)), options);
+  fake.exec = (cmd, args, options) => real(cmd, args.map((a) => a.replaceAll("/home/test/relevo-backups", root)), options);
   const { v } = view({});
   v.worktrees = [tree];
   const cx = fakeCx();
@@ -811,7 +820,7 @@ test("real git: Delete forever logs confirmed ignored files in deletions.log", a
   write(path, "node_modules/pkg", "x\n");
   later();
   const real = fake.exec;
-  fake.exec = (cmd, args, options) => real(cmd, args.map((a) => (a === "/home/test/relevo-backups" ? root : a)), options);
+  fake.exec = (cmd, args, options) => real(cmd, args.map((a) => a.replaceAll("/home/test/relevo-backups", root)), options);
   const { v } = view({});
   v.worktrees = [tree];
   const cx = fakeCx();
@@ -823,4 +832,185 @@ test("real git: Delete forever logs confirmed ignored files in deletions.log", a
   assert.equal(existsSync(path), false);
   const [entry] = readFileSync(join(root, "deletions.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.deepEqual(entry.ignored, [".env.local", "dev.sqlite"]);
+});
+
+test("real git: closing the view while Remove runs finishes removal, deletions.log (0600), branch delete, and temp cleanup without leaking ignored files in argv", async (t) => {
+  const { w, path } = realTree(t), root = rootOf(w);
+  const bigIgnored = Array.from({ length: 850 }, (_, i) => `secrets/secret-item-${String(i).padStart(4, "0")}-with-long-name-for-budget.env`);
+  const tree = { ...w, repo: "app", ignored: bigIgnored };
+  const realTmp = realpathSync(tmpdir());
+  const beforeTmp = new Set(readdirSync(realTmp).filter((n) => n.startsWith("relevo-del.")));
+  const real = fake.exec;
+  const cx = fakeCx();
+  const seenArgv = [];
+  let childExit = null;
+  fake.exec = (cmd, args, options) => {
+    const mapped = args.map((a) => a.replaceAll("/home/test/relevo-backups", root));
+    const [bin, runArgs] = runtimeCli(cmd, mapped);
+    const isRemovalCli = runArgs[0]?.endsWith("/runtime/cli.mjs") && runArgs.some((a) => a.includes('"remove-worktree"'));
+    const isLegacyRemove = mapped.includes("remove") && mapped.includes("worktree");
+    if (isRemovalCli || isLegacyRemove) {
+      seenArgv.push([bin, ...runArgs].join(" "));
+      let resolveExit;
+      childExit = new Promise((resolve) => { resolveExit = resolve; });
+      const p = new Promise((resolve) => {
+        const child = spawn(bin, runArgs, { cwd: options?.cwd });
+        let stdout = "", stderr = "";
+        child.stdout.setEncoding("utf8"); child.stderr.setEncoding("utf8");
+        child.stdout.on("data", (d) => { stdout += d; });
+        child.stderr.on("data", (d) => { stderr += d; });
+        child.on("close", (code) => {
+          resolveExit();
+          resolve({ code: code ?? 1, stdout, stderr });
+        });
+      });
+      cx.dispose();
+      return p;
+    }
+    return real(cmd, mapped, options);
+  };
+  const { v } = view({});
+  v.worktrees = [tree];
+  cx.spawn((taskCx) => v.removeOne(tree, taskCx));
+  for (let i = 0; i < 40 && !childExit; i++) await flush();
+  assert.ok(childExit, "removal process spawned");
+  await childExit;
+  assert.equal(existsSync(path), false, "worktree removed on disk");
+  assert.equal(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/heads/feat"], { cwd: w.main }).status, 1, "branch deleted");
+  const log = join(root, "deletions.log");
+  assert.ok(existsSync(log), "deletions.log written");
+  assert.equal(statSync(log).mode & 0o777, 0o600);
+  const [entry] = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(entry.path, path);
+  assert.ok(Array.isArray(entry.ignored) && entry.ignored.length > 100);
+  assert.ok(seenArgv.every((a) => !a.includes("secret-item-0000")), "ignored filenames never appear in CLI argv");
+  const afterTmp = readdirSync(realTmp).filter((n) => n.startsWith("relevo-del.") && !beforeTmp.has(n));
+  assert.deepEqual(afterTmp, [], "staged temp dir cleaned up");
+});
+
+test("real git: refused dirty worktree writes no deletions.log, keeps branch, and cleans temp dir", async (t) => {
+  const { w, path } = realTree(t), root = rootOf(w), tree = { ...w, repo: "app" };
+  write(path, "dirty.txt", "untracked\n");
+  const realTmp = realpathSync(tmpdir());
+  const beforeTmp = new Set(readdirSync(realTmp).filter((n) => n.startsWith("relevo-del.")));
+  const real = fake.exec;
+  fake.exec = (cmd, args, options) => real(cmd, args.map((a) => a.replaceAll("/home/test/relevo-backups", root)), options);
+  const { v } = view({});
+  v.worktrees = [tree];
+  await v.removeOne(tree, fakeCx());
+  assert.ok(v.wtError[path], "reports refusal");
+  assert.equal(existsSync(path), true);
+  assert.equal(existsSync(join(root, "deletions.log")), false);
+  assert.equal(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/heads/feat"], { cwd: w.main }).status, 0);
+  const afterTmp = readdirSync(realTmp).filter((n) => n.startsWith("relevo-del.") && !beforeTmp.has(n));
+  assert.deepEqual(afterTmp, []);
+});
+
+test("real git: unwritable logRoot still removes worktree and branch, warns once, and cleans temp dir", async (t) => {
+  const { w, path } = realTree(t), root = join(rootOf(w), "ro-backups"), tree = { ...w, repo: "app" };
+  mkdirSync(root, { recursive: true });
+  chmodSync(root, 0o500);
+  t.after(() => { try { chmodSync(root, 0o700); } catch {} });
+  const realTmp = realpathSync(tmpdir());
+  const beforeTmp = new Set(readdirSync(realTmp).filter((n) => n.startsWith("relevo-del.")));
+  const real = fake.exec;
+  fake.exec = (cmd, args, options) => real(cmd, args.map((a) => a.replaceAll("/home/test/relevo-backups", root)), options);
+  const { v } = view({});
+  v.worktrees = [tree];
+  await v.removeOne(tree, fakeCx());
+  assert.equal(existsSync(path), false);
+  assert.equal(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/heads/feat"], { cwd: w.main }).status, 1);
+  const logNotices = fake.notices.filter((n) => n.title === "Removed, but not written to deletions.log");
+  assert.equal(logNotices.length, 1);
+  assert.equal(logNotices[0].body, path);
+  const afterTmp = readdirSync(realTmp).filter((n) => n.startsWith("relevo-del.") && !beforeTmp.has(n));
+  assert.deepEqual(afterTmp, []);
+});
+
+test("real git: Remove on unmerged branch removes worktree, logs, and warns that branch was kept", async (t) => {
+  const { w, path, commit } = realTree(t), root = rootOf(w), tree = { ...w, repo: "app" };
+  commit("only-on-feat.txt");
+  const real = fake.exec;
+  fake.exec = (cmd, args, options) => real(cmd, args.map((a) => a.replaceAll("/home/test/relevo-backups", root)), options);
+  const { v } = view({});
+  v.worktrees = [tree];
+  await v.removeOne(tree, fakeCx());
+  assert.equal(existsSync(path), false);
+  assert.ok(existsSync(join(root, "deletions.log")));
+  assert.equal(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/heads/feat"], { cwd: w.main }).status, 0);
+  assert.ok(fake.notices.some((n) => n.title === "Kept branch feat" && n.level === "warning"));
+});
+
+test("real git: Delete forever preserves master on origin/master repo without origin/HEAD", async (t) => {
+  mock.timers.reset();
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "relevo-master-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, encoding: "utf8" });
+  const origin = join(root, "origin.git"), main = join(root, "main"), wt = join(root, "wt");
+  execFileSync("git", ["init", "-q", "--bare", "-b", "master", origin]);
+  git(root, "clone", "-q", origin, main);
+  git(main, "checkout", "-q", "-b", "master");
+  writeFileSync(join(main, "a.txt"), "a\n");
+  git(main, "add", "."); git(main, "commit", "-qm", "init");
+  git(main, "push", "-q", "-u", "origin", "master");
+  // Drop origin/HEAD so base resolution relies on origin/master fallback.
+  spawnSync("git", ["remote", "set-head", "origin", "-d"], { cwd: main });
+  git(main, "checkout", "-q", "-b", "side");
+  git(main, "worktree", "add", "-q", wt, "master");
+  fake.whole = true;
+  fake.exec = (cmd, args, options) => {
+    const r = spawnSync(...runtimeCli(cmd, args), { cwd: options?.cwd, encoding: "utf8" });
+    return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+  };
+  assert.equal(await deleteWorktree({ main, path: wt, branch: "master" }), null);
+  assert.equal(existsSync(wt), false);
+  assert.equal(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/heads/master"], { cwd: main }).status, 0, "master preserved");
+});
+
+test("real git: stale sibling record does not block removal, missing target removes cleanly, and unregistered path changes nothing", async (t) => {
+  const { w, path } = realTree(t), root = rootOf(w);
+  const staleDir = join(w.main, ".git", "worktrees", "stale-sibling");
+  mkdirSync(staleDir, { recursive: true });
+  writeFileSync(join(staleDir, "gitdir"), "/nonexistent/stale/.git\n");
+  const wt2 = join(rootOf(w), "wt-missing");
+  execFileSync("git", ["worktree", "add", "-q", wt2, "-b", "gone-branch"], { cwd: w.main });
+  rmSync(wt2, { recursive: true, force: true });
+  const real = fake.exec;
+  fake.exec = (cmd, args, options) => real(cmd, args.map((a) => a.replaceAll("/home/test/relevo-backups", root)), options);
+  const { v } = view({});
+  // Healthy worktree removes despite stale sibling.
+  await v.removeOne({ ...w, repo: "app" }, fakeCx());
+  assert.equal(existsSync(path), false);
+  // Registered worktree whose folder is already missing removes record, logs, and deletes branch.
+  await v.removeOne({ main: w.main, path: wt2, branch: "gone-branch", repo: "app" }, fakeCx());
+  assert.equal(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/heads/gone-branch"], { cwd: w.main }).status, 1);
+  const lines = readFileSync(join(root, "deletions.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(lines.length, 2);
+  // Unregistered path changes nothing and writes no log.
+  const bogus = join(rootOf(w), "unregistered");
+  mkdirSync(bogus);
+  execFileSync("git", ["branch", "keep-me"], { cwd: w.main });
+  const err = await removeWorktree({ main: w.main, path: bogus, branch: "keep-me" });
+  assert.match(err ?? "", /can't find .* so it changed nothing/);
+  assert.equal(existsSync(bogus), true);
+  assert.equal(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/heads/keep-me"], { cwd: w.main }).status, 0);
+  assert.equal(readFileSync(join(root, "deletions.log"), "utf8").trim().split("\n").length, 2);
+});
+
+test("real git: removal sweeps stale relevo-del.* temp dirs older than 1 hour and leaves fresh ones", async (t) => {
+  const { w } = realTree(t);
+  const realTmp = realpathSync(tmpdir());
+  const oldDir = mkdtempSync(join(realTmp, "relevo-del.stale-"));
+  const freshDir = mkdtempSync(join(realTmp, "relevo-del.fresh-"));
+  writeFileSync(join(oldDir, "entry.json"), "{}");
+  writeFileSync(join(freshDir, "entry.json"), "{}");
+  const twoHoursAgo = new Date(Date.now() - 2 * 3600_000);
+  utimesSync(oldDir, twoHoursAgo, twoHoursAgo);
+  t.after(() => {
+    rmSync(oldDir, { recursive: true, force: true });
+    rmSync(freshDir, { recursive: true, force: true });
+  });
+  assert.equal(await removeWorktree(w), null);
+  assert.equal(existsSync(oldDir), false, "stale temp dir swept");
+  assert.equal(existsSync(freshDir), true, "fresh temp dir untouched");
 });

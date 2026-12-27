@@ -1,10 +1,15 @@
 // The app's API over state a test sets. Unknown exec calls succeed with no output.
 import { spawnSync } from "node:child_process";
 import { URL, fileURLToPath } from "node:url";
-import { hostCall } from "./life.mjs";
+import { hostCall, inTask } from "./life.mjs";
+import { STAGE_ENTRY_SCRIPT } from "../../lib/deletion-log.js";
+import { deleteBranchAction, forgetWorktreeAction, removeWorktreeAction } from "../../runtime/remove.mjs";
 import { FIND, FORMAT, HOOKS, PRELUDE, SANDBOX } from "../../lib/trusted-git.js";
 import { unsandboxed } from "./sandbox.mjs";
 import { prAnswer } from "./github.mjs";
+
+const FORGET_FAKE = 'for a in "$1"/*/; do [ "$(cat "$a/gitdir" 2>/dev/null)" = "$2" ] && exec rm -rf "${a%/}"; done; echo "git has no record of it" >&2; exit 1';
+let stageSeq = 0;
 
 // This machine's git, found once: the sandbox remembers it for every test after. Without sandbox-exec (Linux, or
 // RELEVO_TEST_NO_SANDBOX) git runs unwrapped even for real-git tests, and the sandbox's own tests skip.
@@ -89,6 +94,65 @@ export const writeTextFile = hostCall(async (path, body, expected) => {
 // A test sees git as if no sandbox were there; one that runs real git sets `fake.whole` to sandbox it too.
 export const exec = hostCall(async (cmd, args = [], options = {}) => {
   if (cmd === "sh" && args[1] === FIND) return { code: FOUND.status, stdout: FOUND.stdout, stderr: FOUND.stderr };
+  if (!fake.whole) {
+    if (cmd === "sh" && args[1] === STAGE_ENTRY_SCRIPT) {
+      const path = `/tmp/relevo-del.fake-${++stageSeq}/entry.json`;
+      fake.files[path] = "";
+      return { code: 0, stdout: path, stderr: "" };
+    }
+    if (args[0] === `${appHome()}/mods/relevo/runtime/cli.mjs` && args[3] === "command") {
+      let payload = null;
+      try { payload = JSON.parse(args[4]); } catch { payload = null; }
+      const actions = { "remove-worktree": removeWorktreeAction, "forget-worktree": forgetWorktreeAction, "delete-branch": deleteBranchAction };
+      const runAction = actions[payload?.action];
+      if (runAction) {
+        const fail = (r, fallback) => Object.assign(Error(String(r?.stderr ?? "").trim() || fallback), { code: r?.code ?? 1, stdout: r?.stdout ?? "", stderr: String(r?.stderr ?? "") });
+        const fakeDeps = {
+          readEntry(file) {
+            const raw = fake.files[file];
+            if (typeof raw !== "string") return null;
+            try {
+              const parsed = JSON.parse(raw);
+              return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? JSON.stringify(parsed) : null;
+            } catch {
+              return null;
+            }
+          },
+          dropEntry(file) { delete fake.files[file]; },
+          sweepEntries() {},
+          async removeWorktree(main, wtPath, { force, timeout }) {
+            const r = await exec("git", ["worktree", "remove", ...(force ? ["--force"] : []), wtPath], { cwd: main, timeout });
+            if (r.code !== 0) throw fail(r, "git worktree remove failed");
+            return { realPath: wtPath };
+          },
+          async forgetRecord(main, wtPath) {
+            const common = await exec("git", ["-C", main, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
+            if (common.code !== 0) throw Error("could not read the repo");
+            const r = await exec("sh", ["-c", FORGET_FAKE, "sh", `${common.stdout.trim()}/worktrees`, `${wtPath}/.git`]);
+            if (r.code !== 0) throw fail(r, "could not forget it");
+          },
+          async appendLog(logRoot, line) {
+            try {
+              const r = await exec("sh", ["-c", 'umask 077; mkdir -p "$1" && printf "%s\\n" "$2" >> "$1/deletions.log"', "sh", logRoot, line]);
+              return r.code === 0;
+            } catch {
+              return false;
+            }
+          },
+          async removeParent(wtPath) {
+            await exec("rmdir", [wtPath.split("/").slice(0, -1).join("/")]);
+          },
+          async git(main, gitArgs) {
+            const r = await exec("git", ["-C", main, ...gitArgs]);
+            if (r.code !== 0) throw fail(r, `git ${gitArgs[0]} failed`);
+            return r;
+          },
+        };
+        const res = await inTask(undefined, () => runAction(payload, fakeDeps));
+        return { code: res.ok ? 0 : 1, stdout: `${JSON.stringify(res)}\n`, stderr: "" };
+      }
+    }
+  }
   const unwrap = !fake.whole || !SANDBOXED;
   if (unwrap && cmd === SANDBOX) {
     [cmd, ...args] = unsandboxed(cmd, args);
