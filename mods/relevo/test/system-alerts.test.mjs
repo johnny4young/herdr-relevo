@@ -16,13 +16,13 @@ const { ReviewDiff } = await import("../review.js");
 
 const {
   agentTag, cacheTag, bgTag, quotaTag, reviewTag, prTag, prTagsFor, mergedTag,
-  resultTag, batchTag, actionForTag, legacyGroup,
+  resultTag, batchTag, actionForTag, isRelevoTag, legacyGroup,
 } = codec;
 
 const {
   AgentWatch, BackgroundWatch, cacheExpiryAlerts, quotaAlerts, reviewAlerts,
   prAlerts, mergedAlert, reconcilePrAlerts, runResultAlerts, batchAlert,
-  dismissPosted, resetAlertsForTest,
+  dismissPosted, withdrawTag, resetAlertsForTest,
 } = alerts;
 
 const REPO_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
@@ -497,12 +497,27 @@ test("Relevo coordinator subscribes once to nextSystemNotificationClick, routes 
   await deliver("quota-handoff:work");
   assert.equal(routedCommands.at(-1), "handoff-from-work");
 
-  // Malformed tag ignored without routing
+  // Malformed and non-string tags are ignored without withdrawing or routing
   const runCountBefore = fake.runs.length;
   const cmdCountBefore = routedCommands.length;
+  withdrawn.splice(0);
   await deliver("agent:bad;rm");
+  await deliver({});
+  await deliver("foreign-mod:item");
+  assert.deepEqual(withdrawn, [], "unvalidated or non-string tags must not reach withdrawSystemNotification");
   assert.equal(fake.runs.length, runCountBefore);
   assert.equal(routedCommands.length, cmdCountBefore);
+
+  // Valid non-action quota tag still withdraws without routing a command
+  await deliver("quota:work.5h");
+  assert.deepEqual(withdrawn.splice(0), ["quota:work.5h"]);
+  assert.equal(fake.runs.length, runCountBefore);
+  assert.equal(routedCommands.length, cmdCountBefore);
+  assert.equal(isRelevoTag("quota:work.5h"), true);
+  assert.equal(isRelevoTag("agent:bad;rm"), false);
+  withdrawTag({});
+  withdrawTag("foreign-mod:item");
+  assert.deepEqual(withdrawn, []);
 
   // Throwing handler does not break subsequent clicks
   const origHandle = view.handleNotificationClick.bind(view);
@@ -525,19 +540,51 @@ test("Relevo coordinator subscribes once to nextSystemNotificationClick, routes 
   assert.equal(fake.runs.length, runsBeforeClose);
 });
 
-test("rejecting nextSystemNotificationClick exits the listener loop cleanly", async () => {
-  let attempts = 0;
-  setFakeCap("nextSystemNotificationClick", () => {
-    attempts++;
-    return Promise.reject(Error("closed"));
-  });
-  fake.props = { role: "accounts" };
-  const view = new Relevo();
-  const cx = fakeCx();
-  view.init(fake.props, cx);
+test("rejecting or null/undefined-resolving nextSystemNotificationClick exits the listener loop cleanly", async () => {
+  for (const makeNext of [
+    () => Promise.reject(Error("closed")),
+    () => Promise.resolve(null),
+    () => Promise.resolve(undefined),
+  ]) {
+    resetFake();
+    let attempts = 0;
+    setFakeCap("nextSystemNotificationClick", () => {
+      attempts++;
+      if (attempts > 5) throw Error("infinite spin detected");
+      return makeNext();
+    });
+    fake.props = { role: "accounts" };
+    const view = new Relevo();
+    const cx = fakeCx();
+    view.init(fake.props, cx);
+    await flush();
+    assert.equal(attempts, 1);
+    await view.close(cx);
+  }
+});
+
+test("dismissing a legacy banner while findTools() is pending prevents spawning the dismissed alert", async () => {
+  fake.window = { active: false };
+  let resolveTools;
+  fake.exec = (cmd) => {
+    if (cmd === "sh") return new Promise((resolve) => { resolveTools = resolve; });
+    return null;
+  };
+  fake.panes = [{ pane: "p1", cwd: "/w/app" }];
+  fake.agents = [{ address: "t1", status: "working", pane: "p1", tab_name: "fix" }];
+
+  const aw = new AgentWatch();
+  aw.tick();
+  fake.agents = [{ address: "t1", status: "blocked", pane: "p1", tab_name: "fix" }];
+  aw.tick();
+  assert.ok(resolveTools, "legacy banner should be awaiting findTools()");
+
+  // Dismiss while findTools() is still pending
+  assert.equal(dismissPosted("agent:t1"), true);
+  resolveTools({ stdout: "/opt/bin/terminal-notifier\n/opt/bin/herdr-app\n" });
   await flush();
-  assert.equal(attempts, 1);
-  await view.close(cx);
+  assert.equal(calls(/^\/opt\/bin\/terminal-notifier -title/).length, 0, "dismissed legacy banner must not resurrect");
+  assert.equal(calls(/^osascript /).length, 0);
 });
 
 // 5. Fallback on herdr-app <= 0.1.21
@@ -650,13 +697,14 @@ test("touched modal and drawer files call .blur?.() before every non-FocusHandle
     "mods/relevo/panelbar.js",
     "mods/relevo/settings.js",
     "mods/relevo-files/actions.js",
+    "mods/relevo-spaces/main.js",
   ];
   for (const rel of files) {
     const lines = readFileSync(`${REPO_ROOT}${rel}`, "utf8").split("\n");
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      if (!/\.release\(\)/.test(line)) continue;
-      if (/\bthis\.(h|focus)\??\.release\(\)/.test(line) && !/\b(input|search|words|queryInput|issueRef|model|field|s|f)\??\.release\(\)/.test(line)) continue;
+      if (!/\.release(?:\?\.)?\(\)/.test(line)) continue;
+      if (/\bthis\.(h|focus)\??\.release(?:\?\.)?\(\)/.test(line) && !/\b(input|search|words|queryInput|issueRef|model|field|s|f)\??\.release(?:\?\.)?\(\)/.test(line)) continue;
       const windowText = `${lines[i - 1] ?? ""}\n${line}`;
       assert.match(windowText, /\.blur\?\.\(\)/, `${rel}:${i + 1} calls .release() without .blur?.()`);
     }

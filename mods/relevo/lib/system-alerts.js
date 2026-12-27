@@ -88,6 +88,18 @@ export function actionForTag(tag) {
   return null;
 }
 
+// True for any well-formed Relevo notification tag, including non-action quota alerts.
+export function isRelevoTag(tag) {
+  if (typeof tag !== "string" || !tag) return false;
+  if (actionForTag(tag) !== null) return true;
+  if (tag.startsWith("quota:")) {
+    const rest = tag.slice(6);
+    const dot = rest.lastIndexOf(".");
+    return dot > 0 && isSafe(rest.slice(0, dot), SAFE_ID) && isSafe(rest.slice(dot + 1), SAFE_ID);
+  }
+  return false;
+}
+
 // Preserves legacy terminal-notifier -group naming (agent:<addr> -> relevo-<addr>).
 export function legacyGroup(tag) {
   if (typeof tag !== "string" || !tag) return null;

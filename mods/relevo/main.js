@@ -4,7 +4,7 @@ import { View } from "gpui-kit";
 import { PREVIEW_ROLES } from "./decision-preview.js";
 import { SnapshotDetail, SnapshotBanner } from "./snapshot-preview.js";
 import * as herdr from "herdr";
-import { actionForTag } from "./lib/system-alerts.js";
+import { actionForTag, isRelevoTag } from "./lib/system-alerts.js";
 import { withdrawTag } from "./alerts.js";
 import { setSharedIfChanged } from "./shared-state.js";
 import { Sidebar } from "./sidebar.js";
@@ -78,8 +78,8 @@ export default class Relevo extends View {
           for (;;) {
             let hit;
             try { hit = await herdr.nextSystemNotificationClick(); } catch { return; }
-            if (taskBag(this).closed) return;
-            try { this.handleNotificationClick(hit?.tag, cx); } catch {}
+            if (taskBag(this).closed || hit == null) return;
+            try { this.handleNotificationClick(hit.tag, cx); } catch {}
           }
         }));
       }
@@ -87,9 +87,9 @@ export default class Relevo extends View {
   }
 
   handleNotificationClick(tag, cx) {
-    if (this.syntheticPreview || !tag) return;
-    withdrawTag(tag);
+    if (this.syntheticPreview || typeof tag !== "string" || !tag) return;
     const action = actionForTag(tag);
+    if (action || isRelevoTag(tag)) withdrawTag(tag);
     if (!action) return;
     if (action.name.startsWith("relevo.")) this.command(action.name.slice(7), cx);
     else herdr.run(action.name, action.args);

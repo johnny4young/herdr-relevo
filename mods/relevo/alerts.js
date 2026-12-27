@@ -15,7 +15,7 @@ import { cacheState, kTokens } from "./lib/pulse.js";
 import { AGENT_CONTEXT, freshContext } from "./usage-scan.js";
 import {
   agentTag, cacheTag, bgTag, quotaTag, reviewTag, prEntityId, prTag, prTagsFor,
-  mergedTag, resultTag, batchTag, legacyGroup,
+  mergedTag, resultTag, batchTag, isRelevoTag, legacyGroup,
 } from "./lib/system-alerts.js";
 
 const ALERTED = "relevo.alerted";
@@ -26,6 +26,7 @@ const HERDR_APP = "dev.herdr.app";
 // terminal-notifier lets a click bring Herdr forward and run the alert's action; osascript can only show it.
 // Only a find is kept, so installing it later works without a restart.
 let tools = null;
+let nextGen = 0;
 const posted = new Map();
 const hasSystemNotify = () => typeof herdr.systemNotify === "function";
 const hostHandlesSystemToast = () => hasSystemNotify() && herdr.settings?.()?.notifications === "system";
@@ -59,8 +60,10 @@ const safeArg = (s) => {
 };
 const safeGroup = (g) => (typeof g === "string" && /^[A-Za-z0-9_.:/-]+$/.test(g) && !g.startsWith("-") ? g : null);
 
-async function legacyBanner(title, body = "", action = null, group = null) {
+async function legacyBanner(title, body = "", action = null, group = null, tag = null, gen = null) {
   const { notifier, app } = await findTools();
+  // Bail if this alert was dismissed or superseded while tool discovery was pending.
+  if (tag && posted.get(tag)?.gen !== gen) return;
   if (!notifier) return herdr.exec("osascript", ["-e", BANNER, "--", String(title ?? ""), String(body ?? "")]).catch(() => {});
   const click = clickCommand(app, action), grp = safeGroup(group);
   herdr.exec(notifier, ["-title", safeArg(title), "-message", safeArg(body || " "), "-activate", HERDR_APP,
@@ -74,13 +77,13 @@ async function takeBack(group) {
 
 // Guarded withdrawal for automatic resolution/focus paths: only removes tags posted by this copy.
 export function dismissPosted(tag) {
-  if (!tag) return false;
-  const route = posted.get(tag);
-  if (!route) return false;
+  if (typeof tag !== "string" || !tag) return false;
+  const entry = posted.get(tag);
+  if (!entry) return false;
   posted.delete(tag);
-  if (route === "native" && typeof herdr.withdrawSystemNotification === "function") {
+  if (entry.mode === "native" && typeof herdr.withdrawSystemNotification === "function") {
     try { herdr.withdrawSystemNotification(tag); } catch {}
-  } else if (route === "legacy") {
+  } else if (entry.mode === "legacy") {
     void takeBack(legacyGroup(tag));
   }
   return true;
@@ -88,12 +91,13 @@ export function dismissPosted(tag) {
 
 // Unconditional withdrawal for notification click handling, where another copy or prior run may have posted the tag.
 export function withdrawTag(tag) {
-  if (!tag) return;
-  const route = posted.get(tag);
+  if (typeof tag !== "string" || !tag) return;
+  const entry = posted.get(tag);
+  if (!entry && !isRelevoTag(tag)) return;
   posted.delete(tag);
-  if (route !== "legacy" && typeof herdr.withdrawSystemNotification === "function") {
+  if (entry?.mode !== "legacy" && typeof herdr.withdrawSystemNotification === "function") {
     try { herdr.withdrawSystemNotification(tag); } catch {}
-  } else if (route === "legacy") {
+  } else if (entry?.mode === "legacy") {
     void takeBack(legacyGroup(tag));
   }
 }
@@ -101,6 +105,7 @@ export function withdrawTag(tag) {
 export function resetAlertsForTest() {
   posted.clear();
   tools = null;
+  nextGen = 0;
 }
 
 // Herdr's toast only shows inside its window, so with another app in front the alert also goes to the OS.
@@ -110,16 +115,17 @@ function banner(title, body = "", action = null, tag = null) {
   const cleanTitle = String(title ?? "").trim();
   if (!cleanTitle) return false;
   const cleanTag = tag || `notice:${cleanTitle.slice(0, 48)}`;
+  const gen = ++nextGen;
   if (hasSystemNotify()) {
     const payload = { tag: cleanTag, title: cleanTitle, ...(body ? { body: String(body) } : {}) };
     try {
       herdr.systemNotify(payload);
-      posted.set(cleanTag, "native");
+      posted.set(cleanTag, { mode: "native", gen });
       return true;
     } catch { /* fall through to legacy banner */ }
   }
-  if (tag) posted.set(tag, "legacy");
-  void legacyBanner(title, body, action, tag ? legacyGroup(tag) : null);
+  if (tag) posted.set(tag, { mode: "legacy", gen });
+  void legacyBanner(title, body, action, tag ? legacyGroup(tag) : null, tag, gen);
   return true;
 }
 

@@ -33,3 +33,21 @@ test("Spaces.close() cancels 500ms timer, arm timer, and read spawns while prese
   await flush();
   assert.equal(cx.notified, notified);
 });
+
+test("Spaces.close() blurs folder-editor inputs before releasing them", () => {
+  const view = new Spaces(), cx = fakeCx();
+  view.init({}, cx);
+  const events = [];
+  for (const key of ["name", "path", "match"]) {
+    view[key] = {
+      blur() { events.push(`${key}.blur`); },
+      release() { events.push(`${key}.release`); },
+    };
+  }
+  view.close();
+  assert.deepEqual(events, [
+    "name.blur", "name.release",
+    "path.blur", "path.release",
+    "match.blur", "match.release",
+  ]);
+});
