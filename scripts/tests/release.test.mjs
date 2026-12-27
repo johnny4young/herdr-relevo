@@ -19,7 +19,7 @@ import {
   update,
 } from "../lib/release.mjs";
 import { buildReleaseArchive } from "../release-archive.mjs";
-import { install, readManifest } from "../relevo.mjs";
+import { install, readManifest, versionOf } from "../relevo.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const INSTALL_SH = path.join(REPO, "scripts/install-release.sh");
@@ -173,7 +173,7 @@ test("assertSafeTarListing accepts bsdtar and GNU tar listings and rejects symli
 
   assert.throws(() => assertSafeTarListing("", "", "herdr-relevo-0.31.0"), /empty/i);
   assert.throws(
-    () => assertSafeTarListing("lrwxr-xr-x 0 a b 0 Jan 1 00:00 herdr-relevo-0.31.0/x -> /etc/passwd", "herdr-relevo-0.31.0/x", "herdr-relevo-0.31.0"),
+    () => assertSafeTarListing("lrwxr-xr-x 0 a b 0 Jan 1 00:00 herdr-relevo-0.31.0/x -> /tmp/outside-target", "herdr-relevo-0.31.0/x", "herdr-relevo-0.31.0"),
     /unsupported entry type|symlink|link/i,
   );
   assert.throws(
@@ -185,7 +185,7 @@ test("assertSafeTarListing accepts bsdtar and GNU tar listings and rejects symli
     /unsafe|traversal|outside/i,
   );
   assert.throws(
-    () => assertSafeTarListing("-rw-r--r-- 0 a b 1 Jan 1 00:00 /etc/passwd", "/etc/passwd", "herdr-relevo-0.31.0"),
+    () => assertSafeTarListing("-rw-r--r-- 0 a b 1 Jan 1 00:00 /tmp/outside-target", "/tmp/outside-target", "herdr-relevo-0.31.0"),
     /unsafe|absolute|outside/i,
   );
   assert.throws(
@@ -237,21 +237,22 @@ test("safeFetch rejects HTTPS-to-HTTP downgrade redirects and oversized streamin
 });
 
 test("release-archive.mjs builds verified checksummed release assets with zero symlinks, no test/ or AppleDouble entries, and resolvable script imports", () => {
+  const currentVersion = versionOf(REPO);
   const outDir = path.join(base, "dist");
-  const result = buildReleaseArchive({ repo: REPO, version: "0.30.0", out: outDir });
+  const result = buildReleaseArchive({ repo: REPO, version: currentVersion, out: outDir });
   assert.ok(fs.existsSync(result.archivePath));
   assert.ok(fs.existsSync(result.installerPath));
   assert.ok(fs.existsSync(result.checksumsPath));
 
   const sums = parseSha256Sums(fs.readFileSync(result.checksumsPath, "utf8"));
-  verifySha256(fs.readFileSync(result.archivePath), sums.get("herdr-relevo-0.30.0.tar.gz"));
+  verifySha256(fs.readFileSync(result.archivePath), sums.get(`herdr-relevo-${currentVersion}.tar.gz`));
   verifySha256(fs.readFileSync(result.installerPath), sums.get("install-release.sh"));
 
   const tv = spawnSync("tar", ["-tvzf", result.archivePath], { encoding: "utf8" });
   const tz = spawnSync("tar", ["-tzf", result.archivePath], { encoding: "utf8" });
   assert.equal(tv.status, 0, tv.stderr);
   assert.equal(tz.status, 0, tz.stderr);
-  assertSafeTarListing(tv.stdout, tz.stdout, "herdr-relevo-0.30.0");
+  assertSafeTarListing(tv.stdout, tz.stdout, `herdr-relevo-${currentVersion}`);
 
   const entries = tz.stdout.trim().split("\n");
   assert.equal(entries.some((e) => /(^|\/)test\//.test(e)), false, "no test/ files shipped");
@@ -261,9 +262,9 @@ test("release-archive.mjs builds verified checksummed release assets with zero s
   const extractDir = path.join(base, "extracted");
   fs.mkdirSync(extractDir);
   assert.equal(spawnSync("tar", ["-xzf", result.archivePath, "-C", extractDir]).status, 0);
-  const rootDir = path.join(extractDir, "herdr-relevo-0.30.0");
+  const rootDir = path.join(extractDir, `herdr-relevo-${currentVersion}`);
   assertNoSymlinks(rootDir);
-  assert.equal(fs.readFileSync(path.join(rootDir, "VERSION"), "utf8").trim(), "0.30.0");
+  assert.equal(fs.readFileSync(path.join(rootDir, "VERSION"), "utf8").trim(), currentVersion);
   assert.equal((fs.statSync(path.join(rootDir, "mods/relevo/hooks/relevo-labels.sh")).mode & 0o111) !== 0, true);
 
   // Verify every relative import in every shipped scripts/**/*.mjs resolves inside the extracted archive.
@@ -290,7 +291,7 @@ test("release-archive.mjs builds verified checksummed release assets with zero s
 
   const brokenRepo = path.join(base, "broken-repo");
   fs.mkdirSync(brokenRepo);
-  assert.throws(() => buildReleaseArchive({ repo: brokenRepo, version: "0.30.0", out: badOut, allowVersionMismatch: true }), /not a Relevo checkout/);
+  assert.throws(() => buildReleaseArchive({ repo: brokenRepo, version: currentVersion, out: badOut, allowVersionMismatch: true }), /not a Relevo checkout/);
   assert.equal(fs.existsSync(badOut), false);
 
   const cliMissing = spawnSync(process.execPath, [path.join(REPO, "scripts/release-archive.mjs")], { encoding: "utf8" });
@@ -298,11 +299,16 @@ test("release-archive.mjs builds verified checksummed release assets with zero s
 });
 
 test("relevo update verifies checksums, tar safety, VERSION, preserves user customizations, and spawns extracted installer", async () => {
-  const repoV1 = path.join(base, "repo-v1");
+  const repoV1Parent = path.join(base, "repo-v1-parent");
+  const repoV1 = path.join(repoV1Parent, "herdr-relevo-1.0.0");
   const repoV2Parent = path.join(base, "repo-v2-parent");
   const repoV2 = path.join(repoV2Parent, "herdr-relevo-1.1.0");
   buildMinimalRepo(repoV1, "1.0.0", false);
   buildMinimalRepo(repoV2, "1.1.0", true);
+
+  const archiveV1 = createTarball(repoV1Parent, "herdr-relevo-1.0.0", path.join(base, "herdr-relevo-1.0.0.tar.gz"));
+  const sumsV1 = `${sha256Hex(archiveV1)}  herdr-relevo-1.0.0.tar.gz\n`;
+  let v1DownloadCount = 0;
 
   const archiveV2 = createTarball(repoV2Parent, "herdr-relevo-1.1.0", path.join(base, "herdr-relevo-1.1.0.tar.gz"));
   const sumsV2 = `${sha256Hex(archiveV2)}  herdr-relevo-1.1.0.tar.gz\n`;
@@ -310,7 +316,7 @@ test("relevo update verifies checksums, tar safety, VERSION, preserves user cust
   // Malicious fixtures: symlink, hard link, and version spoof.
   const symStage = path.join(base, "sym-stage");
   put(symStage, "herdr-relevo-1.2.0/VERSION", "1.2.0\n");
-  fs.symlinkSync("/etc/passwd", path.join(symStage, "herdr-relevo-1.2.0/link"));
+  fs.symlinkSync("/tmp/outside-target", path.join(symStage, "herdr-relevo-1.2.0/link"));
   const symArchive = createTarball(symStage, "herdr-relevo-1.2.0", path.join(base, "sym.tar.gz"));
 
   const hardStage = path.join(base, "hard-stage");
@@ -327,6 +333,8 @@ test("relevo update verifies checksums, tar safety, VERSION, preserves user cust
       res.writeHead(302, { Location: "/owner/repo/releases/tag/v1.1.0" });
       res.end();
     },
+    "/owner/repo/releases/download/v1.0.0/SHA256SUMS.txt": (_req, res) => { v1DownloadCount++; res.writeHead(200); res.end(sumsV1); },
+    "/owner/repo/releases/download/v1.0.0/herdr-relevo-1.0.0.tar.gz": (_req, res) => { v1DownloadCount++; res.writeHead(200); res.end(archiveV1); },
     "/owner/repo/releases/download/v1.1.0/SHA256SUMS.txt": (_req, res) => { res.writeHead(200); res.end(sumsV2); },
     "/owner/repo/releases/download/v1.1.0/herdr-relevo-1.1.0.tar.gz": (_req, res) => { res.writeHead(200); res.end(archiveV2); },
     "/owner/repo/releases/download/v1.1.1/SHA256SUMS.txt": (_req, res) => {
@@ -438,6 +446,34 @@ test("relevo update verifies checksums, tar safety, VERSION, preserves user cust
     });
     assert.equal(passCode, 0, passLogs.join("\n"));
     assert.ok(passLogs.some((l) => l.includes("brew upgrade johnny4young/tap/relevo")), passLogs.join("\n"));
+
+    // Downgrade via explicit --version without --allow-downgrade is refused BEFORE downloading the older archive.
+    v1DownloadCount = 0;
+    await assert.rejects(
+      () => update({ root, version: "1.0.0", repo: "owner/repo", baseUrl: server.baseUrl, allowLoopbackHttp: true, env }),
+      /Installed Relevo 1\.1\.0 is newer than 1\.0\.0\. Pass --allow-downgrade/,
+    );
+    assert.equal(v1DownloadCount, 0, "older archive must not be downloaded without --allow-downgrade");
+    assert.equal(readManifest(root).version, "1.1.0");
+
+    // With explicit --allow-downgrade, rollback downloads and installs cleanly.
+    const downCode = await update({
+      root,
+      version: "1.0.0",
+      allowDowngrade: true,
+      skipDoctor: true,
+      repo: "owner/repo",
+      baseUrl: server.baseUrl,
+      allowLoopbackHttp: true,
+      env,
+    });
+    assert.equal(downCode, 0);
+    assert.ok(v1DownloadCount > 0);
+    assert.equal(readManifest(root).version, "1.0.0");
+
+    // Rejects dot-segment repo values.
+    await assert.rejects(() => resolveLatestTag({ repo: "owner/..", baseUrl: server.baseUrl, allowLoopbackHttp: true }), /Invalid GitHub repository/);
+    await assert.rejects(() => resolveLatestTag({ repo: "./repo", baseUrl: server.baseUrl, allowLoopbackHttp: true }), /Invalid GitHub repository/);
   } finally {
     await server.close();
   }
@@ -453,7 +489,7 @@ test("install-release.sh verifies checksums and tar safety, works piped via stdi
 
   const symStage = path.join(base, "sh-sym");
   put(symStage, "herdr-relevo-1.5.1/VERSION", "1.5.1\n");
-  fs.symlinkSync("/etc/passwd", path.join(symStage, "herdr-relevo-1.5.1/link"));
+  fs.symlinkSync("/tmp/outside-target", path.join(symStage, "herdr-relevo-1.5.1/link"));
   const symArchive = createTarball(symStage, "herdr-relevo-1.5.1", path.join(base, "sh-sym.tar.gz"));
 
   const hardStage = path.join(base, "sh-hard");
@@ -552,6 +588,27 @@ test("install-release.sh verifies checksums and tar safety, works piped via stdi
     const removed = await runPiped(["uninstall", "--repo", "owner/repo", "--root", spacedRoot]);
     assert.equal(removed.status, 0, `${removed.stdout}\n${removed.stderr}`);
     assert.equal(fs.existsSync(path.join(spacedRoot, "mods/relevo-tabs")), false);
+
+    // --root=<dir> form forwards two tokens to relevo.mjs and rejects empty --root=.
+    const eqRoot = path.join(base, "eq root dir");
+    fs.mkdirSync(eqRoot);
+    const eqRun = await runPiped(["--repo", "owner/repo", "--skip-doctor", `--root=${eqRoot}`]);
+    assert.equal(eqRun.status, 0, `${eqRun.stdout}\n${eqRun.stderr}`);
+    assert.equal(readManifest(eqRoot).version, "1.5.0");
+
+    const emptyRoot = await runPiped(["--repo", "owner/repo", "--root="]);
+    assert.equal(emptyRoot.status, 2);
+
+    // Rejects loopback userinfo bypass URLs and dot-segment repo values.
+    for (const badBase of ["http://localhost:@evil.com", "http://127.0.0.1:@evil.com", "http://evil.com"]) {
+      const badUrlRun = await runPiped(["--repo", "owner/repo", "--root", eqRoot], { RELEVO_RELEASE_BASE_URL: badBase });
+      assert.notEqual(badUrlRun.status, 0, `must reject ${badBase}`);
+      assert.match(badUrlRun.stderr, /refusing non-HTTPS/i);
+    }
+    for (const badRepo of ["owner/..", "./repo", "../repo", "owner/."]) {
+      const badRepoRun = await runPiped(["--repo", badRepo, "--root", eqRoot]);
+      assert.equal(badRepoRun.status, 2, `must reject --repo ${badRepo}`);
+    }
   } finally {
     await server.close();
   }
@@ -614,4 +671,60 @@ test("scripts/update-homebrew-tap.sh updates a bare tap repo and warns cleanly w
   assert.match(updated, /url "https:\/\/github\.com\/johnny4young\/herdr-relevo\/releases\/download\/v0\.31\.0\/herdr-relevo-0\.31\.0\.tar\.gz"/);
   assert.match(updated, new RegExp(`sha256 "${newSha}"`));
   assert.equal(/^\s*version\s+"/m.test(updated), false);
+
+  // Rejects Ruby interpolation/backslash injection in --url and dot-segment repo/tap values.
+  for (const badUrl of [
+    'https://github.com/johnny4young/herdr-relevo/releases/download/v0.31.0/herdr-relevo-0.31.0.tar.gz#{system("id")}',
+    "https://github.com/johnny4young/herdr-relevo/releases/download/v0.31.0/herdr-relevo-0.31.0.tar.gz\\x",
+  ]) {
+    const bad = spawnSync(TAP_SCRIPT, ["--version", "0.31.0", "--sha256", newSha, "--url", badUrl], {
+      env: { ...process.env, RELEVO_TAP_REMOTE: bare, TAP_DEPLOY_KEY: "" },
+      encoding: "utf8",
+    });
+    assert.equal(bad.status, 2, `must reject unsafe --url: ${badUrl}`);
+  }
+  for (const flagArgs of [["--repo", "owner/.."], ["--tap", "../tap"]]) {
+    const bad = spawnSync(TAP_SCRIPT, ["--version", "0.31.0", "--sha256", newSha, ...flagArgs], {
+      env: { ...process.env, RELEVO_TAP_REMOTE: bare, TAP_DEPLOY_KEY: "" },
+      encoding: "utf8",
+    });
+    assert.equal(bad.status, 2, `must reject ${flagArgs.join(" ")}`);
+  }
+});
+
+test(".github/workflows/release.yml changelog extractor captures full section bullets", () => {
+  const workflow = fs.readFileSync(path.join(REPO, ".github/workflows/release.yml"), "utf8");
+  const match = /node -e '([^']*)' "\$VERSION" "\$notes_file"/.exec(workflow);
+  assert.ok(match, "release.yml contains changelog extractor snippet");
+  const outNotes = path.join(base, "notes.md");
+  const run = spawnSync(process.execPath, ["-e", match[1], versionOf(REPO), outNotes], { cwd: REPO, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  const notes = fs.readFileSync(outNotes, "utf8");
+  assert.ok(notes.startsWith(`## ${versionOf(REPO)}`), notes);
+  assert.ok(notes.includes("\n- "), `expected release note bullets, got:\n${notes}`);
+});
+
+test("install-release.sh exits with signal status and cleans up temp dir on SIGTERM", { timeout: 5000 }, async () => {
+  let reqArrived;
+  const arrived = new Promise((resolve) => { reqArrived = resolve; });
+  const server = http.createServer((_req, _res) => { reqArrived(); });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const tmpParent = path.join(base, "sig-tmp");
+  fs.mkdirSync(tmpParent);
+  try {
+    const child = spawn("sh", [INSTALL_SH, "--repo", "owner/repo", "--root", base], {
+      env: { ...process.env, RELEVO_RELEASE_BASE_URL: `http://127.0.0.1:${port}`, TMPDIR: tmpParent },
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
+    });
+    await arrived;
+    process.kill(-child.pid, "SIGTERM");
+    const result = await new Promise((resolve) => child.on("close", (code, signal) => resolve({ code, signal })));
+    assert.ok(result.code === 143 || result.signal === "SIGTERM", JSON.stringify(result));
+    assert.deepEqual(fs.readdirSync(tmpParent), [], "temp dir must be cleaned up on SIGTERM");
+  } finally {
+    server.closeAllConnections?.();
+    server.close();
+  }
 });

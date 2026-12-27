@@ -194,7 +194,7 @@ jobs:
               const fs = require("node:fs");
               const changelog = fs.readFileSync("CHANGELOG.md", "utf8");
               const ver = process.argv[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-              const m = new RegExp(`^## ${ver}(?:\\s|$)[\\s\\S]*?(?=^## |$)`, "m").exec(changelog);
+              const m = new RegExp(`^## ${ver}(?:\\s|$)[\\s\\S]*?(?=^## |(?![\\s\\S]))`, "m").exec(changelog);
               if (m) fs.writeFileSync(process.argv[2], m[0].trim() + "\n");
             ' "$VERSION" "$notes_file"
 
@@ -213,6 +213,7 @@ jobs:
 
       - name: Update Homebrew tap
         env:
+          GH_TOKEN: ${{ github.token }}
           TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
           VERSION: ${{ needs.build-and-test.outputs.version }}
           SHA256: ${{ steps.release.outputs.sha256 }}

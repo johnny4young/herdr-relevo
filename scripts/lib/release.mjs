@@ -6,6 +6,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { setTimeout, clearTimeout } from "node:timers";
 import { URL, fileURLToPath } from "node:url";
+import { compareSemver, readManifest } from "../relevo.mjs";
 
 export const DEFAULT_REPO = "johnny4young/herdr-relevo";
 export const DEFAULT_BASE_URL = "https://github.com";
@@ -31,6 +32,10 @@ export function normalizeReleaseVersion(raw) {
 function assertValidRepo(repo) {
   if (typeof repo !== "string" || !REPO_RE.test(repo)) {
     throw Error(`Invalid GitHub repository: ${String(repo)}`);
+  }
+  const [owner, name] = repo.split("/");
+  if (owner === "." || owner === ".." || name === "." || name === "..") {
+    throw Error(`Invalid GitHub repository: ${repo}`);
   }
 }
 
@@ -315,10 +320,14 @@ export async function update({
   log = () => {},
   scriptPath = fileURLToPath(import.meta.url),
 } = {}) {
-  const explicitVersion = Boolean(version);
-  const target = explicitVersion
+  const target = version
     ? normalizeReleaseVersion(version)
     : await resolveLatestTag({ repo, fetch: fetchFn, baseUrl, allowLoopbackHttp });
+
+  const installed = root ? readManifest(root) : null;
+  if (installed?.version && compareSemver(installed.version, target.version) === 1 && !allowDowngrade) {
+    throw Error(`Installed Relevo ${installed.version} is newer than ${target.version}. Pass --allow-downgrade to install it anyway.`);
+  }
 
   const downloaded = await downloadRelease({
     repo,
@@ -369,7 +378,7 @@ export async function update({
       "--root", root,
       ...(dry ? ["--dry-run"] : []),
       ...(panels?.length ? ["--only", panels.join(",")] : []),
-      ...(allowDowngrade || explicitVersion ? ["--allow-downgrade"] : []),
+      ...(allowDowngrade ? ["--allow-downgrade"] : []),
     ];
     const installCode = runNodeScript(installArgs, { env, log });
     if (installCode !== 0) return installCode;

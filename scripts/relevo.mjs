@@ -101,8 +101,13 @@ function missingCommunityHint(mod, root) {
 // Keep a stable node symlink path so Homebrew node upgrades do not break Runs.
 export function stableNodePath(execPath = process.execPath, env = process.env) {
   const override = env?.RELEVO_NODE_BIN;
-  if (override) {
-    try { fs.accessSync(override, fs.constants.X_OK); return override; } catch { /* fall through */ }
+  if (override && path.isAbsolute(override)) {
+    try {
+      if (fs.statSync(override).isFile()) {
+        fs.accessSync(override, fs.constants.X_OK);
+        return override;
+      }
+    } catch { /* fall through */ }
   }
   const match = /^(.+)\/Cellar\/(node(?:@[^/]+)?)\/[^/]+\/bin\/node$/.exec(execPath ?? '');
   if (match) {

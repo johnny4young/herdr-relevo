@@ -27,6 +27,14 @@ sha256_file() {
   fi
 }
 
+cleanup() {
+  trap - EXIT HUP INT TERM
+  if [ -n "${tmp_dir:-}" ]; then
+    rm -rf "$tmp_dir"
+    tmp_dir=""
+  fi
+}
+
 main() {
   cmd="install"
   version=""
@@ -100,11 +108,19 @@ main() {
         root_dir=$1
         shift
         i=$((i + 1))
+        if [ -z "$root_dir" ]; then
+          echo "install-release.sh: --root requires a value" >&2
+          exit 2
+        fi
         set -- "$@" "--root" "$root_dir"
         ;;
       --root=*)
         root_dir=${arg#--root=}
-        set -- "$@" "$arg"
+        if [ -z "$root_dir" ]; then
+          echo "install-release.sh: --root requires a value" >&2
+          exit 2
+        fi
+        set -- "$@" "--root" "$root_dir"
         ;;
       *)
         set -- "$@" "$arg"
@@ -123,30 +139,35 @@ main() {
     exit 1
   fi
 
-  if ! printf '%s' "$repo" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
+  if ! printf '%s\n' "$repo" | grep -Eq '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$'; then
     echo "install-release.sh: invalid --repo value: $repo" >&2
     exit 2
   fi
+  case "$repo" in
+    ./*|../*|*/.|*/..)
+      echo "install-release.sh: invalid --repo value: $repo" >&2
+      exit 2
+      ;;
+  esac
 
   base_url=${RELEVO_RELEASE_BASE_URL:-https://github.com}
   base_url=${base_url%/}
   use_https=1
-  case "$base_url" in
-    https://*)
-      use_https=1
-      ;;
-    http://127.0.0.1|http://127.0.0.1:*|http://localhost|http://localhost:*)
-      use_https=0
-      ;;
-    *)
-      echo "install-release.sh: refusing non-HTTPS release base URL: $base_url" >&2
-      exit 1
-      ;;
-  esac
+  if printf '%s\n' "$base_url" | grep -Eq '^https://[^[:space:]]+$'; then
+    use_https=1
+  elif printf '%s\n' "$base_url" | grep -Eq '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/[^[:space:]@]*)?$'; then
+    use_https=0
+  else
+    echo "install-release.sh: refusing non-HTTPS release base URL: $base_url" >&2
+    exit 1
+  fi
 
   umask 077
   tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/relevo-release.XXXXXX")
-  trap 'if [ -n "${tmp_dir:-}" ]; then rm -rf "$tmp_dir"; fi' EXIT HUP INT TERM
+  trap 'cleanup' EXIT
+  trap 'cleanup; exit 129' HUP
+  trap 'cleanup; exit 130' INT
+  trap 'cleanup; exit 143' TERM
 
   if [ -z "$version" ]; then
     hdr_file="$tmp_dir/latest.headers"

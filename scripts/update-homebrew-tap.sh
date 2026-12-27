@@ -90,7 +90,15 @@ if [[ ! "$sha256" =~ ^[0-9a-f]{64}$ ]] || [[ "$sha256" == "000000000000000000000
   exit 2
 fi
 
-if [[ ! "$upstream_repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ ! "$tap_repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+is_valid_repo() {
+  [[ "$1" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+  case "$1" in
+    ./*|../*|*/.|*/..) return 1 ;;
+  esac
+  return 0
+}
+
+if ! is_valid_repo "$upstream_repo" || ! is_valid_repo "$tap_repo"; then
   echo "update-homebrew-tap.sh: invalid repository format" >&2
   exit 2
 fi
@@ -98,8 +106,8 @@ fi
 if [[ -z "$url" ]]; then
   url="https://github.com/${upstream_repo}/releases/download/v${version}/herdr-relevo-${version}.tar.gz"
 fi
-if [[ ! "$url" =~ ^https://[^[:space:]\"]+$ ]]; then
-  echo "update-homebrew-tap.sh: --url must be a valid https:// URL" >&2
+if [[ ! "$url" =~ ^https://[A-Za-z0-9._~:/?\&=+%-]+$ ]]; then
+  echo "update-homebrew-tap.sh: --url must be a valid https:// URL without interpolation or shell/Ruby metacharacters" >&2
   exit 2
 fi
 if [[ ! -f "$formula_template" ]]; then
@@ -133,8 +141,15 @@ else
 
   # Pin GitHub's official SSH host keys from the meta API instead of disabling host checks.
   meta_json="${tmp_dir}/github-meta.json"
-  curl -fsSL --proto '=https' --tlsv1.2 --connect-timeout 15 --max-time 30 \
-    -o "$meta_json" "https://api.github.com/meta"
+  curl_args=(-fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 30)
+  if [[ -n "${GH_TOKEN:-}" ]]; then
+    curl_cfg="${tmp_dir}/curl.cfg"
+    # Keep tokens out of process arguments via a 0600 curl config file.
+    printf 'header = "Authorization: Bearer %s"\n' "${GH_TOKEN}" > "$curl_cfg"
+    chmod 600 "$curl_cfg"
+    curl_args+=(-K "$curl_cfg")
+  fi
+  curl "${curl_args[@]}" -o "$meta_json" "https://api.github.com/meta"
   node - "$meta_json" "$known_hosts" <<'NODE'
     const fs = require("node:fs");
     const meta = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
@@ -144,7 +159,9 @@ else
 NODE
   chmod 600 "$known_hosts"
 
-  export GIT_SSH_COMMAND="ssh -i '${key_file}' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='${known_hosts}'"
+  printf -v escaped_key '%q' "$key_file"
+  printf -v escaped_known_hosts '%q' "$known_hosts"
+  export GIT_SSH_COMMAND="ssh -i ${escaped_key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${escaped_known_hosts}"
   remote="git@github.com:${tap_repo}.git"
 fi
 
@@ -160,6 +177,9 @@ fi
 node - "$target_formula" "$url" "$sha256" "$version" <<'NODE'
   const fs = require("node:fs");
   const [file, url, sha, version] = process.argv.slice(2);
+  if (!/^https:\/\/[A-Za-z0-9._~:/?&=+%-]+$/.test(url)) {
+    throw new Error(`Refusing unsafe formula URL: ${url}`);
+  }
   let src = fs.readFileSync(file, "utf8");
   let urlCount = 0;
   let shaCount = 0;

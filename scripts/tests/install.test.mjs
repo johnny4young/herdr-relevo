@@ -426,6 +426,8 @@ test("stableNodePath normalizes Homebrew Cellar node to opt and respects RELEVO_
   const customNode = path.join(base, "custom-node");
   fs.writeFileSync(customNode, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   assert.equal(stableNodePath(cellarBin, { RELEVO_NODE_BIN: customNode }), customNode);
+  assert.equal(stableNodePath(cellarBin, { RELEVO_NODE_BIN: base }), optBin, "directory override is ignored");
+  assert.equal(stableNodePath(cellarBin, { RELEVO_NODE_BIN: "bin/node" }), optBin, "relative override is ignored");
   assert.equal(stableNodePath("/usr/local/bin/node", {}), "/usr/local/bin/node");
 });
 
