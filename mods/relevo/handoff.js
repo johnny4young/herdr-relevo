@@ -89,7 +89,7 @@ const noticeOf = (result) => result.kind === "send" ? sendNotice(result) : hando
 export async function persistAccountDialog(choice, cfg = config) {
   if (!HANDOFF_ACCOUNT_DIALOG_MODES.includes(choice) || configuredAccountDialog(cfg)) return;
   const pending = configuredAccountDialog({ HANDOFF_ACCOUNT_DIALOG: shared(ACCOUNT_DIALOG_SHARED) });
-  if (pending && pending !== choice) return;
+  if (pending) return;
   const r = await exec("sh", atomicWriteArgv(`${appHome()}/mods/relevo/config.js`, renderConfig({ ...cfg, HANDOFF_ACCOUNT_DIALOG: choice })))
     .catch((e) => ({ code: 1, stderr: String(e) }));
   if (r?.code !== 0) {
@@ -135,13 +135,11 @@ export class Handoff {
     }));
   }
 
-  accountDialogState(p) {
+  accountDialogChoice(p) {
     const cfg = p?.config ?? config;
-    const saved = configuredAccountDialog(cfg);
     const explicit = HANDOFF_ACCOUNT_DIALOG_MODES.includes(p?.accountDialog) ? p.accountDialog : null;
     const sharedChoice = configuredAccountDialog({ HANDOFF_ACCOUNT_DIALOG: shared(ACCOUNT_DIALOG_SHARED) });
-    const choice = explicit ?? sharedChoice ?? saved;
-    return { cfg, choice, needsSave: !explicit && !saved && !sharedChoice };
+    return explicit ?? sharedChoice ?? configuredAccountDialog(cfg);
   }
 
   // One process stops this agent and starts the next (runtime/handoff.mjs), so closing the popup doesn't cut it short.
@@ -149,7 +147,7 @@ export class Handoff {
     const p = props();
     if (this.busy || !p?.cwd) return;
     const plan = p.reason === "cache" ? { mode: "note" } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: home() });
-    const { choice, needsSave } = this.accountDialogState(p);
+    const choice = this.accountDialogChoice(p);
     const claudeResume = plan.mode === "resume" && providerFor(to).key === "claude";
     if (claudeResume && !choice) {
       this.askDialog = { to };
@@ -157,7 +155,7 @@ export class Handoff {
       cx.notify();
       return;
     }
-    this.launch(to, cx, { accountDialog: choice, saveAccountDialog: claudeResume && needsSave });
+    this.launch(to, cx, { accountDialog: choice });
   }
 
   chooseAccountDialog(choice, cx) {

@@ -973,10 +973,12 @@ test("persistAccountDialog skips already-configured config, never overwrites Set
   assert.equal(fake.execs.length, 0, "no exec when config already has another explicit choice");
   assert.equal(existsSync(configFile), false);
 
-  // Pre-reload Settings choice in ACCOUNT_DIALOG_SHARED also blocks a conflicting stale save.
+  // Any pre-reload Settings choice in ACCOUNT_DIALOG_SHARED (different OR matching) skips writing stale cfg.
   fake.stored[ACCOUNT_DIALOG_SHARED] = "ask";
   await persistAccountDialog("skip");
   assert.equal(fake.execs.length, 0, "no exec when pre-reload Settings choice differs");
+  await persistAccountDialog("ask");
+  assert.equal(fake.execs.length, 0, "no exec when pre-reload Settings choice matches");
   delete fake.stored[ACCOUNT_DIALOG_SHARED];
 
   // Symlink target must be refused by atomicWriteArgv and emit a warning toast without setting shared state.
