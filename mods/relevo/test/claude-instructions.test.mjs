@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { URL, fileURLToPath } from "node:url";
+import { performance } from "node:perf_hooks";
 import * as example from "../config.example.js";
 import { summarizeDiagnostics, claudeInstructionRow } from "../lib/diagnostics.js";
 import {
@@ -24,6 +25,7 @@ import { fake, resetFake } from "./fake/herdr.mjs";
 import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
 
 const { Settings } = await import("../settings.js");
+const { startDismissClaudeInstructions, startShareClaudeInstructions } = await import("../claude-instructions.js");
 const CLI = fileURLToPath(new URL("../runtime/cli.mjs", import.meta.url));
 const plain = (m) => JSON.parse(JSON.stringify({ ...m }));
 
@@ -804,5 +806,171 @@ test("runtime/cli.mjs end-to-end subprocess handles check, share, and dismiss un
     assert.ok(!JSON.stringify(shared).includes(home));
     assert.equal(fs.realpathSync(path.join(work, "rules")), fs.realpathSync(path.join(home, ".claude", "rules")));
     assert.match(fs.readFileSync(path.join(work, "CLAUDE.md"), "utf8"), /^@~\/\.claude\/CLAUDE\.md\n\n# Work\n$/);
+  });
+});
+
+test("Settings UI: restoring the last dismissed account resets showDismissedInstructions so later dismiss hides again", async () => {
+  const workWarn = {
+    key: "work",
+    label: "Work",
+    claudeDir: ".claude-work",
+    displayDir: "~/.claude-work",
+    claudeMd: "missing",
+    rules: null,
+    ok: false,
+    canApply: true,
+    changes: [{ kind: "create-claude-md", summary: "Create ~/.claude-work/CLAUDE.md with @~/.claude/CLAUDE.md" }],
+    kept: [],
+    dismissed: false,
+  };
+  let current = { ...workWarn };
+  fake.exec = (_cmd, args) => {
+    if (!/cli\.mjs$/.test(args?.[0] ?? "")) return { code: 0, stdout: "" };
+    const payload = JSON.parse(args.at(-1));
+    if (payload.action === "check-claude-instructions") {
+      return { code: 0, stdout: JSON.stringify({ result: { hasGlobal: true, global: { claudeMd: true, rules: false }, accounts: [{ ...current }] } }) };
+    }
+    if (payload.action === "dismiss-claude-instructions") {
+      current = { ...current, dismissed: payload.dismissed };
+      return { code: 0, stdout: JSON.stringify({ result: { ok: true, claudeDir: payload.claudeDir, dismissed: payload.dismissed } }) };
+    }
+    return { code: 0, stdout: "" };
+  };
+
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: plain(example) }, cx);
+  for (let i = 0; i < 6; i++) await flush();
+
+  // Dismiss -> Show 1 dismissed -> Restore -> Dismiss again must hide the row!
+  click(find(s.render(), "settings-health-claude-instructions-work-dismiss"), cx);
+  for (let i = 0; i < 6; i++) await flush();
+  assert.equal(find(s.render(), "settings-health-claude-instructions-work"), null);
+
+  click(find(s.render(), "settings-health-show-dismissed"), cx);
+  assert.equal(s.showDismissedInstructions, true);
+  click(find(s.render(), "settings-health-claude-instructions-work-restore"), cx);
+  for (let i = 0; i < 6; i++) await flush();
+  assert.equal(s.showDismissedInstructions, false);
+
+  click(find(s.render(), "settings-health-claude-instructions-work-dismiss"), cx);
+  for (let i = 0; i < 6; i++) await flush();
+  assert.equal(find(s.render(), "settings-health-claude-instructions-work"), null, "row should hide on subsequent dismiss");
+  s.close();
+});
+
+test("extractImportTargets runs in linear time on adversarial unclosed comments and backtick runs", () => {
+  withTmpHome((home) => {
+    const baseDir = path.join(home, ".claude-work");
+    const comments = `${"<!-- ".repeat(4000)}${"a".repeat(4000)}\n@~/.claude/CLAUDE.md\n`;
+    const backticks = `x ${"`".repeat(4000)}${"a".repeat(12000)}\n@~/.claude/CLAUDE.md\n`;
+    const t0 = performance.now();
+    const r1 = extractImportTargets(comments, { userHome: home, baseDir });
+    const r2 = extractImportTargets(backticks, { userHome: home, baseDir });
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 100, `expected <100ms, took ${elapsedMs.toFixed(1)}ms`);
+    assert.equal(r1.length, 1);
+    assert.equal(r2.length, 1);
+  });
+});
+
+test("Settings UI: Apply and Dismiss cancel any in-flight loadHealth so stale results cannot clobber preview or rollback", async () => {
+  let resolveSlowCheck;
+  let resolveDismiss;
+  let checkCount = 0;
+  const workWarn = {
+    key: "work",
+    label: "Work",
+    claudeDir: ".claude-work",
+    displayDir: "~/.claude-work",
+    claudeMd: "missing",
+    rules: null,
+    ok: false,
+    canApply: true,
+    changes: [{ kind: "create-claude-md", summary: "Create ~/.claude-work/CLAUDE.md with @~/.claude/CLAUDE.md" }],
+    kept: [],
+    dismissed: false,
+  };
+  fake.exec = (_cmd, args) => {
+    if (!/cli\.mjs$/.test(args?.[0] ?? "")) return { code: 0, stdout: "" };
+    const payload = JSON.parse(args.at(-1));
+    if (payload.action === "check-claude-instructions") {
+      checkCount += 1;
+      if (checkCount === 2) {
+        return new Promise((resolve) => {
+          resolveSlowCheck = () => resolve({ code: 0, stdout: JSON.stringify({ result: { hasGlobal: true, global: { claudeMd: true, rules: false }, accounts: [{ ...workWarn }] } }) });
+        });
+      }
+      return { code: 0, stdout: JSON.stringify({ result: { hasGlobal: true, global: { claudeMd: true, rules: false }, accounts: [{ ...workWarn }] } }) };
+    }
+    if (payload.action === "dismiss-claude-instructions") {
+      return new Promise((resolve) => {
+        resolveDismiss = () => resolve({ code: 0, stdout: JSON.stringify({ result: { ok: true, claudeDir: ".claude-work", dismissed: true } }) });
+      });
+    }
+    return { code: 0, stdout: "" };
+  };
+
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: plain(example) }, cx);
+  for (let i = 0; i < 6; i++) await flush();
+
+  // Start slow loadHealth (checkCount === 2), then start Dismiss before it resolves.
+  s.loadHealth(cx, { force: true });
+  await flush();
+  click(find(s.render(), "settings-health-claude-instructions-work-dismiss"), cx);
+  assert.equal(find(s.render(), "settings-health-claude-instructions-work"), null, "optimistic dismiss hides row");
+
+  // Slow loadHealth resolves BEFORE dismiss finishes: must NOT overwrite optimistic dismissed state!
+  resolveSlowCheck?.();
+  for (let i = 0; i < 6; i++) await flush();
+  assert.equal(find(s.render(), "settings-health-claude-instructions-work"), null, "stale loadHealth must not restore dismissed row while dismiss is in flight");
+
+  resolveDismiss?.();
+  for (let i = 0; i < 6; i++) await flush();
+  s.close();
+});
+
+test("startShareClaudeInstructions and startDismissClaudeInstructions redact home path from stderr and thrown errors", async () => {
+  fake.home = "/Users/alice";
+  fake.exec = () => ({ code: 1, stderr: "Error: ENOENT: no such file '/Users/alice/.claude-work/CLAUDE.md'\nstack..." });
+  const shareRes = await startShareClaudeInstructions("node", { key: "work", label: "Work", claudeDir: ".claude-work" }, ["create-claude-md"]);
+  assert.equal(shareRes.ok, false);
+  assert.ok(!shareRes.error.includes("/Users/alice"), `leaked home path: ${shareRes.error}`);
+  assert.ok(shareRes.error.includes("~/.claude-work/CLAUDE.md"));
+
+  fake.exec = () => { throw Error("spawn EACCES /Users/alice/.local/state/relevo/claude-instructions.json"); };
+  const dismissRes = await startDismissClaudeInstructions("node", ".claude-work", true);
+  assert.equal(dismissRes.ok, false);
+  assert.ok(!dismissRes.error.includes("/Users/alice"), `leaked home path: ${dismissRes.error}`);
+  assert.ok(dismissRes.error.includes("~/.local/state/relevo/claude-instructions.json"));
+});
+
+test("1 MiB cap overflow on prepend is refused cleanly without writing an unreadable file or backup", () => {
+  withTmpHome((home) => {
+    makeGlobal(home, { claudeMd: "# Global\n", rules: null });
+    const work = path.join(home, ".claude-work");
+    fs.mkdirSync(work, { recursive: true });
+    const target = path.join(work, "CLAUDE.md");
+    const nearCap = Buffer.alloc(MAX_CLAUDE_MD_BYTES - 5, 0x61);
+    fs.writeFileSync(target, nearCap);
+
+    const inspected = inspectClaudeInstructions({ userHome: home, accounts: [{ key: "work", label: "Work", claudeDir: ".claude-work" }] });
+    assert.equal(inspected.accounts[0].canApply, false, "must not offer Apply when prepend would exceed 1 MiB");
+    assert.equal(inspected.accounts[0].claudeMd, "unreadable");
+
+    // Even if a file grows right before apply (race), applyClaudeInstructions refuses without backup or >1 MiB write.
+    const small = Buffer.from("# Small\n", "utf8");
+    fs.writeFileSync(target, small);
+    const race = applyClaudeInstructions({
+      userHome: home,
+      account: { key: "work", label: "Work", claudeDir: ".claude-work" },
+      expected: ["prepend-import"],
+      beforeRead: () => fs.writeFileSync(target, nearCap),
+    });
+    assert.equal(race.ok, false);
+    assert.match(race.error, /1 MiB/);
+    assert.equal(race.backup, null);
+    assert.deepEqual(fs.readFileSync(target), nearCap);
+    assert.equal(fs.readdirSync(work).filter((n) => n.includes(".relevo-backup-")).length, 0);
   });
 });

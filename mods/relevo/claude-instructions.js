@@ -1,9 +1,19 @@
 // Checks and shares global ~/.claude/CLAUDE.md and ~/.claude/rules across secondary Claude accounts.
+import { home } from "herdr";
 import { PROVIDERS, providerOf } from "./lib/providers.js";
 import { runtimeCommand, runtimeCommandWithNode } from "./runtime-cli.js";
 
 const normalizeDir = (d) => String(d ?? "").trim().replace(/^\.\//, "").replace(/\/+$/, "");
-const firstLine = (value, fallback) => String(value || fallback).trim().split("\n")[0].slice(0, 200);
+
+function redactHome(text) {
+  const out = String(text ?? "");
+  const h = String(home?.() ?? "").replace(/\/+$/, "");
+  if (!out || !h || h === "/") return out;
+  const escaped = h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return out.replace(new RegExp(`${escaped}(?=[/\\\\'"\\s,;):]|$)`, "g"), "~");
+}
+
+const firstLine = (value, fallback) => redactHome(String(value || fallback).trim().split("\n")[0]).slice(0, 200);
 
 export async function readClaudeInstructions(accounts = []) {
   const filtered = (Array.isArray(accounts) ? accounts : [])

@@ -120,6 +120,7 @@ export class Settings {
           const previewItem = this.health.find((row) => row.claudeInstruction?.key === this.instructionPreview)?.claudeInstruction;
           if (!previewItem || previewItem.ok || !previewItem.canApply) this.instructionPreview = null;
         }
+        if (!this.health.some((row) => row.claudeInstruction?.dismissed)) this.showDismissedInstructions = false;
       } finally {
         if (gen === this.healthGen) {
           this.healthBusy = false;
@@ -129,11 +130,18 @@ export class Settings {
     }));
   }
 
+  cancelPendingHealth() {
+    this.healthGen += 1;
+    this.healthBusy = false;
+    taskBag(this).replace("health", null);
+  }
+
   patchInstructionRow(status) {
     if (!status || !Array.isArray(this.health)) return;
     const next = claudeInstructionRow(status);
     const idx = this.health.findIndex((row) => row.id === next.id);
     if (idx >= 0) this.health[idx] = next;
+    if (!this.health.some((row) => row.claudeInstruction?.dismissed)) this.showDismissedInstructions = false;
   }
 
   toggleInstructionPreview(key, cx) {
@@ -144,6 +152,7 @@ export class Settings {
 
   applyClaudeInstructions(item, cx) {
     if (this.instructionBusy || this.closed || taskBag(this).closed) return;
+    this.cancelPendingHealth();
     const req = startShareClaudeInstructions(this.nodePath, item, (item.changes ?? []).map((c) => c.kind));
     this.instructionBusy = item.key;
     this.instructionError = null;
@@ -177,12 +186,15 @@ export class Settings {
 
   setInstructionDismissed(item, dismissed, cx) {
     if (this.instructionBusy || this.closed || taskBag(this).closed) return;
+    this.cancelPendingHealth();
     const prev = item.dismissed;
+    const prevShow = this.showDismissedInstructions;
     const req = startDismissClaudeInstructions(this.nodePath, item.claudeDir, dismissed);
     this.instructionBusy = item.key;
     this.instructionError = null;
     item.dismissed = dismissed;
     if (dismissed && this.instructionPreview === item.key) this.instructionPreview = null;
+    if (!dismissed && !(this.health ?? []).some((row) => row.claudeInstruction?.dismissed)) this.showDismissedInstructions = false;
     cx.notify();
     taskBag(this).track(cx.spawn(async (cx) => {
       try {
@@ -190,11 +202,13 @@ export class Settings {
         if (this.closed || taskBag(this).closed) return;
         if (!res?.ok) {
           item.dismissed = prev;
+          this.showDismissedInstructions = prevShow;
           this.instructionError = { key: item.key, message: res?.error || "Could not save dismissal" };
         }
       } catch (err) {
         if (!this.closed && !taskBag(this).closed) {
           item.dismissed = prev;
+          this.showDismissedInstructions = prevShow;
           this.instructionError = { key: item.key, message: String(err?.message ?? err) };
         }
       } finally {

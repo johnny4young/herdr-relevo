@@ -105,6 +105,58 @@ export function readBoundedRegularFile(filePath, { followSymlinks = false, maxBy
   }
 }
 
+function stripHtmlComments(s) {
+  let out = '';
+  let i = 0;
+  while (i < s.length) {
+    const open = s.indexOf('<!--', i);
+    if (open < 0) { out += s.slice(i); break; }
+    const close = s.indexOf('-->', open + 4);
+    if (close < 0) { out += s.slice(i); break; }
+    out += `${s.slice(i, open)} `;
+    i = close + 3;
+  }
+  return out;
+}
+
+function stripInlineCode(s) {
+  if (!s.includes('`')) return s;
+  const runsByLen = new Map();
+  const lenAt = new Map();
+  for (let i = 0; i < s.length;) {
+    if (s.charCodeAt(i) !== 96) { i += 1; continue; }
+    let j = i + 1;
+    while (j < s.length && s.charCodeAt(j) === 96) j += 1;
+    const len = j - i;
+    let list = runsByLen.get(len);
+    if (!list) { list = []; runsByLen.set(len, list); }
+    list.push(i);
+    lenAt.set(i, len);
+    i = j;
+  }
+  const cursor = new Map();
+  let out = '';
+  let last = 0;
+  for (let i = 0; i < s.length;) {
+    const len = lenAt.get(i);
+    if (!len) { i += 1; continue; }
+    const list = runsByLen.get(len);
+    let idx = cursor.get(len) ?? 0;
+    while (idx < list.length && list[idx] <= i) idx += 1;
+    cursor.set(len, idx);
+    if (idx < list.length) {
+      const close = list[idx];
+      cursor.set(len, idx + 1);
+      out += `${s.slice(last, i)} `;
+      i = close + len;
+      last = i;
+    } else {
+      i += len;
+    }
+  }
+  return last === 0 ? s : out + s.slice(last);
+}
+
 function stripCodeAndComments(text) {
   const lines = String(text ?? '').split(/\r?\n/);
   const kept = [];
@@ -122,9 +174,7 @@ function stripCodeAndComments(text) {
       if (close && close[1][0] === fence.ch && close[1].length >= fence.len) fence = null;
     }
   }
-  return kept.join('\n')
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/(`+)([\s\S]*?)\1/g, ' ');
+  return stripInlineCode(stripHtmlComments(kept.join('\n')));
 }
 
 export function extractImportTargets(text, { userHome, baseDir }) {
@@ -218,9 +268,10 @@ function inspectClaudeMd(acctClaudeMd, { userHome, globalClaudeMd, globalClaudeM
   if (read.kind === 'not-file') return 'conflict';
   if (read.kind !== 'ok') return 'unreadable';
   const startReal = safeRealpath(acctClaudeMd);
-  return hasGlobalImport(read.buf.toString('utf8'), { userHome, baseDir: path.dirname(acctClaudeMd), globalClaudeMd, globalClaudeMdReal, startReal })
-    ? 'imported'
-    : 'missing-import';
+  if (hasGlobalImport(read.buf.toString('utf8'), { userHome, baseDir: path.dirname(acctClaudeMd), globalClaudeMd, globalClaudeMdReal, startReal })) {
+    return 'imported';
+  }
+  return buildPrependedBuffer(read.buf).length > MAX_CLAUDE_MD_BYTES ? 'unreadable' : 'missing-import';
 }
 
 function inspectRules(acctRules, globalRulesReal) {
@@ -358,7 +409,7 @@ function buildPrependedBuffer(rawBuf) {
   return Buffer.concat([bom, prefix, body]);
 }
 
-export function applyClaudeInstructions({ userHome, account, expected = null, now = new Date(), beforeRename = null, symlinkImpl = fs.symlinkSync }) {
+export function applyClaudeInstructions({ userHome, account, expected = null, now = new Date(), beforeRead = null, beforeRename = null, symlinkImpl = fs.symlinkSync }) {
   if (!account || typeof account !== 'object') return { ok: false, applied: [], backup: null, kept: [], error: 'Invalid account', status: null };
   const resolved = resolveAccountDir(userHome, account.claudeDir);
   if (!resolved) return { ok: false, applied: [], backup: null, kept: [], error: 'Invalid account folder', status: null };
@@ -406,14 +457,18 @@ export function applyClaudeInstructions({ userHome, account, expected = null, no
     let tmp = null;
     let fd;
     try {
+      if (beforeRead) beforeRead();
       const read = readBoundedRegularFile(acctClaudeMd, { followSymlinks: false });
       if (read.kind !== 'ok') throw Error(`Could not read ${resolved.display}/CLAUDE.md`);
       const origStat = read.stat;
       const startReal = safeRealpath(acctClaudeMd);
       if (!hasGlobalImport(read.buf.toString('utf8'), { userHome: baseHome, baseDir: resolved.abs, globalClaudeMd, globalClaudeMdReal, startReal })) {
+        const updatedBuf = buildPrependedBuffer(read.buf);
+        if (updatedBuf.length > MAX_CLAUDE_MD_BYTES) {
+          throw Error(`Prepending ${IMPORT_LINE} would exceed the 1 MiB limit for ${resolved.display}/CLAUDE.md`);
+        }
         const backupAbs = writeBackupFile(acctClaudeMd, read.buf, now);
         backup = redactHome(backupAbs, baseHome);
-        const updatedBuf = buildPrependedBuffer(read.buf);
         const mode = origStat.mode & 0o777;
         tmp = path.join(resolved.abs, `.CLAUDE.md.relevo.${crypto.randomUUID()}.tmp`);
         fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | O_NOFOLLOW, mode);

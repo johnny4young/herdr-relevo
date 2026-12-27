@@ -8,7 +8,7 @@ import { processCommand, run } from './process.mjs';
 import { attemptDue, createRuntime } from './coordinator.mjs';
 import { sampleHealth } from './health.mjs';
 import { updateSnoozedFile } from './snooze-store.mjs';
-import { applyClaudeInstructions, inspectClaudeInstructions, setClaudeInstructionDismissed } from './claude-instructions.mjs';
+import { applyClaudeInstructions, inspectClaudeInstructions, redactHome, setClaudeInstructionDismissed } from './claude-instructions.mjs';
 import { backupRemote, pushBackup } from './worktree.mjs';
 import { acquireOwned, alive, privateDir, readState, releaseOwned, stateDir, transaction } from './store.mjs';
 import { checksStopped, needsEngine } from '../lib/engine.js';
@@ -379,7 +379,9 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     }
     return { code: 0, output: response };
   } catch (error) {
-    return { code: 1, output: { error: String(error?.message ?? error) } };
+    const message = String(error?.message ?? error);
+    const isClaudeInstr = ['check-claude-instructions', 'share-claude-instructions', 'dismiss-claude-instructions'].includes(parsed.payload?.action);
+    return { code: 1, output: { error: isClaudeInstr ? redactHome(message, deps.userHome ?? os.homedir()) : message } };
   }
 }
 
