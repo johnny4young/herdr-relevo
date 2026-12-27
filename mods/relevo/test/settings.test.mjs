@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as example from "../config.example.js";
 import { WRITE_SCRIPT, configuredQuotaPolling, configuredQuotaStrategy, newer, renderConfig, validate, slug, parseList } from "../lib/settings.js";
+import { modelForAccountChange } from "../lib/deep-setup.js";
+import { PROVIDERS } from "../lib/providers.js";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
 
@@ -49,7 +51,7 @@ test("renderConfig: what Settings doesn't edit is written back, with its note", 
   assert.deepEqual(await roundTrip({ ...c, helper: () => 1, MISSING: undefined }), c);
   const text = renderConfig(c);
   assert.match(text, /\/\/ A run's reviewer sends the work back only for findings at this level or above[^\n]*\nexport const RUN_MUST_FIX = "minor";/);
-  assert.match(text, /\/\/ The model a run's Codex agent uses\.\nexport const RUN_CODEX_MODEL = "gpt-x";/);
+  assert.match(text, /\/\/ Optional model for a run's Codex agent \(unset: Codex's own default\)\.\nexport const RUN_CODEX_MODEL = "gpt-x";/);
   assert.match(text, /owner\/repo[^\n]*\n\/\/ setupCommand and acceptCommand only apply to "owner\/repo" or exact absolute-path keys/);
 });
 
@@ -353,4 +355,67 @@ test("Settings UI: Quota routing toggle preserves unset on unrelated save and pe
   await flush();
   assert.match(written, /export const QUOTA_STRATEGY = "expiring-first";/);
   s2.close();
+});
+
+test("modelForAccountChange resets models across providers and preserves models within the same provider", () => {
+  const accounts = [
+    { key: "personal", provider: "claude" },
+    { key: "work", provider: "claude" },
+    { key: "codex", provider: "codex" },
+    { key: "agy", provider: "agy" },
+  ];
+  assert.equal(modelForAccountChange("repo", "agy", "sonnet", accounts), "gemini-4-neon-high");
+  assert.equal(modelForAccountChange("agy", "codex", "gemini-4-neon-high", accounts), "");
+  assert.equal(modelForAccountChange("codex", "work", "", accounts), "sonnet");
+  assert.equal(modelForAccountChange("codex", "agy", "", accounts), "gemini-4-neon-high");
+  assert.equal(modelForAccountChange("repo", "work", "claude-opus-5-5", accounts), "claude-opus-5-5");
+  assert.equal(modelForAccountChange("repo", "work", "", accounts), "");
+
+  for (const next of Object.values(PROVIDERS)) {
+    const picked = modelForAccountChange("repo", next.key, "foreign-model-name", accounts);
+    if (next.key === "claude") continue;
+    if (!next.models.length) assert.equal(picked, "", next.key);
+    else assert.ok(next.models.includes(picked), `${next.key} picked valid model ${picked}`);
+  }
+});
+
+test("Settings UI: switching a deep review row across providers updates its model input", () => {
+  const cfg = {
+    ...plain(example),
+    OTHER_CLIS: [{ key: "agy", label: "Antigravity", letter: "A", launcher: "agy", bg: "#8aadf4", fg: "#1e2030", provider: "agy" }],
+    DEEP_REVIEW: [
+      { account: "repo", model: "opus", effort: "high" },
+      { account: "repo", model: "sonnet", effort: "high" },
+    ],
+  };
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: cfg }, cx);
+  const row = s.deep[1];
+  assert.equal(row.inputs.model.value(), "sonnet");
+
+  click(find(s.render(), `sd-account-${row.id}-agy`), cx);
+  assert.equal(row.account, "agy");
+  assert.equal(row.inputs.model.value(), "gemini-4-neon-high");
+
+  click(find(s.render(), `sd-account-${row.id}-codex`), cx);
+  assert.equal(row.account, "codex");
+  assert.equal(row.inputs.model.value(), "");
+
+  click(find(s.render(), `sd-account-${row.id}-work`), cx);
+  assert.equal(row.account, "work");
+  assert.equal(row.inputs.model.value(), "sonnet");
+
+  row.inputs.model.set_value("claude-opus-5-5");
+  click(find(s.render(), `sd-account-${row.id}-personal`), cx);
+  assert.equal(row.account, "personal");
+  assert.equal(row.inputs.model.value(), "claude-opus-5-5");
+
+  click(find(s.render(), `sd-effort-${row.id}-xhigh`), cx);
+  assert.equal(row.effort, "xhigh");
+  assert.equal(row.inputs.model.value(), "claude-opus-5-5");
+
+  row.inputs.model.set_value("");
+  click(find(s.render(), `sd-account-${row.id}-repo`), cx);
+  assert.equal(row.inputs.model.value(), "");
+  s.close();
 });

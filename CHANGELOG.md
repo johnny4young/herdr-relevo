@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Codex runs use Codex's own default model unless `RUN_CODEX_MODEL` is set.** Relevo no longer passes a hardcoded `-m` model when `RUN_CODEX_MODEL` is unset, so Codex follows `~/.codex/config.toml` and the account's catalog. Settings › Health now probes every Codex speed tier (`fast` and `ultrafast`), and switching a Deep Review row's provider in Settings updates its model instead of carrying another provider's slug across.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.

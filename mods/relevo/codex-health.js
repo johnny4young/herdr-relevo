@@ -7,7 +7,7 @@ const TIMEOUT = 10000;
 const lines = (text) => String(text ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 
 // What a run or a review passes, with an effort and a speed so their overrides are tried too.
-const codexArgs = (role) => providerFor(CODEX.key).modelArgs({ effort: "high", speed: "fast" },
+const codexArgs = (role, speed = "fast") => providerFor(CODEX.key).modelArgs({ effort: "high", speed },
   runArgsFor(CODEX.key, role, { home: appHome(), userHome: home(), root: home() }));
 
 // From / no project's own config loads.
@@ -36,8 +36,13 @@ export async function readCodexHealth() {
   if (passed === version) return { version, role: null, problem: null, notice: null };
   // The person's shell files print the same lines before every command.
   const noise = new Set(lines(asked.stderr));
-  const tries = await Promise.all(["executor", "reviewer"].map(async (role) => {
-    const r = await ask([...codexArgs(role), "features", "list"]);
+  const speeds = (providerFor(CODEX.key).speeds ?? []).filter((s) => s !== "standard");
+  const probes = [
+    { role: "executor", speed: speeds[0] ?? "standard" },
+    ...(speeds.length ? speeds.map((speed) => ({ role: "reviewer", speed })) : [{ role: "reviewer", speed: "standard" }]),
+  ];
+  const tries = await Promise.all(probes.map(async ({ role, speed }) => {
+    const r = await ask([...codexArgs(role, speed), "features", "list"]);
     const said = lines(r.stderr).filter((l) => !noise.has(l));
     return { role, problem: r.code === 0 ? null : reason(said), notice: said.find((l) => /deprecated/i.test(l)) ?? null };
   }));
