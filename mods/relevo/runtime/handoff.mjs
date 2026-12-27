@@ -7,8 +7,9 @@ import { sameProcessOwner, selfProcessIdentity } from './process.mjs';
 import { acquireOwned, atomic, privateDir, releaseOwned, stateDir } from './store.mjs';
 import { withLimit } from './host.mjs';
 import { statusOf } from './validation.mjs';
+import * as defaultConfig from '../config.js';
 import { ACCOUNTS, accountOf, findAccount, launchArgv, providerFor } from '../lib/launch.js';
-import { NOTES, OUTCOME_COMMAND, SEED_MARK, handoffPlan, notePrompt, outcomeId, outcomesFolder, resumePrompt } from '../lib/handoff.js';
+import { HANDOFF_ACCOUNT_DIALOG_MODES, NOTES, OUTCOME_COMMAND, SEED_MARK, configuredAccountDialog, handoffPlan, notePrompt, outcomeId, outcomesFolder, resumePrompt, shouldSkipAccountDialog } from '../lib/handoff.js';
 import { refusal, sandbox } from '../lib/trusted-git.js';
 
 export const HANDOFF_LIMIT_MS = 180000;
@@ -37,7 +38,7 @@ async function stopAgent(host, address) {
 
 // The next agent counts as started once its terminal reports one.
 // It always starts with a prompt, so idle means it's still booting and a startup dialog may yet appear: wait longer for that one.
-async function started(host, address) {
+export async function started(host, address) {
   const agent = async () => { const found = await host.record(address); return found?.status ? found : null; };
   let current = null;
   for (let i = 0; i < START_TRIES && !current; i++) {
@@ -122,7 +123,7 @@ async function writeNote(host, { terminal, cwd, from, history = 0 }, to) {
 
 // The old agent stops first, so two can never edit the same tree, and the next one gets its last turn.
 // Stopping only ends a turn: if the rest fails, that agent can simply be told to go on.
-async function move(host, p, result, over) {
+async function move(host, p, result, over, cfg) {
   const { to, source = null } = p;
   const fromDesktop = source === 'desktop';
   if (!fromDesktop) {
@@ -132,7 +133,8 @@ async function move(host, p, result, over) {
   const plan = p.reason === 'cache' ? { mode: 'note' } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: host.home() });
   let argv;
   if (plan.mode === 'resume' && seedResume(plan)) {
-    const env = providerFor(to).key === 'claude' ? { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '1' } : null;
+    const dialogChoice = HANDOFF_ACCOUNT_DIALOG_MODES.includes(p.accountDialog) ? p.accountDialog : configuredAccountDialog(cfg);
+    const env = providerFor(to).key === 'claude' && shouldSkipAccountDialog(dialogChoice) ? { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '1' } : null;
     argv = launchArgv(to, resumePrompt(accountOf(to).label, p.reason === 'quota'), ['--resume', plan.id, '--fork-session'], { env });
   } else {
     if (fromDesktop) throw Error('That account has turns of its own in this session, or it could not be copied');
@@ -149,10 +151,10 @@ async function move(host, p, result, over) {
   result.next = await started(host, address).catch(() => null);
 }
 
-export async function handoff({ home, payload, host, limitMs = HANDOFF_LIMIT_MS }) {
+export async function handoff({ home, payload, host, limitMs = HANDOFF_LIMIT_MS, config = defaultConfig }) {
   const { terminal, to, from = null, cwd, space = null, tab, source = null } = payload;
   const fromDesktop = source === 'desktop';
-  if (!text(terminal, 120) || !/^[\w.:/-]+$/.test(terminal) || !findAccount(to) || (from != null && !text(from, 100)) || !path.isAbsolute(cwd ?? '') || (!fromDesktop && !text(space, 200)) || (tab != null && !text(tab, 500))) throw Error('Choose an agent and an account to hand it to');
+  if (!text(terminal, 120) || !/^[\w.:/-]+$/.test(terminal) || !findAccount(to) || (from != null && !text(from, 100)) || !path.isAbsolute(cwd ?? '') || (!fromDesktop && !text(space, 200)) || (tab != null && !text(tab, 500)) || (payload.accountDialog != null && !HANDOFF_ACCOUNT_DIALOG_MODES.includes(payload.accountDialog))) throw Error('Choose an agent and an account to hand it to');
   // Two panels, or two clicks, start one next agent.
   const lock = acquireOwned(privateDir(path.join(stateDir(home), 'handoff')), terminal.replaceAll('/', '~'), { reclaimAbandoned: true, errors: LOCKS });
   const id = outcomeId(payload.id) ?? randomUUID(), file = path.join(outcomesFolder(home), `${id}.json`), result = { id, kind: 'handoff', terminal, to, tab: `${tab || 'handoff'} · ${accountOf(to).letter}`, next: null };
@@ -160,8 +162,11 @@ export async function handoff({ home, payload, host, limitMs = HANDOFF_LIMIT_MS 
     // Saved before anything stops, with whose it is: one that ends midway is told too.
     privateDir(outcomesFolder(home));
     atomic(file, { ...result, pid: process.pid, started: selfProcessIdentity()?.started });
-    try { await withLimit(limitMs, 'It took too long', (over) => move(host, { ...payload, from }, result, over)); }
+    try { await withLimit(limitMs, 'It took too long', (over) => move(host, { ...payload, from }, result, over, config)); }
     catch (error) { if (!result.opened) result.error = String(error?.message ?? error).slice(0, 80); }
+    if (!result.error && payload.saveAccountDialog === true && HANDOFF_ACCOUNT_DIALOG_MODES.includes(payload.accountDialog)) {
+      result.saveAccountDialog = payload.accountDialog;
+    }
     // Whoever shows it first takes the file: the popup if it is still open, else the copy that hears this command.
     atomic(file, { ...result, at: Date.now() });
     await host.app(`${OUTCOME_COMMAND}${id}`).catch(() => null); // else read when a panel next opens

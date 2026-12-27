@@ -165,14 +165,17 @@ Colors are the theme's, except `dim` and `muted`: every panel raises them toward
   **Pull here** and **Desktop**, **Resume here** (Antigravity, not while its turn runs) or **Show <app>**. A working agent whose screen and transcript stand still for
   5 minutes gets a `quiet 6m` tag in `ansi3`; a click on it peeks at the terminal.
 - **Settings dialog** (800×700, gear button in the bottom status bar): accounts (chip preview, label, letter, launcher, Claude
-  dir, colors), Codex's launcher, OTHER CLIS (launcher, On/Off, × and **Offer again** for an ignored one), contexts (label, account, orgs), fallback order, repos root, skills, review owners, live **HEALTH** diagnostics (git, gh auth, hc, hook, Codex CLI, runs runtime, account quotas) and **ABOUT**; Save.
+  dir, colors), account policy controls (**Quota routing** with a one-time reminder when switching to **Expiring first**, **Quota source**, and **Account prompt**), Codex's launcher, OTHER CLIS (launcher, On/Off, × and **Offer again** for an ignored one), contexts (label, account, orgs), fallback order, repos root, skills, review owners, live **HEALTH** diagnostics (git, gh auth, hc, hook, Codex CLI, runs runtime, account quotas) and **ABOUT**; Save.
 - **Week dialog** (720×460): `Agent time · week of <date>` with ‹ › and **Copy**, a table of tickets × Mon–Sun
   plus total, today's column in the accent color.
-- **Handoff popup** (340px): "Continue <tab> with…", then one 46px row per account, Codex included: a number
+- **Handoff popup** (380px, min 188px tall): "Continue <tab> with…", then one 46px row per account, Codex included: a number
   keycap, the chip, the label over a thin band of its tightest window, and on the right "88% room" (100 minus that
   window) over how the work continues: "same conversation" between Claude accounts, "from a note" to or from Codex.
   A full account is dimmed, says "full · resets 23:00", has no number and can't be picked; the account being left is
-  last, dimmed, with "this is the one you leave". `1`–`9` pick a numbered row.
+  last, dimmed, with "this is the one you leave". `1`–`9` pick a numbered row. On the first Claude-to-Claude resume
+  handoff when `HANDOFF_ACCOUNT_DIALOG` is unset, the popup switches to an inline **Claude account prompt** step
+  (**Let Claude ask** solid, **Skip prompt** outline); while prompting, `Esc` returns to the account list and `Enter`
+  and `1`–`9` are ignored.
 - **Account status** (status bar block, 440px, min 150): one item per account and Codex, a chip and a ring of 20
   dots for its tightest window; a click opens the usage popup. Six states, each also in the item's accessibility
   label: the focused repository's account adds its name; from 50% the ring is `ansi3`, with no number; from 80% the
@@ -370,7 +373,10 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
   working agent gets the stop key first, and nothing starts unless it stopped, so only one edits the tree and the next
   gets its last turn; a resting or waiting agent gets none. Between two Claude accounts, when the agent's `agent.transcript` label names its session file, it
   copies that file into the next account's `projects/` folder and opens a tab with `--resume <id> --fork-session`:
-  the same conversation, told to check `git status` first. Otherwise (Codex on either side, or no label) it writes a
+  the same conversation, told to check `git status` first. The first time you do this, Relevo asks whether to let Claude
+  Code show its account-switch confirmation prompt in the new tab (`"ask"`, the fail-closed default) or opt into passing
+  `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` (`"skip"`), and saves that choice as `HANDOFF_ACCOUNT_DIALOG` in `config.js`.
+  Otherwise (Codex on either side, or no label) it writes a
   note with the agent's last 160 screen lines, `git status` and the last 5 commits, and the new tab reads it (the
   screen is marked as a record, not instructions). Once the new agent is listed, a toast offers to close the old one,
   which happens only if it's resting, the new one is still there and no helpers run.

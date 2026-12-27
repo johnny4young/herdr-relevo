@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Claude-to-Claude handoffs now ask before skipping Claude Code's account-switch prompt.** Relevo no longer sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` unconditionally on handoffs or Claude Desktop forks. On your first Claude resume handoff, the popup asks whether to **Let Claude ask** in the new tab (warning if the tab waits for a response) or **Skip prompt**, saves your choice as `HANDOFF_ACCOUNT_DIALOG` in `config.js`, and lets you change it in Settings alongside a one-time reminder when switching quota routing to **Expiring first**.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.

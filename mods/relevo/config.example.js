@@ -51,7 +51,7 @@ export const DEEP_REVIEW = [
 // "direct": opt-in polling of provider usage endpoints with each account's local login.
 export const QUOTA_POLLING = "passive";
 
-// "least-used": pick the alternate with the most quota left; "expiring-first": spend weekly quota that resets soonest first.
+// "least-used": pick the alternate with the most quota left; "expiring-first": prefer the one whose weekly quota resets soonest.
 export const QUOTA_STRATEGY = "least-used";
 
 // GitHub users or orgs whose repos' open PRs by others show in Reviews, asked or not; "@me" is you, [] only review requests.
@@ -78,3 +78,7 @@ export const REVIEW_OWNERS = ["@me"];
 // Optional: PR labels watched by automated agents (warn and ask to confirm before Fix with a run).
 // Setting this replaces the default ["claude-pr-steward-watching"]; include it to keep it, or set [] to disable.
 // export const FIX_AGENT_LABELS = ["claude-pr-steward-watching"];
+
+// Optional: how Claude-to-Claude handoffs handle Claude Code's account-switch confirmation prompt.
+// "ask": let Claude Code ask in the new tab (default until you choose); "skip": pass CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1.
+// export const HANDOFF_ACCOUNT_DIALOG = "ask";

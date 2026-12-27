@@ -34,6 +34,11 @@ export const SEED_MARK = ".relevo-copy.";
 
 export const NOTES = ".local/state/relevo/handoff";
 
+export const HANDOFF_ACCOUNT_DIALOG_MODES = ["ask", "skip"];
+export const ACCOUNT_DIALOG_SHARED = "relevo.handoff.accountDialog";
+export const configuredAccountDialog = (c) => (HANDOFF_ACCOUNT_DIALOG_MODES.includes(c?.HANDOFF_ACCOUNT_DIALOG) ? c.HANDOFF_ACCOUNT_DIALOG : null);
+export const shouldSkipAccountDialog = (value) => value === "skip";
+
 // How a handoff ended is a file here until someone tells it; the command names it to the copy that listens.
 export const outcomesFolder = (appHome) => `${appHome}/relevo-workflow/outcomes`;
 export const launchesFolder = (appHome) => `${appHome}/relevo-workflow/launch`;
@@ -42,7 +47,8 @@ export const newOutcomeId = () => "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace
 export const outcomeId = (value) => (/^[0-9a-f-]{36}$/.test(value) ? value : null);
 
 // How a message a panel sent through the runtime ended. One that failed is kept a day (runtime/prompt-file.mjs).
-export function sendNotice({ id, name, error, kept = false, unconfirmed = false }, text = "") {
+export function sendNotice({ id, name, error, kept = false, unconfirmed = false, blocked = false, tab = null }, text = "") {
+  if (!error && blocked) return { title: `${name} is waiting for a response${tab ? ` in ${tab}` : ""}`, level: "warning" };
   if (!error) return { title: `Sent to ${name}`, ...(text ? { body: text } : {}), level: "success", timeout: 2000 };
   return { title: unconfirmed ? `Check if ${name} got your message` : `Could not send to ${name}`, body: kept ? `${error}. Click to copy your message.` : error, level: "warning",
     ...(kept ? { timeout: 20000, action: { name: `relevo.copy-message-${id}` } } : {}) };

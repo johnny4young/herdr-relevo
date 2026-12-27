@@ -166,13 +166,31 @@ when the branch isn't checked out.
 
 ![The review pane with range and line comments](screenshots/review.png)
 
-### Never stop at 100%
+### Move work between your accounts
 
-Each quota bar says when it runs out at the current pace. Click an agent's account chip, or press `⌥⌘A`, to continue it
-with another account; an alert offers the same at 95%. Between Claude accounts the next one resumes the same conversation (setting `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in the resumed process environment so Claude Code's account-switch prompt doesn't stall it); to or from Codex it starts from a note
-with the last screen and the working tree. The popup shows how much room each account has left and which of the two it will do; a number key picks one. `⌥⌘N` starts a new agent on the Claude account with the most room left.
+Each quota bar says when it runs out at the current pace. Click an agent's account chip, or press `⌥⌘A`, to continue a
+conversation on another account you hold (for example, between personal and work accounts); an alert offers the same at 95%.
+Between Claude accounts, the next one resumes a copy of the conversation; to or from Codex, it starts from a note with
+the last screen and the working tree. The popup shows how much room each account has left and which of the two it will
+do; a number key picks one. `⌥⌘N` starts a new agent on the Claude account with the most room left.
+
+On your first Claude-to-Claude resume handoff, Relevo asks whether to **Let Claude ask** (leaving Claude Code's own
+account-switch confirmation prompt enabled in the new tab; Relevo warns when the tab is waiting for your response) or
+**Skip prompt** (opt-in `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in the resumed process environment). Claude Code's
+`--allow-account-switch` flag only works with `--print`, so interactive tabs use that environment variable when opted in.
+Your choice is saved as `HANDOFF_ACCOUNT_DIALOG` (`"ask"` or `"skip"`) in `config.js` and can be changed any time in
+Settings.
 
 ![Account usage: one account about to fill, with Continue with…](screenshots/handoff.png)
+
+### Accounts and provider terms
+
+Relevo's multi-account support is for accounts you hold for separate purposes, such as personal and work accounts or
+different providers. Follow each provider's current terms and usage policies for your accounts:
+
+- Anthropic: [Consumer Terms](https://www.anthropic.com/legal/consumer-terms), [Commercial Terms](https://www.anthropic.com/legal/commercial-terms), [Acceptable Use Policy](https://www.anthropic.com/legal/aup)
+- OpenAI: [Policies](https://openai.com/policies/)
+- Google: [Terms of Service](https://policies.google.com/terms)
 
 ### See where your tokens go
 
@@ -401,7 +419,8 @@ shows.
   - **`"passive"`** (default for new configs): Relevo itself never reads macOS Keychain or `~/.codex/auth.json`; it reads local statusline snapshots (`~/.cache/herdr-relevo/quota-<account>.json`), live terminal reports, and official CLI usage (`agy -p /usage --output-format json` for Antigravity and `codex app-server` `account/rateLimits/read` for Codex, when enabled and installed, at most every five minutes; Codex only once Reviews has found its CLI). Codex runs through its launcher in your login shell, from `/` so no project's `.codex` or `.env` applies. **Codex may refresh its own login during a read**, as it does whenever it runs, and then rewrites it wherever it keeps it; a read that takes over 25 s is given up, but Codex gets 30 s more to finish before it is stopped.
   - **`"direct"`** (opt-in): additionally polls Anthropic's usage endpoint using each Claude account's Keychain OAuth token (read-only; Relevo never refreshes or writes it), and falls back to ChatGPT's usage endpoint using `~/.codex/auth.json` (read-only) when `codex app-server` is unavailable. That happens only when Relevo can tell the login is the launcher's own: the launcher is `codex`, your login shell finds it as the binary OpenAI signed or its npm package's entry point (not an alias, a function, a wrapper or a version manager's shim) and `CODEX_HOME` is unset or `~/.codex`. Otherwise the quota shows as unavailable, with the reason, never another account's.
   - Earlier configs without `QUOTA_POLLING` stay on `direct` at runtime until you explicitly choose **Passive** or **Direct** in Settings; saving unrelated changes in Settings leaves `QUOTA_POLLING` unset rather than pinning `"direct"` (if you saved Settings on an older release that already wrote `"direct"`, you can switch to **Passive** in Settings).
-  - **Quota routing (`QUOTA_STRATEGY`)**: `"least-used"` (default) picks the alternate with the most quota left; `"expiring-first"` prefers the alternate whose weekly quota resets soonest when rerouting or picking the best account (showing its reset hint in handoffs and alerts). Any Claude account can also be temporarily paused from automatic routing (including runs and Deep review defaults) in the accounts menu or Account usage popup until Herdr restarts or you resume it, without editing `config.js`.
+  - **Quota routing (`QUOTA_STRATEGY`)**: `"least-used"` (default) picks the alternate with the most quota left; `"expiring-first"` prefers the alternate whose weekly quota resets soonest when rerouting or picking the best account (showing its reset hint in handoffs and alerts). Switching to `"expiring-first"` in Settings shows a one-time reminder to check each provider's terms. Any Claude account can also be temporarily paused from automatic routing (including runs and Deep review defaults) in the accounts menu or Account usage popup until Herdr restarts or you resume it, without editing `config.js`.
+  - **Account prompt (`HANDOFF_ACCOUNT_DIALOG`)**: unset until you choose on your first Claude-to-Claude resume handoff or in Settings. `"ask"` (and unset) never sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`, letting Claude Code prompt in the new tab while Relevo warns that the tab is waiting for a response; `"skip"` opts into passing `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` for resumed Claude handoffs and Desktop forks.
 - Reads each Claude account's `history.jsonl` to rank the skills a PR's menu and Dispatch offer (counts only), its short
   one-line prompts to suggest quick replies you keep typing, and its sessions for `⌥⌘E`, with the title, branch and
   PR from the end of each session file (in memory, never written anywhere). `⌥⌘E` also reads the first line of Codex's sessions of the last 30 days, archived ones aside,

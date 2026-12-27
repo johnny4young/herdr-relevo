@@ -245,3 +245,50 @@ test("the runtime opens the copy with the reply, and refuses an id that isn't a 
   assert.equal(opened[1].argv.at(-4), " - fix the tests");
   assert.throws(() => forkArgv(acct.key, "x; rm"), /Invalid session id/);
 });
+
+test("forkArgv omits CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG by default and sets it only when opted in", () => {
+  const def = forkArgv(acct.key, CLI);
+  assert.doesNotMatch(def[def.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
+  const optIn = forkArgv(acct.key, CLI, null, { skipAccountDialog: true });
+  assert.match(optIn[optIn.indexOf("-ilc") + 1], /^export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG="\$1"; /);
+  assert.equal(optIn[optIn.indexOf("-ilc") + 3], "1");
+});
+
+test("blocked Desktop Reply warns, leaves the Desktop row unsettled, and does not reopen the reply field", async () => {
+  const s = session({ account: acct.key, transcript });
+  const { box, cx, row } = await inbox([s]);
+  sends(forkDesktop, {
+    openTab: async () => "t-dk",
+    record: async (addr) => (addr === "t-dk" ? { address: "t-dk", status: "blocked" } : null),
+  });
+  click(find(row("local_1"), "dk-reply-local_1"), cx);
+  box.dkReply.set_value("Continue");
+  box.sendDesktopReply(cx);
+  await until(() => fake.notices.length > 0);
+  await flush();
+  const notice = fake.notices.at(-1);
+  assert.equal(notice.title, `app is waiting for a response in Bridge · ${acct.letter}`);
+  assert.equal(notice.level, "warning");
+  assert.equal(box.addressed["desktop:local_1"], undefined, "row stays unsettled while blocked");
+  assert.equal(box.dkReplying, null, "reply field does not reopen on blocked start");
+  box.close();
+});
+
+test("unresponsive Desktop Reply settles normally without error", async () => {
+  const s = session({ account: acct.key, transcript });
+  const { box, cx, row } = await inbox([s]);
+  sends(forkDesktop, {
+    openTab: async () => "t-dk",
+    record: async () => null,
+    sleep: async () => {},
+  });
+  click(find(row("local_1"), "dk-reply-local_1"), cx);
+  box.dkReply.set_value("Continue");
+  box.sendDesktopReply(cx);
+  await until(() => fake.notices.length > 0);
+  await flush();
+  assert.equal(fake.notices.at(-1).title, "Sent to app");
+  assert.equal(fake.notices.at(-1).level, "success");
+  assert.ok(box.addressed["desktop:local_1"], "row settles when agent never reports blocked");
+  box.close();
+});

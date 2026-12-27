@@ -118,9 +118,9 @@ export class DesktopViews {
     if (!gone) this.endDesktopReply(cx);
     if (!s?.account) return notify({ title: "That session is no longer listed", body: "Nothing was sent.", level: "warning" });
     cx.spawn(async (cx) => {
-      const r = await runtimeSend({ action: "fork-desktop", name: s.project, account: s.account, sessionId: s.cli, cwd: s.cwd, title: s.title }, text, { timeout: 60000 });
+      const r = await runtimeSend({ action: "fork-desktop", name: s.project, account: s.account, sessionId: s.cli, cwd: s.cwd, title: s.title }, text, { timeout: 120000 });
       if (!r.told) notify(sendNotice(r, text));
-      if (!r.error) this.settleDesktop(s, true, cx);
+      if (!r.error) { if (!r.blocked) this.settleDesktop(s, true, cx); }
       else if (!this.dkReplying && !this.replying && this.replyListed(s.id)) this.startDesktopReply(s, cx, text);
       else this.dkDraft = { id: s.id, text };
     });
