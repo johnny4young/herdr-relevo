@@ -463,16 +463,26 @@ Save this script (requires `jq`) to `~/.local/bin/relevo-statusline.sh` and make
 #!/bin/sh
 set -eu
 key=${1:-}
-if [ -z "$key" ]; then
-  echo "Usage: $0 <account-key>" >&2
-  exit 2
-fi
+case "$key" in
+  ""|*[!A-Za-z0-9_-]*)
+    echo "Usage: $0 <account-key> (letters, digits, _ or -)" >&2
+    exit 2
+    ;;
+esac
+umask 077
 dir="$HOME/.cache/herdr-relevo"
 out="$dir/quota-$key.json"
 mkdir -p "$dir"
+if [ -L "$out" ] || [ -d "$out" ]; then
+  echo "$out is a symlink or directory" >&2
+  exit 1
+fi
 input=$(cat)
-prev=$(jq -c 'if type == "object" and (.rate_limits | type) == "object" then .rate_limits else {} end' "$out" 2>/dev/null || echo '{}')
-[ -n "$prev" ] || prev='{}'
+if prev=$(jq -sc 'if length == 1 and (.[0] | type) == "object" and (.[0].rate_limits | type) == "object" then .[0].rate_limits else {} end' "$out" 2>/dev/null); then
+  [ -n "$prev" ] || prev='{}'
+else
+  prev='{}'
+fi
 next=$(printf '%s' "$input" | jq -c --argjson prev "$prev" '
   def ok: type == "object" and (.used_percentage | type == "number");
   def pick($a; $b):
@@ -493,9 +503,8 @@ next=$(printf '%s' "$input" | jq -c --argjson prev "$prev" '
   end
 ' 2>/dev/null || true)
 [ -n "$next" ] || exit 0
-umask 077
 tmp=$(mktemp "$dir/.tmp.XXXXXX")
-printf '%s\n' "$next" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$out" || { rm -f "$tmp"; exit 1; }
+printf '%s\n' "$next" > "$tmp" && chmod 600 "$tmp" && [ ! -L "$out" ] && [ ! -d "$out" ] && mv -f "$tmp" "$out" || { rm -f "$tmp"; exit 1; }
 ```
 
 Then add `statusLine` to each Claude account's `<claudeDir>/settings.json` (for example `~/.claude/settings.json` with key `personal`):

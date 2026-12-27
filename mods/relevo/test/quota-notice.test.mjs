@@ -1,7 +1,7 @@
 import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, statSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, statSync, rmSync, existsSync, symlinkSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -22,6 +22,7 @@ import {
 
 const { maybeNotifyQuotaMigration, checkStatuslineSetup } = await import("../quota-notice.js");
 const { ACCOUNTS, withRoom } = await import("../accounts.js");
+const { AccountStatus } = await import("../account-status.js");
 const { quotaAlerts } = await import("../alerts.js");
 const { Handoff } = await import("../handoff.js");
 const { DeepReviewDialog } = await import("../deep-review-dialog.js");
@@ -32,6 +33,7 @@ const README_PATH = fileURLToPath(new URL("../../../README.md", import.meta.url)
 
 beforeEach(() => {
   resetFake();
+  fake.checking = false;
 });
 
 function wireAtomicWriteFake() {
@@ -429,7 +431,105 @@ test("README statusline snapshot script handles all edge cases cleanly", () => {
     const snap9 = JSON.parse(readFileSync(snapPath, "utf8"));
     assert.equal(snap9.updated, pinnedAfter8);
     assert.equal(snap9.rate_limits.five_hour.used_percentage, 15);
+
+    // 10. Cache dir created under umask 077 (0700), not world-readable 0755.
+    assert.equal(statSync(join(homeDir, ".cache", "herdr-relevo")).mode & 0o777, 0o700);
+
+    // 11. Valid JSON prefix + trailing garbage recovers cleanly instead of wedging forever.
+    writeFileSync(snapPath, '{"rate_limits":{"five_hour":{"used_percentage":10}}}GARBAGE', { mode: 0o600 });
+    const r11 = runScript(["personal"], JSON.stringify({
+      rate_limits: { five_hour: { used_percentage: 22, resets_at: 6000 } },
+    }));
+    assert.equal(r11.status, 0, r11.stderr);
+    const snap11 = JSON.parse(readFileSync(snapPath, "utf8"));
+    assert.equal(snap11.rate_limits.five_hour.used_percentage, 22);
+
+    // 12. Two concatenated JSON objects recover cleanly instead of failing --argjson.
+    writeFileSync(snapPath, "{}\n{}\n", { mode: 0o600 });
+    const r12 = runScript(["personal"], JSON.stringify({
+      rate_limits: { five_hour: { used_percentage: 33, resets_at: 7000 } },
+    }));
+    assert.equal(r12.status, 0, r12.stderr);
+    const snap12 = JSON.parse(readFileSync(snapPath, "utf8"));
+    assert.equal(snap12.rate_limits.five_hour.used_percentage, 33);
+
+    // 13. Invalid account key (path traversal / spaces / dots) is rejected without writing.
+    for (const badKey of ["../escape", "a/b", "my account", "bad.key"]) {
+      const rBad = runScript([badKey], JSON.stringify({ rate_limits: { five_hour: { used_percentage: 10, resets_at: 2000 } } }));
+      assert.notEqual(rBad.status, 0, `expected failure for key ${badKey}`);
+    }
+
+    // 14. Symlink to a directory at snapshot path is refused without dropping temp files inside target dir.
+    const targetDir = join(homeDir, "victim-dir");
+    mkdirSync(targetDir, { mode: 0o700 });
+    const linkPath = join(homeDir, ".cache", "herdr-relevo", "quota-symlinked.json");
+    symlinkSync(targetDir, linkPath);
+    const rSym = runScript(["symlinked"], JSON.stringify({
+      rate_limits: { five_hour: { used_percentage: 44, resets_at: 8000 } },
+    }));
+    assert.notEqual(rSym.status, 0, "must refuse symlink to directory");
+    assert.deepEqual(readdirSync(targetDir), [], "target directory must stay untouched");
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
   }
+});
+
+test("maybeNotifyQuotaMigration: bails without clobbering when Direct is confirmed while statusline read is in-flight", async () => {
+  let releaseRead;
+  fake.read = (p) => {
+    if (p.includes("quota-personal.json")) return new Promise((resolve) => { releaseRead = () => resolve(null); });
+    return fake.files[p] ?? null;
+  };
+  let writes = 0;
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1] === ATOMIC_WRITE_SCRIPT) {
+      writes += 1;
+      fake.files[args[3]] = args[4];
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+
+  const pending = maybeNotifyQuotaMigration({});
+  await flush();
+  // User confirms Direct in Settings while the startup check is still awaiting statusline reads.
+  fake.stored[QUOTA_NOTICE_CHECKED] = "direct";
+  fake.files[NOTICE_PATH] = JSON.stringify({ directConfirmed: true, directNoticeShown: true, migratedNoticeShown: true, at: Date.now() });
+  releaseRead();
+  const result = await pending;
+
+  assert.equal(result, null);
+  assert.equal(fake.stored[QUOTA_NOTICE_CHECKED], "direct");
+  assert.equal(writes, 0, "must not overwrite quota-notice.json after Direct confirmation");
+  assert.equal(fake.notices.length, 0);
+  assert.equal(JSON.parse(fake.files[NOTICE_PATH]).directConfirmed, true);
+});
+
+test("AccountStatus statusItem and itemWidth omit stale duration badge when updated is 0", () => {
+  const view = new AccountStatus();
+  view.detail = false;
+  view.width = 600;
+  const acct = ACCOUNTS[0];
+  view.quota = { [acct.key]: { updated: 0, h5: { pct: 40 }, d7: { pct: 20 } } };
+  const tree = view.render();
+  assert.equal(find(tree, `account-status-${acct.key}-age`), null, "updated: 0 must not render ~56-year age badge");
+  const wZero = view.itemWidth(acct, { current: acct, narrow: false, roomy: true });
+  view.quota = { [acct.key]: { updated: Math.floor(Date.now() / 1000) - 7200, h5: { pct: 40 }, d7: { pct: 20 } } };
+  const wStale = view.itemWidth(acct, { current: acct, narrow: false, roomy: true });
+  assert.ok(wZero < wStale, "itemWidth should not budget PART.age when updated is 0");
+});
+
+test("quotaAlerts uses opts.now for both trigger title age and alternate body age", () => {
+  const fixedNow = 1_700_000_000;
+  const staleAt = fixedNow - 3 * 3600;
+  fake.stored["relevo.alerted"] = {};
+  quotaAlerts(
+    {
+      work: { updated: staleAt, h5: { pct: 96, resets: fixedNow + 3600 }, d7: { pct: 20 } },
+      personal: { updated: staleAt, h5: { pct: 20 }, d7: { pct: 10 } },
+    },
+    { now: fixedNow },
+  );
+  assert.equal(fake.notices.length, 1);
+  assert.match(fake.notices[0].title, /\(5h, read 3h ago\)/);
+  assert.match(fake.notices[0].body, /read 3h ago/);
 });

@@ -193,7 +193,7 @@ export function quotaAlerts(quotas, opts = {}) {
       const detail = alt ? [alt.room != null ? `${alt.room}% room` : null, alt.reason ?? null, alt.age ?? null].filter(Boolean).join(" · ") : "";
       const out = runsOut(w, name === "5h" ? FIVE_HOURS : w.span ?? WEEK);
       const when = w.pct >= 100 ? "" : out ? ` · 100% at ${clock(out)}` : "";
-      const qAge = staleQuotaAge(q);
+      const qAge = staleQuotaAge(q, routeOpts.now);
       const winLabel = name === "5h" ? name : windowLabel(w, name);
       notify({
         title: `${accountOf(key).label} at ${w.pct}% (${winLabel}${qAge ? `, ${qAge}` : ""})${when}`,

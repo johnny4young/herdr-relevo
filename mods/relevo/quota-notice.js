@@ -36,13 +36,14 @@ export async function maybeNotifyQuotaMigration(cfg = config, accounts = null) {
   const mode = configuredQuotaPolling(cfg);
   if (mode === "passive") return null;
   const tag = mode ?? "unset";
-  if (shared(QUOTA_NOTICE_CHECKED) === tag) return null;
+  const seen = shared(QUOTA_NOTICE_CHECKED);
+  if (seen === tag || seen === "direct") return null;
 
   const file = `${appHome()}/${QUOTA_NOTICE_FILE}`;
   const raw = await readTextFile(file).catch(() => null);
   const record = parseQuotaNoticeRecord(raw);
   if (!decideQuotaNotice(cfg, record, null)) {
-    setShared(QUOTA_NOTICE_CHECKED, tag);
+    if (shared(QUOTA_NOTICE_CHECKED) !== "direct") setShared(QUOTA_NOTICE_CHECKED, tag);
     return null;
   }
 
@@ -54,7 +55,8 @@ export async function maybeNotifyQuotaMigration(cfg = config, accounts = null) {
   const plan = decideQuotaNotice(cfg, record, statusline);
   if (!plan) return null;
 
-  if (shared(QUOTA_NOTICE_CHECKED) === tag) return null;
+  const latest = shared(QUOTA_NOTICE_CHECKED);
+  if (latest === tag || latest === "direct") return null;
   setShared(QUOTA_NOTICE_CHECKED, tag);
   const nextText = mergeQuotaNoticeRecord(record, plan.recordPatch);
   const writing = exec("sh", atomicWriteArgv(file, nextText)).catch(() => null);
