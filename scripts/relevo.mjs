@@ -385,8 +385,12 @@ function parseObjectEntries(arrayInner) {
 function inspectDoctorConfig(configText) {
   const clean = stripJsComments(configText);
   const useCodex = !/\bexport\s+const\s+USE_CODEX\s*=\s*false\b/.test(clean);
-  const accountsInner = extractExportArray(clean, 'ACCOUNTS');
-  const accounts = accountsInner === null ? [] : (parseObjectEntries(accountsInner) ?? []);
+  const hasAccounts = /\bexport\s+const\s+ACCOUNTS\s*=/.test(clean);
+  let accounts = [];
+  if (hasAccounts) {
+    const inner = extractExportArray(clean, 'ACCOUNTS');
+    accounts = inner === null ? null : parseObjectEntries(inner);
+  }
   const hasDeepReview = /\bexport\s+const\s+DEEP_REVIEW\s*=/.test(clean);
   let deepReview = DEFAULT_DEEP_REVIEW;
   if (hasDeepReview) {
@@ -397,6 +401,7 @@ function inspectDoctorConfig(configText) {
 }
 
 function isOpusPinnedFor(account, { env, home }) {
+  if (account?.launcher === DYNAMIC || account?.claudeDir === DYNAMIC) return true;
   if ((env.ANTHROPIC_DEFAULT_OPUS_MODEL ?? '').trim()) return true;
   const launcher = typeof account?.launcher === 'string' ? account.launcher : '';
   if (/(?:^|[\s;&|])ANTHROPIC_DEFAULT_OPUS_MODEL=(?:"[^"\s]+"|'[^'\s]+'|[^\s'";&|]+)/.test(launcher)) return true;
@@ -458,7 +463,7 @@ export function doctor({ source, root, filesOnly = false, env = process.env, pla
   if (platform === 'darwin' && arch === 'x64' && onPath('codex', env) && cfg.useCodex) {
     warn('codex on macOS x64 (Intel Mac / Rosetta): OpenAI ends Intel Mac Codex CLI support on 2027-01-15; on Apple Silicon under Rosetta, replace with the native arm64 binary');
   }
-  if (onPath('claude', env) && Array.isArray(cfg.deepReview)) {
+  if (onPath('claude', env) && Array.isArray(cfg.accounts) && Array.isArray(cfg.deepReview)) {
     const defaultClaude = { key: 'default', claudeDir: null, launcher: '' };
     const claudeAccounts = cfg.accounts.filter((a) => !a.provider || a.provider === 'claude');
     const claudeByKey = new Map(claudeAccounts.filter((a) => typeof a.key === 'string').map((a) => [a.key, a]));

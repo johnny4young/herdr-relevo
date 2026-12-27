@@ -611,3 +611,46 @@ test("doctor warns when a Claude reviewer in DEEP_REVIEW omits effort", () => {
   doctor({ source, root, env: { ...baseEnv, CLAUDE_CONFIG_DIR: customDir }, platform: "darwin", arch: "arm64", log });
   assert.ok(!lines.some((l) => l.includes("Opus 5.6")), lines.join("\n"));
 });
+
+test("doctor bails out cleanly on dynamic ACCOUNTS export", () => {
+  install({ source, root });
+  fs.mkdirSync(path.join(root, "mods/issues"));
+  const bin = setupDoctorBin(["git", "gh", "hc", "jq", "claude"]);
+  const baseEnv = { PATH: bin, HOME: base };
+
+  // Dynamic/non-literal ACCOUNTS export bails out cleanly without false-positive Opus or effort warnings.
+  for (const accountsSnippet of [
+    "export const ACCOUNTS = buildAccounts();",
+    "export const ACCOUNTS = [...baseAccounts];",
+  ]) {
+    put(root, "mods/relevo/config.js", [
+      accountsSnippet,
+      'export const DEEP_REVIEW = [{ account: "repo", model: "opus" }];',
+    ].join("\n"));
+    lines = [];
+    doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
+    assert.ok(!lines.some((l) => l.includes("Opus 5.6")), `${accountsSnippet}: ${lines.join("\n")}`);
+    assert.ok(!lines.some((l) => l.includes("effort") && l.includes("medium")), `${accountsSnippet}: ${lines.join("\n")}`);
+  }
+});
+
+test("doctor treats dynamic launcher or claudeDir as indeterminate for Opus pin check", () => {
+  install({ source, root });
+  fs.mkdirSync(path.join(root, "mods/issues"));
+  const bin = setupDoctorBin(["git", "gh", "hc", "jq", "claude"]);
+  const baseEnv = { PATH: bin, HOME: base };
+
+  // Dynamic launcher (template interpolation) or dynamic claudeDir (identifier) bails out of Opus pin check cleanly.
+  for (const acct of [
+    '{ key: "personal", launcher: `ANTHROPIC_DEFAULT_OPUS_MODEL=${MODEL} claude`, claudeDir: ".claude-missing" }',
+    '{ key: "personal", launcher: "claude", claudeDir: WORK_CLAUDE_DIR }',
+  ]) {
+    put(root, "mods/relevo/config.js", [
+      `export const ACCOUNTS = [${acct}];`,
+      'export const DEEP_REVIEW = [{ account: "repo", model: "opus", effort: "high" }];',
+    ].join("\n"));
+    lines = [];
+    doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
+    assert.ok(!lines.some((l) => l.includes("Opus 5.6")), `${acct}: ${lines.join("\n")}`);
+  }
+});
