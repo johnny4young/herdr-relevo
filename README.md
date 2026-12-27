@@ -8,6 +8,8 @@ A Herdr Desktop layout for running coding agents across multiple accounts:
 
 It also includes a Reviews panel to answer waiting agents and triage PRs, a diff review pane that sends line, range and file comments back to the agent, Spaces grouped by folder, and alerts when CI or reviews change.
 
+See [how Relevo compares with other agent managers](docs/comparison.md) (Claude Code `claude agents`, Conductor, Paradev, Vibe Kanban and Claude Squad).
+
 ![Relevo](preview.png)
 
 *The pictures use demo data; most are drawn from Relevo's own code with `node scripts/shots/readme.mjs`.*
@@ -53,6 +55,8 @@ Already started a branch in a linked git worktree outside Relevo (manually or wi
 1. Open **Maintenance** and select the linked worktree.
 2. Click **Adopt as run**. Relevo checks that the worktree is one its repository records, reading its git in macOS's `sandbox-exec` like every run, and opens **New run** targeted at that worktree and branch while leaving uncommitted files and commits untouched.
 3. Enter your prompt and click **Start run** (or **Choose agents →** to adjust accounts or tests).
+
+**Coming from another tool?** A workspace in Conductor, Paradev or Vibe Kanban maps to a **Run** with a linked worktree, archiving lives in **Maintenance**, and diffs and checks live in the **Review** pane — see [the migration guide and comparison](docs/comparison.md#coming-from-another-tool).
 
 **What Relevo will do:**
 - Open the writer agent in that worktree, run your configured checks, and hand the diff (from the merge-base with the repository's default branch) to an independent reviewer.
@@ -182,7 +186,7 @@ with the last screen and the working tree. The popup shows how much room each ac
 
 ### Claude Desktop and other terminals too
 
-Claude Desktop sessions and Claude Code background sessions (`claude --bg`, `/background`) that ask you something or wait for a review show in Reviews and in the Agents section of their state,
+Claude Desktop sessions and Claude Code background sessions (`claude --bg`, `/background`) that ask you something or wait for a review show in Reviews and in the Agents section of their state (see [how Relevo compares to `claude agents`](docs/comparison.md)),
 and so does Claude Code started in Terminal, iTerm, VS Code or any terminal outside Herdr. Each says what it is
 doing or asks, and a click opens its last message in place, with **Desktop** (opens it in Claude Desktop), **Open here** (which runs `claude attach` in a tab of its repo space), or **Show <app>**. With Herdr behind another app, alerts reach macOS; with `terminal-notifier`, a click lands on the agent.
 While a tab is attached to a background job, Reviews leaves that job out. Switching sessions inside `claude attach` keeps

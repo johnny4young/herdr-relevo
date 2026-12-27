@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Dated comparison and migration guide.** Added [docs/comparison.md](docs/comparison.md) comparing Relevo with Claude Code (`claude agents`), Conductor, Paradev, Vibe Kanban and Claude Squad, with verified source links and a concept map for adopting existing worktrees from other tools.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.
