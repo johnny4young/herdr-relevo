@@ -87,12 +87,16 @@ const noticeOf = (result) => result.kind === "send" ? sendNotice(result) : hando
 
 // Saves the first-time account-prompt choice from the sidebar so a mod reload never cuts off the popup.
 export async function persistAccountDialog(choice, cfg = config) {
-  if (!HANDOFF_ACCOUNT_DIALOG_MODES.includes(choice) || configuredAccountDialog(cfg) === choice) return;
+  if (!HANDOFF_ACCOUNT_DIALOG_MODES.includes(choice) || configuredAccountDialog(cfg)) return;
+  const pending = configuredAccountDialog({ HANDOFF_ACCOUNT_DIALOG: shared(ACCOUNT_DIALOG_SHARED) });
+  if (pending && pending !== choice) return;
   const r = await exec("sh", atomicWriteArgv(`${appHome()}/mods/relevo/config.js`, renderConfig({ ...cfg, HANDOFF_ACCOUNT_DIALOG: choice })))
     .catch((e) => ({ code: 1, stderr: String(e) }));
   if (r?.code !== 0) {
     notify({ title: "Could not save account prompt choice", body: r?.stderr?.trim() || "Could not write config.js", level: "warning" });
+    return;
   }
+  setSharedIfChanged(ACCOUNT_DIALOG_SHARED, choice);
 }
 
 // For the copy that listens: tells a handoff, or a message, whose panel closed. The panel, if still open, takes its result first.
@@ -135,8 +139,9 @@ export class Handoff {
     const cfg = p?.config ?? config;
     const saved = configuredAccountDialog(cfg);
     const explicit = HANDOFF_ACCOUNT_DIALOG_MODES.includes(p?.accountDialog) ? p.accountDialog : null;
-    const choice = explicit ?? saved ?? configuredAccountDialog({ HANDOFF_ACCOUNT_DIALOG: shared(ACCOUNT_DIALOG_SHARED) });
-    return { cfg, choice, needsSave: !explicit && !saved };
+    const sharedChoice = configuredAccountDialog({ HANDOFF_ACCOUNT_DIALOG: shared(ACCOUNT_DIALOG_SHARED) });
+    const choice = explicit ?? sharedChoice ?? saved;
+    return { cfg, choice, needsSave: !explicit && !saved && !sharedChoice };
   }
 
   // One process stops this agent and starts the next (runtime/handoff.mjs), so closing the popup doesn't cut it short.
@@ -159,7 +164,6 @@ export class Handoff {
     if (this.busy || !this.askDialog || !HANDOFF_ACCOUNT_DIALOG_MODES.includes(choice)) return;
     const { to } = this.askDialog;
     this.askDialog = null;
-    setSharedIfChanged(ACCOUNT_DIALOG_SHARED, choice);
     this.launch(to, cx, { accountDialog: choice, saveAccountDialog: true });
   }
 

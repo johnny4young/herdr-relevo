@@ -906,7 +906,7 @@ test("choosing Let Claude ask omits env var, reports blocked tab, and persists a
   assert.doesNotMatch(tabNews()[0].argv[tabNews()[0].argv.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
 });
 
-test("failed first attempt after prompt does not save; successful retry saves config.js", async (t) => {
+test("failed first attempt after prompt does not save or leak shared state; retry prompts and saves on success", async (t) => {
   let failStop = true;
   const { session, cx, configFile } = withTempHandoff(t, (cmd, args) => (
     cmd === "hc" && args[0] === "interrupt" ? outcome(failStop ? "still_working" : "stopped") : null
@@ -914,7 +914,7 @@ test("failed first attempt after prompt does not save; successful retry saves co
   fake.props = { ...PROPS, overlay: "ov", transcript: session };
   const part = new Handoff();
   part.go(TO.key, cx);
-  click(find(part.render(), "handoff-dialog-ask"), cx);
+  click(find(part.render(), "handoff-dialog-skip"), cx);
   await flush();
 
   assert.match(part.error, /Couldn't stop/);
@@ -922,11 +922,14 @@ test("failed first attempt after prompt does not save; successful retry saves co
   assert.deepEqual(fake.closedOverlays, []);
   assert.equal(fake.runs.some(([name]) => name.startsWith("relevo.save-account-dialog-")), false);
   assert.equal(existsSync(configFile), false);
+  // Failed first handoff must NOT leak ACCOUNT_DIALOG_SHARED into Settings or future handoffs.
+  assert.equal(fake.stored[ACCOUNT_DIALOG_SHARED], undefined);
 
-  // Retry succeeds without re-prompting and now saves config.js.
+  // Retry prompts again cleanly, and on success saves config.js.
   failStop = false;
   part.go(TO.key, cx);
-  assert.equal(find(part.render(), "handoff-account-dialog"), null);
+  assert.ok(find(part.render(), "handoff-account-dialog"), "failed first attempt does not skip future prompt");
+  click(find(part.render(), "handoff-dialog-ask"), cx);
   await flush();
   assert.ok(fake.runs.some(([name]) => name === "relevo.save-account-dialog-ask"));
   const relevo = new Relevo();
@@ -959,13 +962,24 @@ test("tellHandoff notifies all pending outcomes before persisting saveAccountDia
   assert.match(readFileSync(configFile, "utf8"), /export const HANDOFF_ACCOUNT_DIALOG = "ask";/);
 });
 
-test("persistAccountDialog skips no-op writes and warns when config.js is a symlink", async (t) => {
+test("persistAccountDialog skips already-configured config, never overwrites Settings choice, and warns on symlink", async (t) => {
   const { appHome, configFile } = withTempHandoff(t);
   fake.execs.length = 0;
   await persistAccountDialog("ask", { HANDOFF_ACCOUNT_DIALOG: "ask" });
-  assert.equal(fake.execs.length, 0, "no exec when already configured");
+  assert.equal(fake.execs.length, 0, "no exec when already configured with same choice");
 
-  // Symlink target must be refused by atomicWriteArgv and emit a warning toast.
+  // Delayed first-time handoff outcome must not overwrite an explicit Settings choice.
+  await persistAccountDialog("skip", { HANDOFF_ACCOUNT_DIALOG: "ask" });
+  assert.equal(fake.execs.length, 0, "no exec when config already has another explicit choice");
+  assert.equal(existsSync(configFile), false);
+
+  // Pre-reload Settings choice in ACCOUNT_DIALOG_SHARED also blocks a conflicting stale save.
+  fake.stored[ACCOUNT_DIALOG_SHARED] = "ask";
+  await persistAccountDialog("skip");
+  assert.equal(fake.execs.length, 0, "no exec when pre-reload Settings choice differs");
+  delete fake.stored[ACCOUNT_DIALOG_SHARED];
+
+  // Symlink target must be refused by atomicWriteArgv and emit a warning toast without setting shared state.
   const target = join(appHome, "outside.js");
   mkdirSync(dirname(configFile), { recursive: true });
   writeFileSync(target, "untouched");
@@ -974,6 +988,7 @@ test("persistAccountDialog skips no-op writes and warns when config.js is a syml
   assert.equal(readFileSync(target, "utf8"), "untouched");
   assert.equal(fake.notices.at(-1).title, "Could not save account prompt choice");
   assert.equal(fake.notices.at(-1).level, "warning");
+  assert.equal(fake.stored[ACCOUNT_DIALOG_SHARED], undefined);
 });
 
 test("Desktop cross-account Fork prompts on first handoff and sets min height 188", () => {
@@ -1005,12 +1020,28 @@ test("direct runtime handoff is fail-closed without accountDialog and rejects in
   );
 });
 
-test("sidebar init clears transient ACCOUNT_DIALOG_SHARED once config has a configured choice", () => {
+test("pre-reload ACCOUNT_DIALOG_SHARED overrides stale config.js skip to stay fail-closed", async (t) => {
+  const { session, cx } = withTempHandoff(t);
+  fake.stored[ACCOUNT_DIALOG_SHARED] = "ask";
+  fake.props = { ...PROPS, overlay: "ov", transcript: session, config: { HANDOFF_ACCOUNT_DIALOG: "skip" } };
+  const part = new Handoff();
+  part.go(TO.key, cx);
+  await flush();
+  const argv = tabNews()[0].argv;
+  assert.doesNotMatch(argv[argv.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
+});
+
+test("sidebar init preserves ACCOUNT_DIALOG_SHARED when unset and clears it once config is configured", () => {
   fake.stored[ACCOUNT_DIALOG_SHARED] = "skip";
   fake.props = { role: "accounts" };
   const relevo = new Relevo();
-  // Default config has no HANDOFF_ACCOUNT_DIALOG, so transient choice stays until saved.
   relevo.init({}, fakeCx());
   assert.equal(fake.stored[ACCOUNT_DIALOG_SHARED], "skip");
   relevo.close?.();
+
+  fake.props = { role: "accounts", config: { HANDOFF_ACCOUNT_DIALOG: "ask" } };
+  const reloaded = new Relevo();
+  reloaded.init({}, fakeCx());
+  assert.equal(fake.stored[ACCOUNT_DIALOG_SHARED], null);
+  reloaded.close?.();
 });

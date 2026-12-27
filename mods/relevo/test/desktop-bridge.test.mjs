@@ -292,3 +292,18 @@ test("unresponsive Desktop Reply settles normally without error", async () => {
   assert.ok(box.addressed["desktop:local_1"], "row settles when agent never reports blocked");
   box.close();
 });
+
+test("forkDesktop bounds started() wall-clock time so a stalled hc get settles cleanly", async () => {
+  const host = {
+    openTab: async () => "t-dk",
+    record: () => new Promise(() => {}),
+    sleep: async () => {},
+  };
+  const payload = { account: acct.key, sessionId: CLI, cwd: "/w/app", title: "Bridge" };
+  const result = await Promise.race([
+    forkDesktop({ payload, prompt: "Continue", host, startLimitMs: 30 }),
+    sleep(200).then(() => "TIMEOUT"),
+  ]);
+  assert.notEqual(result, "TIMEOUT", "forkDesktop must bound started() well before runtimeSend timeout");
+  assert.deepEqual(result, { ok: true, tab: `Bridge · ${acct.letter}`, blocked: false });
+});

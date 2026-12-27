@@ -64,7 +64,7 @@ export class Settings {
     this.reviewOwners = this.input((cfg.REVIEW_OWNERS ?? ["@me"]).join(", "), "@me, your-org");
     this.quotaPolling = configuredQuotaPolling(cfg);
     this.quotaStrategy = configuredQuotaStrategy(cfg);
-    this.handoffAccountDialog = configuredAccountDialog(cfg) ?? (!p?.config ? configuredAccountDialog({ HANDOFF_ACCOUNT_DIALOG: shared(ACCOUNT_DIALOG_SHARED) }) : null);
+    this.handoffAccountDialog = configuredAccountDialog({ HANDOFF_ACCOUNT_DIALOG: shared(ACCOUNT_DIALOG_SHARED) }) ?? configuredAccountDialog(cfg);
     this.deep = (cfg.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW).map((r) => this.deepRow(r));
     // Only in a layout that has Relevo's blocks; elsewhere there is nothing to show or hide.
     const tree = layout();
@@ -309,10 +309,7 @@ export class Settings {
     if (this.errors.length) return cx.notify();
     this.saving = true;
     cx.notify();
-    const prevShared = shared(ACCOUNT_DIALOG_SHARED);
-    if (this.handoffAccountDialog !== configuredAccountDialog(this.cfg)) {
-      setSharedIfChanged(ACCOUNT_DIALOG_SHARED, this.handoffAccountDialog);
-    }
+    const nextDialog = this.handoffAccountDialog;
     const path = `${appHome()}/mods/relevo/config.js`;
     // One program, started at once: closing the dialog stops this view's tasks, but not that.
     const on = this.panels && PANELS.filter((p) => this.panels[p.key]).map((p) => p.key);
@@ -322,8 +319,12 @@ export class Settings {
     if (on) for (const [name, args] of panelCommands(layout(), on)) run(name, args);
     cx.spawn(async (cx) => {
       const r = await writing;
-      if (r.code === 0) return closeOverlay(props()?.overlay);
-      setSharedIfChanged(ACCOUNT_DIALOG_SHARED, prevShared);
+      if (r.code === 0) {
+        if (nextDialog !== configuredAccountDialog(this.cfg) || shared(ACCOUNT_DIALOG_SHARED) != null) {
+          setSharedIfChanged(ACCOUNT_DIALOG_SHARED, nextDialog ?? null);
+        }
+        return closeOverlay(props()?.overlay);
+      }
       this.saving = false;
       this.errors = [{ at: "write", message: r.stderr.trim() || "Could not write config.js" }];
       cx.notify();

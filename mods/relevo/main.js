@@ -63,7 +63,7 @@ export default class Relevo extends View {
     }));
     // keys.json "relevo.<command>"; only the sidebar copy listens, so each runs once.
     if (role === "accounts" || (role === "account-status" && this.part.detail !== true)) {
-      if (configuredAccountDialog(config)) setSharedIfChanged(ACCOUNT_DIALOG_SHARED, null);
+      if (configuredAccountDialog(props()?.config ?? config)) setSharedIfChanged(ACCOUNT_DIALOG_SHARED, null);
       const tell = (cx) => taskBag(this).track(cx.spawn(async (cx) => { if (!checking()) await tellHandoffs(cx); }));
       tell(cx);
       taskBag(this).track(cx.timer.every(3600000, tell));

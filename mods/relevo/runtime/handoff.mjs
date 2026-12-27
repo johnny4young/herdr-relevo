@@ -38,23 +38,24 @@ async function stopAgent(host, address) {
 
 // The next agent counts as started once its terminal reports one.
 // It always starts with a prompt, so idle means it's still booting and a startup dialog may yet appear: wait longer for that one.
-export async function started(host, address) {
+export async function started(host, address, over = () => false) {
   const agent = async () => { const found = await host.record(address); return found?.status ? found : null; };
   let current = null;
-  for (let i = 0; i < START_TRIES && !current; i++) {
+  for (let i = 0; i < START_TRIES && !current && !over(); i++) {
     current = await agent();
-    if (!current) await host.sleep(500);
+    if (!current && !over()) await host.sleep(500);
   }
-  if (!current) return null;
+  if (!current || over()) return null;
   let settled = current.status === 'blocked' ? 0 : 1;
-  for (let i = 0; i < BLOCKED_TRIES; i++) {
+  for (let i = 0; i < BLOCKED_TRIES && !over(); i++) {
     if (settled >= (current.status === 'working' ? SETTLE_TRIES : IDLE_TRIES)) return { address, blocked: false };
     await host.sleep(500);
+    if (over()) return null;
     current = await agent();
     if (!current) return null;
     settled = current.status === 'blocked' ? 0 : settled + 1;
   }
-  return { address, blocked: current.status === 'blocked' };
+  return over() ? null : { address, blocked: current.status === 'blocked' };
 }
 
 const stampOf = (file) => { const s = fs.lstatSync(file, { throwIfNoEntry: false }); return s ? `${s.ino} ${s.size} ${s.mtimeMs}` : null; };
@@ -148,7 +149,7 @@ async function move(host, p, result, over, cfg) {
   const name = fromDesktop ? path.basename(p.cwd) : null;
   const address = await host.openTab({ name, folder: p.cwd, tab: result.tab, argv, space: fromDesktop ? null : p.space })
     .catch((error) => { result.opened = false; throw error; });
-  result.next = await started(host, address).catch(() => null);
+  result.next = await started(host, address, over).catch(() => null);
 }
 
 export async function handoff({ home, payload, host, limitMs = HANDOFF_LIMIT_MS, config = defaultConfig }) {
