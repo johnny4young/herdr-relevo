@@ -1,4 +1,5 @@
 // Pre-flight quota risk and alternate-account routing shared by Inbox, Runs, Deep review and Handoff alerts.
+import { staleQuotaAge } from "./account-status.js";
 import { fullIn, windowLabel } from "./time.js";
 
 export const NEAR_FULL = 90;
@@ -43,15 +44,17 @@ export function expiringReason(q, now = Date.now() / 1000) {
 // Returns null while an account has comfortable room, else why starting new work there is risky.
 export function quotaRisk(q, { nearFull = NEAR_FULL, tightMinutes = TIGHT_MINUTES, now = Date.now() / 1000 } = {}) {
   if (!q) return null;
-  const pct = Math.round(usedOf(q)), win = tightWindow(q);
-  if (pct >= 100) return { level: "full", pct, minutes: 0, window: win, reason: `is full (${win})` };
+  const pct = Math.round(usedOf(q)), win = tightWindow(q), age = staleQuotaAge(q, now);
+  const winNote = (w) => (age ? `${w}, ${age}` : w);
+  const staleMeta = age ? { stale: true, age } : {};
+  if (pct >= 100) return { level: "full", pct, minutes: 0, window: win, reason: `is full (${winNote(win)})`, ...staleMeta };
   const m5 = fullIn(q.h5, now), m7 = fullIn(q.d7, now);
   const minutes = [m5, m7].filter((m) => m != null).sort((a, b) => a - b)[0] ?? null;
   if (minutes !== null && minutes <= tightMinutes) {
     const w = m5 === minutes ? "5h" : windowLabel(q.d7, "7d");
-    return { level: "tight", pct, minutes, window: w, reason: `fills in ${minutes}m (${w})` };
+    return { level: "tight", pct, minutes, window: w, reason: `fills in ${minutes}m (${winNote(w)})`, ...staleMeta };
   }
-  if (pct >= nearFull) return { level: "near", pct, minutes, window: win, reason: `is at ${pct}% (${win})` };
+  if (pct >= nearFull) return { level: "near", pct, minutes, window: win, reason: `is at ${pct}% (${winNote(win)})`, ...staleMeta };
   return null;
 }
 
@@ -87,10 +90,13 @@ export function rankAlternates(key, candidates, quotas, opts = {}) {
   });
   return items.map(({ k, q }) => {
     const reason = mode === "expiring-first" ? expiringReason(q, now) : null;
+    const age = staleQuotaAge(q, now);
     return {
       key: k,
       room: q ? Math.max(0, Math.round(100 - usedOf(q))) : null,
+      ...(Number.isFinite(q?.updated) && q.updated > 0 ? { updated: q.updated } : {}),
       ...(reason ? { reason } : {}),
+      ...(age ? { stale: true, age } : {}),
     };
   });
 }

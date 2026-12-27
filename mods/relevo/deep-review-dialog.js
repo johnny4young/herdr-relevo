@@ -209,7 +209,7 @@ export class DeepReviewDialog {
 
   render() {
     const t = theme(), errors = this.errors(), n = this.rows.length, advice = this.quotaAdvice();
-    const targets = advice.filter((a) => a.alt).map((a) => accountOf(a.alt.key).label);
+    const targets = advice.filter((a) => a.alt).map((a) => `${accountOf(a.alt.key).label}${a.alt.age ? ` (${a.alt.age})` : ""}`);
     return surface(t, "deep-review-dialog")
       .track_focus(this.h).on_key_down((e, cx) => this.key(e, cx))
       .child(dialogTitle(t, reviewTitle({ url: this.pr.url, number: this.pr.number, head: this.pr.headRefOid }), `${n} ${n === 1 ? "reviewer" : "reviewers"}`))

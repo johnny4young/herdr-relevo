@@ -7,7 +7,7 @@ import { ACCOUNTS, accountOf, agentAccounts, claudeAccounts, loadClaudeQuotas, c
 import { band, digit, grabFocus, held, keycap, menuTitle, spinner, surface } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
 import { bestAlternate, expiringReason, rankAlternates } from "./lib/quota-routing.js";
-import { tightestWindow } from "./lib/account-status.js";
+import { staleQuotaAge, tightestWindow } from "./lib/account-status.js";
 import { terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder, sendNotice } from "./lib/handoff.js";
 import { dropFolder } from "./lib/secrets.js";
 import { PROMPTS } from "./lib/launch.js";
@@ -154,7 +154,8 @@ export class Handoff {
       const paused = !leaving && !isFull && disabled.has(acct.key);
       const how = leaving ? null : plan(acct.key).mode === "resume" ? "same conversation" : "from a note";
       const reason = !leaving && !isFull && !paused && strategy === "expiring-first" ? expiringReason(q) : null;
-      return { acct, q, leaving, isFull, paused, how, reason };
+      const age = !leaving && !isFull ? staleQuotaAge(q) : null;
+      return { acct, q, leaving, isFull, paused, how, reason, age };
     });
     const activeOpen = list.filter((r) => !r.leaving && !r.isFull && !r.paused);
     const pausedOpen = list.filter((r) => !r.leaving && !r.isFull && r.paused);
@@ -200,13 +201,13 @@ export class Handoff {
     this.go(row.acct.key, cx);
   }
 
-  row(t, { acct, q, leaving, isFull, paused, how, reason, n }) {
+  row(t, { acct, q, leaving, isFull, paused, how, reason, age, n }) {
     const w = tightestWindow(q), room = marginOf(q), off = leaving || isFull;
     // A full account is back only when the last of its full windows resets.
     const back = [q?.h5, q?.d7].filter((x) => x?.pct >= 100).sort((a, b) => (b.resets ?? 0) - (a.resets ?? 0))[0];
     const reset = resetClock(back);
     const right = isFull ? `full${reset ? ` · resets ${reset}` : ""}`
-      : room == null ? "no data" : `${room}% room${reason ? ` · ${reason}` : ""}`;
+      : room == null ? "no data" : [`${room}% room`, reason, age].filter(Boolean).join(" · ");
     const sub = leaving ? "this is the one you leave" : paused ? `paused · ${how}` : how;
     const then = leaving ? "This is the one you leave" : isFull ? "Can't be picked until it resets"
       : paused ? `Routing paused. Continues ${how}` : `Continues ${how}`;

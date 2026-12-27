@@ -398,9 +398,9 @@ shows.
 - A `--profile` (`-p`) in your Codex `launcher` is left out where Relevo asks `codex app-server`, which refuses it: the reviewer's config check and the quota read. That needs `codex` or `codex@version` as the command (a path to it works too), alone or after `VAR=value`, `command`, `exec`, `nohup`, `noglob`, `nocorrect`, `time`, `env` (`-i`, `-u NAME`), `nice` (`-n N`), `caffeinate` (`-dimsu`), `npx` (`-y`, `--yes`), `bunx`, `mise exec --` or `op run --`, and `-p` needs its value right after it. Written another way, such as `codex-nightly`, `npx -p` or a wrapper that passes `-p` on, those reads fail and the Codex reviewer doesn't open.
 - Runs `git`, `gh`, `hc`, `node` (for `codex app-server` quota reads and the Runs coordinator), `cat` (the hook's notes of a permission the screen cuts), `find` (to look for repos in a worktree's ignored folders) and the launchers in `config.js`; Files runs `/usr/bin/trash`, `open -R`, `mv -n` and `mkdir`. When the optional `relevo-labels.sh` hook is installed alongside `relevo-ask.sh` and Reviews is open, `PermissionRequest` approvals can be answered directly via the hook's official decision JSON instead of terminal keypresses. Run and Deep review agents start with a small `PATH` guard (`relevo-workflow/guard/bin`) that prevents accidental `hc server stop|restart|update` or `pkill herdr-core` calls from terminating the live Herdr session.
 - Quotas (`QUOTA_POLLING` and `QUOTA_STRATEGY` in `config.js` / Settings):
-  - **`"passive"`** (default for new configs): Relevo itself never reads macOS Keychain or `~/.codex/auth.json`; it reads local statusline snapshots (`~/.cache/herdr-relevo/quota-<account>.json`), live terminal reports, and official CLI usage (`agy -p /usage --output-format json` for Antigravity and `codex app-server` `account/rateLimits/read` for Codex, when enabled and installed, at most every five minutes; Codex only once Reviews has found its CLI). Codex runs through its launcher in your login shell, from `/` so no project's `.codex` or `.env` applies. **Codex may refresh its own login during a read**, as it does whenever it runs, and then rewrites it wherever it keeps it; a read that takes over 25 s is given up, but Codex gets 30 s more to finish before it is stopped.
-  - **`"direct"`** (opt-in): additionally polls Anthropic's usage endpoint using each Claude account's Keychain OAuth token (read-only; Relevo never refreshes or writes it), and falls back to ChatGPT's usage endpoint using `~/.codex/auth.json` (read-only) when `codex app-server` is unavailable. That happens only when Relevo can tell the login is the launcher's own: the launcher is `codex`, your login shell finds it as the binary OpenAI signed or its npm package's entry point (not an alias, a function, a wrapper or a version manager's shim) and `CODEX_HOME` is unset or `~/.codex`. Otherwise the quota shows as unavailable, with the reason, never another account's.
-  - Earlier configs without `QUOTA_POLLING` stay on `direct` at runtime until you explicitly choose **Passive** or **Direct** in Settings; saving unrelated changes in Settings leaves `QUOTA_POLLING` unset rather than pinning `"direct"` (if you saved Settings on an older release that already wrote `"direct"`, you can switch to **Passive** in Settings).
+  - **`"passive"`** (default for all configs, including configs without `QUOTA_POLLING`): Relevo itself never reads macOS Keychain or `~/.codex/auth.json`; it reads local statusline snapshots (`~/.cache/herdr-relevo/quota-<account>.json` — see [Claude statusline snapshots](#claude-statusline-snapshots)), live terminal reports, and official CLI usage (`agy -p /usage --output-format json` for Antigravity and `codex app-server` `account/rateLimits/read` for Codex, when enabled and installed, at most every five minutes; Codex only once Reviews has found its CLI). Codex runs through its launcher in your login shell, from `/` so no project's `.codex` or `.env` applies. **Codex may refresh its own login during a read**, as it does whenever it runs, and then rewrites it wherever it keeps it; a read that takes over 25 s is given up, but Codex gets 30 s more to finish before it is stopped.
+  - **`"direct"`** (opt-in): additionally polls Anthropic's usage endpoint using each Claude account's Keychain OAuth token (read-only; Relevo never refreshes or writes it), and falls back to ChatGPT's usage endpoint using `~/.codex/auth.json` (read-only) when `codex app-server` is unavailable. That happens only when Relevo can tell the login is the launcher's own: the launcher is `codex`, your login shell finds it as the binary OpenAI signed or its npm package's entry point (not an alias, a function, a wrapper or a version manager's shim) and `CODEX_HOME` is unset or `~/.codex`. Otherwise the quota shows as unavailable, with the reason, never another account's. Switching to Direct in Settings requires confirming what it reads and that providers may restrict third-party use of login tokens. Existing configs with `QUOTA_POLLING = "direct"` stay untouched, and saving unrelated settings on an unset config keeps `QUOTA_POLLING` omitted (meaning `"passive"`).
+  - To check whether Passive snapshots are set up, Relevo reads each Claude account's `<claudeDir>/settings.json` only to check whether `statusLine` is configured (no values or commands are stored, logged, or rendered), and writes `~/.config/herdr-app/relevo-install/quota-notice.json` to record the one-time upgrade notice and Direct opt-in confirmation.
   - **Quota routing (`QUOTA_STRATEGY`)**: `"least-used"` (default) picks the alternate with the most quota left; `"expiring-first"` prefers the alternate whose weekly quota resets soonest when rerouting or picking the best account (showing its reset hint in handoffs and alerts). Any Claude account can also be temporarily paused from automatic routing (including runs and Deep review defaults) in the accounts menu or Account usage popup until Herdr restarts or you resume it, without editing `config.js`.
 - Reads each Claude account's `history.jsonl` to rank the skills a PR's menu and Dispatch offer (counts only), its short
   one-line prompts to suggest quick replies you keep typing, and its sessions for `⌥⌘E`, with the title, branch and
@@ -452,6 +452,64 @@ shows.
   background-task marker, ticket time falls back to the ticket in the branch name, and a command or plan longer than the
   agent's screen shows as "Can't read all of what this asks" instead of whole. The card only uses a note when it is the one request noted as the wait began and its end is
   exactly what the screen still shows. To set it up, tell your agent: `Read ~/.config/herdr-app/mods/relevo/hooks/HOOK.md and follow it.`
+
+### Claude statusline snapshots
+
+In Passive mode, Claude usage bars read `~/.cache/herdr-relevo/quota-<key>.json`, where `<key>` is the account's `key` in `config.js` (also shown in the account chip tooltip in Settings). Claude Code feeds current `rate_limits` JSON on stdin to its configured `statusLine` command.
+
+Save this script (requires `jq`) to `~/.local/bin/relevo-statusline.sh` and make it executable (`chmod +x ~/.local/bin/relevo-statusline.sh`):
+
+```sh
+#!/bin/sh
+set -eu
+key=${1:-}
+if [ -z "$key" ]; then
+  echo "Usage: $0 <account-key>" >&2
+  exit 2
+fi
+dir="$HOME/.cache/herdr-relevo"
+out="$dir/quota-$key.json"
+mkdir -p "$dir"
+input=$(cat)
+prev=$(jq -c 'if type == "object" and (.rate_limits | type) == "object" then .rate_limits else {} end' "$out" 2>/dev/null || echo '{}')
+[ -n "$prev" ] || prev='{}'
+next=$(printf '%s' "$input" | jq -c --argjson prev "$prev" '
+  def ok: type == "object" and (.used_percentage | type == "number");
+  def pick($a; $b):
+    if ($b | ok) | not then $a
+    elif ($a | ok) | not then $b
+    elif ($b.resets_at // 0) > ($a.resets_at // 0) then $b
+    elif ($b.resets_at // 0) == ($a.resets_at // 0) and $b.used_percentage > $a.used_percentage then $b
+    else $a end;
+  (.rate_limits // {}) as $in |
+  if ((($in.five_hour | ok) | not) and (($in.seven_day | ok) | not)) then empty
+  else
+    ({
+      five_hour: pick($prev.five_hour; $in.five_hour),
+      seven_day: pick($prev.seven_day; $in.seven_day)
+    } | with_entries(select(.value != null))) as $merged |
+    if $merged == $prev then empty
+    else { updated: (now | floor), rate_limits: $merged } end
+  end
+' 2>/dev/null || true)
+[ -n "$next" ] || exit 0
+umask 077
+tmp=$(mktemp "$dir/.tmp.XXXXXX")
+printf '%s\n' "$next" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$out" || { rm -f "$tmp"; exit 1; }
+```
+
+Then add `statusLine` to each Claude account's `<claudeDir>/settings.json` (for example `~/.claude/settings.json` with key `personal`):
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "~/.local/bin/relevo-statusline.sh personal"
+  }
+}
+```
+
+If you already run a custom statusline command, capture stdin once and forward it to both commands (for example `input=$(cat); printf '%s' "$input" | ~/.local/bin/relevo-statusline.sh personal; printf '%s' "$input" | your-statusline`).
 
 ## Website
 

@@ -11,10 +11,9 @@ const WIDTH = 130;
 const SKILL_KEYS = ["review", "fix", "comments"];
 const ACCOUNT_FIELDS = ["key", "label", "letter", "launcher", "bg", "fg"];
 
-// sh -c WRITE_SCRIPT sh <path> <text> [<panels path> <panels text>]: a hidden temp file in the same folder,
-// then one rename, so the mod never reloads a half-written config. That reload stops the view, so the
-// panels go first; if they can't be written, the config still is.
-export const WRITE_SCRIPT = `if [ "$#" = 4 ]; then (set -- "$3" "$4"; ${ATOMIC_WRITE_SCRIPT}) 2>/dev/null; fi; ${ATOMIC_WRITE_SCRIPT}`;
+// sh -c WRITE_SCRIPT sh <path> <text> [<sidecar path> <sidecar text> ...]: atomic rename so the mod never
+// reloads a half-written config. That reload stops the view, so sidecars go first; if one fails, config still writes.
+export const WRITE_SCRIPT = `target=$1; body=$2; shift 2; while [ "$#" -ge 2 ]; do (set -- "$1" "$2"; ${ATOMIC_WRITE_SCRIPT}) 2>/dev/null; shift 2; done; set -- "$target" "$body"; ${ATOMIC_WRITE_SCRIPT}`;
 
 export const slug =(label) => (label ?? "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "")
   .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");

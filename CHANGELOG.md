@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Configs without `QUOTA_POLLING` now default to Passive quota mode.** Relevo no longer reads Claude Keychain tokens or `~/.codex/auth.json` unless you explicitly opt in to Direct. Existing unset and legacy Direct setups receive a one-time upgrade notice, Settings checks Claude statusline snapshots (with setup steps and a copy-paste script in `README.md`) and requires an explicit click to confirm switching to Direct, and routing notes show the snapshot age when using readings older than 30 minutes.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.

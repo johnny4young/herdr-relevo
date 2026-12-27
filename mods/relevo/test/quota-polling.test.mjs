@@ -44,12 +44,39 @@ beforeEach(() => {
   fake.stored[CLI_FOUND] = { codex: true };
 });
 
-test("quotaPollingMode defaults to direct when unset and honors passive", () => {
-  assert.equal(quotaPollingMode({}), "direct");
-  assert.equal(quotaPollingMode({ QUOTA_POLLING: undefined }), "direct");
-  assert.equal(quotaPollingMode({ QUOTA_POLLING: null }), "direct");
-  assert.equal(quotaPollingMode({ QUOTA_POLLING: "direct" }), "direct");
+test("quotaPollingMode defaults to passive when unset or invalid and honors direct", () => {
+  assert.equal(quotaPollingMode({}), "passive");
+  assert.equal(quotaPollingMode({ QUOTA_POLLING: undefined }), "passive");
+  assert.equal(quotaPollingMode({ QUOTA_POLLING: null }), "passive");
+  assert.equal(quotaPollingMode({ QUOTA_POLLING: "auto" }), "passive");
   assert.equal(quotaPollingMode({ QUOTA_POLLING: "passive" }), "passive");
+  assert.equal(quotaPollingMode({ QUOTA_POLLING: "direct" }), "direct");
+});
+
+test("unset QUOTA_POLLING defaults to passive and never touches Keychain, shasum, auth.json, or fetch", async () => {
+  const execCalls = [];
+  const readPaths = [];
+  fake.read = (p) => {
+    readPaths.push(p);
+    return fake.files[p] ?? null;
+  };
+  fake.exec = (cmd, args, opts) => {
+    execCalls.push({ cmd, args, opts });
+    if (isCodexAppServerCall(cmd, args)) return { code: 0, stdout: SAMPLE_RPC_OK, stderr: "" };
+    return { code: 1, stdout: "", stderr: "unexpected command" };
+  };
+  let fetchCalls = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { fetchCalls += 1; throw Error("should not fetch"); };
+  try {
+    const out = await collectQuotas({});
+    assert.deepEqual(Object.keys(out), ["codex"]);
+    assert.equal(execCalls.some((c) => c.cmd === "security" || c.cmd === "shasum"), false);
+    assert.equal(readPaths.some((p) => p.includes("auth.json")), false);
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
 
 test("passive mode reads Codex via codex app-server and never touches Keychain, auth.json, or fetch", async () => {

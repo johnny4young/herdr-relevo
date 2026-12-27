@@ -23,7 +23,7 @@ export function tightestWindow(quota) {
 
 export function quotaFreshness(quota, now = Date.now() / 1000) {
   if (!tightestWindow(quota)) return 'unknown';
-  if (!Number.isFinite(quota.updated) || now - quota.updated > QUOTA_STALE_SECONDS) return 'stale';
+  if (!Number.isFinite(quota.updated) || quota.updated <= 0 || now - quota.updated > QUOTA_STALE_SECONDS) return 'stale';
   return 'fresh';
 }
 
@@ -41,16 +41,21 @@ export function quotaStatusText(quota, freshness = quotaFreshness(quota)) {
   return `${windowLabel(window, WINDOW_LABEL[window.name])} ${Math.round(window.pct)}% used${freshness === 'stale' ? ' (stale)' : ''}${reset}`;
 }
 
-export function readAge(updated) {
-  if (!Number.isFinite(updated)) return 'read time unknown';
-  const age = ago(updated);
+export function readAge(updated, now = Date.now() / 1000) {
+  if (!Number.isFinite(updated) || updated <= 0) return 'read time unknown';
+  const age = ago(updated, false, now);
   return age === 'now' ? 'read just now' : `read ${age}`;
+}
+
+export function staleQuotaAge(quota, now = Date.now() / 1000) {
+  if (!Number.isFinite(quota?.updated) || quota.updated <= 0 || now - quota.updated <= QUOTA_STALE_SECONDS) return null;
+  return readAge(quota.updated, now);
 }
 
 // The one thing to say beside an account's name: what stops work first, then what the reading is worth.
 export function accountNote(quota, { focused = false, now = Date.now() / 1000, summary = quotaSummary(quota, now) } = {}) {
   const { freshness, window: tight } = summary;
-  if (freshness === 'stale') return { kind: 'stale', text: `stale · ${readAge(quota.updated)}` };
+  if (freshness === 'stale') return { kind: 'stale', text: `stale · ${readAge(quota.updated, now)}` };
   if (freshness === 'fresh') {
     const minutes = [quota.h5, quota.d7].map((w) => fullIn(w, now)).filter((m) => m != null && m <= 60).sort((a, b) => a - b)[0];
     if (minutes != null) return { kind: 'full-soon', text: `full in ${minutes} min at this pace` };

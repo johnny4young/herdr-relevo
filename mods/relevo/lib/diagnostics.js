@@ -18,7 +18,7 @@ function codexRow({ version, role, problem, notice }) {
   return { id: "codex", label: "Codex CLI", status, detail: detail.slice(0, 200) };
 }
 
-export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts = [], quotaMode = null, repoRuns = null, rules = null, codex = null }) {
+export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts = [], quotaMode = null, statusline = null, repoRuns = null, rules = null, codex = null }) {
   const rows = [];
   const gitVer = /\d+\.\d+\.\d+/.exec(git?.stdout ?? "")?.[0];
   rows.push({
@@ -68,12 +68,17 @@ export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, acc
   const total = accounts.length;
   const live = accounts.filter((a) => Boolean(quotas?.[a.key])).length;
   const modeNote = quotaMode ? ` · ${quotaMode}` : "";
-  const quotaStatus = !total ? "warn" : live === total ? "ok" : live > 0 || quotaMode === "passive" ? "warn" : "bad";
+  const statuslineWarn = quotaMode === "passive" && statusline && !statusline.ready;
+  const statuslineNote = statuslineWarn
+    ? (statusline.missing?.length ? " · statusline not set up" : " · waiting for statusline snapshot")
+    : "";
+  let quotaStatus = !total ? "warn" : live === total ? "ok" : live > 0 || quotaMode === "passive" ? "warn" : "bad";
+  if (statuslineWarn && quotaStatus === "ok") quotaStatus = "warn";
   rows.push({
     id: "quotas",
     label: "Account quotas",
     status: quotaStatus,
-    detail: total ? `${live}/${total} accounts reporting${modeNote}` : "no active accounts",
+    detail: total ? `${live}/${total} accounts reporting${modeNote}${statuslineNote}` : "no active accounts",
   });
   const unscoped = unscopedCommandKeys(repoRuns);
   if (unscoped.length) {
