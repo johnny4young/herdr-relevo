@@ -152,4 +152,19 @@ test("mergeApiQuotas and loadClaudeQuotas preserve and clear blocked state acros
   await flush();
   assert.deepEqual(fake.stored[API_QUOTAS].codex?.rate_limits?.blocked, wsBlock);
   assert.deepEqual(sb.quota.codex?.blocked, wsBlock);
+
+  // Empty rate_limits: {} (e.g. unparseable direct fallback) never wipes an active block.
+  const afterEmpty = mergeApiQuotas(prevWs, { codex: { updated: Math.floor(NOW), rate_limits: {} } });
+  assert.deepEqual(afterEmpty.codex.rate_limits.blocked, wsBlock);
+  assert.equal(afterEmpty.codex.updated, prevWs.codex.updated);
+
+  // Partial windowless clear with omitted sibling field only clears its own channel.
+  const { parseCodexRateLimits } = await import("../lib/providers.js");
+  const spendOnlyClear = parseCodexRateLimits({ id: 2, result: { rateLimits: { primary: null, secondary: null, spendControlReached: false } } });
+  assert.deepEqual(mergeApiQuotas(prevWs, { codex: { updated: Math.floor(NOW), rate_limits: spendOnlyClear } }).codex.rate_limits.blocked, wsBlock);
+  assert.equal(mergeApiQuotas(prevSpend, { codex: { updated: Math.floor(NOW), rate_limits: spendOnlyClear } }).codex.rate_limits.blocked, undefined);
+
+  const ordinaryOnlyClear = parseCodexRateLimits({ id: 2, result: { ordinaryUsageAllowed: true, rateLimits: { primary: null, secondary: null } } });
+  assert.deepEqual(mergeApiQuotas(prevSpend, { codex: { updated: Math.floor(NOW), rate_limits: ordinaryOnlyClear } }).codex.rate_limits.blocked, spendBlock);
+  assert.equal(mergeApiQuotas(prevWs, { codex: { updated: Math.floor(NOW), rate_limits: ordinaryOnlyClear } }).codex.rate_limits.blocked, undefined);
 });

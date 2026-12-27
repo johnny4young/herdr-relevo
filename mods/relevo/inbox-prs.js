@@ -252,6 +252,7 @@ export class PrViews {
         .tooltip(tip).map(solid ? solidHalf(fill) : litInRow(t))
         .when(available, (el) => el.on_click((_e, cx) => {
           cx.stop_propagation();
+          if (this.quotas?.[pick.key]?.blocked && pick.note) notify({ title: pick.note, level: "warning" });
           launchSkill(pr, skill, pick.key, folder);
           this.publish();
           cx.notify();
@@ -512,7 +513,9 @@ export class PrViews {
         id: `skill-${s}-${pr.url}`,
         text: configuredSkill(s)?.name ?? s,
         run: () => {
-          launchSkill(pr, s, pickAccount(pr.repo, this.quotas).key, this.clones[pr.repo]);
+          const picked = pickAccount(pr.repo, this.quotas);
+          if (this.quotas?.[picked.key]?.blocked && picked.note) notify({ title: picked.note, level: "warning" });
+          launchSkill(pr, s, picked.key, this.clones[pr.repo]);
           this.publish();
         },
         kind: !seen && !requested && (s === "conflicts" || (pr.hot && s === "fix")) ? "solid" : undefined,

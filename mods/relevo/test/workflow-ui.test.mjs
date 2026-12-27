@@ -1128,13 +1128,18 @@ test('WorkflowRuns picker shows blocked pill, omits 0% for windowless notice, an
   assert.doesNotMatch(text(find(tree, 'workflow-executor-account-codex')), /20%/);
   assert.doesNotMatch(text(find(tree, 'workflow-executor-account-personal')), /0%/);
 
-  // When an assigned account is blocked, launchWorktreeRun sets error and never calls prepare-worktree or adopt-worktree.
-  v.quotas = { personal: blocked, work: blocked, codex: blocked };
-  fake.execs.length = 0;
-  v.launchWorktreeRun({ goalId: 'g', title: 'Blocked run', root: '/work/app', criteria: 'c', checks: [] }, cx);
-  await flush();
-  assert.match(v.error ?? '', /is blocked \(workspace out of credits\)/);
-  assert.equal(v.launch ?? null, null);
-  assert.deepEqual(calls(/prepare-worktree|adopt-worktree/), []);
+  // When an assigned account is blocked, launchWorktreeRun refreshes quotas before creating/adopting a worktree (even when this.quotas is unloaded or stale).
+  const blockedRate = { updated: Date.now() / 1000, rate_limits: { five_hour: { used_percentage: 20 }, blocked: blocked.blocked } };
+  fake.stored['relevo.quota.api'] = { personal: blockedRate, work: blockedRate, codex: blockedRate };
+  for (const staleQuotas of [null, { personal: { h5: { pct: 10 } }, work: { h5: { pct: 10 } }, codex: { h5: { pct: 10 } } }]) {
+    v.quotas = staleQuotas;
+    v.error = null;
+    fake.execs.length = 0;
+    v.launchWorktreeRun({ goalId: 'g', title: 'Blocked run', root: '/work/app', criteria: 'c', checks: [] }, cx);
+    await flush();
+    assert.match(v.error ?? '', /is blocked \(workspace out of credits\)/);
+    assert.equal(v.launch ?? null, null);
+    assert.deepEqual(calls(/prepare-worktree|adopt-worktree/), []);
+  }
   v.close();
 });

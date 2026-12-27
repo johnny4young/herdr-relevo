@@ -399,12 +399,12 @@ function codexBlockFrom(root, snapshots, windows) {
   }
 
   const notice = !blocked && unknownReached ? "usage limit reported" : null;
+  const blockClear = !windows && !blocked && !notice && (ordinaryAllowed === true || spendReached === false);
   let blockUnknown = null;
   if (!blocked) {
-    if (ordinaryAllowed === null) (blockUnknown ??= {}).ordinary = true;
-    if (spendReached === null) (blockUnknown ??= {}).spend = true;
+    if (ordinaryAllowed === null || (blockClear && ordinaryAllowed !== true)) (blockUnknown ??= {}).ordinary = true;
+    if (spendReached === null || (blockClear && spendReached !== false)) (blockUnknown ??= {}).spend = true;
   }
-  const blockClear = !windows && !blocked && !notice && (ordinaryAllowed === true || spendReached === false);
   const out = {};
   if (blocked) out.blocked = blocked;
   if (notice) out.notice = notice;
@@ -440,7 +440,7 @@ function parseCodexMessage(msg) {
     }
     if (!selected && !own.length) windows = codexWindowsFrom(root);
   }
-  const snapshots = [selected, ...(topIsOwn && top && top !== selected ? [top] : [])];
+  const snapshots = [...new Set([selected, ...(topIsOwn && top ? [top] : []), ...own])];
   const status = codexBlockFrom(root, snapshots, windows);
   if (!windows && !status?.blocked && !status?.notice && !status?.block_clear) return null;
   return { ...(windows ?? {}), ...(status ?? {}) };

@@ -537,4 +537,43 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
     five_hour: { used_percentage: 20, resets_at: 1799000000, window_seconds: 18000 },
     blocked: { kind: "usage", reason: "usage not allowed" },
   });
+
+  // Top-level rateLimits has windows without block fields while rateLimitsByLimitId.codex carries block fields.
+  assert.deepEqual(parseCodexRateLimits({
+    id: 2,
+    result: {
+      rateLimits: { primary: w20, secondary: null },
+      rateLimitsByLimitId: {
+        other: { limitId: "other", primary: w20, rateLimitReachedType: "workspace_owner_usage_limit_reached" },
+        codex: { limitId: "codex", primary: w20, spendControlReached: true },
+      },
+    },
+  }), {
+    five_hour: { used_percentage: 20, resets_at: 1799000000, window_seconds: 18000 },
+    blocked: { kind: "spend", reason: "spending limit reached" },
+  });
+
+  // Windowless partial clear scopes block_unknown to the omitted channel so unrelated blocks are not cleared.
+  assert.deepEqual(parseCodexRateLimits({
+    id: 2,
+    result: { rateLimits: { primary: null, secondary: null, spendControlReached: false } },
+  }), {
+    block_clear: true,
+    block_unknown: { ordinary: true },
+  });
+
+  assert.deepEqual(parseCodexRateLimits({
+    id: 2,
+    result: { ordinaryUsageAllowed: true, rateLimits: { primary: null, secondary: null } },
+  }), {
+    block_clear: true,
+    block_unknown: { spend: true },
+  });
+
+  assert.deepEqual(parseCodexRateLimits({
+    id: 2,
+    result: { ordinaryUsageAllowed: true, rateLimits: { primary: null, secondary: null, spendControlReached: false } },
+  }), {
+    block_clear: true,
+  });
 });

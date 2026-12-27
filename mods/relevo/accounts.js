@@ -41,24 +41,6 @@ const stripBlockMeta = (rl) => {
   return out;
 };
 
-// Reconciles a new poll with prior API quotas so failed reads or explicit-null channels never wipe an active block.
-export function mergeApiQuotas(prev, next) {
-  const out = {};
-  for (const [key, entry] of Object.entries(next ?? {})) {
-    const old = prev?.[key], oldRl = old?.rate_limits, oldBlock = oldRl?.blocked;
-    if (!entry?.rate_limits) {
-      out[key] = oldBlock ? { ...old, rate_limits: stripBlockMeta(oldRl), ...(entry?.error ? { error: entry.error } : {}) } : entry;
-      continue;
-    }
-    const rl = entry.rate_limits;
-    const keepBlock = !rl.blocked && oldBlock
-      && (oldBlock.kind === "spend" ? Boolean(rl.block_unknown?.spend) : Boolean(rl.block_unknown?.ordinary));
-    const clean = stripBlockMeta(rl);
-    out[key] = { ...entry, rate_limits: keepBlock ? { ...clean, blocked: oldBlock } : clean };
-  }
-  return out;
-}
-
 const hasRateReading = (rl) => Boolean(rl && (
   rl.five_hour?.used_percentage != null
   || rl.seven_day?.used_percentage != null
@@ -66,6 +48,24 @@ const hasRateReading = (rl) => Boolean(rl && (
   || rl.blocked
   || rl.notice
 ));
+
+// Reconciles a new poll with prior API quotas so failed/empty reads or explicit-null channels never wipe an active block.
+export function mergeApiQuotas(prev, next) {
+  const out = {};
+  for (const [key, entry] of Object.entries(next ?? {})) {
+    const old = prev?.[key], oldRl = old?.rate_limits, oldBlock = oldRl?.blocked;
+    const rl = entry?.rate_limits;
+    if (!rl || (!hasRateReading(rl) && !rl.block_clear)) {
+      out[key] = oldBlock ? { ...old, rate_limits: stripBlockMeta(oldRl), ...(entry?.error ? { error: entry.error } : {}) } : entry;
+      continue;
+    }
+    const keepBlock = !rl.blocked && oldBlock
+      && (oldBlock.kind === "spend" ? Boolean(rl.block_unknown?.spend) : Boolean(rl.block_unknown?.ordinary));
+    const clean = stripBlockMeta(rl);
+    out[key] = { ...entry, rate_limits: keepBlock ? { ...clean, blocked: oldBlock } : clean };
+  }
+  return out;
+}
 
 export function fromClaude(json) {
   const r = json?.rate_limits ?? {};

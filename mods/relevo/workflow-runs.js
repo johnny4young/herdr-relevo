@@ -161,12 +161,17 @@ export class WorkflowRuns extends WorkflowDraftView {
   // A worktree run: create the checkout, open its writer beside the repo's tabs, then start once it is ready.
   // The reviewer opens when the review comes (openPendingReviewers), as for a run started from the Inbox.
   launchWorktreeRun(fields, cx) {
-    const accounts = this.runAccounts();
-    const blocked = blockedRunAccount(accounts, this.quotas);
-    if (blocked) { this.error = `Could not start the run: ${blocked}`; cx.notify(); return; }
+    let accounts = this.runAccounts();
     this.busy = true; this.error = null; this.launch = { stage: "preparing", fields, accounts, at: Date.now() }; cx.notify();
     cx.spawn(async (cx) => {
       try {
+        const fresh = await loadClaudeQuotas().catch(() => null);
+        if (this.closed || taskBag(this).closed) return;
+        if (fresh) this.quotas = fresh;
+        accounts = runAccountsFor(fields.root, this.quotas);
+        const blocked = blockedRunAccount(accounts, this.quotas);
+        if (blocked) throw Error(blocked);
+        this.launch = { ...this.launch, accounts };
         const adopted = this.adoptedFor(fields.root);
         const pr = !adopted && this.prTarget?.root === fields.root ? this.prTarget : null;
         const result = adopted

@@ -105,7 +105,9 @@ async function codexDirect() {
   if (!tokens.access_token) throw new Error("not signed in");
   const headers = { Authorization: `Bearer ${tokens.access_token}` };
   if (tokens.account_id) headers["ChatGPT-Account-Id"] = tokens.account_id;
-  return parseCodexRateLimits(await getJSON("https://chatgpt.com/backend-api/wham/usage", headers)) ?? {};
+  const parsed = parseCodexRateLimits(await getJSON("https://chatgpt.com/backend-api/wham/usage", headers));
+  if (!parsed) throw new Error("no rate limits");
+  return parsed;
 }
 
 export async function codexAppServer(account) {

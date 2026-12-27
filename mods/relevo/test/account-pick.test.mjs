@@ -264,4 +264,36 @@ test("blocked accounts at low usage are skipped everywhere, guard run launches, 
   };
   await respondPR();
   assert.ok(fake.notices.some((n) => n.level === "warning" && /is blocked \(workspace out of credits\) — no alternate with room/.test(n.title)));
+
+  // inbox-prs.js skillButton click and prActions run notify on blocked fallback.
+  const { Inbox } = await import("../inbox.js");
+  const { theme } = await import("./fake/herdr.mjs");
+  const { click, find } = await import("./fake/ui.mjs");
+  const prObj = {
+    url: "https://github.com/someone/app/pull/12",
+    repo,
+    number: 12,
+    title: "PR",
+    skills: ["review"],
+    headRefName: "feat",
+    baseRefName: "main",
+    headRefOid: "a".repeat(40),
+  };
+  const inbox = Object.assign(Object.create(Inbox.prototype), {
+    clones: { [repo]: "/work/app" },
+    quotas: { [own]: blockedLow, [other]: blockedLow },
+    prAgents: {},
+    baseAgents: {},
+    sourceContextAction: () => null,
+    publish() {},
+  });
+  fake.notices.length = 0;
+  const btn = inbox.skillButton(theme(), prObj, "review", true);
+  click(find(btn, `run-review-${prObj.url}`), fakeCx());
+  assert.ok(fake.notices.some((n) => n.level === "warning" && /is blocked \(workspace out of credits\) — no alternate with room/.test(n.title)));
+
+  fake.notices.length = 0;
+  const actions = inbox.prActions(theme(), prObj, { seen: false, requested: false, reviewed: false, busy: false });
+  actions.allActions.find((a) => a.id === `skill-review-${prObj.url}`).run();
+  assert.ok(fake.notices.some((n) => n.level === "warning" && /is blocked \(workspace out of credits\) — no alternate with room/.test(n.title)));
 });

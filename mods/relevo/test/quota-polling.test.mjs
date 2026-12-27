@@ -490,4 +490,17 @@ process.stdin.on("data", (d) => {
   };
   const passive = await collectQuotas({ QUOTA_POLLING: "passive" });
   assert.equal(passive.codex.error, "no rate limits");
+
+  // Direct wham/usage fallback returning an empty/unparseable payload fails with "no rate limits" instead of empty {}.
+  resetQuotaCaches();
+  fake.files["/home/test/.codex/auth.json"] = JSON.stringify({ tokens: { access_token: "tok" } });
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ rate_limit: { primary_window: null, secondary_window: null } }) });
+  try {
+    const direct = await collectQuotas({ QUOTA_POLLING: "direct" });
+    assert.equal(direct.codex.error, "no rate limits");
+    assert.equal(direct.codex.rate_limits, undefined);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });
