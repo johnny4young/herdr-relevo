@@ -134,14 +134,19 @@ export function pruneModelLimitsForQuotas(raw, quotas, now = Date.now() / 1000) 
     const d7Reset = q?.d7?.resets;
     const standardFull = (q?.h5?.pct ?? 0) >= 100 || (q?.d7?.pct ?? 0) >= 100;
     for (const [fam, mark] of Object.entries(families)) {
-      // Retract an inferred mark if a post-stop reading shows a standard 5h/7d window actually hit 100%.
-      if (mark.inferred && standardFull && Number.isFinite(q?.updated) && q.updated >= mark.at) {
-        delete families[fam];
-        continue;
+      let cur = mark;
+      if (mark.inferred && Number.isFinite(q?.updated) && q.updated >= mark.at) {
+        // Retract an unconfirmed inferred mark only within MAX_STOP_AGE if a standard window hit 100%.
+        if (standardFull && q.updated - mark.at <= MAX_STOP_AGE) {
+          delete families[fam];
+          continue;
+        }
+        cur = { at: mark.at, resets: mark.resets, ...(mark.estimated ? { estimated: true } : {}) };
+        families[fam] = cur;
       }
       if (Number.isFinite(d7Reset) && d7Reset > now) {
-        if (d7Reset > mark.resets + 3600) delete families[fam];
-        else if (d7Reset < mark.resets) families[fam] = { at: mark.at, resets: d7Reset, ...(mark.inferred ? { inferred: true } : {}) };
+        if (d7Reset > cur.resets + 3600) delete families[fam];
+        else if (d7Reset < cur.resets) families[fam] = { at: cur.at, resets: d7Reset, ...(cur.inferred ? { inferred: true } : {}) };
       }
     }
     if (!Object.keys(families).length) delete next[account];

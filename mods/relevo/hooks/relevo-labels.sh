@@ -44,8 +44,8 @@ model_family_sh() {
 classify_limit_msg() {
   local low
   low=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-  local re_throttle='temporarily[[:space:]]+limiting|request[[:space:]]+rejected[[:space:]]*\(429\)|temporary[[:space:]]+capacity|(^|[^0-9])429([^0-9]|$)|too[[:space:]]+many[[:space:]]+requests|tokens[[:space:]]+per[[:space:]]+minute|requests[[:space:]]+per[[:space:]]+minute|overloaded'
-  if [[ $low =~ $re_throttle ]]; then
+  local re_transient='temporarily[[:space:]]+limiting|request[[:space:]]+rejected[[:space:]]*\(429\)|temporary[[:space:]]+capacity|tokens[[:space:]]+per[[:space:]]+minute|requests[[:space:]]+per[[:space:]]+minute|overloaded'
+  if [[ $low =~ $re_transient ]]; then
     printf 'throttle\t\n'
     return 0
   fi
@@ -65,6 +65,11 @@ classify_limit_msg() {
   fi
   if [[ $low =~ weekly[[:space:]]+limit ]]; then
     printf 'weekly\t\n'
+    return 0
+  fi
+  local re_generic_429='(^|[^0-9])429([^0-9]|$)|too[[:space:]]+many[[:space:]]+requests'
+  if [[ $low =~ $re_generic_429 ]]; then
+    printf 'throttle\t\n'
     return 0
   fi
   printf 'unknown\t\n'
@@ -393,9 +398,7 @@ on_hook() {
   )
   [ "$ev" = Stop ] && label_args+=("agent.turn-at=$(date +%s)")
   s_model=$(session_model "$input" "$transcript" "")
-  if [ -n "$s_model" ] && { [ "$ev" = Stop ] || [ "$s_model" != ambiguous ]; }; then
-    label_args+=("agent.model=$s_model")
-  fi
+  [ -n "$s_model" ] && label_args+=("agent.model=$s_model")
   "$hc" label "$HC_TERMINAL_ID" "${label_args[@]}" >/dev/null 2>&1
   return 0
 }

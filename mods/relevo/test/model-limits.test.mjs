@@ -228,4 +228,18 @@ test("pruneModelLimitsForQuotas retracts an inferred Fable mark when a post-stop
   // Explicit model mark (limitKind: model) is NOT retracted when h5 later reaches 100%.
   const explicit = setModelLimit(null, "personal", "fable", stale85, { stopAt, now, inferred: false });
   assert.ok(modelLimitFor(pruneModelLimitsForQuotas(explicit, freshFull, now + 10), "personal", "fable", now + 10));
+
+  // Bounded retraction: an inferred mark is NOT wiped 48h later when another turn hits h5=100%,
+  // and is confirmed (inferred cleared) once a post-stop <100% reading arrives.
+  const later48h = now + 48 * 3600;
+  const full48h = { personal: qAt(100, 70, later48h, { updated: later48h, d7Resets: now + 3 * 86400 }) };
+  const keptAfter48h = pruneModelLimitsForQuotas(inferred, full48h, later48h);
+  assert.ok(modelLimitFor(keptAfter48h, "personal", "fable", later48h), "48h-later h5=100% must not wipe an inferred Fable mark");
+  assert.equal(modelLimitFor(keptAfter48h, "personal", "fable", later48h).inferred, false);
+
+  const postStop40 = { personal: qAt(40, 45, now + 15, { updated: stopAt + 10, d7Resets: now + 3 * 86400 }) };
+  const confirmed = pruneModelLimitsForQuotas(inferred, postStop40, now + 15);
+  assert.equal(modelLimitFor(confirmed, "personal", "fable", now + 15).inferred, false, "post-stop <100% confirms the mark");
+  const fullSoonAfter = { personal: qAt(100, 50, now + 60, { updated: stopAt + 55, d7Resets: now + 3 * 86400 }) };
+  assert.ok(modelLimitFor(pruneModelLimitsForQuotas(confirmed, fullSoonAfter, now + 60), "personal", "fable", now + 60), "confirmed mark survives later h5=100%");
 });

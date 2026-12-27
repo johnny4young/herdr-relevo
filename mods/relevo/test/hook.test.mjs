@@ -640,10 +640,10 @@ test("StopFailure classifies limit messages, resolves model from JSON/transcript
   // Resume conflict: transcript says fable, parent claude process says --model opus -> agent.model=ambiguous on StopFailure.
   resetLog();
   assert.equal(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit", transcript_path: transcript }))["agent.model"], "ambiguous");
-  // SessionStart does not emit agent.model=ambiguous or agent.turn-at.
+  // SessionStart also emits agent.model=ambiguous on conflict (so a reused terminal cannot leak a prior model), without agent.turn-at.
   resetLog();
   const ss = labels(hook({ hook_event_name: "SessionStart", transcript_path: transcript }));
-  assert.equal(ss["agent.model"], undefined);
+  assert.equal(ss["agent.model"], "ambiguous");
   assert.equal(ss["agent.turn-at"], undefined);
 });
 
@@ -709,10 +709,15 @@ test("transcript_model handles real JSONL layout past byte 500, rejects symlinks
     "You've hit the weekly limit for Claude Fable",
     "You've reached Fable's weekly limit",
     "You've reached Fable’s weekly limit",
+    "API Error: 429 You've hit your Fable weekly limit",
   ]) {
     resetLog();
     const got = labels(hook({ hook_event_name: "StopFailure", error: "rate_limit", model: "opus", last_assistant_message: msg }));
     assert.equal(got["agent.limit"], "model", msg);
     assert.equal(got["agent.model"], "fable", msg);
   }
+  resetLog();
+  assert.equal(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit", model: "fable", last_assistant_message: "API Error: 429 You've reached your session limit" }))["agent.limit"], "session");
+  resetLog();
+  assert.equal(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit", model: "fable", last_assistant_message: "API Error: 429 You've reached your weekly limit" }))["agent.limit"], "weekly");
 });
