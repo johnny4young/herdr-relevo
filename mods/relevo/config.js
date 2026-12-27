@@ -2,6 +2,8 @@
 
 // Each Claude account: `launcher` is the shell command that starts it, `claudeDir` its
 // CLAUDE_CONFIG_DIR under home, `bg`/`fg` its chip colors, `provider` its CLI (lib/providers.js; "claude" if unset).
+// Claude Code 2.1.347+ skips ~/.claude when CLAUDE_CONFIG_DIR is set; import @~/.claude/CLAUDE.md and link rules,
+// or use Settings -> Health.
 export const ACCOUNTS = [
   { key: "personal", label: "Personal", letter: "P", launcher: "claude", claudeDir: ".claude", bg: "#c3e88d", fg: "#1e2030" },
   {

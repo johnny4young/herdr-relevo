@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Secondary Claude accounts warn when they miss your global instructions.** Claude Code 2.1.347+ skips `~/.claude/CLAUDE.md` and `~/.claude/rules` whenever `CLAUDE_CONFIG_DIR` is set. Settings › Health now checks each secondary Claude account folder that exists on disk, lets you dismiss accounts you keep separate, or preview and **Share my instructions** (backing up an existing `CLAUDE.md` before prepending `@~/.claude/CLAUDE.md` and symlinking `rules` only when no `rules/` folder already exists).
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.

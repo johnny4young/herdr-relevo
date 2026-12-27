@@ -7,9 +7,10 @@ import { WRITE_SCRIPT, QUOTA_POLLING_MODES, configuredQuotaPolling, configuredQu
 import { agentAccounts, chip, codexOn, loadClaudeQuotas } from "./accounts.js";
 import { readCodexHealth } from "./codex-health.js";
 import { quotaPollingMode } from "./quota.js";
-import { summarizeDiagnostics } from "./lib/diagnostics.js";
+import { claudeInstructionRow, summarizeDiagnostics } from "./lib/diagnostics.js";
 import { taskBag } from "./lib/tasks.js";
-import { readRunState } from "./runtime-cli.js";
+import { nodeBin, readRunState } from "./runtime-cli.js";
+import { readClaudeInstructions, startDismissClaudeInstructions, startShareClaudeInstructions } from "./claude-instructions.js";
 import { loadConfiguredReviewRules } from "./review-rules.js";
 import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, speedsFor } from "./lib/deep-setup.js";
 import { PROVIDERS } from "./lib/providers.js";
@@ -71,6 +72,13 @@ export class Settings {
     this.about = null;
     this.health = null;
     this.healthBusy = false;
+    this.healthGen = 0;
+    this.nodePath = "node";
+    this.instructionPreview = null;
+    this.instructionBusy = null;
+    this.instructionError = null;
+    this.instructionNotice = null;
+    this.showDismissedInstructions = false;
     this.h = cx.focus_handle?.() ?? null;
     if (this.h) taskBag(this).track(grabFocus(this.h, cx, () => !this.closed));
     taskBag(this).track(cx.spawn(async (cx) => {
@@ -80,15 +88,16 @@ export class Settings {
     this.loadHealth(cx);
   }
 
-  loadHealth(cx) {
-    if (this.healthBusy || this.closed || taskBag(this).closed) return;
+  loadHealth(cx, { force = false } = {}) {
+    if ((!force && this.healthBusy) || this.closed || taskBag(this).closed) return;
+    const gen = ++this.healthGen;
     this.healthBusy = true;
     cx.notify();
     taskBag(this).replace("health", cx.spawn(async (cx) => {
       try {
         const hookPath = `${appHome()}/mods/relevo/hooks/relevo-labels.sh`;
         const rulesSource = this.cfg.REVIEW_RULES_SOURCE ?? null;
-        const [git, ghAuth, hc, hook, rawState, quotas, rules, codex] = await Promise.all([
+        const [git, ghAuth, hc, hook, rawState, quotas, rules, codex, claudeInstructions] = await Promise.all([
           exec("git", ["--version"], { timeout: 4000 }).catch(() => ({ code: 1 })),
           exec("gh", ["auth", "status"], { timeout: 5000 }).catch(() => ({ code: 1 })),
           exec("hc", ["--version"], { timeout: 4000 }).catch(() => ({ code: 1 })),
@@ -97,16 +106,136 @@ export class Settings {
           loadClaudeQuotas().catch(() => ({})),
           rulesSource ? loadConfiguredReviewRules({ source: rulesSource }) : null,
           codexOn() ? readCodexHealth().catch(() => null) : null,
+          readClaudeInstructions(this.cfg.ACCOUNTS).catch(() => null),
+          nodeBin().then((p) => { this.nodePath = p; }).catch(() => null),
         ]);
-        if (this.closed || taskBag(this).closed) return;
+        if (this.closed || taskBag(this).closed || gen !== this.healthGen) return;
         let state = null;
         try { state = rawState ? JSON.parse(rawState) : null; } catch { state = null; }
-        this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(), quotaMode: quotaPollingMode(this.cfg), repoRuns: this.cfg.REPO_RUNS, rules, codex });
+        this.health = summarizeDiagnostics({
+          git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(),
+          quotaMode: quotaPollingMode(this.cfg), repoRuns: this.cfg.REPO_RUNS, rules, codex, claudeInstructions,
+        });
+        if (this.instructionPreview) {
+          const previewItem = this.health.find((row) => row.claudeInstruction?.key === this.instructionPreview)?.claudeInstruction;
+          if (!previewItem || previewItem.ok || !previewItem.canApply) this.instructionPreview = null;
+        }
       } finally {
-        this.healthBusy = false;
-        if (!this.closed && !taskBag(this).closed) cx.notify();
+        if (gen === this.healthGen) {
+          this.healthBusy = false;
+          if (!this.closed && !taskBag(this).closed) cx.notify();
+        }
       }
     }));
+  }
+
+  patchInstructionRow(status) {
+    if (!status || !Array.isArray(this.health)) return;
+    const next = claudeInstructionRow(status);
+    const idx = this.health.findIndex((row) => row.id === next.id);
+    if (idx >= 0) this.health[idx] = next;
+  }
+
+  toggleInstructionPreview(key, cx) {
+    this.instructionError = null;
+    this.instructionPreview = this.instructionPreview === key ? null : key;
+    cx.notify();
+  }
+
+  applyClaudeInstructions(item, cx) {
+    if (this.instructionBusy || this.closed || taskBag(this).closed) return;
+    const req = startShareClaudeInstructions(this.nodePath, item, (item.changes ?? []).map((c) => c.kind));
+    this.instructionBusy = item.key;
+    this.instructionError = null;
+    cx.notify();
+    taskBag(this).track(cx.spawn(async (cx) => {
+      try {
+        const res = await req;
+        if (this.closed || taskBag(this).closed) return;
+        if (res?.status) this.patchInstructionRow(res.status);
+        if (res?.changed) {
+          this.instructionError = { key: item.key, message: "Files changed on disk — review updated changes before applying" };
+        } else if (!res?.ok) {
+          const msg = res?.error || "Could not update Claude instructions";
+          this.instructionError = { key: item.key, message: res?.backup ? `${msg} (backup saved: ${res.backup})` : msg };
+        } else {
+          this.instructionPreview = null;
+          this.instructionNotice = res.backup
+            ? { key: item.key, message: `Updated · backup saved at ${res.backup}` }
+            : { key: item.key, message: "Updated" };
+        }
+      } catch (err) {
+        if (!this.closed && !taskBag(this).closed) {
+          this.instructionError = { key: item.key, message: String(err?.message ?? err) };
+        }
+      } finally {
+        this.instructionBusy = null;
+        if (!this.closed && !taskBag(this).closed) this.loadHealth(cx, { force: true });
+      }
+    }));
+  }
+
+  setInstructionDismissed(item, dismissed, cx) {
+    if (this.instructionBusy || this.closed || taskBag(this).closed) return;
+    const prev = item.dismissed;
+    const req = startDismissClaudeInstructions(this.nodePath, item.claudeDir, dismissed);
+    this.instructionBusy = item.key;
+    this.instructionError = null;
+    item.dismissed = dismissed;
+    if (dismissed && this.instructionPreview === item.key) this.instructionPreview = null;
+    cx.notify();
+    taskBag(this).track(cx.spawn(async (cx) => {
+      try {
+        const res = await req;
+        if (this.closed || taskBag(this).closed) return;
+        if (!res?.ok) {
+          item.dismissed = prev;
+          this.instructionError = { key: item.key, message: res?.error || "Could not save dismissal" };
+        }
+      } catch (err) {
+        if (!this.closed && !taskBag(this).closed) {
+          item.dismissed = prev;
+          this.instructionError = { key: item.key, message: String(err?.message ?? err) };
+        }
+      } finally {
+        this.instructionBusy = null;
+        if (!this.closed && !taskBag(this).closed) this.loadHealth(cx, { force: true });
+      }
+    }));
+  }
+
+  healthRowView(t, item) {
+    const top = h_flex().gap(8).items_center().text_size(13)
+      .child(div().size(8).flex_none().rounded(4).bg(item.status === "ok" ? t.done : item.status === "warn" ? t.ansi3 : t.blocked))
+      .child(div().w(128).flex_none().min_w(0).truncate().tooltip(item.label).text_color(t.foreground).child(item.label))
+      .child(div().flex_1().min_w(0).truncate().tooltip(item.detail).text_size(11).text_color(item.status === "bad" ? t.blocked : t.muted).child(item.detail));
+    const ci = item.claudeInstruction;
+    if (!ci) return top.id(`settings-health-${item.id}`);
+    const busy = Boolean(this.instructionBusy);
+    const previewOpen = this.instructionPreview === ci.key && !ci.ok && ci.canApply;
+    const err = this.instructionError?.key === ci.key ? this.instructionError.message : null;
+    const notice = this.instructionNotice?.key === ci.key ? this.instructionNotice.message : null;
+    return v_flex().id(`settings-health-${item.id}`).gap(6)
+      .child(top)
+      .when(!ci.ok, (el) => el.child(h_flex().pl(152).gap(6).items_center()
+        .when(ci.canApply, (row) => row.child(button(t, `settings-health-${item.id}-share`, "Share my instructions",
+          (cx) => this.toggleInstructionPreview(ci.key, cx), { size: "sm", disabled: busy })))
+        .when(!ci.dismissed, (row) => row.child(button(t, `settings-health-${item.id}-dismiss`, "Dismiss",
+          (cx) => this.setInstructionDismissed(ci, true, cx), { size: "sm", kind: "ghost", disabled: busy })))
+        .when(ci.dismissed, (row) => row.child(button(t, `settings-health-${item.id}-restore`, "Restore",
+          (cx) => this.setInstructionDismissed(ci, false, cx), { size: "sm", kind: "ghost", disabled: busy })))))
+      .when(previewOpen, (el) => el.child(v_flex().id(`settings-health-${item.id}-preview`).ml(152).p(10).gap(6)
+        .rounded(6).border_1().border_color(t.border).bg(t.raised)
+        .children((ci.changes ?? []).map((c, i) => div().id(`settings-health-${item.id}-change-${i}`).text_size(11).text_color(t.foreground).child(c.summary)))
+        .children((ci.kept ?? []).map((k, i) => div().id(`settings-health-${item.id}-kept-${i}`).text_size(11).text_color(t.dim).child(k)))
+        .when(Boolean(err), (box) => box.child(div().id(`settings-health-${item.id}-error`).text_size(11).text_color(t.blocked).child(err)))
+        .child(h_flex().gap(6).items_center()
+          .child(button(t, `settings-health-${item.id}-apply`, busy ? "Applying…" : "Apply",
+            (cx) => this.applyClaudeInstructions(ci, cx), { kind: "solid", size: "sm", disabled: busy }))
+          .child(button(t, `settings-health-${item.id}-cancel`, "Cancel",
+            (cx) => this.toggleInstructionPreview(ci.key, cx), { size: "sm", kind: "ghost", disabled: busy })))))
+      .when(Boolean(err) && !previewOpen, (el) => el.child(div().id(`settings-health-${item.id}-error`).pl(152).text_size(11).text_color(t.blocked).child(err)))
+      .when(Boolean(notice) && !previewOpen, (el) => el.child(div().id(`settings-health-${item.id}-notice`).pl(152).text_size(11).text_color(t.dim).child(notice)));
   }
 
   deepRow(r = { account: "repo", model: "", effort: "high" }) {
@@ -486,16 +615,22 @@ export class Settings {
           .child(button(t, `sr-remove-${r.id}`, "×", (cx) => this.removeReply(r, cx), { size: "sm", tip: "Remove reply" }))),
         h_flex().child(button(t, "settings-add-reply", "+ Reply", (cx) => this.addReply(cx), { size: "sm" })),
       ]))
-      .child(this.section(t, "settings-health", "HEALTH", [], [
-        h_flex().gap(8).items_center()
-          .child(div().flex_1().text_size(11).text_color(t.dim).child(this.health ? "" : "Checking…"))
-          .child(button(t, "settings-health-refresh", this.healthBusy ? "Checking…" : "Refresh", (cx) => this.loadHealth(cx),
-            { size: "sm", disabled: Boolean(this.healthBusy) })),
-        ...(this.health ?? []).map((item) => h_flex().id(`settings-health-${item.id}`).gap(8).items_center().text_size(13)
-          .child(div().size(8).flex_none().rounded(4).bg(item.status === "ok" ? t.done : item.status === "warn" ? t.ansi3 : t.blocked))
-          .child(div().w(128).flex_none().text_color(t.foreground).child(item.label))
-          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(item.status === "bad" ? t.blocked : t.muted).child(item.detail))),
-      ]))
+      .child(this.section(t, "settings-health", "HEALTH", [], (() => {
+        const allHealth = this.health ?? [];
+        const dismissedCount = allHealth.filter((item) => item.claudeInstruction?.dismissed).length;
+        const visibleHealth = allHealth.filter((item) => !item.claudeInstruction?.dismissed || this.showDismissedInstructions);
+        return [
+          h_flex().gap(8).items_center()
+            .child(div().flex_1().text_size(11).text_color(t.dim).child(this.health ? "" : "Checking…"))
+            .when(dismissedCount > 0, (el) => el.child(button(t, "settings-health-show-dismissed",
+              this.showDismissedInstructions ? "Hide dismissed" : `Show ${dismissedCount} dismissed`,
+              (cx) => { this.showDismissedInstructions = !this.showDismissedInstructions; cx.notify(); },
+              { size: "sm", kind: "ghost" })))
+            .child(button(t, "settings-health-refresh", this.healthBusy ? "Checking…" : "Refresh", (cx) => this.loadHealth(cx, { force: true }),
+              { size: "sm", disabled: Boolean(this.healthBusy || this.instructionBusy) })),
+          ...visibleHealth.map((item) => this.healthRowView(t, item)),
+        ];
+      })()))
       .child(this.section(t, "settings-about", "ABOUT", [], [
         div().id("settings-about-line").text_size(13).text_color(this.about ? t.foreground : t.dim).child(this.about?.text ?? "Reading versions…"),
         this.about?.update ? div().id("settings-about-update").text_size(11).text_color(t.dim).child(this.about.update) : null,

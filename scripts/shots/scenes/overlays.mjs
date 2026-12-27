@@ -21,6 +21,7 @@ export const OVERLAYS = {
   week: ["mods/relevo/week.js", "LedgerWeek", { role: "ledger-week" }, 720, 460],
   usage: ["mods/relevo/usage.js", "UsageDialog", { role: "usage" }, 880, 620],
   settings: ["mods/relevo/settings.js", "Settings", { role: "settings" }, 760, 620],
+  "settings-instructions": ["mods/relevo/settings.js", "Settings", { role: "settings" }, 760, 620],
   dispatch: ["mods/relevo/dispatch.js", "Dispatch", { role: "dispatch" }, 580, 520],
   "deep-review": ["mods/relevo/deep-review-dialog.js", "DeepReviewDialog", { role: "deep-review", pr: PR, folder: ROOT }, 620, 300],
   "account-status": ["mods/relevo/account-status.js", "AccountStatus", { role: "account-status", detail: true }, 440, 480],
@@ -38,16 +39,54 @@ export default async function scene({ fake, cx, flush, load, repo }) {
     fake.agents = [{ address: "t9", status: "working", cwd: "/home/demo/code/billing" }];
     fake.stored["relevo.clonePRs"] = { "/home/demo/code/api-gateway": { repo: "acme/api-gateway", open: 2 }, "/home/demo/code/web-app": { repo: "acme/web-app", open: 1 } };
   }
-  fake.exec = (cmd, args) => (cmd === "git" && args.includes("worktree")
-    ? { stdout: `worktree ${ROOT}\nHEAD 1111111\nbranch refs/heads/main\n\nworktree ${ROOT}-cache\nHEAD 2222222\nbranch refs/heads/fix/cache-auth\n` }
-    : cmd === "git" && args.includes("ls-files") ? { stdout: ["src/limiter/clock.ts", "src/limiter/bucket.ts", "test/ratelimit.test.ts", "README.md"].join("\0") }
-      : null);
+  fake.exec = (cmd, args) => {
+    if (cmd === "git" && args.includes("worktree")) {
+      return { stdout: `worktree ${ROOT}\nHEAD 1111111\nbranch refs/heads/main\n\nworktree ${ROOT}-cache\nHEAD 2222222\nbranch refs/heads/fix/cache-auth\n` };
+    }
+    if (cmd === "git" && args.includes("ls-files")) {
+      return { stdout: ["src/limiter/clock.ts", "src/limiter/bucket.ts", "test/ratelimit.test.ts", "README.md"].join("\0") };
+    }
+    if ((name === "settings" || name === "settings-instructions") && /cli\.mjs$/.test(args?.[0] ?? "")) {
+      const payload = JSON.parse(args.at(-1));
+      if (payload.action === "check-claude-instructions") {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            result: {
+              hasGlobal: true,
+              global: { claudeMd: true, rules: true },
+              accounts: [
+                {
+                  key: "work",
+                  label: "Work Engineering",
+                  claudeDir: ".claude-work",
+                  displayDir: "~/.claude-work",
+                  claudeMd: "missing-import",
+                  rules: "missing",
+                  ok: false,
+                  canApply: true,
+                  changes: [
+                    { kind: "prepend-import", summary: "Back up ~/.claude-work/CLAUDE.md and prepend @~/.claude/CLAUDE.md" },
+                    { kind: "link-rules", summary: "Link ~/.claude-work/rules -> ~/.claude/rules" },
+                  ],
+                  kept: [],
+                  dismissed: false,
+                },
+              ],
+            },
+          }),
+        };
+      }
+    }
+    return null;
+  };
   // The repo's own bindings, so a row shows the key a new install gets.
   fake.files["/home/demo/.config/herdr-app/keys.json"] = readFileSync(join(repo, "keys.json"), "utf8");
   await (await load("mods/relevo/ui.js")).loadKeys();
   const View = (await load(file))[exported], view = new View();
   await view.init?.(fake.props, cx);
   await flush();
+  if (name === "settings-instructions") view.toggleInstructionPreview("work", cx);
   if (process.env.MENU_AT) (view.part ?? view).menuAt = process.env.MENU_AT;
   return { el: view.render(cx), width, height };
 }

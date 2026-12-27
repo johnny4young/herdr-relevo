@@ -18,7 +18,55 @@ function codexRow({ version, role, problem, notice }) {
   return { id: "codex", label: "Codex CLI", status, detail: detail.slice(0, 200) };
 }
 
-export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts = [], quotaMode = null, repoRuns = null, rules = null, codex = null }) {
+function claudeInstructionDetail(a) {
+  const mdOk = a.claudeMd === "imported" || a.claudeMd === "linked";
+  const rulesOk = a.rules === "linked";
+  if (a.ok) {
+    if (a.claudeMd && a.rules) return "shares ~/.claude/CLAUDE.md and rules";
+    if (a.claudeMd === "linked") return "links ~/.claude/CLAUDE.md";
+    if (a.claudeMd === "imported") return "imports ~/.claude/CLAUDE.md";
+    if (a.rules === "linked") return "links ~/.claude/rules";
+    return "shares global instructions";
+  }
+  const mdMiss = a.claudeMd && !mdOk;
+  const rulesMiss = a.rules && !rulesOk;
+  if (mdMiss && rulesMiss) {
+    if (a.rules === "own") return "misses ~/.claude/CLAUDE.md; keeps its own rules/";
+    if (a.claudeMd === "unreadable") return "CLAUDE.md unreadable; missing link to ~/.claude/rules";
+    if (a.claudeMd === "conflict" || a.claudeMd === "own-symlink") return "keeps its own CLAUDE.md; missing link to ~/.claude/rules";
+    return "missing ~/.claude/CLAUDE.md import and rules link";
+  }
+  if (mdMiss) {
+    if (a.claudeMd === "missing") return "missing ~/.claude/CLAUDE.md import";
+    if (a.claudeMd === "missing-import") return "CLAUDE.md does not import ~/.claude/CLAUDE.md";
+    if (a.claudeMd === "unreadable") return "CLAUDE.md could not be read or is too large";
+    return "uses its own CLAUDE.md (not ~/.claude/CLAUDE.md)";
+  }
+  if (a.rules === "own") return "uses its own rules/ (not ~/.claude/rules)";
+  return "missing link to ~/.claude/rules";
+}
+
+export function claudeInstructionRow(a) {
+  return {
+    id: `claude-instructions-${a.key}`,
+    label: `${a.label || a.key} instructions`,
+    status: a.ok ? "ok" : "warn",
+    detail: claudeInstructionDetail(a),
+    claudeInstruction: {
+      key: a.key,
+      label: a.label,
+      claudeDir: a.claudeDir,
+      displayDir: a.displayDir,
+      ok: a.ok,
+      canApply: a.canApply,
+      changes: a.changes,
+      kept: a.kept,
+      dismissed: a.dismissed,
+    },
+  };
+}
+
+export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts = [], quotaMode = null, repoRuns = null, rules = null, codex = null, claudeInstructions = null }) {
   const rows = [];
   const gitVer = /\d+\.\d+\.\d+/.exec(git?.stdout ?? "")?.[0];
   rows.push({
@@ -85,5 +133,8 @@ export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, acc
     });
   }
   if (rules) rows.push({ id: "review-rules", label: "Review rules", status: rules.error || rules.problem ? "warn" : "ok", detail: rules.error || ((rules.problem || !rules.rules?.length) && rules.note) || "readable" });
+  if (claudeInstructions?.hasGlobal && Array.isArray(claudeInstructions.accounts)) {
+    for (const acct of claudeInstructions.accounts) rows.push(claudeInstructionRow(acct));
+  }
   return rows;
 }
