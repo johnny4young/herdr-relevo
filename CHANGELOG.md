@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Relevo requires Node.js 26.15.1 or newer.** `install` and `doctor` reject older Node.js releases (blocking CVE-2026-143945), `doctor` checks the version of the pinned `relevo-install/node` binary, and a Node-only reinstall stops an idle coordinator and reminds you to restart Herdr and any running Glance server or forwarder.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.

@@ -41,6 +41,101 @@ const sha = (data) => createHash('sha256').update(data).digest('hex');
 const read = (file) => { try { return fs.readFileSync(file); } catch { return null; } };
 const skipped = (rel) => rel.split('/').some((part) => part.startsWith('.') || part === 'test') || /\.d\.ts$|\.new$|(^|\/)jsconfig\.json$/.test(rel);
 
+export const MIN_NODE = '26.15.1';
+const MIN_NODE_27_ALPHA = '27.0.0-alpha.0.4.0';
+
+export function parseNodeVersion(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  const match = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(trimmed);
+  if (!match) return null;
+  const pre = match[4] ?? null;
+  if (pre !== null && pre.split('.').some((part) => !part)) return null;
+  const text = trimmed.replace(/^v/, '').replace(/\+.*$/, '');
+  return { major: Number(match[1]), minor: Number(match[2] ?? 0), patch: Number(match[3] ?? 0), pre, text };
+}
+
+function normalizeNodeVersion(value) {
+  if (typeof value === 'string') return parseNodeVersion(value);
+  if (value && typeof value === 'object'
+    && Number.isInteger(value.major) && value.major >= 0
+    && Number.isInteger(value.minor) && value.minor >= 0
+    && Number.isInteger(value.patch) && value.patch >= 0
+    && (value.pre === null || (typeof value.pre === 'string' && !value.pre.split('.').some((part) => !part)))) {
+    return value;
+  }
+  return null;
+}
+
+export function compareNodeVersion(a, b) {
+  const left = normalizeNodeVersion(a), right = normalizeNodeVersion(b);
+  if (!left || !right) throw new TypeError('Invalid Node.js version');
+  for (const field of ['major', 'minor', 'patch']) {
+    if (left[field] !== right[field]) return left[field] < right[field] ? -1 : 1;
+  }
+  if (left.pre === right.pre) return 0;
+  if (left.pre === null) return 1;
+  if (right.pre === null) return -1;
+  const lp = left.pre.split('.'), rp = right.pre.split('.');
+  for (let i = 0; i < Math.min(lp.length, rp.length); i++) {
+    if (lp[i] === rp[i]) continue;
+    const ln = /^\d+$/.test(lp[i]), rn = /^\d+$/.test(rp[i]);
+    if (ln && rn) {
+      const diff = Number(lp[i]) - Number(rp[i]);
+      if (diff !== 0) return diff < 0 ? -1 : 1;
+      continue;
+    }
+    if (ln !== rn) return ln ? -1 : 1;
+    return lp[i] < rp[i] ? -1 : 1;
+  }
+  return lp.length === rp.length ? 0 : lp.length < rp.length ? -1 : 1;
+}
+
+export function minNodeVersion(source) {
+  const nvmrc = source ? parseNodeVersion(read(path.join(source, '.nvmrc'))?.toString()) : null;
+  return nvmrc && compareNodeVersion(nvmrc, MIN_NODE) > 0 ? nvmrc.text : MIN_NODE;
+}
+
+export function checkNodeVersion(version, { source } = {}) {
+  const min = minNodeVersion(source), parsed = parseNodeVersion(version);
+  if (!parsed) {
+    return { ok: false, version: null, min, cve: null, reason: `Could not read a Node.js version (need Node.js >= ${min})` };
+  }
+  if (parsed.major === 26 && compareNodeVersion(parsed, MIN_NODE) < 0) {
+    return {
+      ok: false, version: parsed.text, min, cve: 'CVE-2026-143945',
+      reason: `Node ${parsed.text} is vulnerable to CVE-2026-143945 (V8 JSON.parse UAF); upgrade to Node.js >= ${min}`,
+    };
+  }
+  if (parsed.major === 27 && parsed.minor === 0 && parsed.patch === 0 && parsed.pre !== null) {
+    const tag = parsed.pre.split('.')[0].toLowerCase();
+    const target = compareNodeVersion(min, MIN_NODE_27_ALPHA) > 0 ? min : MIN_NODE_27_ALPHA;
+    const ltsHint = compareNodeVersion(min, MIN_NODE) === 0 ? ` or Node 26 LTS >= ${MIN_NODE}` : '';
+    if (tag === 'alpha' && compareNodeVersion(parsed, MIN_NODE_27_ALPHA) < 0) {
+      return {
+        ok: false, version: parsed.text, min: target, cve: 'CVE-2026-143945',
+        reason: `Node ${parsed.text} is vulnerable to CVE-2026-143945 (V8 JSON.parse UAF); upgrade to Node.js >= ${target}${ltsHint}`,
+      };
+    }
+    if (!['alpha', 'beta', 'rc'].includes(tag)) {
+      return {
+        ok: false, version: parsed.text, min: target, cve: 'CVE-2026-143945',
+        reason: `Node ${parsed.text} cannot confirm the fix for CVE-2026-143945; upgrade to Node.js >= ${target}${ltsHint}`,
+      };
+    }
+  }
+  if (compareNodeVersion(parsed, min) < 0) {
+    return { ok: false, version: parsed.text, min, cve: null, reason: `Node ${parsed.text} runs this; Relevo needs Node.js >= ${min}` };
+  }
+  return { ok: true, version: parsed.text, min, cve: null, reason: null };
+}
+
+const probeNodeVersion = (bin, env) => {
+  const r = spawnSync(bin, ['-v'], { env, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (r.error || r.status !== 0) return null;
+  return (r.stdout ?? '').trim().split('\n')[0]?.trim() || null;
+};
+
 function walk(dir, base = dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name);
@@ -158,12 +253,17 @@ export function pruneBackups(root, keep = KEEP_BACKUPS) {
 // A coordinator that is running keeps the code it started with. An idle one is stopped, so the next run starts
 // the new version; a busy one finishes its runs first and then rests on its own.
 export function stopIdleCoordinator(root, { log = () => {}, kill = process.kill,
-  ps = (pid) => spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '' } = {}) {
+  ps = (pid) => spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '',
+  onlyIfDifferentNode = null } = {}) {
   const dir = path.join(root, 'relevo-workflow');
   let pid, tasks = null;
   try { pid = JSON.parse(fs.readFileSync(path.join(dir, 'engine.lock', 'owner.json'), 'utf8')).pid; } catch { return 'none'; }
   const command = Number.isSafeInteger(pid) && pid > 0 ? String(ps(pid)) : '';
   if (!command.includes(path.join(root, 'mods/relevo/runtime/cli.mjs')) || !command.includes(`--home ${root} serve`)) return 'none';
+  if (onlyIfDifferentNode) {
+    const trimmed = command.trimStart();
+    if (trimmed === onlyIfDifferentNode || trimmed.startsWith(`${onlyIfDifferentNode} `)) return 'none';
+  }
   try { tasks = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).tasks; } catch { /* unreadable: leave it running */ }
   if (!Array.isArray(tasks) || needsEngine(tasks)) { log('runs   the Runs coordinator keeps the previous version until its runs are done'); return 'busy'; }
   try { kill(pid, 'SIGTERM'); } catch { return 'none'; }
@@ -171,8 +271,14 @@ export function stopIdleCoordinator(root, { log = () => {}, kill = process.kill,
   return 'stopped';
 }
 
-export function install({ source, root, dry = false, log = () => {}, coordinator = {}, panels }) {
+export function install({ source, root, dry = false, log = () => {}, coordinator = {}, panels, nodeVersion = process.versions.node }) {
   if (!fs.existsSync(root)) throw Error(`${root} does not exist. Open the Herdr app once, or pass --root.`);
+  const nodeCheck = checkNodeVersion(nodeVersion, { source });
+  if (!nodeCheck.ok) throw Error(nodeCheck.reason);
+  const prevNode = read(path.join(root, STATE, 'node'))?.toString().trim() || null;
+  const prevManifest = readManifest(root);
+  const nodeChanged = Boolean((prevNode || prevManifest) && (prevNode !== process.execPath || prevManifest?.nodeVersion !== nodeCheck.version));
+  if (nodeChanged) log(`node   ${process.execPath} (Node ${nodeCheck.version})`);
   const on = panels ?? storedPanels(root);
   if (panels) log(`panels ${PANEL_KEYS.map((k) => `${k} ${on.includes(k) ? 'on' : 'off'}`).join(', ')}`);
   if (panels && !dry) writeAtomic(path.join(root, PANELS_FILE), panelsText(on));
@@ -204,13 +310,16 @@ export function install({ source, root, dry = false, log = () => {}, coordinator
       if (fs.existsSync(real)) writeAtomic(path.join(backup, 'keys.json'), fs.readFileSync(real));
       writeAtomic(real, `${JSON.stringify({ ...keys.theirs, 'layout:relevo': keys.section }, null, 2)}\n`);
     }
-    writeAtomic(manifestPath(root), `${JSON.stringify({ version: versionOf(source), installedAt: new Date().toISOString(), files, keys: keys.ours }, null, 2)}\n`);
+    writeAtomic(manifestPath(root), `${JSON.stringify({ version: versionOf(source), installedAt: new Date().toISOString(), nodeVersion: nodeCheck.version, files, keys: keys.ours }, null, 2)}\n`);
     // The Herdr app's PATH has no node from fnm or nvm: Runs start the node this install ran with.
     writeAtomic(path.join(root, STATE, 'node'), `${process.execPath}\n`);
-    if (steps.some((step) => !['same', 'keep', 'stay'].includes(step.how) && /^mods\/relevo\/(runtime|lib)\//.test(step.rel))) stopIdleCoordinator(root, { log, ...coordinator });
+    const runtimeChanged = steps.some((step) => !['same', 'keep', 'stay'].includes(step.how) && /^mods\/relevo\/(runtime|lib)\//.test(step.rel));
+    stopIdleCoordinator(root, { log, ...coordinator, ...(runtimeChanged || nodeChanged ? {} : { onlyIfDifferentNode: process.execPath }) });
+    if (nodeChanged) log('node   restart Herdr (and any running Glance server or forwarder) once open runs finish so mods use the new Node, then run install again if a run was open or started before the restart');
   }
   const summary = [...Object.entries(count).filter(([how]) => how !== 'same' && how !== 'stay').map(([how, n]) => `${n} ${how}`),
-    ...(Object.keys(keys.add).length + keys.moved.length ? [`${Object.keys(keys.add).length + keys.moved.length} keys`] : [])].join(', ');
+    ...(Object.keys(keys.add).length + keys.moved.length ? [`${Object.keys(keys.add).length + keys.moved.length} keys`] : []),
+    ...(nodeChanged ? ['node'] : [])].join(', ');
   log(`${dry ? 'Would install' : 'Installed'} Relevo ${versionOf(source)} in ${root}: ${summary || 'nothing to change'}.`);
   if (!dry && fs.existsSync(backup)) log(`What it replaced is in ${backup}`);
   if (!dry) pruneBackups(root);
@@ -264,7 +373,7 @@ export async function smokeTest({ root, env = process.env, log = () => {}, run }
   return result;
 }
 
-export function doctor({ source, root, filesOnly = false, env = process.env, log = () => {} }) {
+export function doctor({ source, root, filesOnly = false, env = process.env, log = () => {}, nodeVersion = process.versions.node, probeNode }) {
   let failed = 0;
   const ok = (text) => log(`ok    ${text}`), warn = (text) => log(`warn  ${text}`), fail = (text) => { failed++; log(`FAIL  ${text}`); };
   const manifest = readManifest(root);
@@ -283,8 +392,15 @@ export function doctor({ source, root, filesOnly = false, env = process.env, log
   if (total && !missing.length) ok(`${total} files of Relevo ${manifest.version}${changed.length ? `, ${changed.length} changed by you` : ''}`);
   if (fs.existsSync(path.join(root, CONFIG))) ok('config.js is there'); else fail(`${CONFIG} is missing. Run install.`);
   const node = read(path.join(root, STATE, 'node'))?.toString().trim();
+  let pinnedOk = false;
   if (!node) fail('Relevo does not know which node runs its Runs. Run install.');
-  else { try { fs.accessSync(node, fs.constants.X_OK); ok(`Runs use ${node}`); } catch { fail(`Runs use ${node}, which is gone. Run install again.`); } }
+  else {
+    try {
+      fs.accessSync(node, fs.constants.X_OK);
+      pinnedOk = true;
+      if (filesOnly) ok(`Runs use ${node}`);
+    } catch { fail(`Runs use ${node}, which is gone. Run install again.`); }
+  }
   const current = source && fs.existsSync(path.join(source, 'CHANGELOG.md')) ? versionOf(source) : null;
   if (current && current !== manifest.version) warn(`installed ${manifest.version}, this checkout is ${current}: run install to update`);
   // The same version can still lag: merged work lands before a release.
@@ -307,8 +423,27 @@ export function doctor({ source, root, filesOnly = false, env = process.env, log
   for (const name of ['git', 'gh', 'hc', 'jq']) if (onPath(name, env)) ok(name); else fail(`${name} is not on PATH`);
   if (!onPath('claude', env) && !onPath('codex', env)) fail('neither claude nor codex is on PATH'); else ok(['claude', 'codex'].filter((name) => onPath(name, env)).join(' and '));
   if (!onPath('terminal-notifier', env)) warn('terminal-notifier is not installed: a click on an alert will not land on the agent');
-  const wanted = Number(read(path.join(source ?? '', '.nvmrc'))?.toString().trim()), have = Number(process.versions.node.split('.')[0]);
-  if (wanted && have < wanted) fail(`Node ${have} runs this; Runs need Node ${wanted} or newer`); else ok(`node ${process.versions.node}`);
+  const currentNode = checkNodeVersion(nodeVersion, { source });
+  if (!currentNode.ok) fail(currentNode.reason);
+  else ok(`node ${currentNode.version}`);
+  if (pinnedOk) {
+    const pinnedRaw = (probeNode ?? ((bin) => probeNodeVersion(bin, env)))(node);
+    if (!pinnedRaw || !parseNodeVersion(pinnedRaw)) {
+      fail(`Runs use ${node}, which did not report a Node.js version. Run install again.`);
+    } else {
+      const pinnedCheck = checkNodeVersion(pinnedRaw, { source });
+      if (!pinnedCheck.ok) {
+        const hint = currentNode.ok
+          ? `your shell has Node ${currentNode.version}: run install to update`
+          : 'upgrade Node.js and run install';
+        fail(`Runs use ${node} (${pinnedCheck.reason}); ${hint}`);
+      } else if (currentNode.ok && compareNodeVersion(pinnedCheck.version, currentNode.version) < 0) {
+        warn(`Runs use ${node} (Node ${pinnedCheck.version}), behind this shell's Node ${currentNode.version}: run install to update`);
+      } else {
+        ok(`Runs use ${node} (Node ${pinnedCheck.version})`);
+      }
+    }
+  }
   if (onPath('gh', env) && spawnSync('gh', ['auth', 'status'], { env, stdio: 'ignore' }).status !== 0) warn('gh is not signed in: run gh auth login');
   const hook = path.join(root, 'mods/relevo/hooks/relevo-labels.sh');
   if (fs.existsSync(hook) && onPath('jq', env)) {
