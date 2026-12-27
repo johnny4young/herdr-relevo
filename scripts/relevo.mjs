@@ -12,7 +12,7 @@ import { RELEVO_MODS, SMOKE_FILE, smoke, smokeRecord } from '../mods/relevo/lib/
 import { PANELS_FILE, PANEL_KEYS, applyPanels, panelsText, parsePanels, readPanels } from '../mods/relevo/lib/panels.js';
 import { summarize as summarizeUsage } from '../mods/relevo/lib/usage.js';
 import { formatStats, summarizeStuck } from '../mods/relevo/lib/stuck-stats.js';
-import { buildErrorReport, runDoctorReport } from './doctor-report.mjs';
+import { buildErrorReport, createSecretScrubber, readRegularFileSafe, runDoctorReport } from './doctor-report.mjs';
 
 const MODS = RELEVO_MODS;
 const LAYOUTS = ['layouts/relevo.json', 'layouts/relevo.svg'];
@@ -75,9 +75,13 @@ export function sourceFiles(source, on = PANEL_KEYS) {
 export const versionOf = (source) => /^## (\d+\.\d+\.\d+)/m.exec(read(path.join(source, 'CHANGELOG.md'))?.toString() ?? '')?.[1] ?? 'unknown';
 const manifestPath = (root) => path.join(root, STATE, 'installed.json');
 export function readManifest(root) {
+  const raw = readRegularFileSafe(manifestPath(root));
+  if (!raw) return null;
   try {
-    const manifest = JSON.parse(fs.readFileSync(manifestPath(root), 'utf8'));
-    return manifest && typeof manifest.files === 'object' ? manifest : null;
+    const manifest = JSON.parse(raw.toString('utf8'));
+    return manifest && typeof manifest === 'object' && !Array.isArray(manifest)
+      && manifest.files && typeof manifest.files === 'object' && !Array.isArray(manifest.files)
+      ? manifest : null;
   } catch { return null; }
 }
 
@@ -123,11 +127,13 @@ const confinedPath = (root, rel) => {
 // launch keys only count for the accounts their config.js names. A key still on the command Relevo gave it
 // before moves to the new one; with no record of that, any Relevo command on one of Relevo's keys counts.
 export function missingKeys(source, root) {
-  const ours = JSON.parse(fs.readFileSync(path.join(source, 'keys.json'), 'utf8'))['layout:relevo'] ?? {};
-  const file = path.join(root, 'keys.json'), raw = read(file);
+  const sourceKeysBuf = readRegularFileSafe(path.join(source, 'keys.json'));
+  if (!sourceKeysBuf) throw Error(`Cannot read ${path.join(source, 'keys.json')}`);
+  const ours = JSON.parse(sourceKeysBuf.toString('utf8'))['layout:relevo'] ?? {};
+  const file = path.join(root, 'keys.json'), raw = readRegularFileSafe(file);
   let theirs = {};
-  if (raw) { try { theirs = JSON.parse(raw.toString()); } catch { return { file, ours, unreadable: true, add: {}, moved: [], taken: [] }; } }
-  const config = read(path.join(root, CONFIG))?.toString() ?? read(path.join(source, CONFIG))?.toString() ?? '';
+  if (raw) { try { theirs = JSON.parse(raw.toString('utf8')); } catch { return { file, ours, unreadable: true, add: {}, moved: [], taken: [] }; } }
+  const config = readRegularFileSafe(path.join(root, CONFIG))?.toString('utf8') ?? readRegularFileSafe(path.join(source, CONFIG))?.toString('utf8') ?? '';
   const wanted = Object.entries(ours).filter(([, command]) => {
     const account = /^relevo\.launch-(.+)$/.exec(command)?.[1];
     return !account || account === 'best' || new RegExp(`key:\\s*"${escapeRegex(account)}"`).test(config);
@@ -346,8 +352,15 @@ export function main(argv, { log = console.log, env = process.env, doctorFn = do
     else { log(HELP); return command === 'help' || command === '--help' || command === '-h' ? 0 : 2; }
     return 0;
   } catch (error) {
-    if (command === 'doctor' && options.json) {
-      log(JSON.stringify(buildErrorReport({ error, redact: Boolean(options.redact), filesOnly: Boolean(options.filesOnly), env }), null, 2));
+    if (command === 'doctor') {
+      if (options.json) {
+        log(JSON.stringify(buildErrorReport({ error, redact: Boolean(options.redact), filesOnly: Boolean(options.filesOnly), env }), null, 2));
+        return 1;
+      }
+      const message = options.redact
+        ? 'Internal error running doctor'
+        : createSecretScrubber(env)(String(error?.message ?? error ?? 'Internal error running doctor'));
+      log(`relevo: ${message}`);
       return 1;
     }
     log(`relevo: ${error.message}`);

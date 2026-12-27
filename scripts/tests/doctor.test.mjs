@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { install, doctor, main } from "../relevo.mjs";
+import { spawnSync } from "node:child_process";
+import { install, doctor, main, readManifest } from "../relevo.mjs";
 import { classifySmokeFailure, createSecretScrubber } from "../doctor-report.mjs";
 
 const EXPECTED_TOP_KEYS = [
@@ -43,7 +44,15 @@ const parseJsonLog = (out) => {
   return JSON.parse(out[0]);
 };
 
+const REAL_BASH = ["/bin/bash", "/usr/bin/bash"].find((p) => fs.existsSync(p))
+  ?? (process.env.PATH ?? "").split(path.delimiter).map((d) => path.join(d, "bash")).find((p) => fs.existsSync(p));
+
 function makeStandardBin(dir) {
+  if (REAL_BASH) {
+    const dest = path.join(dir, "bash");
+    fs.rmSync(dest, { force: true });
+    fs.symlinkSync(REAL_BASH, dest);
+  }
   writeStub(dir, "git", 'echo "git version 2.47.1"');
   writeStub(dir, "git-lfs", 'echo "git-lfs/3.5.1 (GitHub; darwin arm64)"');
   writeStub(dir, "gh", 'if [ "$1" = "auth" ]; then echo "Logged in to github.com account normal-user (keyring)"; echo "  - Active account: true"; exit 0; fi');
@@ -55,10 +64,6 @@ function makeStandardBin(dir) {
   writeStub(dir, "codex", 'echo "codex-cli 0.180.0"');
   writeStub(dir, "agy", 'echo "agy 1.4.2"');
   writeStub(dir, "terminal-notifier", "exit 0");
-}
-
-function makeBashAwarePath(binDir) {
-  return `${binDir}${path.delimiter}/bin${path.delimiter}/usr/bin`;
 }
 
 beforeEach(() => {
@@ -101,7 +106,7 @@ test("healthy doctor --json emits full schemaVersion 1 report and exits 0", () =
 
   const code = main(["doctor", "--json", "--source", source, "--root", root], {
     log,
-    env: { PATH: makeBashAwarePath(bin), HOME: base },
+    env: { PATH: bin, HOME: base },
   });
   assert.equal(code, 0);
   const report = parseJsonLog(lines);
@@ -192,7 +197,7 @@ test("uninstalled root in --json mode emits full schemaVersion 1 with probes and
   makeStandardBin(bin);
   const code = main(["doctor", "--json", "--source", source, "--root", root], {
     log,
-    env: { PATH: makeBashAwarePath(bin), HOME: base },
+    env: { PATH: bin, HOME: base },
   });
   assert.equal(code, 1);
   const report = parseJsonLog(lines);
@@ -270,7 +275,7 @@ test("symlink integrity: checkout escape warns, incomplete checkout and missing 
   fs.mkdirSync(path.join(root, "mods/issues"), { recursive: true });
   makeStandardBin(bin);
 
-  const result = doctor({ source, root, json: true, env: { PATH: makeBashAwarePath(bin), HOME: base }, log });
+  const result = doctor({ source, root, json: true, env: { PATH: bin, HOME: base }, log });
   assert.equal(result.failed, 0);
   const report = parseJsonLog(lines);
   assert.equal(report.relevo.behindCheckoutFiles, null);
@@ -323,17 +328,16 @@ test("gh auth treats exit 1 with active account as authenticated in text and JSO
   fs.mkdirSync(path.join(root, "mods/issues"), { recursive: true });
   makeStandardBin(bin);
   const secretToken = ["ghp", "1234567890abcdefghijklmnop"].join("_");
-  writeStub(bin, "gh", `cat <<'EOF' >&2
-github.com
-  ✓ Logged in to github.com account alice-gh-secret (keyring)
-  - Active account: true
-  - Token: ${secretToken}
-  X Failed to log in to github.com account broken-other (keyring)
-EOF
+  writeStub(bin, "gh", `printf '%s\\n' \\
+  "github.com" \\
+  "  ✓ Logged in to github.com account alice-gh-secret (keyring)" \\
+  "  - Active account: true" \\
+  "  - Token: ${secretToken}" \\
+  "  X Failed to log in to github.com account broken-other (keyring)" >&2
 exit 1`);
 
   // JSON mode (without --redact)
-  const jsonRes = doctor({ source, root, json: true, env: { PATH: makeBashAwarePath(bin), HOME: base }, log });
+  const jsonRes = doctor({ source, root, json: true, env: { PATH: bin, HOME: base }, log });
   assert.equal(jsonRes.failed, 0);
   const rawJson = lines[0];
   const report = parseJsonLog(lines);
@@ -345,7 +349,7 @@ exit 1`);
 
   // Text mode (without --redact)
   lines = [];
-  doctor({ source, root, json: false, env: { PATH: makeBashAwarePath(bin), HOME: base }, log });
+  doctor({ source, root, json: false, env: { PATH: bin, HOME: base }, log });
   const rawText = lines.join("\n");
   assert.ok(!rawText.includes("gh is not signed in"), rawText);
   assert.ok(!rawText.includes("alice-gh-secret"));
@@ -354,20 +358,19 @@ exit 1`);
   // Exit 1 with NO active account -> unauthenticated + warn
   writeStub(bin, "gh", 'echo "You are not logged into any GitHub hosts." >&2; exit 1');
   lines = [];
-  doctor({ source, root, json: true, env: { PATH: makeBashAwarePath(bin), HOME: base }, log });
+  doctor({ source, root, json: true, env: { PATH: bin, HOME: base }, log });
   const unauth = parseJsonLog(lines);
   assert.equal(unauth.tools.gh.authenticated, false);
   assert.ok(unauth.checks.some((c) => c.id === "gh-auth" && c.level === "warn"));
 });
 
 test("git version parsing with suffix, optional git-lfs, agy hook mapping, missing bash, and all 5 hook states", () => {
-  put(source, "mods/relevo/hooks/relevo-labels.sh", `cat <<'EOF'
-acct1 (.claude): installed
-acct2 (.claude-work): outdated
-acct3 (.claude-oss): not installed
-acct4 (.claude-gone): no such folder, skipped
-acct5 (.claude-bad): settings.json is not valid JSON, left as it is
-EOF
+  put(source, "mods/relevo/hooks/relevo-labels.sh", `printf '%s\\n' \\
+  "acct1 (.claude): installed" \\
+  "acct2 (.claude-work): outdated" \\
+  "acct3 (.claude-oss): not installed" \\
+  "acct4 (.claude-gone): no such folder, skipped" \\
+  "acct5 (.claude-bad): settings.json is not valid JSON, left as it is"
 exit 1`);
   install({ source, root });
   fs.mkdirSync(path.join(root, "mods/issues"), { recursive: true });
@@ -375,7 +378,7 @@ exit 1`);
   fs.rmSync(path.join(bin, "git-lfs"));
   writeStub(bin, "git", 'echo "git version 2.47.1.windows.1"');
 
-  const res = doctor({ source, root, json: true, env: { PATH: makeBashAwarePath(bin), HOME: base }, log });
+  const res = doctor({ source, root, json: true, env: { PATH: bin, HOME: base }, log });
   assert.equal(res.failed, 0);
   const report = parseJsonLog(lines);
   assert.deepEqual(report.tools.git, { onPath: true, version: "2.47.1.windows.1", meetsMin: true });
@@ -392,6 +395,7 @@ exit 1`);
 
   // Old git (< 2.40.0) warns, missing bash sets claudeHook.status = "skipped".
   writeStub(bin, "git", 'echo "git version 2.39.5 (Apple Git-154)"');
+  fs.rmSync(path.join(bin, "bash"), { force: true });
   lines = [];
   doctor({ source, root, json: true, env: { PATH: bin, HOME: base }, log });
   const oldReport = parseJsonLog(lines);
@@ -463,7 +467,7 @@ export const QUOTA_POLLING = process.env.MODE ?? "passive";
   fs.mkdirSync(path.join(root, "mods/issues"), { recursive: true });
   makeStandardBin(bin);
   lines = [];
-  doctor({ source, root, json: true, redact: true, env: { PATH: makeBashAwarePath(bin), HOME: base }, log });
+  doctor({ source, root, json: true, redact: true, env: { PATH: bin, HOME: base }, log });
   const rawBroken = lines[0];
   const broken = parseJsonLog(lines);
   assert.equal(broken.config.present, true);
@@ -504,11 +508,10 @@ export const CONTEXTS = [
 export const REPOS_ROOT = "clients/secret-client/repos";
 export const QUOTA_POLLING = "passive";
 `);
-  put(customSource, "mods/relevo/hooks/relevo-labels.sh", `cat <<'EOF'
-claude (.claude-acme): outdated
-p (.claude-p): not installed
-acme-prod (.claude-acme-prod): installed
-EOF
+  put(customSource, "mods/relevo/hooks/relevo-labels.sh", `printf '%s\\n' \\
+  "claude (.claude-acme): outdated" \\
+  "p (.claude-p): not installed" \\
+  "acme-prod (.claude-acme-prod): installed"
 exit 1`);
   put(customSource, "layouts/relevo.json", "{}\n");
   put(customSource, "layouts/relevo.svg", "<svg/>\n");
@@ -544,7 +547,7 @@ exit 1`);
   const fakeGhEnvToken = ["ghp", "secretEnvTokenValue123456"].join("_");
   const fakeAnthropicKey = ["sk", "ant", "api03", "secretKeyValue987654"].join("-");
   const env = {
-    PATH: makeBashAwarePath(bin),
+    PATH: bin,
     HOME: symHome,
     GH_TOKEN: fakeGhEnvToken,
     ANTHROPIC_API_KEY: fakeAnthropicKey,
@@ -633,11 +636,10 @@ export const CONTEXTS = [
 ];
 export const QUOTA_POLLING = "direct";
 `);
-  put(source, "mods/relevo/hooks/relevo-labels.sh", `cat <<'EOF'
-direct (.claude-direct): outdated
-main (.claude-main): installed
-account (.claude-account): not installed
-EOF
+  put(source, "mods/relevo/hooks/relevo-labels.sh", `printf '%s\\n' \\
+  "direct (.claude-direct): outdated" \\
+  "main (.claude-main): installed" \\
+  "account (.claude-account): not installed"
 exit 1`);
   put(source, "keys.json", JSON.stringify({
     "layout:relevo": {
@@ -654,7 +656,7 @@ exit 1`);
   makeStandardBin(bin);
 
   lines = [];
-  doctor({ source, root, json: true, redact: true, env: { PATH: makeBashAwarePath(bin), HOME: base }, log });
+  doctor({ source, root, json: true, redact: true, env: { PATH: bin, HOME: base }, log });
   const report = parseJsonLog(lines);
 
   assert.equal(report.config.quotaPolling.active, "direct");
@@ -768,4 +770,135 @@ test("missing .nvmrc sets nvmrc to null and meetsNvmrc to true", () => {
   assert.equal(report.node.current.nvmrc, null);
   assert.equal(report.node.current.meetsNvmrc, true);
   assert.equal(report.node.current.securityFloor, null);
+});
+
+test("main() text-mode doctor catch scrubs secrets and uses fixed message under --redact", () => {
+  const fakeSk = ["sk", "1234567890abcdef1234"].join("-");
+  const secretErr = new Error(`boom at /private/secret/path ${fakeSk} secret_token_99999`);
+  const env = { PATH: bin, HOME: base, CUSTOM_TOKEN: "secret_token_99999" };
+
+  lines = [];
+  assert.equal(main(["doctor", "--root", root], { log, env, doctorFn: () => { throw secretErr; } }), 1);
+  assert.equal(lines.length, 1);
+  assert.ok(!lines[0].includes(fakeSk), lines[0]);
+  assert.ok(!lines[0].includes("secret_token_99999"), lines[0]);
+
+  lines = [];
+  assert.equal(main(["doctor", "--redact", "--root", root], { log, env, doctorFn: () => { throw secretErr; } }), 1);
+  assert.deepEqual(lines, ["relevo: Internal error running doctor"]);
+});
+
+test("checkout broken and escaping symlinks are redacted under --redact in JSON and text modes", () => {
+  install({ source, root });
+  put(base, "outside-secret.js", "x\n");
+  fs.symlinkSync("../relevo/lib/missing.js", path.join(source, "mods/relevo-spaces/acme-secret-broken.js"));
+  fs.symlinkSync(path.join(base, "outside-secret.js"), path.join(source, "mods/relevo-spaces/acme-secret-escape.js"));
+
+  lines = [];
+  const res = doctor({ source, root, filesOnly: true, json: true, redact: true, env: { PATH: bin, HOME: base }, log });
+  assert.equal(res.failed, 1);
+  const rawJson = lines[0];
+  const report = parseJsonLog(lines);
+  assert.ok(!rawJson.includes("acme-secret-broken"), rawJson);
+  assert.ok(!rawJson.includes("acme-secret-escape"), rawJson);
+  assert.deepEqual(report.integrity.symlinks.checkoutBroken, ["<untracked-symlink-1>"]);
+  assert.deepEqual(report.integrity.symlinks.checkoutOutOfMods, ["<untracked-symlink-1>"]);
+
+  lines = [];
+  doctor({ source, root, filesOnly: true, json: false, redact: true, env: { PATH: bin, HOME: base }, log });
+  const rawText = lines.join("\n");
+  assert.ok(!rawText.includes("acme-secret-broken"), rawText);
+  assert.ok(!rawText.includes("acme-secret-escape"), rawText);
+});
+
+test("runs-node rejects directories and relative paths as non-executable", () => {
+  install({ source, root });
+  put(root, "relevo-install/node", `${base}\n`);
+  lines = [];
+  const dirRes = doctor({ source, root, filesOnly: true, json: true, env: { PATH: bin, HOME: base }, log });
+  assert.equal(dirRes.failed, 1);
+  const dirReport = parseJsonLog(lines);
+  assert.equal(dirReport.node.runs.exists, false);
+  assert.equal(dirReport.node.runs.executable, false);
+
+  put(root, "relevo-install/node", "relative/node\n");
+  lines = [];
+  const relRes = doctor({ source, root, filesOnly: true, json: true, env: { PATH: bin, HOME: base }, log });
+  assert.equal(relRes.failed, 1);
+  const relReport = parseJsonLog(lines);
+  assert.equal(relReport.node.runs.exists, false);
+  assert.equal(relReport.node.runs.executable, false);
+});
+
+test("doctor does not hang on FIFO config.js or smoke.json", { timeout: 3000 }, () => {
+  install({ source, root });
+  const cfgPath = path.join(root, "mods/relevo/config.js");
+  const smokePath = path.join(root, "relevo-install/smoke.json");
+  fs.rmSync(cfgPath);
+  const mk1 = spawnSync("mkfifo", [cfgPath]);
+  if (mk1.error || mk1.status !== 0) return; // skip only if mkfifo unavailable
+  const mk2 = spawnSync("mkfifo", [smokePath]);
+  if (mk2.error || mk2.status !== 0) return;
+  makeStandardBin(bin);
+  lines = [];
+  doctor({ source, root, json: true, env: { PATH: bin, HOME: base }, log });
+  const report = parseJsonLog(lines);
+  assert.equal(report.config.present, true);
+  assert.equal(report.config.readable, false);
+  assert.deepEqual(report.config.quotaPolling, { configured: null, active: null, source: "unreadable" });
+  assert.equal(report.herdr.smoke.status, "due");
+});
+
+test("static config.js parser fails closed on export lists, comma-separated exports, same-line exports, regexes, and deep nesting", () => {
+  install({ source, root });
+
+  // export { ... } re-export -> marks ACCOUNTS & QUOTA_POLLING unparsed (fail-closed)
+  put(root, "mods/relevo/config.js", 'const ACCOUNTS = [{ key: "secret" }];\nconst QUOTA_POLLING = "passive";\nexport { ACCOUNTS, QUOTA_POLLING };\n');
+  lines = [];
+  doctor({ source, root, filesOnly: true, json: true, log });
+  const reexp = parseJsonLog(lines);
+  assert.equal(reexp.config.partialParse, true);
+  assert.equal(reexp.config.accountCount, null);
+  assert.deepEqual(reexp.config.quotaPolling, { configured: null, active: null, source: "unreadable" });
+
+  // comma-separated dynamic exports -> marks all declarators unparsed
+  put(root, "mods/relevo/config.js", 'export const FOO = fn(), ACCOUNTS = getAccts(), QUOTA_POLLING = getMode();\n');
+  lines = [];
+  doctor({ source, root, filesOnly: true, json: true, log });
+  const comma = parseJsonLog(lines);
+  assert.equal(comma.config.partialParse, true);
+  assert.equal(comma.config.accountCount, null);
+  assert.deepEqual(comma.config.quotaPolling, { configured: null, active: null, source: "unreadable" });
+
+  // same-line export after a function declaration -> still parsed
+  put(root, "mods/relevo/config.js", 'function f() {} export const QUOTA_POLLING = "passive";\n');
+  lines = [];
+  doctor({ source, root, filesOnly: true, json: true, log });
+  assert.deepEqual(parseJsonLog(lines).config.quotaPolling, { configured: "passive", active: "passive", source: "config" });
+
+  // regex literal containing quotes before export -> does not confuse scanner
+  put(root, "mods/relevo/config.js", 'const re = /["\']/;\nexport const QUOTA_POLLING = "passive";\n');
+  lines = [];
+  doctor({ source, root, filesOnly: true, json: true, log });
+  assert.deepEqual(parseJsonLog(lines).config.quotaPolling, { configured: "passive", active: "passive", source: "config" });
+
+  // excessive nesting -> capped safely as unreadable
+  put(root, "mods/relevo/config.js", `export const ACCOUNTS = ${"[".repeat(200)}${"]".repeat(200)};\n`);
+  lines = [];
+  doctor({ source, root, filesOnly: true, json: true, log });
+  const deep = parseJsonLog(lines);
+  assert.equal(deep.config.readable, false);
+  assert.deepEqual(deep.config.quotaPolling, { configured: null, active: null, source: "unreadable" });
+});
+
+test("readManifest rejects null or array files field instead of crashing doctor", () => {
+  put(root, "relevo-install/installed.json", JSON.stringify({ version: "0.30.0", files: null }));
+  assert.equal(readManifest(root), null);
+  lines = [];
+  const res = doctor({ source, root, filesOnly: true, json: true, env: { PATH: bin, HOME: base }, log });
+  assert.equal(res.failed, 1);
+  assert.equal(parseJsonLog(lines).relevo.installed, false);
+
+  put(root, "relevo-install/installed.json", JSON.stringify({ version: "0.30.0", files: [] }));
+  assert.equal(readManifest(root), null);
 });

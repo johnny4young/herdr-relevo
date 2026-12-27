@@ -14,6 +14,8 @@ export const SCHEMA_VERSION = 1;
 export const GIT_MIN_VERSION = '2.40.0';
 
 const PROBE_TIMEOUT_MS = 5000;
+const MAX_REGULAR_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_PARSER_DEPTH = 64;
 const TRACKED_EXPORTS = new Set([
   'QUOTA_POLLING',
   'ACCOUNTS',
@@ -73,14 +75,53 @@ const HOME_NODE_SUBDIRS = [
 
 const DYNAMIC = Symbol('dynamic');
 
+// Non-blocking bounded read of regular files only (refuses FIFOs, devices, directories, and oversized files).
+export function readRegularFileSafe(file, maxBytes = MAX_REGULAR_FILE_BYTES) {
+  let fd;
+  try {
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
+    fd = fs.openSync(file, flags);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > maxBytes) return null;
+    const chunks = [];
+    let total = 0;
+    const buf = Buffer.allocUnsafe(Math.min(Math.max(st.size, 4096), 65536));
+    while (true) {
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) return null;
+      chunks.push(Buffer.from(buf.subarray(0, n)));
+    }
+    return Buffer.concat(chunks, total);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
 // --- Static recursive-descent literal parser for config.js (never executes user JS) ---
 
 function createScanner(src) {
   let i = 0;
+  let nestDepth = 0;
   const len = src.length;
 
   const isIdentStart = (ch) => /[A-Za-z_$]/.test(ch);
   const isIdentPart = (ch) => /[A-Za-z0-9_$]/.test(ch);
+  const REGEX_PREV_WORDS = new Set(['return', 'typeof', 'void', 'delete', 'in', 'instanceof', 'new', 'case', 'throw', 'else', 'of', 'await', 'yield']);
+
+  function enterNest() {
+    nestDepth++;
+    if (nestDepth > MAX_PARSER_DEPTH) throw new SyntaxError('Maximum nesting depth exceeded');
+  }
+
+  function leaveNest() {
+    nestDepth--;
+  }
 
   function skipWsAndComments() {
     let sawNewline = false;
@@ -175,6 +216,27 @@ function createScanner(src) {
     throw new SyntaxError('Unterminated template literal');
   }
 
+  function skipRegex() {
+    i++; // opening '/'
+    let inClass = false;
+    while (i < len) {
+      const ch = src[i++];
+      if (ch === '\n' || ch === '\r') throw new SyntaxError('Unterminated regex literal');
+      if (ch === '\\') {
+        if (i >= len) throw new SyntaxError('Unterminated regex escape');
+        i++;
+      } else if (ch === '[') {
+        inClass = true;
+      } else if (ch === ']') {
+        inClass = false;
+      } else if (ch === '/' && !inClass) {
+        while (i < len && /[a-z]/i.test(src[i])) i++;
+        return;
+      }
+    }
+    throw new SyntaxError('Unterminated regex literal');
+  }
+
   function readTemplateLiteral() {
     const start = i;
     i++; // opening backtick
@@ -211,22 +273,42 @@ function createScanner(src) {
   }
 
   function skipBalanced(open, close) {
-    let depth = 1;
-    while (i < len && depth > 0) {
-      skipWsAndComments();
-      if (i >= len) break;
-      const ch = src[i];
-      if (ch === '"' || ch === "'") { readString(ch); continue; }
-      if (ch === '`') { skipTemplate(); continue; }
-      if (ch === open) { depth++; i++; continue; }
-      if (ch === close) { depth--; i++; continue; }
-      if (ch === '(') { i++; skipBalanced('(', ')'); continue; }
-      if (ch === '[') { i++; skipBalanced('[', ']'); continue; }
-      if (ch === '{') { i++; skipBalanced('{', '}'); continue; }
-      if (ch === ')' || ch === ']' || ch === '}') throw new SyntaxError(`Unexpected ${ch}`);
-      i++;
+    enterNest();
+    try {
+      let canStartRegex = true;
+      while (i < len) {
+        skipWsAndComments();
+        if (i >= len) throw new SyntaxError(`Unclosed ${open}`);
+        const ch = src[i];
+        if (ch === close) { i++; return; }
+        if (ch === '"' || ch === "'") { readString(ch); canStartRegex = false; continue; }
+        if (ch === '`') { skipTemplate(); canStartRegex = false; continue; }
+        if (ch === '/' && canStartRegex && src[i + 1] !== '/' && src[i + 1] !== '*') {
+          skipRegex();
+          canStartRegex = false;
+          continue;
+        }
+        if (ch === '(') { i++; skipBalanced('(', ')'); canStartRegex = false; continue; }
+        if (ch === '[') { i++; skipBalanced('[', ']'); canStartRegex = false; continue; }
+        if (ch === '{') { i++; skipBalanced('{', '}'); canStartRegex = false; continue; }
+        if (ch === ')' || ch === ']' || ch === '}') throw new SyntaxError(`Unexpected ${ch}`);
+        if (isIdentStart(ch)) {
+          const w = readIdent();
+          canStartRegex = REGEX_PREV_WORDS.has(w);
+          continue;
+        }
+        if (ch >= '0' && ch <= '9') {
+          while (i < len && /[0-9a-zA-Z._]/.test(src[i])) i++;
+          canStartRegex = false;
+          continue;
+        }
+        canStartRegex = !/[)\]}]/.test(ch);
+        i++;
+      }
+      throw new SyntaxError(`Unclosed ${open}`);
+    } finally {
+      leaveNest();
     }
-    if (depth !== 0) throw new SyntaxError(`Unclosed ${open}`);
   }
 
   function parseValue() {
@@ -256,61 +338,70 @@ function createScanner(src) {
   }
 
   function parseArray() {
-    i++; // '['
-    const arr = [];
-    while (true) {
-      skipWsAndComments();
-      if (i >= len) throw new SyntaxError('Unclosed array');
-      if (src[i] === ']') { i++; return arr; }
-      if (src[i] === '.' && src.slice(i, i + 3) === '...') return DYNAMIC;
-      const val = parseValue();
-      if (val === DYNAMIC) return DYNAMIC;
-      arr.push(val);
-      skipWsAndComments();
-      if (src[i] === ',') { i++; continue; }
-      if (src[i] === ']') { i++; return arr; }
-      if (i >= len) throw new SyntaxError('Unclosed array');
-      // Operator or expression inside array -> dynamic (validate balance via skipStatement)
-      if (/^[+\-*/%?.(|&=!<>]/.test(src[i])) return DYNAMIC;
-      throw new SyntaxError(`Expected , or ] in array, got ${src[i]}`);
+    enterNest();
+    try {
+      i++; // '['
+      const arr = [];
+      while (true) {
+        skipWsAndComments();
+        if (i >= len) throw new SyntaxError('Unclosed array');
+        if (src[i] === ']') { i++; return arr; }
+        if (src[i] === '.' && src.slice(i, i + 3) === '...') return DYNAMIC;
+        const val = parseValue();
+        if (val === DYNAMIC) return DYNAMIC;
+        arr.push(val);
+        skipWsAndComments();
+        if (src[i] === ',') { i++; continue; }
+        if (src[i] === ']') { i++; return arr; }
+        if (i >= len) throw new SyntaxError('Unclosed array');
+        if (/^[+\-*/%?.(|&=!<>]/.test(src[i])) return DYNAMIC;
+        throw new SyntaxError(`Expected , or ] in array, got ${src[i]}`);
+      }
+    } finally {
+      leaveNest();
     }
   }
 
   function parseObject() {
-    i++; // '{'
-    const obj = {};
-    while (true) {
-      skipWsAndComments();
-      if (i >= len) throw new SyntaxError('Unclosed object');
-      if (src[i] === '}') { i++; return obj; }
-      if (src[i] === '.' && src.slice(i, i + 3) === '...') return DYNAMIC;
-      if (src[i] === '[') return DYNAMIC; // computed property key
-      let key;
-      const ch = src[i];
-      if (ch === '"' || ch === "'") key = readString(ch);
-      else if (isIdentStart(ch)) key = readIdent();
-      else if (ch >= '0' && ch <= '9') {
-        const n = readNumber();
-        if (n === DYNAMIC) return DYNAMIC;
-        key = String(n);
-      } else {
-        throw new SyntaxError(`Unexpected object key starting with ${ch}`);
+    enterNest();
+    try {
+      i++; // '{'
+      const obj = {};
+      while (true) {
+        skipWsAndComments();
+        if (i >= len) throw new SyntaxError('Unclosed object');
+        if (src[i] === '}') { i++; return obj; }
+        if (src[i] === '.' && src.slice(i, i + 3) === '...') return DYNAMIC;
+        if (src[i] === '[') return DYNAMIC; // computed property key
+        let key;
+        const ch = src[i];
+        if (ch === '"' || ch === "'") key = readString(ch);
+        else if (isIdentStart(ch)) key = readIdent();
+        else if (ch >= '0' && ch <= '9') {
+          const n = readNumber();
+          if (n === DYNAMIC) return DYNAMIC;
+          key = String(n);
+        } else {
+          throw new SyntaxError(`Unexpected object key starting with ${ch}`);
+        }
+        skipWsAndComments();
+        if (src[i] !== ':') {
+          if (src[i] === ',' || src[i] === '}' || src[i] === '(') return DYNAMIC; // shorthand or method
+          throw new SyntaxError(`Expected : after key ${key}`);
+        }
+        i++; // ':'
+        const val = parseValue();
+        if (val === DYNAMIC) return DYNAMIC;
+        obj[key] = val;
+        skipWsAndComments();
+        if (src[i] === ',') { i++; continue; }
+        if (src[i] === '}') { i++; return obj; }
+        if (i >= len) throw new SyntaxError('Unclosed object');
+        if (/^[+\-*/%?.(|&=!<>]/.test(src[i])) return DYNAMIC;
+        throw new SyntaxError(`Expected , or } in object, got ${src[i]}`);
       }
-      skipWsAndComments();
-      if (src[i] !== ':') {
-        if (src[i] === ',' || src[i] === '}' || src[i] === '(') return DYNAMIC; // shorthand or method
-        throw new SyntaxError(`Expected : after key ${key}`);
-      }
-      i++; // ':'
-      const val = parseValue();
-      if (val === DYNAMIC) return DYNAMIC;
-      obj[key] = val;
-      skipWsAndComments();
-      if (src[i] === ',') { i++; continue; }
-      if (src[i] === '}') { i++; return obj; }
-      if (i >= len) throw new SyntaxError('Unclosed object');
-      if (/^[+\-*/%?.(|&=!<>]/.test(src[i])) return DYNAMIC;
-      throw new SyntaxError(`Expected , or } in object, got ${src[i]}`);
+    } finally {
+      leaveNest();
     }
   }
 
@@ -323,24 +414,108 @@ function createScanner(src) {
     return w;
   }
 
-  function skipDynamicStatement() {
+  function skipDynamicStatement({ stopAtComma = false } = {}) {
     let sawToken = false;
+    let prevDot = false;
+    let canStartRegex = true;
     while (i < len) {
       const nl = skipWsAndComments();
       if (i >= len) break;
       const ch = src[i];
-      if (ch === ';') { i++; return; }
-      if (sawToken && nl && isIdentStart(ch) && STATEMENT_STARTERS.has(peekWord())) return;
+      if (ch === ';') { i++; return false; }
+      if (stopAtComma && ch === ',') return true;
+      if (sawToken && !prevDot && isIdentStart(ch)) {
+        const w = peekWord();
+        if (w === 'export' || (nl && STATEMENT_STARTERS.has(w))) return false;
+      }
       sawToken = true;
-      if (ch === '"' || ch === "'") { readString(ch); continue; }
-      if (ch === '`') { skipTemplate(); continue; }
-      if (ch === '(') { i++; skipBalanced('(', ')'); continue; }
-      if (ch === '[') { i++; skipBalanced('[', ']'); continue; }
-      if (ch === '{') { i++; skipBalanced('{', '}'); continue; }
+      prevDot = false;
+      if (ch === '"' || ch === "'") { readString(ch); canStartRegex = false; continue; }
+      if (ch === '`') { skipTemplate(); canStartRegex = false; continue; }
+      if (ch === '/' && canStartRegex && src[i + 1] !== '/' && src[i + 1] !== '*') {
+        skipRegex();
+        canStartRegex = false;
+        continue;
+      }
+      if (ch === '(') { i++; skipBalanced('(', ')'); canStartRegex = false; continue; }
+      if (ch === '[') { i++; skipBalanced('[', ']'); canStartRegex = false; continue; }
+      if (ch === '{') { i++; skipBalanced('{', '}'); canStartRegex = false; continue; }
       if (ch === ')' || ch === ']' || ch === '}') throw new SyntaxError(`Unexpected ${ch}`);
-      if (isIdentStart(ch)) { readIdent(); continue; }
+      if (isIdentStart(ch)) {
+        const w = readIdent();
+        canStartRegex = REGEX_PREV_WORDS.has(w);
+        continue;
+      }
+      if (ch >= '0' && ch <= '9') {
+        while (i < len && /[0-9a-zA-Z._]/.test(src[i])) i++;
+        canStartRegex = false;
+        continue;
+      }
+      prevDot = ch === '.';
+      canStartRegex = !/[)\]}]/.test(ch);
       i++;
     }
+    return false;
+  }
+
+  function collectBindingIdents(open, close, out) {
+    enterNest();
+    try {
+      while (i < len) {
+        skipWsAndComments();
+        if (i >= len) throw new SyntaxError(`Unclosed ${open}`);
+        const ch = src[i];
+        if (ch === close) { i++; return; }
+        if (ch === '"' || ch === "'") { readString(ch); continue; }
+        if (ch === '`') { skipTemplate(); continue; }
+        if (ch === '{') { i++; collectBindingIdents('{', '}', out); continue; }
+        if (ch === '[') { i++; collectBindingIdents('[', ']', out); continue; }
+        if (ch === '(') { i++; skipBalanced('(', ')'); continue; }
+        if (ch === ')' || ch === ']' || ch === '}') throw new SyntaxError(`Unexpected ${ch}`);
+        if (isIdentStart(ch)) {
+          const ident = readIdent();
+          skipWsAndComments();
+          // Object property key `prop: alias` binds `alias`, not `prop`.
+          if (src[i] !== ':') out.push(ident);
+          continue;
+        }
+        i++;
+      }
+      throw new SyntaxError(`Unclosed ${open}`);
+    } finally {
+      leaveNest();
+    }
+  }
+
+  function markAllNonParsedUnparsed(exportStatus) {
+    for (const name of TRACKED_EXPORTS) {
+      if (exportStatus[name] !== 'parsed') exportStatus[name] = 'unparsed';
+    }
+  }
+
+  function parseExportClause(exportStatus) {
+    i++; // '{'
+    while (i < len) {
+      skipWsAndComments();
+      if (i >= len) throw new SyntaxError('Unclosed export list');
+      if (src[i] === '}') { i++; break; }
+      const local = src[i] === '"' || src[i] === "'" ? readString(src[i]) : readIdent();
+      if (!local) throw new SyntaxError('Expected identifier in export list');
+      let exported = local;
+      skipWsAndComments();
+      if (isIdentStart(src[i]) && peekWord() === 'as') {
+        readIdent(); // 'as'
+        skipWsAndComments();
+        exported = src[i] === '"' || src[i] === "'" ? readString(src[i]) : readIdent();
+        if (!exported) throw new SyntaxError('Expected alias in export list');
+      }
+      exportStatus[exported] = 'unparsed';
+      skipWsAndComments();
+      if (src[i] === ',') { i++; continue; }
+      if (src[i] === '}') { i++; break; }
+      throw new SyntaxError(`Expected , or } in export list, got ${src[i]}`);
+    }
+    skipDynamicStatement();
   }
 
   function parseAll() {
@@ -358,35 +533,78 @@ function createScanner(src) {
       if (isIdentStart(ch) && peekWord() === 'export') {
         readIdent(); // 'export'
         skipWsAndComments();
-        const kind = readIdent();
-        if (kind === 'const' || kind === 'let' || kind === 'var') {
-          skipWsAndComments();
-          const name = readIdent();
-          if (!name) throw new SyntaxError('Expected identifier after export declaration');
-          skipWsAndComments();
-          if (src[i] !== '=') throw new SyntaxError(`Expected = after export ${name}`);
-          i++; // '='
-          skipWsAndComments();
-          if (i >= len || src[i] === ';') throw new SyntaxError(`Missing initializer for ${name}`);
-          const valStart = i;
-          const val = parseValue();
-          if (val !== DYNAMIC) {
-            const nl = skipWsAndComments();
-            const atEnd = i >= len || src[i] === ';' || (nl && isIdentStart(src[i]) && STATEMENT_STARTERS.has(peekWord()));
-            if (atEnd) {
-              if (src[i] === ';') i++;
-              exports[name] = val;
-              exportStatus[name] = 'parsed';
-              continue;
-            }
-          }
-          // Dynamic expression: rewind and skip safely while checking delimiter/string balance.
-          i = valStart;
-          skipDynamicStatement();
-          exportStatus[name] = 'unparsed';
+        if (src[i] === '{') {
+          parseExportClause(exportStatus);
           continue;
         }
-        // Other export forms (export default, export function, export { ... })
+        if (src[i] === '*') {
+          markAllNonParsedUnparsed(exportStatus);
+          skipDynamicStatement();
+          continue;
+        }
+        const kind = readIdent();
+        if (kind === 'const' || kind === 'let' || kind === 'var') {
+          while (true) {
+            skipWsAndComments();
+            if (src[i] === '{' || src[i] === '[') {
+              const open = src[i++];
+              const bound = [];
+              collectBindingIdents(open, open === '{' ? '}' : ']', bound);
+              for (const b of bound) exportStatus[b] = 'unparsed';
+              if (!bound.length) markAllNonParsedUnparsed(exportStatus);
+              const more = skipDynamicStatement({ stopAtComma: true });
+              if (more) { i++; continue; }
+              break;
+            }
+            const name = readIdent();
+            if (!name) throw new SyntaxError('Expected identifier after export declaration');
+            skipWsAndComments();
+            if (src[i] !== '=') throw new SyntaxError(`Expected = after export ${name}`);
+            i++; // '='
+            skipWsAndComments();
+            if (i >= len || src[i] === ';' || src[i] === ',') throw new SyntaxError(`Missing initializer for ${name}`);
+            const valStart = i;
+            const val = parseValue();
+            let parsed = false;
+            if (val !== DYNAMIC) {
+              const nl = skipWsAndComments();
+              const atComma = src[i] === ',';
+              const atExport = isIdentStart(src[i]) && peekWord() === 'export';
+              const atEnd = i >= len || src[i] === ';' || atComma || atExport
+                || (nl && isIdentStart(src[i]) && STATEMENT_STARTERS.has(peekWord()));
+              if (atEnd) {
+                exports[name] = val;
+                exportStatus[name] = 'parsed';
+                parsed = true;
+                if (atComma) { i++; continue; }
+                if (src[i] === ';') i++;
+                break;
+              }
+            }
+            if (!parsed) {
+              i = valStart;
+              const more = skipDynamicStatement({ stopAtComma: true });
+              exportStatus[name] = 'unparsed';
+              if (more) { i++; continue; }
+              break;
+            }
+          }
+          continue;
+        }
+        if (kind === 'function' || kind === 'class' || kind === 'async') {
+          skipWsAndComments();
+          if (kind === 'async' && isIdentStart(src[i]) && peekWord() === 'function') {
+            readIdent();
+            skipWsAndComments();
+          }
+          if (src[i] === '*') { i++; skipWsAndComments(); }
+          const name = isIdentStart(src[i]) ? readIdent() : '';
+          if (name) exportStatus[name] = 'unparsed';
+          skipDynamicStatement();
+          continue;
+        }
+        // `export default ...` or unknown export form: fail closed on identity exports.
+        markAllNonParsedUnparsed(exportStatus);
         skipDynamicStatement();
         continue;
       }
@@ -405,7 +623,11 @@ function createScanner(src) {
 }
 
 export function readConfigSummary(configPath) {
-  if (!configPath || !fs.existsSync(configPath)) {
+  let exists = false;
+  if (configPath) {
+    try { fs.lstatSync(configPath); exists = true; } catch { exists = false; }
+  }
+  if (!exists) {
     return {
       present: false,
       readable: false,
@@ -418,10 +640,8 @@ export function readConfigSummary(configPath) {
       accountCount: null,
     };
   }
-  let raw;
-  try {
-    raw = fs.readFileSync(configPath, 'utf8');
-  } catch {
+  const rawBuf = readRegularFileSafe(configPath);
+  if (!rawBuf) {
     return {
       present: true,
       readable: false,
@@ -434,6 +654,7 @@ export function readConfigSummary(configPath) {
       accountCount: null,
     };
   }
+  const raw = rawBuf.toString('utf8');
 
   try {
     const { exports, exportStatus } = createScanner(raw).parseAll();
@@ -853,9 +1074,13 @@ export function createDoctorRedactor({ home, root, source, configInfo, hookAccou
 // --- Report builder & runner for `relevo doctor` ---
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
-const readBuf = (file) => { try { return fs.readFileSync(file); } catch { return null; } };
+const readBuf = (file) => readRegularFileSafe(file);
 const readText = (file) => readBuf(file)?.toString('utf8') ?? null;
-const readSmoke = (root) => { try { return JSON.parse(fs.readFileSync(path.join(root, SMOKE_FILE), 'utf8')); } catch { return null; } };
+const readSmoke = (root) => {
+  const raw = readText(path.join(root, SMOKE_FILE));
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+};
 
 export function runDoctorReport({
   source,
@@ -911,10 +1136,20 @@ export function runDoctorReport({
   let manifestFiles = 0;
 
   const rawNodePath = readText(path.join(root, 'relevo-install/node'))?.trim() || null;
-  const nodeExists = Boolean(rawNodePath && fs.existsSync(rawNodePath));
+  let nodeExists = false;
   let nodeExecutable = false;
-  if (rawNodePath) {
-    try { fs.accessSync(rawNodePath, fs.constants.X_OK); nodeExecutable = true; } catch { nodeExecutable = false; }
+  if (rawNodePath && path.isAbsolute(rawNodePath)) {
+    try {
+      const st = fs.statSync(rawNodePath);
+      nodeExists = st.isFile();
+      if (nodeExists) {
+        fs.accessSync(rawNodePath, fs.constants.X_OK);
+        nodeExecutable = true;
+      }
+    } catch {
+      nodeExists = false;
+      nodeExecutable = false;
+    }
   }
 
   const nvmrcRaw = source ? readText(path.join(source, '.nvmrc'))?.trim() || null : null;
@@ -992,9 +1227,11 @@ export function runDoctorReport({
     : list);
   const reportedInstalledBroken = redactBroken(symlinks.installedBroken);
   const reportedExtraBroken = redactBroken(extraBroken);
+  const reportedCheckoutBroken = redactBroken(symlinks.checkoutBroken);
+  const reportedCheckoutOutOfMods = redactBroken(symlinks.checkoutOutOfMods);
   if (reportedExtraBroken.length > 0) warn('symlinks-installed-extra', `broken symlink(s) in installed mods: ${reportedExtraBroken.join(', ')}`);
-  if (symlinks.checkoutBroken.length > 0) fail('symlinks-checkout', `broken symlink(s) in checkout: ${symlinks.checkoutBroken.join(', ')}`);
-  if (symlinks.checkoutOutOfMods.length > 0) warn('symlinks-checkout-escape', `checkout symlink(s) point outside mods/: ${symlinks.checkoutOutOfMods.join(', ')}`);
+  if (reportedCheckoutBroken.length > 0) fail('symlinks-checkout', `broken symlink(s) in checkout: ${reportedCheckoutBroken.join(', ')}`);
+  if (reportedCheckoutOutOfMods.length > 0) warn('symlinks-checkout-escape', `checkout symlink(s) point outside mods/: ${reportedCheckoutOutOfMods.join(', ')}`);
   if (symlinks.keysSymlink && symlinks.keysTargetExists === false) warn('symlinks-keys', 'keys.json is a broken symlink');
 
   // Config parse / QUOTA_POLLING validation warnings
@@ -1216,7 +1453,12 @@ export function runDoctorReport({
       mods: modsMap,
       communityMods: communityModsObj,
       deprecatedMods: deprecatedModsArr,
-      symlinks: { ...symlinks, installedBroken: reportedInstalledBroken },
+      symlinks: {
+        ...symlinks,
+        installedBroken: reportedInstalledBroken,
+        checkoutBroken: reportedCheckoutBroken,
+        checkoutOutOfMods: reportedCheckoutOutOfMods,
+      },
       keys: keysObj,
     },
     config: {
