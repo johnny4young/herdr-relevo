@@ -83,11 +83,20 @@ const REQUIRED_COUNTERS = ['tests', 'pass', 'fail', 'cancelled', 'skipped', 'tod
 export function parseTapSummary(tapText) {
   if (typeof tapText !== 'string' || !tapText.trim()) return null;
   let block = null;
+  let bailedOut = false;
+  let bailOutReason = '';
   const passedTitles = [];
+  const failedTitles = [];
   const skippedTitles = [];
   const todoTitles = [];
 
   for (const line of tapText.split(/\r?\n/)) {
+    const bailMatch = line.match(/^\s*Bail out!(?:\s+(.*))?$/i);
+    if (bailMatch) {
+      bailedOut = true;
+      if (!bailOutReason && bailMatch[1]) bailOutReason = bailMatch[1].trim();
+      continue;
+    }
     // Only column-0 counters belong to the top-level run summary; indented ones are subtests.
     const summaryMatch = line.match(/^# (tests|pass|fail|cancelled|skipped|todo) (\d+)$/);
     if (summaryMatch) {
@@ -96,21 +105,23 @@ export function parseTapSummary(tapText) {
       else if (block) block[key] = Number(raw);
       continue;
     }
-    const testMatch = line.match(/^\s*(not )?ok \d+ - (.+)$/);
+    const testMatch = line.match(/^\s*(not )?ok \d+(?:\s+(.*))?$/);
     if (!testMatch) continue;
     const isNotOk = Boolean(testMatch[1]);
-    const rawTitle = testMatch[2];
-    if (/\s+#\s*SKIP(?:\s.*)?$/i.test(rawTitle)) {
-      skippedTitles.push(rawTitle.replace(/\s+#\s*SKIP(?:\s.*)?$/i, '').trim());
-    } else if (/\s+#\s*TODO(?:\s.*)?$/i.test(rawTitle)) {
-      todoTitles.push(rawTitle.replace(/\s+#\s*TODO(?:\s.*)?$/i, '').trim());
-    } else if (!isNotOk) {
+    const rawTitle = (testMatch[2] ?? '').replace(/^-\s*/, '');
+    if (/(?:^|\s)#\s*SKIP(?:\s.*)?$/i.test(rawTitle)) {
+      skippedTitles.push(rawTitle.replace(/(?:^|\s)#\s*SKIP(?:\s.*)?$/i, '').trim() || '(unnamed test)');
+    } else if (/(?:^|\s)#\s*TODO(?:\s.*)?$/i.test(rawTitle)) {
+      todoTitles.push(rawTitle.replace(/(?:^|\s)#\s*TODO(?:\s.*)?$/i, '').trim() || '(unnamed test)');
+    } else if (isNotOk) {
+      failedTitles.push(rawTitle.trim() || '(unnamed test)');
+    } else if (rawTitle.trim()) {
       passedTitles.push(rawTitle.trim());
     }
   }
 
   if (!block || !REQUIRED_COUNTERS.every((key) => Number.isInteger(block[key]))) return null;
-  return { ...block, passedTitles, skippedTitles, todoTitles };
+  return { ...block, bailedOut, bailOutReason, passedTitles, failedTitles, skippedTitles, todoTitles };
 }
 
 export function verifySuiteRun({
@@ -129,22 +140,31 @@ export function verifySuiteRun({
   if (!summary) {
     return { ok: false, file, reason: `${file}: missing or incomplete TAP summary`, summary: null };
   }
+  if (summary.bailedOut) {
+    const detail = summary.bailOutReason ? `: ${summary.bailOutReason}` : '';
+    return { ok: false, file, reason: `${file}: TAP bailed out${detail}`, summary };
+  }
   if (code !== 0) {
     return { ok: false, file, reason: `${file}: exited with code ${code}`, summary };
   }
-  if (summary.fail > 0) {
-    return { ok: false, file, reason: `${file}: ${summary.fail} failing test(s)`, summary };
+  const failCount = Math.max(summary.fail, summary.failedTitles.length);
+  if (failCount > 0) {
+    const names = summary.failedTitles.length ? `: ${summary.failedTitles.join('; ')}` : '';
+    return { ok: false, file, reason: `${file}: ${failCount} failing test(s)${names}`, summary };
   }
   if (summary.cancelled > 0) {
     return { ok: false, file, reason: `${file}: ${summary.cancelled} cancelled test(s)`, summary };
   }
-  if (summary.skipped > maxSkipped) {
+  // Suite-level describe.skip/todo emit TAP directives even when top-level counters stay 0.
+  const skippedCount = Math.max(summary.skipped, summary.skippedTitles.length);
+  if (skippedCount > maxSkipped) {
     const names = summary.skippedTitles.length ? `: ${summary.skippedTitles.join('; ')}` : '';
-    return { ok: false, file, reason: `${file}: ${summary.skipped} skipped test(s) (max ${maxSkipped})${names}`, summary };
+    return { ok: false, file, reason: `${file}: ${skippedCount} skipped test(s) (max ${maxSkipped})${names}`, summary };
   }
-  if (summary.todo > maxTodo) {
+  const todoCount = Math.max(summary.todo, summary.todoTitles.length);
+  if (todoCount > maxTodo) {
     const names = summary.todoTitles.length ? `: ${summary.todoTitles.join('; ')}` : '';
-    return { ok: false, file, reason: `${file}: ${summary.todo} todo test(s) (max ${maxTodo})${names}`, summary };
+    return { ok: false, file, reason: `${file}: ${todoCount} todo test(s) (max ${maxTodo})${names}`, summary };
   }
   if (summary.pass < minPass) {
     return { ok: false, file, reason: `${file}: expected at least ${minPass} passing tests, got ${summary.pass}`, summary };
@@ -219,7 +239,16 @@ export async function runAllSuites({ suites = SANDBOX_TEST_SUITES, cwd = DEFAULT
   return 0;
 }
 
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+function safeRealpath(target) {
+  try {
+    return target ? fs.realpathSync(target) : null;
+  } catch {
+    return null;
+  }
+}
+
+const entryPath = safeRealpath(process.argv[1]);
+if (entryPath && entryPath === safeRealpath(fileURLToPath(import.meta.url))) {
   runAllSuites().then((code) => {
     process.exitCode = code;
   });

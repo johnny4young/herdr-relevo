@@ -166,6 +166,81 @@ test('verifySuiteRun fails on skipped and todo tests including indented subtests
   assert.match(todoRes.reason, /nested todo test/);
 });
 
+test('verifySuiteRun catches describe.skip and describe.todo lines even when summary counters are 0', () => {
+  const describeSkipTap = buildTap({
+    lines: [
+      'ok 1 - skipped suite # SKIP',
+      'ok 2 - real passing test',
+    ],
+    tests: 1,
+    pass: 1,
+    skipped: 0,
+    todo: 0,
+  });
+  const skipRes = verifySuiteRun({ file: 'test/trusted-git.test.mjs', code: 0, tapText: describeSkipTap, minPass: 1 });
+  assert.equal(skipRes.ok, false);
+  assert.match(skipRes.reason, /skipped/i);
+  assert.match(skipRes.reason, /skipped suite/);
+
+  const describeTodoTap = buildTap({
+    lines: [
+      'ok 1 - todo suite # TODO',
+      'ok 2 - real passing test',
+    ],
+    tests: 1,
+    pass: 1,
+    skipped: 0,
+    todo: 0,
+  });
+  const todoRes = verifySuiteRun({ file: 'test/trusted-git.test.mjs', code: 0, tapText: describeTodoTap, minPass: 1 });
+  assert.equal(todoRes.ok, false);
+  assert.match(todoRes.reason, /todo/i);
+  assert.match(todoRes.reason, /todo suite/);
+});
+
+test('verifySuiteRun fails on Bail out! and non-TODO not ok TAP lines even when fail counter is 0', () => {
+  const bailOutTap = buildTap({
+    lines: [
+      'ok 1 - first test',
+      'Bail out! sandbox profile rejected',
+    ],
+    tests: 1,
+    pass: 1,
+    fail: 0,
+  });
+  const bailSummary = parseTapSummary(bailOutTap);
+  assert.equal(bailSummary.bailedOut, true);
+  const bailRes = verifySuiteRun({ file: 'test/run-sandbox.test.mjs', code: 0, tapText: bailOutTap, minPass: 1 });
+  assert.equal(bailRes.ok, false);
+  assert.match(bailRes.reason, /bailed out/i);
+  assert.match(bailRes.reason, /sandbox profile rejected/);
+
+  const notOkTap = buildTap({
+    lines: [
+      'ok 1 - first test',
+      '    not ok 2 - hidden nested failure',
+    ],
+    tests: 1,
+    pass: 1,
+    fail: 0,
+  });
+  const notOkSummary = parseTapSummary(notOkTap);
+  assert.deepEqual(notOkSummary.failedTitles, ['hidden nested failure']);
+  const notOkRes = verifySuiteRun({ file: 'test/run-sandbox.test.mjs', code: 0, tapText: notOkTap, minPass: 1 });
+  assert.equal(notOkRes.ok, false);
+  assert.match(notOkRes.reason, /failing/i);
+  assert.match(notOkRes.reason, /hidden nested failure/);
+});
+
+test('importing run-sandbox-tests.mjs does not crash when process.argv[1] is a nonexistent path', () => {
+  const res = spawnSync(
+    process.execPath,
+    ['--input-type=module', '-e', `await import(${JSON.stringify(RUNNER_PATH)});`, 'nonexistent-arg'],
+    { encoding: 'utf8', cwd: REPO_ROOT },
+  );
+  assert.equal(res.status, 0, res.stderr);
+});
+
 test('verifySuiteRun enforces per-file minPass, exit code, fail, and cancelled counts', () => {
   const belowFloor = verifySuiteRun({
     file: 'test/trusted-git.test.mjs',
