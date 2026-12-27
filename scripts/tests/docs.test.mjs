@@ -70,6 +70,19 @@ function collectReferenceDefs(md) {
   return defs;
 }
 
+function collectReferenceUsages(md) {
+  const cleaned = stripInlineCode(stripFencedCode(md))
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*\[[^\]]+\]:\s/.test(line))
+    .join("\n");
+  const usages = [];
+  for (const m of cleaned.matchAll(/!?\[([^\]]*)\]\[([^\]]*)\]/g)) {
+    const id = (m[2] || m[1]).trim().toLowerCase();
+    if (id) usages.push({ raw: m[0], id });
+  }
+  return usages;
+}
+
 function collectMarkdownTargets(md) {
   const cleaned = stripInlineCode(stripFencedCode(md));
   const targets = [];
@@ -197,7 +210,7 @@ test("docs/comparison.md embeds no logos or machine paths and includes honesty &
   assert.match(md, /Adopt as run/, "migration guide must mention Adopt as run");
 });
 
-test("relative markdown links and heading anchors in README.md and docs/comparison.md resolve", () => {
+test("relative markdown links, reference links and heading anchors in README.md and docs/comparison.md resolve", () => {
   const slugCache = new Map();
   const slugsFor = (filePath) => {
     if (!slugCache.has(filePath)) {
@@ -209,6 +222,10 @@ test("relative markdown links and heading anchors in README.md and docs/comparis
   for (const docPath of [readmePath, comparisonPath]) {
     const md = readFileSync(docPath, "utf8");
     const baseDir = dirname(docPath);
+    const refDefs = collectReferenceDefs(md);
+    for (const usage of collectReferenceUsages(md)) {
+      assert.ok(refDefs.has(usage.id), `unresolved reference link "${usage.raw}" in ${docPath}`);
+    }
     for (const target of collectMarkdownTargets(md)) {
       if (/^(?:https?:|mailto:|tel:)/i.test(target)) continue;
       const [rawPath, fragment] = target.split("#");
