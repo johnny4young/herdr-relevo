@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { needsEngine } from '../mods/relevo/lib/engine.js';
 import { RELEVO_MODS, SMOKE_FILE, smoke, smokeDue, smokeRecord } from '../mods/relevo/lib/smoke.js';
+import { DEFAULT_DEEP_REVIEW } from '../mods/relevo/lib/deep-setup.js';
 import { PANELS_FILE, PANEL_KEYS, applyPanels, panelsText, parsePanels, readPanels } from '../mods/relevo/lib/panels.js';
 import { summarize as summarizeUsage } from '../mods/relevo/lib/usage.js';
 import { formatStats, summarizeStuck } from '../mods/relevo/lib/stuck-stats.js';
@@ -264,7 +265,153 @@ export async function smokeTest({ root, env = process.env, log = () => {}, run }
   return result;
 }
 
-export function doctor({ source, root, filesOnly = false, env = process.env, log = () => {} }) {
+const DYNAMIC = Symbol('dynamic');
+const DOCTOR_FIELDS = new Set(['key', 'provider', 'launcher', 'claudeDir', 'account', 'model', 'effort']);
+
+// Strip JS comments without altering string or template literals (so "https://..." stays intact).
+const stripJsComments = (src) => src.replace(
+  /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+  (m) => (m.startsWith('//') ? '' : m.startsWith('/*') ? ' ' : m),
+);
+
+function scanBalanced(src, start, open, close) {
+  let depth = 0, quote = null;
+  for (let i = start; i < src.length; i++) {
+    const ch = src[i];
+    if (quote) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+    if (ch === open) depth++;
+    else if (ch === close && --depth === 0) return i;
+  }
+  return -1;
+}
+
+function extractExportArray(clean, name) {
+  const m = new RegExp(`\\bexport\\s+const\\s+${name}\\s*=\\s*\\[`).exec(clean);
+  if (!m) return null;
+  const open = m.index + m[0].length - 1;
+  const close = scanBalanced(clean, open, '[', ']');
+  return close < 0 ? null : clean.slice(open + 1, close);
+}
+
+function decodeJsString(token) {
+  const s = token.trim();
+  if (s.length < 2) return null;
+  const q = s[0];
+  if ((q !== '"' && q !== "'" && q !== '`') || s[s.length - 1] !== q) return null;
+  let out = '';
+  for (let i = 1; i < s.length - 1; i++) {
+    const ch = s[i];
+    if (ch === '\\') {
+      if (i + 1 >= s.length - 1) return null;
+      const n = s[++i];
+      out += n === 'n' ? '\n' : n === 'r' ? '\r' : n === 't' ? '\t' : n;
+    } else if (ch === q || (q === '`' && ch === '$' && s[i + 1] === '{')) {
+      return null;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function parseObjectLiteral(objSrc) {
+  const inner = objSrc.slice(1, -1), fields = {};
+  let i = 0;
+  while (i < inner.length) {
+    while (i < inner.length && /[\s,]/.test(inner[i])) i++;
+    if (i >= inner.length) break;
+    if (inner.startsWith('...', i)) return null;
+    let key;
+    if (inner[i] === '"' || inner[i] === "'") {
+      const q = inner[i];
+      let j = i + 1;
+      while (j < inner.length && inner[j] !== q) j += inner[j] === '\\' ? 2 : 1;
+      if (j >= inner.length) return null;
+      key = decodeJsString(inner.slice(i, j + 1));
+      i = j + 1;
+    } else {
+      const km = /^[A-Za-z_$][\w$]*/.exec(inner.slice(i));
+      if (!km) return null;
+      key = km[0];
+      i += key.length;
+    }
+    while (i < inner.length && /\s/.test(inner[i])) i++;
+    if (inner[i] !== ':') return null;
+    i++;
+    const valStart = i;
+    let depth = 0, quote = null;
+    for (; i < inner.length; i++) {
+      const ch = inner[i];
+      if (quote) { if (ch === '\\') { i++; continue; } if (ch === quote) quote = null; continue; }
+      if (ch === '"' || ch === "'" || ch === '`') { quote = ch; continue; }
+      if (ch === '{' || ch === '[' || ch === '(') depth++;
+      else if (ch === '}' || ch === ']' || ch === ')') depth--;
+      else if (ch === ',' && depth === 0) break;
+    }
+    if (DOCTOR_FIELDS.has(key)) {
+      const raw = inner.slice(valStart, i).trim();
+      const str = decodeJsString(raw);
+      if (str !== null) fields[key] = str;
+      else if (raw === 'null' || raw === 'undefined') fields[key] = '';
+      else fields[key] = DYNAMIC;
+    }
+    if (inner[i] === ',') i++;
+  }
+  return fields;
+}
+
+function parseObjectEntries(arrayInner) {
+  const entries = [];
+  let i = 0;
+  while (i < arrayInner.length) {
+    while (i < arrayInner.length && /[\s,]/.test(arrayInner[i])) i++;
+    if (i >= arrayInner.length) break;
+    if (arrayInner[i] !== '{') return null;
+    const end = scanBalanced(arrayInner, i, '{', '}');
+    if (end < 0) return null;
+    const obj = parseObjectLiteral(arrayInner.slice(i, end + 1));
+    if (!obj) return null;
+    entries.push(obj);
+    i = end + 1;
+  }
+  return entries;
+}
+
+function inspectDoctorConfig(configText) {
+  const clean = stripJsComments(configText);
+  const useCodex = !/\bexport\s+const\s+USE_CODEX\s*=\s*false\b/.test(clean);
+  const accountsInner = extractExportArray(clean, 'ACCOUNTS');
+  const accounts = accountsInner === null ? [] : (parseObjectEntries(accountsInner) ?? []);
+  const hasDeepReview = /\bexport\s+const\s+DEEP_REVIEW\s*=/.test(clean);
+  let deepReview = DEFAULT_DEEP_REVIEW;
+  if (hasDeepReview) {
+    const inner = extractExportArray(clean, 'DEEP_REVIEW');
+    deepReview = inner === null ? null : parseObjectEntries(inner);
+  }
+  return { useCodex, accounts, deepReview };
+}
+
+function isOpusPinnedFor(account, { env, home }) {
+  if ((env.ANTHROPIC_DEFAULT_OPUS_MODEL ?? '').trim()) return true;
+  const launcher = typeof account?.launcher === 'string' ? account.launcher : '';
+  if (/(?:^|[\s;&|])ANTHROPIC_DEFAULT_OPUS_MODEL=(?:"[^"\s]+"|'[^'\s]+'|[^\s'";&|]+)/.test(launcher)) return true;
+  const claudeDir = typeof account?.claudeDir === 'string' ? account.claudeDir.trim() : '';
+  const dir = claudeDir
+    ? (path.isAbsolute(claudeDir) ? claudeDir : path.join(home, claudeDir.replace(/^~(?:\/|$)/, '')))
+    : (env.CLAUDE_CONFIG_DIR?.trim() || path.join(home, '.claude'));
+  try {
+    const data = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
+    const val = data?.env?.ANTHROPIC_DEFAULT_OPUS_MODEL;
+    return typeof val === 'string' && val.trim().length > 0;
+  } catch { return false; }
+}
+
+export function doctor({ source, root, filesOnly = false, env = process.env, platform = process.platform, arch = process.arch, log = () => {} }) {
   let failed = 0;
   const ok = (text) => log(`ok    ${text}`), warn = (text) => log(`warn  ${text}`), fail = (text) => { failed++; log(`FAIL  ${text}`); };
   const manifest = readManifest(root);
@@ -306,6 +453,29 @@ export function doctor({ source, root, filesOnly = false, env = process.env, log
   }
   for (const name of ['git', 'gh', 'hc', 'jq']) if (onPath(name, env)) ok(name); else fail(`${name} is not on PATH`);
   if (!onPath('claude', env) && !onPath('codex', env)) fail('neither claude nor codex is on PATH'); else ok(['claude', 'codex'].filter((name) => onPath(name, env)).join(' and '));
+  const home = env.HOME ?? os.homedir();
+  const cfg = inspectDoctorConfig(read(path.join(root, CONFIG))?.toString() ?? '');
+  if (platform === 'darwin' && arch === 'x64' && onPath('codex', env) && cfg.useCodex) {
+    warn('codex on macOS x64 (Intel Mac / Rosetta): OpenAI ends Intel Mac Codex CLI support on 2027-01-15; on Apple Silicon under Rosetta, replace with the native arm64 binary');
+  }
+  if (onPath('claude', env) && Array.isArray(cfg.deepReview)) {
+    const defaultClaude = { key: 'default', claudeDir: null, launcher: '' };
+    const claudeAccounts = cfg.accounts.filter((a) => !a.provider || a.provider === 'claude');
+    const claudeByKey = new Map(claudeAccounts.filter((a) => typeof a.key === 'string').map((a) => [a.key, a]));
+    const claudeRows = cfg.deepReview.filter((r) => (r.account === 'repo' && (!cfg.accounts.length || claudeAccounts.length > 0))
+      || (typeof r.account === 'string' && claudeByKey.has(r.account)));
+    const opusUnpinned = claudeRows.some((r) => {
+      if (typeof r.model !== 'string' || !/^opus(?:\[[^\]]+\])?$/i.test(r.model.trim())) return false;
+      const targets = r.account === 'repo' ? (cfg.accounts.length ? claudeAccounts : [defaultClaude]) : [claudeByKey.get(r.account)];
+      return targets.some((acc) => !isOpusPinnedFor(acc, { env, home }));
+    });
+    if (opusUnpinned) {
+      warn('DEEP_REVIEW uses the unpinned "opus" alias (Claude Code 2.1.354+ defaults to Opus 5.6, which requires 30-day data retention unless your org confirmed ZDR): pin ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5 or set an explicit model ID if you need ZDR');
+    }
+    if (claudeRows.some((r) => r.effort === undefined || (typeof r.effort === 'string' && !r.effort.trim()))) {
+      warn('DEEP_REVIEW has a Claude reviewer without an explicit effort (Claude Code 2.1.354+ defaults saved effort to medium): set effort (e.g. "high") in DEEP_REVIEW');
+    }
+  }
   if (!onPath('terminal-notifier', env)) warn('terminal-notifier is not installed: a click on an alert will not land on the agent');
   const wanted = Number(read(path.join(source ?? '', '.nvmrc'))?.toString().trim()), have = Number(process.versions.node.split('.')[0]);
   if (wanted && have < wanted) fail(`Node ${have} runs this; Runs need Node ${wanted} or newer`); else ok(`node ${process.versions.node}`);

@@ -39,9 +39,11 @@ test("renderConfig: odd strings survive and long entries wrap under 130 columns"
   c.CONTEXTS[1].orgs = Array.from({ length: 30 }, (_, i) => `org-${i}`);
   c.FALLBACK = Array.from({ length: 2 }, () => "personal");
   assert.deepEqual(await roundTrip(c), c);
-  const lines = renderConfig(plain(example)).split("\n");
+  const rendered = renderConfig(plain(example));
+  const lines = rendered.split("\n");
   assert.ok(lines.every((l) => l.length <= 130));
   assert.equal(lines.filter((l) => l.startsWith("export const ")).length, 15);
+  assert.match(rendered, /ANTHROPIC_DEFAULT_OPUS_MODEL[\s\S]*ZDR[\s\S]*export const DEEP_REVIEW =/);
 });
 
 test("renderConfig: what Settings doesn't edit is written back, with its note", async () => {

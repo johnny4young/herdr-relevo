@@ -259,6 +259,13 @@ and the minor notes, with **Ask to fix** on what is left. Accepting it pushes to
 tries offers **Try again**, one more try in the same worktree with the findings you mark. The ▾ beside **Deep review**
 runs the review skills you use most, such as `/code-review`, on the PR. Codex is offered only where it is installed and on.
 
+**Claude Opus 5.6, ZDR and effort.** In Claude Code `2.1.354+`, the floating `"opus"` alias resolves to Opus 5.6, which
+carries mandatory 30-day data retention unless your organization has confirmed Zero Data Retention (ZDR) for it; strict
+ZDR workspaces that have not confirmed Opus 5.6 reject `"opus"` with HTTP 400/403. To stay on Opus 5.5 under ZDR, pin
+`ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5` (in your shell environment, the account's `launcher`, or its
+`settings.json`) or replace `"opus"` in `DEEP_REVIEW` with an explicit model ID like `"claude-opus-5-5"`. Set `effort`
+explicitly on each Claude reviewer (e.g. `"high"`): `2.1.354+` defaults saved effort to `medium` when `--effort` is omitted.
+
 **Approved repository review rules (`REVIEW_RULES_SOURCE`).** Optionally set `REVIEW_RULES_SOURCE` in `config.js` to
 load approved review rules from a local file (`"~/rules.md"` or `"/path/rules.json"`) or a GitHub repository
 (`"owner/repo:path/to/rules.json"` or `{ repo, path, ref }`) into Deep review and Second opinion. When unset or `null`,
@@ -346,7 +353,9 @@ goes to `~/.config/herdr-app/relevo-install/backups/`, which keeps the ten newes
 you copied by hand replaces them, with that backup. `node scripts/relevo.mjs uninstall` removes what it installed and you didn't change.
 
 `doctor` also says what is left for you: the hook, when an account's copy is missing or outdated (the warning gives the
-command), and the space-folders mod, which Spaces replaces since 0.8.0 with the same folders. This is the way to update
+command), the space-folders mod (which Spaces replaces since 0.8.0 with the same folders), `DEEP_REVIEW` rows using an
+unpinned `"opus"` alias or omitting `effort` on Claude Code `2.1.354+`, and `codex` running on macOS `x64` ahead of
+OpenAI's `2027-01-15` Intel Mac EOL. This is the way to update
 any earlier install, including one made with `scripts/live-relevo.mjs`, which installs only `mods/relevo`.
 
 ### After Herdr updates

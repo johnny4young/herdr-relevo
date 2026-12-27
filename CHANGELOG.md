@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`doctor` warns about Claude Opus 5.6 ZDR / effort defaults and the Codex Intel Mac EOL.** `node scripts/relevo.mjs doctor` now emits non-blocking advisories when `DEEP_REVIEW` uses an unpinned `"opus"` alias without `ANTHROPIC_DEFAULT_OPUS_MODEL` (Claude Code `2.1.354+` defaults `"opus"` to Opus 5.6 with 30-day retention unless ZDR is confirmed), when a Claude reviewer in `DEEP_REVIEW` omits `effort` (which falls back to `medium` in `2.1.354+`), and when `codex` runs on macOS `x64` ahead of OpenAI's `2027-01-15` Intel Mac EOL. `config.example.js`, Settings-generated `config.js`, and `README.md` document how to pin `ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5` or an explicit model ID.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.

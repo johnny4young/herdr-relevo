@@ -138,6 +138,8 @@ export function renderConfig(c) {
     flat("REPLIES", c.REPLIES ?? []),
     "",
     "// Who reviews a PR in Deep review: an account (\"repo\" is the repo's own), its model (empty: the default) and effort.",
+    "// \"opus\" tracks Claude's default Opus (Opus 5.6 requires 30-day retention unless ZDR is confirmed); pin",
+    "// ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5 or an explicit model ID for ZDR, and set effort so 2.1.354+ won't use medium.",
     list("DEEP_REVIEW", c.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW),
     "",
     ...(QUOTA_POLLING_MODES.includes(c.QUOTA_POLLING) ? [
