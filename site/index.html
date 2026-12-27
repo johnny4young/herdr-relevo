@@ -35,6 +35,7 @@
       <a href="#runs">Runs</a>
       <a href="#review">Review</a>
       <a href="#quota">Quota</a>
+      <a href="#fleet">Fleet</a>
       <a href="#safety">Safety</a>
     </nav>
     <a class="btn btn--solid btn--small" href="#install">Install Relevo</a>
@@ -150,7 +151,25 @@
     </div>
   </section>
 
-  <section class="plain" id="safety">
+  <section class="plain" id="fleet">
+    <div class="wrap">
+      <div class="head">
+        <h2>Ship across repositories and tools</h2>
+        <div class="head__side">
+          <p>New in 0.30: land pull requests in order, dispatch one prompt to several repositories, watch live terminals together and share read-only status over MCP.</p>
+        </div>
+      </div>
+      <ul class="cards">
+        <li><h3>Land Train</h3><p>Merge several ready pull requests on the same base in order. Updates each branch, waits for checks, runs with Reviews closed and stops on conflicts, new commits or sleep.</p></li>
+        <li><h3>Dispatch &amp; Fleet Wall</h3><p>Press <code>⌥⌘K</code> to start one skill or prompt across chosen repositories, and <code>⌥⌘O</code> to watch up to six live terminals side by side with waiting agents first.</p></li>
+        <li><h3>Claude, Codex, Antigravity &amp; Desktop</h3><p>Follow Claude Code, Codex and Antigravity sessions together in Agents and <code>⌥⌘E</code>, and pull, reply to or fork Claude Desktop sessions straight into a Herdr tab.</p></li>
+        <li><h3>Read-only MCP over stdio</h3><p>Expose quotas, runs and Land Trains to Claude Code, Codex or Janusly with <code>relevo.mjs mcp</code>—no open port, no prompts and no paths.</p></li>
+      </ul>
+      <a class="more" href="https://github.com/johnny4young/herdr-relevo/blob/main/docs/mcp.md">Read the MCP guide</a>
+    </div>
+  </section>
+
+  <section class="plain band" id="safety">
     <div class="wrap">
       <div class="head">
         <h2>What Relevo reads, writes and runs</h2>
@@ -164,11 +183,15 @@
         <li><h3>Asks before it trusts a folder</h3><p>A new worktree waits under Needs me with Trust and continue. Nothing is trusted without that click.</p></li>
         <li><h3>Won't push over new commits</h3><p>A run never forces a push. Restack rewrites the branch you confirm, and stops if it moved on GitHub.</p></li>
       </ul>
+      <div class="boundary">
+        <h3>Local-only, no telemetry, not workplace monitoring</h3>
+        <p>Relevo runs strictly on your own computer for your own work. Multi-app session and transcript reads across Claude Code, Codex, Antigravity and Claude Desktop never leave your Mac—there is no telemetry and no remote server. It is a personal developer tool, not employer surveillance or workplace monitoring under EU AI Act boundaries.</p>
+      </div>
       <a class="more" href="https://github.com/johnny4young/herdr-relevo#what-it-reads-and-runs">Read what it runs</a>
     </div>
   </section>
 
-  <section class="plain band" id="install">
+  <section class="plain" id="install">
     <div class="wrap close">
       <div class="close__text">
         <h2>Install Relevo from a clone</h2>

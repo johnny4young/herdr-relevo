@@ -28,10 +28,11 @@ const HELP = `Usage: relevo.mjs <install|doctor|smoke|uninstall|glance|stats|mcp
   glance      Manage the opt-in loopback Glance SSE feed: glance <start|stop|status> [--port <n>] [--tailscale --tailscale-user <login>]
               and its webhook alert forwarder: glance forward [--url <https://...>|stop|status]
   stats       Show prompt-cache hit ratios and stuck/rejected run causes: stats [--days <n>] [--account <key>] [--json]
-  mcp         Answer an agent over MCP (stdio, read-only): account quotas, runs and Land Trains
+  mcp         Answer an agent over MCP (stdio, read-only): mcp [--root <dir>] [--home <dir>]
 
   --dry-run        Say what would change and write nothing
   --root <dir>     The Herdr app folder (default: $HERDR_APP_HOME, else ~/.config/herdr-app)
+  --home <dir>     mcp: the home folder for quota snapshots (default: $RELEVO_HOME, $HOME, else os.homedir())
   --source <dir>   A Relevo checkout (default: the one this script is in)
   --files-only     doctor: only the installed files, not the programs or the keys
   --only <panels>  install: the panels to show, of spaces, agents, tabs, files, reviews (or all). Settings changes it later
@@ -338,18 +339,29 @@ export function stats({ root, days = 7, account = null, json = false, env = proc
   return payload;
 }
 
-export function main(argv, { log = console.log, env = process.env } = {}) {
+export function main(argv, { log = console.log, errorLog = console.error, env = process.env } = {}) {
   const [command, ...rest] = argv, options = { source: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
-    root: env.HERDR_APP_HOME || path.join(env.HOME ?? os.homedir(), '.config/herdr-app') };
+    root: env.HERDR_APP_HOME || path.join(env.HOME || os.homedir(), '.config/herdr-app') };
   if (command === 'glance') {
     return import('../mods/relevo/runtime/glance-server.mjs')
       .then(({ runGlanceCli }) => runGlanceCli(rest, { log, env }))
       .catch((error) => { log(`relevo: ${error.message}`); return 1; });
   }
   if (command === 'mcp') {
+    let mcpRoot, mcpHome;
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '--root' || rest[i] === '--home') {
+        if (!rest[i + 1]) { errorLog(`relevo: ${rest[i]} requires a directory`); return 2; }
+        if (rest[i] === '--root') mcpRoot = path.resolve(rest[++i]);
+        else mcpHome = path.resolve(rest[++i]);
+      } else {
+        errorLog(`Unknown option: ${rest[i]}\n\n${HELP}`);
+        return 2;
+      }
+    }
     return import('./relevo-mcp.mjs')
-      .then(({ runMcpServer }) => runMcpServer({ env }))
-      .catch((error) => { log(`relevo: ${error.message}`); return 1; });
+      .then(({ runMcpServer }) => runMcpServer({ env, home: mcpHome, appHome: mcpRoot }))
+      .catch((error) => { errorLog(`relevo: ${error.message}`); return 1; });
   }
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--dry-run') options.dry = true;

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **MCP server hardened for sandboxed clients like Janusly, and landing page updated for 0.30.** `node scripts/relevo.mjs mcp` now accepts `--root <dir>` and `--home <dir>` (plus `RELEVO_HOME`), handles empty `HOME`, validates `additionalProperties: false` on `tools/call` arguments, and writes CLI/startup errors to `stderr` instead of `stdout`, with setup documented in `docs/mcp.md`. `site/index.html` adds 0.30 workflows (Land Train, Dispatch, Fleet Wall, Antigravity, Claude Desktop, and read-only MCP) and an explicit local-only, no-telemetry, non-workplace-monitoring boundary.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.
