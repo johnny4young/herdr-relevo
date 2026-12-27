@@ -310,3 +310,156 @@ test("row select clears armedAction and Reset restores initial state", () => {
   assert.equal(state.diffOpen, false);
   assert.equal(demo.formatAnnouncement(state), "Demo reset");
 });
+
+test("toggling diff while Accept is armed keeps focus on toggle-diff instead of confirm-accept", () => {
+  const demo = loadDemo();
+  let state = demo.createInitialState();
+  state = demo.applyAction(state, { type: "select", id: "run-result" });
+  ({ state } = press(demo, state, "a"));
+  assert.equal(state.armedAction, "accept");
+
+  // Activating toggle-diff while armed must keep focus on toggle-diff (not yank to confirm-accept).
+  const toggled = demo.applyAction(state, { type: "toggle_diff" });
+  assert.equal(toggled.armedAction, "accept");
+  assert.equal(typeof demo.computeNextFocus, "function");
+  assert.equal(demo.computeNextFocus({ type: "toggle_diff" }, toggled, "toggle-diff"), "toggle-diff");
+  // Arming itself still moves focus to the confirm button.
+  assert.equal(demo.computeNextFocus({ type: "arm", action: "accept" }, state, "toggle-diff"), "confirm-accept");
+});
+
+test("Escape ignores invisible diffOpen when another row is selected and clears marks directly", () => {
+  const demo = loadDemo();
+  let state = demo.createInitialState();
+
+  // Mark stale-worktree, open diff on run-result, then switch back to stale-worktree.
+  state = demo.applyAction(state, { type: "select", id: "stale-worktree" });
+  ({ state } = press(demo, state, "x"));
+  state = demo.applyAction(state, { type: "select", id: "run-result" });
+  ({ state } = press(demo, state, "d"));
+  assert.equal(state.diffOpen, true);
+
+  state = demo.applyAction(state, { type: "select", id: "stale-worktree" });
+  const esc = demo.keyToAction(state, { key: "Escape", targetKind: "row" });
+  assert.deepEqual(plain(esc), { type: "clear_marks" });
+  state = demo.applyAction(state, esc);
+  assert.deepEqual(plain(state.marked), []);
+  assert.equal(demo.formatAnnouncement(state), "Cleared worktree selection");
+});
+
+test("rendered .demo__legend sets role=group alongside aria-label", () => {
+  const code = readFileSync(demoPath, "utf8");
+  function makeNode(tag) {
+    const attrs = new Map();
+    const node = {
+      tagName: tag.toUpperCase(),
+      className: "",
+      textContent: "",
+      children: [],
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      appendChild(child) { this.children.push(child); return child; },
+      replaceChildren(...nodes) { this.children = nodes; },
+      addEventListener() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      contains() { return false; },
+    };
+    return node;
+  }
+  const appEl = makeNode("div");
+  const stageEl = makeNode("div");
+  const liveEl = makeNode("p");
+  const windowObj = { addEventListener() {} };
+  const documentObj = {
+    createElement: makeNode,
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+    getElementById: (id) => (id === "demo-app" ? appEl : id === "demo-stage" ? stageEl : id === "demo-live" ? liveEl : null),
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+  };
+  windowObj.window = windowObj;
+  windowObj.document = documentObj;
+  vm.runInNewContext(code, {
+    window: windowObj,
+    document: documentObj,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+  }, { filename: "site/demo.js" });
+
+  const legend = stageEl.children.find((n) => n.className === "demo__legend");
+  assert.ok(legend, "legend element rendered");
+  assert.equal(legend.getAttribute("aria-label"), "Keyboard shortcuts");
+  assert.equal(legend.getAttribute("role"), "group");
+});
+
+test("clicking Inspect diff while Accept is armed focuses toggle-diff even if activeElement does not move on click", () => {
+  const code = readFileSync(demoPath, "utf8");
+  const handlers = new Map();
+  let focusedNode = null;
+
+  function findByFocusId(root, id) {
+    if (root.getAttribute && root.getAttribute("data-focus-id") === id) return root;
+    for (const child of root.children ?? []) {
+      const found = findByFocusId(child, id);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function makeNode(tag) {
+    const attrs = new Map();
+    const node = {
+      tagName: tag.toUpperCase(),
+      className: "",
+      textContent: "",
+      children: [],
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      appendChild(child) { this.children.push(child); return child; },
+      replaceChildren(...nodes) { this.children = nodes; },
+      addEventListener(type, fn) { handlers.set(type, fn); },
+      closest(sel) { return sel === "button[data-action]" && this.getAttribute("data-action") ? this : null; },
+      focus() { focusedNode = this; documentObj.activeElement = this; },
+      querySelector(sel) {
+        const m = sel.match(/^\[data-focus-id="([^"]+)"\]$/);
+        return m ? findByFocusId(this, m[1]) : null;
+      },
+      querySelectorAll() { return []; },
+      contains() { return true; },
+    };
+    return node;
+  }
+
+  const appEl = makeNode("div");
+  const stageEl = makeNode("div");
+  const liveEl = makeNode("p");
+  const windowObj = { addEventListener() {} };
+  const documentObj = {
+    activeElement: null,
+    createElement: makeNode,
+    createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
+    getElementById: (id) => (id === "demo-app" ? appEl : id === "demo-stage" ? stageEl : id === "demo-live" ? liveEl : null),
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+  };
+  windowObj.window = windowObj;
+  windowObj.document = documentObj;
+  vm.runInNewContext(code, {
+    window: windowObj,
+    document: documentObj,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+  }, { filename: "site/demo.js" });
+
+  const click = handlers.get("click");
+  // Select run-result and arm Accept.
+  click({ target: findByFocusId(stageEl, "row-run-result") });
+  click({ target: findByFocusId(stageEl, "arm-accept") });
+  assert.equal(focusedNode?.getAttribute("data-focus-id"), "confirm-accept");
+
+  // Click Inspect diff without browser moving document.activeElement (Safari/Firefox macOS).
+  const diffBtn = findByFocusId(stageEl, "toggle-diff");
+  assert.ok(diffBtn);
+  click({ target: diffBtn });
+  assert.equal(focusedNode?.getAttribute("data-focus-id"), "toggle-diff");
+});

@@ -168,9 +168,12 @@
     if (key === "j" || key === "ArrowDown") return { type: "move", delta: 1 };
     if (key === "k" || key === "ArrowUp") return { type: "move", delta: -1 };
 
+    const diffVisible = state.diffOpen
+      && Boolean(selected && selected.id === "run-result" && selected.lane === "needs_me");
+
     if (key === "Escape") {
       if (state.armedAction) return { type: "cancel_arm" };
-      if (state.diffOpen) return { type: "toggle_diff", open: false };
+      if (diffVisible) return { type: "toggle_diff", open: false };
       if (state.marked.length > 0) return { type: "clear_marks" };
       return null;
     }
@@ -495,6 +498,16 @@
     return "";
   }
 
+  function computeNextFocus(action, nextState, prevFocusId) {
+    if (action.type === "toggle_diff" || action.type === "toggle_mark") {
+      return prevFocusId || (nextState.selectedId ? `row-${nextState.selectedId}` : "reset");
+    }
+    if (action.type === "arm" && nextState.armedAction) return `confirm-${nextState.armedAction}`;
+    if (action.type === "cancel_arm") return nextState.selectedId ? `row-${nextState.selectedId}` : "reset";
+    if (action.type === "reset") return prevFocusId === "reset" ? "reset" : `row-${nextState.selectedId}`;
+    return nextState.selectedId ? `row-${nextState.selectedId}` : "reset";
+  }
+
   window.RelevoDemo = {
     LANES,
     createInitialState,
@@ -502,6 +515,7 @@
     completedCount,
     keyToAction,
     applyAction,
+    computeNextFocus,
     formatAnnouncement,
   };
 
@@ -838,7 +852,7 @@
       renderInspector(state),
     ]);
 
-    const legend = el("div", { className: "demo__legend", "aria-label": "Keyboard shortcuts" }, [
+    const legend = el("div", { className: "demo__legend", role: "group", "aria-label": "Keyboard shortcuts" }, [
       el("span", null, [kbd("j"), kbd("k"), " move"]),
       el("span", null, [kbd("1"), "–", kbd("3"), " answer"]),
       el("span", null, [kbd("a"), " accept"]),
@@ -886,22 +900,13 @@
       }
     }
 
-    function computeNextFocus(action, nextState, prevFocusId) {
-      if (nextState.armedAction) return `confirm-${nextState.armedAction}`;
-      if (action.type === "cancel_arm") return nextState.selectedId ? `row-${nextState.selectedId}` : "reset";
-      if (action.type === "toggle_diff" || action.type === "toggle_mark") {
-        return prevFocusId || (nextState.selectedId ? `row-${nextState.selectedId}` : "reset");
-      }
-      if (action.type === "reset") return prevFocusId === "reset" ? "reset" : `row-${nextState.selectedId}`;
-      return nextState.selectedId ? `row-${nextState.selectedId}` : "reset";
-    }
-
-    function dispatch(action, shouldFocus) {
+    function dispatch(action, shouldFocus, triggerFocusId) {
       if (!action) return;
       const prevActive = document.activeElement;
-      const prevFocusId = prevActive && typeof prevActive.getAttribute === "function"
+      const activeFocusId = prevActive && typeof prevActive.getAttribute === "function"
         ? prevActive.getAttribute("data-focus-id")
         : null;
+      const prevFocusId = triggerFocusId || activeFocusId || null;
       const nextState = applyAction(state, action);
       if (nextState === state) return;
       state = nextState;
@@ -947,19 +952,20 @@
       }
       const kind = btn.getAttribute("data-action");
       const id = btn.getAttribute("data-id");
-      if (kind === "select") dispatch({ type: "select", id }, true);
-      else if (kind === "answer") dispatch({ type: "answer", choiceIndex: Number(btn.getAttribute("data-choice")) }, true);
-      else if (kind === "toggle-diff") dispatch({ type: "toggle_diff" }, true);
-      else if (kind === "arm-accept") dispatch({ type: "arm", action: "accept" }, true);
-      else if (kind === "confirm-accept") dispatch({ type: "confirm_accept" }, true);
-      else if (kind === "arm-land") dispatch({ type: "arm", action: "land" }, true);
-      else if (kind === "confirm-land") dispatch({ type: "confirm_land" }, true);
-      else if (kind === "toggle-mark") dispatch({ type: "toggle_mark", id }, true);
-      else if (kind === "clear-marks") dispatch({ type: "clear_marks" }, true);
-      else if (kind === "arm-remove") dispatch({ type: "arm", action: "remove" }, true);
-      else if (kind === "confirm-remove") dispatch({ type: "confirm_remove" }, true);
-      else if (kind === "cancel-arm") dispatch({ type: "cancel_arm" }, true);
-      else if (kind === "reset") dispatch({ type: "reset" }, true);
+      const triggerId = btn.getAttribute("data-focus-id");
+      if (kind === "select") dispatch({ type: "select", id }, true, triggerId);
+      else if (kind === "answer") dispatch({ type: "answer", choiceIndex: Number(btn.getAttribute("data-choice")) }, true, triggerId);
+      else if (kind === "toggle-diff") dispatch({ type: "toggle_diff" }, true, triggerId);
+      else if (kind === "arm-accept") dispatch({ type: "arm", action: "accept" }, true, triggerId);
+      else if (kind === "confirm-accept") dispatch({ type: "confirm_accept" }, true, triggerId);
+      else if (kind === "arm-land") dispatch({ type: "arm", action: "land" }, true, triggerId);
+      else if (kind === "confirm-land") dispatch({ type: "confirm_land" }, true, triggerId);
+      else if (kind === "toggle-mark") dispatch({ type: "toggle_mark", id }, true, triggerId);
+      else if (kind === "clear-marks") dispatch({ type: "clear_marks" }, true, triggerId);
+      else if (kind === "arm-remove") dispatch({ type: "arm", action: "remove" }, true, triggerId);
+      else if (kind === "confirm-remove") dispatch({ type: "confirm_remove" }, true, triggerId);
+      else if (kind === "cancel-arm") dispatch({ type: "cancel_arm" }, true, triggerId);
+      else if (kind === "reset") dispatch({ type: "reset" }, true, triggerId);
     });
 
     function focusSelectedRow() {
