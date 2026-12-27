@@ -349,3 +349,30 @@ test("uninstall rejects manifest paths escaping the app root", () => {
   assert.equal(fs.existsSync(outside), true);
   fs.rmSync(outside, { force: true });
 });
+
+test("doctor skips terminal-notifier warning on herdr-app >= 0.1.22 or non-macOS and keeps it on macOS <= 0.1.21", () => {
+  install({ source, root });
+  const bin = path.join(base, "bin"); fs.mkdirSync(bin);
+  for (const name of ["git", "gh", "hc", "jq", "claude"]) fs.writeFileSync(path.join(bin, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const setAppVersion = (v) => fs.writeFileSync(path.join(bin, "herdr-app"), `#!/bin/sh\necho "herdr-app ${v}"\n`, { mode: 0o755 });
+  const hasWarn = (out) => out.some((l) => l.includes("terminal-notifier is not installed"));
+
+  setAppVersion("0.1.21");
+  lines = [];
+  doctor({ source, root, env: { PATH: bin, HOME: base }, platform: "darwin", log });
+  assert.equal(hasWarn(lines), true, "macOS with herdr-app 0.1.21 should warn");
+
+  lines = [];
+  doctor({ source, root, env: { PATH: bin, HOME: base }, platform: "linux", log });
+  assert.equal(hasWarn(lines), false, "Linux should not warn about terminal-notifier");
+
+  setAppVersion("0.1.22");
+  lines = [];
+  doctor({ source, root, env: { PATH: bin, HOME: base }, platform: "darwin", log });
+  assert.equal(hasWarn(lines), false, "macOS with herdr-app 0.1.22 should not warn");
+
+  setAppVersion("0.1.22-rc.1");
+  lines = [];
+  doctor({ source, root, env: { PATH: bin, HOME: base }, platform: "darwin", log });
+  assert.equal(hasWarn(lines), false, "macOS with herdr-app 0.1.22-rc.1 should not warn");
+});

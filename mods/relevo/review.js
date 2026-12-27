@@ -206,7 +206,9 @@ export class ReviewDiff {
     taskBag(this).cancelAll();
     this.closed = true;
     this.focus.release();
+    this.input?.blur?.();
     this.input.release();
+    this.search?.blur?.();
     this.search?.release();
     if (this.pane && shared(OPEN)?.[this.key] === this.pane) {
       const { [this.key]: _, ...rest } = live();
@@ -242,6 +244,7 @@ export class ReviewDiff {
 
   setScope(scope, cx) {
     if (scope === this.scope) return;
+    if (this.editing !== null) this.input?.blur?.();
     Object.assign(this, { scope, mergeBase: null, filesSign: null, diffSign: null, editing: null, anchor: null, seenCache: null });
     this.load(cx);
     cx.notify();
@@ -343,6 +346,7 @@ export class ReviewDiff {
   }
 
   showAbout(cx) {
+    if (this.editing !== null) this.input?.blur?.();
     this.editing = null;
     this.reading = true;
     cx.notify();
@@ -350,6 +354,7 @@ export class ReviewDiff {
 
   async pick(file, cx, key = null) {
     if (this.open?.path !== file.path) {
+      if (this.editing !== null) this.input?.blur?.();
       this.editing = null;
       this.anchor = null;
       this.diffSign = null;
@@ -419,6 +424,7 @@ export class ReviewDiff {
     const stored = e?.id ? this.editingComment() : null;
     const ok = e === "file" ? Boolean(this.open) : e?.id ? stored : this.rows[e?.start] && this.rows[e?.end];
     if (!ok) {
+      this.input?.blur?.();
       this.editing = null;
       return cx.notify();
     }
@@ -442,6 +448,7 @@ export class ReviewDiff {
     this.editing = null;
     this.anchor = null;
     this.input.set_value("");
+    this.input?.blur?.();
     this.focus.focus();
     cx.notify();
   }
@@ -652,6 +659,7 @@ export class ReviewDiff {
   closeSearch(cx) {
     this.searching = false;
     this.search?.set_value("");
+    this.search?.blur?.();
     this.matchAt = -1;
     this.viewStart = 0;
     this.focus.focus();

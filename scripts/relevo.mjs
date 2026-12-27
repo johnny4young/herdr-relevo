@@ -246,6 +246,13 @@ const onPath = (name, env = process.env) => (env.PATH ?? '').split(path.delimite
 
 const readSmoke = (root) => { try { return JSON.parse(fs.readFileSync(path.join(root, SMOKE_FILE), 'utf8')); } catch { return null; } };
 const versionOut = (name, env) => onPath(name, env) ? /\d+\.\d+\.\d+\S*/.exec(spawnSync(name, ['--version'], { env, encoding: 'utf8' }).stdout ?? '')?.[0] ?? null : null;
+const versionAtLeast = (v, min) => {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(v ?? ''));
+  if (!match) return false;
+  const parts = match.slice(1).map(Number);
+  for (let i = 0; i < 3; i++) if (parts[i] !== min[i]) return parts[i] > min[i];
+  return true;
+};
 const currentVersions = (env) => ({ app: versionOut('herdr-app', env), core: versionOut('hc', env) });
 
 // Records the result whatever it is, so the mod does not run it again for the same Herdr.
@@ -264,7 +271,7 @@ export async function smokeTest({ root, env = process.env, log = () => {}, run }
   return result;
 }
 
-export function doctor({ source, root, filesOnly = false, env = process.env, log = () => {} }) {
+export function doctor({ source, root, filesOnly = false, env = process.env, platform = process.platform, log = () => {} }) {
   let failed = 0;
   const ok = (text) => log(`ok    ${text}`), warn = (text) => log(`warn  ${text}`), fail = (text) => { failed++; log(`FAIL  ${text}`); };
   const manifest = readManifest(root);
@@ -306,7 +313,9 @@ export function doctor({ source, root, filesOnly = false, env = process.env, log
   }
   for (const name of ['git', 'gh', 'hc', 'jq']) if (onPath(name, env)) ok(name); else fail(`${name} is not on PATH`);
   if (!onPath('claude', env) && !onPath('codex', env)) fail('neither claude nor codex is on PATH'); else ok(['claude', 'codex'].filter((name) => onPath(name, env)).join(' and '));
-  if (!onPath('terminal-notifier', env)) warn('terminal-notifier is not installed: a click on an alert will not land on the agent');
+  if (platform === 'darwin' && !versionAtLeast(herdr.app, [0, 1, 22]) && !onPath('terminal-notifier', env)) {
+    warn('terminal-notifier is not installed: a click on an alert will not land on the agent');
+  }
   const wanted = Number(read(path.join(source ?? '', '.nvmrc'))?.toString().trim()), have = Number(process.versions.node.split('.')[0]);
   if (wanted && have < wanted) fail(`Node ${have} runs this; Runs need Node ${wanted} or newer`); else ok(`node ${process.versions.node}`);
   if (onPath('gh', env) && spawnSync('gh', ['auth', 'status'], { env, stdio: 'ignore' }).status !== 0) warn('gh is not signed in: run gh auth login');

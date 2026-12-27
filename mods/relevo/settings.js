@@ -194,6 +194,7 @@ export class Settings {
 
   drop(row) {
     for (const s of Object.values(row.inputs)) {
+      s.blur?.();
       s.release();
       this.states.delete(s);
     }
@@ -325,7 +326,7 @@ export class Settings {
     taskBag(this).cancelAll();
     this.closed = true;
     this.h?.release();
-    for (const s of this.states) s.release();
+    for (const s of this.states) { s.blur?.(); s.release(); }
     this.states.clear();
   }
 

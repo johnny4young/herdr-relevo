@@ -182,6 +182,7 @@ export class RunViews {
   // A run opens in the panel; its first task, or the one asked for, is selected.
   enterRun(goal, taskId = null) {
     setShared(GOAL_SCOPE, goal.id);
+    this.dismissRow?.(`goal-${goal.id}`);
     this.resetRun();
     const first = taskId ?? this.orderedTasks(goal, false)[0]?.id;
     this.sel = first ? `task-${first}` : null;
@@ -209,6 +210,8 @@ export class RunViews {
   // From Reviews: the result opens as its task in Runs.
   showResult(task) {
     setShared(GOAL_MODE, true); setShared(GOAL_SCOPE, task.goalId);
+    this.dismissRow?.(`result-${task.id}`);
+    if (task.goalId) this.dismissRow?.(`goal-${task.goalId}`);
     this.resetRun(task.id); this.sel = null;
     this.h.focus();
   }

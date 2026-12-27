@@ -184,7 +184,7 @@ with the last screen and the working tree. The popup shows how much room each ac
 
 Claude Desktop sessions and Claude Code background sessions (`claude --bg`, `/background`) that ask you something or wait for a review show in Reviews and in the Agents section of their state,
 and so does Claude Code started in Terminal, iTerm, VS Code or any terminal outside Herdr. Each says what it is
-doing or asks, and a click opens its last message in place, with **Desktop** (opens it in Claude Desktop), **Open here** (which runs `claude attach` in a tab of its repo space), or **Show <app>**. With Herdr behind another app, alerts reach macOS; with `terminal-notifier`, a click lands on the agent.
+doing or asks, and a click opens its last message in place, with **Desktop** (opens it in Claude Desktop), **Open here** (which runs `claude attach` in a tab of its repo space), or **Show <app>**. With Herdr behind another app, alerts use native OS notifications on `herdr-app 0.1.22+` (with click-to-focus and automatic dismissal), falling back to `terminal-notifier` or `osascript` on earlier macOS builds.
 While a tab is attached to a background job, Reviews leaves that job out. Switching sessions inside `claude attach` keeps
 the first job hidden and can list the new one twice. Background jobs get no tab labels or permission-request notes.
 
@@ -323,6 +323,7 @@ makes the same choice at install; later installs keep it, and `--only all` bring
   - `0.1.13+`: `terminal.search` (`cmd-f`).
   - `0.1.18+`: command palette (`palette`), hidden-window throttling (`window().visible`), and `link_handlers`.
   - `0.1.19+`: native `AgentInfo.since`, `terminalRows` / `terminal.send_key`, `.blur()`, and **Settings › Look** layout options (`Compact sidebar`, `Fold sub-agents`, `Pane gaps`).
+  - `0.1.22+`: native OS notifications (`systemNotify`, `withdrawSystemNotification`, `nextSystemNotificationClick`) with click routing and automatic dismissal; on macOS, native notifications require running Herdr as an `.app` bundle with notification permission enabled (System Settings › Notifications).
 - **CLI tools:** `git`, the GitHub CLI (`gh auth login`), `claude`, and optionally `codex` on your `PATH`. Run `node scripts/relevo.mjs doctor` to check installed files, keys and required tools.
 
 Waiting agents' questions are answered from Reviews for Claude Code and Codex. Codex only asks them in Plan mode;
@@ -421,7 +422,7 @@ shows.
 - The installer (`install.sh`, `scripts/relevo.mjs`) writes only inside the Herdr app folder: the mods, the layout, the
   keys it adds to `keys.json`, and `relevo-install/` (a sha256 of each file it installed, and backups of what it replaced).
 - Runs keep their state in `~/.config/herdr-app/relevo-workflow/` (tasks, attempts, agent reports and status lines, evidence up to 100 MB, the archive, the command of a handoff or late reviewer tab, with its opening prompt, until about an hour after that terminal ends while Relevo is open, and briefly how a handoff ended) and run metadata in `~/.config/herdr-app/relevo-goals.json`. While a run is working, a coordinator (`node`, started with `hc run --bg`) sends each agent its task with `hc send`, runs the checks you configured in the run's checkout with your login shell's PATH (read once from `zsh -ilc`), and exits after ten minutes with nothing left to do. A worktree run adds a worktree under `~/.herdr/worktrees/` and a `run/…` branch; it commits to that branch only when you accept, and pushes it and runs `gh pr create --draft` only when you click **Open draft PR**.
-- Shows macOS notifications with `terminal-notifier` when installed, else `osascript`.
+- Sends OS notifications natively via `herdr-app 0.1.22+` (`systemNotify`), falling back to `terminal-notifier` or `osascript` on earlier macOS builds.
 - Optional companion & resilience features (all opt-in or strictly scoped):
   - **Machine health guardrails (`MACHINE_LIMITS`)**: holds new run dispatches while CPU load, RAM, or disk exceeds thresholds and shows a quiet pressure pill in Spaces only when stressed.
   - **Secrets CLI (`node scripts/relevo-secret.mjs`)**: stores secrets in macOS Keychain (up to about 2.7 KB each; for a longer one, save its `op://` reference), runs subprocesses with streaming stdout/stderr redaction, and lets agents request missing secrets via a masked card in Reviews without ever putting values in chat.

@@ -142,6 +142,7 @@ export class SessionFinder {
     taskBag(this).cancelAll();
     this.gone = true;
     this.h?.release();
+    this.queryInput?.blur?.();
     this.queryInput?.release();
   }
 

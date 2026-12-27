@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
-import { agents, panes, props, appHome, readTextFile, run, focused, shared, setShared, closeOverlay } from "herdr";
+import { agents, panes, props, appHome, readTextFile, run, focused, shared, setShared, closeOverlay, window } from "herdr";
 import { theme } from "./lib/readable.js";
 import { readRunState, runtimeCommand } from "./runtime-cli.js";
 import { alertLine, button, keycap, onSubmitChord, tabButton, checkbox, paced } from "./ui.js";
@@ -11,7 +11,8 @@ import { shownState } from "./lib/engine.js";
 import { batchTrouble, commitTrouble } from "./lib/run-words.js";
 import { readGoals } from "./goals-store.js";
 import { batchScope } from "./lib/workflow-preferences.js";
-import { batchAlert } from "./alerts.js";
+import { batchAlert, dismissPosted } from "./alerts.js";
+import { batchTag } from "./lib/system-alerts.js";
 import { ShortcutHelp } from "./shortcut-help.js";
 import { savedSetups } from "./workflow-setups.js";
 import { RUN_PANES, RUN_REQUEST, RUN_FOLLOW_UP, liveRunPanes, takeAsk } from "./workflow-window.js";
@@ -98,6 +99,7 @@ export class Workflow extends WorkflowDetail {
   close() {
     taskBag(this).cancelAll();
     if (this.closed) return;
+    if (this.goalId && window()?.active !== false) dismissPosted(batchTag(this.goalId));
     this.persistDraft({ now: true });
     if (this.launch) this.shareLaunch(null);
     this.closed = true;

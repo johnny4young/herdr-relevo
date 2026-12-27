@@ -1,4 +1,4 @@
-import { GoalViews, GOAL_MODE } from "./inbox-goals.js";
+import { GoalViews, GOAL_MODE, GOAL_SCOPE } from "./inbox-goals.js";
 import { div } from "gpui-kit";
 import { PreviewInbox } from "./decision-preview.js";
 import { SnapshotInbox } from "./snapshot-preview.js";
@@ -43,6 +43,8 @@ import { LocalAddressed } from "./inbox-addressed.js";
 import { AwayViews } from "./inbox-away.js";
 import { DesktopViews } from "./inbox-desktop.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
+import { dismissPosted } from "./alerts.js";
+import { prTagsFor, mergedTag, resultTag, reviewTag, batchTag } from "./lib/system-alerts.js";
 import { isElsewhereSettled } from "./lib/elsewhere.js";
 import { LandViews, LANDING } from "./inbox-land.js";
 import { NowViews, NOW_SECTIONS, MAINTENANCE_SECTIONS } from "./inbox-now.js";
@@ -510,9 +512,29 @@ export class Inbox {
     });
   }
 
+  // Withdraws any OS notification posted by this Inbox copy for the selected row.
+  dismissRow(id) {
+    if (!id) return;
+    if (id.startsWith("pr-")) {
+      const url = id.slice(3);
+      for (const tag of prTagsFor({ url })) dismissPosted(tag);
+      dismissPosted(mergedTag({ url }));
+      if ((this.requested ?? []).some((p) => p.url === url)) dismissPosted(reviewTag());
+    } else if (id.startsWith("result-")) {
+      dismissPosted(resultTag(id.slice(7)));
+    } else if (id.startsWith("goal-")) {
+      dismissPosted(batchTag(id.slice(5)));
+    } else if (id.startsWith("task-")) {
+      dismissPosted(resultTag(id.slice(5)));
+      const goalId = shared(GOAL_SCOPE);
+      if (goalId) dismissPosted(batchTag(goalId));
+    }
+  }
+
   // A click opens a row, or closes the one already open; the keyboard follows.
   pick(id, cx) {
     this.sel = this.sel === id ? null : id;
+    this.dismissRow(this.sel);
     this.clicked = true;
     this.filtering = false;
     this.h.focus();
