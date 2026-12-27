@@ -4,8 +4,8 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { closeOverlay, openOverlay, props, run, setShared, shared } from "herdr";
 import { theme } from "./lib/readable.js";
-import { CODEX, accountOf, allAccounts, chip, cliFound, codexOn, runnableAccounts, hasRoom, loadClaudeQuotas, providerFor, routing } from "./accounts.js";
-import { bestAlternate, quotaRisk } from "./lib/quota-routing.js";
+import { CODEX, accountOf, allAccounts, chip, cliFound, codexOn, runnableAccounts, hasRoom, loadClaudeQuotas, modelLimits, providerFor, routing } from "./accounts.js";
+import { bestAlternate, modelLimitFor, quotaRisk } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import * as config from "./config.js";
 import { MAX_REVIEWERS, checkDeepReview, recentModels } from "./lib/deep-setup.js";
@@ -73,11 +73,15 @@ export class DeepReviewDialog {
   }
 
   pick(row, change, cx) {
+    const prevProvider = providerFor(row.account);
     Object.assign(row, change);
-    const { efforts, models, speeds = ["standard"] } = providerFor(row.account);
+    const nextProvider = providerFor(row.account);
+    const { efforts, models, speeds = ["standard"] } = nextProvider;
     if (!efforts.includes(row.effort)) row.effort = "high";
     if (!speeds.includes(row.speed)) row.speed = "standard";
-    if (change.account) row.model.set_value(!models.length ? "" : models.includes(row.model.value()) ? row.model.value() : "sonnet");
+    if (change.account && nextProvider !== prevProvider) {
+      row.model.set_value(!models.length ? "" : models.includes(row.model.value()) ? row.model.value() : "sonnet");
+    }
     cx.notify();
   }
 
@@ -85,7 +89,7 @@ export class DeepReviewDialog {
     return checkDeepReview(this.setup(), allAccounts());
   }
 
-  // Pre-flight check: flags reviewers whose account is full, near 90%, or filling within 15 minutes.
+  // Pre-flight check: flags reviewers whose account is full, model-capped, near 90%, or filling within 15 minutes.
   quotaAdvice() {
     if (!this.quotas) return [];
     const candidates = runnableAccounts().map((a) => a.key);
@@ -93,10 +97,15 @@ export class DeepReviewDialog {
     // Reviewers stay on different accounts, so no account takes two reviewers' load.
     const taken = new Set(this.rows.map(resolve)), route = routing(), paused = route.disabled, out = [];
     this.rows.forEach((r, i) => {
-      const resolved = resolve(r), isPaused = r.account === "repo" && paused.has(resolved);
-      const risk = quotaRisk(this.quotas?.[resolved]) ?? (isPaused ? { reason: "routing paused" } : null);
+      const resolved = resolve(r), model = r.model.value().trim();
+      const isPaused = r.account === "repo" && paused.has(resolved);
+      const modelLimit = modelLimitFor(route.modelLimits, resolved, model);
+      const risk = quotaRisk(this.quotas?.[resolved], { modelLimit }) ?? (isPaused ? { reason: "routing paused" } : null);
       if (!risk) return;
-      const alt = bestAlternate(resolved, candidates.filter((k) => !taken.has(k)), this.quotas, route);
+      const open = candidates.filter((k) => !taken.has(k));
+      const sameProvider = risk.level === "model" ? open.filter((k) => providerFor(k) === providerFor(resolved)) : [];
+      const alt = (sameProvider.length ? bestAlternate(resolved, sameProvider, this.quotas, { ...route, model }) : null)
+        ?? bestAlternate(resolved, open, this.quotas, { ...route, model });
       if (alt) taken.add(alt.key);
       out.push({ index: i, row: r, account: resolved, risk, alt });
     });
@@ -149,12 +158,15 @@ export class DeepReviewDialog {
   }
 
   // Each account with its letter, its color and how much of its quota is used.
-  accountChoice(t, key) {
+  accountChoice(t, key, model = null) {
     const repo = key === "repo", acct = accountOf(repo ? accountFor(this.pr.repo) : key), q = this.quotas?.[acct.key], pct = q ? Math.round(used(q)) : null;
-    const full = q && !hasRoom(q);
-    return [chip(div, acct, 16), div().min_w(0).truncate().text_size(13).text_color(full ? t.dim : t.foreground).child(repo ? `${acct.label} · repo's` : acct.label),
-      ...(pct === null ? [] : [h_flex().flex_none().w(36).h(4).rounded(2).bg(t.border).child(div().h_full().rounded(2).w(Math.max(2, Math.round(36 * pct / 100)))
-        .bg(pct >= 90 ? t.blocked : pct >= 60 ? t.ansi3 : t.done)), div().flex_none().text_size(11).text_color(t.dim).child(`${pct}%`)])];
+    const limit = modelLimitFor(modelLimits(), acct.key, model);
+    const full = (q && !hasRoom(q)) || Boolean(limit);
+    const badge = limit
+      ? [div().flex_none().text_size(11).text_color(t.blocked).child(`${limit.label} full`)]
+      : pct === null ? [] : [h_flex().flex_none().w(36).h(4).rounded(2).bg(t.border).child(div().h_full().rounded(2).w(Math.max(2, Math.round(36 * pct / 100)))
+        .bg(pct >= 90 ? t.blocked : pct >= 60 ? t.ansi3 : t.done)), div().flex_none().text_size(11).text_color(t.dim).child(`${pct}%`)];
+    return [chip(div, acct, 16), div().min_w(0).truncate().text_size(13).text_color(full ? t.dim : t.foreground).child(repo ? `${acct.label} · repo's` : acct.label), ...badge];
   }
 
   // Models this account used here lately, newest first, then the names its CLI takes for any of them.
@@ -173,7 +185,8 @@ export class DeepReviewDialog {
     }, { selected: on, spoken: said });
     // Codex installed but off in Settings shows, dimmed, with the way to turn it on.
     const codexOff = !codexOn() && config.USE_CODEX === false && cliFound("codex");
-    const list = field === "account" ? [...["repo", ...runnableAccounts().map((a) => a.key)].map((key) => option(`deep-${i}-account-${key}`, key === "repo" ? "Repository default" : accountOf(key).label, this.accountChoice(t, key), r.account === key,
+    const model = r.model.value().trim();
+    const list = field === "account" ? [...["repo", ...runnableAccounts().map((a) => a.key)].map((key) => option(`deep-${i}-account-${key}`, key === "repo" ? "Repository default" : accountOf(key).label, this.accountChoice(t, key, model), r.account === key,
         (cx) => this.pick(r, { account: key }, cx))),
       ...(codexOff ? [h_flex().id(`deep-${i}-account-codex-off`).h(31).px(8).gap(6).items_center().opacity(0.5)
         .child(chip(div, CODEX, 16)).child(div().text_size(13).child("Codex"))
@@ -196,7 +209,7 @@ export class DeepReviewDialog {
     return v_flex().id(`deep-row-${i}`).w_full().min_w(0).gap(4)
       .child(h_flex().w_full().min_w(0).gap(8).items_center()
         .child(div().w(18).flex_none().text_size(11).text_color(t.dim).child(String(i + 1)))
-        .child(this.pill(t, i, "account", this.accountChoice(t, r.account), 210))
+        .child(this.pill(t, i, "account", this.accountChoice(t, r.account, r.model.value().trim()), 210))
         .child(this.pill(t, i, "model", [div().text_size(13).child(r.model.value() || "default")], 104))
         .child(this.pill(t, i, "effort", [div().text_size(13).child(r.effort)], 88))
         .when(speeds.length > 1, (el) => el.child(this.pill(t, i, "speed", [div().text_size(13).child(r.speed ?? "standard")], 92)))

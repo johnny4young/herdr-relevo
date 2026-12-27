@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Route around Claude's Fable weekly cap automatically.** When a Claude account hits Fable's separate weekly limit while overall 5h/7d quota remains below 100%, Relevo infers the cap from `StopFailure`, routes Fable work (Deep review, **Continue with…**, and account selection) to another account while keeping Opus/Sonnet/Haiku on that account, preserves `fable` across same-provider Deep review switches, and shows the mark with an inline **Clear** button in Account usage and **Continue with…** until reset or Fable succeeds again.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.

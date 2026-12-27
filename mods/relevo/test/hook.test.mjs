@@ -32,6 +32,7 @@ beforeEach(() => {
   fs.writeFileSync(path.join(home, "mod/config.js"), CONFIG);
   log = path.join(home, "hc.log");
   fs.writeFileSync(path.join(home, "bin/hc"), `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done >> '${log}'\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(home, "bin/ps"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   settingsPath = path.join(home, ".claude/settings.json");
 });
 afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -63,17 +64,24 @@ test("a stop sets every label, background work counted most first", () => {
     background_tasks: [{ type: "agent" }, { type: "shell" }, { type: "shell" }, {}], session_crons: [{}],
   }, { CLAUDE_CONFIG_DIR: `${home}/.claude-work/` });
   assert.deepEqual(got.slice(0, 2), ["label", "t1"]);
-  assert.deepEqual(labels(got), {
+  const gotLabels = labels(got);
+  assert.match(gotLabels["agent.turn-at"], /^\d+$/);
+  delete gotLabels["agent.turn-at"];
+  assert.deepEqual(gotLabels, {
     "agent.wait": "watch", "agent.bg": "⧗ 2 shells · 1 agent · 1 task", "agent.account": "work",
-    "agent.jira": "ABC-12", "agent.transcript": "/t.jsonl", "agent.stop": "", "agent.mcp": "", "agent.ask": "", "agent.ended": "",
+    "agent.jira": "ABC-12", "agent.transcript": "/t.jsonl", "agent.stop": "", "agent.stop-at": "", "agent.limit": "",
+    "agent.mcp": "", "agent.ask": "", "agent.ended": "",
   });
 });
 
 test("wakeups alone, the default account and a branch without a ticket", () => {
   const cwd = repo("feat/trim-ABC-12x");
-  assert.deepEqual(labels(hook({ hook_event_name: "Stop", cwd, session_crons: [{}, {}] })), {
-    "agent.wait": "timer", "agent.bg": "⏰ 2 wakeups", "agent.account": "personal", "agent.jira": "", "agent.transcript": "", "agent.stop": "",
-    "agent.mcp": "", "agent.ask": "", "agent.ended": "",
+  const gotLabels = labels(hook({ hook_event_name: "Stop", cwd, session_crons: [{}, {}] }));
+  assert.match(gotLabels["agent.turn-at"], /^\d+$/);
+  delete gotLabels["agent.turn-at"];
+  assert.deepEqual(gotLabels, {
+    "agent.wait": "timer", "agent.bg": "⏰ 2 wakeups", "agent.account": "personal", "agent.jira": "", "agent.transcript": "",
+    "agent.stop": "", "agent.stop-at": "", "agent.limit": "", "agent.mcp": "", "agent.ask": "", "agent.ended": "",
   });
 });
 
@@ -107,7 +115,11 @@ test("a turn that ends with a question labels its terminal and keeps the questio
 
 test("session end clears active labels and records agent.ended", () => {
   const got = labels(hook({ hook_event_name: "SessionEnd", transcript_path: "/t.jsonl", background_tasks: [{}] }));
-  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.mcp", "agent.ask", "agent.ended"]);
+  assert.deepEqual(Object.keys(got), [
+    "agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript",
+    "agent.stop", "agent.stop-at", "agent.limit", "agent.model", "agent.turn-at",
+    "agent.mcp", "agent.ask", "agent.ended",
+  ]);
   for (const [k, v] of Object.entries(got)) {
     if (k === "agent.ended") assert.match(v, /^\d+$/);
     else assert.equal(v, "", k);
@@ -420,17 +432,29 @@ test("StopFailure labels agent.stop with a sanitized error token, clears asks, a
   const resetLog = () => fs.rmSync(log, { force: true });
   resetLog();
 
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit" })), { "agent.stop": "rate_limit", "agent.mcp": "", "agent.ask": "" });
+  const rl = labels(hook({ hook_event_name: "StopFailure", error: "rate_limit" }));
+  assert.match(rl["agent.stop-at"], /^\d+$/);
+  delete rl["agent.stop-at"];
+  assert.deepEqual(rl, { "agent.stop": "rate_limit", "agent.limit": "unknown", "agent.turn-at": "", "agent.mcp": "", "agent.ask": "" });
   assert.equal(fs.existsSync(asksDir()), false);
 
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "AUTHENTICATION_FAILED" })), { "agent.stop": "authentication_failed", "agent.mcp": "", "agent.ask": "" });
+  const auth = labels(hook({ hook_event_name: "StopFailure", error: "AUTHENTICATION_FAILED" }));
+  assert.match(auth["agent.stop-at"], /^\d+$/);
+  delete auth["agent.stop-at"];
+  assert.deepEqual(auth, { "agent.stop": "authentication_failed", "agent.limit": "", "agent.turn-at": "", "agent.mcp": "", "agent.ask": "" });
 
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "../bad; rm -rf /" })), { "agent.stop": "error", "agent.mcp": "", "agent.ask": "" });
+  const bad = labels(hook({ hook_event_name: "StopFailure", error: "../bad; rm -rf /" }));
+  assert.match(bad["agent.stop-at"], /^\d+$/);
+  delete bad["agent.stop-at"];
+  assert.deepEqual(bad, { "agent.stop": "error", "agent.limit": "", "agent.turn-at": "", "agent.mcp": "", "agent.ask": "" });
 
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: { type: "rate_limit" } })), { "agent.stop": "error", "agent.mcp": "", "agent.ask": "" });
+  const obj = labels(hook({ hook_event_name: "StopFailure", error: { type: "rate_limit" } }));
+  assert.match(obj["agent.stop-at"], /^\d+$/);
+  delete obj["agent.stop-at"];
+  assert.deepEqual(obj, { "agent.stop": "error", "agent.limit": "", "agent.turn-at": "", "agent.mcp": "", "agent.ask": "" });
 
   // SessionStart, Stop and SessionEnd all clear agent.stop.
   for (const event of ["SessionStart", "Stop", "SessionEnd"]) {
@@ -455,9 +479,9 @@ test("StopFailure labels agent.stop with a sanitized error token, clears asks, a
 test("Notification handles MCP elicitation and quota auto-resume events inside and outside Herdr", () => {
   const resetLog = () => fs.rmSync(log, { force: true });
 
-  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "elicitation_dialog" })), { "agent.mcp": "wait", "agent.stop": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "elicitation_dialog" })), { "agent.mcp": "wait", "agent.stop": "", "agent.stop-at": "", "agent.limit": "" });
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "elicitation_url_dialog" })), { "agent.mcp": "wait", "agent.stop": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "elicitation_url_dialog" })), { "agent.mcp": "wait", "agent.stop": "", "agent.stop-at": "", "agent.limit": "" });
   resetLog();
   for (const notification_type of ["elicitation_response", "elicitation_complete"]) {
     resetLog();
@@ -465,9 +489,9 @@ test("Notification handles MCP elicitation and quota auto-resume events inside a
   }
   resetLog();
   // A new prompt means the agent moved on from a limit cutoff or an MCP wait.
-  assert.deepEqual(labels(hook({ hook_event_name: "UserPromptSubmit", prompt: "go on" })), { "agent.stop": "", "agent.mcp": "", "agent.ask": "", "agent.ended": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "UserPromptSubmit", prompt: "go on" })), { "agent.stop": "", "agent.stop-at": "", "agent.limit": "", "agent.mcp": "", "agent.ask": "", "agent.ended": "" });
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_fired" })), { "agent.stop": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_fired" })), { "agent.stop": "", "agent.stop-at": "", "agent.limit": "" });
   resetLog();
   assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_stale" })), { "agent.stop": "rate_limit" });
   resetLog();
@@ -563,4 +587,62 @@ test("an inherited CLAUDE_JOB_DIR without a readable job session still labels th
     assert.equal(got["agent.account"], "personal", dir);
   }
   assert.equal(fs.existsSync(dirtyPath), false);
+});
+
+test("StopFailure classifies limit messages, resolves model from JSON/transcript/ps/env, detects resume conflict and validates POSIX model names", () => {
+  const resetLog = () => fs.rmSync(log, { force: true });
+
+  // Limit message classification + named family overrides .model.
+  for (const [msg, expectedKind, expectedModel] of [
+    ["You've reached your Fable weekly limit. Resets Tue.", "model", "fable"],
+    ["Weekly Fable cap reached", "model", "fable"],
+    ["You hit your Opus usage limit", "model", "opus"],
+    ["Request rejected (429): temporary capacity", "throttle", "claude-fable-1-0"],
+    ["We are temporarily limiting requests", "throttle", "claude-fable-1-0"],
+    ["You've reached your session limit", "session", "claude-fable-1-0"],
+    ["You've reached your weekly limit", "weekly", "claude-fable-1-0"],
+    ["Rate limit exceeded", "unknown", "claude-fable-1-0"],
+  ]) {
+    resetLog();
+    const got = labels(hook({ hook_event_name: "StopFailure", error: "rate_limit", model: "claude-fable-1-0", last_assistant_message: msg }));
+    assert.equal(got["agent.limit"], expectedKind, msg);
+    assert.equal(got["agent.model"], expectedModel, msg);
+    assert.equal(got["agent.turn-at"], "", msg);
+  }
+
+  // POSIX bracket validation accepts fable, claude-fable-5-1, claude-opus-4-6[1m] and rejects <synthetic> / unsafe chars.
+  for (const valid of ["fable", "claude-fable-5-1", "claude-opus-4-6[1m]"]) {
+    resetLog();
+    assert.equal(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit", model: valid }))["agent.model"], valid);
+  }
+  for (const bad of ["<synthetic>", "bad model", "../evil"]) {
+    resetLog();
+    assert.equal(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit", model: bad }))["agent.model"], undefined, bad);
+  }
+
+  // Transcript tail skips <synthetic> and picks last real assistant model.
+  const transcript = path.join(home, "session.jsonl");
+  fs.writeFileSync(transcript, [
+    JSON.stringify({ type: "assistant", message: { model: "claude-fable-5-1" } }),
+    JSON.stringify({ type: "assistant", message: { model: "<synthetic>" } }),
+  ].join("\n") + "\n");
+  resetLog();
+  assert.equal(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit", transcript_path: transcript }))["agent.model"], "claude-fable-5-1");
+
+  // Ancestor ps walk finds claude --model when transcript is absent; ANTHROPIC_MODEL works as fallback.
+  resetLog();
+  assert.equal(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit" }, { ANTHROPIC_MODEL: "claude-fable-1-0" }))["agent.model"], "claude-fable-1-0");
+
+  fs.writeFileSync(path.join(home, "bin/ps"), "#!/bin/sh\necho '1 /usr/local/bin/claude --model opus'\n", { mode: 0o755 });
+  resetLog();
+  assert.equal(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit" }))["agent.model"], "opus");
+
+  // Resume conflict: transcript says fable, parent claude process says --model opus -> agent.model=ambiguous on StopFailure.
+  resetLog();
+  assert.equal(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit", transcript_path: transcript }))["agent.model"], "ambiguous");
+  // SessionStart does not emit agent.model=ambiguous or agent.turn-at.
+  resetLog();
+  const ss = labels(hook({ hook_event_name: "SessionStart", transcript_path: transcript }));
+  assert.equal(ss["agent.model"], undefined);
+  assert.equal(ss["agent.turn-at"], undefined);
 });

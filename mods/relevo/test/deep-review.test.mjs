@@ -584,3 +584,48 @@ test("Send asks for the marked findings whole, and long ones are cut to what the
   assert.ok(text.length <= TEXT_MAX - 100, "fits what the coordinator keeps");
   assert.match(text, /30\. \[minor\] f29\.js/); assert.match(text, /Also: Keep it small\.$/);
 });
+
+test("deepReviewers and DeepReviewDialog route Fable away from a Fable-exhausted account and preserve fable on same-provider Switch", async () => {
+  const { deepReviewers } = await import("../deep-review.js");
+  const { DeepReviewDialog, DEEP_LAST } = await import("../deep-review-dialog.js");
+  const { MODEL_LIMITS } = await import("../lib/quota-routing.js");
+  const now = Date.now() / 1000;
+  fake.stored[MODEL_LIMITS] = { personal: { fable: { at: now - 60, resets: now + 2 * 86400 } } };
+  const quotas = {
+    personal: { updated: now, h5: { pct: 40, resets: now + 3600 }, d7: { pct: 40, resets: now + 2 * 86400 } },
+    work: { updated: now, h5: { pct: 35, resets: now + 3600 }, d7: { pct: 35, resets: now + 2 * 86400 } },
+    codex: { updated: now, h5: { pct: 10, resets: now + 3600 }, d7: { pct: 10, resets: now + 2 * 86400 } },
+  };
+  const setup = [{ account: "repo", model: "fable", effort: "high" }, { account: "repo", model: "opus", effort: "high" }];
+  const picked = deepReviewers("me/app", quotas, setup);
+  assert.deepEqual(picked.map((r) => [r.model, r.key]), [["fable", "work"], ["opus", "personal"]]);
+
+  // When every Claude account is Fable-exhausted, the Fable reviewer is skipped while Opus still runs.
+  fake.stored[MODEL_LIMITS] = {
+    personal: { fable: { at: now - 60, resets: now + 2 * 86400 } },
+    work: { fable: { at: now - 60, resets: now + 2 * 86400 } },
+  };
+  assert.deepEqual(deepReviewers("me/app", quotas, setup).map((r) => [r.model, r.key]), [["opus", "personal"]]);
+
+  // DeepReviewDialog flags only the Fable reviewer, prefers Work over Codex, shows Fable full in the pill, and preserves "fable" on Switch.
+  fake.stored[MODEL_LIMITS] = { personal: { fable: { at: now - 60, resets: now + 2 * 86400 } } };
+  fake.stored[DEEP_LAST] = setup;
+  fake.props = { pr: { url: PR.url, number: 7, repo: "me/app", headRefOid: "a".repeat(40) }, folder: "/work/app", overlay: 1 };
+  const d = new DeepReviewDialog(), cx = fakeCx();
+  d.init({}, cx); await flush();
+  d.quotas = quotas;
+  const advice = d.quotaAdvice();
+  assert.equal(advice.length, 1);
+  assert.equal(advice[0].index, 0);
+  assert.equal(advice[0].risk.level, "model");
+  assert.equal(advice[0].alt.key, "work");
+  const tree = d.render();
+  assert.match(text(find(tree, "deep-0-account")), /Fable full/);
+  assert.doesNotMatch(text(find(tree, "deep-1-account")), /Fable full/);
+  assert.match(text(find(tree, "deep-quota-warn")), /Personal Fable limit reached/);
+  d.switchTightAccounts(cx);
+  assert.equal(d.rows[0].account, "work");
+  assert.equal(d.rows[0].model.value(), "fable", "same-provider switch preserves fable instead of resetting to sonnet");
+  assert.equal(d.rows[1].account, "repo");
+  d.close();
+});

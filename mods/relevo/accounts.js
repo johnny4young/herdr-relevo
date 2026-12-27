@@ -2,7 +2,12 @@ import { home, readTextFile, run, setShared, spaces, shared, terminals } from "h
 import { FALLBACK } from "./config.js";
 import * as config from "./config.js";
 import { FIVE_HOURS, WEEK, windowOf, windowLabel } from "./lib/time.js";
-import { NEAR_FULL, ROUTING_PAUSED, bestAlternate, normalizePaused, quotaRisk, quotaStrategy, togglePaused, usedOf } from "./lib/quota-routing.js";
+import {
+  MAX_STOP_AGE, MODEL_LIMITS, MODEL_LIMIT_SEEN, NEAR_FULL, ROUTING_PAUSED, SEPARATE_WEEKLY_MODELS,
+  accountModelLimits, bestAlternate, clearModelLimit, modelFamily, modelLimitFor, modelLimitLabel,
+  normalizeModelLimits, normalizePaused, pruneModelLimitsForQuotas, quotaRisk, quotaStrategy,
+  separateWeeklyModel, setModelLimit, shouldMarkModelLimit, togglePaused, usedOf,
+} from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import { ACCOUNTS, CODEX, accountOf, allAccounts, envPrefix, launchArgv, pos, spaceFor } from "./lib/launch.js";
 import { shellArgv } from "./lib/session-env.js";
@@ -81,6 +86,7 @@ export async function loadClaudeQuotas() {
       out[p.key].groups = groups.map((g) => ({ name: g.name, label: g.label, ...fromClaude({ updated: sources[0].updated, rate_limits: g }) }));
     }
   }));
+  pruneModelLimits(out, now);
   return out;
 }
 
@@ -93,15 +99,54 @@ export function reportedQuota(provider, list) {
 export const full = (q) => (q?.h5?.pct >= 100 ? "5h" : q?.d7?.pct >= 100 ? windowLabel(q.d7, "7d") : null);
 
 // Past this share of either window (or filling within 15 min) a new agent starts on another account.
-export { NEAR_FULL, ROUTING_PAUSED };
-export const hasRoom = (q) => !quotaRisk(q) && usedOf(q) < NEAR_FULL;
+export {
+  MAX_STOP_AGE, MODEL_LIMITS, MODEL_LIMIT_SEEN, NEAR_FULL, ROUTING_PAUSED, SEPARATE_WEEKLY_MODELS,
+  accountModelLimits, clearModelLimit, modelFamily, modelLimitFor, modelLimitLabel,
+  normalizeModelLimits, pruneModelLimitsForQuotas, separateWeeklyModel, setModelLimit, shouldMarkModelLimit,
+};
+export const hasRoom = (q, opts = {}) => !quotaRisk(q, opts) && usedOf(q) < NEAR_FULL;
 export const pausedAccounts = () => normalizePaused(shared(ROUTING_PAUSED));
 export const isRoutingPaused = (key) => pausedAccounts().has(key);
-// QUOTA_STRATEGY and the paused accounts, for every caller that picks an alternate; tests may override either.
+
+function saveModelLimits(next) {
+  const value = Object.keys(next).length ? next : null;
+  const prev = shared(MODEL_LIMITS) ?? null;
+  if (JSON.stringify(value) !== JSON.stringify(prev)) setShared(MODEL_LIMITS, value);
+}
+
+export const modelLimits = (now = Date.now() / 1000) => normalizeModelLimits(shared(MODEL_LIMITS), now);
+
+export function markModelExhausted(account, model, quota, stopAt = Date.now() / 1000, { limitKind = "unknown", now = Date.now() / 1000 } = {}) {
+  if (!shouldMarkModelLimit({ model, quota, stopAt, limitKind, now })) return false;
+  saveModelLimits(setModelLimit(shared(MODEL_LIMITS), account, model, quota, { stopAt, now }));
+  return true;
+}
+
+export function clearModelExhausted(account, model = null, now = Date.now() / 1000) {
+  saveModelLimits(clearModelLimit(shared(MODEL_LIMITS), account, model, now));
+}
+
+export function clearModelOnSuccess(account, model, at, now = Date.now() / 1000) {
+  const mark = modelLimitFor(shared(MODEL_LIMITS), account, model, now);
+  if (!mark || !Number.isFinite(at) || at <= mark.at) return false;
+  clearModelExhausted(account, mark.family, now);
+  return true;
+}
+
+export function pruneModelLimits(quotas, now = Date.now() / 1000) {
+  const raw = shared(MODEL_LIMITS);
+  if (!raw || !Object.keys(raw).length) return {};
+  const next = pruneModelLimitsForQuotas(raw, quotas, now);
+  saveModelLimits(next);
+  return next;
+}
+
+// QUOTA_STRATEGY, paused accounts and per-model limits, for every caller that picks an alternate; tests may override any.
 export const routing = (opts = {}) => ({
   ...opts,
   strategy: opts.strategy ?? quotaStrategy(config),
   disabled: opts.disabled != null ? normalizePaused(opts.disabled) : pausedAccounts(),
+  modelLimits: opts.modelLimits !== undefined ? opts.modelLimits : modelLimits(opts.now),
 });
 export function toggleRoutingPause(key) {
   const next = togglePaused(shared(ROUTING_PAUSED), key);
@@ -109,12 +154,13 @@ export function toggleRoutingPause(key) {
   return next.includes(key);
 }
 
-// The repo's account unless it is full, filling soon or paused; then the best fallback per QUOTA_STRATEGY.
+// The repo's account unless it is full, filling soon, paused or model-capped; then the best fallback per QUOTA_STRATEGY.
 export const pickAccount = (repo, quotas, opts = {}) => withRoom(accountFor(repo), quotas, opts);
 
 export function withRoom(key, quotas, opts = {}) {
   const routeOpts = routing(opts), paused = routeOpts.disabled.has(key);
-  const risk = paused ? null : quotaRisk(quotas?.[key], routeOpts);
+  const modelLimit = modelLimitFor(routeOpts.modelLimits, key, routeOpts.model, routeOpts.now);
+  const risk = paused ? null : quotaRisk(quotas?.[key], { ...routeOpts, modelLimit });
   if (!paused && !risk) return { key, note: null };
   const alt = bestAlternate(key, FALLBACK, quotas, routeOpts);
   if (!alt) return { key, note: paused ? `${accountOf(key).label} routing paused — no alternate with room` : null };

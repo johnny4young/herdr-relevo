@@ -155,3 +155,34 @@ test("a pause demotes an account below those with room, never past a full one or
   const sidebar = Object.assign(Object.create(Sidebar.prototype), { quota: { work: roomy, personal: fullQ } });
   assert.equal(sidebar.best("/nowhere"), "work");
 });
+
+test("model-specific weekly exhaustion routes Fable away while keeping Opus on the marked account", async () => {
+  const { quotaRisk, MODEL_LIMITS, setModelLimit } = await import("../lib/quota-routing.js");
+  const { hasRoom, markModelExhausted } = await import("../accounts.js");
+  const now = Date.now() / 1000;
+  const reset = now + 2 * 86400;
+  const modelLimit = { account: own, family: "fable", label: "Fable", at: now - 30, resets: reset };
+
+  // quotaRisk reports model before tight/near and even on null quota, but after 100% full.
+  assert.equal(quotaRisk(null, { now, modelLimit }).level, "model");
+  assert.equal(quotaRisk({ h5: { pct: 95, resets: now + 600, pace: 0.9 } }, { now, modelLimit }).level, "model");
+  assert.equal(quotaRisk({ h5: { pct: 100, resets: now + 600 } }, { now, modelLimit }).level, "full");
+  assert.equal(hasRoom(q(40), { now, modelLimit }), false);
+  assert.equal(hasRoom(null, { now, modelLimit }), false);
+
+  // rankAlternates and bestAlternate skip accounts with an active Fable mark for Fable, not Opus.
+  const limits = setModelLimit(null, own, "fable", { d7: { pct: 40, resets: reset } }, { stopAt: now - 30, now });
+  const quotas = { [own]: { updated: now - 10, ...q(40, 40) }, [other]: { updated: now - 10, ...q(45, 45) } };
+  assert.deepEqual(rankAlternates("x", [own, other], quotas, { model: "fable", modelLimits: limits, now }).map((r) => r.key), [other]);
+  assert.deepEqual(rankAlternates("x", [own, other], quotas, { model: "opus", modelLimits: limits, now }).map((r) => r.key), [own, other]);
+  assert.equal(bestAlternate(own, [own, other], quotas, { model: "fable", modelLimits: limits, now }).key, other);
+
+  // withRoom and pickAccount read shared MODEL_LIMITS.
+  assert.equal(markModelExhausted(own, "claude-fable-1-0", quotas[own], now - 30, { limitKind: "model", now }), true);
+  assert.ok(fake.stored[MODEL_LIMITS]?.[own]?.fable);
+  const fablePick = pickAccount(repo, quotas, { model: "fable", now });
+  assert.equal(fablePick.key, other);
+  assert.match(fablePick.note, /Fable limit reached — using/);
+  assert.deepEqual(pickAccount(repo, quotas, { model: "opus", now }), { key: own, note: null });
+  assert.equal(withRoom(own, quotas, { model: "claude-fable-1-0", now }).key, other);
+});

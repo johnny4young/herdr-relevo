@@ -3,7 +3,7 @@ import { h_flex, v_flex } from 'gpui-base';
 import { closeOverlay, focused, openOverlay, panes, props } from 'herdr';
 import { theme } from './lib/readable.js';
 import { Sidebar } from './sidebar.js';
-import { ACCOUNTS, CODEX, agentAccounts, chip, isRoutingPaused, providerFor, quotaError, toggleRoutingPause } from './accounts.js';
+import { ACCOUNTS, CODEX, accountModelLimits, agentAccounts, chip, clearModelExhausted, isRoutingPaused, modelLimits, providerFor, quotaError, toggleRoutingPause } from './accounts.js';
 import { accountFor } from './context.js';
 import { openSettings } from './settings.js';
 import { openUsage } from './usage.js';
@@ -168,12 +168,19 @@ export class AccountStatus extends Sidebar {
     if (overlay) closeOverlay(overlay);
   }
 
-  // Start a session, or move the agent of an account about to stop to another one.
-  action(account, s = this.summary(account)) {
+  // Start a session, or move the agent of an account about to stop (or stopped on a model cap) to another one.
+  action(account, s = this.summary(account), marks = accountModelLimits(modelLimits(), account.key)) {
     if (s.pct >= HANDOFF_AT && handoffAgent(account.key)) {
       return {
         label: 'Continue with…', tip: `Continue ${account.label}'s agent with another account`,
         run: () => { this.dismiss(); handoffFrom(account.key); },
+      };
+    }
+    const stoppedMark = marks.find((m) => handoffAgent(account.key, { model: m.family }));
+    if (stoppedMark) {
+      return {
+        label: 'Continue with…', tip: `Continue ${account.label}'s ${stoppedMark.label} agent with another account`,
+        run: () => { this.dismiss(); handoffFrom(account.key, { model: stoppedMark.family }); },
       };
     }
     return { label: 'Start here', tip: `Start ${account.label} in the focused repository`, run: () => { this.launch(account.key); this.dismiss(); } };
@@ -205,9 +212,24 @@ export class AccountStatus extends Sidebar {
         .text_color(hot ? quotaTone(t, w.pct) : faded || !known ? t.dim : t.muted).when(hot, (el) => el.font_semibold()).child(value));
   }
 
+  modelLimitRow(t, account, mark) {
+    const reset = resetClock(mark);
+    const id = `account-status-${account.key}-model-${mark.family}`;
+    return h_flex().id(id).h(18).gap(8).items_center()
+      .tooltip(`${mark.label} weekly cap inferred from a rate-limit stop${mark.estimated ? ' · reset time is estimated' : ''}`)
+      .child(div().w(48).flex_none().truncate().text_size(11).text_color(t.muted).child(mark.label))
+      .child(div().flex_1().min_w(0).truncate().text_size(11).font_semibold().text_color(t.blocked)
+        .child(`exhausted${reset ? ` · ~resets ${reset}` : ''}`))
+      .child(button(t, `acct-clear-model-${account.key}-${mark.family}`, 'Clear', (cx) => {
+        clearModelExhausted(account.key, mark.family);
+        cx.notify();
+      }, { size: 'sm', kind: 'ghost', tip: `Clear ${mark.label} limit mark for ${account.label}` }).h(18).px(5));
+  }
+
   section(t, account, index, current) {
     const quota = this.quota?.[account.key], s = this.summary(account);
-    const note = accountNote(quota, { focused: account.key === current.key, summary: s }), action = this.action(account, s);
+    const marks = accountModelLimits(modelLimits(), account.key);
+    const note = accountNote(quota, { focused: account.key === current.key, summary: s }), action = this.action(account, s, marks);
     const canPause = providerFor(account.key).caps.accounts, paused = canPause && isRoutingPaused(account.key);
     return v_flex().id(`account-status-card-${account.key}`).w_full().px(8).py(6).gap(3).rounded(6).when(s.warn, (el) => el.bg(meTint(t)))
       .child(h_flex().h(26).items_center().gap(7)
@@ -231,7 +253,8 @@ export class AccountStatus extends Sidebar {
       .when(s.known && Boolean(this.groups(account)), (el) => el.children(this.groups(account).flatMap(({ g, s: gs }, i) => [
         this.usageWindow(t, account, 'h5', g.h5, gs, { ...g, i }),
         this.usageWindow(t, account, 'd7', g.d7, gs, { ...g, i }),
-      ])));
+      ])))
+      .children(marks.map((mark) => this.modelLimitRow(t, account, mark)));
   }
 
   detailView(t) {
