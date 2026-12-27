@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { run } from './process.mjs';
-import { fingerprint, runChecks, attachArtifact, verifyArtifact, removeArtifact } from './evidence.mjs';
+import { run, loginEnv } from './process.mjs';
+import { fingerprint, runChecks, attachArtifact, verifyArtifact, removeArtifact, unwrapEnv, sanitizeCheckEnv, externalEnvReferencesSource } from './evidence.mjs';
 import { readState, transaction, taskById, event, uid, stateDir, privateDir } from './store.mjs';
 import { QUIET, checkoutRepo, commonOf, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, adoptWorktree, adoptedPullRequest, assertAdoptable, headOf, worktreeStatus, commitWorktree, commitReviewedTree, refreshIndex, snapshotTree, leftOutRepos, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
 import { archivable, stageArchive, publishArchive, MAX_TASKS } from './archive.mjs';
@@ -37,7 +37,95 @@ const SKILLS = config.SKILLS ?? {};
 const MUST_FIX = LEVELS.includes(config.RUN_MUST_FIX) ? config.RUN_MUST_FIX : 'major';
 const MAX_PLANS = 200;
 const MAX_FEEDBACK = 8000, MAX_STORED_PROMPT = 12000, REPORTED_PROMPT = 2000;
-const failedChecks = (checks) => `Checks failed: ${JSON.stringify(checks.filter((check) => check.code !== 0).map((check) => ({
+const SKIPPED_PYTHON_REASON = "checks not run: the Python environment belongs to the writer's folder";
+const NON_PYTHON_RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'node', 'npx', 'go', 'cargo']);
+const UV_BOOL_FLAGS = new Set(['-q', '--quiet', '-v', '--verbose', '--offline', '--no-cache', '--no-config', '--no-progress', '--native-tls', '--no-python-downloads', '--managed-python', '--no-managed-python', '--no-project', '--isolated']);
+const UV_VALUE_FLAGS = new Set(['--allow-insecure-host', '--color', '--cache-dir', '--config-file', '--directory', '--project', '--python', '--python-preference', '--python-fetch']);
+const TOOL_BOOL_FLAGS = new Set(['-q', '--quiet', '-v', '--verbose', '--no-color']);
+const TOOL_VALUE_FLAGS = new Set(['--color', '--manifest-path', '-e', '--env', '--data-dir', '--cache-dir', '--config', '-p', '--project']);
+
+const isSkippedVenvArg = (arg, venvPath) => arg === venvPath || arg === `./${venvPath}` || arg.startsWith(`${venvPath}/`)
+  || arg.startsWith(`./${venvPath}/`) || arg.includes(`/${venvPath}/`) || arg.endsWith(`/${venvPath}`);
+
+function referencesSourceArg(arg, sourceRoots) {
+  for (const root of sourceRoots) {
+    let idx = 0;
+    while ((idx = arg.indexOf(root, idx)) !== -1) {
+      const prevOk = idx === 0 || !/[A-Za-z0-9._-]/.test(arg[idx - 1]);
+      const end = idx + root.length;
+      const nextOk = end === arg.length || /[/\\'"\s:;)\]},#]/.test(arg[end]);
+      if (prevOk && nextOk) return true;
+      idx += 1;
+    }
+  }
+  return false;
+}
+
+// When a writer-bound Python venv was skipped, allow only self-isolated or non-Python runners; fail closed otherwise.
+export function checkNeedsSkippedVenv(argv, skippedVenvs = [], source = null) {
+  if (!Array.isArray(argv) || !argv.length) return true;
+  const sourceRoots = [];
+  if (source) {
+    sourceRoots.push(path.resolve(source).replace(/[\\/]+$/, ''));
+    try { sourceRoots.push(fs.realpathSync(source).replace(/[\\/]+$/, '')); } catch { /* ignore */ }
+  }
+  const skippedPaths = new Set(['.venv', 'venv', ...skippedVenvs.map((v) => (typeof v === 'string' ? v : v?.path)).filter(Boolean)]);
+  for (const arg of argv) {
+    if (referencesSourceArg(arg, sourceRoots)) return true;
+    for (const sp of skippedPaths) { if (isSkippedVenvArg(arg, sp)) return true; }
+  }
+  const parsed = unwrapEnv(argv);
+  if (!parsed) return true;
+  const cmd = path.basename(parsed.first).toLowerCase().replace(/\.exe$/, '');
+  const rest = parsed.rest;
+  if (NON_PYTHON_RUNNERS.has(cmd)) return false;
+  if (cmd === 'uvx' || cmd === 'tox' || cmd === 'nox') return false;
+  if (cmd === 'uv') {
+    let i = 0;
+    while (i < rest.length) {
+      const tok = rest[i];
+      if (tok === '--active' || tok.startsWith('--active=')) return true;
+      if (UV_BOOL_FLAGS.has(tok)) { i += 1; continue; }
+      if (UV_VALUE_FLAGS.has(tok)) { if (i + 1 >= rest.length) return true; i += 2; continue; }
+      const eq = tok.indexOf('=');
+      if (eq > 0 && UV_VALUE_FLAGS.has(tok.slice(0, eq))) { i += 1; continue; }
+      if (tok.startsWith('-')) return true;
+      break;
+    }
+    if (rest[i] !== 'run') return true;
+    for (let j = i + 1; j < rest.length; j += 1) {
+      if (rest[j] === '--') break;
+      if (rest[j] === '--active' || rest[j].startsWith('--active=')) return true;
+    }
+    return false;
+  }
+  if (cmd === 'hatch' || cmd === 'pixi') {
+    let i = 0;
+    while (i < rest.length) {
+      const tok = rest[i];
+      if (TOOL_BOOL_FLAGS.has(tok)) { i += 1; continue; }
+      if (TOOL_VALUE_FLAGS.has(tok)) { if (i + 1 >= rest.length) return true; i += 2; continue; }
+      const eq = tok.indexOf('=');
+      if (eq > 0 && TOOL_VALUE_FLAGS.has(tok.slice(0, eq))) { i += 1; continue; }
+      if (tok.startsWith('-')) return true;
+      break;
+    }
+    return rest[i] !== 'run';
+  }
+  return true;
+}
+
+function checksLogDetail(checks, { allPassedShort = false } = {}) {
+  if (!checks.length) return 'No checks configured';
+  const skipped = checks.filter((check) => check.code === 'skipped');
+  const ran = checks.filter((check) => check.code !== 'skipped');
+  if (!ran.length) return skipped[0].stderr || 'Checks not run';
+  const passed = ran.filter((check) => check.code === 0).length;
+  if (skipped.length) return `${passed} of ${ran.length} checks passed; ${skipped.length} not run`;
+  return allPassedShort && passed === checks.length ? `${checks.length} checks passed` : `${passed} of ${checks.length} checks passed`;
+}
+
+const failedChecks = (checks) => `Checks failed: ${JSON.stringify(checks.filter((check) => check.code !== 0 && check.code !== 'skipped').map((check) => ({
   argv: check.argv, code: check.code, stdout: String(check.stdout ?? '').slice(-2000), stderr: String(check.stderr ?? '').slice(-2000) })))}`.slice(0, MAX_FEEDBACK);
 // Checks shorter than this finish inside the tick; longer ones finish in the background and wake the coordinator.
 const CHECK_GRACE_MS = 500;
@@ -721,7 +809,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (action === 'retry-review') {
       const current = await fp(before);
       return update((doc) => { const task = taskById(doc, before.id);
-        if (task.state !== 'blocked' || task.attempts.at(-1)?.role !== 'reviewer' || task.attempts.at(-1)?.state !== 'reported' || task.revision !== current || task.checksResult.some((check) => check.code !== 0)) throw Error('A fresh implementation and checks are required before retrying review');
+        if (task.state !== 'blocked' || task.attempts.at(-1)?.role !== 'reviewer' || task.attempts.at(-1)?.state !== 'reported' || task.revision !== current || task.checksResult.some((check) => check.code !== 0 && check.code !== 'skipped')) throw Error('A fresh implementation and checks are required before retrying review');
         if (task.attempts.filter((attempt) => attempt.role === 'reviewer').length >= task.maxRounds + 1) throw Error('Review retry budget exhausted');
         task.state = 'needs_review'; task.nextRole = 'reviewer'; task.paused = false; task.error = null; doc.engine.enabled = true;
         log(doc, task, 'Review retry requested', 'Same checked revision; independent reviewer will reassess it', 'Human'); });
@@ -948,11 +1036,11 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const t = taskById(doc, task.id);
       if (t.state !== 'ready' || t.nextRole !== 'checks' || t.paused) return;
       t.checksResult = pending.checks; t.revision = revision;
-      const broken = pending.checks.find((check) => typeof check.code === 'string' && !['timeout', 'cancelled'].includes(check.code));
+      const broken = pending.checks.find((check) => typeof check.code === 'string' && !['timeout', 'cancelled', 'skipped'].includes(check.code));
       if (broken) { t.state = 'blocked'; t.error = `The check "${broken.argv.join(' ')}" could not start (${broken.stderr || broken.code}). Fix the command, then resume.`.slice(0, 1000); return; }
       if (revision !== pending.revision) { t.state = 'blocked'; t.error = 'The work changed while its checks ran. Ask for a second opinion again once the agent stops.'; return; }
       t.state = 'needs_review'; t.nextRole = 'reviewer';
-      log(doc, t, 'Checks observed', pending.checks.length ? `${pending.checks.filter((check) => check.code === 0).length} of ${pending.checks.length} checks passed` : 'No checks configured');
+      log(doc, t, 'Checks observed', checksLogDetail(pending.checks));
     });
     // Only another tick sends it to its reviewer, and no event may come to cause one.
     wake();
@@ -966,7 +1054,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const t = taskById(doc, task.id);
       if (t.state !== 'ready' || t.nextRole !== 'checks' || t.paused) return;
       t.checksResult = from?.checksResult ?? []; t.revision = revision; t.state = 'needs_review'; t.nextRole = 'reviewer';
-      log(doc, t, 'Checks observed', `From ${from?.reviewer?.label ?? 'the other review'}: ${t.checksResult.filter((c) => c.code === 0).length} of ${t.checksResult.length} passed`);
+      log(doc, t, 'Checks observed', `From ${from?.reviewer?.label ?? 'the other review'}: ${checksLogDetail(t.checksResult)}`);
     });
     wake();
   }
@@ -1166,7 +1254,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         a.state = 'reported'; a.report = { status, summary: report.summary, ...extra }; a.summary = report.summary; delete a.progress; delete a.checksRun;
         a.endedAt = new Date(clock()).toISOString(); Object.assign(a, kept, implemented && tree ? { tree } : null);
         // Each attempt keeps its own test count; the task only holds the latest results.
-        if (attempt.role === 'executor' && status === 'completed' && checks.length) a.tests = { passed: checks.filter((check) => check.code === 0).length, total: checks.length };
+        const ranChecks = checks.filter((check) => check.code !== 'skipped');
+        if (attempt.role === 'executor' && status === 'completed' && ranChecks.length) a.tests = { passed: ranChecks.filter((check) => check.code === 0).length, total: ranChecks.length };
         if (reviewed && work.failure && attempt.tree !== null) log(doc, t, 'Snapshot not made', `${reviewedTree ? 'The one the reviewer saw is kept' : 'Accepting commits the checkout only if it has not changed'}: ${work.failure}`);
         if (kept?.snapshotError) log(doc, t, 'Attempt snapshot not kept', kept.snapshotError);
         // The full prompt matters while the attempt runs; afterwards its opening is enough to audit it.
@@ -1179,13 +1268,13 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         if (attempt.role === 'reviewer' && (revision !== attempt.revision || afterChecks !== revision || (attempt.tree && tree && tree !== attempt.tree))) { t.state = 'blocked'; t.error = 'Review is stale: checkout changed during review'; return; }
         if (attempt.role === 'executor' && afterChecks !== revision) { t.state = 'blocked'; t.error = 'Checks changed the checkout. Review the changes before retrying.'; return; }
         // A check that couldn't start says nothing about the code: the person fixes the command, not the agent.
-        const broken = attempt.role === 'executor' && checks.find((check) => typeof check.code === 'string' && !['timeout', 'cancelled'].includes(check.code));
+        const broken = attempt.role === 'executor' && checks.find((check) => typeof check.code === 'string' && !['timeout', 'cancelled', 'skipped'].includes(check.code));
         if (broken) {
           t.checksResult = checks; t.revision = afterChecks; t.state = 'blocked';
           t.error = `The check "${broken.argv.join(' ')}" could not start (${broken.stderr || broken.code}). Fix the command, or make it findable from your login shell, then resume.`.slice(0, 1000);
           return;
         }
-        const failed = checks.some((check) => check.code !== 0);
+        const failed = checks.some((check) => check.code !== 0 && check.code !== 'skipped');
         // A second opinion's verdict always comes to the person: they decide whether the agent hears it.
         if ((attempt.role === 'reviewer' && status === 'changes_requested' && !t.reviewOnly) || (attempt.role === 'executor' && (failed || status !== 'completed'))) {
           t.feedback = failed ? failedChecks(checks) : feedbackOf({ summary: report.summary, findings: extra.findings }, MUST_FIX).slice(0, MAX_FEEDBACK);
@@ -1196,7 +1285,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         }
         t.revision = afterChecks;
         if (refreshedBase) t.reviewBase = refreshedBase;
-        if (attempt.role === 'executor') { t.checksResult = checks; t.state = 'needs_review'; t.nextRole = 'reviewer'; t.reviewerOpenError = null; log(doc, t, 'Checks observed', checks.length ? `${checks.length} checks passed` : 'No checks configured'); }
+        if (attempt.role === 'executor') { t.checksResult = checks; t.state = 'needs_review'; t.nextRole = 'reviewer'; t.reviewerOpenError = null; log(doc, t, 'Checks observed', checksLogDetail(checks, { allPassedShort: true })); }
         else { t.state = 'needs_you'; if (t.worktree) Object.assign(t.worktree, { reviewedTree, reviewedHead, reviewedRevision: afterChecks }); log(doc, t, 'Human review requested', 'Inspect changes and evidence, then accept, request changes or defer'); }
       });
       // A report the state no longer takes (cancelled meanwhile) leaves no snapshot behind.
@@ -1256,9 +1345,39 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
           pending.reviewBase = (await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null, base: recordedBase(task.reviewSource), home }))?.base ?? null;
           pending.revision = await fp(task);
         }
-        if (task.reviewSource && task.checks.length && fs.existsSync(task.reviewSource)) await copyDependencies({ source: task.reviewSource, path: task.root });
+        let depResult = { copied: [], skippedVenvs: [] };
+        if (task.reviewSource && task.checks.length && fs.existsSync(task.reviewSource)) {
+          depResult = (await copyDependencies({ source: task.reviewSource, path: task.root })) ?? depResult;
+        }
+        if (controller.signal.aborted) return [];
+        let checkEnv = null;
+        if (task.reviewSource && task.checks.length && depResult.skippedVenvs.length === 0 && checksImpl === runChecks) {
+          checkEnv = sanitizeCheckEnv(await loginEnv(), [task.reviewSource]);
+        }
+        if (controller.signal.aborted) return [];
+        const out = new Array(task.checks.length);
+        const runnable = [], runnableIdx = [];
+        for (let i = 0; i < task.checks.length; i += 1) {
+          const argv = task.checks[i];
+          const skipByVenv = depResult.skippedVenvs.length > 0 && checkNeedsSkippedVenv(argv, depResult.skippedVenvs, task.reviewSource);
+          const skipByExternal = !skipByVenv && Boolean(task.reviewSource && checkEnv && externalEnvReferencesSource(argv, checkEnv, task.reviewSource, { root: task.root }).unsafe);
+          if (skipByVenv || skipByExternal) {
+            out[i] = { argv, code: 'skipped', stdout: '', stderr: SKIPPED_PYTHON_REASON, at: new Date(clock()).toISOString() };
+          } else {
+            runnable.push(argv);
+            runnableIdx.push(i);
+          }
+        }
+        if (!runnable.length) return out;
+        const ran = await checksImpl(task.root, runnable, {
+          signal: controller.signal,
+          timeoutMs: Math.min(task.maxMinutes, 10) * 60000,
+          ...(task.reviewSource ? { excludeRoots: [task.reviewSource] } : {}),
+        });
+        if (runnable.length === task.checks.length) return ran;
+        for (let j = 0; j < ran.length && j < runnableIdx.length; j += 1) out[runnableIdx[j]] = ran[j];
+        return out.filter(Boolean);
       })
-      .then(() => controller.signal.aborted ? [] : checksImpl(task.root, task.checks, { signal: controller.signal, timeoutMs: Math.min(task.maxMinutes, 10) * 60000 }))
       .then((checks) => { pending.checks = checks; }, (error) => { pending.error = error; })
       .finally(() => { unwatch(); pending.done = true;
         if (controller.signal.aborted && checkRuns.get(attemptId) === pending) checkRuns.delete(attemptId);

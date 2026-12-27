@@ -4,6 +4,7 @@ import path from 'node:path';
 import { execFile as nodeExecFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WORKTREES } from '../lib/run-folder.js';
 import { githubRepo, originDefault, withoutLogin } from '../lib/git.js';
 import { formatRunBranch, isSafeAdoptedBranch, isSafeRunBranch } from '../lib/repo-runs.js';
@@ -448,6 +449,174 @@ export async function prepareSnapshotReview({ root, home, base = null }) {
   }
 }
 
+const DEPENDENCIES = new Set(['node_modules', '.venv', 'venv', 'vendor']);
+const PYTHON_VENVS = new Set(['.venv', 'venv']);
+const JS_LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb']);
+const JS_INSTALL_INPUTS = new Set([...JS_LOCKFILES, 'package.json', 'pnpm-workspace.yaml', '.npmrc', '.yarnrc', '.yarnrc.yml', '.gitignore']);
+const JS_INSTALL_MARKERS = ['.package-lock.json', '.modules.yaml', '.yarn-integrity', '.yarn-state.yml'];
+const stagingDirFor = (wtPath) => path.join(path.dirname(wtPath), `.${path.basename(wtPath)}.relevo-staging`);
+
+const stripTrailingSep = (p) => (p.length > 1 ? p.replace(/[\\/]+$/, '') : p);
+function normalizedRoots(sourceDir) {
+  const fsRoots = new Set();
+  for (const fn of [() => path.resolve(sourceDir), () => fs.realpathSync(sourceDir), () => fs.realpathSync.native(sourceDir)]) {
+    try { const r = stripTrailingSep(fn()); if (r) fsRoots.add(r); } catch { /* source may not exist */ }
+  }
+  const all = new Set(fsRoots);
+  for (const r of fsRoots) {
+    try { all.add(pathToFileURL(r).href.replace(/\/+$/, '')); } catch { /* ignore */ }
+  }
+  return { fsRoots: [...fsRoots], all: [...all] };
+}
+
+function isPathInsideRoots(candidate, fsRoots) {
+  if (!candidate || !fsRoots.length) return false;
+  const variants = new Set([stripTrailingSep(path.resolve(candidate))]);
+  try { variants.add(stripTrailingSep(fs.realpathSync(candidate))); } catch { /* target may not exist */ }
+  for (const v of variants) {
+    for (const r of fsRoots) {
+      if (v === r || v.startsWith(`${r}${path.sep}`)) return true;
+    }
+  }
+  return false;
+}
+
+const AFTER_BOUNDARY = new Set(['/', '\\', "'", '"', ' ', '\t', '\r', '\n', ':', ';', ')', ']', '}', ',', '#', '\0', '?']);
+function referencesRoot(text, roots) {
+  if (!text || !roots.length) return false;
+  for (const root of roots) {
+    let idx = 0;
+    while ((idx = text.indexOf(root, idx)) !== -1) {
+      const prevOk = idx === 0 || !/[A-Za-z0-9._-]/.test(text[idx - 1]);
+      const end = idx + root.length;
+      const nextOk = end === text.length || AFTER_BOUNDARY.has(text[end]);
+      if (prevOk && nextOk) return true;
+      idx += 1;
+    }
+  }
+  return false;
+}
+
+function readTextHead(filePath, maxBytes) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const n = fs.readSync(fd, buf, 0, maxBytes, 0);
+    const slice = buf.subarray(0, n);
+    if (slice.subarray(0, Math.min(n, 512)).includes(0)) return null;
+    return slice.toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* ignore */ } }
+  }
+}
+
+// Inspects a Python venv for absolute paths pointing back into the writer's checkout (bin wrappers, activation scripts,
+// editable .pth/.egg-link/PEP 660 loaders, direct_url.json, or absolute symlinks).
+export function venvReferencesSource(venvDir, sourceDir) {
+  const { fsRoots, all: roots } = normalizedRoots(sourceDir);
+  if (!roots.length) return { unsafe: false };
+  const rootStat = fs.lstatSync(venvDir, { throwIfNoEntry: false });
+  if (!rootStat) return { unsafe: true, match: path.basename(venvDir) };
+  if (rootStat.isSymbolicLink()) {
+    try {
+      const target = fs.readlinkSync(venvDir);
+      if (path.isAbsolute(target) && (referencesRoot(target, roots) || isPathInsideRoots(target, fsRoots))) {
+        return { unsafe: true, match: path.basename(venvDir) };
+      }
+    } catch { return { unsafe: true, match: path.basename(venvDir) }; }
+  }
+  try { fs.readdirSync(venvDir); } catch { return { unsafe: true, match: path.basename(venvDir) }; }
+
+  for (const binName of ['bin', 'Scripts']) {
+    const binDir = path.join(venvDir, binName);
+    let entries;
+    try { entries = fs.readdirSync(binDir, { withFileTypes: true }); } catch { continue; }
+    for (const ent of entries) {
+      const full = path.join(binDir, ent.name), rel = `${binName}/${ent.name}`;
+      if (ent.isSymbolicLink()) {
+        try {
+          const target = fs.readlinkSync(full);
+          if (path.isAbsolute(target) && (referencesRoot(target, roots) || isPathInsideRoots(target, fsRoots))) return { unsafe: true, match: rel };
+        } catch { /* disappeared */ }
+      } else if (ent.isFile()) {
+        const head = readTextHead(full, 16384);
+        if (head && referencesRoot(head, roots)) return { unsafe: true, match: rel };
+      }
+    }
+  }
+
+  const spCandidates = [path.join(venvDir, 'Lib', 'site-packages'), path.join(venvDir, 'site-packages')];
+  for (const libName of ['lib', 'lib64']) {
+    const libDir = path.join(venvDir, libName);
+    let children;
+    try { children = fs.readdirSync(libDir, { withFileTypes: true }); } catch { continue; }
+    for (const child of children) {
+      if ((child.isDirectory() || child.isSymbolicLink()) && /^(?:python|pypy)/i.test(child.name)) {
+        spCandidates.push(path.join(libDir, child.name, 'site-packages'));
+      }
+    }
+  }
+
+  const seenSp = new Set();
+  for (const spDir of spCandidates) {
+    let realSp;
+    try {
+      realSp = fs.realpathSync(spDir);
+      if (!fs.statSync(realSp).isDirectory()) continue;
+    } catch { continue; }
+    if (seenSp.has(realSp)) continue;
+    seenSp.add(realSp);
+    let entries;
+    try { entries = fs.readdirSync(spDir, { withFileTypes: true }); } catch { continue; }
+    for (const ent of entries) {
+      const full = path.join(spDir, ent.name), rel = path.relative(venvDir, full);
+      if (ent.isSymbolicLink()) {
+        try {
+          const target = fs.readlinkSync(full);
+          if (path.isAbsolute(target) && (referencesRoot(target, roots) || isPathInsideRoots(target, fsRoots))) return { unsafe: true, match: rel };
+        } catch { /* disappeared */ }
+      } else if (ent.isFile() && /\.(?:pth|egg-link|py)$/i.test(ent.name)) {
+        const head = readTextHead(full, 65536);
+        if (head && referencesRoot(head, roots)) return { unsafe: true, match: rel };
+      } else if (ent.isDirectory() && ent.name.endsWith('.dist-info')) {
+        const directUrl = path.join(full, 'direct_url.json');
+        if (!fs.lstatSync(directUrl, { throwIfNoEntry: false })?.isFile()) continue;
+        const head = readTextHead(directUrl, 65536);
+        if (!head) continue;
+        if (referencesRoot(head, roots)) return { unsafe: true, match: path.relative(venvDir, directUrl) };
+        try {
+          const parsed = JSON.parse(head);
+          if (typeof parsed?.url === 'string' && parsed.url.startsWith('file:')) {
+            const urlPath = fileURLToPath(parsed.url);
+            if (isPathInsideRoots(urlPath, fsRoots)) return { unsafe: true, match: path.relative(venvDir, directUrl) };
+          }
+        } catch { /* invalid json or non-local url */ }
+      }
+    }
+  }
+  return { unsafe: false };
+}
+
+function sameNodeModulesMarker(sourceDir, wtDir) {
+  const srcNm = path.join(sourceDir, 'node_modules'), wtNm = path.join(wtDir, 'node_modules');
+  const srcStat = fs.lstatSync(srcNm, { throwIfNoEntry: false });
+  const wtStat = fs.lstatSync(wtNm, { throwIfNoEntry: false });
+  if (!srcStat?.isDirectory() || !wtStat?.isDirectory()) return false;
+  let matched = false;
+  for (const marker of JS_INSTALL_MARKERS) {
+    const a = path.join(srcNm, marker), b = path.join(wtNm, marker);
+    const sa = fs.lstatSync(a, { throwIfNoEntry: false }), sb = fs.lstatSync(b, { throwIfNoEntry: false });
+    if (!sa && !sb) continue;
+    if (!sa?.isFile() || !sb?.isFile() || sa.size !== sb.size) return false;
+    try { if (!fs.readFileSync(a).equals(fs.readFileSync(b))) return false; } catch { return false; }
+    matched = true;
+  }
+  return matched;
+}
+
 // Refreshes a detached snapshot review worktree from the writer's checkout for a follow-up review round.
 // The diff keeps starting at `reviewBase`, or where it meets the writer's HEAD after an amend or a rebase.
 export async function refreshSnapshotReview({ source, path: wtPath, reviewBase = null, base: recorded = null, home }) {
@@ -457,27 +626,81 @@ export async function refreshSnapshotReview({ source, path: wtPath, reviewBase =
   const repo = await checkoutRepo(realSource, recorded), env = await trustedEnv({ common: repo.common, path: realWt });
   const branch = (await sandboxGit(realWt, [...QUIET, 'branch', '--show-current'], { env })).stdout.trim();
   if (branch) throw Error('Refusing to refresh a non-detached worktree');
+  const oldHead = await sandboxGit(realWt, [...QUIET, 'rev-parse', '--verify', 'HEAD'], { env }).then((r) => r.stdout.trim(), () => null);
   const { head, commit, dirty } = await createSnapshotCommit(realSource, repo, scratchOf(home));
   const base = !SHA.test(reviewBase ?? '') ? head
     : await sandboxGit(realSource, [...QUIET, 'merge-base', reviewBase, head], { env: repo.env }).then((r) => r.stdout.trim() || head, () => head);
   const writes = grants(repo.common, env.GIT_DIR, realWt);
   await sandboxGit(realWt, [...QUIET, 'checkout', '--detach', '--force', commit], { env, writes, lfs: true });
-  await sandboxGit(realWt, [...QUIET, 'clean', '-fdx'], { env, writes });
+  let keepNodeModules = false;
+  if (oldHead && SHA.test(oldHead) && sameNodeModulesMarker(realSource, realWt)) {
+    try {
+      const files = (await sandboxGit(realWt, [...QUIET, 'ls-tree', '-r', '-z', '--name-only', commit], { env })).stdout.split('\0').filter(Boolean);
+      const hasLockfile = files.some((file) => JS_LOCKFILES.has(path.basename(file)));
+      if (hasLockfile) {
+        const changed = (await sandboxGit(realWt, [...QUIET, 'diff', '--name-only', '-z', oldHead, commit], { env })).stdout.split('\0').filter(Boolean);
+        keepNodeModules = !changed.some((file) => JS_INSTALL_INPUTS.has(path.basename(file)));
+      }
+    } catch { keepNodeModules = false; }
+  }
+  await sandboxGit(realWt, [...QUIET, 'clean', '-fdx', ...(keepNodeModules ? ['-e', '/node_modules/'] : [])], { env, writes });
   await copyIncluded(realSource, realWt, repo.env);
   return { path: realWt, head: commit, base, source: realSource, dirty };
 }
 
-const DEPENDENCIES = new Set(['node_modules', '.venv', 'venv', 'vendor']);
 // What the writer installed and git ignores, so the checks run in the snapshot. Copied, not linked: a link inside
 // node_modules to a package of the same repository must reach the snapshot's. Cloned where the disk can.
 export async function copyDependencies({ source, path: wtPath }) {
+  const realWt = fs.realpathSync(wtPath);
+  const stagingDir = stagingDirFor(realWt);
+  fs.rmSync(stagingDir, { recursive: true, force: true });
   const { stdout } = await sandboxGit(source, [...QUIET, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']);
   const clone = process.platform === 'darwin' ? ['-cR'] : ['-R', '--reflink=auto'];
-  for (const name of stdout.split('\0').filter((item) => item.endsWith('/')).map((item) => item.slice(0, -1))) {
-    const from = path.join(source, name), to = path.join(wtPath, name);
-    if (!DEPENDENCIES.has(path.basename(name)) || fs.existsSync(to) || !fs.existsSync(path.dirname(to))) continue;
-    await execFile('cp', [...clone, from, to], { timeout: 300000 });
+  const copied = [], skippedVenvs = [];
+  const { fsRoots } = normalizedRoots(source);
+  const isBrokenLink = (stat, p) => stat.isSymbolicLink() && !fs.existsSync(p);
+  const isUnsafeTarget = (stat, p) => {
+    if (isBrokenLink(stat, p)) return true;
+    if (stat.isSymbolicLink()) {
+      try {
+        const target = fs.readlinkSync(p);
+        if (path.isAbsolute(target) && isPathInsideRoots(target, fsRoots)) return true;
+      } catch { return true; }
+    }
+    return venvReferencesSource(p, source).unsafe;
+  };
+  try {
+    for (const name of stdout.split('\0').filter((item) => item.endsWith('/')).map((item) => item.slice(0, -1))) {
+      const base = path.basename(name);
+      if (!DEPENDENCIES.has(base)) continue;
+      const from = path.join(source, name), to = path.join(realWt, name);
+      if (!fs.existsSync(path.dirname(to))) continue;
+      const toStat = fs.lstatSync(to, { throwIfNoEntry: false });
+      if (PYTHON_VENVS.has(base)) {
+        const check = venvReferencesSource(from, source);
+        if (check.unsafe) {
+          skippedVenvs.push({ path: name, match: check.match });
+          if (toStat && isUnsafeTarget(toStat, to)) fs.rmSync(to, { recursive: true, force: true });
+          continue;
+        }
+        if (toStat) {
+          if (isUnsafeTarget(toStat, to)) fs.rmSync(to, { recursive: true, force: true });
+          else continue;
+        }
+      } else if (toStat) {
+        if (isBrokenLink(toStat, to)) fs.rmSync(to, { recursive: true, force: true });
+        else continue;
+      }
+      fs.mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
+      const tmp = path.join(stagingDir, `${base}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
+      await execFile('cp', [...clone, from, tmp], { timeout: 300000 });
+      fs.renameSync(tmp, to);
+      copied.push(name);
+    }
+  } finally {
+    fs.rmSync(stagingDir, { recursive: true, force: true });
   }
+  return { copied, skippedVenvs };
 }
 
 // Removes a disposable detached snapshot worktree; never touches the base repository or a branch checkout.
@@ -496,6 +719,7 @@ export async function removeSnapshotReview({ base, path: wtPath, repoBase = null
   const branch = (await sandboxGit(realWt, [...QUIET, 'branch', '--show-current'], { env })).stdout.trim();
   if (branch) throw Error('Refusing to remove a non-detached worktree');
   await removeTree(realTop ?? repo.common, realWt, ['--force'], repo);
+  fs.rmSync(stagingDirFor(realWt), { recursive: true, force: true });
   return true;
 }
 

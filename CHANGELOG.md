@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Second Opinion no longer runs Python checks against the writer's live folder.** Copying `.venv` or `venv` into a snapshot carried absolute shebangs, activation scripts, and editable installs that still pointed back to the writer's checkout. Relevo now skips writer-bound Python environments (and external editable environments on `PATH`), scrubs inherited Python environment variables for snapshot checks, keeps self-isolated commands like `uv run` and non-Python checks running, and shows skipped checks as not run with the reason instead of failing the review. Snapshot refreshes also retain unchanged `node_modules/` across rounds when lockfiles and install markers match.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import net from 'node:net';
 import { fingerprint } from '../runtime/evidence.mjs';
-import { adoptWorktree, assertAdoptable, commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, originHeads, prepareSnapshotReview, pushBackup, prepareWorktree, pushToPullRequest, refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotAttempt, snapshotTree, trustedEnv, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
+import { adoptWorktree, assertAdoptable, commitReviewedTree, commitWorktree, copyDependencies, copyListed, openPullRequest, originHeads, prepareSnapshotReview, pushBackup, prepareWorktree, pushToPullRequest, refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, runSlug, snapshotAttempt, snapshotTree, trustedEnv, venvReferencesSource, worktreePath, worktreeStatus } from '../runtime/worktree.mjs';
 
 function repo() {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-wt-'))), root = path.join(base, 'app'), home = path.join(base, 'home');
@@ -875,4 +875,192 @@ test('coordinator adopt-worktree enforces ownership, preserves adopted flag, and
   assert.throws(() => out(root, 'rev-parse', '--verify', attemptRef));
   assert.equal(fs.readFileSync(path.join(wtPath, 'y.txt'), 'utf8'), 'wip\n');
   assert.equal(out(root, 'rev-parse', '--verify', 'refs/heads/feat/y').length, 40);
+});
+
+test('copyDependencies skips Python venvs referencing source and removes pre-existing poisoned venvs in the snapshot', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(root, '.gitignore'), '.env\nnode_modules/\n.venv/\nvenv/\npackages/api/.venv/\n');
+  fs.mkdirSync(path.join(root, 'packages', 'api'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'packages', 'api', 'app.py'), 'VALUE = 1\n');
+  out(root, 'add', '.'); out(root, 'commit', '-qm', 'ignore venvs');
+
+  const mkVenv = (dir, { pth } = {}) => {
+    const sp = path.join(dir, 'lib', 'python3.12', 'site-packages');
+    fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+    fs.mkdirSync(sp, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'pyvenv.cfg'), `home = /usr/bin\ncommand = /usr/bin/python3 -m venv ${dir}\n`);
+    fs.writeFileSync(path.join(dir, 'bin', 'python'), '#!/bin/sh\n');
+    fs.symlinkSync('python', path.join(dir, 'bin', 'python3'));
+    if (pth) fs.writeFileSync(path.join(sp, '_editable.pth'), `${pth}\n`);
+  };
+
+  mkVenv(path.join(root, '.venv'), { pth: path.join(root, 'src') });
+  mkVenv(path.join(root, 'venv'), { pth: root });
+  mkVenv(path.join(root, 'packages', 'api', '.venv'), { pth: path.join(root, 'packages', 'api') });
+
+  const snap = await prepareSnapshotReview({ root, home });
+  t.after(() => removeSnapshotReview({ base: root, path: snap.path }).catch(() => {}));
+
+  // Pre-seed a poisoned .venv inside the snapshot to verify the gate checks source before skipping existing targets.
+  mkVenv(path.join(snap.path, '.venv'), { pth: path.join(root, 'src') });
+  assert.equal(fs.existsSync(path.join(snap.path, '.venv')), true);
+
+  const res = await copyDependencies({ source: root, path: snap.path });
+  assert.deepEqual(res.skippedVenvs.map((v) => v.path).sort(), ['.venv', 'packages/api/.venv', 'venv']);
+  assert.equal(fs.existsSync(path.join(snap.path, '.venv')), false, 'pre-existing poisoned venv is deleted');
+  assert.equal(fs.existsSync(path.join(snap.path, 'venv')), false);
+  assert.equal(fs.existsSync(path.join(snap.path, 'packages', 'api', '.venv')), false);
+  assert.equal(fs.existsSync(path.join(snap.path, 'node_modules', 'x')), true, 'non-Python dependencies still copy');
+  assert.deepEqual(res.copied, ['node_modules']);
+});
+
+test('venvReferencesSource detects all editable and activation reference classes while allowing clean venvs', async (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-venv-cls-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const source = path.join(base, 'my repo');
+  const sibling = path.join(base, 'my repo-other');
+  fs.mkdirSync(source, { recursive: true });
+  fs.mkdirSync(sibling, { recursive: true });
+
+  const mkBase = (name) => {
+    const dir = path.join(base, name);
+    fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'Scripts'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'lib', 'python3.12', 'site-packages'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'pyvenv.cfg'), `home = /usr/bin\ncommand = /usr/bin/python3 -m venv ${path.join(source, '.venv')}\n`);
+    fs.writeFileSync(path.join(dir, 'bin', 'python'), '#!/bin/sh\n');
+    fs.symlinkSync('python', path.join(dir, 'bin', 'python3'));
+    return dir;
+  };
+
+  // Clean venv: relative symlink + sibling path prefix + pyvenv.cfg command line must NOT be flagged.
+  const clean = mkBase('v-clean');
+  fs.writeFileSync(path.join(clean, 'lib', 'python3.12', 'site-packages', 'sibling.pth'), `${sibling}\n`);
+  assert.equal(venvReferencesSource(clean, source).unsafe, false);
+
+  // direct_url.json with percent-encoded file:// URL (spaces in source path).
+  const directUrl = mkBase('v-direct-url');
+  const distInfo = path.join(directUrl, 'lib', 'python3.12', 'site-packages', 'pkg-1.0.dist-info');
+  fs.mkdirSync(distInfo, { recursive: true });
+  fs.writeFileSync(path.join(distInfo, 'direct_url.json'), JSON.stringify({ url: `file://${source.replace(/ /g, '%20')}`, dir_info: { editable: true } }));
+  assert.equal(venvReferencesSource(directUrl, source).unsafe, true);
+
+  // PEP 660 setuptools finder, non-setuptools pdm loader, and sitecustomize.py.
+  for (const fname of ['__editable___pkg_finder.py', '_pdm_editable.py', 'sitecustomize.py']) {
+    const dir = mkBase(`v-${fname}`);
+    fs.writeFileSync(path.join(dir, 'lib', 'python3.12', 'site-packages', fname), `PATH = ${JSON.stringify(path.join(source, 'src'))}\n`);
+    assert.equal(venvReferencesSource(dir, source).unsafe, true, `detects ${fname}`);
+  }
+
+  // bin/pytest shebang.
+  const shebang = mkBase('v-shebang');
+  fs.writeFileSync(path.join(shebang, 'bin', 'pytest'), `#!${path.join(source, '.venv', 'bin', 'python')}\nimport sys\n`);
+  assert.equal(venvReferencesSource(shebang, source).unsafe, true);
+
+  // Multi-line #!/bin/sh\n'''exec' wrapper.
+  const multiline = mkBase('v-multiline');
+  fs.writeFileSync(path.join(multiline, 'bin', 'pytest'), `#!/bin/sh\n'''exec' '${path.join(source, '.venv', 'bin', 'python')}' "$0" "$@"\n' '''\n`);
+  assert.equal(venvReferencesSource(multiline, source).unsafe, true);
+
+  // bin/activate.
+  const activate = mkBase('v-activate');
+  fs.writeFileSync(path.join(activate, 'bin', 'activate'), `VIRTUAL_ENV="${path.join(source, '.venv')}"\nexport VIRTUAL_ENV\n`);
+  assert.equal(venvReferencesSource(activate, source).unsafe, true);
+
+  // Scripts/Activate.ps1 with VIRTUAL_ENV past 4 KiB (within 16 KiB).
+  const ps1 = mkBase('v-ps1');
+  fs.writeFileSync(path.join(ps1, 'Scripts', 'Activate.ps1'), `${'# comment\n'.repeat(500)}$env:VIRTUAL_ENV = '${path.join(source, '.venv')}'\n`);
+  assert.equal(venvReferencesSource(ps1, source).unsafe, true);
+
+  // Absolute symlink in site-packages pointing into source.
+  const absLink = mkBase('v-abslink');
+  fs.mkdirSync(path.join(source, 'pkg'), { recursive: true });
+  fs.symlinkSync(path.join(source, 'pkg'), path.join(absLink, 'lib', 'python3.12', 'site-packages', 'pkg'));
+  assert.equal(venvReferencesSource(absLink, source).unsafe, true);
+
+  // Clean .venv inside a git repo is copied by copyDependencies.
+  const git = (...args) => execFileSync('git', args, { cwd: source, stdio: 'ignore' });
+  git('init', '-q'); git('config', 'user.email', 't@example.invalid'); git('config', 'user.name', 'T');
+  fs.writeFileSync(path.join(source, '.gitignore'), '.venv/\n');
+  fs.writeFileSync(path.join(source, 'README.md'), 'hi\n');
+  git('add', '.'); git('commit', '-qm', 'init');
+  fs.cpSync(clean, path.join(source, '.venv'), { recursive: true, verbatimSymlinks: true });
+  const home = path.join(base, 'home'); fs.mkdirSync(home);
+  const snap = await prepareSnapshotReview({ root: source, home });
+  t.after(() => removeSnapshotReview({ base: source, path: snap.path }).catch(() => {}));
+  const copied = await copyDependencies({ source, path: snap.path });
+  assert.deepEqual(copied.skippedVenvs, []);
+  assert.deepEqual(copied.copied, ['.venv']);
+  assert.equal(fs.existsSync(path.join(snap.path, '.venv', 'bin', 'python')), true);
+});
+
+test('copyDependencies stages out of tree, replaces broken symlinks, and cleans stale staging directories', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const snap = await prepareSnapshotReview({ root, home });
+  t.after(() => removeSnapshotReview({ base: root, path: snap.path }).catch(() => {}));
+
+  const staging = path.join(path.dirname(snap.path), `.${path.basename(snap.path)}.relevo-staging`);
+  fs.mkdirSync(path.join(staging, 'leftover'), { recursive: true });
+  fs.writeFileSync(path.join(staging, 'leftover', 'partial'), 'junk');
+
+  const fpBefore = await fingerprint(snap.path);
+  assert.equal(execFileSync('git', ['-C', snap.path, 'status', '--porcelain'], { encoding: 'utf8' }).trim(), '');
+
+  // Broken symlink at destination must be replaced cleanly.
+  fs.symlinkSync(path.join(base, 'does-not-exist'), path.join(snap.path, 'node_modules'));
+  const res = await copyDependencies({ source: root, path: snap.path });
+  assert.deepEqual(res.copied, ['node_modules']);
+  assert.equal(fs.existsSync(staging), false, 'stale staging directory is removed');
+  assert.equal(fs.lstatSync(path.join(snap.path, 'node_modules')).isDirectory(), true);
+  assert.equal(fs.readFileSync(path.join(snap.path, 'node_modules', 'x'), 'utf8'), 'x');
+  assert.equal(await fingerprint(snap.path), fpBefore, 'staging and ignored copy do not alter fingerprint');
+});
+
+test('refreshSnapshotReview keeps node_modules only when lockfile, install inputs, and install markers are unchanged', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(root, 'package.json'), '{"name":"app"}\n');
+  fs.writeFileSync(path.join(root, 'package-lock.json'), '{"lockfileVersion":3}\n');
+  fs.writeFileSync(path.join(root, 'app.js'), 'export const v = 1;\n');
+  fs.writeFileSync(path.join(root, 'node_modules', '.package-lock.json'), '{"packages":{"a":"1"}}\n');
+  out(root, 'add', '.'); out(root, 'commit', '-qm', 'add lockfile');
+
+  const snap = await prepareSnapshotReview({ root, home });
+  t.after(() => removeSnapshotReview({ base: root, path: snap.path }).catch(() => {}));
+  await copyDependencies({ source: root, path: snap.path });
+  const sentinel = path.join(snap.path, 'node_modules', '.kept-sentinel');
+  fs.writeFileSync(sentinel, 'same-tree');
+
+  // 1. Source code change with unchanged lockfile and matching marker -> node_modules kept.
+  fs.writeFileSync(path.join(root, 'app.js'), 'export const v = 2;\n');
+  await refreshSnapshotReview({ source: root, path: snap.path, reviewBase: snap.base });
+  assert.equal(fs.existsSync(sentinel), true, 'unchanged lockfile and marker retain node_modules');
+
+  // 2. Same lockfile but changed install marker (npm install updated tree) -> node_modules removed.
+  fs.writeFileSync(path.join(root, 'node_modules', '.package-lock.json'), '{"packages":{"a":"2"}}\n');
+  await refreshSnapshotReview({ source: root, path: snap.path, reviewBase: snap.base });
+  assert.equal(fs.existsSync(path.join(snap.path, 'node_modules')), false, 'changed marker invalidates node_modules');
+
+  // 3. Re-copy, then remove marker -> node_modules removed on refresh.
+  await copyDependencies({ source: root, path: snap.path });
+  fs.rmSync(path.join(root, 'node_modules', '.package-lock.json'));
+  fs.rmSync(path.join(snap.path, 'node_modules', '.package-lock.json'));
+  await refreshSnapshotReview({ source: root, path: snap.path, reviewBase: snap.base });
+  assert.equal(fs.existsSync(path.join(snap.path, 'node_modules')), false, 'missing install marker invalidates node_modules');
+
+  // 4. Restore marker, re-copy, then change package.json -> node_modules removed on refresh.
+  fs.writeFileSync(path.join(root, 'node_modules', '.package-lock.json'), '{"packages":{"a":"2"}}\n');
+  await copyDependencies({ source: root, path: snap.path });
+  fs.writeFileSync(path.join(root, 'package.json'), '{"name":"app","version":"1.0.1"}\n');
+  await refreshSnapshotReview({ source: root, path: snap.path, reviewBase: snap.base });
+  assert.equal(fs.existsSync(path.join(snap.path, 'node_modules')), false, 'changed package.json invalidates node_modules');
+
+  // 5. Symlinked node_modules in snapshot -> removed on refresh.
+  const externalNm = path.join(base, 'ext-nm');
+  fs.mkdirSync(externalNm, { recursive: true });
+  fs.writeFileSync(path.join(externalNm, '.package-lock.json'), '{"packages":{"a":"2"}}\n');
+  fs.symlinkSync(externalNm, path.join(snap.path, 'node_modules'));
+  await refreshSnapshotReview({ source: root, path: snap.path, reviewBase: snap.base });
+  assert.equal(fs.lstatSync(path.join(snap.path, 'node_modules'), { throwIfNoEntry: false }), undefined, 'symlinked node_modules is never retained');
 });

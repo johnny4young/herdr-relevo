@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 import { execFile as nodeExecFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { lstat, mkdir, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
-import { basename, extname, join, relative, resolve, sep } from 'node:path';
+import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createReadStream as fileStream } from 'node:fs';
+import { accessSync, constants as fsConstants, createReadStream as fileStream, existsSync, lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { runCheck, loginEnv } from './process.mjs';
-import { QUIET } from './worktree.mjs';
+import { QUIET, venvReferencesSource } from './worktree.mjs';
 import { sandboxGit } from './run-git.mjs';
 
 const execFile = promisify(nodeExecFile);
@@ -45,9 +45,144 @@ export async function fingerprint(root, env, common = null) {
   return digest.digest('hex');
 }
 
-export async function runChecks(root, checks, { run = runCheck, timeoutMs = 60000, maxOutput = 16384, signal, clock = Date.now, env } = {}) {
+const ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const PYTHON_TOOLS = new Set([
+  'pytest', 'py.test', 'mypy', 'ruff', 'pyright', 'flake8', 'pylint', 'coverage',
+  'unittest', 'nosetests', 'behave', 'django-admin', 'poetry', 'pipenv', 'pdm',
+  'flask', 'uvicorn', 'gunicorn', 'celery',
+]);
+
+// Strips leading `env` invocations and VAR=VAL assignments; returns null on ambiguous or unsupported flags.
+export function unwrapEnv(argv) {
+  if (!Array.isArray(argv) || !argv.length) return null;
+  let i = 0;
+  while (i < argv.length && (argv[i] === 'env' || argv[i] === '/usr/bin/env' || argv[i] === '/bin/env')) {
+    i += 1;
+    let endOfFlags = false;
+    while (i < argv.length) {
+      const tok = argv[i];
+      if (!endOfFlags) {
+        if (tok === '--') { endOfFlags = true; i += 1; continue; }
+        if (tok === '-i' || tok === '-' || tok === '-0' || tok === '--ignore-environment' || tok === '--null') { i += 1; continue; }
+        if (tok === '-u' || tok === '--unset' || tok === '-C' || tok === '--chdir') {
+          if (i + 1 >= argv.length) return null;
+          i += 2; continue;
+        }
+        if (tok.startsWith('--unset=') || tok.startsWith('--chdir=')) { i += 1; continue; }
+        if (tok.startsWith('-')) return null;
+      }
+      if (ENV_ASSIGN.test(tok)) { i += 1; continue; }
+      break;
+    }
+  }
+  while (i < argv.length && ENV_ASSIGN.test(argv[i])) i += 1;
+  if (i >= argv.length) return null;
+  return { first: argv[i], rest: argv.slice(i + 1) };
+}
+
+const stripSep = (p) => (p.length > 1 ? p.replace(/[\\/]+$/, '') : p);
+function normalizeExcluded(excludeRoots) {
+  const roots = new Set();
+  for (const raw of excludeRoots ?? []) {
+    if (!raw) continue;
+    roots.add(stripSep(resolve(raw)));
+    try { roots.add(stripSep(realpathSync(raw))); } catch { /* may not exist */ }
+    try { roots.add(stripSep(realpathSync.native(raw))); } catch { /* may not exist */ }
+  }
+  return [...roots];
+}
+
+function rootedIn(candidate, roots) {
+  if (!candidate || !roots.length) return false;
+  const variants = new Set();
+  if (isAbsolute(candidate)) variants.add(stripSep(resolve(candidate)));
+  try { variants.add(stripSep(realpathSync(candidate))); } catch { /* may not exist */ }
+  for (const v of variants) {
+    if (roots.some((r) => v === r || v.startsWith(`${r}${sep}`))) return true;
+  }
+  return false;
+}
+
+export function sanitizeCheckEnv(baseEnv, excludeRoots) {
+  const out = { ...(baseEnv ?? {}) };
+  delete out.VIRTUAL_ENV;
+  delete out.VIRTUAL_ENV_PROMPT;
+  delete out.PYTHONHOME;
+  delete out.UV_PROJECT_ENVIRONMENT;
+  out.PYTHONNOUSERSITE = '1';
+  const roots = normalizeExcluded(excludeRoots);
+  for (const key of ['UV_PYTHON', 'PYTHONSTARTUP']) {
+    if (out[key] && rootedIn(out[key], roots)) delete out[key];
+  }
+  if (typeof out.PATH === 'string') {
+    out.PATH = out.PATH.split(delimiter).filter((entry) => !entry || !rootedIn(entry, roots)).join(delimiter);
+  }
+  if (typeof out.PYTHONPATH === 'string') {
+    const kept = out.PYTHONPATH.split(delimiter).filter((entry) => !entry || !rootedIn(entry, roots)).join(delimiter);
+    if (kept) out.PYTHONPATH = kept; else delete out.PYTHONPATH;
+  }
+  return out;
+}
+
+// Inspects an external Python/conda environment reached via PATH or explicit executable path for editable refs to `source`.
+export function externalEnvReferencesSource(argv, env, source, { root, inspectVenv = venvReferencesSource } = {}) {
+  const parsed = unwrapEnv(argv);
+  if (!parsed) return { unsafe: false };
+  const first = parsed.first;
+  const hasSep = first.includes('/') || first.includes('\\');
+  const base = basename(first).toLowerCase().replace(/\.exe$/, '');
+  if (!hasSep && !/^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/.test(base) && !PYTHON_TOOLS.has(base)) return { unsafe: false };
+
+  let exePath = null;
+  if (hasSep) {
+    const cand = root ? resolve(root, first) : resolve(first);
+    if (!lstatSync(cand, { throwIfNoEntry: false })) return { unsafe: false };
+    exePath = cand;
+  } else {
+    for (const dir of String(env?.PATH ?? '').split(delimiter).filter(Boolean)) {
+      const cand = join(dir, first);
+      try {
+        if (!statSync(cand).isFile()) continue;
+        accessSync(cand, fsConstants.X_OK);
+        exePath = cand;
+        break;
+      } catch { /* try next PATH entry */ }
+    }
+  }
+  if (!exePath) return { unsafe: false };
+
+  const prefixes = [];
+  const seen = new Set();
+  const addPrefix = (p) => {
+    const norm = stripSep(resolve(p));
+    if (!seen.has(norm)) { seen.add(norm); prefixes.push(norm); }
+    try {
+      const real = stripSep(realpathSync(p));
+      if (!seen.has(real)) { seen.add(real); prefixes.push(real); }
+    } catch { /* ignore */ }
+  };
+
+  let cur = exePath;
+  for (let hop = 0; hop <= 16; hop += 1) {
+    const parent = dirname(cur), parentName = basename(parent);
+    if (parentName === 'bin' || parentName === 'Scripts') addPrefix(dirname(parent));
+    const st = lstatSync(cur, { throwIfNoEntry: false });
+    if (!st?.isSymbolicLink()) break;
+    try { cur = resolve(parent, readlinkSync(cur)); } catch { break; }
+  }
+
+  for (const prefix of prefixes) {
+    if (!existsSync(join(prefix, 'pyvenv.cfg')) && !existsSync(join(prefix, 'conda-meta'))) continue;
+    const check = inspectVenv(prefix, source);
+    if (check?.unsafe) return check;
+  }
+  return { unsafe: false };
+}
+
+export async function runChecks(root, checks, { run = runCheck, timeoutMs = 60000, maxOutput = 16384, signal, clock = Date.now, env, excludeRoots } = {}) {
   if (!Array.isArray(checks) || checks.some((x) => !Array.isArray(x) || !x.length || x.some((a) => typeof a !== 'string'))) throw new TypeError('checks must be arrays of argv strings');
   if (!env && run === runCheck && checks.length) env = await loginEnv();
+  if (excludeRoots?.length && checks.length) env = sanitizeCheckEnv(env ?? process.env, excludeRoots);
   const results = [];
   const deadline = clock() + timeoutMs;
   for (const argv of checks) {

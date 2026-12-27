@@ -218,13 +218,14 @@ export function taskNotes(task) {
   const reviewed = attempts.findLastIndex((a) => a.role === "reviewer" && a.report);
   const review = reviewed > wrote ? attempts[reviewed].report : null, writer = wrote >= 0 ? attempts[wrote].report : null;
   const passed = (task.checksResult ?? []).filter((c) => c.code === 0).map((c) => plain((c.argv ?? []).join(" "))).filter(Boolean);
+  const skipped = (task.checksResult ?? []).filter((c) => c?.code === "skipped").map((c) => c.stderr || `${(c.argv ?? []).join(" ")}: not run`);
   const seen = new Set(), once = (s) => { const k = plain(s); if (!k || seen.has(k)) return false; seen.add(k); return true; };
   const writerNotes = (writer?.notProven ?? []).filter((s) => !passed.some((cmd) => plain(s).includes(cmd)));
   const decided = (writer?.decidedOnMyOwn ?? []).filter(Boolean);
   const rules = reviewRulesSummary(task.reviewRules);
   return {
     findings: review?.findings ?? [],
-    unchecked: [...(review?.notRun ?? []), ...(review?.notProven ?? []), ...writerNotes].filter(once),
+    unchecked: [...(review?.notRun ?? []), ...(review?.notProven ?? []), ...writerNotes, ...skipped].filter(once),
     ...(decided.length ? { decided } : {}),
     ...(rules.length ? { rules } : {}),
     ...(task.reviewRulesNote ? { rulesNote: task.reviewRulesNote } : {}),
@@ -252,7 +253,7 @@ export function finishedAgents(tasks) {
 export function statusWords(task) {
   const turn = taskTurn(task), checks = workflowCheckSummary(task), review = lastReview(task)?.report, who = person(task, "reviewer");
   const head = turn === "me" ? "Ready to accept" : turn === "stuck" ? "Stuck" : task.state === "accepted" ? "Accepted" : task.state === "cancelled" ? "Cancelled" : "In progress";
-  const tests = checks.tone === "muted" ? `tests ${checks.label.toLowerCase()}` : checks.label.toLowerCase().replace(/^/, checks.label.includes(" ") ? "" : "tests ");
+  const tests = checks.tone === "muted" && !/\b(?:checks?|passed|failed)\b/i.test(checks.label) ? `tests ${checks.label.toLowerCase()}` : checks.label.toLowerCase().replace(/^/, checks.label.includes(" ") ? "" : "tests ");
   const verdict = reviewerOpenFailed(task) ? "reviewer did not open" : !review ? "review pending" : review.status === "completed" ? `${who} approved` : review.status === "blocked" ? `${who} couldn't decide` : `${who} asked for changes`;
   return { head, tone: turn === "me" ? "done" : turn === "stuck" ? "blocked" : "muted", text: [head, tests, verdict].join(" · ") };
 }
