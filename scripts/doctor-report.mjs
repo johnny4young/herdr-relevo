@@ -515,7 +515,15 @@ function createScanner(src) {
       if (src[i] === '}') { i++; break; }
       throw new SyntaxError(`Expected , or } in export list, got ${src[i]}`);
     }
-    skipDynamicStatement();
+    skipWsAndComments();
+    if (isIdentStart(src[i]) && peekWord() === 'from') {
+      readIdent(); // 'from'
+      skipWsAndComments();
+      if (src[i] === '"' || src[i] === "'") readString(src[i]);
+      else throw new SyntaxError('Expected module specifier after from');
+      skipWsAndComments();
+    }
+    if (src[i] === ';') i++;
   }
 
   function parseAll() {
@@ -1140,15 +1148,17 @@ export function runDoctorReport({
   let nodeExecutable = false;
   if (rawNodePath && path.isAbsolute(rawNodePath)) {
     try {
-      const st = fs.statSync(rawNodePath);
-      nodeExists = st.isFile();
-      if (nodeExists) {
-        fs.accessSync(rawNodePath, fs.constants.X_OK);
-        nodeExecutable = true;
-      }
+      nodeExists = fs.statSync(rawNodePath).isFile();
     } catch {
       nodeExists = false;
-      nodeExecutable = false;
+    }
+    if (nodeExists) {
+      try {
+        fs.accessSync(rawNodePath, fs.constants.X_OK);
+        nodeExecutable = true;
+      } catch {
+        nodeExecutable = false;
+      }
     }
   }
 

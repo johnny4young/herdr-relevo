@@ -828,6 +828,17 @@ test("runs-node rejects directories and relative paths as non-executable", () =>
   const relReport = parseJsonLog(lines);
   assert.equal(relReport.node.runs.exists, false);
   assert.equal(relReport.node.runs.executable, false);
+
+  // Existing regular file without +x reports exists: true, executable: false.
+  const nonExecNode = path.join(base, "non-exec-node");
+  fs.writeFileSync(nonExecNode, "#!/bin/sh\necho v26.1.0\n", { mode: 0o644 });
+  put(root, "relevo-install/node", `${nonExecNode}\n`);
+  lines = [];
+  const noExecRes = doctor({ source, root, filesOnly: true, json: true, env: { PATH: bin, HOME: base }, log });
+  assert.equal(noExecRes.failed, 1);
+  const noExecReport = parseJsonLog(lines);
+  assert.equal(noExecReport.node.runs.exists, true);
+  assert.equal(noExecReport.node.runs.executable, false);
 });
 
 test("doctor does not hang on FIFO config.js or smoke.json", { timeout: 3000 }, () => {
@@ -878,6 +889,18 @@ test("static config.js parser fails closed on export lists, comma-separated expo
 
   // regex literal containing quotes before export -> does not confuse scanner
   put(root, "mods/relevo/config.js", 'const re = /["\']/;\nexport const QUOTA_POLLING = "passive";\n');
+  lines = [];
+  doctor({ source, root, filesOnly: true, json: true, log });
+  assert.deepEqual(parseJsonLog(lines).config.quotaPolling, { configured: "passive", active: "passive", source: "config" });
+
+  // semicolon-free export { FOO } followed by another export does not swallow the next export
+  put(root, "mods/relevo/config.js", 'const FOO = 1\nexport { FOO }\nexport const QUOTA_POLLING = "passive"\n');
+  lines = [];
+  doctor({ source, root, filesOnly: true, json: true, log });
+  assert.deepEqual(parseJsonLog(lines).config.quotaPolling, { configured: "passive", active: "passive", source: "config" });
+
+  // semicolon-free re-export `export { FOO } from "./x.js"` followed by another export
+  put(root, "mods/relevo/config.js", 'export { FOO } from "./other.js"\nexport const QUOTA_POLLING = "passive"\n');
   lines = [];
   doctor({ source, root, filesOnly: true, json: true, log });
   assert.deepEqual(parseJsonLog(lines).config.quotaPolling, { configured: "passive", active: "passive", source: "config" });
