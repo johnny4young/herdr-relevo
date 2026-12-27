@@ -8,7 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
 import {
-  install, uninstall, doctor, plan, readManifest, main, smokeTest,
+  install, uninstall, doctor, plan, readManifest, main, smokeTest, stopIdleCoordinator,
   MIN_NODE, parseNodeVersion, compareNodeVersion, minNodeVersion, checkNodeVersion,
 } from "../relevo.mjs";
 
@@ -599,4 +599,114 @@ test("doctor checks shell Node version and probes the pinned node binary with on
   assert.equal(doctor({ source, root, env, log, nodeVersion: "26.15.1" }).failed, 0);
   assert.equal(runsUseLines().length, 1, lines.join("\n"));
   assert.equal(runsUseLines()[0], `ok    Runs use ${stub} (Node 26.15.1)`);
+});
+
+test("checkNodeVersion fails closed on non-numeric 27.0.0-alpha.* prereleases", () => {
+  for (const sneaky of ["27.0.0-alpha.nightly20261210", "27.0.0-alpha.0.3-pre", "27.0.0-alpha.0.4-rc1"]) {
+    const r = checkNodeVersion(sneaky, { source });
+    assert.equal(r.ok, false, sneaky);
+    assert.equal(r.cve, "CVE-2026-143945", sneaky);
+    assert.match(r.reason, /cannot confirm the fix/, sneaky);
+  }
+});
+
+test("doctor rejects relative paths, directories, and loose/multi-line node -v output for pinned node", () => {
+  install({ source, root });
+  const bin = path.join(base, "bin"); fs.mkdirSync(bin);
+  for (const name of ["git", "gh", "hc", "jq", "claude"]) fs.writeFileSync(path.join(bin, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  fs.mkdirSync(path.join(root, "mods/issues"));
+  const env = { PATH: bin, HOME: base };
+
+  // Directory path fails both --files-only and full doctor.
+  const dirPin = path.join(base, "node-dir");
+  fs.mkdirSync(dirPin);
+  fs.writeFileSync(path.join(root, "relevo-install/node"), `${dirPin}\n`);
+  lines = [];
+  assert.equal(doctor({ source, root, filesOnly: true, log }).failed, 1);
+  assert.ok(lines.some((l) => l.startsWith("FAIL  ") && l.includes(dirPin)), lines.join("\n"));
+  lines = [];
+  assert.equal(doctor({ source, root, env, log, nodeVersion: "26.15.1" }).failed, 1);
+  assert.ok(!lines.some((l) => l.startsWith("ok    Runs use ")), lines.join("\n"));
+
+  // Relative path fails even if an entry with that name exists in cwd and a fake `node` is on PATH.
+  fs.writeFileSync(path.join(bin, "node"), "#!/bin/sh\necho v26.15.1\n", { mode: 0o755 });
+  const relDir = path.join(base, "cwd"); fs.mkdirSync(relDir);
+  fs.mkdirSync(path.join(relDir, "node"));
+  fs.writeFileSync(path.join(root, "relevo-install/node"), "node\n");
+  const prevCwd = process.cwd();
+  try {
+    process.chdir(relDir);
+    lines = [];
+    assert.equal(doctor({ source, root, filesOnly: true, log }).failed, 1);
+    assert.ok(lines.some((l) => l.startsWith("FAIL  ") && l.includes("not an absolute path")), lines.join("\n"));
+    lines = [];
+    assert.equal(doctor({ source, root, env, log, nodeVersion: "26.15.1" }).failed, 1);
+    assert.ok(lines.some((l) => l.startsWith("FAIL  ") && l.includes("not an absolute path")), lines.join("\n"));
+    assert.ok(!lines.some((l) => l.startsWith("ok    Runs use ")), lines.join("\n"));
+  } finally {
+    process.chdir(prevCwd);
+  }
+
+  // Multi-line or major-only stdout from pinned binary is rejected.
+  const stub = path.join(base, "loose-stub");
+  for (const script of ["printf '27\\nnot-node\\n'", "echo 27", "printf 'v26.15.1\\nextra\\n'"]) {
+    fs.writeFileSync(stub, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(root, "relevo-install/node"), `${stub}\n`);
+    lines = [];
+    assert.equal(doctor({ source, root, env, log, nodeVersion: "26.15.1" }).failed, 1, script);
+    assert.ok(lines.some((l) => l.startsWith("FAIL  ") && l.includes("did not report a Node.js version")), `${script}\n${lines.join("\n")}`);
+  }
+});
+
+test("in-place Node upgrade stops a previously busy coordinator once idle, and space-prefixed paths do not false-match", { timeout: 10000 }, async () => {
+  const ps = (pid) => standIns.find((c) => c.pid === pid && c.exitCode === null && c.signalCode === null)?.commandLine ?? "";
+  install({ source, root, nodeVersion: "26.15.1", coordinator: { ps } });
+
+  // Busy coordinator at process.execPath during in-place upgrade -> recorded as staleCoordinator.
+  const busy = coordinator([{ state: "running", attempts: [{ state: "running" }] }]);
+  await wait(200);
+  lines = [];
+  install({ source, root, log, nodeVersion: "26.16.0", coordinator: { ps } });
+  await wait(200);
+  assert.equal(busy.child.exitCode, null);
+  assert.equal(readManifest(root).staleCoordinator?.pid, busy.child.pid);
+
+  // Same coordinator becomes idle -> second install stops it even though process.execPath and nodeVersion now match.
+  put(root, "relevo-workflow/state.json", JSON.stringify({ tasks: [] }));
+  lines = [];
+  install({ source, root, log, nodeVersion: "26.16.0", coordinator: { ps } });
+  assert.equal(await busy.gone, "SIGTERM");
+  assert.equal(readManifest(root).staleCoordinator, undefined);
+  assert.ok(lines.some((l) => /stopped the idle Runs coordinator/.test(l)));
+
+  // Space-prefix path does not false-match onlyIfDifferentNode.
+  const cli = path.join(root, "mods/relevo/runtime/cli.mjs");
+  const spaced = coordinator([]);
+  spaced.child.commandLine = `/opt/node 26.15.0/bin/node ${cli} --home ${root} serve`;
+  await wait(200);
+  assert.equal(stopIdleCoordinator(root, { ps, onlyIfDifferentNode: "/opt/node" }), "stopped");
+  assert.equal(await spaced.gone, "SIGTERM");
+
+  // Exact match with spaces in path is left alone.
+  const exactSpaced = coordinator([]);
+  exactSpaced.child.commandLine = `/opt/node 26.15.1/bin/node ${cli} --home ${root} serve`;
+  await wait(200);
+  assert.equal(stopIdleCoordinator(root, { ps, onlyIfDifferentNode: "/opt/node 26.15.1/bin/node" }), "none");
+  assert.equal(exactSpaced.child.exitCode, null);
+});
+
+test("oversized numeric versions do not crash or break compareNodeVersion antisymmetry", () => {
+  const huge = "9".repeat(309);
+  assert.equal(parseNodeVersion(huge), null);
+  const res = checkNodeVersion(huge, { source });
+  assert.equal(res.ok, false);
+  assert.equal(res.version, null);
+  put(source, ".nvmrc", `${huge}\n`);
+  assert.equal(minNodeVersion(source), MIN_NODE);
+
+  const a = `26.15.1-${"2".repeat(309)}`;
+  const b = `26.15.1-${"3".repeat(309)}`;
+  assert.equal(compareNodeVersion(a, b), -1);
+  assert.equal(compareNodeVersion(b, a), 1);
+  assert.equal(compareNodeVersion(a, a), 0);
 });

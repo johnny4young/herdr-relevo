@@ -43,6 +43,7 @@ const skipped = (rel) => rel.split('/').some((part) => part.startsWith('.') || p
 
 export const MIN_NODE = '26.15.1';
 const MIN_NODE_27_ALPHA = '27.0.0-alpha.0.4.0';
+const STRICT_NODE_V = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 
 export function parseNodeVersion(raw) {
   if (typeof raw !== 'string') return null;
@@ -51,16 +52,18 @@ export function parseNodeVersion(raw) {
   if (!match) return null;
   const pre = match[4] ?? null;
   if (pre !== null && pre.split('.').some((part) => !part)) return null;
+  const major = Number(match[1]), minor = Number(match[2] ?? 0), patch = Number(match[3] ?? 0);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) return null;
   const text = trimmed.replace(/^v/, '').replace(/\+.*$/, '');
-  return { major: Number(match[1]), minor: Number(match[2] ?? 0), patch: Number(match[3] ?? 0), pre, text };
+  return { major, minor, patch, pre, text };
 }
 
 function normalizeNodeVersion(value) {
   if (typeof value === 'string') return parseNodeVersion(value);
   if (value && typeof value === 'object'
-    && Number.isInteger(value.major) && value.major >= 0
-    && Number.isInteger(value.minor) && value.minor >= 0
-    && Number.isInteger(value.patch) && value.patch >= 0
+    && Number.isSafeInteger(value.major) && value.major >= 0
+    && Number.isSafeInteger(value.minor) && value.minor >= 0
+    && Number.isSafeInteger(value.patch) && value.patch >= 0
     && (value.pre === null || (typeof value.pre === 'string' && !value.pre.split('.').some((part) => !part)))) {
     return value;
   }
@@ -81,8 +84,8 @@ export function compareNodeVersion(a, b) {
     if (lp[i] === rp[i]) continue;
     const ln = /^\d+$/.test(lp[i]), rn = /^\d+$/.test(rp[i]);
     if (ln && rn) {
-      const diff = Number(lp[i]) - Number(rp[i]);
-      if (diff !== 0) return diff < 0 ? -1 : 1;
+      const la = BigInt(lp[i]), rb = BigInt(rp[i]);
+      if (la !== rb) return la < rb ? -1 : 1;
       continue;
     }
     if (ln !== rn) return ln ? -1 : 1;
@@ -108,16 +111,24 @@ export function checkNodeVersion(version, { source } = {}) {
     };
   }
   if (parsed.major === 27 && parsed.minor === 0 && parsed.patch === 0 && parsed.pre !== null) {
-    const tag = parsed.pre.split('.')[0].toLowerCase();
+    const parts = parsed.pre.split('.');
+    const tag = parts[0].toLowerCase();
     const target = compareNodeVersion(min, MIN_NODE_27_ALPHA) > 0 ? min : MIN_NODE_27_ALPHA;
     const ltsHint = compareNodeVersion(min, MIN_NODE) === 0 ? ` or Node 26 LTS >= ${MIN_NODE}` : '';
-    if (tag === 'alpha' && compareNodeVersion(parsed, MIN_NODE_27_ALPHA) < 0) {
-      return {
-        ok: false, version: parsed.text, min: target, cve: 'CVE-2026-143945',
-        reason: `Node ${parsed.text} is vulnerable to CVE-2026-143945 (V8 JSON.parse UAF); upgrade to Node.js >= ${target}${ltsHint}`,
-      };
-    }
-    if (!['alpha', 'beta', 'rc'].includes(tag)) {
+    if (tag === 'alpha') {
+      if (parts.slice(1).some((part) => !/^\d+$/.test(part))) {
+        return {
+          ok: false, version: parsed.text, min: target, cve: 'CVE-2026-143945',
+          reason: `Node ${parsed.text} cannot confirm the fix for CVE-2026-143945; upgrade to Node.js >= ${target}${ltsHint}`,
+        };
+      }
+      if (compareNodeVersion(parsed, MIN_NODE_27_ALPHA) < 0) {
+        return {
+          ok: false, version: parsed.text, min: target, cve: 'CVE-2026-143945',
+          reason: `Node ${parsed.text} is vulnerable to CVE-2026-143945 (V8 JSON.parse UAF); upgrade to Node.js >= ${target}${ltsHint}`,
+        };
+      }
+    } else if (!['beta', 'rc'].includes(tag)) {
       return {
         ok: false, version: parsed.text, min: target, cve: 'CVE-2026-143945',
         reason: `Node ${parsed.text} cannot confirm the fix for CVE-2026-143945; upgrade to Node.js >= ${target}${ltsHint}`,
@@ -130,10 +141,15 @@ export function checkNodeVersion(version, { source } = {}) {
   return { ok: true, version: parsed.text, min, cve: null, reason: null };
 }
 
+const isNodeDashV = (raw) => typeof raw === 'string' && STRICT_NODE_V.test(raw.trim()) && parseNodeVersion(raw) !== null;
+
 const probeNodeVersion = (bin, env) => {
+  if (typeof bin !== 'string' || !path.isAbsolute(bin)) return null;
+  try { if (!fs.statSync(bin).isFile()) return null; } catch { return null; }
   const r = spawnSync(bin, ['-v'], { env, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] });
   if (r.error || r.status !== 0) return null;
-  return (r.stdout ?? '').trim().split('\n')[0]?.trim() || null;
+  const out = (r.stdout ?? '').trim();
+  return isNodeDashV(out) ? out : null;
 };
 
 function walk(dir, base = dir) {
@@ -250,23 +266,39 @@ export function pruneBackups(root, keep = KEEP_BACKUPS) {
   return gone;
 }
 
+function readCoordinatorOwner(root) {
+  try {
+    const owner = JSON.parse(fs.readFileSync(path.join(root, 'relevo-workflow', 'engine.lock', 'owner.json'), 'utf8'));
+    if (!Number.isSafeInteger(owner?.pid) || owner.pid <= 0) return null;
+    return { pid: owner.pid, token: typeof owner.token === 'string' ? owner.token : null };
+  } catch { return null; }
+}
+
+const sameNodeBin = (prefix, target) => prefix === target
+  || (prefix.startsWith(`${target} `) && /^-[A-Za-z-][^\s/]*(?:\s|$)/.test(prefix.slice(target.length + 1).trimStart()));
+
 // A coordinator that is running keeps the code it started with. An idle one is stopped, so the next run starts
 // the new version; a busy one finishes its runs first and then rests on its own.
 export function stopIdleCoordinator(root, { log = () => {}, kill = process.kill,
   ps = (pid) => spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '',
-  onlyIfDifferentNode = null } = {}) {
+  onlyIfDifferentNode = null, staleCoordinator = null } = {}) {
   const dir = path.join(root, 'relevo-workflow');
-  let pid, tasks = null;
-  try { pid = JSON.parse(fs.readFileSync(path.join(dir, 'engine.lock', 'owner.json'), 'utf8')).pid; } catch { return 'none'; }
-  const command = Number.isSafeInteger(pid) && pid > 0 ? String(ps(pid)) : '';
-  if (!command.includes(path.join(root, 'mods/relevo/runtime/cli.mjs')) || !command.includes(`--home ${root} serve`)) return 'none';
-  if (onlyIfDifferentNode) {
-    const trimmed = command.trimStart();
-    if (trimmed === onlyIfDifferentNode || trimmed.startsWith(`${onlyIfDifferentNode} `)) return 'none';
-  }
+  const owner = readCoordinatorOwner(root);
+  if (!owner) return 'none';
+  const command = String(ps(owner.pid));
+  const cli = path.join(root, 'mods/relevo/runtime/cli.mjs');
+  const cliIdx = command.indexOf(cli);
+  if (cliIdx <= 0 || !/\s/.test(command[cliIdx - 1]) || !command.includes(`--home ${root} serve`)) return 'none';
+  const isStaleOwner = Boolean(
+    staleCoordinator
+    && owner.pid === staleCoordinator.pid
+    && (staleCoordinator.token == null || owner.token === staleCoordinator.token),
+  );
+  if (onlyIfDifferentNode && !isStaleOwner && sameNodeBin(command.slice(0, cliIdx).trim(), onlyIfDifferentNode)) return 'none';
+  let tasks = null;
   try { tasks = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).tasks; } catch { /* unreadable: leave it running */ }
   if (!Array.isArray(tasks) || needsEngine(tasks)) { log('runs   the Runs coordinator keeps the previous version until its runs are done'); return 'busy'; }
-  try { kill(pid, 'SIGTERM'); } catch { return 'none'; }
+  try { kill(owner.pid, 'SIGTERM'); } catch { return 'none'; }
   log('runs   stopped the idle Runs coordinator: the next run starts the new version');
   return 'stopped';
 }
@@ -310,11 +342,23 @@ export function install({ source, root, dry = false, log = () => {}, coordinator
       if (fs.existsSync(real)) writeAtomic(path.join(backup, 'keys.json'), fs.readFileSync(real));
       writeAtomic(real, `${JSON.stringify({ ...keys.theirs, 'layout:relevo': keys.section }, null, 2)}\n`);
     }
-    writeAtomic(manifestPath(root), `${JSON.stringify({ version: versionOf(source), installedAt: new Date().toISOString(), nodeVersion: nodeCheck.version, files, keys: keys.ours }, null, 2)}\n`);
     // The Herdr app's PATH has no node from fnm or nvm: Runs start the node this install ran with.
     writeAtomic(path.join(root, STATE, 'node'), `${process.execPath}\n`);
     const runtimeChanged = steps.some((step) => !['same', 'keep', 'stay'].includes(step.how) && /^mods\/relevo\/(runtime|lib)\//.test(step.rel));
-    stopIdleCoordinator(root, { log, ...coordinator, ...(runtimeChanged || nodeChanged ? {} : { onlyIfDifferentNode: process.execPath }) });
+    const coordinatorState = stopIdleCoordinator(root, {
+      log,
+      ...coordinator,
+      ...(runtimeChanged || nodeChanged ? {} : { onlyIfDifferentNode: process.execPath, staleCoordinator: prevManifest?.staleCoordinator ?? null }),
+    });
+    const staleCoordinator = coordinatorState === 'busy' ? readCoordinatorOwner(root) : null;
+    writeAtomic(manifestPath(root), `${JSON.stringify({
+      version: versionOf(source),
+      installedAt: new Date().toISOString(),
+      nodeVersion: nodeCheck.version,
+      ...(staleCoordinator ? { staleCoordinator } : {}),
+      files,
+      keys: keys.ours,
+    }, null, 2)}\n`);
     if (nodeChanged) log('node   restart Herdr (and any running Glance server or forwarder) once open runs finish so mods use the new Node, then run install again if a run was open or started before the restart');
   }
   const summary = [...Object.entries(count).filter(([how]) => how !== 'same' && how !== 'stay').map(([how, n]) => `${n} ${how}`),
@@ -394,11 +438,15 @@ export function doctor({ source, root, filesOnly = false, env = process.env, log
   const node = read(path.join(root, STATE, 'node'))?.toString().trim();
   let pinnedOk = false;
   if (!node) fail('Relevo does not know which node runs its Runs. Run install.');
+  else if (!path.isAbsolute(node)) fail(`Runs use ${node}, which is not an absolute path. Run install again.`);
   else {
     try {
-      fs.accessSync(node, fs.constants.X_OK);
-      pinnedOk = true;
-      if (filesOnly) ok(`Runs use ${node}`);
+      if (!fs.statSync(node).isFile()) fail(`Runs use ${node}, which is not an executable file. Run install again.`);
+      else {
+        fs.accessSync(node, fs.constants.X_OK);
+        pinnedOk = true;
+        if (filesOnly) ok(`Runs use ${node}`);
+      }
     } catch { fail(`Runs use ${node}, which is gone. Run install again.`); }
   }
   const current = source && fs.existsSync(path.join(source, 'CHANGELOG.md')) ? versionOf(source) : null;
@@ -428,7 +476,7 @@ export function doctor({ source, root, filesOnly = false, env = process.env, log
   else ok(`node ${currentNode.version}`);
   if (pinnedOk) {
     const pinnedRaw = (probeNode ?? ((bin) => probeNodeVersion(bin, env)))(node);
-    if (!pinnedRaw || !parseNodeVersion(pinnedRaw)) {
+    if (!isNodeDashV(pinnedRaw)) {
       fail(`Runs use ${node}, which did not report a Node.js version. Run install again.`);
     } else {
       const pinnedCheck = checkNodeVersion(pinnedRaw, { source });
