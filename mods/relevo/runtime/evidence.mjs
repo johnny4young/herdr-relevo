@@ -45,42 +45,64 @@ export async function fingerprint(root, env, common = null) {
   return digest.digest('hex');
 }
 
-const ENV_ASSIGN = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const CASE_INSENSITIVE = process.platform === 'darwin' || process.platform === 'win32';
+const ENV_ASSIGN = /^([A-Za-z_][A-Za-z0-9_]*)=/;
+const PROTECTED_ENV_VARS = new Set([
+  'PATH', 'PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV', 'VIRTUAL_ENV_PROMPT',
+  'UV_PROJECT_ENVIRONMENT', 'UV_PYTHON', 'PYTHONNOUSERSITE', 'PYTHONSTARTUP', 'CONDA_PREFIX',
+]);
 const PYTHON_TOOLS = new Set([
   'pytest', 'py.test', 'mypy', 'ruff', 'pyright', 'flake8', 'pylint', 'coverage',
   'unittest', 'nosetests', 'behave', 'django-admin', 'poetry', 'pipenv', 'pdm',
-  'flask', 'uvicorn', 'gunicorn', 'celery',
+  'flask', 'uvicorn', 'gunicorn', 'celery', 'uv', 'uvx', 'tox', 'nox', 'hatch', 'pixi',
 ]);
 
-// Strips leading `env` invocations and VAR=VAL assignments; returns null on ambiguous or unsupported flags.
+const isEnvBinary = (tok) => basename(tok).toLowerCase().replace(/\.exe$/, '') === 'env';
+
+// Strips leading `env` invocations and benign VAR=VAL assignments; returns null on flags/overrides that can undo sanitization.
 export function unwrapEnv(argv) {
   if (!Array.isArray(argv) || !argv.length) return null;
   let i = 0;
-  while (i < argv.length && (argv[i] === 'env' || argv[i] === '/usr/bin/env' || argv[i] === '/bin/env')) {
+  while (i < argv.length && isEnvBinary(argv[i])) {
     i += 1;
     let endOfFlags = false;
     while (i < argv.length) {
       const tok = argv[i];
       if (!endOfFlags) {
         if (tok === '--') { endOfFlags = true; i += 1; continue; }
-        if (tok === '-i' || tok === '-' || tok === '-0' || tok === '--ignore-environment' || tok === '--null') { i += 1; continue; }
-        if (tok === '-u' || tok === '--unset' || tok === '-C' || tok === '--chdir') {
-          if (i + 1 >= argv.length) return null;
+        if (tok === '-0' || tok === '--null') { i += 1; continue; }
+        if (tok === '-u' || tok === '--unset') {
+          if (i + 1 >= argv.length || PROTECTED_ENV_VARS.has(argv[i + 1])) return null;
           i += 2; continue;
         }
-        if (tok.startsWith('--unset=') || tok.startsWith('--chdir=')) { i += 1; continue; }
+        if (tok.startsWith('--unset=')) {
+          if (PROTECTED_ENV_VARS.has(tok.slice('--unset='.length))) return null;
+          i += 1; continue;
+        }
         if (tok.startsWith('-')) return null;
       }
-      if (ENV_ASSIGN.test(tok)) { i += 1; continue; }
+      const assign = ENV_ASSIGN.exec(tok);
+      if (assign) {
+        if (PROTECTED_ENV_VARS.has(assign[1])) return null;
+        i += 1; continue;
+      }
       break;
     }
   }
-  while (i < argv.length && ENV_ASSIGN.test(argv[i])) i += 1;
+  while (i < argv.length) {
+    const assign = ENV_ASSIGN.exec(argv[i]);
+    if (!assign) break;
+    if (PROTECTED_ENV_VARS.has(assign[1])) return null;
+    i += 1;
+  }
   if (i >= argv.length) return null;
   return { first: argv[i], rest: argv.slice(i + 1) };
 }
 
 const stripSep = (p) => (p.length > 1 ? p.replace(/[\\/]+$/, '') : p);
+const realNative = (p) => {
+  try { return realpathSync.native(p); } catch { return realpathSync(p); }
+};
 function normalizeExcluded(excludeRoots) {
   const roots = new Set();
   for (const raw of excludeRoots ?? []) {
@@ -96,11 +118,63 @@ function rootedIn(candidate, roots) {
   if (!candidate || !roots.length) return false;
   const variants = new Set();
   if (isAbsolute(candidate)) variants.add(stripSep(resolve(candidate)));
-  try { variants.add(stripSep(realpathSync(candidate))); } catch { /* may not exist */ }
+  try { variants.add(stripSep(realNative(candidate))); } catch { /* may not exist */ }
   for (const v of variants) {
-    if (roots.some((r) => v === r || v.startsWith(`${r}${sep}`))) return true;
+    const vl = CASE_INSENSITIVE ? v.toLowerCase() : v;
+    if (roots.some((r) => {
+      const rl = CASE_INSENSITIVE ? r.toLowerCase() : r;
+      return vl === rl || vl.startsWith(`${rl}${sep}`);
+    })) return true;
   }
   return false;
+}
+
+function venvPrefixesForExecutable(exePath) {
+  const prefixes = [];
+  const seen = new Set();
+  const addPrefix = (p) => {
+    const norm = stripSep(resolve(p));
+    if (!seen.has(norm)) { seen.add(norm); prefixes.push(norm); }
+    try {
+      const real = stripSep(realNative(p));
+      if (!seen.has(real)) { seen.add(real); prefixes.push(real); }
+    } catch { /* ignore */ }
+  };
+  let cur = exePath;
+  for (let hop = 0; hop <= 16; hop += 1) {
+    const parent = dirname(cur), parentName = basename(parent);
+    if (parentName === 'bin' || parentName === 'Scripts') addPrefix(dirname(parent));
+    const st = lstatSync(cur, { throwIfNoEntry: false });
+    if (!st?.isSymbolicLink()) break;
+    try { cur = resolve(parent, readlinkSync(cur)); } catch { break; }
+  }
+  return prefixes.filter((prefix) => existsSync(join(prefix, 'pyvenv.cfg')) || existsSync(join(prefix, 'conda-meta')));
+}
+
+export function isPathInVenvPrefix(exeArg, { root } = {}) {
+  if (!exeArg || (!exeArg.includes('/') && !exeArg.includes('\\'))) return false;
+  const cand = root ? resolve(root, exeArg) : resolve(exeArg);
+  return venvPrefixesForExecutable(cand).length > 0;
+}
+
+function uvPythonPathArgs(rest) {
+  const paths = [];
+  for (let i = 0; i < rest.length; i += 1) {
+    const tok = rest[i];
+    if (tok === '--') break;
+    if ((tok === '--python' || tok === '-p') && i + 1 < rest.length) {
+      const val = rest[i + 1];
+      if (val.includes('/') || val.includes('\\')) paths.push(val);
+      i += 1;
+    } else if (tok.startsWith('--python=')) {
+      const val = tok.slice('--python='.length);
+      if (val.includes('/') || val.includes('\\')) paths.push(val);
+    } else if (tok.startsWith('-p=')) {
+      const val = tok.slice('-p='.length);
+      if (val.includes('/') || val.includes('\\')) paths.push(val);
+    }
+  }
+  return paths;
 }
 
 export function sanitizeCheckEnv(baseEnv, excludeRoots) {
@@ -109,10 +183,15 @@ export function sanitizeCheckEnv(baseEnv, excludeRoots) {
   delete out.VIRTUAL_ENV_PROMPT;
   delete out.PYTHONHOME;
   delete out.UV_PROJECT_ENVIRONMENT;
+  delete out.CONDA_PREFIX;
   out.PYTHONNOUSERSITE = '1';
   const roots = normalizeExcluded(excludeRoots);
-  for (const key of ['UV_PYTHON', 'PYTHONSTARTUP']) {
-    if (out[key] && rootedIn(out[key], roots)) delete out[key];
+  if (out.PYTHONSTARTUP && rootedIn(out.PYTHONSTARTUP, roots)) delete out.PYTHONSTARTUP;
+  if (out.UV_PYTHON) {
+    const uvPy = out.UV_PYTHON;
+    const unsafeExternal = (uvPy.includes('/') || uvPy.includes('\\'))
+      && venvPrefixesForExecutable(resolve(uvPy)).some((prefix) => (excludeRoots ?? []).some((r) => venvReferencesSource(prefix, r).unsafe));
+    if (rootedIn(uvPy, roots) || unsafeExternal) delete out.UV_PYTHON;
   }
   if (typeof out.PATH === 'string') {
     out.PATH = out.PATH.split(delimiter).filter((entry) => !entry || !rootedIn(entry, roots)).join(delimiter);
@@ -127,10 +206,22 @@ export function sanitizeCheckEnv(baseEnv, excludeRoots) {
 // Inspects an external Python/conda environment reached via PATH or explicit executable path for editable refs to `source`.
 export function externalEnvReferencesSource(argv, env, source, { root, inspectVenv = venvReferencesSource } = {}) {
   const parsed = unwrapEnv(argv);
-  if (!parsed) return { unsafe: false };
+  if (!parsed) return { unsafe: true, match: argv?.[0] ?? 'env' };
   const first = parsed.first;
   const hasSep = first.includes('/') || first.includes('\\');
   const base = basename(first).toLowerCase().replace(/\.exe$/, '');
+
+  // Inspect explicit --python / -p interpreter paths passed to uv run.
+  if (base === 'uv') {
+    for (const pyArg of uvPythonPathArgs(parsed.rest)) {
+      const cand = root ? resolve(root, pyArg) : resolve(pyArg);
+      for (const prefix of venvPrefixesForExecutable(cand)) {
+        const check = inspectVenv(prefix, source);
+        if (check?.unsafe) return check;
+      }
+    }
+  }
+
   if (!hasSep && !/^(?:python|pypy)(?:\d+(?:\.\d+)*)?$/.test(base) && !PYTHON_TOOLS.has(base)) return { unsafe: false };
 
   let exePath = null;
@@ -151,28 +242,7 @@ export function externalEnvReferencesSource(argv, env, source, { root, inspectVe
   }
   if (!exePath) return { unsafe: false };
 
-  const prefixes = [];
-  const seen = new Set();
-  const addPrefix = (p) => {
-    const norm = stripSep(resolve(p));
-    if (!seen.has(norm)) { seen.add(norm); prefixes.push(norm); }
-    try {
-      const real = stripSep(realpathSync(p));
-      if (!seen.has(real)) { seen.add(real); prefixes.push(real); }
-    } catch { /* ignore */ }
-  };
-
-  let cur = exePath;
-  for (let hop = 0; hop <= 16; hop += 1) {
-    const parent = dirname(cur), parentName = basename(parent);
-    if (parentName === 'bin' || parentName === 'Scripts') addPrefix(dirname(parent));
-    const st = lstatSync(cur, { throwIfNoEntry: false });
-    if (!st?.isSymbolicLink()) break;
-    try { cur = resolve(parent, readlinkSync(cur)); } catch { break; }
-  }
-
-  for (const prefix of prefixes) {
-    if (!existsSync(join(prefix, 'pyvenv.cfg')) && !existsSync(join(prefix, 'conda-meta'))) continue;
+  for (const prefix of venvPrefixesForExecutable(exePath)) {
     const check = inspectVenv(prefix, source);
     if (check?.unsafe) return check;
   }

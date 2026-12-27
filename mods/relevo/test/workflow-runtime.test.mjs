@@ -1635,9 +1635,31 @@ test("checkNeedsSkippedVenv allows self-isolated and non-Python runners and fail
     ["make", "test"],
     ["npm", "test", "--", `${source}/file.js`],
     ["uv", "run", ".venv/bin/pytest"],
+    ["uv", "run", "--python=.venv/bin/python", "pytest"],
+    ["env", "VIRTUAL_ENV=.venv", "npm", "test"],
+    ["npm", "test", "PATH=.venv/bin:/usr/bin"],
+    ["env", "-i", "uv", "run", "pytest"],
+    ["env", "PYTHONNOUSERSITE=0", "uv", "run", "pytest"],
   ]) {
     assert.equal(checkNeedsSkippedVenv(blocked, skipped, source), true, `skips ${blocked.join(" ")}`);
   }
+});
+
+test("checkNeedsSkippedVenv blocks path-qualified venv runners and uv --python pointing to an external venv", (t) => {
+  const base = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "relevo-ext-allow-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const extVenv = path.join(base, "ext-venv");
+  fs.mkdirSync(path.join(extVenv, "bin"), { recursive: true });
+  fs.writeFileSync(path.join(extVenv, "pyvenv.cfg"), "home = /usr/bin\n");
+  fs.writeFileSync(path.join(extVenv, "bin", "tox"), "#!/bin/sh\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(extVenv, "bin", "uv"), "#!/bin/sh\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(extVenv, "bin", "python"), "#!/bin/sh\n", { mode: 0o755 });
+  const skipped = [{ path: ".venv", match: "bin/pytest" }];
+  assert.equal(checkNeedsSkippedVenv([path.join(extVenv, "bin", "tox")], skipped, "/work/repo"), true);
+  assert.equal(checkNeedsSkippedVenv([path.join(extVenv, "bin", "uv"), "run", "pytest"], skipped, "/work/repo"), true);
+  assert.equal(checkNeedsSkippedVenv(["uv", "run", "--python", path.join(extVenv, "bin", "python"), "pytest"], skipped, "/work/repo"), true);
+  assert.equal(checkNeedsSkippedVenv(["uv", "run", "-p", path.join(extVenv, "bin", "python"), "pytest"], skipped, "/work/repo"), true);
+  assert.equal(checkNeedsSkippedVenv(["uv", "run", "--python", "3.12", "pytest"], skipped, "/work/repo"), false);
 });
 
 test("a second opinion skips unsafe Python checks across rounds, runs allowed checks in mixed repos, and preserves borrowChecks prefix", async (t) => {

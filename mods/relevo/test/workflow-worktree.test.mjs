@@ -1064,3 +1064,121 @@ test('refreshSnapshotReview keeps node_modules only when lockfile, install input
   await refreshSnapshotReview({ source: root, path: snap.path, reviewBase: snap.base });
   assert.equal(fs.lstatSync(path.join(snap.path, 'node_modules'), { throwIfNoEntry: false }), undefined, 'symlinked node_modules is never retained');
 });
+
+test('venvReferencesSource fails closed on symlinks, oversized/unreadable metadata, FIFOs, and macOS case variants', async (t) => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-venv-hard-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const source = path.join(base, 'WriterRepo');
+  fs.mkdirSync(path.join(source, 'src'), { recursive: true });
+
+  const mkVenv = (name) => {
+    const dir = path.join(base, name);
+    fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'lib', 'python3.12', 'site-packages'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'pyvenv.cfg'), 'home = /usr/bin\n');
+    return dir;
+  };
+
+  // 1. Symlinked .pth pointing to a text file with source.
+  const symPth = mkVenv('v-sym-pth');
+  const sp1 = path.join(symPth, 'lib', 'python3.12', 'site-packages');
+  fs.writeFileSync(path.join(sp1, 'a.txt'), `${source}\n`);
+  fs.symlinkSync('./a.txt', path.join(sp1, 'a.pth'));
+  assert.equal(venvReferencesSource(symPth, source).unsafe, true, 'symlinked .pth is inspected');
+
+  // 2. Relative symlink in site-packages pointing into source.
+  const relSym = mkVenv('v-rel-sym');
+  const sp2 = path.join(relSym, 'lib', 'python3.12', 'site-packages');
+  fs.symlinkSync(path.relative(sp2, path.join(source, 'src')), path.join(sp2, 'pkg'));
+  assert.equal(venvReferencesSource(relSym, source).unsafe, true, 'relative symlink into source is caught');
+
+  // 3. Symlinked direct_url.json fails closed.
+  const symDirect = mkVenv('v-sym-direct');
+  const distInfo = path.join(symDirect, 'lib', 'python3.12', 'site-packages', 'pkg-1.0.dist-info');
+  fs.mkdirSync(distInfo, { recursive: true });
+  fs.writeFileSync(path.join(distInfo, 'real.json'), JSON.stringify({ url: `file://${source}` }));
+  fs.symlinkSync('./real.json', path.join(distInfo, 'direct_url.json'));
+  assert.equal(venvReferencesSource(symDirect, source).unsafe, true, 'symlinked direct_url.json fails closed');
+
+  // 4. Symlinked site-packages pointing outside venv fails closed.
+  const symSp = mkVenv('v-sym-sp');
+  const outsideSp = path.join(base, 'outside-sp'); fs.mkdirSync(outsideSp);
+  fs.rmSync(path.join(symSp, 'lib', 'python3.12', 'site-packages'), { recursive: true });
+  fs.symlinkSync(outsideSp, path.join(symSp, 'lib', 'python3.12', 'site-packages'));
+  assert.equal(venvReferencesSource(symSp, source).unsafe, true, 'site-packages symlink outside venv fails closed');
+
+  // 5. 70 KiB .pth with source at the end (past old 64 KiB cap) and oversized >512 KiB .pth.
+  const bigPth = mkVenv('v-big-pth');
+  fs.writeFileSync(path.join(bigPth, 'lib', 'python3.12', 'site-packages', 'big.pth'), `${'# pad\n'.repeat(12000)}${source}\n`);
+  assert.equal(venvReferencesSource(bigPth, source).unsafe, true, '70 KiB .pth with source at end is caught');
+
+  const hugePth = mkVenv('v-huge-pth');
+  fs.writeFileSync(path.join(hugePth, 'lib', 'python3.12', 'site-packages', 'huge.pth'), `${'a'.repeat(600 * 1024)}\n`);
+  assert.equal(venvReferencesSource(hugePth, source).unsafe, true, 'oversized .pth fails closed');
+
+  // 6. Unreadable .pth fails closed (skip if root).
+  if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+    const unreadable = mkVenv('v-unreadable');
+    const badFile = path.join(unreadable, 'lib', 'python3.12', 'site-packages', 'locked.pth');
+    fs.writeFileSync(badFile, '/elsewhere\n');
+    fs.chmodSync(badFile, 0o000);
+    t.after(() => { try { fs.chmodSync(badFile, 0o600); } catch { /* ignore */ } });
+    assert.equal(venvReferencesSource(unreadable, source).unsafe, true, 'unreadable .pth fails closed');
+  }
+
+  // 7. FIFO in bin/ does not hang and fails closed.
+  try {
+    const fifoVenv = mkVenv('v-fifo');
+    execFileSync('mkfifo', [path.join(fifoVenv, 'bin', 'pytest')]);
+    assert.equal(venvReferencesSource(fifoVenv, source).unsafe, true, 'FIFO fails closed without blocking');
+  } catch { /* mkfifo unavailable */ }
+
+  // 8. macOS case-insensitive path variant is still detected.
+  if (process.platform === 'darwin') {
+    const caseVenv = mkVenv('v-case');
+    fs.writeFileSync(path.join(caseVenv, 'lib', 'python3.12', 'site-packages', 'case.pth'), `${source.toLowerCase()}\n`);
+    assert.equal(venvReferencesSource(caseVenv, source).unsafe, true, 'case-variant path caught on macOS');
+  }
+});
+
+test('copyDependencies blocks symlinked parent escape, respects abort signal, and refreshSnapshotReview rejects stale node_modules on interrupted retry', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  fs.writeFileSync(path.join(root, '.gitignore'), '.env\nnode_modules/\npackages/api/node_modules/\n');
+  fs.writeFileSync(path.join(root, 'package.json'), '{"name":"app","version":"1.0.0"}\n');
+  fs.writeFileSync(path.join(root, 'package-lock.json'), '{"lockfileVersion":3}\n');
+  fs.writeFileSync(path.join(root, 'node_modules', '.package-lock.json'), '{"v":1}\n');
+  fs.mkdirSync(path.join(root, 'packages', 'api', 'node_modules'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'packages', 'api', 'node_modules', 'dep.js'), 'ok\n');
+  fs.writeFileSync(path.join(root, 'packages', 'api', 'index.js'), 'export const x = 1;\n');
+  out(root, 'add', '.'); out(root, 'commit', '-qm', 'setup');
+
+  const snap = await prepareSnapshotReview({ root, home });
+  t.after(() => removeSnapshotReview({ base: root, path: snap.path }).catch(() => {}));
+
+  // 1. Aborted signal skips copy cleanly.
+  const aborted = new globalThis.AbortController();
+  aborted.abort();
+  const abRes = await copyDependencies({ source: root, path: snap.path, signal: aborted.signal });
+  assert.deepEqual(abRes.copied, []);
+  assert.equal(fs.existsSync(path.join(snap.path, 'node_modules')), false);
+
+  // 2. Symlinked parent directory inside snapshot cannot redirect copyDependencies outside realWt.
+  const outside = path.join(base, 'outside-target');
+  fs.mkdirSync(outside, { recursive: true });
+  fs.rmSync(path.join(snap.path, 'packages', 'api'), { recursive: true, force: true });
+  fs.symlinkSync(outside, path.join(snap.path, 'packages', 'api'));
+  const res = await copyDependencies({ source: root, path: snap.path });
+  assert.equal(fs.existsSync(path.join(outside, 'node_modules')), false, 'symlinked parent cannot escape snapshot');
+  assert.deepEqual(res.copied, ['node_modules']);
+
+  // 3. Simulated interrupted refresh: package.json changed and HEAD already moved to new commit before git clean ran.
+  fs.writeFileSync(path.join(snap.path, 'node_modules', '.stale'), 'old');
+  fs.writeFileSync(path.join(root, 'package.json'), '{"name":"app","version":"2.0.0"}\n');
+  out(root, 'add', 'package.json'); out(root, 'commit', '-qm', 'bump pkg');
+  const newHead = out(root, 'rev-parse', 'HEAD');
+  // Simulate crash right after git checkout updated HEAD, before git clean ran.
+  out(snap.path, 'checkout', '--detach', '--force', newHead);
+  await refreshSnapshotReview({ source: root, path: snap.path, reviewBase: snap.base });
+  assert.equal(fs.existsSync(path.join(snap.path, 'node_modules')), false, 'interrupted refresh retry never keeps stale node_modules');
+});

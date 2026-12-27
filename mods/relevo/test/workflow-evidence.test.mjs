@@ -232,3 +232,46 @@ test('externalEnvReferencesSource detects PEP 405 symlinked venvs on PATH, resol
   await writeFile(join(fakeSys, 'lib', 'python3.12', 'site-packages', 'app.pth'), `${source}\n`);
   assert.equal(externalEnvReferencesSource(['python3'], { PATH: join(fakeSys, 'bin') }, source, { root: snap }).unsafe, false);
 }));
+
+test('unwrapEnv, sanitizeCheckEnv, and externalEnvReferencesSource fail closed on env overrides, CONDA_PREFIX, uv --python, and case variants', async () => fixture(async (dir) => {
+  const source = join(dir, 'WriterRepo'), snap = join(dir, 'snap'), extVenv = join(dir, 'ext-venv');
+  await mkdir(join(source, '.venv', 'bin'), { recursive: true });
+  await mkdir(snap, { recursive: true });
+  await mkdir(join(extVenv, 'bin'), { recursive: true });
+  await mkdir(join(extVenv, 'lib', 'python3.12', 'site-packages'), { recursive: true });
+  await writeFile(join(extVenv, 'pyvenv.cfg'), 'home = /usr/bin\n');
+  await writeFile(join(extVenv, 'bin', 'python'), '#!/bin/sh\n', { mode: 0o755 });
+  await writeFile(join(extVenv, 'bin', 'tox'), '#!/bin/sh\n', { mode: 0o755 });
+  await writeFile(join(extVenv, 'lib', 'python3.12', 'site-packages', 'app.pth'), `${source}\n`);
+
+  // unwrapEnv rejects env flags/vars that undo sanitization or change cwd, and handles /opt/homebrew/bin/env.
+  assert.deepEqual(unwrapEnv(['/opt/homebrew/bin/env', 'pytest']), { first: 'pytest', rest: [] });
+  for (const unsafe of [
+    ['env', '-i', 'pytest'],
+    ['env', '-C', source, 'pytest'],
+    ['env', `--chdir=${source}`, 'pytest'],
+    ['env', '-u', 'PYTHONNOUSERSITE', 'pytest'],
+    ['env', 'PYTHONNOUSERSITE=0', 'pytest'],
+    ['env', `PATH=${join(extVenv, 'bin')}:/usr/bin`, 'pytest'],
+    ['env', `UV_PROJECT_ENVIRONMENT=${extVenv}`, 'pytest'],
+  ]) {
+    assert.equal(unwrapEnv(unsafe), null, `unwrapEnv rejects ${unsafe.join(' ')}`);
+    assert.equal(externalEnvReferencesSource(unsafe, { PATH: '/usr/bin' }, source, { root: snap }).unsafe, true, `externalEnvReferencesSource fails closed on ${unsafe.join(' ')}`);
+  }
+  assert.equal(externalEnvReferencesSource(['env', '-S', 'pytest -q'], { PATH: '/usr/bin' }, source, { root: snap }).unsafe, true);
+
+  // externalEnvReferencesSource catches uv run --python <ext-venv> and path-qualified /ext-venv/bin/tox.
+  assert.equal(externalEnvReferencesSource(['uv', 'run', '--python', join(extVenv, 'bin', 'python'), 'pytest'], { PATH: '/usr/bin' }, source, { root: snap }).unsafe, true);
+  assert.equal(externalEnvReferencesSource(['uv', 'run', `-p=${join(extVenv, 'bin', 'python')}`, 'pytest'], { PATH: '/usr/bin' }, source, { root: snap }).unsafe, true);
+  assert.equal(externalEnvReferencesSource([join(extVenv, 'bin', 'tox')], { PATH: '/usr/bin' }, source, { root: snap }).unsafe, true);
+
+  // sanitizeCheckEnv strips CONDA_PREFIX, unsafe external UV_PYTHON, and macOS case-variant PATH entries.
+  const scrubbed = sanitizeCheckEnv({
+    CONDA_PREFIX: '/opt/conda/envs/proj',
+    UV_PYTHON: join(extVenv, 'bin', 'python'),
+    PATH: `${process.platform === 'darwin' ? join(source.toLowerCase(), '.venv', 'bin') : join(source, '.venv', 'bin')}:/usr/bin`,
+  }, [source]);
+  assert.equal(scrubbed.CONDA_PREFIX, undefined);
+  assert.equal(scrubbed.UV_PYTHON, undefined);
+  assert.equal(scrubbed.PATH, '/usr/bin');
+}));

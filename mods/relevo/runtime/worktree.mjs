@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile as nodeExecFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WORKTREES } from '../lib/run-folder.js';
 import { githubRepo, originDefault, withoutLogin } from '../lib/git.js';
@@ -454,9 +454,16 @@ const PYTHON_VENVS = new Set(['.venv', 'venv']);
 const JS_LOCKFILES = new Set(['package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb']);
 const JS_INSTALL_INPUTS = new Set([...JS_LOCKFILES, 'package.json', 'pnpm-workspace.yaml', '.npmrc', '.yarnrc', '.yarnrc.yml', '.gitignore']);
 const JS_INSTALL_MARKERS = ['.package-lock.json', '.modules.yaml', '.yarn-integrity', '.yarn-state.yml'];
+const CASE_INSENSITIVE = process.platform === 'darwin' || process.platform === 'win32';
+const MAX_VENV_TEXT_BYTES = 512 * 1024;
+const MAX_MARKER_BYTES = 32 * 1024 * 1024;
 const stagingDirFor = (wtPath) => path.join(path.dirname(wtPath), `.${path.basename(wtPath)}.relevo-staging`);
+const nmMetaFor = (wtPath) => path.join(path.dirname(wtPath), `.${path.basename(wtPath)}.relevo-nm.json`);
 
 const stripTrailingSep = (p) => (p.length > 1 ? p.replace(/[\\/]+$/, '') : p);
+const realNative = (p) => {
+  try { return fs.realpathSync.native(p); } catch { return fs.realpathSync(p); }
+};
 function normalizedRoots(sourceDir) {
   const fsRoots = new Set();
   for (const fn of [() => path.resolve(sourceDir), () => fs.realpathSync(sourceDir), () => fs.realpathSync.native(sourceDir)]) {
@@ -472,23 +479,42 @@ function normalizedRoots(sourceDir) {
 function isPathInsideRoots(candidate, fsRoots) {
   if (!candidate || !fsRoots.length) return false;
   const variants = new Set([stripTrailingSep(path.resolve(candidate))]);
-  try { variants.add(stripTrailingSep(fs.realpathSync(candidate))); } catch { /* target may not exist */ }
+  try { variants.add(stripTrailingSep(realNative(candidate))); } catch { /* target may not exist */ }
   for (const v of variants) {
+    const vl = CASE_INSENSITIVE ? v.toLowerCase() : v;
     for (const r of fsRoots) {
-      if (v === r || v.startsWith(`${r}${path.sep}`)) return true;
+      const rl = CASE_INSENSITIVE ? r.toLowerCase() : r;
+      if (vl === rl || vl.startsWith(`${rl}${path.sep}`)) return true;
     }
   }
   return false;
 }
 
+function isRealSubdirOf(rootDir, targetDir) {
+  let realRoot;
+  try { realRoot = stripTrailingSep(realNative(rootDir)); } catch { return false; }
+  const resolved = stripTrailingSep(path.resolve(targetDir));
+  const rel = path.relative(realRoot, resolved);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  let cur = realRoot;
+  for (const seg of rel ? rel.split(path.sep) : []) {
+    cur = path.join(cur, seg);
+    const st = fs.lstatSync(cur, { throwIfNoEntry: false });
+    if (!st?.isDirectory()) return false;
+  }
+  try { return isPathInsideRoots(realNative(resolved), [realRoot]); } catch { return false; }
+}
+
 const AFTER_BOUNDARY = new Set(['/', '\\', "'", '"', ' ', '\t', '\r', '\n', ':', ';', ')', ']', '}', ',', '#', '\0', '?']);
 function referencesRoot(text, roots) {
   if (!text || !roots.length) return false;
+  const hay = CASE_INSENSITIVE ? text.toLowerCase() : text;
   for (const root of roots) {
+    const needle = CASE_INSENSITIVE ? root.toLowerCase() : root;
     let idx = 0;
-    while ((idx = text.indexOf(root, idx)) !== -1) {
+    while ((idx = hay.indexOf(needle, idx)) !== -1) {
       const prevOk = idx === 0 || !/[A-Za-z0-9._-]/.test(text[idx - 1]);
-      const end = idx + root.length;
+      const end = idx + needle.length;
       const nextOk = end === text.length || AFTER_BOUNDARY.has(text[end]);
       if (prevOk && nextOk) return true;
       idx += 1;
@@ -497,24 +523,40 @@ function referencesRoot(text, roots) {
   return false;
 }
 
-function readTextHead(filePath, maxBytes) {
+// Non-blocking, symlink-safe bounded file reader (never hangs on FIFOs or unbounded files).
+function readRegularFileSafe(filePath, { maxBytes, allowBinary = false } = {}) {
   let fd;
   try {
-    fd = fs.openSync(filePath, 'r');
-    const buf = Buffer.allocUnsafe(maxBytes);
-    const n = fs.readSync(fd, buf, 0, maxBytes, 0);
-    const slice = buf.subarray(0, n);
-    if (slice.subarray(0, Math.min(n, 512)).includes(0)) return null;
-    return slice.toString('utf8');
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0) | (fs.constants.O_NOFOLLOW ?? 0);
+    fd = fs.openSync(filePath, flags);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return { ok: false, reason: 'not-file' };
+    if (allowBinary) {
+      const probe = Buffer.allocUnsafe(Math.min(512, Math.max(1, st.size)));
+      const pn = fs.readSync(fd, probe, 0, probe.length, 0);
+      if (probe.subarray(0, pn).includes(0)) return { ok: true, binary: true, buf: null };
+    }
+    if (st.size > maxBytes) return { ok: false, reason: 'too-large' };
+    const chunks = [];
+    let total = 0;
+    const chunkBuf = Buffer.allocUnsafe(Math.min(65536, maxBytes + 1));
+    while (true) {
+      const n = fs.readSync(fd, chunkBuf, 0, Math.min(chunkBuf.length, maxBytes + 1 - total), total);
+      if (n <= 0) break;
+      total += n;
+      if (total > maxBytes) return { ok: false, reason: 'too-large' };
+      chunks.push(Buffer.from(chunkBuf.subarray(0, n)));
+    }
+    return { ok: true, binary: false, buf: Buffer.concat(chunks, total) };
   } catch {
-    return null;
+    return { ok: false, reason: 'unreadable' };
   } finally {
     if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* ignore */ } }
   }
 }
 
 // Inspects a Python venv for absolute paths pointing back into the writer's checkout (bin wrappers, activation scripts,
-// editable .pth/.egg-link/PEP 660 loaders, direct_url.json, or absolute symlinks).
+// editable .pth/.egg-link/PEP 660 loaders, direct_url.json, or symlinks), failing closed on unreadable or oversized metadata.
 export function venvReferencesSource(venvDir, sourceDir) {
   const { fsRoots, all: roots } = normalizedRoots(sourceDir);
   if (!roots.length) return { unsafe: false };
@@ -523,77 +565,139 @@ export function venvReferencesSource(venvDir, sourceDir) {
   if (rootStat.isSymbolicLink()) {
     try {
       const target = fs.readlinkSync(venvDir);
-      if (path.isAbsolute(target) && (referencesRoot(target, roots) || isPathInsideRoots(target, fsRoots))) {
+      const resolved = path.resolve(path.dirname(venvDir), target);
+      if ((path.isAbsolute(target) && referencesRoot(target, roots)) || isPathInsideRoots(resolved, fsRoots)) {
         return { unsafe: true, match: path.basename(venvDir) };
       }
     } catch { return { unsafe: true, match: path.basename(venvDir) }; }
   }
-  try { fs.readdirSync(venvDir); } catch { return { unsafe: true, match: path.basename(venvDir) }; }
+  let realVenv;
+  try {
+    realVenv = stripTrailingSep(realNative(venvDir));
+    fs.readdirSync(venvDir);
+  } catch { return { unsafe: true, match: path.basename(venvDir) }; }
+
+  const dirStaysInVenv = (dirPath) => {
+    const st = fs.lstatSync(dirPath, { throwIfNoEntry: false });
+    if (!st) return { exists: false };
+    if (st.isSymbolicLink()) {
+      try {
+        const real = stripTrailingSep(realNative(dirPath));
+        if (!isPathInsideRoots(real, [realVenv]) || !fs.statSync(real).isDirectory()) return { exists: true, unsafe: true };
+        return { exists: true, unsafe: false, real };
+      } catch { return { exists: true, unsafe: true }; }
+    }
+    if (!st.isDirectory()) return { exists: true, unsafe: true };
+    try { return { exists: true, unsafe: false, real: stripTrailingSep(realNative(dirPath)) }; } catch { return { exists: true, unsafe: true }; }
+  };
+
+  const inspectSymlinkTarget = (full, rel, { mustStayInVenv = false } = {}) => {
+    let target;
+    try { target = fs.readlinkSync(full); } catch { return { unsafe: true, match: rel }; }
+    const isAbs = path.isAbsolute(target);
+    if (isAbs && (referencesRoot(target, roots) || isPathInsideRoots(target, fsRoots))) {
+      return { unsafe: true, match: rel };
+    }
+    let realTarget;
+    try { realTarget = stripTrailingSep(realNative(full)); } catch { return { unsafe: true, match: rel }; }
+    const staysInVenv = !isAbs && isPathInsideRoots(realTarget, [realVenv]);
+    if (!staysInVenv && (isPathInsideRoots(realTarget, fsRoots) || referencesRoot(realTarget, roots))) {
+      return { unsafe: true, match: rel };
+    }
+    if (mustStayInVenv && !isPathInsideRoots(realTarget, [realVenv])) return { unsafe: true, match: rel };
+    return { unsafe: false, realTarget };
+  };
 
   for (const binName of ['bin', 'Scripts']) {
     const binDir = path.join(venvDir, binName);
+    const info = dirStaysInVenv(binDir);
+    if (!info.exists) continue;
+    if (info.unsafe) return { unsafe: true, match: binName };
     let entries;
-    try { entries = fs.readdirSync(binDir, { withFileTypes: true }); } catch { continue; }
+    try { entries = fs.readdirSync(binDir, { withFileTypes: true }); } catch { return { unsafe: true, match: binName }; }
     for (const ent of entries) {
       const full = path.join(binDir, ent.name), rel = `${binName}/${ent.name}`;
       if (ent.isSymbolicLink()) {
-        try {
-          const target = fs.readlinkSync(full);
-          if (path.isAbsolute(target) && (referencesRoot(target, roots) || isPathInsideRoots(target, fsRoots))) return { unsafe: true, match: rel };
-        } catch { /* disappeared */ }
+        const sym = inspectSymlinkTarget(full, rel);
+        if (sym.unsafe) return sym;
+        const res = readRegularFileSafe(sym.realTarget, { maxBytes: MAX_VENV_TEXT_BYTES, allowBinary: true });
+        if (!res.ok) return { unsafe: true, match: rel };
+        if (!res.binary && referencesRoot(res.buf.toString('utf8'), roots)) return { unsafe: true, match: rel };
       } else if (ent.isFile()) {
-        const head = readTextHead(full, 16384);
-        if (head && referencesRoot(head, roots)) return { unsafe: true, match: rel };
+        const res = readRegularFileSafe(full, { maxBytes: MAX_VENV_TEXT_BYTES, allowBinary: true });
+        if (!res.ok) return { unsafe: true, match: rel };
+        if (!res.binary && referencesRoot(res.buf.toString('utf8'), roots)) return { unsafe: true, match: rel };
+      } else if (!ent.isDirectory()) {
+        return { unsafe: true, match: rel };
       }
     }
   }
 
-  const spCandidates = [path.join(venvDir, 'Lib', 'site-packages'), path.join(venvDir, 'site-packages')];
+  const spCandidates = [path.join(venvDir, 'site-packages')];
+  const winLib = path.join(venvDir, 'Lib');
+  const winLibInfo = dirStaysInVenv(winLib);
+  if (winLibInfo.exists) {
+    if (winLibInfo.unsafe) return { unsafe: true, match: 'Lib' };
+    spCandidates.push(path.join(winLib, 'site-packages'));
+  }
   for (const libName of ['lib', 'lib64']) {
     const libDir = path.join(venvDir, libName);
+    const info = dirStaysInVenv(libDir);
+    if (!info.exists) continue;
+    if (info.unsafe) return { unsafe: true, match: libName };
     let children;
-    try { children = fs.readdirSync(libDir, { withFileTypes: true }); } catch { continue; }
+    try { children = fs.readdirSync(libDir, { withFileTypes: true }); } catch { return { unsafe: true, match: libName }; }
     for (const child of children) {
       if ((child.isDirectory() || child.isSymbolicLink()) && /^(?:python|pypy)/i.test(child.name)) {
-        spCandidates.push(path.join(libDir, child.name, 'site-packages'));
+        const pyDir = path.join(libDir, child.name);
+        const pyInfo = dirStaysInVenv(pyDir);
+        if (pyInfo.unsafe) return { unsafe: true, match: `${libName}/${child.name}` };
+        spCandidates.push(path.join(pyDir, 'site-packages'));
       }
     }
   }
 
   const seenSp = new Set();
   for (const spDir of spCandidates) {
-    let realSp;
-    try {
-      realSp = fs.realpathSync(spDir);
-      if (!fs.statSync(realSp).isDirectory()) continue;
-    } catch { continue; }
-    if (seenSp.has(realSp)) continue;
-    seenSp.add(realSp);
+    const info = dirStaysInVenv(spDir);
+    if (!info.exists) continue;
+    if (info.unsafe) return { unsafe: true, match: path.relative(venvDir, spDir) };
+    if (seenSp.has(info.real)) continue;
+    seenSp.add(info.real);
     let entries;
-    try { entries = fs.readdirSync(spDir, { withFileTypes: true }); } catch { continue; }
+    try { entries = fs.readdirSync(spDir, { withFileTypes: true }); } catch { return { unsafe: true, match: path.relative(venvDir, spDir) }; }
     for (const ent of entries) {
       const full = path.join(spDir, ent.name), rel = path.relative(venvDir, full);
       if (ent.isSymbolicLink()) {
-        try {
-          const target = fs.readlinkSync(full);
-          if (path.isAbsolute(target) && (referencesRoot(target, roots) || isPathInsideRoots(target, fsRoots))) return { unsafe: true, match: rel };
-        } catch { /* disappeared */ }
+        const sym = inspectSymlinkTarget(full, rel, { mustStayInVenv: true });
+        if (sym.unsafe) return sym;
+        if (/\.(?:pth|egg-link|py)$/i.test(ent.name)) {
+          const res = readRegularFileSafe(sym.realTarget, { maxBytes: MAX_VENV_TEXT_BYTES, allowBinary: false });
+          if (!res.ok || referencesRoot(res.buf.toString('utf8'), roots)) return { unsafe: true, match: rel };
+        } else if (ent.name.endsWith('.dist-info')) {
+          return { unsafe: true, match: rel };
+        }
       } else if (ent.isFile() && /\.(?:pth|egg-link|py)$/i.test(ent.name)) {
-        const head = readTextHead(full, 65536);
-        if (head && referencesRoot(head, roots)) return { unsafe: true, match: rel };
+        const res = readRegularFileSafe(full, { maxBytes: MAX_VENV_TEXT_BYTES, allowBinary: false });
+        if (!res.ok || referencesRoot(res.buf.toString('utf8'), roots)) return { unsafe: true, match: rel };
       } else if (ent.isDirectory() && ent.name.endsWith('.dist-info')) {
-        const directUrl = path.join(full, 'direct_url.json');
-        if (!fs.lstatSync(directUrl, { throwIfNoEntry: false })?.isFile()) continue;
-        const head = readTextHead(directUrl, 65536);
-        if (!head) continue;
-        if (referencesRoot(head, roots)) return { unsafe: true, match: path.relative(venvDir, directUrl) };
+        const directUrl = path.join(full, 'direct_url.json'), duRel = path.relative(venvDir, directUrl);
+        const duStat = fs.lstatSync(directUrl, { throwIfNoEntry: false });
+        if (!duStat) continue;
+        if (!duStat.isFile()) return { unsafe: true, match: duRel };
+        const res = readRegularFileSafe(directUrl, { maxBytes: MAX_VENV_TEXT_BYTES, allowBinary: false });
+        if (!res.ok) return { unsafe: true, match: duRel };
+        const text = res.buf.toString('utf8');
+        if (referencesRoot(text, roots)) return { unsafe: true, match: duRel };
         try {
-          const parsed = JSON.parse(head);
+          const parsed = JSON.parse(text);
           if (typeof parsed?.url === 'string' && parsed.url.startsWith('file:')) {
             const urlPath = fileURLToPath(parsed.url);
-            if (isPathInsideRoots(urlPath, fsRoots)) return { unsafe: true, match: path.relative(venvDir, directUrl) };
+            if (isPathInsideRoots(urlPath, fsRoots)) return { unsafe: true, match: duRel };
           }
-        } catch { /* invalid json or non-local url */ }
+        } catch { return { unsafe: true, match: duRel }; }
+      } else if (!ent.isDirectory() && !ent.isFile()) {
+        return { unsafe: true, match: rel };
       }
     }
   }
@@ -611,10 +715,44 @@ function sameNodeModulesMarker(sourceDir, wtDir) {
     const sa = fs.lstatSync(a, { throwIfNoEntry: false }), sb = fs.lstatSync(b, { throwIfNoEntry: false });
     if (!sa && !sb) continue;
     if (!sa?.isFile() || !sb?.isFile() || sa.size !== sb.size) return false;
-    try { if (!fs.readFileSync(a).equals(fs.readFileSync(b))) return false; } catch { return false; }
+    const ra = readRegularFileSafe(a, { maxBytes: MAX_MARKER_BYTES });
+    const rb = readRegularFileSafe(b, { maxBytes: MAX_MARKER_BYTES });
+    if (!ra.ok || !rb.ok || !ra.buf.equals(rb.buf)) return false;
     matched = true;
   }
   return matched;
+}
+
+async function jsInstallInputsHash(wtDir, commit, env) {
+  const { stdout } = await sandboxGit(wtDir, [...QUIET, 'ls-tree', '-r', '-z', commit], env ? { env } : {});
+  const items = [];
+  let hasLockfile = false;
+  for (const line of stdout.split('\0').filter(Boolean)) {
+    const tab = line.indexOf('\t');
+    if (tab === -1) continue;
+    const relPath = line.slice(tab + 1), base = path.basename(relPath);
+    if (!JS_INSTALL_INPUTS.has(base)) continue;
+    if (JS_LOCKFILES.has(base)) hasLockfile = true;
+    const oid = line.slice(0, tab).split(' ')[2] ?? '';
+    items.push(`${relPath}\0${oid}\n`);
+  }
+  items.sort();
+  return { hasLockfile, hash: createHash('sha256').update(items.join('')).digest('hex') };
+}
+
+function readNmMeta(wtPath) {
+  const res = readRegularFileSafe(nmMetaFor(wtPath), { maxBytes: 4096 });
+  if (!res.ok) return null;
+  try {
+    const parsed = JSON.parse(res.buf.toString('utf8'));
+    return typeof parsed?.inputsHash === 'string' ? parsed : null;
+  } catch { return null; }
+}
+
+function writeNmMeta(wtPath, inputsHash) {
+  try {
+    fs.writeFileSync(nmMetaFor(wtPath), JSON.stringify({ inputsHash }), { mode: 0o600 });
+  } catch { /* non-fatal: next refresh simply recopies */ }
 }
 
 // Refreshes a detached snapshot review worktree from the writer's checkout for a follow-up review round.
@@ -626,37 +764,40 @@ export async function refreshSnapshotReview({ source, path: wtPath, reviewBase =
   const repo = await checkoutRepo(realSource, recorded), env = await trustedEnv({ common: repo.common, path: realWt });
   const branch = (await sandboxGit(realWt, [...QUIET, 'branch', '--show-current'], { env })).stdout.trim();
   if (branch) throw Error('Refusing to refresh a non-detached worktree');
-  const oldHead = await sandboxGit(realWt, [...QUIET, 'rev-parse', '--verify', 'HEAD'], { env }).then((r) => r.stdout.trim(), () => null);
   const { head, commit, dirty } = await createSnapshotCommit(realSource, repo, scratchOf(home));
   const base = !SHA.test(reviewBase ?? '') ? head
     : await sandboxGit(realSource, [...QUIET, 'merge-base', reviewBase, head], { env: repo.env }).then((r) => r.stdout.trim() || head, () => head);
+  const prevMeta = readNmMeta(realWt);
+  // Clear recorded install-input hash before mutating HEAD so an interrupted refresh never retains stale node_modules on retry.
+  fs.rmSync(nmMetaFor(realWt), { force: true });
   const writes = grants(repo.common, env.GIT_DIR, realWt);
   await sandboxGit(realWt, [...QUIET, 'checkout', '--detach', '--force', commit], { env, writes, lfs: true });
   let keepNodeModules = false;
-  if (oldHead && SHA.test(oldHead) && sameNodeModulesMarker(realSource, realWt)) {
+  let nextHash = null;
+  if (prevMeta?.inputsHash && sameNodeModulesMarker(realSource, realWt)) {
     try {
-      const files = (await sandboxGit(realWt, [...QUIET, 'ls-tree', '-r', '-z', '--name-only', commit], { env })).stdout.split('\0').filter(Boolean);
-      const hasLockfile = files.some((file) => JS_LOCKFILES.has(path.basename(file)));
-      if (hasLockfile) {
-        const changed = (await sandboxGit(realWt, [...QUIET, 'diff', '--name-only', '-z', oldHead, commit], { env })).stdout.split('\0').filter(Boolean);
-        keepNodeModules = !changed.some((file) => JS_INSTALL_INPUTS.has(path.basename(file)));
-      }
+      const next = await jsInstallInputsHash(realWt, commit, env);
+      keepNodeModules = Boolean(next.hasLockfile && next.hash === prevMeta.inputsHash);
+      if (keepNodeModules) nextHash = next.hash;
     } catch { keepNodeModules = false; }
   }
   await sandboxGit(realWt, [...QUIET, 'clean', '-fdx', ...(keepNodeModules ? ['-e', '/node_modules/'] : [])], { env, writes });
+  if (keepNodeModules && nextHash) writeNmMeta(realWt, nextHash);
   await copyIncluded(realSource, realWt, repo.env);
   return { path: realWt, head: commit, base, source: realSource, dirty };
 }
 
 // What the writer installed and git ignores, so the checks run in the snapshot. Copied, not linked: a link inside
 // node_modules to a package of the same repository must reach the snapshot's. Cloned where the disk can.
-export async function copyDependencies({ source, path: wtPath }) {
-  const realWt = fs.realpathSync(wtPath);
+export async function copyDependencies({ source, path: wtPath, signal } = {}) {
+  const copied = [], skippedVenvs = [];
+  if (signal?.aborted) return { copied, skippedVenvs };
+  const realWt = realNative(wtPath);
   const stagingDir = stagingDirFor(realWt);
   fs.rmSync(stagingDir, { recursive: true, force: true });
   const { stdout } = await sandboxGit(source, [...QUIET, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']);
+  if (signal?.aborted) return { copied, skippedVenvs };
   const clone = process.platform === 'darwin' ? ['-cR'] : ['-R', '--reflink=auto'];
-  const copied = [], skippedVenvs = [];
   const { fsRoots } = normalizedRoots(source);
   const isBrokenLink = (stat, p) => stat.isSymbolicLink() && !fs.existsSync(p);
   const isUnsafeTarget = (stat, p) => {
@@ -664,17 +805,19 @@ export async function copyDependencies({ source, path: wtPath }) {
     if (stat.isSymbolicLink()) {
       try {
         const target = fs.readlinkSync(p);
-        if (path.isAbsolute(target) && isPathInsideRoots(target, fsRoots)) return true;
+        const resolved = path.resolve(path.dirname(p), target);
+        if (isPathInsideRoots(resolved, fsRoots)) return true;
       } catch { return true; }
     }
     return venvReferencesSource(p, source).unsafe;
   };
   try {
     for (const name of stdout.split('\0').filter((item) => item.endsWith('/')).map((item) => item.slice(0, -1))) {
+      if (signal?.aborted) break;
       const base = path.basename(name);
       if (!DEPENDENCIES.has(base)) continue;
       const from = path.join(source, name), to = path.join(realWt, name);
-      if (!fs.existsSync(path.dirname(to))) continue;
+      if (!isRealSubdirOf(realWt, path.dirname(to))) continue;
       const toStat = fs.lstatSync(to, { throwIfNoEntry: false });
       if (PYTHON_VENVS.has(base)) {
         const check = venvReferencesSource(from, source);
@@ -693,9 +836,30 @@ export async function copyDependencies({ source, path: wtPath }) {
       }
       fs.mkdirSync(stagingDir, { recursive: true, mode: 0o700 });
       const tmp = path.join(stagingDir, `${base}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
-      await execFile('cp', [...clone, from, tmp], { timeout: 300000 });
+      try {
+        await execFile('cp', [...clone, from, tmp], { timeout: 300000, signal });
+      } catch (err) {
+        if (signal?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR') break;
+        throw err;
+      }
+      if (signal?.aborted) break;
+      // Re-inspect staged Python venvs inside our private staging folder to close the copy TOCTOU window.
+      if (PYTHON_VENVS.has(base)) {
+        const stagedCheck = venvReferencesSource(tmp, source);
+        if (stagedCheck.unsafe) {
+          skippedVenvs.push({ path: name, match: stagedCheck.match });
+          fs.rmSync(tmp, { recursive: true, force: true });
+          continue;
+        }
+      }
       fs.renameSync(tmp, to);
       copied.push(name);
+      if (name === 'node_modules') {
+        try {
+          const { hasLockfile, hash } = await jsInstallInputsHash(realWt, 'HEAD');
+          if (hasLockfile) writeNmMeta(realWt, hash);
+        } catch { /* non-fatal */ }
+      }
     }
   } finally {
     fs.rmSync(stagingDir, { recursive: true, force: true });
@@ -720,6 +884,7 @@ export async function removeSnapshotReview({ base, path: wtPath, repoBase = null
   if (branch) throw Error('Refusing to remove a non-detached worktree');
   await removeTree(realTop ?? repo.common, realWt, ['--force'], repo);
   fs.rmSync(stagingDirFor(realWt), { recursive: true, force: true });
+  fs.rmSync(nmMetaFor(realWt), { force: true });
   return true;
 }
 

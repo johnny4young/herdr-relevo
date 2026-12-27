@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { run, loginEnv } from './process.mjs';
-import { fingerprint, runChecks, attachArtifact, verifyArtifact, removeArtifact, unwrapEnv, sanitizeCheckEnv, externalEnvReferencesSource } from './evidence.mjs';
+import { fingerprint, runChecks, attachArtifact, verifyArtifact, removeArtifact, unwrapEnv, sanitizeCheckEnv, externalEnvReferencesSource, isPathInVenvPrefix } from './evidence.mjs';
 import { readState, transaction, taskById, event, uid, stateDir, privateDir } from './store.mjs';
 import { QUIET, checkoutRepo, commonOf, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, adoptWorktree, adoptedPullRequest, assertAdoptable, headOf, worktreeStatus, commitWorktree, commitReviewedTree, refreshIndex, snapshotTree, leftOutRepos, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
 import { archivable, stageArchive, publishArchive, MAX_TASKS } from './archive.mjs';
@@ -39,20 +39,24 @@ const MAX_PLANS = 200;
 const MAX_FEEDBACK = 8000, MAX_STORED_PROMPT = 12000, REPORTED_PROMPT = 2000;
 const SKIPPED_PYTHON_REASON = "checks not run: the Python environment belongs to the writer's folder";
 const NON_PYTHON_RUNNERS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'node', 'npx', 'go', 'cargo']);
+const CASE_INSENSITIVE = process.platform === 'darwin' || process.platform === 'win32';
 const UV_BOOL_FLAGS = new Set(['-q', '--quiet', '-v', '--verbose', '--offline', '--no-cache', '--no-config', '--no-progress', '--native-tls', '--no-python-downloads', '--managed-python', '--no-managed-python', '--no-project', '--isolated']);
-const UV_VALUE_FLAGS = new Set(['--allow-insecure-host', '--color', '--cache-dir', '--config-file', '--directory', '--project', '--python', '--python-preference', '--python-fetch']);
+const UV_VALUE_FLAGS = new Set(['--allow-insecure-host', '--color', '--cache-dir', '--config-file', '--directory', '--project', '--python', '-p', '--python-preference', '--python-fetch']);
 const TOOL_BOOL_FLAGS = new Set(['-q', '--quiet', '-v', '--verbose', '--no-color']);
 const TOOL_VALUE_FLAGS = new Set(['--color', '--manifest-path', '-e', '--env', '--data-dir', '--cache-dir', '--config', '-p', '--project']);
 
-const isSkippedVenvArg = (arg, venvPath) => arg === venvPath || arg === `./${venvPath}` || arg.startsWith(`${venvPath}/`)
-  || arg.startsWith(`./${venvPath}/`) || arg.includes(`/${venvPath}/`) || arg.endsWith(`/${venvPath}`);
+const isSkippedVenvSegment = (seg, venvPath) => seg === venvPath || seg === `./${venvPath}` || seg.startsWith(`${venvPath}/`)
+  || seg.startsWith(`./${venvPath}/`) || seg.includes(`/${venvPath}/`) || seg.endsWith(`/${venvPath}`);
+const isSkippedVenvArg = (arg, venvPath) => arg.split(/[=:]/).some((seg) => isSkippedVenvSegment(seg.replace(/^['"]|['"]$/g, ''), venvPath));
 
 function referencesSourceArg(arg, sourceRoots) {
+  const hay = CASE_INSENSITIVE ? arg.toLowerCase() : arg;
   for (const root of sourceRoots) {
+    const needle = CASE_INSENSITIVE ? root.toLowerCase() : root;
     let idx = 0;
-    while ((idx = arg.indexOf(root, idx)) !== -1) {
+    while ((idx = hay.indexOf(needle, idx)) !== -1) {
       const prevOk = idx === 0 || !/[A-Za-z0-9._-]/.test(arg[idx - 1]);
-      const end = idx + root.length;
+      const end = idx + needle.length;
       const nextOk = end === arg.length || /[/\\'"\s:;)\]},#]/.test(arg[end]);
       if (prevOk && nextOk) return true;
       idx += 1;
@@ -62,12 +66,14 @@ function referencesSourceArg(arg, sourceRoots) {
 }
 
 // When a writer-bound Python venv was skipped, allow only self-isolated or non-Python runners; fail closed otherwise.
-export function checkNeedsSkippedVenv(argv, skippedVenvs = [], source = null) {
+export function checkNeedsSkippedVenv(argv, skippedVenvs = [], source = null, { root } = {}) {
   if (!Array.isArray(argv) || !argv.length) return true;
   const sourceRoots = [];
   if (source) {
     sourceRoots.push(path.resolve(source).replace(/[\\/]+$/, ''));
-    try { sourceRoots.push(fs.realpathSync(source).replace(/[\\/]+$/, '')); } catch { /* ignore */ }
+    try { sourceRoots.push(fs.realpathSync.native(source).replace(/[\\/]+$/, '')); } catch {
+      try { sourceRoots.push(fs.realpathSync(source).replace(/[\\/]+$/, '')); } catch { /* ignore */ }
+    }
   }
   const skippedPaths = new Set(['.venv', 'venv', ...skippedVenvs.map((v) => (typeof v === 'string' ? v : v?.path)).filter(Boolean)]);
   for (const arg of argv) {
@@ -76,27 +82,42 @@ export function checkNeedsSkippedVenv(argv, skippedVenvs = [], source = null) {
   }
   const parsed = unwrapEnv(argv);
   if (!parsed) return true;
+  if (isPathInVenvPrefix(parsed.first, { root })) return true;
   const cmd = path.basename(parsed.first).toLowerCase().replace(/\.exe$/, '');
   const rest = parsed.rest;
   if (NON_PYTHON_RUNNERS.has(cmd)) return false;
   if (cmd === 'uvx' || cmd === 'tox' || cmd === 'nox') return false;
   if (cmd === 'uv') {
     let i = 0;
+    const pyTargets = [];
     while (i < rest.length) {
       const tok = rest[i];
       if (tok === '--active' || tok.startsWith('--active=')) return true;
       if (UV_BOOL_FLAGS.has(tok)) { i += 1; continue; }
-      if (UV_VALUE_FLAGS.has(tok)) { if (i + 1 >= rest.length) return true; i += 2; continue; }
+      if (UV_VALUE_FLAGS.has(tok)) {
+        if (i + 1 >= rest.length) return true;
+        if (tok === '--python' || tok === '-p') pyTargets.push(rest[i + 1]);
+        i += 2; continue;
+      }
       const eq = tok.indexOf('=');
-      if (eq > 0 && UV_VALUE_FLAGS.has(tok.slice(0, eq))) { i += 1; continue; }
+      if (eq > 0 && UV_VALUE_FLAGS.has(tok.slice(0, eq))) {
+        const flag = tok.slice(0, eq);
+        if (flag === '--python' || flag === '-p') pyTargets.push(tok.slice(eq + 1));
+        i += 1; continue;
+      }
       if (tok.startsWith('-')) return true;
       break;
     }
     if (rest[i] !== 'run') return true;
     for (let j = i + 1; j < rest.length; j += 1) {
-      if (rest[j] === '--') break;
-      if (rest[j] === '--active' || rest[j].startsWith('--active=')) return true;
+      const tok = rest[j];
+      if (tok === '--') break;
+      if (tok === '--active' || tok.startsWith('--active=')) return true;
+      if ((tok === '--python' || tok === '-p') && j + 1 < rest.length) { pyTargets.push(rest[j + 1]); j += 1; }
+      else if (tok.startsWith('--python=')) pyTargets.push(tok.slice('--python='.length));
+      else if (tok.startsWith('-p=')) pyTargets.push(tok.slice('-p='.length));
     }
+    if (pyTargets.some((target) => isPathInVenvPrefix(target, { root }))) return true;
     return false;
   }
   if (cmd === 'hatch' || cmd === 'pixi') {
@@ -1343,15 +1364,17 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         if (older.length && !refresh) pending.revision = await fp(task);
         if (refresh) {
           pending.reviewBase = (await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null, base: recordedBase(task.reviewSource), home }))?.base ?? null;
+          if (controller.signal.aborted) return [];
           pending.revision = await fp(task);
+          if (controller.signal.aborted) return [];
         }
         let depResult = { copied: [], skippedVenvs: [] };
         if (task.reviewSource && task.checks.length && fs.existsSync(task.reviewSource)) {
-          depResult = (await copyDependencies({ source: task.reviewSource, path: task.root })) ?? depResult;
+          depResult = (await copyDependencies({ source: task.reviewSource, path: task.root, signal: controller.signal })) ?? depResult;
         }
         if (controller.signal.aborted) return [];
         let checkEnv = null;
-        if (task.reviewSource && task.checks.length && depResult.skippedVenvs.length === 0 && checksImpl === runChecks) {
+        if (task.reviewSource && task.checks.length && checksImpl === runChecks) {
           checkEnv = sanitizeCheckEnv(await loginEnv(), [task.reviewSource]);
         }
         if (controller.signal.aborted) return [];
@@ -1359,7 +1382,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         const runnable = [], runnableIdx = [];
         for (let i = 0; i < task.checks.length; i += 1) {
           const argv = task.checks[i];
-          const skipByVenv = depResult.skippedVenvs.length > 0 && checkNeedsSkippedVenv(argv, depResult.skippedVenvs, task.reviewSource);
+          const skipByVenv = depResult.skippedVenvs.length > 0 && checkNeedsSkippedVenv(argv, depResult.skippedVenvs, task.reviewSource, { root: task.root });
           const skipByExternal = !skipByVenv && Boolean(task.reviewSource && checkEnv && externalEnvReferencesSource(argv, checkEnv, task.reviewSource, { root: task.root }).unsafe);
           if (skipByVenv || skipByExternal) {
             out[i] = { argv, code: 'skipped', stdout: '', stderr: SKIPPED_PYTHON_REASON, at: new Date(clock()).toISOString() };
@@ -1368,7 +1391,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
             runnableIdx.push(i);
           }
         }
-        if (!runnable.length) return out;
+        if (task.checks.length && !runnable.length) return out;
         const ran = await checksImpl(task.root, runnable, {
           signal: controller.signal,
           timeoutMs: Math.min(task.maxMinutes, 10) * 60000,
