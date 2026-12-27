@@ -105,6 +105,10 @@ export function checkNeedsSkippedVenv(argv, skippedVenvs = [], source = null, { 
         if (flag === '--python' || flag === '-p') pyTargets.push(tok.slice(eq + 1));
         i += 1; continue;
       }
+      if (tok.startsWith('-p') && tok.length > 2) {
+        pyTargets.push(tok.startsWith('-p=') ? tok.slice(3) : tok.slice(2));
+        i += 1; continue;
+      }
       if (tok.startsWith('-')) return true;
       break;
     }
@@ -115,7 +119,7 @@ export function checkNeedsSkippedVenv(argv, skippedVenvs = [], source = null, { 
       if (tok === '--active' || tok.startsWith('--active=')) return true;
       if ((tok === '--python' || tok === '-p') && j + 1 < rest.length) { pyTargets.push(rest[j + 1]); j += 1; }
       else if (tok.startsWith('--python=')) pyTargets.push(tok.slice('--python='.length));
-      else if (tok.startsWith('-p=')) pyTargets.push(tok.slice('-p='.length));
+      else if (tok.startsWith('-p') && tok.length > 2) pyTargets.push(tok.startsWith('-p=') ? tok.slice(3) : tok.slice(2));
     }
     if (pyTargets.some((target) => isPathInVenvPrefix(target, { root }))) return true;
     return false;

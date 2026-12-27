@@ -142,6 +142,7 @@ function venvPrefixesForExecutable(exePath) {
   };
   let cur = exePath;
   for (let hop = 0; hop <= 16; hop += 1) {
+    addPrefix(cur);
     const parent = dirname(cur), parentName = basename(parent);
     if (parentName === 'bin' || parentName === 'Scripts') addPrefix(dirname(parent));
     const st = lstatSync(cur, { throwIfNoEntry: false });
@@ -169,8 +170,8 @@ function uvPythonPathArgs(rest) {
     } else if (tok.startsWith('--python=')) {
       const val = tok.slice('--python='.length);
       if (val.includes('/') || val.includes('\\')) paths.push(val);
-    } else if (tok.startsWith('-p=')) {
-      const val = tok.slice('-p='.length);
+    } else if (tok.startsWith('-p') && tok.length > 2) {
+      const val = tok.startsWith('-p=') ? tok.slice(3) : tok.slice(2);
       if (val.includes('/') || val.includes('\\')) paths.push(val);
     }
   }
@@ -186,12 +187,14 @@ export function sanitizeCheckEnv(baseEnv, excludeRoots) {
   delete out.CONDA_PREFIX;
   out.PYTHONNOUSERSITE = '1';
   const roots = normalizeExcluded(excludeRoots);
-  if (out.PYTHONSTARTUP && rootedIn(out.PYTHONSTARTUP, roots)) delete out.PYTHONSTARTUP;
+  if (out.PYTHONSTARTUP && (!isAbsolute(out.PYTHONSTARTUP) || rootedIn(out.PYTHONSTARTUP, roots))) delete out.PYTHONSTARTUP;
   if (out.UV_PYTHON) {
     const uvPy = out.UV_PYTHON;
-    const unsafeExternal = (uvPy.includes('/') || uvPy.includes('\\'))
+    const hasSep = uvPy.includes('/') || uvPy.includes('\\');
+    const relativePath = hasSep && !isAbsolute(uvPy);
+    const unsafeExternal = hasSep && !relativePath
       && venvPrefixesForExecutable(resolve(uvPy)).some((prefix) => (excludeRoots ?? []).some((r) => venvReferencesSource(prefix, r).unsafe));
-    if (rootedIn(uvPy, roots) || unsafeExternal) delete out.UV_PYTHON;
+    if (relativePath || rootedIn(uvPy, roots) || unsafeExternal) delete out.UV_PYTHON;
   }
   if (typeof out.PATH === 'string') {
     out.PATH = out.PATH.split(delimiter).filter((entry) => !entry || !rootedIn(entry, roots)).join(delimiter);

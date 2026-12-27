@@ -1163,14 +1163,18 @@ test('copyDependencies blocks symlinked parent escape, respects abort signal, an
   assert.deepEqual(abRes.copied, []);
   assert.equal(fs.existsSync(path.join(snap.path, 'node_modules')), false);
 
-  // 2. Symlinked parent directory inside snapshot cannot redirect copyDependencies outside realWt.
+  // 2. Symlinked parent directory inside snapshot cannot redirect copyDependencies outside realWt; valid "..foo" subdir is allowed.
   const outside = path.join(base, 'outside-target');
   fs.mkdirSync(outside, { recursive: true });
   fs.rmSync(path.join(snap.path, 'packages', 'api'), { recursive: true, force: true });
   fs.symlinkSync(outside, path.join(snap.path, 'packages', 'api'));
+  fs.mkdirSync(path.join(root, '..pkg', 'node_modules'), { recursive: true });
+  fs.writeFileSync(path.join(root, '..pkg', 'node_modules', 'ok.js'), 'ok\n');
+  fs.mkdirSync(path.join(snap.path, '..pkg'), { recursive: true });
+  fs.appendFileSync(path.join(root, '.gitignore'), '..pkg/node_modules/\n');
   const res = await copyDependencies({ source: root, path: snap.path });
   assert.equal(fs.existsSync(path.join(outside, 'node_modules')), false, 'symlinked parent cannot escape snapshot');
-  assert.deepEqual(res.copied, ['node_modules']);
+  assert.deepEqual(res.copied.sort(), ['..pkg/node_modules', 'node_modules']);
 
   // 3. Simulated interrupted refresh: package.json changed and HEAD already moved to new commit before git clean ran.
   fs.writeFileSync(path.join(snap.path, 'node_modules', '.stale'), 'old');

@@ -1659,6 +1659,9 @@ test("checkNeedsSkippedVenv blocks path-qualified venv runners and uv --python p
   assert.equal(checkNeedsSkippedVenv([path.join(extVenv, "bin", "uv"), "run", "pytest"], skipped, "/work/repo"), true);
   assert.equal(checkNeedsSkippedVenv(["uv", "run", "--python", path.join(extVenv, "bin", "python"), "pytest"], skipped, "/work/repo"), true);
   assert.equal(checkNeedsSkippedVenv(["uv", "run", "-p", path.join(extVenv, "bin", "python"), "pytest"], skipped, "/work/repo"), true);
+  assert.equal(checkNeedsSkippedVenv(["uv", "run", "--python", extVenv, "pytest"], skipped, "/work/repo"), true);
+  assert.equal(checkNeedsSkippedVenv(["uv", "run", `-p${path.join(extVenv, "bin", "python")}`, "pytest"], skipped, "/work/repo"), true);
+  assert.equal(checkNeedsSkippedVenv(["uv", "run", `-p${extVenv}`, "pytest"], skipped, "/work/repo"), true);
   assert.equal(checkNeedsSkippedVenv(["uv", "run", "--python", "3.12", "pytest"], skipped, "/work/repo"), false);
 });
 

@@ -263,9 +263,12 @@ test('unwrapEnv, sanitizeCheckEnv, and externalEnvReferencesSource fail closed o
   // externalEnvReferencesSource catches uv run --python <ext-venv> and path-qualified /ext-venv/bin/tox.
   assert.equal(externalEnvReferencesSource(['uv', 'run', '--python', join(extVenv, 'bin', 'python'), 'pytest'], { PATH: '/usr/bin' }, source, { root: snap }).unsafe, true);
   assert.equal(externalEnvReferencesSource(['uv', 'run', `-p=${join(extVenv, 'bin', 'python')}`, 'pytest'], { PATH: '/usr/bin' }, source, { root: snap }).unsafe, true);
+  assert.equal(externalEnvReferencesSource(['uv', 'run', '--python', extVenv, 'pytest'], { PATH: '/usr/bin' }, source, { root: snap }).unsafe, true, 'catches venv dir passed to uv --python');
+  assert.equal(externalEnvReferencesSource(['uv', 'run', `-p${join(extVenv, 'bin', 'python')}`, 'pytest'], { PATH: '/usr/bin' }, source, { root: snap }).unsafe, true, 'catches attached -p<path>');
+  assert.equal(externalEnvReferencesSource(['uv', 'run', `-p${extVenv}`, 'pytest'], { PATH: '/usr/bin' }, source, { root: snap }).unsafe, true, 'catches attached -p<venv-dir>');
   assert.equal(externalEnvReferencesSource([join(extVenv, 'bin', 'tox')], { PATH: '/usr/bin' }, source, { root: snap }).unsafe, true);
 
-  // sanitizeCheckEnv strips CONDA_PREFIX, unsafe external UV_PYTHON, and macOS case-variant PATH entries.
+  // sanitizeCheckEnv strips CONDA_PREFIX, unsafe external UV_PYTHON (file or venv dir), relative UV_PYTHON, and macOS case-variant PATH entries.
   const scrubbed = sanitizeCheckEnv({
     CONDA_PREFIX: '/opt/conda/envs/proj',
     UV_PYTHON: join(extVenv, 'bin', 'python'),
@@ -274,4 +277,7 @@ test('unwrapEnv, sanitizeCheckEnv, and externalEnvReferencesSource fail closed o
   assert.equal(scrubbed.CONDA_PREFIX, undefined);
   assert.equal(scrubbed.UV_PYTHON, undefined);
   assert.equal(scrubbed.PATH, '/usr/bin');
+  assert.equal(sanitizeCheckEnv({ UV_PYTHON: extVenv }, [source]).UV_PYTHON, undefined, 'strips unsafe external venv dir in UV_PYTHON');
+  assert.equal(sanitizeCheckEnv({ UV_PYTHON: '../WriterRepo/.venv/bin/python' }, [source]).UV_PYTHON, undefined, 'strips relative path in UV_PYTHON');
+  assert.equal(sanitizeCheckEnv({ UV_PYTHON: '3.12' }, [source]).UV_PYTHON, '3.12', 'keeps bare Python version spec in UV_PYTHON');
 }));

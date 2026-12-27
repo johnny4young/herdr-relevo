@@ -495,7 +495,7 @@ function isRealSubdirOf(rootDir, targetDir) {
   try { realRoot = stripTrailingSep(realNative(rootDir)); } catch { return false; }
   const resolved = stripTrailingSep(path.resolve(targetDir));
   const rel = path.relative(realRoot, resolved);
-  if (rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false;
   let cur = realRoot;
   for (const seg of rel ? rel.split(path.sep) : []) {
     cur = path.join(cur, seg);
@@ -856,7 +856,9 @@ export async function copyDependencies({ source, path: wtPath, signal } = {}) {
       copied.push(name);
       if (name === 'node_modules') {
         try {
-          const { hasLockfile, hash } = await jsInstallInputsHash(realWt, 'HEAD');
+          const repo = await checkoutRepo(realNative(source));
+          const wtEnv = await trustedEnv({ common: repo.common, path: realWt });
+          const { hasLockfile, hash } = await jsInstallInputsHash(realWt, 'HEAD', wtEnv);
           if (hasLockfile) writeNmMeta(realWt, hash);
         } catch { /* non-fatal */ }
       }
