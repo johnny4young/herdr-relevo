@@ -1039,6 +1039,22 @@ test("real git: symlinked worktree admin record is refused by both removeWorktre
   assert.equal(fgRes.ok, false);
   assert.equal(fgRes.error, "git has no record of it");
   assert.equal(existsSync(join(external, "keep.txt")), true, "external dir still untouched");
+  // Intermediate symlink at <common>/worktrees -> <outside> must also be refused before reading or rmSync.
+  const extWorktrees = join(root, "external-worktrees");
+  const extWtRecord = join(extWorktrees, "wt1");
+  mkdirSync(extWtRecord, { recursive: true });
+  writeFileSync(join(extWtRecord, "keep.txt"), "keep-outer\n");
+  writeFileSync(join(extWtRecord, "gitdir"), `${path}/.git\n`);
+  rmSync(worktreesDir, { recursive: true, force: true });
+  symlinkSync(extWorktrees, worktreesDir);
+  const fgOuter = await forgetWorktreeAction({ main: w.main, path, branch: "feat" });
+  assert.equal(fgOuter.ok, false);
+  assert.equal(fgOuter.error, "git has no record of it");
+  assert.equal(existsSync(join(extWtRecord, "keep.txt")), true, "external worktrees target untouched by forget");
+  const rmOuter = await removeWorktreeAction({ main: w.main, path, branch: "feat" });
+  assert.equal(rmOuter.ok, false);
+  assert.match(rmOuter.error, /can't find .* so it changed nothing/);
+  assert.equal(existsSync(join(extWtRecord, "keep.txt")), true, "external worktrees target untouched by remove");
 });
 
 test("real git: codexParent only rmdirs a direct non-symlink 2-segment parent inside /.codex/worktrees/", async (t) => {
@@ -1160,6 +1176,7 @@ test("real git: deletions.log append refuses symlinks and does not hang on FIFOs
   writeFileSync(canary, "untouched\n");
   symlinkSync(canary, join(logRootA, "deletions.log"));
   const delDirA = mkdtempSync(join(realTmp, "relevo-del.sym-log-"));
+  t.after(() => rmSync(delDirA, { recursive: true, force: true }));
   const entryA = join(delDirA, "entry.json");
   writeFileSync(entryA, JSON.stringify({ at: "2026-01-01T00:00:00.000Z", said: "Remove", repo: "app", path, branch: "feat", head: "abc" }));
   const resA = await removeWorktreeAction({ main: w.main, path, branch: "feat", logRoot: logRootA, entryFile: entryA });
@@ -1174,6 +1191,7 @@ test("real git: deletions.log append refuses symlinks and does not hang on FIFOs
   const wtB = join(root, "wt-fifo-log");
   execFileSync("git", ["worktree", "add", "-q", wtB, "-b", "feat-fifo"], { cwd: w.main });
   const delDirB = mkdtempSync(join(realTmp, "relevo-del.fifo-log-"));
+  t.after(() => rmSync(delDirB, { recursive: true, force: true }));
   const entryB = join(delDirB, "entry.json");
   writeFileSync(entryB, JSON.stringify({ at: "2026-01-01T00:00:00.000Z", said: "Remove", repo: "app", path: wtB, branch: "feat-fifo", head: "abc" }));
   const resB = await removeWorktreeAction({ main: w.main, path: wtB, branch: "feat-fifo", logRoot: logRootB, entryFile: entryB });

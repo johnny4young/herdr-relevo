@@ -69,12 +69,29 @@ function readBoundedRegularFile(filePath, maxBytes, { requireUid = false } = {})
   }
 }
 
+function readWorktreesDir(common) {
+  const worktreesDir = path.join(common, 'worktrees');
+  let st;
+  try { st = fs.lstatSync(worktreesDir); } catch (err) {
+    if (err?.code === 'ENOENT') return { worktreesDir, entries: [] };
+    throw err;
+  }
+  if (!st.isDirectory() || st.isSymbolicLink()) return { worktreesDir, entries: [] };
+  let entries;
+  try { entries = fs.readdirSync(worktreesDir); } catch (err) {
+    if (err?.code === 'ENOENT') entries = [];
+    else throw err;
+  }
+  return { worktreesDir, entries };
+}
+
 function nonSymlinkRecordDir(worktreesDir, entry) {
   const recordDir = path.join(worktreesDir, entry);
   if (path.dirname(recordDir) !== worktreesDir) return null;
   let st;
   try { st = fs.lstatSync(recordDir); } catch { return null; }
   if (!st.isDirectory() || st.isSymbolicLink()) return null;
+  try { if (fs.realpathSync(recordDir) !== recordDir) return null; } catch { return null; }
   return recordDir;
 }
 
@@ -90,12 +107,7 @@ async function findWorktreeAdmin(main, wtPath) {
   const realPath = realParent(wtPath);
   const commonRes = await sandboxGit(main, [...QUIET, 'rev-parse', '--path-format=absolute', '--git-common-dir']);
   const common = fs.realpathSync(commonRes.stdout.trim());
-  const worktreesDir = path.join(common, 'worktrees');
-  let entries;
-  try { entries = fs.readdirSync(worktreesDir); } catch (err) {
-    if (err?.code === 'ENOENT') entries = [];
-    else throw err;
-  }
+  const { worktreesDir, entries } = readWorktreesDir(common);
   for (const entry of entries) {
     const recordDir = nonSymlinkRecordDir(worktreesDir, entry);
     if (!recordDir) continue;
@@ -107,7 +119,6 @@ async function findWorktreeAdmin(main, wtPath) {
       try { candReal = realParent(candidate); } catch { candReal = null; }
     }
     if (candidate === realPath || candReal === realPath || sameFile(candidate, realPath)) {
-      if (fs.realpathSync(recordDir) !== recordDir) continue;
       return { realPath, admin: recordDir };
     }
   }
@@ -224,12 +235,7 @@ const realDeps = {
     } catch {
       throw Error('could not read the repo');
     }
-    const worktreesDir = path.join(common, 'worktrees');
-    let entries;
-    try { entries = fs.readdirSync(worktreesDir); } catch (err) {
-      if (err?.code === 'ENOENT') entries = [];
-      else throw err;
-    }
+    const { worktreesDir, entries } = readWorktreesDir(common);
     const records = [];
     for (const entry of entries) {
       const recordDir = nonSymlinkRecordDir(worktreesDir, entry);
