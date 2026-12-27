@@ -1,0 +1,224 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and publish (vX.Y.Z)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Validate release tag
+        id: meta
+        env:
+          RAW_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ ! "$RAW_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Release tag must match vX.Y.Z (got: $RAW_TAG)"
+            exit 1
+          fi
+          version="${RAW_TAG#v}"
+          echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+
+      - name: Tests (relevo)
+        working-directory: mods/relevo
+        env:
+          RELEVO_TEST_NO_SANDBOX: "1"
+        run: ls test/*.test.mjs > /dev/null && node --test 'test/*.test.mjs'
+
+      - name: Tests (other mods)
+        run: |
+          for mod in mods/relevo-files mods/relevo-agents mods/relevo-spaces mods/relevo-tabs; do
+            (cd "$mod" && ls test/*.test.mjs > /dev/null && node --test 'test/*.test.mjs')
+          done
+
+      - name: Script tests
+        run: ls scripts/tests/*.test.mjs > /dev/null && node --test 'scripts/tests/*.test.mjs'
+
+      - name: Lint and static checks
+        run: |
+          npx --yes eslint@10.13.0 mods scripts site
+          ! grep -rIn --exclude-dir=test -e '/Users/' -e '/home/[a-z]' mods layouts keys.json
+          sh -n scripts/install-release.sh
+          bash -n scripts/update-homebrew-tap.sh
+
+      - name: Build and smoke-test release artifacts
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          node scripts/release-archive.mjs --version "$VERSION" --out dist
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          tar -xzf "dist/herdr-relevo-${VERSION}.tar.gz" -C "$tmp"
+          app_home="${tmp}/herdr-app"
+          mkdir -p "$app_home"
+          node "${tmp}/herdr-relevo-${VERSION}/scripts/relevo.mjs" install --root "$app_home"
+          node "${tmp}/herdr-relevo-${VERSION}/scripts/relevo.mjs" doctor --files-only --root "$app_home"
+          installed="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).version)' "${app_home}/relevo-install/installed.json")"
+          test "$installed" = "$VERSION"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist
+          retention-days: 5
+          if-no-files-found: error
+
+  publish:
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.build-and-test.outputs.tag }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
+
+      - name: Verify release artifacts
+        env:
+          VERSION: ${{ needs.build-and-test.outputs.version }}
+        run: |
+          for f in "dist/herdr-relevo-${VERSION}.tar.gz" "dist/install-release.sh" "dist/SHA256SUMS.txt"; do
+            test -s "$f"
+          done
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+
+      - name: Publish GitHub Release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build-and-test.outputs.tag }}
+          VERSION: ${{ needs.build-and-test.outputs.version }}
+        run: |
+          set -euo pipefail
+          archive="herdr-relevo-${VERSION}.tar.gz"
+          expected=("$archive" "install-release.sh" "SHA256SUMS.txt")
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
+          extract_sha() {
+            node -e '
+              const fs = require("node:fs");
+              const text = fs.readFileSync(process.argv[1], "utf8");
+              const target = process.argv[2];
+              const m = text.split(/\r?\n/).map((l) => /^([0-9a-fA-F]{64}) [ *](.+)$/.exec(l)).find((x) => x && x[2] === target);
+              if (!m) process.exit(1);
+              console.log(m[1].toLowerCase());
+            ' "$1" "$archive"
+          }
+
+          verify_remote_assets() {
+            local meta
+            meta="$(gh release view "$TAG" --json assets)"
+            node -e '
+              const data = JSON.parse(process.argv[1]);
+              const names = new Set((data.assets || []).map((a) => a.name));
+              const missing = process.argv.slice(2).filter((n) => !names.has(n));
+              if (missing.length) {
+                console.error(`Release is missing expected assets: ${missing.join(", ")}`);
+                process.exit(1);
+              }
+            ' "$meta" "${expected[@]}"
+          }
+
+          if meta="$(gh release view "$TAG" --json isDraft,assets 2>/dev/null)"; then
+            is_draft="$(node -e 'console.log(JSON.parse(process.argv[1]).isDraft ? "true" : "false")' "$meta")"
+            if [[ "$is_draft" == "false" ]]; then
+              asset_state="$(node -e '
+                const data = JSON.parse(process.argv[1]);
+                const names = new Set((data.assets || []).map((a) => a.name));
+                const exp = process.argv.slice(2);
+                const missing = exp.filter((n) => !names.has(n));
+                if (missing.length === 0) console.log("complete");
+                else if (names.size === 0) console.log("empty");
+                else { console.error(`Published release has partial assets; missing: ${missing.join(", ")}`); process.exit(1); }
+              ' "$meta" "${expected[@]}")"
+
+              if [[ "$asset_state" == "complete" ]]; then
+                echo "Release ${TAG} is already published with all 3 assets; reusing published SHA256SUMS.txt."
+                gh release download "$TAG" --pattern "SHA256SUMS.txt" --dir "$tmp"
+                sha="$(extract_sha "${tmp}/SHA256SUMS.txt")"
+              else
+                echo "Release ${TAG} is published with 0 assets; uploading release artifacts without clobbering."
+                gh release upload "$TAG" "dist/${archive}" "dist/install-release.sh" "dist/SHA256SUMS.txt"
+                verify_remote_assets
+                sha="$(extract_sha "dist/SHA256SUMS.txt")"
+              fi
+            else
+              gh release upload "$TAG" --clobber "dist/${archive}" "dist/install-release.sh" "dist/SHA256SUMS.txt"
+              verify_remote_assets
+              gh release edit "$TAG" --draft=false
+              sha="$(extract_sha "dist/SHA256SUMS.txt")"
+            fi
+          else
+            notes_file="${tmp}/notes.md"
+            node -e '
+              const fs = require("node:fs");
+              const changelog = fs.readFileSync("CHANGELOG.md", "utf8");
+              const ver = process.argv[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              const m = new RegExp(`^## ${ver}(?:\\s|$)[\\s\\S]*?(?=^## |$)`, "m").exec(changelog);
+              if (m) fs.writeFileSync(process.argv[2], m[0].trim() + "\n");
+            ' "$VERSION" "$notes_file"
+
+            if [[ -s "$notes_file" ]]; then
+              gh release create "$TAG" --draft --title "$TAG" --notes-file "$notes_file"
+            else
+              gh release create "$TAG" --draft --title "$TAG" --generate-notes
+            fi
+            gh release upload "$TAG" --clobber "dist/${archive}" "dist/install-release.sh" "dist/SHA256SUMS.txt"
+            verify_remote_assets
+            gh release edit "$TAG" --draft=false
+            sha="$(extract_sha "dist/SHA256SUMS.txt")"
+          fi
+
+          echo "sha256=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Update Homebrew tap
+        env:
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+          VERSION: ${{ needs.build-and-test.outputs.version }}
+          SHA256: ${{ steps.release.outputs.sha256 }}
+          REPO: ${{ github.repository }}
+        run: |
+          scripts/update-homebrew-tap.sh \
+            --version "$VERSION" \
+            --sha256 "$SHA256" \
+            --repo "$REPO"

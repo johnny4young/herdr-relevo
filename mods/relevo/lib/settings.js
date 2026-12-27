@@ -24,7 +24,7 @@ export const parseList = (text) => (text ?? "").split(",").map((s) => s.trim()).
 // The ABOUT line: what is installed, and a newer release when GitHub has one.
 export function aboutLine({ relevo, herdr, latest }) {
   const parts = [`Relevo ${relevo ?? "not installed by install.sh"}`, herdr && `Herdr ${herdr}`].filter(Boolean);
-  const update = relevo && newer(latest, relevo) ? `${latest} available: git pull --ff-only, then ./install.sh` : null;
+  const update = relevo && newer(latest, relevo) ? `${latest} available: relevo update, or re-run the installer` : null;
   return { text: parts.join(" · "), update };
 }
 

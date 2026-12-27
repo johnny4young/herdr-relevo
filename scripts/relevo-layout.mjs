@@ -80,7 +80,13 @@ export function rollbackLayout(backup) {
   if (digest(entry.target) !== entry.original) atomic(entry.target, fs.readFileSync(path.join(backup, 'original-layout.json')), entry.mode);
   return entry;
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isEntrypoint(metaUrl) {
+  if (!process.argv[1]) return false;
+  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(metaUrl)); }
+  catch { return path.resolve(process.argv[1]) === fileURLToPath(metaUrl); }
+}
+
+if (isEntrypoint(import.meta.url)) {
   const [action, target, backup] = process.argv.slice(2);
   if (action === 'install' && target && backup) installLayout(target, backup);
   else if (action === 'rollback' && target) rollbackLayout(target);

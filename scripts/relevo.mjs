@@ -19,9 +19,10 @@ const LAYOUTS = ['layouts/relevo.json', 'layouts/relevo.svg'];
 const CONFIG = 'mods/relevo/config.js';
 const STATE = 'relevo-install';
 const COMMUNITY = ['issues'];
-const HELP = `Usage: relevo.mjs <install|doctor|smoke|uninstall|glance|stats|mcp> [options]
+const HELP = `Usage: relevo.mjs <install|update|doctor|smoke|uninstall|glance|stats|mcp|version> [options]
 
-  install     Install Relevo, or update it. A file you changed is kept, with the new one beside it as <file>.new.
+  install     Install Relevo, or update it from this source. A file you changed is kept, with the new one beside it as <file>.new.
+  update      Download, verify and install the latest (or --version <tag>) GitHub release, then run doctor.
   doctor      Check the installed files, the keys and the programs Relevo runs. Exits 1 when something is wrong.
   smoke       Load each installed mod in Herdr and try the hc calls Relevo reads. Run it after Herdr updates.
   uninstall   Remove the files install wrote and you did not change. Your config.js, keys and data stay.
@@ -29,12 +30,16 @@ const HELP = `Usage: relevo.mjs <install|doctor|smoke|uninstall|glance|stats|mcp
               and its webhook alert forwarder: glance forward [--url <https://...>|stop|status]
   stats       Show prompt-cache hit ratios and stuck/rejected run causes: stats [--days <n>] [--account <key>] [--json]
   mcp         Answer an agent over MCP (stdio, read-only): account quotas, runs and Land Trains
+  version     Print Relevo's version (also --version / -v)
 
-  --dry-run        Say what would change and write nothing
-  --root <dir>     The Herdr app folder (default: $HERDR_APP_HOME, else ~/.config/herdr-app)
-  --source <dir>   A Relevo checkout (default: the one this script is in)
-  --files-only     doctor: only the installed files, not the programs or the keys
-  --only <panels>  install: the panels to show, of spaces, agents, tabs, files, reviews (or all). Settings changes it later
+  --dry-run          Say what would change and write nothing
+  --root <dir>       The Herdr app folder (default: $HERDR_APP_HOME, else ~/.config/herdr-app)
+  --source <dir>     A Relevo checkout (default: the one this script is in)
+  --files-only       doctor: only the installed files, not the programs or the keys
+  --only <panels>    install/update: the panels to show, of spaces, agents, tabs, files, reviews (or all). Settings changes it later
+  --allow-downgrade  install/update: allow installing an older version over a newer installed one
+  --version <tag>    update: install a specific release tag (vX.Y.Z or X.Y.Z)
+  --skip-doctor      update: skip running doctor after installing
 `;
 
 const sha = (data) => createHash('sha256').update(data).digest('hex');
@@ -69,7 +74,47 @@ export function sourceFiles(source, on = PANEL_KEYS) {
   return files;
 }
 
-export const versionOf = (source) => /^## (\d+\.\d+\.\d+)/m.exec(read(path.join(source, 'CHANGELOG.md'))?.toString() ?? '')?.[1] ?? 'unknown';
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const parseSemver = (v) => SEMVER.exec(String(v ?? '').trim())?.slice(1).map(Number) ?? null;
+
+export function compareSemver(a, b) {
+  const x = parseSemver(a), y = parseSemver(b);
+  if (!x || !y) return null;
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+  return 0;
+}
+
+export function versionOf(source) {
+  const pinned = read(path.join(source, 'VERSION'))?.toString().trim() ?? '';
+  if (SEMVER.test(pinned)) return pinned;
+  return /^## (\d+\.\d+\.\d+)/m.exec(read(path.join(source, 'CHANGELOG.md'))?.toString() ?? '')?.[1] ?? 'unknown';
+}
+
+const shellQuote = (s) => (!s || /[^\w./@-]/.test(s) ? `'${s.replaceAll("'", "'\\''")}'` : s);
+
+function missingCommunityHint(mod, root) {
+  if (mod !== 'issues') return null;
+  const quotedRoot = shellQuote(root);
+  return `tmp=$(mktemp -d) && git clone --depth 1 https://github.com/jankeesvw/herdr-issues.git "$tmp" && mkdir -p ${quotedRoot}/mods && cp -R "$tmp/mods/issues" ${quotedRoot}/mods/issues && rm -rf "$tmp"`;
+}
+
+// Keep a stable node symlink path so Homebrew node upgrades do not break Runs.
+export function stableNodePath(execPath = process.execPath, env = process.env) {
+  const override = env?.RELEVO_NODE_BIN;
+  if (override) {
+    try { fs.accessSync(override, fs.constants.X_OK); return override; } catch { /* fall through */ }
+  }
+  const match = /^(.+)\/Cellar\/(node(?:@[^/]+)?)\/[^/]+\/bin\/node$/.exec(execPath ?? '');
+  if (match) {
+    const optPath = `${match[1]}/opt/${match[2]}/bin/node`;
+    try {
+      fs.accessSync(optPath, fs.constants.X_OK);
+      if (fs.realpathSync(optPath) === fs.realpathSync(execPath)) return optPath;
+    } catch { /* fall through */ }
+  }
+  return execPath;
+}
+
 const manifestPath = (root) => path.join(root, STATE, 'installed.json');
 export function readManifest(root) {
   try {
@@ -171,8 +216,12 @@ export function stopIdleCoordinator(root, { log = () => {}, kill = process.kill,
   return 'stopped';
 }
 
-export function install({ source, root, dry = false, log = () => {}, coordinator = {}, panels }) {
+export function install({ source, root, dry = false, allowDowngrade = false, env = process.env, log = () => {}, coordinator = {}, panels }) {
   if (!fs.existsSync(root)) throw Error(`${root} does not exist. Open the Herdr app once, or pass --root.`);
+  const existing = readManifest(root), sourceVersion = versionOf(source);
+  if (existing?.version && compareSemver(existing.version, sourceVersion) === 1 && !allowDowngrade) {
+    throw Error(`Installed Relevo ${existing.version} is newer than ${sourceVersion}. Pass --allow-downgrade to install it anyway.`);
+  }
   const on = panels ?? storedPanels(root);
   if (panels) log(`panels ${PANEL_KEYS.map((k) => `${k} ${on.includes(k) ? 'on' : 'off'}`).join(', ')}`);
   if (panels && !dry) writeAtomic(path.join(root, PANELS_FILE), panelsText(on));
@@ -206,12 +255,17 @@ export function install({ source, root, dry = false, log = () => {}, coordinator
     }
     writeAtomic(manifestPath(root), `${JSON.stringify({ version: versionOf(source), installedAt: new Date().toISOString(), files, keys: keys.ours }, null, 2)}\n`);
     // The Herdr app's PATH has no node from fnm or nvm: Runs start the node this install ran with.
-    writeAtomic(path.join(root, STATE, 'node'), `${process.execPath}\n`);
+    writeAtomic(path.join(root, STATE, 'node'), `${stableNodePath(process.execPath, env)}\n`);
     if (steps.some((step) => !['same', 'keep', 'stay'].includes(step.how) && /^mods\/relevo\/(runtime|lib)\//.test(step.rel))) stopIdleCoordinator(root, { log, ...coordinator });
+  }
+  for (const mod of COMMUNITY) {
+    if (fs.existsSync(path.join(root, 'mods', mod))) continue;
+    const cmd = missingCommunityHint(mod, root);
+    log(cmd ? `note   mod ${mod} is missing — install it in one step (or from https://herdr.dev): ${cmd}` : `note   mod ${mod} is missing — install it from https://herdr.dev`);
   }
   const summary = [...Object.entries(count).filter(([how]) => how !== 'same' && how !== 'stay').map(([how, n]) => `${n} ${how}`),
     ...(Object.keys(keys.add).length + keys.moved.length ? [`${Object.keys(keys.add).length + keys.moved.length} keys`] : [])].join(', ');
-  log(`${dry ? 'Would install' : 'Installed'} Relevo ${versionOf(source)} in ${root}: ${summary || 'nothing to change'}.`);
+  log(`${dry ? 'Would install' : 'Installed'} Relevo ${sourceVersion} in ${root}: ${summary || 'nothing to change'}.`);
   if (!dry && fs.existsSync(backup)) log(`What it replaced is in ${backup}`);
   if (!dry) pruneBackups(root);
   return { steps, keys, count };
@@ -285,20 +339,29 @@ export function doctor({ source, root, filesOnly = false, env = process.env, log
   const node = read(path.join(root, STATE, 'node'))?.toString().trim();
   if (!node) fail('Relevo does not know which node runs its Runs. Run install.');
   else { try { fs.accessSync(node, fs.constants.X_OK); ok(`Runs use ${node}`); } catch { fail(`Runs use ${node}, which is gone. Run install again.`); } }
-  const current = source && fs.existsSync(path.join(source, 'CHANGELOG.md')) ? versionOf(source) : null;
-  if (current && current !== manifest.version) warn(`installed ${manifest.version}, this checkout is ${current}: run install to update`);
+  const hasSourceVersion = source && (fs.existsSync(path.join(source, 'VERSION')) || fs.existsSync(path.join(source, 'CHANGELOG.md')));
+  const current = hasSourceVersion ? versionOf(source) : null;
+  const installedNewer = Boolean(current && compareSemver(manifest.version, current) === 1);
+  if (installedNewer) warn(`installed ${manifest.version} is newer than this source (${current})`);
+  else if (current && current !== manifest.version) warn(`installed ${manifest.version}, this checkout is ${current}: run install to update`);
   // The same version can still lag: merged work lands before a release.
-  const behind = current ? plan(source, root).filter((step) => ["new", "update", "adopt", "remove"].includes(step.how) && !step.unrecorded).length : 0;
+  const behind = current && !installedNewer ? plan(source, root).filter((step) => ["new", "update", "adopt", "remove"].includes(step.how) && !step.unrecorded).length : 0;
   if (behind) warn(`the install is behind this checkout: ${behind} ${behind === 1 ? "file differs" : "files differ"}. Run install to update`);
   if (filesOnly) return { failed };
 
-  for (const mod of COMMUNITY) if (fs.existsSync(path.join(root, 'mods', mod))) ok(`mod ${mod}`); else fail(`mod ${mod} is missing: install it from herdr.dev`);
+  for (const mod of COMMUNITY) {
+    if (fs.existsSync(path.join(root, 'mods', mod))) ok(`mod ${mod}`);
+    else {
+      const cmd = missingCommunityHint(mod, root);
+      fail(cmd ? `mod ${mod} is missing: install it in one step (or from https://herdr.dev): ${cmd}` : `mod ${mod} is missing: install it from herdr.dev`);
+    }
+  }
   const herdr = currentVersions(env), record = readSmoke(root);
   if (smokeDue(record, herdr)) warn(`herdr-app ${herdr.app} / hc ${herdr.core} not smoke-tested yet: run smoke`);
   else if (record && !record.passed) fail(`smoke failed on herdr-app ${record.app} / hc ${record.core}: ${record.failures[0] ?? 'see smoke'}`);
   else if (record) ok(`smoke passed on herdr-app ${record.app} / hc ${record.core}`);
   if (fs.existsSync(path.join(root, 'mods/space-folders'))) warn(`the space-folders mod is no longer needed: Spaces keeps the same folders. Remove ${path.join(root, 'mods/space-folders')}`);
-  if (source) {
+  if (source && !installedNewer) {
     const keys = missingKeys(source, root);
     if (keys.unreadable) warn('keys.json is not plain JSON: check Relevo\'s keys by hand');
     else if (Object.keys(keys.add).length + keys.moved.length) warn(`${Object.keys(keys.add).length + keys.moved.length} of Relevo's keys are not in keys.json (${[...Object.values(keys.add), ...keys.moved].join(', ')}): run install`);
@@ -315,7 +378,7 @@ export function doctor({ source, root, filesOnly = false, env = process.env, log
     const check = spawnSync('bash', [hook, '--check'], { env, encoding: 'utf8' });
     if (check.status === 0) ok('hook installed in every account');
     else {
-      const q = /[^\w./@-]/.test(hook) ? `'${hook.replaceAll("'", "'\\''")}'` : hook;
+      const q = shellQuote(hook);
       warn(`the optional hook is not installed in every account (account chips, resumed handoffs, whole permission cards): ${(check.stdout ?? '').trim().split('\n').join('; ')}. To set it up: bash ${q} --install (see hooks/HOOK.md)`);
     }
   }
@@ -351,11 +414,29 @@ export function main(argv, { log = console.log, env = process.env } = {}) {
       .then(({ runMcpServer }) => runMcpServer({ env }))
       .catch((error) => { log(`relevo: ${error.message}`); return 1; });
   }
+  if (command === 'version' || command === '--version' || command === '-v') {
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '--source' && rest[i + 1]) options.source = path.resolve(rest[++i]);
+      else { log(`Unknown option: ${rest[i]}\n\n${HELP}`); return 2; }
+    }
+    log(versionOf(options.source));
+    return 0;
+  }
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--dry-run') options.dry = true;
     else if (rest[i] === '--files-only') options.filesOnly = true;
     else if (rest[i] === '--json') options.json = true;
-    else if (rest[i] === '--days' && rest[i + 1]) {
+    else if (rest[i] === '--allow-downgrade') {
+      if (command !== 'install' && command !== 'update') { log(`relevo: --allow-downgrade is only valid for install or update`); return 2; }
+      options.allowDowngrade = true;
+    } else if (rest[i] === '--skip-doctor') {
+      if (command !== 'update') { log(`relevo: --skip-doctor is only valid for update`); return 2; }
+      options.skipDoctor = true;
+    } else if (rest[i] === '--version') {
+      if (command !== 'update') { log(`relevo: --version is only valid as a top-level flag or with update`); return 2; }
+      if (!rest[i + 1] || rest[i + 1].startsWith('-')) { log(`relevo: --version requires a release version`); return 2; }
+      options.version = rest[++i];
+    } else if (rest[i] === '--days' && rest[i + 1]) {
       const n = Number(rest[++i]);
       if (!Number.isInteger(n) || n < 1 || n > 365) { log(`relevo: --days must be an integer between 1 and 365 (got ${rest[i]})`); return 2; }
       options.days = n;
@@ -365,8 +446,21 @@ export function main(argv, { log = console.log, env = process.env } = {}) {
     else { log(`Unknown option: ${rest[i]}\n\n${HELP}`); return 2; }
   }
   try {
-    if (command === 'install') install({ ...options, log });
-    else if (command === 'uninstall') uninstall({ ...options, log });
+    if (command === 'install') install({ ...options, env, log });
+    else if (command === 'update') {
+      return import('./lib/release.mjs')
+        .then(({ update }) => update({
+          root: options.root,
+          version: options.version,
+          dry: options.dry,
+          skipDoctor: options.skipDoctor,
+          panels: options.panels,
+          allowDowngrade: options.allowDowngrade,
+          env,
+          log,
+        }))
+        .catch((error) => { log(`relevo: ${error.message}`); return 1; });
+    } else if (command === 'uninstall') uninstall({ ...options, log });
     else if (command === 'doctor') return doctor({ ...options, env, log }).failed ? 1 : 0;
     else if (command === 'smoke') return smokeTest({ root: options.root, env, log }).then((r) => (r.failed ? 1 : 0), (error) => { log(`relevo: ${error.message}`); return 1; });
     else if (command === 'stats') { stats({ ...options, env, log }); return 0; }
@@ -375,4 +469,10 @@ export function main(argv, { log = console.log, env = process.env } = {}) {
   } catch (error) { log(`relevo: ${error.message}`); return 1; }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) Promise.resolve(main(process.argv.slice(2))).then((code) => { process.exitCode = code; });
+function isEntrypoint(metaUrl) {
+  if (!process.argv[1]) return false;
+  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(metaUrl)); }
+  catch { return path.resolve(process.argv[1]) === fileURLToPath(metaUrl); }
+}
+
+if (isEntrypoint(import.meta.url)) Promise.resolve(main(process.argv.slice(2))).then((code) => { process.exitCode = code; });

@@ -87,6 +87,7 @@ test("the mod runs it once per Herdr update, records it, and speaks only on fail
   assert.equal((await smokeAfterUpdate()).failed, 2);
   assert.equal(fake.notices.length, 1);
   assert.match(fake.notices[0].title, /0\.1\.17/);
+  assert.match(fake.notices[0].body, /More: relevo smoke \(or node scripts\/relevo\.mjs smoke\)/);
   assert.equal(fake.notices[0].level, "error");
 });
 
