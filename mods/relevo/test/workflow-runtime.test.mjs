@@ -1604,3 +1604,191 @@ test("a reviewer that did not open waits for a retry, and new work starts withou
   assert.equal(await fail("late"), true);
   assert.equal(task().reviewerOpenError, null);
 });
+
+async function rateLimitFixture({ maxMinutes = 20 } = {}) {
+  const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-rl-"));
+  const home = path.join(base, "home"), userHome = path.join(base, "user"), root = path.join(base, "repo");
+  fs.mkdirSync(home); fs.mkdirSync(path.join(userHome, ".cache", "herdr-relevo"), { recursive: true }); fs.mkdirSync(root);
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  execFileSync("git", ["config", "user.email", "test@example.invalid"], { cwd: root });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
+  fs.writeFileSync(path.join(root, "README.md"), "fixture\n");
+  execFileSync("git", ["add", "."], { cwd: root }); execFileSync("git", ["commit", "-qm", "fixture"], { cwd: root });
+  fs.writeFileSync(path.join(home, "relevo-goals.json"), JSON.stringify({ goals: [{ id: "g1", state: "open" }] }));
+  const sends = [], interrupts = [];
+  const actorState = new Map();
+  let now = Date.parse("2026-01-02T12:00:00Z");
+  const runCommand = async ([, ...args]) => {
+    if (args[0] === "get") {
+      const st = actorState.get(args[2]) ?? { state: "idle", labels: { "agent.account": "personal" } };
+      return { code: 0, stdout: JSON.stringify({ state: "live", status: { app: "claude", state: st.state }, labels: st.labels ?? {}, report: st.report ?? null, cwd: root, turn: st.turn ?? 1 }) };
+    }
+    if (args[0] === "send") { sends.push(args); return { code: 0, stdout: "", stderr: "" }; }
+    if (args[0] === "interrupt") { interrupts.push(args[1]); return { code: 0, stdout: "" }; }
+    throw new Error(`unexpected hc ${args[0]}`);
+  };
+  const runtime = createRuntime({
+    home, userHome, runCommand, clock: () => now,
+    fingerprintImpl: async () => "rev-1",
+    checksImpl: async () => [{ argv: ["npm", "test"], code: 0, stdout: "", stderr: "" }],
+  });
+  const created = await runtime.command({ action: "create", start: true, task: {
+    goalId: "g1", title: "Rate limited run", criteria: "Completes after reset", root,
+    executor: { address: "exec-rl", label: "Personal" }, reviewer: { address: "rev-rl", label: "Work" },
+    checks: [["npm", "test"]], maxRounds: 2, maxMinutes,
+  } });
+  const taskId = created.result.taskId;
+  const writeQuota = (account, payload) => fs.writeFileSync(path.join(userHome, ".cache", "herdr-relevo", `quota-${account}.json`), JSON.stringify(payload));
+  const report = (status, summary) => {
+    const t = runtime.read().tasks.find((x) => x.id === taskId), a = t.attempts.at(-1);
+    const token = sends.map((args) => args.at(-1)).find((txt) => txt.includes(a.id))?.match(/"token":"([^"]+)"/)?.[1];
+    const reports = path.join(home, "relevo-workflow", "reports"); fs.mkdirSync(reports, { recursive: true });
+    fs.writeFileSync(path.join(reports, `${a.id}.json`), JSON.stringify({ attemptId: a.id, token, status, summary }));
+  };
+  return {
+    base, home, userHome, runtime, taskId, sends, interrupts, writeQuota, report,
+    task: () => runtime.read().tasks.find((x) => x.id === taskId),
+    setActor: (addr, val) => actorState.set(addr, val),
+    setNow: (ms) => { now = ms; },
+    get now() { return now; },
+  };
+}
+
+test("Runs: pauses maxMinutes during rate-limit wait (40m-old 98% snapshot), holds queued messages, handles sleep wake-grace, and completes on resume", async (t) => {
+  const f = await rateLimitFixture({ maxMinutes: 20 });
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  await f.runtime.tick();
+  assert.equal(f.task().state, "running");
+  assert.equal(f.sends.length, 1);
+
+  // 40-minute-old raw quota snapshot at 98%, resetting in 45m.
+  const nowSec = f.now / 1000;
+  f.writeQuota("personal", {
+    updated: nowSec - 40 * 60,
+    rate_limits: { five_hour: { used_percentage: 98, resets_at: nowSec + 45 * 60 } },
+  });
+  f.setActor("exec-rl", { state: "done", labels: { "agent.account": "personal", "agent.stop": "rate_limit" } });
+  await f.runtime.tick();
+
+  let cur = f.task(), att = cur.attempts.at(-1);
+  assert.equal(cur.state, "running");
+  assert.equal(att.rateLimitedAt, f.now);
+  assert.equal(att.resetsAt, (nowSec + 45 * 60) * 1000);
+  assert.match(cur.waitsFor ?? "", /^Waiting for quota reset \(/);
+
+  // Queue a follow-up message while waiting -> must NOT be delivered via hc send.
+  await f.runtime.command({ action: "message", taskId: f.taskId, text: "queued note", mode: "queue" });
+
+  // Advance +25m and +40m (past maxMinutes=20): does NOT time out, does NOT interrupt, does NOT send queued message.
+  f.setNow(f.now + 25 * 60000);
+  await f.runtime.tick();
+  assert.equal(f.task().state, "running");
+  assert.equal(f.interrupts.length, 0);
+  assert.equal(f.sends.length, 1);
+
+  f.setNow(f.now + 15 * 60000);
+  await f.runtime.tick();
+  assert.equal(f.task().state, "running");
+  assert.equal(f.interrupts.length, 0);
+
+  // Machine sleeps past resetsAt (e.g. wakes at resetsAt + 10m): creditSleep sets wokeAt without double-crediting pausedMs.
+  const wakeAt = att.resetsAt + 10 * 60000;
+  f.setNow(wakeAt);
+  transaction(f.home, (doc) => creditSleep(doc, 15 * 60000, wakeAt));
+  const afterSleep = f.task().attempts.at(-1);
+  assert.equal(afterSleep.wokeAt, wakeAt);
+  assert.equal(afterSleep.pausedMs ?? 0, 0, "does not double-credit sleep into pausedMs while waiting");
+
+  // Still inside wake grace (+30s): does NOT expire!
+  f.setNow(wakeAt + 30_000);
+  await f.runtime.tick();
+  assert.equal(f.task().state, "running");
+
+  // Auto-resume fires (agent.stop cleared, status working): credits pausedMs and clears wait fields.
+  f.setActor("exec-rl", { state: "working", labels: { "agent.account": "personal" } });
+  await f.runtime.tick();
+  cur = f.task(); att = cur.attempts.at(-1);
+  assert.equal(cur.state, "running");
+  assert.equal(cur.waitsFor, null);
+  assert.equal(att.rateLimitedAt, undefined);
+  assert.ok(att.pausedMs >= 55 * 60000, `expected pausedMs credited, got ${att.pausedMs}`);
+
+  // Report completes cleanly and moves straight to reviewer dispatch.
+  f.setActor("exec-rl", { state: "done", labels: { "agent.account": "personal" } });
+  f.report("completed", "Done after quota reset");
+  await f.runtime.tick();
+  assert.equal(f.task().attempts[0].state, "reported");
+  assert.equal(f.task().attempts[0].report.status, "completed");
+  assert.equal(f.task().attempts.at(-1).role, "reviewer");
+  assert.equal(f.task().waitsFor, null);
+});
+
+test("Runs: explicit Wait with unknown reset (0) waits until Stop waiting; transient 429 keeps deadline; >24h reset blocks and recovers", async (t) => {
+  // 1. Explicit Wait with unknown reset (0) waits past maxMinutes, then blocks when user stops waiting, and recovers when working.
+  const f1 = await rateLimitFixture({ maxMinutes: 10 });
+  t.after(() => fs.rmSync(f1.base, { recursive: true, force: true }));
+  await f1.runtime.tick();
+  f1.setActor("exec-rl", { state: "done", labels: { "agent.account": "personal", "agent.stop": "rate_limit", "relevo.wait-reset": `0:${Math.floor(f1.now / 1000)}:1` } });
+  await f1.runtime.tick();
+  assert.equal(f1.task().state, "running");
+  assert.equal(f1.task().waitsFor, "Waiting for quota reset");
+  assert.equal(f1.task().attempts.at(-1).resetsAt, undefined);
+
+  f1.setNow(f1.now + 30 * 60000);
+  await f1.runtime.tick();
+  assert.equal(f1.task().state, "running", "open-ended explicit Wait never times out");
+  assert.equal(f1.interrupts.length, 0);
+
+  // Stop waiting (clear wait label) -> blocks with stoppedBy=limit, keeping rateLimitedAt paused.
+  f1.setActor("exec-rl", { state: "done", labels: { "agent.account": "personal", "agent.stop": "rate_limit" } });
+  await f1.runtime.tick();
+  assert.equal(f1.task().state, "blocked");
+  assert.equal(f1.task().stoppedBy, "limit");
+  assert.ok(Number.isFinite(f1.task().attempts.at(-1).rateLimitedAt));
+
+  // Even +30m past maxMinutes while limit-blocked: never times out, never sends queued message.
+  await f1.runtime.command({ action: "message", taskId: f1.taskId, text: "hold me", mode: "queue" });
+  f1.setNow(f1.now + 30 * 60000);
+  await f1.runtime.tick();
+  assert.equal(f1.task().state, "blocked");
+  assert.equal(f1.task().attempts.at(-1).timedOut, undefined);
+  assert.equal(f1.sends.length, 1);
+
+  // User presses Enter / agent resumes working -> recovers to running, allowing a second limit wait cleanly.
+  f1.setActor("exec-rl", { state: "working", labels: { "agent.account": "personal" } });
+  await f1.runtime.tick();
+  assert.equal(f1.task().state, "running");
+  assert.equal(f1.task().stoppedBy, undefined);
+  assert.equal(f1.task().attempts.at(-1).resetWaitExpired, undefined);
+  assert.ok(f1.task().attempts.at(-1).pausedMs >= 60 * 60000);
+
+  // 2. 3-day reset without explicit Wait blocks immediately (no interruptAttempt) and can recover when user clicks Wait.
+  const f2 = await rateLimitFixture({ maxMinutes: 10 });
+  t.after(() => fs.rmSync(f2.base, { recursive: true, force: true }));
+  await f2.runtime.tick();
+  const nowSec = f2.now / 1000;
+  f2.writeQuota("personal", { updated: nowSec, rate_limits: { seven_day: { used_percentage: 100, resets_at: nowSec + 3 * 86400 } } });
+  f2.setActor("exec-rl", { state: "done", labels: { "agent.account": "personal", "agent.stop": "rate_limit" } });
+  await f2.runtime.tick();
+  assert.equal(f2.task().state, "blocked");
+  assert.equal(f2.task().stoppedBy, "limit");
+  assert.equal(f2.interrupts.length, 0);
+
+  // User clicks Wait -> transitions blocked(limit) back to running!
+  f2.setActor("exec-rl", { state: "done", labels: { "agent.account": "personal", "agent.stop": "rate_limit", "relevo.wait-reset": `${Math.round(nowSec + 3 * 86400)}:${Math.floor(nowSec)}:1` } });
+  await f2.runtime.tick();
+  assert.equal(f2.task().state, "running");
+  assert.match(f2.task().waitsFor ?? "", /^Waiting for quota reset \(/);
+
+  // 3. Transient 429 on non-full account (40% usage) keeps normal maxMinutes deadline.
+  const f3 = await rateLimitFixture({ maxMinutes: 10 });
+  t.after(() => fs.rmSync(f3.base, { recursive: true, force: true }));
+  await f3.runtime.tick();
+  f3.writeQuota("personal", { updated: f3.now / 1000, rate_limits: { five_hour: { used_percentage: 40, resets_at: f3.now / 1000 + 3600 } } });
+  f3.setActor("exec-rl", { state: "done", labels: { "agent.account": "personal", "agent.stop": "rate_limit" } });
+  await f3.runtime.tick();
+  assert.equal(f3.task().attempts.at(-1).rateLimitedAt, undefined);
+  f3.setNow(f3.now + 11 * 60000);
+  await f3.runtime.tick();
+  assert.equal(f3.task().attempts.at(-1).timedOut, true);
+});

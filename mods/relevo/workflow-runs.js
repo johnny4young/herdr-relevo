@@ -3,8 +3,8 @@ import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, exec, appHome, home as userHome, notify, run, panes, shared, setShared, spaces } from "herdr";
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, openUrl } from "./ui.js";
-import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, pausedAccounts, providerFor } from "./accounts.js";
-import { quotaRisk } from "./lib/quota-routing.js";
+import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, providerFor, routing } from "./accounts.js";
+import { isWaitStrategy, quotaRisk } from "./lib/quota-routing.js";
 import { WorkflowDraftView } from "./workflow-draft-view.js";
 import { accountFor } from "./context.js";
 import { RUN_LAUNCH, answerTrust, launchSteps, ownFolderKeys, reportsFolder, repoChecks, runTab, trustKeys } from "./run-launch.js";
@@ -32,14 +32,15 @@ const RUN_ACCOUNTS = "relevo.runs.accounts";
 
 // Who writes and who reviews a new run: the last choice unless it is full or filling soon; else a writer provider
 // with comfortable room, and a reviewer other than the writer, the repository's own account first.
-export function runAccountsFor(root, quotas) {
+export function runAccountsFor(root, quotas, opts = {}) {
   const saved = shared(RUN_ACCOUNTS) ?? {};
-  const paused = pausedAccounts();
+  const { strategy, disabled: paused } = routing(opts);
+  const wait = isWaitStrategy(strategy);
   const all = runnableAccounts().map((account) => account.key);
   // A pause demotes an account below others with room, but not below a full one or the picker's choice.
-  const room = (key) => all.includes(key) && !quotaRisk(quotas?.[key]);
+  const room = (key) => all.includes(key) && (wait || !quotaRisk(quotas?.[key]));
   const clear = (key) => room(key) && !paused.has(key);
-  const open = (key) => all.includes(key) && !full(quotas?.[key]);
+  const open = (key) => all.includes(key) && (wait || !full(quotas?.[key]));
   const writers = [...all.filter((key) => providerFor(key).caps.writer), ...all];
   const executor = room(saved.executor) ? saved.executor
     : writers.find(clear) ?? (open(saved.executor) ? saved.executor : writers.find(open)) ?? all[0];

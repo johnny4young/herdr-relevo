@@ -423,12 +423,11 @@ export class Settings {
         head([["", 20], ["Label", COLS.label], ["Letter", COLS.letter], ["Launcher", 0], ["Claude dir", COLS.dir],
           ["Background", COLS.color], ["Text", COLS.color], ["", 20]]),
         ...this.accounts.map((r, i) => this.accountRowView(t, r, i)),
-        h_flex().gap(12).items_center()
+        h_flex().gap(12).items_center().flex_wrap()
           .child(button(t, "settings-add-account", "+ Account", (cx) => this.addAccount(cx), { size: "sm" }))
-          .child(div().flex_1())
           .child(h_flex().gap(6).items_center()
             .child(div().text_size(11).text_color(t.dim).child("Quota routing"))
-            .child(this.choice(t, "settings-quota-strategy", [["least-used", "Least used"], ["expiring-first", "Expiring first"]], this.quotaStrategy ?? "least-used",
+            .child(this.choice(t, "settings-quota-strategy", [["least-used", "Least used"], ["expiring-first", "Expiring first"], ["wait-for-reset", "Wait for reset"]], this.quotaStrategy ?? "least-used",
               (v, cx) => { this.quotaStrategy = v; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("quotaStrategy"))))
           .child(h_flex().gap(6).items_center()
             .child(div().text_size(11).text_color(t.dim).child("Quota source"))

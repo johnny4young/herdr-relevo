@@ -19,7 +19,7 @@ const CONFIG = `export const ACCOUNTS = [
 export const CODEX = { key: "codex", label: "Codex", letter: "X", launcher: "codex", bg: "#000", fg: "#fff" };
 `;
 const EVENTS = ["SessionStart", "Stop", "SessionEnd", "PermissionRequest", "StopFailure", "Notification", "UserPromptSubmit"];
-const NOTIFY_MATCHER = "elicitation_dialog|elicitation_url_dialog|elicitation_response|elicitation_complete|quota_auto_resume_fired|quota_auto_resume_stale|agent_needs_input|agent_completed";
+const NOTIFY_MATCHER = "elicitation_dialog|elicitation_url_dialog|elicitation_response|elicitation_complete|quota_auto_resume_fired|quota_auto_resume_stale|quota_auto_resume_disabled|agent_needs_input|agent_completed";
 
 let home, script, settingsPath, log;
 beforeEach(() => {
@@ -66,6 +66,7 @@ test("a stop sets every label, background work counted most first", () => {
   assert.deepEqual(labels(got), {
     "agent.wait": "watch", "agent.bg": "⧗ 2 shells · 1 agent · 1 task", "agent.account": "work",
     "agent.jira": "ABC-12", "agent.transcript": "/t.jsonl", "agent.stop": "", "agent.mcp": "", "agent.ask": "", "agent.ended": "",
+    "agent.resume": "", "relevo.wait-reset": "",
   });
 });
 
@@ -73,7 +74,7 @@ test("wakeups alone, the default account and a branch without a ticket", () => {
   const cwd = repo("feat/trim-ABC-12x");
   assert.deepEqual(labels(hook({ hook_event_name: "Stop", cwd, session_crons: [{}, {}] })), {
     "agent.wait": "timer", "agent.bg": "⏰ 2 wakeups", "agent.account": "personal", "agent.jira": "", "agent.transcript": "", "agent.stop": "",
-    "agent.mcp": "", "agent.ask": "", "agent.ended": "",
+    "agent.mcp": "", "agent.ask": "", "agent.ended": "", "agent.resume": "", "relevo.wait-reset": "",
   });
 });
 
@@ -107,7 +108,7 @@ test("a turn that ends with a question labels its terminal and keeps the questio
 
 test("session end clears active labels and records agent.ended", () => {
   const got = labels(hook({ hook_event_name: "SessionEnd", transcript_path: "/t.jsonl", background_tasks: [{}] }));
-  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.mcp", "agent.ask", "agent.ended"]);
+  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.mcp", "agent.ask", "agent.ended", "agent.resume", "relevo.wait-reset", "relevo.wait-armed"]);
   for (const [k, v] of Object.entries(got)) {
     if (k === "agent.ended") assert.match(v, /^\d+$/);
     else assert.equal(v, "", k);
@@ -420,17 +421,17 @@ test("StopFailure labels agent.stop with a sanitized error token, clears asks, a
   const resetLog = () => fs.rmSync(log, { force: true });
   resetLog();
 
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit" })), { "agent.stop": "rate_limit", "agent.mcp": "", "agent.ask": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit" })), { "agent.stop": "rate_limit", "agent.mcp": "", "agent.ask": "", "agent.resume": "" });
   assert.equal(fs.existsSync(asksDir()), false);
 
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "AUTHENTICATION_FAILED" })), { "agent.stop": "authentication_failed", "agent.mcp": "", "agent.ask": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "AUTHENTICATION_FAILED" })), { "agent.stop": "authentication_failed", "agent.mcp": "", "agent.ask": "", "agent.resume": "", "relevo.wait-reset": "" });
 
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "../bad; rm -rf /" })), { "agent.stop": "error", "agent.mcp": "", "agent.ask": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "../bad; rm -rf /" })), { "agent.stop": "error", "agent.mcp": "", "agent.ask": "", "agent.resume": "", "relevo.wait-reset": "" });
 
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: { type: "rate_limit" } })), { "agent.stop": "error", "agent.mcp": "", "agent.ask": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: { type: "rate_limit" } })), { "agent.stop": "error", "agent.mcp": "", "agent.ask": "", "agent.resume": "", "relevo.wait-reset": "" });
 
   // SessionStart, Stop and SessionEnd all clear agent.stop.
   for (const event of ["SessionStart", "Stop", "SessionEnd"]) {
@@ -455,21 +456,23 @@ test("StopFailure labels agent.stop with a sanitized error token, clears asks, a
 test("Notification handles MCP elicitation and quota auto-resume events inside and outside Herdr", () => {
   const resetLog = () => fs.rmSync(log, { force: true });
 
-  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "elicitation_dialog" })), { "agent.mcp": "wait", "agent.stop": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "elicitation_dialog" })), { "agent.mcp": "wait", "agent.stop": "", "agent.resume": "", "relevo.wait-reset": "" });
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "elicitation_url_dialog" })), { "agent.mcp": "wait", "agent.stop": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "elicitation_url_dialog" })), { "agent.mcp": "wait", "agent.stop": "", "agent.resume": "", "relevo.wait-reset": "" });
   resetLog();
   for (const notification_type of ["elicitation_response", "elicitation_complete"]) {
     resetLog();
     assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type })), { "agent.mcp": "" }, notification_type);
   }
   resetLog();
-  // A new prompt means the agent moved on from a limit cutoff or an MCP wait.
-  assert.deepEqual(labels(hook({ hook_event_name: "UserPromptSubmit", prompt: "go on" })), { "agent.stop": "", "agent.mcp": "", "agent.ask": "", "agent.ended": "" });
+  // A new prompt means the agent moved on from a limit cutoff or an MCP wait (while preserving relevo.wait-armed).
+  assert.deepEqual(labels(hook({ hook_event_name: "UserPromptSubmit", prompt: "go on" })), { "agent.stop": "", "agent.mcp": "", "agent.ask": "", "agent.ended": "", "agent.resume": "", "relevo.wait-reset": "" });
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_fired" })), { "agent.stop": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_fired" })), { "agent.stop": "", "agent.resume": "", "relevo.wait-reset": "", "relevo.wait-armed": "" });
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_stale" })), { "agent.stop": "rate_limit" });
+  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_stale" })), { "agent.stop": "rate_limit", "agent.resume": "stale", "relevo.wait-reset": "", "relevo.wait-armed": "" });
+  resetLog();
+  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_disabled" })), { "agent.stop": "rate_limit", "agent.resume": "disabled", "relevo.wait-reset": "", "relevo.wait-armed": "" });
   resetLog();
   // Unrelated notifications are ignored cleanly and exit 0.
   assert.deepEqual(hook({ hook_event_name: "Notification", notification_type: "idle_prompt" }), []);
@@ -493,6 +496,8 @@ test("Notification handles MCP elicitation and quota auto-resume events inside a
   assert.equal(JSON.parse(fs.readFileSync(notePath, "utf8")).notification_type, "elicitation_dialog");
   outside({ hook_event_name: "Notification", notification_type: "quota_auto_resume_fired", ...base });
   assert.equal(JSON.parse(fs.readFileSync(notePath, "utf8")).notification_type, "quota_auto_resume_fired");
+  outside({ hook_event_name: "Notification", notification_type: "quota_auto_resume_disabled", ...base });
+  assert.equal(JSON.parse(fs.readFileSync(notePath, "utf8")).notification_type, "quota_auto_resume_disabled");
   outside({ hook_event_name: "UserPromptSubmit", prompt: "go on", ...base });
   assert.equal(JSON.parse(fs.readFileSync(notePath, "utf8")).event, "UserPromptSubmit");
 });

@@ -197,6 +197,14 @@ export class NowViews {
         keys: () => keysOf(this.localActions(i)),
       });
     }
+    for (const i of v.local.filter((x) => x.kind === "waiting-reset")) {
+      add({
+        id: `in-${i.agent.address}`, turn: "flight", text: `${i.repo} ${i.branch ?? ""} ${i.reason ?? ""}`,
+        draw: () => this.localCard(t, i),
+        go: () => run("agent.focus", { terminal: i.agent.address }),
+        keys: () => keysOf(this.localActions(i)),
+      });
+    }
     for (const s of v.desktop) add({ id: `dk-${s.id}`, turn: s.state === "blocked" ? "me" : "ready", text: `${s.project} ${s.title ?? ""} ${s.needs ?? ""}`,
       draw: () => this.desktopCard(t, s), go: () => openDesktop(s.id), keys: () => keysOf(this.desktopActions(s)) });
     for (const s of v.background ?? []) add({ id: `bg-${s.id}`, turn: s.state === "blocked" ? "me" : "ready", text: `${s.project} ${s.title ?? ""} ${s.needs ?? ""}`,

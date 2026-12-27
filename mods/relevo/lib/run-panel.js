@@ -138,7 +138,13 @@ export function runRow(goal, bucket, { engine = null, error = null, decision = f
   }
   if (bucket.flight.length) {
     const flying = bucket.flight, task = flying.find(live) ?? flying[0], attempt = live(task);
-    if (attempt) return { group: "flight", turn: "flight", now: `an agent is ${attempt.role === "reviewer" ? "reviewing" : "writing"} "${task.title}"`, action: open };
+    if (attempt) {
+      const wait = waitsFor(task);
+      const now = Number.isFinite(attempt.rateLimitedAt) && wait
+        ? `"${task.title}" · ${wait}`
+        : `an agent is ${attempt.role === "reviewer" ? "reviewing" : "writing"} "${task.title}"`;
+      return { group: "flight", turn: "flight", now, action: open };
+    }
     const paused = !engine?.enabled || flying.every((item) => item.paused);
     return { group: "flight", turn: paused ? "open" : "flight", action: open,
       now: paused ? `paused: "${task.title}" waits to resume` : `"${task.title}" ${task.state === "needs_review" ? "waits for its reviewer" : "waits for its agent"}` };
@@ -188,11 +194,11 @@ export function taskLegs(task) {
   const legs = [
     ...(task.pr ? [] : [{ id: "writer", who: person(task, "executor"), at: writer?.at ?? null,
       state: !writer ? "wait" : !writer.report ? "run" : writer.report.status === "completed" ? "ok" : "bad",
-      what: !writer ? "writes it" : !writer.report ? "is writing it" : writer.report.status === "completed" ? `wrote it${task.worktree ? (task.worktree.adopted ? " in the adopted worktree" : " in its own worktree") : ""}` : "could not finish it" }]),
+      what: !writer ? "writes it" : !writer.report ? (Number.isFinite(writer.rateLimitedAt) ? (waitsFor(task) ?? "waiting for quota reset") : "is writing it") : writer.report.status === "completed" ? `wrote it${task.worktree ? (task.worktree.adopted ? " in the adopted worktree" : " in its own worktree") : ""}` : "could not finish it" }]),
     { id: "tests", who: "Tests", at: null, state: checks.tone === "normal" ? "ok" : checks.tone === "failure" ? "bad" : "wait", what: checks.label.toLowerCase() },
     { id: "reviewer", who: openFailed ? task.reviewLater.label : person(task, "reviewer"), at: reviewer?.at ?? null,
       state: openFailed ? "bad" : !reviewer ? "wait" : !verdict ? "run" : verdict.status === "completed" ? "ok" : "bad",
-      what: openFailed ? "did not open" : !reviewer ? "reviews it" : !verdict ? "is reviewing it" : verdict.status === "completed" ? `reviewed it: approved, ${findings ? count(findings, "note") : "no findings"}`
+      what: openFailed ? "did not open" : !reviewer ? "reviews it" : !verdict ? (Number.isFinite(reviewer.rateLimitedAt) ? (waitsFor(task) ?? "waiting for quota reset") : "is reviewing it") : verdict.status === "completed" ? `reviewed it: approved, ${findings ? count(findings, "note") : "no findings"}`
         : verdict.status === "blocked" ? "reviewed it: stuck" : `reviewed it: asked for changes, ${count(findings, "finding")}` },
   ];
   const turn = taskTurn(task);

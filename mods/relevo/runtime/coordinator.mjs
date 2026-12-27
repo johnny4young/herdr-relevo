@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -25,12 +26,18 @@ import { checksStopped, reviewerOpenFailed, reviewerOpening } from '../lib/engin
 import { draftBody } from '../lib/workflow-navigation.js';
 import { commitTrouble } from '../lib/run-words.js';
 import { LEVELS, TEXT_MAX, DEFAULT_MAX_MINUTES, CONVENTIONAL, cleanReport, commitMessage, reviewStatus, feedbackOf, cleanProgress } from '../lib/run-report.js';
+import { fromClaude, clock as formatClock } from '../lib/time.js';
+import { quotaOf } from '../lib/providers.js';
+import { AUTO_RESUME_MAX_SECONDS, WAIT_ARMED_LABEL, WAIT_RESET_LABEL, limitResetAt, parseWaitArmed, parseWaitReset } from '../lib/quota-routing.js';
+import { HANDOFF_AT } from '../lib/account-status.js';
+import { terminalAccount } from '../lib/handoff.js';
 import {
   terminalStates, text, recipient, tokenHash, statusOf, holdsCheckout, agentName, slotWait, checkoutBusy, attemptDue,
+  WAIT_GRACE_MS, waitDeadline,
   actorRoot, assertFree, roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
 } from './validation.mjs';
 
-export { slotWait, checkoutBusy, attemptDue };
+export { slotWait, checkoutBusy, attemptDue, WAIT_GRACE_MS, waitDeadline };
 
 // Older config.js files lack the newer names; a missing named import would stop the coordinator.
 const SKILLS = config.SKILLS ?? {};
@@ -120,8 +127,15 @@ async function listedDiff(read, start, { fits, repos }) {
 
 const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs');
 
-export function createRuntime({ home, runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, acceptCommandImpl = null, loadReviewRulesImpl = loadReviewRules, wake = () => {} } = {}) {
+export function createRuntime({ home, userHome = os.homedir(), runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, acceptCommandImpl = null, loadReviewRulesImpl = loadReviewRules, wake = () => {} } = {}) {
   const dir = privateDir(stateDir(home));
+  const readAccountQuota = (account, nowSec) => {
+    if (!account || !/^[A-Za-z0-9_-]+$/.test(account)) return null;
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(userHome, '.cache', 'herdr-relevo', `quota-${account}.json`), 'utf8'));
+      return raw ? fromClaude(raw, nowSec) : null;
+    } catch { return null; }
+  };
   const checkRuns = new Map();
   let memoryGuard = { active: false, lastAlertAt: 0 };
   const reapedTerminals = new Set();
@@ -1163,6 +1177,11 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const saved = update((doc) => {
         const t = taskById(doc, task.id), a = t.attempts.at(-1);
         if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
+        if (Number.isFinite(a.rateLimitedAt)) {
+          a.pausedMs = (a.pausedMs ?? 0) + Math.max(0, clock() - a.rateLimitedAt);
+          delete a.rateLimitedAt; delete a.resetsAt; delete a.wokeAt; delete a.resetWaitExpired;
+        }
+        t.waitsFor = null;
         a.state = 'reported'; a.report = { status, summary: report.summary, ...extra }; a.summary = report.summary; delete a.progress; delete a.checksRun;
         a.endedAt = new Date(clock()).toISOString(); Object.assign(a, kept, implemented && tree ? { tree } : null);
         // Each attempt keeps its own test count; the task only holds the latest results.
@@ -1206,7 +1225,196 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       fs.rmSync(statusFile(attempt.id), { force: true });
       return;
     }
-    if (!attempt.timedOut && clock() > attemptDue(attempt, task.maxMinutes)) {
+    if (!agentDone) {
+      const actor = await hc(['get', '--json', attempt.address]).catch(() => null);
+      let state = null;
+      if (actor?.code === 0) {
+        try { state = JSON.parse(actor.stdout); } catch { state = null; }
+      }
+      const now = clock(), nowSec = now / 1000;
+      const status = state ? statusOf(state) : null;
+      const labels = state?.labels ?? {};
+      const stopLabel = labels['agent.stop'] || '';
+      const resumeLabel = labels['agent.resume'] || '';
+      const waitParsed = parseWaitReset(labels[WAIT_RESET_LABEL]);
+      const armedParsed = parseWaitArmed(labels[WAIT_ARMED_LABEL]);
+      const hasExplicitWait = Boolean(waitParsed || armedParsed);
+      const explicitResetSec = waitParsed?.resetsAt || armedParsed?.resetsAt || 0;
+      const explicitResetMs = explicitResetSec > 0 ? explicitResetSec * 1000 : null;
+      const errSource = typeof state?.error === 'string' && state.error ? state.error : state?.report?.msg ?? '';
+      const limitCause = Boolean(errSource) && status !== 'working' && classifyStopCause({ error: errSource }).stoppedBy === 'limit';
+      const rateLimited = stopLabel === 'rate_limit' || limitCause;
+
+      const resolveQuota = () => {
+        const reported = quotaOf(state?.report?.msg, nowSec);
+        if (reported?.resets && reported.resets > nowSec) return { resetsAtMs: reported.resets * 1000, atLimit: true };
+        const acct = terminalAccount({ labels, agent: state?.agent ?? state?.status?.app });
+        const q = readAccountQuota(acct, nowSec);
+        const resets = limitResetAt(q, nowSec, { minPct: HANDOFF_AT });
+        const atLimit = Boolean(limitCause || (q && Math.max(q.h5?.pct ?? 0, q.d7?.pct ?? 0) >= HANDOFF_AT));
+        return { resetsAtMs: resets ? resets * 1000 : null, atLimit };
+      };
+      const waitMessage = (resetsAtMs) => (resetsAtMs ? `Waiting for quota reset (${formatClock(resetsAtMs / 1000, nowSec)})` : 'Waiting for quota reset');
+
+      if (task.state === 'blocked' && task.stoppedBy === 'limit') {
+        if (state && (status === 'working' || (!rateLimited && stopLabel === ''))) {
+          update((doc) => {
+            const t = taskById(doc, task.id), a = t.attempts.at(-1);
+            if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
+            if (Number.isFinite(a.rateLimitedAt)) a.pausedMs = (a.pausedMs ?? 0) + Math.max(0, now - a.rateLimitedAt);
+            delete a.rateLimitedAt; delete a.resetsAt; delete a.wokeAt; delete a.resetWaitExpired;
+            delete a.stoppedBy; delete a.stoppedWhy;
+            t.state = 'running'; t.error = null; t.waitsFor = null; delete t.stoppedBy; delete t.stoppedWhy;
+            log(doc, t, 'Resumed after quota limit', `${attempt.role} resumed on ${attempt.address}`, attempt.address);
+          });
+          return;
+        }
+        if (state && rateLimited && hasExplicitWait && resumeLabel !== 'stale' && resumeLabel !== 'disabled') {
+          const q = explicitResetMs != null ? { resetsAtMs: explicitResetMs } : resolveQuota();
+          const resetsAtMs = explicitResetMs ?? q.resetsAtMs ?? null;
+          update((doc) => {
+            const t = taskById(doc, task.id), a = t.attempts.at(-1);
+            if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
+            a.rateLimitedAt ??= now;
+            if (resetsAtMs != null) a.resetsAt = resetsAtMs;
+            else delete a.resetsAt;
+            delete a.wokeAt; delete a.resetWaitExpired; delete a.stoppedBy; delete a.stoppedWhy;
+            t.state = 'running'; t.error = null; t.waitsFor = waitMessage(resetsAtMs);
+            delete t.stoppedBy; delete t.stoppedWhy;
+            log(doc, t, 'Waiting for quota reset', t.waitsFor, attempt.address);
+          });
+          return;
+        }
+        return;
+      }
+
+      if (Number.isFinite(attempt.rateLimitedAt) && task.state === 'running') {
+        if (state && (status === 'working' || (!rateLimited && stopLabel === ''))) {
+          update((doc) => {
+            const t = taskById(doc, task.id), a = t.attempts.at(-1);
+            if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
+            a.pausedMs = (a.pausedMs ?? 0) + Math.max(0, now - a.rateLimitedAt);
+            delete a.rateLimitedAt; delete a.resetsAt; delete a.wokeAt; delete a.resetWaitExpired;
+            t.waitsFor = null;
+            log(doc, t, 'Quota wait resumed', `${attempt.role} resumed after quota reset`, attempt.address);
+          });
+          return;
+        }
+        const deadline = waitDeadline(attempt);
+        const failedResume = resumeLabel === 'stale' || resumeLabel === 'disabled';
+        const expired = deadline != null && now >= deadline;
+        if (failedResume || expired) {
+          const reason = resumeLabel === 'disabled'
+            ? 'Plan limit reached; auto-resume is disabled. Resume or hand off the agent.'
+            : resumeLabel === 'stale'
+              ? 'Plan limit reached; auto-resume expired before resuming. Resume or hand off the agent.'
+              : 'Plan limit reached; quota reset passed without resuming. Resume or hand off the agent.';
+          update((doc) => {
+            const t = taskById(doc, task.id), a = t.attempts.at(-1);
+            if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
+            delete a.resetsAt; delete a.wokeAt;
+            a.resetWaitExpired = true;
+            t.waitsFor = null;
+          });
+          block(task.id, reason, { stoppedBy: 'limit', stoppedWhy: reason });
+          return;
+        }
+        if (attempt.resetsAt == null && state && rateLimited && !hasExplicitWait) {
+          const q = resolveQuota();
+          if (q.resetsAtMs != null && q.resetsAtMs - now <= AUTO_RESUME_MAX_SECONDS * 1000) {
+            update((doc) => {
+              const t = taskById(doc, task.id), a = t.attempts.at(-1);
+              if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
+              a.resetsAt = q.resetsAtMs;
+              t.waitsFor = waitMessage(q.resetsAtMs);
+            });
+            return;
+          }
+          const reason = q.resetsAtMs != null
+            ? `Plan limit reached (resets ${formatClock(q.resetsAtMs / 1000, nowSec)}). Wait or hand off the agent.`
+            : 'Plan limit reached; stopped waiting for reset.';
+          update((doc) => {
+            const t = taskById(doc, task.id), a = t.attempts.at(-1);
+            if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
+            delete a.resetsAt; delete a.wokeAt;
+            a.resetWaitExpired = true;
+            t.waitsFor = null;
+          });
+          block(task.id, reason, { stoppedBy: 'limit', stoppedWhy: reason });
+          return;
+        }
+        if (attempt.resetsAt == null && explicitResetMs != null) {
+          update((doc) => {
+            const t = taskById(doc, task.id), a = t.attempts.at(-1);
+            if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
+            a.resetsAt = explicitResetMs;
+            t.waitsFor = waitMessage(explicitResetMs);
+          });
+        }
+        return;
+      }
+
+      if (state && task.state === 'running' && rateLimited) {
+        if (resumeLabel === 'stale' || resumeLabel === 'disabled') {
+          const reason = resumeLabel === 'disabled'
+            ? 'Plan limit reached; auto-resume is disabled. Resume or hand off the agent.'
+            : 'Plan limit reached; auto-resume expired before resuming. Resume or hand off the agent.';
+          update((doc) => {
+            const t = taskById(doc, task.id), a = t.attempts.at(-1);
+            if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
+            a.rateLimitedAt ??= now;
+            delete a.resetsAt; delete a.wokeAt;
+            a.resetWaitExpired = true;
+            t.waitsFor = null;
+          });
+          block(task.id, reason, { stoppedBy: 'limit', stoppedWhy: reason });
+          return;
+        }
+        if (!attempt.resetWaitExpired) {
+          if (hasExplicitWait) {
+            const q = explicitResetMs != null ? { resetsAtMs: explicitResetMs } : resolveQuota();
+            const resetsAtMs = explicitResetMs ?? q.resetsAtMs ?? null;
+            update((doc) => {
+              const t = taskById(doc, task.id), a = t.attempts.at(-1);
+              if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
+              a.rateLimitedAt = now;
+              if (resetsAtMs != null) a.resetsAt = resetsAtMs;
+              else delete a.resetsAt;
+              t.waitsFor = waitMessage(resetsAtMs);
+              log(doc, t, 'Waiting for quota reset', t.waitsFor, attempt.address);
+            });
+            return;
+          }
+          const { resetsAtMs, atLimit } = resolveQuota();
+          if (resetsAtMs != null && resetsAtMs - now <= AUTO_RESUME_MAX_SECONDS * 1000) {
+            update((doc) => {
+              const t = taskById(doc, task.id), a = t.attempts.at(-1);
+              if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
+              a.rateLimitedAt = now;
+              a.resetsAt = resetsAtMs;
+              t.waitsFor = waitMessage(resetsAtMs);
+              log(doc, t, 'Waiting for quota reset', t.waitsFor, attempt.address);
+            });
+            return;
+          }
+          if ((resetsAtMs != null && resetsAtMs - now > AUTO_RESUME_MAX_SECONDS * 1000) || atLimit) {
+            const reason = resetsAtMs != null
+              ? `Plan limit reached (resets ${formatClock(resetsAtMs / 1000, nowSec)}). Wait or hand off the agent.`
+              : 'Plan limit reached; reset time unknown. Wait or hand off the agent.';
+            update((doc) => {
+              const t = taskById(doc, task.id), a = t.attempts.at(-1);
+              if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
+              a.rateLimitedAt ??= now;
+              delete a.resetsAt; delete a.wokeAt;
+              t.waitsFor = null;
+            });
+            block(task.id, reason, { stoppedBy: 'limit', stoppedWhy: reason });
+            return;
+          }
+        }
+      }
+    }
+    if (!attempt.timedOut && clock() > attemptDue(attempt, task.maxMinutes, clock())) {
       if (attempt.delivery === 'acknowledged') await interruptAttempt(task, attempt);
       update((doc) => { const t = taskById(doc, task.id), a = t.attempts.at(-1); if (a?.id !== attempt.id) return;
         a.timedOut = true; a.endedAt = new Date(clock()).toISOString(); a.delivery = 'uncertain'; t.state = 'blocked'; t.error = 'Attempt time limit reached; inspect and reconcile the agent before continuing'; log(doc, t, 'Attempt timed out', t.error); });
@@ -1312,8 +1520,12 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     for (const task of doc.tasks) {
       if (task.paused || terminalStates.has(task.state)) continue;
       try {
+        const latestAttempt = task.attempts.at(-1);
+        const holdMessage = latestAttempt?.state === 'running' && (
+          Number.isFinite(latestAttempt.rateLimitedAt) || Boolean(latestAttempt.resetWaitExpired) || task.stoppedBy === 'limit'
+        );
         const queued = task.messages.find((m) => m.status === 'queued');
-        if (queued && !['running', 'needs_review'].includes(task.state)) { await deliverMessage(task.id, queued.id); continue; }
+        if (queued && !holdMessage && !['running', 'needs_review'].includes(task.state)) { await deliverMessage(task.id, queued.id); continue; }
         await dispatch(task.id);
       } catch (e) { block(task.id, e.message); }
     }

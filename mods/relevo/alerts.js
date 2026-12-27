@@ -4,7 +4,7 @@ import { accountOf, knownAccount, routing } from "./accounts.js";
 import { contextOfPath, inFocus } from "./context.js";
 import { CONTEXTS, FALLBACK } from "./config.js";
 import { runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
-import { bestAlternate } from "./lib/quota-routing.js";
+import { WAIT_ARMED_LABEL, WAIT_RESET_LABEL, bestAlternate, limitResetAt, shouldPreferWait, waitResetState } from "./lib/quota-routing.js";
 import { newResults } from "./lib/run-alerts.js";
 import { batchScope } from "./lib/workflow-preferences.js";
 import { VERDICT } from "./lib/run-words.js";
@@ -71,22 +71,38 @@ export class AgentWatch {
     this.asked = new Set();
   }
 
-  tick(snap = null) {
+  tick(snap = null, nowSec = Date.now() / 1000) {
     const now = new Map((snap?.agentsList ?? agents()).map((a) => [a.address, a]));
     const terms = new Map((snap?.termsList ?? terminals()).map((k) => [k.address, k]));
     const contexts = shared(AGENT_CONTEXT) ?? {};
     const snapOf = (address, a) => {
-      const labels = terms.get(address)?.labels;
-      const stop = labels?.["agent.stop"] ? stopReason(labels["agent.stop"]) : null;
+      const term = terms.get(address), labels = term?.labels;
+      const stopErr = labels?.["agent.stop"] || null;
+      const waitState = waitResetState(labels?.[WAIT_RESET_LABEL], labels?.[WAIT_ARMED_LABEL], {
+        stopError: stopErr,
+        resume: labels?.["agent.resume"] || null,
+        status: a.status,
+        turn: term?.turn ?? 0,
+        now: nowSec,
+      });
+      const waiting = waitState.kind === "active" || waitState.kind === "promote";
+      const stop = !waiting && stopErr ? stopReason(stopErr) : null;
       const mcp = labels?.["agent.mcp"] ? MCP_WAIT_REASON : null;
-      return { status: a.status, stop, mcp, ask: asksInProse(a, labels, contexts[address]) ? ASKED : null };
+      return { status: a.status, stop, mcp, waiting, ask: !waiting && asksInProse(a, labels, contexts[address]) ? ASKED : null };
     };
     const next = new Map([...now].map(([address, a]) => [address, snapOf(address, a)]));
     if (this.before) {
       const folders = new Map((snap?.panesList ?? panes()).map((p) => [p.pane, p.cwd]));
       for (const [address, a] of now) {
         const was = this.before.get(address), cur = next.get(address), group = `relevo-${address}`;
-        if (!was || (was.status === cur.status && was.stop === cur.stop && was.mcp === cur.mcp && was.ask === cur.ask)) continue;
+        if (!was || (was.status === cur.status && was.stop === cur.stop && was.mcp === cur.mcp && was.ask === cur.ask && was.waiting === cur.waiting)) continue;
+        if (cur.waiting) {
+          if (was.status === "blocked" || this.asked.has(group)) {
+            this.asked.delete(group);
+            takeBack(group);
+          }
+          continue;
+        }
         const asks = cur.status === "blocked" || Boolean(cur.stop) || Boolean(cur.mcp) || Boolean(cur.ask);
         // Answered or resumed from anywhere: its banner goes too.
         if ((was.status === "blocked" || this.asked.has(group)) && !asks) {
@@ -172,10 +188,11 @@ export class BackgroundWatch {
 }
 
 // One soft alert per account window at 80% and another at 95%, again only after it resets.
-// At 95% an account's alert offers to continue its agent with another account, before it stops.
+// At 95% an account's alert offers to wait for reset or continue its agent on another account.
 export function quotaAlerts(quotas, opts = {}) {
   const first = shared(ALERTED) == null, seen = { ...(shared(ALERTED) ?? {}) };
-  const routeOpts = routing(opts);
+  const now = opts.now ?? Date.now() / 1000;
+  const routeOpts = routing({ ...opts, now });
   let changed = first;
   for (const [key, q] of Object.entries(quotas)) {
     for (const [name, w] of [["5h", q?.h5], ["7d", q?.d7]]) {
@@ -189,20 +206,30 @@ export function quotaAlerts(quotas, opts = {}) {
       if (first || (context && !inFocus(context.key))) continue;
       playSound("sounds/quota.mp3");
       const handoff = full && knownAccount(key);
-      const alt = handoff ? bestAlternate(key, FALLBACK, quotas, routeOpts) : null;
+      const effectiveReset = (q?.h5?.pct >= 100 || q?.d7?.pct >= 100)
+        ? limitResetAt(q, now)
+        : (Number.isFinite(w.resets) && w.resets > now ? w.resets : limitResetAt(q, now));
+      const resetStr = effectiveReset ? clock(effectiveReset, now) : null;
+      const preferWait = shouldPreferWait({ strategy: routeOpts.strategy, resetsAt: effectiveReset, now });
+      const alt = handoff && !preferWait ? bestAlternate(key, FALLBACK, quotas, routeOpts) : null;
       const detail = alt ? [alt.room != null ? `${alt.room}% room` : null, alt.reason ?? null].filter(Boolean).join(" · ") : "";
-      const out = runsOut(w, name === "5h" ? FIVE_HOURS : w.span ?? WEEK);
-      const when = w.pct >= 100 ? "" : out ? ` · 100% at ${clock(out)}` : "";
+      const out = runsOut(w, name === "5h" ? FIVE_HOURS : w.span ?? WEEK, now);
+      const when = w.pct >= 100 ? "" : out ? ` · 100% at ${clock(out, now)}` : "";
+      const waitAction = preferWait || !alt;
+      const continueText = alt ? `Click to continue on ${accountOf(alt.key).label}${detail ? ` (${detail})` : ""}` : "";
       notify({
         title: `${accountOf(key).label} at ${w.pct}% (${name === "5h" ? name : windowLabel(w, name)})${when}`,
         level: "warning",
         ...(handoff
-          ? {
-            body: alt
-              ? `Click to continue on ${accountOf(alt.key).label}${detail ? ` (${detail})` : ""}`
-              : "Click to continue its agent with another account",
-            action: { name: `relevo.handoff-from-${key}` },
-          }
+          ? waitAction
+            ? {
+              body: resetStr ? `Resets ${resetStr} · Click to wait` : "Click to wait",
+              action: { name: `relevo.wait-from-${key}` },
+            }
+            : {
+              body: resetStr ? `Resets ${resetStr} · ${continueText}` : continueText,
+              action: { name: `relevo.handoff-from-${key}` },
+            }
           : {}),
       });
     }

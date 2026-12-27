@@ -523,3 +523,13 @@ test("a remote agent wears its machine's color, as in Spaces, and an offline one
   find(ui(), "ag-box/t2").handlers.on_hover(true, cx);
   assert.ok(find(ui(), "reply-box/t2"));
 });
+
+test("an agent waiting for quota reset shows its resume label instead of finished and stays out of Needs me / Done", async () => {
+  fake.stored["relevo.waitResets"] = { t1: "resumes at 15:40" };
+  const { ui } = await open([agent("t1", { status: "done" }), agent("t2", { status: "done" })]);
+  const drawn = ui();
+  assert.equal(text(find(drawn, "what-t1")), "resumes at 15:40");
+  assert.equal(text(find(drawn, "what-t2")), "t2");
+  // Priority order puts t2 (Done, rank 3) before t1 (waiting for reset, rank 2).
+  assert.ok(text(drawn).indexOf("t2") < text(drawn).indexOf("resumes at 15:40"), text(drawn));
+});

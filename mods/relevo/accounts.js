@@ -1,8 +1,8 @@
 import { home, readTextFile, run, setShared, spaces, shared, terminals } from "herdr";
 import { FALLBACK } from "./config.js";
 import * as config from "./config.js";
-import { FIVE_HOURS, WEEK, windowOf, windowLabel } from "./lib/time.js";
-import { NEAR_FULL, ROUTING_PAUSED, bestAlternate, normalizePaused, quotaRisk, quotaStrategy, togglePaused, usedOf } from "./lib/quota-routing.js";
+import { FIVE_HOURS, fromClaude, windowOf, windowLabel } from "./lib/time.js";
+import { NEAR_FULL, ROUTING_PAUSED, bestAlternate, isWaitStrategy, normalizePaused, quotaRisk, quotaStrategy, togglePaused, usedOf } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import { ACCOUNTS, CODEX, accountOf, allAccounts, envPrefix, launchArgv, pos, spaceFor } from "./lib/launch.js";
 import { shellArgv } from "./lib/session-env.js";
@@ -32,15 +32,7 @@ export const agentAccounts = () => allAccounts().filter(isOn);
 export const runnableAccounts = () => agentAccounts().filter((a) => providerOf(a).caps.runs);
 
 export { shellArgv } from "./lib/session-env.js";
-
-export function fromClaude(json) {
-  const r = json?.rate_limits ?? {};
-  return {
-    updated: json?.updated ?? 0,
-    h5: windowOf(r.five_hour?.used_percentage, r.five_hour?.resets_at, FIVE_HOURS),
-    d7: windowOf(r.seven_day?.used_percentage, r.seven_day?.resets_at, r.seven_day?.window_seconds ?? WEEK),
-  };
-}
+export { fromClaude };
 
 // The newest source that still has this window: one without it, or whose window ended, says nothing about the current one.
 export function currentWindow(sources, name, now) {
@@ -114,9 +106,11 @@ export const pickAccount = (repo, quotas, opts = {}) => withRoom(accountFor(repo
 
 export function withRoom(key, quotas, opts = {}) {
   const routeOpts = routing(opts), paused = routeOpts.disabled.has(key);
+  if (isWaitStrategy(routeOpts.strategy) && !paused) return { key, note: null };
   const risk = paused ? null : quotaRisk(quotas?.[key], routeOpts);
   if (!paused && !risk) return { key, note: null };
-  const alt = bestAlternate(key, FALLBACK, quotas, routeOpts);
+  const altOpts = paused && isWaitStrategy(routeOpts.strategy) ? { ...routeOpts, strategy: "least-used" } : routeOpts;
+  const alt = bestAlternate(key, FALLBACK, quotas, altOpts);
   if (!alt) return { key, note: paused ? `${accountOf(key).label} routing paused — no alternate with room` : null };
   const why = alt.reason ? ` (${alt.reason})` : "";
   const trigger = paused ? "routing paused" : risk.reason;

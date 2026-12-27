@@ -3,6 +3,7 @@
 import { agents, exec, panes, spaces, terminals, watchFolder, window } from "herdr";
 import { ADDRESSED_LABEL } from "./lib/addressed.js";
 import { ASK_LABEL } from "./lib/agent-ask.js";
+import { WAIT_ARMED_LABEL, WAIT_GRACE_SECONDS, WAIT_RESET_LABEL, parseWaitReset } from "./lib/quota-routing.js";
 import { capMap } from "./lib/cache.js";
 import { LOCAL_EVERY, TREES_EVERY, endedFolders, gitStateChanged, isDue, repoOf, runningCommands } from "./lib/refresh.js";
 import { taskBag } from "./lib/tasks.js";
@@ -34,12 +35,15 @@ export class LiveViews {
   liveSigns(ps) {
     const cwd = new Map(ps.map((p) => [p.pane, p.cwd]));
     const terms = new Map(terminals().map((k) => [k.address, k]));
-    const list = agents();
+    const list = agents(), nowSec = Date.now() / 1000;
     return {
       list,
       agents: list.map((a) => {
         const k = terms.get(a.address);
-        return `${a.address}:${a.status}:${cwd.get(a.pane) ?? ""}:${k?.turn ?? ""}:${k?.labels?.[ADDRESSED_LABEL] ?? ""}:${k?.labels?.["agent.stop"] ?? ""}:${k?.labels?.["agent.mcp"] ?? ""}:${k?.labels?.[ASK_LABEL] ?? ""}`;
+        const wRaw = k?.labels?.[WAIT_RESET_LABEL] ?? "";
+        const wParsed = parseWaitReset(wRaw);
+        const wExpired = wParsed && wParsed.resetsAt > 0 && nowSec >= wParsed.resetsAt + WAIT_GRACE_SECONDS ? "1" : "0";
+        return `${a.address}:${a.status}:${cwd.get(a.pane) ?? ""}:${k?.turn ?? ""}:${k?.labels?.[ADDRESSED_LABEL] ?? ""}:${k?.labels?.["agent.stop"] ?? ""}:${k?.labels?.["agent.mcp"] ?? ""}:${k?.labels?.[ASK_LABEL] ?? ""}:${wRaw}:${k?.labels?.[WAIT_ARMED_LABEL] ?? ""}:${k?.labels?.["agent.resume"] ?? ""}:${wExpired}`;
       }).join("|"),
       spaces: spaces().map((s) => s.folder).join("|"),
       working: new Set(list.filter((a) => a.status === "working").map((a) => a.address)),

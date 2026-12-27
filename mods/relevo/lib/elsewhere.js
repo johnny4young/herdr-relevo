@@ -31,7 +31,7 @@ function blockedReason(note) {
   if (note.event === "StopFailure") return stopReason(note.error || "error");
   if (note.event === "Notification") {
     if (MCP_NOTIFICATIONS.has(note.notification_type)) return MCP_WAIT_REASON;
-    if (note.notification_type === "quota_auto_resume_stale") return stopReason("rate_limit");
+    if (note.notification_type === "quota_auto_resume_stale" || note.notification_type === "quota_auto_resume_disabled") return stopReason("rate_limit");
   }
   return "";
 }

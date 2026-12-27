@@ -25,14 +25,14 @@ export const deepSetup = () => config.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW;
 
 // Each reviewer of the setup on an account with room: a Claude account past 90% hands over to the one with the most
 // left, and a provider with a single account sits out.
-export function deepReviewers(repo, quotas, setup = deepSetup()) {
+export function deepReviewers(repo, quotas, setup = deepSetup(), opts = {}) {
   return setup.flatMap((r) => {
     if (r.account !== "repo" && !providerFor(r.account).caps.accounts) {
       return runnableAccounts().some((a) => a.key === r.account) && hasRoom(quotas?.[r.account]) ? [{ ...r, key: r.account, note: null }] : [];
     }
     // A pause moves only the repo's reviewer; one named in the setup keeps its account.
     const key = r.account === "repo" ? accountFor(repo) : r.account;
-    const pick = withRoom(key, quotas, r.account === "repo" ? {} : { disabled: [...pausedAccounts()].filter((k) => k !== key) });
+    const pick = withRoom(key, quotas, r.account === "repo" ? opts : { ...opts, disabled: [...pausedAccounts()].filter((k) => k !== key) });
     return full(quotas?.[pick.key]) ? [] : [{ ...r, key: pick.key, note: pick.note }];
   });
 }

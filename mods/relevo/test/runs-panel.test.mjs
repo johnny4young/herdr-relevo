@@ -969,3 +969,21 @@ test('a failure that could not be saved opens the reviewer again when the run st
   await poll();
   assert.equal(sent.length, 2);
 });
+
+test('runRow, taskReason, and taskLegs show waiting-for-reset state when a live attempt waits on quota', () => {
+  const goal = { id: 'g', title: 'Ship', state: 'open' };
+  const waitingTask = {
+    id: 't-wait', goalId: 'g', title: 'Fix API', state: 'running', paused: false, round: 1, maxRounds: 2,
+    executor: { address: 'e1', label: 'Personal' }, reviewer: { address: 'r1', label: 'Work' },
+    waitsFor: 'Waiting for quota reset (15:40)',
+    attempts: [{ id: 'a1', role: 'executor', state: 'running', at: '2026-01-02T12:00:00Z', rateLimitedAt: Date.parse('2026-01-02T12:05:00Z'), resetsAt: Date.parse('2026-01-02T15:40:00Z') }],
+    checksResult: [],
+  };
+  const row = runRow(goal, runBucket([waitingTask], 'g'), { engine: { enabled: true } });
+  assert.equal(row.group, 'flight');
+  assert.match(row.now, /waiting for quota reset \(15:40\)/i);
+  assert.equal(taskReason(waitingTask), 'waiting for quota reset (15:40)');
+  const legs = taskLegs(waitingTask);
+  assert.equal(legs[0].id, 'writer');
+  assert.equal(legs[0].what, 'waiting for quota reset (15:40)');
+});

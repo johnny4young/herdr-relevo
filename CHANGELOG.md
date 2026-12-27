@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Wait for quota reset instead of switching accounts.** Quota routing in Settings (`QUOTA_STRATEGY`) now offers **Wait for reset** (`"wait-for-reset"`) alongside **Least used** and **Expiring first**, keeping new work on the repository's own account while still honoring manual **Pause** and **Continue with…**. Quota alerts, Account usage, and rate-limited cards now show the reset time and offer **Wait** (primary when the limit resets within 30 minutes or under `"wait-for-reset"`), moving waiting agents to **In flight** and Agents with their resume time without sending terminal keystrokes, and Runs pause `maxMinutes` while waiting for a quota reset.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.

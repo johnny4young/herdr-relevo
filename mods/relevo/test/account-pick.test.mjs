@@ -35,12 +35,13 @@ test("with every other account nearly full too, it stays", () => {
 });
 
 test("quotaStrategy defaults to least-used when unset or invalid", () => {
-  assert.deepEqual(QUOTA_STRATEGIES, ["least-used", "expiring-first"]);
+  assert.deepEqual(QUOTA_STRATEGIES, ["least-used", "expiring-first", "wait-for-reset"]);
   assert.equal(quotaStrategy(undefined), "least-used");
   assert.equal(quotaStrategy({}), "least-used");
   assert.equal(quotaStrategy({ QUOTA_STRATEGY: "invalid" }), "least-used");
   assert.equal(quotaStrategy({ QUOTA_STRATEGY: "least-used" }), "least-used");
   assert.equal(quotaStrategy({ QUOTA_STRATEGY: "expiring-first" }), "expiring-first");
+  assert.equal(quotaStrategy({ QUOTA_STRATEGY: "wait-for-reset" }), "wait-for-reset");
 });
 
 test("expiring-first prefers an account whose weekly quota resets soon over a lower-used one resetting in days", () => {

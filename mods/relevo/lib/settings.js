@@ -146,7 +146,8 @@ export function renderConfig(c) {
       "",
     ] : []),
     ...(QUOTA_STRATEGIES.includes(c.QUOTA_STRATEGY) ? [
-      "// \"least-used\": pick the alternate with the most quota left; \"expiring-first\": spend weekly quota that resets soonest first.",
+      "// \"least-used\": pick the alternate with the most quota left; \"expiring-first\": spend weekly quota that resets soonest;",
+      "// \"wait-for-reset\": stay on the repo's account and wait for reset.",
       flat("QUOTA_STRATEGY", c.QUOTA_STRATEGY),
       "",
     ] : []),
