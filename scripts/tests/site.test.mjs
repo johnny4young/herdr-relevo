@@ -45,8 +45,15 @@ test("the page loads its files from its own folder and nowhere else", () => {
     assert.doesNotMatch(file, /^([a-z]+:)?\/\/|^\//, file);
     assert.ok(existsSync(join(site, file)), file);
   }
-  assert.doesNotMatch(readFileSync(join(site, "site.css"), "utf8"), /url\(|@import/);
-  assert.doesNotMatch(readFileSync(join(site, "site.js"), "utf8"), /\bimport\b|fetch\(|https?:/);
+  for (const file of readdirSync(site).filter((name) => name.endsWith(".css"))) {
+    const css = readFileSync(join(site, file), "utf8");
+    assert.doesNotMatch(css, /url\(|@import/, file);
+    assert.doesNotMatch(css, /border-left\b|border-inline-start\b/, `${file} must not use left accent bars`);
+  }
+  for (const file of readdirSync(site).filter((name) => name.endsWith(".js"))) {
+    const js = readFileSync(join(site, file), "utf8");
+    assert.doesNotMatch(js, /\bimport\b|fetch\(|XMLHttpRequest|WebSocket|EventSource|https?:/, file);
+  }
 });
 
 // A share card needs absolute addresses, and the picture's real size.
@@ -76,7 +83,15 @@ test("every link inside the page lands, and every control finds what it names", 
     if (href.startsWith("#")) assert.ok(ids.has(href.slice(1)), href);
     else assert.match(href, /^https:\/\/github\.com\/johnny4young\/herdr-relevo/, href);
   }
-  for (const name of ["commandfor", "aria-labelledby"]) {
-    for (const id of [...html.matchAll(new RegExp(`\\s${name}="([^"]+)"`, "g"))].map((m) => m[1])) assert.ok(ids.has(id), `${name}=${id}`);
+  for (const id of [...html.matchAll(/\scommandfor="([^"]+)"/g)].map((m) => m[1])) {
+    assert.ok(ids.has(id), `commandfor=${id}`);
+  }
+  for (const name of ["aria-labelledby", "aria-controls", "aria-describedby"]) {
+    for (const value of [...html.matchAll(new RegExp(`\\s${name}="([^"]+)"`, "g"))].map((m) => m[1])) {
+      for (const id of value.trim().split(/\s+/).filter(Boolean)) assert.ok(ids.has(id), `${name}=${id}`);
+    }
+  }
+  for (const required of ["demo", "demo-app", "demo-stage", "demo-live"]) {
+    assert.ok(ids.has(required), `missing #${required}`);
   }
 });
