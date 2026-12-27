@@ -195,3 +195,37 @@ test("ModelLimitWatch marks in passive mode, refreshes once at >=90%, respects a
   assert.equal(modelLimitFor(fake.stored[MODEL_LIMITS], "personal", "fable", now), null);
   assert.equal(fake.stored[MODEL_LIMIT_SEEN], undefined);
 });
+
+test("ambiguous Stop never clears an active Fable mark via lastModel or AGENT_CONTEXT fallback", async () => {
+  const { ModelLimitWatch } = await import("../model-limits.js");
+  const { MODEL_LIMITS, modelLimitFor } = routingMod;
+  const now = 1_700_000_000;
+  const watch = new ModelLimitWatch();
+  const quotas40 = { personal: qAt(40, 40, now, { updated: now - 60 }) };
+  const term = (labels) => ({ address: "t1", agent: "claude", state: "live", labels: { "agent.account": "personal", ...labels } });
+
+  // Seed lastModel = fable, hit Fable cap, then complete a turn with agent.model=ambiguous while AGENT_CONTEXT still says fable.
+  watch.tick({ termsList: [term({ "agent.model": "fable" })] }, quotas40, now);
+  watch.tick({ termsList: [term({ "agent.stop": "rate_limit", "agent.stop-at": String(now + 1), "agent.limit": "model", "agent.model": "fable" })] }, quotas40, now + 2);
+  assert.ok(modelLimitFor(fake.stored[MODEL_LIMITS], "personal", "fable", now + 2));
+
+  fake.stored[AGENT_CONTEXT] = { t1: { model: "claude-fable-1-0", at: now + 10 } };
+  watch.tick({ termsList: [term({ "agent.model": "ambiguous", "agent.turn-at": String(now + 10) })] }, quotas40, now + 11);
+  assert.ok(modelLimitFor(fake.stored[MODEL_LIMITS], "personal", "fable", now + 11), "ambiguous Stop must not clear Fable mark");
+});
+
+test("pruneModelLimitsForQuotas retracts an inferred Fable mark when a post-stop quota shows a standard window at 100%, but keeps an explicit model mark", () => {
+  const { setModelLimit, pruneModelLimitsForQuotas, modelLimitFor } = routingMod;
+  const now = 1_700_000_000, stopAt = now - 20;
+  const stale85 = qAt(85, 40, now, { updated: stopAt - 15 });
+
+  // Inferred mark (limitKind: unknown) gets retracted once fresh post-stop quota shows h5=100%.
+  const inferred = setModelLimit(null, "personal", "fable", stale85, { stopAt, now, inferred: true });
+  assert.ok(modelLimitFor(inferred, "personal", "fable", now));
+  const freshFull = { personal: qAt(100, 45, now + 10, { updated: stopAt + 5 }) };
+  assert.equal(modelLimitFor(pruneModelLimitsForQuotas(inferred, freshFull, now + 10), "personal", "fable", now + 10), null);
+
+  // Explicit model mark (limitKind: model) is NOT retracted when h5 later reaches 100%.
+  const explicit = setModelLimit(null, "personal", "fable", stale85, { stopAt, now, inferred: false });
+  assert.ok(modelLimitFor(pruneModelLimitsForQuotas(explicit, freshFull, now + 10), "personal", "fable", now + 10));
+});

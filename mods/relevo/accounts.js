@@ -118,7 +118,7 @@ export const modelLimits = (now = Date.now() / 1000) => normalizeModelLimits(sha
 
 export function markModelExhausted(account, model, quota, stopAt = Date.now() / 1000, { limitKind = "unknown", now = Date.now() / 1000 } = {}) {
   if (!shouldMarkModelLimit({ model, quota, stopAt, limitKind, now })) return false;
-  saveModelLimits(setModelLimit(shared(MODEL_LIMITS), account, model, quota, { stopAt, now }));
+  saveModelLimits(setModelLimit(shared(MODEL_LIMITS), account, model, quota, { stopAt, now, inferred: limitKind !== "model" }));
   return true;
 }
 

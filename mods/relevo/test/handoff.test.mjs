@@ -823,4 +823,13 @@ test("Handoff excludes Fable-exhausted accounts for Fable sessions, keeps them o
   assert.equal(handoffAgent(FROM.key, { model: "haiku" }), null);
   fake.agents = [agent("t-stop-fable", { status: "done" })];
   assert.equal(handoffAgent(FROM.key).address, "t-stop-fable", "falls back to stopped agent when none focused/blocked/working");
+
+  // openHandoff short-circuits agent.model=ambiguous instead of falling back to stale AGENT_CONTEXT.
+  const { AGENT_CONTEXT } = await import("../usage-scan.js");
+  fake.terminals = [{ address: "t-amb", agent: "claude", state: "live", labels: { "agent.account": FROM.key, "agent.model": "ambiguous" } }];
+  fake.agents = [agent("t-amb", { focused: true })];
+  fake.panes = [{ pane: "p-t-amb", cwd: "/work/app" }];
+  fake.stored[AGENT_CONTEXT] = { "t-amb": { model: "claude-fable-1-0", at: now } };
+  openHandoff("t-amb", "quota");
+  assert.equal(fake.overlays.at(-1).props.model, null);
 });

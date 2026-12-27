@@ -26,7 +26,7 @@ export function openHandoff(address = null, reason = null) {
   const cwd = panes().find((p) => p.pane === a.pane)?.cwd;
   const k = terminals().find((x) => x.address === a.address), from = terminalAccount(k);
   const rawModel = k?.labels?.["agent.model"];
-  const model = (rawModel && rawModel !== "ambiguous" ? rawModel : null) || shared(AGENT_CONTEXT)?.[a.address]?.model || null;
+  const model = rawModel === "ambiguous" ? null : (rawModel || shared(AGENT_CONTEXT)?.[a.address]?.model || null);
   const rows = agentAccounts().length;
   openOverlay({
     mod: "relevo", kind: "popup", width: 380, height: 44 + rows * 48,

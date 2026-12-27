@@ -47,7 +47,11 @@ export class ModelLimitWatch {
       if (stop !== "rate_limit") {
         dropSeenFor(k.address);
         const lm = labels["agent.model"];
-        const knownModel = lm && lm !== "ambiguous" ? lm : contexts[k.address]?.model || null;
+        if (lm === "ambiguous") {
+          this.lastModel.delete(k.address);
+          continue;
+        }
+        const knownModel = lm || contexts[k.address]?.model || null;
         if (knownModel) this.lastModel.set(k.address, knownModel);
 
         const limits = modelLimits(now);

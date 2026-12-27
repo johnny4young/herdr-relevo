@@ -44,18 +44,19 @@ model_family_sh() {
 classify_limit_msg() {
   local low
   low=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-  if [[ $low =~ temporarily[[:space:]]+limiting|request[[:space:]]+rejected[[:space:]]*\(429\)|temporary[[:space:]]+capacity ]]; then
+  local re_throttle='temporarily[[:space:]]+limiting|request[[:space:]]+rejected[[:space:]]*\(429\)|temporary[[:space:]]+capacity|(^|[^0-9])429([^0-9]|$)|too[[:space:]]+many[[:space:]]+requests|tokens[[:space:]]+per[[:space:]]+minute|requests[[:space:]]+per[[:space:]]+minute|overloaded'
+  if [[ $low =~ $re_throttle ]]; then
     printf 'throttle\t\n'
     return 0
   fi
-  local re_fwd='(^|[^a-z])(fable|opus|sonnet|haiku)([[:space:]]+([0-9]+\.[0-9]+|[a-z0-9_-]+)){0,3}[[:space:]]+(limit|cap)([^a-z]|$)'
-  local re_rev='(^|[^a-z])(limit|cap)([[:space:]]+(for|on|reached[[:space:]]+for))[[:space:]]+(fable|opus|sonnet|haiku)([^a-z]|$)'
+  local re_fwd="(^|[^a-z])(fable|opus|sonnet|haiku)('s|’s)?([[:space:]]+([0-9]+\\.[0-9]+|[a-z0-9_-]+)){0,3}[[:space:]]+(limit|cap)([^a-z]|$)"
+  local re_rev='(^|[^a-z])(limit|cap)([[:space:]]+(for|on|reached[[:space:]]+for))([[:space:]]+claude)?[[:space:]]+(fable|opus|sonnet|haiku)([^a-z]|$)'
   if [[ $low =~ $re_fwd ]]; then
     printf 'model\t%s\n' "${BASH_REMATCH[2]}"
     return 0
   fi
   if [[ $low =~ $re_rev ]]; then
-    printf 'model\t%s\n' "${BASH_REMATCH[5]}"
+    printf 'model\t%s\n' "${BASH_REMATCH[6]}"
     return 0
   fi
   if [[ $low =~ session[[:space:]]+limit ]]; then
@@ -70,10 +71,10 @@ classify_limit_msg() {
 }
 
 transcript_model() {
-  tail -c 524288 -- "$1" 2>/dev/null | awk '
+  LC_ALL=C tail -c 524288 -- "$1" 2>/dev/null | LC_ALL=C awk '
     {
-      s = substr($0, 1, 500)
-      if (index(s, "\"type\":\"assistant\"") || index(s, "\"type\": \"assistant\"")) {
+      if (index($0, "\"type\":\"assistant\"") || index($0, "\"type\": \"assistant\"")) {
+        s = substr($0, 1, 1000)
         i = index(s, "\"model\":\""); off = 9
         if (!i) { i = index(s, "\"model\": \""); off = 10 }
         if (i) {
@@ -93,6 +94,7 @@ transcript_model() {
 # Walks at most two parent hops (sh -c -> claude) to recover an explicit --model launch flag.
 parent_claude_model() {
   local pid=$PPID hops=0 line ppid args tok next=0
+  local toks=()
   while [ "$hops" -lt 2 ] && [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
     line=$(ps -o ppid=,args= -p "$pid" 2>/dev/null) || break
     line=${line#"${line%%[![:space:]]*}"}
@@ -102,7 +104,9 @@ parent_claude_model() {
     args=${args#"${args%%[![:space:]]*}"}
     if [[ $args =~ (^|[[:space:]/])claude([[:space:]]|$) ]]; then
       next=0
-      for tok in $args; do
+      toks=()
+      IFS=$' \t' read -r -a toks <<<"$args"
+      for tok in "${toks[@]}"; do
         if [ "$next" = 1 ]; then
           case $tok in -*) return 0 ;; esac
           printf '%s' "$tok"
@@ -128,7 +132,7 @@ session_model() {
   else
     model=$("$jq" -r '(.model // "") | if type == "string" then . else "" end' <<<"$input" 2>/dev/null)
     if [ -z "$model" ]; then
-      [ -n "$transcript" ] && [ -f "$transcript" ] && t_model=$(transcript_model "$transcript")
+      [ -n "$transcript" ] && [ -f "$transcript" ] && [ ! -L "$transcript" ] && t_model=$(transcript_model "$transcript")
       p_model=$(parent_claude_model)
       if [ -n "$t_model" ] && [ -n "$p_model" ]; then
         t_fam=$(model_family_sh "$t_model")
@@ -389,7 +393,9 @@ on_hook() {
   )
   [ "$ev" = Stop ] && label_args+=("agent.turn-at=$(date +%s)")
   s_model=$(session_model "$input" "$transcript" "")
-  [ -n "$s_model" ] && [ "$s_model" != ambiguous ] && label_args+=("agent.model=$s_model")
+  if [ -n "$s_model" ] && { [ "$ev" = Stop ] || [ "$s_model" != ambiguous ]; }; then
+    label_args+=("agent.model=$s_model")
+  fi
   "$hc" label "$HC_TERMINAL_ID" "${label_args[@]}" >/dev/null 2>&1
   return 0
 }

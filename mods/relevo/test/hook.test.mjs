@@ -646,3 +646,73 @@ test("StopFailure classifies limit messages, resolves model from JSON/transcript
   assert.equal(ss["agent.model"], undefined);
   assert.equal(ss["agent.turn-at"], undefined);
 });
+
+test("transcript_model handles real JSONL layout past byte 500, rejects symlinks; parent_claude_model does not glob; Stop emits ambiguous; classify_limit_msg covers 429/throttle and Fable phrasings", () => {
+  const resetLog = () => fs.rmSync(log, { force: true });
+
+  // 1) Real Claude JSONL layout: message.content precedes "type":"assistant" past byte 500.
+  const realLayout = path.join(home, "real-layout.jsonl");
+  fs.writeFileSync(realLayout, JSON.stringify({
+    message: {
+      model: "claude-fable-5-1",
+      id: "msg_1",
+      content: [{ type: "text", text: "A".repeat(600) }],
+      usage: { input_tokens: 10 },
+    },
+    type: "assistant",
+  }) + "\n");
+  resetLog();
+  assert.equal(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit", transcript_path: realLayout }))["agent.model"], "claude-fable-5-1");
+
+  // Symlinked transcript is ignored.
+  const linkPath = path.join(home, "link.jsonl");
+  fs.symlinkSync(realLayout, linkPath);
+  resetLog();
+  assert.equal(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit", transcript_path: linkPath }))["agent.model"], undefined);
+
+  // 2) parent_claude_model must not pathname-expand [1m] against files in CWD.
+  const globDir = path.join(home, "glob-cwd");
+  fs.mkdirSync(globDir);
+  fs.writeFileSync(path.join(globDir, "claude-fable-5-1m"), "");
+  fs.writeFileSync(path.join(home, "bin/ps"), "#!/bin/sh\necho '1 /usr/local/bin/claude --model claude-fable-5-1[1m]'\n", { mode: 0o755 });
+  resetLog();
+  const globRun = spawnSync("bash", [script], {
+    cwd: globDir,
+    env: env({ HC_TERMINAL_ID: "t1" }),
+    input: JSON.stringify({ hook_event_name: "StopFailure", error: "rate_limit" }),
+    encoding: "utf8",
+  });
+  assert.equal(globRun.status, 0);
+  const globLabels = labels(fs.readFileSync(log, "utf8").trim().split("\n"));
+  assert.equal(globLabels["agent.model"], "claude-fable-5-1[1m]");
+
+  // 3) Stop emits agent.model=ambiguous on transcript vs --model conflict instead of leaving a stale model label.
+  const opusTranscript = path.join(home, "opus-after-switch.jsonl");
+  fs.writeFileSync(opusTranscript, JSON.stringify({ message: { model: "claude-opus-4-6" }, type: "assistant" }) + "\n");
+  fs.writeFileSync(path.join(home, "bin/ps"), "#!/bin/sh\necho '1 /usr/local/bin/claude --model fable'\n", { mode: 0o755 });
+  resetLog();
+  assert.equal(labels(hook({ hook_event_name: "Stop", transcript_path: opusTranscript }))["agent.model"], "ambiguous");
+
+  // 4) classify_limit_msg handles generic 429/throttle and additional Fable weekly phrasings.
+  fs.writeFileSync(path.join(home, "bin/ps"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  for (const msg of [
+    "Rate limit exceeded (429)",
+    "429 Too Many Requests",
+    "Exceeded tokens per minute limit",
+    "Exceeded requests per minute",
+    "Anthropic API is overloaded",
+  ]) {
+    resetLog();
+    assert.equal(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit", model: "fable", last_assistant_message: msg }))["agent.limit"], "throttle", msg);
+  }
+  for (const msg of [
+    "You've hit the weekly limit for Claude Fable",
+    "You've reached Fable's weekly limit",
+    "You've reached Fable’s weekly limit",
+  ]) {
+    resetLog();
+    const got = labels(hook({ hook_event_name: "StopFailure", error: "rate_limit", model: "opus", last_assistant_message: msg }));
+    assert.equal(got["agent.limit"], "model", msg);
+    assert.equal(got["agent.model"], "fable", msg);
+  }
+});

@@ -47,7 +47,12 @@ export function normalizeModelLimits(raw, now = Date.now() / 1000) {
       const fam = separateWeeklyModel(rawFam);
       if (!fam || !mark || typeof mark !== "object") continue;
       if (!Number.isFinite(mark.at) || !Number.isFinite(mark.resets) || mark.resets <= now) continue;
-      kept[fam] = { at: mark.at, resets: mark.resets, ...(mark.estimated ? { estimated: true } : {}) };
+      kept[fam] = {
+        at: mark.at,
+        resets: mark.resets,
+        ...(mark.estimated ? { estimated: true } : {}),
+        ...(mark.inferred ? { inferred: true } : {}),
+      };
     }
     if (Object.keys(kept).length) out[account] = kept;
   }
@@ -59,7 +64,15 @@ export function modelLimitFor(raw, account, model, now = Date.now() / 1000) {
   if (!fam || typeof account !== "string" || !account) return null;
   const mark = raw?.[account]?.[fam];
   if (!mark || !Number.isFinite(mark.at) || !Number.isFinite(mark.resets) || mark.resets <= now) return null;
-  return { account, family: fam, label: modelLimitLabel(fam), at: mark.at, resets: mark.resets, estimated: Boolean(mark.estimated) };
+  return {
+    account,
+    family: fam,
+    label: modelLimitLabel(fam),
+    at: mark.at,
+    resets: mark.resets,
+    estimated: Boolean(mark.estimated),
+    inferred: Boolean(mark.inferred),
+  };
 }
 
 export function accountModelLimits(raw, account, now = Date.now() / 1000) {
@@ -86,7 +99,7 @@ export function shouldMarkModelLimit({ model, quota, stopAt, limitKind = "unknow
   return true;
 }
 
-export function setModelLimit(raw, account, model, quota, { stopAt = Date.now() / 1000, now = Date.now() / 1000 } = {}) {
+export function setModelLimit(raw, account, model, quota, { stopAt = Date.now() / 1000, now = Date.now() / 1000, inferred = false } = {}) {
   const next = normalizeModelLimits(raw, now);
   const fam = separateWeeklyModel(model);
   if (!fam || typeof account !== "string" || !account) return next;
@@ -94,7 +107,10 @@ export function setModelLimit(raw, account, model, quota, { stopAt = Date.now() 
   const hasReset = Number.isFinite(d7Reset) && d7Reset > now;
   const resets = hasReset ? d7Reset : now + WEEK;
   const at = Number.isFinite(stopAt) ? stopAt : now;
-  next[account] = { ...(next[account] ?? {}), [fam]: { at, resets, ...(hasReset ? {} : { estimated: true }) } };
+  next[account] = {
+    ...(next[account] ?? {}),
+    [fam]: { at, resets, ...(hasReset ? {} : { estimated: true }), ...(inferred ? { inferred: true } : {}) },
+  };
   return next;
 }
 
@@ -114,11 +130,18 @@ export function clearModelLimit(raw, account, model = null, now = Date.now() / 1
 export function pruneModelLimitsForQuotas(raw, quotas, now = Date.now() / 1000) {
   const next = normalizeModelLimits(raw, now);
   for (const [account, families] of Object.entries(next)) {
-    const d7Reset = quotas?.[account]?.d7?.resets;
-    if (Number.isFinite(d7Reset) && d7Reset > now) {
-      for (const [fam, mark] of Object.entries(families)) {
+    const q = quotas?.[account];
+    const d7Reset = q?.d7?.resets;
+    const standardFull = (q?.h5?.pct ?? 0) >= 100 || (q?.d7?.pct ?? 0) >= 100;
+    for (const [fam, mark] of Object.entries(families)) {
+      // Retract an inferred mark if a post-stop reading shows a standard 5h/7d window actually hit 100%.
+      if (mark.inferred && standardFull && Number.isFinite(q?.updated) && q.updated >= mark.at) {
+        delete families[fam];
+        continue;
+      }
+      if (Number.isFinite(d7Reset) && d7Reset > now) {
         if (d7Reset > mark.resets + 3600) delete families[fam];
-        else if (d7Reset < mark.resets) families[fam] = { at: mark.at, resets: d7Reset };
+        else if (d7Reset < mark.resets) families[fam] = { at: mark.at, resets: d7Reset, ...(mark.inferred ? { inferred: true } : {}) };
       }
     }
     if (!Object.keys(families).length) delete next[account];
