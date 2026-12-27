@@ -836,3 +836,44 @@ test("behind other apps, a listed Claude ask keeps the snapshot fresh, so the se
   assert.equal(written.at(-1).at, now);
   assert.ok(GLANCE_ASK_HEARTBEAT_MS * 2 <= GLANCE_ASK_STALE_MS, "a missed beat is not yet stale");
 });
+
+test("tightestUsage ranks blocked accounts ahead of non-blocked 100% accounts for both normalized and raw payloads", () => {
+  const resets = 1_750_005_000;
+  // Normalized: blocked Codex at 20% beats non-blocked personal at 100%, preserving real window/used/left.
+  assert.deepEqual(tightestUsage({
+    personal: { h5: { pct: 100, resets } },
+    codex: { h5: { pct: 20, resets }, blocked: { kind: "workspace", reason: "workspace out of credits" } },
+  }), {
+    account: "codex",
+    window: "5h",
+    used: 20,
+    left: 80,
+    resetsAt: resets * 1000,
+    blocked: "workspace out of credits",
+  });
+
+  // Windowless blocked payload emits null window/used/left with blocked reason.
+  assert.deepEqual(tightestUsage({
+    personal: { h5: { pct: 95, resets } },
+    codex: { h5: null, d7: null, blocked: { kind: "spend", reason: "spending limit reached" } },
+  }), {
+    account: "codex",
+    window: null,
+    used: null,
+    left: null,
+    blocked: "spending limit reached",
+  });
+
+  // Raw { rate_limits } payload works identically.
+  assert.deepEqual(tightestUsage({
+    personal: { rate_limits: { five_hour: { used_percentage: 100, resets_at: resets } } },
+    codex: { rate_limits: { five_hour: { used_percentage: 20, resets_at: resets }, blocked: { kind: "usage", reason: "usage not allowed" } } },
+  }), {
+    account: "codex",
+    window: "5h",
+    used: 20,
+    left: 80,
+    resetsAt: resets * 1000,
+    blocked: "usage not allowed",
+  });
+});

@@ -68,3 +68,88 @@ test("Codex rate limits from parseCodexRateLimits load into h5 and d7 windows", 
   assert.equal(q.d7.pct, 55);
   assert.equal(q.d7.span, 43200 * 60);
 });
+
+test("mergeApiQuotas and loadClaudeQuotas preserve and clear blocked state across errors, scoped nulls, and resets", async () => {
+  const { mergeApiQuotas } = await import("../accounts.js");
+  const { quotaAlerts } = await import("../alerts.js");
+  const wsBlock = { kind: "workspace", reason: "workspace out of credits" };
+  const spendBlock = { kind: "spend", reason: "spending limit reached" };
+  const exhaustedBlock = { kind: "rate_limit", reason: "rate limit reached", exhausted: true };
+  const prevWs = { codex: { updated: Math.floor(NOW) - 60, rate_limits: { five_hour: window(20, SOON), blocked: wsBlock } } };
+
+  // Blocked -> transient RPC timeout ({ error }) retains prior blocked rate_limits and attaches error.
+  const afterTimeout = mergeApiQuotas(prevWs, { codex: { error: "codex app-server timed out" } });
+  assert.deepEqual(afterTimeout.codex.rate_limits.blocked, wsBlock);
+  assert.equal(afterTimeout.codex.updated, prevWs.codex.updated);
+  assert.equal(afterTimeout.codex.error, "codex app-server timed out");
+  fake.stored[API_QUOTAS] = afterTimeout;
+  assert.deepEqual((await loadClaudeQuotas()).codex.blocked, wsBlock);
+
+  // Deduplicated blocked alert does not re-fire across a failed poll.
+  fake.stored["relevo.alerted"] = {};
+  quotaAlerts(await loadClaudeQuotas());
+  assert.equal(fake.notices.length, 1);
+  quotaAlerts(await loadClaudeQuotas());
+  assert.equal(fake.notices.length, 1);
+
+  // Gateway spend block -> { ordinaryUsageAllowed: null, spendControlReached: false } clears spend block (with windows and windowless).
+  const prevSpend = { codex: { updated: Math.floor(NOW) - 60, rate_limits: { blocked: spendBlock } } };
+  const clearedWithWin = mergeApiQuotas(prevSpend, { codex: { updated: Math.floor(NOW), rate_limits: { five_hour: window(20, SOON), block_unknown: { ordinary: true } } } });
+  assert.equal(clearedWithWin.codex.rate_limits.blocked, undefined);
+  assert.equal(clearedWithWin.codex.rate_limits.block_unknown, undefined);
+
+  const clearedWindowless = mergeApiQuotas(prevSpend, { codex: { updated: Math.floor(NOW), rate_limits: { block_clear: true, block_unknown: { ordinary: true } } } });
+  assert.equal(clearedWindowless.codex.rate_limits.blocked, undefined);
+  assert.equal(clearedWindowless.codex.rate_limits.block_clear, undefined);
+  fake.stored[API_QUOTAS] = clearedWindowless;
+  assert.equal((await loadClaudeQuotas()).codex, null, "windowless cleared entry loads as null");
+
+  // Workspace block -> { ordinaryUsageAllowed: null, spendControlReached: false } stays blocked.
+  const stillWs = mergeApiQuotas(prevWs, { codex: { updated: Math.floor(NOW), rate_limits: { block_clear: true, block_unknown: { ordinary: true } } } });
+  assert.deepEqual(stillWs.codex.rate_limits.blocked, wsBlock);
+
+  // Spend block -> { ordinaryUsageAllowed: true, spendControlReached: null } stays blocked.
+  const stillSpend = mergeApiQuotas(prevSpend, { codex: { updated: Math.floor(NOW), rate_limits: { five_hour: window(15, SOON), block_unknown: { spend: true } } } });
+  assert.deepEqual(stillSpend.codex.rate_limits.blocked, spendBlock);
+
+  // Blocked -> window resets_at passes -> h5.pct drops to 0 but blocked stays active.
+  fake.stored[API_QUOTAS] = { codex: { updated: Math.floor(NOW) - 120, rate_limits: { five_hour: window(20, GONE), blocked: wsBlock } } };
+  const afterReset = (await loadClaudeQuotas()).codex;
+  assert.equal(afterReset.h5.pct, 0);
+  assert.deepEqual(afterReset.blocked, wsBlock);
+
+  // Ordinary 100% rate_limit_reached (exhausted: true) -> resets_at passes -> still blocked, no .blocked alert.
+  fake.stored["relevo.alerted"] = {};
+  fake.notices.length = 0;
+  fake.stored[API_QUOTAS] = { codex: { updated: Math.floor(NOW) - 120, rate_limits: { five_hour: window(100, GONE), blocked: exhaustedBlock } } };
+  const exhausted = await loadClaudeQuotas();
+  assert.equal(exhausted.codex.h5.pct, 0);
+  assert.equal(exhausted.codex.blocked.exhausted, true);
+  quotaAlerts(exhausted);
+  assert.equal(fake.notices.length, 0, "exhausted block does not emit a false .blocked alert after reset passes");
+
+  // Blocked -> explicit non-blocked read -> unblocked and selectable again.
+  const recovered = mergeApiQuotas(prevWs, { codex: { updated: Math.floor(NOW), rate_limits: { five_hour: window(20, SOON) } } });
+  assert.equal(recovered.codex.rate_limits.blocked, undefined);
+  fake.stored[API_QUOTAS] = recovered;
+  assert.equal((await loadClaudeQuotas()).codex.blocked, undefined);
+
+  // Unblocked -> windowless empty rate_limits stays null.
+  fake.stored[API_QUOTAS] = mergeApiQuotas({}, { codex: { updated: Math.floor(NOW), rate_limits: { block_clear: true } } });
+  assert.equal((await loadClaudeQuotas()).codex, null);
+
+  // Sidebar.collect() preserves an active block across a failed Codex poll.
+  const { Sidebar } = await import("../sidebar.js");
+  const { CLI_FOUND } = await import("../accounts.js");
+  const { resetQuotaCaches } = await import("../quota.js");
+  const { fakeCx, flush } = await import("./fake/ui.mjs");
+  resetQuotaCaches();
+  fake.stored[CLI_FOUND] = { codex: true };
+  fake.stored[API_QUOTAS] = prevWs;
+  fake.exec = () => ({ code: 124, stdout: "", stderr: "" });
+  const sb = Object.assign(Object.create(Sidebar.prototype), { quota: {} });
+  sb.collect(fakeCx());
+  await flush();
+  assert.deepEqual(fake.stored[API_QUOTAS].codex?.rate_limits?.blocked, wsBlock);
+  assert.deepEqual(sb.quota.codex?.blocked, wsBlock);
+});

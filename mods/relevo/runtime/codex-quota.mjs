@@ -3,4 +3,11 @@
 import { ask } from './codex-rpc.mjs';
 
 const [timeoutMs, graceMs, ...argv] = process.argv.slice(2);
-ask({ timeoutMs: Number(timeoutMs), graceMs: Number(graceMs), method: 'account/rateLimits/read', argv });
+ask({
+  timeoutMs: Number(timeoutMs),
+  graceMs: Number(graceMs),
+  method: 'account/rateLimits/read',
+  params: { excludeResetCreditDetails: true },
+  retryWithoutParams: true,
+  argv,
+});

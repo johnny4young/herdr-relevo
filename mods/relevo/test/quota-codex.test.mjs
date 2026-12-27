@@ -340,3 +340,33 @@ test("a timeout ends the server and what it started, and nothing else", async ()
     other.kill("SIGKILL");
   }
 });
+
+test("codex app-server retries once without params on older Codex CLI and parses blocked responses", { skip: noZsh }, async () => {
+  put("mode", "old-codex");
+  replace(`#!/usr/bin/env node
+const fs = require("fs"), home = process.env.HOME;
+const reply = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+let buf = "";
+process.stdin.on("data", (d) => {
+  buf += d;
+  for (let i; (i = buf.indexOf("\\n")) >= 0; ) {
+    const msg = JSON.parse(buf.slice(0, i));
+    buf = buf.slice(i + 1);
+    if (msg.id === 1) reply({ id: 1, result: {} });
+    else if (msg.id === 2) {
+      fs.writeFileSync(home + "/req2", JSON.stringify(msg));
+      reply({ id: 2, error: { code: -32600, message: "Invalid request: invalid type: map, expected unit" } });
+    } else if (msg.id === 3) {
+      fs.writeFileSync(home + "/req3", JSON.stringify(msg));
+      reply({ id: 3, result: { ordinaryUsageAllowed: false, rateLimits: { primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: 1799000000 }, rateLimitReachedType: "workspace_owner_credits_depleted" } } });
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`);
+  const out = await read("passive");
+  assert.equal(out.rate_limits.five_hour.used_percentage, 20);
+  assert.deepEqual(out.rate_limits.blocked, { kind: "workspace", reason: "workspace out of credits" });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "req2"), "utf8")).params, { excludeResetCreditDetails: true });
+  assert.equal("params" in JSON.parse(fs.readFileSync(path.join(dir, "req3"), "utf8")), false);
+});

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Blocked Codex accounts are detected even at low window percentages.** When Codex reports that ordinary usage is disallowed, workspace credits are depleted, or a spending limit is reached, Relevo shows the reason across the status bar, sidebar, menus, Handoff, pickers, alerts, and Glance, skips the account in automatic routing, and keeps it blocked until a later read reports it available again.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.

@@ -1,4 +1,4 @@
-import { run, focused, shared, setShared } from "herdr";
+import { run, focused, notify, shared, setShared } from "herdr";
 import { theme } from "./lib/readable.js";
 import { NOW_SECTIONS } from "./inbox-now.js";
 import { GOAL_MODE } from "./inbox-goals.js";
@@ -30,7 +30,9 @@ export class KeyNav {
     const agent = this.prAgents[pr.url], folder = this.clones[pr.repo];
     if (agent) return run("agent.focus", { terminal: agent.address });
     if (folder && pr.skills?.length) {
-      launchSkill(pr, pr.skills[0], pickAccount(pr.repo, this.quotas).key, folder);
+      const picked = pickAccount(pr.repo, this.quotas);
+      if (this.quotas?.[picked.key]?.blocked && picked.note) notify({ title: picked.note, level: "warning" });
+      launchSkill(pr, pr.skills[0], picked.key, folder);
       return this.publish();
     }
     openUrl(pr.url);

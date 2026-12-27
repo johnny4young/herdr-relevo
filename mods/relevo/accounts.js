@@ -33,12 +33,48 @@ export const runnableAccounts = () => agentAccounts().filter((a) => providerOf(a
 
 export { shellArgv } from "./lib/session-env.js";
 
+const stripBlockMeta = (rl) => {
+  if (!rl || typeof rl !== "object" || (!("block_unknown" in rl) && !("block_clear" in rl))) return rl;
+  const out = { ...rl };
+  delete out.block_unknown;
+  delete out.block_clear;
+  return out;
+};
+
+// Reconciles a new poll with prior API quotas so failed reads or explicit-null channels never wipe an active block.
+export function mergeApiQuotas(prev, next) {
+  const out = {};
+  for (const [key, entry] of Object.entries(next ?? {})) {
+    const old = prev?.[key], oldRl = old?.rate_limits, oldBlock = oldRl?.blocked;
+    if (!entry?.rate_limits) {
+      out[key] = oldBlock ? { ...old, rate_limits: stripBlockMeta(oldRl), ...(entry?.error ? { error: entry.error } : {}) } : entry;
+      continue;
+    }
+    const rl = entry.rate_limits;
+    const keepBlock = !rl.blocked && oldBlock
+      && (oldBlock.kind === "spend" ? Boolean(rl.block_unknown?.spend) : Boolean(rl.block_unknown?.ordinary));
+    const clean = stripBlockMeta(rl);
+    out[key] = { ...entry, rate_limits: keepBlock ? { ...clean, blocked: oldBlock } : clean };
+  }
+  return out;
+}
+
+const hasRateReading = (rl) => Boolean(rl && (
+  rl.five_hour?.used_percentage != null
+  || rl.seven_day?.used_percentage != null
+  || rl.groups?.length
+  || rl.blocked
+  || rl.notice
+));
+
 export function fromClaude(json) {
   const r = json?.rate_limits ?? {};
   return {
     updated: json?.updated ?? 0,
     h5: windowOf(r.five_hour?.used_percentage, r.five_hour?.resets_at, FIVE_HOURS),
     d7: windowOf(r.seven_day?.used_percentage, r.seven_day?.resets_at, r.seven_day?.window_seconds ?? WEEK),
+    ...(r.blocked ? { blocked: r.blocked } : {}),
+    ...(r.notice ? { notice: r.notice } : {}),
   };
 }
 
@@ -65,16 +101,22 @@ export async function loadClaudeQuotas() {
     } catch {
       file = null;
     }
-    const fromApi = api[p.key]?.rate_limits ? api[p.key] : null;
+    const fromApi = hasRateReading(api[p.key]?.rate_limits) ? api[p.key] : null;
     const sources = [fromApi, file].filter(Boolean).sort((a, b) => (b.updated || 0) - (a.updated || 0));
     if (!sources.length) {
       out[p.key] = null;
       return;
     }
     const groups = sources.find((s) => s.rate_limits?.groups)?.rate_limits.groups;
+    const rl0 = sources[0].rate_limits ?? {};
     out[p.key] = fromClaude({
       updated: sources[0].updated,
-      rate_limits: { five_hour: currentWindow(sources, "five_hour", now), seven_day: currentWindow(sources, "seven_day", now) },
+      rate_limits: {
+        five_hour: currentWindow(sources, "five_hour", now),
+        seven_day: currentWindow(sources, "seven_day", now),
+        ...(rl0.blocked ? { blocked: rl0.blocked } : {}),
+        ...(rl0.notice ? { notice: rl0.notice } : {}),
+      },
     });
     // A CLI whose models draw on separate quotas (Antigravity: Gemini, Claude/GPT) shows each one.
     if (groups?.length > 1) {
@@ -90,7 +132,7 @@ export function reportedQuota(provider, list) {
   return hit ? { updated: Math.floor(Date.now() / 1000), h5: windowOf(100, hit.resets, FIVE_HOURS), d7: null } : null;
 }
 
-export const full = (q) => (q?.h5?.pct >= 100 ? "5h" : q?.d7?.pct >= 100 ? windowLabel(q.d7, "7d") : null);
+export const full = (q) => (q?.blocked ? q.blocked.reason || "blocked" : q?.h5?.pct >= 100 ? "5h" : q?.d7?.pct >= 100 ? windowLabel(q.d7, "7d") : null);
 
 // Past this share of either window (or filling within 15 min) a new agent starts on another account.
 export { NEAR_FULL, ROUTING_PAUSED };
@@ -117,7 +159,11 @@ export function withRoom(key, quotas, opts = {}) {
   const risk = paused ? null : quotaRisk(quotas?.[key], routeOpts);
   if (!paused && !risk) return { key, note: null };
   const alt = bestAlternate(key, FALLBACK, quotas, routeOpts);
-  if (!alt) return { key, note: paused ? `${accountOf(key).label} routing paused — no alternate with room` : null };
+  if (!alt) {
+    if (paused) return { key, note: `${accountOf(key).label} routing paused — no alternate with room` };
+    if (risk?.level === "blocked") return { key, note: `${accountOf(key).label} ${risk.reason} — no alternate with room` };
+    return { key, note: null };
+  }
   const why = alt.reason ? ` (${alt.reason})` : "";
   const trigger = paused ? "routing paused" : risk.reason;
   return { key: alt.key, note: `${accountOf(key).label} ${trigger} — using ${accountOf(alt.key).label}${why}` };

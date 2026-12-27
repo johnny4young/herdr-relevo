@@ -380,3 +380,114 @@ if (mode === "unsupported") {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("codex-quota.mjs sends excludeResetCreditDetails and retries once without params on parameter rejection", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "relevo-codex-retry-"));
+  const stub = path.join(dir, "stub-codex");
+  const cfgHelper = fileURLToPath(new URL("../runtime/codex-config-check.mjs", import.meta.url));
+  fs.writeFileSync(stub, `#!/usr/bin/env node
+const fs = require("fs");
+const mode = process.env.STUB_MODE || "ok";
+const log = process.env.STUB_LOG;
+let buf = "";
+process.stdin.on("data", (d) => {
+  buf += d.toString();
+  for (let i; (i = buf.indexOf("\\n")) >= 0; ) {
+    const msg = JSON.parse(buf.slice(0, i));
+    buf = buf.slice(i + 1);
+    if (log) fs.appendFileSync(log, JSON.stringify(msg) + "\\n");
+    if (msg.id === 1) {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { ok: true } }) + "\\n");
+    } else if (msg.id === 2) {
+      if (mode === "reject-32602") {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 2, error: { code: -32602, message: "Invalid params" } }) + "\\n");
+      } else if (mode === "reject-32600-unit") {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 2, error: { code: -32600, message: "Invalid request: invalid type: map, expected unit" } }) + "\\n");
+      } else if (mode === "unknown-variant") {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 2, error: { code: -32600, message: "Invalid request: unknown variant \`account/rateLimits/read\`" } }) + "\\n");
+      } else if (mode === "method-not-found") {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 2, error: { code: -32601, message: "Method not found" } }) + "\\n");
+      } else if (mode === "internal-error") {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 2, error: { code: -32603, message: "Internal error" } }) + "\\n");
+      } else if (mode === "retry-fails") {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 2, error: { code: -32602, message: "Invalid params" } }) + "\\n");
+      } else if (mode === "config-reject") {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 2, error: { code: -32602, message: "Invalid params" } }) + "\\n");
+      } else {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { ordinaryUsageAllowed: true, rateLimits: { primary: { usedPercent: 14, windowDurationMins: 300, resetsAt: 1799000000 } } } }) + "\\n");
+      }
+    } else if (msg.id === 3) {
+      if (mode === "retry-fails") {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 3, error: { code: -32602, message: "Still invalid" } }) + "\\n");
+      } else {
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 3, result: { rateLimits: { primary: { usedPercent: 22, windowDurationMins: 300, resetsAt: 1799000000 } } } }) + "\\n");
+      }
+    }
+  }
+});
+`, { mode: 0o755 });
+  const runStub = (mode, helper = HELPER, extraArgs = []) => {
+    const log = path.join(dir, `${mode}.jsonl`);
+    const res = spawnSync(process.execPath, [helper, "4000", "500", ...extraArgs, stub, "app-server"], {
+      env: { ...process.env, STUB_MODE: mode, STUB_LOG: log },
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    const sent = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
+    return { res, sent };
+  };
+  try {
+    // Sends params: { excludeResetCreditDetails: true } on id:2.
+    const ok = runStub("ok");
+    assert.equal(ok.res.status, 0);
+    assert.deepEqual(ok.sent.find((m) => m.id === 2)?.params, { excludeResetCreditDetails: true });
+
+    // Retries once without params on -32602 and succeeds on id:3.
+    const r32602 = runStub("reject-32602");
+    assert.equal(r32602.res.status, 0);
+    assert.match(r32602.res.stdout, /"usedPercent":22/);
+    const req3a = r32602.sent.find((m) => m.id === 3);
+    assert.equal(req3a?.method, "account/rateLimits/read");
+    assert.equal("params" in req3a, false);
+
+    // Retries once without params on -32600 "expected unit" and succeeds on id:3.
+    const r32600 = runStub("reject-32600-unit");
+    assert.equal(r32600.res.status, 0);
+    assert.match(r32600.res.stdout, /"usedPercent":22/);
+    assert.equal(r32600.sent.filter((m) => m.method === "account/rateLimits/read").length, 2);
+
+    // Does not retry on unknown variant, -32601, or -32603.
+    for (const mode of ["unknown-variant", "method-not-found", "internal-error"]) {
+      const r = runStub(mode);
+      assert.equal(r.res.status, 0);
+      assert.equal(r.sent.some((m) => m.id === 3), false, `${mode} must not retry`);
+    }
+
+    // Does not retry infinitely if id:3 also fails.
+    const twice = runStub("retry-fails");
+    assert.equal(twice.res.status, 0);
+    assert.match(twice.res.stdout, /Still invalid/);
+    assert.equal(twice.sent.filter((m) => m.method === "account/rateLimits/read").length, 2);
+
+    // codex-config-check.mjs does not retry without params.
+    const cfg = runStub("config-reject", cfgHelper, [dir]);
+    assert.equal(cfg.res.status, 1);
+    assert.equal(cfg.sent.some((m) => m.id === 3), false, "config/read must not retry without params");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Windowless all-null response still triggers direct fallback (or "no rate limits" in passive mode).
+  fake.exec = (cmd, args) => {
+    if (isCodexAppServerCall(cmd, args)) {
+      return {
+        code: 0,
+        stdout: JSON.stringify({ id: 2, result: { ordinaryUsageAllowed: null, rateLimits: { primary: null, secondary: null, spendControlReached: null } } }),
+        stderr: "",
+      };
+    }
+    return plainCodex(cmd, args) ?? { code: 1, stdout: "", stderr: "" };
+  };
+  const passive = await collectQuotas({ QUOTA_POLLING: "passive" });
+  assert.equal(passive.codex.error, "no rate limits");
+});

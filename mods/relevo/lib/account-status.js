@@ -4,6 +4,7 @@ export const QUOTA_WARN = 80;
 export const HANDOFF_AT = 95;
 const DOT_COUNT = 20;
 import { ago, fullIn, windowLabel } from './time.js';
+import { isWindowExhaustedBlock } from './quota-routing.js';
 const WINDOW_LABEL = { h5: '5h', d7: '7d' };
 
 export function quotaRingDots(pct) {
@@ -21,8 +22,15 @@ export function tightestWindow(quota) {
   return windows.sort((a, b) => b.pct - a.pct)[0] ?? null;
 }
 
+// Display reason for a blocked account; ordinary 100% exhaustion keeps its window readout until reset passes.
+export function blockedDisplayReason(quota, window = tightestWindow(quota)) {
+  if (!quota?.blocked) return null;
+  if (isWindowExhaustedBlock(quota)) return window && window.pct >= 100 ? null : 'waiting for a new reading';
+  return quota.blocked.reason || 'usage not allowed';
+}
+
 export function quotaFreshness(quota, now = Date.now() / 1000) {
-  if (!tightestWindow(quota)) return 'unknown';
+  if (!tightestWindow(quota) && !quota?.blocked && !quota?.notice) return 'unknown';
   if (!Number.isFinite(quota.updated) || now - quota.updated > QUOTA_STALE_SECONDS) return 'stale';
   return 'fresh';
 }
@@ -31,14 +39,23 @@ export function quotaFreshness(quota, now = Date.now() / 1000) {
 export function quotaSummary(quota, now = Date.now() / 1000) {
   const freshness = quotaFreshness(quota, now), window = tightestWindow(quota);
   const known = freshness !== 'unknown', pct = window?.pct;
-  return { freshness, known, stale: freshness === 'stale', window, pct, warn: known && pct >= QUOTA_WARN };
+  const blocked = quota?.blocked ?? null, notice = quota?.notice ?? null;
+  const warn = Boolean(blocked) || (known && Number.isFinite(pct) && pct >= QUOTA_WARN);
+  return {
+    freshness, known, stale: freshness === 'stale', window, pct, warn,
+    ...(blocked ? { blocked } : {}),
+    ...(notice ? { notice } : {}),
+  };
 }
 
 export function quotaStatusText(quota, freshness = quotaFreshness(quota)) {
   const window = tightestWindow(quota);
-  if (!window) return 'Usage unavailable';
+  const blockReason = blockedDisplayReason(quota, window);
+  if (blockReason) return `${blockReason}${freshness === 'stale' ? ' (stale)' : ''}`;
+  if (!window) return quota?.notice ? `${quota.notice}${freshness === 'stale' ? ' (stale)' : ''}` : 'Usage unavailable';
   const reset = Number.isFinite(window.resets) ? ` · resets ${new Date(window.resets * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}` : '';
-  return `${windowLabel(window, WINDOW_LABEL[window.name])} ${Math.round(window.pct)}% used${freshness === 'stale' ? ' (stale)' : ''}${reset}`;
+  const base = `${windowLabel(window, WINDOW_LABEL[window.name])} ${Math.round(window.pct)}% used${freshness === 'stale' ? ' (stale)' : ''}${reset}`;
+  return quota?.notice ? `${base} · ${quota.notice}` : base;
 }
 
 export function readAge(updated) {
@@ -50,6 +67,13 @@ export function readAge(updated) {
 // The one thing to say beside an account's name: what stops work first, then what the reading is worth.
 export function accountNote(quota, { focused = false, now = Date.now() / 1000, summary = quotaSummary(quota, now) } = {}) {
   const { freshness, window: tight } = summary;
+  const blockReason = blockedDisplayReason(quota, tight);
+  if (blockReason) {
+    return { kind: 'blocked', text: freshness === 'stale' ? `${blockReason} · ${readAge(quota.updated)}` : blockReason };
+  }
+  if (quota?.notice) {
+    return { kind: 'notice', text: freshness === 'stale' ? `${quota.notice} · ${readAge(quota.updated)}` : quota.notice };
+  }
   if (freshness === 'stale') return { kind: 'stale', text: `stale · ${readAge(quota.updated)}` };
   if (freshness === 'fresh') {
     const minutes = [quota.h5, quota.d7].map((w) => fullIn(w, now)).filter((m) => m != null && m <= 60).sort((a, b) => a - b)[0];

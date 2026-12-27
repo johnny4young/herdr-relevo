@@ -1111,3 +1111,30 @@ test('a task whose reviewer failed to open appears under Needs me with failure s
   assert.equal(chip.ink, theme().blocked);
   v.close();
 });
+
+test('WorkflowRuns picker shows blocked pill, omits 0% for windowless notice, and refuses launchWorktreeRun when an assigned account is blocked', async () => {
+  fake.stored['relevo.runs.mode'] = 'worktree';
+  const { v, cx } = await setup();
+  v.selected = null; v.explicitNew = true; v.tab = 'Overview'; v.taskSetupOpen = true;
+  v.form.root.set_value('/work/app');
+  const blocked = { updated: Date.now() / 1000, h5: { pct: 20 }, blocked: { kind: 'workspace', reason: 'workspace out of credits' } };
+  v.quotas = {
+    personal: { updated: Date.now() / 1000, h5: null, d7: null, notice: 'usage limit reported' },
+    work: { updated: Date.now() / 1000, h5: { pct: 25 } },
+    codex: blocked,
+  };
+  const tree = v.render();
+  assert.match(text(find(tree, 'workflow-executor-account-codex')), /blocked/);
+  assert.doesNotMatch(text(find(tree, 'workflow-executor-account-codex')), /20%/);
+  assert.doesNotMatch(text(find(tree, 'workflow-executor-account-personal')), /0%/);
+
+  // When an assigned account is blocked, launchWorktreeRun sets error and never calls prepare-worktree or adopt-worktree.
+  v.quotas = { personal: blocked, work: blocked, codex: blocked };
+  fake.execs.length = 0;
+  v.launchWorktreeRun({ goalId: 'g', title: 'Blocked run', root: '/work/app', criteria: 'c', checks: [] }, cx);
+  await flush();
+  assert.match(v.error ?? '', /is blocked \(workspace out of credits\)/);
+  assert.equal(v.launch ?? null, null);
+  assert.deepEqual(calls(/prepare-worktree|adopt-worktree/), []);
+  v.close();
+});

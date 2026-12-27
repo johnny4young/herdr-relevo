@@ -155,3 +155,113 @@ test("a pause demotes an account below those with room, never past a full one or
   const sidebar = Object.assign(Object.create(Sidebar.prototype), { quota: { work: roomy, personal: fullQ } });
   assert.equal(sidebar.best("/nowhere"), "work");
 });
+
+test("blocked accounts at low usage are skipped everywhere, guard run launches, and notify on fallback", async () => {
+  const { full, hasRoom } = await import("../accounts.js");
+  const { quotaRisk } = await import("../lib/quota-routing.js");
+  const { opinionAccount } = await import("../second-opinion.js");
+  const { launchRun } = await import("../run-launcher.js");
+  const { KeyNav } = await import("../inbox-keys.js");
+  const { respondPR } = await import("../commands.js");
+  const { fakeCx } = await import("./fake/ui.mjs");
+
+  const blockedLow = { updated: Date.now() / 1000, h5: { pct: 20 }, d7: { pct: 10 }, blocked: { kind: "workspace", reason: "workspace out of credits" } };
+  const noticeWindowless = { updated: Date.now() / 1000, h5: null, d7: null, notice: "usage limit reported" };
+  const roomy = q(15);
+
+  // Core predicates treat blocked-at-20% as unavailable.
+  assert.equal(full(blockedLow), "workspace out of credits");
+  assert.equal(hasRoom(blockedLow), false);
+  assert.equal(quotaRisk(blockedLow)?.level, "blocked");
+  assert.match(quotaRisk(blockedLow)?.reason ?? "", /is blocked \(workspace out of credits\)/);
+
+  // Routing skips blocked accounts at 20%.
+  assert.equal(pickAccount(repo, { [own]: blockedLow, [other]: roomy }).key, other);
+  assert.match(pickAccount(repo, { [own]: blockedLow, [other]: roomy }).note, /is blocked \(workspace out of credits\) — using/);
+  assert.equal(bestAlternate("x", ["codex", other], { codex: blockedLow, [other]: roomy }).key, other);
+  assert.deepEqual(rankAlternates("x", ["codex", other], { codex: blockedLow, [other]: roomy }).map((r) => r.key), [other]);
+
+  // withRoom returns a block-specific note when no alternate has room.
+  const noAlt = withRoom(own, { [own]: blockedLow, [other]: blockedLow });
+  assert.equal(noAlt.key, own);
+  assert.match(noAlt.note ?? "", /is blocked \(workspace out of credits\) — no alternate with room/);
+
+  // Windowless notice-only quota ranks as unknown (rank 100, room null) and does not beat a healthy 15% account.
+  const rankedNotice = rankAlternates("x", ["noticeAcct", other], { noticeAcct: noticeWindowless, [other]: roomy });
+  assert.deepEqual(rankedNotice.map((r) => [r.key, r.room]), [[other, 85], ["noticeAcct", null]]);
+  const rankedExpiring = rankAlternates("x", ["noticeAcct", other], { noticeAcct: noticeWindowless, [other]: roomy }, { strategy: "expiring-first" });
+  assert.equal(rankedExpiring[0].key, other);
+
+  // Runs, Deep review, and Second opinion skip blocked Codex at 20%.
+  const runPick = runAccountsFor("/w/app", { codex: blockedLow, work: roomy, personal: roomy });
+  assert.notEqual(runPick.executor, "codex");
+  assert.notEqual(runPick.reviewer, "codex");
+  assert.deepEqual(
+    deepReviewers("me/app", { work: roomy, personal: roomy, codex: blockedLow }, [{ account: "work", model: "opus" }, { account: "codex", model: "" }]).map((r) => r.key),
+    ["work"],
+  );
+  assert.notEqual(opinionAccount("work", { work: roomy, personal: roomy, codex: blockedLow }), "codex");
+
+  // launchRun aborts before creating a worktree when an assigned account is blocked (all-blocked and two-account cases).
+  const execCalls = [];
+  fake.exec = (cmd, args) => { execCalls.push([cmd, ...(args ?? [])].join(" ")); return { code: 0, stdout: "{}" }; };
+  fake.stored["relevo.quota.api"] = {
+    work: { updated: Date.now() / 1000, rate_limits: { five_hour: { used_percentage: 20 }, blocked: blockedLow.blocked } },
+    personal: { updated: Date.now() / 1000, rate_limits: { five_hour: { used_percentage: 20 }, blocked: blockedLow.blocked } },
+    codex: { updated: Date.now() / 1000, rate_limits: { five_hour: { used_percentage: 20 }, blocked: blockedLow.blocked } },
+  };
+  await assert.rejects(
+    launchRun({ goalId: "g1", title: "Fix bug", root: "/work/app", criteria: "done" }, null, fakeCx()),
+    /is blocked \(workspace out of credits\)/,
+  );
+  assert.equal(execCalls.some((c) => c.includes("prepare-worktree") || c.includes("adopt-worktree")), false);
+
+  // Two-account case: one account healthy, all other runnable accounts blocked -> reviewer falls back to blocked and launchRun aborts.
+  fake.stored["relevo.quota.api"] = {
+    work: { updated: Date.now() / 1000, rate_limits: { five_hour: { used_percentage: 10 } } },
+    personal: { updated: Date.now() / 1000, rate_limits: { five_hour: { used_percentage: 20 }, blocked: blockedLow.blocked } },
+    codex: { updated: Date.now() / 1000, rate_limits: { five_hour: { used_percentage: 20 }, blocked: blockedLow.blocked } },
+  };
+  await assert.rejects(
+    launchRun({ goalId: "g2", title: "Fix bug", root: "/work/app", criteria: "done" }, null, fakeCx()),
+    /Reviewer .* is blocked \(workspace out of credits\)/,
+  );
+  assert.equal(execCalls.some((c) => c.includes("prepare-worktree") || c.includes("adopt-worktree")), false);
+
+  // inbox-keys.js notifies on blocked fallback.
+  fake.notices.length = 0;
+  const nav = Object.assign(Object.create(KeyNav.prototype), {
+    prAgents: {},
+    clones: { [repo]: "/work/app" },
+    quotas: { [own]: blockedLow, [other]: blockedLow },
+    publish() {},
+  });
+  nav.runPR({ url: "https://github.com/someone/app/pull/1", repo, number: 1, skills: ["review"] });
+  assert.ok(fake.notices.some((n) => n.level === "warning" && /is blocked \(workspace out of credits\) — no alternate with room/.test(n.title)));
+
+  // commands.js respondPR notifies on blocked fallback.
+  fake.notices.length = 0;
+  fake.stored["relevo.quota.api"] = {
+    work: { updated: Date.now() / 1000, rate_limits: { five_hour: { used_percentage: 20 }, blocked: blockedLow.blocked } },
+    personal: { updated: Date.now() / 1000, rate_limits: { five_hour: { used_percentage: 20 }, blocked: blockedLow.blocked } },
+    codex: { updated: Date.now() / 1000, rate_limits: { five_hour: { used_percentage: 20 }, blocked: blockedLow.blocked } },
+  };
+  fake.focused = { pane: "p1", cwd: "/work/app" };
+  fake.panes = [{ pane: "p1", cwd: "/work/app" }];
+  fake.exec = (cmd, args) => {
+    if (cmd === "gh" && args[0] === "pr") {
+      return {
+        code: 0,
+        stdout: JSON.stringify({
+          number: 9, url: "https://github.com/someone/app/pull/9", title: "T", updatedAt: "",
+          author: { login: "alice" }, headRepository: { name: "app" }, headRepositoryOwner: { login: "someone" }, statusCheckRollup: [],
+        }),
+      };
+    }
+    if (cmd === "git") return { code: 0, stdout: "/work/app\n" };
+    if (cmd === "gh" && args[0] === "api") return { code: 0, stdout: "bob\n" };
+    return { code: 0, stdout: "" };
+  };
+  await respondPR();
+  assert.ok(fake.notices.some((n) => n.level === "warning" && /is blocked \(workspace out of credits\) — no alternate with room/.test(n.title)));
+});

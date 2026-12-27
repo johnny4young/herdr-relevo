@@ -7,7 +7,7 @@ import { ACCOUNTS, accountOf, agentAccounts, claudeAccounts, loadClaudeQuotas, c
 import { band, digit, grabFocus, held, keycap, menuTitle, spinner, surface } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
 import { bestAlternate, expiringReason, rankAlternates } from "./lib/quota-routing.js";
-import { tightestWindow } from "./lib/account-status.js";
+import { blockedDisplayReason, tightestWindow } from "./lib/account-status.js";
 import { terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder, sendNotice } from "./lib/handoff.js";
 import { dropFolder } from "./lib/secrets.js";
 import { PROMPTS } from "./lib/launch.js";
@@ -202,14 +202,16 @@ export class Handoff {
 
   row(t, { acct, q, leaving, isFull, paused, how, reason, n }) {
     const w = tightestWindow(q), room = marginOf(q), off = leaving || isFull;
+    const blockReason = blockedDisplayReason(q, w);
     // A full account is back only when the last of its full windows resets.
     const back = [q?.h5, q?.d7].filter((x) => x?.pct >= 100).sort((a, b) => (b.resets ?? 0) - (a.resets ?? 0))[0];
     const reset = resetClock(back);
-    const right = isFull ? `full${reset ? ` · resets ${reset}` : ""}`
-      : room == null ? "no data" : `${room}% room${reason ? ` · ${reason}` : ""}`;
+    const right = blockReason ?? (isFull ? `full${reset ? ` · resets ${reset}` : ""}`
+      : room == null ? "no data" : `${room}% room${reason ? ` · ${reason}` : ""}`);
     const sub = leaving ? "this is the one you leave" : paused ? `paused · ${how}` : how;
-    const then = leaving ? "This is the one you leave" : isFull ? "Can't be picked until it resets"
-      : paused ? `Routing paused. Continues ${how}` : `Continues ${how}`;
+    const then = leaving ? "This is the one you leave" : blockReason ? `Blocked: ${blockReason}`
+      : isFull ? "Can't be picked until it resets"
+        : paused ? `Routing paused. Continues ${how}` : `Continues ${how}`;
     return h_flex().id(`handoff-row-${acct.key}`).h(46).px(8).gap(8).items_center().rounded(6)
       .accessibility_label(`${acct.label}. ${this.quotas ? right : "reading usage"}. ${then}`)
       .when(!off && Boolean(this.quotas), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)).on_click((_e, cx) => this.go(acct.key, cx)))

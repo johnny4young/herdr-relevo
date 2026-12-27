@@ -8,15 +8,15 @@ import { fileURLToPath } from 'node:url';
 const SELF = fileURLToPath(import.meta.url);
 
 if (process.argv[1] === SELF && process.argv[2] === 'keep') {
-  const [timeoutMs, graceMs, method, paramsJson, ...argv] = process.argv.slice(3);
-  keep(Number(timeoutMs), Number(graceMs), method, paramsJson ? JSON.parse(paramsJson) : undefined, argv);
+  const [timeoutMs, graceMs, method, paramsJson, retryFlag, ...argv] = process.argv.slice(3);
+  keep(Number(timeoutMs), Number(graceMs), method, paramsJson ? JSON.parse(paramsJson) : undefined, retryFlag === '1', argv);
 }
 
-export function ask({ timeoutMs, graceMs, method, params, argv, format } = {}) {
+export function ask({ timeoutMs, graceMs, method, params, retryWithoutParams = false, argv, format } = {}) {
   const paramsJson = params === undefined ? '' : JSON.stringify(params);
   const keeper = spawn(
     process.execPath,
-    [SELF, 'keep', String(timeoutMs), String(graceMs), String(method), paramsJson, ...(argv ?? [])],
+    [SELF, 'keep', String(timeoutMs), String(graceMs), String(method), paramsJson, retryWithoutParams ? '1' : '0', ...(argv ?? [])],
     { detached: true, stdio: ['pipe', 'pipe', 'ignore'] },
   );
   let text = '', done = false;
@@ -38,7 +38,15 @@ export function ask({ timeoutMs, graceMs, method, params, argv, format } = {}) {
   keeper.on('close', () => { if (!done && !text.includes('\n')) process.exit(1); });
 }
 
-function keep(timeout, grace, method, params, [cmd, ...args]) {
+const METHOD_UNSUPPORTED_RE = /unknown method|method not found|unknown variant/i;
+
+function isParamsRejected(err) {
+  if (!err || typeof err !== 'object') return false;
+  if (err.code === -32602) return true;
+  return err.code === -32600 && !METHOD_UNSUPPORTED_RE.test(String(err.message ?? ''));
+}
+
+function keep(timeout, grace, method, params, retryWithoutParams, [cmd, ...args]) {
   if (!cmd) {
     process.stdout.write(`${JSON.stringify({ code: 1, out: '', err: 'missing command\n' })}\n`, () => process.exit());
     return;
@@ -87,6 +95,7 @@ function keep(timeout, grace, method, params, [cmd, ...args]) {
   const settle = async (code, answer) => { await say(code, answer); await end(); };
 
   const send = (msg) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`);
+  let requestId = 2, retried = false;
   const handle = (line) => {
     server ??= Number(/^relevo-server=(\d+)$/.exec(line)?.[1]) || null;
     // A launcher can print an escape code with no line end before the message.
@@ -95,7 +104,13 @@ function keep(timeout, grace, method, params, [cmd, ...args]) {
     try { msg = JSON.parse(answer); } catch { return; }
     // The server's own requests can reuse an id: only an answer has a result or an error.
     if (ending || !msg || typeof msg !== 'object' || 'method' in msg || !('result' in msg || 'error' in msg)) return;
-    if (msg.id === 2 || (msg.error && (msg.id === 1 || msg.id == null))) return void settle(0, answer);
+    if (!retried && retryWithoutParams && params !== undefined && msg.id === 2 && msg.error && isParamsRejected(msg.error)) {
+      retried = true;
+      requestId = 3;
+      send({ id: 3, method });
+      return;
+    }
+    if (msg.id === requestId || (msg.error && (msg.id === 1 || msg.id == null))) return void settle(0, answer);
     if (msg.id !== 1) return;
     send({ method: 'initialized' });
     send(params === undefined ? { id: 2, method } : { id: 2, method, params });

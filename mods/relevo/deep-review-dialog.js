@@ -5,7 +5,7 @@ import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { closeOverlay, openOverlay, props, run, setShared, shared } from "herdr";
 import { theme } from "./lib/readable.js";
 import { CODEX, accountOf, allAccounts, chip, cliFound, codexOn, runnableAccounts, hasRoom, loadClaudeQuotas, providerFor, routing } from "./accounts.js";
-import { bestAlternate, quotaRisk } from "./lib/quota-routing.js";
+import { bestAlternate, hasWindows, quotaRisk } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import * as config from "./config.js";
 import { MAX_REVIEWERS, checkDeepReview, recentModels } from "./lib/deep-setup.js";
@@ -150,11 +150,13 @@ export class DeepReviewDialog {
 
   // Each account with its letter, its color and how much of its quota is used.
   accountChoice(t, key) {
-    const repo = key === "repo", acct = accountOf(repo ? accountFor(this.pr.repo) : key), q = this.quotas?.[acct.key], pct = q ? Math.round(used(q)) : null;
+    const repo = key === "repo", acct = accountOf(repo ? accountFor(this.pr.repo) : key), q = this.quotas?.[acct.key];
+    const blocked = Boolean(q?.blocked), pct = !blocked && hasWindows(q) ? Math.round(used(q)) : null;
     const full = q && !hasRoom(q);
     return [chip(div, acct, 16), div().min_w(0).truncate().text_size(13).text_color(full ? t.dim : t.foreground).child(repo ? `${acct.label} · repo's` : acct.label),
-      ...(pct === null ? [] : [h_flex().flex_none().w(36).h(4).rounded(2).bg(t.border).child(div().h_full().rounded(2).w(Math.max(2, Math.round(36 * pct / 100)))
-        .bg(pct >= 90 ? t.blocked : pct >= 60 ? t.ansi3 : t.done)), div().flex_none().text_size(11).text_color(t.dim).child(`${pct}%`)])];
+      ...(blocked ? [div().flex_none().text_size(11).text_color(t.blocked).child("blocked")]
+        : pct === null ? [] : [h_flex().flex_none().w(36).h(4).rounded(2).bg(t.border).child(div().h_full().rounded(2).w(Math.max(2, Math.round(36 * pct / 100)))
+          .bg(pct >= 90 ? t.blocked : pct >= 60 ? t.ansi3 : t.done)), div().flex_none().text_size(11).text_color(t.dim).child(`${pct}%`)])];
   }
 
   // Models this account used here lately, newest first, then the names its CLI takes for any of them.

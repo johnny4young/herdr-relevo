@@ -4,7 +4,7 @@ import { accountOf, knownAccount, routing } from "./accounts.js";
 import { contextOfPath, inFocus } from "./context.js";
 import { CONTEXTS, FALLBACK } from "./config.js";
 import { runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
-import { bestAlternate } from "./lib/quota-routing.js";
+import { bestAlternate, isWindowExhaustedBlock } from "./lib/quota-routing.js";
 import { newResults } from "./lib/run-alerts.js";
 import { batchScope } from "./lib/workflow-preferences.js";
 import { VERDICT } from "./lib/run-words.js";
@@ -178,6 +178,38 @@ export function quotaAlerts(quotas, opts = {}) {
   const routeOpts = routing(opts);
   let changed = first;
   for (const [key, q] of Object.entries(quotas)) {
+    const blockedId = `${key}.blocked`;
+    if (q?.blocked && !isWindowExhaustedBlock(q)) {
+      const reason = q.blocked.reason || "usage not allowed";
+      if (seen[blockedId] !== reason) {
+        seen[blockedId] = reason;
+        changed = true;
+        const context = CONTEXTS.find((c) => c.account === key);
+        if (!first && (!context || inFocus(context.key))) {
+          playSound("sounds/quota.mp3");
+          const handoff = knownAccount(key);
+          const alt = handoff ? bestAlternate(key, FALLBACK, quotas, routeOpts) : null;
+          const detail = alt ? [alt.room != null ? `${alt.room}% room` : null, alt.reason ?? null].filter(Boolean).join(" · ") : "";
+          notify({
+            title: `${accountOf(key).label} blocked · ${reason}`,
+            level: "warning",
+            ...(handoff
+              ? {
+                body: alt
+                  ? `Click to continue on ${accountOf(alt.key).label}${detail ? ` (${detail})` : ""}`
+                  : "Click to continue its agent with another account",
+                action: { name: `relevo.handoff-from-${key}` },
+              }
+              : {}),
+          });
+        }
+      }
+      continue;
+    }
+    if (blockedId in seen) {
+      delete seen[blockedId];
+      changed = true;
+    }
     for (const [name, w] of [["5h", q?.h5], ["7d", q?.d7]]) {
       const full = w?.pct >= HANDOFF_AT, id = `${key}.${name}${full ? ".full" : ""}`;
       // Some sources compute the reset from "now + remaining", so it drifts by seconds.

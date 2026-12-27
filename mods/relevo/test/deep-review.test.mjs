@@ -584,3 +584,28 @@ test("Send asks for the marked findings whole, and long ones are cut to what the
   assert.ok(text.length <= TEXT_MAX - 100, "fits what the coordinator keeps");
   assert.match(text, /30\. \[minor\] f29\.js/); assert.match(text, /Also: Keep it small\.$/);
 });
+
+test("DeepReviewDialog shows blocked badge on blocked accounts and omits 0% on windowless notice-only quotas", async () => {
+  const { DeepReviewDialog } = await import("../deep-review-dialog.js");
+  fake.props = { pr: { url: PR.url, number: 7, repo: "me/app", headRefOid: "a".repeat(40) }, folder: "/work/app", overlay: 1 };
+  const d = new DeepReviewDialog(), cx = fakeCx();
+  d.init({}, cx);
+  await flush();
+  d.rows = [d.row({ account: "codex", model: "", effort: "high" })];
+  d.quotas = {
+    personal: { updated: Date.now() / 1000, h5: null, d7: null, notice: "usage limit reported" },
+    work: { updated: Date.now() / 1000, h5: { pct: 20 } },
+    codex: { updated: Date.now() / 1000, h5: { pct: 20 }, blocked: { kind: "workspace", reason: "workspace out of credits" } },
+  };
+  const tree = d.render();
+  assert.match(text(find(tree, "deep-0-account")), /blocked/);
+  assert.doesNotMatch(text(find(tree, "deep-0-account")), /20%/);
+  assert.match(text(find(tree, "deep-quota-warn")), /Codex is blocked \(workspace out of credits\)/);
+
+  // Open account menu and check windowless notice-only quota does not show 0%.
+  d.show({ i: 0, field: "account" }, cx);
+  const menuTree = d.render();
+  assert.doesNotMatch(text(find(menuTree, "deep-0-account-personal")), /0%/);
+  assert.match(text(find(menuTree, "deep-0-account-codex")), /blocked/);
+  d.close();
+});
