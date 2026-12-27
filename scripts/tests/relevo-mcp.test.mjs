@@ -166,3 +166,42 @@ test("relevo.mjs mcp rejects unknown or incomplete options with exit 2 on stderr
   assert.deepEqual(out, []);
   assert.ok(err.length > 0);
 });
+
+test("relevo.mjs mcp with HOME='' does not read relative to cwd and resolves OS user home", async (t) => {
+  const decoyCwd = mkdtempSync(join(tmpdir(), "relevo-mcp-empty-home-"));
+  t.after(() => rmSync(decoyCwd, { recursive: true, force: true }));
+  mkdirSync(join(decoyCwd, ".cache/herdr-relevo"), { recursive: true });
+  writeFileSync(join(decoyCwd, ".cache/herdr-relevo/quota-decoy.json"), JSON.stringify({ updated: 1, rate_limits: { five_hour: { used_percentage: 99, resets_at: 2 } } }));
+  mkdirSync(join(decoyCwd, ".config/herdr-app/relevo-workflow"), { recursive: true });
+  writeFileSync(join(decoyCwd, ".config/herdr-app/relevo-goals.json"), JSON.stringify({ goals: [{ id: "g-decoy", title: "Decoy run", titled: true, criteria: "x" }] }));
+  writeFileSync(join(decoyCwd, ".config/herdr-app/relevo-workflow/state.json"), JSON.stringify({ tasks: [{ id: "t-decoy", goalId: "g-decoy", title: "Decoy task", state: "running" }] }));
+
+  const child = spawn(process.execPath, [RELEVO_CLI, "mcp"], {
+    cwd: decoyCwd,
+    env: { PATH: process.env.PATH, HOME: "" },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let out = "", err = "";
+  child.stdout.on("data", (d) => { out += d.toString(); });
+  child.stderr.on("data", (d) => { err += d.toString(); });
+  for (const [id, name] of [[1, "relevo_quotas"], [2, "relevo_runs"]]) {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: {} } })}\n`);
+  }
+  child.stdin.end();
+  const code = await new Promise((resolve) => child.on("close", resolve));
+  assert.equal(code, 0, err);
+  assert.equal(err, "");
+  const [q, r] = out.trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal("decoy" in JSON.parse(q.result.content[0].text), false, "must not read quotas from cwd when HOME=''");
+  assert.equal(JSON.parse(r.result.content[0].text).some((task) => task.run === "Decoy run"), false, "must not read runs from cwd when HOME=''");
+
+  const resolved = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `import os from "node:os"; import { defaultHome } from ${JSON.stringify(RELEVO_CLI)}; console.log(JSON.stringify({ home: defaultHome(), expected: os.userInfo().homedir }));`],
+    { cwd: decoyCwd, env: { PATH: process.env.PATH, HOME: "" }, encoding: "utf8" },
+  );
+  assert.equal(resolved.status, 0, resolved.stderr);
+  const { home, expected } = JSON.parse(resolved.stdout);
+  assert.equal(home, expected);
+  assert.ok(home.length > 0);
+});

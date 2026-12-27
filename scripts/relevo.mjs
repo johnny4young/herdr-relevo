@@ -70,6 +70,7 @@ export function sourceFiles(source, on = PANEL_KEYS) {
   return files;
 }
 
+export const defaultHome = () => os.homedir() || (() => { try { return os.userInfo().homedir; } catch { return ''; } })();
 export const versionOf = (source) => /^## (\d+\.\d+\.\d+)/m.exec(read(path.join(source, 'CHANGELOG.md'))?.toString() ?? '')?.[1] ?? 'unknown';
 const manifestPath = (root) => path.join(root, STATE, 'installed.json');
 export function readManifest(root) {
@@ -341,7 +342,7 @@ export function stats({ root, days = 7, account = null, json = false, env = proc
 
 export function main(argv, { log = console.log, errorLog = console.error, env = process.env } = {}) {
   const [command, ...rest] = argv, options = { source: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
-    root: env.HERDR_APP_HOME || path.join(env.HOME || os.homedir(), '.config/herdr-app') };
+    root: env.HERDR_APP_HOME || path.join(env.HOME || defaultHome(), '.config/herdr-app') };
   if (command === 'glance') {
     return import('../mods/relevo/runtime/glance-server.mjs')
       .then(({ runGlanceCli }) => runGlanceCli(rest, { log, env }))

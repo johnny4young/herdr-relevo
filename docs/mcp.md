@@ -73,7 +73,7 @@ Register Relevo via `POST /mcp/connections`:
 
 **Environment note:** Janusly spawns stdio children with a stripped environment (`PATH` plus resolved `envRefs`, with no `HOME`) and rejects `HOME` in `envRefs` (`400 mcp_env_ref_reserved`).
 
-- When Janusly runs under the same OS user as Herdr, no extra configuration is needed: `relevo-mcp.mjs` falls back to `os.homedir()` when `HOME` is absent or empty.
+- When Janusly runs under the same OS user as Herdr, no extra configuration is needed: `relevo-mcp.mjs` falls back to the OS user's home directory (`os.homedir()` / `os.userInfo().homedir`) when `HOME` is absent or empty.
 - When Janusly runs under a different service user or targets custom directories, pass `--root <dir>` and `--home <dir>` directly in `args`, or bind non-reserved `envRefs` to `HERDR_APP_HOME` and `RELEVO_HOME`.
 
 ### 3. Approve each tool by `definitionSha256`

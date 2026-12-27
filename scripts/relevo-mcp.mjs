@@ -1,13 +1,12 @@
 // A read-only MCP server over stdio: quotas, runs and Land Trains, for the agent or tool that starts it. It reads Relevo's
 // own files, opens no port, calls nobody and changes nothing. What it answers goes to that agent's model provider, so
 // each tool picks its fields one by one, and prompts, commands, session titles and paths are not among them.
-import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
 import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { TRAINS_FILE, stalled } from "../mods/relevo/lib/land-train.js";
-import { versionOf } from "./relevo.mjs";
+import { defaultHome, versionOf } from "./relevo.mjs";
 
 const SECRET = /\b(?:sk-[\w-]{16,}|gh[pousr]_\w{16,}|github_pat_\w{16,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|Bearer\s+[\w.~+/-]+=*|op:\/\/[^\s"']+)/g;
 // A title someone typed can hold one by mistake.
@@ -88,7 +87,7 @@ export function handleMessage(msg, ctx) {
 }
 
 export async function runMcpServer({ env = process.env, input = process.stdin, output = process.stdout, home: homeOpt, appHome: appHomeOpt } = {}) {
-  const home = homeOpt || env.RELEVO_HOME || env.HOME || os.homedir();
+  const home = homeOpt || env.RELEVO_HOME || env.HOME || defaultHome();
   const ctx = { home, appHome: appHomeOpt || env.HERDR_APP_HOME || path.join(home, ".config", "herdr-app"), version: versionOf(path.dirname(path.dirname(fileURLToPath(import.meta.url)))) };
   const say = (message) => output.write(`${JSON.stringify(message)}\n`);
   for await (const line of readline.createInterface({ input, crlfDelay: Infinity })) {
