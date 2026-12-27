@@ -10,8 +10,10 @@ import { REMOVE_TIMEOUT } from '../lib/deletion-log.js';
 
 const ENTRY_MAX_BYTES = 256 * 1024;
 const STALE_ENTRY_MS = 3600_000;
+const CODEX_WORKTREE_RE = /\/\.codex\/worktrees\/[^/]+\/[^/]+$/;
 
 const isAbs = (p) => typeof p === 'string' && path.isAbsolute(p);
+const stagingTmpBase = () => fs.realpathSync(os.tmpdir());
 const firstLine = (err, fallback = '') => {
   const text = String(err?.stderr ?? '').trim() || String(err?.message ?? err ?? '').trim();
   return text.split('\n')[0] || fallback;
@@ -42,13 +44,43 @@ function sameFile(a, b) {
   }
 }
 
-function readGitdirTarget(recordDir) {
-  const gitdirPath = path.join(recordDir, 'gitdir');
+function readBoundedRegularFile(filePath, maxBytes, { requireUid = false } = {}) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > maxBytes) return null;
+    if (requireUid && typeof process.getuid === 'function' && st.uid !== process.getuid()) return null;
+    const buf = Buffer.allocUnsafe(maxBytes + 1);
+    let offset = 0;
+    while (offset <= maxBytes) {
+      const n = fs.readSync(fd, buf, offset, buf.length - offset, null);
+      if (n === 0) break;
+      offset += n;
+    }
+    if (offset > maxBytes) return null;
+    return buf.subarray(0, offset).toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
+function nonSymlinkRecordDir(worktreesDir, entry) {
+  const recordDir = path.join(worktreesDir, entry);
+  if (path.dirname(recordDir) !== worktreesDir) return null;
   let st;
-  try { st = fs.lstatSync(gitdirPath); } catch { return null; }
-  if (!st.isFile() || st.isSymbolicLink() || st.size > 4096) return null;
-  let raw;
-  try { raw = fs.readFileSync(gitdirPath, 'utf8'); } catch { return null; }
+  try { st = fs.lstatSync(recordDir); } catch { return null; }
+  if (!st.isDirectory() || st.isSymbolicLink()) return null;
+  return recordDir;
+}
+
+function readGitdirTarget(recordDir) {
+  const raw = readBoundedRegularFile(path.join(recordDir, 'gitdir'), 4096);
+  if (raw === null) return null;
   const target = raw.replace(/\r?\n$/, '');
   if (!target) return null;
   return path.isAbsolute(target) ? target : path.resolve(recordDir, target);
@@ -65,7 +97,8 @@ async function findWorktreeAdmin(main, wtPath) {
     else throw err;
   }
   for (const entry of entries) {
-    const recordDir = path.join(worktreesDir, entry);
+    const recordDir = nonSymlinkRecordDir(worktreesDir, entry);
+    if (!recordDir) continue;
     const target = readGitdirTarget(recordDir);
     if (!target) continue;
     const candidate = target.endsWith('/.git') ? target.slice(0, -5) : target;
@@ -74,18 +107,39 @@ async function findWorktreeAdmin(main, wtPath) {
       try { candReal = realParent(candidate); } catch { candReal = null; }
     }
     if (candidate === realPath || candReal === realPath || sameFile(candidate, realPath)) {
-      return { realPath, admin: fs.realpathSync(recordDir) };
+      if (fs.realpathSync(recordDir) !== recordDir) continue;
+      return { realPath, admin: recordDir };
     }
   }
   throw Error(`Relevo can't find ${realPath} in its repository's records, so it changed nothing`);
 }
 
-function readEntry(entryFile) {
-  if (!isAbs(entryFile)) return null;
+function validatedEntryPath(entryFile) {
+  if (!isAbs(entryFile) || path.basename(entryFile) !== 'entry.json') return null;
   try {
-    const st = fs.lstatSync(entryFile);
-    if (!st.isFile() || st.isSymbolicLink() || st.size > ENTRY_MAX_BYTES) return null;
-    const parsed = JSON.parse(fs.readFileSync(entryFile, 'utf8'));
+    const realTmp = stagingTmpBase();
+    const dir = path.dirname(entryFile);
+    const dirName = path.basename(dir);
+    if (!dirName.startsWith('relevo-del.')) return null;
+    if (fs.realpathSync(path.dirname(dir)) !== realTmp) return null;
+    const candidateDir = path.join(realTmp, dirName);
+    const st = fs.lstatSync(candidateDir);
+    if (!st.isDirectory() || st.isSymbolicLink()) return null;
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return null;
+    if (fs.realpathSync(dir) !== candidateDir) return null;
+    return { realDir: candidateDir, filePath: path.join(candidateDir, 'entry.json') };
+  } catch {
+    return null;
+  }
+}
+
+function readEntry(entryFile) {
+  const loc = validatedEntryPath(entryFile);
+  if (!loc) return null;
+  const raw = readBoundedRegularFile(loc.filePath, ENTRY_MAX_BYTES, { requireUid: true });
+  if (raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     return JSON.stringify(parsed);
   } catch {
@@ -94,22 +148,17 @@ function readEntry(entryFile) {
 }
 
 function dropEntry(entryFile) {
-  if (!isAbs(entryFile) || path.basename(entryFile) !== 'entry.json') return;
+  const loc = validatedEntryPath(entryFile);
+  if (!loc) return;
   try {
-    const realTmp = fs.realpathSync(os.tmpdir());
-    const realDir = fs.realpathSync(path.dirname(entryFile));
-    if (path.dirname(realDir) !== realTmp || !path.basename(realDir).startsWith('relevo-del.')) return;
-    const st = fs.lstatSync(realDir);
-    if (!st.isDirectory() || st.isSymbolicLink()) return;
-    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return;
-    try { fs.unlinkSync(path.join(realDir, 'entry.json')); } catch { /* already gone */ }
-    fs.rmdirSync(realDir);
+    try { fs.unlinkSync(loc.filePath); } catch { /* already gone */ }
+    fs.rmdirSync(loc.realDir);
   } catch { /* best-effort */ }
 }
 
 function sweepEntries(nowMs = Date.now()) {
   try {
-    const realTmp = fs.realpathSync(os.tmpdir());
+    const realTmp = stagingTmpBase();
     const uid = typeof process.getuid === 'function' ? process.getuid() : null;
     for (const name of fs.readdirSync(realTmp)) {
       if (!name.startsWith('relevo-del.')) continue;
@@ -127,12 +176,29 @@ function sweepEntries(nowMs = Date.now()) {
 
 function appendLog(logRoot, line) {
   if (!isAbs(logRoot) || !line) return false;
+  let fd;
   try {
     fs.mkdirSync(logRoot, { recursive: true, mode: 0o700 });
-    fs.appendFileSync(path.join(logRoot, 'deletions.log'), `${line}\n`, { mode: 0o600 });
+    const logFile = path.join(logRoot, 'deletions.log');
+    fd = fs.openSync(
+      logFile,
+      fs.constants.O_WRONLY | fs.constants.O_APPEND | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+      0o600,
+    );
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return false;
+    const data = Buffer.from(`${line}\n`, 'utf8');
+    let written = 0;
+    while (written < data.length) {
+      written += fs.writeSync(fd, data, written, data.length - written);
+    }
     return true;
   } catch {
     return false;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
   }
 }
 
@@ -166,7 +232,8 @@ const realDeps = {
     }
     const records = [];
     for (const entry of entries) {
-      const recordDir = path.join(worktreesDir, entry);
+      const recordDir = nonSymlinkRecordDir(worktreesDir, entry);
+      if (!recordDir) continue;
       const target = readGitdirTarget(recordDir);
       if (target) records.push({ recordDir, target });
     }
@@ -177,15 +244,18 @@ const realDeps = {
       try { alt = `${realParent(wtPath)}/.git`; } catch { /* ignore */ }
       if (alt) match = records.find((r) => r.target === alt);
     }
-    if (!match) throw Error('git has no record of it');
-    const st = fs.lstatSync(match.recordDir);
-    if (!st.isDirectory() || st.isSymbolicLink() || path.dirname(match.recordDir) !== worktreesDir) {
+    if (!match || !nonSymlinkRecordDir(worktreesDir, path.basename(match.recordDir))) {
       throw Error('git has no record of it');
     }
     fs.rmSync(match.recordDir, { recursive: true, force: true });
   },
   removeParent(realPath) {
-    try { fs.rmdirSync(path.dirname(realPath)); } catch { /* best-effort */ }
+    try {
+      const parent = path.dirname(realPath);
+      const st = fs.lstatSync(parent);
+      if (!st.isDirectory() || st.isSymbolicLink()) return;
+      fs.rmdirSync(parent);
+    } catch { /* best-effort */ }
   },
   git(main, args) {
     return outsideGit(main, args);
@@ -212,7 +282,7 @@ export async function removeWorktreeAction(payload, deps = realDeps) {
       const line = entryFile ? deps.readEntry(entryFile) : null;
       if (!line || !(await deps.appendLog(logRoot, line))) logFailed = true;
     }
-    if (codexParent && (realPath.includes('/.codex/worktrees/') || wtPath.includes('/.codex/worktrees/'))) {
+    if (codexParent && CODEX_WORKTREE_RE.test(realPath)) {
       try { await deps.removeParent(realPath); } catch { /* best-effort */ }
     }
     let branchKept = null;

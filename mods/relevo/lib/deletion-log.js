@@ -6,8 +6,8 @@ export const REMOVE_TIMEOUT = 600_000;
 export const REMOVE_CLI_TIMEOUT = REMOVE_TIMEOUT + 120_000;
 export const LOG_IGNORED_MAX_BYTES = 64 * 1024;
 
-// Stage the deletion entry in an atomically created 0700 temp folder with canonicalized path (macOS /var -> /private/var).
-export const STAGE_ENTRY_SCRIPT = 'umask 077; d=$(mktemp -d "${TMPDIR:-/tmp}/relevo-del.XXXXXX") && d=$(cd -P "$d" && pwd) && : > "$d/entry.json" && printf %s "$d/entry.json"';
+// Stage the deletion entry in an atomically created 0700 temp folder with canonicalized path matching os.tmpdir().
+export const STAGE_ENTRY_SCRIPT = 'umask 077; t=${TMPDIR:-${TMP:-${TEMP:-/tmp}}}; d=$(mktemp -d "${t%/}/relevo-del.XXXXXX") && d=$(cd -P "$d" && pwd) && : > "$d/entry.json" && printf %s "$d/entry.json"';
 
 export function buildDeletionEntry(w, head, said, ignored = [], now = new Date()) {
   const list = Array.isArray(ignored) ? ignored : [];
