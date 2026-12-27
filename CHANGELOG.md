@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`relevo doctor` supports `--json` and `--redact`.** `node scripts/relevo.mjs doctor --json --redact` outputs a structured `schemaVersion: 1` diagnostic report (installed files, symlinks, Node, `git`/`git-lfs`/`gh`, agent CLIs and Herdr hooks, Claude hook states, and `QUOTA_POLLING`) with local paths, custom account names, smoke details, and secrets scrubbed for bug reports; `--redact` also works with plain text output.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.
