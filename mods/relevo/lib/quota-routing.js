@@ -32,6 +32,43 @@ export const shouldPreferWait = ({ strategy = "least-used", resetsAt = null, now
 
 export const isFable = (model) => /\bfable\b/i.test(model ?? "");
 export const fableLimit = (limits, key, model, now = Date.now() / 1000) => (isFable(model) && limits?.[key]?.resets > now ? limits[key] : null);
+// Matches FABLE_JQ in hooks/relevo-labels.sh.
+export const FABLE_LIMIT_TEXT = /\bfable(?: [0-9.]+)?(?: weekly)? limit\b/i;
+
+function assistantText(message) {
+  if (typeof message === "string") return message;
+  if (Array.isArray(message?.content)) {
+    return message.content.filter((c) => c?.type === "text" && typeof c.text === "string").map((c) => c.text).join("\n");
+  }
+  return typeof message?.content === "string" ? message.content : "";
+}
+
+// Last meaningful turn in a Claude JSONL session transcript tail. Only structured API error records count as limits.
+export function transcriptTurn(text) {
+  const lines = String(text ?? "").split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const raw = lines[i].trim();
+    if (!raw) continue;
+    let e;
+    try { e = JSON.parse(raw); } catch { continue; }
+    if (!e || typeof e !== "object" || e.isSidechain === true) continue;
+    const ms = typeof e.timestamp === "string" ? Date.parse(e.timestamp) : NaN;
+    const at = Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+    if (e.type === "user" && !e.isMeta) return { kind: "user", at };
+    if (e.type !== "assistant") continue;
+    if (e.isApiErrorMessage === true) {
+      const msg = assistantText(e.message);
+      const err = String(e.error ?? "").toLowerCase();
+      const rateLimit = err === "rate_limit" || (!err && e.message?.model === "<synthetic>" && FABLE_LIMIT_TEXT.test(msg));
+      if (!rateLimit) return { kind: "error", at, error: err || "error" };
+      return { kind: FABLE_LIMIT_TEXT.test(msg) ? "fable_limit" : "rate_limit", at, text: msg };
+    }
+    if (e.message?.model && e.message.model !== "<synthetic>") {
+      return { kind: "answer", at, model: e.message.model };
+    }
+  }
+  return null;
+}
 
 export const normalizePaused = (raw) =>
   new Set((Array.isArray(raw) || raw instanceof Set ? [...raw] : []).filter((k) => typeof k === "string" && k));

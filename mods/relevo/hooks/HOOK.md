@@ -27,11 +27,16 @@ needs `jq`, which macOS 15 and later ship in `/usr/bin`; elsewhere, `brew instal
 | `agent.stop` | sanitized `StopFailure` error token (`rate_limit`, `billing_error`, `authentication_failed`, …), cleared on `SessionStart`, normal `Stop`, `SessionEnd`, `UserPromptSubmit`, `elicitation_dialog` / `elicitation_url_dialog`, or `quota_auto_resume_fired` | limit cutoffs and handoff/wait prompts in Needs me |
 | `agent.resume` | `stale` or `disabled` on `quota_auto_resume_stale` / `quota_auto_resume_disabled`, cleared on `SessionStart`, `Stop`, `StopFailure`, `SessionEnd`, `UserPromptSubmit`, `elicitation_dialog` / `elicitation_url_dialog`, and `quota_auto_resume_fired` | returning a waiting agent to Needs me when auto-resume fails or is off |
 | `relevo.wait-reset` | set by Relevo when you choose **Wait** for an agent its limit stopped (`<resetsAtSec>:<markedAtSec>:<turn>`); cleared on `SessionStart`, `Stop`, `SessionEnd`, `UserPromptSubmit`, non-limit `StopFailure`, MCP dialogs, and `quota_auto_resume_*` | keeping rate-limited agents in **In flight** while waiting for reset |
+| `relevo.reviewer-session` | session UUID set by Relevo when starting a hookless Claude reviewer (`disableAllHooks: true`); cleared on `SessionStart`, `Stop`, and `SessionEnd` | learning Fable/rate limits from a hookless reviewer's transcript while isolating it from resume handoffs, reboot revive, and cache expiry alerts |
 | `agent.fable` | when a `rate_limit` stop named Fable's own limit; empty on any other stop | accounts out of Fable |
 | `agent.model` | the model, when Claude's `SessionStart` or `Stop` JSON names it; cleared on `SessionEnd` | **Continue with…** for a stopped agent |
 | `agent.mcp` | `wait` while an MCP elicitation dialog is open, cleared once it is answered and on `SessionStart`, `Stop`, `StopFailure`, `SessionEnd` and `UserPromptSubmit` | MCP waits in Needs me |
 | `agent.ask` | `question` when a turn's last line ends a sentence with "?"; cleared on `UserPromptSubmit`, `SessionStart`, `StopFailure`, `SessionEnd` and a `Stop` without one. The line itself waits in `~/.local/state/relevo/questions/<terminal>`, readable only by you, until then | questions in Needs me and the next-waiting shortcut |
 | (no label) the request file | the tool and its input of a permission request | cards for a command or plan longer than the screen |
+
+For hookless Claude reviewers (`disableAllHooks: true`), Relevo's launcher and runs coordinator also write `agent.account`,
+`agent.transcript`, `agent.stop`, `agent.fable`, `agent.model`, and `relevo.wait-reset` directly from the reviewer's
+session transcript.
 
 ## Rules
 

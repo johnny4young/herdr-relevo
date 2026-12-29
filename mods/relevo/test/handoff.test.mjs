@@ -13,6 +13,7 @@ import { click, fakeCx, find, text, flush as settle } from "./fake/ui.mjs";
 import { fakeHost, tempHome, withProcesses } from "./fake/process.mjs";
 
 const { Handoff, openHandoff, openDesktopHandoff, handoffFrom, closeHandedOff, tellHandoff } = await import("../handoff.js");
+const { REVIEWER_SESSION_LABEL } = await import("../lib/agent-wait.js");
 const { handoff, seedResume, takeOutcomes } = await import("../runtime/handoff.mjs");
 const { handoffNotice, outcomesFolder } = await import("../lib/handoff.js");
 const { main } = await import("../runtime/cli.mjs");
@@ -1018,4 +1019,32 @@ test("a Fable agent is not offered an account out of Fable until its mark is cle
   find(tree, `handoff-clear-fable-${TO.key}`).handlers.on_click({}, cx);
   assert.equal(picked.length, 2, "Clear does not start a handoff");
   assert.equal(enter("fable"), TO.key);
+});
+
+test("openHandoff keeps hookless reviewer handoffs in note mode (transcript null) while preserving from and model", () => {
+  fake.agents = [agent("r1", { status: "done", tab_name: "review" })];
+  fake.panes = [{ pane: "p-r1", terminal: "r1", cwd: "/work/app" }];
+  fake.terminals = [{
+    address: "r1",
+    state: "live",
+    agent: "claude",
+    labels: {
+      "agent.account": FROM.key,
+      "agent.transcript": SESSION,
+      "agent.model": "claude-fable-5-1",
+      "agent.stop": "rate_limit",
+      "agent.fable": "1700000000",
+      [REVIEWER_SESSION_LABEL]: UUID,
+    },
+  }];
+  openHandoff("r1", "quota");
+  const ov = fake.overlays.at(-1);
+  assert.equal(ov.props.from, FROM.key);
+  assert.equal(ov.props.model, "fable");
+  assert.equal(ov.props.transcript, null, "never forks a reviewer transcript with --resume --fork-session");
+
+  fake.props = { ...ov.props, overlay: "ov", config: SKIP };
+  const part = new Handoff();
+  part.quotas = { [FROM.key]: { h5: { pct: 40 }, d7: { pct: 40 } }, [TO.key]: { h5: { pct: 10 }, d7: { pct: 10 } } };
+  assert.equal(part.rows().find((r) => r.acct.key === TO.key).how, "from a note");
 });

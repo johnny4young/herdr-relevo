@@ -8,8 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { calls, fake, resetFake } from "./fake/herdr.mjs";
 
-const { OPENING_LABEL, RUN_LAUNCH, answerTrust, markedArgv, openAgent, restrictedFolderKeys, trustKeys } = await import("../run-launch.js");
+const { OPENING_LABEL, REVIEWER_SESSION_LABEL, RUN_LAUNCH, answerTrust, labelledArgv, markedArgv, openAgent, restrictedFolderKeys, reviewerLabels, trustKeys } = await import("../run-launch.js");
 const { PROVIDERS, untrustedProjectArg } = await import("../lib/providers.js");
+const { SESSION_UUID } = await import("../lib/elsewhere.js");
 
 // Codex 0.179.0's dialog at 80 and 110 columns.
 const restrictedScreen = (...prose) => ["", "  Folder access", "  /w/app", "", ...prose.map((line) => `  ${line}`), "",
@@ -208,4 +209,115 @@ test("a marked launch labels its own terminal, then becomes the program with its
   assert.equal(existsSync(join(dir, "said")), false, "outside a Herdr terminal there is nothing to label");
   assert.equal(launch({ HC_TERMINAL_ID: "t7" }), "a b|$HOME||");
   assert.equal(readFileSync(join(dir, "said"), "utf8"), `label t7 ${OPENING_LABEL}=m-1\n`);
+});
+
+test("labelledArgv quotes values safely against spaces, $HOME, and globs (including [1m]), ignores invalid keys, and keeps markedArgv argv[4]", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "relevo-labels-")); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Plant files that would match unquoted globs like claude-fable-5-1[1m] or *.
+  writeFileSync(join(dir, "claude-fable-5-11"), "");
+  writeFileSync(join(dir, "agent.model=claude-fable-5-1m"), "");
+  writeFileSync(join(dir, "hc"), `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > "${dir}/said"\n`, { mode: 0o755 });
+
+  const labels = {
+    [OPENING_LABEL]: "m-42",
+    "agent.account": "personal",
+    "agent.model": "claude-fable-5-1[1m]",
+    "agent.note": "a b $HOME *",
+    "bad key": "ignored",
+    "bad;cmd": "ignored",
+    "agent.empty": "",
+    "agent.nul": "a\0b",
+  };
+  const argv = labelledArgv(labels, ["printf", "%s|", "x", "$HOME"]);
+  assert.equal(argv[4], "m-42", "first label value sits at argv[4]");
+  const res = spawnSync(argv[0], argv.slice(1), { cwd: dir, encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin`, HOME: dir, HC_TERMINAL_ID: "t9" } });
+  assert.equal(res.status, 0);
+  assert.equal(res.stdout, "x|$HOME|");
+  assert.deepEqual(readFileSync(join(dir, "said"), "utf8").trim().split("\n"), [
+    "label", "t9",
+    `${OPENING_LABEL}=m-42`,
+    "agent.account=personal",
+    "agent.model=claude-fable-5-1[1m]",
+    "agent.note=a b $HOME *",
+  ]);
+
+  const untouched = ["claude", "--model", "fable"];
+  assert.equal(labelledArgv({}, untouched), untouched);
+  assert.equal(markedArgv("mark-1", untouched)[4], "mark-1");
+
+  const sid = "11111111-2222-4333-8444-555555555555";
+  assert.deepEqual(reviewerLabels("personal", { sessionId: sid, model: "claude-fable-5-1[1m]", mark: "m1" }), {
+    [OPENING_LABEL]: "m1",
+    "agent.account": "personal",
+    [REVIEWER_SESSION_LABEL]: sid,
+    "agent.model": "claude-fable-5-1[1m]",
+  });
+  assert.deepEqual(reviewerLabels("personal", { sessionId: "bad", model: "bad; model" }), { "agent.account": "personal" });
+  assert.deepEqual(reviewerLabels("codex", { sessionId: sid, model: "gpt-x" }), {});
+  assert.deepEqual(reviewerLabels("codex", { sessionId: sid, mark: "m1" }), { [OPENING_LABEL]: "m1" });
+});
+
+test("startDeepReview and askSecondOpinion pass --session-id and startup labels for Claude reviewers while leaving Codex unchanged", async (t) => {
+  const { startDeepReview } = await import("../deep-review.js");
+  const { askSecondOpinion } = await import("../second-opinion.js");
+  t.mock.timers.enable({ apis: ["Date"], now: 1e12 });
+
+  const runCapture = async (tabs, setupTerminals, invoke) => {
+    resetFake();
+    fake.terminals = [...setupTerminals];
+    fake.exec = (cmd, argv) => {
+      if (cmd === "realpath") return { code: 0, stdout: `/real${argv.at(-1)}\n` };
+      const result = { path: "/w/rev", base: "a".repeat(40), source: "/work/app", created: false, taskId: "k1" };
+      return { code: 0, stdout: /cli\.mjs$/.test(argv?.[0] ?? "") ? JSON.stringify({ result, saved: true }) : "" };
+    };
+    let nextTab = 0;
+    await invoke({ sleep: async () => {
+      const tab = tabs[nextTab++];
+      if (tab) {
+        const address = `r-${nextTab}`;
+        fake.terminals.push({ address, cwd: "/w/rev", state: "live" });
+        fake.agents.push({ address, tab_name: tab, status: "idle" });
+      }
+    } });
+    return fake.runs.filter(([name]) => name === "tab.new" || name === "space.new").map(([, a]) => a);
+  };
+
+  const pr = { repo: "me/app", number: 7, url: "https://github.com/me/app/pull/7", title: "Fix", headRefOid: "b".repeat(40), headRefName: "feat/x", baseRefName: "main" };
+  const deepMade = await runCapture(
+    ["app#7 · review 1 Personal · claude-fable-5-1[1m] high", "app#7 · review 2 Codex · high"],
+    [],
+    (cx) => startDeepReview(pr, "/work/app", cx, [
+      { account: "personal", model: "claude-fable-5-1[1m]", effort: "high" },
+      { account: "codex", model: "", effort: "high" },
+    ]),
+  );
+  assert.equal(deepMade.length, 2);
+  const [claudeArgv, codexArgv] = deepMade.map((m) => m.argv);
+  assert.equal(claudeArgv[0], "sh");
+  assert.match(claudeArgv[2], /agent\.account="\$1" relevo\.reviewer-session="\$2" agent\.model="\$3"/);
+  assert.equal(claudeArgv[4], "personal");
+  assert.match(claudeArgv[5], SESSION_UUID);
+  assert.equal(claudeArgv[6], "claude-fable-5-1[1m]");
+  const sidIdx = claudeArgv.indexOf("--session-id");
+  assert.ok(sidIdx > 0 && claudeArgv[sidIdx + 1] === claudeArgv[5], "CLI --session-id matches relevo.reviewer-session");
+  const settingsIdx = claudeArgv.indexOf("--settings");
+  assert.equal(JSON.parse(claudeArgv[settingsIdx + 1]).disableAllHooks, true);
+  // Codex reviewer argv is not wrapped with labelledArgv and has no --session-id.
+  assert.equal(codexArgv.includes("--session-id"), false);
+  assert.doesNotMatch(codexArgv.join(" "), /relevo\.reviewer-session/);
+
+  // Second opinion with Codex writer picks Claude reviewer.
+  const opMade = await runCapture(
+    ["app · second opinion"],
+    [{ address: "w1", cwd: "/work/app", labels: { "agent.account": "codex" } }],
+    (cx) => askSecondOpinion({ address: "w1", name: "Writer" }, "/work/app", cx),
+  );
+  assert.equal(opMade.length, 1);
+  const opArgv = opMade[0].argv;
+  assert.equal(opArgv[0], "sh");
+  assert.match(opArgv[2], /agent\.account="\$1" relevo\.reviewer-session="\$2"/);
+  assert.match(opArgv[5], SESSION_UUID);
+  const opSid = opArgv.indexOf("--session-id");
+  assert.ok(opSid > 0 && opArgv[opSid + 1] === opArgv[5]);
+  assert.equal(JSON.parse(opArgv[opArgv.indexOf("--settings") + 1]).disableAllHooks, true);
 });

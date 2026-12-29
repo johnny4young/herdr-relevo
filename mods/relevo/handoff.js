@@ -15,6 +15,7 @@ import { staleQuotaAge, tightestWindow } from "./lib/account-status.js";
 import { HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder, pullNotice, sendNotice } from "./lib/handoff.js";
 import { copyRan, endCopy } from "./desktop-copy.js";
 import { dropFolder } from "./lib/secrets.js";
+import { REVIEWER_SESSION_LABEL } from "./lib/agent-wait.js";
 import { PROMPTS } from "./lib/launch.js";
 import { startRuntimeCommand, takeOutcomes } from "./runtime-cli.js";
 import { taskBag } from "./lib/tasks.js";
@@ -36,7 +37,9 @@ export function openHandoff(address = null, reason = null) {
     mod: "relevo", kind: "popup", width: 380, height: Math.max(188, 44 + rows * 48),
     props: {
       role: "handoff", terminal: a.address, space: a.space, tab: a.tab_name, cwd,
-      from, model: modelOf(a.address), transcript: k?.labels?.["agent.transcript"] || null, reason,
+      from, model: modelOf(a.address),
+      transcript: k?.labels?.[REVIEWER_SESSION_LABEL] ? null : (k?.labels?.["agent.transcript"] || null),
+      reason,
     },
   });
 }

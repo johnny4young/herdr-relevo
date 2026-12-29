@@ -28,7 +28,9 @@ import {
   actorRoot, assertFree, roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
 } from './validation.mjs';
 import { changeOf } from './change-diff.mjs';
-import { applyLimitStep, endLimitWait, limitStep, seenTerminal } from './coordinator-quota.mjs';
+import { REVIEWER_SESSION_LABEL } from '../lib/agent-wait.js';
+import { WAIT_RESET_LABEL } from '../lib/limit-wait.js';
+import { applyLimitStep, endLimitWait, limitStep, readHooklessTurn, seenTerminal } from './coordinator-quota.mjs';
 import { MAX_PLANS, createPlan, startPlan, cancelPlan } from './coordinator-plans.mjs';
 import {
   MAX_FEEDBACK, failedChecks, findBrokenCheck, checkFailed, checksLine, needsVenv, skippedCheck, withoutVenv,
@@ -50,9 +52,10 @@ const STOP_POLL_MS = 1000;
 
 const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs');
 
-export function createRuntime({ home, userHome = os.homedir(), runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, acceptCommandImpl = null, loadReviewRulesImpl = loadReviewRules, wake = () => {} } = {}) {
+export function createRuntime({ home, userHome = os.homedir(), runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, accounts = config.ACCOUNTS ?? [], acceptCommandImpl = null, loadReviewRulesImpl = loadReviewRules, wake = () => {} } = {}) {
   const dir = privateDir(stateDir(home));
   const checkRuns = new Map();
+  const sessionTranscripts = new Map();
   let memoryGuard = { active: false, lastAlertAt: 0 };
   const reapedTerminals = new Set();
   let cachedHealth = null;
@@ -808,6 +811,15 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
         block(task.id, stop.stoppedBy === 'limit' ? `Plan limit reached: ${stop.stoppedWhy}` : `Agent stopped with ${state.status ?? state.state}`, stop);
         return;
       }
+      if (!agentDone && attempt.role === 'reviewer' && state.labels?.[REVIEWER_SESSION_LABEL]) {
+        const probed = readHooklessTurn({ actor: state, attempt, userHome, accounts, cache: sessionTranscripts });
+        const cur = state.labels ?? {};
+        const updates = { ...(probed?.labelUpdates ?? {}) };
+        if (cur['agent.stop'] === 'rate_limit' || updates['agent.stop'] === 'rate_limit') updates['agent.stop'] = '';
+        if (cur[WAIT_RESET_LABEL] || updates[WAIT_RESET_LABEL]) updates[WAIT_RESET_LABEL] = '';
+        const labelArgs = Object.entries(updates).filter(([k, v]) => (cur[k] ?? '') !== v).map(([k, v]) => `${k}=${v}`);
+        if (labelArgs.length) await hc(['label', attempt.address, ...labelArgs]).catch(() => null);
+      }
       let revision, checks = task.checksResult, refreshedBase = null;
       if (attempt.role === 'executor' && status === 'completed') {
         let pending = liveChecks(attempt.id);
@@ -889,6 +901,14 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
     }
     if (!agentDone && !attempt.timedOut) {
       const seen = seenTerminal(await hc(['get', '--json', attempt.address]).catch(() => null));
+      if (seen.state === 'known') {
+        const probed = readHooklessTurn({ actor: seen.actor, attempt, userHome, accounts, cache: sessionTranscripts });
+        if (probed) {
+          const labelArgs = Object.entries(probed.labelUpdates).map(([k, v]) => `${k}=${v}`);
+          if (labelArgs.length) await hc(['label', attempt.address, ...labelArgs]).catch(() => null);
+          seen.actor = { ...seen.actor, labels: probed.labels };
+        }
+      }
       const now = clock(), step = limitStep(task, attempt, seen, { now, userHome });
       if (step && step.kind !== 'hold') update((doc) => applyLimitStep(doc, task.id, attempt.id, step, { now, log }));
       if (step) return;

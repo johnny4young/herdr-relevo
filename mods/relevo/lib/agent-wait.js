@@ -1,7 +1,8 @@
 // Waiting for an agent that was just opened, and the questions its CLI can stop on. `host` says what is on screen and
 // sends the keys: the app's own API in a panel (run-launch.js), hc in a process (runtime/host.mjs).
-import { providerOf } from "./providers.js";
-import { accountOf, reportsFolderOf } from "./launch.js";
+import { PROVIDERS, providerOf } from "./providers.js";
+import { accountOf, pos, providerFor, reportsFolderOf } from "./launch.js";
+import { SESSION_UUID } from "./elsewhere.js";
 import { machineOf } from "./machines.js";
 import { baseBin } from "./revive.js";
 
@@ -38,11 +39,37 @@ export function restrictedFolderKeys(screen) {
 
 // Labels the terminal it runs in, so what Relevo opened is told from anything else in the same tab or folder.
 export const OPENING_LABEL = "relevo.opening";
-export const markedArgv = (mark, argv) => ["sh", "-c", [
-  'hc=hc; command -v hc >/dev/null || hc="$HOME/.local/bin/hc"',
-  `[ -n "$HC_TERMINAL_ID" ] && "$hc" label "$HC_TERMINAL_ID" "${OPENING_LABEL}=$1" >/dev/null 2>&1`,
-  'shift; exec "$@"',
-].join("; "), "sh", mark, ...argv];
+export const REVIEWER_SESSION_LABEL = "relevo.reviewer-session";
+
+const LABEL_KEY = /^[A-Za-z0-9._-]+$/;
+const MODEL_LABEL = /^[A-Za-z0-9][[\]A-Za-z0-9._:/@-]{0,99}$/;
+
+export function labelledArgv(labels, argv) {
+  const entries = Object.entries(labels ?? {}).filter(([k, v]) => LABEL_KEY.test(k) && typeof v === "string" && v.length > 0 && !v.includes("\0"));
+  if (!entries.length) return argv;
+  const assigns = entries.map(([k], i) => `${k}=${pos(i + 1)}`).join(" ");
+  const values = entries.map(([, v]) => v);
+  const shift = values.length === 1 ? "shift" : `shift ${values.length}`;
+  return ["sh", "-c", [
+    'hc=hc; command -v hc >/dev/null || hc="$HOME/.local/bin/hc"',
+    `[ -n "$HC_TERMINAL_ID" ] && "$hc" label "$HC_TERMINAL_ID" ${assigns} >/dev/null 2>&1`,
+    `${shift}; exec "$@"`,
+  ].join("; "), "sh", ...values, ...argv];
+}
+
+export const markedArgv = (mark, argv) => labelledArgv({ [OPENING_LABEL]: mark }, argv);
+
+// Startup labels for a reviewer terminal; keeps OPENING_LABEL first so marked launches keep its value at argv[4].
+export function reviewerLabels(key, { sessionId = null, model = "", mark = null } = {}) {
+  const out = {};
+  if (mark) out[OPENING_LABEL] = mark;
+  if (providerFor(key) === PROVIDERS.claude) {
+    out["agent.account"] = key;
+    if (sessionId && SESSION_UUID.test(sessionId)) out[REVIEWER_SESSION_LABEL] = sessionId;
+    if (typeof model === "string" && MODEL_LABEL.test(model)) out["agent.model"] = model;
+  }
+  return out;
+}
 
 // Whether the terminal a failed opening made can close: no open task uses its agent and nothing else runs in it.
 export function leftoverCloses(terminal, task, tasks) {

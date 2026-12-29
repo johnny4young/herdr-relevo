@@ -12,7 +12,7 @@ export const RUN_LAUNCH = "relevo.runs.launch";
 // The steps of a start, as Runs draws them: done, the one running, or waiting; `ask` when an agent waits on a question.
 export const launchSteps = (labels, at, ask = false) => labels.map(([label, note], i) => ({ label, note, state: i < at ? "done" : i === at ? (ask ? "ask" : "run") : "wait" }));
 
-export { OPENING_LABEL, markedArgv, ownFolderKeys, restrictedFolderKeys, trustKeys } from "./lib/agent-wait.js";
+export { OPENING_LABEL, REVIEWER_SESSION_LABEL, labelledArgv, markedArgv, ownFolderKeys, restrictedFolderKeys, reviewerLabels, trustKeys } from "./lib/agent-wait.js";
 export { runTab } from "./lib/launch.js";
 export const reportsFolder = () => reportsFolderOf(appHome());
 

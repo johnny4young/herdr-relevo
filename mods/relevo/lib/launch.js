@@ -2,7 +2,7 @@
 import { ACCOUNTS as CONFIGURED, CODEX as CODEX_ACCOUNT } from "../config.js";
 import * as config from "../config.js";
 import { PROVIDERS, providerOf } from "./providers.js";
-import { accountDialogEnv } from "./handoff.js";
+import { accountDialogEnv, newOutcomeId } from "./handoff.js";
 import { shellArgv } from "./session-env.js";
 import { SESSION_UUID } from "./elsewhere.js";
 
@@ -74,13 +74,15 @@ export function forkArgv(key, id, prompt = null, { accountDialog = config.HANDOF
   return launchArgv(key, prompt?.startsWith("-") ? ` ${prompt}` : prompt, ["--resume", id, "--fork-session"], { env: accountDialogEnv(accountDialog) });
 }
 
+export const newSessionId = () => (globalThis.crypto?.randomUUID?.() ?? newOutcomeId());
+
 // Agents write only their checkout and the reports folder, each by its own CLI's flags (lib/providers.js). `root` is
 // that checkout; a reviewer needs it.
 // RUN_SANDBOX = true also keeps Bash in the OS sandbox, where builds that need the network or a cache outside the
 // checkout (SwiftPM, a first npm install) fail.
-export function runArgsFor(key, role, { home, userHome, root = null }) {
+export function runArgsFor(key, role, { home, userHome, root = null, sessionId = null }) {
   if (role === "reviewer" && !root) throw Error("A reviewer needs its checkout");
-  return providerFor(key).runArgs({ role, home, root, userHome, sandboxed: config.RUN_SANDBOX === true, config });
+  return providerFor(key).runArgs({ role, home, root, userHome, sandboxed: config.RUN_SANDBOX === true, config, sessionId });
 }
 
 // A run's tabs say their role first, so a cut name still tells the writer from the reviewer.

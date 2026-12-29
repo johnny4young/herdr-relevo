@@ -3,10 +3,12 @@ import path from 'node:path';
 import { taskById } from './store.mjs';
 import { statusOf, terminalStates, waitDeadline } from './validation.mjs';
 import { HANDOFF_AT } from '../lib/account-status.js';
-import { correctedReset, limitResetAt, limitWait } from '../lib/limit-wait.js';
+import { REVIEWER_SESSION_LABEL } from '../lib/agent-wait.js';
+import { SESSION_UUID } from '../lib/elsewhere.js';
+import { correctedReset, limitResetAt, limitWait, WAIT_RESET_LABEL } from '../lib/limit-wait.js';
 import { terminalAccount } from '../lib/handoff.js';
-import { quotaOf } from '../lib/providers.js';
-import { AUTO_RESUME_MAX_SECONDS, usedOf } from '../lib/quota-routing.js';
+import { PROVIDERS, providerOf, quotaOf } from '../lib/providers.js';
+import { AUTO_RESUME_MAX_SECONDS, transcriptTurn, usedOf } from '../lib/quota-routing.js';
 import { classifyStopCause } from '../lib/revive.js';
 import { limitHeld } from '../lib/engine.js';
 import { clock, fromClaude } from '../lib/time.js';
@@ -17,6 +19,124 @@ const NOT_RESUMED = {
 };
 const CLOSED = 'Plan limit reached, and its terminal was closed. Unlock the task to go on.';
 const PASSED = 'Plan limit reached; quota reset passed without resuming. Resume or hand off the agent.';
+
+const TAIL_BYTES = 65536;
+const TRANSCRIPT_CACHE_MAX = 128;
+
+function cleanRelativeDir(dir) {
+  if (typeof dir !== 'string' || !dir || dir.startsWith('/') || dir.includes('\0')) return null;
+  const parts = dir.replace(/\/+$/, '').split('/');
+  if (!parts.length || parts.some((p) => !p || p === '.' || p === '..')) return null;
+  return parts.join('/');
+}
+
+function statRegularFile(filePath) {
+  try {
+    const stat = fs.lstatSync(filePath);
+    if (!stat.isFile() || stat.isSymbolicLink()) return null;
+    return { path: filePath, size: stat.size, mtimeSec: Math.floor(stat.mtimeMs / 1000) };
+  } catch {
+    return null;
+  }
+}
+
+function findSessionTranscript(userHome, claudeDir, sessionId) {
+  if (!userHome || !SESSION_UUID.test(sessionId ?? '')) return null;
+  const cleanDir = cleanRelativeDir(claudeDir);
+  if (!cleanDir) return null;
+  const projectsDir = path.join(userHome, cleanDir, 'projects');
+  let entries;
+  try { entries = fs.readdirSync(projectsDir, { withFileTypes: true }); } catch { return null; }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const hit = statRegularFile(path.join(projectsDir, entry.name, `${sessionId}.jsonl`));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function readTail(filePath, size, maxBytes = TAIL_BYTES) {
+  if (!Number.isFinite(size) || size <= 0) return '';
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
+  let fd;
+  try {
+    fd = fs.openSync(filePath, flags);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return null;
+    const actualSize = stat.size;
+    if (actualSize <= 0) return '';
+    const len = Math.min(actualSize, maxBytes);
+    const offset = Math.max(0, actualSize - len);
+    const buf = Buffer.allocUnsafe(len);
+    const bytesRead = fs.readSync(fd, buf, 0, len, offset);
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
+// Inspects the tail of a hookless Claude reviewer's JSONL transcript to propagate Fable/rate-limit labels.
+export function readHooklessTurn({ actor, attempt, userHome, accounts = [], cache = null }) {
+  if (attempt?.role !== 'reviewer') return null;
+  const labels = actor?.labels ?? {};
+  const accountKey = labels['agent.account'];
+  const sessionId = labels[REVIEWER_SESSION_LABEL];
+  if (!accountKey || !sessionId || !SESSION_UUID.test(sessionId)) return null;
+  if (statusOf(actor) === 'working') return null;
+  const account = (accounts ?? []).find((a) => a?.key === accountKey && providerOf(a) === PROVIDERS.claude && a.claudeDir);
+  if (!account) return null;
+
+  const cacheKey = `${accountKey}:${sessionId}`;
+  let file = null;
+  if (cache?.has(cacheKey)) {
+    file = statRegularFile(cache.get(cacheKey));
+    if (!file) cache.delete(cacheKey);
+  }
+  if (!file) {
+    file = findSessionTranscript(userHome, account.claudeDir, sessionId);
+    if (!file) return null;
+    if (cache) {
+      if (cache.size >= TRANSCRIPT_CACHE_MAX && !cache.has(cacheKey)) cache.delete(cache.keys().next().value);
+      cache.set(cacheKey, file.path);
+    }
+  }
+
+  const tail = readTail(file.path, file.size);
+  if (tail === null) return null;
+  const turn = transcriptTurn(tail);
+  const desired = { 'agent.transcript': file.path };
+  let at = null;
+  if (turn !== null) {
+    at = turn.at ?? file.mtimeSec;
+    const attemptAtMs = Date.parse(attempt.at ?? '');
+    const attemptStartSec = Number.isFinite(attemptAtMs) ? Math.floor(attemptAtMs / 1000) - 5 : 0;
+    const fableAt = Number(labels['agent.fable'] || 0);
+    if (turn.kind === 'fable_limit' && at >= attemptStartSec) {
+      desired['agent.stop'] = 'rate_limit';
+      desired['agent.fable'] = String(at);
+    } else if (turn.kind === 'rate_limit' && at >= attemptStartSec) {
+      desired['agent.stop'] = 'rate_limit';
+      desired['agent.fable'] = '';
+    } else if (
+      (turn.kind === 'answer' && at >= fableAt)
+      || (turn.kind === 'user' && at >= fableAt && at >= attemptStartSec)
+      || turn.kind === 'error'
+      || ((turn.kind === 'fable_limit' || turn.kind === 'rate_limit') && at < attemptStartSec)
+    ) {
+      if (labels['agent.stop'] === 'rate_limit') desired['agent.stop'] = '';
+      if (labels[WAIT_RESET_LABEL]) desired[WAIT_RESET_LABEL] = '';
+    }
+  }
+  const labelUpdates = {};
+  for (const [k, v] of Object.entries(desired)) {
+    if ((labels[k] ?? '') !== v) labelUpdates[k] = v;
+  }
+  return { path: file.path, turn, at, labelUpdates, labels: { ...labels, ...labelUpdates } };
+}
 
 function savedQuota(userHome, account, nowSec) {
   if (!/^[A-Za-z0-9_-]+$/.test(account ?? '')) return null;

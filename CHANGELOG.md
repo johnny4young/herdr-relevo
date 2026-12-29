@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Hookless Claude reviewers now learn Fable's weekly limit.** Deep review, Second opinion, and late Run reviewers keep hooks disabled (`disableAllHooks: true`), pass a session UUID, and inspect structured API rate-limit entries in their session transcript so Relevo blocks the task immediately, marks the account out of Fable for future Deep reviews and **Continue with…** (in note mode), and avoids waiting 30 minutes for timeout.
 - **Homebrew installs match checkout hashes bit for bit, and the README and landing page cover Homebrew and release installs.** Removed unused Node shebangs from `mods/relevo/runtime/*.mjs` so Homebrew no longer rewrites them during installation, and documented `brew install johnny4young/tap/relevo`, `install-release.sh`, and `relevo update` in `README.md` and `site/index.html`.
 
 ## 0.31.0 · 2026-12-29
