@@ -441,6 +441,25 @@ test("uninstall rejects manifest paths escaping the app root", () => {
   fs.rmSync(outside, { force: true });
 });
 
+test("doctor asks for terminal-notifier only on a Mac whose Herdr has no OS notifications of its own", () => {
+  install({ source, root });
+  const bin = path.join(base, "bin"); fs.mkdirSync(bin);
+  const warned = (platform) => {
+    lines = [];
+    doctor({ source, root, env: { PATH: bin, HOME: base }, platform, log });
+    return lines.some((l) => l.includes("terminal-notifier is not installed"));
+  };
+  assert.equal(warned("darwin"), true);
+  assert.equal(warned("linux"), false);
+  fs.writeFileSync(path.join(root, "herdr.d.ts"), "export function notify(n: object): string;\n");
+  assert.equal(warned("darwin"), true);
+  fs.appendFileSync(path.join(root, "herdr.d.ts"), "export function systemNotify(notification: object): null;\n");
+  assert.equal(warned("darwin"), false);
+  fs.appendFileSync(path.join(root, "mods/relevo/config.js"), '\nexport const ALERTS_VIA = "terminal-notifier";\n');
+  assert.equal(warned("darwin"), true, "Settings asks for it");
+  assert.equal(warned("linux"), false);
+});
+
 test("install and doctor give the command that installs herdr-issues, until it is there", () => {
   const app = path.join(base, "my app"), command = `cp -R "$tmp/mods/issues" '${app}/mods'/issues`;
   fs.mkdirSync(app);

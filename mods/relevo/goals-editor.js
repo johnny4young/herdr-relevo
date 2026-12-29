@@ -135,8 +135,9 @@ export class GoalEditor {
     if (this.closed) return;
     this.closed = true;
     this.h.release();
+    this.issueRef?.blur?.();
     this.issueRef?.release();
-    for (const f of [...Object.values(this.fields), this.response, this.link, ...this.steps.map((s) => s.input)]) f.release();
+    for (const f of [...Object.values(this.fields), this.response, this.link, ...this.steps.map((s) => s.input)]) { f.blur?.(); f.release(); }
   }
 
   importIssue(cx) {
@@ -216,7 +217,7 @@ export class GoalEditor {
     if (this.closed || this.busy || !this.goal || this.panel !== "plan") return;
     const index = this.steps.indexOf(step);
     if (index < 0) return;
-    this.steps.splice(index, 1); step.input.release();
+    this.steps.splice(index, 1); step.input?.blur?.(); step.input.release();
     this.focusPlanStep(this.steps[Math.min(index, this.steps.length - 1)]?.input, cx); cx.notify();
   }
 

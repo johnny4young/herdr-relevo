@@ -3,7 +3,10 @@ import { GoalEditor, openGoal } from "./goals-editor.js";
 import { View } from "gpui-kit";
 import { PREVIEW_ROLES } from "./decision-preview.js";
 import { SnapshotDetail, SnapshotBanner } from "./snapshot-preview.js";
-import { checking, props, nextCommand } from "herdr";
+import * as herdr from "herdr";
+import { checking, props, nextCommand, run } from "herdr";
+import { actionForTag, isRelevoTag } from "./lib/system-alerts.js";
+import { withdrawTag } from "./alerts.js";
 import { setSharedIfChanged } from "./shared-state.js";
 import { Sidebar } from "./sidebar.js";
 import { AccountStatus } from "./account-status.js";
@@ -74,7 +77,26 @@ export default class Relevo extends View {
           this.command(cmd, cx);
         }
       }));
+      if (typeof herdr.nextSystemNotificationClick === "function") {
+        taskBag(this).track(cx.spawn(async (cx) => {
+          for (;;) {
+            let hit;
+            try { hit = await herdr.nextSystemNotificationClick(); } catch { return; }
+            if (taskBag(this).closed || hit == null) return;
+            try { this.handleNotificationClick(hit.tag, cx); } catch {}
+          }
+        }));
+      }
     }
+  }
+
+  handleNotificationClick(tag, cx) {
+    if (this.syntheticPreview || typeof tag !== "string" || !tag) return;
+    const action = actionForTag(tag);
+    if (action || isRelevoTag(tag)) withdrawTag(tag);
+    if (!action) return;
+    if (action.name.startsWith("relevo.")) this.command(action.name.slice(7), cx);
+    else run(action.name, action.args);
   }
 
   command(name, cx) {

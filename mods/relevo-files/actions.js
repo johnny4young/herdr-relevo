@@ -132,6 +132,7 @@ export class NameDialog {
 
   close() {
     taskBag(this).cancelAll();
+    this.input?.blur?.();
     this.input.release();
   }
 

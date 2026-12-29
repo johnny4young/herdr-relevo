@@ -46,6 +46,7 @@ export class Dispatch {
   close() {
     taskBag(this).cancelAll();
     this.h.release();
+    this.words?.blur?.();
     this.words.release();
   }
 

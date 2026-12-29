@@ -1,10 +1,11 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, setShared, shared } from "herdr";
+import { exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, setShared, shared, window } from "herdr";
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
-import { WRITE_SCRIPT, QUOTA_POLLING_MODES, HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, configuredQuotaPolling, configuredQuotaStrategy, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
+import { WRITE_SCRIPT, QUOTA_POLLING_MODES, HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, configuredQuotaPolling, configuredQuotaStrategy, configuredAlertsVia, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
 import { agentAccounts, chip, codexOn, loadClaudeQuotas } from "./accounts.js";
+import { findTools } from "./alerts.js";
 import { readCodexHealth } from "./codex-health.js";
 import { quotaPollingMode } from "./quota.js";
 import { checkStatuslineSetup } from "./quota-notice.js";
@@ -66,6 +67,8 @@ export class Settings {
     this.reviewOwners = this.input((cfg.REVIEW_OWNERS ?? ["@me"]).join(", "), "@me, your-org");
     this.quotaPolling = configuredQuotaPolling(cfg);
     this.quotaStrategy = configuredQuotaStrategy(cfg);
+    // Null outside macOS, where there is no terminal-notifier to choose.
+    this.alerts = window()?.platform === "macos" ? { via: configuredAlertsVia(cfg), missing: false } : null;
     this.handoffAccountDialog = configuredAccountDialog(cfg);
     this.confirmingDirect = false;
     this.statusline = null;
@@ -94,6 +97,10 @@ export class Settings {
     }));
     taskBag(this).track(cx.spawn(async (cx) => {
       this.about = aboutLine(await installedVersions());
+      if (!this.closed && !taskBag(this).closed) cx.notify();
+    }));
+    if (this.alerts) taskBag(this).track(cx.spawn(async (cx) => {
+      this.alerts.missing = !(await findTools()).notifier;
       if (!this.closed && !taskBag(this).closed) cx.notify();
     }));
     this.loadHealth(cx);
@@ -294,6 +301,7 @@ export class Settings {
 
   drop(row) {
     for (const s of Object.values(row.inputs)) {
+      s.blur?.();
       s.release();
       this.states.delete(s);
     }
@@ -359,6 +367,7 @@ export class Settings {
       FIX_AGENT_LABELS: this.cfg.FIX_AGENT_LABELS,
       QUOTA_POLLING: this.quotaPolling,
       QUOTA_STRATEGY: this.quotaStrategy,
+      ALERTS_VIA: this.alerts ? this.alerts.via : this.cfg.ALERTS_VIA,
       HANDOFF_ACCOUNT_DIALOG: this.handoffAccountDialog,
       DEEP_REVIEW: this.deep.map((r) => ({ account: r.account, model: text(r.inputs.model), effort: r.effort, ...(r.speed && r.speed !== "standard" ? { speed: r.speed } : {}) })),
     };
@@ -445,7 +454,7 @@ export class Settings {
     taskBag(this).cancelAll();
     this.closed = true;
     this.h?.release();
-    for (const s of this.states) s.release();
+    for (const s of this.states) { s.blur?.(); s.release(); }
     this.states.clear();
   }
 
@@ -631,6 +640,13 @@ export class Settings {
           .child(button(t, `sr-remove-${r.id}`, "×", (cx) => this.removeReply(r, cx), { size: "sm", tip: "Remove reply" }))),
         h_flex().child(button(t, "settings-add-reply", "+ Reply", (cx) => this.addReply(cx), { size: "sm" })),
       ]))
+      .when(Boolean(this.alerts), (el) => el.child(this.section(t, "settings-alerts", "ALERTS", ["alertsVia"], [
+        this.labeled(t, "With Herdr behind another app", this.choice(t, "settings-alerts-via", [["herdr", "Herdr"], ["terminal-notifier", "terminal-notifier"]], this.alerts.via ?? "herdr",
+          (v, cx) => { this.alerts.via = v; cx.notify(); })),
+        this.alerts.via === "terminal-notifier" && this.alerts.missing ? h_flex().id("settings-alerts-missing").gap(6).items_center().text_size(11).text_color(t.foreground)
+          .child(icon("warn", t.ansi3, 12))
+          .child(div().flex_1().min_w(0).child("terminal-notifier is not installed: alerts still show, but a click on one doesn't open the agent.")) : null,
+      ].filter(Boolean))))
       .child(this.section(t, "settings-health", "HEALTH", [], [
         h_flex().gap(8).items_center()
           .child(div().flex_1().text_size(11).text_color(t.dim).child(this.health ? "" : "Checking…"))

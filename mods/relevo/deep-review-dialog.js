@@ -40,7 +40,7 @@ export class DeepReviewDialog {
     taskBag(this).track(cx.spawn(async (cx) => { this.report = await readReport().catch(() => null); if (!taskBag(this).closed) cx.notify(); }));
   }
 
-  close() { taskBag(this).cancelAll(); this.gone = true; this.h?.release(); for (const r of this.rows) r.model.release(); }
+  close() { taskBag(this).cancelAll(); this.gone = true; this.h?.release(); for (const r of this.rows) { r.model?.blur?.(); r.model.release(); } }
 
   row(r = { account: "repo", model: "sonnet", effort: "high", speed: "standard" }) {
     const speeds = providerFor(r.account).speeds ?? ["standard"];
@@ -62,13 +62,15 @@ export class DeepReviewDialog {
   count(n, cx) {
     n = Math.max(1, Math.min(MAX_REVIEWERS, n));
     while (this.rows.length < n) this.rows.push(this.row({ ...this.setup().at(-1) }));
-    while (this.rows.length > n) this.rows.pop().model.release();
+    while (this.rows.length > n) { const popped = this.rows.pop(); popped.model?.blur?.(); popped.model.release(); }
     this.show(null, cx);
   }
 
   remove(i, cx) {
     if (this.rows.length < 2) return;
-    this.rows.splice(i, 1)[0].model.release();
+    const removed = this.rows.splice(i, 1)[0];
+    removed.model?.blur?.();
+    removed.model.release();
     this.show(null, cx);
   }
 

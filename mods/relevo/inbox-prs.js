@@ -5,7 +5,7 @@ import { agents, home, exec, run, notify, shared, setShared, openOverlay, readTe
 import { setSharedIfChanged } from "./shared-state.js";
 import { accountOf, pickAccount, chip } from "./accounts.js";
 import { contextFor } from "./context.js";
-import { reviewAlerts, prAlerts, mergedAlert } from "./alerts.js";
+import { reviewAlerts, prAlerts, mergedAlert, reconcilePrAlerts } from "./alerts.js";
 import { REPOS_ROOT } from "./config.js";
 import * as config from "./config.js";
 import { LAUNCHED, SKILLS, configuredSkill, launched, launchSkill } from "./skills.js";
@@ -183,6 +183,7 @@ export class PrViews {
     this.away?.events.push(...changes.events);
     const heldUrls = this.systemic?.byUrl;
     prAlerts(changes.events.filter((e) => e.kind !== "merged" && !(e.kind === "ci-failed" && heldUrls?.has(e.url))), contextKey);
+    reconcilePrAlerts(this.prState);
     for (const e of changes.events.filter((x) => x.kind === "merged")) await this.merged(e);
     for (const p of [...this.mine, ...this.ready, ...this.requested]) {
       if (p.repo in this.clones) continue;
