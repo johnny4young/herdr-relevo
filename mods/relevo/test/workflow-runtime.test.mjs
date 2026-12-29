@@ -1609,3 +1609,60 @@ test("a reviewer that did not open waits for a retry, and new work starts withou
   assert.equal(await fail("late"), true);
   assert.equal(task().reviewerOpenError, null);
 });
+
+test("a second opinion never runs a check in the writer's Python environment, in any round", async (t) => {
+  const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-venv-"));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const home = path.join(base, "home"), repo = path.join(base, "repo"), app = path.join(repo, "app.py");
+  fs.mkdirSync(home); fs.mkdirSync(path.join(repo, ".venv", "bin"), { recursive: true });
+  const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+  git("init", "-q"); git("config", "user.email", "test@example.invalid"); git("config", "user.name", "Test");
+  fs.writeFileSync(path.join(repo, ".gitignore"), ".venv/\n"); fs.writeFileSync(app, "v = 1\n");
+  fs.writeFileSync(path.join(repo, "package.json"), JSON.stringify({ scripts: { test: ".venv/bin/pytest" } }));
+  git("add", "."); git("commit", "-qm", "init");
+  // Like an editable install: the environment's scripts run the project from the writer's folder.
+  fs.writeFileSync(path.join(repo, ".venv", "pyvenv.cfg"), "");
+  fs.writeFileSync(path.join(repo, ".venv", "bin", "pytest"), `#!/bin/sh\ncat '${app}'\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(home, "relevo-goals.json"), JSON.stringify({ goals: [{ id: "g1", state: "open" }] }));
+  const { prepareSnapshotReview, removeSnapshotReview } = await import("../runtime/worktree.mjs");
+  const snap = await prepareSnapshotReview({ root: repo, home });
+  t.after(() => removeSnapshotReview({ base: repo, path: snap.path }).catch(() => {}));
+  fs.writeFileSync(app, "v = 2\n");
+
+  const sends = [];
+  const runCommand = async ([, ...args]) => {
+    if (args[0] === "get") return { code: 0, stdout: JSON.stringify({ state: "live", status: { app: "codex", state: "idle" }, cwd: args[2] === "rev-1" ? snap.path : repo, turn: 1 }) };
+    if (args[0] === "send") sends.push(args.at(-1));
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  let now = Date.parse("2026-01-02T03:04:05Z");
+  const runtime = createRuntime({ home, runCommand, clock: () => now++, checksImpl: runChecks });
+  const id = (await runtime.command({ action: "create", start: true, task: {
+    goalId: "g1", title: "Second opinion · py", criteria: "Safe?", root: snap.path, reviewBase: snap.base, reviewSource: snap.source,
+    executor: { address: "writer-1", label: "Writer" }, reviewer: { address: "rev-1", label: "Reviewer" },
+    checks: [[".venv/bin/pytest"], ["sh", "-c", "cat app.py"], ["npm", "test"]], reviewOnly: true,
+  } })).result.taskId;
+  const task = () => runtime.read().tasks.find((x) => x.id === id);
+  const until = async (done) => { for (let i = 0; i < 60 && !done(); i++) { await runtime.tick(); if (!done()) await new Promise((resolve) => setTimeout(resolve, 100)); } };
+  const report = (attempt, body) => {
+    const reports = path.join(home, "relevo-workflow", "reports"); fs.mkdirSync(reports, { recursive: true });
+    fs.writeFileSync(path.join(reports, `${attempt.id}.json`), JSON.stringify({ attemptId: attempt.id, token: sends.at(-1).match(/"token":"([^"]+)"/)[1], ...body }));
+  };
+  const results = () => task().checksResult.map((c) => [c.argv[0], c.code, c.code === 0 ? c.stdout : c.stderr]);
+  const reason = "checks not run: the Python environment belongs to the writer's folder";
+
+  await until(() => sends.length === 1);
+  assert.deepEqual(results(), [["sh", 0, "v = 1\n"], ["npm", "skipped", reason], [".venv/bin/pytest", "skipped", reason]]);
+  assert.ok(sends[0].includes(reason), "the reviewer is told");
+
+  report(task().attempts.at(-1), { status: "changes_requested", summary: "Fix v", findings: [{ level: "major", where: "app.py:1", issue: "bad", fix: "use 3" }] });
+  await until(() => task().state === "needs_you");
+  await runtime.command({ action: "decide", taskId: id, outcome: "changes", text: "Set v to 3", revision: task().revision });
+  await until(() => sends.length === 2);
+  fs.writeFileSync(app, "v = 3\n");
+  report(task().attempts.at(-1), { status: "completed", summary: "Set v to 3" });
+  await until(() => sends.length === 3);
+  assert.equal(task().attempts.at(-1).role, "reviewer", "a check that did not run sends nothing back to the writer");
+  assert.deepEqual(results(), [["sh", 0, "v = 3\n"], ["npm", "skipped", reason], [".venv/bin/pytest", "skipped", reason]]);
+  assert.deepEqual(task().attempts.find((a) => a.role === "executor").tests, { passed: 1, total: 1 });
+});
