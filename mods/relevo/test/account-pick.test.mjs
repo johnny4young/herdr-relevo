@@ -141,6 +141,21 @@ test("temporarily disabled accounts are excluded from bestAlternate, withRoom an
   assert.match(fake.notices.at(-1).body, /40% room · resets in 3h/);
 });
 
+test("the 95% alert does not name an account out of Fable for a Fable agent", async () => {
+  const { FABLE_LIMITS } = await import("../lib/quota-routing.js");
+  const now = Date.now() / 1000;
+  fake.stored[FABLE_LIMITS] = { [other]: { at: now - 60, resets: now + 86400 } };
+  fake.agents = [{ address: "t1", status: "working" }];
+  const alert = (model) => {
+    fake.stored["relevo.alerted"] = {};
+    fake.terminals = [{ address: "t1", agent: "claude", state: "live", labels: { "agent.account": own, "agent.model": model } }];
+    quotaAlerts({ [own]: { h5: { pct: 96, resets: now + 3600 } }, [other]: q(20) }, { disabled: FALLBACK.filter((k) => k !== other) });
+    return fake.notices.at(-1).body;
+  };
+  assert.match(alert("opus"), /Click to continue on .*80% room/);
+  assert.equal(alert("fable"), "Click to continue its agent with another account");
+});
+
 test("a pause demotes an account below those with room, never past a full one or the user's own pick", () => {
   const roomy = q(20), fullQ = { h5: { pct: 100 } };
   toggleRoutingPause("work");

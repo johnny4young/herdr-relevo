@@ -81,7 +81,7 @@ export async function createPlan(payload, { home, readState, update, clock, vali
     planTasks.push(task);
   }
   await fp(planTasks[0]);
-  await getActor(planTasks[0].executor, planTasks[0].root); await getActor(planTasks[0].reviewer, planTasks[0].root);
+  await getActor(planTasks[0].executor, planTasks[0], 'executor'); await getActor(planTasks[0].reviewer, planTasks[0], 'reviewer');
   return update((doc) => {
     const raced = existing(doc);
     if (raced) {

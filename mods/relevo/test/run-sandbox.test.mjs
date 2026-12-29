@@ -28,6 +28,8 @@ function setup(t) {
   const script = (at, tail) => { fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, `#!/bin/sh\necho "$0 $*" >> '${marker}'\n${tail}\n`, { mode: 0o755 }); return at; };
   fs.mkdirSync(root, { recursive: true }); fs.mkdirSync(home);
   out(root, 'init', '-q', '-b', 'main'); out(root, 'config', 'user.email', 't@example.invalid'); out(root, 'config', 'user.name', 'T');
+  // A big commit starts background maintenance, which would still write here while the folder is removed.
+  out(root, 'config', 'maintenance.auto', 'false');
   fs.writeFileSync(path.join(root, 'a.txt'), 'one\n'); fs.writeFileSync(path.join(root, '.gitattributes'), '*.txt filter=x\n');
   script(path.join(root, 'tools/x.sh'), 'cat 2>/dev/null'); fs.writeFileSync(path.join(root, 'x.awk'), `BEGIN { system("${path.join(root, 'tools/x.sh')}") }\n`);
   out(root, 'add', '.'); out(root, 'commit', '-qm', 'start');
@@ -295,7 +297,7 @@ function snapshotWith(f, dir, login, env = {}) {
   fs.writeFileSync(path.join(home, '.zshrc'), `export PATH=${login}\n`);
   const script = `import { checkoutRepo, snapshotTree } from ${JSON.stringify(new URL('../runtime/worktree.mjs', import.meta.url).href)};
     const repo = await checkoutRepo(process.argv[1]); await snapshotTree(process.argv[1], repo.env).then(() => console.log('taken'), (e) => console.log(e.message));`;
-  return spawnSync(process.execPath, ['--input-type=module', '-e', script, dir], { env: { ...process.env, HOME: home, ZDOTDIR: home, PATH: '/usr/bin:/bin', ...env }, encoding: 'utf8' });
+  return spawnSync(process.execPath, ['--input-type=module', '-e', script, dir], { env: { ...process.env, HOME: home, ZDOTDIR: home, PATH: '/usr/bin:/bin', ...env }, encoding: 'utf8', timeout: 60000 });
 }
 
 test('with no git-lfs on the login PATH, only a file Git LFS would take is refused', { ...mac, ...lfs }, async (t) => {

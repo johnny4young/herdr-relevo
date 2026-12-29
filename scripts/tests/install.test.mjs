@@ -185,6 +185,19 @@ test("doctor checks the programs, the community mod and the keys", () => {
   assert.ok(lines.some((l) => /^warn  2 of Relevo's keys are not in keys\.json \(relevo\.next-waiting, relevo\.launch-personal\)/.test(l)));
 });
 
+test("doctor warns about Codex on an Intel Mac, only where Codex is installed and on", () => {
+  install({ source, root });
+  const bin = path.join(base, "bin"), config = path.join(root, "mods/relevo/config.js"); fs.mkdirSync(bin);
+  const warned = (platform, arch) => { lines = []; doctor({ source, root, env: { PATH: bin, HOME: base }, log, platform, arch }); return lines.some((l) => /^warn {2}.*Codex.*2027-01-15/.test(l)); };
+  assert.equal(warned("darwin", "x64"), false);
+  fs.writeFileSync(path.join(bin, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  assert.deepEqual([warned("darwin", "x64"), warned("darwin", "arm64"), warned("linux", "x64")], [true, false, false]);
+  fs.appendFileSync(config, "\n// export const USE_CODEX = false;\n");
+  assert.equal(warned("darwin", "x64"), true);
+  fs.appendFileSync(config, "export const USE_CODEX = false;\n");
+  assert.equal(warned("darwin", "x64"), false);
+});
+
 test("doctor names the space-folders mod and how to set up an outdated hook", () => {
   put(source, "mods/relevo/hooks/relevo-labels.sh", 'echo "personal (.claude): outdated"; exit 1\n');
   install({ source, root });

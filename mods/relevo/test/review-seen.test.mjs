@@ -36,7 +36,7 @@ beforeEach(() => {
     assert.ok(["git", "sh", "/usr/bin/sandbox-exec"].includes(cmd), `Unexpected integration command: ${cmd}`);
     assert.equal(options.cwd, repo, "Integration commands must stay in the temporary repository");
     try {
-      return { code: 0, stdout: execFileSync(cmd, args, { cwd: options.cwd }).toString() };
+      return { code: 0, stdout: execFileSync(cmd, args, { cwd: options.cwd, timeout: 60000 }).toString() };
     } catch (e) {
       return { code: e.status ?? 1, stdout: e.stdout?.toString() ?? "", stderr: e.stderr?.toString() ?? "" };
     }

@@ -15,11 +15,18 @@ const msg = (ts, { sid = "s-exec", cwd = WT, input = 1, write = 100, read = 1000
   ({ id: `msg_${String(++n).padStart(14, "0")}`, ts, model: "claude-x", entrypoint, input, write, read, output, h1: write, m5: 0, sid, cwd });
 const claude = (state, msgs, path = "/h/.claude/projects/p/t.jsonl") =>
   addClaude(state, new SeenIds(state), { path, size: 1, msgs, titles: [] }, { account: "personal", kind: "main", project: () => "app", cut: cutDay() });
-const codex = (state, path, cwd, events) =>
-  addCodex(state, { path, size: 1, cwd, events: events.flatMap(([ts, total]) => [{ timestamp: ts }, { total_token_usage: total }]) }, { project: () => "app", cut: cutDay() });
+const codex = (state, path, cwd, events, sid) =>
+  addCodex(state, { path, size: 1, cwd, sid, events: events.flatMap(([ts, total]) => [{ timestamp: ts }, { total_token_usage: total }]) }, { project: () => "app", cut: cutDay() });
 
 const task = (attempts, extra = {}) => ({ id: "t1", goalId: "g1", maxMinutes: 20, worktree: { path: WT }, attempts, decisions: [], ...extra });
 const attempt = (id, start, end, extra = {}) => ({ id, role: "executor", state: "reported", at: at(start), ...(end ? { endedAt: at(end) } : {}), ...extra });
+
+test("a Codex attempt is charged its own session, found by its transcript's file name", () => {
+  const state = emptyState();
+  for (const name of ["a", "b"]) codex(state, `/h/rollout-${name}.jsonl`, WT, [[at("10:10:00"), { input_tokens: 0, output_tokens: 100 }]], `uuid-${name}`);
+  const one = attempt("a1", "10:00:00", "10:20:00", { transcript: "/h/rollout-a.jsonl" });
+  assert.equal(attemptTokens(one, task([one]), reportOf(state, 0).runs).output, 100);
+});
 
 test("the scanner keeps tokens by session and five minutes only for run worktrees, Codex too, and old ones age out", () => {
   assert.equal(runFolder(`${WT}/src/lib`), WT);
