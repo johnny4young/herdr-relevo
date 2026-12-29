@@ -8,6 +8,8 @@ A Herdr Desktop layout for running coding agents across multiple accounts:
 
 It also includes a Reviews panel to answer waiting agents and triage PRs, a diff review pane that sends line, range and file comments back to the agent, Spaces grouped by folder, and alerts when CI or reviews change.
 
+See [how Relevo compares with other agent managers](docs/comparison.md) (Claude Code `claude agents`, Conductor, Paradev, Vibe Kanban and Claude Squad).
+
 ![Relevo](preview.png)
 
 *The pictures use demo data; most are drawn from Relevo's own code with `node scripts/shots/readme.mjs`.*
@@ -54,6 +56,8 @@ Already started a branch in a linked git worktree outside Relevo (manually or wi
 2. Click **Adopt as run**. Relevo checks that the worktree is one its repository records, reading its git in macOS's `sandbox-exec` like every run, and opens **New run** targeted at that worktree and branch while leaving uncommitted files and commits untouched.
 3. Enter your prompt and click **Start run** (or **Choose agents →** to adjust accounts or tests).
 
+**Coming from another tool?** A workspace in Conductor, Paradev or Vibe Kanban maps to a **Run** with a linked worktree, archiving lives in **Maintenance**, and diffs and checks live in the **Review** pane — see [the migration guide and comparison](docs/comparison.md#coming-from-another-tool).
+
 **What Relevo will do:**
 - Open the writer agent in that worktree, run your configured checks, and hand the diff (from the merge-base with the repository's default branch) to an independent reviewer.
 - Keep a copy of your uncommitted work from before the writer starts, until the run is archived: `git show refs/relevo/attempts/<task id>/0` (files git ignores are not in it).
@@ -95,7 +99,7 @@ The separate run window is for planning (prompt, repository, agents, plan) and f
 
 **Files a worktree needs.** A new worktree has only tracked files. List the ignored files a run needs, such as `.env`, in a `.worktreeinclude` at the repository root, in `.gitignore` syntax; they are copied into each run's worktree.
 
-**What a run agent can touch.** Its worktree and its own report, nothing else. Codex runs with `workspace-write`; set `RUN_CODEX_MODEL` in `config.js` to choose its model. With `RUN_SANDBOX = true`, what Codex asks for goes to you, even if your own Codex config names another reviewer; `RUN_CODEX_APPROVAL = "approve-for-me"` lets Codex review it instead. Claude runs in auto mode, and with `RUN_SANDBOX = true` in `config.js` its Bash also stays in the OS sandbox with `allowNewRepositories` disabled (overriding user settings), where auto mode still reviews each command (Claude Code 2.1.345 and later), so a command it blocks fails the step as it would without the sandbox; its file tools cannot edit Relevo's state, mods or settings, and writing its progress and report never asks. A reviewer also can't read credentials such as `~/.ssh`, `~/.aws` or the `.env` in its checkout: Claude's reads nothing outside its checkout unless your own rules allow it, Codex's nothing else in your home folder, and Antigravity's is only kept from those credentials. Codex reviewers also force the checkout untrusted (`projects.<root>.trust_level="untrusted"`), so project-local `.codex/config.toml` (including repo-declared MCP servers and hooks) does not load while your user-level Codex settings stay intact. Relevo verifies both before opening or restarting a Codex reviewer — trying its file permissions on the checkout with `codex sandbox -P` and checking via `codex app-server` that the override took effect and no project config layer is active — and refuses to open one where either check fails or the Codex CLI does not support them. Nor does it open one when your Codex `launcher` has `--sandbox` (`-s`), `--yolo` or `--approve-for-me`, which don't go with those permissions; it can't see them inside an alias or a wrapper script. With `--add-dir` in that launcher, Codex itself refuses to start a reviewer. A `--profile` (`-p`) there stays, but the `codex app-server` check runs without it, as Codex takes none there: it doesn't see what the profile sets, such as its own MCP servers, though a profile can't make the checkout trusted again. One hidden in an alias or a wrapper script makes that check fail, so no reviewer opens. A Claude reviewer has no shell at all and starts without your hooks; a Codex reviewer never stops to ask, so what your hooks or instructions start outside its sandbox just fails.
+**What a run agent can touch.** Its worktree and its own report, nothing else. Codex runs with `workspace-write` and its own default model unless `RUN_CODEX_MODEL` is set in `config.js`. With `RUN_SANDBOX = true`, what Codex asks for goes to you, even if your own Codex config names another reviewer; `RUN_CODEX_APPROVAL = "approve-for-me"` lets Codex review it instead. Claude runs in auto mode, and with `RUN_SANDBOX = true` in `config.js` its Bash also stays in the OS sandbox with `allowNewRepositories` disabled (overriding user settings), where auto mode still reviews each command (Claude Code 2.1.345 and later), so a command it blocks fails the step as it would without the sandbox; its file tools cannot edit Relevo's state, mods or settings, and writing its progress and report never asks. A reviewer also can't read credentials such as `~/.ssh`, `~/.aws` or the `.env` in its checkout: Claude's reads nothing outside its checkout unless your own rules allow it, Codex's nothing else in your home folder, and Antigravity's is only kept from those credentials. Codex reviewers also force the checkout untrusted (`projects.<root>.trust_level="untrusted"`), so project-local `.codex/config.toml` (including repo-declared MCP servers and hooks) does not load while your user-level Codex settings stay intact. Relevo verifies both before opening or restarting a Codex reviewer — trying its file permissions on the checkout with `codex sandbox -P` and checking via `codex app-server` that the override took effect and no project config layer is active — and refuses to open one where either check fails or the Codex CLI does not support them. Nor does it open one when your Codex `launcher` has `--sandbox` (`-s`), `--yolo` or `--approve-for-me`, which don't go with those permissions; it can't see them inside an alias or a wrapper script. With `--add-dir` in that launcher, Codex itself refuses to start a reviewer. A `--profile` (`-p`) there stays, but the `codex app-server` check runs without it, as Codex takes none there: it doesn't see what the profile sets, such as its own MCP servers, though a profile can't make the checkout trusted again. One hidden in an alias or a wrapper script makes that check fail, so no reviewer opens. A Claude reviewer has no shell at all and starts without your hooks; a Codex reviewer never stops to ask, so what your hooks or instructions start outside its sandbox just fails.
 
 **Starting a run.** A new worktree makes writers (and Claude or Antigravity reviewers) ask whether to trust it. Runs shows that under Needs me with **Trust and continue**, which answers yes in the agent's tab; nothing is trusted without that click. Codex reviewers keep the folder untrusted and open restricted automatically without changing saved trust, also when restarted after a reboot; Relevo tells you if a restarted one doesn't get past that, unless you closed it. If a reviewer still asks to be trusted while a run starts, **Trust and continue** first checks that the checkout has no Codex config that would load. A restarted reviewer's question doesn't show in Runs: you answer it in its tab, without that check. A reviewer that doesn't open leaves its task stuck under Needs me, with the reason and **Try again**. The terminal that opening left closes once the task moves on, unless it is in use.
 
@@ -182,7 +186,7 @@ with the last screen and the working tree. The popup shows how much room each ac
 
 ### Claude Desktop and other terminals too
 
-Claude Desktop sessions and Claude Code background sessions (`claude --bg`, `/background`) that ask you something or wait for a review show in Reviews and in the Agents section of their state,
+Claude Desktop sessions and Claude Code background sessions (`claude --bg`, `/background`) that ask you something or wait for a review show in Reviews and in the Agents section of their state (see [how Relevo compares to `claude agents`](docs/comparison.md)),
 and so does Claude Code started in Terminal, iTerm, VS Code or any terminal outside Herdr. Each says what it is
 doing or asks, and a click opens its last message in place, with **Desktop** (opens it in Claude Desktop), **Open here** (which runs `claude attach` in a tab of its repo space), or **Show <app>**. With Herdr behind another app, alerts use native OS notifications on `herdr-app 0.1.22+` (with click-to-focus and automatic dismissal), falling back to `terminal-notifier` or `osascript` on earlier macOS builds.
 While a tab is attached to a background job, Reviews leaves that job out. Switching sessions inside `claude attach` keeps
@@ -306,7 +310,7 @@ worktrees that are safe to remove go in one Confirm. When your PR merges, the to
    its folder into `~/.config/herdr-app/mods/`).
 2. From a clone of this repo, run `./install.sh --dry-run` to see what it would do, then `./install.sh`. It copies the
    five mods and the layout into `~/.config/herdr-app`, creates `mods/relevo/config.js` and adds the keys you don't
-   have to `keys.json`; a key you already use stays yours. It needs Node (see `.nvmrc`).
+   have to `keys.json`; a key you already use stays yours. It needs Node.js >= 26.15.1 (see `.nvmrc`).
 3. Switch to the layout (`ctrl-shift-l`) and open **Settings** (the gear button in the bottom status bar, or inside the Account usage popup): your accounts, the GitHub
    orgs that use each one, and where your clones live. It writes `mods/relevo/config.js`, which you can also edit.
 
@@ -324,10 +328,13 @@ makes the same choice at install; later installs keep it, and `--only all` bring
   - `0.1.18+`: command palette (`palette`), hidden-window throttling (`window().visible`), and `link_handlers`.
   - `0.1.19+`: native `AgentInfo.since`, `terminalRows` / `terminal.send_key`, `.blur()`, and **Settings › Look** layout options (`Compact sidebar`, `Fold sub-agents`, `Pane gaps`).
   - `0.1.22+`: native OS notifications (`systemNotify`, `withdrawSystemNotification`, `nextSystemNotificationClick`) with click routing and automatic dismissal; on macOS, native notifications require running Herdr as an `.app` bundle with notification permission enabled (System Settings › Notifications).
+- **Node.js:** `26.15.1+`, which fixes CVE-2026-143945.
 - **CLI tools:** `git`, the GitHub CLI (`gh auth login`), `claude`, and optionally `codex` on your `PATH`. Run `node scripts/relevo.mjs doctor` to check installed files, keys and required tools.
 
-Waiting agents' questions are answered from Reviews for Claude Code and Codex. Codex only asks them in Plan mode;
-outside it, it decides on its own.
+Waiting agents are answered from Reviews for Claude Code and Codex. Codex asks open questions only in Plan mode; in any
+mode, it can also stop to ask for command approval depending on your approval settings (and `RUN_CODEX_APPROVAL` for
+runs). Answering those from [Glance](docs/glance.md#optional-codex-command-approvals) is off by default; keep it off
+while any Codex agent has network access.
 
 ## Update
 
@@ -340,6 +347,9 @@ node scripts/relevo.mjs doctor
 ```
 
 Settings › About shows the Relevo and Herdr versions installed, and says when a newer release is out.
+
+After upgrading Node.js, run `./install.sh` again. If you use Glance, also stop and start it (`glance stop`, `glance start`)
+and its forwarder (`glance forward stop`, `glance forward`): each keeps the Node it started with.
 
 Mods reload by themselves. An update replaces only the files it installed and you left alone. A file you changed stays,
 with the new one beside it as `<file>.new`; your `config.js` and your own icons are never touched. Whatever it replaces
@@ -460,7 +470,7 @@ shows.
 
 ## Tests
 
-`node --test 'test/*.test.mjs'` from `mods/relevo`, `mods/relevo-files`, `mods/relevo-agents`, `mods/relevo-spaces` and `mods/relevo-tabs`, `node --test 'scripts/tests/*.test.mjs'` from the root (the installer, into throwaway folders), and `npx eslint@10.13.0 mods scripts site` from the root for undefined names (Node from `.nvmrc`). CI runs all of them on every push.
+`node --test 'test/*.test.mjs'` from `mods/relevo`, `mods/relevo-files`, `mods/relevo-agents`, `mods/relevo-spaces` and `mods/relevo-tabs`, `node --test 'scripts/tests/*.test.mjs'` from the root (the installer, into throwaway folders), and `npx eslint@10.17.0 mods scripts site` from the root for undefined names (Node from `.nvmrc`). CI runs all of them on every push.
 
 ## License
 

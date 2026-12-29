@@ -18,6 +18,7 @@ const LAYOUTS = ['layouts/relevo.json', 'layouts/relevo.svg'];
 // The person's own settings: created once from the example, then never read, replaced or recorded.
 const CONFIG = 'mods/relevo/config.js';
 const STATE = 'relevo-install';
+const CLI = 'mods/relevo/runtime/cli.mjs';
 const COMMUNITY = ['issues'];
 const HELP = `Usage: relevo.mjs <install|doctor|smoke|uninstall|glance|stats|mcp> [options]
 
@@ -40,6 +41,26 @@ const HELP = `Usage: relevo.mjs <install|doctor|smoke|uninstall|glance|stats|mcp
 const sha = (data) => createHash('sha256').update(data).digest('hex');
 const read = (file) => { try { return fs.readFileSync(file); } catch { return null; } };
 const skipped = (rel) => rel.split('/').some((part) => part.startsWith('.') || part === 'test') || /\.d\.ts$|\.new$|(^|\/)jsconfig\.json$/.test(rel);
+
+// Node 26 before 26.15.1 and the 27 alphas before 0.4.0 can corrupt memory in JSON.parse. .nvmrc can ask for more.
+const MIN_NODE = '26.15.1', MIN_NODE_27_ALPHA = '27.0.0-alpha.0.4.0';
+const numbers = (version) => (version.match(/\d+/g) ?? []).map(Number);
+const older = (a, b) => {
+  const left = numbers(a), right = numbers(b), at = right.findIndex((n, i) => n !== (left[i] ?? 0));
+  return at >= 0 && (left[at] ?? 0) < right[at];
+};
+
+// Why this Node can't run Relevo, or null. A nightly is refused: its version doesn't say whether it has the fix.
+export function nodeProblem(version, source) {
+  const pinned = read(path.join(source ?? '', '.nvmrc'))?.toString().trim() ?? '';
+  const min = older(MIN_NODE, pinned) ? pinned : MIN_NODE;
+  const [, release, pre] = /^v?(\d+\.\d+\.\d+)(?:-(alpha|rc)\.[\d.]+)?$/.exec(version) ?? [];
+  // A prerelease comes before its release, so only one of a later release is new enough.
+  const reached = release && (pre ? older(min, release) : !older(release, min));
+  const floor = reached && pre === 'alpha' ? MIN_NODE_27_ALPHA : min;
+  if (reached && !older(version, floor)) return null;
+  return `Node ${version || 'of unknown version'} can't run Relevo: use Node.js ${floor} or newer, which fixes CVE-2026-143945`;
+}
 
 function walk(dir, base = dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -155,24 +176,34 @@ export function pruneBackups(root, keep = KEEP_BACKUPS) {
   return gone;
 }
 
+// This folder's live coordinator and its command line, or null.
+const processCommand = (pid) => spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '';
+function liveCoordinator(root, ps = processCommand) {
+  let pid;
+  try { pid = JSON.parse(fs.readFileSync(path.join(root, 'relevo-workflow', 'engine.lock', 'owner.json'), 'utf8')).pid; } catch { return null; }
+  const command = Number.isSafeInteger(pid) && pid > 0 ? String(ps(pid)).trim() : '';
+  return command.includes(path.join(root, CLI)) && command.includes(`--home ${root} serve`) ? { pid, command } : null;
+}
+
 // A coordinator that is running keeps the code it started with. An idle one is stopped, so the next run starts
 // the new version; a busy one finishes its runs first and then rests on its own.
-export function stopIdleCoordinator(root, { log = () => {}, kill = process.kill,
-  ps = (pid) => spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '' } = {}) {
-  const dir = path.join(root, 'relevo-workflow');
-  let pid, tasks = null;
-  try { pid = JSON.parse(fs.readFileSync(path.join(dir, 'engine.lock', 'owner.json'), 'utf8')).pid; } catch { return 'none'; }
-  const command = Number.isSafeInteger(pid) && pid > 0 ? String(ps(pid)) : '';
-  if (!command.includes(path.join(root, 'mods/relevo/runtime/cli.mjs')) || !command.includes(`--home ${root} serve`)) return 'none';
-  try { tasks = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).tasks; } catch { /* unreadable: leave it running */ }
+export function stopIdleCoordinator(root, { log = () => {}, kill = process.kill, ps } = {}) {
+  const live = liveCoordinator(root, ps);
+  let tasks = null;
+  if (!live) return 'none';
+  try { tasks = JSON.parse(fs.readFileSync(path.join(root, 'relevo-workflow', 'state.json'), 'utf8')).tasks; } catch { /* unreadable: leave it running */ }
   if (!Array.isArray(tasks) || needsEngine(tasks)) { log('runs   the Runs coordinator keeps the previous version until its runs are done'); return 'busy'; }
-  try { kill(pid, 'SIGTERM'); } catch { return 'none'; }
+  try { kill(live.pid, 'SIGTERM'); } catch { return 'none'; }
   log('runs   stopped the idle Runs coordinator: the next run starts the new version');
   return 'stopped';
 }
 
-export function install({ source, root, dry = false, log = () => {}, coordinator = {}, panels }) {
+export function install({ source, root, dry = false, log = () => {}, coordinator = {}, panels, nodeVersion = process.versions.node }) {
   if (!fs.existsSync(root)) throw Error(`${root} does not exist. Open the Herdr app once, or pass --root.`);
+  const problem = nodeProblem(nodeVersion, source);
+  if (problem) throw Error(problem);
+  const before = readManifest(root), nodeFile = path.join(root, STATE, 'node');
+  const nodeChanged = Boolean(before) && (before.nodeVersion !== nodeVersion || read(nodeFile)?.toString().trim() !== process.execPath);
   const on = panels ?? storedPanels(root);
   if (panels) log(`panels ${PANEL_KEYS.map((k) => `${k} ${on.includes(k) ? 'on' : 'off'}`).join(', ')}`);
   if (panels && !dry) writeAtomic(path.join(root, PANELS_FILE), panelsText(on));
@@ -204,13 +235,14 @@ export function install({ source, root, dry = false, log = () => {}, coordinator
       if (fs.existsSync(real)) writeAtomic(path.join(backup, 'keys.json'), fs.readFileSync(real));
       writeAtomic(real, `${JSON.stringify({ ...keys.theirs, 'layout:relevo': keys.section }, null, 2)}\n`);
     }
-    writeAtomic(manifestPath(root), `${JSON.stringify({ version: versionOf(source), installedAt: new Date().toISOString(), files, keys: keys.ours }, null, 2)}\n`);
+    writeAtomic(manifestPath(root), `${JSON.stringify({ version: versionOf(source), installedAt: new Date().toISOString(), nodeVersion, files, keys: keys.ours }, null, 2)}\n`);
     // The Herdr app's PATH has no node from fnm or nvm: Runs start the node this install ran with.
-    writeAtomic(path.join(root, STATE, 'node'), `${process.execPath}\n`);
-    if (steps.some((step) => !['same', 'keep', 'stay'].includes(step.how) && /^mods\/relevo\/(runtime|lib)\//.test(step.rel))) stopIdleCoordinator(root, { log, ...coordinator });
+    writeAtomic(nodeFile, `${process.execPath}\n`);
+    if (nodeChanged || steps.some((step) => !['same', 'keep', 'stay'].includes(step.how) && /^mods\/relevo\/(runtime|lib)\//.test(step.rel))) stopIdleCoordinator(root, { log, ...coordinator });
   }
+  if (nodeChanged) log(`node   Runs use Node ${nodeVersion}. Glance and its forwarder keep the previous one until you stop and start them`);
   const summary = [...Object.entries(count).filter(([how]) => how !== 'same' && how !== 'stay').map(([how, n]) => `${n} ${how}`),
-    ...(Object.keys(keys.add).length + keys.moved.length ? [`${Object.keys(keys.add).length + keys.moved.length} keys`] : [])].join(', ');
+    ...(Object.keys(keys.add).length + keys.moved.length ? [`${Object.keys(keys.add).length + keys.moved.length} keys`] : []), ...(nodeChanged ? ['node'] : [])].join(', ');
   log(`${dry ? 'Would install' : 'Installed'} Relevo ${versionOf(source)} in ${root}: ${summary || 'nothing to change'}.`);
   if (!dry && fs.existsSync(backup)) log(`What it replaced is in ${backup}`);
   if (!dry) pruneBackups(root);
@@ -246,13 +278,6 @@ const onPath = (name, env = process.env) => (env.PATH ?? '').split(path.delimite
 
 const readSmoke = (root) => { try { return JSON.parse(fs.readFileSync(path.join(root, SMOKE_FILE), 'utf8')); } catch { return null; } };
 const versionOut = (name, env) => onPath(name, env) ? /\d+\.\d+\.\d+\S*/.exec(spawnSync(name, ['--version'], { env, encoding: 'utf8' }).stdout ?? '')?.[0] ?? null : null;
-const versionAtLeast = (v, min) => {
-  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(v ?? ''));
-  if (!match) return false;
-  const parts = match.slice(1).map(Number);
-  for (let i = 0; i < 3; i++) if (parts[i] !== min[i]) return parts[i] > min[i];
-  return true;
-};
 const currentVersions = (env) => ({ app: versionOut('herdr-app', env), core: versionOut('hc', env) });
 
 // Records the result whatever it is, so the mod does not run it again for the same Herdr.
@@ -271,7 +296,7 @@ export async function smokeTest({ root, env = process.env, log = () => {}, run }
   return result;
 }
 
-export function doctor({ source, root, filesOnly = false, env = process.env, platform = process.platform, log = () => {} }) {
+export function doctor({ source, root, filesOnly = false, env = process.env, platform = process.platform, log = () => {}, nodeVersion = process.versions.node, ps }) {
   let failed = 0;
   const ok = (text) => log(`ok    ${text}`), warn = (text) => log(`warn  ${text}`), fail = (text) => { failed++; log(`FAIL  ${text}`); };
   const manifest = readManifest(root);
@@ -291,7 +316,18 @@ export function doctor({ source, root, filesOnly = false, env = process.env, pla
   if (fs.existsSync(path.join(root, CONFIG))) ok('config.js is there'); else fail(`${CONFIG} is missing. Run install.`);
   const node = read(path.join(root, STATE, 'node'))?.toString().trim();
   if (!node) fail('Relevo does not know which node runs its Runs. Run install.');
-  else { try { fs.accessSync(node, fs.constants.X_OK); ok(`Runs use ${node}`); } catch { fail(`Runs use ${node}, which is gone. Run install again.`); } }
+  else {
+    try {
+      fs.accessSync(node, fs.constants.X_OK);
+      const version = filesOnly ? null : (spawnSync(node, ['-v'], { env, encoding: 'utf8', timeout: 5000 }).stdout ?? '').trim();
+      const problem = filesOnly ? null : nodeProblem(version, source);
+      if (problem) fail(`Runs use ${node}. ${problem}, then run install`);
+      else if (version && older(version, nodeVersion)) warn(`Runs use ${node} (${version}), older than this shell's Node ${nodeVersion}: run install to update`);
+      else ok(`Runs use ${node}${version ? ` (${version})` : ''}`);
+    } catch { fail(`Runs use ${node}, which is gone. Run install again.`); }
+    const live = filesOnly ? null : liveCoordinator(root, ps);
+    if (live && !live.command.startsWith(`${node} ${path.join(root, CLI)} `)) warn('the Runs coordinator still uses another Node: it exits when its runs are done');
+  }
   const current = source && fs.existsSync(path.join(source, 'CHANGELOG.md')) ? versionOf(source) : null;
   if (current && current !== manifest.version) warn(`installed ${manifest.version}, this checkout is ${current}: run install to update`);
   // The same version can still lag: merged work lands before a release.
@@ -313,11 +349,11 @@ export function doctor({ source, root, filesOnly = false, env = process.env, pla
   }
   for (const name of ['git', 'gh', 'hc', 'jq']) if (onPath(name, env)) ok(name); else fail(`${name} is not on PATH`);
   if (!onPath('claude', env) && !onPath('codex', env)) fail('neither claude nor codex is on PATH'); else ok(['claude', 'codex'].filter((name) => onPath(name, env)).join(' and '));
-  if (platform === 'darwin' && !versionAtLeast(herdr.app, [0, 1, 22]) && !onPath('terminal-notifier', env)) {
+  if (platform === 'darwin' && (!herdr.app || older(herdr.app, '0.1.22')) && !onPath('terminal-notifier', env)) {
     warn('terminal-notifier is not installed: a click on an alert will not land on the agent');
   }
-  const wanted = Number(read(path.join(source ?? '', '.nvmrc'))?.toString().trim()), have = Number(process.versions.node.split('.')[0]);
-  if (wanted && have < wanted) fail(`Node ${have} runs this; Runs need Node ${wanted} or newer`); else ok(`node ${process.versions.node}`);
+  const problem = nodeProblem(nodeVersion, source);
+  if (problem) fail(problem); else ok(`node ${nodeVersion}`);
   if (onPath('gh', env) && spawnSync('gh', ['auth', 'status'], { env, stdio: 'ignore' }).status !== 0) warn('gh is not signed in: run gh auth login');
   const hook = path.join(root, 'mods/relevo/hooks/relevo-labels.sh');
   if (fs.existsSync(hook) && onPath('jq', env)) {
