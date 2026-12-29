@@ -9,9 +9,14 @@ export { duration } from "./lib/time.js";
 export const LEDGER = ".local/state/relevo/ledger.jsonl";
 const OPEN = "relevo.ledger.open";
 const TICK = "relevo.ledger.tick";
+// Seconds the Mac had slept since it started, read again after any late tick: what it slept in a gap is the difference.
+export const SLEPT = "relevo.ledger.slept";
 // A gap this long means the tick stopped: the Mac slept, or the view that ticks was closed.
 const STOPPED_S = 120;
 export const tickStopped = (last, now) => Number.isFinite(last) && now - last > STOPPED_S;
+// A three-second tick this late may hide a short sleep. It cuts nothing, but the next gap must not be charged for it.
+const LATE_S = 10;
+let seen = null;
 // Each shared write redraws every mod, so the tick is saved this often, and only while a stretch is open.
 const TICK_EVERY = 30;
 const JIRA = /\b([A-Z][A-Z0-9]+-\d+)\b/;
@@ -39,25 +44,48 @@ function projectOf(cwd) {
   return projects.get(cwd);
 }
 
+// Both clocks run at the same rate and ignore changes to the time of day; only the first counts sleep.
+const SLEPT_CLOCK = ["-MTime::HiRes=clock_gettime", "-e", "print clock_gettime(4) - clock_gettime(8)"];
+const printed = (cmd, args) => exec(cmd, args).then((r) => (r.code === 0 ? r.stdout : ""), () => "");
 let reading = null;
-// macOS's last sleep, last wake and boot. The ledger and the receipts of one tick share a read; one a closing view
-// cut off never settles, so it is asked again after a few seconds.
+// macOS's last sleep, last wake and boot, and all it slept since that boot. The ledger and the receipts of one tick
+// share a read; one a closing view cut off never settles, so it is asked again after a few seconds.
 function sleepTimes() {
   if (reading && Math.abs(Date.now() - reading.at) < 5000) return reading.out;
-  const out = exec("sysctl", ["-n", "kern.sleeptime", "kern.waketime", "kern.boottime"])
-    .then((r) => (r.code === 0 ? r.stdout : ""), () => "")
+  const out = Promise.all([printed("sysctl", ["-n", "kern.sleeptime", "kern.waketime", "kern.boottime"]), printed("/usr/bin/perl", SLEPT_CLOCK)])
     .finally(() => { if (reading?.out === out) reading = null; });
   reading = { at: Date.now(), out };
   return out;
 }
 
-// What paused the work since the `last` tick, as { from, to }, or null when the Mac stayed awake. macOS keeps only its
-// last sleep. With no answer (another system, an error) the whole gap is the pause.
-export async function pauseSince(last) {
-  const now = Math.round(Date.now() / 1000);
-  const [slept, woke, booted] = [...(await sleepTimes()).matchAll(/\{ sec = (\d+)/g)].map((m) => Number(m[1]));
-  if (booted === undefined || booted > last) return { from: last, to: now };
-  return woke > last && slept <= woke ? { from: Math.max(slept, last), to: Math.min(woke, now) } : null;
+// What paused the work since the `last` tick: `pause` is { from, to }, or null when the Mac stayed awake, and `total` is
+// the `base` for the next gap. Several sleeps make one pause as long as all of them, up to the last wake; without a base
+// only the last sleep is known. With no answer (another system, an error) the whole gap is the pause.
+export async function pauseSince(last, base) {
+  const now = Math.round(Date.now() / 1000), [times, clock] = await sleepTimes();
+  const [slept, woke, booted] = [...times.matchAll(/\{ sec = (\d+)/g)].map((m) => Number(m[1]));
+  const total = booted !== undefined && /^-?\d/.test(clock) ? Number(clock) : null;
+  if (booted === undefined || booted > last) return { pause: { from: last, to: now }, total };
+  if (!(woke > last && slept <= woke)) return { pause: null, total };
+  const all = Number.isFinite(total) && Number.isFinite(base) ? Math.round(total - base) : 0;
+  return { pause: { from: Math.max(last, Math.min(slept, woke - all)), to: Math.min(woke, now) }, total };
+}
+
+// Keeps SLEPT current without holding the tick. `seen` moves only with an answer, so a read cut off is asked again.
+function noteSleep() {
+  const now = Date.now() / 1000, base = shared(SLEPT), last = seen ?? (Number.isFinite(base) ? shared(TICK) : null);
+  if (Number.isFinite(last) && Math.abs(now - last) < LATE_S) {
+    seen = now;
+    return;
+  }
+  pauseSince(now, base).then(({ total }) => {
+    // An answer this late may already count the next gap's sleep.
+    if (Date.now() / 1000 - now >= LATE_S) return;
+    seen = Date.now() / 1000;
+    // Each shared write redraws every mod, so only a real change is saved.
+    const kept = shared(SLEPT) ?? null;
+    if (total === null || kept === null ? total !== kept : Math.abs(total - kept) >= 1) setShared(SLEPT, total);
+  });
 }
 
 // Open stretches live in shared state, so a reload keeps counting.
@@ -68,9 +96,12 @@ export function ledgerTick(snap = null) {
     return run;
   };
   const last = shared(TICK);
-  if (!tickStopped(last, Date.now() / 1000) || !Object.keys(shared(OPEN) ?? {}).length) return queue();
+  if (!tickStopped(last, Date.now() / 1000) || !Object.keys(shared(OPEN) ?? {}).length) {
+    noteSleep();
+    return queue();
+  }
   // Asked before joining the chain: a read a closing view cuts off must not hold later ticks.
-  return pauseSince(last).then((pause) => queue({ last, pause }));
+  return pauseSince(last, shared(SLEPT)).then((answer) => queue({ last, ...answer }));
 }
 
 async function runLedgerTick(snap, asked) {
@@ -112,6 +143,10 @@ async function runLedgerTick(snap, asked) {
   }
   const changed = closed.length > 0 || Object.keys(open).length !== Object.keys(prevOpen).length;
   if (changed || (Object.keys(open).length && !(now - last < TICK_EVERY))) setShared(TICK, now);
+  if (stopped) {
+    setShared(SLEPT, asked.total);
+    seen = now;
+  }
   if (changed) setShared(OPEN, open);
   return append(closed);
 }
@@ -135,7 +170,7 @@ function collectLinesSince(text, since, rows) {
 // Ledger lines that ended after `since`, plus the stretches still open.
 async function rowsSince(since) {
   const last = shared(TICK), stopped = tickStopped(last, Date.now() / 1000) && Object.keys(shared(OPEN) ?? {}).length > 0;
-  const pause = stopped ? await pauseSince(last) : null;
+  const pause = stopped ? (await pauseSince(last, shared(SLEPT))).pause : null;
   // Read after asking: a tick may have split the stretches meanwhile.
   const now = Date.now() / 1000, rows = Object.values(shared(OPEN) ?? {})
     .map((e) => ({ ...e, end: pause && e.start <= pause.from ? pause.from : now }));
