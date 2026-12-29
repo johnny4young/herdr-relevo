@@ -229,9 +229,24 @@ test("blocked accounts at low usage are skipped everywhere, guard run launches, 
   assert.equal(execCalls.some((c) => c.includes("prepare-worktree") || c.includes("adopt-worktree")), false);
 
   // A window that is only used up doesn't stop a run: it comes back by itself.
-  const { blockedRunAccount } = await import("../workflow-runs.js");
+  const { refuseBlockedRun } = await import("../workflow-runs.js");
   const usedUp = { ...q(100), blocked: { kind: "rate_limit", reason: "rate limit reached", exhausted: true } };
-  assert.equal(blockedRunAccount({ executor: "work", reviewer: "codex" }, { work: roomy, codex: usedUp }), null);
+  fake.notices.length = 0;
+  const chosen = { executor: "work", reviewer: "codex" };
+  refuseBlockedRun(chosen, { work: roomy, codex: usedUp });
+  assert.equal(fake.notices.length, 0);
+
+  // Nor does a kept block whose last read failed, which only warns; one that was just read still refuses.
+  const stored = (error) => { fake.stored["relevo.quota.api"].codex = { updated: 1, ...(error ? { error } : {}), rate_limits: { blocked: blockedLow.blocked } }; };
+  stored("codex app-server timed out");
+  refuseBlockedRun(chosen, { work: roomy, codex: blockedLow });
+  assert.deepEqual(fake.notices.map((n) => [n.level, n.title, n.body]),
+    [["warning", "Reviewer (Codex) is blocked (workspace out of credits)", "Starting anyway: the last read failed · codex app-server timed out"]]);
+  fake.notices.length = 0;
+  assert.throws(() => refuseBlockedRun({ executor: "codex", reviewer: "work" }, { codex: blockedLow, work: blockedLow }), /Reviewer .* is blocked/);
+  assert.equal(fake.notices.length, 0, "a refused run doesn't say it starts");
+  stored(null);
+  assert.throws(() => refuseBlockedRun(chosen, { work: roomy, codex: blockedLow }), /Reviewer \(Codex\) is blocked/);
 
   // inbox-keys.js notifies on blocked fallback.
   fake.notices.length = 0;

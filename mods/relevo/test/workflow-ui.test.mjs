@@ -1141,5 +1141,9 @@ test('WorkflowRuns picker shows blocked pill, omits 0% for windowless notice, an
     assert.equal(v.launch ?? null, null);
     assert.deepEqual(calls(/prepare-worktree|adopt-worktree/), []);
   }
+  for (const entry of Object.values(fake.stored['relevo.quota.api'])) entry.error = 'timed out';
+  v.launchWorktreeRun({ goalId: 'g', title: 'Unreadable', root: '/work/app', criteria: 'c', checks: [] }, cx);
+  await flush();
+  assert.equal(calls(/prepare-worktree/).length, 1, 'a block that can\'t be read again only warns');
   v.close();
 });

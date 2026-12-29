@@ -407,11 +407,14 @@ function codexBlockFrom(root, snapshots, windows) {
   const denied = [ordinaryAllowed === false && "ordinary", spendReached === true && "spend"].filter(Boolean);
   if (denied.length) blocked.denied = denied;
 
-  const notice = !blocked && unknownReached ? "usage limit reported" : null;
-  const blockClear = !windows && !blocked && !notice && (ordinaryAllowed === true || spendReached === false);
+  // Codex saying the included usage is allowed settles it: what else it reports is only worth a mention.
+  const allowed = ordinaryAllowed === true, reported = allowed ? blocked?.reason : null;
+  if (allowed) blocked = null;
+  const notice = reported ?? (!blocked && unknownReached ? "usage limit reported" : null);
+  const blockClear = !windows && !blocked && !notice && (allowed || spendReached === false);
   let blockUnknown = null;
-  if (ordinaryAllowed === null || (blockClear && ordinaryAllowed !== true)) (blockUnknown ??= {}).ordinary = true;
-  if (spendReached === null || (blockClear && spendReached !== false)) (blockUnknown ??= {}).spend = true;
+  if (ordinaryAllowed === null || (blockClear && !allowed)) (blockUnknown ??= {}).ordinary = true;
+  if (!allowed && spendReached === null) (blockUnknown ??= {}).spend = true;
   const out = {};
   if (blocked) out.blocked = blocked;
   if (notice) out.notice = notice;

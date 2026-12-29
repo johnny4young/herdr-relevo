@@ -108,8 +108,8 @@ test("mergeApiQuotas and loadClaudeQuotas preserve and clear blocked state acros
   const stillWs = mergeApiQuotas(prevWs, { codex: { updated: Math.floor(NOW), rate_limits: { block_clear: true, block_unknown: { ordinary: true } } } });
   assert.deepEqual(stillWs.codex.rate_limits.blocked, wsBlock);
 
-  // Spend block -> { ordinaryUsageAllowed: true, spendControlReached: null } stays blocked.
-  const stillSpend = mergeApiQuotas(prevSpend, { codex: { updated: Math.floor(NOW), rate_limits: { five_hour: window(15, SOON), block_unknown: { spend: true } } } });
+  // Spend block -> { ordinaryUsageAllowed: null, spendControlReached: null } stays blocked.
+  const stillSpend = mergeApiQuotas(prevSpend, { codex: { updated: Math.floor(NOW), rate_limits: { five_hour: window(15, SOON), block_unknown: { ordinary: true, spend: true } } } });
   assert.deepEqual(stillSpend.codex.rate_limits.blocked, spendBlock);
 
   // Blocked -> window resets_at passes -> h5.pct drops to 0 but blocked stays active.
@@ -165,7 +165,7 @@ test("mergeApiQuotas and loadClaudeQuotas preserve and clear blocked state acros
   assert.equal(mergeApiQuotas(prevSpend, { codex: { updated: Math.floor(NOW), rate_limits: spendOnlyClear } }).codex.rate_limits.blocked, undefined);
 
   const ordinaryOnlyClear = parseCodexRateLimits({ id: 2, result: { ordinaryUsageAllowed: true, rateLimits: { primary: null, secondary: null } } });
-  assert.deepEqual(mergeApiQuotas(prevSpend, { codex: { updated: Math.floor(NOW), rate_limits: ordinaryOnlyClear } }).codex.rate_limits.blocked, spendBlock);
+  assert.equal(mergeApiQuotas(prevSpend, { codex: { updated: Math.floor(NOW), rate_limits: ordinaryOnlyClear } }).codex.rate_limits.blocked, undefined, "allowed usage lifts every block");
   assert.equal(mergeApiQuotas(prevWs, { codex: { updated: Math.floor(NOW), rate_limits: ordinaryOnlyClear } }).codex.rate_limits.blocked, undefined);
 });
 
@@ -183,7 +183,9 @@ test("a block lasts until a read answers for each signal that denied use, and no
   // Two signals: lifting one leaves the other, whatever the reads between them say.
   assert.deepEqual(after([false, true, 20], [null, false, 20]), { kind: "usage", reason: "usage not allowed", denied: ["ordinary"] });
   assert.equal(after([false, true, 20], [null, true, 20], [null, false, 20])?.reason, "usage not allowed");
-  assert.equal(after([false, true, 20], [true, null, 20])?.reason, "spending limit reached");
+  assert.equal(after([false, true, 20], [null, null, 20])?.reason, "spending limit reached");
+  // Usage that Codex allows lifts them all, even with the other still reported.
+  for (const spend of [null, true]) assert.equal(after([false, true, 20], [true, spend, 20]), undefined);
   assert.equal(after([false, true, 20], [null, false, 20], [true, false, 20]), undefined);
 
   // A denial isn't lifted by null, but a limit only reported by its type ends when the type does.

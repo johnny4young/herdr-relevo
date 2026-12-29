@@ -492,8 +492,20 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
     result: { ordinaryUsageAllowed: true, rateLimits: { primary: w20, spendControlReached: null } },
   }), {
     five_hour: { used_percentage: 20, resets_at: 1799000000, window_seconds: 18000 },
-    block_unknown: { spend: true },
   });
+
+  // Usage that Codex allows is never blocked: the other signals are only a notice.
+  for (const [signal, notice] of [
+    [{ rateLimitReachedType: "workspace_member_credits_depleted" }, "workspace out of credits"],
+    [{ spendControlReached: true }, "spending limit reached"],
+    [{ rateLimitReachedType: "rate_limit_reached" }, "rate limit reached"],
+    [{ rateLimitReachedType: rawType }, "usage limit reported"],
+  ]) {
+    assert.deepEqual(parseCodexRateLimits({ id: 2, result: { ordinaryUsageAllowed: true, rateLimits: { primary: w20, ...signal } } }), {
+      five_hour: { used_percentage: 20, resets_at: 1799000000, window_seconds: 18000 },
+      notice,
+    });
+  }
 
   // Windowless all-null with no explicit clear returns null (preserves direct fallback / error reporting).
   assert.equal(parseCodexRateLimits({
@@ -608,7 +620,6 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
     result: { ordinaryUsageAllowed: true, rateLimits: { primary: null, secondary: null } },
   }), {
     block_clear: true,
-    block_unknown: { spend: true },
   });
 
   assert.deepEqual(parseCodexRateLimits({

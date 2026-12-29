@@ -4,7 +4,7 @@ import { appHome } from "herdr";
 import { setSharedIfChanged } from "./shared-state.js";
 import { accountOf, launchArgv, loadClaudeQuotas } from "./accounts.js";
 import { RUN_LAUNCH, launchSteps, openAgent, repoChecks, runTab } from "./run-launch.js";
-import { blockedRunAccount, runAccountsFor, runAgentArgs } from "./workflow-runs.js";
+import { refuseBlockedRun, runAccountsFor, runAgentArgs } from "./workflow-runs.js";
 import { runtimeCommand } from "./runtime-cli.js";
 
 export const RUN_START = "relevo.runs.start";
@@ -31,8 +31,7 @@ async function command(payload, opts = undefined) {
 export async function launchRun(fields, pr, cx, adopted = null) {
   const quotas = await loadClaudeQuotas().catch(() => ({}));
   const accounts = runAccountsFor(fields.root, quotas), at = Date.now();
-  const blocked = blockedRunAccount(accounts, quotas);
-  if (blocked) throw Error(blocked);
+  refuseBlockedRun(accounts, quotas);
   const name = fields.root.split("/").pop(), writer = accountOf(accounts.executor).label, reviewer = accountOf(accounts.reviewer).label;
   let labels = [["Worktree", adopted?.branch ? `${adopted.branch} (adopted)` : name], ["Writer", writer], ["Reviewer", reviewer], ["Tests", "reading"]];
   const say = (step, words, trust = null) => setSharedIfChanged(RUN_LAUNCH, { goalId: fields.goalId, words, trust, at, steps: launchSteps(labels, step, Boolean(trust)) });

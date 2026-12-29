@@ -3,7 +3,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, exec, appHome, home as userHome, notify, run, panes, shared, setShared, spaces } from "herdr";
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, openUrl } from "./ui.js";
-import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, pausedAccounts, providerFor } from "./accounts.js";
+import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, pausedAccounts, providerFor, quotaError } from "./accounts.js";
 import { hasWindows, isWindowExhaustedBlock, quotaRisk } from "./lib/quota-routing.js";
 import { WorkflowDraftView } from "./workflow-draft-view.js";
 import { accountFor } from "./context.js";
@@ -58,13 +58,15 @@ export function runQuotaAdvice(chosen, quotas) {
   return out;
 }
 
-// A window that is only used up comes back by itself, so the run starts with the usual advice.
-export function blockedRunAccount(chosen, quotas) {
-  for (const [role, key] of [["Writer", chosen?.executor], ["Reviewer", chosen?.reviewer]]) {
-    const q = key ? quotas?.[key] : null, blocked = q?.blocked;
-    if (blocked && !isWindowExhaustedBlock(q)) return `${role} (${accountOf(key).label}) is blocked (${blocked.reason})`;
-  }
-  return null;
+// Refuses a run on a blocked account. One whose last read failed may be free again, so that is only a warning,
+// and a window that is only used up comes back by itself.
+export function refuseBlockedRun(chosen, quotas) {
+  const blocked = [["Writer", chosen?.executor], ["Reviewer", chosen?.reviewer]]
+    .filter(([, key]) => key && quotas?.[key]?.blocked && !isWindowExhaustedBlock(quotas[key]))
+    .map(([role, key]) => ({ says: `${role} (${accountOf(key).label}) is blocked (${quotas[key].blocked.reason})`, error: quotaError(key) }));
+  const sure = blocked.find(({ error }) => !error);
+  if (sure) throw Error(sure.says);
+  for (const { says, error } of blocked) notify({ title: says, body: `Starting anyway: the last read failed · ${error}`, level: "warning" });
 }
 // The name of the tab a terminal is shown in, if any.
 const tabName = (address) => {
@@ -170,8 +172,7 @@ export class WorkflowRuns extends WorkflowDraftView {
         if (this.closed || taskBag(this).closed) return;
         if (fresh) this.quotas = fresh;
         accounts = runAccountsFor(fields.root, this.quotas);
-        const blocked = blockedRunAccount(accounts, this.quotas);
-        if (blocked) throw Error(blocked);
+        refuseBlockedRun(accounts, this.quotas);
         this.launch = { ...this.launch, accounts };
         const adopted = this.adoptedFor(fields.root);
         const pr = !adopted && this.prTarget?.root === fields.root ? this.prTarget : null;
