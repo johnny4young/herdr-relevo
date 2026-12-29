@@ -299,22 +299,25 @@ export async function smokeTest({ root, env = process.env, log = () => {}, run }
 export function doctor({ source, root, filesOnly = false, json = false, redact = false, env = process.env, log = () => {}, nodeVersion = process.versions.node, ps }) {
   const checks = [], add = (level, text) => { checks.push({ level, text }); if (!json) log(`${level === 'fail' ? 'FAIL' : level.padEnd(4)}  ${text}`); };
   const ok = (text) => add('ok', text), warn = (text) => add('warn', text), fail = (text) => add('fail', text);
-  const show = names({ root, source, home: env.HOME ?? os.homedir(), redact });
+  const show = names({ root, source, home: env.HOME ?? os.homedir(), redact, env });
   const manifest = readManifest(root), current = source && fs.existsSync(path.join(source, 'CHANGELOG.md')) ? versionOf(source) : null;
   const missing = [], changed = [], pending = [], links = { installed: [], checkout: [] };
   // The hook lists the accounts in config.js's order, so asking it first gives them the same numbers every time.
   const hook = filesOnly ? null : hookCheck(root, env, show), herdr = filesOnly ? null : currentVersions(env);
+  const signedIn = filesOnly || (!manifest && !json) ? null : ghSignedIn(env);
+  const nvmrc = read(path.join(source ?? '', '.nvmrc'))?.toString().trim() || null;
+  const problemOf = (version) => [version, nvmrc].filter(Boolean).reduce((text, raw) => text && text.replace(raw, () => show.version(raw)), nodeProblem(version, source));
   let runs = null, smokeState = null;
   const done = () => {
     const failed = checks.filter((check) => check.level === 'fail').length;
     if (json) log(JSON.stringify({
       schemaVersion: 1, ok: !failed, redacted: redact, platform: `${process.platform} ${process.arch}`,
       relevo: { installed: manifest?.version ?? null, checkout: current, root: show.root, source: source ? show.source : null },
-      herdr: herdr && { app: herdr.app, hc: herdr.core, smoke: smokeState },
-      node: { version: nodeVersion, nvmrc: read(path.join(source ?? '', '.nvmrc'))?.toString().trim() ?? null, problem: nodeProblem(nodeVersion, source), runs },
-      ...(filesOnly ? { git: null, gitLfs: null, gh: null, agents: null } : programs(env)),
+      herdr: herdr && { app: show.version(herdr.app), hc: show.version(herdr.core), smoke: smokeState },
+      node: { version: show.version(nodeVersion), nvmrc: show.version(nvmrc), problem: problemOf(nodeVersion), runs },
+      ...(filesOnly ? { git: null, gitLfs: null, gh: null, agents: null } : programs(env, show, signedIn)),
       claudeHook: hook,
-      files: { total: Object.keys(manifest?.files ?? {}).length, missing, changed, pending, brokenLinks: links },
+      files: { total: Object.keys(manifest?.files ?? {}).length, missing: missing.map(show.file), changed: changed.map(show.file), pending: pending.map(show.file), brokenLinks: links },
       mods: Object.fromEntries([...MODS, ...COMMUNITY].map((mod) => [mod, fs.existsSync(path.join(root, 'mods', mod, 'mod.json'))])),
       quotaPolling: quotaPolling(read(path.join(root, CONFIG))?.toString()),
       checks,
@@ -329,9 +332,9 @@ export function doctor({ source, root, filesOnly = false, json = false, redact =
   }
   const total = Object.keys(manifest.files).length;
   if (!total) fail('The install record lists no files. Run install.');
-  for (const rel of missing) fail(`missing: ${rel}. Run install.`);
-  for (const rel of changed) warn(`changed since install (kept as yours): ${rel}`);
-  for (const rel of pending) warn(`${rel}.new waits: merge it into your file, then delete it`);
+  for (const rel of missing) fail(`missing: ${show.file(rel)}. Run install.`);
+  for (const rel of changed) warn(`changed since install (kept as yours): ${show.file(rel)}`);
+  for (const rel of pending) warn(`${show.file(rel)}.new waits: merge it into your file, then delete it`);
   if (total && !missing.length) ok(`${total} files of Relevo ${manifest.version}${changed.length ? `, ${changed.length} changed by you` : ''}`);
   if (fs.existsSync(path.join(root, CONFIG))) ok('config.js is there'); else fail(`${CONFIG} is missing. Run install.`);
   const node = read(path.join(root, STATE, 'node'))?.toString().trim();
@@ -340,11 +343,11 @@ export function doctor({ source, root, filesOnly = false, json = false, redact =
     try {
       fs.accessSync(node, fs.constants.X_OK);
       const version = filesOnly ? null : (spawnSync(node, ['-v'], { env, encoding: 'utf8', timeout: 5000 }).stdout ?? '').trim();
-      const problem = filesOnly ? null : nodeProblem(version, source);
-      runs = { path: show.node(node), version: version || null, problem };
+      const problem = filesOnly ? null : problemOf(version);
+      runs = { path: show.node(node), version: show.version(version) || null, problem };
       if (problem) fail(`Runs use ${show.node(node)}. ${problem}, then run install`);
-      else if (version && older(version, nodeVersion)) warn(`Runs use ${show.node(node)} (${version}), older than this shell's Node ${nodeVersion}: run install to update`);
-      else ok(`Runs use ${show.node(node)}${version ? ` (${version})` : ''}`);
+      else if (version && older(version, nodeVersion)) warn(`Runs use ${show.node(node)} (${show.version(version)}), older than this shell's Node ${show.version(nodeVersion)}: run install to update`);
+      else ok(`Runs use ${show.node(node)}${version ? ` (${show.version(version)})` : ''}`);
     } catch {
       runs = { path: show.node(node), version: null, problem: 'gone' };
       fail(`Runs use ${show.node(node)}, which is gone. Run install again.`);
@@ -352,9 +355,8 @@ export function doctor({ source, root, filesOnly = false, json = false, redact =
     const live = filesOnly ? null : liveCoordinator(root, ps);
     if (live && !live.command.startsWith(`${node} ${path.join(root, CLI)} `)) warn('the Runs coordinator still uses another Node: it exits when its runs are done');
   }
-  const shown = (rel) => show.link(rel, Object.hasOwn(manifest.files, rel));
-  links.installed = brokenLinks(root).filter((rel) => !missing.includes(rel) && !skipped(rel)).map(shown);
-  links.checkout = source ? brokenLinks(source).map(shown) : [];
+  links.installed = brokenLinks(root).filter((rel) => !missing.includes(rel) && !skipped(rel)).map(show.file);
+  links.checkout = source ? brokenLinks(source).map(show.file) : [];
   for (const rel of links.installed) warn(`broken link: ${rel}`);
   for (const rel of links.checkout) fail(`broken link in this checkout: ${rel}. Restore it with git, then run install`);
   if (current && current !== manifest.version) warn(`installed ${manifest.version}, this checkout is ${current}: run install to update`);
@@ -366,22 +368,22 @@ export function doctor({ source, root, filesOnly = false, json = false, redact =
   for (const mod of COMMUNITY) if (fs.existsSync(path.join(root, 'mods', mod))) ok(`mod ${mod}`); else fail(`mod ${mod} is missing: install it from herdr.dev`);
   const record = readSmoke(root);
   smokeState = smokeDue(record, herdr) ? 'due' : record ? (record.passed ? 'passed' : 'failed') : null;
-  if (smokeDue(record, herdr)) warn(`herdr-app ${herdr.app} / hc ${herdr.core} not smoke-tested yet: run smoke`);
-  else if (record && !record.passed) fail(`smoke failed on herdr-app ${record.app} / hc ${record.core}: ${record.failures[0] ? show.smoke(record.failures[0]) : 'see smoke'}`);
-  else if (record) ok(`smoke passed on herdr-app ${record.app} / hc ${record.core}`);
+  if (smokeDue(record, herdr)) warn(`herdr-app ${show.version(herdr.app)} / hc ${show.version(herdr.core)} not smoke-tested yet: run smoke`);
+  else if (record && !record.passed) fail(`smoke failed on herdr-app ${show.version(record.app)} / hc ${show.version(record.core)}: ${record.failures[0] ? show.smoke(record.failures[0]) : 'see smoke'}`);
+  else if (record) ok(`smoke passed on herdr-app ${show.version(record.app)} / hc ${show.version(record.core)}`);
   if (fs.existsSync(path.join(root, 'mods/space-folders'))) warn(`the space-folders mod is no longer needed: Spaces keeps the same folders. Remove ${path.join(show.root, 'mods/space-folders')}`);
   if (source) {
     const keys = missingKeys(source, root);
     if (keys.unreadable) warn('keys.json is not plain JSON: check Relevo\'s keys by hand');
-    else if (Object.keys(keys.add).length + keys.moved.length) warn(`${Object.keys(keys.add).length + keys.moved.length} of Relevo's keys are not in keys.json (${[...Object.values(keys.add), ...keys.moved].map((command) => command.replace(/^(relevo\.launch-)(.+)$/, (_, launch, key) => launch + show.account(key))).join(', ')}): run install`);
+    else if (Object.keys(keys.add).length + keys.moved.length) warn(`${Object.keys(keys.add).length + keys.moved.length} of Relevo's keys are not in keys.json (${[...Object.values(keys.add), ...keys.moved].map(show.keys).join(', ')}): run install`);
     else ok('keys');
   }
   for (const name of ['git', 'gh', 'hc', 'jq']) if (onPath(name, env)) ok(name); else fail(`${name} is not on PATH`);
   if (!onPath('claude', env) && !onPath('codex', env)) fail('neither claude nor codex is on PATH'); else ok(['claude', 'codex'].filter((name) => onPath(name, env)).join(' and '));
   if (!onPath('terminal-notifier', env)) warn('terminal-notifier is not installed: a click on an alert will not land on the agent');
-  const problem = nodeProblem(nodeVersion, source);
-  if (problem) fail(problem); else ok(`node ${nodeVersion}`);
-  if (ghSignedIn(env) === false) warn('gh is not signed in: run gh auth login');
+  const problem = problemOf(nodeVersion);
+  if (problem) fail(problem); else ok(`node ${show.version(nodeVersion)}`);
+  if (signedIn === false) warn('gh is not signed in: run gh auth login');
   if (hook?.ok) ok('hook installed in every account');
   else if (hook) {
     const file = path.join(show.root, 'mods/relevo/hooks/relevo-labels.sh');

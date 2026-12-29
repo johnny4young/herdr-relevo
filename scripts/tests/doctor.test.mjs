@@ -15,6 +15,7 @@ const HOOK = "mods/relevo/hooks/relevo-labels.sh";
 let base, home, source, root, bin;
 const put = (dir, rel, body, mode) => { const file = path.join(dir, rel); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, body, { mode }); return file; };
 const program = (name, body) => put(bin, name, `#!/bin/sh\n${body}\n`, 0o755);
+const tracks = (...files) => program("git", `case "$*" in *ls-files*) printf '${files.join("\\0")}\\0';; *) echo "git version 2.47.1 (Apple Git-154)";; esac`);
 const run = (...args) => {
   const lines = [];
   const code = main(["doctor", "--source", source, "--root", root, ...args], { log: (line) => lines.push(line), env: { PATH: bin, HOME: home } });
@@ -37,7 +38,8 @@ beforeEach(() => {
   put(root, "relevo-install/smoke.json", JSON.stringify({ app: "0.1.21", core: "0.1.23", passed: true, failures: [] }));
   fs.mkdirSync(bin);
   fs.symlinkSync("/bin/bash", path.join(bin, "bash"));
-  for (const [name, says] of Object.entries({ git: "git version 2.47.1 (Apple Git-154)", "git-lfs": "git-lfs/3.5.1 (GitHub; darwin arm64)", "herdr-app": "herdr-app 0.1.21", hc: "hc 0.1.23", jq: "jq-1.7", claude: "2.1.347 (Claude Code)", codex: "codex-cli 0.180.0", "terminal-notifier": "" })) program(name, `echo "${says}"`);
+  for (const [name, says] of Object.entries({ "git-lfs": "git-lfs/3.5.1 (GitHub; darwin arm64)", "herdr-app": "herdr-app 0.1.21", hc: "hc 0.1.23", jq: "jq-1.7", claude: "2.1.347 (Claude Code)", codex: "codex-cli 0.180.0", "terminal-notifier": "" })) program(name, `echo "${says}"`);
+  tracks("mods/relevo/main.js");
   program("gh", 'echo "gh version 2.63.0"');
   program("herdr", 'echo "claude: current (v11) (/h/hook.sh)"; echo "codex: outdated (v9 < v10) (/h/hook.sh)"');
 });
@@ -97,12 +99,46 @@ test("--redact hides folders, accounts and error details in JSON and in plain te
   assert.match(run("--json").text, /acme\/secret-repo/, "without --redact it says where");
 });
 
+test("--redact hides the account of a key that moves to a new command", () => {
+  const record = path.join(root, "relevo-install/installed.json"), installed = JSON.parse(fs.readFileSync(record, "utf8"));
+  delete installed.keys;
+  fs.writeFileSync(record, JSON.stringify(installed));
+  put(root, "keys.json", JSON.stringify({ "layout:relevo": { "cmd-3": "relevo.launch-acme", "cmd-j": "relevo.jdoe's own" } }));
+  const { text } = run("--redact");
+  assert.match(text, /cmd-3: relevo\.launch-<account-1> → relevo\.launch-best/);
+  assert.match(text, /cmd-j: <command> → relevo\.next-waiting/);
+  assert.doesNotMatch(text, /acme|jdoe/);
+});
+
+test("--redact names the files git tracks and hides the ones you added", () => {
+  put(source, "mods/relevo/acme-notes.js", "mine\n"); put(source, "mods/relevo/acme-plan.js", "mine\n");
+  install({ source, root });
+  fs.rmSync(path.join(root, "mods/relevo/acme-notes.js")); fs.rmSync(path.join(root, "mods/relevo/main.js"));
+  put(root, "mods/relevo/acme-plan.js", "edited\n"); put(root, "mods/relevo/acme-plan.js.new", "");
+  fs.rmSync(path.join(source, "mods/relevo-tabs"), { recursive: true }); fs.symlinkSync("gone", path.join(source, "mods/relevo-tabs"));
+  const { text, json } = run("--json", "--redact", "--files-only"), { files } = json();
+  assert.doesNotMatch(text, /acme/);
+  assert.deepEqual(files.missing.toSorted(), ["<file>", "mods/relevo/main.js"]);
+  assert.deepEqual([files.changed, files.pending, files.brokenLinks.checkout], [["<file>"], ["<file>"], ["mods/relevo-tabs"]]);
+  assert.match(run("--redact", "--files-only").text, /missing: <file>\. Run install/);
+});
+
+test("--redact shows a program's answer only when it is a version", () => {
+  put(root, "relevo-install/node", put(base, "node", "#!/bin/sh\necho /Users/jdoe\necho v26.15.1\n", 0o755));
+  program("git", 'echo "proxy 10.1.2.3:3128/acme"'); program("herdr-app", 'echo "herdr-app 0.1.21-dev+jdoe@host"');
+  put(root, HOOK, 'echo "acme (.claude): jdoe"; exit 1\n'); put(source, ".nvmrc", "99-acme\n");
+  const json = run("--json", "--redact"), report = json.json();
+  for (const out of [json.text, run("--redact").text]) assert.doesNotMatch(out, /jdoe|acme|10\.1\.2/);
+  assert.deepEqual([report.git, report.herdr.app, report.node.runs.version, report.claudeHook.accounts[0].state], ["<version>", "<version>", "<version>", "unknown"]);
+});
+
 test("--redact keeps a version manager's node and hides a Herdr folder of your own", () => {
   const show = names({ root: "/srv/acme/herdr", source: "/x", home: "/Users/jdoe", redact: true });
   assert.equal(show.root, "<herdr-app>");
   assert.equal(show.node("/Users/jdoe/.nvm/versions/node/v26.15.1/bin/node"), "~/.nvm/versions/node/v26.15.1/bin/node");
   assert.equal(show.node("/opt/homebrew/bin/node"), "/opt/homebrew/bin/node");
-  assert.equal(show.node("/Users/jdoe/.nvm/../acme/node"), "<node>");
+  assert.equal(show.node("/opt/homebrew/Cellar/node/26.15.1_1/bin/node"), "/opt/homebrew/Cellar/node/26.15.1_1/bin/node");
+  for (const file of ["/Users/jdoe/.nvm/../acme/node", "/usr/local/acme/bin/node", "/Users/jdoe/.nvm/versions/node/acme/bin/node", "/opt/homebrew/bin/acme/node"]) assert.equal(show.node(file), "<node>", file);
 });
 
 test("--redact names every failure smoke can write without its details", async () => {
@@ -122,6 +158,8 @@ test("--redact names every failure smoke can write without its details", async (
     assert.ok(!show.smoke(failure).includes("jdoe"), show.smoke(failure));
   }
   assert.equal(show.smoke("mod acme does not load: x"), "another failure");
+  assert.equal(show.smoke("hc get --json lacks status_ms, labels"), "hc get --json lacks status_ms, labels");
+  assert.equal(new Set(failures.filter((f) => f.startsWith("hc ls")).map(show.smoke)).size, 2);
 });
 
 test("gh is signed in when its active account works, and doctor never shows which", () => {
@@ -130,6 +168,12 @@ test("gh is signed in when its active account works, and doctor never shows whic
   assert.equal(json.json().gh.signedIn, true);
   assert.doesNotMatch(text.text, /not signed in/);
   for (const out of [json.text, text.text]) assert.doesNotMatch(out, /jdoe-gh|gho_abc/);
+  program("gh", `echo asked >> "${base}/gh"; case "$*" in *"--hostname github.com"*) exit 1;; --version) ;; *) echo "Logged in to ghe.acme.com account jdoe"; echo "  - Active account: true"; exit 1;; esac`);
+  assert.equal(run("--json").json().gh.signedIn, false, "another host's login does not count");
+  assert.equal(fs.readFileSync(path.join(base, "gh"), "utf8"), "asked\nasked\n", "one for the login, one for the version");
+  program("gh", "kill -9 $$");
+  assert.equal(run("--json").json().gh.signedIn, null, "an answer cut off says nothing");
+  assert.doesNotMatch(run().text, /not signed in/);
   program("gh", "exit 1");
   assert.equal(run("--json").json().gh.signedIn, false);
   assert.match(run().text, /gh is not signed in/);

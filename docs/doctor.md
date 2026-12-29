@@ -39,11 +39,11 @@ the same as in plain text: `0` when no check failed, `1` when one did or `doctor
 }
 ```
 
-- `null` is what `doctor` could not find or did not look for. `--files-only` runs no program, so `herdr`, `git`, `gitLfs`,
+- `null` is what `doctor` could not find or did not look for. `--files-only` checks no program, so `herdr`, `git`, `gitLfs`,
   `gh`, `agents` and `claudeHook` are `null`.
 - `node.problem` says why that Node can't run Relevo: older than `.nvmrc` or than the security fix Relevo needs.
 - `herdr.smoke` is `passed`, `failed`, `due` (not run on this Herdr yet) or `null`.
-- `gh.signedIn` is only yes or no. The account and its token never show, redacted or not.
+- `gh.signedIn` is about github.com, and `null` when gh did not answer. The account and its token never show, redacted or not.
 - `quotaPolling` is what `config.js` sets: `passive`, `direct`, `default` (nothing valid) or `unknown` (it is computed, and
   `doctor` never runs your `config.js`).
 - `checks` are the lines of the plain text, with `level` `ok`, `warn` or `fail`.
@@ -54,8 +54,10 @@ the same as in plain text: `0` when no check failed, `1` when one did or `doctor
 It shows only what it recognizes; anything else becomes a placeholder.
 
 - **Folders:** the Herdr folder is `~/.config/herdr-app` or `<herdr-app>`, the checkout is `<repo>`, and `node` keeps its
-  path only under the system's folders or a version manager's.
+  path only where the system, Homebrew or a version manager puts it.
 - **Accounts:** each is `<account-1>`, `<account-2>`… in the order of `config.js`, except `claude`, `codex`, `agy` and `best`.
   Their folders are `<folder>`, except `.claude`.
+- **Versions and key commands:** one that does not look like a version, or like one of Relevo's commands, is `<version>` or
+  `<command>`.
 - **Errors:** a smoke failure keeps which check failed and not its output, and an error of `doctor` keeps only its code.
-- **Files:** the names in the install record stay. A broken link that is not one of them is `<file>`.
+- **Files:** the names git tracks in the checkout stay, and any other is `<file>`. Without git, all are.
