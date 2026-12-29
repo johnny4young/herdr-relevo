@@ -122,6 +122,8 @@ export function stableNodePath(execPath = process.execPath) {
   try { return link && fs.realpathSync(link) === fs.realpathSync(execPath) ? link : execPath; } catch { return execPath; }
 }
 
+// Whether install wrote this content: the recorded one, or one from an update that did not finish.
+const isOurs = (manifest, rel, hash) => hash === manifest?.files[rel] || Boolean(manifest?.pending?.[rel]?.includes(hash));
 const manifestPath = (root) => path.join(root, STATE, 'installed.json');
 export function readManifest(root) {
   try {
@@ -134,17 +136,17 @@ export function readManifest(root) {
 // backup), keep (the person's; the new one goes beside it as .new), remove (no longer shipped) or stay.
 // A kept file records the version offered, so the same .new is not written again once the person dealt with it.
 export function plan(source, root, on = storedPanels(root)) {
-  const files = sourceFiles(source, on), recorded = readManifest(root)?.files ?? {}, steps = [];
+  const files = sourceFiles(source, on), manifest = readManifest(root), recorded = manifest?.files ?? {}, steps = [];
   for (const [rel, data] of files) {
     if (rel === CONFIG) { if (!fs.existsSync(path.join(root, rel))) steps.push({ rel, how: 'new', data, unrecorded: true }); continue; }
     const now = read(path.join(root, rel)), want = sha(data), was = recorded[rel];
-    const how = !now ? 'new' : sha(now) === want ? 'same' : !was ? 'adopt' : sha(now) === was ? 'update' : want === was ? 'stay' : 'keep';
+    const how = !now ? 'new' : sha(now) === want ? 'same' : !was ? 'adopt' : isOurs(manifest, rel, sha(now)) ? 'update' : want === was ? 'stay' : 'keep';
     steps.push({ rel, how, data, hash: how === 'stay' ? was : want });
   }
   for (const [rel, was] of Object.entries(recorded)) {
     if (files.has(rel)) continue;
     const now = read(path.join(root, rel));
-    if (now) steps.push({ rel, how: sha(now) === was ? 'remove' : 'stay', hash: was, gone: true });
+    if (now) steps.push({ rel, how: isOurs(manifest, rel, sha(now)) ? 'remove' : 'stay', hash: was, gone: true });
   }
   return steps;
 }
@@ -242,6 +244,11 @@ export function install({ source, root, dry = false, allowDowngrade = false, log
   const steps = plan(source, root, on), stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const backup = path.join(root, STATE, 'backups', stamp), files = {};
   const count = {};
+  if (before && !dry) {
+    const pending = { ...before.pending };
+    for (const step of steps) if (step.how === 'update') pending[step.rel] = [...new Set([...(pending[step.rel] ?? []), step.hash])];
+    if (Object.keys(pending).length) writeAtomic(manifestPath(root), `${JSON.stringify({ ...before, pending }, null, 2)}\n`);
+  }
   for (const step of steps) {
     count[step.how] = (count[step.how] ?? 0) + 1;
     const target = path.join(root, step.rel);
@@ -298,10 +305,10 @@ export function uninstall({ root, dry = false, log = () => {} }) {
   const manifest = readManifest(root);
   if (!manifest) throw Error(`No install record in ${root}: nothing to remove`);
   let removed = 0, kept = 0;
-  for (const [rel, was] of Object.entries(manifest.files)) {
+  for (const rel of Object.keys(manifest.files)) {
     const target = confinedPath(root, rel), now = read(target);
     if (!now) continue;
-    if (sha(now) !== was) { kept++; log(`kept   ${rel} (you changed it)`); continue; }
+    if (!isOurs(manifest, rel, sha(now))) { kept++; log(`kept   ${rel} (you changed it)`); continue; }
     removed++;
     if (!dry) { fs.rmSync(target); fs.rmSync(`${target}.new`, { force: true }); }
   }
@@ -367,41 +374,46 @@ export function doctor({ source, root, filesOnly = false, json = false, redact =
     return { failed };
   };
   if (!manifest) { fail(`Relevo is not installed in ${show.root} (no install record). Run install.`); return done(); }
-  for (const [rel, was] of Object.entries(manifest.files)) {
+  const newerInstalled = Boolean(current) && olderRelease(current, manifest.version);
+  // install refuses to replace a newer Relevo, so it can't repair one.
+  const fix = newerInstalled ? 'update' : 'install';
+  for (const rel of Object.keys(manifest.files)) {
     const now = read(path.join(root, rel));
-    if (!now) missing.push(rel); else if (sha(now) !== was) changed.push(rel);
+    if (!now) missing.push(rel); else if (!isOurs(manifest, rel, sha(now))) changed.push(rel);
     if (fs.existsSync(path.join(root, `${rel}.new`))) pending.push(rel);
   }
   const total = Object.keys(manifest.files).length;
-  if (!total) fail('The install record lists no files. Run install.');
-  for (const rel of missing) fail(`missing: ${show.file(rel)}. Run install.`);
+  if (!total) fail(`The install record lists no files. Run ${fix}.`);
+  for (const rel of missing) fail(`missing: ${show.file(rel)}. Run ${fix}.`);
   for (const rel of changed) warn(`changed since install (kept as yours): ${show.file(rel)}`);
   for (const rel of pending) warn(`${show.file(rel)}.new waits: merge it into your file, then delete it`);
   if (total && !missing.length) ok(`${total} files of Relevo ${manifest.version}${changed.length ? `, ${changed.length} changed by you` : ''}`);
-  if (fs.existsSync(path.join(root, CONFIG))) ok('config.js is there'); else fail(`${CONFIG} is missing. Run install.`);
+  if (fs.existsSync(path.join(root, CONFIG))) ok('config.js is there'); else fail(`${CONFIG} is missing. Run ${fix}.`);
   const node = read(path.join(root, STATE, 'node'))?.toString().trim();
-  if (!node) fail('Relevo does not know which node runs its Runs. Run install.');
+  if (!node) fail(`Relevo does not know which node runs its Runs. Run ${fix}.`);
   else {
     try {
       fs.accessSync(node, fs.constants.X_OK);
       const version = filesOnly ? null : (spawnSync(node, ['-v'], { env, encoding: 'utf8', timeout: 5000 }).stdout ?? '').trim();
       const problem = filesOnly ? null : problemOf(version);
       runs = { path: show.node(node), version: show.version(version) || null, problem };
-      if (problem) fail(`Runs use ${show.node(node)}. ${problem}, then run install`);
-      else if (version && older(version, nodeVersion)) warn(`Runs use ${show.node(node)} (${show.version(version)}), older than this shell's Node ${show.version(nodeVersion)}: run install to update`);
+      if (problem) fail(`Runs use ${show.node(node)}. ${problem}, then run ${fix}`);
+      else if (version && older(version, nodeVersion)) warn(`Runs use ${show.node(node)} (${show.version(version)}), older than this shell's Node ${show.version(nodeVersion)}: run ${fix} to update`);
       else ok(`Runs use ${show.node(node)}${version ? ` (${show.version(version)})` : ''}`);
     } catch {
       runs = { path: show.node(node), version: null, problem: 'gone' };
-      fail(`Runs use ${show.node(node)}, which is gone. Run install again.`);
+      fail(`Runs use ${show.node(node)}, which is gone. Run ${fix} again.`);
     }
     const live = filesOnly ? null : liveCoordinator(root, ps);
-    if (live && !live.command.startsWith(`${node} ${path.join(root, CLI)} `)) warn('the Runs coordinator still uses another Node: it exits when its runs are done');
+    // The coordinator starts with process.execPath, which is what a link to node leads to.
+    const nodes = [node, fs.existsSync(node) ? fs.realpathSync(node) : node];
+    if (live && !nodes.some((file) => live.command.startsWith(`${file} ${path.join(root, CLI)} `))) warn('the Runs coordinator still uses another Node: it exits when its runs are done');
   }
   links.installed = brokenLinks(root).filter((rel) => !missing.includes(rel) && !skipped(rel)).map(show.file);
   links.checkout = source ? brokenLinks(source).map(show.file) : [];
   for (const rel of links.installed) warn(`broken link: ${rel}`);
   for (const rel of links.checkout) fail(`broken link in this checkout: ${rel}. Restore it with git, then run install`);
-  const newerInstalled = Boolean(current) && olderRelease(current, manifest.version);
+  if (manifest.pending) fail(`The last update did not finish. Run ${fix}.`);
   if (newerInstalled) warn(`installed ${manifest.version} is newer than this source (${current})`);
   else if (current && current !== manifest.version) warn(`installed ${manifest.version}, this checkout is ${current}: run install to update`);
   // The same version can still lag: merged work lands before a release.

@@ -80,9 +80,14 @@ git clone --branch "$BRANCH" --single-branch "$remote" "$tap_dir"
 
 target_formula="${tap_dir}/Formula/relevo.rb"
 mkdir -p "${tap_dir}/Formula"
-if [[ ! -f "$target_formula" ]]; then
-  cp "${REPO_ROOT}/packaging/Formula/relevo.rb" "$target_formula"
+if [[ -f "$target_formula" ]]; then
+  current="$(sed -n 's/^ *url ".*-\([0-9.]*\)\.tar\.gz".*/\1/p' "$target_formula")"
+  if [[ "$(printf '%s\n' "$current" "$version" | sort -V | tail -n 1)" != "$version" ]]; then
+    echo "Homebrew tap ${TAP} has v${current}, newer than v${version}: left as it is."
+    exit 0
+  fi
 fi
+cp "${REPO_ROOT}/packaging/Formula/relevo.rb" "$target_formula"
 
 node - "$target_formula" "$url" "$sha256" <<'NODE'
   const fs = require("node:fs");

@@ -30,6 +30,8 @@ export function buildReleaseArchive({ repo, version, out }) {
     for (const [rel, data] of sourceFiles(repo)) put(rel, data);
     for (const rel of FILES) put(rel, fs.readFileSync(path.join(repo, rel)));
     fs.writeFileSync(path.join(tmp, name, "VERSION"), `${version}\n`);
+    // An archive has no git to ask which files are Relevo's, and doctor --redact names only those.
+    fs.writeFileSync(path.join(tmp, name, "FILES"), [...sourceFiles(repo).keys()].map((rel) => `${rel}\n`).join(""));
 
     // Without COPYFILE_DISABLE, macOS tar adds a ._ file for each one with extended attributes.
     const tar = spawnSync("tar", ["-czf", path.join(tmp, archive), "-C", tmp, name], { env: { ...process.env, COPYFILE_DISABLE: "1" }, encoding: "utf8" });

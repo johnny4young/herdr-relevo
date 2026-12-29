@@ -63,10 +63,14 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # One at a time: each decides whether it is the newest release.
+    concurrency: publish-release
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v7
         with:
@@ -93,89 +97,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          set -euo pipefail
-          archive="herdr-relevo-${VERSION}.tar.gz"
-          expected=("$archive" "install-release.sh" "SHA256SUMS.txt")
-          tmp="$(mktemp -d)"
-          trap 'rm -rf "$tmp"' EXIT
-
-          extract_sha() {
-            node -e '
-              const fs = require("node:fs");
-              const text = fs.readFileSync(process.argv[1], "utf8");
-              const target = process.argv[2];
-              const m = text.split(/\r?\n/).map((l) => /^([0-9a-fA-F]{64}) [ *](.+)$/.exec(l)).find((x) => x && x[2] === target);
-              if (!m) process.exit(1);
-              console.log(m[1].toLowerCase());
-            ' "$1" "$archive"
-          }
-
-          verify_remote_assets() {
-            local meta
-            meta="$(gh release view "$TAG" --json assets)"
-            node -e '
-              const data = JSON.parse(process.argv[1]);
-              const names = new Set((data.assets || []).map((a) => a.name));
-              const missing = process.argv.slice(2).filter((n) => !names.has(n));
-              if (missing.length) {
-                console.error(`Release is missing expected assets: ${missing.join(", ")}`);
-                process.exit(1);
-              }
-            ' "$meta" "${expected[@]}"
-          }
-
-          if meta="$(gh release view "$TAG" --json isDraft,assets 2>/dev/null)"; then
-            is_draft="$(node -e 'console.log(JSON.parse(process.argv[1]).isDraft ? "true" : "false")' "$meta")"
-            if [[ "$is_draft" == "false" ]]; then
-              asset_state="$(node -e '
-                const data = JSON.parse(process.argv[1]);
-                const names = new Set((data.assets || []).map((a) => a.name));
-                const exp = process.argv.slice(2);
-                const missing = exp.filter((n) => !names.has(n));
-                if (missing.length === 0) console.log("complete");
-                else if (names.size === 0) console.log("empty");
-                else { console.error(`Published release has partial assets; missing: ${missing.join(", ")}`); process.exit(1); }
-              ' "$meta" "${expected[@]}")"
-
-              if [[ "$asset_state" == "complete" ]]; then
-                echo "Release ${TAG} is already published with all 3 assets; reusing published SHA256SUMS.txt."
-                gh release download "$TAG" --pattern "SHA256SUMS.txt" --dir "$tmp"
-                sha="$(extract_sha "${tmp}/SHA256SUMS.txt")"
-              else
-                echo "Release ${TAG} is published with 0 assets; uploading release artifacts without clobbering."
-                gh release upload "$TAG" "dist/${archive}" "dist/install-release.sh" "dist/SHA256SUMS.txt"
-                verify_remote_assets
-                sha="$(extract_sha "dist/SHA256SUMS.txt")"
-              fi
-            else
-              gh release upload "$TAG" --clobber "dist/${archive}" "dist/install-release.sh" "dist/SHA256SUMS.txt"
-              verify_remote_assets
-              gh release edit "$TAG" --draft=false
-              sha="$(extract_sha "dist/SHA256SUMS.txt")"
-            fi
-          else
-            notes_file="${tmp}/notes.md"
-            node -e '
-              const fs = require("node:fs");
-              const changelog = fs.readFileSync("CHANGELOG.md", "utf8");
-              const ver = process.argv[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-              const m = new RegExp(`^## ${ver}(?:\\s|$)[\\s\\S]*?(?=^## |(?![\\s\\S]))`, "m").exec(changelog);
-              if (m) fs.writeFileSync(process.argv[2], m[0].trim() + "\n");
-            ' "$VERSION" "$notes_file"
-
-            if [[ -s "$notes_file" ]]; then
-              gh release create "$TAG" --draft --title "$TAG" --notes-file "$notes_file"
-            else
-              gh release create "$TAG" --draft --title "$TAG" --generate-notes
-            fi
-            gh release upload "$TAG" --clobber "dist/${archive}" "dist/install-release.sh" "dist/SHA256SUMS.txt"
-            verify_remote_assets
-            gh release edit "$TAG" --draft=false
-            sha="$(extract_sha "dist/SHA256SUMS.txt")"
-          fi
-
+          sha="$(scripts/publish-release.sh "$TAG")"
           echo "sha256=${sha}" >> "$GITHUB_OUTPUT"
 
       - name: Update Homebrew tap

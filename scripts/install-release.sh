@@ -27,6 +27,13 @@ sha256_file() {
   fi
 }
 
+require_version() {
+  if [ -z "$1" ]; then
+    echo "install-release.sh: --version requires a value" >&2
+    exit 2
+  fi
+}
+
 cleanup() {
   trap - EXIT HUP INT TERM
   if [ -n "${tmp_dir:-}" ]; then
@@ -77,9 +84,11 @@ main() {
         version=$1
         shift
         i=$((i + 1))
+        require_version "$version"
         ;;
       --version=*)
         version=${arg#--version=}
+        require_version "$version"
         ;;
       --repo)
         if [ "$i" -ge "$count" ]; then
@@ -162,7 +171,6 @@ main() {
     exit 1
   fi
 
-  umask 077
   tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/relevo-release.XXXXXX")
   trap 'cleanup' EXIT
   trap 'cleanup; exit 129' HUP

@@ -104,7 +104,7 @@ test("install-release.sh refuses a wrong checksum, a link or another version bef
     assert.match(r.out, why);
   }
   for (const url of ["http://localhost:@example.com", "http://example.com"]) assert.match((await piped(["--root", root], { RELEVO_RELEASE_BASE_URL: url })).out, /refusing non-HTTPS/);
-  assert.equal((await piped(["--root="])).status, 2);
+  for (const args of [["--root="], ["--version="], ["--version", ""]]) assert.equal((await piped([...args, "--root", root])).status, 2, args.join(" "));
   assert.equal((await piped(["--repo", "owner/..", "--root", root])).status, 2);
   assert.deepEqual(fs.readdirSync(root), []);
 });
@@ -117,6 +117,7 @@ test("install-release.sh installs the latest release from a pipe, and only its o
   assert.equal(first.status, 0, first.out);
   assert.match(first.out, /FAIL {2}mod issues is missing[\s\S]*Relevo 1\.0\.0 is installed; doctor found items to finish/);
   assert.equal(readManifest(root).version, "1.0.0");
+  assert.equal(fs.statSync(path.join(root, "mods/relevo/main.js")).mode & 0o777, 0o666 & ~process.umask(), "the person's umask applies");
   assert.equal((await piped(["doctor", "--root", root])).status, 1);
   fs.mkdirSync(path.join(root, "mods/issues"));
   assert.doesNotMatch((await piped([`--root=${root}`])).out, /items to finish/);
@@ -145,6 +146,10 @@ test("relevo update installs the latest release, keeps the person's files, and r
   assert.equal(get("mods/relevo/main.js"), "// my edit\n");
   assert.match(get("mods/relevo/main.js.new"), /\/\/ 1\.1\.0\n$/);
 
+  fs.rmSync(path.join(root, "mods/relevo/settings.js"));
+  const report = await start(process.execPath, [path.join(base, "v1.0.0/herdr-relevo-1.0.0/scripts/relevo.mjs"), "doctor", "--redact", "--root", root]);
+  assert.match(report.out, /^FAIL {2}missing: mods\/relevo\/settings\.js\. Run update\.$/m, "an older command names the file, and what repairs it");
+
   requests = [];
   const older = await relevo("update", "--version", "1.0.0", "--root", root);
   assert.equal(older.status, 1);
@@ -167,33 +172,79 @@ test("install-release.sh deletes its download when it is stopped", { timeout: 10
   assert.deepEqual(fs.readdirSync(tmp), []);
 });
 
-test("the tap updater writes the release's URL and checksum, and skips without a key", () => {
+test("the tap updater installs the packaged formula with the release's URL and checksum, and never goes back", () => {
   const script = path.join(REPO, "scripts/update-homebrew-tap.sh"), sum = "a1b2c3d4".repeat(8);
   const update = (extra, ...args) => spawnSync(script, args, { encoding: "utf8", env: { ...process.env, TAP_DEPLOY_KEY: "", RELEVO_TAP_REMOTE: "", ...extra } });
   const skipped = update({ GITHUB_ACTIONS: "true", GITHUB_STEP_SUMMARY: path.join(base, "summary.md") }, "1.2.3", sum);
   assert.equal(skipped.status, 0, skipped.stderr);
   assert.match(skipped.stdout, /::warning::TAP_DEPLOY_KEY is not set/);
 
-  const bare = path.join(base, "tap.git"), seed = path.join(base, "seed");
+  const bare = path.join(base, "tap.git"), seed = path.join(base, "seed"), tap = { RELEVO_TAP_REMOTE: bare };
+  const formula = () => run("git", "-C", bare, "show", "main:Formula/relevo.rb");
   run("git", "init", "-q", "--bare", "--initial-branch=main", bare);
   run("git", "clone", "-q", bare, seed);
-  run("git", "-C", seed, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "init");
+  fs.mkdirSync(path.join(seed, "Formula"));
+  fs.writeFileSync(path.join(seed, "Formula/relevo.rb"), 'class Relevo < Formula\n  url "https://example.com/v1.2.2/herdr-relevo-1.2.2.tar.gz"\n  sha256 "old"\nend\n');
+  run("git", "-C", seed, "add", ".");
+  run("git", "-C", seed, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init");
   run("git", "-C", seed, "push", "-q", "origin", "HEAD:main");
-  for (const args of [["1.2", sum], ["1.2.3", "0".repeat(64)], ["1.2.3"]]) assert.equal(update({ RELEVO_TAP_REMOTE: bare }, ...args).status, 2);
-  const pushed = update({ RELEVO_TAP_REMOTE: bare }, "1.2.3", sum);
+  for (const args of [["1.2", sum], ["1.2.3", "0".repeat(64)], ["1.2.3"]]) assert.equal(update(tap, ...args).status, 2);
+  const pushed = update(tap, "1.10.0", sum);
   assert.equal(pushed.status, 0, pushed.stderr);
-  assert.match(update({ RELEVO_TAP_REMOTE: bare }, "1.2.3", sum).stdout, /already at v1\.2\.3/);
-  const formula = run("git", "-C", bare, "show", "main:Formula/relevo.rb");
-  assert.ok(formula.includes('url "https://github.com/johnny4young/herdr-relevo/releases/download/v1.2.3/herdr-relevo-1.2.3.tar.gz"'));
-  assert.ok(formula.includes(`sha256 "${sum}"`));
+  const expected = fs.readFileSync(path.join(REPO, "packaging/Formula/relevo.rb"), "utf8")
+    .replace(/url ".*"/, 'url "https://github.com/johnny4young/herdr-relevo/releases/download/v1.10.0/herdr-relevo-1.10.0.tar.gz"').replace(/sha256 ".*"/, `sha256 "${sum}"`);
+  assert.equal(formula(), expected);
+  assert.match(update(tap, "1.10.0", sum).stdout, /already at v1\.10\.0/);
+  assert.match(update(tap, "1.9.0", sum).stdout, /has v1\.10\.0, newer than v1\.9\.0/);
+  assert.equal(formula(), expected);
 });
 
-test("release.yml takes a version's whole section from the changelog, and only a tag starts it", () => {
-  const workflow = fs.readFileSync(path.join(REPO, ".github/workflows/release.yml"), "utf8");
-  assert.match(workflow, /^on:\n {2}push:\n {4}tags:\n {6}- "v\*"\n\npermissions:/m);
-  const [, script] = /node -e '([^']*)' "\$VERSION" "\$notes_file"/.exec(workflow), notes = path.join(base, "notes.md");
-  const changelog = "# Changelog\n\n## Unreleased\n\n- New\n\n## 1.2.3 · today\n\n- One\n- Two\n\n## 1.2.2 · before\n\n- Old\n";
-  fs.writeFileSync(path.join(base, "CHANGELOG.md"), changelog);
-  assert.equal(spawnSync(process.execPath, ["-e", script, "1.2.3", notes], { cwd: base }).status, 0);
-  assert.equal(fs.readFileSync(notes, "utf8"), "## 1.2.3 · today\n\n- One\n- Two\n");
+test("a release is published once from main, and only the newest version becomes the latest", () => {
+  const repo = path.join(base, "repo"), calls = path.join(base, "calls"), sum = "b".repeat(64), old = "d".repeat(64);
+  fs.mkdirSync(path.join(repo, "dist"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "CHANGELOG.md"), "# Changelog\n\n## Unreleased\n\n- New\n\n## 1.2.3 · today\n\n- One\n- Two\n\n## 1.2.2 · before\n\n- Old\n");
+  fs.writeFileSync(path.join(repo, "dist/SHA256SUMS.txt"), `${sum}  herdr-relevo-1.2.3.tar.gz\n`);
+  const git = (...args) => run("git", "-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", ...args);
+  git("init", "-q"); git("add", "."); git("commit", "-q", "-m", "one"); git("update-ref", "refs/remotes/origin/main", "HEAD");
+  // Stands in for gh: answers list, view and download, and notes every call with the release notes it was given.
+  fs.writeFileSync(path.join(base, "bin/gh"), `#!/bin/sh
+echo "$2 $*" >> "$CALLS"
+case "$2" in
+  list) [ -z "$DOWN" ] || { echo "HTTP 502" >&2; exit 1; }; printf "$RELEASES" ;;
+  view) printf "$ASSETS" ;;
+  create) for last; do :; done; cp "$last" "$CALLS.notes" ;;
+  download) for last; do :; done; echo "${old}  herdr-relevo-1.2.3.tar.gz" > "$last/SHA256SUMS.txt" ;;
+esac
+`);
+  fs.rmSync(path.join(base, "bin/git"));
+  const publish = (extra) => {
+    fs.writeFileSync(calls, "");
+    const r = spawnSync("bash", [path.join(REPO, "scripts/publish-release.sh"), "v1.2.3"], { cwd: repo, encoding: "utf8", env: { ...env, PATH: `${path.join(base, "bin")}:${process.env.PATH}`, CALLS: calls, RELEASES: "", ASSETS: "", DOWN: "", ...extra } });
+    const log = fs.readFileSync(calls, "utf8");
+    return { status: r.status, sum: r.stdout.trim(), log, did: log.split("\n").filter(Boolean).map((line) => line.split(" ")[0]) };
+  };
+  const first = publish({ RELEASES: "v1.2.2 false\\nv1.3.0 true\\n" });
+  assert.deepEqual([first.status, first.sum, first.did], [0, sum, ["list", "create", "upload", "edit"]]);
+  assert.match(first.log, /--draft=false --latest=true/);
+  assert.equal(fs.readFileSync(`${calls}.notes`, "utf8").trim(), "## 1.2.3 · today\n\n- One\n- Two");
+  const draft = publish({ RELEASES: "v1.10.0 false\\nv1.2.3 true\\n" });
+  assert.deepEqual(draft.did, ["list", "upload", "edit"]);
+  assert.match(draft.log, /--draft=false --latest=false/);
+
+  const again = publish({ RELEASES: "v1.2.3 false\\n", ASSETS: "SHA256SUMS.txt\\nherdr-relevo-1.2.3.tar.gz\\ninstall-release.sh\\n" });
+  assert.deepEqual([again.status, again.sum, again.did], [0, old, ["list", "view", "download"]], "the published files stay");
+  const empty = publish({ RELEASES: "v1.2.3 false\\n" });
+  assert.deepEqual(empty.did, ["list", "view", "upload"]);
+  assert.doesNotMatch(empty.log, /--clobber/);
+  for (const bad of [{ DOWN: "1" }, { RELEASES: "v1.2.3 true\\nv1.2.3 false\\n" }, { RELEASES: "v1.2.3 false\\n", ASSETS: "SHA256SUMS.txt\\n" }]) {
+    const r = publish(bad);
+    assert.equal(r.status, 1);
+    assert.deepEqual(r.did.filter((name) => name !== "list" && name !== "view"), [], JSON.stringify(bad));
+  }
+  git("commit", "-q", "--allow-empty", "-m", "not on main");
+  assert.deepEqual([publish({}).status, publish({}).did], [1, []]);
+});
+
+test("only a tag starts release.yml", () => {
+  assert.match(fs.readFileSync(path.join(REPO, ".github/workflows/release.yml"), "utf8"), /^on:\n {2}push:\n {4}tags:\n {6}- "v\*"\n\npermissions:/m);
 });

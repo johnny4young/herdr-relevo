@@ -346,6 +346,32 @@ test("doctor says when the live coordinator still uses another Node", () => {
   };
   assert.equal(warned("/old/node"), true);
   assert.equal(warned(process.execPath), false);
+  const link = path.join(base, "node-link");
+  fs.symlinkSync(process.execPath, link);
+  put(root, "relevo-install/node", `${link}\n`);
+  assert.equal(warned(fs.realpathSync(process.execPath)), false, "the link leads to the coordinator's node");
+  assert.equal(warned("/old/node"), true);
+});
+
+test("an update that stopped halfway is reported, and the next one still replaces what it wrote", () => {
+  install({ source, root });
+  put(source, "mods/relevo/main.js", "// 1.3.0\n"); put(source, "mods/relevo/lib/a.js", "// 1.3.0\n"); put(source, "CHANGELOG.md", "## 1.3.0 · x\n");
+  const blocked = path.join(root, "mods/relevo/main.js");
+  // The rename onto main.js fails once lib/a.js is written, as when the disk is full.
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => { if (to === blocked) throw Error("disk full"); rename(from, to); };
+  try { assert.throws(() => install({ source, root }), /disk full/); } finally { fs.renameSync = rename; }
+  assert.equal(get("mods/relevo/lib/a.js"), "// 1.3.0\n");
+  assert.equal(readManifest(root).version, "1.2.3");
+  doctor({ source, root, filesOnly: true, log });
+  assert.ok(lines.includes("FAIL  The last update did not finish. Run install."));
+  assert.deepEqual(lines.filter((line) => line.includes("kept as yours")), []);
+
+  put(source, "mods/relevo/main.js", "// 1.4.0\n"); put(source, "mods/relevo/lib/a.js", "// 1.4.0\n"); put(source, "CHANGELOG.md", "## 1.4.0 · x\n");
+  install({ source, root });
+  assert.equal(get("mods/relevo/lib/a.js"), "// 1.4.0\n");
+  assert.equal(fs.existsSync(path.join(root, "mods/relevo/lib/a.js.new")), false);
+  assert.equal(readManifest(root).pending, undefined);
 });
 
 test("an install keeps the ten newest backups and leaves other folders there alone", () => {
@@ -439,6 +465,9 @@ test("an older source does not replace a newer install unless asked, and doctor 
   lines = []; doctor({ source, root, env: { PATH: "", HOME: base }, log });
   assert.ok(lines.includes("warn  installed 1.10.0 is newer than this source (1.2.3)"));
   assert.deepEqual(lines.filter((line) => /behind|run install/i.test(line)), []);
+  fs.rmSync(path.join(root, "mods/relevo/lib/a.js"));
+  lines = []; doctor({ source, root, filesOnly: true, log });
+  assert.ok(lines.includes("FAIL  missing: mods/relevo/lib/a.js. Run update."));
   install({ source, root, allowDowngrade: true });
   assert.equal(readManifest(root).version, "1.2.3");
 });

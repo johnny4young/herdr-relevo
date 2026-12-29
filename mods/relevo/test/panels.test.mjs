@@ -86,7 +86,7 @@ test("Settings ABOUT shows the installed Relevo and Herdr, and a newer release",
   await flush();
   const shown = s.render();
   assert.equal(text(find(shown, "settings-about-line")), "Relevo 0.15.2 · Herdr 0.1.16");
-  assert.equal(text(find(shown, "settings-about-update")), "0.16.0 available: relevo update, or re-run the installer");
+  assert.equal(text(find(shown, "settings-about-update")), "0.16.0 available: relevo update, or run the installer again (in a clone, after git pull --ff-only)");
 });
 
 test("Settings ABOUT says nothing about updates when GitHub can't be asked", async () => {
