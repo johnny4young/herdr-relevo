@@ -57,9 +57,12 @@ export function revealPath(abs) {
   return exec("open", ["-R", abs]).catch(() => null);
 }
 
+const REGULAR_READABLE = '[ ! -L "$1" ] && [ -f "$1" ] && [ -r "$1" ] || exit 2';
+const escapeMarkup = (s) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+
 export function copyFileToClipboard(path) {
   if (typeof path !== "string" || !path) return Promise.resolve({ code: 2, stdout: "", stderr: "" });
-  const script = isLinux() ? `[ -r "$1" ] || exit 2; { ${LINUX_COPY_PIPE}; } < "$1"` : 'pbcopy < "$1"';
+  const script = isLinux() ? `${REGULAR_READABLE}; { ${LINUX_COPY_PIPE}; } < "$1"` : `${REGULAR_READABLE}; pbcopy < "$1"`;
   return exec("sh", ["-c", script, "sh", path]);
 }
 
@@ -74,7 +77,9 @@ export function copyToClipboard(text, cx = null) {
 }
 
 export async function trashFile(abs) {
-  if (typeof abs !== "string" || !abs) throw new Error("Cannot move to Trash");
+  if (typeof abs !== "string" || !abs.startsWith("/") || !abs.replace(/\/+$/, "") || abs.includes("\0")) {
+    throw new Error("Cannot move to Trash");
+  }
   const r = isLinux()
     ? await exec("sh", ["-c", LINUX_TRASH, "sh", abs])
     : await exec("/usr/bin/trash", [abs]);
@@ -83,6 +88,6 @@ export async function trashFile(abs) {
 
 export function notifyFallback(title, body = "") {
   const t = String(title ?? ""), b = String(body ?? "");
-  if (isLinux()) return exec("notify-send", ["-a", "Herdr", "--", t, ...(b ? [b] : [])]).catch(() => null);
+  if (isLinux()) return exec("notify-send", ["-a", "Herdr", "--", t, ...(b ? [escapeMarkup(b)] : [])]).catch(() => null);
   return exec("osascript", ["-e", MACOS_BANNER, "--", t, b]).catch(() => null);
 }

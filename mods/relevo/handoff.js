@@ -140,10 +140,11 @@ export async function tellHandoff(id, cx) {
 
 // From the notice of a message that was not sent.
 export async function copyMessage(id) {
-  const r = outcomeId(id) ? await copyFileToClipboard(`${home()}/${PROMPTS}/${id}.txt`).catch(() => null) : null;
+  if (!outcomeId(id)) return notify({ title: "That message is no longer kept", level: "info" });
+  const r = await copyFileToClipboard(`${home()}/${PROMPTS}/${id}.txt`).catch(() => null);
   if (r?.code === 0) return notify({ title: "Message copied", level: "success", timeout: 2000 });
-  if (r?.code === 127) return notify({ title: "Could not copy message", body: r.stderr?.trim() || "No clipboard tool found", level: "error" });
-  notify({ title: "That message is no longer kept", level: "info" });
+  if (r?.code === 2) return notify({ title: "That message is no longer kept", level: "info" });
+  notify({ title: "Could not copy message", body: r?.stderr?.trim() || "Clipboard command failed", level: "error" });
 }
 
 // The ones that ended while no copy listened. It also removes the launch files whose terminal ended, what a killed

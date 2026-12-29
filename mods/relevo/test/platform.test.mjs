@@ -37,7 +37,7 @@ function mkTmp(prefix) {
 
 function makeStub(dir, name, body) {
   const p = path.join(dir, name);
-  fs.writeFileSync(p, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  fs.writeFileSync(p, `#!/bin/sh\nPATH=/usr/bin:/bin\n${body}\n`, { mode: 0o755 });
   return p;
 }
 
@@ -153,6 +153,17 @@ test("FileMenu uses Reveal in Finder + /usr/bin/trash on macos and Open parent f
   assert.equal(fake.notices.at(-1).level, "error");
 });
 
+test("trashFile rejects non-absolute, root, leading-dash, URI, and NUL-byte paths on both platforms", async () => {
+  for (const plat of ["macos", "linux"]) {
+    fake.window = { platform: plat };
+    fake.execs.length = 0;
+    for (const bad of ["", null, undefined, "-h", "--help", "relative/file.txt", "file:///tmp/a", "/", "///", "/tmp/bad\0name"]) {
+      await assert.rejects(() => trashFile(bad), /Cannot move to Trash/, `${plat}: ${String(bad)}`);
+    }
+    assert.deepEqual(fake.execs, [], `${plat}: invalid paths must not invoke exec`);
+  }
+});
+
 test("trashFile linux shell script prefers gio, falls back to trash-put, guards leading dash, and reports missing tools", async () => {
   fake.window = { platform: "linux" };
   const captured = [];
@@ -164,18 +175,18 @@ test("trashFile linux shell script prefers gio, falls back to trash-put, guards 
   assert.equal(args[0], "-c");
   assert.equal(args[3], "/work/-odd file.txt");
 
-  // Real sh execution with stubbed PATH: gio first, then trash-put, then missing.
+  // Real /bin/sh execution with hermetic PATH (stub dir only so host /usr/bin/gio cannot shadow trash-put).
   const dir = mkTmp("relevo-trash-");
   const out = path.join(dir, "called.txt");
   const binGio = path.join(dir, "bin-gio"); fs.mkdirSync(binGio);
   makeStub(binGio, "gio", `printf "gio:%s\\n" "$*" > "${out}"`);
   makeStub(binGio, "trash-put", `printf "trash-put:%s\\n" "$*" > "${out}"`);
-  execFileSync(cmd, args, { env: { PATH: `${binGio}:/usr/bin:/bin` }, encoding: "utf8" });
+  execFileSync("/bin/sh", args, { env: { PATH: binGio }, encoding: "utf8" });
   assert.equal(fs.readFileSync(out, "utf8").trim(), "gio:trash -- /work/-odd file.txt");
 
   const binPut = path.join(dir, "bin-put"); fs.mkdirSync(binPut);
   makeStub(binPut, "trash-put", `printf "trash-put:%s\\n" "$*" > "${out}"`);
-  execFileSync(cmd, args, { env: { PATH: `${binPut}:/usr/bin:/bin` }, encoding: "utf8" });
+  execFileSync("/bin/sh", args, { env: { PATH: binPut }, encoding: "utf8" });
   assert.equal(fs.readFileSync(out, "utf8").trim(), "trash-put:-- /work/-odd file.txt");
 
   const binEmpty = path.join(dir, "bin-empty"); fs.mkdirSync(binEmpty);
@@ -232,29 +243,44 @@ test("linux clipboard shell script respects WAYLAND_DISPLAY, closes daemon fds, 
 
   // Wayland active: prefers wl-copy and does NOT hang on background sleeper.
   const t0 = Date.now();
-  execFileSync(cmd, args, { env: { PATH: `${binBoth}:/usr/bin:/bin`, WAYLAND_DISPLAY: "wayland-0" }, encoding: "utf8", timeout: 1500 });
+  execFileSync("/bin/sh", args, { env: { PATH: binBoth, WAYLAND_DISPLAY: "wayland-0" }, encoding: "utf8", timeout: 1500 });
   assert.ok(Date.now() - t0 < 1200, "wl-copy background process must not hold stdout/stderr open");
   assert.equal(fs.readFileSync(`${out}.wl`, "utf8"), secretBody);
   assert.equal(fs.existsSync(`${out}.xclip`), false);
 
   // X11 (no WAYLAND_DISPLAY): prefers xclip and does NOT hang on background sleeper.
   const t1 = Date.now();
-  execFileSync(cmd, args, { env: { PATH: `${binBoth}:/usr/bin:/bin` }, encoding: "utf8", timeout: 1500 });
+  execFileSync("/bin/sh", args, { env: { PATH: binBoth }, encoding: "utf8", timeout: 1500 });
   assert.ok(Date.now() - t1 < 1200, "xclip background process must not hold stdout/stderr open");
   assert.equal(fs.readFileSync(`${out}.xclip`, "utf8"), secretBody);
 
-  // Fallback to xsel when xclip is absent.
+  // Fallback to xsel when xclip is absent (hermetic PATH prevents host /usr/bin/xclip shadowing).
   const binXsel = path.join(dir, "bin-xsel"); fs.mkdirSync(binXsel);
   makeStub(binXsel, "xsel", `cat > "${out}.xsel"`);
-  execFileSync(cmd, args, { env: { PATH: `${binXsel}:/usr/bin:/bin` }, encoding: "utf8", timeout: 1500 });
+  execFileSync("/bin/sh", args, { env: { PATH: binXsel }, encoding: "utf8", timeout: 1500 });
   assert.equal(fs.readFileSync(`${out}.xsel`, "utf8"), secretBody);
 
-  // Missing file exits 2 (distinct from exit 127 missing tool).
-  const missingArgs = [args[0], args[1], args[2], path.join(dir, "missing.txt")];
-  assert.throws(
-    () => execFileSync(cmd, missingArgs, { env: { PATH: `${binBoth}:/usr/bin:/bin` }, encoding: "utf8" }),
-    (err) => err.status === 2,
-  );
+  // Missing file, symlink, and directory all exit 2 on both Linux and macOS (never following symlinks or blocking on FIFOs).
+  const symFile = path.join(dir, "prompt-link.txt");
+  fs.symlinkSync(secretFile, symFile);
+  const subDir = path.join(dir, "subdir");
+  fs.mkdirSync(subDir);
+  const binMac = path.join(dir, "bin-mac"); fs.mkdirSync(binMac);
+  makeStub(binMac, "pbcopy", `cat > "${out}.mac"`);
+  fake.window = { platform: "macos" };
+  let macCaptured = null;
+  fake.exec = (c, a) => { macCaptured = [c, a]; return { code: 0 }; };
+  await copyFileToClipboard(secretFile);
+  for (const [label, scriptArgs, stubPath] of [["linux", args, binBoth], ["macos", macCaptured[1], binMac]]) {
+    for (const [kind, target] of [["missing", path.join(dir, "missing.txt")], ["symlink", symFile], ["dir", subDir]]) {
+      assert.throws(
+        () => execFileSync("/bin/sh", [scriptArgs[0], scriptArgs[1], scriptArgs[2], target], { env: { PATH: stubPath }, encoding: "utf8" }),
+        (err) => err.status === 2,
+        `${label} copyFileToClipboard must exit 2 for ${kind}`,
+      );
+    }
+  }
+  assert.equal(fs.existsSync(`${out}.mac`), false, "pbcopy must not run for rejected paths");
 
   // Missing clipboard tool exits 127 with clear install hint.
   const binEmpty = path.join(dir, "bin-empty"); fs.mkdirSync(binEmpty);
@@ -264,7 +290,7 @@ test("linux clipboard shell script respects WAYLAND_DISPLAY, closes daemon fds, 
   );
 });
 
-test("handoff.copyMessage reports success, missing file, and missing Linux clipboard tool distinctly", async () => {
+test("handoff.copyMessage distinguishes success, missing file (exit 2), runtime failure (exit 1/reject), and missing tool (exit 127)", async () => {
   const id = "11111111-2222-3333-4444-555555555555";
   fake.window = { platform: "linux" };
   fake.exec = () => ({ code: 0, stdout: "", stderr: "" });
@@ -274,6 +300,21 @@ test("handoff.copyMessage reports success, missing file, and missing Linux clipb
   fake.exec = () => ({ code: 2, stdout: "", stderr: "" });
   await copyMessage(id);
   assert.equal(fake.notices.at(-1).title, "That message is no longer kept");
+
+  await copyMessage("not-a-uuid");
+  assert.equal(fake.notices.at(-1).title, "That message is no longer kept");
+
+  fake.exec = () => ({ code: 1, stdout: "", stderr: "Error: Can't open display\n" });
+  await copyMessage(id);
+  assert.equal(fake.notices.at(-1).title, "Could not copy message");
+  assert.equal(fake.notices.at(-1).body, "Error: Can't open display");
+  assert.equal(fake.notices.at(-1).level, "error");
+
+  fake.exec = () => { throw new Error("spawn failed"); };
+  await copyMessage(id);
+  assert.equal(fake.notices.at(-1).title, "Could not copy message");
+  assert.equal(fake.notices.at(-1).body, "Clipboard command failed");
+  assert.equal(fake.notices.at(-1).level, "error");
 
   fake.exec = () => ({ code: 127, stdout: "", stderr: "Install wl-copy, xclip, or xsel to copy to the clipboard\n" });
   await copyMessage(id);
@@ -293,10 +334,12 @@ test("alerts fallback uses notify-send with -- on linux, skips terminal-notifier
   await flush();
   assert.deepEqual(execCalls, [["notify-send", ["-a", "Herdr", "--", "-u critical · app #42"]]]);
 
-  // Empty body omitted vs non-empty body included.
+  // Empty body omitted vs non-empty body included (with XML/Pango markup escaped on Linux, summary kept plain text).
   execCalls.length = 0;
-  await notifyFallback("Build done", "All checks passed");
-  assert.deepEqual(execCalls, [["notify-send", ["-a", "Herdr", "--", "Build done", "All checks passed"]]]);
+  await notifyFallback("PR <1> & fix", '<a href="https://evil">A & B</a>');
+  assert.deepEqual(execCalls, [
+    ["notify-send", ["-a", "Herdr", "--", "PR <1> & fix", '&lt;a href="https://evil"&gt;A &amp; B&lt;/a&gt;']],
+  ]);
 
   // AgentWatch dismiss/takeBack does not invoke findTools/terminal-notifier on Linux.
   execCalls.length = 0;
