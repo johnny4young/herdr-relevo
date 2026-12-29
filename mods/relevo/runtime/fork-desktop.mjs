@@ -13,6 +13,6 @@ export async function forkDesktop({ payload, prompt, host, startLimitMs = FORK_S
   const name = path.basename(cwd), argv = forkArgv(account, sessionId, prompt);
   const tab = `${String(title || name).slice(0, 24)} · ${accountOf(account).letter}`;
   const address = await host.openTab({ name, folder: cwd, tab, argv });
-  const next = await withLimit(startLimitMs, 'It took too long', (over) => started(host, address, over)).catch(() => null);
-  return { ok: true, tab, blocked: Boolean(next?.blocked) };
+  const next = await withLimit(startLimitMs, 'It took too long', () => started(host, address)).catch(() => null);
+  return { ok: true, tab, blocked: Boolean(next?.blocked), unconfirmed: !next };
 }

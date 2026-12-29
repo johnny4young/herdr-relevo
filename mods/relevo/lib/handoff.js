@@ -46,12 +46,13 @@ export const OUTCOME_COMMAND = "relevo.outcome-";
 export const newOutcomeId = () => "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/x/g, () => Math.floor(Math.random() * 16).toString(16));
 export const outcomeId = (value) => (/^[0-9a-f-]{36}$/.test(value) ? value : null);
 
-// How a message a panel sent through the runtime ended. One that failed is kept a day (runtime/prompt-file.mjs).
+// How a message a panel sent through the runtime ended. One that failed, or may not have arrived, is kept a day (runtime/prompt-file.mjs).
 export function sendNotice({ id, name, error, kept = false, unconfirmed = false, blocked = false, tab = null }, text = "") {
-  if (!error && blocked) return { title: `${name} is waiting for a response${tab ? ` in ${tab}` : ""}`, level: "warning" };
+  const copy = kept ? { timeout: 20000, action: { name: `relevo.copy-message-${id}` } } : {};
+  if (!error && blocked) return { title: `${name} is waiting for a response in ${tab}`, body: "Click to copy your message.", level: "warning", ...copy };
+  if (!error && unconfirmed) return { title: `${name} hasn't reported yet`, body: `Check its tab, ${tab}. Click to copy your message.`, level: "warning", ...copy };
   if (!error) return { title: `Sent to ${name}`, ...(text ? { body: text } : {}), level: "success", timeout: 2000 };
-  return { title: unconfirmed ? `Check if ${name} got your message` : `Could not send to ${name}`, body: kept ? `${error}. Click to copy your message.` : error, level: "warning",
-    ...(kept ? { timeout: 20000, action: { name: `relevo.copy-message-${id}` } } : {}) };
+  return { title: unconfirmed ? `Check if ${name} got your message` : `Could not send to ${name}`, body: kept ? `${error}. Click to copy your message.` : error, level: "warning", ...copy };
 }
 
 // Told later than this, the person may be using the previous agent again: its notice doesn't offer to close it.

@@ -471,7 +471,7 @@ shows.
   `~/.local/state/relevo/ledger.jsonl` (agent time), `~/.local/state/relevo/replies.json` (how often you send
   each saved quick reply), `~/.local/state/relevo/addressed.json` (PRs marked
   addressed) and `~/.local/state/relevo/handoff/` (handoff notes). A reply to a Desktop session, or one sent after `/clear`, waits in a private file in
-  `~/.local/state/relevo/prompts/` until it is sent. One that fails is kept there for a day, and its notice copies it to the clipboard; a PR session adds a worktree under
+  `~/.local/state/relevo/prompts/` until it is sent. One that fails, or whose new tab is waiting or hasn't reported, is kept there for a day, and its notice copies it to the clipboard; a PR session adds a worktree under
   `~/.herdr/worktrees/`;
   a handoff between Claude accounts copies the session file into the next account's `projects/` folder, with its size in `.relevo-copy.<session>` beside it,
   and never over a file with turns the source lacks;

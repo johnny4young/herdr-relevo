@@ -8,9 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fake, resetFake } from "./fake/herdr.mjs";
-import { fakeCx, find, click, flush } from "./fake/ui.mjs";
+import { fakeCx, find, click, flush, text } from "./fake/ui.mjs";
 import { fakeHost, withProcesses } from "./fake/process.mjs";
-import { accountFromTranscript } from "../lib/desktop.js";
+import { accountFromTranscript, isSettled } from "../lib/desktop.js";
 import { handoffNotice, outcomesFolder, sendNotice } from "../lib/handoff.js";
 import { forkArgv } from "../lib/launch.js";
 import { forkDesktop } from "../runtime/fork-desktop.mjs";
@@ -105,6 +105,7 @@ function sends(work, host = {}, { late = null } = {}) {
   fake.exec = withProcesses({ "fork-desktop": run, "clear-and-send": run }, appHome(), (cmd, args) => (args[1]?.includes("pbcopy") ? { code: 0 } : cmd === "sh" ? { stdout: execFileSync(cmd, args, { encoding: "utf8" }) } : null));
 }
 const kept = () => readdirSync(join(root, ".local/state/relevo/prompts"));
+const copies = () => kept().filter((name) => name.endsWith(".txt"));
 const until = async (done) => { for (let i = 0; i < 200 && !done(); i++) await sleep(5); };
 
 test("a message reaches the runtime in a private folder, never in the command, and is gone once it was sent", async () => {
@@ -269,12 +270,13 @@ test("blocked Desktop Reply warns, leaves the Desktop row unsettled, and does no
   const notice = fake.notices.at(-1);
   assert.equal(notice.title, `app is waiting for a response in Bridge · ${acct.letter}`);
   assert.equal(notice.level, "warning");
+  assert.deepEqual(copies(), [`${notice.action.name.replace("relevo.copy-message-", "")}.txt`], "the message stays to copy");
   assert.equal(box.addressed["desktop:local_1"], undefined, "row stays unsettled while blocked");
   assert.equal(box.dkReplying, null, "reply field does not reopen on blocked start");
   box.close();
 });
 
-test("unresponsive Desktop Reply settles normally without error", async () => {
+test("a Desktop Reply whose agent never reports warns, keeps the message and leaves the row", async () => {
   const s = session({ account: acct.key, transcript });
   const { box, cx, row } = await inbox([s]);
   sends(forkDesktop, {
@@ -287,10 +289,42 @@ test("unresponsive Desktop Reply settles normally without error", async () => {
   box.sendDesktopReply(cx);
   await until(() => fake.notices.length > 0);
   await flush();
-  assert.equal(fake.notices.at(-1).title, "Sent to app");
-  assert.equal(fake.notices.at(-1).level, "success");
-  assert.ok(box.addressed["desktop:local_1"], "row settles when agent never reports blocked");
+  const notice = fake.notices.at(-1);
+  assert.deepEqual([notice.title, notice.level], ["app hasn't reported yet", "warning"]);
+  assert.match(notice.body, /Check its tab, Bridge · .*copy your message/);
+  assert.deepEqual(copies(), [`${notice.action.name.replace("relevo.copy-message-", "")}.txt`]);
+  assert.equal(box.addressed["desktop:local_1"], undefined);
   box.close();
+});
+
+test("while a Desktop Reply starts its row can't start another copy, and what the session asks meanwhile still shows", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const s = session({ account: acct.key, transcript }), { box, cx, row } = await inbox([s]), start = Promise.withResolvers();
+  sends(forkDesktop, { openTab: async () => { await start.promise; return "t-dk"; }, record: async () => ({ address: "t-dk", status: "working" }) });
+  click(find(row("local_1"), "dk-reply-local_1"), cx);
+  box.dkReply.set_value("Continue");
+  box.sendDesktopReply(cx);
+  for (const act of ["pull", "reply", "fork"]) assert.equal(find(row("local_1"), `dk-${act}-local_1`), null, act);
+  assert.match(text(row("local_1")), /Sending…/);
+  t.mock.timers.setTime(Date.now() + 30000);
+  const asked = { ...s, at: Math.floor(Date.now() / 1000) - 10 };
+  start.resolve();
+  await until(() => fake.notices.length > 0);
+  await flush();
+  assert.equal(fake.notices.at(-1).title, "Sent to app");
+  assert.deepEqual([isSettled(s, box.addressed), isSettled(asked, box.addressed)], [true, false]);
+  box.close();
+});
+
+test("a launch doesn't take the skipped account prompt of the session Herdr started from", () => {
+  writeFileSync(join(root, acct.launcher), '#!/bin/sh\nprintf %s "${CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG-unset}"\n', { mode: 0o755 });
+  const env = { ...process.env, PATH: `${root}:${process.env.PATH}`, CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" };
+  // sh in place of the login shell, whose own files would change the PATH.
+  const seen = (accountDialog) => {
+    const [bin, ...args] = forkArgv(acct.key, CLI, null, { accountDialog }).map((word) => (word === "zsh" ? "sh" : word === "-ilc" ? "-c" : word));
+    return execFileSync(bin, args, { env, encoding: "utf8" });
+  };
+  assert.deepEqual([seen("ask"), seen("skip")], ["unset", "1"]);
 });
 
 test("forkDesktop bounds started() wall-clock time so a stalled hc get settles cleanly", async () => {
@@ -305,13 +339,5 @@ test("forkDesktop bounds started() wall-clock time so a stalled hc get settles c
     sleep(200).then(() => "TIMEOUT"),
   ]);
   assert.notEqual(result, "TIMEOUT", "forkDesktop must bound started() well before runtimeSend timeout");
-  assert.deepEqual(result, { ok: true, tab: `Bridge · ${acct.letter}`, blocked: false });
-
-  // Past the limit it stops asking too, so its process can end.
-  let asked = 0;
-  await forkDesktop({ payload, prompt: "Continue", host: { ...host, record: async () => { asked++; return null; }, sleep: () => sleep(5) }, startLimitMs: 20 });
-  await sleep(10);
-  const before = asked;
-  await sleep(40);
-  assert.equal(asked, before);
+  assert.deepEqual(result, { ok: true, tab: `Bridge · ${acct.letter}`, blocked: false, unconfirmed: true });
 });

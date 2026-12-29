@@ -38,16 +38,16 @@ async function stopAgent(host, address) {
 
 // The next agent counts as started once its terminal reports one.
 // It always starts with a prompt, so idle means it's still booting and a startup dialog may yet appear: wait longer for that one.
-export async function started(host, address, over = () => false) {
+export async function started(host, address) {
   const agent = async () => { const found = await host.record(address); return found?.status ? found : null; };
   let current = null;
-  for (let i = 0; i < START_TRIES && !current && !over(); i++) {
+  for (let i = 0; i < START_TRIES && !current; i++) {
     current = await agent();
     if (!current) await host.sleep(500);
   }
   if (!current) return null;
   let settled = current.status === 'blocked' ? 0 : 1;
-  for (let i = 0; i < BLOCKED_TRIES && !over(); i++) {
+  for (let i = 0; i < BLOCKED_TRIES; i++) {
     if (settled >= (current.status === 'working' ? SETTLE_TRIES : IDLE_TRIES)) return { address, blocked: false };
     await host.sleep(500);
     current = await agent();
@@ -147,7 +147,7 @@ async function move(host, p, result, over, cfg) {
   const name = fromDesktop ? path.basename(p.cwd) : null;
   const address = await host.openTab({ name, folder: p.cwd, tab: result.tab, argv, space: fromDesktop ? null : p.space })
     .catch((error) => { result.opened = false; throw error; });
-  result.next = await started(host, address, over).catch(() => null);
+  result.next = await started(host, address).catch(() => null);
 }
 
 export async function handoff({ home, payload, host, limitMs = HANDOFF_LIMIT_MS, config = defaultConfig }) {

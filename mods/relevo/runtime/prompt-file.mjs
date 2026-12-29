@@ -48,8 +48,9 @@ export async function sendPrompt(work, { home, userHome, payload, host, waitMs =
     sweepPrompts(userHome);
     prompt = await takePrompt(userHome, id, host, waitMs);
     const out = await work({ payload, host, prompt: prompt.text });
-    if (out?.blocked) Object.assign(result, { blocked: true, tab: out.tab });
-    prompt.done();
+    // Its tab may never take the message, so that stays to copy.
+    if (out?.blocked || out?.unconfirmed) Object.assign(result, { blocked: out.blocked, unconfirmed: out.unconfirmed, tab: out.tab, kept: true });
+    else prompt.done();
   } catch (error) { Object.assign(result, { error: String(error?.message ?? error).slice(0, 160), kept: Boolean(prompt), ...(error?.unconfirmed ? { unconfirmed: true } : {}) }); }
   atomic(file, { ...result, at: Date.now() });
   await host.app(`${OUTCOME_COMMAND}${id}`).catch(() => null); // else read when a panel next opens

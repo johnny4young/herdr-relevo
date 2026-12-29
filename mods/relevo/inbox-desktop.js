@@ -63,9 +63,9 @@ export class DesktopViews {
     }
   }
 
-  settleSession(shareKey, key, s, on, cx) {
+  settleSession(shareKey, key, s, on, cx, at = Date.now()) {
     const next = { ...this.addressed };
-    if (on) next[key] = Math.ceil(Date.now() / 1000);
+    if (on) next[key] = Math.ceil(at / 1000);
     else {
       delete next[key];
       const { [s.id]: _gone, ...marks } = shared(shareKey) ?? {};
@@ -76,7 +76,7 @@ export class DesktopViews {
     cx.notify();
   }
 
-  settleDesktop(s, on, cx) { this.settleSession(SETTLED, desktopKey(s), s, on, cx); }
+  settleDesktop(s, on, cx, at) { this.settleSession(SETTLED, desktopKey(s), s, on, cx, at); }
 
   settleBackground(s, on, cx) { this.settleSession(ELSEWHERE_SETTLED, elsewhereKey(s), s, on, cx); }
 
@@ -117,10 +117,16 @@ export class DesktopViews {
     if (s && !text) return;
     if (!gone) this.endDesktopReply(cx);
     if (!s?.account) return notify({ title: "That session is no longer listed", body: "Nothing was sent.", level: "warning" });
+    // What the session asks after this is new, however long the copy takes to start.
+    const at = Date.now();
+    this.dkSending.add(s.id);
+    cx.notify();
     cx.spawn(async (cx) => {
       const r = await runtimeSend({ action: "fork-desktop", name: s.project, account: s.account, sessionId: s.cli, cwd: s.cwd, title: s.title }, text, { timeout: 120000 });
+      this.dkSending.delete(s.id);
+      cx.notify();
       if (!r.told) notify(sendNotice(r, text));
-      if (!r.error) { if (!r.blocked) this.settleDesktop(s, true, cx); }
+      if (!r.error) { if (!r.blocked && !r.unconfirmed) this.settleDesktop(s, true, cx, at); }
       else if (!this.dkReplying && !this.replying && this.replyListed(s.id)) this.startDesktopReply(s, cx, text);
       else this.dkDraft = { id: s.id, text };
     });
@@ -131,7 +137,7 @@ export class DesktopViews {
   desktopActions(s, settled = false) {
     return {
       main: { id: `dk-open-${s.id}`, key: "o", label: "Desktop", tip: "Open in Claude Desktop", run: () => openDesktop(s.id), kind: s.state === "blocked" ? "go" : "outline" },
-      actions: !s.account ? [] : [
+      actions: !s.account || this.dkSending.has(s.id) ? [] : [
         { id: `dk-pull-${s.id}`, key: "p", label: "Pull here", tip: "Continue in a tab here, from a copy", kind: "outline",
           run: (cx) => { if (pullDesktopSession(s.id)) this.settleDesktop(s, true, cx); } },
         { id: `dk-reply-${s.id}`, key: "r", label: "Reply", tip: "Answer in a tab here, from a copy", kind: "outline", run: (cx) => this.startDesktopReply(s, cx) },
@@ -155,7 +161,7 @@ export class DesktopViews {
     const replying = this.dkReplying === s.id;
     return this.item(t, `dk-${s.id}`, {
       turn: asks ? "me" : "ready", done: settled, kind: "desktop", title: s.project, reason: s.needs || s.detail || (asks ? "asks you" : "ready for review"),
-      tip: named, age: ago(s.at, true),
+      tip: named, age: ago(s.at, true), status: this.dkSending.has(s.id) ? "Sending…" : null,
       lines: [
         named ? div().id(`dk-says-${s.id}`).truncate().text_size(11).text_color(t.muted).child(named) : null,
         s.said ? div().id(`dk-said-${s.id}`).text_size(11).text_color(t.foreground).child(s.said.length > 320 ? `${s.said.slice(0, 319)}…` : s.said) : null,
