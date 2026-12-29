@@ -155,8 +155,7 @@ export class KeyNav {
       // A held key repeats; l arms on the first press, so a repeat must not confirm the merge.
       if (!e.is_held) rowKey(cx);
     } else if (gg || (key === "G" && reviews)) {
-      this.sel = items[gg ? 0 : items.length - 1]?.id ?? null;
-      this.dismissRow?.(this.sel);
+      this.select(items[gg ? 0 : items.length - 1]?.id ?? null);
     } else if (key === "u" && reviews && this.lastMark) {
       this.lastMark(cx);
       this.lastMark = null;
@@ -169,8 +168,7 @@ export class KeyNav {
     } else if (reviews && this.reviewView() === "maintenance" && this.maintenanceKey(e, cx)) {
       // x, X, d and Esc on the selection; s, o and d on the selected worktree.
     } else if (key === "home" || key === "end") {
-      this.sel = items[key === "home" ? 0 : items.length - 1]?.id ?? null;
-      this.dismissRow?.(this.sel);
+      this.select(items[key === "home" ? 0 : items.length - 1]?.id ?? null);
     } else if (key === "n" && reviews) {
       openGoal();
     } else if (key === "h" && reviews && this.reviewView() === "now" && at >= 0 && items[at]?.snooze) {
@@ -181,8 +179,7 @@ export class KeyNav {
       items[at].choose(Number(key), cx);
     } else if (key === "down" || key === "up") {
       const next = at < 0 ? 0 : Math.min(items.length - 1, Math.max(0, at + (key === "down" ? 1 : -1)));
-      this.sel = items[next]?.id ?? null;
-      this.dismissRow?.(this.sel);
+      this.select(items[next]?.id ?? null);
     } else if (key === "enter" && at >= 0) {
       // Enter may arm a land, so a repeat must not confirm it either.
       if (!e.is_held) items[at].go(cx);

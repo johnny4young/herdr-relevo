@@ -17,7 +17,7 @@ import { MCP_WAIT_REASON, stopReason } from "./lib/elsewhere.js";
 import { cacheState, kTokens } from "./lib/pulse.js";
 import { AGENT_CONTEXT, freshContext } from "./usage-scan.js";
 import {
-  agentTag, cacheTag, bgTag, quotaTag, reviewTag, prEntityId, prTag, prTagsFor,
+  agentTag, cacheTag, bgTag, quotaTag, reviewTag, prEntityId, prTag, prTagsFor, agentTags, rowTags,
   mergedTag, resultTag, batchTag, isRelevoTag, legacyGroup,
 } from "./lib/system-alerts.js";
 
@@ -100,8 +100,9 @@ function dismissWhere(prefix, gone) {
   for (const tag of [...posted.keys()]) if (tag.startsWith(prefix) && gone(tag.slice(prefix.length))) dismissPosted(tag);
 }
 
-// The alerts whose news the Reviews row `id` shows.
+// The alerts whose news the row `id` shows.
 export function dismissRowAlerts(id) {
+  rowTags(id).forEach(dismissPosted);
   for (const [tag, { rows }] of [...posted]) if (rows.includes(id)) dismissPosted(tag);
 }
 
@@ -158,7 +159,8 @@ export class AgentWatch {
     const terms = new Map((snap?.termsList ?? terminals()).map((k) => [k.address, k]));
     const contexts = shared(AGENT_CONTEXT) ?? {};
     const foc = window()?.active !== false ? focused() : null;
-    dismissWhere("agent:", (address) => !now.has(address) || isFocusedAgent(foc, address, now.get(address)));
+    dismissWhere("agent:", (address) => !now.has(address));
+    for (const [address, a] of now) if (isFocusedAgent(foc, address, a)) agentTags(address).forEach(dismissPosted);
     const snapOf = (address, a) => {
       const labels = terms.get(address)?.labels;
       const stop = labels?.["agent.stop"] ? stopReason(labels["agent.stop"]) : null;

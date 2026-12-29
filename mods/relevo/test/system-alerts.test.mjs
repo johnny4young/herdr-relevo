@@ -479,6 +479,82 @@ test("Inbox pick/reveal/keyboard nav/enterRun and Workflow.close dismiss posted 
   assert.deepEqual(withdrawn.splice(0), ["batch:g2"]);
 });
 
+test("a focused agent loses its cache and background alerts too", async () => {
+  const { withdrawn } = installNative();
+  fake.window = { active: false };
+  fake.panes = [{ pane: "p1", cwd: "/w/app" }];
+  fake.agents = [{ address: "c1", status: "idle", pane: "p1", tab_name: "work", cwd: "/w/app" }];
+  fake.terminals = [{ address: "c1", state: "live", labels: { "agent.transcript": "/tmp/c1.jsonl" } }];
+  fake.exec = (cmd) => (cmd === "sh"
+    ? { stdout: `F\t/tmp/c1.jsonl\t1\t\nM\tm1\t${new Date((NOW - 3300) * 1000).toISOString()}\tclaude-opus-4-6\tcli\t5,0,195000,9\t10,0\ts1\t/w/app\n` }
+    : null);
+  await cacheExpiryAlerts({ c1: { at: NOW - 3300, ttl: 3600, context: 200_000 } }, fake.agents, fake.panes, NOW);
+  const aw = new AgentWatch();
+  aw.tick();
+  assert.deepEqual(withdrawn, [], "nobody is looking");
+  fake.window = { active: true };
+  fake.focused = { terminal: "c1", pane: "p1" };
+  aw.tick();
+  assert.deepEqual(withdrawn, ["cache:c1"]);
+});
+
+test("a landing PR's row and a waiting agent's card withdraw their alerts", () => {
+  const { withdrawn } = installNative();
+  fake.window = { active: false };
+  fake.panes = [{ pane: "p1", cwd: "/w/app" }];
+  const inbox = new Inbox(), cx = fakeCx();
+  inbox.init({}, cx);
+  prAlerts([{ kind: "ci-failed", title: "CI", repo: "acme/app", url: PR_URL }], () => "all");
+  inbox.pick(`land-${PR_URL}`, cx);
+  assert.deepEqual(withdrawn.splice(0), ["pr:acme/app#42:ci"]);
+
+  const aw = new AgentWatch();
+  for (const status of ["working", "blocked"]) { fake.agents = [{ address: "t1", status, pane: "p1", tab_name: "fix" }]; aw.tick(); }
+  inbox.pick("in-t1", cx);
+  assert.deepEqual(withdrawn.splice(0), ["agent:t1"]);
+  inbox.close();
+});
+
+test("every way into a run or its result withdraws the alert", () => {
+  const { withdrawn } = installNative();
+  const inbox = new Inbox(), cx = fakeCx(), t = {};
+  inbox.init({}, cx);
+  const goal = { id: "g1", title: "Goal" };
+  const task = (id, extra = {}) => ({ id, goalId: "g1", state: "needs_you", title: id, revision: "v1", round: 1, root: "/w/app", ...extra });
+  const post = (...tasks) => {
+    fake.window = { active: false };
+    fake.stored["relevo.runs.notified"] = [];
+    inbox.workflowTasks = tasks;
+    runResultAlerts(tasks);
+    batchAlert([task("r1")], "g1");
+    withdrawn.length = 0;
+  };
+  // What the row builders hand to their buttons.
+  const rowOf = (build) => { let got; inbox.item = (_t, _id, spec) => { got = spec; return null; }; build(); delete inbox.item; return got; };
+
+  post(task("r1"));
+  rowOf(() => inbox.taskRow(t, goal, task("r1"))).main.run(cx);
+  assert.ok(withdrawn.includes("result:r1"), "Review");
+
+  // One row stands for all of a PR's reviewers.
+  const pr = { url: PR_URL, number: 42, repo: "acme/app", title: "Fix" }, reviews = [task("d1", { pr }), task("d2", { pr })];
+  post(...reviews);
+  rowOf(() => inbox.deepRow(t, goal, reviews[0], reviews)).main.run(cx);
+  assert.deepEqual(withdrawn.filter((tag) => tag.startsWith("result:")).sort(), ["result:d1", "result:d2"], "lead row");
+
+  post(task("r1"));
+  inbox.enterRun(goal, "r1");
+  assert.deepEqual([...withdrawn].sort(), ["batch:g1", "result:r1"], "opening the run on a task");
+
+  fake.stored["relevo.goals.scope"] = null;
+  post(task("r1"));
+  inbox.nav = [{ id: "goal-g1" }];
+  inbox.sel = null;
+  inbox.nextGoal(cx);
+  assert.deepEqual(withdrawn, ["batch:g1"], "next run");
+  inbox.close();
+});
+
 // 4. Single-copy click routing
 test("Relevo coordinator subscribes once to nextSystemNotificationClick, routes valid tags, ignores invalid ones, and survives errors", async () => {
   const { withdrawn } = installNative();
@@ -749,6 +825,29 @@ test("ReviewDiff blurs input and search states before clearing or releasing them
   v.close();
   assert.ok(order.indexOf("input.blur") >= 0 && order.indexOf("input.blur") < order.indexOf("input.release"));
   assert.ok(order.indexOf("search.blur") >= 0 && order.indexOf("search.blur") < order.indexOf("search.release"));
+});
+
+test("ReviewDiff gives the keyboard back to its pane when an open edit goes away on its own", async () => {
+  const ways = {
+    save: (v, cx) => { v.rows = []; v.save(cx); },
+    pick: (v, cx) => v.pick({ path: "b.js" }, cx),
+    showAbout: (v, cx) => v.showAbout(cx),
+    setScope: (v, cx) => v.setScope("staged", cx),
+  };
+  for (const [name, leave] of Object.entries(ways)) {
+    for (const inUse of [true, false]) {
+      const v = new ReviewDiff(), cx = fakeCx();
+      let focused = 0;
+      v.init({}, cx);
+      v.focus = { focus() { focused++; }, is_focused: () => false, release() {} };
+      Object.assign(v, { key: "/synthetic", pane: "p1", open: { path: "a.js" }, rows: diffRows(["@@ -1,1 +1,2 @@", " first", "+second"]) });
+      fake.focused = { pane: inUse ? "p1" : "p2" };
+      v.edit({ start: 1, end: 1 }, cx);
+      await leave(v, cx);
+      assert.deepEqual([v.editing, focused], [null, inUse ? 1 : 0], `${name}, ${inUse ? "in use" : "another pane in use"}`);
+      v.close();
+    }
+  }
 });
 
 test("touched modal and drawer files call .blur?.() before every non-FocusHandle .release()", () => {

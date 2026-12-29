@@ -54,6 +54,21 @@ export const mergedTag = (event) => `merged:${prEntityId(event)}`;
 export const resultTag = (taskId) => (isSafe(taskId, SAFE_ID) ? `result:${taskId}` : null);
 export const batchTag = (goalId) => (isSafe(goalId, SAFE_ID) ? `batch:${goalId}` : null);
 
+// What looking at an agent answers.
+export const agentTags = (address) => [agentTag(address), cacheTag(address), bgTag(address)];
+
+// The alerts whose news a row of Reviews or Runs shows, by its id.
+export function rowTags(id) {
+  const at = id.indexOf("-"), of = id.slice(at + 1);
+  switch (id.slice(0, at)) {
+    case "in": return agentTags(of);
+    case "pr": case "land": return prTagsFor(of);
+    case "result": case "task": return [resultTag(of)];
+    case "goal": return [batchTag(of)];
+    default: return [];
+  }
+}
+
 // The account of "<account>.<window>".
 function quotaKey(rest) {
   const dot = rest.lastIndexOf("."), key = rest.slice(0, dot);

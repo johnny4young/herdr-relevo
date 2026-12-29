@@ -64,8 +64,7 @@ export class NowViews {
   reveal(id) {
     const v = this.shown(), t = theme(), entry = this.nowEntries(t, v).find((e) => e.id === id);
     // Selected first: a folded merged worktree is in sight only once selected.
-    this.sel = id;
-    this.dismissRow?.(id);
+    this.select(id);
     this.clicked = false;
     if (entry) {
       if (!this.filterNow([entry]).length) this.filterField.set_value("");

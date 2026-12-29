@@ -43,8 +43,7 @@ import { LocalAddressed } from "./inbox-addressed.js";
 import { AwayViews } from "./inbox-away.js";
 import { DesktopViews } from "./inbox-desktop.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
-import { dismissPosted, dismissRowAlerts } from "./alerts.js";
-import { prTagsFor, resultTag, batchTag } from "./lib/system-alerts.js";
+import { dismissRowAlerts } from "./alerts.js";
 import { isElsewhereSettled } from "./lib/elsewhere.js";
 import { LandViews, LANDING } from "./inbox-land.js";
 import { NowViews, NOW_SECTIONS, MAINTENANCE_SECTIONS } from "./inbox-now.js";
@@ -512,27 +511,24 @@ export class Inbox {
     });
   }
 
-  // Withdraws the OS notifications whose news the selected row shows.
+  // Every way to select a row by hand: its OS notifications go too.
+  select(id) {
+    this.sel = id;
+    if (id) this.dismissRow(id);
+  }
+
   dismissRow(id) {
-    if (!id) return;
     dismissRowAlerts(id);
-    if (id.startsWith("pr-")) {
-      for (const tag of prTagsFor({ url: id.slice(3) })) dismissPosted(tag);
-    } else if (id.startsWith("result-")) {
-      dismissPosted(resultTag(id.slice(7)));
-    } else if (id.startsWith("goal-")) {
-      dismissPosted(batchTag(id.slice(5)));
-    } else if (id.startsWith("task-")) {
-      dismissPosted(resultTag(id.slice(5)));
-      const goalId = shared(GOAL_SCOPE);
-      if (goalId) dismissPosted(batchTag(goalId));
-    }
+    if (!id.startsWith("task-")) return;
+    // A PR's reviewers share one row, and a task shows its run.
+    const tasks = this.workflowTasks ?? [], pr = tasks.find((x) => `task-${x.id}` === id)?.pr, scope = shared(GOAL_SCOPE);
+    if (pr) for (const x of tasks) if (x.pr?.url === pr.url) dismissRowAlerts(`task-${x.id}`);
+    if (scope) dismissRowAlerts(`goal-${scope}`);
   }
 
   // A click opens a row, or closes the one already open; the keyboard follows.
   pick(id, cx) {
-    this.sel = this.sel === id ? null : id;
-    this.dismissRow(this.sel);
+    this.select(this.sel === id ? null : id);
     this.clicked = true;
     this.filtering = false;
     this.h.focus();

@@ -244,8 +244,8 @@ export class ReviewDiff {
 
   setScope(scope, cx) {
     if (scope === this.scope) return;
-    if (this.editing !== null) this.input?.blur?.();
-    Object.assign(this, { scope, mergeBase: null, filesSign: null, diffSign: null, editing: null, anchor: null, seenCache: null });
+    this.dropEdit();
+    Object.assign(this, { scope, mergeBase: null, filesSign: null, diffSign: null, anchor: null, seenCache: null });
     this.load(cx);
     cx.notify();
   }
@@ -346,16 +346,14 @@ export class ReviewDiff {
   }
 
   showAbout(cx) {
-    if (this.editing !== null) this.input?.blur?.();
-    this.editing = null;
+    this.dropEdit();
     this.reading = true;
     cx.notify();
   }
 
   async pick(file, cx, key = null) {
     if (this.open?.path !== file.path) {
-      if (this.editing !== null) this.input?.blur?.();
-      this.editing = null;
+      this.dropEdit();
       this.anchor = null;
       this.diffSign = null;
       this.viewStart = 0;
@@ -419,13 +417,20 @@ export class ReviewDiff {
     cx.notify();
   }
 
+  // Closes an edit that lost its place. The keyboard goes to this pane, unless another one has it.
+  dropEdit() {
+    if (this.editing === null) return;
+    this.editing = null;
+    this.input?.blur?.();
+    if (!this.pane || focused()?.pane === this.pane) this.focus.focus();
+  }
+
   save(cx) {
     const text = this.input.value().trim(), e = this.editing;
     const stored = e?.id ? this.editingComment() : null;
     const ok = e === "file" ? Boolean(this.open) : e?.id ? stored : this.rows[e?.start] && this.rows[e?.end];
     if (!ok) {
-      this.input?.blur?.();
-      this.editing = null;
+      this.dropEdit();
       return cx.notify();
     }
     if (!text) { this.note = "Enter a comment, or use Delete comment to remove it."; return cx.notify(); }
