@@ -232,3 +232,33 @@ test("TurnWatch times a turn from when it first sees it, the same start its toke
   assert.equal(r.write, 4_000);
   assert.ok(r.took <= 5, `took counts from first sight, not a.since (${r.took}s)`);
 });
+
+test("a turn receipt drops the Mac's sleep from its time, not a stopped tick", async (t) => {
+  const start = Date.parse("2026-11-05T18:00:00Z"), at = (min) => start / 1000 + min * 60;
+  const sysctl = (...secs) => ({ code: 0, stdout: secs.map((s) => `{ sec = ${s}, usec = 0 } Thu Nov  5 13:00:00 2026\n`).join("") });
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const real = fake.exec;
+  // The tick stops for two hours after the first minute: what sysctl answers, then the turn's seconds.
+  for (const [i, [name, says, took]] of [
+    ["only the Sidebar was closed", sysctl(0, 0, at(-60)), 7260],
+    ["it slept for an hour of it", sysctl(at(30), at(90), at(-60)), 3660],
+    ["sysctl fails", { code: 1, stdout: "" }, 60],
+  ].entries()) {
+    resetFake();
+    t.mock.timers.setTime(start);
+    fake.exec = (cmd, args) => (cmd === "sysctl" ? says : real(cmd, args));
+    const main = join(dir, `sleep-${i}.jsonl`);
+    writeFileSync(main, "");
+    const watch = new TurnWatch(), labels = new Map([["t1", { "agent.transcript": main }]]);
+    const tick = (status) => watch.agents([{ address: "t1", status, tab_name: "sleepy" }], labels);
+    tick("working");
+    await settle();
+    t.mock.timers.tick(60_000);
+    tick("working");
+    t.mock.timers.tick(2 * 3600_000);
+    appendFileSync(main, line(1, 5000));
+    tick("done");
+    await settle();
+    assert.equal(fake.stored[TURNS][0].took, took, name);
+  }
+});
