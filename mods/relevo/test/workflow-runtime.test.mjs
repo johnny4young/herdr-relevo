@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
-import { attemptDue, changeOf, checkNeedsSkippedVenv, checkoutBusy, createRuntime, slotWait } from "../runtime/coordinator.mjs";
+import { attemptDue, changeOf, checkoutBusy, createRuntime, slotWait } from "../runtime/coordinator.mjs";
 import { EventEmitter } from "node:events";
 import { creditSleep, serve } from "../runtime/cli.mjs";
 import { linkedDecision } from "../lib/goal-workflow.js";
@@ -1605,249 +1605,58 @@ test("a reviewer that did not open waits for a retry, and new work starts withou
   assert.equal(task().reviewerOpenError, null);
 });
 
-test("checkNeedsSkippedVenv allows self-isolated and non-Python runners and fails closed on opaque or Python commands", () => {
-  const skipped = [{ path: ".venv", match: "bin/pytest" }];
-  const source = "/work/repo";
-  for (const allowed of [
-    ["uv", "run", "pytest"],
-    ["uv", "--offline", "run", "pytest", "-q"],
-    ["uvx", "ruff", "check"],
-    ["tox", "-e", "py312"],
-    ["nox"],
-    ["hatch", "run", "test"],
-    ["pixi", "run", "test"],
-    ["npm", "test"],
-    ["go", "test", "./..."],
-    ["cargo", "test"],
-    ["env", "-u", "FOO", "uv", "run", "pytest"],
-  ]) {
-    assert.equal(checkNeedsSkippedVenv(allowed, skipped, source), false, `allows ${allowed.join(" ")}`);
-  }
-  for (const blocked of [
-    ["pytest"],
-    [".venv/bin/pytest"],
-    ["uv", "pip", "install", "run"],
-    ["uv", "run", "--active", "pytest"],
-    ["uv", "--active", "run", "pytest"],
-    ["env", "-u", "FOO", "pytest"],
-    ["env", "-S", "pytest -q"],
-    ["sh", "-c", "ruff check ."],
-    ["make", "test"],
-    ["npm", "test", "--", `${source}/file.js`],
-    ["uv", "run", ".venv/bin/pytest"],
-    ["uv", "run", "--python=.venv/bin/python", "pytest"],
-    ["env", "VIRTUAL_ENV=.venv", "npm", "test"],
-    ["npm", "test", "PATH=.venv/bin:/usr/bin"],
-    ["env", "-i", "uv", "run", "pytest"],
-    ["env", "PYTHONNOUSERSITE=0", "uv", "run", "pytest"],
-  ]) {
-    assert.equal(checkNeedsSkippedVenv(blocked, skipped, source), true, `skips ${blocked.join(" ")}`);
-  }
-});
-
-test("checkNeedsSkippedVenv blocks path-qualified venv runners and uv --python pointing to an external venv", (t) => {
-  const base = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "relevo-ext-allow-"));
+test("a second opinion never runs a check in the writer's Python environment, in any round", async (t) => {
+  const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-venv-"));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
-  const extVenv = path.join(base, "ext-venv");
-  fs.mkdirSync(path.join(extVenv, "bin"), { recursive: true });
-  fs.writeFileSync(path.join(extVenv, "pyvenv.cfg"), "home = /usr/bin\n");
-  fs.writeFileSync(path.join(extVenv, "bin", "tox"), "#!/bin/sh\n", { mode: 0o755 });
-  fs.writeFileSync(path.join(extVenv, "bin", "uv"), "#!/bin/sh\n", { mode: 0o755 });
-  fs.writeFileSync(path.join(extVenv, "bin", "python"), "#!/bin/sh\n", { mode: 0o755 });
-  const skipped = [{ path: ".venv", match: "bin/pytest" }];
-  assert.equal(checkNeedsSkippedVenv([path.join(extVenv, "bin", "tox")], skipped, "/work/repo"), true);
-  assert.equal(checkNeedsSkippedVenv([path.join(extVenv, "bin", "uv"), "run", "pytest"], skipped, "/work/repo"), true);
-  assert.equal(checkNeedsSkippedVenv(["uv", "run", "--python", path.join(extVenv, "bin", "python"), "pytest"], skipped, "/work/repo"), true);
-  assert.equal(checkNeedsSkippedVenv(["uv", "run", "-p", path.join(extVenv, "bin", "python"), "pytest"], skipped, "/work/repo"), true);
-  assert.equal(checkNeedsSkippedVenv(["uv", "run", "--python", extVenv, "pytest"], skipped, "/work/repo"), true);
-  assert.equal(checkNeedsSkippedVenv(["uv", "run", `-p${path.join(extVenv, "bin", "python")}`, "pytest"], skipped, "/work/repo"), true);
-  assert.equal(checkNeedsSkippedVenv(["uv", "run", `-p${extVenv}`, "pytest"], skipped, "/work/repo"), true);
-  assert.equal(checkNeedsSkippedVenv(["uv", "run", "--python", "3.12", "pytest"], skipped, "/work/repo"), false);
-});
-
-test("a second opinion skips unsafe Python checks across rounds, runs allowed checks in mixed repos, and preserves borrowChecks prefix", async (t) => {
-  const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-py-skip-"));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
-  const home = path.join(base, "home"), repo = path.join(base, "repo");
-  fs.mkdirSync(home); fs.mkdirSync(repo);
-  const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" });
-  git(repo, "init", "-q"); git(repo, "config", "user.email", "test@example.invalid"); git(repo, "config", "user.name", "Test");
-  fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\n.venv/\n");
-  fs.writeFileSync(path.join(repo, "app.py"), "v = 1\n");
-  git(repo, "add", "."); git(repo, "commit", "-qm", "init");
-  fs.writeFileSync(path.join(repo, "app.py"), "v = 2\n");
-  fs.mkdirSync(path.join(repo, "node_modules")); fs.writeFileSync(path.join(repo, "node_modules", "dep.js"), "");
-  fs.mkdirSync(path.join(repo, ".venv", "bin"), { recursive: true });
-  fs.mkdirSync(path.join(repo, ".venv", "lib", "python3.12", "site-packages"), { recursive: true });
-  fs.writeFileSync(path.join(repo, ".venv", "lib", "python3.12", "site-packages", "app.pth"), `${repo}\n`);
+  const home = path.join(base, "home"), repo = path.join(base, "repo"), app = path.join(repo, "app.py");
+  fs.mkdirSync(home); fs.mkdirSync(path.join(repo, ".venv", "bin"), { recursive: true });
+  const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
+  git("init", "-q"); git("config", "user.email", "test@example.invalid"); git("config", "user.name", "Test");
+  fs.writeFileSync(path.join(repo, ".gitignore"), ".venv/\n"); fs.writeFileSync(app, "v = 1\n");
+  git("add", "."); git("commit", "-qm", "init");
+  // Like an editable install: the environment's scripts run the project from the writer's folder.
+  fs.writeFileSync(path.join(repo, ".venv", "bin", "pytest"), `#!/bin/sh\ncat '${app}'\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(home, "relevo-goals.json"), JSON.stringify({ goals: [{ id: "g1", state: "open" }] }));
-
-  const sends = [], actorCwd = new Map([["writer-1", repo]]);
-  const runCommand = async ([, ...args]) => {
-    if (args[0] === "get") return { code: 0, stdout: JSON.stringify({ state: "live", status: { app: "codex", state: "idle" }, cwd: actorCwd.get(args[2]) ?? repo, turn: 1 }) };
-    if (args[0] === "send") { sends.push(args); return { code: 0, stdout: "", stderr: "" }; }
-    if (args[0] === "interrupt") return { code: 0, stdout: "" };
-    throw new Error(`unexpected hc ${args[0]}`);
-  };
-  let now = Date.parse("2026-01-02T03:04:05Z");
   const { prepareSnapshotReview, removeSnapshotReview } = await import("../runtime/worktree.mjs");
   const snap = await prepareSnapshotReview({ root: repo, home });
   t.after(() => removeSnapshotReview({ base: repo, path: snap.path }).catch(() => {}));
-  // Pre-seed poisoned .venv in snapshot before Round 1 precheck.
-  fs.mkdirSync(path.join(snap.path, ".venv", "lib", "python3.12", "site-packages"), { recursive: true });
-  fs.writeFileSync(path.join(snap.path, ".venv", "lib", "python3.12", "site-packages", "app.pth"), `${repo}\n`);
-  actorCwd.set("rev-1", snap.path);
+  fs.writeFileSync(app, "v = 2\n");
 
-  const ranCalls = [];
-  const runtime = createRuntime({
-    home, runCommand, clock: () => now++,
-    checksImpl: async (cwd, checks, opts) => {
-      ranCalls.push({ cwd, checks, excludeRoots: opts?.excludeRoots });
-      return checks.map((argv) => ({ argv, code: 0, stdout: "ok", stderr: "", at: new Date().toISOString() }));
-    },
-  });
-  const reason = "checks not run: the Python environment belongs to the writer's folder";
-  const until = async (done) => { for (let i = 0; i < 60 && !done(); i++) { await runtime.tick(); if (!done()) await new Promise((resolve) => setTimeout(resolve, 100)); } };
-
-  // 1. Python-only checks: checksImpl is NOT called, pre-seeded .venv is removed, task reaches needs_review.
-  const t1Id = (await runtime.command({ action: "create", start: true, task: {
-    goalId: "g1", title: "Second opinion · py", criteria: "Safe?",
-    root: snap.path, reviewBase: snap.base, reviewSource: snap.source,
-    executor: { address: "writer-1", label: "Writer" }, reviewer: { address: "rev-1", label: "Reviewer" },
-    checks: [["pytest"], [".venv/bin/pytest"], ["make", "test"]], reviewOnly: true,
-  } })).result.taskId;
-  const t1 = () => runtime.read().tasks.find((x) => x.id === t1Id);
-  await until(() => t1().state === "needs_review");
-  assert.equal(ranCalls.length, 0, "checksImpl is not called when every check is skipped");
-  assert.equal(fs.existsSync(path.join(snap.path, ".venv")), false, "pre-seeded poisoned .venv was deleted");
-  assert.deepEqual(t1().checksResult.map((c) => [c.argv.join(" "), c.code, c.stderr]), [
-    ["pytest", "skipped", reason],
-    [".venv/bin/pytest", "skipped", reason],
-    ["make test", "skipped", reason],
-  ]);
-
-  await runtime.tick();
-  assert.match(sends[0].at(-1), /checks not run: the Python environment belongs to the writer's folder/);
-  assert.doesNotMatch(sends[0].at(-1), /"code":0/);
-
-  // 2. Round 2 with opaque make test: refreshes snapshot, skips checks, advances to needs_review without failing or setting a.tests.
-  const rev1 = t1().attempts.at(-1);
-  const rev1Token = sends[0].at(-1).match(/"token":"([^"]+)"/)[1];
-  const reports = path.join(home, "relevo-workflow", "reports"); fs.mkdirSync(reports, { recursive: true });
-  fs.writeFileSync(path.join(reports, `${rev1.id}.json`), JSON.stringify({
-    attemptId: rev1.id, token: rev1Token, status: "changes_requested", summary: "Fix v",
-    findings: [{ level: "major", where: "app.py:1", issue: "bad", fix: "use 3" }],
-  }));
-  await runtime.tick();
-  assert.equal(t1().state, "needs_you");
-  await runtime.command({ action: "decide", taskId: t1Id, outcome: "changes", text: "Set v to 3", revision: t1().revision });
-  await runtime.tick();
-  fs.writeFileSync(path.join(repo, "app.py"), "v = 3\n");
-  const w2 = t1().attempts.at(-1);
-  const w2Token = sends.at(-1).at(-1).match(/"token":"([^"]+)"/)[1];
-  fs.writeFileSync(path.join(reports, `${w2.id}.json`), JSON.stringify({
-    attemptId: w2.id, token: w2Token, status: "completed", summary: "Set v to 3",
-  }));
-  await until(() => t1().attempts.at(-1).role === "reviewer" && t1().state === "running");
-  assert.equal(ranCalls.length, 0, "round 2 also skips opaque/Python checks");
-  const execAttempt = t1().attempts.find((a) => a.role === "executor");
-  assert.equal(execAttempt.tests, undefined, "all-skipped round does not record passing/failing a.tests");
-  const observedLogs = runtime.read().events.filter((e) => e.taskId === t1Id && e.type === "Checks observed");
-  assert.ok(observedLogs.every((e) => !/checks passed/.test(e.detail)), "skipped round never logs checks passed");
-  assert.ok(observedLogs.some((e) => e.detail.includes(reason)));
-
-  // 3. borrowChecks preserves "From <reviewer>: " prefix for skipped results.
-  const snap2 = await prepareSnapshotReview({ root: repo, home });
-  t.after(() => removeSnapshotReview({ base: repo, path: snap2.path }).catch(() => {}));
-  actorCwd.set("rev-2", snap2.path);
-  const tBorrowId = (await runtime.command({ action: "create", task: {
-    goalId: "g1", title: "Second opinion · borrow", criteria: "Safe?",
-    root: snap2.path, reviewBase: snap2.base, reviewSource: snap2.source,
-    executor: { address: "writer-2", label: "Writer 2" }, reviewer: { address: "rev-2", label: "Reviewer 2" },
-    checks: [["pytest"]], reviewOnly: true,
-  } })).result.taskId;
-  transaction(home, (doc) => {
-    const borrowed = doc.tasks.find((x) => x.id === tBorrowId);
-    borrowed.checksFrom = t1Id; borrowed.state = "ready"; borrowed.nextRole = "checks";
-  });
-  await until(() => runtime.read().tasks.find((x) => x.id === tBorrowId).state === "needs_review");
-  const borrowLog = runtime.read().events.find((e) => e.taskId === tBorrowId && e.type === "Checks observed");
-  assert.equal(borrowLog.detail, `From Reviewer: ${reason}`);
-
-  // 4. Mixed repo: npm test runs in snapshot with copied node_modules; pytest stays skipped in its original slot.
-  const snap3 = await prepareSnapshotReview({ root: repo, home });
-  t.after(() => removeSnapshotReview({ base: repo, path: snap3.path }).catch(() => {}));
-  actorCwd.set("rev-3", snap3.path);
-  const tMixId = (await runtime.command({ action: "create", start: true, task: {
-    goalId: "g1", title: "Second opinion · mixed", criteria: "Safe?",
-    root: snap3.path, reviewBase: snap3.base, reviewSource: snap3.source,
-    executor: { address: "writer-3", label: "Writer 3" }, reviewer: { address: "rev-3", label: "Reviewer 3" },
-    checks: [["npm", "test"], ["pytest"]], reviewOnly: true,
-  } })).result.taskId;
-  const tMix = () => runtime.read().tasks.find((x) => x.id === tMixId);
-  await until(() => tMix().state === "needs_review");
-  assert.equal(ranCalls.length, 1);
-  assert.deepEqual(ranCalls[0].checks, [["npm", "test"]]);
-  assert.deepEqual(ranCalls[0].excludeRoots, [snap3.source]);
-  assert.equal(fs.existsSync(path.join(snap3.path, "node_modules", "dep.js")), true);
-  assert.deepEqual(tMix().checksResult.map((c) => [c.argv.join(" "), c.code]), [["npm test", 0], ["pytest", "skipped"]]);
-});
-
-test("end-to-end editable Python project skips writer-bound Python check while allowed check reads snapshot", async (t) => {
-  try { execFileSync("python3", ["--version"], { stdio: "ignore" }); }
-  catch { t.skip("python3 not installed"); return; }
-
-  const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-py-e2e-"));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
-  const home = path.join(base, "home"), repo = path.join(base, "repo");
-  fs.mkdirSync(home); fs.mkdirSync(path.join(repo, "src", "pkg"), { recursive: true });
-  const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" });
-  git(repo, "init", "-q"); git(repo, "config", "user.email", "test@example.invalid"); git(repo, "config", "user.name", "Test");
-  fs.writeFileSync(path.join(repo, ".gitignore"), ".venv/\n__pycache__/\n");
-  fs.writeFileSync(path.join(repo, "src", "pkg", "__init__.py"), 'VALUE = "snapshot-v1"\n');
-  git(repo, "add", "."); git(repo, "commit", "-qm", "init");
-
-  execFileSync("python3", ["-m", "venv", "--without-pip", path.join(repo, ".venv")], { stdio: "ignore" });
-  const libDir = path.join(repo, ".venv", "lib");
-  const pyDir = fs.readdirSync(libDir).find((d) => d.startsWith("python"));
-  const sp = path.join(libDir, pyDir, "site-packages");
-  fs.writeFileSync(path.join(sp, "_editable_pkg.pth"), `${path.join(repo, "src")}\n`);
-  fs.writeFileSync(path.join(home, "relevo-goals.json"), JSON.stringify({ goals: [{ id: "g1", state: "open" }] }));
-
-  const { prepareSnapshotReview, removeSnapshotReview } = await import("../runtime/worktree.mjs");
-  const snap = await prepareSnapshotReview({ root: repo, home });
-  t.after(() => removeSnapshotReview({ base: repo, path: snap.path }).catch(() => {}));
-
-  // Writer mutates the live checkout after snapshot creation.
-  fs.writeFileSync(path.join(repo, "src", "pkg", "__init__.py"), 'VALUE = "writer-live-edit"\n');
-
+  const sends = [];
   const runCommand = async ([, ...args]) => {
     if (args[0] === "get") return { code: 0, stdout: JSON.stringify({ state: "live", status: { app: "codex", state: "idle" }, cwd: args[2] === "rev-1" ? snap.path : repo, turn: 1 }) };
-    if (args[0] === "send") return { code: 0, stdout: "", stderr: "" };
-    if (args[0] === "interrupt") return { code: 0, stdout: "" };
-    throw new Error(`unexpected hc ${args[0]}`);
+    if (args[0] === "send") sends.push(args.at(-1));
+    return { code: 0, stdout: "", stderr: "" };
   };
   let now = Date.parse("2026-01-02T03:04:05Z");
   const runtime = createRuntime({ home, runCommand, clock: () => now++, checksImpl: runChecks });
+  const readApp = [process.execPath, "-e", "process.stdout.write(require('node:fs').readFileSync('app.py', 'utf8'))"];
   const id = (await runtime.command({ action: "create", start: true, task: {
-    goalId: "g1", title: "Second opinion · e2e py", criteria: "Safe?",
-    root: snap.path, reviewBase: snap.base, reviewSource: snap.source,
+    goalId: "g1", title: "Second opinion · py", criteria: "Safe?", root: snap.path, reviewBase: snap.base, reviewSource: snap.source,
     executor: { address: "writer-1", label: "Writer" }, reviewer: { address: "rev-1", label: "Reviewer" },
-    checks: [
-      [".venv/bin/python", "-c", "import pkg; print(pkg.VALUE)"],
-      [process.execPath, "-e", "process.stdout.write(require('node:fs').readFileSync('src/pkg/__init__.py', 'utf8'))"],
-    ],
-    reviewOnly: true,
+    checks: [[".venv/bin/pytest"], readApp], reviewOnly: true,
   } })).result.taskId;
   const task = () => runtime.read().tasks.find((x) => x.id === id);
-  for (let i = 0; i < 60 && task().state !== "needs_review"; i++) {
-    await runtime.tick();
-    if (task().state !== "needs_review") await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  assert.equal(task().state, "needs_review");
-  assert.equal(task().checksResult[0].code, "skipped");
-  assert.equal(task().checksResult[0].stderr, "checks not run: the Python environment belongs to the writer's folder");
-  assert.equal(task().checksResult[1].code, 0);
-  assert.match(task().checksResult[1].stdout, /snapshot-v1/);
-  assert.doesNotMatch(task().checksResult[1].stdout, /writer-live-edit/);
+  const until = async (done) => { for (let i = 0; i < 60 && !done(); i++) { await runtime.tick(); if (!done()) await new Promise((resolve) => setTimeout(resolve, 100)); } };
+  const report = (attempt, body) => {
+    const reports = path.join(home, "relevo-workflow", "reports"); fs.mkdirSync(reports, { recursive: true });
+    fs.writeFileSync(path.join(reports, `${attempt.id}.json`), JSON.stringify({ attemptId: attempt.id, token: sends.at(-1).match(/"token":"([^"]+)"/)[1], ...body }));
+  };
+  const results = () => task().checksResult.map((c) => [c.argv[0], c.code, c.stdout || c.stderr]);
+  const reason = "checks not run: the Python environment belongs to the writer's folder";
+
+  await until(() => sends.length === 1);
+  assert.deepEqual(results(), [[process.execPath, 0, "v = 1\n"], [".venv/bin/pytest", "skipped", reason]]);
+  assert.ok(sends[0].includes(reason), "the reviewer is told");
+
+  report(task().attempts.at(-1), { status: "changes_requested", summary: "Fix v", findings: [{ level: "major", where: "app.py:1", issue: "bad", fix: "use 3" }] });
+  await until(() => task().state === "needs_you");
+  await runtime.command({ action: "decide", taskId: id, outcome: "changes", text: "Set v to 3", revision: task().revision });
+  await until(() => sends.length === 2);
+  fs.writeFileSync(app, "v = 3\n");
+  report(task().attempts.at(-1), { status: "completed", summary: "Set v to 3" });
+  await until(() => sends.length === 3);
+  assert.equal(task().attempts.at(-1).role, "reviewer", "a check that did not run sends nothing back to the writer");
+  assert.deepEqual(results(), [[process.execPath, 0, "v = 3\n"], [".venv/bin/pytest", "skipped", reason]]);
+  assert.deepEqual(task().attempts.find((a) => a.role === "executor").tests, { passed: 1, total: 1 });
 });

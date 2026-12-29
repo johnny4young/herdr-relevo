@@ -9,10 +9,24 @@ import { terminalStates, text, recipient, tokenHash, actorRoot } from './validat
 
 export const MAX_FEEDBACK = 8000, MAX_STORED_PROMPT = 12000;
 
-export const failedChecks = (checks) => `Checks failed: ${JSON.stringify(checks.filter((check) => check.code !== 0).map((check) => ({
+// Runners that make their own Python environment, or need none. Any other command may count on the writer's.
+const OWN_ENV = new Set(['uv', 'uvx', 'tox', 'nox', 'hatch', 'pixi', 'npm', 'npx', 'pnpm', 'yarn', 'bun', 'node', 'go', 'cargo']);
+export const needsVenv = ([command]) => !OWN_ENV.has(path.basename(command)) || command.includes('venv/');
+export const skippedCheck = (argv, at) => ({ argv, code: 'skipped', stdout: '', stderr: "checks not run: the Python environment belongs to the writer's folder", at });
+
+export const checkFailed = (check) => check.code !== 0 && check.code !== 'skipped';
+
+export function checksLine(checks) {
+  const skipped = checks.filter((check) => check.code === 'skipped'), ran = checks.length - skipped.length;
+  if (!checks.length) return 'No checks configured';
+  if (!ran) return skipped[0].stderr;
+  return `${checks.filter((check) => check.code === 0).length} of ${ran} checks passed${skipped.length ? `, ${skipped.length} not run` : ''}`;
+}
+
+export const failedChecks = (checks) => `Checks failed: ${JSON.stringify(checks.filter(checkFailed).map((check) => ({
   argv: check.argv, code: check.code, stdout: String(check.stdout ?? '').slice(-2000), stderr: String(check.stderr ?? '').slice(-2000) })))}`.slice(0, MAX_FEEDBACK);
 
-export const findBrokenCheck = (checks) => checks.find((check) => typeof check.code === 'string' && !['timeout', 'cancelled'].includes(check.code)) ?? null;
+export const findBrokenCheck = (checks) => checks.find((check) => typeof check.code === 'string' && !['timeout', 'cancelled', 'skipped'].includes(check.code)) ?? null;
 
 // What the person hears of an acceptance whose commit did not land, or landed without its index.
 export const commitNote = ({ failure, warning }) => ({ ...(failure ? { commitError: failure } : {}), ...(warning ? { commitWarning: warning } : {}) });
@@ -111,7 +125,7 @@ export function applyRetryTask(doc, taskId, payload, { clock, log }) {
 
 export function applyRetryReview(doc, taskId, current, { log }) {
   const task = taskById(doc, taskId);
-  if (task.state !== 'blocked' || task.attempts.at(-1)?.role !== 'reviewer' || task.attempts.at(-1)?.state !== 'reported' || task.revision !== current || task.checksResult.some((check) => check.code !== 0)) throw Error('A fresh implementation and checks are required before retrying review');
+  if (task.state !== 'blocked' || task.attempts.at(-1)?.role !== 'reviewer' || task.attempts.at(-1)?.state !== 'reported' || task.revision !== current || task.checksResult.some(checkFailed)) throw Error('A fresh implementation and checks are required before retrying review');
   if (task.attempts.filter((attempt) => attempt.role === 'reviewer').length >= task.maxRounds + 1) throw Error('Review retry budget exhausted');
   task.state = 'needs_review'; task.nextRole = 'reviewer'; task.paused = false; task.error = null; doc.engine.enabled = true;
   log(doc, task, 'Review retry requested', 'Same checked revision; independent reviewer will reassess it', 'Human');

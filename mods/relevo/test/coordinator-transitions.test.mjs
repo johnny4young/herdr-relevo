@@ -20,11 +20,14 @@ import {
   assertLocalReviewer,
   assertRetryText,
   buildAttemptPrompt,
+  checksLine,
   commitNote,
   failedChecks,
   findBrokenCheck,
+  needsVenv,
   proves,
   redactPrompt,
+  skippedCheck,
   statusFilePath,
 } from '../runtime/coordinator-transitions.mjs';
 
@@ -344,4 +347,21 @@ test('applyDecision handles accept, changes, defer, stale revision, and planScop
   applyDecision(baseDoc([tDefer]), tDefer, { outcome: 'defer', revision: 'rev-3' }, 'rev-3', { clock, planScopeIssue: () => null, log: logger.log });
   assert.equal(tDefer.paused, true);
   assert.equal(tDefer.state, 'needs_you');
+});
+
+test('without the writer\'s Python environment, only a runner with its own or none runs, and a skipped check is no failure', () => {
+  for (const argv of [['uv', 'run', 'pytest'], ['tox'], ['npm', 'test'], ['/opt/bin/uv', 'run', 'pytest']]) assert.equal(needsVenv(argv), false, argv.join(' '));
+  for (const argv of [['pytest'], ['.venv/bin/pytest'], ['venv/bin/tox'], ['make', 'test'], ['sh', '-c', 'uv run pytest'], ['poetry', 'run', 'pytest']]) assert.equal(needsVenv(argv), true, argv.join(' '));
+
+  const skipped = skippedCheck(['pytest'], 'now'), passed = { argv: ['npm', 'test'], code: 0 }, failed = { argv: ['npm', 'run', 'lint'], code: 1 };
+  assert.equal(findBrokenCheck([skipped]), null);
+  assert.doesNotMatch(failedChecks([skipped, failed]), /pytest/);
+  assert.equal(checksLine([]), 'No checks configured');
+  assert.equal(checksLine([passed, failed]), '1 of 2 checks passed');
+  assert.equal(checksLine([passed, skipped]), '1 of 1 checks passed, 1 not run');
+  assert.equal(checksLine([skipped]), skipped.stderr);
+
+  const task = baseTask({ state: 'blocked', revision: 'rev-1', maxRounds: 2, checksResult: [passed, skipped], attempts: [{ role: 'reviewer', state: 'reported' }] });
+  applyRetryReview(baseDoc([task]), task.id, 'rev-1', { log: () => {} });
+  assert.equal(task.state, 'needs_review');
 });
