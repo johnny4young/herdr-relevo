@@ -3,9 +3,9 @@ import { exec, panes, readTextFile, spaces } from "herdr";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
 import { utf8Bytes } from "./lib/glance.js";
 import { runtimeCommand } from "./runtime-cli.js";
-import { refusal } from "./lib/trusted-git.js";
+import { line, snapshots } from "./lib/snapshot-tree.js";
 import { RECENT_AFTER, plural, sizeOf } from "./lib/trees.js";
-import { COPY_INDEX, backupsRoot, baseBranch, ignoredPaths, inSandbox, isLocked, nestedRepo, removeWhole, repoOf, runIn, touchedAt, treeSize, treeState } from "./worktrees.js";
+import { backupsRoot, baseBranch, ignoredPaths, inSandbox, isLocked, nestedRepo, removeWhole, runIn, touchedAt, treeSize, treeState } from "./worktrees.js";
 
 // 0 when nothing was saved yet, so there's no folder to show.
 export async function backupsSize(root = backupsRoot()) {
@@ -19,35 +19,10 @@ function nameOf(w) {
   return (last === w.repo ? parts.at(-2) : last).replace(/[^\w.-]+/g, "-");
 }
 const folderOf = (w, root) => `${root}/${w.repo}/${nameOf(w)}`;
+const { withIndex, tempDir, dropDir, workingTree, treeOf } = snapshots(exec, inSandbox);
 const git = (w, args, writes = []) => inSandbox(["git", ...args], { cwd: w.path, writes });
-// Adding files runs filters and starts git in submodules, so it is sandboxed: through a scratch index, allowed to
-// change only `writes` and the repository's objects.
-const withIndex = (w, index, args, writes = []) => inSandbox(["sh", "-c", 'export GIT_INDEX_FILE="$1"; shift; git "$@"', "sh", index, ...args],
-  { cwd: w.path, writes: [index.replace(/\/[^/]*$/, ""), ...(w.objects ? [w.objects] : []), ...writes] });
-const line = (r) => (r.code === 0 ? r.stdout.trim() : "");
 const failure = (r, fallback) => r.stderr?.trim().split("\n")[0] || fallback;
 const writePrivate = (path, text) => exec("sh", ["-c", 'umask 077; printf %s "$2" > "$1"', "sh", path, text]);
-
-async function tempDir() {
-  return line(await exec("sh", ["-c", 'd=$(mktemp -d "${TMPDIR:-/tmp}/relevo-tree.XXXXXX") && cd -P "$d" && pwd']));
-}
-const dropDir = (dir) => (dir ? exec("rm", ["-rf", "--", dir]) : null);
-
-// The tree this worktree would commit to, through a copy of its index so the real one isn't touched.
-async function workingTree(w, dir) {
-  const found = await git(w, ["rev-parse", "--absolute-git-dir"]);
-  if (!line(found)) return { error: refusal(found) ?? "could not check its files" };
-  const repo = await repoOf(w.path), index = `${dir}/index`;
-  w = { ...w, objects: repo && `${repo.common}/objects` };
-  await exec("sh", ["-c", COPY_INDEX, "sh", repo?.gitDir ?? "", index]);
-  if ((await withIndex(w, index, ["add", "-A"])).code !== 0) return { error: "could not read its files" };
-  const stage = await withIndex(w, index, ["ls-files", "--stage", "-v"]);
-  const rows = stage.stdout.split("\n").filter(Boolean);
-  if (rows.some((l) => /^\S+ 160000 /.test(l))) return { error: "holds a repo" };
-  if (rows.some((l) => /^[Sa-z]/.test(l))) return { error: "has files git skips" };
-  const tree = line(await withIndex(w, index, ["write-tree"]));
-  return tree ? { tree, index, w } : { error: "could not read its files" };
-}
 
 async function readLatest(w, root) {
   try {
@@ -77,14 +52,7 @@ export async function savedState(w, state, root = backupsRoot()) {
   if (!saved) return {};
   const head = line(await git(w, ["rev-parse", "HEAD"]));
   const out = { commitsSaved: state.unpushed > 0 && saved.bundleHead === head };
-  if (state.files > 0 && saved.head === head) {
-    const dir = await tempDir();
-    try {
-      out.patchSaved = (await workingTree(w, dir)).tree === saved.tree;
-    } finally {
-      await dropDir(dir);
-    }
-  }
+  if (state.files > 0 && saved.head === head) out.patchSaved = (await treeOf(w)).tree === saved.tree;
   return out;
 }
 
@@ -196,15 +164,8 @@ export async function deleteCheck(w, root = backupsRoot()) {
     if (repo === null) return { error: "could not check its files" };
     if (repo) return { error: `holds a repo: ${repo}` };
     const head = line(await git(w, ["rev-parse", "HEAD"]));
-    const dir = await tempDir();
-    let tree;
-    try {
-      const now = await workingTree(w, dir);
-      if (now.error) return { error: now.error };
-      tree = now.tree;
-    } finally {
-      await dropDir(dir);
-    }
+    const { tree, error } = await treeOf(w);
+    if (error) return { error };
     const saved = await readLatest(w, root);
     const lost = [
       state.files > 0 && !(saved?.head === head && saved?.tree === tree) && `${plural(state.files, "file")} uncommitted`,
@@ -216,16 +177,17 @@ export async function deleteCheck(w, root = backupsRoot()) {
       sign: JSON.stringify({ head, tree, unpushed: state.unpushed, ignored: state.ignored }),
       text: lost.length ? `Delete forever: ${[...lost, size].filter(Boolean).join(", ")}` : `Delete: nothing unsaved, ${size}`,
       ignored: state.ignored,
+      tree,
     };
   } catch {
     return { error: "could not check its files" };
   }
 }
 
-// The one forced removal, and only after deleteCheck. GitHub, the main checkout and backups stay.
-export async function deleteWorktree(w, entry = null) {
+// The one forced removal, and only after deleteCheck, whose `tree` must still be the worktree's. GitHub, the main checkout and backups stay.
+export async function deleteWorktree(w, entry = null, tree = null) {
   const base = (await baseBranch(w.main)).replace(/^origin\//, "");
-  return (await removeWhole({ how: "delete", main: w.main, path: w.path, branch: w.branch === base ? null : w.branch, tip: entry?.head }, entry)).error ?? null;
+  return (await removeWhole({ how: "delete", main: w.main, path: w.path, branch: w.branch === base ? null : w.branch, tip: entry?.head, tree }, entry)).error ?? null;
 }
 
 export const headOf = async (w) => {

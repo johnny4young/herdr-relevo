@@ -1,12 +1,11 @@
 // Removing a worktree or a branch, over `exec` as a mod or the runtime has it. A view that closes stops waiting for
 // what it started, so runtime/cli.mjs runs `remove` whole: the folder, its line in deletions.log and its branch.
+import { RECORD, snapshots } from "./snapshot-tree.js";
 import { refusal, sandbox } from "./trusted-git.js";
 
 // A build folder of many GB takes git longer than exec's 30 s default to delete.
 export const REMOVE_TIMEOUT = 600_000;
 
-// A worktree record's path to its `.git`, absolute: a relative one is from the record's own folder.
-export const RECORD = 'g=$(head -c 4096 "$f"); case $g in /*) ;; *) g=${f%/gitdir}/$g;; esac; ';
 // A worktree's own git folder, from its repository's record, which agents can't write. null: not listed there.
 const ADMIN = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) && c=$(cd -P "$c" && pwd) || exit 1; for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] || continue; '
   + `${RECORD}[ "\${g%/.git}" = "$2" ] || [ "\${g%/.git}" -ef "$2" ] || continue; printf %s "\${f%/gitdir}"; exit 0; done; `
@@ -58,10 +57,15 @@ export function removals(exec, inSandbox = sandbox(exec)) {
   const tipOf = async (main, name) => (await git(main, "rev-parse", "-q", "--verify", `refs/heads/${name}`)).stdout.trim();
 
   // `how`: "remove" (never forced), "delete" (all of it), "forget" (only git's record), "cancel" (a start's worktree,
-  // its branch even when the folder won't go) or "branch". `tip`: the commit a forced delete must still find.
-  async function remove({ how, main, path, branch, tip = null, line = null }) {
+  // its branch even when the folder won't go) or "branch". `tip` and
+  // `tree`: the commit and the files a forced delete must still find.
+  async function remove({ how, main, path, branch, tip = null, tree = null, line = null }) {
     try {
       if (how === "branch" && await tipOf(main, branch) !== tip) throw Error("changed, look again");
+      if (how === "delete" && tree) {
+        const now = await snapshots(exec, inSandbox).treeOf({ path });
+        if (now.tree !== tree) throw Error(now.error || "its files changed, look again");
+      }
       // The line for deletions.log names `tip`: a commit made since would be in no record.
       if (how === "delete" && tip) {
         const head = await inSandbox(["git", "rev-parse", "HEAD"], { cwd: path });

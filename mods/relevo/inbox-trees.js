@@ -251,7 +251,7 @@ export class TreeViews {
     const asked = this.deleteAsk?.path === w.path ? this.deleteAsk.sign : null;
     cx.notify();
     cx.spawn(async (cx) => {
-      let said = null, ignored = [];
+      let said = null, ignored = [], tree = null;
       try {
         const check = await deleteCheck(w);
         if (check.error) {
@@ -260,6 +260,7 @@ export class TreeViews {
         } else if (asked !== check.sign) this.deleteAsk = { path: w.path, ...check };
         else {
           said = check.text;
+          tree = check.tree;
           ignored = check.ignored ?? [];
         }
       } finally {
@@ -267,7 +268,7 @@ export class TreeViews {
       }
       if (said) {
         this.deleteAsk = null;
-        await this.removeOne(w, cx, deleteWorktree, said, ignored);
+        await this.removeOne(w, cx, (gone, entry) => deleteWorktree(gone, entry, tree), said, ignored);
       }
       if (!taskBag(this).closed) cx.notify();
     });

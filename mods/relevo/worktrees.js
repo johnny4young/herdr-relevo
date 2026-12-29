@@ -2,7 +2,8 @@ import { exec, home, notify, spaces, panes, writeTextFile } from "herdr";
 import * as config from "./config.js";
 import { mergedByHead } from "./lib/github.js";
 import { GIT_READ, githubRepo, originDefault, withoutLogin } from "./lib/git.js";
-import { RECORD, REMOVE_TIMEOUT, STAGE, removals } from "./lib/removal.js";
+import { REMOVE_TIMEOUT, STAGE, removals } from "./lib/removal.js";
+import { snapshots } from "./lib/snapshot-tree.js";
 import { HOOKS, NO_ATTRS, VERSION, refusal, sandbox } from "./lib/trusted-git.js";
 import { openTaskIn } from "./lib/run-folder.js";
 import { groupOf, isEphemeralAgentWorktree, justUsed } from "./lib/trees.js";
@@ -121,6 +122,7 @@ export async function scanWorktrees(force = false, { scratch = false } = {}) {
 const REBUILT = new Set(["node_modules", ".build", "SourcePackages", "__pycache__", ".pytest_cache", ".next", ".nuxt", ".turbo", ".gradle", ".venv", "DerivedData", ".DS_Store"]);
 // Git in a folder an agent can write to, sandboxed: its config, hooks and `.git` are the agent's.
 export const inSandbox = sandbox(exec);
+export const { repoOf } = snapshots(exec, inSandbox);
 export const inFolder = (cwd, ...command) => inSandbox(command, { cwd });
 export const inTree = (w, ...command) => inFolder(w.path, ...command);
 const ignoredFiles = async (w) => {
@@ -262,25 +264,6 @@ export async function removalCheck(w) {
   }
 }
 
-// The repository a checkout's git may write to, and its git folder, where the worktree can't claim them: its own `.git`
-// folder, the repository whose record lists it, or a git folder whose core.worktree names it (a submodule). Not a git
-// folder its `.git` file merely points at, which may be another checkout's. Paths compare as strings: a hard-linked
-// `.git` would be the same file as another checkout's. null too when its refs or objects are links.
-const COMMON = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) && g=$(git -C "$1" rev-parse --absolute-git-dir) && cd -P "$c" || exit 1; c=$PWD; '
-  + 'for p in refs objects reftable packed-refs; do [ ! -L "$c/$p" ] || exit 1; done; [ -d "$c/refs" ] && [ -d "$c/objects" ] && [ -f "$c/HEAD" ] || exit 1; '
-  + 'ok() { printf "%s\\0%s" "$c" "$1"; exit 0; }; canon() { (cd -P "${1%/*}/" 2>/dev/null && printf %s/%s "${PWD%/}" "${1##*/}"); }; t=$g; '
-  + 'if [ -d "$1/.git" ] && [ ! -L "$1/.git" ]; then [ "$1/.git" -ef "$c" ] && [ "$t" -ef "$c" ] && ok "$c"; exit 1; fi; [ -f "$1/.git" ] && [ ! -L "$1/.git" ] && [ -n "$(find "$1/.git" -prune -links 1)" ] || exit 1; d=$(canon "$1/.git"); t=$(cd -P "$t" && pwd) || exit 1; '
-  + `for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] || continue; ${RECORD}a=$(cd -P "\${f%/gitdir}" && pwd) && [ "$(canon "$g")" = "$d" ] && [ "$a" = "$t" ] && ok "$a"; done; `
-  + '[ "$t" -ef "$c" ] && w=$(git config -f "$c/config" core.worktree) || exit 1; case $w in /*) ;; *) w=$c/$w;; esac; [ "$w" -ef "$1" ] && ok "$c"; exit 1';
-// { common, gitDir } by their real paths, or null.
-export async function repoOf(root) {
-  const r = await inSandbox(["sh", "-c", COMMON, "sh", root], { cwd: root });
-  const fields = r.code === 0 ? r.stdout.split("\0") : [], [common, gitDir] = fields;
-  return fields.length === 2 && fields.every((p) => p.startsWith("/")) ? { common, gitDir } : null;
-}
-// A copy of the index in git folder $1 at $2, keeping its time, which git needs to notice a same-size edit made in the
-// second it was written. Only a regular file of up to 1 GB; else none, and git builds it again.
-export const COPY_INDEX = 'f=$1/index; if [ -n "$1" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ "$(wc -c < "$f")" -le 1073741824 ]; then head -c 1073741824 "$f" > "$2" && touch -r "$f" "$2"; else rm -f "$2"; fi';
 // For git a program starts outside the sandbox (gh): no hook, from a folder or the config, and no attributes, whose
 // filters could run what it checks out.
 // { env } for `env`, or { error } with a git that would read attributes anyway.

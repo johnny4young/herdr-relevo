@@ -114,8 +114,8 @@ Colors are the theme's, except `dim` and `muted`: every panel raises them toward
     anything changed), **Open**/**Go**, `o` **Open folder** and `d` **Delete forever** or **Remove**. Remove reads
     the state again and stops if the row changed; on a clean row with ignored files it is called Delete forever,
     names them and waits for **Confirm**. On a row with work, Delete forever (idle 7 days, not open, locked or
-    holding a repo) first says what would be lost, then reads again; `worktree remove --force`, the only forced
-    removal, and `branch -D`. `d` only asks; Enter or the button answers, Esc takes the question back.
+    holding a repo) first says what would be lost, then reads again, and once more as it starts: a commit or a
+    changed file since Confirm stops it. `worktree remove --force`, the only forced removal, and `branch -D`. `d` only asks; Enter or the button answers, Esc takes the question back.
   - **Several at once**: `x` selects the focused worktree and `X` every one in Safe to remove that has no space
     (**Remove N** does the same); selected rows show a checkbox at the edge. A bar at the foot of the list says "N
     selected · <size>" with `esc` **Cancel** and `d` **Remove N**. Remove N asks once, in a card in place of the bar:

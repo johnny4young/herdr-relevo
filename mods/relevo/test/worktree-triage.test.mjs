@@ -14,7 +14,7 @@ import { githubRepo, withoutLogin } from "../lib/git.js";
 
 const { TreeViews } = await import("../inbox-trees.js");
 const { removalCheck, removeWhole, treeState } = await import("../worktrees.js");
-const { REMOVE_TIMEOUT } = await import("../lib/removal.js");
+const { REMOVE_TIMEOUT, STAGE } = await import("../lib/removal.js");
 const { backupsSize, deleteCheck, deleteWorktree, deletionEntry, pushBackup, pushPlan, savedState, saveCommits, savePatch } = await import("../worktree-actions.js");
 const settled = async () => { for (let i = 0; i < 12; i++) await flush(); };
 
@@ -595,6 +595,30 @@ test("real git: Delete forever stops when a commit came after the one it logs", 
   assert.equal(await deleteWorktree(tree, entry), "changed, look again");
   assert.equal(await deleteWorktree({ ...tree, branch: "other" }, entry), null);
   assert.equal(existsSync(path), false);
+});
+
+test("real git: Delete forever stops when a file changes after Confirm, even one that was already changed", async (t) => {
+  const { w, path } = realTree(t), root = rootOf(w), real = fake.exec, tree = { ...w, repo: "app" };
+  write(path, "draft.txt", "one\n");
+  later();
+  let late = null;
+  fake.exec = (cmd, args, options) => {
+    // The last step before the runtime starts.
+    if (args[1] === STAGE && late) write(path, late, "two\n");
+    return real(cmd, args.map((a) => (a === "/home/test/relevo-backups" ? root : a)), options);
+  };
+  const { v } = view({}), cx = fakeCx();
+  v.worktrees = [tree];
+  const confirm = async () => { for (let i = 0; i < 2; i++) { v.askDelete(tree, cx); await settled(); } };
+  for (late of ["draft.txt", "new.txt"]) {
+    await confirm();
+    assert.equal(v.wtError[path], "its files changed, look again", late);
+    assert.equal(readFileSync(join(path, late), "utf8"), "two\n");
+    assert.deepEqual(readdirSync(root), []);
+  }
+  late = null;
+  await confirm();
+  assert.deepEqual([v.wtError[path], existsSync(path), readdirSync(root)], [undefined, false, ["deletions.log"]]);
 });
 
 test("real git: a line deletions.log can't take stays beside it", async (t) => {
