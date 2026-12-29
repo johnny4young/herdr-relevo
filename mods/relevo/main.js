@@ -3,7 +3,7 @@ import { GoalEditor, openGoal } from "./goals-editor.js";
 import { View } from "gpui-kit";
 import { PREVIEW_ROLES } from "./decision-preview.js";
 import { SnapshotDetail, SnapshotBanner } from "./snapshot-preview.js";
-import { checking, props, nextCommand, run } from "herdr";
+import { checking, props, nextCommand } from "herdr";
 import { setSharedIfChanged } from "./shared-state.js";
 import { Sidebar } from "./sidebar.js";
 import { AccountStatus } from "./account-status.js";
@@ -29,7 +29,7 @@ import { openAgySession } from "./agy-watch.js";
 import { pullDesktopSession } from "./inbox-desktop.js";
 import { Dispatch, openDispatch } from "./dispatch.js";
 import { WallHeader, openFleetWall } from "./fleet-wall.js";
-import { EDITING, SAVE_COMMAND, answerPending, saveAccountDialog, setEditing } from "./account-dialog.js";
+import { nodeBin } from "./runtime-cli.js";
 import { taskBag } from "./lib/tasks.js";
 
 const ROLES = {
@@ -41,9 +41,6 @@ const ROLES = {
   "quick-replies": QuickReplies, sessions: SessionFinder, usage: UsageDialog,
   dispatch: Dispatch, "wall-header": WallHeader,
 };
-
-// Dialogs whose fields a reload would empty.
-const EDITORS = new Set(["settings", "goal-editor", "deep-review", "dispatch", "quick-replies"]);
 
 export default class Relevo extends View {
   init(_props, cx) {
@@ -59,16 +56,14 @@ export default class Relevo extends View {
     this.part.init?.(snapshot ? { ...props(), syntheticPreview: true } : props(), cx);
     // Preview roles never start account watchers, usage scans, or command listeners.
     if (preview) return;
-    this.edits = EDITORS.has(role) ? role : null;
-    if (this.edits) setEditing(role, true);
+    // Known before a click that must start a process at once.
+    nodeBin().catch(() => null);
     taskBag(this).track(cx.spawn(async (cx) => {
       await loadKeys();
       if (!taskBag(this).closed) cx.notify();
     }));
     // keys.json "relevo.<command>"; only the sidebar copy listens, so each runs once.
     if (role === "accounts" || (role === "account-status" && this.part.detail !== true)) {
-      // After a reload no dialog holds edits; one that opens again says so.
-      setSharedIfChanged(EDITING, null);
       const tell = (cx) => taskBag(this).track(cx.spawn(async (cx) => { if (!checking()) await tellHandoffs(cx); }));
       tell(cx);
       taskBag(this).track(cx.timer.every(3600000, tell));
@@ -110,7 +105,6 @@ export default class Relevo extends View {
     else if (name.startsWith("handoff-from-")) handoffFrom(name.slice(13));
     else if (name.startsWith("handoff-agent-")) openHandoff(name.slice(14));
     else if (name.startsWith("handoff-close-")) closeHandedOff(...name.slice(14).split(":"));
-    else if (name === SAVE_COMMAND.slice(7)) cx.spawn(async () => { await saveAccountDialog(); });
     else if (name === "review") cx.spawn(async () => { await openReview(); });
     else if (name === "open-pr") cx.spawn(async () => { await openPR(); });
     else if (name === "respond-pr") cx.spawn(async () => { await respondPR(); });
@@ -127,7 +121,7 @@ export default class Relevo extends View {
     else if (name.startsWith("launch-")) this.part.launch(name.slice(7));
     else if (name.startsWith("attach-bg-")) openBackgroundSession(name.slice(10));
     else if (name.startsWith("open-agy-")) openAgySession(name.slice(9));
-    else if (name.startsWith("pull-desktop-")) cx.spawn(async () => { await pullDesktopSession(name.slice(13)); });
+    else if (name.startsWith("pull-desktop-")) pullDesktopSession(name.slice(13), cx);
     else if (name === "elsewhere-refresh") this.part.refreshElsewhere?.(cx);
     else if (name === "deep-review-start") this.part.takeDeepAsk?.(cx);
     else if (name === "run-start") this.part.takeRunStart?.(cx);
@@ -135,10 +129,6 @@ export default class Relevo extends View {
 
   async close(cx) {
     taskBag(this).cancelAll();
-    if (this.edits) {
-      setEditing(this.edits, false);
-      if (answerPending()) run(SAVE_COMMAND);
-    }
     await this.part.close?.(cx);
   }
 

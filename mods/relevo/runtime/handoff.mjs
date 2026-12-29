@@ -1,5 +1,6 @@
 // Moves an agent's work to another account, from stopping it to the next one started, in one process: the popup that
 // asked for it can close at any point. How it ended waits in a file until a panel tells it.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -10,6 +11,8 @@ import { statusOf } from './validation.mjs';
 import * as defaultConfig from '../config.js';
 import { ACCOUNTS, accountOf, findAccount, launchArgv, providerFor } from '../lib/launch.js';
 import { HANDOFF_ACCOUNT_DIALOG_MODES, NOTES, OUTCOME_COMMAND, SEED_MARK, accountDialogEnv, handoffPlan, notePrompt, outcomeId, outcomesFolder, resumePrompt } from '../lib/handoff.js';
+import { atomicWriteArgv } from '../lib/atomic-write.js';
+import { withAccountDialog } from '../lib/settings.js';
 import { refusal, sandbox } from '../lib/trusted-git.js';
 
 export const HANDOFF_LIMIT_MS = 180000;
@@ -133,7 +136,7 @@ async function move(host, p, result, over, cfg) {
   const plan = p.reason === 'cache' ? { mode: 'note' } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: host.home() });
   let argv;
   if (plan.mode === 'resume' && seedResume(plan)) {
-    const env = providerFor(to).key === 'claude' ? accountDialogEnv(p.accountDialog?.choice ?? cfg.HANDOFF_ACCOUNT_DIALOG) : null;
+    const env = providerFor(to).key === 'claude' ? accountDialogEnv(p.accountDialog ?? cfg.HANDOFF_ACCOUNT_DIALOG) : null;
     argv = launchArgv(to, resumePrompt(accountOf(to).label, p.reason === 'quota'), ['--resume', plan.id, '--fork-session'], { env });
   } else {
     if (fromDesktop) throw Error('That account has turns of its own in this session, or it could not be copied');
@@ -150,10 +153,17 @@ async function move(host, p, result, over, cfg) {
   result.next = await started(host, address).catch(() => null);
 }
 
+// Saved as it is answered, before anything stops: the mod reloads while only the handoff popup is open.
+function saveAccountDialog(home, choice) {
+  const file = path.join(home, 'mods/relevo/config.js'), text = fs.readFileSync(file, 'utf8'), next = withAccountDialog(text, choice);
+  if (next === null) throw Error('Set it in Settings.');
+  if (next !== text) execFileSync('sh', atomicWriteArgv(file, next), { stdio: ['ignore', 'ignore', 'pipe'], encoding: 'utf8' });
+}
+
 export async function handoff({ home, payload, host, limitMs = HANDOFF_LIMIT_MS, config = defaultConfig }) {
   const { terminal, to, from = null, cwd, space = null, tab, source = null } = payload;
   const fromDesktop = source === 'desktop';
-  if (!text(terminal, 120) || !/^[\w.:/-]+$/.test(terminal) || !findAccount(to) || (from != null && !text(from, 100)) || !path.isAbsolute(cwd ?? '') || (!fromDesktop && !text(space, 200)) || (tab != null && !text(tab, 500)) || (payload.accountDialog != null && !(HANDOFF_ACCOUNT_DIALOG_MODES.includes(payload.accountDialog.choice) && Number.isFinite(payload.accountDialog.at)))) throw Error('Choose an agent and an account to hand it to');
+  if (!text(terminal, 120) || !/^[\w.:/-]+$/.test(terminal) || !findAccount(to) || (from != null && !text(from, 100)) || !path.isAbsolute(cwd ?? '') || (!fromDesktop && !text(space, 200)) || (tab != null && !text(tab, 500)) || (payload.accountDialog != null && !HANDOFF_ACCOUNT_DIALOG_MODES.includes(payload.accountDialog))) throw Error('Choose an agent and an account to hand it to');
   // Two panels, or two clicks, start one next agent.
   const lock = acquireOwned(privateDir(path.join(stateDir(home), 'handoff')), terminal.replaceAll('/', '~'), { reclaimAbandoned: true, errors: LOCKS });
   const id = outcomeId(payload.id) ?? randomUUID(), file = path.join(outcomesFolder(home), `${id}.json`), result = { id, kind: 'handoff', terminal, to, tab: `${tab || 'handoff'} · ${accountOf(to).letter}`, next: null };
@@ -161,9 +171,12 @@ export async function handoff({ home, payload, host, limitMs = HANDOFF_LIMIT_MS,
     // Saved before anything stops, with whose it is: one that ends midway is told too.
     privateDir(outcomesFolder(home));
     atomic(file, { ...result, pid: process.pid, started: selfProcessIdentity()?.started });
+    if (payload.accountDialog) {
+      try { saveAccountDialog(home, payload.accountDialog); }
+      catch (error) { result.unsaved = String(error?.stderr || error?.message || error).trim().slice(0, 160); }
+    }
     try { await withLimit(limitMs, 'It took too long', (over) => move(host, { ...payload, from }, result, over, config)); }
     catch (error) { if (!result.opened) result.error = String(error?.message ?? error).slice(0, 80); }
-    if (!result.error && payload.accountDialog) result.saveAccountDialog = payload.accountDialog;
     // Whoever shows it first takes the file: the popup if it is still open, else the copy that hears this command.
     atomic(file, { ...result, at: Date.now() });
     await host.app(`${OUTCOME_COMMAND}${id}`).catch(() => null); // else read when a panel next opens

@@ -7,15 +7,15 @@ import { ELSEWHERE, openBackgroundSession } from "./elsewhere.js";
 import { contextOfPath, inFocus } from "./context.js";
 import { AGY_SESSIONS, AGY_SETTLED } from "./agy-watch.js";
 import { claudeAccounts } from "./accounts.js";
+import { SETTLED, copyRan, copying, endCopy, startCopy } from "./desktop-copy.js";
 import { openDesktopHandoff } from "./handoff.js";
-import { readyToSend, runtimePull, runtimeSend } from "./runtime-cli.js";
+import { readyToSend, runtimeSend, startPull } from "./runtime-cli.js";
 import { pullNotice, sendNotice } from "./lib/handoff.js";
 import { desktopKey, isSettled } from "./lib/desktop.js";
 import { elsewhereKey, isElsewhereSettled } from "./lib/elsewhere.js";
+import { taskBag } from "./lib/tasks.js";
 import { ago } from "./lib/time.js";
 
-// Each holds { session id: when it was settled }, so a session shows again once it does something later.
-const SETTLED = "relevo.desktop.settled";
 const ELSEWHERE_SETTLED = "relevo.elsewhere.settled";
 const RANK = { blocked: 0, review: 1 };
 
@@ -23,13 +23,20 @@ const RANK = { blocked: 0, review: 1 };
 const FORK_MS = 120000;
 const forkOf = (s) => ({ action: "fork-desktop", name: s.project, account: s.account, sessionId: s.cli, cwd: s.cwd, title: s.title });
 
-// Goes on with a Claude Desktop session in a tab here, from a copy; Desktop keeps its own. True once the copy runs.
-export async function pullDesktopSession(id) {
-  const s = (shared(DESKTOP) ?? []).find((x) => x.id === id);
-  if (!s?.account || !s.cwd) return false;
-  const r = await runtimePull(forkOf(s), { timeout: FORK_MS }), runs = !r.error && !r.blocked && !r.unconfirmed;
-  if (!runs && !r.told) notify(pullNotice(r));
-  return runs;
+// Goes on with a Claude Desktop session in a tab here, from a copy; Desktop keeps its own. It starts outside the task, which
+// a view that closes now would stop first; the copy that listens then tells how it ended.
+export function pullDesktopSession(id, cx, { closed = () => false, done = () => {} } = {}) {
+  const s = (shared(DESKTOP) ?? []).find((x) => x.id === id), session = s?.account && s.cwd ? startCopy(id, "Opening…") : null;
+  if (!session) return;
+  const ended = startPull({ ...forkOf(s), session }, { timeout: FORK_MS });
+  cx.spawn(async (cx) => {
+    const r = await ended(closed);
+    if (!r) return;
+    const runs = copyRan(r);
+    endCopy(session, runs);
+    if (!runs && !r.told) notify(pullNotice(r));
+    done(cx);
+  });
 }
 
 export class DesktopViews {
@@ -68,9 +75,9 @@ export class DesktopViews {
     }
   }
 
-  settleSession(shareKey, key, s, on, cx, at = Date.now()) {
+  settleSession(shareKey, key, s, on, cx) {
     const next = { ...this.addressed };
-    if (on) next[key] = Math.ceil(at / 1000);
+    if (on) next[key] = Math.ceil(Date.now() / 1000);
     else {
       delete next[key];
       const { [s.id]: _gone, ...marks } = shared(shareKey) ?? {};
@@ -81,7 +88,7 @@ export class DesktopViews {
     cx.notify();
   }
 
-  settleDesktop(s, on, cx, at) { this.settleSession(SETTLED, desktopKey(s), s, on, cx, at); }
+  settleDesktop(s, on, cx) { this.settleSession(SETTLED, desktopKey(s), s, on, cx); }
 
   settleBackground(s, on, cx) { this.settleSession(ELSEWHERE_SETTLED, elsewhereKey(s), s, on, cx); }
 
@@ -116,35 +123,28 @@ export class DesktopViews {
     cx.notify();
   }
 
-  // Its row starts no second copy until the first one ends.
-  copying(s, says, cx, start, then) {
-    this.dkSending.set(s.id, says);
-    cx.notify();
-    cx.spawn(async (cx) => {
-      const r = await start();
-      this.dkSending.delete(s.id);
-      cx.notify();
-      then(r, cx);
-    });
-  }
-
   pullDesktop(s, cx) {
-    const at = Date.now();
-    this.copying(s, "Opening…", cx, () => pullDesktopSession(s.id), (runs, cx) => { if (runs) this.settleDesktop(s, true, cx, at); });
+    pullDesktopSession(s.id, cx, { closed: () => taskBag(this).closed, done: (cx) => { this.publish(); cx.notify(); } });
+    cx.notify();
   }
 
   // Answers from a copy in a tab here.
   sendDesktopReply(cx) {
     const gone = this.dropGoneReply(cx), s = (shared(DESKTOP) ?? []).find((x) => x.id === this.dkReplying), text = this.dkReply.value().trim();
-    if (s && !text) return;
+    // The field keeps the text while another copy of it starts.
+    if (s && (!text || copying(s.id))) return;
     if (!gone) this.endDesktopReply(cx);
     if (!s?.account) return notify({ title: "That session is no longer listed", body: "Nothing was sent.", level: "warning" });
-    // What the session asks after this is new, however long the copy takes to start.
-    const at = Date.now();
-    this.copying(s, "Sending…", cx, () => runtimeSend(forkOf(s), text, { timeout: FORK_MS }), (r, cx) => {
+    const session = startCopy(s.id, "Sending…");
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const r = await runtimeSend({ ...forkOf(s), session }, text, { timeout: FORK_MS });
+      endCopy(session, copyRan(r));
+      this.publish();
+      cx.notify();
       if (!r.told) notify(sendNotice(r, text));
-      if (!r.error) { if (!r.blocked && !r.unconfirmed) this.settleDesktop(s, true, cx, at); }
-      else if (!this.dkReplying && !this.replying && this.replyListed(s.id)) this.startDesktopReply(s, cx, text);
+      if (!r.error) return;
+      if (!this.dkReplying && !this.replying && this.replyListed(s.id)) this.startDesktopReply(s, cx, text);
       else this.dkDraft = { id: s.id, text };
     });
   }
@@ -154,7 +154,7 @@ export class DesktopViews {
   desktopActions(s, settled = false) {
     return {
       main: { id: `dk-open-${s.id}`, key: "o", label: "Desktop", tip: "Open in Claude Desktop", run: () => openDesktop(s.id), kind: s.state === "blocked" ? "go" : "outline" },
-      actions: !s.account || this.dkSending.has(s.id) ? [] : [
+      actions: !s.account || copying(s.id) ? [] : [
         { id: `dk-pull-${s.id}`, key: "p", label: "Pull here", tip: "Continue in a tab here, from a copy", kind: "outline",
           run: (cx) => this.pullDesktop(s, cx) },
         { id: `dk-reply-${s.id}`, key: "r", label: "Reply", tip: "Answer in a tab here, from a copy", kind: "outline", run: (cx) => this.startDesktopReply(s, cx) },
@@ -178,7 +178,7 @@ export class DesktopViews {
     const replying = this.dkReplying === s.id;
     return this.item(t, `dk-${s.id}`, {
       turn: asks ? "me" : "ready", done: settled, kind: "desktop", title: s.project, reason: s.needs || s.detail || (asks ? "asks you" : "ready for review"),
-      tip: named, age: ago(s.at, true), status: this.dkSending.get(s.id) ?? null,
+      tip: named, age: ago(s.at, true), status: copying(s.id)?.says ?? null,
       lines: [
         named ? div().id(`dk-says-${s.id}`).truncate().text_size(11).text_color(t.muted).child(named) : null,
         s.said ? div().id(`dk-said-${s.id}`).text_size(11).text_color(t.foreground).child(s.said.length > 320 ? `${s.said.slice(0, 319)}…` : s.said) : null,

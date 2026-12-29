@@ -12,10 +12,10 @@ import { agentModel, clearFableLimit } from "./fable-limit.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
 import { tightestWindow } from "./lib/account-status.js";
 import { HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder, pullNotice, sendNotice } from "./lib/handoff.js";
-import { SAVE_COMMAND, answerAccountDialog, answerPending, saveAccountDialog } from "./account-dialog.js";
+import { copyRan, endCopy } from "./desktop-copy.js";
 import { dropFolder } from "./lib/secrets.js";
 import { PROMPTS } from "./lib/launch.js";
-import { runtimeCommand, takeOutcomes } from "./runtime-cli.js";
+import { startRuntimeCommand, takeOutcomes } from "./runtime-cli.js";
 import { taskBag } from "./lib/tasks.js";
 import { safeHistory } from "./terminal-io.js";
 
@@ -100,9 +100,9 @@ export async function tellHandoff(id, cx) {
   await cx.sleep(POPUP_FIRST_MS);
   for (const result of await takeOutcomes(id)) {
     notify(noticeOf(result));
-    if (result.saveAccountDialog) answerAccountDialog(result.saveAccountDialog);
+    if (result.session) endCopy(result.session, copyRan(result));
+    if (result.unsaved) notify({ title: "Could not save account prompt choice", body: result.unsaved, level: "warning" });
   }
-  await saveAccountDialog();
 }
 
 // From the notice of a message that was not sent.
@@ -112,10 +112,10 @@ export async function copyMessage(id) {
 }
 
 // The ones that ended while no copy listened. It also removes the launch files whose terminal ended, what a killed
-// secret save left, and messages not sent a day ago, and saves an answer that waited for a dialog.
+// secret save left, and messages not sent a day ago.
 export async function tellHandoffs(cx) {
   const r = await exec("ls", [outcomesFolder(appHome()), launchesFolder(appHome()), dropFolder(home()), `${home()}/${PROMPTS}`]).catch(() => null);
-  if (/\.(json|sh|txt)$|^ask[-.]/m.test(r?.stdout ?? "") || answerPending()) await tellHandoff(null, cx);
+  if (/\.(json|sh|txt)$|^ask[-.]/m.test(r?.stdout ?? "")) await tellHandoff(null, cx);
 }
 
 export class Handoff {
@@ -145,28 +145,35 @@ export class Handoff {
 
   chooseAccountDialog(choice, cx) {
     if (this.busy || !this.askDialog || !HANDOFF_ACCOUNT_DIALOG_MODES.includes(choice)) return;
-    const { to, at } = this.askDialog, now = Date.now();
-    if (now - at < ANSWER_AFTER_MS) return;
+    const { to, at } = this.askDialog;
+    if (Date.now() - at < ANSWER_AFTER_MS) return;
     this.askDialog = null;
-    this.launch(to, cx, { choice, at: now });
+    this.launch(to, cx, choice);
   }
 
-  // `accountDialog`: a choice just made and when, saved once it works. Otherwise the process reads the saved one from config.js.
+  // `accountDialog`: a choice just made. The process saves it in config.js first, which reloads the mod, so the popup closes
+  // and the copy that listens tells the result. Otherwise the process reads the saved one.
   launch(to, cx, accountDialog = null) {
     const p = props();
     if (this.busy || !p?.cwd) return;
     this.busy = to;
     this.error = null;
     cx.notify();
+    const id = newOutcomeId(), { terminal, space, tab, cwd, from, transcript, reason, source = null } = p;
+    const running = startRuntimeCommand({
+      action: "handoff", id, terminal, to, space, tab, cwd, from, transcript, reason, source, accountDialog,
+      history: source === "desktop" ? 0 : safeHistory(terminal, 400),
+    }, { timeout: HANDOFF_MS });
+    if (accountDialog) {
+      running.catch(() => null);
+      this.gone = true;
+      return closeOverlay(p.overlay);
+    }
     cx.spawn(async (cx) => {
-      const id = newOutcomeId();
       let result;
       try {
-        const { terminal, space, tab, cwd, from, transcript, reason, source = null } = p;
-        const r = await runtimeCommand({
-          action: "handoff", id, terminal, to, space, tab, cwd, from, transcript, reason, source, accountDialog,
-          history: source === "desktop" ? 0 : safeHistory(terminal, 400),
-        }, { timeout: HANDOFF_MS });
+        const r = await running;
+        if (taskBag(this).closed) return; // the copy that listens tells it
         const out = JSON.parse(r.stdout || "{}");
         if (r.code !== 0 || !out.result) throw Error(out.error || r.stderr || "The handoff did not answer");
         ({ result } = out);
@@ -182,9 +189,6 @@ export class Handoff {
       this.gone = true;
       closeOverlay(p.overlay);
       if (!told) notify(noticeOf(result));
-      if (told || !result.saveAccountDialog) return;
-      answerAccountDialog(result.saveAccountDialog);
-      run(SAVE_COMMAND);
     });
   }
 

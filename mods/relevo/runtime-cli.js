@@ -64,10 +64,14 @@ export async function runtimeSend(payload, text, opts = undefined) {
   return outcomeOf(sending, id, payload.name);
 }
 
-// The same with no message to pass.
-export function runtimePull(payload, opts = undefined) {
-  const id = newOutcomeId();
-  return outcomeOf(runtimeCommand({ ...payload, pull: true, id }, opts), id, payload.name);
+// The same with no message to pass. It starts at once; the function it returns waits for how it ended, and leaves that to
+// the copy that listens when the view `closed`.
+export function startPull(payload, opts = undefined) {
+  const id = newOutcomeId(), opening = startRuntimeCommand({ ...payload, pull: true, id }, opts);
+  return async (closed) => {
+    await opening.catch(() => null);
+    return closed() ? null : outcomeOf(opening, id, payload.name);
+  };
 }
 
 async function outcomeOf(sending, id, name) {

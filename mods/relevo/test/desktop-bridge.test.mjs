@@ -21,7 +21,9 @@ import { sendPrompt, sweepPrompts } from "../runtime/prompt-file.mjs";
 const { ACCOUNTS } = await import("../accounts.js");
 const { DESKTOP, DesktopWatch } = await import("../desktop.js");
 const { Handoff, copyMessage, tellHandoff } = await import("../handoff.js");
+const { COPYING, copying } = await import("../desktop-copy.js");
 const { Inbox } = await import("../inbox.js");
+const { pullDesktopSession } = await import("../inbox-desktop.js");
 const { QuickReplies } = await import("../replies.js");
 const { readyToSend, runtimeSend } = await import("../runtime-cli.js");
 
@@ -79,7 +81,7 @@ test("Pull here settles the row only once its copy runs, and says so when it wai
     assert.match(text(row("local_1")), /Opening…/);
     assert.equal(find(row("local_1"), "dk-pull-local_1"), null);
     start.resolve();
-    await until(() => !box.dkSending.size);
+    await until(() => !copying("local_1"));
     await flush();
     assert.deepEqual(opened.argv.slice(-3), ["--resume", CLI, "--fork-session"]);
     assert.deepEqual([fake.notices.at(-1)?.title ?? null, fake.notices.at(-1)?.action], [title, undefined]);
@@ -89,9 +91,61 @@ test("Pull here settles the row only once its copy runs, and says so when it wai
   }
 });
 
+test("a copy whose Reviews closed at once still starts, blocks a second one, and settles its session when it runs", async () => {
+  for (const act of ["pull", "reply"]) {
+    resetFake();
+    const listed = [session({ account: acct.key, transcript })], { box, cx, row } = await inbox(listed), start = Promise.withResolvers();
+    let opened = 0;
+    sends(forkDesktop, { openTab: async () => { opened++; await start.promise; return "t-dk"; }, record: async () => ({ address: "t-dk", status: "working" }) });
+    await readyToSend();
+    if (act === "pull") {
+      click(find(row("local_1"), "dk-pull-local_1"), cx);
+      assert.ok(fake.execs.some((line) => line.includes("fork-desktop")), "started with the click");
+    }
+    else {
+      box.startDesktopReply(listed[0], cx);
+      box.dkReply.set_value("Go on");
+      box.sendDesktopReply(cx);
+      await until(() => opened);
+    }
+    box.close();
+    cx.dispose();
+    await until(() => opened);
+    fake.files = {};
+    const again = await inbox(listed);
+    assert.match(text(again.row("local_1")), /(Opening|Sending)…/);
+    for (const other of ["pull", "reply"]) assert.equal(find(again.row("local_1"), `dk-${other}-local_1`), null);
+    pullDesktopSession("local_1", again.cx);
+    start.resolve();
+    await until(() => fake.runs.some(([name]) => name.startsWith("relevo.outcome-")));
+    await flush();
+    await tellHandoff(outcome()[0].id, fakeCx());
+    assert.equal(opened, 1);
+    assert.equal(copying("local_1"), null);
+    again.box.publishSettled();
+    assert.ok(isSettled(listed[0], again.box.addressed), act);
+    again.box.close();
+  }
+});
+
+test("a reply typed while its session is being pulled stays in its field", async () => {
+  const s = session({ account: acct.key, transcript }), { box, cx } = await inbox([s]);
+  box.startDesktopReply(s, cx);
+  box.dkReply.set_value("Ship it");
+  fake.stored[COPYING] = { local_1: { says: "Opening…", at: Date.now() } };
+  box.sendDesktopReply(cx);
+  await flush();
+  assert.deepEqual([box.dkReplying, box.dkReply.value()], ["local_1", "Ship it"]);
+  assert.equal(fake.execs.some((line) => line.includes("fork-desktop")), false);
+  fake.stored[COPYING].local_1.at -= 200000;
+  assert.equal(copying("local_1"), null, "one whose process never told ends too");
+  box.close();
+});
+
 test("a pull whose view closed is told by the copy that listens, with no message to copy", () => {
   const end = { kind: "pull", name: "app", tab: "Bridge · P" };
   assert.equal(pullNotice(end).title, "app continues in Bridge · P");
+  assert.equal(pullNotice({ ...end, error: "It stopped midway", unconfirmed: true }).title, "Check if app opened here");
   assert.deepEqual([pullNotice({ ...end, error: "No tab" }).title, pullNotice({ ...end, error: "No tab" }).action], ["app did not open here", undefined]);
 });
 

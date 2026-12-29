@@ -375,8 +375,8 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
   copies that file into the next account's `projects/` folder and opens a tab with `--resume <id> --fork-session`:
   the same conversation, told to check `git status` first. The first time you do this, Relevo asks whether to let Claude
   Code show its account-switch confirmation prompt in the new tab (`"ask"`, the fail-closed default) or opt into passing
-  `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` (`"skip"`), and saves that choice as `HANDOFF_ACCOUNT_DIALOG` in `config.js`
-  (`account-dialog.js`: the newest answer wins, only that line changes, and it waits while a dialog with fields is open).
+  `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` (`"skip"`), and saves that choice as `HANDOFF_ACCOUNT_DIALOG` in `config.js` as you answer
+  (only that line changes). The write reloads the mod, so the popup closes and a notice tells how the handoff ended.
   Otherwise (Codex on either side, or no label) it writes a
   note with the agent's last 160 screen lines, `git status` and the last 5 commits, and the new tab reads it (the
   screen is marked as a record, not instructions). Once the new agent is listed, a toast offers to close the old one,

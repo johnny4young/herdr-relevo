@@ -42,7 +42,7 @@ export async function sendPrompt(work, { home, userHome, payload, host, waitMs =
   const id = outcomeId(payload.id ?? '');
   if (!id) throw Error('Unknown message');
   const pull = payload.pull === true;
-  const file = path.join(privateDir(outcomesFolder(home)), `${id}.json`), result = { id, kind: pull ? 'pull' : 'send', name: String(payload.name || 'the agent').slice(0, 120) };
+  const file = path.join(privateDir(outcomesFolder(home)), `${id}.json`), result = { id, kind: pull ? 'pull' : 'send', name: String(payload.name || 'the agent').slice(0, 120), ...(payload.session ? { session: payload.session } : {}) };
   atomic(file, { ...result, error: 'It stopped midway', unconfirmed: true, kept: !pull, pid: process.pid, started: selfProcessIdentity()?.started });
   let prompt = null;
   try {

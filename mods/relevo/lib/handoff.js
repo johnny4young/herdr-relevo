@@ -48,6 +48,7 @@ export const outcomeId = (value) => (/^[0-9a-f-]{36}$/.test(value) ? value : nul
 
 // How a session pulled here from Claude Desktop opened.
 export function pullNotice({ name, error, blocked = false, unconfirmed = false, tab }) {
+  if (error && unconfirmed) return { title: `Check if ${name} opened here`, body: `${error}. It may have a tab.`, level: "warning" };
   if (error) return { title: `${name} did not open here`, body: error, level: "warning" };
   if (blocked) return { title: `${name} is waiting for a response in ${tab}`, level: "warning" };
   if (unconfirmed) return { title: `${name} hasn't reported yet`, body: `Check its tab, ${tab}.`, level: "warning" };
