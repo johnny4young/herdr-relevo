@@ -23,7 +23,8 @@ export function runCostLine(goal, bucket, cost, prs = 0) {
   let passed = 0, total = 0;
   for (const task of bucket.all) {
     const results = task.checksResult ?? [];
-    total += Math.max(task.checks?.length ?? 0, results.length);
+    const skipped = results.filter((check) => check?.code === "skipped").length;
+    total += Math.max(0, Math.max(task.checks?.length ?? 0, results.length) - skipped);
     passed += results.filter((check) => check?.code === 0).length;
   }
   return { minutes: meter(cost.minutes, goal.maxAgentMinutes, (n) => String(Math.round(n)), "agent min"),
