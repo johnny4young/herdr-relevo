@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
-import { install, uninstall, doctor, plan, readManifest, main, smokeTest, nodeProblem } from "../relevo.mjs";
+import { install, uninstall, doctor, plan, readManifest, main, smokeTest, nodeProblem, versionOf, stableNodePath } from "../relevo.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 let base, source, root, lines;
@@ -68,6 +68,7 @@ test("running it again changes nothing, and a dry run writes nothing at all", ()
   install({ source, root, dry: true, log });
   assert.deepEqual(fs.readdirSync(root), []);
   assert.match(lines.at(-1), /^Would install/);
+  fs.mkdirSync(path.join(root, "mods/issues"), { recursive: true });
   install({ source, root });
   const before = fs.statSync(path.join(root, "mods/relevo/main.js")).mtimeMs;
   lines = []; install({ source, root, log });
@@ -145,9 +146,10 @@ test("doctor passes a whole install and names what is missing, changed or waitin
   assert.match(lines.at(-1), /^FAIL  Relevo is not installed/);
   install({ source, root });
   lines = [];
+  const expectedNode = stableNodePath(process.execPath);
   assert.equal(doctor({ source, root, filesOnly: true, log }).failed, 0);
-  assert.deepEqual(lines, ["ok    13 files of Relevo 1.2.3", "ok    config.js is there", `ok    Runs use ${process.execPath}`]);
-  assert.equal(get("relevo-install/node"), `${process.execPath}\n`);
+  assert.deepEqual(lines, ["ok    13 files of Relevo 1.2.3", "ok    config.js is there", `ok    Runs use ${expectedNode}`]);
+  assert.equal(get("relevo-install/node"), `${expectedNode}\n`);
   fs.rmSync(path.join(root, "mods/relevo/lib/a.js"));
   put(root, "mods/relevo/main.js", "// mine\n");
   put(root, "mods/relevo/main.js.new", "// theirs\n");
@@ -155,7 +157,7 @@ test("doctor passes a whole install and names what is missing, changed or waitin
   lines = [];
   assert.equal(doctor({ source, root, filesOnly: true, log }).failed, 1);
   assert.deepEqual(lines, ["FAIL  missing: mods/relevo/lib/a.js. Run install.", "warn  changed since install (kept as yours): mods/relevo/main.js",
-    "warn  mods/relevo/main.js.new waits: merge it into your file, then delete it", "ok    config.js is there", `ok    Runs use ${process.execPath}`,
+    "warn  mods/relevo/main.js.new waits: merge it into your file, then delete it", "ok    config.js is there", `ok    Runs use ${expectedNode}`,
     "warn  installed 1.2.3, this checkout is 1.3.0: run install to update", "warn  the install is behind this checkout: 1 file differs. Run install to update"]);
 });
 
@@ -344,6 +346,32 @@ test("doctor says when the live coordinator still uses another Node", () => {
   };
   assert.equal(warned("/old/node"), true);
   assert.equal(warned(process.execPath), false);
+  const link = path.join(base, "node-link");
+  fs.symlinkSync(process.execPath, link);
+  put(root, "relevo-install/node", `${link}\n`);
+  assert.equal(warned(fs.realpathSync(process.execPath)), false, "the link leads to the coordinator's node");
+  assert.equal(warned("/old/node"), true);
+});
+
+test("an update that stopped halfway is reported, and the next one still replaces what it wrote", () => {
+  install({ source, root });
+  put(source, "mods/relevo/main.js", "// 1.3.0\n"); put(source, "mods/relevo/lib/a.js", "// 1.3.0\n"); put(source, "CHANGELOG.md", "## 1.3.0 · x\n");
+  const blocked = path.join(root, "mods/relevo/main.js");
+  // The rename onto main.js fails once lib/a.js is written, as when the disk is full.
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => { if (to === blocked) throw Error("disk full"); rename(from, to); };
+  try { assert.throws(() => install({ source, root }), /disk full/); } finally { fs.renameSync = rename; }
+  assert.equal(get("mods/relevo/lib/a.js"), "// 1.3.0\n");
+  assert.equal(readManifest(root).version, "1.2.3");
+  doctor({ source, root, filesOnly: true, log });
+  assert.ok(lines.includes("FAIL  The last update did not finish. Run install."));
+  assert.deepEqual(lines.filter((line) => line.includes("kept as yours")), []);
+
+  put(source, "mods/relevo/main.js", "// 1.4.0\n"); put(source, "mods/relevo/lib/a.js", "// 1.4.0\n"); put(source, "CHANGELOG.md", "## 1.4.0 · x\n");
+  install({ source, root });
+  assert.equal(get("mods/relevo/lib/a.js"), "// 1.4.0\n");
+  assert.equal(fs.existsSync(path.join(root, "mods/relevo/lib/a.js.new")), false);
+  assert.equal(readManifest(root).pending, undefined);
 });
 
 test("an install keeps the ten newest backups and leaves other folders there alone", () => {
@@ -430,4 +458,54 @@ test("doctor asks for terminal-notifier only on a Mac whose Herdr has no OS noti
   fs.appendFileSync(path.join(root, "mods/relevo/config.js"), '\nexport const ALERTS_VIA = "terminal-notifier";\n');
   assert.equal(warned("darwin"), true, "Settings asks for it");
   assert.equal(warned("linux"), false);
+});
+
+test("install and doctor give the command that installs herdr-issues, until it is there", () => {
+  const app = path.join(base, "my app"), command = `cp -R "$tmp/mods/issues" '${app}/mods'/issues`;
+  fs.mkdirSync(app);
+  install({ source, root: app, log });
+  assert.ok(lines.find((line) => line.startsWith("note   mod issues is missing")).includes(command));
+  lines = []; doctor({ source, root: app, env: { PATH: "", HOME: base }, log });
+  assert.ok(lines.find((line) => line.startsWith("FAIL  mod issues is missing")).includes(command));
+  lines = []; doctor({ source, root: app, redact: true, env: { PATH: "", HOME: base }, log });
+  assert.match(lines.find((line) => line.startsWith("FAIL  mod issues")), / <herdr-app>\/mods\/issues /);
+  fs.mkdirSync(path.join(app, "mods/issues"));
+  lines = []; install({ source, root: app, log }); doctor({ source, root: app, env: { PATH: "", HOME: base }, log });
+  assert.deepEqual(lines.filter((line) => line.includes("issues")), ["ok    mod issues"]);
+});
+
+test("an older source does not replace a newer install unless asked, and doctor does not call it behind", () => {
+  put(source, "VERSION", "1.10.0\n");
+  install({ source, root });
+  put(source, "VERSION", "not a version\n");
+  assert.equal(versionOf(source), "1.2.3");
+  put(source, "mods/relevo/main.js", "// older\n");
+  assert.throws(() => install({ source, root }), /Installed Relevo 1\.10\.0 is newer than 1\.2\.3\. Pass --allow-downgrade/);
+  lines = []; doctor({ source, root, env: { PATH: "", HOME: base }, log });
+  assert.ok(lines.includes("warn  installed 1.10.0 is newer than this source (1.2.3)"));
+  assert.deepEqual(lines.filter((line) => /behind|run install/i.test(line)), []);
+  fs.rmSync(path.join(root, "mods/relevo/lib/a.js"));
+  lines = []; doctor({ source, root, filesOnly: true, log });
+  assert.ok(lines.includes("FAIL  missing: mods/relevo/lib/a.js. Run update."));
+  install({ source, root, allowDowngrade: true });
+  assert.equal(readManifest(root).version, "1.2.3");
+});
+
+test("Runs use Homebrew's link to node, which stays when it upgrades", () => {
+  const node = path.join(base, "Cellar/node@26/26.15.1/bin/node"), link = path.join(base, "opt/node@26/bin/node");
+  put(base, "Cellar/node@26/26.15.1/bin/node", "");
+  assert.equal(stableNodePath(node), node, "not linked");
+  fs.mkdirSync(path.join(base, "opt"));
+  fs.symlinkSync(path.join(base, "Cellar/node@26/26.15.1"), path.join(base, "opt/node@26"));
+  assert.equal(stableNodePath(node), link);
+  assert.equal(stableNodePath("/usr/local/bin/node"), "/usr/local/bin/node");
+});
+
+test("main prints the version, and takes the update options only where they apply", () => {
+  for (const command of ["version", "--version", "-v"]) {
+    lines = [];
+    assert.equal(main([command, "--source", source], { log }), 0);
+    assert.deepEqual(lines, ["1.2.3"]);
+  }
+  for (const args of [["update", "--version"], ["install", "--version", "1.2.3"], ["install", "--skip-doctor"], ["doctor", "--allow-downgrade"]]) assert.equal(main([...args, "--root", root], { log }), 2, args.join(" "));
 });
