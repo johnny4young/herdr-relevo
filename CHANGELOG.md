@@ -16,6 +16,8 @@
 - **Relevo requires Node.js 26.15.1 or newer.** Earlier 26 releases have a critical bug in `JSON.parse` (CVE-2026-143945), so `install` refuses them and `doctor` also checks the Node your Runs use. After upgrading Node, run `./install.sh` again, and stop and start Glance and its forwarder if you use them.
 - **Dated comparison and migration guide.** Added [docs/comparison.md](docs/comparison.md) comparing Relevo with Claude Code (`claude agents`), Conductor, Paradev, Vibe Kanban and Claude Squad, with verified source links and a concept map for adopting existing worktrees from other tools.
 - **The landing page includes an interactive keyboard-driven relay demo.** Visitors can step through all four lanes with `j`/`k` or the pointer to answer an agent, inspect and accept a run, land a pull request, and remove a merged worktree without installing Herdr first.
+- **`doctor` warns about Codex on an Intel Mac**, where OpenAI ends support for its CLI on 2027-01-15.
+- **How to keep Deep review on Opus 5.5.** Since Claude Code 2.1.354 `opus` is Opus 5.6, which requires data retention unless your organization is confirmed for zero data retention with it. The README and `config.js` say how to stay on 5.5, and why to set an effort.
 
 ## 0.30.0 · 2026-12-25
 
