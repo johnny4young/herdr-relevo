@@ -37,35 +37,53 @@ function makeNode(tag, document) {
     appendChild(child) { this.children.push(child); return child; },
     replaceChildren(...children) { this.children = children; },
     addEventListener(type, fn) { this.handlers[type] = fn; },
-    closest(sel) { return sel === "button[data-action]" && this.getAttribute("data-action") ? this : null; },
+    closest(sel) {
+      const [, name, value] = sel.match(/^button(?:\[([\w-]+)(?:="([^"]+)")?\])?$/);
+      const has = !name || (value ? attrs.get(name) === value : attrs.has(name));
+      return tag === "button" && has ? this : null;
+    },
     contains: () => true,
     focus() { document.activeElement = this; },
-    querySelector(sel) { return findByFocusId(this, sel.match(/^\[data-focus-id="([^"]+)"\]$/)[1]); },
+    // Only the detail pane is looked up by class; it sits below the rows, as on a phone.
+    querySelector(sel) { return find(this, sel === ".demo__pane--detail" ? (n) => n.className?.includes("demo__pane--detail") : byFocusId(sel.match(/"([^"]+)"/)[1])); },
+    getBoundingClientRect() { return this.className.includes("demo__pane--detail") ? { top: 600 } : { bottom: 100 }; },
+    scrollIntoView() { document.revealed = this; },
   };
 }
 
-function findByFocusId(root, id) {
-  if (root.getAttribute?.("data-focus-id") === id) return root;
+const byFocusId = (id) => (node) => node.getAttribute?.("data-focus-id") === id;
+function find(root, wanted) {
+  if (wanted(root)) return root;
   for (const child of root.children ?? []) {
-    const found = findByFocusId(child, id);
+    const found = find(child, wanted);
     if (found) return found;
   }
   return null;
 }
 
-// The mounted demo: click a control by its focus id, and read where focus went.
+// The mounted demo: click or press a key on a control by its focus id, and read what got focus or was scrolled to.
 function mountDemo() {
   const document = { activeElement: null };
   const app = makeNode("div", document), stage = makeNode("div", document);
   loadDemo({ "demo-app": app, "demo-stage": stage }, document);
+  const control = (id) => {
+    const target = find(stage, byFocusId(id));
+    assert.ok(target, `no control ${id}`);
+    return target;
+  };
   return {
     stage,
-    click(id) {
-      const target = findByFocusId(stage, id);
-      assert.ok(target, `no control ${id}`);
-      app.handlers.click({ target });
+    control,
+    click: (id) => app.handlers.click({ target: control(id), detail: 1 }),
+    // As a browser does, Enter on a button clicks it unless the page prevents it.
+    press(id, key) {
+      const target = control(id);
+      let prevented = false;
+      app.handlers.keydown({ target, key, preventDefault() { prevented = true; } });
+      if (key === "Enter" && !prevented) app.handlers.click({ target, detail: 0 });
     },
     focused: () => document.activeElement?.getAttribute("data-focus-id"),
+    revealed: () => document.revealed?.getAttribute("data-focus-id") ?? document.revealed?.className,
   };
 }
 
@@ -395,11 +413,11 @@ test("the page's static copy shows the rows the script starts with", () => {
 });
 
 test("an accepted run lands like any ready PR", () => {
-  const { click, stage } = mountDemo();
+  const { click, control } = mountDemo();
   for (const id of ["row-run-result", "arm-accept", "confirm-accept", "row-run-result", "arm-land", "confirm-land"]) click(id);
   const text = (node) => (node.textContent ?? "") + (node.children ?? []).map(text).join("");
-  assert.match(text(findByFocusId(stage, "row-run-result")), /Landed #84/);
-  assert.doesNotMatch(text(findByFocusId(stage, "row-ready-pr")), /Landed/);
+  assert.match(text(control("row-run-result")), /Landed #84/);
+  assert.doesNotMatch(text(control("row-ready-pr")), /Landed/);
 });
 
 test("the shortcut legend is a named group", () => {
@@ -416,4 +434,24 @@ test("Inspect diff keeps focus while Accept is armed", () => {
   assert.equal(focused(), "confirm-accept");
   click("toggle-diff");
   assert.equal(focused(), "toggle-diff");
+});
+
+test("keys act on the focused row, not on another one that is selected", () => {
+  const { press, focused } = mountDemo();
+  press("row-ready-pr", "Enter");
+  assert.equal(focused(), "row-ready-pr", "Enter selects it and answers nobody");
+  press("row-stale-worktree", "d");
+  assert.equal(focused(), "confirm-remove");
+  press("row-run-result", "j");
+  assert.equal(focused(), "row-working-agent");
+});
+
+test("a key scrolls to what it focused, a tap on a row to the detail below", () => {
+  const { click, press, revealed } = mountDemo();
+  click("row-run-result");
+  assert.match(revealed(), /demo__pane--detail/);
+  press("row-run-result", "a");
+  assert.equal(revealed(), "confirm-accept");
+  press("confirm-accept", "Enter");
+  assert.equal(revealed(), "row-agent-question");
 });

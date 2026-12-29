@@ -895,13 +895,24 @@
       const target = (focusId && stageEl.querySelector(`[data-focus-id="${focusId}"]`))
         || (state.selectedId && stageEl.querySelector(`[data-focus-id="row-${state.selectedId}"]`))
         || stageEl.querySelector('[data-focus-id="reset"]');
-      if (target && typeof target.focus === "function") {
-        target.focus({ preventScroll: true });
+      if (target) target.focus({ preventScroll: true });
+      return target;
+    }
+
+    // A key brings what it focused into view. A tap brings the detail when it sits below the lanes, or the
+    // confirm button it armed; anything else the visitor tapped is already on screen.
+    function reveal(action, target, pointer) {
+      if (!target) return;
+      if (!pointer || action.type === "arm") {
+        target.scrollIntoView({ block: "nearest" });
+      } else if (action.type === "select") {
+        const detail = stageEl.querySelector(".demo__pane--detail");
+        const stacked = detail.getBoundingClientRect().top >= target.getBoundingClientRect().bottom;
+        if (stacked) detail.scrollIntoView({ block: "nearest" });
       }
     }
 
-    function dispatch(action, shouldFocus, triggerFocusId) {
-      if (!action) return;
+    function dispatch(action, pointer, triggerFocusId) {
       const prevActive = document.activeElement;
       const activeFocusId = prevActive && typeof prevActive.getAttribute === "function"
         ? prevActive.getAttribute("data-focus-id")
@@ -913,9 +924,7 @@
       renderStage(stageEl, state);
       const msg = formatAnnouncement(state);
       if (msg) announce(msg);
-      if (shouldFocus) {
-        focusTarget(computeNextFocus(action, state, prevFocusId));
-      }
+      reveal(action, focusTarget(computeNextFocus(action, state, prevFocusId)), pointer);
     }
 
     function targetKindOf(target) {
@@ -928,18 +937,26 @@
     }
 
     appEl.addEventListener("keydown", (event) => {
-      const action = keyToAction(state, {
+      // A screen reader can focus a row without clicking it. Keys then act on that row, and Enter or Space
+      // fall through to its click, which selects it.
+      const row = event.target.closest('button[data-role="row"]');
+      const strayed = Boolean(row) && row.getAttribute("data-id") !== state.selectedId;
+      const from = strayed && event.key !== "Escape"
+        ? applyAction(state, { type: "select", id: row.getAttribute("data-id") })
+        : state;
+      const action = keyToAction(from, {
         key: event.key,
         repeat: Boolean(event.repeat),
         metaKey: Boolean(event.metaKey),
         ctrlKey: Boolean(event.ctrlKey),
         altKey: Boolean(event.altKey),
-        targetKind: targetKindOf(event.target),
+        targetKind: strayed ? "button" : targetKindOf(event.target),
       });
       if (!action) return;
       event.preventDefault();
       if (action.type === "block_repeat" || action.type === "noop_handled") return;
-      dispatch(action, true);
+      state = from;
+      dispatch(action, false);
     });
 
     appEl.addEventListener("click", (event) => {
@@ -953,19 +970,21 @@
       const kind = btn.getAttribute("data-action");
       const id = btn.getAttribute("data-id");
       const triggerId = btn.getAttribute("data-focus-id");
-      if (kind === "select") dispatch({ type: "select", id }, true, triggerId);
-      else if (kind === "answer") dispatch({ type: "answer", choiceIndex: Number(btn.getAttribute("data-choice")) }, true, triggerId);
-      else if (kind === "toggle-diff") dispatch({ type: "toggle_diff" }, true, triggerId);
-      else if (kind === "arm-accept") dispatch({ type: "arm", action: "accept" }, true, triggerId);
-      else if (kind === "confirm-accept") dispatch({ type: "confirm_accept" }, true, triggerId);
-      else if (kind === "arm-land") dispatch({ type: "arm", action: "land" }, true, triggerId);
-      else if (kind === "confirm-land") dispatch({ type: "confirm_land" }, true, triggerId);
-      else if (kind === "toggle-mark") dispatch({ type: "toggle_mark", id }, true, triggerId);
-      else if (kind === "clear-marks") dispatch({ type: "clear_marks" }, true, triggerId);
-      else if (kind === "arm-remove") dispatch({ type: "arm", action: "remove" }, true, triggerId);
-      else if (kind === "confirm-remove") dispatch({ type: "confirm_remove" }, true, triggerId);
-      else if (kind === "cancel-arm") dispatch({ type: "cancel_arm" }, true, triggerId);
-      else if (kind === "reset") dispatch({ type: "reset" }, true, triggerId);
+      // Enter and Space click with no pointer: detail is 0.
+      const pointer = event.detail > 0;
+      if (kind === "select") dispatch({ type: "select", id }, pointer, triggerId);
+      else if (kind === "answer") dispatch({ type: "answer", choiceIndex: Number(btn.getAttribute("data-choice")) }, pointer, triggerId);
+      else if (kind === "toggle-diff") dispatch({ type: "toggle_diff" }, pointer, triggerId);
+      else if (kind === "arm-accept") dispatch({ type: "arm", action: "accept" }, pointer, triggerId);
+      else if (kind === "confirm-accept") dispatch({ type: "confirm_accept" }, pointer, triggerId);
+      else if (kind === "arm-land") dispatch({ type: "arm", action: "land" }, pointer, triggerId);
+      else if (kind === "confirm-land") dispatch({ type: "confirm_land" }, pointer, triggerId);
+      else if (kind === "toggle-mark") dispatch({ type: "toggle_mark", id }, pointer, triggerId);
+      else if (kind === "clear-marks") dispatch({ type: "clear_marks" }, pointer, triggerId);
+      else if (kind === "arm-remove") dispatch({ type: "arm", action: "remove" }, pointer, triggerId);
+      else if (kind === "confirm-remove") dispatch({ type: "confirm_remove" }, pointer, triggerId);
+      else if (kind === "cancel-arm") dispatch({ type: "cancel_arm" }, pointer, triggerId);
+      else if (kind === "reset") dispatch({ type: "reset" }, pointer, triggerId);
     });
 
     function focusSelectedRow() {

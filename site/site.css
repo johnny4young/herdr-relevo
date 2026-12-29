@@ -255,6 +255,7 @@ kbd { display: inline-grid; place-items: center; min-width: 26px; height: 26px; 
 }
 .demo__progress { color: var(--muted); font-size: 0.86rem; font-weight: 600; font-family: var(--mono); }
 .demo__progress.is-done { color: var(--ready); }
+.demo__pane--detail, .demo button { scroll-margin-block: 12px; }
 .demo__grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; background: var(--line); }
 .demo__pane { min-width: 0; padding: 14px 16px; }
 .demo__pane--list { display: grid; gap: 12px; align-content: start; background: var(--ground); }
