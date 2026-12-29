@@ -184,7 +184,8 @@ test("Codex approve-for-me is opt-in and provider speeds emit native tier flags"
 
   // Codex 0.180 reviews workspace-write approvals itself unless told who does.
   const sandboxedArgs = (config) => PROVIDERS.codex.runArgs({ role: "executor", home: "/h", sandboxed: true, config });
-  assert.deepEqual(sandboxedArgs({}).slice(2, -2),
+  assert.ok(!sandboxedArgs({}).includes("-m"), "unset RUN_CODEX_MODEL omits -m");
+  assert.deepEqual(sandboxedArgs({}).slice(0, -2),
     ["--sandbox", "workspace-write", "--ask-for-approval", "on-request", "-c", 'approvals_reviewer="user"']);
   assert.ok(!sandboxedArgs({ RUN_CODEX_APPROVAL: "approve-for-me" }).some((a) => a.startsWith("approvals_reviewer")), "the opt-in keeps Codex's review");
   assert.ok(!defaultArgs.some((a) => a.startsWith("approvals_reviewer")), "without the sandbox Codex already asks the person");
@@ -201,8 +202,8 @@ test("Codex approve-for-me is opt-in and provider speeds emit native tier flags"
   assert.equal(parsedSettings.fastMode, true);
   assert.deepEqual(parsedSettings.permissions, { allow: [] });
 
-  const codexUltra = PROVIDERS.codex.modelArgs({ effort: "high", speed: "ultrafast" }, ["-m", "gpt-6-luna"]);
-  assert.ok(codexUltra.includes('service_tier="ultrafast"'));
+  const codexUltra = PROVIDERS.codex.modelArgs({ effort: "high", speed: "ultrafast" }, []);
+  assert.deepEqual(codexUltra, ["-c", 'model_reasoning_effort="high"', "-c", 'service_tier="ultrafast"']);
 
   const accounts = [{ key: "personal", provider: "claude" }, { key: "codex", provider: "codex" }, { key: "agy", provider: "agy" }];
   assert.deepEqual(speedsFor("codex", accounts), ["standard", "fast", "ultrafast"]);

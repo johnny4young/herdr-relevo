@@ -1,7 +1,7 @@
 name: Centinela Execute (Opt-in Tier 2)
 
 # Calls the centralized Tier 2 reusable workflow for `/centinela draft-pr` (`centinela: draft-pr`
-# label) on issues and `/centinela fix-nits` on pull requests. Strictly separate from Tier 1.
+# label) on issues and `/centinela fix-nits <sha>` on pull requests. Strictly separate from Tier 1.
 on:
   issues:
     types: [labeled]
@@ -17,7 +17,6 @@ jobs:
       pull-requests: write
       issues: write
       id-token: write
-    uses: centinela-dev/centinela/.github/workflows/reusable-centinela-execute.yml@94d61e6d2645f1bcc768d9a864452c093223d8a5 # v1.11.2
+    uses: centinela-dev/centinela/.github/workflows/reusable-centinela-execute.yml@6beb5e137f78aa6ee461e4e177a3c0d179b54e65 # v1.16.3
     with:
       runs-on: ubuntu-latest
-    secrets: inherit
