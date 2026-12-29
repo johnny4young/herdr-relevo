@@ -30,10 +30,11 @@ const HELP = `Usage: relevo.mjs <install|doctor|smoke|uninstall|glance|stats|mcp
   glance      Manage the opt-in loopback Glance SSE feed: glance <start|stop|status> [--port <n>] [--tailscale --tailscale-user <login>]
               and its webhook alert forwarder: glance forward [--url <https://...>|stop|status]
   stats       Show prompt-cache hit ratios and stuck/rejected run causes: stats [--days <n>] [--account <key>] [--json]
-  mcp         Answer an agent over MCP (stdio, read-only): account quotas, runs and Land Trains
+  mcp         Answer an agent over MCP (stdio, read-only): mcp [--root <dir>] [--home <dir>]
 
   --dry-run        Say what would change and write nothing
   --root <dir>     The Herdr app folder (default: $HERDR_APP_HOME, else ~/.config/herdr-app)
+  --home <dir>     mcp: the home folder for quota snapshots (default: $RELEVO_HOME, $HOME, else os.homedir())
   --source <dir>   A Relevo checkout (default: the one this script is in)
   --files-only     doctor: only the installed files, not the programs or the keys
   --json           doctor, stats: print JSON
@@ -93,6 +94,9 @@ export function sourceFiles(source, on = PANEL_KEYS) {
   return files;
 }
 
+// No empty last resort: it would make every path relative to the current folder.
+export const defaultHome = () => os.homedir() || os.userInfo().homedir;
+const isFolder = (dir) => { try { return fs.statSync(dir).isDirectory(); } catch { return false; } };
 export const versionOf = (source) => /^## (\d+\.\d+\.\d+)/m.exec(read(path.join(source, 'CHANGELOG.md'))?.toString() ?? '')?.[1] ?? 'unknown';
 const manifestPath = (root) => path.join(root, STATE, 'installed.json');
 export function readManifest(root) {
@@ -296,7 +300,7 @@ export async function smokeTest({ root, env = process.env, log = () => {}, run }
   return result;
 }
 
-export function doctor({ source, root, filesOnly = false, json = false, redact = false, env = process.env, log = () => {}, nodeVersion = process.versions.node, ps }) {
+export function doctor({ source, root, filesOnly = false, json = false, redact = false, env = process.env, log = () => {}, nodeVersion = process.versions.node, platform = process.platform, arch = process.arch, ps }) {
   const checks = [], add = (level, text) => { checks.push({ level, text }); if (!json) log(`${level === 'fail' ? 'FAIL' : level.padEnd(4)}  ${text}`); };
   const ok = (text) => add('ok', text), warn = (text) => add('warn', text), fail = (text) => add('fail', text);
   const show = names({ root, source, home: env.HOME ?? os.homedir(), redact, env });
@@ -311,7 +315,7 @@ export function doctor({ source, root, filesOnly = false, json = false, redact =
   const done = () => {
     const failed = checks.filter((check) => check.level === 'fail').length;
     if (json) log(JSON.stringify({
-      schemaVersion: 1, ok: !failed, redacted: redact, platform: `${process.platform} ${process.arch}`,
+      schemaVersion: 1, ok: !failed, redacted: redact, platform: `${platform} ${arch}`,
       relevo: { installed: manifest?.version ?? null, checkout: current, root: show.root, source: source ? show.source : null },
       herdr: herdr && { app: show.version(herdr.app), hc: show.version(herdr.core), smoke: smokeState },
       node: { version: show.version(nodeVersion), nvmrc: show.version(nvmrc), problem: problemOf(nodeVersion), runs },
@@ -380,6 +384,9 @@ export function doctor({ source, root, filesOnly = false, json = false, redact =
   }
   for (const name of ['git', 'gh', 'hc', 'jq']) if (onPath(name, env)) ok(name); else fail(`${name} is not on PATH`);
   if (!onPath('claude', env) && !onPath('codex', env)) fail('neither claude nor codex is on PATH'); else ok(['claude', 'codex'].filter((name) => onPath(name, env)).join(' and '));
+  const codexOn = onPath('codex', env) && !/^\s*export const USE_CODEX\s*=\s*false\b/m.test(read(path.join(root, CONFIG))?.toString() ?? '');
+  // Under Rosetta an Apple silicon Mac reports x64 too.
+  if (codexOn && platform === 'darwin' && arch === 'x64') warn('OpenAI ends Codex CLI support on Intel Macs on 2027-01-15. On an Apple silicon Mac, install the native Node and Codex');
   if (!onPath('terminal-notifier', env)) warn('terminal-notifier is not installed: a click on an alert will not land on the agent');
   const problem = problemOf(nodeVersion);
   if (problem) fail(problem); else ok(`node ${show.version(nodeVersion)}`);
@@ -394,7 +401,7 @@ export function doctor({ source, root, filesOnly = false, json = false, redact =
 }
 
 export function stats({ root, days = 7, account = null, json = false, env = process.env, now = new Date(), log = () => {} }) {
-  const home = env.HOME ?? os.homedir();
+  const home = env.HOME || defaultHome();
   const reportFile = env.RELEVO_USAGE_REPORT || path.join(home, '.local/state/relevo/usage/report.json');
   const stateFile = path.join(root, 'relevo-workflow', 'state.json');
   const readJson = (file) => {
@@ -409,18 +416,31 @@ export function stats({ root, days = 7, account = null, json = false, env = proc
   return payload;
 }
 
-export function main(argv, { log = console.log, env = process.env } = {}) {
+export function main(argv, { log = console.log, errorLog = console.error, env = process.env } = {}) {
   const [command, ...rest] = argv, options = { source: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
-    root: env.HERDR_APP_HOME || path.join(env.HOME ?? os.homedir(), '.config/herdr-app') };
+    root: env.HERDR_APP_HOME };
   if (command === 'glance') {
     return import('../mods/relevo/runtime/glance-server.mjs')
       .then(({ runGlanceCli }) => runGlanceCli(rest, { log, env }))
       .catch((error) => { log(`relevo: ${error.message}`); return 1; });
   }
   if (command === 'mcp') {
+    let mcpRoot, mcpHome;
+    for (let i = 0; i < rest.length; i++) {
+      if (rest[i] === '--root' || rest[i] === '--home') {
+        const flag = rest[i], dir = rest[++i];
+        // A wrong folder would answer empty, as if there were no quotas or runs.
+        if (!dir || !isFolder(dir)) { errorLog(`relevo: ${flag} needs an existing folder${dir ? `, not ${dir}` : ''}`); return 2; }
+        if (flag === '--root') mcpRoot = path.resolve(dir);
+        else mcpHome = path.resolve(dir);
+      } else {
+        errorLog(`Unknown option: ${rest[i]}\n\n${HELP}`);
+        return 2;
+      }
+    }
     return import('./relevo-mcp.mjs')
-      .then(({ runMcpServer }) => runMcpServer({ env }))
-      .catch((error) => { log(`relevo: ${error.message}`); return 1; });
+      .then(({ runMcpServer }) => runMcpServer({ env, home: mcpHome, appHome: mcpRoot }))
+      .catch((error) => { errorLog(`relevo: ${error.message}`); return 1; });
   }
   for (let i = 0; i < rest.length; i++) {
     if (rest[i] === '--dry-run') options.dry = true;
@@ -437,6 +457,8 @@ export function main(argv, { log = console.log, env = process.env } = {}) {
     else { log(`Unknown option: ${rest[i]}\n\n${HELP}`); return 2; }
   }
   try {
+    // Looked up late: it can throw, and --root makes it needless.
+    options.root ||= path.join(env.HOME || defaultHome(), '.config/herdr-app');
     if (command === 'install') install({ ...options, log });
     else if (command === 'uninstall') uninstall({ ...options, log });
     else if (command === 'doctor') return doctor({ ...options, env, log }).failed ? 1 : 0;
@@ -452,4 +474,6 @@ export function main(argv, { log = console.log, env = process.env } = {}) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) Promise.resolve(main(process.argv.slice(2))).then((code) => { process.exitCode = code; });
+// Real paths, so a checkout reached through a symlink still runs.
+const runDirectly = () => { try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
+if (runDirectly()) Promise.resolve(main(process.argv.slice(2))).then((code) => { process.exitCode = code; });
