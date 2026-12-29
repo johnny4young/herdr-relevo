@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import os from "node:os";
-import path from "node:path";
 import { execFile as nodeExecFile } from "node:child_process";
 import { promisify } from "node:util";
 import { parseLinuxMeminfo, parseMacMemory } from "../lib/machine-health.js";
@@ -79,28 +78,4 @@ export async function sampleHealth({ platform = process.platform, home = os.home
     disk,
     disks,
   };
-}
-
-export async function biggestFolders(dirPath, { n = 3, timeoutMs = 15000, execImpl = execFileAsync } = {}) {
-  const raw = await runText("du", ["-x", "-k", "-d", "2", dirPath], execImpl, timeoutMs);
-  if (!raw) return null;
-  const root = path.resolve(dirPath);
-  const sizes = new Map();
-  for (const line of raw.split("\n")) {
-    const tab = line.indexOf("\t");
-    if (tab < 1) continue;
-    const kb = Number(line.slice(0, tab).trim());
-    const p = line.slice(tab + 1).trim();
-    if (Number.isFinite(kb) && p) sizes.set(path.resolve(p), kb * 1024);
-  }
-  const top = [...sizes.keys()].filter((p) => path.dirname(p) === root)
-    .sort((a, b) => sizes.get(b) - sizes.get(a)).slice(0, n);
-  if (!top.length) return null;
-  const biggestSize = sizes.get(top[0]);
-  return top.filter((p) => sizes.get(p) * 20 >= biggestSize).map((p) => {
-    const kids = [...sizes.keys()].filter((k) => path.dirname(k) === p)
-      .sort((a, b) => sizes.get(b) - sizes.get(a));
-    const child = kids[0] && sizes.get(kids[0]) * 2 > sizes.get(p) ? kids[0] : null;
-    return { path: p, bytes: sizes.get(p), child };
-  });
 }
