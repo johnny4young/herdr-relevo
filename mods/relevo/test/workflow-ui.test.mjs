@@ -753,6 +753,8 @@ test('worktree setup skips an account at its limit by default and marks it in th
   assert.notEqual(executor, 'codex');
   v.taskSetupOpen = true; v.form.title.set_value('t'); v.form.criteria.set_value('c');
   assert.match(text(find(v.render(), 'workflow-executor-account-codex')), /^X Codex 100%$/);
+  v.quotas = { codex: { updated: 1, h5: null, d7: null } };
+  assert.match(text(find(v.render(), 'workflow-executor-account-codex')), /^X Codex$/, 'ended windows show no number');
   v.close();
 });
 
@@ -1109,5 +1111,25 @@ test('a task whose reviewer failed to open appears under Needs me with failure s
   const chip = find(tree, 'workflow-chip-review');
   assert.equal(text(chip), '✗ Reviewer did not open');
   assert.equal(chip.ink, theme().blocked);
+  v.close();
+});
+
+test('workflow detail renders skipped checks with their reason and allows retrying a blocked review', async () => {
+  const reason = "checks not run: the Python environment belongs to the writer's folder";
+  const task = {
+    id: 'py-skip', goalId: 'g', title: 'Second opinion · api', state: 'blocked', revision: 'rev-1',
+    root: '/tmp/snap', executor: { address: 'w1', label: 'Writer' }, reviewer: { address: 'r1', label: 'Reviewer' },
+    round: 1, maxRounds: 2, checks: [['pytest']], checksResult: [{ argv: ['pytest'], code: 'skipped', stderr: reason }],
+    attempts: [{ id: 'a1', role: 'reviewer', state: 'reported', report: { status: 'blocked', summary: 'Need clarification' } }],
+    messages: [], evidence: [],
+  };
+  fake.files['/home/test/.config/herdr-app/relevo-workflow/state.json'] = JSON.stringify({ tasks: [task], events: [], preferences: [], engine: { enabled: true } });
+  const { v, cx } = await setup();
+  let tree = v.render();
+  assert.ok(find(tree, 'workflow-action-retry-review'), 'Retry review stays available when checks are skipped');
+  click(find(tree, 'workflow-tab-Changes'), cx);
+  tree = v.render();
+  assert.ok(text(tree).includes(`pytest · ${reason}`), 'Tests list shows skipped reason instead of didn\'t finish');
+  assert.ok(!text(tree).includes("didn't finish (skipped)"));
   v.close();
 });

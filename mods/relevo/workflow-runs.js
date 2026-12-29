@@ -4,6 +4,7 @@ import { agents, terminals, exec, appHome, home as userHome, notify, run, panes,
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, openUrl } from "./ui.js";
 import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, pausedAccounts, providerFor } from "./accounts.js";
+import { marginOf } from "./lib/margin.js";
 import { quotaRisk } from "./lib/quota-routing.js";
 import { WorkflowDraftView } from "./workflow-draft-view.js";
 import { accountFor } from "./context.js";
@@ -86,7 +87,7 @@ export class WorkflowRuns extends WorkflowDraftView {
     return h_flex().w_full().min_w(0).gap(8).items_center()
       .child(div().w(80).flex_none().text_size(11).text_color(t.dim).child(label))
       .child(h_flex().flex_1().min_w(0).flex_wrap().gap(4).children(runnableAccounts().map((account) => {
-        const q = this.quotas?.[account.key], pct = q ? Math.round(Math.max(q.h5?.pct ?? 0, q.d7?.pct ?? 0)) : null, on = chosen[role] === account.key, taken = other === account.key;
+        const q = this.quotas?.[account.key], room = marginOf(q), pct = room === null ? null : Math.round(100 - room), on = chosen[role] === account.key, taken = other === account.key;
         return h_flex().id(`workflow-${role}-account-${account.key}`).h(28).px(8).gap(6).items_center().rounded(7).border_1()
           .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.background)
           .when(!taken, (el) => el.cursor_pointer().hover((st) => st.border_color(t.accent))

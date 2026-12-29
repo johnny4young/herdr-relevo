@@ -379,6 +379,10 @@ test("the fix at a glance: majors handled and left, Ask to fix on what is left, 
   const { statusWords } = await import("../lib/run-panel.js");
   assert.equal(statusWords({ state: "needs_you", checks: [["make", "test"]], checksResult: [{ argv: ["make", "test"], code: 0 }], reviewer: { label: "Codex" },
     attempts: [{ role: "executor", report: { status: "completed" } }, { role: "reviewer", report: { status: "completed" } }] }).text, "Ready to accept · make test passed · Codex approved");
+  assert.equal(statusWords({ state: "needs_you", checks: [["npm", "test"], ["pytest"]], checksResult: [{ argv: ["npm", "test"], code: 0 }, { argv: ["pytest"], code: "skipped" }], reviewer: { label: "Codex" },
+    attempts: [{ role: "executor", report: { status: "completed" } }, { role: "reviewer", report: { status: "completed" } }] }).text, "Ready to accept · 1 of 1 check passed · 1 not run · Codex approved");
+  assert.equal(statusWords({ state: "needs_you", checks: [["pytest"]], checksResult: [{ argv: ["pytest"], code: "skipped" }], reviewer: { label: "Codex" },
+    attempts: [{ role: "reviewer", report: { status: "completed" } }] }).text, "Ready to accept · tests not run · Codex approved");
 });
 
 test("an accepted run commits with the writer's message in the repository's style, never the prompt", async () => {

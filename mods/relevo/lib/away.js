@@ -1,4 +1,5 @@
 // What happened while you were away: pure, so the tests can feed it a whole absence.
+import { FIVE_HOURS, WEEK } from "./time.js";
 
 export const AWAY_AFTER = 10 * 60 * 1000;
 
@@ -9,6 +10,18 @@ export const leftAt = ({ active, now, lastTick }) => {
 };
 
 const RESTING = new Set(["done", "idle"]);
+
+// Claude rounds a window's start down to the hour.
+const START_SLACK = 3600;
+
+// Points of a window spent since `was`. One unknown then counts from 0, unless its reset says it was already open.
+function spentIn(name, was, q, since) {
+  const w = q?.[name];
+  if (!w || !was) return 0;
+  if (was[name]) return w.pct - was[name].pct;
+  const length = name === "h5" ? FIVE_HOURS : w.span ?? WEEK;
+  return w.resets && w.resets - length < since / 1000 - START_SLACK ? 0 : w.pct;
+}
 
 // agents: [{ address, status }]; worked: addresses seen working while away; quotas: { key: { h5, d7 } }.
 export function awaySummary({ since, now, agents, worked, events, quotasBefore, quotasNow, labels = {} }) {
@@ -24,8 +37,7 @@ export function awaySummary({ since, now, agents, worked, events, quotasBefore, 
   }
   const quota = [];
   for (const [key, q] of Object.entries(quotasNow ?? {})) {
-    const was = quotasBefore?.[key], used = (w) => (q?.[w] && was?.[w] ? q[w].pct - was[w].pct : 0);
-    const h5 = used("h5"), d7 = used("d7");
+    const was = quotasBefore?.[key], h5 = spentIn("h5", was, q, since), d7 = spentIn("d7", was, q, since);
     if (h5 > 0 || d7 > 0) quota.push({ key, label: labels[key] ?? key, h5: Math.max(0, h5), d7: Math.max(0, d7) });
   }
   if (!finished.length && !waiting.length && !prs.length && !quota.length) return null;

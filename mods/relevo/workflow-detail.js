@@ -44,7 +44,7 @@ export class WorkflowDetail extends WorkflowRuns {
     // The coordinator validates task.revision against the live checkout fingerprint.
     // A historical attempt revision is not part of that command guard.
     const hasRevision = Boolean(task.revision);
-    const checksPassed = (task.checksResult ?? []).every((check) => check.code === 0);
+    const checksPassed = (task.checksResult ?? []).every((check) => check.code === 0 || check.code === "skipped");
     const reviewBudgetAvailable = (task.attempts ?? []).filter((attempt) => attempt.role === "reviewer").length < (task.maxRounds ?? 2) + 1;
     const attemptBudgetAvailable = (task.round ?? 0) < (task.maxRounds ?? 2);
     const noUncertainDelivery = last?.delivery !== "uncertain";
@@ -373,7 +373,7 @@ export class WorkflowDetail extends WorkflowRuns {
       .child(div().font_semibold().child("Tests"))
       .when(!task.checksResult?.length, (el) => el.child(row(t, "No tests recorded for this task.")))
       .children((task.checksResult ?? []).map((check, index) => v_flex().w_full().min_w(0).gap(3)
-        .child(row(t, `${check.argv?.join(" ") ?? `Test ${index + 1}`} · ${check.code === 0 ? "passed" : typeof check.code === "number" ? `failed (exit ${check.code})` : `didn't finish (${check.code ?? "unknown"})`}`))
+        .child(row(t, `${check.argv?.join(" ") ?? `Test ${index + 1}`} · ${check.code === 0 ? "passed" : check.code === "skipped" ? (check.stderr || "not run") : typeof check.code === "number" ? `failed (exit ${check.code})` : `didn't finish (${check.code ?? "unknown"})`}`))
         // The end of the output is where a failure says why: stderr first, its last lines in a monospace block.
         .when(Boolean(this.showCheckOutput), (el) => el.child(div().w_full().min_w(0).p(8).rounded(6).bg(t.raised).font_family("JetBrains Mono").text_size(11).text_color(t.muted)
           .child(tail([check.stderr, check.stdout].filter((x) => String(x ?? "").trim()).join("\n"), 20) || "No output.")))))

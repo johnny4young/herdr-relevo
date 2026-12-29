@@ -3,8 +3,8 @@
 export const FIVE_HOURS = 5 * 3600, WEEK = 7 * 86400;
 
 // `short` drops the "ago", for the age at a row's edge.
-export function ago(seconds, short = false) {
-  const s = Math.max(0, Math.floor(Date.now() / 1000 - seconds)), end = short ? "" : " ago";
+export function ago(seconds, short = false, now = Date.now() / 1000) {
+  const s = Math.max(0, Math.floor(now - seconds)), end = short ? "" : " ago";
   if (s < 60) return "now";
   if (s < 3600) return `${Math.floor(s / 60)}m${end}`;
   if (s < 86400) return `${Math.floor(s / 3600)}h${end}`;
@@ -39,8 +39,9 @@ export const duration = (s) => (s < 3600
 export function windowOf(pct, resets, length) {
   if (pct == null) return null;
   const now = Date.now() / 1000;
+  // One that ended says nothing about the current window.
+  if (resets && resets < now) return null;
   const long = length > 8 * 86400 ? { span: length } : {};
-  if (resets && resets < now) return { pct: 0, resets: null, pace: null, ...long };
   const pace = resets ? Math.min(1, Math.max(0, 1 - (resets - now) / length)) : null;
   return { pct: Math.round(pct), resets, pace, ...long };
 }

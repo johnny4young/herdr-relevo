@@ -190,8 +190,8 @@ export function resetQuotaCaches() {
 const ASK = { claude: (a) => claude(a.claudeDir), codex: (a, mode) => codex(a, mode), agy: () => agy() };
 const OFFICIAL_CLI_QUOTA = new Set(["agy", "codex"]);
 
-// Existing configs without QUOTA_POLLING stay on direct; new installs from config.example.js start in passive.
-export const quotaPollingMode = (cfg = config) => (cfg?.QUOTA_POLLING === "passive" ? "passive" : "direct");
+// Direct polling is opt-in; configs without QUOTA_POLLING (or with an invalid value) default to passive.
+export const quotaPollingMode = (cfg = config) => (cfg?.QUOTA_POLLING === "direct" ? "direct" : "passive");
 
 // { account: { updated, rate_limits } | { error } }, run in parallel so one slow provider never delays the others.
 export async function collectQuotas(cfg = config) {
