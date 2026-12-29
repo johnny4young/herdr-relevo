@@ -155,7 +155,7 @@ test("neither the 95% alert nor the blocked one names an account out of Fable fo
   const now = Date.now() / 1000;
   fake.stored[FABLE_LIMITS] = { [other]: { at: now - 60, resets: now + 86400 } };
   fake.agents = [{ address: "t1", status: "working" }];
-  const nearFull = { h5: { pct: 96, resets: now + 3600 } }, blocked = { ...q(20), blocked: { kind: "usage", reason: "usage not allowed" } };
+  const nearFull = { h5: { pct: 96, resets: now + 3600 } }, blocked = { ...q(20), blocked: { reason: "usage not allowed" } };
   const alert = (model, reading) => {
     fake.stored["relevo.alerted"] = {};
     fake.terminals = [{ address: "t1", agent: "claude", state: "live", labels: { "agent.account": own, "agent.model": model } }];
@@ -192,7 +192,7 @@ test("blocked accounts at low usage are skipped everywhere, guard run launches, 
   const { respondPR } = await import("../commands.js");
   const { fakeCx } = await import("./fake/ui.mjs");
 
-  const blockedLow = { updated: Date.now() / 1000, h5: { pct: 20 }, d7: { pct: 10 }, blocked: { kind: "workspace", reason: "workspace out of credits" } };
+  const blockedLow = { updated: Date.now() / 1000, h5: { pct: 20 }, d7: { pct: 10 }, blocked: { reason: "workspace out of credits" } };
   const noticeWindowless = { updated: Date.now() / 1000, h5: null, d7: null, notice: "usage limit reported" };
   const roomy = q(15);
 

@@ -786,7 +786,7 @@ test("Handoff dims blocked accounts with their reason, and offers one whose bloc
   view.quotas = {
     [FROM.key]: { updated: now, h5: { pct: 95, resets: soon } },
     [TO.key]: { updated: now, h5: { pct: 20, resets: soon } },
-    [CODEX.key]: { updated: now, h5: { pct: 20, resets: soon }, blocked: { kind: "workspace", reason: "workspace out of credits" } },
+    [CODEX.key]: { updated: now, h5: { pct: 20, resets: soon }, blocked: { reason: "workspace out of credits" } },
   };
   const tree = view.render();
   const codexRow = find(tree, `handoff-row-${CODEX.key}`);

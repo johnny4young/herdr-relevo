@@ -631,7 +631,7 @@ test("DeepReviewDialog shows blocked badge on blocked accounts and omits 0% on w
   d.quotas = {
     personal: { updated: Date.now() / 1000, h5: null, d7: null, notice: "usage limit reported" },
     work: { updated: Date.now() / 1000, h5: { pct: 20 } },
-    codex: { updated: Date.now() / 1000, h5: { pct: 20 }, blocked: { kind: "workspace", reason: "workspace out of credits" } },
+    codex: { updated: Date.now() / 1000, h5: { pct: 20 }, blocked: { reason: "workspace out of credits" } },
   };
   const tree = d.render();
   assert.match(text(find(tree, "deep-0-account")), /blocked/);

@@ -69,7 +69,7 @@ test("an account whose models draw on separate quotas shows a row per group, the
 
 test("the best account is never a blocked one while another has room or no reading", () => {
   const [first, second] = ACCOUNTS;
-  const blockedLow = { ...q(20, 10), blocked: { kind: "workspace", reason: "workspace out of credits" } };
+  const blockedLow = { ...q(20, 10), blocked: { reason: "workspace out of credits" } };
   assert.equal(marginOf(blockedLow), 0);
   fake.focused = { pane: "p1" };
   fake.panes = [{ pane: "p1", cwd: "/r/app" }];

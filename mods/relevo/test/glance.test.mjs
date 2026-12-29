@@ -842,7 +842,7 @@ test("tightestUsage ranks blocked accounts ahead of non-blocked 100% accounts fo
   // Normalized: blocked Codex at 20% beats non-blocked personal at 100%, preserving real window/used/left.
   assert.deepEqual(tightestUsage({
     personal: { h5: { pct: 100, resets } },
-    codex: { h5: { pct: 20, resets }, blocked: { kind: "workspace", reason: "workspace out of credits" } },
+    codex: { h5: { pct: 20, resets }, blocked: { reason: "workspace out of credits" } },
   }), {
     account: "codex",
     window: "5h",
@@ -855,7 +855,7 @@ test("tightestUsage ranks blocked accounts ahead of non-blocked 100% accounts fo
   // Windowless blocked payload emits null window/used/left with blocked reason.
   assert.deepEqual(tightestUsage({
     personal: { h5: { pct: 95, resets } },
-    codex: { h5: null, d7: null, blocked: { kind: "spend", reason: "spending limit reached" } },
+    codex: { h5: null, d7: null, blocked: { reason: "spending limit reached" } },
   }), {
     account: "codex",
     window: null,
@@ -867,7 +867,7 @@ test("tightestUsage ranks blocked accounts ahead of non-blocked 100% accounts fo
   // Raw { rate_limits } payload works identically.
   assert.deepEqual(tightestUsage({
     personal: { rate_limits: { five_hour: { used_percentage: 100, resets_at: resets } } },
-    codex: { rate_limits: { five_hour: { used_percentage: 20, resets_at: resets }, blocked: { kind: "usage", reason: "usage not allowed" } } },
+    codex: { rate_limits: { five_hour: { used_percentage: 20, resets_at: resets }, blocked: { reason: "usage not allowed" } } },
   }), {
     account: "codex",
     window: "5h",
