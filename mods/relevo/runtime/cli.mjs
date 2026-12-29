@@ -5,9 +5,11 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { processCommand, run } from './process.mjs';
-import { attemptDue, createRuntime, waitDeadline } from './coordinator.mjs';
+import { attemptDue, createRuntime } from './coordinator.mjs';
+import { waitDeadline } from './validation.mjs';
 import { sampleHealth } from './health.mjs';
 import { updateSnoozedFile } from './snooze-store.mjs';
+import { dismissInstructions, inspectInstructions, shareInstructions } from './claude-instructions.mjs';
 import { backupRemote, pushBackup } from './worktree.mjs';
 import { acquireOwned, alive, privateDir, readState, releaseOwned, stateDir, transaction } from './store.mjs';
 import { checksStopped, needsEngine } from '../lib/engine.js';
@@ -58,12 +60,13 @@ export async function ensureEngine(home, { runCommand = run, cli = cliPath, node
   home = path.resolve(home); cli = path.resolve(cli);
   const name = engineName(home), expected = [node, cli, '--home', home, 'serve'];
   const lock = path.join(stateDir(home), 'engine.lock', 'owner.json');
+  // Any Node will do: after an upgrade, a busy coordinator finishes its runs on the one it started with.
   const currentForHome = async () => {
     const current = await runCommand(['hc', 'get', '--json', name], { timeout: 10000, limit: 8192 }).catch(() => ({ code: 1 }));
     if (current.code !== 0) return false;
     try {
       const value = JSON.parse(current.stdout), argv = terminalArgv(value);
-      return liveTerminal(value) && Array.isArray(argv) && argv.length === expected.length && argv.every((arg, i) => arg === expected[i]);
+      return liveTerminal(value) && Array.isArray(argv) && argv.length === expected.length && argv.every((arg, i) => i === 0 || arg === expected[i]);
     } catch { return false; }
   };
   try {
@@ -293,6 +296,12 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
         del: parsed.payload.del,
       }, { nowSec });
       return { code: 0, output: { ok: true, snoozed } };
+    }
+    // Neither do the instructions each Claude account loads.
+    if (parsed.payload.action === 'instructions') {
+      const { op, accounts, account, expected, dismissed } = parsed.payload, home = deps.userHome ?? os.homedir();
+      const done = op === 'share' ? shareInstructions(home, account, expected) : op === 'dismiss' ? await dismissInstructions(home, account, dismissed) : {};
+      return { code: 0, output: { ...done, accounts: inspectInstructions(home, accounts) } };
     }
     // Maintenance's worktree backups touch no run state.
     if (parsed.payload.action === 'backup-remote') return { code: 0, output: { ok: true, urls: await backupRemote(parsed.payload) } };

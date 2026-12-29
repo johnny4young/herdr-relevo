@@ -1,0 +1,14 @@
+version: 2
+
+updates:
+  # Keeps the actions pinned by SHA, and their version comments, current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: ci

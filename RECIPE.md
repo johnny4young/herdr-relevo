@@ -165,7 +165,7 @@ Colors are the theme's, except `dim` and `muted`: every panel raises them toward
   **Pull here** and **Desktop**, **Resume here** (Antigravity, not while its turn runs) or **Show <app>**. A working agent whose screen and transcript stand still for
   5 minutes gets a `quiet 6m` tag in `ansi3`; a click on it peeks at the terminal.
 - **Settings dialog** (800×700, gear button in the bottom status bar): accounts (chip preview, label, letter, launcher, Claude
-  dir, colors), Codex's launcher, OTHER CLIS (launcher, On/Off, × and **Offer again** for an ignored one), contexts (label, account, orgs), fallback order, repos root, skills, review owners, live **HEALTH** diagnostics (git, gh auth, hc, hook, Codex CLI, runs runtime, account quotas) and **ABOUT**; Save.
+  dir, colors), Codex's launcher, OTHER CLIS (launcher, On/Off, × and **Offer again** for an ignored one), contexts (label, account, orgs), fallback order, repos root, skills, review owners, live **HEALTH** diagnostics (git, gh auth, hc, hook, Codex CLI, runs runtime, account quotas, and the instructions of each Claude account in its own folder, with **Share my instructions** and **Dismiss**) and **ABOUT**; Save.
 - **Week dialog** (720×460): `Agent time · week of <date>` with ‹ › and **Copy**, a table of tickets × Mon–Sun
   plus total, today's column in the accent color.
 - **Handoff popup** (340px): "Continue <tab> with…", then one 46px row per account, Codex included: a number

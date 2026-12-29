@@ -3,9 +3,9 @@ import { newOutcomeId } from "./lib/handoff.js";
 import { PROMPTS } from "./lib/launch.js";
 
 // The Herdr app's PATH lacks what a login shell adds (fnm, nvm, Homebrew); the installer records the node it ran with.
+// Read each time: an install can change it while the app is open.
 let found = null;
 export async function nodeBin() {
-  if (found) return found;
   const path = String(await readTextFile(`${appHome()}/relevo-install/node`).catch(() => null) ?? "").trim();
   if (path.startsWith("/")) found = path;
   return found ?? "node";
@@ -26,6 +26,8 @@ export async function readRunState(rev) {
 
 // Runs one command of the run coordinator (runtime/cli.mjs) and returns exec's result.
 const commandArgs = (payload) => [`${appHome()}/mods/relevo/runtime/cli.mjs`, "--home", appHome(), "command", JSON.stringify(payload)];
+// Starts before it returns, for a write that a closing view must not stop: finding node first would let it.
+export const startRuntimeCommand = (payload, opts = undefined) => exec(found ?? "node", commandArgs(payload), opts);
 export async function runtimeCommand(payload, opts = undefined) {
   return exec(await nodeBin(), commandArgs(payload), opts);
 }

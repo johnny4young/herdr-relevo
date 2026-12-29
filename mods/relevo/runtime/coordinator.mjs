@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { run } from './process.mjs';
 import { fingerprint, runChecks, attachArtifact, verifyArtifact, removeArtifact } from './evidence.mjs';
 import { readState, transaction, taskById, event, uid, stateDir, privateDir } from './store.mjs';
-import { QUIET, checkoutRepo, commonOf, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, adoptWorktree, adoptedPullRequest, assertAdoptable, headOf, worktreeStatus, commitWorktree, commitReviewedTree, refreshIndex, snapshotTree, leftOutRepos, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
+import { QUIET, checkoutRepo, commonOf, trustedEnv, prepareReview, prepareSnapshotReview, refreshSnapshotReview, removeSnapshotReview, copyDependencies, prepareWorktree, adoptWorktree, adoptedPullRequest, assertAdoptable, headOf, worktreeStatus, commitWorktree, commitReviewedTree, refreshIndex, snapshotTree, snapshotAttempt, dropAttemptRef, dropAttemptRefs, diffCounts, attemptDiff, openPullRequest, pushToPullRequest, removeRunWorktree, taskDiff, runAcceptCommand, readTaskFile } from './worktree.mjs';
 import { archivable, stageArchive, publishArchive, MAX_TASKS } from './archive.mjs';
 import { safeGuardDir } from './guard.mjs';
 import { holdReason, memoryGuardStep } from '../lib/machine-health.js';
@@ -15,115 +15,41 @@ import { githubRepo, withoutLogin } from '../lib/git.js';
 import { finishedAgents } from '../lib/run-panel.js';
 import { classifyStopCause } from '../lib/revive.js';
 import { restackBranch } from './stack.mjs';
-import { sandboxRead } from './run-git.mjs';
-import { proposePreference, updatePreference, deletePreference, preferencesFor, preferenceContext, proposeFromDecisions, decisionBatch, skillPrompt } from '../lib/workflow-preferences.js';
-import { formatReviewRulesBlock } from '../lib/review-rules.js';
+import { proposePreference, updatePreference, deletePreference, preferencesFor, proposeFromDecisions, decisionBatch, skillPrompt } from '../lib/workflow-preferences.js';
 import { loadReviewRules } from './review-rules.mjs';
 import * as config from '../config.js';
-import { renderRole } from './roles.mjs';
 import { openTaskIn } from '../lib/run-folder.js';
-import { checksStopped, reviewerOpenFailed, reviewerOpening } from '../lib/engine.js';
+import { checksStopped } from '../lib/engine.js';
 import { draftBody } from '../lib/workflow-navigation.js';
 import { commitTrouble } from '../lib/run-words.js';
-import { LEVELS, TEXT_MAX, DEFAULT_MAX_MINUTES, CONVENTIONAL, cleanReport, commitMessage, reviewStatus, feedbackOf, cleanProgress } from '../lib/run-report.js';
+import { LEVELS, CONVENTIONAL, cleanReport, commitMessage, reviewStatus, feedbackOf, cleanProgress } from '../lib/run-report.js';
 import { fromClaude, clock as formatClock } from '../lib/time.js';
 import { quotaOf } from '../lib/providers.js';
 import { AUTO_RESUME_MAX_SECONDS, WAIT_ARMED_LABEL, WAIT_RESET_LABEL, limitResetAt, parseWaitArmed, parseWaitReset } from '../lib/quota-routing.js';
 import { HANDOFF_AT } from '../lib/account-status.js';
 import { terminalAccount } from '../lib/handoff.js';
 import {
-  terminalStates, text, recipient, tokenHash, statusOf, holdsCheckout, agentName, slotWait, checkoutBusy, attemptDue,
-  WAIT_GRACE_MS, waitDeadline,
+  terminalStates, text, tokenHash, statusOf, holdsCheckout, agentName, slotWait, checkoutBusy, attemptDue, waitDeadline,
   actorRoot, assertFree, roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
 } from './validation.mjs';
+import { changeOf } from './change-diff.mjs';
+import { MAX_PLANS, createPlan, startPlan, cancelPlan } from './coordinator-plans.mjs';
+import {
+  MAX_FEEDBACK, failedChecks, findBrokenCheck, commitNote, proves, redactPrompt, statusFilePath, buildAttemptPrompt,
+  assertLocalReviewer, assertRetryText, applyAssignReviewer, applyReviewerOpenFailed, applyRetryReviewerOpen, applyStopAll,
+  applyRetryTask, applyRetryReview, applyReconcile, applyPauseOrResume, applyCommitResult, applyDecision, applyRecover,
+} from './coordinator-transitions.mjs';
 
-export { slotWait, checkoutBusy, attemptDue, WAIT_GRACE_MS, waitDeadline };
+export { slotWait, checkoutBusy, attemptDue, changeOf };
 
 // Older config.js files lack the newer names; a missing named import would stop the coordinator.
 const SKILLS = config.SKILLS ?? {};
 const MUST_FIX = LEVELS.includes(config.RUN_MUST_FIX) ? config.RUN_MUST_FIX : 'major';
-const MAX_PLANS = 200;
-const MAX_FEEDBACK = 8000, MAX_STORED_PROMPT = 12000, REPORTED_PROMPT = 2000;
-const failedChecks = (checks) => `Checks failed: ${JSON.stringify(checks.filter((check) => check.code !== 0).map((check) => ({
-  argv: check.argv, code: check.code, stdout: String(check.stdout ?? '').slice(-2000), stderr: String(check.stderr ?? '').slice(-2000) })))}`.slice(0, MAX_FEEDBACK);
+const REPORTED_PROMPT = 2000;
 // Checks shorter than this finish inside the tick; longer ones finish in the background and wake the coordinator.
 const CHECK_GRACE_MS = 500;
 // A file event can come late or never, so running checks also look for a stop this often.
 const STOP_POLL_MS = 1000;
-// What a reviewer is shown of the change: it has no shell to read the diff itself. A submodule shows by the commit it
-// points to, read from files: git starts nothing inside it.
-// `tree`: the snapshot accepting would commit. Without one, the checkout as git reads it through its own index.
-const MAX_DIFF = 24000, MAX_NEW_FILE = 6000, MAX_LISTED = 200, MAX_NAMES = 8 * 1024 * 1024;
-// Bytes, not characters: the prompt travels as one argument of `hc send`, at most 128 KiB on Linux, and the rest of it
-// (expected outcome, check output, feedback, preferences) can take some 50 KB.
-const MAX_SECTION = 76000, SECTION_NOTES = 5000;
-// A file name can hold a newline and pass for a line of the list, so such a name is quoted and escaped.
-const shown = (name) => (/^\(|[\p{Cc}"\\\u2028\u2029]| -> /u.test(name)
-  ? JSON.stringify(name).replace(/[\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`) : name);
-// Git's own line for a file it takes as binary: a NUL byte or a `-diff` attribute is enough. Lines of content start with +, - or a space.
-const HIDDEN = /(?:^|\n)Binary files [^\n]* differ(?=\n|$)/g;
-const incomplete = (missing) => (missing.length ? `INCOMPLETE: this is not the whole change. ${missing.join('; ')}. Say in your report what you could not review.` : '');
-const unseen = (count) => count > 0 && `the content of ${count} files is not shown`;
-const leftOut = (repos) => (repos ? repos.length > 0 && `these repositories inside the checkout are in neither the change nor the commit: ${repos.slice(0, 10).map((name) => shown(name).slice(0, 100)).join(', ')}${repos.length > 10 ? ` and ${repos.length - 10} more` : ''}`
-  : 'repositories inside the checkout could not be looked for');
-// Read in the sandbox: with no snapshot, the diff is the agent's files, whose attributes stay off.
-const readGit = ([, ...args], options) => sandboxRead(args[0] === '-C' ? args[1] : undefined, args, options);
-export async function changeOf(root, base, env, tree = null, runImpl = readGit) {
-  const git = (args, limit = MAX_DIFF * 2) => runImpl(['git', '-C', root, '--no-optional-locks', ...QUIET, ...args], { timeout: 30000, limit, env: { ...process.env, ...env, GIT_NO_LAZY_FETCH: '1' } });
-  if (tree) {
-    const read = (args, files = [], limit = undefined) => git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short', '--ignore-submodules=dirty', ...args, base, tree, '--', ...files.map((name) => `:(top,literal)${name}`)], limit);
-    const [diff, repos] = await Promise.all([read([]), leftOutRepos(root, tree, env).catch(() => null)]);
-    if (diff.code !== 0 && !diff.truncated) return `Could not read the diff: ${String(diff.stderr).trim().slice(0, 300)}`;
-    const fits = !diff.truncated && diff.stdout.length <= MAX_DIFF;
-    if (fits && repos?.length === 0 && !diff.stdout.match(HIDDEN)) return diff.stdout.trim() || 'No changes.';
-    return listedDiff(read, diff.stdout, { fits, repos });
-  }
-  const tracked = (...only) => git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--ignore-submodules=dirty', ...only, base, '--']);
-  const [diff, untracked] = await Promise.all([tracked(), git(['ls-files', '--others', '--exclude-standard'])]);
-  // A diff past the read limit comes back cut, not failed: the reviewer gets its start and the note below.
-  if (diff.code !== 0 && !diff.truncated) return `Could not read the diff: ${String(diff.stderr).trim().slice(0, 300)}`;
-  const added = untracked.stdout.split('\n').filter(Boolean);
-  const text = diff.stdout.trim() || 'No changes to tracked files.', repos = added.filter((name) => /\/"?$/.test(name));
-  // A deleted binary file has no content left to miss. Git picks them: a name can end like its line for one.
-  const binary = diff.stdout.match(HIDDEN)?.length ?? 0, deleted = binary ? (await tracked('--diff-filter=D')).stdout.match(HIDDEN)?.length ?? 0 : 0;
-  return [incomplete([unseen(binary - deleted), leftOut(repos), untracked.code !== 0 && 'the list of new files could not be read whole',
-    added.length > 50 && `${added.length - 50} more new files are not listed`].filter(Boolean)),
-  text.length > MAX_DIFF ? `${text.slice(0, MAX_DIFF)}\n… the diff goes on; read the files it names.` : text,
-  added.length ? `New files, not in the diff:\n${added.slice(0, 50).join('\n')}` : ''].filter(Boolean).join('\n\n');
-}
-// Not shown whole: edits to files that were there come first, and one new file can't use up the room. What is
-// missing is said at the top: an edit must never hide behind many new files.
-async function listedDiff(read, start, { fits, repos }) {
-  const named = await read(['--name-status', '-z'], [], MAX_NAMES), names = named.stdout.split('\0').slice(0, -1), edits = [], added = [];
-  for (let i = 0; i < names.length;) {
-    const status = names[i][0], paths = names.slice(i + 1, i += 'RC'.includes(status) ? 3 : 2);
-    if (paths.length) (status === 'A' ? added : edits).push({ status, paths });
-  }
-  const parts = [], lines = [], files = [...edits, ...added.slice(0, fits ? added.length : MAX_LISTED)];
-  let room = MAX_DIFF, unread = 0, hidden = 0;
-  for (const { status, paths } of files) {
-    // The note goes before the name, which could hold one of its own.
-    const note = (said) => lines.push(`${status} ${said}${paths.map(shown).join(' -> ')}`);
-    if (!fits && (room <= 0 || lines.length >= MAX_LISTED)) { note('(not shown) '); continue; }
-    const got = await read([], paths), text = got.stdout.trim();
-    if (got.code !== 0 && !got.truncated) { unread++; note('(could not be read) '); continue; }
-    const part = text.slice(0, fits ? text.length : status === 'A' ? Math.min(room, MAX_NEW_FILE) : room), whole = !got.truncated && part.length === text.length;
-    if (part) parts.push(whole ? part : `${part}\n… ${shown(paths.at(-1))} is cut here`);
-    room -= part.length;
-    const binary = status !== 'D' && Boolean(text.match(HIDDEN));
-    if (binary) hidden++;
-    note(binary ? '(content not shown) ' : !part ? '(not shown) ' : whole ? '' : '(cut) ');
-  }
-  const body = parts.join('\n') || start.slice(0, MAX_DIFF) || 'No changes.';
-  let left = MAX_SECTION - SECTION_NOTES - Buffer.byteLength(body);
-  const end = lines.findIndex((line) => (left -= Buffer.byteLength(line) + 1) < 0), list = end < 0 ? lines : lines.slice(0, end);
-  const unlistedEdits = Math.max(0, edits.length - list.length), unlistedNew = edits.length + added.length - unlistedEdits - list.length;
-  const unlisted = [named.truncated ? 'reading the list of changed files stopped before its end' : named.code !== 0 && `the list of changed files could not be read (${shown(String(named.stderr).trim().slice(0, 300))})`,
-    unlistedEdits && `${unlistedEdits} more modified, deleted or renamed files are not listed`, unlistedNew && `${unlistedNew} more new files are not listed`].filter(Boolean);
-  return [incomplete([...unlisted, unread && `${unread} files could not be read`, unseen(hidden), leftOut(repos)].filter(Boolean)),
-    body,
-    list.length && `${fits ? '' : '… the diff goes on; read the files marked cut or not shown. '}${unlisted.length ? 'Some of the' : 'All'} changed files (A added, M modified, D deleted, R renamed):\n${list.join('\n')}`].filter(Boolean).join('\n\n');
-}
 
 const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs');
 
@@ -240,14 +166,20 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
   };
   const log = (doc, task, type, detail, actor) => event(doc, task, type, detail, actor, clock());
   const hc = (args) => runCommand(['hc', ...args], { timeout: 45000, limit: 65536 });
-  const getActor = async (actor, root) => {
+  // A second opinion's writer may work in a folder of its checkout; a repository nested there is another checkout.
+  const inCheckout = (dir, root) => {
+    for (; dir !== root; dir = path.dirname(dir)) if (dir === path.dirname(dir) || fs.existsSync(path.join(dir, '.git'))) return false;
+    return true;
+  };
+  const getActor = async (actor, task, role) => {
+    const root = actorRoot(task, role), writer = role === 'executor' && Boolean(task.reviewSource);
     const r = await hc(['get', '--json', actor.address]);
     if (r.code !== 0) throw Error(`Agent ${actor.address} is unavailable`);
     const found = JSON.parse(r.stdout);
     found.status = statusOf(found);
     if (found.state !== 'live' || !['idle', 'done', 'working'].includes(found.status)) throw Error(`Agent ${actor.address} is not ready (${found.status ?? found.state})`);
     const cwd = found.foreground?.cwd ?? found.cwd;
-    if (!cwd || fs.realpathSync(cwd) !== root) throw Error(`Agent ${actor.address} is in a different checkout. Select or move it explicitly.`);
+    if (!cwd || !(writer ? inCheckout(fs.realpathSync(cwd), root) : fs.realpathSync(cwd) === root)) throw Error(`Agent ${actor.address} is in a different checkout. Select or move it explicitly.`);
     return found;
   };
   // Why a run whose checks a Stop ended still waits for its agent. Null when the agent is idle, gone or on another run.
@@ -262,7 +194,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
   };
   const interruptAttempt = async (task, attempt) => {
     try {
-      const actor = await getActor({ address: attempt.address }, actorRoot(task, attempt.role));
+      const actor = await getActor({ address: attempt.address }, task, attempt.role);
       if (['idle', 'done'].includes(actor.status)) return { code: 0 };
       if (!Number.isInteger(attempt.startedTurn) || !Number.isInteger(actor.turn) || actor.turn > attempt.startedTurn + 1) return { code: 1, stderr: 'Agent turn changed; inspect it before interrupting' };
       return await hc(['interrupt', attempt.address]);
@@ -304,40 +236,11 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
       return archiveFinished({ days, goalId: payload.goalId, preview: payload.preview === true });
     }
     if (action === 'assign-reviewer') {
-      if (!recipient(payload.reviewer) || payload.reviewer.address.includes('/')) throw Error('Choose a local reviewer');
-      return update((doc) => {
-        const task = taskById(doc, payload.taskId);
-        if (!task.reviewLater || task.reviewer) throw Error('This task already has its reviewer');
-        if (['accepted', 'cancelled'].includes(task.state)) throw Error('This task ended while its reviewer opened');
-        if (task.executor?.address === payload.reviewer.address) throw Error('The reviewer must be another agent');
-        task.reviewer = { address: payload.reviewer.address, label: payload.reviewer.label || task.reviewLater.label };
-        task.waitsFor = null; task.reviewerOpenError = null; delete task.reviewerOpening; doc.engine.enabled = true;
-        log(doc, task, 'Reviewer opened', task.reviewer.label);
-        return { taskId: task.id };
-      });
+      assertLocalReviewer(payload.reviewer);
+      return update((doc) => applyAssignReviewer(doc, payload, { log }));
     }
-    if (action === 'reviewer-open-failed') {
-      const reason = String(payload.error ?? '').trim().slice(0, 500) || 'It gave no reason';
-      return update((doc) => {
-        const task = taskById(doc, payload.taskId);
-        // It has a reviewer by now, or another opening is under way: this failure says nothing about it.
-        if (task.state !== 'needs_review' || !task.reviewLater || task.reviewer || payload.opening !== reviewerOpening(task)) return { taskId: task.id, stale: true };
-        task.reviewerOpenError = reason; task.waitsFor = null; delete task.reviewerOpening;
-        task.reviewerLeft = typeof payload.mark === 'string' ? payload.mark.slice(0, 100) : null;
-        log(doc, task, 'Reviewer did not open', reason);
-        return { taskId: task.id };
-      });
-    }
-    if (action === 'retry-reviewer-open') {
-      return update((doc) => {
-        const task = taskById(doc, payload.taskId);
-        if (!reviewerOpenFailed(task)) throw Error('This task has no reviewer to open again');
-        task.reviewerOpenError = null; task.waitsFor = 'Opening its reviewer'; task.paused = false;
-        task.reviewerRetries = (task.reviewerRetries ?? 0) + 1;
-        log(doc, task, 'Retrying reviewer', task.reviewLater.label || task.reviewLater.account, 'Human');
-        return { taskId: task.id };
-      });
-    }
+    if (action === 'reviewer-open-failed') return update((doc) => applyReviewerOpenFailed(doc, payload, { log }));
+    if (action === 'retry-reviewer-open') return update((doc) => applyRetryReviewerOpen(doc, payload.taskId, { log }));
     if (action === 'prepare-review') {
       const guardBin = safeGuardDir(home);
       return { result: { ...(await prepareReview({ root: payload.root, pr: payload.pr ?? null, who: payload.who })), ...(guardBin ? { guardBin } : {}) } };
@@ -398,8 +301,8 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
       if (repoSlug) task.repoSlug = repoSlug;
       const skippedSetup = task.worktree && !task.worktree.adopted && (await resolveRepoConfig(task.worktree.base, repoSlug)).ignored?.setupCommand;
       await fp(task);
-      if (task.executor) await getActor(task.executor, actorRoot(task, 'executor'));
-      if (task.reviewer) await getActor(task.reviewer, actorRoot(task, 'reviewer'));
+      if (task.executor) await getActor(task.executor, task, 'executor');
+      if (task.reviewer) await getActor(task.reviewer, task, 'reviewer');
       await makeRoom(1);
       const start = (doc) => {
         validateTask(payload.task, doc); roomFor(doc, 1); doc.tasks.push(task); log(doc, task, 'Task created', 'Existing agents linked; no message sent', 'Human');
@@ -415,155 +318,11 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
       try { return update(start); }
       catch (error) { await dropAttemptRef(task.worktree.base, task.worktree.before).catch(() => {}); throw error; }
     }
-    if (action === 'create-plan') {
-      const planId = payload.planId;
-      if (!text(planId, 100) || !text(payload.goalId, 100) || !Number.isSafeInteger(payload.goalVersion) || payload.goalVersion < 1 ||
-          !Array.isArray(payload.stepIds) || payload.stepIds.length < 1 || payload.stepIds.length > 20 ||
-          payload.stepIds.some((id) => !text(id, 100)) || new Set(payload.stepIds).size !== payload.stepIds.length) throw Error('Choose a plan ID, goal version and 1–20 unique goal steps');
-
-      const existing = (doc) => (doc.plans ?? []).find((plan) => plan.id === planId);
-      const sameRequest = (doc, plan) => {
-        const tasks = plan.taskIds.map((id) => doc.tasks.find((task) => task.id === id));
-        let root;
-        try { root = fs.realpathSync(payload.root); } catch { return false; }
-        return plan.goalId === payload.goalId && plan.goalVersion === payload.goalVersion &&
-          plan.stepIds.length === payload.stepIds.length && plan.stepIds.every((id) => payload.stepIds.includes(id)) && tasks.length === payload.stepIds.length &&
-          tasks.every((task, index) => task?.planId === planId && task.goalId === payload.goalId && task.goalStep?.id === plan.stepIds[index] &&
-            task.root === root && task.executor?.address === payload.executor?.address && task.executor?.label === (payload.executor?.label || payload.executor?.address) &&
-            task.reviewer?.address === payload.reviewer?.address && task.reviewer?.label === (payload.reviewer?.label || payload.reviewer?.address) &&
-            JSON.stringify(task.checks) === JSON.stringify(payload.checks ?? []) && task.maxRounds === (payload.maxRounds ?? 2) &&
-            task.maxMinutes === (payload.maxMinutes ?? DEFAULT_MAX_MINUTES));
-      };
-      const before = readState(home), prior = existing(before);
-      if (prior) {
-        if (!sameRequest(before, prior)) throw Error('Plan ID is already in use for a different plan');
-        return { doc: before, result: { planId, taskIds: prior.taskIds, existing: true } };
-      }
-
-      const readGoal = () => {
-        const goals = JSON.parse(fs.readFileSync(path.join(home, 'relevo-goals.json'), 'utf8'));
-        const goal = goals.goals?.find((item) => item.id === payload.goalId);
-        if (!goal || goal.version !== payload.goalVersion || (goal.state ?? 'active') !== 'active') throw Error('The goal changed or is not active. Reopen it before creating this plan.');
-        if (!text(goal.criteria, 4000)) throw Error('The goal needs expected criteria before it can be planned');
-        const steps = goal.steps ?? [];
-        if (!Array.isArray(steps) || steps.length > 20) throw Error('The goal plan is invalid or exceeds 20 steps');
-        const selected = new Set(payload.stepIds);
-        const ordered = steps.filter((step) => selected.has(step.id));
-        if (ordered.length !== selected.size || ordered.some((step) => step.state === 'done')) throw Error('Choose existing goal steps that are not already done');
-        return { goal, steps: ordered };
-      };
-      const { goal, steps } = readGoal();
-      await makeRoom(steps.length, 1);
-      if (readState(home).tasks.length + steps.length > MAX_TASKS) throw Error('Workflow task limit reached; archive tasks before creating this plan');
-      const requestedOrder = steps.map((step) => step.id);
-      const ids = steps.map(() => uid());
-      const repoSlug = await originSlug(payload.root);
-      const planTasks = [];
-      for (let index = 0; index < steps.length; index++) {
-        const step = steps[index], id = ids[index];
-        const taskInput = { goalId: payload.goalId, title: step.title,
-          criteria: `${goal.criteria.trim()}\n\nStep expected outcome: ${step.title.trim()}`, root: payload.root,
-          executor: payload.executor, reviewer: payload.reviewer, checks: payload.checks ?? [],
-          dependsOn: index ? [ids[index - 1]] : [], maxRounds: payload.maxRounds, maxMinutes: payload.maxMinutes };
-        const task = validateTask(taskInput, { ...before, tasks: [...before.tasks, ...planTasks] }, index ? [ids[index - 1]] : []);
-        task.id = id; task.planId = planId; if (repoSlug) task.repoSlug = repoSlug;
-        task.goalStep = { id: step.id, title: step.title, criteria: goal.criteria };
-        planTasks.push(task);
-      }
-      await fp(planTasks[0]);
-      await getActor(planTasks[0].executor, planTasks[0].root); await getActor(planTasks[0].reviewer, planTasks[0].root);
-      return update((doc) => {
-        const raced = existing(doc);
-        if (raced) {
-          if (!sameRequest(doc, raced)) throw Error('Plan ID is already in use for a different plan');
-          return { planId, taskIds: raced.taskIds, existing: true };
-        }
-        const current = readGoal();
-        if (current.goal.version !== goal.version || JSON.stringify(current.goal) !== JSON.stringify(goal)) throw Error('The goal changed while this plan was being created');
-        if (doc.tasks.length + planTasks.length > MAX_TASKS) throw Error('Workflow task limit reached; archive tasks before creating this plan');
-        for (const step of steps) if (doc.tasks.some((task) => task.goalId === payload.goalId && task.goalStep?.id === step.id && task.state !== 'cancelled')) {
-          throw Error(`Goal step already has a noncancelled task: ${step.title}`);
-        }
-        if ((doc.plans ?? []).length >= MAX_PLANS) throw Error('Workflow plan limit reached; archive plans before continuing');
-        // Revalidate against the committed document and current goal before adding any task.
-        let previous = null;
-        for (const task of planTasks) {
-          validateTask({ ...task, dependsOn: previous ? [previous] : [] }, { ...doc, tasks: [...doc.tasks, ...planTasks.filter((candidate) => candidate.id !== task.id)] }, previous ? [previous] : []);
-          previous = task.id;
-        }
-        doc.plans ??= [];
-        roomFor(doc, planTasks.length);
-        doc.tasks.push(...planTasks);
-        doc.plans.push({ id: planId, goalId: payload.goalId, goalVersion: payload.goalVersion, taskIds: ids,
-          stepIds: requestedOrder, state: 'planned', createdAt: new Date(clock()).toISOString() });
-        for (const task of planTasks) log(doc, task, 'Plan task created', `Goal step: ${task.goalStep.title}`, 'Human');
-        return { planId, taskIds: ids, existing: false };
-      });
-    }
-    if (action === 'start-plan') {
-      const planId = payload.planId;
-      if (!text(planId, 100)) throw Error('Choose a plan ID');
-      const doc = readState(home), plan = (doc.plans ?? []).find((item) => item.id === planId);
-      if (!plan) throw Error('Plan is no longer available');
-      if (plan.state === 'started') return { doc, result: { planId, taskIds: plan.taskIds, existing: true } };
-      if (plan.state !== 'planned') throw Error('Only a planned workflow can be started');
-      const goal = JSON.parse(fs.readFileSync(path.join(home, 'relevo-goals.json'), 'utf8')).goals?.find((item) => item.id === plan.goalId);
-      if (!goal || goal.version !== plan.goalVersion || (goal.state ?? 'active') !== 'active') throw Error('The goal changed or is not active. Reopen it before starting this plan.');
-      const selected = new Set(plan.stepIds), currentSteps = (goal.steps ?? []).filter((step) => selected.has(step.id));
-      const snapshotTasks = plan.taskIds.map((id) => doc.tasks.find((task) => task.id === id));
-      if (currentSteps.length !== selected.size || currentSteps.some((step, index) => step.id !== plan.stepIds[index] || step.state === 'done' ||
-          step.id !== snapshotTasks[index]?.goalStep?.id || step.title !== snapshotTasks[index]?.goalStep?.title || goal.criteria !== snapshotTasks[index]?.goalStep?.criteria)) throw Error('The plan no longer matches the goal steps');
-      if (snapshotTasks.some((task) => task?.paused) && payload.resumePaused !== true) throw Error('One or more planned tasks are paused. Set resumePaused to true to explicitly resume this draft plan.');
-      return update((next) => {
-        const current = (next.plans ?? []).find((item) => item.id === planId);
-        if (!current) throw Error('Plan is no longer available');
-        if (current.state === 'started') return { planId, taskIds: current.taskIds, existing: true };
-        if (current.state !== 'planned') throw Error('Only a planned workflow can be started');
-        const reread = JSON.parse(fs.readFileSync(path.join(home, 'relevo-goals.json'), 'utf8')).goals?.find((item) => item.id === current.goalId);
-        if (!reread || reread.version !== current.goalVersion || JSON.stringify(reread) !== JSON.stringify(goal) || (reread.state ?? 'active') !== 'active') throw Error('The goal changed while this plan was starting');
-        const tasks = current.taskIds.map((id) => taskById(next, id));
-        if (tasks.some((task, index) => task.planId !== planId || task.state !== 'planned' || (task.paused && payload.resumePaused !== true) || task.goalStep?.id !== current.stepIds[index] ||
-            task.goalStep?.title !== (reread.steps ?? []).find((step) => step.id === task.goalStep?.id)?.title || task.goalStep?.criteria !== reread.criteria)) throw Error('Plan tasks changed or are paused; inspect them before starting');
-        for (const task of tasks) {
-          task.state = 'ready';
-          if (payload.resumePaused === true) task.paused = false;
-          log(next, task, 'Task started', payload.resumePaused === true ? 'Paused draft explicitly resumed; ready work runs when dependencies and agents are available' : 'Ready work runs when dependencies and agents are available', 'Human');
-        }
-        current.state = 'started'; next.engine.enabled = true;
-        return { planId, taskIds: current.taskIds, existing: false };
-      });
-    }
-    if (action === 'cancel-plan') {
-      if (!text(payload.planId, 100)) throw Error('Choose a plan ID');
-      const before = readState(home), plan = (before.plans ?? []).find((item) => item.id === payload.planId);
-      if (!plan) throw Error('Plan is no longer available');
-      if (plan.state === 'cancelled') return { doc: before, result: { planId: plan.id, taskIds: plan.taskIds, existing: true } };
-      if (plan.state !== 'planned') throw Error('An active plan cannot be cancelled as a draft; cancel or finish its tasks individually.');
-      return update((doc) => {
-        const current = (doc.plans ?? []).find((item) => item.id === payload.planId);
-        if (!current) throw Error('Plan is no longer available');
-        if (current.state === 'cancelled') return { planId: current.id, taskIds: current.taskIds, existing: true };
-        if (current.state !== 'planned') throw Error('An active plan cannot be cancelled as a draft; cancel or finish its tasks individually.');
-        const tasks = current.taskIds.map((id) => taskById(doc, id));
-        if (tasks.some((task) => task.planId !== current.id || !['planned', 'cancelled'].includes(task.state))) throw Error('Plan tasks changed; inspect them before cancelling this draft.');
-        for (const task of tasks) if (task.state === 'planned') {
-          task.state = 'cancelled'; task.paused = true; log(doc, task, 'Task cancelled', 'Draft plan cancelled before start', 'Human');
-        }
-        current.state = 'cancelled';
-        return { planId: current.id, taskIds: current.taskIds, existing: false };
-      });
-    }
-    if (action === 'stop') return update((doc) => {
-      doc.engine.enabled = false;
-      // Counted, so checks learn of a stop even when a resume has already enabled the engine again.
-      doc.engine.stops = (doc.engine.stops ?? 0) + 1;
-      for (const task of doc.tasks.filter((t) => !terminalStates.has(t.state))) {
-        task.paused = true;
-        const attempt = task.attempts.at(-1);
-        if (attempt?.state === 'running' && attempt.checksRun) attempt.checksRun = 'stopped';
-      }
-      log(doc, null, 'Coordinator stopped', 'No new dispatches. Running agents keep their sessions.', 'Human');
-    });
+    const planDeps = { home, readState, update, clock, validateTask, makeRoom, originSlug, fp, getActor, log };
+    if (action === 'create-plan') return createPlan(payload, planDeps);
+    if (action === 'start-plan') return startPlan(payload, planDeps);
+    if (action === 'cancel-plan') return cancelPlan(payload, planDeps);
+    if (action === 'stop') return update((doc) => applyStopAll(doc, { log }));
     if (action === 'preference-propose' || action === 'preference-update' || action === 'preference-delete') return update((doc) => {
       if (action === 'preference-propose') doc.preferences = proposePreference(doc.preferences, { ...payload.preference, id: uid() });
       else if (action === 'preference-update') doc.preferences = updatePreference(doc.preferences, payload.id, payload.patch);
@@ -619,16 +378,8 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
     }
     // A stuck run tries once more in place: same worktree, writer and reviewer, with what to fix.
     if (action === 'retry') {
-      if (!text(payload.text, TEXT_MAX)) throw Error('Say what the next try should fix');
-      return update((doc) => {
-        const task = taskById(doc, before.id);
-        if (!['blocked', 'failed'].includes(task.state) || !task.executor || task.pr || task.worktree?.removed) throw Error('Only a stuck run with its writer can try again');
-        if (task.attempts.at(-1)?.state === 'running') throw Error('An attempt is still running');
-        task.maxRounds = Math.max(task.maxRounds, task.round + 1); task.error = null; delete task.stoppedBy; delete task.stoppedWhy;
-        task.decisions.push({ id: uid(), outcome: 'retry', text: payload.text.slice(0, TEXT_MAX), revision: task.revision, at: new Date(clock()).toISOString() });
-        task.state = 'ready'; task.nextRole = 'executor'; task.feedback = payload.text; task.paused = false; doc.engine.enabled = true;
-        log(doc, task, 'Human decision', `retry: ${payload.text}`, 'Human');
-      });
+      assertRetryText(payload.text);
+      return update((doc) => applyRetryTask(doc, before.id, payload, { clock, log }));
     }
     if (action === 'decide') {
       const current = await fp(before);
@@ -734,11 +485,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
     }
     if (action === 'retry-review') {
       const current = await fp(before);
-      return update((doc) => { const task = taskById(doc, before.id);
-        if (task.state !== 'blocked' || task.attempts.at(-1)?.role !== 'reviewer' || task.attempts.at(-1)?.state !== 'reported' || task.revision !== current || task.checksResult.some((check) => check.code !== 0)) throw Error('A fresh implementation and checks are required before retrying review');
-        if (task.attempts.filter((attempt) => attempt.role === 'reviewer').length >= task.maxRounds + 1) throw Error('Review retry budget exhausted');
-        task.state = 'needs_review'; task.nextRole = 'reviewer'; task.paused = false; task.error = null; doc.engine.enabled = true;
-        log(doc, task, 'Review retry requested', 'Same checked revision; independent reviewer will reassess it', 'Human'); });
+      return update((doc) => applyRetryReview(doc, before.id, current, { log }));
     }
     if (action === 'message' || action === 'skill') {
       if (!text(payload.text ?? payload.skill, 4000)) throw Error('Enter a message or configured skill');
@@ -779,34 +526,9 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
         const observed = JSON.parse(seen.stdout);
         if (observed.state === 'live' && !['idle', 'done'].includes(statusOf(observed))) throw Error('The agent is still working');
       }
-      return update((doc) => { const task = taskById(doc, before.id), attempt = task.attempts.at(-1);
-        if (attempt?.id !== active.id) throw Error('Attempt changed');
-        attempt.state = 'abandoned'; attempt.delivery = 'reconciled'; task.paused = true; attempt.endedAt ??= new Date(clock()).toISOString();
-        task.error = 'Attempt reconciled as stopped. Resume starts a fresh bounded attempt.';
-        log(doc, task, 'Attempt reconciled by human', `Stopped attempt ${attempt.id}; no resend`, 'Human'); });
+      return update((doc) => applyReconcile(doc, before.id, active.id, { clock, log }));
     }
-    return update((doc) => {
-      const task = taskById(doc, before.id);
-      if (action === 'pause') { task.paused = true; log(doc, task, 'Task paused', 'New dispatches paused; current agent may finish', 'Human'); return; }
-      if (!['start', 'resume'].includes(action)) throw Error('Unknown workflow action');
-      if (task.planId && (doc.plans ?? []).some((plan) => plan.id === task.planId && plan.state === 'planned')) throw Error('Start this work through Start plan');
-      if (terminalStates.has(task.state)) throw Error('Create a new task after acceptance or cancellation');
-      // Its report is in and its agent done: only the checks are left, whatever the attempt's delivery or state said before.
-      if (checksStopped(task)) {
-        task.paused = false; task.error = null; task.state = 'running'; delete task.stoppedBy; delete task.stoppedWhy; doc.engine.enabled = true;
-        log(doc, task, 'Task resumed', 'Its stopped checks start again', 'Human');
-        return;
-      }
-      if (task.attempts.at(-1)?.delivery === 'uncertain') throw Error('Delivery is uncertain. Inspect the agent and reconcile this attempt before resuming.');
-      if (task.state === 'blocked' && task.attempts.at(-1)?.state === 'running') throw Error('This attempt may still be running. Await its report or cancel and inspect the session.');
-      task.paused = false; task.error = null; delete task.stoppedBy; delete task.stoppedWhy; doc.engine.enabled = true;
-      if (['planned', 'blocked', 'failed'].includes(task.state)) {
-        if (task.round >= task.maxRounds) throw Error('Attempt budget exhausted. Create a new bounded task.');
-        // A second opinion nobody asked to change starts again at its checks, never at the agent whose work it is.
-        task.state = 'ready'; task.nextRole = task.reviewOnly && !task.feedback ? 'checks' : 'executor';
-      }
-      log(doc, task, action === 'start' ? 'Task started' : 'Task resumed', 'Ready work runs when dependencies and agents are available', 'Human');
-    });
+    return update((doc) => applyPauseOrResume(doc, before.id, action, { log }));
   }
   // Another open task's files are in the same worktree: committing or removing it would take them along.
   function assertAlone(task) {
@@ -830,8 +552,6 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
       return { prHead: t.worktree.branch };
     });
   }
-  // What the person hears of an acceptance whose commit did not land, or landed without its index.
-  const commitNote = ({ failure, warning }) => ({ ...(failure ? { commitError: failure } : {}), ...(warning ? { commitWarning: warning } : {}) });
   // Acceptance commits only the reviewed revision; a failed commit is reported and the acceptance stands.
   async function commitAccepted(task, revision) {
     try {
@@ -855,31 +575,8 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
     }
   }
 
-  // `settled`: the branch already had what was accepted. `cantLand`: a retry is refused for good, so the run can be archived.
-  function logCommit(doc, task, { sha, failure, warning, final }) {
-    if (!sha && !failure) task.worktree.settled = true;
-    if (sha) { task.worktree.commit = sha; log(doc, task, 'Changes committed', `${task.worktree.branch} · ${sha.slice(0, 7)}`, 'Human'); }
-    if (warning) { task.worktree.indexStale = true; log(doc, task, 'Git index not refreshed', warning, 'Human'); }
-    if (final) task.worktree.cantLand = true;
-    if (failure) log(doc, task, 'Commit failed', failure, 'Human');
-  }
-
-  function decide(doc, task, payload, current) {
-    if (task.state !== 'needs_you' || !task.revision || payload.revision !== task.revision || current !== task.revision) throw Error('This review is stale or no longer awaiting a decision. Refresh it.');
-    if (!['accept', 'changes', 'defer'].includes(payload.outcome)) throw Error('Choose Accept result, Request changes or Defer');
-    if (payload.outcome === 'accept') {
-      const issue = planScopeIssue(task, doc);
-      if (issue) throw Error(issue);
-    }
-    if (payload.outcome === 'changes' && !task.executor) throw Error('A pull request review has no agent to send changes to; fix it with a run');
-    if (payload.outcome === 'changes' && !text(payload.text, TEXT_MAX)) throw Error('Explain the requested changes');
-    if (payload.outcome === 'changes' && task.round >= task.maxRounds) throw Error('Attempt budget exhausted. Create a new bounded task for further changes.');
-    task.decisions.push({ id: uid(), outcome: payload.outcome, text: String(payload.text ?? '').slice(0, TEXT_MAX), revision: task.revision, at: new Date(clock()).toISOString() });
-    if (payload.outcome === 'accept') { task.state = 'accepted'; task.paused = false; }
-    else if (payload.outcome === 'changes') { task.state = 'ready'; task.nextRole = 'executor'; task.feedback = payload.text; task.paused = false; doc.engine.enabled = true; }
-    else task.paused = true;
-    log(doc, task, 'Human decision', `${payload.outcome}: ${payload.text || '(no additional note)'}`, 'Human');
-  }
+  const logCommit = (doc, task, result) => applyCommitResult(doc, task, result, { log });
+  const decide = (doc, task, payload, current) => applyDecision(doc, task, payload, current, { clock, planScopeIssue, log });
   async function deliverMessage(taskId, messageId) {
     const task = taskById(readState(home), taskId), message = task.messages.find((m) => m.id === messageId);
     if (!message || message.status !== 'queued') return;
@@ -887,7 +584,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
     if (task.attempts.at(-1)?.role === 'reviewer' && task.attempts.at(-1)?.state === 'running') return;
     // A queued follow-up cannot change the checkout underneath independent review.
     if (message.mode === 'queue' && (task.state === 'running' || task.state === 'needs_review')) return;
-    const actor = await getActor(task.executor, actorRoot(task, 'executor'));
+    const actor = await getActor(task.executor, task, 'executor');
     if (message.mode === 'queue' && !['idle', 'done'].includes(actor.status)) return;
     update((doc) => { const m = taskById(doc, taskId).messages.find((m) => m.id === messageId); if (m.status !== 'queued') throw Error('Message already submitted'); m.status = 'sending'; });
     let result;
@@ -897,27 +594,8 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
       if (['needs_you', 'needs_review'].includes(t.state)) { t.state = 'blocked'; t.error = 'A follow-up was sent. Refresh and run a new review before accepting.'; }
       log(doc, t, result.code === 0 ? 'Message delivered' : 'Message delivery uncertain', result.stderr || message.text, message.address); });
   }
-  // The words of each role live in roles/<role>.md; this only fills them in.
-  function prompt(task, attempt, preferences, change = '') {
-    const proof = { attemptId: attempt.id, token: attempt.token }, reviewer = attempt.role === 'reviewer';
-    const prefText = preferenceContext(preferences);
-    const rulesBlock = reviewer ? formatReviewRulesBlock(task.reviewRules, uid()) : '';
-    const combinedPreferences = [prefText, rulesBlock].filter(Boolean).join('\n\n');
-    return renderRole(reviewer && task.pr ? 'pr-reviewer' : attempt.role, {
-      ci: task.prChecks ?? '', pr: task.pr?.url ?? '',
-      taskId: task.id, attemptId: attempt.id, title: task.title, criteria: task.criteria, root: actorRoot(task, attempt.role),
-      feedback: task.feedback ?? '', change, base: (task.reviewBase ?? task.worktree?.baseCommit)?.slice(0, 12) ?? 'HEAD', maxMinutes: String(task.maxMinutes), mustFix: MUST_FIX,
-      checks: task.checks.length ? `Configured checks: ${JSON.stringify(task.checks)}` : 'No automated check command was configured; report that limitation.',
-      checkResults: JSON.stringify(task.checksResult.map((check) => ({ argv: check.argv, code: check.code, stdout: check.stdout?.slice(-2000), stderr: check.stderr?.slice(-2000) }))).slice(0, 16000),
-      preferences: combinedPreferences,
-      statusFile: statusFile(attempt.id), statusExample: JSON.stringify({ ...proof, line: 'Fixing the two failing tests', done: 40, left: 15 }),
-      reportFile: path.join(dir, 'reports', `${attempt.id}.json`),
-      reportExample: JSON.stringify(reviewer
-        ? { ...proof, status: 'changes_requested', summary: 'Your verdict in plain words', findings: [{ level: 'major', where: 'src/file.js:12', issue: task.pr ? 'One or two sentences: what breaks and for whom' : 'What is wrong, with proof', ...(task.pr ? { proof: 'The code path or evidence, briefly' } : {}), fix: 'What to do instead' }], notRun: [], notProven: [] }
-        : { ...proof, status: 'completed', summary: 'What the person now sees or can do', details: ['What changed', 'How it was checked'], decidedOnMyOwn: [], notProven: [],
-          commit: { subject: 'fix(settings): open the practice step on the Dictation tab', body: 'Why the change, in a few plain lines.' } }),
-    });
-  }
+  const reportsDir = path.join(dir, 'reports');
+  const prompt = (task, attempt, preferences, change = '') => buildAttemptPrompt({ task, attempt, preferences, change, reportsDir, mustFix: MUST_FIX });
   // A run's work as the tree accepting it would commit: what the reviewer is shown and what is committed both come from it.
   async function workTree(task) {
     if (!task.worktree || task.worktree.removed) return {};
@@ -934,8 +612,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
       return { snapshot, ...(change ? { change } : {}) };
     } catch (e) { return { snapshotError: String(e.stderr || e.message || e).trim().slice(0, 500) }; }
   }
-  const statusFile = (attemptId) => path.join(dir, 'reports', `${attemptId}.status.json`);
-  const proves = (attempt, written) => written?.attemptId === attempt.id && (attempt.tokenHash ? tokenHash(written.token) === attempt.tokenHash : written.token === attempt.token);
+  const statusFile = (attemptId) => statusFilePath(reportsDir, attemptId);
   // How the agent says its work is going. A file it is still writing, or one that isn't its own, is left for the next tick.
   function noteProgress(task, attempt) {
     let progress;
@@ -962,7 +639,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
       const t = taskById(doc, task.id);
       if (t.state !== 'ready' || t.nextRole !== 'checks' || t.paused) return;
       t.checksResult = pending.checks; t.revision = revision;
-      const broken = pending.checks.find((check) => typeof check.code === 'string' && !['timeout', 'cancelled'].includes(check.code));
+      const broken = findBrokenCheck(pending.checks);
       if (broken) { t.state = 'blocked'; t.error = `The check "${broken.argv.join(' ')}" could not start (${broken.stderr || broken.code}). Fix the command, then resume.`.slice(0, 1000); return; }
       if (revision !== pending.revision) { t.state = 'blocked'; t.error = 'The work changed while its checks ran. Ask for a second opinion again once the agent stops.'; return; }
       t.state = 'needs_review'; t.nextRole = 'reviewer';
@@ -1018,7 +695,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
       if (busyReason) waits = `Machine busy: ${busyReason}.`;
     }
     if (!waits) {
-      try { observed = await getActor(actor, actorRoot(task, role)); } catch (e) {
+      try { observed = await getActor(actor, task, role); } catch (e) {
         // A reviewer on a prompt or busy elsewhere is waited for: blocking would cost the checked implementation its review.
         if (role !== 'reviewer' || !/is not ready/.test(e.message)) { block(task.id, e.message); return; }
       }
@@ -1047,8 +724,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
     const diff = role === 'reviewer' ? await diffImpl(task.root, task.reviewBase ?? task.worktree?.baseCommit ?? 'HEAD', env, work.tree).catch((e) => `Could not read the diff: ${e.message}`) : '';
     const change = work.tree === null ? `This diff was read from the working tree, because no snapshot of it could be made: ${failure}. Accepting will not commit it.\n\n${diff}` : diff;
     const fullPrompt = prompt(task, { ...attempt, token }, preferencesFor(doc.preferences, { goalId: task.goalId, root: task.root }), change);
-    const stored = fullPrompt.split(token).join('<token>');
-    attempt.prompt = stored.length > MAX_STORED_PROMPT ? `${stored.slice(0, MAX_STORED_PROMPT)}…` : stored;
+    attempt.prompt = redactPrompt(fullPrompt, token);
     update((next) => {
       const t = taskById(next, task.id);
       // Human controls can change while the agent and checkout are inspected.
@@ -1198,7 +874,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
         if (attempt.role === 'reviewer' && (revision !== attempt.revision || afterChecks !== revision || (attempt.tree && tree && tree !== attempt.tree))) { t.state = 'blocked'; t.error = 'Review is stale: checkout changed during review'; return; }
         if (attempt.role === 'executor' && afterChecks !== revision) { t.state = 'blocked'; t.error = 'Checks changed the checkout. Review the changes before retrying.'; return; }
         // A check that couldn't start says nothing about the code: the person fixes the command, not the agent.
-        const broken = attempt.role === 'executor' && checks.find((check) => typeof check.code === 'string' && !['timeout', 'cancelled'].includes(check.code));
+        const broken = attempt.role === 'executor' ? findBrokenCheck(checks) : null;
         if (broken) {
           t.checksResult = checks; t.revision = afterChecks; t.state = 'blocked';
           t.error = `The check "${broken.argv.join(' ')}" could not start (${broken.stderr || broken.code}). Fix the command, or make it findable from your login shell, then resume.`.slice(0, 1000);
@@ -1531,13 +1207,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
     }
   }
   function recover() {
-    return update((doc) => {
-      for (const task of doc.tasks) {
-        const a = task.attempts.at(-1);
-        if (a?.delivery === 'sending') { a.delivery = 'uncertain'; task.state = 'blocked'; task.error = 'Coordinator restarted during delivery. Await report or inspect the agent; no resend.'; log(doc, task, 'Delivery requires reconciliation', task.error); }
-        for (const m of task.messages) if (m.status === 'sending') m.status = 'uncertain';
-      }
-    });
+    return update((doc) => applyRecover(doc, { log }));
   }
   // Null when nothing was running, else a promise for the end of what was.
   const stopChecks = () => {

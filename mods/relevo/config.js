@@ -2,6 +2,7 @@
 
 // Each Claude account: `launcher` is the shell command that starts it, `claudeDir` its
 // CLAUDE_CONFIG_DIR under home, `bg`/`fg` its chip colors, `provider` its CLI (lib/providers.js; "claude" if unset).
+// An account outside ~/.claude doesn't load its CLAUDE.md and rules; Settings > Health can share them.
 export const ACCOUNTS = [
   { key: "personal", label: "Personal", letter: "P", launcher: "claude", claudeDir: ".claude", bg: "#c3e88d", fg: "#1e2030" },
   {
@@ -42,6 +43,8 @@ export const SKILLS = { review: "review", fix: "fix-ci", comments: "address-comm
 export const REPLIES = ["Continue", "Tested and it works: commit and push", "Fix all of it"];
 
 // Who reviews a PR in Deep review: an account ("repo" is the repo's own), its model (empty: the default) and effort.
+// "opus" is Opus 5.6 since Claude Code 2.1.354. If your organization needs zero data retention and isn't confirmed for 5.6,
+// use "claude-opus-5-5". Without an effort, 5.6 models start at medium.
 export const DEEP_REVIEW = [
   { account: "repo", model: "opus", effort: "high" },
   { account: "repo", model: "sonnet", effort: "high" },
