@@ -28,6 +28,8 @@ function setup(t) {
   const script = (at, tail) => { fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, `#!/bin/sh\necho "$0 $*" >> '${marker}'\n${tail}\n`, { mode: 0o755 }); return at; };
   fs.mkdirSync(root, { recursive: true }); fs.mkdirSync(home);
   out(root, 'init', '-q', '-b', 'main'); out(root, 'config', 'user.email', 't@example.invalid'); out(root, 'config', 'user.name', 'T');
+  // A big commit starts background maintenance, which would still write here while the folder is removed.
+  out(root, 'config', 'maintenance.auto', 'false');
   fs.writeFileSync(path.join(root, 'a.txt'), 'one\n'); fs.writeFileSync(path.join(root, '.gitattributes'), '*.txt filter=x\n');
   script(path.join(root, 'tools/x.sh'), 'cat 2>/dev/null'); fs.writeFileSync(path.join(root, 'x.awk'), `BEGIN { system("${path.join(root, 'tools/x.sh')}") }\n`);
   out(root, 'add', '.'); out(root, 'commit', '-qm', 'start');
