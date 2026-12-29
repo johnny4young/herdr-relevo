@@ -228,16 +228,68 @@ test("an app alone names the account only for a provider with one", () => {
 test("Antigravity runs writers in auto mode; its reviewers write only their report and read no credentials", async () => {
   const { quotaOf } = await import("../lib/providers.js");
   assert.equal(PROVIDERS.agy.caps.runs, true);
+  assert.equal(PROVIDERS.agy.models[0], "gemini-4-neon-high");
+  assert.ok(PROVIDERS.agy.models.includes("gemini-helium-high"));
   assert.deepEqual(PROVIDERS.agy.runArgs({ role: "executor", home: "/app", sandboxed: false }), ["--mode", "auto", "--add-dir", "/app/relevo-workflow/reports"]);
+  assert.deepEqual(PROVIDERS.agy.runArgs({ role: "executor", home: "/app/", sandboxed: false }), ["--mode", "auto", "--add-dir", "/app/relevo-workflow/reports"]);
   const agyReviewer = PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", sandboxed: true, root: "/wt", userHome: "/me" });
   assert.deepEqual(agyReviewer.slice(0, 3), ["--add-dir", "/app/relevo-workflow/reports", "--settings"], "plan mode would ask before the report");
-  const { toolPermission, permissions } = JSON.parse(agyReviewer[3]);
+  const { agentMode, allowNonWorkspaceAccess, toolPermission, permissions } = JSON.parse(agyReviewer[3]);
+  assert.equal(agentMode, "");
+  assert.equal(allowNonWorkspaceAccess, false);
   assert.equal(toolPermission, "request-review");
-  assert.deepEqual(permissions.allow, ["write_file(/app/relevo-workflow/reports)", "edit_file(/app/relevo-workflow/reports)"]);
-  for (const rule of ["command(*)", "write_file(/wt)", "edit_file(/wt)", "read_file(/me/.ssh)", "read_file(/me/.config/gh)", "read_file(/wt/.env)"]) {
+  assert.deepEqual(permissions.allow, ["write_file(/app/relevo-workflow/reports)"]);
+  for (const rule of [
+    "command(*)",
+    "mcp(*)",
+    "read_url(*)",
+    "execute_url(*)",
+    "write_file(/wt)",
+    "write_file(/me/.gemini/config)",
+    "write_file(/me/.gemini/config/hooks.json)",
+    "write_file(/me/.gemini/config/mcp_config.json)",
+    "write_file(/me/.gemini/settings.json)",
+    "write_file(/me/.gemini/antigravity-cli/settings.json)",
+    "write_file(/app/mods)",
+    "write_file(/app/relevo-workflow/artifacts)",
+    "read_file(/me/.ssh)",
+    "read_file(/me/.config/gh)",
+    "read_file(/wt/.env)",
+    "read_file(/wt/.env.local)",
+    "read_file(/wt/.env.development.local)",
+    "read_file(/wt/.env.production.local)",
+    "read_file(/wt/.env.test.local)",
+  ]) {
     assert.ok(permissions.deny.includes(rule), rule);
   }
+  const allRules = [...permissions.allow, ...permissions.deny];
+  for (const rule of allRules) {
+    assert.match(rule, /^(command|read_file|write_file|read_url|execute_url|mcp)\(.*\)$/, `valid agy CLI rule: ${rule}`);
+    assert.equal(rule.includes("edit_file"), false, rule);
+    assert.equal(rule.includes("**"), false, rule);
+    assert.equal(rule.includes("~"), false, rule);
+    assert.equal(rule.includes("//"), false, rule);
+  }
   assert.equal(agyReviewer.at(-1), "--sandbox");
+
+  const slashed = PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app/", sandboxed: false, root: "/wt/", userHome: "/me/" });
+  assert.equal(slashed[1], "/app/relevo-workflow/reports");
+  const slashedPerms = JSON.parse(slashed[3]).permissions;
+  assert.deepEqual(slashedPerms.allow, ["write_file(/app/relevo-workflow/reports)"]);
+  assert.ok(slashedPerms.deny.includes("read_file(/wt/.env)"));
+  assert.ok(slashedPerms.deny.includes("read_file(/me/.ssh)"));
+  assert.equal([...slashedPerms.allow, ...slashedPerms.deny].some((r) => r.includes("//")), false);
+
+  for (const bad of [undefined, "", "/", "///", "wt"]) {
+    assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", root: bad, userHome: "/me" }), /needs its checkout/, `root=${bad}`);
+  }
+  for (const bad of [undefined, "", "/", "///", "me"]) {
+    assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", root: "/wt", userHome: bad }), /needs the user's home folder/, `userHome=${bad}`);
+  }
+  for (const bad of [undefined, "", "/", "///", "app"]) {
+    assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: bad, root: "/wt", userHome: "/me" }), /needs the app folder/, `home=${bad}`);
+  }
+
   assert.deepEqual(PROVIDERS.agy.modelArgs({ model: "gemini-4-neon-high", effort: "high" }, ["--mode", "auto"]),
     ["--mode", "auto", "--model", "gemini-4-neon-high", "--effort", "high"]);
   const msg = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h0m27s.";

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Antigravity reviewers are hardened and Gemini Helium (512K) is supported.** Antigravity reviewers now disable `auto` mode and non-workspace access, drop invalid `edit_file(...)` rules, deny `mcp(*)`, `read_url(*)`, `execute_url(*)`, concrete root `.env.*.local` files, and writes to Gemini config and Relevo app directories, and fail closed on missing or non-absolute paths. `gemini-helium-high` is now offered in the Antigravity model list with formatted labels (`Gemini Helium`) and a 512K context window.
 - **Homebrew installs match checkout hashes bit for bit, and the README and landing page cover Homebrew and release installs.** Removed unused Node shebangs from `mods/relevo/runtime/*.mjs` so Homebrew no longer rewrites them during installation, and documented `brew install johnny4young/tap/relevo`, `install-release.sh`, and `relevo update` in `README.md` and `site/index.html`.
 
 ## 0.31.0 · 2026-12-29

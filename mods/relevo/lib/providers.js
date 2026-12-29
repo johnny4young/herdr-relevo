@@ -8,6 +8,9 @@ const APP_DIRS = ["mods", "data", "layouts", "themes", "icons", "frame", "teleme
 // Under the home folder. A reviewer can read hostile text, and its report reaches a writer that has the network.
 const SECRETS = [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gh", ".config/gcloud", ".netrc", ".npmrc", ".codex/auth.json", ".local/state/relevo/secrets"];
 const ENV_FILES = [".env", ".env.local", ".env.*.local"];
+const AGY_ENV_FILES = [...ENV_FILES.filter((name) => !name.includes("*")), ".env.development.local", ".env.production.local", ".env.test.local"];
+const AGY_CONFIG_PATHS = [".gemini/config", ".gemini/config/hooks.json", ".gemini/config/mcp_config.json", ".gemini/settings.json", ".gemini/antigravity-cli/settings.json"];
+const trimSlash = (p) => String(p ?? "").replace(/\/+$/, "");
 // Codex starts itself again inside its sandbox, so the folders a home install lives in stay readable.
 const CODEX_INSTALLS = [".local/bin", ".local/share/fnm", ".nvm", ".volta", ".bun", ".npm-global", ".codex/packages"];
 
@@ -233,7 +236,7 @@ export const PROVIDERS = {
     apps: ["antigravity", "agy"],
     integration: "antigravity-cli",
     chip: { label: "Antigravity", letter: "A", bg: "#8aadf4", fg: "#1e2030" },
-    models: ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-argon-high", "gemini-4-hydrogen-high", "gemini-3.8-flash-high"],
+    models: ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-helium-high", "gemini-4-argon-high", "gemini-4-hydrogen-high", "gemini-3.8-flash-high"],
     efforts: ["low", "medium", "high", "xhigh", "max"],
     speeds: ["standard"],
     caps: { accounts: false, fork: false, quota: true, usage: true, skills: true, writer: false, runs: true },
@@ -242,17 +245,33 @@ export const PROVIDERS = {
     defaultModel: () => "",
     usageDirs: (_a, home) => [`${home}/.gemini/antigravity/brain`, `${home}/.gemini/antigravity-cli/brain`],
     modelArgs: (r, base) => [...base, ...(r.model ? ["--model", r.model] : []), ...(r.effort ? ["--effort", r.effort] : [])],
-    // Auto mode approves edits and safe commands for writers. Not plan mode for reviewers: it asks before writing the
-    // report. agy reads anywhere unless denied, a deny beats any allow, and its rules take absolute paths, not ~ or **.
+    // Writers run in auto mode. Reviewers disable auto mode and outside-workspace access (outside reads ask, and deny
+    // overrides user allow rules); agy read_file takes literal absolute paths (no ~ or **), so only root env files are denied.
     runArgs({ role, home, sandboxed, root, userHome }) {
-      const reports = `${home}/relevo-workflow/reports`;
+      const appHome = trimSlash(home);
+      const reports = `${appHome}/relevo-workflow/reports`;
       if (role === "reviewer") {
+        if (!appHome || !appHome.startsWith("/")) throw Error("An Antigravity reviewer needs the app folder");
+        const checkout = trimSlash(root);
+        if (!checkout || !checkout.startsWith("/")) throw Error("An Antigravity reviewer needs its checkout");
+        const homeDir = trimSlash(userHome);
+        if (!homeDir || !homeDir.startsWith("/")) throw Error("An Antigravity reviewer needs the user's home folder");
         const settings = {
+          agentMode: "",
+          allowNonWorkspaceAccess: false,
           toolPermission: "request-review",
           permissions: {
-            allow: [`write_file(${reports})`, `edit_file(${reports})`],
-            deny: ["command(*)", `write_file(${root})`, `edit_file(${root})`,
-              ...[...SECRETS.map((name) => `${userHome}/${name}`), `${root}/.env`, `${root}/.env.local`].map((name) => `read_file(${name})`)],
+            allow: [`write_file(${reports})`],
+            deny: [
+              "command(*)",
+              "mcp(*)",
+              "read_url(*)",
+              "execute_url(*)",
+              `write_file(${checkout})`,
+              ...AGY_CONFIG_PATHS.map((name) => `write_file(${homeDir}/${name})`),
+              ...APP_DIRS.map((name) => `write_file(${appHome}/${name})`),
+              ...[...SECRETS.map((name) => `${homeDir}/${name}`), ...AGY_ENV_FILES.map((name) => `${checkout}/${name}`)].map((name) => `read_file(${name})`),
+            ],
           },
         };
         return ["--add-dir", reports, "--settings", JSON.stringify(settings), ...(sandboxed ? ["--sandbox"] : [])];
