@@ -5,7 +5,7 @@ import { claudeAccounts } from "./accounts.js";
 import { compact } from "./lib/usage.js";
 import { AWK, CLAUDE_SCAN, parseList, parseScan, plan } from "./lib/usage-scan.js";
 import { SIZES, heavy, keepReceipts, receiptOf, turnRanges } from "./lib/turns.js";
-import { pauseSince, tickStopped } from "./ledger.js";
+import { SLEPT, pauseSince, tickStopped } from "./ledger.js";
 
 export const TURNS = "relevo.turns";
 const FIND = 'for p; do for f in $p; do [ -f "$f" ] && echo "$f"; done; done';
@@ -30,18 +30,15 @@ export class TurnWatch {
     this.paths = new Map();
     this.desktopTick = 0;
     this.lastTick = null;
-    // What the Mac had slept as of the last gap, for the next one.
-    this.slept = null;
   }
 
   noteTick(nowSec = Date.now() / 1000) {
     const last = this.lastTick;
     this.lastTick = nowSec;
-    if (!tickStopped(last, nowSec)) return;
-    const asked = pauseSince(last, this.slept);
-    this.slept = null;
-    asked.then((r) => { this.slept = r.total; });
-    for (const turn of this.open.values()) turn.pauses.push(asked.then((r) => r.pause));
+    if (!tickStopped(last, nowSec) || !this.open.size) return;
+    // The ledger ticks after this and moves the kept total past the gap, so it is taken now.
+    const pause = pauseSince(last, shared(SLEPT)).then((r) => r.pause);
+    for (const turn of this.open.values()) turn.pauses.push(pause);
   }
 
   // Marked open at once, so a second tick before the sizes arrive doesn't start it again.

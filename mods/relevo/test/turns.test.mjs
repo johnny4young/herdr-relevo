@@ -256,10 +256,8 @@ test("a turn receipt drops the Mac's sleep from its time, not a stopped tick", a
     writeFileSync(main, "");
     const watch = new TurnWatch(), labels = new Map([["t1", { "agent.transcript": main }]]);
     const tick = (status) => watch.agents([{ address: "t1", status, tab_name: "sleepy" }], labels);
-    // A gap with no turn open: what the Mac slept in it is not the turn's.
-    watch.noteTick(start / 1000 - 3600);
-    tick("idle");
-    await settle();
+    // The ledger keeps what the Mac had slept before the turn.
+    if (slept) fake.stored["relevo.ledger.slept"] = clock * 60;
     tick("working");
     await settle();
     t.mock.timers.tick(60_000);
@@ -268,6 +266,8 @@ test("a turn receipt drops the Mac's sleep from its time, not a stopped tick", a
     clock = slept;
     appendFileSync(main, line(1, 5000));
     tick("done");
+    // The ledger's tick comes right after and moves that total on.
+    if (slept) fake.stored["relevo.ledger.slept"] = clock * 60;
     await settle();
     assert.equal(fake.stored[TURNS][0].took, took, name);
   }

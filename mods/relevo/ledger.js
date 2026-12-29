@@ -9,11 +9,14 @@ export { duration } from "./lib/time.js";
 export const LEDGER = ".local/state/relevo/ledger.jsonl";
 const OPEN = "relevo.ledger.open";
 const TICK = "relevo.ledger.tick";
-// Seconds the Mac had slept since it started, as of the last gap: what it slept in the next one is the difference.
-const SLEPT = "relevo.ledger.slept";
+// Seconds the Mac had slept since it started, read again after any late tick: what it slept in a gap is the difference.
+export const SLEPT = "relevo.ledger.slept";
 // A gap this long means the tick stopped: the Mac slept, or the view that ticks was closed.
 const STOPPED_S = 120;
 export const tickStopped = (last, now) => Number.isFinite(last) && now - last > STOPPED_S;
+// A three-second tick this late may hide a short sleep. It cuts nothing, but the next gap must not be charged for it.
+const LATE_S = 10;
+let seen = null;
 // Each shared write redraws every mod, so the tick is saved this often, and only while a stretch is open.
 const TICK_EVERY = 30;
 const JIRA = /\b([A-Z][A-Z0-9]+-\d+)\b/;
@@ -61,11 +64,28 @@ function sleepTimes() {
 export async function pauseSince(last, base) {
   const now = Math.round(Date.now() / 1000), [times, clock] = await sleepTimes();
   const [slept, woke, booted] = [...times.matchAll(/\{ sec = (\d+)/g)].map((m) => Number(m[1]));
-  const total = /^-?\d/.test(clock) ? Number(clock) : null;
+  const total = booted !== undefined && /^-?\d/.test(clock) ? Number(clock) : null;
   if (booted === undefined || booted > last) return { pause: { from: last, to: now }, total };
   if (!(woke > last && slept <= woke)) return { pause: null, total };
   const all = Number.isFinite(total) && Number.isFinite(base) ? Math.round(total - base) : 0;
   return { pause: { from: Math.max(last, Math.min(slept, woke - all)), to: Math.min(woke, now) }, total };
+}
+
+// Keeps SLEPT current without holding the tick. `seen` moves only with an answer, so a read cut off is asked again.
+function noteSleep() {
+  const now = Date.now() / 1000, base = shared(SLEPT), last = seen ?? (Number.isFinite(base) ? shared(TICK) : null);
+  if (Number.isFinite(last) && Math.abs(now - last) < LATE_S) {
+    seen = now;
+    return;
+  }
+  pauseSince(now, base).then(({ total }) => {
+    // An answer this late may already count the next gap's sleep.
+    if (Date.now() / 1000 - now >= LATE_S) return;
+    seen = Date.now() / 1000;
+    // Each shared write redraws every mod, so only a real change is saved.
+    const kept = shared(SLEPT) ?? null;
+    if (total === null || kept === null ? total !== kept : Math.abs(total - kept) >= 1) setShared(SLEPT, total);
+  });
 }
 
 // Open stretches live in shared state, so a reload keeps counting.
@@ -76,9 +96,10 @@ export function ledgerTick(snap = null) {
     return run;
   };
   const last = shared(TICK);
-  if (!tickStopped(last, Date.now() / 1000)) return queue();
-  // The tick isn't saved while idle, so work that starts after a gap also asks: sleep before it isn't the next gap's.
-  if (!Object.keys(shared(OPEN) ?? {}).length && !(snap?.agentsList ?? agents()).some((a) => a.status === "working")) return queue();
+  if (!tickStopped(last, Date.now() / 1000) || !Object.keys(shared(OPEN) ?? {}).length) {
+    noteSleep();
+    return queue();
+  }
   // Asked before joining the chain: a read a closing view cuts off must not hold later ticks.
   return pauseSince(last, shared(SLEPT)).then((answer) => queue({ last, ...answer }));
 }
@@ -92,7 +113,7 @@ async function runLedgerTick(snap, asked) {
   const names = new Map(await Promise.all(cwds.map(async (cwd) => [cwd, await projectOf(cwd)])));
   const prevOpen = shared(OPEN) ?? {}, open = { ...prevOpen };
   const now = Math.round(Date.now() / 1000), last = shared(TICK);
-  const stopped = tickStopped(last, now) && (Object.keys(prevOpen).length > 0 || working.size > 0);
+  const stopped = tickStopped(last, now) && Object.keys(prevOpen).length > 0;
   // Nothing is written until this gap has its answer: a later tick asks again.
   if (stopped && asked?.last !== last) return;
   const pause = stopped ? asked.pause : null, closed = [];
@@ -122,7 +143,10 @@ async function runLedgerTick(snap, asked) {
   }
   const changed = closed.length > 0 || Object.keys(open).length !== Object.keys(prevOpen).length;
   if (changed || (Object.keys(open).length && !(now - last < TICK_EVERY))) setShared(TICK, now);
-  if (stopped) setShared(SLEPT, asked.total);
+  if (stopped) {
+    setShared(SLEPT, asked.total);
+    seen = now;
+  }
   if (changed) setShared(OPEN, open);
   return append(closed);
 }

@@ -192,19 +192,25 @@ function mac(t) {
         seen.reads++;
         return seen.says;
       }
-      if (cmd === "/usr/bin/perl") return seen.clock;
+      if (cmd === "/usr/bin/perl") return typeof seen.clock === "function" ? seen.clock() : seen.clock;
       if (cmd === "sh" && args[1]?.includes("ledger")) seen.rows.push(...args[4].split("\n").map((l) => JSON.parse(l)));
       return git(cmd, args, options);
     };
   };
-  // Ticks a minute apart up to minute five, then none until an hour after the start.
-  seen.stop = async () => {
-    working(["t1", main]);
-    for (let i = 0; i < 5; i++) {
+  // Ticks every three seconds for some minutes.
+  seen.run = async (min) => {
+    for (let i = 0; i < min * 20; i++) {
       await ledgerTick();
-      mock.timers.tick(60_000);
+      await flush();
+      mock.timers.tick(3000);
     }
     await ledgerTick();
+    await flush();
+  };
+  // Work up to minute five, then no tick until an hour after the start.
+  seen.stop = async () => {
+    working(["t1", main]);
+    await seen.run(5);
     mock.timers.tick(55 * 60_000);
   };
   return seen;
@@ -224,7 +230,7 @@ test("a stopped tick cuts a stretch only when the Mac says it slept", async (t) 
   ]) {
     m.reset(says);
     await m.stop();
-    assert.equal(m.reads, 0, `${name}: an ordinary tick asks nothing`);
+    assert.equal(m.reads, 1, `${name}: asked once at the start, and not on an ordinary tick`);
     assert.equal(await agentTimeBetween(at(0), at(60)), before * 60, `${name}: seen before the tick`);
     m.reads = 0;
     await ledgerTick();
@@ -243,7 +249,7 @@ test("every sleep in a gap is left out, not only the last one macOS names", asyn
     ["several sleeps", printed(at(45), at(50), at(-900)), clock(440), [[0, 10]], 50],
     ["one sleep", printed(at(20), at(50), at(-900)), clock(430), [[0, 20]], 50],
     ["only the Sidebar was closed", printed(at(-500), at(-100), at(-900)), clock(400), [], 0],
-    ["short sleeps from before the gap don't fit in it", printed(at(20), at(50), at(-900)), clock(450), [[0, 5]], 50],
+    ["more sleep than fits in the gap", printed(at(20), at(50), at(-900)), clock(450), [[0, 5]], 50],
     ["it restarted", printed(at(45), at(50), at(40)), clock(5), [[0, 5]], 60],
     ["the clocks can't be read", printed(at(45), at(50), at(-900)), { code: 2, stdout: "" }, [[0, 45]], 50],
     ["the clocks print something else", printed(at(45), at(50), at(-900)), { code: 0, stdout: "no clock\n" }, [[0, 45]], 50],
@@ -252,9 +258,7 @@ test("every sleep in a gap is left out, not only the last one macOS names", asyn
     // The night before, with no agent at work, the Mac slept 400 minutes: not this gap's.
     m.reset(printed(at(-500), at(-100), at(-900)));
     m.clock = clock(400);
-    fake.stored["relevo.ledger.tick"] = at(-600);
     await m.stop();
-    assert.equal(m.reads, 1, `${name}: asked when work starts after a gap`);
     Object.assign(m, { says, clock: slept });
     const worked = rows.length ? rows[0][1] : 60;
     assert.equal(await agentTimeBetween(at(0), at(60)), worked * 60, `${name}: seen before the tick`);
@@ -264,11 +268,58 @@ test("every sleep in a gap is left out, not only the last one macOS names", asyn
   }
 });
 
+test("short sleeps before a gap, at work or idle, are not charged to it", async (t) => {
+  const m = mac(t), { at } = m;
+  for (const [name, agents] of [["at work", [["t1", m.main]]], ["idle", []]]) {
+    m.reset({ code: 0, stdout: sysctl(at(-20), at(-10), at(-900)) });
+    let slept = 600;
+    fake.stored["relevo.ledger.slept"] = slept;
+    m.clock = () => ({ code: 0, stdout: String(slept) });
+    working(...agents);
+    await m.run(1);
+    // Thirty sleeps of 80 seconds: none long enough to cut a stretch.
+    for (let i = 0; i < 30; i++) {
+      mock.timers.tick(80_000);
+      slept += 80;
+      await m.run(1);
+    }
+    assert.equal(m.reads, 31, `${name}: once at the start and once after each sleep`);
+    working(["t1", m.main]);
+    await m.run(1);
+    const last = Date.now() / 1000;
+    // Three hours with the Sidebar closed, and one sleep of ten minutes in them.
+    mock.timers.tick(3 * 3600_000);
+    slept += 600;
+    m.says = { code: 0, stdout: sysctl(last + 7200, last + 7800, at(-900)) };
+    await ledgerTick();
+    assert.deepEqual(m.rows.map((r) => r.end - last), [7200], name);
+    assert.equal(opened().t1.start - last, 7800, name);
+  }
+});
+
+test("a kept total a closing view cut off is asked again, and one nobody can read is not asked every tick", async (t) => {
+  const m = mac(t), { at } = m, SLEPT = "relevo.ledger.slept";
+  m.reset(new Promise(() => {}));
+  m.clock = { code: 0, stdout: "600" };
+  working(["t1", m.main]);
+  await ledgerTick();
+  assert.deepEqual([m.reads, fake.stored[SLEPT], Object.keys(opened())], [1, undefined, ["t1"]]);
+  mock.timers.tick(6000);
+  m.says = { code: 0, stdout: sysctl(0, 0, at(-900)) };
+  await m.run(1);
+  assert.deepEqual([m.reads, fake.stored[SLEPT]], [2, 600]);
+
+  m.reset({ code: 1, stdout: "" });
+  working(["t1", m.main]);
+  await m.run(2);
+  assert.equal(m.reads, 1);
+});
+
 test("a second night counts only its own sleeps", async (t) => {
   const m = mac(t), { at } = m;
   m.reset({ code: 0, stdout: sysctl(at(45), at(50), at(-60)) });
-  m.clock = { code: 0, stdout: "2400" };
   await m.stop();
+  m.clock = { code: 0, stdout: "2400" };
   await ledgerTick();
   mock.timers.tick(60 * 60_000);
   m.says = { code: 0, stdout: sysctl(at(100), at(110), at(-60)) };
@@ -287,8 +338,9 @@ test("the ledger and the receipts of one tick share a read", async (t) => {
 
 test("a sleep check cut off by a closing view writes nothing and doesn't hold the next tick", async (t) => {
   const m = mac(t), { at } = m;
-  m.reset(new Promise(() => {}));
+  m.reset({ code: 1, stdout: "" });
   await m.stop();
+  Object.assign(m, { says: new Promise(() => {}), reads: 0 });
   const writes = fake.sharedWrites.length;
   ledgerTick();
   await flush();
