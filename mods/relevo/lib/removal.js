@@ -54,9 +54,12 @@ export function removals(exec, inSandbox = sandbox(exec)) {
   // Every local branch delete goes through here. -d unless the caller proved the branch can't hold work git still needs.
   async function deleteLocalBranch(main, name, force = false) {
     if (!name || name.startsWith("-")) return failed("invalid branch name");
-    const keys = await git(main, ...HOOKS);
+    const keys = await exec("env", ["LC_ALL=C", "git", ...GIT_READ, "-C", main, ...HOOKS]);
     if (keys.code !== 0 && !(keys.code === 1 && !String(keys.stdout ?? "") && !String(keys.stderr ?? "").trim())) {
       return failed(String(keys.stderr ?? "").trim().split("\n")[0] || "could not read git hook config");
+    }
+    if (String(keys.stdout ?? "").includes("\uFFFD")) {
+      return failed("A hook name in this repository's config isn't UTF-8 text");
     }
     const off = hooksOff(keys.stdout);
     const args = ["branch", force ? "-D" : "-d", name];

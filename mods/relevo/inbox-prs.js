@@ -22,6 +22,7 @@ import { mergeFlag, prMoves } from "./lib/land.js";
 import { agentOnPR } from "./lib/github.js";
 import { keepListed } from "./lib/addressed.js";
 import { GIT_READ } from "./lib/git.js";
+import { PROTOCOLS } from "./lib/trusted-git.js";
 import { atomicWriteArgv } from "./lib/atomic-write.js";
 import { DESKTOP } from "./desktop.js";
 import { ELSEWHERE } from "./elsewhere.js";
@@ -710,7 +711,7 @@ export class PrViews {
       const [prRes, lsRes] = await Promise.all([
         exec("gh", ["pr", "list", "--repo", repo, "--head", base, "--state", "all", "--limit", "10",
           "--json", "number,state,isCrossRepository,baseRefName,headRefName,headRefOid"], { timeout: 15000 }).catch(() => null),
-        exec("git", [...GIT_READ, "-C", clone, "ls-remote", "--heads", "origin", `refs/heads/${base}`], { timeout: 10000 }).catch(() => null),
+        exec("git", [...GIT_READ, "-c", "core.alternateRefsCommand=", ...PROTOCOLS, "-C", clone, "ls-remote", "--heads", "origin", `refs/heads/${base}`], { timeout: 10000 }).catch(() => null),
       ]);
       if (prRes?.code !== 0 || lsRes?.code !== 0) return;
       let basePRs = [];

@@ -98,6 +98,29 @@ function extractBalanced(source, startIndex, openCh, closeCh) {
   return null;
 }
 
+function extractStatement(source, startIndex) {
+  let depth = 0;
+  let i = startIndex;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "'" || ch === '"' || ch === "`") {
+      const quote = ch;
+      i += 1;
+      while (i < source.length) {
+        if (source[i] === "\\") i += 2;
+        else if (source[i] === quote) { i += 1; break; }
+        else i += 1;
+      }
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+    else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
+    else if (ch === ";" && depth === 0) return source.slice(startIndex, i);
+    i += 1;
+  }
+  return source.slice(startIndex);
+}
+
 const REQUIRED_SHELL_FLAGS = [
   "--no-optional-locks",
   "-c core.fsmonitor=false",
@@ -107,6 +130,47 @@ const REQUIRED_SHELL_FLAGS = [
 
 function hasReadGuard(argvText) {
   return /\.\.\.(?:GIT_READ|QUIET)\b/.test(argvText);
+}
+
+function invokesGitInShell(text) {
+  // Match `git <subcommand>` in shell command position (not inside echo strings like `echo "git has no record"`).
+  for (const m of text.matchAll(/(?:^|\n|(?:^|,\s*)['"`]|(?:\$\(|&&|\|\||[;|&`]|\b(?:do|then|else))\s*)git\s+([A-Za-z0-9_-]+)/g)) {
+    if (m[1] === "version") continue;
+    return true;
+  }
+  return false;
+}
+
+function isMutatingBranchOrRef(argvText) {
+  if (/['"]update-ref['"]/.test(argvText)) return true;
+  if (/['"]branch['"]/.test(argvText)) {
+    return !/['"](?:--show-current|--list|-l|-r|-a|--remotes|--all|--contains)['"]/.test(argvText);
+  }
+  return false;
+}
+
+function checkSpecialGitSubcommands(relPath, line, argvText, clean, issues, { isEnv = false } = {}) {
+  if (/['"]ls-remote['"]/.test(argvText) && relPath !== "mods/relevo/runtime/run-git.mjs") {
+    if (!/\.\.\.PROTOCOLS\b/.test(argvText)) {
+      issues.push(`${relPath}:${line}: git ls-remote missing ...PROTOCOLS`);
+    }
+    if (!/core\.alternateRefsCommand=/.test(argvText)) {
+      issues.push(`${relPath}:${line}: git ls-remote missing core.alternateRefsCommand=`);
+    }
+  }
+  if (isMutatingBranchOrRef(argvText) && relPath !== "mods/relevo/runtime/run-git.mjs") {
+    const disablesConfigHooks = isEnv
+      ? (/GIT_CONFIG_PARAMETERS=/.test(argvText) || /\.\.\.outside\.env\b/.test(argvText))
+      : false;
+    if (!disablesConfigHooks) {
+      issues.push(`${relPath}:${line}: ref-mutating git call requires config-hook suppression via env (HOOKS/hooksOff or outsideGit)`);
+    }
+  }
+  if (/\.\.\.HOOKS\b/.test(argvText) && relPath !== "mods/relevo/runtime/run-git.mjs") {
+    if (!isEnv || !/['"]LC_ALL=C['"]/.test(argvText)) {
+      issues.push(`${relPath}:${line}: HOOKS config enumeration must run with env LC_ALL=C`);
+    }
+  }
 }
 
 function auditGitSource(relPath, content) {
@@ -160,19 +224,23 @@ function auditGitSource(relPath, content) {
       } else if (!hasReadGuard(argvText)) {
         issues.push(`${relPath}:${line}: ${m[1]}("git", ...) missing ...GIT_READ or ...QUIET`);
       }
+      checkSpecialGitSubcommands(relPath, line, argvText, clean, issues, { isEnv: false });
     } else {
       issues.push(`${relPath}:${line}: ${m[1]}("git", ...) passes non-literal args without sandbox or GIT_READ`);
     }
   }
 
-  // 2. exec("env", [..., "git", ...]) calls.
+  // 2. exec("env", [..., "git", ...]) calls (do not silently skip non-literal env argv).
   for (const m of clean.matchAll(/\b(exec|execFile|execSync|execFileSync|spawn|spawnSync)\s*\(\s*(['"])env\2\s*,\s*/g)) {
+    const line = lineAt(clean, m.index);
     const argStart = m.index + m[0].length;
-    if (clean[argStart] !== "[") continue;
+    if (clean[argStart] !== "[") {
+      issues.push(`${relPath}:${line}: ${m[1]}("env", ...) passes non-literal argv`);
+      continue;
+    }
     const balanced = extractBalanced(clean, argStart, "[", "]");
     const argvText = balanced?.text ?? "";
     if (!/['"]git['"]/.test(argvText)) continue;
-    const line = lineAt(clean, m.index);
     if (!hasReadGuard(argvText)) {
       issues.push(`${relPath}:${line}: ${m[1]}("env", [..., "git", ...]) missing ...GIT_READ or ...QUIET`);
     }
@@ -186,10 +254,16 @@ function auditGitSource(relPath, content) {
       if (!/['"]--no-tags['"]/.test(argvText)) {
         issues.push(`${relPath}:${line}: git fetch via env missing --no-tags`);
       }
-      if (!/core\.alternateRefsCommand=/.test(argvText)) {
-        issues.push(`${relPath}:${line}: git fetch via env missing core.alternateRefsCommand=`);
+      if (!/['"]--no-auto-maintenance['"]/.test(argvText)) {
+        issues.push(`${relPath}:${line}: git fetch via env missing --no-auto-maintenance`);
+      }
+      for (const cfg of ["core.alternateRefsCommand=", "gc.auto=0", "maintenance.auto=false", "gc.recentObjectsHook="]) {
+        if (!argvText.includes(cfg)) {
+          issues.push(`${relPath}:${line}: git fetch via env missing ${cfg}`);
+        }
       }
     }
+    checkSpecialGitSubcommands(relPath, line, argvText, clean, issues, { isEnv: true });
   }
 
   // 3. Array-form wrapper invocations like run(["git", ...]), runCommand(['git', ...]), runImpl(['git', ...]).
@@ -205,9 +279,10 @@ function auditGitSource(relPath, content) {
     } else if (!hasReadGuard(argvText)) {
       issues.push(`${relPath}:${line}: ${callee}(["git", ...]) missing ...GIT_READ or ...QUIET`);
     }
+    checkSpecialGitSubcommands(relPath, line, argvText, clean, issues, { isEnv: false });
   }
 
-  // 4. Unsandboxed shell snippets invoking `git -C` via exec("sh", ["-c", ...]).
+  // 4. Unsandboxed shell snippets invoking git via exec("sh", ["-c", ...]).
   const unsandboxedShellVars = new Set();
   for (const m of clean.matchAll(/\bexec(?:File|Sync|FileSync)?\s*\(\s*(['"])sh\1\s*,\s*\[\s*(['"])-c\2\s*,\s*/g)) {
     const exprStart = m.index + m[0].length;
@@ -218,19 +293,20 @@ function auditGitSource(relPath, content) {
     } else {
       const balanced = extractBalanced(clean, m.index + m[0].indexOf("["), "[", "]");
       const snippet = balanced?.text ?? "";
-      if (/\bgit\b[^;\n]*-C\b/.test(snippet) && !snippet.includes("GIT_READ.join(")
+      if (invokesGitInShell(snippet) && !snippet.includes("GIT_READ.join(")
         && !REQUIRED_SHELL_FLAGS.every((flag) => snippet.includes(flag))) {
-        issues.push(`${relPath}:${lineAt(clean, m.index)}: unsandboxed sh -c git -C snippet missing GIT_READ`);
+        issues.push(`${relPath}:${lineAt(clean, m.index)}: unsandboxed sh -c git snippet missing GIT_READ`);
       }
     }
   }
   for (const name of unsandboxedShellVars) {
-    const declRe = new RegExp(`\\b(?:const|let|var)\\s+${name}\\s*=\\s*([^;]+);`, "g");
+    const declRe = new RegExp(`\\b(?:const|let|var)\\s+${name}\\s*=\\s*`, "g");
     for (const dm of clean.matchAll(declRe)) {
-      const rhs = dm[1];
-      if (/\bgit\b[^;\n]*-C\b/.test(rhs) && !rhs.includes("GIT_READ.join(")
+      const rhs = extractStatement(clean, dm.index + dm[0].length);
+      if (relPath === "mods/relevo/runtime/run-git.mjs" && name === "IMPORT") continue;
+      if (invokesGitInShell(rhs) && !rhs.includes("GIT_READ.join(")
         && !REQUIRED_SHELL_FLAGS.every((flag) => rhs.includes(flag))) {
-        issues.push(`${relPath}:${lineAt(clean, dm.index)}: unsandboxed shell variable ${name} invokes git -C without GIT_READ`);
+        issues.push(`${relPath}:${lineAt(clean, dm.index)}: unsandboxed shell variable ${name} invokes git without GIT_READ`);
       }
     }
   }
@@ -291,6 +367,11 @@ test("every unsandboxed git invocation across mods uses GIT_READ, and git fetch 
   // Self-test positive and negative samples so the scanner cannot pass vacuously.
   assert.deepEqual(auditGitSource("sample.js", 'const run = sandbox(exec);\nrun(["git", "status"]);'), []);
   assert.deepEqual(auditGitSource("sample.js", 'exec("git", [...GIT_READ, "-C", dir, "status"]);'), []);
+  assert.deepEqual(
+    auditGitSource("sample.js", 'exec("git", [...GIT_READ, "-c", "core.alternateRefsCommand=", ...PROTOCOLS, "-C", dir, "ls-remote", "--heads", "origin"]);'),
+    [],
+  );
+  assert.deepEqual(auditGitSource("sample.js", 'exec("git", [...GIT_READ, "-C", dir, "branch", "--show-current"]);'), []);
   assert.ok(auditGitSource("sample.js", 'exec("git", ["-C", dir, "status"]);').length > 0, "must flag unguarded exec('git', ...)");
   assert.ok(auditGitSource("sample.js", 'run(["git", "-C", dir, "status"]);').length > 0, "must flag unguarded non-sandbox run(['git', ...])");
   assert.ok(
@@ -300,6 +381,40 @@ test("every unsandboxed git invocation across mods uses GIT_READ, and git fetch 
   assert.ok(
     auditGitSource("sample.js", 'exec("git", [...GIT_READ, "-C", clone, "fetch", "--quiet", "origin", ref]);').length > 0,
     "must flag raw git fetch outside outsideGit",
+  );
+  assert.ok(
+    auditGitSource("sample.js", 'exec("git", [...GIT_READ, "-C", dir, "ls-remote", "--heads", "origin"]);').length > 0,
+    "must flag ls-remote without PROTOCOLS",
+  );
+  assert.ok(
+    auditGitSource("sample.js", 'exec("env", dynamicArgv);').length > 0,
+    "must flag non-literal exec('env', argv)",
+  );
+  assert.ok(
+    auditGitSource("sample.js", 'exec("git", [...GIT_READ, "-C", dir, "branch", "-D", name]);').length > 0,
+    "must flag ref-mutating branch delete without config-hook suppression",
+  );
+  assert.ok(
+    auditGitSource("sample.js", 'exec("git", [...GIT_READ, "-C", dir, ...HOOKS]);').length > 0,
+    "must flag HOOKS lookup without LC_ALL=C",
+  );
+  assert.ok(
+    auditGitSource("sample.js", 'exec("sh", ["-c", \'cd "$1" && git status\', "sh", dir]);').length > 0,
+    "must flag unsandboxed sh -c calling git without -C",
+  );
+  assert.ok(
+    auditGitSource(
+      "mods/relevo/worktrees.js",
+      'const LIST = \'for d in "$1"/*/; do [ -d "$d.git/worktrees" ] || continue; git -C "$d" worktree list --porcelain; done\';\nexec("sh", ["-c", LIST, "sh", root]);',
+    ).length > 0,
+    "must flag origin/main LIST shell variable with embedded semicolons",
+  );
+  assert.ok(
+    auditGitSource(
+      "mods/relevo/folders.js",
+      'const script = \'for d in "$1"/*/; do n=${d%/}; n=${n##*/}; u=$(git -C "$d" remote get-url origin 2>/dev/null) && printf "%s\\t%s\\n" "$n" "$u"; done\';\nexec("sh", ["-c", script, "sh", root]);',
+    ).length > 0,
+    "must flag origin/main folders.js script variable with embedded semicolons",
   );
 
   const files = collectFiles(modsDir, [".js", ".mjs", ".sh"]).sort();

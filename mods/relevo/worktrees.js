@@ -4,7 +4,7 @@ import { mergedByHead } from "./lib/github.js";
 import { GIT_READ, githubRepo, originDefault, withoutLogin } from "./lib/git.js";
 import { REMOVE_TIMEOUT, STAGE, removals } from "./lib/removal.js";
 import { snapshots } from "./lib/snapshot-tree.js";
-import { HOOKS, NO_ATTRS, VERSION, refusal, sandbox } from "./lib/trusted-git.js";
+import { HOOKS, NO_ATTRS, PROTOCOLS, VERSION, refusal, sandbox } from "./lib/trusted-git.js";
 import { openTaskIn } from "./lib/run-folder.js";
 import { groupOf, isEphemeralAgentWorktree, justUsed } from "./lib/trees.js";
 import { nodeBin, readRunState, startRuntimeCommand } from "./runtime-cli.js";
@@ -182,7 +182,7 @@ async function onGitHub(w) {
     inTree(w, "git", "rev-parse", "HEAD"),
     inTree(w, "git", "branch", "-r", "--contains", "HEAD", "--format=%(objectname)"),
     // The network is out of the sandbox: origin as the main checkout has it.
-    exec("git", [...GIT_READ, "-C", w.main, "ls-remote", "--heads", "origin"]),
+    exec("git", [...GIT_READ, "-c", "core.alternateRefsCommand=", ...PROTOCOLS, "-C", w.main, "ls-remote", "--heads", "origin"]),
   ]);
   if (head.code !== 0 || remote.code !== 0) return false;
   const tips = new Set([head.stdout.trim(), ...(holding.code === 0 ? holding.stdout.split("\n").filter(Boolean) : [])]);
@@ -264,26 +264,86 @@ export async function removalCheck(w) {
   }
 }
 
-// For git a program starts outside the sandbox (gh): no hook, from a folder or the config, and no attributes, whose
-// filters could run what it checks out.
-// { env } for `env`, or { error } with a git that would read attributes anyway.
-export async function outsideGit(clone) {
+// Repo-local transport/program keys that can execute arbitrary commands during fetch.
+const FETCH_PROGRAMS = "^(core\\.(sshcommand|askpass|gitproxy)|credential\\.helper|credential\\..*\\.helper|remote\\..*\\.(uploadpack|vcs)|protocol\\..*\\.allow)$";
+
+function parseScopedConfig(stdout) {
+  const parts = String(stdout ?? "").split("\0");
+  if (parts.at(-1) === "") parts.pop();
+  const entries = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const scope = parts[i];
+    const nl = parts[i + 1].indexOf("\n");
+    const key = nl >= 0 ? parts[i + 1].slice(0, nl) : parts[i + 1];
+    const value = nl >= 0 ? parts[i + 1].slice(nl + 1) : "";
+    entries.push([scope, key, value]);
+  }
+  return entries;
+}
+
+// For git a program starts outside the sandbox (gh, fetch): no hook, from a folder or the config, and no attributes,
+// whose filters could run what it checks out. With `fetchPrograms`, repo-local transport/program overrides are also
+// reset back to global/system values.
+// { env, uploadPack? } for `env`, or { error } with a git that would read attributes anyway or unreadable config.
+export async function outsideGit(clone, { fetchPrograms = false } = {}) {
   const old = await exec("sh", ["-c", VERSION]);
   if (old.code !== 0) return { error: old.stderr.trim() || "Relevo could not read git's version" };
-  const [keys, format] = await Promise.all([
-    exec("git", [...GIT_READ, "-C", clone, ...HOOKS]),
+  const queries = [
+    exec("env", ["LC_ALL=C", "git", ...GIT_READ, "-C", clone, ...HOOKS]),
     exec("git", [...GIT_READ, "-C", clone, "rev-parse", "--show-object-format"]),
-  ]);
+    ...(fetchPrograms ? [exec("env", ["LC_ALL=C", "git", ...GIT_READ, "-C", clone, "config", "--show-scope", "-z", "--get-regexp", FETCH_PROGRAMS])] : []),
+  ];
+  const [keys, format, programs] = await Promise.all(queries);
   if (keys.code !== 0 && !(keys.code === 1 && !String(keys.stdout ?? "") && !String(keys.stderr ?? "").trim())) {
     return { error: String(keys.stderr ?? "").trim().split("\n")[0] || "Relevo could not read git's hook config" };
+  }
+  if (String(keys.stdout ?? "").includes("\uFFFD")) {
+    return { error: "A hook name in this repository's config isn't UTF-8 text" };
   }
   if (format.code !== 0) {
     return { error: String(format.stderr ?? "").trim().split("\n")[0] || "Relevo could not read the repository's object format" };
   }
+  const programPairs = [];
+  let uploadPack = null;
+  if (fetchPrograms) {
+    if (programs.code !== 0 && !(programs.code === 1 && !String(programs.stdout ?? "") && !String(programs.stderr ?? "").trim())) {
+      return { error: String(programs.stderr ?? "").trim().split("\n")[0] || "Relevo could not read git's transport config" };
+    }
+    if (String(programs.stdout ?? "").includes("\uFFFD")) {
+      return { error: "A transport config name in this repository isn't UTF-8 text" };
+    }
+    const entries = parseScopedConfig(programs.stdout);
+    const kept = (key) => entries.filter(([scope, k]) => k === key && (scope === "global" || scope === "system")).map(([, , v]) => v);
+    const own = [...new Set(entries.filter(([scope]) => scope === "local" || scope === "worktree").map(([, k]) => k))];
+    for (const k of own) {
+      if (/^remote\..*\.uploadpack$/.test(k)) {
+        // remote.<name>.uploadpack is first-wins in git config, so fetch overrides it via --upload-pack.
+        if (k === "remote.origin.uploadpack" || uploadPack === null) uploadPack = kept(k).at(-1) || "git-upload-pack";
+      } else if (/^protocol\..*\.allow$/.test(k)) {
+        const vals = kept(k);
+        if (vals.length) {
+          for (const v of vals) programPairs.push([k, v]);
+        } else if (!/^protocol\.(https|ssh|file)\.allow$/.test(k)) {
+          programPairs.push([k, "never"]);
+        }
+      } else {
+        programPairs.push([k, ""]);
+        for (const v of kept(k)) programPairs.push([k, v]);
+      }
+    }
+  }
   const names = new Set(keys.stdout.split("\0").filter(Boolean).map((k) => k.slice(5, k.lastIndexOf("."))));
-  const pairs = [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"], ...[...names].map((n) => [`hook.${n}.enabled`, "false"])];
+  const pairs = [
+    ["core.hooksPath", "/dev/null"],
+    ["core.fsmonitor", "false"],
+    ...[...names].map((n) => [`hook.${n}.enabled`, "false"]),
+    ...programPairs,
+  ];
   const attrs = NO_ATTRS[format.stdout.trim() === "sha256" ? "sha256" : "sha1"];
-  return { env: [`GIT_CONFIG_COUNT=${pairs.length}`, ...pairs.flatMap(([k, v], i) => [`GIT_CONFIG_KEY_${i}=${k}`, `GIT_CONFIG_VALUE_${i}=${v}`]), `GIT_ATTR_SOURCE=${attrs}`] };
+  return {
+    env: [`GIT_CONFIG_COUNT=${pairs.length}`, ...pairs.flatMap(([k, v], i) => [`GIT_CONFIG_KEY_${i}=${k}`, `GIT_CONFIG_VALUE_${i}=${v}`]), `GIT_ATTR_SOURCE=${attrs}`],
+    ...(uploadPack ? { uploadPack } : {}),
+  };
 }
 
 export const { realParent, removeTree, deleteLocalBranch } = removals(exec, inSandbox);

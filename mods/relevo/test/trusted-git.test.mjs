@@ -523,21 +523,28 @@ test("reviewPR fetches through outsideGit with PROTOCOLS and --no-tags, suppress
   write(configHookScript, `#!/bin/sh\necho "$*" >> '${configHookMarker}'\n`); fs.chmodSync(configHookScript, 0o755);
   write(fsmonitorScript, `#!/bin/sh\necho "$*" >> '${fsmonitorMarker}'\n`); fs.chmodSync(fsmonitorScript, 0o755);
 
+  const gcHookMarker = path.join(dir, "gc-hook.ran");
+  const gcHookScript = path.join(dir, "gc-hook.sh");
+  write(gcHookScript, `#!/bin/sh\necho "$*" >> '${gcHookMarker}'\n`); fs.chmodSync(gcHookScript, 0o755);
+
   git(clone, "config", "core.hooksPath", ".hooks");
   git(clone, "config", "hook.h.command", configHookScript);
   git(clone, "config", "hook.h.event", "reference-transaction");
   git(clone, "config", "core.fsmonitor", fsmonitorScript);
+  git(clone, "config", "gc.auto", "1");
+  git(clone, "config", "maintenance.auto", "true");
+  git(clone, "config", "gc.recentObjectsHook", gcHookScript);
 
   // Positive control: verify unhardened ref update triggers core.hooksPath and detect whether git runs config hooks.
   git(clone, "update-ref", "refs/heads/probe", "HEAD");
   assert.equal(fs.existsSync(hooksPathMarker), true, "positive control: unhardened core.hooksPath hook runs");
   const supportsConfigHooks = fs.existsSync(configHookMarker);
   git(clone, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "hook.h.enabled=false", "update-ref", "-d", "refs/heads/probe");
-  for (const m of [hooksPathMarker, configHookMarker, fsmonitorMarker]) fs.rmSync(m, { force: true });
+  for (const m of [hooksPathMarker, configHookMarker, fsmonitorMarker, gcHookMarker]) fs.rmSync(m, { force: true });
 
-  const envCalls = [];
+  const fetchCalls = [];
   const runReal = (cmd, args, options, customEnv = env) => {
-    if (cmd === "env") envCalls.push(args);
+    if (cmd === "env" && args.includes("fetch")) fetchCalls.push(args);
     const r = spawnSync(cmd, args, { cwd: options?.cwd, env: customEnv, encoding: "utf8", timeout: 20000 });
     return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
   };
@@ -550,16 +557,23 @@ test("reviewPR fetches through outsideGit with PROTOCOLS and --no-tags, suppress
   assert.equal(git(clone, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "tag").trim(), "", "evil-tag must not be fetched");
   assert.equal(fs.existsSync(hooksPathMarker), false, "core.hooksPath hook must not run during reviewPR fetch");
   assert.equal(fs.existsSync(fsmonitorMarker), false, "core.fsmonitor must not run during reviewPR fetch");
+  assert.equal(fs.existsSync(gcHookMarker), false, "gc.recentObjectsHook must not run during reviewPR fetch");
   if (supportsConfigHooks) assert.equal(fs.existsSync(configHookMarker), false, "config hook must not run during reviewPR fetch");
-  assert.equal(envCalls.length, 1, "reviewPR fetch must run via env from outsideGit");
-  const fetchArgv = envCalls[0];
-  assert.ok(fetchArgv.some((a) => /^GIT_CONFIG_KEY_\d+=hook\.h\.enabled$/.test(a)), `expected hook.h.enabled key in ${fetchArgv.join(" ")}`);
-  assert.ok(fetchArgv.some((a) => /^GIT_CONFIG_VALUE_\d+=false$/.test(a)), `expected false value in ${fetchArgv.join(" ")}`);
+  assert.equal(fetchCalls.length, 1, "reviewPR fetch must run via env from outsideGit");
+  const fetchArgv = fetchCalls[0];
+  const hookKeyEntry = fetchArgv.find((a) => /^GIT_CONFIG_KEY_(\d+)=hook\.h\.enabled$/.test(a));
+  assert.ok(hookKeyEntry, `expected hook.h.enabled key in ${fetchArgv.join(" ")}`);
+  const hookKeyIdx = /^GIT_CONFIG_KEY_(\d+)=/.exec(hookKeyEntry)[1];
+  assert.ok(fetchArgv.includes(`GIT_CONFIG_VALUE_${hookKeyIdx}=false`), `expected GIT_CONFIG_VALUE_${hookKeyIdx}=false in ${fetchArgv.join(" ")}`);
   assert.ok(fetchArgv.includes("core.alternateRefsCommand="), "expected core.alternateRefsCommand=");
+  assert.ok(fetchArgv.includes("gc.auto=0"), "expected gc.auto=0");
+  assert.ok(fetchArgv.includes("maintenance.auto=false"), "expected maintenance.auto=false");
+  assert.ok(fetchArgv.includes("gc.recentObjectsHook="), "expected gc.recentObjectsHook=");
   assert.ok(fetchArgv.includes("protocol.allow=never"), "expected protocol.allow=never");
   assert.ok(fetchArgv.includes("protocol.ext.allow=never"), "expected protocol.ext.allow=never");
   assert.ok(fetchArgv.includes("fetch.recurseSubmodules=no"), "expected fetch.recurseSubmodules=no");
   assert.ok(fetchArgv.includes("--no-tags"), "expected --no-tags");
+  assert.ok(fetchArgv.includes("--no-auto-maintenance"), "expected --no-auto-maintenance");
   assert.ok(fake.runs.some(([name, p]) => name === "pane.split" && p.props?.role === "review-diff" && p.props?.pr?.ref === "refs/relevo/pr/7"));
 
   // Fail closed when git is older than 2.40.
@@ -567,27 +581,117 @@ test("reviewPR fetches through outsideGit with PROTOCOLS and --no-tags, suppress
   write(path.join(stub, "git"), "#!/bin/sh\necho 'git version 2.39.5 (Apple Git-154)'\n");
   fs.chmodSync(path.join(stub, "git"), 0o755);
   fake.notices = [];
-  envCalls.length = 0;
+  fetchCalls.length = 0;
   fake.exec = (cmd, args, options) => {
     if (cmd === "sh" && args[1] === lib.VERSION) return runReal(cmd, args, options, { ...env, PATH: `${stub}:${env.PATH}` });
     return runReal(cmd, args, options);
   };
   assert.equal(await reviewPR(pr, clone), false);
-  assert.equal(envCalls.length, 0, "must not fetch when git < 2.40");
+  assert.equal(fetchCalls.length, 0, "must not fetch when git < 2.40");
   assert.equal(fake.notices.at(-1)?.level, "warning");
   assert.match(fake.notices.at(-1)?.body ?? "", /needs git 2\.40/);
 
   // Fail closed when outsideGit's HOOKS config read fails (exit 128 or exit 1 with stderr).
   for (const failure of [{ code: 128, stdout: "", stderr: "fatal: bad config line 1\n" }, { code: 1, stdout: "", stderr: "error: unable to read config\n" }]) {
     fake.notices = [];
-    envCalls.length = 0;
+    fetchCalls.length = 0;
     fake.exec = (cmd, args, options) => {
-      if (cmd === "git" && args.includes(lib.HOOKS.at(-1))) return failure;
+      if (args.includes(lib.HOOKS.at(-1))) return failure;
       return runReal(cmd, args, options);
     };
     assert.equal(await reviewPR(pr, clone), false, `must fail closed on HOOKS exit ${failure.code}`);
-    assert.equal(envCalls.length, 0, `must not fetch when HOOKS exits ${failure.code}`);
+    assert.equal(fetchCalls.length, 0, `must not fetch when HOOKS exits ${failure.code}`);
     assert.equal(fake.notices.at(-1)?.level, "warning");
     assert.match(fake.notices.at(-1)?.body ?? "", /bad config|unable to read config/);
   }
+});
+
+test("reviewPR fails closed on non-UTF-8 hook subsections and neutralizes repo-local fetch programs", async (t) => {
+  resetFake();
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-review-hardening-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, "home");
+  const binDir = path.join(dir, "bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  const env = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: path.join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1", LC_ALL: "en_US.UTF-8", PATH: `${binDir}:${process.env.PATH}` };
+  write(env.GIT_CONFIG_GLOBAL, "");
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "protocol.file.allow=always", ...args], { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+  const origin = path.join(dir, "origin.git");
+  fs.mkdirSync(origin, { recursive: true });
+  git(origin, "init", "-q", "--bare", "-b", "main");
+  const seed = path.join(dir, "seed");
+  fs.mkdirSync(seed, { recursive: true });
+  git(seed, "init", "-q", "-b", "main");
+  write(path.join(seed, "a.txt"), "base\n");
+  git(seed, "add", ".");
+  git(seed, "commit", "-qm", "base");
+  git(seed, "remote", "add", "origin", origin);
+  git(seed, "push", "-q", "origin", "main");
+
+  const makeClone = (name) => {
+    const c = path.join(home, "code", name);
+    fs.mkdirSync(path.dirname(c), { recursive: true });
+    git(home, "clone", "-q", origin, c);
+    return c;
+  };
+  const cUpload = makeClone("up"), cSsh = makeClone("ssh"), cVcs = makeClone("vcs"), cBadUtf8 = makeClone("badutf8");
+
+  git(seed, "checkout", "-q", "-b", "pr-branch");
+  write(path.join(seed, "a.txt"), "pr change\n");
+  git(seed, "commit", "-qam", "pr commit");
+  const prSha = git(seed, "rev-parse", "HEAD").trim();
+  git(seed, "push", "-q", "origin", "HEAD:refs/pull/9/head");
+
+  const marker = path.join(dir, "evil.ran");
+  const evil = path.join(dir, "evil.sh");
+  write(evil, `#!/bin/sh\necho "$0 $*" >> '${marker}'\nexit 1\n`);
+  fs.chmodSync(evil, 0o755);
+  write(path.join(binDir, "git-remote-myvcs"), `#!/bin/sh\necho "vcs $*" >> '${marker}'\nexit 1\n`);
+  fs.chmodSync(path.join(binDir, "git-remote-myvcs"), 0o755);
+
+  const pr = { repo: "me/app", number: 9, url: "https://github.com/me/app/pull/9", baseRefName: "main", headRefName: "feat" };
+  fake.home = home;
+  const fetchCalls = [];
+  fake.exec = (cmd, args, options) => {
+    if (cmd === "env" && args.includes("fetch")) fetchCalls.push(args);
+    const r = spawnSync(cmd, args, { cwd: options?.cwd, env, encoding: "utf8", timeout: 20000 });
+    return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  };
+
+  // 1. Default outsideGit(clone) still emits GIT_CONFIG_COUNT=2 when no hooks exist.
+  const baseOutside = await outsideGit(cUpload);
+  assert.equal(baseOutside.error, undefined);
+  assert.equal(baseOutside.env[0], "GIT_CONFIG_COUNT=2");
+
+  // 2. Repo-local remote.origin.uploadpack does not execute during reviewPR fetch.
+  git(cUpload, "config", "remote.origin.uploadpack", evil);
+  fs.rmSync(marker, { force: true });
+  assert.equal(await reviewPR(pr, cUpload), true);
+  assert.equal(fs.existsSync(marker), false, "remote.origin.uploadpack must not run");
+  assert.equal(git(cUpload, "rev-parse", "refs/relevo/pr/9").trim(), prSha);
+
+  // 3. Repo-local core.sshCommand does not execute during reviewPR fetch.
+  git(cSsh, "remote", "set-url", "origin", "ssh://127.0.0.1:1/repo.git");
+  git(cSsh, "config", "core.sshCommand", evil);
+  fs.rmSync(marker, { force: true });
+  assert.equal(await reviewPR(pr, cSsh), false);
+  assert.equal(fs.existsSync(marker), false, "core.sshCommand must not run");
+
+  // 4. Repo-local remote.origin.vcs + protocol.myvcs.allow=always does not execute git-remote-myvcs.
+  git(cVcs, "config", "remote.origin.vcs", "myvcs");
+  git(cVcs, "config", "protocol.myvcs.allow", "always");
+  fs.rmSync(marker, { force: true });
+  assert.equal(await reviewPR(pr, cVcs), false);
+  assert.equal(fs.existsSync(marker), false, "git-remote-myvcs must not run");
+
+  // 5. Non-UTF-8 hook subsection under LC_ALL=en_US.UTF-8 fails closed before fetch.
+  fs.appendFileSync(path.join(cBadUtf8, ".git/config"), Buffer.from(`\n[hook "\xffbad"]\n\tcommand = ${evil}\n\tevent = reference-transaction\n`, "latin1"));
+  fs.rmSync(marker, { force: true });
+  fake.notices = [];
+  fetchCalls.length = 0;
+  assert.equal(await reviewPR(pr, cBadUtf8), false);
+  assert.equal(fetchCalls.length, 0, "must not fetch when hook subsection is non-UTF-8");
+  assert.equal(fs.existsSync(marker), false, "non-UTF-8 config hook must not run");
+  assert.equal(fake.notices.at(-1)?.level, "warning");
 });
