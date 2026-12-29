@@ -1,4 +1,6 @@
 // Pre-flight quota risk and alternate-account routing shared by Inbox, Runs, Deep review and Handoff alerts.
+import { staleQuotaAge } from "./account-status.js";
+import { marginOf } from "./margin.js";
 import { fullIn, windowLabel } from "./time.js";
 
 export const NEAR_FULL = 90;
@@ -12,8 +14,6 @@ const EXPIRING_REASON_HOURS = 24;
 const EXPIRING_MIN_FREE = 10;
 const FALLBACK_HORIZON_HOURS = 7 * 24;
 
-export const hasWindows = (q) => Boolean(q?.h5 || q?.d7 || q?.groups?.length);
-export const isWindowExhaustedBlock = (q) => Boolean(q?.blocked?.exhausted);
 export const usedOf = (q) => Math.max(q?.h5?.pct ?? 0, q?.d7?.pct ?? 0);
 export const tightWindow = (q) => ((q?.h5?.pct ?? 0) >= (q?.d7?.pct ?? 0) ? "5h" : windowLabel(q?.d7, "7d"));
 export const quotaStrategy = (cfg) => (QUOTA_STRATEGIES.includes(cfg?.QUOTA_STRATEGY) ? cfg.QUOTA_STRATEGY : "least-used");
@@ -50,25 +50,23 @@ export function expiringReason(q, now = Date.now() / 1000) {
 // Returns null while an account has comfortable room, else why starting new work there is risky.
 export function quotaRisk(q, { nearFull = NEAR_FULL, tightMinutes = TIGHT_MINUTES, now = Date.now() / 1000, fable = null } = {}) {
   if (!q && !fable) return null;
-  if (q?.blocked) {
-    const pct = hasWindows(q) ? Math.round(usedOf(q)) : 100;
-    return { level: "blocked", pct, minutes: 0, window: null, reason: `is blocked (${q.blocked.reason})` };
-  }
-  const pct = Math.round(usedOf(q)), win = tightWindow(q);
-  if (pct >= 100) return { level: "full", pct, minutes: 0, window: win, reason: `is full (${win})` };
+  if (q?.blocked) return { level: "blocked", pct: Math.round(usedOf(q)), minutes: 0, window: null, reason: `is blocked (${q.blocked.reason})` };
+  const pct = Math.round(usedOf(q)), win = tightWindow(q), age = staleQuotaAge(q, now);
+  const winNote = (w) => (age ? `${w}, ${age}` : w);
+  if (pct >= 100) return { level: "full", pct, minutes: 0, window: win, reason: `is full (${winNote(win)})` };
   if (fable) return { level: "fable", pct, minutes: 0, window: "7d", reason: "Fable limit reached" };
   const m5 = fullIn(q.h5, now), m7 = fullIn(q.d7, now);
   const minutes = [m5, m7].filter((m) => m != null).sort((a, b) => a - b)[0] ?? null;
   if (minutes !== null && minutes <= tightMinutes) {
     const w = m5 === minutes ? "5h" : windowLabel(q.d7, "7d");
-    return { level: "tight", pct, minutes, window: w, reason: `fills in ${minutes}m (${w})` };
+    return { level: "tight", pct, minutes, window: w, reason: `fills in ${minutes}m (${winNote(w)})` };
   }
-  if (pct >= nearFull) return { level: "near", pct, minutes, window: win, reason: `is at ${pct}% (${win})` };
+  if (pct >= nearFull) return { level: "near", pct, minutes, window: win, reason: `is at ${pct}% (${winNote(win)})` };
   return null;
 }
 
 function expiringScore(q, now) {
-  if (!hasWindows(q)) return -1;
+  if (marginOf(q) == null) return -1;
   const d7 = q.d7;
   if (d7 && Number.isFinite(d7.resets) && d7.resets > now) {
     const hoursLeft = Math.max((d7.resets - now) / 3600, 1 / 60);
@@ -86,10 +84,10 @@ export function rankAlternates(key, candidates, quotas, opts = {}) {
   const items = [...new Set(candidates)]
     .filter((k) => k && k !== key && !excluded.has(k) && !quotaRisk(quotas?.[k], { ...riskOpts, now, fable: fableLimit(limits, k, model, now) }))
     .map((k, i) => {
-      const q = quotas?.[k], known = hasWindows(q);
+      const q = quotas?.[k];
       return {
-        k, i, q, known,
-        rank: known ? usedOf(q) : 100,
+        k, i, q,
+        rank: 100 - (marginOf(q) ?? 0),
         score: mode === "expiring-first" ? expiringScore(q, now) : 0,
       };
     });
@@ -97,12 +95,14 @@ export function rankAlternates(key, candidates, quotas, opts = {}) {
     if (mode === "expiring-first" && Math.abs(b.score - a.score) > 1e-9) return b.score - a.score;
     return a.rank - b.rank || a.i - b.i;
   });
-  return items.map(({ k, q, known }) => {
+  return items.map(({ k, q }) => {
     const reason = mode === "expiring-first" ? expiringReason(q, now) : null;
+    const age = staleQuotaAge(q, now), room = marginOf(q);
     return {
       key: k,
-      room: known ? Math.max(0, Math.round(100 - usedOf(q))) : null,
+      room: room == null ? null : Math.max(0, Math.round(room)),
       ...(reason ? { reason } : {}),
+      ...(age ? { age } : {}),
     };
   });
 }

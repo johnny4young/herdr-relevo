@@ -5,10 +5,11 @@ import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { closeOverlay, openOverlay, props, run, setShared, shared } from "herdr";
 import { theme } from "./lib/readable.js";
 import { CODEX, accountOf, allAccounts, chip, cliFound, codexOn, runnableAccounts, hasRoom, loadClaudeQuotas, providerFor, routing } from "./accounts.js";
-import { bestAlternate, fableLimit, hasWindows, quotaRisk } from "./lib/quota-routing.js";
+import { bestAlternate, fableLimit, quotaRisk } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import * as config from "./config.js";
 import { MAX_REVIEWERS, checkDeepReview, recentModels } from "./lib/deep-setup.js";
+import { marginOf } from "./lib/margin.js";
 import { readReport } from "./usage-scan.js";
 import { openSettings } from "./settings.js";
 import { ago } from "./lib/time.js";
@@ -19,7 +20,6 @@ import { taskBag } from "./lib/tasks.js";
 
 export const DEEP_ASK = "relevo.deep.ask";
 export const DEEP_LAST = "relevo.deep.last";
-const used = (q) => Math.max(q?.h5?.pct ?? 0, q?.d7?.pct ?? 0);
 
 export function openDeepReview(pr, folder) {
   const keep = ["url", "number", "title", "repo", "headRefOid", "baseRefName", "headRefName", "isCrossRepository"];
@@ -153,8 +153,7 @@ export class DeepReviewDialog {
 
   // Each account with its letter, its color and how much of its quota is used.
   accountChoice(t, key, model) {
-    const repo = key === "repo", acct = accountOf(repo ? accountFor(this.pr.repo) : key), q = this.quotas?.[acct.key];
-    const pct = hasWindows(q) ? Math.round(used(q)) : null;
+    const repo = key === "repo", acct = accountOf(repo ? accountFor(this.pr.repo) : key), q = this.quotas?.[acct.key], room = marginOf(q), pct = room === null ? null : Math.round(100 - room);
     const out = fableLimit(routing().limits, acct.key, model), full = out || (q && !hasRoom(q)), stop = q?.blocked ? "blocked" : out ? "Fable full" : null;
     return [chip(div, acct, 16), div().min_w(0).truncate().text_size(13).text_color(full ? t.dim : t.foreground).child(repo ? `${acct.label} · repo's` : acct.label),
       ...(stop ? [div().flex_none().text_size(11).text_color(t.blocked).child(stop)]
@@ -214,7 +213,7 @@ export class DeepReviewDialog {
 
   render() {
     const t = theme(), errors = this.errors(), n = this.rows.length, advice = this.quotaAdvice();
-    const targets = advice.filter((a) => a.alt).map((a) => accountOf(a.alt.key).label);
+    const targets = advice.filter((a) => a.alt).map((a) => `${accountOf(a.alt.key).label}${a.alt.age ? ` (${a.alt.age})` : ""}`);
     return surface(t, "deep-review-dialog")
       .track_focus(this.h).on_key_down((e, cx) => this.key(e, cx))
       .child(dialogTitle(t, reviewTitle({ url: this.pr.url, number: this.pr.number, head: this.pr.headRefOid }), `${n} ${n === 1 ? "reviewer" : "reviewers"}`))

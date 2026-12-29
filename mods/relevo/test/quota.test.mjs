@@ -40,9 +40,9 @@ test("a value can come down: an early reset, a new login or a new plan", async (
   assert.equal((await quota()).d7.pct, 30);
 });
 
-test("a window that ended shows as reset unless another source has the new one", async () => {
+test("a window that ended is unknown unless another source has the new one", async () => {
   fake.files[FILE] = snapshot({ five_hour: window(99, GONE) });
-  assert.equal((await quota()).h5.pct, 0);
+  assert.equal((await quota()).h5, null);
   api({ five_hour: window(3, LATER) }, NOW - 300);
   assert.equal((await quota()).h5.pct, 3);
 });
@@ -70,7 +70,8 @@ test("Codex rate limits from parseCodexRateLimits load into h5 and d7 windows", 
 });
 
 test("mergeApiQuotas and loadClaudeQuotas preserve and clear blocked state across errors, scoped nulls, and resets", async () => {
-  const { mergeApiQuotas } = await import("../accounts.js");
+  const { full, mergeApiQuotas } = await import("../accounts.js");
+  const { quotaRisk } = await import("../lib/quota-routing.js");
   const { quotaAlerts } = await import("../alerts.js");
   const wsBlock = { kind: "workspace", reason: "workspace out of credits", denied: ["ordinary"] };
   const spendBlock = { kind: "spend", reason: "spending limit reached", denied: ["spend"] };
@@ -112,10 +113,12 @@ test("mergeApiQuotas and loadClaudeQuotas preserve and clear blocked state acros
   const stillSpend = mergeApiQuotas(prevSpend, { codex: { updated: Math.floor(NOW), rate_limits: { five_hour: window(15, SOON), block_unknown: { ordinary: true, spend: true } } } });
   assert.deepEqual(stillSpend.codex.rate_limits.blocked, spendBlock);
 
-  // Blocked -> window resets_at passes -> h5.pct drops to 0 but blocked stays active.
+  // Blocked -> window resets_at passes -> the window is unknown but blocked stays active.
   fake.stored[API_QUOTAS] = { codex: { updated: Math.floor(NOW) - 120, rate_limits: { five_hour: window(20, GONE), blocked: wsBlock } } };
   const afterReset = (await loadClaudeQuotas()).codex;
-  assert.equal(afterReset.h5.pct, 0);
+  assert.equal(afterReset.h5, null);
+  assert.equal(full(afterReset), "workspace out of credits");
+  assert.equal(quotaRisk(afterReset)?.level, "blocked");
   assert.deepEqual(afterReset.blocked, wsBlock);
 
   // Ordinary 100% rate_limit_reached (exhausted: true) -> resets_at passes -> still blocked, no .blocked alert.
@@ -123,7 +126,7 @@ test("mergeApiQuotas and loadClaudeQuotas preserve and clear blocked state acros
   fake.notices.length = 0;
   fake.stored[API_QUOTAS] = { codex: { updated: Math.floor(NOW) - 120, rate_limits: { five_hour: window(100, GONE), blocked: exhaustedBlock } } };
   const exhausted = await loadClaudeQuotas();
-  assert.equal(exhausted.codex.h5.pct, 0);
+  assert.equal(exhausted.codex.h5, null);
   assert.equal(exhausted.codex.blocked.exhausted, true);
   quotaAlerts(exhausted);
   assert.equal(fake.notices.length, 0, "exhausted block does not emit a false .blocked alert after reset passes");

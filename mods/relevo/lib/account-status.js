@@ -4,7 +4,6 @@ export const QUOTA_WARN = 80;
 export const HANDOFF_AT = 95;
 const DOT_COUNT = 20;
 import { ago, fullIn, windowLabel } from './time.js';
-import { isWindowExhaustedBlock } from './quota-routing.js';
 const WINDOW_LABEL = { h5: '5h', d7: '7d' };
 
 export function quotaRingDots(pct) {
@@ -22,6 +21,7 @@ export function tightestWindow(quota) {
   return windows.sort((a, b) => b.pct - a.pct)[0] ?? null;
 }
 
+export const isWindowExhaustedBlock = (quota) => Boolean(quota?.blocked?.exhausted);
 // Display reason for a blocked account; ordinary 100% exhaustion keeps its window readout until reset passes.
 export function blockedDisplayReason(quota, window = tightestWindow(quota)) {
   if (!quota?.blocked) return null;
@@ -58,10 +58,14 @@ export function quotaStatusText(quota, freshness = quotaFreshness(quota)) {
   return quota?.notice ? `${base} · ${quota.notice}` : base;
 }
 
-export function readAge(updated) {
+export function readAge(updated, now = Date.now() / 1000) {
   if (!Number.isFinite(updated)) return 'read time unknown';
-  const age = ago(updated);
+  const age = ago(updated, false, now);
   return age === 'now' ? 'read just now' : `read ${age}`;
+}
+
+export function staleQuotaAge(quota, now = Date.now() / 1000) {
+  return quotaFreshness(quota, now) === 'stale' ? readAge(quota.updated, now) : null;
 }
 
 // The one thing to say beside an account's name: what stops work first, then what the reading is worth.
@@ -69,12 +73,12 @@ export function accountNote(quota, { focused = false, now = Date.now() / 1000, s
   const { freshness, window: tight } = summary;
   const blockReason = blockedDisplayReason(quota, tight);
   if (blockReason) {
-    return { kind: 'blocked', text: freshness === 'stale' ? `${blockReason} · ${readAge(quota.updated)}` : blockReason };
+    return { kind: 'blocked', text: freshness === 'stale' ? `${blockReason} · ${readAge(quota.updated, now)}` : blockReason };
   }
   if (quota?.notice) {
-    return { kind: 'notice', text: freshness === 'stale' ? `${quota.notice} · ${readAge(quota.updated)}` : quota.notice };
+    return { kind: 'notice', text: freshness === 'stale' ? `${quota.notice} · ${readAge(quota.updated, now)}` : quota.notice };
   }
-  if (freshness === 'stale') return { kind: 'stale', text: `stale · ${readAge(quota.updated)}` };
+  if (freshness === 'stale') return { kind: 'stale', text: `stale · ${readAge(quota.updated, now)}` };
   if (freshness === 'fresh') {
     const minutes = [quota.h5, quota.d7].map((w) => fullIn(w, now)).filter((m) => m != null && m <= 60).sort((a, b) => a - b)[0];
     if (minutes != null) return { kind: 'full-soon', text: `full in ${minutes} min at this pace` };

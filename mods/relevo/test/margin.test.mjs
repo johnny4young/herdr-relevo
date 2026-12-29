@@ -6,7 +6,7 @@ import { marginOf, mostMargin } from "../lib/margin.js";
 
 const { Sidebar } = await import("../sidebar.js");
 const { ACCOUNTS } = await import("../accounts.js");
-const q = (h5, d7) => ({ h5: h5 == null ? null : { pct: h5 }, d7: d7 == null ? null : { pct: d7 } });
+const q = (h5, d7) => ({ updated: Date.now() / 1000, h5: h5 == null ? null : { pct: h5 }, d7: d7 == null ? null : { pct: d7 } });
 
 test("marginOf: the fuller window decides; no data is unknown", () => {
   assert.equal(marginOf(q(20, 70)), 30);
@@ -39,6 +39,18 @@ test("the shortcut starts the account with most room in the focused folder, and 
   assert.equal(fake.notices.at(-1).body, "Most room left · 5h 20% · 7d 50%");
 });
 
+test("the shortcut prefers an account whose windows ended over a full or nearly full one, not over one with room", () => {
+  const [first, second] = ACCOUNTS, bar = new Sidebar(), ended = q(null, null);
+  bar.quota = { [first.key]: q(100, 40), [second.key]: ended };
+  assert.equal(bar.best(null), second.key);
+  bar.quota = { [first.key]: q(93, 40), [second.key]: ended };
+  assert.equal(bar.best(null), second.key);
+  bar.quota = { [first.key]: ended, [second.key]: q(60, 40) };
+  assert.equal(bar.best(null), second.key);
+  bar.quota = { [first.key]: q(98, 40), [second.key]: q(92, 40) };
+  assert.equal(bar.best(null), second.key, "with none left, the least full");
+});
+
 test("an account whose models draw on separate quotas shows a row per group, the chip only on the first", async () => {
   const { find, text } = await import("./fake/ui.mjs");
   const { theme } = await import("./fake/herdr.mjs");
@@ -62,7 +74,8 @@ test("the best account is never a blocked one while another has room or no readi
   fake.focused = { pane: "p1" };
   fake.panes = [{ pane: "p1", cwd: "/r/app" }];
   const bar = new Sidebar();
-  for (const other of [q(50, 50), null]) {
+  // Room, no reading, ended windows, and nearly full.
+  for (const other of [q(50, 50), null, { h5: null, d7: null }, q(96, 10)]) {
     bar.quota = { [first.key]: blockedLow, [second.key]: other };
     assert.equal(bar.best("/r/app"), second.key);
   }

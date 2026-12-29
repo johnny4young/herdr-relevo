@@ -362,7 +362,7 @@ test('blocked and notice quotas render across AccountStatus, Sidebar, AccountMen
   const blockedAt20 = { updated: now, h5: { pct: 20, resets: soon, pace: 0.4 }, d7: null, blocked: wsBlock };
   const windowlessBlocked = { updated: now, h5: null, d7: null, blocked: spendBlock };
   const exhaustedLive = { updated: now, h5: { pct: 100, resets: soon, pace: 1 }, d7: null, blocked: exhaustedBlock };
-  const exhaustedAfterReset = { updated: now, h5: { pct: 0, resets: null, pace: null }, d7: null, blocked: exhaustedBlock };
+  const exhaustedAfterReset = { updated: now, h5: null, d7: null, blocked: exhaustedBlock };
   const noticeWindowless = { updated: now, h5: null, d7: null, notice: 'usage limit reported' };
 
   // AccountStatus status bar: blocked at 20% shows ! ring, blocked badge, no resets, and Blocked: reason label.

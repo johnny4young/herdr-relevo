@@ -5,7 +5,6 @@ import { theme } from "./lib/readable.js";
 import { setSharedIfChanged } from "./shared-state.js";
 import { AgentWatch, BackgroundWatch, cacheExpiryAlerts, quotaAlerts } from "./alerts.js";
 import { ACCOUNTS, API_QUOTAS, agentAccounts, allAccounts, launchArgv, chip, full, loadClaudeQuotas, mergeApiQuotas, providerFor, routing } from "./accounts.js";
-import { blockedDisplayReason } from "./lib/account-status.js";
 import { FOCUS, focus, publishSetup, contextOfPath } from "./context.js";
 import { ago, resetText, resetClock, runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
 
@@ -16,6 +15,8 @@ const meterTip = (w, label) => {
   return out ? `${resetText(w)} · at this pace 100% at ${clock(out)}` : resetText(w);
 };
 import { collectQuotas } from "./quota.js";
+import { maybeNotifyQuotaMigration } from "./quota-notice.js";
+import { QUOTA_STALE_SECONDS, blockedDisplayReason, staleQuotaAge } from "./lib/account-status.js";
 import { syncFolders, foldFor } from "./folders.js";
 import { CONTEXTS, FALLBACK } from "./config.js";
 import { mostMargin } from "./lib/margin.js";
@@ -37,8 +38,6 @@ import { taskBag } from "./lib/tasks.js";
 
 // Chip and label; wide enough for an 8-letter account name.
 const NAME_W = 92;
-
-const STALE = 30 * 60;
 
 export class Sidebar {
   init(_props, cx) {
@@ -114,6 +113,7 @@ export class Sidebar {
     this.readTokens(cx);
     bag.track(cx.timer.every(300000, paced((cx) => this.readTokens(cx))));
     // After the window settles, so mods still loading don't count as errors.
+    bag.track(cx.timer.after(3000, (cx) => bag.track(cx.spawn(async () => { await maybeNotifyQuotaMigration(); }))));
     bag.track(cx.timer.after(60000, (cx) => bag.track(cx.spawn(async () => { await smokeAfterUpdate(); }))));
     bag.track(cx.timer.every(20000, (cx) => bag.track(cx.spawn(async () => {
       await this.contexts.tick();
@@ -176,12 +176,11 @@ export class Sidebar {
     const own = CONTEXTS.find((c) => c.key === contextOfPath(folder))?.account;
     const all = [...new Set([own, ...FALLBACK, ...ACCOUNTS.map((a) => a.key)])].filter((k) => ACCOUNTS.some((a) => a.key === k));
     const { strategy, disabled: paused } = routing(), active = all.filter((k) => !paused.has(k));
-    const pool = [active, all].map((keys) => keys.filter((k) => !full(this.quota?.[k]))).find((keys) => keys.length) ?? all;
-    const pick = strategy === "expiring-first"
-      ? (bestAlternate(null, pool, this.quota, { strategy }) ?? mostMargin(pool, this.quota))
-      : mostMargin(pool, this.quota);
+    const pool = active.some((k) => !full(this.quota?.[k])) ? active : all;
+    // One with room, then one with no reading, then the least full.
+    const pick = bestAlternate(null, pool, this.quota, { strategy }) ?? mostMargin(pool, this.quota);
     const q = this.quota?.[pick.key];
-    const used = [q?.h5 && `5h ${q.h5.pct}%`, q?.d7 && `${windowLabel(q.d7, "7d")} ${q.d7.pct}%`].filter(Boolean).join(" · ");
+    const used = [q?.h5 && `5h ${q.h5.pct}%`, q?.d7 && `${windowLabel(q.d7, "7d")} ${q.d7.pct}%`, staleQuotaAge(q)].filter(Boolean).join(" · ");
     const margin = pick.margin ?? pick.room ?? null;
     const ownLabel = ACCOUNTS.find((a) => a.key === own)?.label ?? own;
     const body = margin === null
@@ -221,12 +220,13 @@ export class Sidebar {
     const windows = (w, name = null) => [["5h", w?.h5], [windowLabel(w?.d7, "7d"), w?.d7]].filter(([, x]) => x)
       .map(([label, x]) => cardFact(t, name ? `${name} ${label}` : label, `${x.pct}% · ${meterTip(x, label)}`));
     const app = providerFor(p.key).short, key = shortcut(`relevo.launch-${p.key}`);
+    const updatedText = !q ? "No data yet" : Number.isFinite(q.updated) ? `Updated ${ago(q.updated)}` : "Read time unknown";
     return [
       cardTitle(p.label, chip(div, p)),
       blockReason && div().text_color(t.blocked).child(blockReason),
       !blockReason && q?.notice && div().text_color(t.ansi3).child(q.notice),
       ...(q?.groups?.length > 1 ? q.groups.flatMap((g) => windows(g, g.label)) : windows(q)),
-      div().text_color(t.dim).child(q ? `Updated ${ago(q.updated)}` : "No data yet"),
+      div().text_color(t.dim).child(updatedText),
       key && cardKey(t, `Start ${app} here`, key),
     ];
   }
@@ -238,11 +238,13 @@ export class Sidebar {
   }
 
   row(t, p, q, barWidth, { id = p.key, label = p.label, group = null, first = true } = {}) {
-    const age = q ? Date.now() / 1000 - q.updated : Infinity, stale = age > STALE;
+    const hasUpdated = Number.isFinite(q?.updated);
+    const age = hasUpdated ? Date.now() / 1000 - q.updated : Infinity, stale = age > QUOTA_STALE_SECONDS;
     const blockReason = blockedDisplayReason(q);
     const note = !q
       ? "No data yet"
-      : `${blockReason ? `${blockReason} · ` : ""}${stale ? `Last updated ${ago(q.updated)}; the usage endpoint did not answer since` : `Updated ${ago(q.updated)}`}`;
+      : `${blockReason ? `${blockReason} · ` : ""}${!hasUpdated ? "Last updated unknown; no newer reading since"
+        : stale ? `Last updated ${ago(q.updated)}; no newer reading since` : `Updated ${ago(q.updated)}`}`;
     const hovered = this.hovered === id, app = providerFor(p.key).short;
     return h_flex().id(`account-${id}`).h(30).px(8).gap(8).items_center().rounded(6)
       .cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
@@ -288,7 +290,7 @@ export class Sidebar {
     const cell = (p) => {
       const q = this.quota[p.key], w = [q?.h5, q?.d7].filter(Boolean).sort((a, b) => b.pct - a.pct)[0];
       const blockReason = blockedDisplayReason(q);
-      const stale = !q || Date.now() / 1000 - q.updated > STALE;
+      const stale = !Number.isFinite(q?.updated) || Date.now() / 1000 - q.updated > QUOTA_STALE_SECONDS;
       const level = blockReason ? t.blocked : !w || stale ? t.dim : quotaTone(t, w.pct);
       const windows = (w) => [w?.h5 ? `5h ${w.h5.pct}%` : null, w?.d7 ? `${windowLabel(w.d7, "7d")} ${w.d7.pct}%` : null].filter(Boolean).join(" · ");
       const usage = blockReason ?? ((q?.groups?.length > 1 ? q.groups.map((g) => `${g.label} ${windows(g)}`).join(" · ") : windows(q)) || "no data");

@@ -29,9 +29,9 @@ test("duration: minutes under an hour, then hours and padded minutes", () => {
   assert.equal(duration(3600 + 5 * 60), "1h 05m");
 });
 
-test("windowOf: a window past its reset reads as empty", () => {
+test("windowOf: a window past its reset is unknown", () => {
   assert.equal(windowOf(null, 0, FIVE_HOURS), null);
-  assert.deepEqual(windowOf(80, now() - 10, FIVE_HOURS), { pct: 0, resets: null, pace: null });
+  assert.equal(windowOf(80, now() - 10, FIVE_HOURS), null);
   const w = windowOf(42.4, now() + FIVE_HOURS / 2, FIVE_HOURS);
   assert.equal(w.pct, 42);
   assert.ok(Math.abs(w.pace - 0.5) < 0.01);

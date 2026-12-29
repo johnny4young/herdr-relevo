@@ -4,7 +4,9 @@ import { agents, terminals, exec, appHome, home as userHome, notify, run, panes,
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, openUrl } from "./ui.js";
 import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, pausedAccounts, providerFor, quotaError } from "./accounts.js";
-import { hasWindows, isWindowExhaustedBlock, quotaRisk } from "./lib/quota-routing.js";
+import { isWindowExhaustedBlock } from "./lib/account-status.js";
+import { marginOf } from "./lib/margin.js";
+import { quotaRisk } from "./lib/quota-routing.js";
 import { WorkflowDraftView } from "./workflow-draft-view.js";
 import { accountFor } from "./context.js";
 import { RUN_LAUNCH, answerTrust, launchSteps, ownFolderKeys, reportsFolder, repoChecks, runTab, trustKeys } from "./run-launch.js";
@@ -97,9 +99,8 @@ export class WorkflowRuns extends WorkflowDraftView {
     return h_flex().w_full().min_w(0).gap(8).items_center()
       .child(div().w(80).flex_none().text_size(11).text_color(t.dim).child(label))
       .child(h_flex().flex_1().min_w(0).flex_wrap().gap(4).children(runnableAccounts().map((account) => {
-        const q = this.quotas?.[account.key], blocked = Boolean(q?.blocked);
-        const pct = !blocked && hasWindows(q) ? Math.round(Math.max(q.h5?.pct ?? 0, q.d7?.pct ?? 0)) : null;
-        const on = chosen[role] === account.key, taken = other === account.key;
+        const q = this.quotas?.[account.key], blocked = Boolean(q?.blocked), room = marginOf(q);
+        const pct = blocked || room === null ? null : Math.round(100 - room), on = chosen[role] === account.key, taken = other === account.key;
         return h_flex().id(`workflow-${role}-account-${account.key}`).h(28).px(8).gap(6).items_center().rounded(7).border_1()
           .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.background)
           .when(!taken, (el) => el.cursor_pointer().hover((st) => st.border_color(t.accent))
@@ -107,7 +108,7 @@ export class WorkflowRuns extends WorkflowDraftView {
           .when(taken, (el) => el.opacity(0.4).tooltip("Already chosen for the other role"))
           .child(chip(div, account, 16)).child(div().text_size(13).text_color(full(q) ? t.dim : t.foreground).child(account.label))
           .when(blocked, (el) => el.child(div().text_size(11).text_color(t.blocked).child("blocked")))
-          .when(!blocked && pct !== null, (el) => el.child(div().text_size(11).text_color(pct >= 90 ? t.blocked : t.dim).child(`${pct}%`)));
+          .when(pct !== null, (el) => el.child(div().text_size(11).text_color(pct >= 90 ? t.blocked : t.dim).child(`${pct}%`)));
       })));
   }
 
