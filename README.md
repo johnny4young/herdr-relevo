@@ -375,7 +375,9 @@ goes to `~/.config/herdr-app/relevo-install/backups/`, which keeps the ten newes
 you copied by hand replaces them, with that backup. `node scripts/relevo.mjs uninstall` removes what it installed and you didn't change.
 
 `doctor` also says what is left for you: the hook, when an account's copy is missing or outdated (the warning gives the
-command), and the space-folders mod, which Spaces replaces since 0.8.0 with the same folders. This is the way to update
+command), and the space-folders mod, which Spaces replaces since 0.8.0 with the same folders. For a bug report,
+`node scripts/relevo.mjs doctor --json --redact` prints it as JSON with your folders and accounts hidden
+([docs/doctor.md](docs/doctor.md)). This is the way to update
 any earlier install, including one made with `scripts/live-relevo.mjs`, which installs only `mods/relevo`.
 
 ### After Herdr updates
@@ -422,9 +424,10 @@ shows.
   a shell you just typed in; a shell with a command still running is never closed.
 - Every 45 seconds while the window can be seen it reads CPU load, memory and disk for the pressure pill with `sysctl`
   (`vm_stat` without a memory level) and `df`, or `/proc` and `df` on Linux.
-- After its three-second tick has stopped for over two minutes with agents at work, it runs
-  `sysctl -n kern.sleeptime kern.waketime kern.boottime` to tell the Mac's sleep from a closed Sidebar, so sleep
-  doesn't count as agent time.
+- When the Sidebar opens, and after its three-second tick comes over ten seconds late, it runs
+  `sysctl -n kern.sleeptime kern.waketime kern.boottime`, and `/usr/bin/perl` to compare the system clock that counts
+  sleep with the one that doesn't. That tells the Mac's sleep, however many times it woke, from a closed Sidebar, so
+  a sleep of over two minutes doesn't count as agent time.
 - Once when Reviews opens, and on its refresh, runs `command -v` for each known agent CLI and `herdr integration status` in your
   login shell; **Update hook** runs `herdr integration install <cli>`.
 - When Settings opens, and on Health's **Refresh**, runs your Codex `launcher` with `--version` and, once per version, `codex features list` with the arguments Relevo gives a writer and a reviewer. That opens no session and sends no prompt. **Health** says if Codex refuses one of them or calls it deprecated; what Codex checks only as its screen opens is not covered.

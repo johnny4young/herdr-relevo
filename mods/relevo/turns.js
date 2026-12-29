@@ -5,7 +5,7 @@ import { claudeAccounts } from "./accounts.js";
 import { compact } from "./lib/usage.js";
 import { AWK, CLAUDE_SCAN, parseList, parseScan, plan } from "./lib/usage-scan.js";
 import { SIZES, heavy, keepReceipts, receiptOf, turnRanges } from "./lib/turns.js";
-import { pauseSince, tickStopped } from "./ledger.js";
+import { SLEPT, pauseSince, tickStopped } from "./ledger.js";
 
 export const TURNS = "relevo.turns";
 const FIND = 'for p; do for f in $p; do [ -f "$f" ] && echo "$f"; done; done';
@@ -36,7 +36,8 @@ export class TurnWatch {
     const last = this.lastTick;
     this.lastTick = nowSec;
     if (!tickStopped(last, nowSec) || !this.open.size) return;
-    const pause = pauseSince(last);
+    // The ledger ticks after this and moves the kept total past the gap, so it is taken now.
+    const pause = pauseSince(last, shared(SLEPT)).then((r) => r.pause);
     for (const turn of this.open.values()) turn.pauses.push(pause);
   }
 
