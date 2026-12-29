@@ -526,12 +526,13 @@ test("job files are marked with GNU or BSD stat, and an account whose stat fails
   const stat = (body) => fs.writeFileSync(path.join(dir, "stat"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   const polls = async (watch) => { const before = asked; await watch.pollBg(); return asked - before; };
   for (const flag of ["-c", "-f"]) {
-    const at = (mtime) => stat(`[ "$1" = "${flag}" ] && echo "${mtime} 2 $4" || exit 1`);
+    // Whole seconds unless the format asks for the fraction, as both stats do.
+    const at = (mtime) => stat(`[ "$1" = "${flag}" ] || exit 1\ncase "$2" in *%.Y*|*%Fm*) echo "${mtime} 2 $4" ;; *) echo "${mtime.split(".")[0]} 2 $4" ;; esac`);
     const watch = new ElsewhereWatch();
-    at(100);
+    at("100.25");
     assert.deepEqual([await polls(watch), await polls(watch)], [1, 0], `stat ${flag}`);
-    at(200);
-    assert.equal(await polls(watch), 1, `stat ${flag}: a changed job file is news`);
+    at("100.75");
+    assert.equal(await polls(watch), 1, `stat ${flag}: a job file rewritten within the second is news`);
   }
   stat("exit 1");
   const watch = new ElsewhereWatch();

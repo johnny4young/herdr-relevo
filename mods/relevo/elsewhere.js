@@ -20,7 +20,7 @@ const DIRTY = ".local/state/relevo/elsewhere/.bg-dirty";
 const NOTES = 'd="$1/.local/state/relevo/elsewhere"; [ -d "$d" ] || exit 0; find "$d" -name "*.json" -mtime +7 -delete; for f in "$d"/*.json; do [ -f "$f" ] && head -c 4096 "$f" && echo; done';
 const STAT = 'for f in "$@"; do [ -f "$f" ] && { stat -c "%Y %n" -- "$f" 2>/dev/null || stat -f "%m %N" -- "$f" 2>/dev/null; }; done';
 // Each account's background jobs by modification time and size, without starting Claude or a login shell.
-const JOBS = 'h=$1; shift; for d in "$@"; do for f in "$h/$d"/jobs/*/state.json; do [ -f "$f" ] || continue; m=$(stat -c "%Y %s %n" -- "$f" 2>/dev/null || stat -f "%Fm %z %N" -- "$f" 2>/dev/null) && echo "$d $m" || echo "$d ERR"; done; done; echo end';
+const JOBS = 'h=$1; shift; for d in "$@"; do for f in "$h/$d"/jobs/*/state.json; do [ -f "$f" ] || continue; m=$(stat -c "%.Y %s %n" -- "$f" 2>/dev/null || stat -f "%Fm %z %N" -- "$f" 2>/dev/null) && echo "$d $m" || echo "$d ERR"; done; done; echo end';
 const BG_TRANSCRIPTS = 'h=$1; shift; for pair in "$@"; do d=${pair%%:*}; id=${pair#*:}; for f in "$h"/"$d"/projects/*/"$id".jsonl; do [ -f "$f" ] && { stat -c "%Y %n" -- "$f" 2>/dev/null || stat -f "%m %N" -- "$f" 2>/dev/null; }; done; done';
 
 // Attaches to a background Claude session in a Herdr tab inside its repo space.

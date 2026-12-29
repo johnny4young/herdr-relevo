@@ -4,7 +4,7 @@
 
 - **Antigravity CLI sessions count in Tokens & Usage.** Gemini 4 context bars measure against its 512K window, and switching a Deep review reviewer to Antigravity picks one of its models instead of `sonnet`.
 - **Maintenance's Remove refuses a worktree where an agent is waiting for your answer**, as Land does.
-- **Linux fixes.** **Tidy N** finds ended shells, background sessions are noticed when they change, and a run's commits no longer fail where `/bin/sh` is an older dash. A kept question that was never answered is deleted after a week, and a failing `ps` no longer leaves a Codex server running.
+- **Linux fixes.** **Tidy N** finds ended shells, background sessions are noticed when they change, a worktree used lately is not removed or deleted, and a run's commits no longer fail where `/bin/sh` is an older dash. A kept question that was never answered is deleted after a week, and a failing `ps` no longer leaves a Codex server running.
 
 ## 0.30.0 · 2026-12-25
 
