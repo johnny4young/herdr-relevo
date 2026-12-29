@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Pure JS/Node CLI for secret management: macOS Keychain (+ optional op:// 1Password resolution),
 // scoped lookup (repo > machine > global), streaming output redaction, and Herdr ask labels.
 import fs from "node:fs";

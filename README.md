@@ -331,17 +331,43 @@ worktrees that are safe to remove go in one Confirm. When your PR merges, the to
 ## Install
 
 1. Install the community mod it uses, [issues](https://github.com/jankeesvw/herdr-issues) (from herdr.dev, or copy
-   its folder into `~/.config/herdr-app/mods/`).
-2. From a clone of this repo, run `./install.sh --dry-run` to see what it would do, then `./install.sh`. It copies the
-   five mods and the layout into `~/.config/herdr-app`, creates `mods/relevo/config.js` and adds the keys you don't
-   have to `keys.json`; a key you already use stays yours. It needs Node.js >= 26.15.1 (see `.nvmrc`).
+   its folder into `~/.config/herdr-app/mods/`). `relevo install` and `relevo doctor` also print the command when it is missing.
+2. Install Relevo into `~/.config/herdr-app` (needs Node.js >= 26.15.1, see `.nvmrc`). It copies the five mods and the
+   layout, creates `mods/relevo/config.js`, and adds the keys you don't have to `keys.json`; a key you already use stays yours.
+
+   **Homebrew (macOS and Linux):**
+
+   ```sh
+   brew install johnny4young/tap/relevo
+   relevo install --dry-run
+   relevo install
+   relevo doctor
+   ```
+
+   **Release installer (no clone, SHA-256 verified):**
+
+   ```sh
+   curl -fsSL https://github.com/johnny4young/herdr-relevo/releases/latest/download/install-release.sh -o install-release.sh
+   sh install-release.sh --dry-run
+   sh install-release.sh
+   ```
+
+   **From a clone:**
+
+   ```sh
+   git clone https://github.com/johnny4young/herdr-relevo
+   cd herdr-relevo
+   ./install.sh --dry-run
+   ./install.sh
+   ```
+
 3. Switch to the layout (`ctrl-shift-l`) and open **Settings** (the gear button in the bottom status bar, or inside the Account usage popup): your accounts, the GitHub
    orgs that use each one, and where your clones live. It writes `mods/relevo/config.js`, which you can also edit.
    Since Claude Code 2.1.347, an account with its own `CLAUDE_CONFIG_DIR` doesn't load `~/.claude/CLAUDE.md` or `~/.claude/rules`: **Health**, in Settings, shows it and offers **Share my instructions**.
 
 Only want some of it? Settings → Panels turns Spaces, Agents, Tabs, Files, and Reviews and Runs on or off. A panel
-turned off is hidden at once and its mod no longer starts at the next launch. `./install.sh --only spaces,agents`
-makes the same choice at install; later installs keep it, and `--only all` brings everything back.
+turned off is hidden at once and its mod no longer starts at the next launch. `relevo install --only spaces,agents`
+(or `./install.sh --only spaces,agents`) makes the same choice at install; later installs keep it, and `--only all` brings everything back.
 
 ### Requirements & Herdr compatibility
 
@@ -363,7 +389,25 @@ while any Codex agent has network access.
 
 ## Update
 
-Herdr doesn't update mods from others, and adding Relevo again installs a renamed second copy. From a clone of this repo:
+Herdr doesn't update mods from others, and adding Relevo again installs a renamed second copy.
+
+**Homebrew:**
+
+```sh
+brew upgrade johnny4young/tap/relevo
+relevo install
+relevo doctor
+```
+
+**Latest GitHub release (without pulling a clone):**
+
+```sh
+relevo update              # or: node scripts/relevo.mjs update
+```
+
+`relevo update` downloads, SHA-256 verifies and installs the latest release (or `--version <X.Y.Z>`), then runs `doctor`.
+
+**From a clone:**
 
 ```sh
 git pull --ff-only
@@ -371,15 +415,15 @@ git pull --ff-only
 node scripts/relevo.mjs doctor
 ```
 
-Settings › About shows the Relevo and Herdr versions installed, and says when a newer release is out.
+Settings › About shows the Relevo and Herdr versions installed, and says when a newer release is out (`relevo --version` prints the CLI's version).
 
-After upgrading Node.js, run `./install.sh` again. If you use Glance, also stop and start it (`glance stop`, `glance start`)
+After upgrading Node.js, run `relevo install` (or `./install.sh`) again. If you use Glance, also stop and start it (`glance stop`, `glance start`)
 and its forwarder (`glance forward stop`, `glance forward`): each keeps the Node it started with.
 
 Mods reload by themselves. An update replaces only the files it installed and you left alone. A file you changed stays,
 with the new one beside it as `<file>.new`; your `config.js` and your own icons are never touched. Whatever it replaces
 goes to `~/.config/herdr-app/relevo-install/backups/`, which keeps the ten newest installs. The first run over files
-you copied by hand replaces them, with that backup. `node scripts/relevo.mjs uninstall` removes what it installed and you didn't change.
+you copied by hand replaces them, with that backup. `relevo uninstall` (or `node scripts/relevo.mjs uninstall`) removes what it installed and you didn't change.
 
 `doctor` also says what is left for you: the hook, when an account's copy is missing or outdated (the warning gives the
 command), and the space-folders mod, which Spaces replaces since 0.8.0 with the same folders. On an Intel Mac with

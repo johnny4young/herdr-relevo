@@ -213,7 +213,7 @@
       <div class="head">
         <h2>Ship across repositories and tools</h2>
         <div class="head__side">
-          <p>New in 0.30: land pull requests in order, dispatch one prompt to several repositories, watch live terminals together and share read-only status over MCP.</p>
+          <p>Land pull requests in order, dispatch one prompt to several repositories, watch live terminals together and share read-only status over MCP.</p>
         </div>
       </div>
       <ul class="cards">
@@ -251,18 +251,29 @@
   <section class="plain" id="install">
     <div class="wrap close">
       <div class="close__text">
-        <h2>Install Relevo from a clone</h2>
+        <h2>Install Relevo</h2>
         <p>The dry run says what it would copy into <code>~/.config/herdr-app</code>. A key you already use stays yours.</p>
-        <p class="fact">Needs Herdr Desktop 0.1.19 or later with the community issues mod, Node, git 2.40, the GitHub CLI and <code>claude</code>. <code>codex</code> is optional.</p>
+        <p class="fact">Needs Herdr Desktop 0.1.19 or later with the community issues mod, Node 26.15.1+, git 2.40, the GitHub CLI and <code>claude</code>. <code>codex</code> is optional.</p>
         <a class="btn" href="https://github.com/johnny4young/herdr-relevo#install">Read the install guide</a>
       </div>
       <div class="code">
-        <pre><code id="install-commands">git clone https://github.com/johnny4young/herdr-relevo
+        <div class="themes install-tabs" role="group" aria-label="Install method">
+          <button type="button" aria-pressed="true" aria-controls="install-panel-brew" data-target="install-brew">Homebrew</button>
+          <button type="button" aria-pressed="false" aria-controls="install-panel-release" data-target="install-release">Release</button>
+          <button type="button" aria-pressed="false" aria-controls="install-panel-clone" data-target="install-clone">Clone</button>
+        </div>
+        <pre id="install-panel-brew"><code id="install-brew">brew install johnny4young/tap/relevo
+relevo install --dry-run
+relevo install</code></pre>
+        <pre id="install-panel-release" hidden><code id="install-release">curl -fsSL https://github.com/johnny4young/herdr-relevo/releases/latest/download/install-release.sh -o install-release.sh
+sh install-release.sh --dry-run
+sh install-release.sh</code></pre>
+        <pre id="install-panel-clone" hidden><code id="install-clone">git clone https://github.com/johnny4young/herdr-relevo
 cd herdr-relevo
 ./install.sh --dry-run
 ./install.sh</code></pre>
         <span class="copy">
-          <button type="button" class="btn btn--small" command="--copy" commandfor="install-commands">Copy the commands</button>
+          <button type="button" id="install-copy" class="btn btn--small" command="--copy" commandfor="install-brew">Copy the commands</button>
           <span class="copy__tip" role="status"></span>
         </span>
       </div>

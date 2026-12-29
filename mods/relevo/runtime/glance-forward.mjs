@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Opt-in Glance webhook alert forwarder: subscribes to the local Glance SSE stream and forwards alert transitions.
 import crypto from "node:crypto";
 import fs from "node:fs";
