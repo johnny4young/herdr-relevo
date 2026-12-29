@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { main } from '../relevo.mjs';
+import { main, stats } from '../relevo.mjs';
 import { dayKey } from '../../mods/relevo/lib/usage.js';
 
 const mkTmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-stats-'));
@@ -53,4 +53,13 @@ test('relevo stats handles missing files cleanly and rejects bad --days', () => 
   assert.equal(main(['stats', '--root', root, '--days', '0'], { env, log: (s) => err.push(s) }), 2);
   assert.match(err.join('\n'), /--days must be an integer/);
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('relevo stats with an empty HOME reads the OS home, not the current folder', (t) => {
+  const home = mkTmp(), file = path.join(home, '.local/state/relevo/usage/report.json');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ rows: [], sessions: [] }));
+  t.mock.method(os, 'homedir', () => home);
+  assert.ok(stats({ root: home, env: { HOME: '' } }).usage);
 });

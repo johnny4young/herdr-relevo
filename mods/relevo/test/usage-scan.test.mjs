@@ -8,9 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import {
-  AWK, CLAUDE_SCAN, CODEX_SCAN, CONTEXT_SCAN, addClaude, addCodex, contextOf, cutDay, emptyState, parseList, parseScan,
-  plan, prune, reportOf, SeenIds,
+  AWK, AGY_AWK, AGY_SCAN, CLAUDE_SCAN, CODEX_SCAN, CONTEXT_SCAN, addAgy, addClaude, addCodex, contextOf, cutDay, emptyState, parseList, parseScan,
+  plan, prune, reportOf, SeenIds, upgrade,
 } from "../lib/usage-scan.js";
+import { PROVIDERS } from "../lib/providers.js";
 
 const { UsageScanner, AGENT_CONTEXT, ContextWatch } = await import("../usage-scan.js");
 
@@ -365,4 +366,113 @@ test("a listing that fails keeps that account's offsets instead of reading it al
   const before = scans();
   await scanner.scan();
   assert.equal(scans(), before);
+});
+
+test("Codex sessions do not double-count when archived, unarchived, or forked", () => {
+  const ts1 = stamp(2), ts2 = stamp(1);
+  const codexMeta = (id, cwd, extra = {}) => `${JSON.stringify({ timestamp: ts1, type: "session_meta", payload: { id, cwd, ...extra } })}\n`;
+  const codexTok = (ts, total, last = null) => `${JSON.stringify({
+    timestamp: ts,
+    type: "event_msg",
+    payload: { type: "token_count", info: { total_token_usage: total, ...(last ? { last_token_usage: last } : {}) } },
+  })}\n`;
+
+  const sessDir = join(dir, "sessions"), archDir = join(dir, "archived_sessions");
+  mkdirSync(sessDir, { recursive: true });
+  mkdirSync(archDir, { recursive: true });
+
+  const f1 = join(sessDir, "rollout-s1.jsonl");
+  writeFileSync(f1, codexMeta("sid-1", "/w/app") + codexTok(ts1, { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 400 }, { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 400 }));
+
+  const scanCodex = (filePath) => parseScan(sh(CODEX_SCAN, `${filePath}|0|${readFileSync(filePath).length}`))[0];
+  const state = emptyState();
+  const opts = { project: () => "app", cut: CUT };
+
+  addCodex(state, scanCodex(f1), opts);
+  assert.equal(sum(reportOf(state, 0).rows, "output"), 400);
+
+  // Move to archived_sessions and prune old path: totals stay unchanged.
+  const f1Arch = join(archDir, "rollout-s1.jsonl");
+  writeFileSync(f1Arch, readFileSync(f1));
+  prune(state, CUT, new Set([f1Arch]));
+  addCodex(state, scanCodex(f1Arch), opts);
+  assert.equal(sum(reportOf(state, 0).rows, "output"), 400, "archiving does not double-count");
+
+  // Unarchive back to sessions and append a new turn: only the new turn counts.
+  appendFileSync(f1, codexTok(ts2, { input_tokens: 1500, cached_input_tokens: 300, output_tokens: 650 }, { input_tokens: 500, cached_input_tokens: 100, output_tokens: 250 }));
+  prune(state, CUT, new Set([f1]));
+  addCodex(state, scanCodex(f1), opts);
+  assert.equal(sum(reportOf(state, 0).rows, "output"), 650, "unarchiving plus one turn adds only the new turn");
+
+  // Forked session starts with inherited total (2500 output) and its own last_token_usage (150 output): only 150 counts.
+  const fFork = join(sessDir, "rollout-fork.jsonl");
+  writeFileSync(fFork,
+    codexMeta("sid-fork", "/w/app", { forked_from_id: "sid-1" })
+    + codexTok(ts1, { input_tokens: 5000, cached_input_tokens: 1000, output_tokens: 2500 }, { input_tokens: 300, cached_input_tokens: 50, output_tokens: 150 })
+    + codexTok(ts2, { input_tokens: 5400, cached_input_tokens: 1100, output_tokens: 2700 }, { input_tokens: 400, cached_input_tokens: 100, output_tokens: 200 }));
+  addCodex(state, scanCodex(fFork), opts);
+  assert.equal(sum(reportOf(state, 0).rows, "output"), 650 + 150 + 200, "fork counts only its own turns");
+});
+
+test("a Codex session resumed after the window adds only its new turn", () => {
+  const f = join(dir, "rollout-old.jsonl"), state = emptyState(), opts = { project: () => "app", cut: CUT };
+  const turn = (ts, output) => `${JSON.stringify({ timestamp: ts, type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 1, output_tokens: output } } } })}\n`;
+  const scan = (start) => parseScan(sh(CODEX_SCAN, `${f}|${start}|${readFileSync(f).length}`))[0];
+  // Padded past the 64 KiB block, so the next read cannot see the old total again.
+  writeFileSync(f, `${turn(stamp(40 * 24), 400)}${"x".repeat(70_000)}\n`);
+  addCodex(state, scan(0), opts);
+  prune(state, CUT, new Set([f]));
+  const end = readFileSync(f).length;
+  appendFileSync(f, turn(stamp(), 450));
+  addCodex(state, scan(end), opts);
+  assert.equal(sum(reportOf(state, 0).rows, "output"), 50);
+});
+
+test("an older saved state reads Codex again and keeps what has no transcript left", async () => {
+  const { home, projects } = realHome();
+  writeFileSync(join(projects, "a.jsonl"), line(1, stamp(), { write: 100 }));
+  const udir = join(home, ".local/state/relevo/usage");
+  mkdirSync(udir, { recursive: true });
+  const day = stamp(48).slice(0, 10);
+  writeFileSync(join(udir, "state.json"), JSON.stringify({
+    v: 1, files: {}, projects: {}, sessions: {}, runs: {},
+    rows: { [`${day}\tpersonal\tcli\tapp\tmain\tclaude-x`]: [0, 7, 0, 3, 1, 0, 0], [`${day}\tcodex\tcodex\tapp\tmain\tcodex`]: [0, 0, 0, 99999, 1, 0, 0] },
+  }));
+  await new UsageScanner().scan();
+  const report = JSON.parse(fake.read("/home/test/.local/state/relevo/usage/report.json"));
+  assert.equal(sum(report.rows, "write"), 107, "a Claude row whose transcript is gone stays");
+  assert.equal(sum(report.rows, "output"), 13, "the Codex row is dropped");
+  assert.equal(JSON.parse(readFileSync(join(udir, "state.json"), "utf8")).v, 2);
+});
+
+test("upgrading a saved state forgets only what Codex left in it", () => {
+  const state = { ...emptyState(), v: 1,
+    files: { "/h/sessions/rollout-a.jsonl": {}, "/h/projects/t.jsonl": {} }, runs: { "/w\trollout-a": {}, "/w\ts-1": {} } };
+  upgrade(state);
+  assert.deepEqual([state.v, Object.keys(state.files), Object.keys(state.runs)], [2, ["/h/projects/t.jsonl"], ["/w\ts-1"]]);
+});
+
+test("Antigravity CLI usageDirs includes antigravity-cli/brain and addAgy counts CLI transcripts", () => {
+  assert.deepEqual(PROVIDERS.agy.usageDirs(null, "/home/u"), [
+    "/home/u/.gemini/antigravity/brain",
+    "/home/u/.gemini/antigravity-cli/brain",
+  ]);
+  const convDir = join(dir, ".gemini/antigravity-cli/brain/conv-12345678/.system_generated/logs");
+  mkdirSync(convDir, { recursive: true });
+  const f = join(convDir, "transcript.jsonl");
+  writeFileSync(f, `${JSON.stringify({
+    step_index: 1,
+    type: "PLANNER_RESPONSE",
+    created_at: stamp(),
+    model: "gemini-4-neon-high",
+    input_tokens: 1200,
+    cache_read_tokens: 4000,
+    output_tokens: 350,
+  })}\n`);
+  const parsed = parseScan(sh(AGY_SCAN, AGY_AWK, `${f}|0|${readFileSync(f).length}`));
+  const state = emptyState(), seen = new SeenIds(state);
+  addAgy(state, seen, parsed[0], { account: "agy", project: () => "app", cut: CUT });
+  const rows = reportOf(state, 0).rows;
+  assert.equal(rows.length, 1);
+  assert.deepEqual([rows[0].account, rows[0].surface, rows[0].write, rows[0].read, rows[0].output], ["agy", "agy", 1200, 4000, 350]);
 });

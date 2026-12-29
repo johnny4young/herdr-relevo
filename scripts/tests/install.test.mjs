@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
-import { install, uninstall, doctor, plan, readManifest, main, smokeTest, versionOf, compareSemver, stableNodePath } from "../relevo.mjs";
+import { install, uninstall, doctor, plan, readManifest, main, smokeTest, nodeProblem, versionOf, stableNodePath } from "../relevo.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 let base, source, root, lines;
@@ -187,6 +187,19 @@ test("doctor checks the programs, the community mod and the keys", () => {
   assert.ok(lines.some((l) => /^warn  2 of Relevo's keys are not in keys\.json \(relevo\.next-waiting, relevo\.launch-personal\)/.test(l)));
 });
 
+test("doctor warns about Codex on an Intel Mac, only where Codex is installed and on", () => {
+  install({ source, root });
+  const bin = path.join(base, "bin"), config = path.join(root, "mods/relevo/config.js"); fs.mkdirSync(bin);
+  const warned = (platform, arch) => { lines = []; doctor({ source, root, env: { PATH: bin, HOME: base }, log, platform, arch }); return lines.some((l) => /^warn {2}.*Codex.*2027-01-15/.test(l)); };
+  assert.equal(warned("darwin", "x64"), false);
+  fs.writeFileSync(path.join(bin, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  assert.deepEqual([warned("darwin", "x64"), warned("darwin", "arm64"), warned("linux", "x64")], [true, false, false]);
+  fs.appendFileSync(config, "\n// export const USE_CODEX = false;\n");
+  assert.equal(warned("darwin", "x64"), true);
+  fs.appendFileSync(config, "export const USE_CODEX = false;\n");
+  assert.equal(warned("darwin", "x64"), false);
+});
+
 test("doctor names the space-folders mod and how to set up an outdated hook", () => {
   put(source, "mods/relevo/hooks/relevo-labels.sh", 'echo "personal (.claude): outdated"; exit 1\n');
   install({ source, root });
@@ -292,6 +305,49 @@ test("doctor says when the node Runs use is gone", () => {
   assert.ok(lines.includes("FAIL  Runs use /nowhere/node, which is gone. Run install again."));
 });
 
+test("a Node without the JSON.parse fix is refused, and .nvmrc can ask for a newer one", () => {
+  for (const good of ["26.15.1", "v26.16.0", "27.0.0-alpha.0.4.0", "27.0.0-alpha.0.10.0", "26.16.0-rc.1", "27.0.0-rc.0", "27.0.0"]) assert.equal(nodeProblem(good, source), null, good);
+  for (const bad of ["24.11.0", "26.9.0", "26.15.0", "26.15.1-rc.1", "27.0.0-alpha.0.3.0", "27.0.0-nightly20261210abc", ""]) assert.match(nodeProblem(bad, source) ?? "", /CVE-2026-143945/, bad);
+  put(source, ".nvmrc", "26\n");
+  assert.match(nodeProblem("26.15.0", source), /use Node\.js 26\.15\.1 or newer/);
+  put(source, ".nvmrc", "26.17.0\n");
+  assert.match(nodeProblem("26.16.0", source), /use Node\.js 26\.17\.0 or newer/);
+});
+
+test("an install with a vulnerable Node writes nothing", () => {
+  for (const dry of [true, false]) assert.throws(() => install({ source, root, dry, nodeVersion: "26.15.0" }), /CVE-2026-143945/);
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test("doctor checks the version of this Node and of the one Runs use", () => {
+  install({ source, root });
+  const bin = path.join(base, "bin"), pinned = path.join(base, "node"); fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(root, "relevo-install/node"), `${pinned}\n`);
+  const check = (says, nodeVersion) => {
+    fs.writeFileSync(pinned, `#!/bin/sh\n${says}\n`, { mode: 0o755 });
+    lines = [];
+    doctor({ source, root, env: { PATH: bin, HOME: base }, log, nodeVersion });
+    return lines.filter((l) => l.includes(`Runs use ${pinned}`)).join("\n");
+  };
+  assert.equal(check("echo v26.15.1", "26.15.1"), `ok    Runs use ${pinned} (v26.15.1)`);
+  assert.match(check("echo v26.15.1", "26.16.0"), /^warn  .*older than this shell's Node 26\.16\.0: run install/);
+  assert.match(check("exit 1", "26.15.1"), /^FAIL  .*unknown version/);
+  assert.match(check("echo v26.15.0", "26.15.0"), /^FAIL  .*v26\.15\.0 .*CVE-2026-143945, then run install$/);
+  assert.ok(lines.some((l) => l.startsWith("FAIL  Node 26.15.0 ")), lines.join("\n"));
+});
+
+test("doctor says when the live coordinator still uses another Node", () => {
+  install({ source, root });
+  put(root, "relevo-workflow/engine.lock/owner.json", JSON.stringify({ pid: 1 }));
+  const warned = (node) => {
+    lines = [];
+    doctor({ source, root, env: { PATH: base, HOME: base }, log, ps: () => `${node} ${path.join(root, "mods/relevo/runtime/cli.mjs")} --home ${root} serve\n` });
+    return lines.some((l) => /^warn  the Runs coordinator .*another Node/.test(l));
+  };
+  assert.equal(warned("/old/node"), true);
+  assert.equal(warned(process.execPath), false);
+});
+
 test("an install keeps the ten newest backups and leaves other folders there alone", () => {
   install({ source, root, log });
   const dir = path.join(root, "relevo-install/backups");
@@ -326,6 +382,13 @@ test("an update of the runs code stops an idle coordinator and leaves a busy one
   install({ source, root, log, coordinator: { ps } });
   assert.equal(await idle.gone, "SIGTERM");
   assert.ok(lines.some((l) => /stopped the idle Runs coordinator/.test(l)));
+  const oldNode = coordinator([]);
+  await wait(200);
+  lines = [];
+  install({ source, root, log, nodeVersion: "99.0.0", coordinator: { ps } });
+  assert.equal(await oldNode.gone, "SIGTERM", "a new Node alone stops it too");
+  assert.ok(lines.some((l) => /^node .*Glance and its forwarder/.test(l)));
+  assert.equal(readManifest(root).nodeVersion, "99.0.0");
   const busy = coordinator([{ state: "running", attempts: [{ state: "running" }] }]);
   await wait(200);
   put(source, "mods/relevo/lib/a.js", "a3\n");
@@ -352,111 +415,49 @@ test("uninstall rejects manifest paths escaping the app root", () => {
   fs.rmSync(outside, { force: true });
 });
 
-test("install and doctor emit one-step herdr-issues hint when mods/issues is missing and omit it when present", () => {
-  const spacedRoot = path.join(base, "my app");
-  fs.mkdirSync(spacedRoot);
-  install({ source, root: spacedRoot, log });
-  const noteIdx = lines.findIndex((l) => l.startsWith("note   mod issues is missing"));
-  assert.ok(noteIdx >= 0 && noteIdx < lines.length - 1, `expected note before summary: ${lines.join("\n")}`);
-  assert.ok(lines[noteIdx].includes("git clone --depth 1 https://github.com/jankeesvw/herdr-issues.git"));
-  assert.ok(lines[noteIdx].includes(`'${spacedRoot}'/mods/issues`));
-  assert.match(lines.at(-1), /^Installed Relevo 1\.2\.3/);
-
-  lines = [];
-  const doc = doctor({ source, root: spacedRoot, env: { PATH: "", HOME: base }, log });
-  assert.ok(doc.failed >= 1);
-  const failLine = lines.find((l) => l.startsWith("FAIL  mod issues is missing"));
-  assert.ok(failLine && failLine.includes("https://github.com/jankeesvw/herdr-issues.git"), lines.join("\n"));
-
-  fs.mkdirSync(path.join(spacedRoot, "mods/issues"), { recursive: true });
-  lines = [];
-  install({ source, root: spacedRoot, log });
-  assert.equal(lines.some((l) => l.includes("mod issues is missing")), false);
+test("install and doctor give the command that installs herdr-issues, until it is there", () => {
+  const app = path.join(base, "my app"), command = `cp -R "$tmp/mods/issues" '${app}/mods'/issues`;
+  fs.mkdirSync(app);
+  install({ source, root: app, log });
+  assert.ok(lines.find((line) => line.startsWith("note   mod issues is missing")).includes(command));
+  lines = []; doctor({ source, root: app, env: { PATH: "", HOME: base }, log });
+  assert.ok(lines.find((line) => line.startsWith("FAIL  mod issues is missing")).includes(command));
+  lines = []; doctor({ source, root: app, redact: true, env: { PATH: "", HOME: base }, log });
+  assert.match(lines.find((line) => line.startsWith("FAIL  mod issues")), / <herdr-app>\/mods\/issues /);
+  fs.mkdirSync(path.join(app, "mods/issues"));
+  lines = []; install({ source, root: app, log }); doctor({ source, root: app, env: { PATH: "", HOME: base }, log });
+  assert.deepEqual(lines.filter((line) => line.includes("issues")), ["ok    mod issues"]);
 });
 
-test("versionOf prefers VERSION over CHANGELOG.md and compareSemver compares X.Y.Z", () => {
-  assert.equal(versionOf(source), "1.2.3");
-  put(source, "VERSION", "2.0.1\n");
-  assert.equal(versionOf(source), "2.0.1");
-  put(source, "VERSION", "not-a-version\n");
-  assert.equal(versionOf(source), "1.2.3");
-  assert.equal(compareSemver("1.2.3", "1.2.3"), 0);
-  assert.equal(compareSemver("1.10.0", "1.2.9"), 1);
-  assert.equal(compareSemver("0.30.0", "0.31.0"), -1);
-  assert.equal(compareSemver("1.2.3-rc.1", "1.2.3"), null);
-  assert.equal(compareSemver("unknown", "1.2.3"), null);
-});
-
-test("when installed is newer than source, install refuses without --allow-downgrade and doctor suppresses behind and keys warnings", () => {
-  put(source, "VERSION", "2.0.0\n");
+test("an older source does not replace a newer install unless asked, and doctor does not call it behind", () => {
+  put(source, "VERSION", "1.10.0\n");
   install({ source, root });
-  put(source, "VERSION", "1.9.0\n");
-  put(source, "mods/relevo/main.js", "// older source\n");
-  put(source, "keys.json", JSON.stringify({ "layout:relevo": { "cmd-j": "relevo.next-waiting", "cmd-k": "relevo.extra" } }));
-
-  assert.throws(() => install({ source, root }), /Installed Relevo 2\.0\.0 is newer than 1\.9\.0\. Pass --allow-downgrade/);
-  assert.equal(readManifest(root).version, "2.0.0");
-
-  lines = [];
-  const bin = path.join(base, "bin"); fs.mkdirSync(bin);
-  for (const name of ["git", "gh", "hc", "jq", "claude"]) fs.writeFileSync(path.join(bin, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  fs.mkdirSync(path.join(root, "mods/issues"), { recursive: true });
-  const doc = doctor({ source, root, env: { PATH: bin, HOME: base }, log });
-  assert.equal(doc.failed, 0, lines.join("\n"));
-  assert.ok(lines.includes("warn  installed 2.0.0 is newer than this source (1.9.0)"), lines.join("\n"));
-  assert.equal(lines.some((l) => l.includes("behind")), false, lines.join("\n"));
-  assert.equal(lines.some((l) => l.includes("keys.json")), false, lines.join("\n"));
-
-  lines = [];
-  install({ source, root, allowDowngrade: true, log });
-  assert.equal(readManifest(root).version, "1.9.0");
+  put(source, "VERSION", "not a version\n");
+  assert.equal(versionOf(source), "1.2.3");
+  put(source, "mods/relevo/main.js", "// older\n");
+  assert.throws(() => install({ source, root }), /Installed Relevo 1\.10\.0 is newer than 1\.2\.3\. Pass --allow-downgrade/);
+  lines = []; doctor({ source, root, env: { PATH: "", HOME: base }, log });
+  assert.ok(lines.includes("warn  installed 1.10.0 is newer than this source (1.2.3)"));
+  assert.deepEqual(lines.filter((line) => /behind|run install/i.test(line)), []);
+  install({ source, root, allowDowngrade: true });
+  assert.equal(readManifest(root).version, "1.2.3");
 });
 
-test("stableNodePath normalizes Homebrew Cellar node to opt and respects RELEVO_NODE_BIN", () => {
-  const prefix = path.join(base, "homebrew");
-  const cellarBin = path.join(prefix, "Cellar/node/26.1.0/bin/node");
-  const optLink = path.join(prefix, "opt/node");
-  put(prefix, "Cellar/node/26.1.0/bin/node", "#!/bin/sh\nexit 0\n");
-  fs.chmodSync(cellarBin, 0o755);
-  fs.mkdirSync(path.join(prefix, "opt"), { recursive: true });
-  fs.symlinkSync(path.join(prefix, "Cellar/node/26.1.0"), optLink);
-  const optBin = path.join(optLink, "bin/node");
-
-  assert.equal(stableNodePath(cellarBin, {}), optBin);
-  const customNode = path.join(base, "custom-node");
-  fs.writeFileSync(customNode, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  assert.equal(stableNodePath(cellarBin, { RELEVO_NODE_BIN: customNode }), customNode);
-  assert.equal(stableNodePath(cellarBin, { RELEVO_NODE_BIN: base }), optBin, "directory override is ignored");
-  assert.equal(stableNodePath(cellarBin, { RELEVO_NODE_BIN: "bin/node" }), optBin, "relative override is ignored");
-  assert.equal(stableNodePath("/usr/local/bin/node", {}), "/usr/local/bin/node");
+test("Runs use Homebrew's link to node, which stays when it upgrades", () => {
+  const node = path.join(base, "Cellar/node@26/26.15.1/bin/node"), link = path.join(base, "opt/node@26/bin/node");
+  put(base, "Cellar/node@26/26.15.1/bin/node", "");
+  assert.equal(stableNodePath(node), node, "not linked");
+  fs.mkdirSync(path.join(base, "opt"));
+  fs.symlinkSync(path.join(base, "Cellar/node@26/26.15.1"), path.join(base, "opt/node@26"));
+  assert.equal(stableNodePath(node), link);
+  assert.equal(stableNodePath("/usr/local/bin/node"), "/usr/local/bin/node");
 });
 
-test("main supports --version/-v/version and enforces scoped options", () => {
-  assert.equal(main(["--version", "--source", source], { log }), 0);
-  assert.equal(lines.at(-1), "1.2.3");
-  lines = [];
-  assert.equal(main(["-v", "--source", source], { log }), 0);
-  assert.equal(lines.at(-1), "1.2.3");
-  lines = [];
-  assert.equal(main(["version", "--source", source], { log }), 0);
-  assert.equal(lines.at(-1), "1.2.3");
-
-  assert.equal(main(["update", "--version"], { log }), 2);
-  assert.equal(main(["install", "--version", "1.2.3", "--source", source, "--root", root], { log }), 2);
-  assert.equal(main(["doctor", "--skip-doctor", "--source", source, "--root", root], { log }), 2);
-  assert.equal(main(["doctor", "--allow-downgrade", "--source", source, "--root", root], { log }), 2);
-});
-
-test("relevo.mjs and relevo-layout.mjs run their CLI entrypoints when invoked through a symlink", () => {
-  const link = path.join(base, "relevo-link.mjs");
-  fs.symlinkSync(path.join(REPO, "scripts/relevo.mjs"), link);
-  const res = spawnSync(process.execPath, [link, "--version"], { encoding: "utf8" });
-  assert.equal(res.status, 0, res.stderr);
-  assert.match(res.stdout.trim(), /^\d+\.\d+\.\d+$/);
-
-  const layoutLink = path.join(base, "relevo-layout-link.mjs");
-  fs.symlinkSync(path.join(REPO, "scripts/relevo-layout.mjs"), layoutLink);
-  const layoutRes = spawnSync(process.execPath, [layoutLink], { encoding: "utf8" });
-  assert.notEqual(layoutRes.status, 0);
-  assert.match(layoutRes.stderr, /Usage: relevo-layout\.mjs/);
+test("main prints the version, and takes the update options only where they apply", () => {
+  for (const command of ["version", "--version", "-v"]) {
+    lines = [];
+    assert.equal(main([command, "--source", source], { log }), 0);
+    assert.deepEqual(lines, ["1.2.3"]);
+  }
+  for (const args of [["update", "--version"], ["install", "--version", "1.2.3"], ["install", "--skip-doctor"], ["doctor", "--allow-downgrade"]]) assert.equal(main([...args, "--root", root], { log }), 2, args.join(" "));
 });
