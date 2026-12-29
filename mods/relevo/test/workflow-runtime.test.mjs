@@ -1637,11 +1637,10 @@ test("a second opinion never runs a check in the writer's Python environment, in
   };
   let now = Date.parse("2026-01-02T03:04:05Z");
   const runtime = createRuntime({ home, runCommand, clock: () => now++, checksImpl: runChecks });
-  const readApp = [process.execPath, "-e", "process.stdout.write(require('node:fs').readFileSync('app.py', 'utf8'))"];
   const id = (await runtime.command({ action: "create", start: true, task: {
     goalId: "g1", title: "Second opinion · py", criteria: "Safe?", root: snap.path, reviewBase: snap.base, reviewSource: snap.source,
     executor: { address: "writer-1", label: "Writer" }, reviewer: { address: "rev-1", label: "Reviewer" },
-    checks: [[".venv/bin/pytest"], readApp, ["npm", "test"]], reviewOnly: true,
+    checks: [[".venv/bin/pytest"], ["sh", "-c", "cat app.py"], ["npm", "test"]], reviewOnly: true,
   } })).result.taskId;
   const task = () => runtime.read().tasks.find((x) => x.id === id);
   const until = async (done) => { for (let i = 0; i < 60 && !done(); i++) { await runtime.tick(); if (!done()) await new Promise((resolve) => setTimeout(resolve, 100)); } };
@@ -1653,7 +1652,7 @@ test("a second opinion never runs a check in the writer's Python environment, in
   const reason = "checks not run: the Python environment belongs to the writer's folder";
 
   await until(() => sends.length === 1);
-  assert.deepEqual(results(), [[process.execPath, 0, "v = 1\n"], ["npm", "skipped", reason], [".venv/bin/pytest", "skipped", reason]]);
+  assert.deepEqual(results(), [["sh", 0, "v = 1\n"], ["npm", "skipped", reason], [".venv/bin/pytest", "skipped", reason]]);
   assert.ok(sends[0].includes(reason), "the reviewer is told");
 
   report(task().attempts.at(-1), { status: "changes_requested", summary: "Fix v", findings: [{ level: "major", where: "app.py:1", issue: "bad", fix: "use 3" }] });
@@ -1664,6 +1663,6 @@ test("a second opinion never runs a check in the writer's Python environment, in
   report(task().attempts.at(-1), { status: "completed", summary: "Set v to 3" });
   await until(() => sends.length === 3);
   assert.equal(task().attempts.at(-1).role, "reviewer", "a check that did not run sends nothing back to the writer");
-  assert.deepEqual(results(), [[process.execPath, 0, "v = 3\n"], ["npm", "skipped", reason], [".venv/bin/pytest", "skipped", reason]]);
+  assert.deepEqual(results(), [["sh", 0, "v = 3\n"], ["npm", "skipped", reason], [".venv/bin/pytest", "skipped", reason]]);
   assert.deepEqual(task().attempts.find((a) => a.role === "executor").tests, { passed: 1, total: 1 });
 });
