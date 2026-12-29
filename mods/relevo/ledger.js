@@ -11,6 +11,8 @@ const OPEN = "relevo.ledger.open";
 const TICK = "relevo.ledger.tick";
 // Gaps longer than this mean ticks paused (e.g. Mac slept), so open stretches close at the last tick.
 export const SLEEP_GAP_S = 120;
+// Each shared write redraws every mod, so the tick is saved this often, and only while a stretch is open.
+const TICK_EVERY = 30;
 const JIRA = /\b([A-Z][A-Z0-9]+-\d+)\b/;
 
 // readTextFile stops at 1 MiB, so past ROTATE_AT the older half of the lines moves to ledger.old.jsonl.
@@ -77,8 +79,9 @@ async function runLedgerTick(snap = null) {
       account: l["agent.account"] || accountOfApp(a.app),
     };
   }
-  if (now !== last) setShared(TICK, now);
-  if (closed.length || Object.keys(open).length !== Object.keys(prevOpen).length) setShared(OPEN, open);
+  const changed = closed.length > 0 || Object.keys(open).length !== Object.keys(prevOpen).length;
+  if (changed || (Object.keys(open).length && !(now - last < TICK_EVERY))) setShared(TICK, now);
+  if (changed) setShared(OPEN, open);
   return append(closed);
 }
 

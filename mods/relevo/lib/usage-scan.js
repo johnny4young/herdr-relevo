@@ -202,13 +202,10 @@ export function parseScan(text) {
     } else if (line.startsWith('"timestamp"') || line.startsWith('"total_token_usage"') || line.startsWith('"last_token_usage"')) {
       try {
         const ev = JSON.parse(`{${line}}`);
-        if (ev.last_token_usage) {
-          const prev = cur.events.at(-1);
-          if (prev?.total_token_usage && !prev.last_token_usage) prev.last_token_usage = ev.last_token_usage;
-          else cur.events.push(ev);
-        } else {
-          cur.events.push(ev);
-        }
+        // One token_count line prints its total and then its last turn.
+        const prev = cur.events.at(-1);
+        if (ev.last_token_usage && prev?.total_token_usage) prev.last_token_usage = ev.last_token_usage;
+        else cur.events.push(ev);
       } catch {
         // a cut line says nothing
       }
@@ -391,7 +388,9 @@ export function prune(state, cut, listed) {
   // Without a listing (one failed), every file keeps its offset rather than being read again from the start.
   if (listed) for (const path of Object.keys(state.files)) if (!listed.has(path)) drop(state.files, path);
   for (const [id, s] of Object.entries(state.sessions)) if (!s.last || s.last.slice(0, 10) < cut) drop(state.sessions, id);
-  for (const [id, s] of Object.entries(state.codex ?? {})) if (s.last && dayKey(new Date(s.last)) < cut) drop(state.codex, id);
+  // A Codex total lasts while recent or while its file is kept: a session resumed later adds only what is new.
+  const kept = new Set(Object.entries(state.files).map(([path, f]) => f.sid || sessionOf(path)));
+  for (const [id, s] of Object.entries(state.codex ?? {})) if (!kept.has(id) && !(s.last && dayKey(new Date(s.last)) >= cut)) drop(state.codex, id);
   for (const [key, s] of Object.entries(state.runs ?? {})) if (dayKey(new Date(s.last)) < cut) drop(state.runs, key);
   return gone;
 }

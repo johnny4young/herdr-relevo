@@ -413,6 +413,20 @@ test("Codex sessions do not double-count when archived, unarchived, or forked", 
   assert.equal(sum(reportOf(state, 0).rows, "output"), 650 + 150 + 200, "fork counts only its own turns");
 });
 
+test("a Codex session resumed after the window adds only its new turn", () => {
+  const f = join(dir, "rollout-old.jsonl"), state = emptyState(), opts = { project: () => "app", cut: CUT };
+  const turn = (ts, output) => `${JSON.stringify({ timestamp: ts, type: "event_msg", payload: { type: "token_count", info: { total_token_usage: { input_tokens: 1, output_tokens: output } } } })}\n`;
+  const scan = (start) => parseScan(sh(CODEX_SCAN, `${f}|${start}|${readFileSync(f).length}`))[0];
+  // Padded past the 64 KiB block, so the next read cannot see the old total again.
+  writeFileSync(f, `${turn(stamp(40 * 24), 400)}${"x".repeat(70_000)}\n`);
+  addCodex(state, scan(0), opts);
+  prune(state, CUT, new Set([f]));
+  const end = readFileSync(f).length;
+  appendFileSync(f, turn(stamp(), 450));
+  addCodex(state, scan(end), opts);
+  assert.equal(sum(reportOf(state, 0).rows, "output"), 50);
+});
+
 test("an older saved usage state version is rebuilt once cleanly on load", async () => {
   const { home, projects } = realHome();
   const f = join(projects, "a.jsonl");

@@ -17,16 +17,15 @@ import { loadConfiguredReviewRules } from "./review-rules.js";
 const parseJson = (text) => { try { return JSON.parse(text || "{}"); } catch { return {}; } };
 const inSandbox = sandbox(exec);
 const trimSlash = (p) => String(p ?? "").replace(/\/+$/, "");
-const isWithin = (child, parent) => Boolean(parent) && (child === parent || child.startsWith(`${parent}/`));
 
-async function resolveTop(cwd, fallbackTop = null) {
-  const clean = trimSlash(cwd);
-  const probed = await inSandbox(["git", "rev-parse", "--show-toplevel"], { cwd: clean }).catch(() => null);
-  const top = probed?.code === 0 ? trimSlash(probed.stdout.trim()) : "";
-  if (top && isWithin(clean, top)) return top;
-  const fallback = trimSlash(fallbackTop);
-  if (fallback && isWithin(clean, fallback)) return fallback;
-  return clean;
+// The repository holding `cwd` and the folder's path in it. git says both, so a path through a link still works.
+async function repoOf(cwd, fallbackTop) {
+  const probed = await inSandbox(["git", "rev-parse", "--show-toplevel", "--show-prefix"], { cwd }).catch(() => null);
+  const [top, prefix] = probed?.code === 0 ? probed.stdout.split("\n") : [];
+  if (top && prefix) return { root: top, sub: trimSlash(prefix) };
+  const known = trimSlash(fallbackTop);
+  if (!top && known && cwd.startsWith(`${known}/`)) return { root: known, sub: cwd.slice(known.length + 1) };
+  return { root: cwd, sub: "" };
 }
 
 // Who reviews: another provider than the writer's when it has quota, else another account that does.
@@ -44,8 +43,7 @@ export async function askSecondOpinion(agent, cwd, cx, fallbackTop = null) {
   const writer = terminals().find((k) => k.address === agent.address)?.labels?.["agent.account"] ?? null;
   const reviewer = opinionAccount(writer, await loadClaudeQuotas().catch(() => ({})));
   if (!reviewer) throw Error("Every other account is out of quota");
-  const cleanCwd = trimSlash(cwd), repoRoot = await resolveTop(cleanCwd, fallbackTop);
-  const sub = cleanCwd.startsWith(`${repoRoot}/`) ? cleanCwd.slice(repoRoot.length + 1) : "";
+  const { root: repoRoot, sub } = await repoOf(trimSlash(cwd), fallbackTop);
   const repo = repoRoot.split("/").pop(), tab = `${repo} · second opinion`, label = accountOf(reviewer).label;
   const where = sub ? `${repo} (started in ${sub})` : repo;
   const goal = { ...newGoal(`goal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, `Second opinion · ${repo}`),

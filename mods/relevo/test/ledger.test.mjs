@@ -156,6 +156,24 @@ test("past its limit the ledger keeps its newest half and moves the rest to ledg
   assert.ok(kept.length < 6);
 });
 
+test("the last tick is saved every 30 seconds while a stretch is open, and not while idle", async (t) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date().setHours(12, 0, 0, 0) });
+  t.after(() => mock.timers.reset());
+  const { main } = repos(t);
+  const saves = async () => {
+    const before = fake.sharedWrites.length;
+    for (let i = 0; i < 20; i++) {
+      await ledgerTick();
+      mock.timers.tick(3000);
+    }
+    return fake.sharedWrites.slice(before).filter((key) => key === "relevo.ledger.tick").length;
+  };
+  working();
+  assert.equal(await saves(), 0);
+  working(["t1", main]);
+  assert.equal(await saves(), 2);
+});
+
 test("sleep gaps close open stretches at the last tick instead of counting overnight sleep", async (t) => {
   const start = new Date().setHours(18, 0, 0, 0);
   mock.timers.enable({ apis: ["Date"], now: start });

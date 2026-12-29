@@ -43,15 +43,16 @@ test("a second opinion carries the rules and the note", async () => {
   assert.deepEqual(created(), [[RULES, NOTE]]);
 });
 
-test("a second opinion from a subfolder resolves the repository root for snapshot and review rules", async () => {
-  answer("/work/opinion");
-  await askSecondOpinion({ address: "t1", name: "t1" }, "/work/app/packages/api", fakeCx(), "/work/app");
-  const prep = sent.find((p) => p.action === "prepare-snapshot-review");
-  const rules = sent.find((p) => p.action === "load-review-rules");
-  const task = sent.find((p) => p.action === "create").task;
-  assert.equal(prep.root, "/work/app");
-  assert.equal(rules.root, "/work/app");
-  assert.match(task.criteria, /packages\/api/);
+test("a second opinion from a subfolder snapshots the repository and says where the agent works", async () => {
+  // What git says of the folder, then the top Reviews already had, for when git says nothing.
+  for (const [said, known] of [["/work/app\npackages/api/\n", null], ["", "/work/app"]]) {
+    answer("/work/opinion");
+    const cli = fake.exec;
+    fake.exec = (cmd, args, options) => (args.includes("--show-prefix") ? { code: 0, stdout: said } : cli(cmd, args, options));
+    await askSecondOpinion({ address: "t1", name: "t1" }, "/work/app/packages/api", fakeCx(), known);
+    for (const action of ["prepare-snapshot-review", "load-review-rules"]) assert.equal(sent.find((p) => p.action === action).root, "/work/app");
+    assert.match(sent.find((p) => p.action === "create").task.criteria, /in app \(started in packages\/api\)/);
+  }
 });
 
 test("every reviewer of a deep review carries the rules and the note", async () => {
