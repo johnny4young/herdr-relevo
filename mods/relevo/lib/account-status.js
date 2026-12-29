@@ -21,14 +21,6 @@ export function tightestWindow(quota) {
   return windows.sort((a, b) => b.pct - a.pct)[0] ?? null;
 }
 
-export const isWindowExhaustedBlock = (quota) => Boolean(quota?.blocked?.exhausted);
-// Display reason for a blocked account; ordinary 100% exhaustion keeps its window readout until reset passes.
-export function blockedDisplayReason(quota, window = tightestWindow(quota)) {
-  if (!quota?.blocked) return null;
-  if (isWindowExhaustedBlock(quota)) return window && window.pct >= 100 ? null : 'waiting for a new reading';
-  return quota.blocked.reason || 'usage not allowed';
-}
-
 export function quotaFreshness(quota, now = Date.now() / 1000) {
   if (!tightestWindow(quota) && !quota?.blocked && !quota?.notice) return 'unknown';
   if (!Number.isFinite(quota.updated) || now - quota.updated > QUOTA_STALE_SECONDS) return 'stale';
@@ -50,7 +42,7 @@ export function quotaSummary(quota, now = Date.now() / 1000) {
 
 export function quotaStatusText(quota, freshness = quotaFreshness(quota)) {
   const window = tightestWindow(quota);
-  const blockReason = blockedDisplayReason(quota, window);
+  const blockReason = quota?.blocked?.reason;
   if (blockReason) return `${blockReason}${freshness === 'stale' ? ' (stale)' : ''}`;
   if (!window) return quota?.notice ? `${quota.notice}${freshness === 'stale' ? ' (stale)' : ''}` : 'Usage unavailable';
   const reset = Number.isFinite(window.resets) ? ` · resets ${new Date(window.resets * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}` : '';
@@ -71,7 +63,7 @@ export function staleQuotaAge(quota, now = Date.now() / 1000) {
 // The one thing to say beside an account's name: what stops work first, then what the reading is worth.
 export function accountNote(quota, { focused = false, now = Date.now() / 1000, summary = quotaSummary(quota, now) } = {}) {
   const { freshness, window: tight } = summary;
-  const blockReason = blockedDisplayReason(quota, tight);
+  const blockReason = quota?.blocked?.reason;
   if (blockReason) {
     return { kind: 'blocked', text: freshness === 'stale' ? `${blockReason} · ${readAge(quota.updated, now)}` : blockReason };
   }

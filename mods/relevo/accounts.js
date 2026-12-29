@@ -7,7 +7,7 @@ import { accountFor } from "./context.js";
 import { ACCOUNTS, CODEX, accountOf, allAccounts, envPrefix, launchArgv, pos, spaceFor } from "./lib/launch.js";
 import { shellArgv } from "./lib/session-env.js";
 import { BG_JOB_ID, SESSION_UUID } from "./lib/elsewhere.js";
-import { DENIED_BLOCK, PROVIDERS, providerOf, providerOfApp, quotaOf } from "./lib/providers.js";
+import { PROVIDERS, providerOf, providerOfApp, quotaOf } from "./lib/providers.js";
 
 export const API_QUOTAS = "relevo.quota.api";
 export const quotaError = (key) => shared(API_QUOTAS)?.[key]?.error ?? null;
@@ -33,14 +33,6 @@ export const runnableAccounts = () => agentAccounts().filter((a) => providerOf(a
 
 export { shellArgv } from "./lib/session-env.js";
 
-const stripBlockMeta = (rl) => {
-  if (!rl || typeof rl !== "object" || (!("block_unknown" in rl) && !("block_clear" in rl))) return rl;
-  const out = { ...rl };
-  delete out.block_unknown;
-  delete out.block_clear;
-  return out;
-};
-
 const hasRateReading = (rl) => Boolean(rl && (
   rl.five_hour?.used_percentage != null
   || rl.seven_day?.used_percentage != null
@@ -49,26 +41,28 @@ const hasRateReading = (rl) => Boolean(rl && (
   || rl.notice
 ));
 
+const blockOf = (denied) => { const reason = denied.spend ?? denied.ordinary; return reason ? { reason, denied } : null; };
+
 // The block left after a new read: each signal that denied use holds it until a read answers for that signal.
 function blockAfter(old, rl) {
-  const now = rl.blocked, denied = old?.denied ?? [], held = denied.filter((signal) => rl.block_unknown?.[signal]);
-  if (!held.length) return now;
-  if (now) return { ...now, denied: [...new Set([...(now.denied ?? []), ...held])] };
-  return held.length === denied.length ? old : { ...DENIED_BLOCK[held[0]], denied: held };
+  const held = Object.fromEntries(Object.entries(old?.denied ?? {}).filter(([signal]) => rl.block_unknown?.[signal]));
+  if (!Object.keys(held).length) return rl.blocked;
+  if (!rl.blocked) return blockOf(held);
+  const denied = { ...held, ...rl.blocked.denied };
+  return rl.blocked.resets ? blockOf(denied) : { ...rl.blocked, denied };
 }
 
-// Reconciles a new poll with prior API quotas so a failed or empty read never wipes an active block.
+// Reconciles a new poll with prior API quotas so a failed or empty read never wipes an active block, except a limit
+// that resets by itself.
 export function mergeApiQuotas(prev, next) {
   const out = {};
   for (const [key, entry] of Object.entries(next ?? {})) {
-    const old = prev?.[key], oldRl = old?.rate_limits, oldBlock = oldRl?.blocked;
-    const rl = entry?.rate_limits;
-    if (!rl || (!hasRateReading(rl) && !rl.block_clear)) {
-      out[key] = oldBlock ? { ...old, rate_limits: stripBlockMeta(oldRl), ...(entry?.error ? { error: entry.error } : {}) } : entry;
-      continue;
-    }
-    const blocked = blockAfter(oldBlock, rl), clean = stripBlockMeta(rl);
-    out[key] = { ...entry, rate_limits: blocked ? { ...clean, blocked } : clean };
+    const old = prev?.[key], oldBlock = old?.rate_limits?.blocked;
+    const rl = entry?.rate_limits, read = hasRateReading(rl) || rl?.block_clear;
+    const blocked = read ? blockAfter(oldBlock, rl) : oldBlock?.resets ? null : oldBlock;
+    if (!read && !blocked) { out[key] = entry; continue; }
+    const { blocked: _was, block_unknown: _unknown, block_clear: _clear, ...limits } = read ? rl : old.rate_limits;
+    out[key] = { ...(read ? entry : { ...old, ...(entry?.error ? { error: entry.error } : {}) }), rate_limits: blocked ? { ...limits, blocked } : limits };
   }
   return out;
 }
@@ -138,7 +132,7 @@ export function reportedQuota(provider, list) {
   return hit ? { updated: Math.floor(Date.now() / 1000), h5: windowOf(100, hit.resets, FIVE_HOURS), d7: null } : null;
 }
 
-export const full = (q) => (q?.blocked ? q.blocked.reason || "blocked" : q?.h5?.pct >= 100 ? "5h" : q?.d7?.pct >= 100 ? windowLabel(q.d7, "7d") : null);
+export const full = (q) => (q?.blocked ? q.blocked.reason : q?.h5?.pct >= 100 ? "5h" : q?.d7?.pct >= 100 ? windowLabel(q.d7, "7d") : null);
 
 // Past this share of either window (or filling within 15 min) a new agent starts on another account.
 export { NEAR_FULL, ROUTING_PAUSED };
@@ -175,6 +169,12 @@ export function withRoom(key, quotas, opts = {}) {
   const why = whyParts.length ? ` (${whyParts.join(" · ")})` : "";
   const trigger = paused ? "routing paused" : risk.reason;
   return { key: alt.key, note: `${accountOf(key).label} ${trigger} — using ${accountOf(alt.key).label}${why}` };
+}
+
+// Why a block may be over: it was kept because the reads after it failed. Such an account can still be chosen by hand.
+export function blockDoubt(key, q) {
+  const error = q?.blocked && !full({ ...q, blocked: null }) ? quotaError(key) : null;
+  return error ? `${accountOf(key).label} was blocked (${q.blocked.reason}), but the last read failed: ${error}` : null;
 }
 
 // Says why an account is blocked when a launch had to keep it for lack of another with room.

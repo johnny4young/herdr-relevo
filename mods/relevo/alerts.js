@@ -10,7 +10,7 @@ import { newResults } from "./lib/run-alerts.js";
 import { batchScope } from "./lib/workflow-preferences.js";
 import { VERDICT } from "./lib/run-words.js";
 import { lastReview } from "./lib/workflow-navigation.js";
-import { HANDOFF_AT, isWindowExhaustedBlock, staleQuotaAge } from "./lib/account-status.js";
+import { HANDOFF_AT, staleQuotaAge } from "./lib/account-status.js";
 import { MCP_WAIT_REASON, stopReason } from "./lib/elsewhere.js";
 import { cacheState, kTokens } from "./lib/pulse.js";
 import { AGENT_CONTEXT, freshContext } from "./usage-scan.js";
@@ -190,8 +190,8 @@ export function quotaAlerts(quotas, opts = {}) {
   let changed = first;
   for (const [key, q] of Object.entries(quotas)) {
     const blockedId = `${key}.blocked`;
-    if (q?.blocked && !isWindowExhaustedBlock(q)) {
-      const reason = q.blocked.reason || "usage not allowed";
+    if (q?.blocked) {
+      const { reason } = q.blocked;
       if (seen[blockedId] !== reason) {
         seen[blockedId] = reason;
         changed = true;

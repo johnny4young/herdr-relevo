@@ -407,10 +407,10 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
     result: { ordinaryUsageAllowed: false, rateLimits: { primary: w20, secondary: null } },
   }), {
     five_hour: { used_percentage: 20, resets_at: 1799000000, window_seconds: 18000 },
-    blocked: { kind: "usage", reason: "usage not allowed", denied: ["ordinary"] },
+    blocked: { reason: "usage not allowed", denied: { ordinary: "usage not allowed" } },
   });
 
-  // Ordinary 100% exhaustion sets exhausted: true.
+  // A used-up window says so by itself: it is not a block.
   assert.deepEqual(parseCodexRateLimits({
     id: 2,
     result: {
@@ -419,7 +419,7 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
     },
   }), {
     five_hour: { used_percentage: 100, resets_at: 1799000000, window_seconds: 18000 },
-    blocked: { kind: "rate_limit", reason: "rate limit reached", exhausted: true, denied: ["ordinary"] },
+    block_unknown: { ordinary: true },
   });
 
   // Windowless gateway spend-control block parses as blocked (not null).
@@ -430,7 +430,7 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
       rateLimits: { primary: null, secondary: null, spendControlReached: true },
     },
   }), {
-    blocked: { kind: "spend", reason: "spending limit reached", denied: ["ordinary", "spend"] },
+    blocked: { reason: "spending limit reached", denied: { spend: "spending limit reached", ordinary: "usage not allowed" } },
   });
 
   // Known workspace rateLimitReachedType variants map to fixed safe strings and beat spendControlReached.
@@ -442,7 +442,7 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
     },
   }), {
     five_hour: { used_percentage: 20, resets_at: 1799000000, window_seconds: 18000 },
-    blocked: { kind: "workspace", reason: "workspace out of credits", denied: ["ordinary", "spend"] },
+    blocked: { reason: "workspace out of credits", denied: { spend: "spending limit reached", ordinary: "workspace out of credits" } },
   });
 
   assert.deepEqual(parseCodexRateLimits({
@@ -453,7 +453,8 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
     },
   }), {
     five_hour: { used_percentage: 100, resets_at: 1799000000, window_seconds: 18000 },
-    blocked: { kind: "workspace", reason: "workspace usage limit reached", denied: ["ordinary"] },
+    blocked: { reason: "workspace usage limit reached" },
+    block_unknown: { ordinary: true },
   });
 
   // Unknown rateLimitReachedType: notice-only when allowed/absent, blocked with fixed string when denied (never echoes raw value).
@@ -474,7 +475,7 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
   });
   assert.deepEqual(unknownDenied, {
     five_hour: { used_percentage: 20, resets_at: 1799000000, window_seconds: 18000 },
-    blocked: { kind: "usage", reason: "usage limit reached", denied: ["ordinary"] },
+    blocked: { reason: "usage limit reached", denied: { ordinary: "usage limit reached" } },
   });
   assert.doesNotMatch(JSON.stringify(unknownDenied), /secret_internal_team_policy_xyz/);
 
@@ -535,7 +536,7 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
     },
   }), {
     five_hour: { used_percentage: 20, resets_at: 1799000000, window_seconds: 18000 },
-    blocked: { kind: "usage", reason: "usage not allowed", denied: ["ordinary"] },
+    blocked: { reason: "usage not allowed", denied: { ordinary: "usage not allowed" } },
   });
 
   // rateLimitsByLimitId isolation: never borrows block signals from "other" when "codex" exists.
@@ -556,7 +557,7 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
   assert.deepEqual(parseCodexRateLimits({
     id: 2,
     result: { rateLimits: { limitId: "other", primary: null, secondary: null, spendControlReached: true } },
-  }), { blocked: { kind: "spend", reason: "spending limit reached", denied: ["spend"] } });
+  }), { blocked: { reason: "spending limit reached", denied: { spend: "spending limit reached" } } });
 
   // wham/usage snake_case payload shapes.
   assert.deepEqual(parseCodexRateLimits({
@@ -564,7 +565,8 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
     spend_control: { reached: true },
   }), {
     five_hour: { used_percentage: 20, resets_at: 1799000000, window_seconds: 18000 },
-    blocked: { kind: "spend", reason: "spending limit reached", denied: ["ordinary", "spend"] },
+    blocked: { reason: "spending limit reached", denied: { spend: "spending limit reached" } },
+    block_unknown: { ordinary: true },
   });
 
   assert.deepEqual(parseCodexRateLimits({
@@ -572,14 +574,14 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
     rate_limit_reached_type: { type: "workspace_owner_credits_depleted" },
   }), {
     five_hour: { used_percentage: 20, resets_at: 1799000000, window_seconds: 18000 },
-    blocked: { kind: "workspace", reason: "workspace out of credits", denied: ["ordinary"] },
+    blocked: { reason: "workspace out of credits", denied: { ordinary: "workspace out of credits" } },
   });
 
   assert.deepEqual(parseCodexRateLimits({
     rate_limit: { allowed: false, primary_window: { used_percent: 20, limit_window_seconds: 18000, reset_at: 1799000000 } },
   }), {
     five_hour: { used_percentage: 20, resets_at: 1799000000, window_seconds: 18000 },
-    blocked: { kind: "usage", reason: "usage not allowed", denied: ["ordinary"] },
+    blocked: { reason: "usage not allowed", denied: { ordinary: "usage not allowed" } },
   });
 
   // Top-level rateLimits has windows without block fields while rateLimitsByLimitId.codex carries block fields.
@@ -594,7 +596,7 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
     },
   }), {
     five_hour: { used_percentage: 20, resets_at: 1799000000, window_seconds: 18000 },
-    blocked: { kind: "spend", reason: "spending limit reached", denied: ["spend"] },
+    blocked: { reason: "spending limit reached", denied: { spend: "spending limit reached" } },
   });
 
   // A null in one copy of the limits doesn't hide the answer in the other.
@@ -604,7 +606,7 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
       rateLimits: { limitId: "codex", primary: w20, spendControlReached: null },
       rateLimitsByLimitId: { codex: { limitId: "codex", primary: w20, spendControlReached: true } },
     },
-  }).blocked, { kind: "spend", reason: "spending limit reached", denied: ["spend"] });
+  }).blocked, { reason: "spending limit reached", denied: { spend: "spending limit reached" } });
 
   // Windowless partial clear scopes block_unknown to the omitted channel so unrelated blocks are not cleared.
   assert.deepEqual(parseCodexRateLimits({

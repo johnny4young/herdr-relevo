@@ -4,7 +4,6 @@ import { agents, terminals, exec, appHome, home as userHome, notify, run, panes,
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, openUrl } from "./ui.js";
 import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, pausedAccounts, providerFor, quotaError } from "./accounts.js";
-import { isWindowExhaustedBlock } from "./lib/account-status.js";
 import { marginOf } from "./lib/margin.js";
 import { quotaRisk } from "./lib/quota-routing.js";
 import { WorkflowDraftView } from "./workflow-draft-view.js";
@@ -60,11 +59,10 @@ export function runQuotaAdvice(chosen, quotas) {
   return out;
 }
 
-// Refuses a run on a blocked account. One whose last read failed may be free again, so that is only a warning,
-// and a window that is only used up comes back by itself.
+// Refuses a run on a blocked account. One whose last read failed may be free again, so that is only a warning.
 export function refuseBlockedRun(chosen, quotas) {
   const blocked = [["Writer", chosen?.executor], ["Reviewer", chosen?.reviewer]]
-    .filter(([, key]) => key && quotas?.[key]?.blocked && !isWindowExhaustedBlock(quotas[key]))
+    .filter(([, key]) => key && quotas?.[key]?.blocked)
     .map(([role, key]) => ({ says: `${role} (${accountOf(key).label}) is blocked (${quotas[key].blocked.reason})`, error: quotaError(key) }));
   const sure = blocked.find(({ error }) => !error);
   if (sure) throw Error(sure.says);

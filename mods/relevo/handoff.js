@@ -3,13 +3,13 @@ import { h_flex, v_flex } from "gpui-base";
 import { appHome, exec, run, home, agents, panes, terminals, notify, props, shared, openOverlay, closeOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
 import { resetClock } from "./lib/time.js";
-import { ACCOUNTS, accountOf, agentAccounts, claudeAccounts, loadClaudeQuotas, chip, full, routing } from "./accounts.js";
+import { ACCOUNTS, accountOf, agentAccounts, blockDoubt, claudeAccounts, loadClaudeQuotas, chip, full, routing } from "./accounts.js";
 import { band, digit, grabFocus, held, keycap, menuTitle, spinner, surface } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
 import { bestAlternate, expiringReason, fableLimit, rankAlternates } from "./lib/quota-routing.js";
 import { agentModel, clearFableLimit } from "./fable-limit.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
-import { blockedDisplayReason, staleQuotaAge, tightestWindow } from "./lib/account-status.js";
+import { staleQuotaAge, tightestWindow } from "./lib/account-status.js";
 import { terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder, sendNotice } from "./lib/handoff.js";
 import { dropFolder } from "./lib/secrets.js";
 import { PROMPTS } from "./lib/launch.js";
@@ -159,15 +159,15 @@ export class Handoff {
     // A heavy context with no cache can start again on its own account too. A Desktop session only goes on as a copy.
     const offered = agentAccounts().filter((a) => p.source !== "desktop" || a.key === p.from || plan(a.key).mode === "resume");
     const list = offered.map((acct) => {
-      const q = this.quotas?.[acct.key], leaving = acct.key === p.from && p.reason !== "cache", isFull = Boolean(full(q));
+      const q = this.quotas?.[acct.key], leaving = acct.key === p.from && p.reason !== "cache", doubt = leaving ? null : blockDoubt(acct.key, q), isFull = !doubt && Boolean(full(q));
       const fable = isFull ? null : fableLimit(limits, acct.key, p.model), out = isFull || Boolean(fable);
-      const paused = !leaving && !out && disabled.has(acct.key);
+      const paused = !leaving && !out && !doubt && disabled.has(acct.key);
       const how = leaving ? null : plan(acct.key).mode === "resume" ? "same conversation" : "from a note";
-      const reason = !leaving && !out && !paused && strategy === "expiring-first" ? expiringReason(q) : null;
+      const reason = !leaving && !out && !paused && !doubt && strategy === "expiring-first" ? expiringReason(q) : null;
       const age = !leaving && !out ? staleQuotaAge(q) : null;
-      return { acct, q, leaving, isFull, fable, out, paused, how, reason, age };
+      return { acct, q, leaving, isFull, doubt, fable, out, paused, how, reason, age };
     });
-    const activeOpen = list.filter((r) => !r.leaving && !r.out && !r.paused);
+    const activeOpen = list.filter((r) => !r.leaving && !r.out && !r.paused && !r.doubt);
     const pausedOpen = list.filter((r) => !r.leaving && !r.out && r.paused);
     let orderedActive = activeOpen;
     if (strategy === "expiring-first" && this.quotas) {
@@ -178,7 +178,7 @@ export class Handoff {
       orderedActive = [...order, ...activeOpen.filter((r) => !seen.has(r.acct.key))];
     }
     // Until the readings arrive no row is known to have room, so none is numbered or pickable.
-    const open = [...orderedActive, ...pausedOpen].map((r, i) => ({ ...r, n: this.quotas ? i + 1 : null }));
+    const open = [...orderedActive, ...pausedOpen, ...list.filter((r) => r.doubt && !r.out)].map((r, i) => ({ ...r, n: this.quotas ? i + 1 : null }));
     return [...open, ...list.filter((r) => !r.leaving && r.out), ...list.filter((r) => r.leaving)];
   }
 
@@ -199,7 +199,7 @@ export class Handoff {
       const open = this.rows().filter((r) => r.n);
       const own = props()?.reason === "cache" ? open.find((r) => r.acct.key === props().from)?.acct.key : null;
       const best = own ?? bestAlternate(props()?.from, open.map((r) => r.acct.key), this.quotas, routing({ strategy: props()?.strategy, model: props()?.model }))?.key
-        ?? open.find((r) => !r.paused)?.acct.key ?? open[0]?.acct.key;
+        ?? open.find((r) => !r.paused && !r.doubt)?.acct.key ?? open[0]?.acct.key;
       if (!best) return;
       cx.stop_propagation();
       this.go(best, cx);
@@ -211,17 +211,17 @@ export class Handoff {
     this.go(row.acct.key, cx);
   }
 
-  row(t, { acct, q, leaving, isFull, fable, out, paused, how, reason, age, n }) {
+  row(t, { acct, q, leaving, isFull, doubt, fable, out, paused, how, reason, age, n }) {
     const w = tightestWindow(q), room = marginOf(q), off = leaving || out;
-    const blockReason = blockedDisplayReason(q, w);
+    const blockReason = q?.blocked?.reason;
     // A full account is back only when the last of its full windows resets.
     const back = [q?.h5, q?.d7].filter((x) => x?.pct >= 100).sort((a, b) => (b.resets ?? 0) - (a.resets ?? 0))[0];
     const reset = resetClock(back);
     const right = blockReason ?? (isFull ? `full${reset ? ` · resets ${reset}` : ""}`
       : fable ? `Fable full · ~${resetClock(fable)}`
       : room == null ? "no data" : [`${room}% room`, reason, age].filter(Boolean).join(" · "));
-    const sub = leaving ? "this is the one you leave" : paused ? `paused · ${how}` : how;
-    const then = leaving ? "This is the one you leave" : blockReason ? `Blocked: ${blockReason}`
+    const sub = leaving ? "this is the one you leave" : doubt ? `last read failed · ${how}` : paused ? `paused · ${how}` : how;
+    const then = leaving ? "This is the one you leave" : doubt ? `${doubt}. Continues ${how}` : blockReason ? `Blocked: ${blockReason}`
       : out ? "Can't be picked until it resets"
         : paused ? `Routing paused. Continues ${how}` : `Continues ${how}`;
     return h_flex().id(`handoff-row-${acct.key}`).h(46).px(8).gap(8).items_center().rounded(6)
@@ -233,7 +233,7 @@ export class Handoff {
         .child(div().truncate().text_size(13).text_color(off ? t.dim : paused ? t.muted : t.foreground).child(this.busy === acct.key ? "Starting…" : acct.label))
         .child(band(t, 120, w?.pct ?? 0, w?.pace ?? null, { thin: true, tone: off ? t.dim : null, id: `handoff-band-${acct.key}` })))
       .child(v_flex().flex_none().items_end().gap(2)
-        .child(div().text_size(13).text_color(out ? t.blocked : off ? t.dim : paused ? t.muted : t.foreground).child(this.quotas ? right : spinner(t.dim, 10)))
+        .child(div().text_size(13).text_color(out ? t.blocked : doubt ? t.ansi3 : off ? t.dim : paused ? t.muted : t.foreground).child(this.quotas ? right : spinner(t.dim, 10)))
         .child(fable && !leaving
           ? div().id(`handoff-clear-fable-${acct.key}`).text_size(11).text_color(t.accent).cursor_pointer().hover((s) => s.text_color(t.foreground))
             .on_click((_e, cx) => { cx.stop_propagation(); clearFableLimit(acct.key); cx.notify(); }).child("Clear")

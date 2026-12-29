@@ -3,7 +3,6 @@ import { h_flex, Button } from "gpui-base";
 import { props, closeOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
 import { windowLabel } from "./lib/time.js";
-import { blockedDisplayReason } from "./lib/account-status.js";
 import { ACCOUNTS, accountOf, agentAccounts, chip, isRoutingPaused, loadClaudeQuotas, providerFor, toggleRoutingPause } from "./accounts.js";
 import { accountFor } from "./context.js";
 import { SKILLS, configuredSkill, launchSkill } from "./skills.js";
@@ -113,13 +112,13 @@ export class AccountMenu {
     const base = accountFor(p.pr.repo), acct = accountOf(this.account), provider = providerFor(this.account);
     const canSkill = provider.caps.skills, canPause = provider.caps.accounts, paused = canPause && isRoutingPaused(this.account);
     const q = this.quotas?.[this.account];
-    const blockReason = blockedDisplayReason(q);
+    const blockReason = q?.blocked?.reason;
     const usage = [q?.h5 ? `5h ${q.h5.pct}%` : null, q?.d7 ? `${windowLabel(q.d7, "7d")} ${q.d7.pct}%` : null].filter(Boolean).join(" · ");
     const statusText = blockReason ? `${blockReason}${usage ? ` · ${usage}` : ""}`
       : q?.notice ? `${q.notice}${usage ? ` · ${usage}` : ""}` : usage;
     const pickChip = (a) => {
       const chipPaused = providerFor(a.key).caps.accounts && isRoutingPaused(a.key);
-      const chipBlocked = blockedDisplayReason(this.quotas?.[a.key]);
+      const chipBlocked = this.quotas?.[a.key]?.blocked?.reason;
       return Button.new(`menu-acct-${a.key}`).id(`menu-acct-${a.key}`).tab_index(0)
         .accessibility_label(`Use ${a.label}${a.key === base ? ", repository default" : ""}${chipPaused ? ", routing paused" : ""}${chipBlocked ? `, blocked: ${chipBlocked}` : ""}`).selected(a.key === this.account)
         .disabled(Boolean(this.opening || this.busy)).focus((s) => s.border_2().border_color(t.accent))

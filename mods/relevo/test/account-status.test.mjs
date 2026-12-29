@@ -357,12 +357,10 @@ test('blocked and notice quotas render across AccountStatus, Sidebar, AccountMen
   const now = Date.now() / 1000, soon = now + 3600;
   const wsBlock = { kind: 'workspace', reason: 'workspace out of credits' };
   const spendBlock = { kind: 'spend', reason: 'spending limit reached' };
-  const exhaustedBlock = { kind: 'rate_limit', reason: 'rate limit reached', exhausted: true };
+
 
   const blockedAt20 = { updated: now, h5: { pct: 20, resets: soon, pace: 0.4 }, d7: null, blocked: wsBlock };
   const windowlessBlocked = { updated: now, h5: null, d7: null, blocked: spendBlock };
-  const exhaustedLive = { updated: now, h5: { pct: 100, resets: soon, pace: 1 }, d7: null, blocked: exhaustedBlock };
-  const exhaustedAfterReset = { updated: now, h5: null, d7: null, blocked: exhaustedBlock };
   const noticeWindowless = { updated: now, h5: null, d7: null, notice: 'usage limit reported' };
 
   // AccountStatus status bar: blocked at 20% shows ! ring, blocked badge, no resets, and Blocked: reason label.
@@ -400,17 +398,6 @@ test('blocked and notice quotas render across AccountStatus, Sidebar, AccountMen
   assert.equal(text(find(popWinless, `acct-note-${CODEX.key}`)), 'spending limit reached');
   assert.equal(find(popWinless, `account-status-${CODEX.key}-h5`), null);
   assert.equal(find(popWinless, `account-status-${CODEX.key}-d7`), null);
-
-  // Ordinary 100% exhaustion: keeps 100% + resets before reset, switches to "waiting for a new reading" after reset passes.
-  bar.quota = { [CODEX.key]: exhaustedLive };
-  const exLiveTree = bar.render();
-  assert.equal(text(find(exLiveTree, `account-status-${CODEX.key}-pct`)), '100%');
-  assert.ok(find(exLiveTree, `account-status-${CODEX.key}-reset`));
-
-  bar.quota = { [CODEX.key]: exhaustedAfterReset };
-  const exAfterTree = bar.render();
-  assert.equal(text(find(exAfterTree, `account-status-${CODEX.key}-pct`)), 'blocked');
-  assert.match(find(exAfterTree, `account-status-${CODEX.key}`).accessibleLabel, /Blocked: waiting for a new reading/);
 
   // Windowless notice-only: shows ? ring, no 0% pct, and surfaces notice in popup.
   bar.quota = { [CODEX.key]: noticeWindowless };

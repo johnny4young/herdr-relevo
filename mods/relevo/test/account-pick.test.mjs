@@ -221,7 +221,7 @@ test("blocked accounts at low usage are skipped everywhere, guard run launches, 
 
   // A notice on an account that can be used doesn't cost it its place.
   for (const strategy of ["least-used", "expiring-first"]) {
-    assert.deepEqual(rankAlternates("x", ["codex", other], { codex: { ...q(10), notice: "workspace out of credits" }, [other]: roomy }, { strategy }).map((r) => [r.key, r.room]), [["codex", 90], [other, 85]]);
+    assert.deepEqual(rankAlternates("x", ["codex", other], { codex: { ...roomy, h5: { pct: 10 }, notice: "workspace out of credits" }, [other]: roomy }, { strategy }).map((r) => [r.key, r.room]), [["codex", 90], [other, 85]]);
   }
 
   // Runs, Deep review, and Second opinion skip blocked Codex at 20%.
@@ -262,7 +262,7 @@ test("blocked accounts at low usage are skipped everywhere, guard run launches, 
 
   // A window that is only used up doesn't stop a run: it comes back by itself.
   const { refuseBlockedRun } = await import("../workflow-runs.js");
-  const usedUp = { ...q(100), blocked: { kind: "rate_limit", reason: "rate limit reached", exhausted: true } };
+  const usedUp = q(100);
   fake.notices.length = 0;
   const chosen = { executor: "work", reviewer: "codex" };
   refuseBlockedRun(chosen, { work: roomy, codex: usedUp });
@@ -277,7 +277,15 @@ test("blocked accounts at low usage are skipped everywhere, guard run launches, 
   fake.notices.length = 0;
   assert.throws(() => refuseBlockedRun({ executor: "codex", reviewer: "work" }, { codex: blockedLow, work: blockedLow }), /Reviewer .* is blocked/);
   assert.equal(fake.notices.length, 0, "a refused run doesn't say it starts");
+  // Second opinion and Deep review take it too, after any account with a good reading.
+  const setup = [{ account: "codex", model: "" }], onlyCodex = { work: q(100), personal: q(100), codex: blockedLow };
+  assert.equal(opinionAccount("work", onlyCodex), "codex");
+  assert.equal(opinionAccount("work", { ...onlyCodex, personal: roomy }), "personal");
+  const [doubtful] = deepReviewers("me/app", onlyCodex, setup);
+  assert.equal(doubtful.note, "Codex was blocked (workspace out of credits), but the last read failed: codex app-server timed out");
   stored(null);
+  assert.equal(opinionAccount("work", onlyCodex), null);
+  assert.deepEqual(deepReviewers("me/app", onlyCodex, setup), []);
   assert.throws(() => refuseBlockedRun(chosen, { work: roomy, codex: blockedLow }), /Reviewer \(Codex\) is blocked/);
 
   // inbox-keys.js notifies on blocked fallback.

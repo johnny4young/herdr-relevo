@@ -13,7 +13,7 @@ import { openWeek } from './week.js';
 import { handoffAgent, handoffFrom, stoppedFableAgent } from './handoff.js';
 import { band, button, digit, grabFocus, hairline, held, icon, keycap, meTint, overlayHeight, paced, quotaTone, surface, withKey } from './ui.js';
 import { duration, resetClock, resetText, windowLabel } from './lib/time.js';
-import { HANDOFF_AT, QUOTA_WARN, accountNote, blockedDisplayReason, quotaRingDots, quotaStatusText, quotaSummary, readAge } from './lib/account-status.js';
+import { HANDOFF_AT, QUOTA_WARN, accountNote, quotaRingDots, quotaStatusText, quotaSummary, readAge } from './lib/account-status.js';
 import { taskBag } from './lib/tasks.js';
 
 const BAND = 108;
@@ -78,11 +78,10 @@ export class AccountStatus extends Sidebar {
   // What one item takes in a look: `narrow` is chips and rings, `hideName` drops the repo name first, `roomy` adds reset time.
   itemWidth(account, { current, narrow, roomy, hideName = false }) {
     const quota = this.quota?.[account.key], s = this.summary(account), rings = this.groups(account)?.length ?? 1;
-    const blockText = Boolean(blockedDisplayReason(quota, s.window));
     const parts = [PART.chip, ...Array(rings).fill(PART.ring),
       !narrow && !hideName && account.key === current.key ? Math.min(PART.name, account.label.length * PART.char) : 0,
-      !narrow && s.warn ? (blockText ? PART.blocked : PART.pct) : 0,
-      roomy && s.warn && !blockText && resetClock(s.window) ? PART.reset : 0,
+      !narrow && s.warn ? (s.blocked ? PART.blocked : PART.pct) : 0,
+      roomy && s.warn && !s.blocked && resetClock(s.window) ? PART.reset : 0,
       !narrow && s.stale && Number.isFinite(quota?.updated) ? PART.age : 0].filter(Boolean);
     return PART.pad + parts.reduce((sum, w) => sum + w, 0) + PART.gap * (parts.length - 1);
   }
@@ -125,7 +124,7 @@ export class AccountStatus extends Sidebar {
   statusItem(t, account, { current, narrow, roomy, hideName = false }) {
     const quota = this.quota?.[account.key], s = this.summary(account), { known, stale, warn, pct } = s, groups = this.groups(account);
     const isFocused = account.key === current.key, reset = resetClock(s.window), color = this.level(t, s);
-    const blockReason = blockedDisplayReason(quota, s.window);
+    const blockReason = s.blocked?.reason;
     // `detail` already carries the reset and the age of the reading, so the states only name themselves.
     const detail = groups
       ? `${account.label} · ${groups.map(({ g, s: gs }) => `${g.label} ${gs.known ? quotaStatusText({ updated: quota.updated, h5: g.h5, d7: g.d7 }, gs.freshness) : 'usage unavailable'}`).join(' · ')}`

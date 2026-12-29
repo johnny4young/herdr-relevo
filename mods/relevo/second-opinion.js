@@ -4,7 +4,7 @@
 import { appHome, exec, home, notify, run, terminals } from "herdr";
 import { sandbox } from "./lib/trusted-git.js";
 import { setSharedIfChanged } from "./shared-state.js";
-import { accountOf, runnableAccounts, full, launchArgv, loadClaudeQuotas, providerFor } from "./accounts.js";
+import { accountOf, runnableAccounts, blockDoubt, full, launchArgv, loadClaudeQuotas, providerFor } from "./accounts.js";
 import { RUN_LAUNCH, openAgent, repoChecks } from "./run-launch.js";
 import { newGoal } from "./lib/goals.js";
 import { writeGoal } from "./goals-store.js";
@@ -30,21 +30,25 @@ async function repoOf(cwd) {
   return ignored?.code === 1 && committed?.code === 0 ? { root, sub } : { root: cwd, sub: "" };
 }
 
-// Who reviews: another provider than the writer's when it has quota, else another account that does.
+// Who reviews: another provider than the writer's when it has quota, else another account that does, else one whose block
+// may be over.
 export function opinionAccount(writer, quotas) {
   const keys = runnableAccounts().map((account) => account.key), mine = providerFor(writer);
   // A provider whose quota Relevo reads goes before one it can't, within each group.
   const known = (list) => [...list.filter((key) => providerFor(key).caps.quota), ...list.filter((key) => !providerFor(key).caps.quota)];
   const order = [...known(keys.filter((key) => providerFor(key) !== mine)), ...known(keys.filter((key) => providerFor(key) === mine))];
-  return order.find((key) => key !== writer && !full(quotas?.[key])) ?? null;
+  const others = order.filter((key) => key !== writer);
+  return others.find((key) => !full(quotas?.[key])) ?? others.find((key) => blockDoubt(key, quotas?.[key])) ?? null;
 }
 
 // `agent` is the one whose work is reviewed; `cwd` its folder. Returns the task id, or throws with what went wrong.
 export async function askSecondOpinion(agent, cwd, cx) {
   noteUse("opinion");
   const writer = terminals().find((k) => k.address === agent.address)?.labels?.["agent.account"] ?? null;
-  const reviewer = opinionAccount(writer, await loadClaudeQuotas().catch(() => ({})));
+  const quotas = await loadClaudeQuotas().catch(() => ({})), reviewer = opinionAccount(writer, quotas);
   if (!reviewer) throw Error("Every other account is out of quota");
+  const doubt = blockDoubt(reviewer, quotas?.[reviewer]);
+  if (doubt) notify({ title: "Second opinion", body: doubt, level: "warning" });
   const { root: repoRoot, sub } = await repoOf(trimSlash(cwd));
   const repo = repoRoot.split("/").pop(), tab = `${repo} · second opinion`, label = accountOf(reviewer).label;
   const where = sub ? `${repo} (started in ${sub})` : repo;

@@ -345,22 +345,16 @@ function codexWindowsFrom(snapshot) {
   return Object.keys(out).length ? out : null;
 }
 
-const CODEX_LIMIT_REASONS = {
-  workspace_owner_credits_depleted: { kind: "workspace", reason: "workspace out of credits" },
-  workspace_member_credits_depleted: { kind: "workspace", reason: "workspace out of credits" },
-  workspace_owner_usage_limit_reached: { kind: "workspace", reason: "workspace usage limit reached" },
-  workspace_member_usage_limit_reached: { kind: "workspace", reason: "workspace usage limit reached" },
-  rate_limit_reached: { kind: "rate_limit", reason: "rate limit reached" },
+const WORKSPACE_REASONS = {
+  workspace_owner_credits_depleted: "workspace out of credits",
+  workspace_member_credits_depleted: "workspace out of credits",
+  workspace_owner_usage_limit_reached: "workspace usage limit reached",
+  workspace_member_usage_limit_reached: "workspace usage limit reached",
 };
 
 const boolOrNull = (v) => (typeof v === "boolean" || v === null ? v : undefined);
 // Null means unavailable, so it stands only when no copy of the limits has an answer.
 const firstDefined = (...vals) => vals.find((v) => v != null) ?? vals.find((v) => v !== undefined);
-// What a block says once only this signal still holds it.
-export const DENIED_BLOCK = {
-  ordinary: { kind: "usage", reason: "usage not allowed" },
-  spend: { kind: "spend", reason: "spending limit reached" },
-};
 
 function reachedTypeOf(obj) {
   if (!obj || typeof obj !== "object") return undefined;
@@ -385,35 +379,30 @@ function codexBlockFrom(root, snapshots, windows) {
     boolOrNull(root?.spend_control_reached),
   );
   const reachedType = firstDefined(pick(reachedTypeOf), reachedTypeOf(root));
-  const knownReached = reachedType && Object.hasOwn(CODEX_LIMIT_REASONS, reachedType) ? CODEX_LIMIT_REASONS[reachedType] : null;
-  const unknownReached = Boolean(reachedType && !knownReached);
+  const workspace = reachedType && Object.hasOwn(WORKSPACE_REASONS, reachedType) ? WORKSPACE_REASONS[reachedType] : null;
   const limitReached = firstDefined(
     pick((s) => firstDefined(boolOrNull(s.limit_reached), boolOrNull(s.limitReached))),
     boolOrNull(root?.limit_reached),
     boolOrNull(root?.limitReached),
   );
 
-  let blocked = null;
-  if (knownReached?.kind === "workspace") blocked = { ...knownReached };
-  else if (spendReached === true) blocked = { ...DENIED_BLOCK.spend };
-  else if (knownReached?.kind === "rate_limit") blocked = { ...knownReached };
-  else if (ordinaryAllowed === false) blocked = { ...DENIED_BLOCK.ordinary, ...(unknownReached ? { reason: "usage limit reached" } : {}) };
-  else if (limitReached === true) blocked = { kind: "rate_limit", reason: "rate limit reached" };
-
-  if (blocked && (blocked.kind === "rate_limit" || blocked.kind === "usage")
-    && ((windows?.five_hour?.used_percentage ?? 0) >= 100 || (windows?.seven_day?.used_percentage ?? 0) >= 100)) {
-    blocked.exhausted = true;
-  }
-  const denied = [ordinaryAllowed === false && "ordinary", spendReached === true && "spend"].filter(Boolean);
-  if (denied.length) blocked.denied = denied;
+  const rateLimited = reachedType === "rate_limit_reached" || limitReached === true, unknownReached = Boolean(reachedType && !workspace && !rateLimited);
+  const usedUp = [windows?.five_hour, windows?.seven_day].some((w) => Math.round(w?.used_percentage ?? 0) >= 100);
+  // A used-up window already says so, and ends at its reset: `blocked` holds only what the windows don't explain.
+  const byWindow = usedUp || rateLimited;
+  const denied = {};
+  if (spendReached === true) denied.spend = "spending limit reached";
+  if (ordinaryAllowed === false && !byWindow) denied.ordinary = workspace ?? (unknownReached ? "usage limit reached" : "usage not allowed");
+  const reported = workspace ?? denied.spend ?? (rateLimited ? "rate limit reached" : null);
 
   // Codex saying the included usage is allowed settles it: what else it reports is only worth a mention.
-  const allowed = ordinaryAllowed === true, reported = allowed ? blocked?.reason : null;
-  if (allowed) blocked = null;
-  const notice = reported ?? (!blocked && unknownReached ? "usage limit reported" : null);
+  const allowed = ordinaryAllowed === true, reason = allowed ? null : workspace ?? denied.spend ?? denied.ordinary ?? (rateLimited && !usedUp ? "rate limit reached" : null);
+  const blocked = reason ? { reason, ...(Object.keys(denied).length ? { denied } : {}), ...(reason === "rate limit reached" ? { resets: true } : {}) } : null;
+  const notice = allowed && reported ? reported : !blocked && unknownReached ? "usage limit reported" : null;
   const blockClear = !windows && !blocked && !notice && (allowed || spendReached === false);
+  // The signals this read leaves without an answer. A denial that the windows explain doesn't answer for an earlier one.
   let blockUnknown = null;
-  if (ordinaryAllowed === null || (blockClear && !allowed)) (blockUnknown ??= {}).ordinary = true;
+  if (ordinaryAllowed === null || (ordinaryAllowed === false && byWindow) || (blockClear && !allowed)) (blockUnknown ??= {}).ordinary = true;
   if (!allowed && spendReached === null) (blockUnknown ??= {}).spend = true;
   const out = {};
   if (blocked) out.blocked = blocked;

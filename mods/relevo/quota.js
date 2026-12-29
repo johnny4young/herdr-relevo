@@ -155,7 +155,13 @@ async function usesDefaultLogin(account) {
 
 async function codex(account, mode) {
   const res = await codexAppServer(account);
-  if (res.limits) return { rate_limits: res.limits, updated: Math.floor(res.at / 1000) };
+  if (res.limits) {
+    const read = { rate_limits: res.limits, updated: Math.floor(res.at / 1000) };
+    if (!res.limits.block_clear) return read;
+    // It lifts a block but says nothing about usage: the endpoint may.
+    const direct = mode === "direct" && await usesDefaultLogin(account) ? await codexDirect().catch(() => null) : null;
+    return direct && !direct.block_clear ? direct : { ...read, error: "no rate limits" };
+  }
   if (mode !== "direct" || !res.fallback) throw new Error(res.error);
   if (!await usesDefaultLogin(account)) throw new Error(`${res.error}; the launcher may use another account`);
   return codexDirect();
@@ -209,7 +215,7 @@ export async function collectQuotas(cfg = config) {
     try {
       const res = await job();
       if (res && typeof res === "object" && "rate_limits" in res) {
-        return [key, { updated: res.updated ?? Math.floor(Date.now() / 1000), rate_limits: res.rate_limits }];
+        return [key, { ...res, updated: res.updated ?? Math.floor(Date.now() / 1000) }];
       }
       return [key, { updated: Math.floor(Date.now() / 1000), rate_limits: res }];
     } catch (e) {

@@ -73,9 +73,8 @@ test("mergeApiQuotas and loadClaudeQuotas preserve and clear blocked state acros
   const { full, mergeApiQuotas } = await import("../accounts.js");
   const { quotaRisk } = await import("../lib/quota-routing.js");
   const { quotaAlerts } = await import("../alerts.js");
-  const wsBlock = { kind: "workspace", reason: "workspace out of credits", denied: ["ordinary"] };
-  const spendBlock = { kind: "spend", reason: "spending limit reached", denied: ["spend"] };
-  const exhaustedBlock = { kind: "rate_limit", reason: "rate limit reached", exhausted: true };
+  const wsBlock = { reason: "workspace out of credits", denied: { ordinary: "workspace out of credits" } };
+  const spendBlock = { reason: "spending limit reached", denied: { spend: "spending limit reached" } };
   const prevWs = { codex: { updated: Math.floor(NOW) - 60, rate_limits: { five_hour: window(20, SOON), blocked: wsBlock } } };
 
   // Blocked -> transient RPC timeout ({ error }) retains prior blocked rate_limits and attaches error.
@@ -121,16 +120,6 @@ test("mergeApiQuotas and loadClaudeQuotas preserve and clear blocked state acros
   assert.equal(quotaRisk(afterReset)?.level, "blocked");
   assert.deepEqual(afterReset.blocked, wsBlock);
 
-  // Ordinary 100% rate_limit_reached (exhausted: true) -> resets_at passes -> still blocked, no .blocked alert.
-  fake.stored["relevo.alerted"] = {};
-  fake.notices.length = 0;
-  fake.stored[API_QUOTAS] = { codex: { updated: Math.floor(NOW) - 120, rate_limits: { five_hour: window(100, GONE), blocked: exhaustedBlock } } };
-  const exhausted = await loadClaudeQuotas();
-  assert.equal(exhausted.codex.h5, null);
-  assert.equal(exhausted.codex.blocked.exhausted, true);
-  quotaAlerts(exhausted);
-  assert.equal(fake.notices.length, 0, "exhausted block does not emit a false .blocked alert after reset passes");
-
   // Blocked -> explicit non-blocked read -> unblocked and selectable again.
   const recovered = mergeApiQuotas(prevWs, { codex: { updated: Math.floor(NOW), rate_limits: { five_hour: window(20, SOON) } } });
   assert.equal(recovered.codex.rate_limits.blocked, undefined);
@@ -172,27 +161,68 @@ test("mergeApiQuotas and loadClaudeQuotas preserve and clear blocked state acros
   assert.equal(mergeApiQuotas(prevWs, { codex: { updated: Math.floor(NOW), rate_limits: ordinaryOnlyClear } }).codex.rate_limits.blocked, undefined);
 });
 
-test("a block lasts until a read answers for each signal that denied use, and no longer", async () => {
+// One Codex answer: ordinaryUsageAllowed, spendControlReached, rateLimitReachedType and the used share of its window.
+const codexRead = async () => {
   const { mergeApiQuotas } = await import("../accounts.js");
   const { parseCodexRateLimits } = await import("../lib/providers.js");
-  // Each poll is [ordinaryUsageAllowed, spendControlReached, used %, rateLimitReachedType].
-  const after = (...polls) => polls.reduce((prev, [ordinaryUsageAllowed, spendControlReached, usedPercent, rateLimitReachedType = null]) => mergeApiQuotas(prev, {
-    codex: {
-      updated: NOW,
-      rate_limits: parseCodexRateLimits({ id: 2, result: { ordinaryUsageAllowed, rateLimits: { primary: { usedPercent, windowDurationMins: 300, resetsAt: SOON }, spendControlReached, rateLimitReachedType } } }),
-    },
-  }), {}).codex.rate_limits.blocked;
+  return (prev, read) => {
+    const [ordinaryUsageAllowed, spendControlReached, usedPercent = null, rateLimitReachedType = null] = read ?? [];
+    const limits = read && parseCodexRateLimits({ id: 2, result: { ordinaryUsageAllowed, rateLimits: {
+      primary: usedPercent === null ? null : { usedPercent, windowDurationMins: 300, resetsAt: SOON }, spendControlReached, rateLimitReachedType } } });
+    return mergeApiQuotas(prev, { codex: limits ? { updated: NOW, rate_limits: limits } : { error: "timed out" } });
+  };
+};
 
+test("a block lasts until a read answers for each signal that denied use, and no longer", async () => {
+  const next = await codexRead(), FAILED = null;
+  const after = (...reads) => reads.reduce(next, {}).codex.rate_limits?.blocked?.reason;
   // Two signals: lifting one leaves the other, whatever the reads between them say.
-  assert.deepEqual(after([false, true, 20], [null, false, 20]), { kind: "usage", reason: "usage not allowed", denied: ["ordinary"] });
-  assert.equal(after([false, true, 20], [null, true, 20], [null, false, 20])?.reason, "usage not allowed");
-  assert.equal(after([false, true, 20], [null, null, 20])?.reason, "spending limit reached");
-  // Usage that Codex allows lifts them all, even with the other still reported.
+  assert.equal(after([false, true, 20], [null, false, 20]), "usage not allowed");
+  assert.equal(after([false, true, 20], [null, true, 20], [null, false, 20]), "usage not allowed");
+  assert.equal(after([false, true, 20], [null, null, 20]), "spending limit reached");
   for (const spend of [null, true]) assert.equal(after([false, true, 20], [true, spend, 20]), undefined);
-  assert.equal(after([false, true, 20], [null, false, 20], [true, false, 20]), undefined);
+  // A window that is used up is no block, so it ends at its reset, by a new read or without one.
+  assert.equal(after([false, null, 100, "rate_limit_reached"]), undefined);
+  assert.equal(after([false, null, 100, "rate_limit_reached"], [null, null, 2]), undefined);
+  assert.equal(after([false, null, 100, "rate_limit_reached"], FAILED), undefined);
+  assert.equal(after([false, null, 99, "rate_limit_reached"]), "rate limit reached");
+  assert.equal(after([false, null, 99, "rate_limit_reached"], FAILED), undefined);
+  // Nor does it hide or lift a denial that came before.
+  assert.equal(after([false, true, 20], [false, null, 100]), "spending limit reached");
+  assert.equal(after([false, null, 20], [false, null, 100], [null, null, 2]), "usage not allowed");
+});
 
-  // A denial isn't lifted by null, but a limit only reported by its type ends when the type does.
-  assert.equal(after([false, null, 100, "rate_limit_reached"], [null, null, 2])?.reason, "rate limit reached");
-  assert.equal(after([null, null, 100, "rate_limit_reached"])?.reason, "rate limit reached");
-  assert.equal(after([null, null, 100, "rate_limit_reached"], [null, null, 2]), undefined);
+test("every order of Codex answers and failed reads leaves the block its open denials call for", async () => {
+  const next = await codexRead(), WS = "workspace_member_credits_depleted", RL = "rate_limit_reached";
+  const reads = [null, ...[true, false, null].flatMap((ordinary) => [true, false, null].flatMap((spend) =>
+    [null, RL, WS].flatMap((type) => [null, 20, 100].map((used) => [ordinary, spend, used, type]))))];
+  // The same rules written apart from the code: the denials still open, and whether a block outlives a failed read.
+  const expected = (was, read) => {
+    const [ordinary, spend, used, type] = read ?? [];
+    if (!read || (used === null && type === null && ordinary === null && spend === null)) return { open: was.open, type: was.type === "workspace" ? was.type : null };
+    if (ordinary === true) return { open: "", type: null };
+    const open = new Set(was.open.split(",").filter(Boolean));
+    if (ordinary === false && used !== 100 && type !== RL) open.add("ordinary");
+    if (spend === true) open.add("spend");
+    if (spend === false) open.delete("spend");
+    return { open: [...open].sort().join(","), type: type === WS ? "workspace" : type === RL && used !== 100 ? "limit" : null };
+  };
+  // Every state the reads can reach, so orders of any length are covered.
+  const states = [{ stored: {}, want: { open: "", type: null } }], seen = new Set([JSON.stringify(states[0])]);
+  for (const { stored, want } of states) {
+    for (const read of reads) {
+      const state = { stored: next(stored, read), want: expected(want, read) }, limits = state.stored.codex.rate_limits;
+      const says = `${JSON.stringify(stored.codex?.rate_limits ?? null)} then ${JSON.stringify(read)}`;
+      const { open, type } = state.want, block = limits?.blocked;
+      assert.equal(Boolean(block), Boolean(open || type), says);
+      assert.deepEqual(Object.keys(block?.denied ?? {}).sort().join(","), open, says);
+      const reasons = type === "workspace" ? ["workspace out of credits"] : open ? Object.values(block.denied) : ["rate limit reached"];
+      if (block) assert.ok(reasons.includes(block.reason), says);
+      if (read?.[2] != null) assert.equal(limits.five_hour.used_percentage, read[2], says);
+      assert.equal(limits && ("block_unknown" in limits || "block_clear" in limits), limits && false, says);
+      const id = JSON.stringify(state);
+      if (!seen.has(id)) { seen.add(id); states.push(state); }
+    }
+  }
+  assert.ok(states.length > 20, `${states.length} states`);
 });
