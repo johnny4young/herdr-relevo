@@ -8,14 +8,17 @@ import { DEFAULT_MAX_MINUTES } from "./run-report.js";
 
 const time = (iso) => { const at = Date.parse(iso ?? ""); return Number.isFinite(at) ? at : null; };
 
+// How long it was asleep or waiting for its plan limit to reset by `until`: no agent's work.
+const idleMs = (attempt, until) => (attempt.pausedMs ?? 0) + (Number.isFinite(attempt.rateLimitedAt) ? Math.max(0, until - attempt.rateLimitedAt) : 0);
+
 // From the assignment to the report, timeout or reconciliation. An older record without an end takes the next
-// attempt's start; one still running takes now, up to its time limit.
+// attempt's start; one still running takes now, up to its time limit, which a wait moves. `worked` leaves the wait out.
 export function attemptWindow(attempt, task, now = Date.now(), index = task.attempts.findIndex((a) => a.id === attempt?.id)) {
   const start = time(attempt?.at);
   if (start == null) return null;
-  const running = attempt.state === "running" ? Math.min(now, start + (task.maxMinutes ?? DEFAULT_MAX_MINUTES) * 60000) : null;
+  const running = attempt.state === "running" ? Math.min(now, start + idleMs(attempt, now) + (task.maxMinutes ?? DEFAULT_MAX_MINUTES) * 60000) : null;
   const end = time(attempt.endedAt) ?? time(task.attempts[index + 1]?.at) ?? running;
-  return end != null && end >= start ? { start, end } : null;
+  return end != null && end >= start ? { start, end, worked: Math.max(0, end - start - idleMs(attempt, end)) } : null;
 }
 
 // The sessions that worked in the task's worktree.
@@ -30,7 +33,7 @@ const tally = () => ({ output: 0, context: 0, ms: 0 });
 function add(sum, seen, attempt, index, task, here, now) {
   const window = attemptWindow(attempt, task, now, index);
   if (!window) return;
-  sum.ms += window.end - window.start;
+  sum.ms += window.worked;
   const from = Math.floor(window.start / RUN_BUCKET_MS);
   const id = typeof attempt.transcript === "string" ? sessionOf(attempt.transcript) : null, own = here.some((s) => s.id === id);
   for (const s of here) {

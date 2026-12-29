@@ -1954,6 +1954,13 @@ test("Runs: a run stopped by a limit can be reconciled, and starts again after S
     assert.equal(f.task().stoppedBy, "limit");
     return f;
   };
+  // Its report arrives anyway: what ends the task then is not the limit.
+  const reported = await held();
+  reported.report("blocked", "The migration needs a decision");
+  await reported.runtime.tick();
+  assert.equal(reported.task().error, "The migration needs a decision");
+  for (const item of [reported.task(), reported.task().attempts.at(-1)]) assert.deepEqual([item.stoppedBy, item.stoppedWhy], [undefined, undefined]);
+
   const closed = await held();
   closed.setActor("exec-rl", { gone: true });
   closed.setNow(closed.now + 24 * 3600_000);

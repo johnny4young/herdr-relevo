@@ -132,7 +132,7 @@ export async function waitForStop(home, { timeoutMs = 20000, fsImpl = fs, timers
 export function creditSleep(doc, slept, now = Date.now()) {
   for (const task of doc.tasks) {
     const attempt = task.attempts?.at(-1);
-    if (attempt?.state !== 'running' || attempt.timedOut) continue;
+    if (attempt?.state !== 'running' || attempt.timedOut || attempt.endedAt) continue;
     if (Number.isFinite(attempt.rateLimitedAt)) attempt.wokeAt = now;
     else attempt.pausedMs = (attempt.pausedMs ?? 0) + slept;
   }

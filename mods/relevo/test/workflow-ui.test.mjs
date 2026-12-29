@@ -346,10 +346,32 @@ test('a run its agent plan limit stopped can be unlocked, and resumed after Stop
 
   // At rest it may go on at the reset, in a checkout another run could have taken.
   fake.agents = [{ address: 'gone', status: 'done' }];
-  fake.terminals = [{ address: 'gone', labels: { 'agent.stop': 'rate_limit' } }];
+  fake.terminals = [{ address: 'gone', state: 'live', labels: { 'agent.stop': 'rate_limit' } }];
   assert.equal(find(v.render(), 'workflow-reconcile-a1').isDisabled, true);
   assert.match(text(v.render()), /close its tab, then unlock/);
   fake.terminals[0].labels['agent.stop'] = '';
+  assert.ok(find(v.render(), 'workflow-reconcile-a1').handlers.on_click);
+
+  // Herdr can still list a closed terminal, with the labels it had.
+  fake.agents = [];
+  fake.terminals = [{ address: 'gone', state: 'ended', labels: { 'agent.stop': 'rate_limit' } }];
+  assert.ok(find(v.render(), 'workflow-reconcile-a1').handlers.on_click);
+  v.close();
+});
+
+test('a run cancelled while its agent waits at a plan limit can be unlocked once its tab is closed', async () => {
+  const { v, cx } = await setup();
+  v.tasks = [{ id: 'task', goalId: 'g', title: 'Task', root: '/repo', state: 'cancelled', paused: true, round: 1, maxRounds: 2, checksResult: [],
+    attempts: [{ id: 'a1', role: 'executor', address: 't1', state: 'running', delivery: 'uncertain', endedAt: '2026-01-02T12:10:00Z' }] }];
+  v.selected = 'task';
+  fake.agents = [{ address: 't1', status: 'done' }];
+  fake.terminals = [{ address: 't1', state: 'live', labels: { 'agent.stop': 'rate_limit' } }];
+  click(find(v.render(), 'workflow-inspect-a1'), cx);
+  assert.equal(find(v.render(), 'workflow-reconcile-a1').isDisabled, true);
+  fake.agents = [{ address: 't1', status: 'working' }];
+  fake.terminals[0].labels = {};
+  assert.equal(find(v.render(), 'workflow-reconcile-a1').isDisabled, true);
+  fake.agents = []; fake.terminals = [];
   assert.ok(find(v.render(), 'workflow-reconcile-a1').handlers.on_click);
   v.close();
 });

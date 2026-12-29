@@ -841,6 +841,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
         const t = taskById(doc, task.id), a = t.attempts.at(-1);
         if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
         endLimitWait(a, clock());
+        for (const item of [t, a]) { delete item.stoppedBy; delete item.stoppedWhy; }
         t.waitsFor = null;
         a.state = 'reported'; a.report = { status, summary: report.summary, ...extra }; a.summary = report.summary; delete a.progress; delete a.checksRun;
         a.endedAt = new Date(clock()).toISOString(); Object.assign(a, kept, implemented && tree ? { tree } : null);

@@ -483,15 +483,16 @@ export class WorkflowDetail extends WorkflowRuns {
     const held = limitHeld(task);
     if (!attempt || (attempt.delivery !== "uncertain" && !held)) return null;
     const observed = agents().find((agent) => agent.address === attempt.address)?.status;
-    const waits = resumesAtReset(terminals().find((k) => k.address === attempt.address)?.labels);
+    // A closed tab's terminal can stay listed; as for the coordinator, only a live one counts.
+    const live = terminals().find((k) => k.address === attempt.address && k.state === "live"), waits = resumesAtReset(live?.labels);
     const inspected = this.reconcileConfirmed === attempt.id;
     return v_flex().gap(5).child(row(t, `${held ? "The agent stopped at its plan limit" : "Not sure the agent got the last message"} (its tab says: ${observed ?? "not connected"}). ${waits ? "It can go on by itself at the reset: close its tab, then unlock the task." : "Check its tab; once it has stopped, unlock the task."}`))
       .child(button(t, `workflow-inspect-${attempt.id}`, "I inspected this session", (cx) => { this.reconcileConfirmed = attempt.id; cx.notify(); },
         { tip: "Inspect the matching session in Herdr before confirming it stopped" }))
       .when(inspected, (el) => el.child(button(t, `workflow-reconcile-${attempt.id}`, "Confirm stopped and unlock", (cx) => this.command({
         action: "reconcile", taskId: task.id, attemptId: attempt.id, confirmStopped: true,
-      }, cx, () => { this.reconcileConfirmed = null; }), { kind: "danger", disabled: this.busy || waits || !(["idle", "done"].includes(observed) || (held && !observed)),
-        tip: "Unlock another attempt only when the session is idle or done" })));
+      }, cx, () => { this.reconcileConfirmed = null; }), { kind: "danger", disabled: this.busy || waits || !(["idle", "done"].includes(observed) || (!observed && (held || !live))),
+        tip: "Unlock another attempt only when the session is idle, done or closed" })));
   }
 
   messages(t, task, cx) {
