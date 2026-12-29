@@ -108,6 +108,7 @@ test("validate: catches each rule", () => {
   assert.ok(!broken((c) => { c.QUOTA_STRATEGY = null; }).includes("quotaStrategy"));
   assert.ok(!broken((c) => { c.QUOTA_STRATEGY = "least-used"; }).includes("quotaStrategy"));
   assert.ok(!broken((c) => { c.QUOTA_STRATEGY = "expiring-first"; }).includes("quotaStrategy"));
+  assert.ok(!broken((c) => { c.QUOTA_STRATEGY = "wait-for-reset"; }).includes("quotaStrategy"));
   assert.ok(broken((c) => { c.ALERTS_VIA = "growl"; }).includes("alertsVia"));
   assert.ok(!broken((c) => { delete c.ALERTS_VIA; }).includes("alertsVia"));
   assert.ok(!broken((c) => { c.ALERTS_VIA = "terminal-notifier"; }).includes("alertsVia"));
@@ -519,19 +520,20 @@ test("Settings UI: a hand-edited FIX_AGENT_LABELS that is not a list blocks the 
   s.close();
 });
 
-test("renderConfig: unset QUOTA_STRATEGY is omitted while least-used and expiring-first round-trip", async () => {
+test("renderConfig: unset QUOTA_STRATEGY is omitted while least-used, expiring-first, and wait-for-reset round-trip", async () => {
   assert.equal(configuredQuotaStrategy({}), null);
   assert.equal(configuredQuotaStrategy({ QUOTA_STRATEGY: null }), null);
   assert.equal(configuredQuotaStrategy({ QUOTA_STRATEGY: "bogus" }), null);
   assert.equal(configuredQuotaStrategy({ QUOTA_STRATEGY: "least-used" }), "least-used");
   assert.equal(configuredQuotaStrategy({ QUOTA_STRATEGY: "expiring-first" }), "expiring-first");
+  assert.equal(configuredQuotaStrategy({ QUOTA_STRATEGY: "wait-for-reset" }), "wait-for-reset");
 
   const unset = plain(example);
   delete unset.QUOTA_STRATEGY;
   assert.equal(renderConfig(unset).includes("QUOTA_STRATEGY"), false);
   assert.equal("QUOTA_STRATEGY" in (await roundTrip(unset)), false);
 
-  for (const strategy of ["least-used", "expiring-first"]) {
+  for (const strategy of ["least-used", "expiring-first", "wait-for-reset"]) {
     const chosen = { ...unset, QUOTA_STRATEGY: strategy };
     const rendered = renderConfig(chosen);
     assert.match(rendered, new RegExp(`export const QUOTA_STRATEGY = "${strategy}";`));
@@ -579,6 +581,24 @@ test("Settings UI: Quota routing toggle preserves unset on unrelated save and pe
   await flush();
   assert.match(written, /export const QUOTA_STRATEGY = "expiring-first";/);
   s2.close();
+
+  resetFake();
+  written = null;
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args[4];
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const s3 = new Settings(), cx3 = fakeCx();
+  s3.init({ config: unset }, cx3);
+  click(find(s3.render(), "settings-quota-strategy-wait-for-reset"), cx3);
+  assert.equal(s3.quotaStrategy, "wait-for-reset");
+  const afterWait = s3.render();
+  assert.equal(find(afterWait, "settings-quota-strategy-wait-for-reset").fill, "#selected");
+  assert.equal(find(afterWait, "settings-quota-strategy-least-used").fill, null);
+  click(find(afterWait, "settings-save"), cx3);
+  await flush();
+  assert.match(written, /export const QUOTA_STRATEGY = "wait-for-reset";/);
+  s3.close();
 });
 
 test("renderConfig: unset HANDOFF_ACCOUNT_DIALOG is omitted while ask and skip round-trip under 130 cols", async () => {

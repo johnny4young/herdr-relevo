@@ -2,7 +2,7 @@
 
 `relevo-labels.sh` is an optional Claude Code hook on `SessionStart`, `Stop`, `SessionEnd`, `PermissionRequest`,
 `StopFailure`, `UserPromptSubmit` and `Notification` (matched on
-`elicitation_dialog|elicitation_url_dialog|elicitation_response|elicitation_complete|quota_auto_resume_fired|quota_auto_resume_stale|agent_needs_input|agent_completed`).
+`elicitation_dialog|elicitation_url_dialog|elicitation_response|elicitation_complete|quota_auto_resume_fired|quota_auto_resume_stale|quota_auto_resume_disabled|agent_needs_input|agent_completed`).
 It runs no network calls. On every event but `PermissionRequest` it only sets or clears terminal labels; on a permission
 request (registered with `"timeout": 600`) it notes what is asked in
 `~/.local/state/relevo/asks/<terminal>/` for the Inbox card and, when Reviews is open (or `RELEVO_HOOK_ANSWER=1`),
@@ -24,7 +24,9 @@ needs `jq`, which macOS 15 and later ship in `/usr/bin`; elsewhere, `brew instal
 | `agent.jira` | the ticket key in the branch name | ticket chips |
 | `agent.transcript` | the session file | handoffs that resume the conversation |
 | `agent.wait`, `agent.bg` | background shells and wakeups still running | the ⧗ marker and its alert |
-| `agent.stop` | sanitized `StopFailure` error token (`rate_limit`, `billing_error`, `authentication_failed`, …), cleared on `SessionStart`, normal `Stop`, `SessionEnd`, `UserPromptSubmit`, `elicitation_dialog` / `elicitation_url_dialog`, or `quota_auto_resume_fired` | limit cutoffs and handoff prompts in Needs me |
+| `agent.stop` | sanitized `StopFailure` error token (`rate_limit`, `billing_error`, `authentication_failed`, …), cleared on `SessionStart`, normal `Stop`, `SessionEnd`, `UserPromptSubmit`, `elicitation_dialog` / `elicitation_url_dialog`, or `quota_auto_resume_fired` | limit cutoffs and handoff/wait prompts in Needs me |
+| `agent.resume` | `stale` or `disabled` on `quota_auto_resume_stale` / `quota_auto_resume_disabled`, cleared on `SessionStart`, `Stop`, `StopFailure`, `SessionEnd`, `UserPromptSubmit`, `elicitation_dialog` / `elicitation_url_dialog`, and `quota_auto_resume_fired` | returning a waiting agent to Needs me when auto-resume fails or is off |
+| `relevo.wait-reset` | set by Relevo when you choose **Wait** for an agent its limit stopped (`<resetsAtSec>:<markedAtSec>:<turn>`); cleared on `SessionStart`, `Stop`, `SessionEnd`, `UserPromptSubmit`, non-limit `StopFailure`, MCP dialogs, and `quota_auto_resume_*` | keeping rate-limited agents in **In flight** while waiting for reset |
 | `agent.fable` | when a `rate_limit` stop named Fable's own limit; empty on any other stop | accounts out of Fable |
 | `agent.model` | the model, when Claude's `SessionStart` or `Stop` JSON names it; cleared on `SessionEnd` | **Continue with…** for a stopped agent |
 | `agent.mcp` | `wait` while an MCP elicitation dialog is open, cleared once it is answered and on `SessionStart`, `Stop`, `StopFailure`, `SessionEnd` and `UserPromptSubmit` | MCP waits in Needs me |

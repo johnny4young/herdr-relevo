@@ -86,6 +86,10 @@ test("StopFailure and Notification notes map limit cutoffs and MCP waits to bloc
   assert.equal(stale.state, "blocked");
   assert.equal(stale.needs, "stopped by limit");
 
+  const disabled = elsewhereSession(note({ event: "Notification", notification_type: "quota_auto_resume_disabled", at: NOW - 20 }), NOW - 21, null, NOW);
+  assert.equal(disabled.state, "blocked");
+  assert.equal(disabled.needs, "stopped by limit");
+
   const fired = elsewhereSession(note({ event: "Notification", notification_type: "quota_auto_resume_fired", at: NOW - 20 }), NOW - 21, null, NOW);
   assert.equal(fired.state, "working");
   assert.equal(fired.needs, "");

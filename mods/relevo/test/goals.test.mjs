@@ -190,6 +190,18 @@ test('two blocked agents in one repo retain separate actionable questions', asyn
   assert.equal(sources.length, 2);
 });
 
+test('an agent left to wait for its reset keeps its place in a goal, and hides no other card of its folder', async () => {
+  const { view } = await inbox();
+  const sources = view.goalSources({ requested: [], mine: [], ready: [], local: [
+    { kind: 'waiting-reset', top: '/work/app', agent: { address: 't1' } },
+    { kind: 'diff', top: '/work/app', agent: { address: 't2' } },
+  ] });
+  const stopped = view.goalSources({ requested: [], mine: [], ready: [], local: [{ kind: 'stopped', top: '/work/app', agent: { address: 't1' } }] });
+  assert.equal(sources.length, 2);
+  assert.equal(sources[0].key, stopped[0].key);
+  assert.deepEqual([sources[0].blocked, stopped[0].blocked], [false, true]);
+});
+
 test('Reviews keyboard order follows visible priority and hides previous cards as selection advances', async () => {
   const { view, cx } = await inbox();
   view.h.is_focused = () => true;

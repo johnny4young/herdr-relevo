@@ -20,7 +20,7 @@ import { QUOTA_STALE_SECONDS, staleQuotaAge } from "./lib/account-status.js";
 import { syncFolders, foldFor } from "./folders.js";
 import { CONTEXTS, FALLBACK } from "./config.js";
 import { mostMargin } from "./lib/margin.js";
-import { bestAlternate } from "./lib/quota-routing.js";
+import { bestAlternate, isWaitStrategy } from "./lib/quota-routing.js";
 import { ledgerTick } from "./ledger.js";
 import { spinner, shortcut, withKey, quotaTone, paced, hoverCard, cardTitle, cardFact, cardKey } from "./ui.js";
 import { openSettings } from "./settings.js";
@@ -69,7 +69,7 @@ export class Sidebar {
       const labels = new Map(termsList.map((k) => [k.address, k.labels ?? {}]));
       const snap = { agentsList, termsList, panesList, labels };
       this.watch.tick(snap);
-      this.agentWatch.tick(snap);
+      if (this.agentWatch.tick(snap)) quotaAlerts(this.quota);
       this.turns.agents(agentsList, labels);
       watchFableLimit(termsList, this.quota);
       bag.track(cx.spawn(async () => {
@@ -171,11 +171,21 @@ export class Sidebar {
     run("tab.new", { folder: pane?.cwd ?? f?.cwd ?? undefined, argv });
   }
 
-  // The Claude account with the most room left (or expiring soonest under expiring-first); skips paused accounts.
-  best(folder) {
+  // The Claude account with the most room left (or expiring soonest); under wait-for-reset, the folder's own. Skips paused accounts.
+  best(folder, opts = {}) {
     const own = CONTEXTS.find((c) => c.key === contextOfPath(folder))?.account;
     const all = [...new Set([own, ...FALLBACK, ...ACCOUNTS.map((a) => a.key)])].filter((k) => ACCOUNTS.some((a) => a.key === k));
-    const { strategy, disabled: paused } = routing(), active = all.filter((k) => !paused.has(k));
+    const { strategy, disabled: paused } = routing(opts), active = all.filter((k) => !paused.has(k));
+    if (isWaitStrategy(strategy) && ACCOUNTS.some((a) => a.key === own) && !paused.has(own) && !this.quota?.[own]?.blocked) {
+      const q = this.quota?.[own];
+      const used = [q?.h5 && `5h ${q.h5.pct}%`, q?.d7 && `${windowLabel(q.d7, "7d")} ${q.d7.pct}%`].filter(Boolean).join(" · ");
+      notify({
+        title: `Starting ${ACCOUNTS.find((a) => a.key === own).label}`,
+        body: used ? `Wait for reset · ${used}` : "Wait for reset",
+        level: "info", timeout: 2500,
+      });
+      return own;
+    }
     const pool = active.some((k) => !full(this.quota?.[k])) ? active : all;
     // One with room, then one with no reading, then the least full.
     const pick = bestAlternate(null, pool, this.quota, { strategy }) ?? mostMargin(pool, this.quota);

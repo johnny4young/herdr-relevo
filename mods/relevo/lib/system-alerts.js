@@ -16,9 +16,10 @@ export const agentTag = (address) => (isSafe(address, SAFE_ADDR) ? `agent:${addr
 export const cacheTag = (address) => (isSafe(address, SAFE_ADDR) ? `cache:${address}` : null);
 export const bgTag = (address) => (isSafe(address, SAFE_ADDR) ? `bg:${address}` : null);
 
-export const quotaTag = (key, win, handoff = false) => {
+// `click` is what the alert offers: "handoff", "wait", "usage", or nothing.
+export const quotaTag = (key, win, click = null) => {
   if (!isSafe(key, SAFE_ID) || !isSafe(win, SAFE_ID)) return null;
-  return `${handoff ? "quota-handoff" : "quota"}:${key}.${win}`;
+  return `${click ? `quota-${click}` : "quota"}:${key}.${win}`;
 };
 
 export function prTopic(kind) {
@@ -85,9 +86,9 @@ export function actionForTag(tag) {
   if (ns === "agent" || ns === "cache" || ns === "bg") {
     return isSafe(rest, SAFE_ADDR) ? { name: "agent.focus", args: { terminal: rest } } : null;
   }
-  if (ns === "quota-handoff") {
+  if (ns === "quota-handoff" || ns === "quota-wait" || ns === "quota-usage") {
     const key = quotaKey(rest);
-    return key ? { name: `relevo.handoff-from-${key}` } : null;
+    return !key ? null : { name: ns === "quota-usage" ? "relevo.account-usage" : `relevo.${ns.slice(6)}-from-${key}` };
   }
   if (ns === "review") {
     return isSafe(rest, SAFE_PR) ? { name: "layout.show", args: { id: "panel" } } : null;

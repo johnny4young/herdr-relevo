@@ -333,6 +333,49 @@ test('decision drafts cannot leak from one task into another task', async () => 
   v.editDecisionNote(a, false, cx); assert.equal(v.form.decision.value(), 'Only for A'); v.close();
 });
 
+test('a run its agent plan limit stopped can be unlocked, and resumed after Stop all', async () => {
+  const { v, cx } = await setup();
+  const task = { id: 'task', goalId: 'g', title: 'Task', root: '/repo', state: 'blocked', stoppedBy: 'limit', error: 'Plan limit reached', round: 1, maxRounds: 2, checksResult: [],
+    attempts: [{ id: 'a1', role: 'executor', address: 'gone', state: 'running', delivery: 'acknowledged' }] };
+  v.tasks = [task]; v.selected = 'task';
+  click(find(v.render(), 'workflow-inspect-a1'), cx);
+  assert.ok(find(v.render(), 'workflow-reconcile-a1').handlers.on_click, 'its terminal is gone');
+  assert.equal(find(v.render(), 'workflow-action-resume'), null);
+  v.tasks = [{ ...task, paused: true }];
+  assert.ok(find(v.render(), 'workflow-action-resume'));
+
+  // At rest it may go on at the reset, in a checkout another run could have taken.
+  fake.agents = [{ address: 'gone', status: 'done' }];
+  fake.terminals = [{ address: 'gone', state: 'live', labels: { 'agent.stop': 'rate_limit' } }];
+  assert.equal(find(v.render(), 'workflow-reconcile-a1').isDisabled, true);
+  assert.match(text(v.render()), /close its tab, then unlock/);
+  fake.terminals[0].labels['agent.stop'] = '';
+  assert.ok(find(v.render(), 'workflow-reconcile-a1').handlers.on_click);
+
+  // Herdr can still list a closed terminal, with the labels it had.
+  fake.agents = [];
+  fake.terminals = [{ address: 'gone', state: 'ended', labels: { 'agent.stop': 'rate_limit' } }];
+  assert.ok(find(v.render(), 'workflow-reconcile-a1').handlers.on_click);
+  v.close();
+});
+
+test('a run cancelled while its agent waits at a plan limit can be unlocked once its tab is closed', async () => {
+  const { v, cx } = await setup();
+  v.tasks = [{ id: 'task', goalId: 'g', title: 'Task', root: '/repo', state: 'cancelled', paused: true, round: 1, maxRounds: 2, checksResult: [],
+    attempts: [{ id: 'a1', role: 'executor', address: 't1', state: 'running', delivery: 'uncertain', endedAt: '2026-01-02T12:10:00Z' }] }];
+  v.selected = 'task';
+  fake.agents = [{ address: 't1', status: 'done' }];
+  fake.terminals = [{ address: 't1', state: 'live', labels: { 'agent.stop': 'rate_limit' } }];
+  click(find(v.render(), 'workflow-inspect-a1'), cx);
+  assert.equal(find(v.render(), 'workflow-reconcile-a1').isDisabled, true);
+  fake.agents = [{ address: 't1', status: 'working' }];
+  fake.terminals[0].labels = {};
+  assert.equal(find(v.render(), 'workflow-reconcile-a1').isDisabled, true);
+  fake.agents = []; fake.terminals = [];
+  assert.ok(find(v.render(), 'workflow-reconcile-a1').handlers.on_click);
+  v.close();
+});
+
 test('number shortcuts follow the visible tab order and Escape keeps an input draft', async () => {
   const { v, cx } = await setup();
   v.tasks = [{ id: 'result', goalId: 'g', title: 'Result', state: 'needs_you' }]; v.selected = 'result';

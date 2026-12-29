@@ -54,7 +54,8 @@ export const DEEP_REVIEW = [
 // "direct": opt-in polling of provider usage endpoints with each account's local login.
 export const QUOTA_POLLING = "passive";
 
-// "least-used": pick the alternate with the most quota left; "expiring-first": prefer the one whose weekly quota resets soonest.
+// "least-used": pick the alternate with the most quota left; "expiring-first": prefer the one whose weekly quota resets soonest;
+// "wait-for-reset": stay on the repo's account and wait for reset.
 export const QUOTA_STRATEGY = "least-used";
 
 // Alerts while Herdr is behind another app. "herdr": Herdr's own notifications when it offers them, else terminal-notifier.

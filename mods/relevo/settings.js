@@ -557,7 +557,7 @@ export class Settings {
         h_flex().flex_wrap().gap(12).items_center()
           .child(h_flex().gap(6).items_center()
             .child(div().text_size(11).text_color(t.dim).child("Quota routing"))
-            .child(this.choice(t, "settings-quota-strategy", [["least-used", "Least used"], ["expiring-first", "Expiring first"]], this.quotaStrategy ?? "least-used",
+            .child(this.choice(t, "settings-quota-strategy", [["least-used", "Least used"], ["expiring-first", "Expiring first"], ["wait-for-reset", "Wait for reset"]], this.quotaStrategy ?? "least-used",
               (v, cx) => { this.quotaStrategy = v; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("quotaStrategy"))))
           .child(h_flex().gap(6).items_center()
             .child(div().text_size(11).text_color(t.dim).child("Quota source"))

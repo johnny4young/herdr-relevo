@@ -5,7 +5,9 @@ import { fullIn, windowLabel } from "./time.js";
 
 export const NEAR_FULL = 90;
 export const TIGHT_MINUTES = 15;
-export const QUOTA_STRATEGIES = ["least-used", "expiring-first"];
+export const NEAR_RESET_MINUTES = 30;
+export const AUTO_RESUME_MAX_SECONDS = 24 * 3600;
+export const QUOTA_STRATEGIES = ["least-used", "expiring-first", "wait-for-reset"];
 export const ROUTING_PAUSED = "relevo.quota.paused";
 // { account: { at, resets, terminal } }: the accounts out of Fable, with room for every other model.
 export const FABLE_LIMITS = "relevo.quota.fable";
@@ -17,6 +19,16 @@ const FALLBACK_HORIZON_HOURS = 7 * 24;
 export const usedOf = (q) => Math.max(q?.h5?.pct ?? 0, q?.d7?.pct ?? 0);
 export const tightWindow = (q) => ((q?.h5?.pct ?? 0) >= (q?.d7?.pct ?? 0) ? "5h" : windowLabel(q?.d7, "7d"));
 export const quotaStrategy = (cfg) => (QUOTA_STRATEGIES.includes(cfg?.QUOTA_STRATEGY) ? cfg.QUOTA_STRATEGY : "least-used");
+export const isWaitStrategy = (strategy) => strategy === "wait-for-reset";
+
+// Where an agent goes when it has to move anyway: a pause, a block or the person's choice.
+export const movedRoute = (route) => (isWaitStrategy(route.strategy) ? { ...route, strategy: "least-used" } : route);
+
+export const isResetNear = (resetsAt, now = Date.now() / 1000, thresholdMinutes = NEAR_RESET_MINUTES) =>
+  Number.isFinite(resetsAt) && resetsAt > now && (resetsAt - now) <= thresholdMinutes * 60;
+
+export const shouldPreferWait = ({ strategy = "least-used", resetsAt = null, now = Date.now() / 1000, thresholdMinutes = NEAR_RESET_MINUTES } = {}) =>
+  resetsAt > now && (isWaitStrategy(strategy) || isResetNear(resetsAt, now, thresholdMinutes));
 
 export const isFable = (model) => /\bfable\b/i.test(model ?? "");
 export const fableLimit = (limits, key, model, now = Date.now() / 1000) => (isFable(model) && limits?.[key]?.resets > now ? limits[key] : null);
@@ -80,6 +92,7 @@ function expiringScore(q, now) {
 export function rankAlternates(key, candidates, quotas, opts = {}) {
   const { strategy = "least-used", now = Date.now() / 1000, disabled = null, model = null, limits = null, ...riskOpts } = opts;
   const mode = QUOTA_STRATEGIES.includes(strategy) ? strategy : "least-used";
+  if (mode === "wait-for-reset") return [];
   const excluded = normalizePaused(disabled);
   const items = [...new Set(candidates)]
     .filter((k) => k && k !== key && !excluded.has(k) && !quotaRisk(quotas?.[k], { ...riskOpts, now, fable: fableLimit(limits, k, model, now) }))

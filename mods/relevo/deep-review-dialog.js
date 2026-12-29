@@ -89,12 +89,12 @@ export class DeepReviewDialog {
   }
 
   // Pre-flight check: flags reviewers whose account is full, out of Fable, near 90%, or filling within 15 minutes.
-  quotaAdvice() {
+  quotaAdvice(opts = {}) {
     if (!this.quotas) return [];
     const candidates = runnableAccounts().map((a) => a.key);
     const resolve = (r) => (r.account === "repo" ? accountFor(this.pr.repo) : r.account);
     // Reviewers stay on different accounts, so no account takes two reviewers' load.
-    const taken = new Set(this.rows.map(resolve)), route = routing(), paused = route.disabled, out = [];
+    const taken = new Set(this.rows.map(resolve)), route = routing(opts), paused = route.disabled, out = [];
     this.rows.forEach((r, i) => {
       const resolved = resolve(r), isPaused = r.account === "repo" && paused.has(resolved), model = r.model.value();
       const risk = quotaRisk(this.quotas?.[resolved], { fable: fableLimit(route.limits, resolved, model) }) ?? (isPaused ? { reason: "routing paused" } : null);

@@ -36,14 +36,24 @@ export const duration = (s) => (s < 3600
   ? `${Math.round(s / 60)}m`
   : `${Math.floor(s / 3600)}h ${String(Math.round((s % 3600) / 60)).padStart(2, "0")}m`);
 
-export function windowOf(pct, resets, length) {
+export function windowOf(pct, resets, length, now = Date.now() / 1000) {
   if (pct == null) return null;
-  const now = Date.now() / 1000;
   // One that ended says nothing about the current window.
   if (resets && resets < now) return null;
   const long = length > 8 * 86400 ? { span: length } : {};
   const pace = resets ? Math.min(1, Math.max(0, 1 - (resets - now) / length)) : null;
   return { pct: Math.round(pct), resets, pace, ...long };
+}
+
+export function fromClaude(json, now = Date.now() / 1000) {
+  const r = json?.rate_limits ?? {};
+  return {
+    updated: json?.updated || null,
+    h5: windowOf(r.five_hour?.used_percentage, r.five_hour?.resets_at, FIVE_HOURS, now),
+    d7: windowOf(r.seven_day?.used_percentage, r.seven_day?.resets_at, r.seven_day?.window_seconds ?? WEEK, now),
+    ...(r.blocked ? { blocked: r.blocked } : {}),
+    ...(r.notice ? { notice: r.notice } : {}),
+  };
 }
 
 // The long window is weekly for Claude; a provider can report a longer one (Codex: about 30 days).
@@ -56,13 +66,23 @@ export const weekday = (d) => DAYS[d.getDay()];
 export const monthDay = (d) => `${MONTHS[d.getMonth()]} ${d.getDate()}`;
 const pad = (n) => String(n).padStart(2, "0");
 
-export function clock(seconds) {
-  const d = new Date(seconds * 1000);
+export function clock(seconds, now = Date.now() / 1000) {
+  const d = new Date(seconds * 1000), ref = new Date(now * 1000);
   const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  return d.toDateString() === new Date().toDateString() ? time : `${weekday(d)} ${time}`;
+  if (d.toDateString() === ref.toDateString()) return time;
+  if (seconds - now >= 6 * 86400 || d.getDay() === ref.getDay()) return `${monthDay(d)} ${time}`;
+  return `${weekday(d)} ${time}`;
 }
 
-export const resetClock = (w) => (w?.resets ? clock(w.resets) : null);
+export const resetClock = (w, now = Date.now() / 1000) => (w?.resets ? clock(w.resets, now) : null);
+
+// Claude goes on by itself after a reset within a day, unless that is off.
+export function resumesLabel(seconds, now = Date.now() / 1000, byItself = true) {
+  const when = clock(seconds, now);
+  if (!byItself || seconds - now > 24 * 3600) return `resets ${when} · needs you then`;
+  const sameDay = new Date(seconds * 1000).toDateString() === new Date(now * 1000).toDateString();
+  return sameDay ? `resumes at ${when}` : `resumes ${when}`;
+}
 
 // When a window reaches 100% at the pace used so far, or null when it lasts until it resets.
 // Too early in a window (under 10 minutes) the pace says nothing yet.

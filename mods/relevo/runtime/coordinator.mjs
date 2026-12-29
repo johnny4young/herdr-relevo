@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +19,7 @@ import { proposePreference, updatePreference, deletePreference, preferencesFor, 
 import { loadReviewRules } from './review-rules.mjs';
 import * as config from '../config.js';
 import { openTaskIn } from '../lib/run-folder.js';
-import { checksStopped } from '../lib/engine.js';
+import { checksStopped, limitHeld, resumesAtReset } from '../lib/engine.js';
 import { draftBody } from '../lib/workflow-navigation.js';
 import { commitTrouble } from '../lib/run-words.js';
 import { LEVELS, CONVENTIONAL, cleanReport, commitMessage, reviewStatus, feedbackOf, cleanProgress } from '../lib/run-report.js';
@@ -27,6 +28,7 @@ import {
   actorRoot, assertFree, roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
 } from './validation.mjs';
 import { changeOf } from './change-diff.mjs';
+import { applyLimitStep, endLimitWait, limitStep, seenTerminal } from './coordinator-quota.mjs';
 import { MAX_PLANS, createPlan, startPlan, cancelPlan } from './coordinator-plans.mjs';
 import {
   MAX_FEEDBACK, failedChecks, findBrokenCheck, checkFailed, checksLine, needsVenv, skippedCheck, withoutVenv,
@@ -48,7 +50,7 @@ const STOP_POLL_MS = 1000;
 
 const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs');
 
-export function createRuntime({ home, runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, acceptCommandImpl = null, loadReviewRulesImpl = loadReviewRules, wake = () => {} } = {}) {
+export function createRuntime({ home, userHome = os.homedir(), runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, acceptCommandImpl = null, loadReviewRulesImpl = loadReviewRules, wake = () => {} } = {}) {
   const dir = privateDir(stateDir(home));
   const checkRuns = new Map();
   let memoryGuard = { active: false, lastAlertAt: 0 };
@@ -504,16 +506,13 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     }
     if (action === 'reconcile') {
       const active = before.attempts.at(-1);
-      if (!active || !['uncertain', 'sending'].includes(active.delivery)) throw Error('No uncertain attempt to reconcile');
+      if (!active || !(['uncertain', 'sending'].includes(active.delivery) || limitHeld(before))) throw Error('No uncertain attempt to reconcile');
       if (payload.attemptId !== active.id || payload.confirmStopped !== true) throw Error('Inspect the agent, then explicitly confirm this attempt stopped');
-      // Stopped: its terminal is gone or finished, or the agent rests; where it is now doesn't matter.
-      const seen = await hc(['get', '--json', active.address]);
-      const gone = seen.code !== 0 && /"kind":\s*"not_found"/.test(`${seen.stdout}${seen.stderr}`);
-      if (seen.code !== 0 && !gone) throw Error(`Could not read agent ${active.address}; try again`);
-      if (!gone) {
-        const observed = JSON.parse(seen.stdout);
-        if (observed.state === 'live' && !['idle', 'done'].includes(statusOf(observed))) throw Error('The agent is still working');
-      }
+      // Stopped: its terminal is gone, or the agent rests and won't go on at a reset; where it is now doesn't matter.
+      const seen = seenTerminal(await hc(['get', '--json', active.address]));
+      if (seen.state === 'unreadable') throw Error(`Could not read agent ${active.address}; try again`);
+      if (seen.state === 'known' && !['idle', 'done'].includes(statusOf(seen.actor))) throw Error('The agent is still working');
+      if (seen.state === 'known' && resumesAtReset(seen.actor.labels)) throw Error('The agent can go on by itself at the reset. Close its tab, then unlock the task.');
       return update((doc) => applyReconcile(doc, before.id, active.id, { clock, log }));
     }
     return update((doc) => applyPauseOrResume(doc, before.id, action, { log }));
@@ -841,6 +840,9 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       const saved = update((doc) => {
         const t = taskById(doc, task.id), a = t.attempts.at(-1);
         if (a?.id !== attempt.id || a.state !== 'running' || terminalStates.has(t.state)) return;
+        endLimitWait(a, clock());
+        for (const item of [t, a]) { delete item.stoppedBy; delete item.stoppedWhy; }
+        t.waitsFor = null;
         a.state = 'reported'; a.report = { status, summary: report.summary, ...extra }; a.summary = report.summary; delete a.progress; delete a.checksRun;
         a.endedAt = new Date(clock()).toISOString(); Object.assign(a, kept, implemented && tree ? { tree } : null);
         // Each attempt keeps its own test count; the task only holds the latest results.
@@ -885,7 +887,13 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       fs.rmSync(statusFile(attempt.id), { force: true });
       return;
     }
-    if (!attempt.timedOut && clock() > attemptDue(attempt, task.maxMinutes)) {
+    if (!agentDone && !attempt.timedOut) {
+      const seen = seenTerminal(await hc(['get', '--json', attempt.address]).catch(() => null));
+      const now = clock(), step = limitStep(task, attempt, seen, { now, userHome });
+      if (step && step.kind !== 'hold') update((doc) => applyLimitStep(doc, task.id, attempt.id, step, { now, log }));
+      if (step) return;
+    }
+    if (!attempt.timedOut && clock() > attemptDue(attempt, task.maxMinutes, clock())) {
       if (attempt.delivery === 'acknowledged') await interruptAttempt(task, attempt);
       update((doc) => { const t = taskById(doc, task.id), a = t.attempts.at(-1); if (a?.id !== attempt.id) return;
         a.timedOut = true; a.endedAt = new Date(clock()).toISOString(); a.delivery = 'uncertain'; t.state = 'blocked'; t.error = 'Attempt time limit reached; inspect and reconcile the agent before continuing'; log(doc, t, 'Attempt timed out', t.error); });
@@ -996,8 +1004,9 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     for (const task of doc.tasks) {
       if (task.paused || terminalStates.has(task.state)) continue;
       try {
+        const last = task.attempts.at(-1), limited = last?.state === 'running' && (Number.isFinite(last.rateLimitedAt) || task.stoppedBy === 'limit');
         const queued = task.messages.find((m) => m.status === 'queued');
-        if (queued && !['running', 'needs_review'].includes(task.state)) { await deliverMessage(task.id, queued.id); continue; }
+        if (queued && !limited && !['running', 'needs_review'].includes(task.state)) { await deliverMessage(task.id, queued.id); continue; }
         await dispatch(task.id);
       } catch (e) { block(task.id, e.message); }
     }

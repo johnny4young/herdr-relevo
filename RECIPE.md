@@ -231,7 +231,7 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
 - **Addressed**: ✓ stores the moment in `~/.local/state/relevo/addressed.json`; the card stays out of its group and
   the count until the PR's `updatedAt` is later (a comment, review or push). On an uncommitted-work card ✓ sets the
   terminal label `relevo.addressed=<ms>:<turn>` with `hc label`; the card returns when the agent works, waits or
-  starts a later turn. A label takes about 0.65 s to show, so Reviews keeps the pending value until then.
+  starts a later turn. A label takes about 0.65 s to show, so Reviews keeps the pending value until then. Clicking **Wait** on a rate-limited card or quota alert sets `relevo.wait-reset` (or `relevo.wait-armed` while still working) via `hc label` without sending terminal input, moving the agent to **In flight** until reset, resume, or `agent.resume=stale|disabled`.
 - **Answering from Reviews**: before any key, it reads the screen again and compares the dialog with the card as
   drawn: from the dialog's top edge, a whole solid line at the margin (the whole screen without one; a command's lines
   are indented and `╌` fences a diff), to its last choice, plus each choice's label and whether it has Submit. The

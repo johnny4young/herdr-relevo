@@ -35,12 +35,13 @@ test("with every other account nearly full too, it stays", () => {
 });
 
 test("quotaStrategy defaults to least-used when unset or invalid", () => {
-  assert.deepEqual(QUOTA_STRATEGIES, ["least-used", "expiring-first"]);
+  assert.deepEqual(QUOTA_STRATEGIES, ["least-used", "expiring-first", "wait-for-reset"]);
   assert.equal(quotaStrategy(undefined), "least-used");
   assert.equal(quotaStrategy({}), "least-used");
   assert.equal(quotaStrategy({ QUOTA_STRATEGY: "invalid" }), "least-used");
   assert.equal(quotaStrategy({ QUOTA_STRATEGY: "least-used" }), "least-used");
   assert.equal(quotaStrategy({ QUOTA_STRATEGY: "expiring-first" }), "expiring-first");
+  assert.equal(quotaStrategy({ QUOTA_STRATEGY: "wait-for-reset" }), "wait-for-reset");
 });
 
 test("an account whose windows all ended is unknown, so it never beats a known one", () => {
@@ -164,7 +165,7 @@ test("neither the 95% alert nor the blocked one names an account out of Fable fo
   };
   for (const reading of [nearFull, blocked]) {
     assert.match(alert("opus", reading), /Click to continue on .*80% room/);
-    assert.equal(alert("fable", reading), "Click to continue its agent with another account");
+    assert.match(alert("fable", reading), /Click to continue its agent with another account$/);
   }
 });
 

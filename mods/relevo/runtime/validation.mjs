@@ -41,8 +41,15 @@ export function slotWait(doc, task, actor) {
 }
 
 export const checkoutBusy = (doc, task, actor) => Boolean(slotWait(doc, task, actor));
-// When an attempt's limit falls: its start plus the time the machine slept (`pausedMs`), which no agent works through.
-export const attemptDue = (attempt, maxMinutes) => Date.parse(attempt.at) + (attempt.pausedMs ?? 0) + maxMinutes * 60000;
+export const WAIT_GRACE_MS = 60_000;
+export const waitDeadline = (attempt) => (attempt?.resetsAt == null ? null : Math.max(attempt.resetsAt, attempt.wokeAt ?? 0) + WAIT_GRACE_MS);
+// When an attempt's limit falls: its start plus sleep (`pausedMs`) and active rate-limit wait time.
+export const attemptDue = (attempt, maxMinutes, now = Date.now()) => {
+  const activeWait = Number.isFinite(attempt?.rateLimitedAt)
+    ? Math.max(0, (waitDeadline(attempt) != null ? Math.min(now, waitDeadline(attempt)) : now) - attempt.rateLimitedAt)
+    : 0;
+  return Date.parse(attempt.at) + (attempt.pausedMs ?? 0) + activeWait + maxMinutes * 60000;
+};
 // A worktree to adopt must be nobody's: no run is open in it, none was made for it, and no cancelled run still has an
 // attempt there, which would hold the checkout for good.
 export function assertFree(doc, root) {

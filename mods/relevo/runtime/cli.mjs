@@ -13,7 +13,7 @@ import { backupRemote, pushBackup } from './worktree.mjs';
 import { exec } from './run-git.mjs';
 import { removals } from '../lib/removal.js';
 import { acquireOwned, alive, privateDir, readState, releaseOwned, stateDir, transaction } from './store.mjs';
-import { checksStopped, needsEngine } from '../lib/engine.js';
+import { checksStopped, limitHeld, needsEngine } from '../lib/engine.js';
 import { processHost } from './host.mjs';
 import { openReviewer } from './open-reviewer.mjs';
 import { handoff, takeOutcomes } from './handoff.mjs';
@@ -129,10 +129,12 @@ export async function waitForStop(home, { timeoutMs = 20000, fsImpl = fs, timers
   });
 }
 
-export function creditSleep(doc, slept) {
+export function creditSleep(doc, slept, now = Date.now()) {
   for (const task of doc.tasks) {
     const attempt = task.attempts?.at(-1);
-    if (attempt?.state === 'running' && !attempt.timedOut) attempt.pausedMs = (attempt.pausedMs ?? 0) + slept;
+    if (attempt?.state !== 'running' || attempt.timedOut || attempt.endedAt) continue;
+    if (Number.isFinite(attempt.rateLimitedAt)) attempt.wokeAt = now;
+    else attempt.pausedMs = (attempt.pausedMs ?? 0) + slept;
   }
 }
 
@@ -176,10 +178,20 @@ async function serveOnce(home, { runtimeFactory = createRuntime, fsImpl = fs, ti
     agentWatcher?.close(); watchedAddresses = key; watchedAt = clock();
     agentWatcher = eventWatch(addresses, schedule, spawnImpl);
   };
+  // A machine that slept (the gap between beats) ran no agent: that time is added to running attempts' limits. An agent's
+  // event can tick before the first beat after it.
+  let beat = clock();
+  const creditGap = () => {
+    const slept = clock() - beat - intervalMs;
+    if (slept > intervalMs * 2) {
+      beat = clock();
+      try { transaction(home, (doc) => creditSleep(doc, slept, beat)); } catch { /* the deadline then runs from wall time */ }
+    }
+  };
   const tick = async () => {
     if (stopped) return;
     if (running) { queued = true; return; }
-    running = true;
+    creditGap(); running = true;
     try { await runtime.tick(); refreshAgentWatch(); }
     catch (error) {
       try { transaction(home, (doc) => { doc.engine.enabled = false; doc.engine.error = String(error?.message ?? error).slice(0, 1000); }); } catch { /* Preserve shutdown even if state storage is unavailable. */ }
@@ -233,14 +245,9 @@ async function serveOnce(home, { runtimeFactory = createRuntime, fsImpl = fs, ti
     wakeWatcher = fsImpl.watch(stateDir(home), onWake); wakeWatcher.on?.('error', () => {});
     for (const signal of SIGNALS) processRef.on?.(signal, onSignal);
     refreshAgentWatch();
-    let beat = clock(), idleSince = clock(), healthTickAt = clock(), seenRevision;
+    let idleSince = clock(), healthTickAt = clock(), seenRevision;
     timer = timers.setInterval(() => {
-      // A machine that slept (the gap between beats) ran no agent: that time is added to running attempts' limits.
-      const slept = clock() - beat - intervalMs;
-      beat = clock();
-      if (slept > intervalMs * 2) {
-        try { transaction(home, (doc) => creditSleep(doc, slept)); } catch { /* the deadline then runs from wall time */ }
-      }
+      creditGap(); beat = clock();
       let doc;
       try { doc = runtime.read(); } catch { return; }
       if (!doc.engine.enabled) { rest(); return; }
@@ -249,8 +256,10 @@ async function serveOnce(home, { runtimeFactory = createRuntime, fsImpl = fs, ti
       else if (now - idleSince >= idleMs) { rest(); return; }
       if (agentWatcher?.broken) refreshAgentWatch(doc);
       // Periodic work handles attempt deadlines, machine-busy dispatch holds, and memory-guard checks.
-      const deadlineDue = doc.tasks.some((task) => ['running', 'blocked'].includes(task.state) && !checksStopped(task) && task.attempts.at(-1)?.state === 'running' && !task.attempts.at(-1).timedOut &&
-        now >= attemptDue(task.attempts.at(-1), task.maxMinutes));
+      const deadlineDue = doc.tasks.some((task) => ['running', 'blocked'].includes(task.state)
+        && !limitHeld(task)
+        && !checksStopped(task) && task.attempts.at(-1)?.state === 'running' && !task.attempts.at(-1).timedOut
+        && now >= attemptDue(task.attempts.at(-1), task.maxMinutes, now));
       const healthDue = now - healthTickAt >= 15000 && doc.tasks.some((task) => !task.paused && (
         (task.state === 'ready' && typeof task.waitsFor === 'string' && task.waitsFor.startsWith('Machine busy:'))
         || task.attempts.at(-1)?.state === 'running'));

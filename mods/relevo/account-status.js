@@ -1,19 +1,20 @@
 import { div } from 'gpui-kit';
 import { h_flex, v_flex } from 'gpui-base';
-import { closeOverlay, focused, openOverlay, panes, props } from 'herdr';
+import { closeOverlay, focused, openOverlay, panes, props, run } from 'herdr';
 import { theme } from './lib/readable.js';
 import { Sidebar } from './sidebar.js';
 import { ACCOUNTS, CODEX, agentAccounts, chip, isRoutingPaused, providerFor, quotaError, routing, toggleRoutingPause } from './accounts.js';
 import { accountFor } from './context.js';
 import { clearFableLimit } from './fable-limit.js';
-import { fableLimit } from './lib/quota-routing.js';
+import { fableLimit, shouldPreferWait } from './lib/quota-routing.js';
 import { openSettings } from './settings.js';
 import { openUsage } from './usage.js';
 import { openWeek } from './week.js';
-import { handoffAgent, handoffFrom, stoppedFableAgent } from './handoff.js';
+import { handoffAgent, handoffFrom, stoppedFableAgent, waitTargets } from './handoff.js';
 import { band, button, digit, grabFocus, hairline, held, icon, keycap, meTint, overlayHeight, paced, quotaTone, surface, withKey } from './ui.js';
-import { duration, resetClock, resetText, windowLabel } from './lib/time.js';
+import { clock, duration, resetClock, resetText, windowLabel } from './lib/time.js';
 import { HANDOFF_AT, QUOTA_WARN, accountNote, quotaRingDots, quotaStatusText, quotaSummary, readAge } from './lib/account-status.js';
+import { limitResetAt } from './lib/limit-wait.js';
 import { taskBag } from './lib/tasks.js';
 
 const BAND = 108;
@@ -175,8 +176,15 @@ export class AccountStatus extends Sidebar {
     if (overlay) closeOverlay(overlay);
   }
 
-  // Start a session, or move the agent of an account about to stop, or out of Fable, to another one.
-  action(account, s = this.summary(account)) {
+  // Start a session, wait for the reset, or move the agent of an account about to stop, or out of Fable, to another one.
+  action(account, s = this.summary(account), opts = {}) {
+    const now = opts.now ?? Date.now() / 1000, resetsAt = limitResetAt(this.quota?.[account.key], now);
+    if (s.pct >= HANDOFF_AT && shouldPreferWait({ strategy: routing(opts).strategy, resetsAt, now }) && waitTargets(account.key).length) {
+      return {
+        label: 'Wait', tip: `Wait for ${account.label}'s quota to reset${resetsAt ? ` (resets ${clock(resetsAt, now)})` : ''}`,
+        run: () => { run(`relevo.wait-from-${account.key}`); this.dismiss(); },
+      };
+    }
     const agent = ((s.blocked || s.pct >= HANDOFF_AT) && handoffAgent(account.key)) || (this.fable(account) && stoppedFableAgent(account.key));
     if (agent) {
       return {

@@ -54,10 +54,12 @@ test("system-alerts codec round-trips every alert namespace and maps legacy grou
   assert.equal(bgTag("t3"), "bg:t3");
   assert.deepEqual(actionForTag(bgTag("t3")), { name: "agent.focus", args: { terminal: "t3" } });
 
-  assert.equal(quotaTag("work", "5h", false), "quota:work.5h");
-  assert.equal(actionForTag(quotaTag("work", "5h", false)), null);
-  assert.equal(quotaTag("work", "5h", true), "quota-handoff:work.5h");
-  assert.deepEqual(actionForTag(quotaTag("work", "5h", true)), { name: "relevo.handoff-from-work" });
+  assert.equal(quotaTag("work", "5h"), "quota:work.5h");
+  assert.equal(actionForTag(quotaTag("work", "5h")), null);
+  assert.equal(quotaTag("work", "5h", "handoff"), "quota-handoff:work.5h");
+  assert.deepEqual(actionForTag(quotaTag("work", "5h", "handoff")), { name: "relevo.handoff-from-work" });
+  assert.deepEqual(actionForTag(quotaTag("work", "5h", "wait")), { name: "relevo.wait-from-work" });
+  assert.deepEqual(actionForTag(quotaTag("work", "5h", "usage")), { name: "relevo.account-usage" });
 
   assert.equal(reviewTag({ url: PR_URL }), "review:acme/app#42");
   assert.deepEqual(actionForTag(reviewTag({ url: PR_URL })), { name: "layout.show", args: { id: "panel" } });
@@ -645,6 +647,10 @@ test("Relevo coordinator subscribes once to nextSystemNotificationClick, routes 
 
   await deliver("quota-handoff:work.5h");
   assert.equal(routedCommands.at(-1), "handoff-from-work");
+  await deliver("quota-wait:work.5h");
+  assert.equal(routedCommands.at(-1), "wait-from-work");
+  await deliver("quota-usage:work.5h");
+  assert.equal(routedCommands.at(-1), "account-usage");
 
   // Malformed and non-string tags are ignored without withdrawing or routing
   const runCountBefore = fake.runs.length;

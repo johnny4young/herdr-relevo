@@ -5,9 +5,12 @@ import { SnapshotInbox } from "./snapshot-preview.js";
 import { h_flex, v_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { exec, home, run, agents, panes, readTextFile, terminals, shared, setShared, machines, setBadge } from "herdr";
 import { theme } from "./lib/readable.js";
-import { loadClaudeQuotas } from "./accounts.js";
+import { loadClaudeQuotas, routing } from "./accounts.js";
 import { accountFor, contextOfPath, inFocus } from "./context.js";
-import { ago, nextSince } from "./lib/time.js";
+import { ago, clock, nextSince } from "./lib/time.js";
+import { FABLE_LIMITS, isWaitStrategy, shouldPreferWait } from "./lib/quota-routing.js";
+import { WAIT_RESET_LABEL, limitQuota, limitResetAt, limitWait } from "./lib/limit-wait.js";
+import { terminalAccount } from "./lib/handoff.js";
 import { today, duration } from "./ledger.js";
 import { openReview, REVIEW_SHORTCUT_ACTIONS } from "./review.js";
 import { askSecondOpinion, secondOpinionNotice } from "./second-opinion.js";
@@ -147,6 +150,7 @@ export class Inbox {
     const panels = (shared("workspace.panels") ?? ["files", "changes"]).filter((p) => p !== "review");
     if (!panels.includes("inbox")) setShared("workspace.panels", [...panels, "inbox"]);
     this.labelling = {};
+    this.waitLabelling = {};
     this.terms = new Map();
     this.glance = glanceEnabled() ? new GlanceExporter() : null;
     this.glanceScreenEvents = [];
@@ -204,6 +208,9 @@ export class Inbox {
       const quotas = await loadClaudeQuotas();
       if (taskBag(this).closed || JSON.stringify(quotas) === JSON.stringify(this.quotas)) return;
       this.quotas = quotas;
+      if ((this.local ?? []).some((i) => (i.kind === "stopped" && i.stopError === "rate_limit") || i.kind === "waiting-reset")) {
+        this.scanLocal(cx);
+      }
       cx.notify();
     }));
   }
@@ -348,20 +355,27 @@ export class Inbox {
         this.places = places;
         // Another machine's agent can still ask: its question is read over Herdr; its diff would need that machine's git.
         const known = machines(), termsByAddr = new Map(terminals().map((k) => [k.address, k]));
-        const ctxMap = shared(AGENT_CONTEXT) ?? {};
+        const ctxMap = shared(AGENT_CONTEXT) ?? {}, nowSec = Date.now() / 1000;
         for (const a of [...all].sort((x, y) => marked(x) - marked(y))) {
-          const labels = termsByAddr.get(a.address)?.labels;
+          const term = termsByAddr.get(a.address), labels = term?.labels;
           const stopError = labels?.["agent.stop"] || null;
+          const acct = terminalAccount(term), quota = limitQuota(labels, this.quotas?.[acct], shared(FABLE_LIMITS)?.[acct]);
+          const resetsAt = stopError === "rate_limit" ? limitResetAt(quota, nowSec) : null;
+          const wait = limitWait({ ...labels, [WAIT_RESET_LABEL]: this.waitResetLabel(a.address) },
+            { status: a.status, turn: term?.turn, quota, now: nowSec });
+          const isWaiting = wait.kind === "waiting";
+          if (isWaiting && wait.label !== this.waitResetLabel(a.address)) this.writeWaitReset(a.address, wait.label, cx);
+          else if (wait.kind === "over") this.clearWaitLabels(a.address, cx);
           const mcpWait = Boolean(labels?.["agent.mcp"]);
-          const asked = asksInProse(a, labels, ctxMap[a.address]);
-          const urgent = a.status === "blocked" || Boolean(stopError) || mcpWait || asked;
+          const asked = !isWaiting && asksInProse(a, labels, ctxMap[a.address]);
+          const urgent = a.status === "blocked" || (Boolean(stopError) && !isWaiting) || mcpWait || asked;
           const url = byTab.get(a.tab_name);
           if (url) {
             prAgents[url] = a;
-            if (!urgent) continue;
+            if (!urgent && !isWaiting) continue;
           }
           const machine = machineOf(a.address), look = machine ? machineLook(machine, known) : null;
-          if (a.status === "working" || (machine && (!urgent || look.away))) continue;
+          if (a.status === "working" || (machine && ((!urgent && !isWaiting) || look.away))) continue;
           const pane = byPane.get(a.pane);
           if (!pane?.cwd && !machine) continue;
           const top = machine ? "" : this.tops.get(pane.cwd) ?? "";
@@ -380,7 +394,12 @@ export class Inbox {
             continue;
           }
           if (stopError) {
-            items.push({ kind: "stopped", agent: a, top, repo, branch: pane?.branch, machine: look, stopError, reason: stopReason(stopError) });
+            if (isWaiting) {
+              items.push({ kind: "waiting-reset", agent: a, top, repo, branch: pane?.branch, machine: look, stopError, account: acct, resetsAt: wait.resetsAt, reason: wait.says });
+              continue;
+            }
+            const reason = stopError === "rate_limit" && resetsAt ? `${stopReason(stopError)} · resets ${clock(resetsAt, nowSec)}` : stopReason(stopError);
+            items.push({ kind: "stopped", agent: a, top, repo, branch: pane?.branch, machine: look, stopError, account: acct, resetsAt, reason });
             continue;
           }
           if (mcpWait) {
@@ -430,7 +449,7 @@ export class Inbox {
         const local = items.sort((x, y) => rank(x.kind) - rank(y.kind) || y.at - x.at);
         // Redraw only when a card or today's time changed, not on every scan.
         const sign = JSON.stringify([
-          local.map((i) => [i.agent.address, i.kind, i.stopError ?? null, i.reason ?? null, i.mcpWait ?? false, i.machine?.color, i.files, i.add, i.del, i.said, Math.floor(i.at / 60), this.addressedLabel(i.agent.address)]),
+          local.map((i) => [i.agent.address, i.kind, i.stopError ?? null, i.resetsAt ?? null, i.reason ?? null, i.mcpWait ?? false, i.machine?.color, i.files, i.add, i.del, i.said, Math.floor(i.at / 60), this.addressedLabel(i.agent.address)]),
           this.today,
         ]);
         this.local = local;
@@ -570,7 +589,7 @@ export class Inbox {
     if (cx) this.scanLocal(cx);
   }
 
-  localActions(item, addressed = false) {
+  localActions(item, addressed = false, opts = {}) {
     const a = item.agent, goAgent = { id: `agent-${a.address}`, key: "o", label: "Agent", run: () => run("agent.focus", { terminal: a.address }) };
     if (item.kind === "blocked") {
       const p = item.prompt ?? { question: "", options: [] };
@@ -586,12 +605,34 @@ export class Inbox {
         ],
       };
     }
+    if (item.kind === "waiting-reset") {
+      const handoff = { id: `handoff-${a.address}`, label: "Continue with…", kind: "outline",
+        run: () => openHandoff(a.address, "quota") };
+      const go = { ...goAgent, id: `go-${a.address}`, label: "Agent", kind: "outline" };
+      const stopWait = { id: `stop-wait-${a.address}`, label: "Stop waiting", kind: "ghost",
+        run: (cx) => this.setWaitReset(item, false, cx) };
+      return { main: handoff, actions: [handoff, go, stopWait] };
+    }
     if (item.kind === "stopped") {
       const isLimit = item.stopError === "rate_limit";
-      const handoff = { id: `handoff-${a.address}`, label: "Continue with…", kind: isLimit ? "go" : "outline",
+      const { strategy } = routing(opts);
+      // With no reset ahead there is nothing to wait for; that strategy then goes on in the agent itself.
+      if (isLimit && (item.resetsAt || !isWaitStrategy(strategy))) {
+        const preferWait = shouldPreferWait({ strategy, resetsAt: item.resetsAt });
+        const wait = item.resetsAt && { id: `wait-${a.address}`, label: "Wait", kind: preferWait ? "go" : "outline",
+          tip: `Wait for reset (${clock(item.resetsAt)})`,
+          run: (cx) => this.setWaitReset(item, true, cx) };
+        const handoff = { id: `handoff-${a.address}`, label: "Continue with…", kind: preferWait ? "outline" : "go",
+          run: () => openHandoff(a.address, "quota") };
+        const go = { ...goAgent, id: `go-${a.address}`, label: "Agent", kind: "outline" };
+        return preferWait
+          ? { main: wait, actions: [wait, handoff, go] }
+          : { main: handoff, actions: [handoff, wait, go].filter(Boolean) };
+      }
+      const handoff = { id: `handoff-${a.address}`, label: "Continue with…", kind: "outline",
         run: () => openHandoff(a.address, isLimit ? "quota" : null) };
-      const go = { ...goAgent, id: `go-${a.address}`, label: "Agent", kind: isLimit ? "outline" : "go" };
-      return isLimit ? { main: handoff, actions: [handoff, go] } : { main: go, actions: [go, handoff] };
+      const go = { ...goAgent, id: `go-${a.address}`, label: "Agent", kind: "go" };
+      return { main: go, actions: [go, handoff] };
     }
     if (item.kind === "asked") {
       const reply = { id: `reply-${a.address}`, key: "r", label: "Reply", run: () => openReplies(a.address), kind: "go", tip: withKey("Send it a message or a quick reply", "relevo.quick-reply") };
@@ -673,6 +714,16 @@ export class Inbox {
   localCard(t, item, addressed = false) {
     const a = item.agent;
     if (item.kind === "blocked") return this.waitingCard(t, item);
+    if (item.kind === "waiting-reset") {
+      return this.item(t, `in-${a.address}`, {
+        turn: "flight", done: addressed, kind: "agent", title: item.repo, reason: item.reason,
+        tip: a.tab_name || item.branch || null, age: ago(item.at, true), machine: item.machine,
+        lines: [
+          item.branch ? div().truncate().text_size(11).text_color(t.muted).child(item.branch) : null,
+        ],
+        ...this.localActions(item, addressed),
+      });
+    }
     if (["stopped", "mcp", "untrusted", "asked"].includes(item.kind)) {
       return this.item(t, `in-${a.address}`, {
         turn: "me", done: addressed, kind: "agent", title: item.repo, reason: item.reason,

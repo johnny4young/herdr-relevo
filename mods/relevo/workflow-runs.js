@@ -3,9 +3,9 @@ import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, exec, appHome, home as userHome, notify, run, panes, shared, setShared, spaces } from "herdr";
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, openUrl } from "./ui.js";
-import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, pausedAccounts, providerFor, quotaError } from "./accounts.js";
+import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, providerFor, quotaError, routing } from "./accounts.js";
 import { marginOf } from "./lib/margin.js";
-import { quotaRisk } from "./lib/quota-routing.js";
+import { isWaitStrategy, quotaRisk } from "./lib/quota-routing.js";
 import { WorkflowDraftView } from "./workflow-draft-view.js";
 import { accountFor } from "./context.js";
 import { RUN_LAUNCH, answerTrust, launchSteps, ownFolderKeys, reportsFolder, repoChecks, runTab, trustKeys } from "./run-launch.js";
@@ -32,21 +32,27 @@ export { trustKeys };
 const RUN_ACCOUNTS = "relevo.runs.accounts";
 
 // Who writes and who reviews a new run: the last choice unless it is full or filling soon; else a writer provider
-// with comfortable room, and a reviewer other than the writer, the repository's own account first.
-export function runAccountsFor(root, quotas) {
+// with comfortable room, and a reviewer other than the writer, the repository's own account first. Waiting for the reset, it writes too.
+export function runAccountsFor(root, quotas, opts = {}) {
   const saved = shared(RUN_ACCOUNTS) ?? {};
-  const paused = pausedAccounts();
+  const { strategy, disabled: paused } = routing(opts);
   const all = runnableAccounts().map((account) => account.key);
+  // Waiting for the reset, a role keeps its account whatever its quota, unless it is blocked; one in place of a paused account needs room.
+  const kept = (choice, candidates) => {
+    const key = all.includes(choice) ? choice : candidates.find((k) => all.includes(k));
+    return isWaitStrategy(strategy) && !paused.has(key) && !quotas?.[key]?.blocked ? key : null;
+  };
   // A pause demotes an account below others with room, but not below a full one or the picker's choice.
   const room = (key) => all.includes(key) && !quotaRisk(quotas?.[key]);
   const clear = (key) => room(key) && !paused.has(key);
   const open = (key) => all.includes(key) && !full(quotas?.[key]);
-  const writers = [...all.filter((key) => providerFor(key).caps.writer), ...all];
-  const executor = room(saved.executor) ? saved.executor
-    : writers.find(clear) ?? (open(saved.executor) ? saved.executor : writers.find(open)) ?? all[0];
+  const writers = [...(isWaitStrategy(strategy) ? [accountFor(root)] : []), ...all.filter((key) => providerFor(key).caps.writer), ...all];
+  const executor = kept(saved.executor, writers) ?? (room(saved.executor) ? saved.executor
+    : writers.find(clear) ?? (open(saved.executor) ? saved.executor : writers.find(open)) ?? all[0]);
   const reviewers = [accountFor(root), ...all].filter((key) => key && key !== executor);
-  const reviewer = room(saved.reviewer) && saved.reviewer !== executor ? saved.reviewer
-    : reviewers.find(clear) ?? (open(saved.reviewer) && saved.reviewer !== executor ? saved.reviewer : reviewers.find(open)) ?? all.find((key) => key !== executor);
+  const other = saved.reviewer !== executor ? saved.reviewer : null;
+  const reviewer = kept(other, reviewers) ?? (room(other) ? other
+    : reviewers.find(clear) ?? (open(other) ? other : reviewers.find(open)) ?? all.find((key) => key !== executor));
   return { executor, reviewer };
 }
 

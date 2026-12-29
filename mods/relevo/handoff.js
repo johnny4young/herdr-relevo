@@ -3,11 +3,12 @@ import { h_flex, v_flex } from "gpui-base";
 import { appHome, exec, run, home, agents, panes, terminals, notify, props, shared, openOverlay, closeOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
-import { resetClock } from "./lib/time.js";
+import { resetClock, resumesLabel } from "./lib/time.js";
 import { ACCOUNTS, accountOf, agentAccounts, blockDoubt, claudeAccounts, loadClaudeQuotas, chip, full, providerFor, routing } from "./accounts.js";
 import { band, button, digit, grabFocus, held, keycap, menuTitle, spinner, surface } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
-import { bestAlternate, expiringReason, fableLimit, rankAlternates } from "./lib/quota-routing.js";
+import { FABLE_LIMITS, bestAlternate, expiringReason, fableLimit, movedRoute, rankAlternates } from "./lib/quota-routing.js";
+import { limitQuota, limitResetAt, limitWait, WAIT_RESET_LABEL, waitResetValue } from "./lib/limit-wait.js";
 import { agentModel, clearFableLimit } from "./fable-limit.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
 import { staleQuotaAge, tightestWindow } from "./lib/account-status.js";
@@ -48,11 +49,23 @@ export function openDesktopHandoff({ id, title, project, cwd, account, model, tr
   });
 }
 
-// From a full account: its focused agent, else one waiting on you, else one still working.
+// From a full account: its focused agent, else one stopped by limit, else waiting on you, else working.
 export function handoffAgent(account) {
-  const mine = new Set(terminals().filter((k) => terminalAccount(k) === account).map((k) => k.address));
-  const list = agents().filter((a) => mine.has(a.address));
-  return list.find((x) => x.focused) ?? list.find((x) => x.status === "blocked") ?? list.find((x) => x.status === "working") ?? null;
+  const byAddr = new Map(terminals().filter((k) => terminalAccount(k) === account).map((k) => [k.address, k]));
+  const list = agents().filter((a) => byAddr.has(a.address));
+  return list.find((x) => x.focused)
+    ?? list.find((x) => byAddr.get(x.address)?.labels?.["agent.stop"] === "rate_limit")
+    ?? list.find((x) => x.status === "blocked")
+    ?? list.find((x) => x.status === "working")
+    ?? null;
+}
+
+// The agents an account's limit stopped that don't wait for its reset yet. One without the hook never says that it stopped.
+export function waitTargets(account) {
+  const status = new Map(agents().map((a) => [a.address, a.status]));
+  return terminals().map((k) => ({ ...k, status: status.get(k.address) }))
+    .filter((k) => k.labels?.["agent.account"] === account && k.labels["agent.stop"] === "rate_limit"
+      && k.status && !["working", "blocked"].includes(k.status) && limitWait(k.labels, k).kind !== "waiting");
 }
 
 const modelOf = (address) => agentModel(terminals().find((k) => k.address === address)?.labels, shared(AGENT_CONTEXT)?.[address]);
@@ -67,6 +80,25 @@ export function handoffFrom(account, a = handoffAgent(account)) {
   if (!a) return notify({ title: `No ${accountOf(account).label} agent to hand off`, level: "info" });
   run("agent.focus", { terminal: a.address });
   openHandoff(a.address, "quota");
+}
+
+// Marks an account's agents to wait for its reset, by label only: Claude may go on at that same moment, so nothing is typed.
+export async function waitFrom(account, quotas = null) {
+  const targets = waitTargets(account), { label } = accountOf(account);
+  if (!targets.length) return notify({ title: `No ${label} agent to wait for reset`, level: "info" });
+  const q = quotas?.[account] ?? (await loadClaudeQuotas().catch(() => ({})))?.[account] ?? null, now = Date.now() / 1000;
+  const marked = targets.map((k) => ({ ...k, resetsAt: limitResetAt(limitQuota(k.labels, q, shared(FABLE_LIMITS)?.[account]), now) })).filter((k) => k.resetsAt);
+  if (!marked.length) return notify({ title: `${label}: no reset to wait for`, level: "info" });
+  const results = await Promise.all(marked.map((k) => exec("hc", ["label", k.address, `${WAIT_RESET_LABEL}=${waitResetValue(k.resetsAt, now, k.turn)}`])
+    .catch((e) => ({ code: 1, stderr: String(e) }))));
+  const failed = results.find((r) => r.code !== 0);
+  if (failed) return notify({ title: "Could not mark agent as waiting", body: failed.stderr?.trim().split("\n")[0] || "hc label failed", level: "warning" });
+  const [{ resetsAt, labels }] = marked;
+  notify({
+    title: `${label}: ${marked.length > 1 ? `${marked.length} agents wait` : "waiting"} for reset`,
+    body: resumesLabel(resetsAt, now, !labels["agent.resume"]),
+    level: "info", timeout: 3000,
+  });
 }
 
 // Helpers and background work outlive an interrupt, and closing the tab would end them.
@@ -246,7 +278,8 @@ export class Handoff {
     if (e.key === "enter" && !held(e)) {
       const open = this.rows().filter((r) => r.n);
       const own = props()?.reason === "cache" ? open.find((r) => r.acct.key === props().from)?.acct.key : null;
-      const best = own ?? bestAlternate(props()?.from, open.map((r) => r.acct.key), this.quotas, routing({ strategy: props()?.strategy, model: props()?.model }))?.key
+      const manualRoute = movedRoute(routing({ strategy: props()?.strategy, model: props()?.model }));
+      const best = own ?? bestAlternate(props()?.from, open.map((r) => r.acct.key), this.quotas, manualRoute)?.key
         ?? open.find((r) => !r.paused && !r.doubt)?.acct.key ?? open[0]?.acct.key;
       if (!best) return;
       cx.stop_propagation();

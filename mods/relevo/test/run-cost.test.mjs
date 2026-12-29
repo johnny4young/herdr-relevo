@@ -114,6 +114,15 @@ test("a window ends at the report, else the next attempt, or now within the time
   assert.equal(attemptWindow({ id: "x" }, run, now), null);
 });
 
+test("the wait for a quota reset extends a running attempt and is no agent's work", () => {
+  const cost = (a, when = "12:00:00") => { const t = task([a]), w = attemptWindow(a, t, Date.parse(at(when))); return [(w.end - w.start) / 60000, attemptTokens(a, t, [], Date.parse(at(when))).minutes]; };
+  const running = (extra) => attempt("a1", "10:00:00", null, { state: "running", ...extra });
+  assert.deepEqual(cost(running({ pausedMs: 60 * 60000 })), [80, 20], "its time limit moves by the wait");
+  assert.deepEqual(cost(running({ rateLimitedAt: Date.parse(at("10:05:00")) })), [120, 5], "still waiting");
+  assert.deepEqual(cost(attempt("a1", "10:00:00", "11:10:00", { pausedMs: 60 * 60000 })), [70, 10]);
+  assert.deepEqual(cost(attempt("a1", "10:00:00", "11:10:00", { rateLimitedAt: Date.parse(at("10:10:00")) })), [70, 10], "cancelled while it waited");
+});
+
 test("a goal adds up its own tasks and counts a shared span once", () => {
   const state = emptyState();
   claude(state, [msg(at("10:00:30")), msg(at("10:04:30")), msg(at("10:30:00")), msg(at("10:05:00"), { sid: "s-b", cwd: OTHER, output: 3 })]);

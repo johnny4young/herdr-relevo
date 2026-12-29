@@ -3,7 +3,7 @@ import { taskById, uid } from './store.mjs';
 import { renderRole } from './roles.mjs';
 import { preferenceContext } from '../lib/workflow-preferences.js';
 import { formatReviewRulesBlock } from '../lib/review-rules.js';
-import { checksStopped, reviewerOpenFailed, reviewerOpening } from '../lib/engine.js';
+import { checksStopped, limitHeld, reviewerOpenFailed, reviewerOpening } from '../lib/engine.js';
 import { TEXT_MAX } from '../lib/run-report.js';
 import { terminalStates, text, recipient, tokenHash, actorRoot } from './validation.mjs';
 
@@ -152,6 +152,12 @@ export function applyPauseOrResume(doc, taskId, action, { log }) {
   if (checksStopped(task)) {
     task.paused = false; task.error = null; task.state = 'running'; delete task.stoppedBy; delete task.stoppedWhy; doc.engine.enabled = true;
     log(doc, task, 'Task resumed', 'Its stopped checks start again', 'Human');
+    return;
+  }
+  // Only the coordinator starts again: its agent may have reported since, or still goes on after the reset.
+  if (limitHeld(task) && (task.paused || !doc.engine.enabled)) {
+    task.paused = false; doc.engine.enabled = true;
+    log(doc, task, 'Task resumed', 'Its agent is still at a plan limit', 'Human');
     return;
   }
   if (task.attempts.at(-1)?.delivery === 'uncertain') throw Error('Delivery is uncertain. Inspect the agent and reconcile this attempt before resuming.');

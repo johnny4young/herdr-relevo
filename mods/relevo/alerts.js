@@ -6,8 +6,9 @@ import { contextOfPath, inFocus } from "./context.js";
 import * as config from "./config.js";
 import { CONTEXTS, FALLBACK } from "./config.js";
 import { runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
-import { bestAlternate } from "./lib/quota-routing.js";
-import { handoffModel } from "./handoff.js";
+import { bestAlternate, isWaitStrategy, movedRoute, shouldPreferWait } from "./lib/quota-routing.js";
+import { limitResetAt, limitWait } from "./lib/limit-wait.js";
+import { handoffModel, waitTargets } from "./handoff.js";
 import { newResults } from "./lib/run-alerts.js";
 import { batchScope } from "./lib/workflow-preferences.js";
 import { VERDICT } from "./lib/run-words.js";
@@ -146,7 +147,7 @@ function notify(n, tag = null, rows = []) {
   if (!hostHandlesSystemToast()) banner(n.title, n.body, n.action, tag, rows);
 }
 
-const asking = (x) => x.status === "blocked" || Boolean(x.stop || x.mcp || x.ask);
+const asking = (x) => !x.waiting && (x.status === "blocked" || Boolean(x.stop || x.mcp || x.ask));
 
 // An agent that starts asking or finishes while Herdr is behind another app; the window has its own marks.
 export class AgentWatch {
@@ -154,29 +155,37 @@ export class AgentWatch {
     this.before = null;
   }
 
-  tick(snap = null) {
+  // Says whether a plan limit has just stopped an agent.
+  tick(snap = null, nowSec = Date.now() / 1000) {
     const now = new Map((snap?.agentsList ?? agents()).map((a) => [a.address, a]));
     const terms = new Map((snap?.termsList ?? terminals()).map((k) => [k.address, k]));
     const contexts = shared(AGENT_CONTEXT) ?? {};
     const foc = window()?.active !== false ? focused() : null;
     dismissWhere("agent:", (address) => !now.has(address));
+    dismissWhere("quota-wait:", (rest) => !waitTargets(rest.slice(0, rest.lastIndexOf("."))).length);
     for (const [address, a] of now) if (isFocusedAgent(foc, address, a)) agentTags(address).forEach(dismissPosted);
     const snapOf = (address, a) => {
-      const labels = terms.get(address)?.labels;
-      const stop = labels?.["agent.stop"] ? stopReason(labels["agent.stop"]) : null;
+      const term = terms.get(address), labels = term?.labels;
+      const stopErr = labels?.["agent.stop"] || null;
+      const waiting = limitWait(labels, { status: a.status, turn: term?.turn, now: nowSec }).kind === "waiting";
+      const stop = stopErr && !waiting ? stopReason(stopErr) : null;
       const mcp = labels?.["agent.mcp"] ? MCP_WAIT_REASON : null;
-      return { status: a.status, stop, mcp, ask: asksInProse(a, labels, contexts[address]) ? ASKED : null };
+      // As in waitTargets: at rest, so Wait can mark it.
+      const limited = stopErr === "rate_limit" && !waiting && !["working", "blocked"].includes(a.status);
+      return { status: a.status, stop, mcp, waiting, limited, ask: !waiting && asksInProse(a, labels, contexts[address]) ? ASKED : null };
     };
     const next = new Map([...now].map(([address, a]) => [address, snapOf(address, a)]));
+    const stopped = Boolean(this.before) && [...next].some(([address, cur]) => cur.limited && this.before.get(address)?.limited === false);
     if (this.before) {
       const folders = new Map((snap?.panesList ?? panes()).map((p) => [p.pane, p.cwd]));
       for (const [address, a] of now) {
         const was = this.before.get(address), cur = next.get(address), tag = agentTag(address);
-        if (!was || (was.status === cur.status && was.stop === cur.stop && was.mcp === cur.mcp && was.ask === cur.ask)) continue;
+        if (!was || (was.status === cur.status && was.stop === cur.stop && was.mcp === cur.mcp && was.ask === cur.ask && was.waiting === cur.waiting)) continue;
         const asks = asking(cur);
-        // Answered or resumed from anywhere: its banner goes too.
+        // Answered, resumed or left to wait from anywhere: its banner goes too.
         if (!asks && asking(was)) withdrawTag(tag);
         else if (!asks) dismissPosted(tag);
+        if (cur.waiting) continue;
         const labelUrgent = cur.status === "done" && asks;
         const statusChanged = was.status !== cur.status;
         if ((!statusChanged && !labelUrgent) || (cur.status !== "blocked" && cur.status !== "done") || !inFocus(contextOfPath(folders.get(a.pane)))) continue;
@@ -189,6 +198,7 @@ export class AgentWatch {
       }
     }
     this.before = next;
+    return stopped;
   }
 }
 
@@ -266,23 +276,27 @@ export class BackgroundWatch {
 }
 
 // What an alert's click does: move the account's agent, to the account named when one has room.
-function handoffOffer(key, quotas, routeOpts) {
-  const alt = bestAlternate(key, FALLBACK, quotas, { ...routeOpts, model: handoffModel(key) });
+const alternateOf = (key, quotas, routeOpts) => bestAlternate(key, FALLBACK, quotas, { ...routeOpts, model: handoffModel(key) });
+
+function handoffOffer(key, alt, reset = "") {
   const detail = alt ? [alt.room != null ? `${alt.room}% room` : null, alt.reason, alt.age].filter(Boolean).join(" · ") : "";
   return {
-    body: alt ? `Click to continue on ${accountOf(alt.key).label}${detail ? ` (${detail})` : ""}` : "Click to continue its agent with another account",
+    body: reset + (alt ? `Click to continue on ${accountOf(alt.key).label}${detail ? ` (${detail})` : ""}` : "Click to continue its agent with another account"),
     action: { name: `relevo.handoff-from-${key}` },
   };
 }
 
 // One soft alert per account window at 80% and another at 95%, again only after it resets.
-// At 95% an account's alert offers to continue its agent with another account, before it stops.
+// At 95% an account's alert offers to wait for reset or continue its agent on another account. Waiting for the reset, it
+// only says when, and comes again with Wait once the limit stops an agent.
 export function quotaAlerts(quotas, opts = {}) {
   const first = shared(ALERTED) == null, seen = { ...(shared(ALERTED) ?? {}) };
-  const routeOpts = routing(opts);
+  const now = opts.now ?? Date.now() / 1000;
+  const routeOpts = routing({ ...opts, now }), waits = isWaitStrategy(routeOpts.strategy);
   let changed = first;
   for (const [key, q] of Object.entries(quotas)) {
-    const blockedId = `${key}.blocked`, known = knownAccount(key), blockedTag = quotaTag(key, "blocked", known);
+    const blockedId = `${key}.blocked`, known = knownAccount(key), blockedTag = quotaTag(key, "blocked", known && "handoff");
+    const resetsAt = limitResetAt(q, now), canWait = Boolean(known && resetsAt && waitTargets(key).length);
     if (q?.blocked) {
       const { reason } = q.blocked;
       if (seen[blockedId] !== reason) {
@@ -294,7 +308,8 @@ export function quotaAlerts(quotas, opts = {}) {
           notify({
             title: `${accountOf(key).label} blocked · ${reason}`,
             level: "warning",
-            ...(known ? handoffOffer(key, quotas, routeOpts) : {}),
+            // A block has no reset, so waiting for one still offers to move its agent.
+            ...(known ? handoffOffer(key, alternateOf(key, quotas, movedRoute(routeOpts))) : {}),
           }, blockedTag);
         }
       }
@@ -306,24 +321,32 @@ export function quotaAlerts(quotas, opts = {}) {
       changed = true;
     }
     for (const [name, w] of [["5h", q?.h5], ["7d", q?.d7]]) {
-      const full = w?.pct >= HANDOFF_AT, handoff = full && known, id = `${key}.${name}${full ? ".full" : ""}`;
+      const full = w?.pct >= HANDOFF_AT, near = `${key}.${name}.full`;
+      const id = waits && canWait && w?.resets === resetsAt ? `${key}.${name}.wait` : full ? near : `${key}.${name}`;
       // Some sources compute the reset from "now + remaining", so it drifts by seconds.
       const resets = Math.round((w?.resets ?? 0) / 3600);
       if (!w || w.pct < 80 || seen[id] === resets) continue;
       seen[id] = resets;
+      if (full) seen[near] = resets;
       changed = true;
       const context = CONTEXTS.find((c) => c.account === key);
       if (first || (context && !inFocus(context.key))) continue;
       playSound("sounds/quota.mp3");
-      const out = runsOut(w, name === "5h" ? FIVE_HOURS : w.span ?? WEEK);
-      const when = w.pct >= 100 ? "" : out ? ` · 100% at ${clock(out)}` : "";
+      const reset = resetsAt ? `Resets ${clock(resetsAt, now)}` : "";
+      const alt = full && known && !waits ? alternateOf(key, quotas, routeOpts) : null;
+      const click = !full || !known ? null : canWait && (!alt || shouldPreferWait({ strategy: routeOpts.strategy, resetsAt, now })) ? "wait" : waits ? "usage" : "handoff";
+      const out = runsOut(w, name === "5h" ? FIVE_HOURS : w.span ?? WEEK, now);
+      const when = w.pct >= 100 ? "" : out ? ` · 100% at ${clock(out, now)}` : "";
       const qAge = staleQuotaAge(q, routeOpts.now);
       const winLabel = name === "5h" ? name : windowLabel(w, name);
       notify({
         title: `${accountOf(key).label} at ${w.pct}% (${winLabel}${qAge ? `, ${qAge}` : ""})${when}`,
         level: "warning",
-        ...(handoff ? handoffOffer(key, quotas, routeOpts) : {}),
-      }, quotaTag(key, name, handoff));
+        ...(click === "wait" ? { body: `${reset} · Click to wait`, action: { name: `relevo.wait-from-${key}` } }
+          : click === "usage" ? { body: reset, action: { name: "relevo.account-usage" } }
+            : click === "handoff" ? handoffOffer(key, alt, reset && `${reset} · `) : {}),
+      }, quotaTag(key, name, click));
+      if (click === "wait") dismissPosted(quotaTag(key, name, "usage"));
     }
   }
   if (changed) setShared(ALERTED, seen);

@@ -1,8 +1,8 @@
 import { home, notify, readTextFile, run, setShared, spaces, shared, terminals } from "herdr";
 import { FALLBACK } from "./config.js";
 import * as config from "./config.js";
-import { FIVE_HOURS, WEEK, windowOf, windowLabel } from "./lib/time.js";
-import { FABLE_LIMITS, NEAR_FULL, ROUTING_PAUSED, bestAlternate, fableLimit, normalizePaused, quotaRisk, quotaStrategy, togglePaused, usedOf } from "./lib/quota-routing.js";
+import { FIVE_HOURS, fromClaude, windowOf, windowLabel } from "./lib/time.js";
+import { FABLE_LIMITS, NEAR_FULL, ROUTING_PAUSED, bestAlternate, fableLimit, isWaitStrategy, movedRoute, normalizePaused, quotaRisk, quotaStrategy, togglePaused, usedOf } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import { ACCOUNTS, CODEX, accountOf, allAccounts, envPrefix, launchArgv, pos, spaceFor } from "./lib/launch.js";
 import { shellArgv } from "./lib/session-env.js";
@@ -32,6 +32,7 @@ export const agentAccounts = () => allAccounts().filter(isOn);
 export const runnableAccounts = () => agentAccounts().filter((a) => providerOf(a).caps.runs);
 
 export { shellArgv } from "./lib/session-env.js";
+export { fromClaude };
 
 const hasRateReading = (rl) => Boolean(rl && (
   rl.five_hour?.used_percentage != null
@@ -65,17 +66,6 @@ export function mergeApiQuotas(prev, next) {
     out[key] = { ...(read ? entry : { ...old, ...(entry?.error ? { error: entry.error } : {}) }), rate_limits: blocked ? { ...limits, blocked } : limits };
   }
   return out;
-}
-
-export function fromClaude(json) {
-  const r = json?.rate_limits ?? {};
-  return {
-    updated: json?.updated || null,
-    h5: windowOf(r.five_hour?.used_percentage, r.five_hour?.resets_at, FIVE_HOURS),
-    d7: windowOf(r.seven_day?.used_percentage, r.seven_day?.resets_at, r.seven_day?.window_seconds ?? WEEK),
-    ...(r.blocked ? { blocked: r.blocked } : {}),
-    ...(r.notice ? { notice: r.notice } : {}),
-  };
 }
 
 // The newest source that still has this window: one without it, or whose window ended, says nothing about the current one.
@@ -157,9 +147,10 @@ export const pickAccount = (repo, quotas, opts = {}) => withRoom(accountFor(repo
 
 export function withRoom(key, quotas, opts = {}) {
   const routeOpts = routing(opts), paused = routeOpts.disabled.has(key);
+  if (isWaitStrategy(routeOpts.strategy) && !paused && !quotas?.[key]?.blocked) return { key, note: null };
   const risk = paused ? null : quotaRisk(quotas?.[key], { ...routeOpts, fable: fableLimit(routeOpts.limits, key, routeOpts.model, routeOpts.now) });
   if (!paused && !risk) return { key, note: null };
-  const alt = bestAlternate(key, FALLBACK, quotas, routeOpts);
+  const alt = bestAlternate(key, FALLBACK, quotas, movedRoute(routeOpts));
   if (!alt) {
     if (paused) return { key, note: `${accountOf(key).label} routing paused — no alternate with room` };
     if (risk?.level === "blocked") return { key, note: `${accountOf(key).label} ${risk.reason} — no alternate with room` };

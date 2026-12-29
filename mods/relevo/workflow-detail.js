@@ -1,13 +1,13 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView } from "gpui-base";
-import { agents, exec, notify, run } from "herdr";
+import { agents, exec, notify, run, terminals } from "herdr";
 import { button, openUrl, pill } from "./ui.js";
 import { openReview } from "./review.js";
 import * as config from "./config.js";
 import { acceptanceEffect, workflowCheckSummary, decideGuard, decidePayload, acceptArmed, draftOnAccept } from "./lib/workflow-navigation.js";
 import { linkedDecision } from "./lib/goal-workflow.js";
 import { followUpAvailable, taskNotes, changesPlan } from "./lib/run-panel.js";
-import { reviewerOpenFailed, shownState } from "./lib/engine.js";
+import { limitHeld, resumesAtReset, reviewerOpenFailed, shownState } from "./lib/engine.js";
 import { taskBag } from "./lib/tasks.js";
 import { agentMarkdown } from "./lib/agent-markdown.js";
 import { WorkflowRuns } from "./workflow-runs.js";
@@ -51,8 +51,8 @@ export class WorkflowDetail extends WorkflowRuns {
     const noLiveAttempt = !(task.state === "blocked" && last?.state === "running");
     const canRetryReview = task.state === "blocked" && last?.role === "reviewer" && last.state === "reported" && hasRevision && checksPassed && reviewBudgetAvailable;
     const canStartAgain = ["blocked", "failed"].includes(task.state) && !task.paused && attemptBudgetAvailable && noUncertainDelivery && noLiveAttempt;
-    const canResume = task.paused && !planDraft && !["needs_you", "accepted", "cancelled"].includes(task.state) && noUncertainDelivery && noLiveAttempt &&
-      (!["blocked", "failed", "planned"].includes(task.state) || attemptBudgetAvailable);
+    const canResume = task.paused && !planDraft && !["needs_you", "accepted", "cancelled"].includes(task.state) && noUncertainDelivery && (noLiveAttempt || limitHeld(task)) &&
+      (limitHeld(task) || !["blocked", "failed", "planned"].includes(task.state) || attemptBudgetAvailable);
     if (canRetryReview) {
       actions.push(action("Retry review", "retry-review", "Ask the reviewer to reassess the same tested revision; the coordinator verifies it is unchanged"));
     }
@@ -480,16 +480,19 @@ export class WorkflowDetail extends WorkflowRuns {
 
   uncertainAttempt(t, task) {
     const attempt = task.attempts?.at(-1);
-    if (!attempt || attempt.delivery !== "uncertain") return null;
+    const held = limitHeld(task);
+    if (!attempt || (attempt.delivery !== "uncertain" && !held)) return null;
     const observed = agents().find((agent) => agent.address === attempt.address)?.status;
+    // A closed tab's terminal can stay listed; as for the coordinator, only a live one counts.
+    const live = terminals().find((k) => k.address === attempt.address && k.state === "live"), waits = resumesAtReset(live?.labels);
     const inspected = this.reconcileConfirmed === attempt.id;
-    return v_flex().gap(5).child(row(t, `Not sure the agent got the last message (its tab says: ${observed ?? "not connected"}). Check its tab; once it has stopped, unlock the task.`))
+    return v_flex().gap(5).child(row(t, `${held ? "The agent stopped at its plan limit" : "Not sure the agent got the last message"} (its tab says: ${observed ?? "not connected"}). ${waits ? "It can go on by itself at the reset: close its tab, then unlock the task." : "Check its tab; once it has stopped, unlock the task."}`))
       .child(button(t, `workflow-inspect-${attempt.id}`, "I inspected this session", (cx) => { this.reconcileConfirmed = attempt.id; cx.notify(); },
         { tip: "Inspect the matching session in Herdr before confirming it stopped" }))
       .when(inspected, (el) => el.child(button(t, `workflow-reconcile-${attempt.id}`, "Confirm stopped and unlock", (cx) => this.command({
         action: "reconcile", taskId: task.id, attemptId: attempt.id, confirmStopped: true,
-      }, cx, () => { this.reconcileConfirmed = null; }), { kind: "danger", disabled: this.busy || !["idle", "done"].includes(observed),
-        tip: "Unlock another attempt only when the session is idle or done" })));
+      }, cx, () => { this.reconcileConfirmed = null; }), { kind: "danger", disabled: this.busy || waits || !(["idle", "done"].includes(observed) || (!observed && (held || !live))),
+        tip: "Unlock another attempt only when the session is idle, done or closed" })));
   }
 
   messages(t, task, cx) {

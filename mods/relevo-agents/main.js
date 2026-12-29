@@ -7,6 +7,7 @@ import * as herdr from "herdr";
 import { agents, exec, terminals, panes, focused, home, machines, spaces, run, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { theme } from "./lib/readable.js";
 import { folderColor, machineLook } from "./folder-colors.js";
+import { limitWait } from "./lib/limit-wait.js";
 import { folderOfSpace, kidStatus, leadPanes, plainTurn, RANK, rankOf as baseRankOf, turnOf as agentTurnOf } from "./lib/grouping.js";
 import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
 import { cacheState, contextWindowFor, formatModelName, kTokens } from "./lib/pulse.js";
@@ -499,8 +500,11 @@ export default class Agents extends View {
     this.track(list, now);
     this.hold(list);
     const byPriority = sort.id === "priority";
+    const terms = new Map(live.map((k) => [k.address, k]));
+    // What an agent waiting for its plan limit to reset says, by address.
+    const waits = new Map(list.map((a) => [a.address, limitWait(terms.get(a.address)?.labels, { status: a.status, turn: terms.get(a.address)?.turn, now: now / 1000 }).says]));
     this.subStates = new Map(list.map((a) => [a.address, this.tree(live, a.address).map((s) => kidStatus(s.t, this.listed))]));
-    const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.subStates.get(a.address).map((s) => RANK[s] ?? 0))]));
+    const urgency = new Map(list.map((a) => [a.address, Math.max(waits.get(a.address) ? RANK.working : this.rank(a), ...this.subStates.get(a.address).map((s) => RANK[s] ?? 0))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
     this.migratePins(live);
@@ -572,9 +576,11 @@ export default class Agents extends View {
     const contexts = shared("relevo.agentContext") ?? {}, machineList = machines(), awayWhy = shared("relevo.machines") ?? {};
     const row = (a, i, subs = []) => {
       // A settled result has been dealt with, so it no longer waits on me.
-      const turn = isSettled(a) ? plainTurn(a.status) : this.turnOf(a), me = turn === "me";
+      const waitReset = waits.get(a.address);
+      const baseTurn = isSettled(a) ? plainTurn(a.status) : this.turnOf(a);
+      const turn = waitReset && baseTurn !== "me" ? "flight" : baseTurn, me = turn === "me";
       // What waits on me keeps its first line for the reason: its ticket and age go to the line below.
-      const queued = byPriority && !a.pinned && !isSettled(a) && (me || this.rank(a) === RANK.done), tight = queued && !a.focused;
+      const queued = byPriority && !a.pinned && !isSettled(a) && !waitReset && (me || this.rank(a) === RANK.done), tight = queued && !a.focused;
       const own = labels.get(a.address) ?? {};
       const more = detail.get(a.address);
       // An agent on another machine (`vps/t7`) says which.
@@ -647,11 +653,11 @@ export default class Agents extends View {
       const redundant = more && (lower(more) === lower(name) || lower(more) === lower(a.program?.name) || lower(more) === lower(a.program?.key));
       const told = full && more && !redundant ? more : null;
       const helper = me && a.status !== "blocked" && a.status !== "done" ? "a helper needs you"
-        : turn === "flight" && a.status !== "working" ? "a helper is working" : null;
+        : this.subStates.get(a.address)?.includes("working") && a.status !== "working" ? "a helper is working" : null;
       const liveDoing = a.status === "working" ? (ctx?.doing ?? null) : null;
       const what = a.status === "blocked" ? reasons[a.address] ?? told ?? "needs an answer"
-        : helper ?? (a.status === "done" ? (pr ? `finished #${pr.number}` : told ?? "finished")
-        : liveDoing ?? (pr ? `${a.status === "working" ? "writing" : "finished"} #${pr.number}` : told));
+        : helper ?? (waitReset ?? (a.status === "done" ? (pr ? `finished #${pr.number}` : told ?? "finished")
+        : liveDoing ?? (pr ? `${a.status === "working" ? "writing" : "finished"} #${pr.number}` : told)));
       const selected = Boolean(a.focused);
       const rested = a.status === "idle" || a.status === "done";
       const quiet = a.status === "working" && ctx?.quietSince ? duration(now - ctx.quietSince) : null;
