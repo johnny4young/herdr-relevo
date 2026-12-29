@@ -2,10 +2,11 @@
 import "./fake/register.mjs";
 import { test, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, rmSync, realpathSync } from "node:fs";
 import { Buffer } from "node:buffer";
 import { tmpdir } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
 import { join } from "node:path";
 import { SANDBOXED, fake, resetFake, calls, runtimeCli, theme } from "./fake/herdr.mjs";
 import { fakeCx, find, flush, text } from "./fake/ui.mjs";
@@ -572,11 +573,20 @@ test("real git: Delete through the row logs what it said, and the commit restore
 test("real git: one run of the runtime's CLI takes the worktree, writes its line and deletes its branch", async (t) => {
   const { w, path } = realTree(t), root = rootOf(w), line = join(root, ".deletion.abc");
   mkdirSync(root);
-  writeFileSync(line, `${JSON.stringify(deletionEntry({ ...w, repo: "app" }, "abc", "Remove"))}\n`);
+  writeFileSync(line, "");
   // Without a sandbox (Linux) the runtime takes no folder, only git's record.
   const how = SANDBOXED ? "remove" : "forget";
   const cli = runtimeCli("node", ["/home/test/.config/herdr-app/mods/relevo/runtime/cli.mjs", "--home", root, "command", JSON.stringify({ action: "remove", how, ...w, line })]);
-  assert.deepEqual(JSON.parse(spawnSync(...cli, { encoding: "utf8" }).stdout), { ok: true, logged: true });
+  const child = spawn(...cli), ended = new Promise((resolve) => { child.on("close", resolve); });
+  let out = "";
+  child.stdout.on("data", (d) => { out += d; });
+  // The view's write can land after git is done.
+  mock.timers.reset();
+  while (child.exitCode === null && existsSync(join(w.main, ".git/worktrees/wt"))) await sleep(10);
+  await sleep(300);
+  writeFileSync(line, `${JSON.stringify(deletionEntry({ ...w, repo: "app" }, "abc", "Remove"))}\n`);
+  await ended;
+  assert.deepEqual(JSON.parse(out), { ok: true, logged: true });
   assert.equal(existsSync(path), how === "forget");
   assert.equal(JSON.parse(readFileSync(join(root, "deletions.log"), "utf8")).path, path);
   assert.equal(existsSync(line), false);

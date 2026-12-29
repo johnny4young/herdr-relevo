@@ -400,7 +400,7 @@ export class LandViews {
     if (panes().some(inside) || spaces().some((s) => !s.machine && s.folder === w.path && s.id !== space?.id)) {
       return "kept its worktree: open in a terminal";
     }
-    const err = await removeWorktree(w, deletionEntry(w, e.oid, "Land"), e.oid);
+    const err = await removeWorktree({ ...w, space: null }, deletionEntry(w, e.oid, "Land"), e.oid);
     if (err) return `kept its worktree: ${err}`;
     return "worktree removed";
   }

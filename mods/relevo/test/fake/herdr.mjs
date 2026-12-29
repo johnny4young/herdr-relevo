@@ -97,6 +97,7 @@ export const exec = hostCall(async (cmd, args = [], options = {}) => {
   if (cmd === "sh" && args[1] === FIND) return { code: FOUND.status, stdout: FOUND.stdout, stderr: FOUND.stderr };
   // The runtime's removal is a process of its own: it goes on here when the view that asked closes.
   if (args[0] === `${appHome()}/mods/relevo/runtime/cli.mjs` && args.at(-1).startsWith('{"action":"remove",')) {
+    fake.execs.push([cmd, ...args].join(" "));
     return inTask(undefined, () => removals(exec).remove(JSON.parse(args.at(-1))))
       .then((out) => ({ code: 0, stdout: JSON.stringify(out), stderr: "" }), (e) => ({ code: 1, stdout: JSON.stringify({ error: e.message }), stderr: "" }));
   }

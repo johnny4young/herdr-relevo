@@ -237,9 +237,27 @@ for (const [said, remove, step, flag] of [["Remove", removeWorktree, REMOVE, "-d
     cx.spawn(() => v.removeOne(w, cx, remove, said, [".env"]));
     await flush();
     assert.deepEqual(logged().map((e) => [e.said, e.head, e.ignored]), [[said, "abc123", [".env"]]]);
+    assert.doesNotMatch(calls(/"action":"remove"/)[0], /\.env/, "any program can read a process's arguments");
     assert.deepEqual(calls(/ branch -/), [`git -C /work/app branch ${flag} feat`]);
   });
 }
+
+test("a view that closes at any point of Remove leaves the space open, or the worktree gone and logged", async () => {
+  const seen = new Set();
+  for (let steps = 0; steps < 60; steps++) {
+    resetFake();
+    removable();
+    const w = tree({ space: "sp1" }), v = view(w), cx = fakeCx();
+    cx.spawn(() => v.removeOne(w, cx));
+    for (let i = 0; i < steps; i++) await Promise.resolve();
+    cx.dispose();
+    await flush();
+    const closed = fake.runs.filter(([name]) => name === "space.close").length;
+    assert.deepEqual([calls(REMOVE).length, logged().map((e) => e.path), calls(/branch -d feat/).length], closed ? [1, [PATH], 1] : [0, [], 0], `after ${steps} steps`);
+    seen.add(closed);
+  }
+  assert.deepEqual([...seen], [0, 1], "it closed both before and after the removal started");
+});
 
 test("a branch git keeps is reported", async () => {
   fake.exec = (cmd, args) => (cmd === "sh" ? { stdout: `${PATH}\t1\n` } : args.includes("branch") ? { code: 1, stderr: "error: not fully merged\n" } : null);

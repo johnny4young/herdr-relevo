@@ -2,7 +2,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input, TextareaState, Textarea } from "gpui-base";
 import { agents, panes, props, appHome, readTextFile, run, focused, shared, setShared, closeOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
-import { readRunState, runtimeCommand } from "./runtime-cli.js";
+import { nodeBin, readRunState, runtimeCommand } from "./runtime-cli.js";
 import { alertLine, button, keycap, onSubmitChord, tabButton, checkbox, paced } from "./ui.js";
 import { focusedCwd } from "./panelbar.js";
 import { workflowBucket, workflowItems, queueSummary, armAccept, acceptArmed } from "./lib/workflow-navigation.js";
@@ -84,6 +84,7 @@ export class Workflow extends WorkflowDetail {
     this.preferenceEditId = null;
     this.initDrafts();
     this.load(cx);
+    nodeBin(); // Cancel start can't wait to find it.
     taskBag(this).track(cx.timer.every(3000, paced((cx) => { if (!this.closed) this.load(cx); })));
     this.loadQuotas(cx);
     taskBag(this).track(cx.timer.every(60000, paced((cx) => { if (!this.closed) this.loadQuotas(cx); }, 2)));

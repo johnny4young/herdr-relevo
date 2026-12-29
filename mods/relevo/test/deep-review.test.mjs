@@ -588,16 +588,20 @@ test("a stalled start shows its steps, why one waits and the way on, instead of 
   w.close();
 });
 
-test("closing the view while Cancel start removes the worktree still deletes its branch, even when git keeps the folder", async () => {
+test("closing the view as Cancel start is clicked, or while git runs, still takes the worktree and its branch, even when git keeps the folder", async () => {
   const { Workflow } = await import("../workflow.js");
-  for (const code of [0, 1]) {
+  for (const [code, atOnce] of [[0, true], [0, false], [1, false]]) {
     resetFake();
+    fake.files["/home/test/.config/herdr-app/relevo-install/node"] = "/opt/node\n";
     const w = new Workflow(), cx = fakeCx(); w.init({}, cx); await flush();
     w.launch = { stage: "stalled", fields: { title: "Fix #7", root: "/work/app", goalId: "g" }, accounts: { executor: "personal", reviewer: "work" },
       worktree: { path: "/wt", branch: "run/fix-7", base: "/work/app" }, tabs: {}, ready: { executor: false, reviewer: false }, at: Date.now() };
     fake.exec = (_cmd, args) => { if (!args.includes("remove")) return null; cx.dispose(); return { code }; };
     w.cancelLaunch(cx);
+    if (atOnce) cx.dispose();
+    assert.match(calls(/"action":"remove"/)[0], /^\/opt\/node /);
     await flush();
+    assert.equal(calls(/worktree remove \/wt/).length, 1);
     assert.equal(calls(/branch -D run\/fix-7/).length, 1);
   }
 });

@@ -1,4 +1,4 @@
-import { exec, home, notify, spaces, panes, writeTextFile } from "herdr";
+import { exec, home, notify, run, spaces, panes, writeTextFile } from "herdr";
 import * as config from "./config.js";
 import { mergedByHead } from "./lib/github.js";
 import { GIT_READ, githubRepo, originDefault, withoutLogin } from "./lib/git.js";
@@ -7,7 +7,7 @@ import { snapshots } from "./lib/snapshot-tree.js";
 import { HOOKS, NO_ATTRS, VERSION, refusal, sandbox } from "./lib/trusted-git.js";
 import { openTaskIn } from "./lib/run-folder.js";
 import { groupOf, isEphemeralAgentWorktree, justUsed } from "./lib/trees.js";
-import { readRunState, runtimeCommand } from "./runtime-cli.js";
+import { nodeBin, readRunState, startRuntimeCommand } from "./runtime-cli.js";
 
 const ROOT = config.REPOS_ROOT;
 export const backupsRoot = () => `${home()}/${config.BACKUPS_ROOT ?? "relevo-backups"}`;
@@ -280,17 +280,18 @@ export async function outsideGit(clone) {
 export const { realParent, removeTree, deleteLocalBranch } = removals(exec, inSandbox);
 
 // Runs one removal of lib/removal.js in the runtime, which finishes it if this view closes. `entry`: its line for
-// deletions.log. Returns { error } or what git said.
-export async function removeWhole(work, entry = null, unlogged = { title: "Removed, but not written to deletions.log", body: work.path }) {
+// deletions.log. `space`: the space that closes with it. Returns { error } or what git said.
+export async function removeWhole(work, entry = null, { space = null, unlogged = { title: "Removed, but not written to deletions.log", body: work.path } } = {}) {
   let line = null;
   if (entry) {
-    try {
-      line = (await exec("sh", ["-c", STAGE, "sh", backupsRoot()])).stdout.trim() || null;
-      if (line) await writeTextFile(line, `${JSON.stringify(entry)}\n`, "");
-    } catch { /* told as not written */ }
+    const [, made] = await Promise.all([nodeBin(), exec("sh", ["-c", STAGE, "sh", backupsRoot()]).catch(() => null)]);
+    line = made?.stdout.trim() || null;
   }
-  const r = await runtimeCommand({ action: "remove", ...work, line }, { timeout: REMOVE_TIMEOUT + 60_000 })
-    .catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+  // The process starts first, with no await before the rest: a view that closes can't come between them.
+  const removing = startRuntimeCommand({ action: "remove", ...work, line }, { timeout: REMOVE_TIMEOUT + 60_000 });
+  if (line) writeTextFile(line, `${JSON.stringify(entry)}\n`, "").catch(() => null); // the process tells that it never came
+  if (space) run("space.close", { id: space, confirmed: true });
+  const r = await removing.catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
   let out = {};
   try { out = JSON.parse(r.stdout || "{}"); } catch { /* told below */ }
   if (r.code !== 0) return { error: String(out.error || r.stderr || "").trim().split("\n")[0] || "git could not remove it" };
@@ -301,10 +302,10 @@ export async function removeWhole(work, entry = null, unlogged = { title: "Remov
 
 const treeOf = ({ main, path, branch = null }) => ({ main, path, branch });
 // Its branch goes only with -d.
-export const forgetWorktree = async (w, entry = null) => (await removeWhole({ how: "forget", ...treeOf(w) }, entry)).error ?? null;
+export const forgetWorktree = async (w, entry = null) => (await removeWhole({ how: "forget", ...treeOf(w) }, entry, { space: w.space })).error ?? null;
 // Never forced: git keeps a worktree with changes, and -d keeps a branch with unmerged commits. A branch whose
 // tip is the PR head that merged goes with -D, since a squash or rebase merge leaves it looking unmerged.
-export const removeWorktree = async (w, entry = null, merged = null) => (await removeWhole({ how: "remove", ...treeOf(w), tip: merged }, entry)).error ?? null;
+export const removeWorktree = async (w, entry = null, merged = null) => (await removeWhole({ how: "remove", ...treeOf(w), tip: merged }, entry, { space: w.space })).error ?? null;
 
 // Where a branch is checked out: the clone itself or one of its worktrees; null when nowhere.
 export async function checkoutOf(clone, branch) {

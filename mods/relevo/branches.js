@@ -48,7 +48,7 @@ export async function scanStale(force = false) {
 export async function deleteBranch(b, sure = null) {
   if (sure) {
     const entry = deletionEntry({ repo: b.repo, path: b.main, branch: b.name }, sure, `Delete branch, ${b.ask ?? "unmerged"}`);
-    const r = await removeWhole({ how: "branch", main: b.main, branch: b.name, tip: sure }, entry, { title: "Deleted, but not written to deletions.log", body: `${b.name} was ${sure}` });
+    const r = await removeWhole({ how: "branch", main: b.main, branch: b.name, tip: sure }, entry, { unlogged: { title: "Deleted, but not written to deletions.log", body: `${b.name} was ${sure}` } });
     if (!r.error) kept.delete(b.main);
     return r.error ? { error: r.error } : { said: r.said };
   }

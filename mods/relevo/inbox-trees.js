@@ -149,7 +149,7 @@ export class TreeViews {
     return { ...check, same: JSON.stringify([check.ignored, check.space]) === JSON.stringify([shownIgnored ?? [], shownSpace ?? null]) };
   }
 
-  // Only clean, unlocked worktrees get here; one with a space closes it first, as Herdr's dialog does.
+  // Only clean, unlocked worktrees get here; one with a space closes it too, as Herdr's dialog does.
   removeTree(w, cx) {
     this.checking ??= new Set();
     if (this.pathBusy(w.path)) return;
@@ -279,7 +279,6 @@ export class TreeViews {
     delete this.wtError[w.path];
     cx.notify();
     try {
-      if (w.space) run("space.close", { id: w.space, confirmed: true });
       const head = await headOf(w);
       const err = await remove(w, deletionEntry(w, head, said, ignored));
       if (!err) {

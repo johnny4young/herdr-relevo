@@ -16,7 +16,8 @@ const FORGET = 'for a in "$1"/*/; do [ "$(cat "$a/gitdir" 2>/dev/null)" = "$2" ]
 // The line comes in a private file beside the log: it can name every ignored file that goes.
 export const STAGE = 'umask 077; mkdir -p "$1" && find "$1" -maxdepth 1 -name ".deletion.*" -mtime +0 -delete; mktemp "$1/.deletion.XXXXXX"';
 // A log that can't be written leaves its line beside it, as deletions.log.XXXXXX: nothing else records what went.
-const LOG = 'umask 077; [ -s "$1" ] || exit 1; cat "$1" >> "${1%/*}/deletions.log" || { mv "$1" "${1%/*}/deletions.log${1##*/.deletion}"; exit 1; }';
+// The view writes the line as the process starts, so it may take a moment more: whole, it ends in a line break.
+const LOG = 'umask 077; n=0; until [ -s "$1" ] && [ -z "$(tail -c 1 "$1")" ]; do [ $n -lt 50 ] || exit 1; n=$((n+1)); sleep 0.1; done; cat "$1" >> "${1%/*}/deletions.log" || { mv "$1" "${1%/*}/deletions.log${1##*/.deletion}"; exit 1; }';
 
 export function removals(exec, inSandbox = sandbox(exec)) {
   const git = (main, ...args) => exec("git", ["-C", main, ...args]);
@@ -57,8 +58,8 @@ export function removals(exec, inSandbox = sandbox(exec)) {
   const tipOf = async (main, name) => (await git(main, "rev-parse", "-q", "--verify", `refs/heads/${name}`)).stdout.trim();
 
   // `how`: "remove" (never forced), "delete" (all of it), "forget" (only git's record), "cancel" (a start's worktree,
-  // its branch even when the folder won't go) or "branch". `tip` and
-  // `tree`: the commit and the files a forced delete must still find.
+  // its branch even when the folder won't go) or "branch". `tip` and `tree`: the commit
+  // and the files a forced delete must still find.
   async function remove({ how, main, path, branch, tip = null, tree = null, line = null }) {
     try {
       if (how === "branch" && await tipOf(main, branch) !== tip) throw Error("changed, look again");

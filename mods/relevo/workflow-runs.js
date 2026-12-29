@@ -116,7 +116,8 @@ export class WorkflowRuns extends WorkflowDraftView {
     this.launch = null; this.launchNotice = null; this.busy = false; this.error = null; this.shareLaunch(null);
     const opened = new Set(Object.values(l.tabs ?? {}));
     for (const tab of spaces().flatMap((space) => space.tabs ?? []).filter((tab) => opened.has(tab.name))) run("tab.close", { id: tab.id, confirmed: true });
-    if (l.worktree && !l.worktree.adopted) cx.spawn(() => removeWhole({ how: "cancel", main: l.worktree.base, path: l.worktree.path, branch: l.worktree.branch }));
+    // Not in a task: a view that closes now would stop it before it starts, and nothing else knows the worktree.
+    if (l.worktree && !l.worktree.adopted) removeWhole({ how: "cancel", main: l.worktree.base, path: l.worktree.path, branch: l.worktree.branch });
     cx.notify();
   }
 
