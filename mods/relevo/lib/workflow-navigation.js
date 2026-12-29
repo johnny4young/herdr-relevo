@@ -28,7 +28,7 @@ export function draftBody(task) {
   const checks = task.checksResult ?? [];
   const lines = [task.criteria ?? ""];
   if (writer?.summary) lines.push("", "## What changed", writer.summary, ...(writer.details ?? []).map((d) => `- ${d}`));
-  lines.push("", `Checks: ${checks.length ? checks.map((c) => `${(c.argv ?? []).join(" ")} ${c.code === 0 ? "passed" : "failed"}`).join(", ") : "none configured"}.`);
+  lines.push("", `Checks: ${checks.length ? checks.map((c) => `${(c.argv ?? []).join(" ")} ${c.code === 0 ? "passed" : c.code === "skipped" ? "not run" : "failed"}`).join(", ") : "none configured"}.`);
   if (review?.summary) lines.push("", "## Independent review", review.summary, ...(review.findings ?? []).map((f) => `- [${f.level}] ${f.where ?? ""}: ${f.issue ?? ""}`));
   const notProven = [...(writer?.notProven ?? []), ...(review?.notProven ?? [])];
   if (notProven.length) lines.push("", "## Not verified", ...notProven.map((n) => `- ${n}`));
@@ -53,7 +53,10 @@ const tests = (n) => (n == null ? "" : ` · ${n} ${n === 1 ? "test" : "tests"}`)
 export const checks = (n) => `${n} ${n === 1 ? "check" : "checks"}`;
 
 // A run's checks in a line: what ran and how it went, or "tests not configured" and the like.
-const checkWords = (task) => { const c = workflowCheckSummary(task); return ["normal", "failure"].includes(c.tone) ? c.label : `tests ${c.label.toLowerCase()}`; };
+const checkWords = (task) => {
+  const c = workflowCheckSummary(task);
+  return ["normal", "failure"].includes(c.tone) || /\b(?:checks?|passed|failed)\b/i.test(c.label) ? c.label : `tests ${c.label.toLowerCase()}`;
+};
 
 // Says which command ran and, when its runner prints it, how many tests: "npm test passed · 3 tests". Several
 // commands are counted as checks, since one command can run any number of tests.
@@ -71,25 +74,26 @@ export function workflowCheckSummary(task) {
   if (configured && !results.length) return { label: 'Not run', tone: 'muted' };
 
   const total = Math.max(configured, results.length);
-  const passed = results.filter((result) => Number.isFinite(result?.code) && result.code === 0).length;
-  const failures = results.filter((result) => {
-    const code = result?.code;
-    return (Number.isFinite(code) && code !== 0) ||
-      (typeof code === 'string' && code.trim() !== '' && !['0', 'cancelled'].includes(code));
-  }).length;
+  const skipped = results.filter((result) => result?.code === 'skipped').length;
+  const ranResults = results.filter((result) => result?.code !== 'skipped');
+  const ranTotal = Math.max(0, total - skipped);
+  const passed = ranResults.filter((result) => Number.isFinite(result?.code) && result.code === 0).length;
   const failed = (result) => (Number.isFinite(result?.code) && result.code !== 0) ||
-    (typeof result?.code === 'string' && result.code.trim() !== '' && !['0', 'cancelled'].includes(result.code));
+    (typeof result?.code === 'string' && result.code.trim() !== '' && !['0', 'cancelled', 'skipped'].includes(result.code));
+  const failures = results.filter(failed).length;
   // Older records keep the command only in the task's checks.
   const nameAt = (i) => checkName(results[i]) || checkName({ argv: task.checks?.[i] });
   const one = total === 1 && results.length === 1 && nameAt(0);
   if (failures) {
-    if (one) return { label: `${one} failed`, tone: 'failure' };
+    if (one && ranTotal === 1 && !skipped) return { label: `${one} failed`, tone: 'failure' };
     const first = nameAt(results.findIndex(failed));
-    return { label: `${failures} of ${checks(total)} failed${first ? `: ${first}` : ''}`, tone: 'failure' };
+    return { label: `${failures} of ${checks(ranTotal)} failed${first ? `: ${first}` : ''}${skipped ? ` · ${skipped} not run` : ''}`, tone: 'failure' };
   }
 
-  const complete = results.length >= configured && results.every((result) => Number.isFinite(result?.code));
-  if (!complete) return { label: `${passed} of ${checks(total)} passed · incomplete`, tone: 'muted' };
+  if (results.length >= configured && skipped === results.length) return { label: 'Not run', tone: 'muted' };
+  const complete = results.length >= configured && ranResults.every((result) => Number.isFinite(result?.code));
+  if (!complete) return { label: `${passed} of ${checks(ranTotal)} passed · incomplete`, tone: 'muted' };
+  if (skipped > 0) return { label: `${passed} of ${checks(ranTotal)} passed · ${skipped} not run`, tone: 'muted' };
   if (one) return { label: `${one} passed${tests(testCount(results[0].stdout))}`, tone: 'normal' };
   const counts = results.map((result) => testCount(result.stdout));
   return { label: `${checks(total)} passed${counts.every((n) => n != null) ? tests(counts.reduce((a, b) => a + b, 0)) : ''}`, tone: 'normal' };

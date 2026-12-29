@@ -31,7 +31,8 @@ import { changeOf } from './change-diff.mjs';
 import { applyLimitStep, endLimitWait, limitStep } from './coordinator-quota.mjs';
 import { MAX_PLANS, createPlan, startPlan, cancelPlan } from './coordinator-plans.mjs';
 import {
-  MAX_FEEDBACK, failedChecks, findBrokenCheck, commitNote, proves, redactPrompt, statusFilePath, buildAttemptPrompt,
+  MAX_FEEDBACK, failedChecks, findBrokenCheck, checkFailed, checksLine, needsVenv, skippedCheck, withoutVenv,
+  commitNote, proves, redactPrompt, statusFilePath, buildAttemptPrompt,
   assertLocalReviewer, assertRetryText, applyAssignReviewer, applyReviewerOpenFailed, applyRetryReviewerOpen, applyStopAll,
   applyRetryTask, applyRetryReview, applyReconcile, applyPauseOrResume, applyCommitResult, applyDecision, applyRecover,
 } from './coordinator-transitions.mjs';
@@ -632,7 +633,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
       if (broken) { t.state = 'blocked'; t.error = `The check "${broken.argv.join(' ')}" could not start (${broken.stderr || broken.code}). Fix the command, then resume.`.slice(0, 1000); return; }
       if (revision !== pending.revision) { t.state = 'blocked'; t.error = 'The work changed while its checks ran. Ask for a second opinion again once the agent stops.'; return; }
       t.state = 'needs_review'; t.nextRole = 'reviewer';
-      log(doc, t, 'Checks observed', pending.checks.length ? `${pending.checks.filter((check) => check.code === 0).length} of ${pending.checks.length} checks passed` : 'No checks configured');
+      log(doc, t, 'Checks observed', checksLine(pending.checks));
     });
     // Only another tick sends it to its reviewer, and no event may come to cause one.
     wake();
@@ -646,7 +647,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
       const t = taskById(doc, task.id);
       if (t.state !== 'ready' || t.nextRole !== 'checks' || t.paused) return;
       t.checksResult = from?.checksResult ?? []; t.revision = revision; t.state = 'needs_review'; t.nextRole = 'reviewer';
-      log(doc, t, 'Checks observed', `From ${from?.reviewer?.label ?? 'the other review'}: ${t.checksResult.filter((c) => c.code === 0).length} of ${t.checksResult.length} passed`);
+      log(doc, t, 'Checks observed', `From ${from?.reviewer?.label ?? 'the other review'}: ${checksLine(t.checksResult)}`);
     });
     wake();
   }
@@ -847,7 +848,8 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
         a.state = 'reported'; a.report = { status, summary: report.summary, ...extra }; a.summary = report.summary; delete a.progress; delete a.checksRun;
         a.endedAt = new Date(clock()).toISOString(); Object.assign(a, kept, implemented && tree ? { tree } : null);
         // Each attempt keeps its own test count; the task only holds the latest results.
-        if (attempt.role === 'executor' && status === 'completed' && checks.length) a.tests = { passed: checks.filter((check) => check.code === 0).length, total: checks.length };
+        const ran = checks.filter((check) => check.code !== 'skipped');
+        if (attempt.role === 'executor' && status === 'completed' && ran.length) a.tests = { passed: ran.filter((check) => check.code === 0).length, total: ran.length };
         if (reviewed && work.failure && attempt.tree !== null) log(doc, t, 'Snapshot not made', `${reviewedTree ? 'The one the reviewer saw is kept' : 'Accepting commits the checkout only if it has not changed'}: ${work.failure}`);
         if (kept?.snapshotError) log(doc, t, 'Attempt snapshot not kept', kept.snapshotError);
         // The full prompt matters while the attempt runs; afterwards its opening is enough to audit it.
@@ -866,7 +868,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
           t.error = `The check "${broken.argv.join(' ')}" could not start (${broken.stderr || broken.code}). Fix the command, or make it findable from your login shell, then resume.`.slice(0, 1000);
           return;
         }
-        const failed = checks.some((check) => check.code !== 0);
+        const failed = checks.some(checkFailed);
         // A second opinion's verdict always comes to the person: they decide whether the agent hears it.
         if ((attempt.role === 'reviewer' && status === 'changes_requested' && !t.reviewOnly) || (attempt.role === 'executor' && (failed || status !== 'completed'))) {
           t.feedback = failed ? failedChecks(checks) : feedbackOf({ summary: report.summary, findings: extra.findings }, MUST_FIX).slice(0, MAX_FEEDBACK);
@@ -877,7 +879,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
         }
         t.revision = afterChecks;
         if (refreshedBase) t.reviewBase = refreshedBase;
-        if (attempt.role === 'executor') { t.checksResult = checks; t.state = 'needs_review'; t.nextRole = 'reviewer'; t.reviewerOpenError = null; log(doc, t, 'Checks observed', checks.length ? `${checks.length} checks passed` : 'No checks configured'); }
+        if (attempt.role === 'executor') { t.checksResult = checks; t.state = 'needs_review'; t.nextRole = 'reviewer'; t.reviewerOpenError = null; log(doc, t, 'Checks observed', checksLine(checks)); }
         else { t.state = 'needs_you'; if (t.worktree) Object.assign(t.worktree, { reviewedTree, reviewedHead, reviewedRevision: afterChecks }); log(doc, t, 'Human review requested', 'Inspect changes and evidence, then accept, request changes or defer'); }
       });
       // A report the state no longer takes (cancelled meanwhile) leaves no snapshot behind.
@@ -945,9 +947,14 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
           pending.reviewBase = (await refreshSnapshotImpl({ source: task.reviewSource, path: task.root, reviewBase: task.reviewBase ?? null, base: recordedBase(task.reviewSource), home }))?.base ?? null;
           pending.revision = await fp(task);
         }
-        if (task.reviewSource && task.checks.length && fs.existsSync(task.reviewSource)) await copyDependencies({ source: task.reviewSource, path: task.root });
+        if (task.reviewSource && task.checks.length && fs.existsSync(task.reviewSource)) return copyDependencies({ source: task.reviewSource, path: task.root });
       })
-      .then(() => controller.signal.aborted ? [] : checksImpl(task.root, task.checks, { signal: controller.signal, timeoutMs: Math.min(task.maxMinutes, 10) * 60000 }))
+      .then(async (left) => {
+        if (controller.signal.aborted) return [];
+        const skipped = left?.venv ? task.checks.filter(needsVenv) : [];
+        const ran = await checksImpl(task.root, task.checks.filter((argv) => !skipped.includes(argv)), { signal: controller.signal, timeoutMs: Math.min(task.maxMinutes, 10) * 60000 });
+        return [...(left?.venv ? ran.map(withoutVenv) : ran), ...skipped.map((argv) => skippedCheck(argv, new Date(clock()).toISOString()))];
+      })
       .then((checks) => { pending.checks = checks; }, (error) => { pending.error = error; })
       .finally(() => { unwatch(); pending.done = true;
         if (controller.signal.aborted && checkRuns.get(attemptId) === pending) checkRuns.delete(attemptId);
