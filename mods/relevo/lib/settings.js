@@ -82,7 +82,7 @@ export const configuredQuotaPolling = (c) => (QUOTA_POLLING_MODES.includes(c?.QU
 export { QUOTA_STRATEGIES };
 export const configuredQuotaStrategy = (c) => (QUOTA_STRATEGIES.includes(c?.QUOTA_STRATEGY) ? c.QUOTA_STRATEGY : null);
 const NOTES = {
-  RUN_CODEX_MODEL: "// The model a run's Codex agent uses.",
+  RUN_CODEX_MODEL: "// Optional model for a run's Codex agent (unset: Codex's own default).",
   RUN_CODEX_APPROVAL: "// \"approve-for-me\": Codex executors use --approve-for-me (implies workspace-write) instead of --ask-for-approval on-request. Without it, what Codex asks for goes to you.",
   RUN_MUST_FIX: "// A run's reviewer sends the work back only for findings at this level or above: \"blocker\", \"major\" or \"minor\".",
   RUN_DRAFT_PR: "// false: accepting a run in its own worktree only commits to its branch, without opening the draft pull request.",
@@ -107,6 +107,7 @@ export function renderConfig(c) {
     "",
     "// Each Claude account: `launcher` is the shell command that starts it, `claudeDir` its",
     "// CLAUDE_CONFIG_DIR under home, `bg`/`fg` its chip colors, `provider` its CLI (lib/providers.js; \"claude\" if unset).",
+    "// An account outside ~/.claude doesn't load its CLAUDE.md and rules; Settings > Health can share them.",
     list("ACCOUNTS", c.ACCOUNTS),
     "",
     block(c.CODEX, 0, "export const CODEX = ", ";"),

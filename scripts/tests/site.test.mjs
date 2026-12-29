@@ -37,6 +37,16 @@ test("every picture is set at half its pixels, so nothing moves when it loads, a
   }
 });
 
+const stripCssComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "");
+const CSS_EXTERNAL_RE = /\burl\(|@import\b/;
+const CSS_LEFT_BORDER_RE = /(?:^|[;{\s])(?:border-left|border-inline-start)(?:-[a-z-]+)?\s*:/;
+const JS_EXTERNAL_RE = /\bimport\b|\bfetch\(|XMLHttpRequest|WebSocket|EventSource|https?:/;
+const checkCss = (css) => {
+  const stripped = stripCssComments(css);
+  return { external: CSS_EXTERNAL_RE.test(stripped), leftBorder: CSS_LEFT_BORDER_RE.test(stripped) };
+};
+const checkJs = (js) => ({ external: JS_EXTERNAL_RE.test(js) });
+
 test("the page loads its files from its own folder and nowhere else", () => {
   const loads = [...tags("script"), ...tags("link"), ...tags("img"), ...tags("source")]
     .filter((tag) => attr(tag, "rel") !== "canonical")
@@ -45,8 +55,32 @@ test("the page loads its files from its own folder and nowhere else", () => {
     assert.doesNotMatch(file, /^([a-z]+:)?\/\/|^\//, file);
     assert.ok(existsSync(join(site, file)), file);
   }
-  assert.doesNotMatch(readFileSync(join(site, "site.css"), "utf8"), /url\(|@import/);
-  assert.doesNotMatch(readFileSync(join(site, "site.js"), "utf8"), /\bimport\b|fetch\(|https?:/);
+  for (const file of readdirSync(site).filter((name) => name.endsWith(".css"))) {
+    const css = readFileSync(join(site, file), "utf8");
+    assert.equal(checkCss(css).external, false, file);
+    assert.equal(checkCss(css).leftBorder, false, `${file} must not use left accent bars`);
+  }
+  for (const file of readdirSync(site).filter((name) => name.endsWith(".js"))) {
+    const js = readFileSync(join(site, file), "utf8");
+    assert.equal(checkJs(js).external, false, file);
+  }
+});
+
+test("static asset guards catch left accent bars and external loads without false positives on comments or custom properties", () => {
+  // True positives must be rejected.
+  assert.equal(checkCss(".card { border-left: 3px solid red; }").leftBorder, true);
+  assert.equal(checkCss(".card { border-left-width: 2px; }").leftBorder, true);
+  assert.equal(checkCss(".card { border-inline-start: 4px solid var(--accent); }").leftBorder, true);
+  assert.equal(checkCss("body { background: url(foo.png); }").external, true);
+  assert.equal(checkCss("@import 'other.css';").external, true);
+  assert.equal(checkJs('fetch("/api")').external, true);
+  assert.equal(checkJs('import x from "y";').external, true);
+
+  // False positives (comments, custom properties, substring identifiers) must be allowed.
+  assert.equal(checkCss("/* no border-left or border-inline-start here */").leftBorder, false);
+  assert.equal(checkCss(":root { --border-left: 1px; --border-inline-start: 2px; }").leftBorder, false);
+  assert.equal(checkCss(".note { content: 'curl(foo)'; }").external, false);
+  assert.equal(checkJs("function prefetch(x) { return x; }").external, false);
 });
 
 // A share card needs absolute addresses, and the picture's real size.
@@ -76,7 +110,15 @@ test("every link inside the page lands, and every control finds what it names", 
     if (href.startsWith("#")) assert.ok(ids.has(href.slice(1)), href);
     else assert.match(href, /^https:\/\/github\.com\/johnny4young\/herdr-relevo/, href);
   }
-  for (const name of ["commandfor", "aria-labelledby"]) {
-    for (const id of [...html.matchAll(new RegExp(`\\s${name}="([^"]+)"`, "g"))].map((m) => m[1])) assert.ok(ids.has(id), `${name}=${id}`);
+  for (const id of [...html.matchAll(/\scommandfor="([^"]+)"/g)].map((m) => m[1])) {
+    assert.ok(ids.has(id), `commandfor=${id}`);
+  }
+  for (const name of ["aria-labelledby", "aria-controls", "aria-describedby"]) {
+    for (const value of [...html.matchAll(new RegExp(`\\s${name}="([^"]+)"`, "g"))].map((m) => m[1])) {
+      for (const id of value.trim().split(/\s+/).filter(Boolean)) assert.ok(ids.has(id), `${name}=${id}`);
+    }
+  }
+  for (const required of ["demo", "demo-app", "demo-stage", "demo-live"]) {
+    assert.ok(ids.has(required), `missing #${required}`);
   }
 });

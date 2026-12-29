@@ -553,6 +553,20 @@ test("the dialog's models are what each account used here lately, then the names
   const d = new DeepReviewDialog(), cx = fakeCx(); d.init({}, cx); await flush();
   d.report = report;
   assert.deepEqual(d.modelOptions(d.rows[0]).map((o) => o.model), ["claude-sonnet-5-5", "claude-opus-5-5", "opus", "sonnet", "haiku"]);
+  d.close();
+});
+
+test("switching a reviewer account to Antigravity picks an Antigravity model, never sonnet", async () => {
+  const { DeepReviewDialog } = await import("../deep-review-dialog.js");
+  fake.props = { pr: { url: PR.url, number: 7, repo: "me/app", headRefOid: "a".repeat(40) }, folder: "/work/app", overlay: 1 };
+  const d = new DeepReviewDialog(), cx = fakeCx(); d.init({}, cx); await flush();
+  d.pick(d.rows[0], { account: "agy" }, cx);
+  assert.equal(d.rows[0].model.value(), "gemini-4-neon-high");
+  d.pick(d.rows[0], { account: "codex" }, cx);
+  assert.equal(d.rows[0].model.value(), "");
+  d.pick(d.rows[0], { account: "personal" }, cx);
+  assert.equal(d.rows[0].model.value(), "sonnet");
+  d.close();
 });
 
 test("a stalled start shows its steps, why one waits and the way on, instead of the form", async () => {

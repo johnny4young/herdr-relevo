@@ -66,6 +66,7 @@ test('engine launch uses hc background name and does not duplicate a live lock o
   const lock = join(home, 'relevo-workflow', 'engine.lock'); await mkdir(lock, { recursive: true });
   await writeFile(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'active' }));
   await ensureEngine(home, options); assert.equal(calls.length, 2); assert.equal(calls[1][1], 'get');
+  assert.equal((await ensureEngine(home, { ...options, node: '/new/node' })).alreadyRunning, true, 'one started with another Node still counts');
 }));
 
 test('acceptance restores an enabled coordinator only for already-started eligible follow-ups', async () => fixture(async (home) => {
