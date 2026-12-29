@@ -2,7 +2,6 @@
 import { count, role, verdictLine, attemptLabel, firstLine } from "./run-words.js";
 import { reviewerOpenFailed, shownState } from "./engine.js";
 import { lastReview, workflowCheckSummary } from "./workflow-navigation.js";
-import { reportNotes } from "./run-report.js";
 import { counted, mergedFindings } from "./deep-review.js";
 import { reviewRulesSummary } from "./review-rules.js";
 import { monthDay } from "./time.js";
@@ -229,12 +228,6 @@ export function taskNotes(task) {
     ...(rules.length ? { rules } : {}),
     ...(task.reviewRulesNote ? { rulesNote: task.reviewRulesNote } : {}),
   };
-}
-
-// The same, one line each, for a follow-up's prompt and the places that need text.
-export function taskCaveats(task) {
-  const notes = taskNotes(task);
-  return [...reportNotes({ findings: notes.findings }), ...notes.unchecked];
 }
 
 // Agents Relevo opened for a run whose part is over: a deep review's reviewer once it reported, a snapshot second

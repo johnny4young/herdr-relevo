@@ -3,6 +3,9 @@
 ## Unreleased
 
 - **Configs without `QUOTA_POLLING` now default to Passive quota mode.** Relevo no longer reads Claude Keychain tokens or `~/.codex/auth.json` unless you explicitly opt in to Direct. Existing unset and legacy Direct setups receive a one-time upgrade notice, Settings checks Claude statusline snapshots (with setup steps and a copy-paste script in `README.md`) and requires an explicit click to confirm switching to Direct, and routing notes show the snapshot age when using readings older than 30 minutes.
+- **Codex runs use Codex's own default model unless `RUN_CODEX_MODEL` is set.** Relevo no longer passes a hardcoded `-m` model when `RUN_CODEX_MODEL` is unset, so Codex follows `~/.codex/config.toml` and the account's catalog. Settings › Health now probes every Codex speed tier (`fast` and `ultrafast`), and switching a Deep Review row's provider in Settings no longer carries one provider's model to another: switching back restores it, and a row left on the default model stays there.
+- **Relevo requires Node.js 26.15.1 or newer.** Earlier 26 releases have a critical bug in `JSON.parse` (CVE-2026-143945), so `install` refuses them and `doctor` also checks the Node your Runs use. After upgrading Node, run `./install.sh` again, and stop and start Glance and its forwarder if you use them.
+- **Dated comparison and migration guide.** Added [docs/comparison.md](docs/comparison.md) comparing Relevo with Claude Code (`claude agents`), Conductor, Paradev, Vibe Kanban and Claude Squad, with verified source links and a concept map for adopting existing worktrees from other tools.
 
 ## 0.30.0 · 2026-12-25
 
