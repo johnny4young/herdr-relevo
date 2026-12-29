@@ -242,6 +242,9 @@ function launchOf({ kind, account, codexHome, codexAcct }, resumeCmd, homeDir = 
   const launcherHome = extractLauncherCodexHome(launcher);
   const acctHomeDir = codexHomeDir(acct, homeDir);
   if (!codexHome) {
+    if (acct?.invalidHome || (acct?.home != null && !acctHomeDir)) {
+      throw Error(`Invalid Codex home for ${acct?.key || "codex"}: ${acct?.invalidHome ?? acct?.home}`);
+    }
     if (!setsCodexHome(launcher) && acct?.home && acct.home !== DEFAULT_CODEX_HOME) {
       return shellArgv(`export CODEX_HOME="$1"; shift; ${launcher} "$@"`, acctHomeDir, ...rest);
     }

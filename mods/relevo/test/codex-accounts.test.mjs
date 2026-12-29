@@ -434,6 +434,19 @@ test("ReviveWatch labels Codex before session arrives, clears stale labels, boun
   await watch2.tick();
   assert.equal(restrictedPsCalls, 2, "failed/restricted ps without HOME= is not cached");
 
+  // restartDroppedAgent fails closed when the target Codex account has invalidHome and no recorded codexHome.
+  CODEX_ACCOUNTS.push({
+    key: "codex-bad", label: "Bad", letter: "B", launcher: "codex", home: null, invalidHome: "/abs/bad",
+    bg: "#7aa2f7", fg: "#1e2030", provider: "codex", file: "quota-codex-bad.json",
+  });
+  await assert.rejects(
+    restartDroppedAgent({
+      address: "t-drop-bad", kind: "codex", session: "sess-bad-1", argv: ["codex"], cwd: "/code/work-app", boot: "1000.1",
+      account: "codex-bad",
+    }),
+    /Invalid Codex home/,
+  );
+
   // restartDroppedAgent preserves launcher flags (-p work) when recorded codexHome matches codexAcct.home.
   const entry = {
     address: "t-drop", kind: "codex", session: "sess-work-1", argv: ["codex"], cwd: "/code/work-app", boot: "1000.1",
@@ -648,7 +661,9 @@ test("Codex-to-Codex handoff uses note mode, and multi-home PROBE rejects any re
   rmCalls.length = 0;
   await rem.remove({ how: "delete", main: "/repo", path: "/tmp/.codex-work/worktrees/abc/repo" });
   await rem.remove({ how: "delete", main: "/repo", path: "/home/test/.codex-work/worktrees/only-one" });
-  assert.equal(rmCalls.some(([cmd]) => cmd === "rmdir"), false, "never rmdir outside $HOME or on worktrees/ itself");
+  await rem.remove({ how: "delete", main: "/repo", path: "/home/test/.codex-work/worktrees/./repo" });
+  await rem.remove({ how: "delete", main: "/repo", path: "/home/test/.codex-work/worktrees/abc/../../evil" });
+  assert.equal(rmCalls.some(([cmd]) => cmd === "rmdir"), false, "never rmdir outside $HOME, on worktrees/, or via ./.. traversal");
 });
 
 test("Settings UI supports CODEX_ACCOUNTS rows, key preservation on expand, per-context codexAccount, and empty CODEX_ACCOUNTS round-trip", async () => {

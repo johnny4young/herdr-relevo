@@ -809,3 +809,14 @@ test("Settings UI: legacy single-CODEX refuses invalid or conflicting home and h
   assert.equal(find(s.render(), `scx-home-${s.codexAccounts[0].id}`).stroke, "#blocked");
   s.close();
 });
+
+test("renderConfig: missing CODEX with empty CODEX_ACCOUNTS emits valid CODEX with chip colors", async () => {
+  const c = plain(example);
+  delete c.CODEX;
+  c.CODEX_ACCOUNTS = [];
+  c.USE_CODEX = false;
+  const imported = await roundTrip(c);
+  assert.equal(imported.CODEX.bg, "#4fd6be");
+  assert.equal(imported.CODEX.fg, "#1e2030");
+  assert.deepEqual(validate(imported), []);
+});

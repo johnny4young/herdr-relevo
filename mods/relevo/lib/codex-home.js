@@ -148,7 +148,9 @@ export function codexWorktreeParent(worktreePath, prefixes, { anchored = false }
     }
     if (!rest) continue;
     const parts = rest.split("/").filter(Boolean);
-    if (parts.length >= 2) return normalized.split("/").slice(0, -1).join("/");
+    if (parts.length >= 2 && !parts.some((seg) => seg === "." || seg === "..")) {
+      return normalized.split("/").slice(0, -1).join("/");
+    }
   }
   return null;
 }

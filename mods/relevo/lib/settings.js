@@ -116,12 +116,16 @@ function others(c) {
 }
 
 export function renderConfig(c) {
+  const defaultCodex = () => {
+    const { provider: _p, ...entry } = configuredCodexAccounts(c, PROVIDERS.codex.chip)[0];
+    return entry;
+  };
   const codexBlock = hasExplicitCodexAccounts(c)
     ? [
       "// Separate Codex accounts (e.g. personal and work), each with its own launcher and CODEX_HOME under home.",
       list("CODEX_ACCOUNTS", c.CODEX_ACCOUNTS),
     ]
-    : [block(c.CODEX ?? configuredCodexAccounts(c)[0], 0, "export const CODEX = ", ";")];
+    : [block(c.CODEX ?? defaultCodex(), 0, "export const CODEX = ", ";")];
   return [
     "// Everything personal to one setup: accounts, contexts, folders and skills. Relevo's Settings rewrites this file.",
     "",
