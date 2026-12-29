@@ -73,6 +73,10 @@ test('the cost line: agent minutes and tokens against their caps, attempts, test
   assert.deepEqual([over.minutes.over, over.minutes.pct, over.tokens.over], [true, 100, true], 'at the cap counts as over');
   const none = runCostLine(goal, runBucket([task('p', 'planned')], 'g'), goalCost(goal, [], []));
   assert.deepEqual([none.minutes.text, none.tokens, none.rest], ['0 agent min', null, ['0 attempts']], 'no tokens read and no cap: nothing to say about tokens');
+  const allSkipped = runCostLine(goal, runBucket([task('s', 'needs_you', { reviewOnly: true, checks: [['pytest']], checksResult: [{ argv: ['pytest'], code: 'skipped' }], attempts: [{ role: 'reviewer', state: 'reported' }] })], 'g'), goalCost(goal, [], []));
+  assert.deepEqual(allSkipped.rest, ['1 review'], 'all-skipped checks omit 0 of N checks passed');
+  const mixed = runCostLine(goal, runBucket([task('m', 'needs_you', { reviewOnly: true, checks: [['npm', 'test'], ['pytest']], checksResult: [{ argv: ['npm', 'test'], code: 0 }, { argv: ['pytest'], code: 'skipped' }], attempts: [{ role: 'reviewer', state: 'reported' }] })], 'g'), goalCost(goal, [], []));
+  assert.deepEqual(mixed.rest, ['1 review', '1 of 1 check passed'], 'mixed checks count only ran checks');
   assert.deepEqual(resumable(runBucket([task('a', 'running', { paused: true }), task('b', 'planned', { paused: true }), task('c', 'blocked', { paused: true }), task('d', 'ready')], 'g')).map((item) => item.id), ['a']);
 });
 
