@@ -4,9 +4,9 @@
 # Optional Claude Code hook for Relevo. It only sets terminal labels; setup is in HOOK.md.
 #
 # As a hook (SessionStart, Stop, SessionEnd, StopFailure, Notification, UserPromptSubmit) it reads Claude's JSON on
-# stdin and sets agent.account, agent.jira, agent.transcript, agent.wait, agent.bg, agent.stop, agent.stop-at,
-# agent.limit, agent.model, agent.mcp and agent.ask. On PermissionRequest it only notes what is asked, for the Inbox
-# card. Outside Herdr it only notes the session in a terminal for Relevo's Elsewhere list (see note_elsewhere).
+# stdin and sets agent.account, agent.jira, agent.transcript, agent.wait, agent.bg, agent.stop, agent.fable,
+# agent.model, agent.mcp and agent.ask. On PermissionRequest it only notes what is asked, for the Inbox card. Outside
+# Herdr it only notes the session in a terminal for Relevo's Elsewhere list (see note_elsewhere).
 # --check, --install and --uninstall manage it in the settings of each account in config.js. Needs jq.
 
 jq=jq
@@ -29,12 +29,8 @@ ACCOUNTS='[scan("key:\\s*\"([^\"]+)\"[^{}]*?claudeDir:\\s*\"([^\"]+)\"")]'
 STOP_ERR_JQ='((.error // "") | if type == "string" then ascii_downcase else "" end) | if test("^[a-z0-9][a-z0-9_-]{0,63}$") then . else "error" end'
 NOTIFY_TYPE_JQ='(.notification_type // "") | if type == "string" then . else "" end'
 
-# Which limit stopped a turn, from Claude's own error text: fable, other (shared, another model's or a passing one) or unknown.
-LIMIT_JQ='(.last_assistant_message // "") | if type == "string" then ascii_downcase else "" end
-  | if test("temporar|per minute|overloaded|high load|1m context") then "other"
-    elif test("\\bfable\\b[^·\n]{0,30}\\b(limit|cap)\\b|\\b(limit|cap) (for|on)\\b[^·\n]{0,10}\\bfable\\b") then "fable"
-    elif test("\\b(session|weekly|opus|sonnet|haiku)\\b[^·\n]{0,20}\\blimit\\b|\\b429\\b|too many requests") then "other"
-    else "unknown" end'
+# Whether Claude's error text names Fable's own limit ("Fable limit reached", "You've hit your Fable 5.1 limit").
+FABLE_JQ='.last_assistant_message | (type == "string" and test("\\bfable( [0-9.]+)?( weekly)? limit\\b"; "i"))'
 MODEL_JQ='(.model // "") | if type == "string" and test("^[A-Za-z0-9][][A-Za-z0-9._:/@-]{0,99}$") then . else "" end'
 
 # The question a turn ended with: its message's last line, when a sentence there ends in "?". One line, or nothing.
@@ -194,24 +190,15 @@ on_hook() {
   case $ev in
     SessionEnd)
       note_question ""
-      "$hc" label "$HC_TERMINAL_ID" agent.wait= agent.bg= agent.account= agent.jira= agent.transcript= agent.stop= agent.stop-at= agent.limit= agent.model= agent.mcp= agent.ask= "agent.ended=$(date +%s)" >/dev/null 2>&1
+      "$hc" label "$HC_TERMINAL_ID" agent.wait= agent.bg= agent.account= agent.jira= agent.transcript= agent.stop= agent.fable= agent.model= agent.mcp= agent.ask= "agent.ended=$(date +%s)" >/dev/null 2>&1
       return 0
       ;;
     StopFailure)
-      local stop_err at="" limit="" model="" transcript
+      local stop_err fable=""
       stop_err=$("$jq" -r "$STOP_ERR_JQ" <<<"$input" 2>/dev/null) || stop_err=error
       [ -n "$stop_err" ] || stop_err=error
-      if [ "$stop_err" = rate_limit ]; then
-        at=$(date +%s)
-        limit=$("$jq" -r "$LIMIT_JQ" <<<"$input" 2>/dev/null)
-        model=$("$jq" -r "$MODEL_JQ" <<<"$input" 2>/dev/null)
-        transcript=$("$jq" -r '.transcript_path // "" | strings' <<<"$input" 2>/dev/null)
-        [ "$limit" = fable ] && model=fable
-        # The error itself is logged as <synthetic>. With no reply yet, the label SessionStart set stays.
-        [ -z "$model" ] && [ -f "$transcript" ] && model=$(tail -c 524288 -- "$transcript" | "$jq" -Rrn "[inputs | fromjson? | objects
-          | select(.type == \"assistant\" and (.isSidechain | not)) | .message | objects | $MODEL_JQ | select(. != \"\")] | last // \"\"" 2>/dev/null)
-      fi
-      "$hc" label "$HC_TERMINAL_ID" "agent.stop=$stop_err" "agent.stop-at=$at" "agent.limit=$limit" ${model:+"agent.model=$model"} agent.mcp= agent.ask= >/dev/null 2>&1
+      [ "$stop_err" = rate_limit ] && "$jq" -e "$FABLE_JQ" <<<"$input" >/dev/null 2>&1 && fable=$(date +%s)
+      "$hc" label "$HC_TERMINAL_ID" "agent.stop=$stop_err" "agent.fable=$fable" agent.mcp= agent.ask= >/dev/null 2>&1
       return 0
       ;;
     Notification)

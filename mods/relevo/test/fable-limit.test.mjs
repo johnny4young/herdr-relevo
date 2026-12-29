@@ -1,4 +1,4 @@
-// Claude's weekly limit for Fable alone: learned from a stop, used in routing, gone at the reset or when Fable answers.
+// Claude's weekly limit for Fable alone: learned from a stop that names it, used in routing, gone at the reset or when Fable answers.
 import "./fake/register.mjs";
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,18 +10,19 @@ const { pickAccount, withRoom } = await import("../accounts.js");
 const { AGENT_CONTEXT } = await import("../usage-scan.js");
 
 const now = Math.floor(Date.now() / 1000), at = now - 10, DAY = 86400;
-const quota = (h5, d7 = h5, over = {}) => ({ updated: now - 300, h5: { pct: h5, resets: now + 3600 }, d7: { pct: d7, resets: now + 2 * DAY }, ...over });
-const stopped = (labels = {}, address = "t1") => ({ address, state: "live", agent: "claude",
-  labels: { "agent.account": "personal", "agent.stop": "rate_limit", "agent.stop-at": String(at), "agent.limit": "unknown", "agent.model": "claude-fable-5-1", ...labels } });
-const watch = (terms, quotas = { personal: quota(40) }, when = now) => watchFableLimit(terms, quotas, when);
+const quota = (pct, resets = now + 2 * DAY) => ({ updated: now, h5: { pct, resets: now + 3600 }, d7: { pct, resets } });
+const term = (address, labels = {}, over = {}) => ({ address, state: "live", agent: "claude", labels: { "agent.account": "personal", ...labels }, ...over });
+const stopped = (fable = at, over = {}) => term("t1", { "agent.stop": "rate_limit", "agent.fable": String(fable) }, over);
+const watch = (terms, personal = quota(40)) => watchFableLimit(terms, { personal }, now);
+const answers = (address, model, when) => { fake.stored[AGENT_CONTEXT] = { [address]: { model, at: when } }; };
 const mark = () => fake.stored[FABLE_LIMITS]?.personal ?? null;
 
 beforeEach(resetFake);
 
 test("a Fable session stopped at 40% sends Fable to another account, and other models stay", () => {
   const quotas = { personal: quota(40), work: quota(45) };
-  watch([stopped()], quotas);
-  assert.deepEqual(mark(), { at, resets: now + 2 * DAY, inferred: true });
+  watch([stopped()]);
+  assert.deepEqual(mark(), { at, resets: now + 2 * DAY, terminal: "t1" });
   const pick = pickAccount("me/app", quotas, { model: "claude-fable-5-1[1m]" });
   assert.equal(pick.key, "work");
   assert.match(pick.note, /Fable limit reached — using/);
@@ -29,69 +30,57 @@ test("a Fable session stopped at 40% sends Fable to another account, and other m
   assert.equal(withRoom("work", { ...quotas, work: quota(100) }, { model: "fable" }).key, "work", "an account out of Fable is no alternate");
 });
 
-test("only a stop on Fable's own limit marks the account", () => {
-  const cases = [
-    ["another model", { "agent.model": "opus" }],
-    ["no known model", { "agent.model": "" }],
-    ["a limit all models share, or a passing one", { "agent.limit": "other" }],
-    ["another error", { "agent.stop": "server_error" }],
-    ["an old stop with no limit named", { "agent.stop-at": String(now - 600) }],
-    ["the week is full", {}, quota(40, 100)],
-    ["the five hours are nearly full", {}, quota(95, 40)],
-    ["no reading", {}, null],
-  ];
-  for (const [name, labels, q = quota(40)] of cases) {
-    resetFake();
-    watch([stopped(labels)], { personal: q });
-    assert.equal(mark(), null, name);
-  }
-  watch([stopped({ "agent.limit": "fable", "agent.stop-at": String(now - 600) })], {});
-  assert.deepEqual(mark(), { at: now - 600, resets: now - 600 + 7 * DAY, inferred: false }, "a message that names Fable needs no reading");
-});
-
-test("the mark ends at the reset, with a new week, or when Fable answers again", () => {
-  const seen = [stopped()];
-  watch(seen);
-  watch(seen, { personal: quota(41, 41, { d7: { pct: 41, resets: now + 2 * DAY + 1 } }) });
-  assert.equal(mark().resets, now + 2 * DAY, "a reading that drifts a second writes nothing");
-  assert.equal(fableLimit(fake.stored[FABLE_LIMITS], "personal", "fable", now + 2 * DAY + 1), null, "routing does not wait for the watcher");
-  watch(seen, { personal: quota(3, 3, { d7: { pct: 3, resets: now + 7 * DAY } }) });
-  assert.equal(mark(), null, "a week that began after the stop");
-
-  resetFake();
-  watch(seen);
-  const other = { address: "t2", state: "live", agent: "claude", labels: { "agent.account": "personal" } };
-  const answers = (model, when) => { fake.stored[AGENT_CONTEXT] = { t2: { model, at: when } }; watch([...seen, other]); };
-  answers("claude-opus-4-8", at + 90);
-  answers("claude-fable-5-1", at + 5);
-  assert.ok(mark(), "neither Opus nor a turn that was already running");
-  answers("claude-fable-5-1", at + 90);
+test("a stop that does not name Fable's limit marks nothing, whatever ran", () => {
+  watch([term("t1", { "agent.stop": "rate_limit", "agent.fable": "", "agent.model": "claude-fable-5-1" })]);
   assert.equal(mark(), null);
 });
 
-test("a late reading at 100% takes back a deduced mark, not one Claude named", () => {
-  const late = { personal: quota(100, 40, { updated: at + 20 }) };
+test("without a reading the mark lasts a week, and takes the account's reset once one arrives", () => {
+  watchFableLimit([stopped()], {}, now);
+  assert.equal(mark().resets, at + 7 * DAY);
   watch([stopped()]);
-  watch([stopped()], late);
-  assert.equal(mark(), null);
-  watch([stopped({ "agent.limit": "fable", "agent.stop-at": String(at + 1) })]);
-  watch([stopped({ "agent.limit": "fable", "agent.stop-at": String(at + 1) })], late);
-  assert.ok(mark());
+  assert.equal(mark().resets, now + 2 * DAY);
+  watch([stopped()], quota(41, now + 2 * DAY + 1));
+  assert.equal(mark().resets, now + 2 * DAY, "a reading that drifts a second writes nothing");
 });
 
-test("a cleared mark does not come back from the same stop, only from a new one", () => {
+test("the mark ends at the reset or with a new week", () => {
+  watch([stopped()]);
+  assert.equal(fableLimit(fake.stored[FABLE_LIMITS], "personal", "fable", now + 2 * DAY + 1), null);
+  watch([stopped()], quota(3, now + 7 * DAY));
+  assert.equal(mark(), null);
+});
+
+test("Fable answering again clears the mark: at once in the terminal that stopped, after a minute in another", () => {
+  const both = [stopped(), term("t2")];
+  watch(both);
+  for (const [address, model, when] of [["t1", "claude-fable-5-1", at + 1], ["t1", "opus", at + 45], ["t2", "claude-fable-5-1", at + 45]]) {
+    answers(address, model, when);
+    watch(both);
+    assert.ok(mark(), `${address} ${model} ${when - at}s`);
+  }
+  answers("t1", "claude-fable-5-1", at + 45);
+  watch(both);
+  assert.equal(mark(), null);
+
+  watch([stopped(at + 1), term("t2")]);
+  answers("t2", "claude-fable-5-1", at + 90);
+  watch([stopped(at + 1), term("t2")]);
+  assert.equal(mark(), null);
+});
+
+test("a cleared mark does not come back from the same stop, even after its terminal drops off; a new stop marks again", () => {
   watch([stopped()]);
   clearFableLimit("personal");
-  watch([stopped()]);
+  for (const terms of [[stopped()], [stopped(at, { state: "restoring" })], [stopped()], [], [stopped()]]) watch(terms);
   assert.equal(mark(), null);
-  watch([stopped({ "agent.stop-at": String(at + 5) })]);
+  watch([stopped(at + 5)]);
   assert.ok(mark());
 });
 
-test("a stopped agent's model comes from its hook, a running one's from its last message", () => {
-  const labels = { "agent.model": "fable" }, context = { model: "opus" };
-  assert.equal(agentModel({ ...labels, "agent.stop": "rate_limit" }, context), "fable");
-  assert.equal(agentModel(labels, context), "opus");
-  assert.equal(agentModel(labels, null), "fable");
-  assert.equal(agentModel({}, null), null);
+test("an agent stopped on Fable's limit runs Fable; any other runs its last message's model, else its hook's", () => {
+  assert.equal(agentModel({ "agent.stop": "rate_limit", "agent.fable": "1", "agent.model": "opus" }, null), "fable");
+  assert.equal(agentModel({ "agent.stop": "", "agent.fable": "1", "agent.model": "fable" }, { model: "opus" }), "opus");
+  assert.equal(agentModel({ "agent.stop": "rate_limit", "agent.model": "fable" }, null), "fable");
+  assert.equal(agentModel(undefined, null), null);
 });

@@ -117,7 +117,7 @@ test("a turn that ends with a question labels its terminal and keeps the questio
 
 test("session end clears active labels and records agent.ended", () => {
   const got = labels(hook({ hook_event_name: "SessionEnd", transcript_path: "/t.jsonl", background_tasks: [{}] }));
-  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.stop-at", "agent.limit", "agent.model", "agent.mcp", "agent.ask", "agent.ended"]);
+  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.fable", "agent.model", "agent.mcp", "agent.ask", "agent.ended"]);
   for (const [k, v] of Object.entries(got)) {
     if (k === "agent.ended") assert.match(v, /^\d+$/);
     else assert.equal(v, "", k);
@@ -429,7 +429,7 @@ test("StopFailure labels agent.stop with a sanitized error token, clears asks, a
   assert.equal(files().length, 1);
   const resetLog = () => fs.rmSync(log, { force: true });
   const stopLabels = (error) => {
-    const { "agent.stop-at": _at, "agent.limit": _limit, ...rest } = labels(hook({ hook_event_name: "StopFailure", error }));
+    const { "agent.fable": _fable, ...rest } = labels(hook({ hook_event_name: "StopFailure", error }));
     return rest;
   };
   resetLog();
@@ -579,38 +579,27 @@ test("an inherited CLAUDE_JOB_DIR without a readable job session still labels th
   assert.equal(fs.existsSync(dirtyPath), false);
 });
 
-test("a rate-limit stop says when, which limit its message names and the model it ran", () => {
-  const stop = (over) => {
+test("a stop is Fable's only when a rate limit's message names that limit", () => {
+  const fable = (last_assistant_message, error = "rate_limit") => {
     fs.rmSync(log, { force: true });
-    return labels(hook({ hook_event_name: "StopFailure", error: "rate_limit", ...over }));
+    return labels(hook({ hook_event_name: "StopFailure", error, last_assistant_message }))["agent.fable"];
   };
-  for (const [message, limit] of [
-    ["You've hit your Fable limit · resets Mon 12:00am", "fable"],
-    ["Fable limit reached · continuing on Fable 5.1 uses usage credits", "fable"],
-    ["API Error: 429 You've hit Fable's weekly limit", "fable"],
-    ["You've hit your session limit · resets 3:45pm", "other"],
-    ["You've hit your weekly limit · resets Mon 12:00am", "other"],
-    ["You've hit your Opus limit · resets 3:45pm", "other"],
-    ["Fable is experiencing high load, please use /model to switch to Sonnet", "other"],
-    ["API Error: Server is temporarily limiting requests (not your usage limit)", "other"],
-    ["API Error: Request rejected (429)", "other"],
-    ["API Error: Usage credits required for 1M context · run /usage-credits to turn them on", "other"],
-    ["API Error: Rate limit reached", "unknown"],
-    [{ text: "Fable limit" }, "unknown"],
-  ]) assert.equal(stop({ last_assistant_message: message })["agent.limit"], limit, JSON.stringify(message));
+  for (const message of [
+    "Fable limit reached · continuing on Fable 5.1 uses usage credits, and the prompt to confirm went unanswered",
+    "Fable 5 limit reached", "You've hit your Fable limit · resets Mon 12:00am", "API Error: 429 You've hit your Fable 5.1 weekly limit",
+  ]) assert.match(fable(message), /^\d+$/, message);
+  for (const message of [
+    "You've hit your session limit · resets 3:45pm", "You've hit your weekly limit · resets Mon 12:00am", "You've hit your Opus limit · resets 3:45pm",
+    "You've hit your monthly spend limit", "You've hit your org's monthly usage limit", "You've hit your limit · resets 3pm", "5-hour limit reached",
+    "API Error: Rate limit reached", "API Error: Request rejected (429)", "API Error: Server is temporarily limiting requests (not your usage limit)",
+    "API Error: Usage credits required for 1M context", "Fable is experiencing high load, please use /model to switch to Sonnet", { text: "Fable limit" }, undefined,
+  ]) assert.equal(fable(message), "", JSON.stringify(message));
+  assert.equal(fable("Fable limit reached", "server_error"), "");
+});
 
-  const got = stop({ model: "opus", last_assistant_message: "You've hit your Fable limit" });
-  assert.match(got["agent.stop-at"], /^\d+$/);
-  assert.equal(got["agent.model"], "fable");
-  assert.equal(stop({ error: "server_error", last_assistant_message: "Fable limit" })["agent.limit"], "");
-
-  // The last reply's model: not the error's, a helper's, or a line cut by the tail.
-  const transcript = path.join(home, "session.jsonl");
-  const line = (model, over = {}) => JSON.stringify({ message: { content: [{ type: "text", text: "x".repeat(900) }], model }, type: "assistant", ...over });
-  fs.writeFileSync(transcript, ['cut","model":"opus"}', line("claude-fable-5-1[1m]"), line("haiku", { isSidechain: true }), line("<synthetic>")].join("\n"));
-  assert.equal(stop({ transcript_path: transcript })["agent.model"], "claude-fable-5-1[1m]");
-  assert.equal("agent.model" in stop({ transcript_path: "/none.jsonl" }), false, "SessionStart's label stays");
-  assert.equal("agent.model" in stop({ model: "bad model; x" }), false);
-  fs.rmSync(log, { force: true });
-  assert.equal(labels(hook({ hook_event_name: "SessionStart", model: "claude-fable-5-1" }))["agent.model"], "claude-fable-5-1");
+test("SessionStart and Stop label the model Claude names, and keep the last one when it names none", () => {
+  const model = (over) => { fs.rmSync(log, { force: true }); return labels(hook({ cwd: home, ...over }))["agent.model"]; };
+  assert.equal(model({ hook_event_name: "SessionStart", model: "claude-fable-5-1[1m]" }), "claude-fable-5-1[1m]");
+  assert.equal(model({ hook_event_name: "Stop", model: "claude-opus-4-8" }), "claude-opus-4-8");
+  for (const bad of [undefined, "", "bad model; x", 7]) assert.equal(model({ hook_event_name: "Stop", model: bad }), undefined);
 });

@@ -5,7 +5,7 @@ export const NEAR_FULL = 90;
 export const TIGHT_MINUTES = 15;
 export const QUOTA_STRATEGIES = ["least-used", "expiring-first"];
 export const ROUTING_PAUSED = "relevo.quota.paused";
-// { account: { at, resets, inferred } }: the accounts out of Fable, with room for every other model.
+// { account: { at, resets, terminal } }: the accounts out of Fable, with room for every other model.
 export const FABLE_LIMITS = "relevo.quota.fable";
 
 const EXPIRING_REASON_HOURS = 24;

@@ -6,7 +6,7 @@ import { resetClock } from "./lib/time.js";
 import { ACCOUNTS, accountOf, agentAccounts, claudeAccounts, loadClaudeQuotas, chip, full, routing } from "./accounts.js";
 import { band, digit, grabFocus, held, keycap, menuTitle, spinner, surface } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
-import { bestAlternate, expiringReason, fableLimit, isFable, rankAlternates } from "./lib/quota-routing.js";
+import { bestAlternate, expiringReason, fableLimit, rankAlternates } from "./lib/quota-routing.js";
 import { agentModel, clearFableLimit } from "./fable-limit.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
 import { tightestWindow } from "./lib/account-status.js";
@@ -31,16 +31,16 @@ export function openHandoff(address = null, reason = null) {
     mod: "relevo", kind: "popup", width: 380, height: 44 + rows * 48,
     props: {
       role: "handoff", terminal: a.address, space: a.space, tab: a.tab_name, cwd,
-      from, model: agentModel(k?.labels, shared(AGENT_CONTEXT)?.[a.address]), transcript: k?.labels?.["agent.transcript"] || null, reason,
+      from, model: modelOf(a.address), transcript: k?.labels?.["agent.transcript"] || null, reason,
     },
   });
 }
 
 // Another Claude account goes on from a copy of a Desktop session; nothing stops in Desktop.
-export function openDesktopHandoff({ id, title, project, cwd, account, transcript }) {
+export function openDesktopHandoff({ id, title, project, cwd, account, model, transcript }) {
   openOverlay({
     mod: "relevo", kind: "popup", width: 380, height: 44 + claudeAccounts().length * 48,
-    props: { role: "handoff", source: "desktop", terminal: `desktop:${id}`, tab: title || project, cwd, from: account, transcript },
+    props: { role: "handoff", source: "desktop", terminal: `desktop:${id}`, tab: title || project, cwd, from: account, model, transcript },
   });
 }
 
@@ -51,8 +51,11 @@ export function handoffAgent(account) {
   return list.find((x) => x.focused) ?? list.find((x) => x.status === "blocked") ?? list.find((x) => x.status === "working") ?? null;
 }
 
+const modelOf = (address) => agentModel(terminals().find((k) => k.address === address)?.labels, shared(AGENT_CONTEXT)?.[address]);
+export const handoffModel = (account) => modelOf(handoffAgent(account)?.address);
+
 export function stoppedFableAgent(account) {
-  const stopped = new Set(terminals().filter((k) => terminalAccount(k) === account && k.labels?.["agent.stop"] === "rate_limit" && isFable(k.labels["agent.model"])).map((k) => k.address));
+  const stopped = new Set(terminals().filter((k) => terminalAccount(k) === account && k.labels?.["agent.stop"] && k.labels["agent.fable"]).map((k) => k.address));
   return agents().find((a) => stopped.has(a.address)) ?? null;
 }
 

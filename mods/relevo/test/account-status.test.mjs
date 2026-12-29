@@ -356,8 +356,8 @@ test('an account out of Fable says so, can be cleared, and offers to move its st
   const [first] = ACCOUNTS, now = Date.now() / 1000, cx = fakeCx();
   fake.stored[FABLE_LIMITS] = { [first.key]: { at: now - 60, resets: now + 2 * 86400 } };
   fake.props = { overlay: 'acct-popup' };
-  const term = (address, model) => ({ address, agent: 'claude', state: 'live', labels: { 'agent.account': first.key, 'agent.model': model, 'agent.stop': 'rate_limit' } });
-  fake.terminals = [term('t-opus', 'opus')];
+  const term = (address, fable) => ({ address, agent: 'claude', state: 'live', labels: { 'agent.account': first.key, 'agent.fable': fable, 'agent.stop': 'rate_limit' } });
+  fake.terminals = [term('t-opus', '')];
   fake.agents = [{ address: 't-opus', status: 'done' }];
   const view = new AccountStatus();
   view.detail = true;
@@ -365,10 +365,10 @@ test('an account out of Fable says so, can be cleared, and offers to move its st
   assert.match(text(find(view.render(), `account-status-${first.key}-fable`)), /Fable.*exhausted · ~resets/);
   assert.match(text(find(view.render(), `acct-action-${first.key}`)), /Start here/);
 
-  fake.terminals.push(term('t-fable', 'claude-fable-5-1'));
+  fake.terminals.push(term('t-fable', String(now - 60)));
   fake.agents.push({ address: 't-fable', status: 'done', pane: 'p-fable' });
   click(find(view.render(), `acct-action-${first.key}`), cx);
-  assert.deepEqual([fake.overlays.at(-1).props.terminal, fake.overlays.at(-1).props.model], ['t-fable', 'claude-fable-5-1']);
+  assert.deepEqual([fake.overlays.at(-1).props.terminal, fake.overlays.at(-1).props.model], ['t-fable', 'fable']);
 
   click(find(view.render(), `acct-clear-fable-${first.key}`), cx);
   assert.equal(find(view.render(), `account-status-${first.key}-fable`), null);
