@@ -25,7 +25,7 @@ jobs:
           check-latest: true
       - name: Tests
         working-directory: mods/relevo
-        # Linux has no sandbox-exec: the runs' git runs unsandboxed here; the sandbox job runs the sandbox tests on macOS.
+        # Linux has no sandbox-exec: the runs' git runs unsandboxed here, and the sandbox tests run in the sandbox job.
         env:
           RELEVO_TEST_NO_SANDBOX: "1"
         run: ls test/*.test.mjs > /dev/null && node --test 'test/*.test.mjs'
@@ -53,47 +53,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - name: Ensure git >= 2.40 and git-lfs on login PATH
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-        run: |
-          BREW="$(command -v brew 2>/dev/null || true)"
-          if [ -z "$BREW" ] && [ -x /opt/homebrew/bin/brew ]; then BREW=/opt/homebrew/bin/brew; fi
-          if [ -z "$BREW" ] && [ -x /usr/local/bin/brew ]; then BREW=/usr/local/bin/brew; fi
-          if [ -n "$BREW" ]; then
-            eval "$("$BREW" shellenv)"
-            echo "$("$BREW" --prefix)/bin" >> "$GITHUB_PATH"
-            if ! grep -Fq 'brew shellenv' ~/.zprofile 2>/dev/null; then
-              echo "eval \"\$($BREW shellenv)\"" >> ~/.zprofile
-            fi
-          fi
-          git_ge_240() {
-            "$1" --version 2>/dev/null | awk '{ split($3, v, "."); ok = (v[1]+0 > 2) || (v[1]+0 == 2 && v[2]+0 >= 40) } END { exit (ok ? 0 : 1) }'
-          }
-          if ! git_ge_240 git; then
-            [ -n "$BREW" ] || { echo "git < 2.40 and brew unavailable" >&2; exit 1; }
-            "$BREW" install git
-            hash -r
-          fi
-          if ! command -v git-lfs >/dev/null 2>&1; then
-            [ -n "$BREW" ] || { echo "git-lfs missing and brew unavailable" >&2; exit 1; }
-            "$BREW" install git-lfs
-            hash -r
-          fi
-          git --version
-          command -v git
-          /usr/bin/git --version
-          git-lfs version
-          command -v git-lfs
-          git_ge_240 git || { echo "step-shell git is still < 2.40" >&2; exit 1; }
-          git_ge_240 /usr/bin/git || { echo "/usr/bin/git is < 2.40 (required by run-sandbox PATH=/usr/bin:/bin test)" >&2; exit 1; }
-          zsh -ilc 'command -v git && command -v git-lfs && git --version && git --version | awk "{ split(\$3, v, \".\"); ok = (v[1]+0 > 2) || (v[1]+0 == 2 && v[2]+0 >= 40) } END { exit (ok ? 0 : 1) }"' </dev/null
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           check-latest: true
-      - name: Sandbox tests (macOS)
+      - name: Sandbox tests
+        working-directory: mods/relevo
+        # Without sandbox-exec or git-lfs these tests skip and node still exits 0, as it does for a missing file.
         run: |
-          node --version
-          node scripts/run-sandbox-tests.mjs
+          suites=$(printf 'test/%s.test.mjs ' run-sandbox trusted-git adopt-worktree workflow-worktree run-snapshots review-seen trees worktree-triage)
+          ls $suites > /dev/null
+          node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/sandbox.tap" $suites
+          grep -x '# skipped 0' "$RUNNER_TEMP/sandbox.tap"
