@@ -6,7 +6,7 @@ import { fake, resetFake } from "./fake/herdr.mjs";
 import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
 import * as timeMod from "../lib/time.js";
 import * as routingMod from "../lib/quota-routing.js";
-import { limitResetAt, limitWait } from "../lib/limit-wait.js";
+import { limitQuota, limitResetAt, limitWait } from "../lib/limit-wait.js";
 
 const { accountOf, pickAccount, withRoom, toggleRoutingPause } = await import("../accounts.js");
 const { quotaAlerts, AgentWatch } = await import("../alerts.js");
@@ -30,7 +30,7 @@ beforeEach(() => {
   fake.panes = [{ pane: "p1", terminal: "t1", cwd: "/home/test/code/app", branch: "feat/x" }];
 });
 
-test("time helpers: clock formats same-day, weekday, 6d+/same-weekday DST-safely; resumesLabel handles unknown, <=24h, and >24h", () => {
+test("time helpers: clock formats same-day, weekday, 6d+/same-weekday DST-safely; resumesLabel tells <=24h from >24h", () => {
   const { clock, resumesLabel, fromClaude } = timeMod;
   assert.equal(typeof resumesLabel, "function");
   assert.equal(typeof fromClaude, "function");
@@ -46,8 +46,6 @@ test("time helpers: clock formats same-day, weekday, 6d+/same-weekday DST-safely
   assert.equal(clock(threeDays, ref), "Wed 15:40");
   assert.equal(clock(sevenDaysDst, ref), "Mar 8 15:40");
 
-  assert.equal(resumesLabel(0, ref), "waiting for reset");
-  assert.equal(resumesLabel(null, ref), "waiting for reset");
   assert.equal(resumesLabel(sameDay, ref), "resumes at 15:40");
   assert.equal(resumesLabel(nextDayEarly, ref), "resumes Mon 00:10");
   assert.equal(resumesLabel(threeDays, ref), "resets Wed 15:40 · needs you then");
@@ -106,28 +104,36 @@ test("routing helpers: wait-for-reset strategy, limitResetAt, shouldPreferWait, 
   assert.equal(shouldPreferWait({ strategy: "least-used", resetsAt: now + 3 * 86400, now }), false);
   assert.equal(shouldPreferWait({ strategy: "least-used", resetsAt: null, now }), false);
   assert.equal(shouldPreferWait({ strategy: "wait-for-reset", resetsAt: now + 3 * 86400, now }), true);
-  assert.equal(shouldPreferWait({ strategy: "wait-for-reset", resetsAt: null, now }), true);
+  assert.equal(shouldPreferWait({ strategy: "wait-for-reset", resetsAt: null, now }), false);
+  assert.equal(shouldPreferWait({ strategy: "wait-for-reset", resetsAt: now - 1, now }), false);
 
   // rankAlternates / bestAlternate return empty / null for wait-for-reset.
   const quotas = { a: { h5: { pct: 99 } }, b: { h5: { pct: 10 } } };
   assert.deepEqual(rankAlternates("a", ["b"], quotas, { strategy: "wait-for-reset", now }), []);
   assert.equal(bestAlternate("a", ["b"], quotas, { strategy: "wait-for-reset", now }), null);
 
-  // An unknown reset (0) never passes; a known one is over a minute after it; the next turn ends any wait.
-  const waits = (wait, armed, at = {}, labels = {}) => limitWait({ "agent.stop": "rate_limit", "relevo.wait-reset": wait, "relevo.wait-armed": armed, ...labels }, { status: "done", turn: 3, now, ...at });
-  assert.equal(waits(`0:${now - 3600}:3`, "").kind, "waiting");
+  // A wait is over a minute after its reset, on the next turn, and without a reset at all.
+  const waits = (wait, at = {}, labels = {}) => limitWait({ "agent.stop": "rate_limit", "relevo.wait-reset": wait, ...labels }, { status: "done", turn: 3, now, ...at });
+  assert.equal(waits(`0:${now}:3`).kind, "over");
   const known = `${now + 600}:${now - 60}:3`;
-  assert.deepEqual([waits(known, "").kind, waits(known, "").label], ["waiting", known]);
-  assert.equal(waits(known, "", { now: now + 660 }).kind, "over");
-  assert.equal(waits(known, "", { turn: 4 }).kind, "over");
-  assert.equal(waits(known, "", { status: "working" }).kind, "over");
-  assert.equal(waits(known, "", { status: "blocked" }).kind, "asks");
+  assert.deepEqual([waits(known).kind, waits(known).label], ["waiting", known]);
+  assert.equal(waits(known, { now: now + 660 }).kind, "over");
+  assert.equal(waits(known, { turn: 4 }).kind, "over");
+  assert.equal(waits(known, { status: "working" }).kind, "over");
+  assert.equal(waits(known, { status: "blocked" }).kind, "asks");
   // The hook ends a wait when Claude can't go on by itself, so a label beside that note is a newer choice.
-  assert.match(waits(known, "", {}, { "agent.resume": "disabled" }).says, /needs you then$/);
-  const armed = String(now + 600);
-  assert.equal(waits("", armed, {}, { "agent.stop": "" }).kind, "armed");
-  assert.equal(waits("", armed, { status: "working" }).kind, "armed");
-  assert.equal(waits("", armed, { turn: 5 }).label, `${now + 600}:${now}:5`);
+  assert.match(waits(known, {}, { "agent.resume": "disabled" }).says, /needs you then$/);
+
+  // A window that filled after the wait began says when it ends; seconds of drift are no change.
+  const fills = (resets, pct = 100) => waits(known, { quota: { h5: { pct: 97, resets: now + 600 }, d7: { pct, resets } } }).resetsAt;
+  assert.equal(fills(now + 86400), now + 86400);
+  assert.equal(fills(now + 86400, 96), now + 600);
+  assert.equal(fills(now + 630), now + 600);
+
+  // An agent that went on keeps the Fable note until its next stop.
+  const fable = { resets: now + 86400 }, q = { h5: { pct: 96, resets: now + 600 } };
+  assert.equal(limitResetAt(limitQuota({ "agent.fable": "1", "agent.stop": "rate_limit" }, q, fable), now), now + 86400);
+  assert.equal(limitQuota({ "agent.fable": "1", "agent.stop": "" }, q, fable), q);
 });
 
 test("wait-for-reset never reroutes any automatic launch caller, while explicit Pause and manual Handoff still work", () => {
@@ -156,8 +162,8 @@ test("wait-for-reset never reroutes any automatic launch caller, while explicit 
   assert.deepEqual(runAccountsFor("/home/test/code/app", quotas, { strategy: "wait-for-reset" }), { executor: own, reviewer: other });
   fake.stored["relevo.runs.accounts"] = {};
   const defaults = runAccountsFor("/home/test/code/app", { [own]: fullQ, [other]: roomyQ, codex: fullQ }, { strategy: "wait-for-reset" });
-  assert.equal(defaults.executor, "codex");
-  assert.equal(defaults.reviewer, own);
+  assert.equal(defaults.executor, own);
+  assert.notEqual(defaults.reviewer, own);
 
   // Sidebar.best stays on own (or all[0]) with "Wait for reset · <used>" copy.
   const sidebar = Object.assign(Object.create(Sidebar.prototype), { quota: quotas });
@@ -189,8 +195,8 @@ test("quotaAlerts: 20m reset prefers Wait, 3d reset under least-used prefers Con
   const in3d = now + 3 * 86400;
   const roomy = { h5: { pct: 10, resets: now + 3600 }, d7: { pct: 10, resets: in3d } };
 
-  fake.agents = [{ address: "t1", status: "working" }];
-  fake.terminals = [{ address: "t1", state: "live", labels: { "agent.account": own } }];
+  fake.agents = [{ address: "t1", status: "done" }];
+  fake.terminals = [{ address: "t1", state: "live", labels: { "agent.account": own, "agent.stop": "rate_limit" } }];
 
   // 20m reset under least-used -> Wait action with reset time.
   fake.stored["relevo.alerted"] = {};
@@ -220,9 +226,19 @@ test("quotaAlerts: 20m reset prefers Wait, 3d reset under least-used prefers Con
   notice = fake.notices.at(-1);
   assert.equal(notice.action.name, `relevo.wait-from-${own}`);
   assert.match(notice.body, /Resets Wed 15:20 · Click to wait/);
+
+  // No agent has stopped yet: nothing can wait, so the alert offers another account.
+  fake.agents[0].status = "working";
+  fake.terminals[0].labels["agent.stop"] = "";
+  for (const strategy of ["least-used", "wait-for-reset"]) {
+    fake.stored["relevo.alerted"] = {};
+    quotaAlerts({ [own]: { h5: { pct: 96, resets: in20m }, d7: { pct: 40, resets: in3d } }, [other]: roomy }, { now, strategy });
+    assert.equal(fake.notices.at(-1).action.name, `relevo.handoff-from-${own}`);
+    assert.match(fake.notices.at(-1).body, /^Resets 15:40 · Click to continue/);
+  }
 });
 
-test("waitFrom finds unfocused done rate-limited agent, arms working agent, never types, and AccountStatus dispatches before dismiss", async () => {
+test("waitFrom finds an unfocused agent the limit stopped, leaves one at work, never types, and AccountStatus dispatches before dismiss", async () => {
   const now = Math.floor(Date.now() / 1000);
   const in20m = now + 20 * 60;
   const quotas = { [own]: { updated: now, h5: { pct: 100, resets: in20m }, d7: { pct: 30, resets: now + 3 * 86400 } } };
@@ -233,16 +249,16 @@ test("waitFrom finds unfocused done rate-limited agent, arms working agent, neve
   assert.deepEqual(handoffMod.waitTargets(own).map((k) => k.address), ["t1"]);
 
   await handoffMod.waitFrom(own, quotas);
-  assert.ok(fake.execs.some((cmd) => cmd.startsWith(`hc label t1 relevo.wait-reset=${in20m}:`) && cmd.endsWith(":4 relevo.wait-armed=")), fake.execs.join("\n"));
+  assert.ok(fake.execs.some((cmd) => cmd.startsWith(`hc label t1 relevo.wait-reset=${in20m}:`) && cmd.endsWith(":4")), fake.execs.join("\n"));
   assert.equal(fake.execs.some((cmd) => /^hc (send|keys)\b/.test(cmd)), false, "never types into terminal");
 
-  // Working agent at 96% gets relevo.wait-armed.
+  // No reset ahead: nothing to wait for.
   fake.execs.length = 0;
+  await handoffMod.waitFrom(own, { [own]: { h5: null, d7: { pct: 30, resets: now + 3 * 86400 } } });
   fake.agents = [{ address: "t2", status: "working", focused: false, pane: "p2", space: "sp1", tab_name: "app" }];
   fake.terminals = [{ address: "t2", state: "live", turn: 2, labels: { "agent.account": own } }];
   await handoffMod.waitFrom(own, quotas);
-  assert.ok(fake.execs.some((cmd) => cmd === `hc label t2 relevo.wait-reset= relevo.wait-armed=${in20m}`), fake.execs.join("\n"));
-  assert.equal(fake.execs.some((cmd) => /^hc (send|keys)\b/.test(cmd)), false);
+  assert.deepEqual(fake.execs.filter((c) => c.startsWith("hc ")), []);
 
   // AccountStatus dispatches relevo.wait-from-<key> BEFORE dismiss().
   fake.agents = [{ address: "t1", status: "done", focused: false, pane: "p1", space: "sp1", tab_name: "app" }];
@@ -263,26 +279,18 @@ test("waitFrom finds unfocused done rate-limited agent, arms working agent, neve
   assert.deepEqual(fake.closedOverlays, ["account-popup"]);
 });
 
-test("AgentWatch suppresses finished/needs-you banners for active or armed-promoted wait and re-alerts on stale/disabled/expiry", async () => {
+test("AgentWatch suppresses finished/needs-you banners while an agent waits, and alerts when its wait passes", async () => {
   fake.window = { active: false };
   fake.exec = (cmd) => (cmd === "sh" ? { code: 0, stdout: "/usr/bin/terminal-notifier\n/usr/bin/herdr-app\n" } : { code: 0, stdout: "" });
   const now = 1_700_000_000;
   const watch = new AgentWatch();
 
-  // Start working with armed wait.
   fake.agents = [{ address: "t1", status: "working", pane: "p1", tab_name: "api" }];
-  fake.terminals = [{ address: "t1", state: "live", turn: 2, labels: { "relevo.wait-armed": String(now + 600) } }];
+  fake.terminals = [{ address: "t1", state: "live", turn: 3, labels: {} }];
   watch.tick(null, now);
   await flush();
 
-  // Transitions to done + rate_limit on turn 3 -> armed promotes: NO finished or needs-you banner!
   fake.agents = [{ address: "t1", status: "done", pane: "p1", tab_name: "api" }];
-  fake.terminals = [{ address: "t1", state: "live", turn: 3, labels: { "agent.stop": "rate_limit", "relevo.wait-armed": String(now + 600) } }];
-  watch.tick(null, now + 10);
-  await flush();
-  assert.equal(fake.execs.some((c) => c.includes("terminal-notifier") && c.includes("-title")), false, fake.execs.join("\n"));
-
-  // Active wait expires past resetsAt + grace -> re-alerts!
   fake.terminals = [{ address: "t1", state: "live", turn: 3, labels: { "agent.stop": "rate_limit", "relevo.wait-reset": `${now + 600}:${now}:3` } }];
   watch.tick(null, now + 20);
   await flush();
@@ -315,7 +323,7 @@ const labelling = (cmd, args) => {
   return { code: 0, stdout: "" };
 };
 
-test("Inbox: Wait action, reset backfill, armed promotion, PR-tab wait, expiry, and Stop waiting", async () => {
+test("Inbox: Wait action, PR-tab wait, expiry, and Stop waiting", async () => {
   const now = Math.floor(Date.now() / 1000);
   const in20m = now + 20 * 60;
   const in3d = now + 3 * 86400;
@@ -372,29 +380,7 @@ test("Inbox: Wait action, reset backfill, armed promotion, PR-tab wait, expiry, 
   tree = inbox.render(cx);
   assert.equal(text(find(tree, "leg-me")), "NEEDS ME 2");
 
-  // Unknown reset (0) stays active and backfills when loadQuotas loads quota.
-  fake.stored["relevo.quota.api"] = {};
-  inbox.quotas = {};
-  fake.terminals[0].labels["relevo.wait-reset"] = `0:${now - 30}:3`;
-  inbox.scanLocal(cx);
-  await flush();
-  assert.equal(saysOf("t1"), "waiting for reset");
-  fake.stored["relevo.quota.api"] = {
-    [own]: { updated: now, rate_limits: { five_hour: { used_percentage: 100, resets_at: in20m } } },
-  };
-  inbox.loadQuotas(cx);
-  await flush();
-  assert.match(saysOf("t1"), /^resumes /);
-
-  // Armed wait promotes to relevo.wait-reset when rate_limit arrives on a later turn.
-  delete fake.terminals[0].labels["relevo.wait-reset"];
-  fake.terminals[0].labels["relevo.wait-armed"] = String(in20m);
-  fake.terminals[0].turn = 6;
-  inbox.scanLocal(cx);
-  await flush();
-  assert.ok(fake.terminals[0].labels["relevo.wait-reset"]?.startsWith(`${in20m}:`), "promoted armed wait");
-  assert.equal(fake.terminals[0].labels["relevo.wait-armed"], undefined);
-
+  fake.terminals[0].labels["relevo.wait-reset"] = `${in20m}:${now}:3`;
   // PR-tab agent with active wait keeps its card, so the wait can be stopped.
   fake.stored["relevo.launched"] = { "https://github.com/someone/app/pull/1": { tab: "app", at: now - 10 } };
   inbox.scanLocal(cx);
@@ -406,7 +392,7 @@ test("Inbox: Wait action, reset backfill, armed promotion, PR-tab wait, expiry, 
   delete fake.stored["relevo.launched"];
 
   // Expired wait wakes watchLive, clears label, returns card to Needs me.
-  fake.terminals[0].labels["relevo.wait-reset"] = `${now - 120}:${now - 600}:6`;
+  fake.terminals[0].labels["relevo.wait-reset"] = `${now - 120}:${now - 600}:3`;
   cx.fire(1500);
   await flush();
   assert.equal(fake.terminals[0].labels["relevo.wait-reset"], undefined);
@@ -462,40 +448,45 @@ test("another machine's waiting agent keeps its card", async () => {
   inbox.close();
 });
 
-test("an armed wait outlives a late status, and takes the window that filled", async () => {
-  const now = stage([{ address: "t1", status: "working", labels: { "relevo.wait-armed": "1" } }], (at) => ({
-    five_hour: { used_percentage: 97, resets_at: at + 1200 }, seven_day: { used_percentage: 100, resets_at: at + 3 * 86400 } }));
-  fake.terminals[0].labels["relevo.wait-armed"] = String(now + 1200);
-  const { inbox, scan, card, labels } = await reviews();
+test("once its reset passed, a stopped agent offers no Wait", async () => {
+  const now = stage([{ address: "t1" }], (at) => ({ five_hour: { used_percentage: 100, resets_at: at - 120 }, seven_day: { used_percentage: 40, resets_at: at + 3 * 86400 } }));
+  fake.terminals[0].labels["relevo.wait-reset"] = `${now - 120}:${now - 600}:1`;
+  const { inbox, card, scan } = await reviews();
   await scan();
-  assert.equal(labels("t1")["relevo.wait-armed"], String(now + 1200), "still working: not promoted yet");
-  fake.agents[0].status = "done";
-  await scan(); await scan();
+  assert.equal(card("t1").kind, "stopped");
+  for (const [strategy, first] of [["least-used", "handoff-t1"], ["wait-for-reset", "go-t1"]]) {
+    const { main, actions } = inbox.localActions(card("t1"), false, { strategy });
+    assert.equal(main.id, first);
+    assert.equal(actions.some((a) => a.id === "wait-t1"), false);
+  }
+  inbox.close();
+});
+
+test("a wait takes the window that fills after it began", async () => {
+  const limits = (weekly) => (at) => ({ five_hour: { used_percentage: 97, resets_at: at + 1200 }, seven_day: { used_percentage: weekly, resets_at: at + 3 * 86400 } });
+  const now = stage([{ address: "t1" }], limits(90));
+  const { inbox, cx, scan, card, labels } = await reviews();
+  inbox.setWaitReset(card("t1"), true, cx);
+  await flush(); await scan();
+  assert.equal(card("t1").resetsAt, now + 1200);
+  fake.stored["relevo.quota.api"][own].rate_limits = limits(100)(now);
+  inbox.loadQuotas(cx);
+  await flush(); await scan(); await scan();
   assert.equal(card("t1").resetsAt, now + 3 * 86400);
   assert.ok(labels("t1")["relevo.wait-reset"].startsWith(`${now + 3 * 86400}:`));
   inbox.close();
 });
 
-test("an agent that asks something alerts while it has a wait, and one stopping into an armed wait doesn't", async () => {
+test("an agent that asks something alerts while it has a wait", async () => {
   fake.window = { active: false };
   const now = 1_700_000_000, banners = () => fake.execs.filter((c) => c.includes("terminal-notifier") && c.includes("-title"));
-  const begin = () => {
-    stage([{ address: "t1", status: "working", labels: { "agent.stop": "", "relevo.wait-armed": String(now + 600) } }]);
-    fake.exec = (cmd) => (cmd === "sh" ? { code: 0, stdout: "/usr/bin/terminal-notifier\n/usr/bin/herdr-app\n" } : { code: 0, stdout: "" });
-    const watch = new AgentWatch();
-    watch.tick(null, now);
-    fake.terminals[0].labels["agent.stop"] = "rate_limit";
-    return watch;
-  };
-  const quiet = begin();
-  quiet.tick(null, now + 1);
-  fake.agents[0].status = "done";
-  quiet.tick(null, now + 2);
-  await flush();
-  assert.deepEqual(banners(), []);
-  const asks = begin();
+  stage([{ address: "t1", status: "working", labels: { "agent.stop": "" } }]);
+  fake.exec = (cmd) => (cmd === "sh" ? { code: 0, stdout: "/usr/bin/terminal-notifier\n/usr/bin/herdr-app\n" } : { code: 0, stdout: "" });
+  const watch = new AgentWatch();
+  watch.tick(null, now);
+  Object.assign(fake.terminals[0].labels, { "agent.stop": "rate_limit", "relevo.wait-reset": `${now + 600}:${now}:1` });
   fake.agents[0].status = "blocked";
-  asks.tick(null, now + 1);
+  watch.tick(null, now + 1);
   await flush();
   assert.match(banners().join("\n"), /t1 needs you/);
 });
@@ -505,9 +496,6 @@ test("Wait marks every agent the limit stopped, once, and only agents whose hook
   const quotas = { [own]: { h5: { pct: 100, resets: now + 1200 } } }, marked = () => fake.execs.filter((c) => c.startsWith("hc label")).map((c) => c.split(" ")[2]);
   await handoffMod.waitFrom(own, quotas);
   assert.deepEqual(marked(), ["t1", "t2"]);
-  fake.execs.length = 0;
-  await handoffMod.waitFrom(own, quotas);
-  assert.deepEqual(marked(), ["t3"], "the stopped ones wait already: the one at work is armed");
   fake.execs.length = 0;
   await handoffMod.waitFrom(own, quotas);
   assert.deepEqual(marked(), []);

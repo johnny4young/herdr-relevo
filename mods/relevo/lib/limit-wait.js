@@ -1,10 +1,8 @@
 // Whether an agent waits for its plan limit to reset, and until when. Reviews, Agents, alerts and Runs all ask here.
 import { resumesLabel } from "./time.js";
 
-// `relevo.wait-reset`, on a stopped agent: "<reset, 0 when unknown>:<when it was marked>:<turn>", in seconds.
-// `relevo.wait-armed`, on one still working: "<reset, or 0>".
+// On an agent its limit stopped: "<reset>:<when it was marked>:<turn>", in seconds. Without a reset there is no wait.
 export const WAIT_RESET_LABEL = "relevo.wait-reset";
-export const WAIT_ARMED_LABEL = "relevo.wait-armed";
 export const WAIT_GRACE_SECONDS = 60;
 const LIMIT_NEAR = 95;
 
@@ -16,12 +14,6 @@ export function parseWaitReset(raw) {
   return m && Number(m[2]) ? { resetsAt: Number(m[1]), markedAt: Number(m[2]), turn: Number(m[3]) } : null;
 }
 
-// The labels that start a wait; an agent still working only gets it armed.
-export const waitLabels = ({ stopped, resetsAt, turn, now }) => [
-  `${WAIT_RESET_LABEL}=${stopped ? waitResetValue(resetsAt, now, turn) : ""}`,
-  `${WAIT_ARMED_LABEL}=${stopped ? "" : seconds(resetsAt)}`,
-];
-
 // When an account at its limit has room again, in seconds, or null: a window at 100% decides, the last one to reset when
 // both are; below that, the 5-hour one if it is near its limit too.
 export function limitResetAt(q, now = Date.now() / 1000, minPct = LIMIT_NEAR) {
@@ -30,25 +22,26 @@ export function limitResetAt(q, now = Date.now() / 1000, minPct = LIMIT_NEAR) {
   return full.length ? Math.max(...full.map((w) => w.resets)) : near[0]?.resets ?? null;
 }
 
-// Fable's own limit shows in no window, so its guessed reset stands in for the account's.
-export const limitQuota = (labels, q, fable) => (labels?.["agent.fable"] && fable ? { d7: { pct: 100, resets: fable.resets } } : q ?? null);
+// A window that filled after the wait began says better when it ends; sources drift by seconds, which is no change.
+export function correctedReset(resetsAt, q, now = Date.now() / 1000) {
+  const filled = limitResetAt(q, now, 100);
+  return filled && Math.abs(filled - resetsAt) > WAIT_GRACE_SECONDS ? filled : resetsAt;
+}
 
-// `kind`: "none"; "armed", it will wait once it stops; "waiting", with `resetsAt` (0 when unknown), the `label` it should
-// have and what to say; "asks", it needs an answer first; "over", its labels no longer mean anything.
+// Fable's own limit shows in no window, so its guessed reset stands in for the account's. Its label outlives the stop.
+export const limitQuota = (labels, q, fable) => (labels?.["agent.stop"] && labels["agent.fable"] && fable ? { d7: { pct: 100, resets: fable.resets } } : q ?? null);
+
+// `kind`: "none"; "waiting", with `resetsAt`, the `label` it should have and what to say; "asks", it needs an answer
+// first; "over", its label no longer means anything.
 export function limitWait(labels, { status = null, turn = 0, quota = null, now = Date.now() / 1000 } = {}) {
-  if (!labels?.[WAIT_RESET_LABEL] && !labels?.[WAIT_ARMED_LABEL]) return { kind: "none" };
-  const wait = parseWaitReset(labels[WAIT_RESET_LABEL]), armed = /^\d+$/.test(labels[WAIT_ARMED_LABEL] ?? "") ? Number(labels[WAIT_ARMED_LABEL]) : null;
-  const passed = (at) => at > 0 && now >= at + WAIT_GRACE_SECONDS;
-  // The stop can be labelled a moment before the agent's status changes.
-  if (labels["agent.stop"] !== "rate_limit" || (status === "working" && !wait)) return { kind: armed != null && !passed(armed) ? "armed" : "over" };
+  if (!labels?.[WAIT_RESET_LABEL]) return { kind: "none" };
+  const wait = parseWaitReset(labels[WAIT_RESET_LABEL]);
+  if (!wait || labels["agent.stop"] !== "rate_limit") return { kind: "over" };
   if (status === "blocked" || labels["agent.mcp"]) return { kind: "asks" };
-  if (wait ? status === "working" || turn > wait.turn : armed == null) return { kind: "over" };
-  // An armed reset is the alert's guess: the window that filled in the end says better.
-  const resetsAt = (wait ? wait.resetsAt : limitResetAt(quota, now, 100) || armed) || limitResetAt(quota, now) || 0;
-  if (passed(resetsAt)) return { kind: "over" };
+  if (status === "working" || turn > wait.turn || now >= wait.resetsAt + WAIT_GRACE_SECONDS) return { kind: "over" };
+  const resetsAt = correctedReset(wait.resetsAt, quota, now);
   return {
-    kind: "waiting", resetsAt, markedAt: wait?.markedAt ?? 0,
-    label: waitResetValue(resetsAt, wait?.markedAt ?? now, wait?.turn ?? turn),
+    kind: "waiting", resetsAt, markedAt: wait.markedAt, label: waitResetValue(resetsAt, wait.markedAt, wait.turn),
     says: resumesLabel(resetsAt, now, !labels["agent.resume"]),
   };
 }

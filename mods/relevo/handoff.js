@@ -2,12 +2,12 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, exec, run, home, agents, panes, terminals, notify, props, shared, openOverlay, closeOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
-import { clock, resetClock, resumesLabel } from "./lib/time.js";
+import { resetClock, resumesLabel } from "./lib/time.js";
 import { ACCOUNTS, accountOf, agentAccounts, claudeAccounts, loadClaudeQuotas, chip, full, routing } from "./accounts.js";
 import { band, digit, grabFocus, held, keycap, menuTitle, spinner, surface } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
 import { FABLE_LIMITS, bestAlternate, expiringReason, fableLimit, isWaitStrategy, rankAlternates } from "./lib/quota-routing.js";
-import { limitQuota, limitResetAt, limitWait, waitLabels } from "./lib/limit-wait.js";
+import { limitQuota, limitResetAt, limitWait, WAIT_RESET_LABEL, waitResetValue } from "./lib/limit-wait.js";
 import { agentModel, clearFableLimit } from "./fable-limit.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
 import { staleQuotaAge, tightestWindow } from "./lib/account-status.js";
@@ -56,15 +56,12 @@ export function handoffAgent(account) {
     ?? null;
 }
 
-// The agents that can wait for an account's reset: those its limit stopped, else those at work. One without the hook never
-// says that it stopped, so it can't wait.
+// The agents an account's limit stopped that don't wait for its reset yet. One without the hook never says that it stopped.
 export function waitTargets(account) {
   const status = new Map(agents().map((a) => [a.address, a.status]));
-  const free = terminals().filter((k) => k.labels?.["agent.account"] === account && status.has(k.address))
-    .map((k) => ({ ...k, status: status.get(k.address), stopped: k.labels["agent.stop"] === "rate_limit" && status.get(k.address) !== "working" }))
-    .filter((k) => !["waiting", "armed"].includes(limitWait(k.labels, k).kind));
-  const stopped = free.filter((k) => k.stopped && k.status !== "blocked");
-  return stopped.length ? stopped : free.filter((k) => !k.stopped && ["working", "blocked"].includes(k.status));
+  return terminals().map((k) => ({ ...k, status: status.get(k.address) }))
+    .filter((k) => k.labels?.["agent.account"] === account && k.labels["agent.stop"] === "rate_limit"
+      && k.status && !["working", "blocked"].includes(k.status) && limitWait(k.labels, k).kind !== "waiting");
 }
 
 const modelOf = (address) => agentModel(terminals().find((k) => k.address === address)?.labels, shared(AGENT_CONTEXT)?.[address]);
@@ -86,14 +83,16 @@ export async function waitFrom(account, quotas = null) {
   const targets = waitTargets(account), { label } = accountOf(account);
   if (!targets.length) return notify({ title: `No ${label} agent to wait for reset`, level: "info" });
   const q = quotas?.[account] ?? (await loadClaudeQuotas().catch(() => ({})))?.[account] ?? null, now = Date.now() / 1000;
-  const marked = targets.map((k) => ({ ...k, now, resetsAt: limitResetAt(limitQuota(k.labels, q, shared(FABLE_LIMITS)?.[account]), now) ?? 0 }));
-  const results = await Promise.all(marked.map((k) => exec("hc", ["label", k.address, ...waitLabels(k)]).catch((e) => ({ code: 1, stderr: String(e) }))));
+  const marked = targets.map((k) => ({ ...k, resetsAt: limitResetAt(limitQuota(k.labels, q, shared(FABLE_LIMITS)?.[account]), now) })).filter((k) => k.resetsAt);
+  if (!marked.length) return notify({ title: `${label}: no reset to wait for`, level: "info" });
+  const results = await Promise.all(marked.map((k) => exec("hc", ["label", k.address, `${WAIT_RESET_LABEL}=${waitResetValue(k.resetsAt, now, k.turn)}`])
+    .catch((e) => ({ code: 1, stderr: String(e) }))));
   const failed = results.find((r) => r.code !== 0);
   if (failed) return notify({ title: "Could not mark agent as waiting", body: failed.stderr?.trim().split("\n")[0] || "hc label failed", level: "warning" });
-  const [{ stopped, resetsAt, labels }] = marked;
+  const [{ resetsAt, labels }] = marked;
   notify({
     title: `${label}: ${marked.length > 1 ? `${marked.length} agents wait` : "waiting"} for reset`,
-    body: stopped ? resumesLabel(resetsAt, now, !labels["agent.resume"]) : `Will wait if it hits the limit${resetsAt ? ` · resets ${clock(resetsAt, now)}` : ""}`,
+    body: resumesLabel(resetsAt, now, !labels["agent.resume"]),
     level: "info", timeout: 3000,
   });
 }

@@ -202,7 +202,7 @@ export function quotaAlerts(quotas, opts = {}) {
       playSound("sounds/quota.mp3");
       const handoff = full && knownAccount(key);
       const resetsAt = limitResetAt(q, now), resetStr = resetsAt ? clock(resetsAt, now) : null;
-      const canWait = handoff && waitTargets(key).length > 0;
+      const canWait = handoff && resetsAt && waitTargets(key).length > 0;
       const preferWait = canWait && shouldPreferWait({ strategy: routeOpts.strategy, resetsAt, now });
       const alt = handoff && !preferWait ? bestAlternate(key, FALLBACK, quotas, { ...routeOpts, model: handoffModel(key) }) : null;
       const detail = alt ? [alt.room != null ? `${alt.room}% room` : null, alt.reason ?? null, alt.age ?? null].filter(Boolean).join(" · ") : "";

@@ -4,6 +4,9 @@ export const checksStopped = (task) => task.attempts?.at(-1)?.state === "running
 // Blocked by its agent's plan limit, with the attempt still out: the agent may go on after the reset.
 export const limitHeld = (task) => task?.state === "blocked" && task.stoppedBy === "limit" && task.attempts?.at(-1)?.state === "running";
 
+// Its agent rests at a plan limit and may go on by itself at the reset, so it has not stopped for good.
+export const resumesAtReset = (labels) => labels?.["agent.stop"] === "rate_limit";
+
 // Its reviewer was to open after the writing and did not: it waits for a person, not the coordinator.
 export const reviewerOpenFailed = (task) =>
   Boolean(task?.state === "needs_review" && task.reviewLater && !task.reviewer && task.reviewerOpenError);

@@ -8,8 +8,8 @@ import { theme } from "./lib/readable.js";
 import { loadClaudeQuotas, routing } from "./accounts.js";
 import { accountFor, contextOfPath, inFocus } from "./context.js";
 import { ago, clock, nextSince } from "./lib/time.js";
-import { FABLE_LIMITS, shouldPreferWait } from "./lib/quota-routing.js";
-import { WAIT_ARMED_LABEL, WAIT_RESET_LABEL, limitQuota, limitResetAt, limitWait } from "./lib/limit-wait.js";
+import { FABLE_LIMITS, isWaitStrategy, shouldPreferWait } from "./lib/quota-routing.js";
+import { WAIT_RESET_LABEL, limitQuota, limitResetAt, limitWait } from "./lib/limit-wait.js";
 import { terminalAccount } from "./lib/handoff.js";
 import { today, duration } from "./ledger.js";
 import { openReview, REVIEW_SHORTCUT_ACTIONS } from "./review.js";
@@ -360,7 +360,7 @@ export class Inbox {
           const stopError = labels?.["agent.stop"] || null;
           const acct = terminalAccount(term), quota = limitQuota(labels, this.quotas?.[acct], shared(FABLE_LIMITS)?.[acct]);
           const resetsAt = stopError === "rate_limit" ? limitResetAt(quota, nowSec) : null;
-          const wait = limitWait({ ...labels, [WAIT_RESET_LABEL]: this.waitResetLabel(a.address), [WAIT_ARMED_LABEL]: this.waitArmedLabel(a.address) },
+          const wait = limitWait({ ...labels, [WAIT_RESET_LABEL]: this.waitResetLabel(a.address) },
             { status: a.status, turn: term?.turn, quota, now: nowSec });
           const isWaiting = wait.kind === "waiting";
           if (isWaiting && wait.label !== this.waitResetLabel(a.address)) this.writeWaitReset(a.address, wait.label, cx);
@@ -573,7 +573,7 @@ export class Inbox {
     if (cx) this.scanLocal(cx);
   }
 
-  localActions(item, addressed = false) {
+  localActions(item, addressed = false, opts = {}) {
     const a = item.agent, goAgent = { id: `agent-${a.address}`, key: "o", label: "Agent", run: () => run("agent.focus", { terminal: a.address }) };
     if (item.kind === "blocked") {
       const p = item.prompt ?? { question: "", options: [] };
@@ -599,21 +599,22 @@ export class Inbox {
     }
     if (item.kind === "stopped") {
       const isLimit = item.stopError === "rate_limit";
-      if (isLimit) {
-        const { strategy } = routing();
+      const { strategy } = routing(opts);
+      // With no reset ahead there is nothing to wait for; that strategy then goes on in the agent itself.
+      if (isLimit && (item.resetsAt || !isWaitStrategy(strategy))) {
         const preferWait = shouldPreferWait({ strategy, resetsAt: item.resetsAt });
-        const wait = { id: `wait-${a.address}`, label: "Wait", kind: preferWait ? "go" : "outline",
-          tip: item.resetsAt ? `Wait for reset (${clock(item.resetsAt)})` : "Wait for quota reset",
+        const wait = item.resetsAt && { id: `wait-${a.address}`, label: "Wait", kind: preferWait ? "go" : "outline",
+          tip: `Wait for reset (${clock(item.resetsAt)})`,
           run: (cx) => this.setWaitReset(item, true, cx) };
         const handoff = { id: `handoff-${a.address}`, label: "Continue with…", kind: preferWait ? "outline" : "go",
           run: () => openHandoff(a.address, "quota") };
         const go = { ...goAgent, id: `go-${a.address}`, label: "Agent", kind: "outline" };
         return preferWait
           ? { main: wait, actions: [wait, handoff, go] }
-          : { main: handoff, actions: [handoff, wait, go] };
+          : { main: handoff, actions: [handoff, wait, go].filter(Boolean) };
       }
       const handoff = { id: `handoff-${a.address}`, label: "Continue with…", kind: "outline",
-        run: () => openHandoff(a.address, null) };
+        run: () => openHandoff(a.address, isLimit ? "quota" : null) };
       const go = { ...goAgent, id: `go-${a.address}`, label: "Agent", kind: "go" };
       return { main: go, actions: [go, handoff] };
     }

@@ -19,7 +19,7 @@ import { proposePreference, updatePreference, deletePreference, preferencesFor, 
 import { loadReviewRules } from './review-rules.mjs';
 import * as config from '../config.js';
 import { openTaskIn } from '../lib/run-folder.js';
-import { checksStopped, limitHeld } from '../lib/engine.js';
+import { checksStopped, limitHeld, resumesAtReset } from '../lib/engine.js';
 import { draftBody } from '../lib/workflow-navigation.js';
 import { commitTrouble } from '../lib/run-words.js';
 import { LEVELS, CONVENTIONAL, cleanReport, commitMessage, reviewStatus, feedbackOf, cleanProgress } from '../lib/run-report.js';
@@ -28,7 +28,7 @@ import {
   actorRoot, assertFree, roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
 } from './validation.mjs';
 import { changeOf } from './change-diff.mjs';
-import { applyLimitStep, endLimitWait, limitStep } from './coordinator-quota.mjs';
+import { applyLimitStep, endLimitWait, limitStep, seenTerminal } from './coordinator-quota.mjs';
 import { MAX_PLANS, createPlan, startPlan, cancelPlan } from './coordinator-plans.mjs';
 import {
   MAX_FEEDBACK, failedChecks, findBrokenCheck, checkFailed, checksLine, needsVenv, skippedCheck, withoutVenv,
@@ -508,14 +508,11 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
       const active = before.attempts.at(-1);
       if (!active || !(['uncertain', 'sending'].includes(active.delivery) || limitHeld(before))) throw Error('No uncertain attempt to reconcile');
       if (payload.attemptId !== active.id || payload.confirmStopped !== true) throw Error('Inspect the agent, then explicitly confirm this attempt stopped');
-      // Stopped: its terminal is gone or finished, or the agent rests; where it is now doesn't matter.
-      const seen = await hc(['get', '--json', active.address]);
-      const gone = seen.code !== 0 && /"kind":\s*"not_found"/.test(`${seen.stdout}${seen.stderr}`);
-      if (seen.code !== 0 && !gone) throw Error(`Could not read agent ${active.address}; try again`);
-      if (!gone) {
-        const observed = JSON.parse(seen.stdout);
-        if (observed.state === 'live' && !['idle', 'done'].includes(statusOf(observed))) throw Error('The agent is still working');
-      }
+      // Stopped: its terminal is gone, or the agent rests and won't go on at a reset; where it is now doesn't matter.
+      const seen = seenTerminal(await hc(['get', '--json', active.address]));
+      if (seen.state === 'unreadable') throw Error(`Could not read agent ${active.address}; try again`);
+      if (seen.state === 'known' && !['idle', 'done'].includes(statusOf(seen.actor))) throw Error('The agent is still working');
+      if (seen.state === 'known' && resumesAtReset(seen.actor.labels)) throw Error('The agent can go on by itself at the reset. Close its tab, then unlock the task.');
       return update((doc) => applyReconcile(doc, before.id, active.id, { clock, log }));
     }
     return update((doc) => applyPauseOrResume(doc, before.id, action, { log }));
@@ -890,10 +887,8 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
       return;
     }
     if (!agentDone && !attempt.timedOut) {
-      const read = await hc(['get', '--json', attempt.address]).catch(() => null);
-      let actor = null;
-      try { actor = read?.code === 0 ? JSON.parse(read.stdout) : null; } catch { /* read again on the next tick */ }
-      const now = clock(), step = limitStep(task, attempt, actor, { now, userHome });
+      const seen = seenTerminal(await hc(['get', '--json', attempt.address]).catch(() => null));
+      const now = clock(), step = limitStep(task, attempt, seen, { now, userHome });
       if (step && step.kind !== 'hold') update((doc) => applyLimitStep(doc, task.id, attempt.id, step, { now, log }));
       if (step) return;
     }

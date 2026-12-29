@@ -1,13 +1,13 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView } from "gpui-base";
-import { agents, exec, notify, run } from "herdr";
+import { agents, exec, notify, run, terminals } from "herdr";
 import { button, openUrl, pill } from "./ui.js";
 import { openReview } from "./review.js";
 import * as config from "./config.js";
 import { acceptanceEffect, workflowCheckSummary, decideGuard, decidePayload, acceptArmed, draftOnAccept } from "./lib/workflow-navigation.js";
 import { linkedDecision } from "./lib/goal-workflow.js";
 import { followUpAvailable, taskNotes, changesPlan } from "./lib/run-panel.js";
-import { limitHeld, reviewerOpenFailed, shownState } from "./lib/engine.js";
+import { limitHeld, resumesAtReset, reviewerOpenFailed, shownState } from "./lib/engine.js";
 import { taskBag } from "./lib/tasks.js";
 import { agentMarkdown } from "./lib/agent-markdown.js";
 import { WorkflowRuns } from "./workflow-runs.js";
@@ -483,13 +483,14 @@ export class WorkflowDetail extends WorkflowRuns {
     const held = limitHeld(task);
     if (!attempt || (attempt.delivery !== "uncertain" && !held)) return null;
     const observed = agents().find((agent) => agent.address === attempt.address)?.status;
+    const waits = resumesAtReset(terminals().find((k) => k.address === attempt.address)?.labels);
     const inspected = this.reconcileConfirmed === attempt.id;
-    return v_flex().gap(5).child(row(t, `${held ? "The agent stopped at its plan limit" : "Not sure the agent got the last message"} (its tab says: ${observed ?? "not connected"}). Check its tab; once it has stopped, unlock the task.`))
+    return v_flex().gap(5).child(row(t, `${held ? "The agent stopped at its plan limit" : "Not sure the agent got the last message"} (its tab says: ${observed ?? "not connected"}). ${waits ? "It can go on by itself at the reset: close its tab, then unlock the task." : "Check its tab; once it has stopped, unlock the task."}`))
       .child(button(t, `workflow-inspect-${attempt.id}`, "I inspected this session", (cx) => { this.reconcileConfirmed = attempt.id; cx.notify(); },
         { tip: "Inspect the matching session in Herdr before confirming it stopped" }))
       .when(inspected, (el) => el.child(button(t, `workflow-reconcile-${attempt.id}`, "Confirm stopped and unlock", (cx) => this.command({
         action: "reconcile", taskId: task.id, attemptId: attempt.id, confirmStopped: true,
-      }, cx, () => { this.reconcileConfirmed = null; }), { kind: "danger", disabled: this.busy || !(["idle", "done"].includes(observed) || (held && !observed)),
+      }, cx, () => { this.reconcileConfirmed = null; }), { kind: "danger", disabled: this.busy || waits || !(["idle", "done"].includes(observed) || (held && !observed)),
         tip: "Unlock another attempt only when the session is idle or done" })));
   }
 

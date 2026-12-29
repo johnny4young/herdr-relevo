@@ -76,7 +76,6 @@ export const resetClock = (w, now = Date.now() / 1000) => (w?.resets ? clock(w.r
 
 // Claude goes on by itself after a reset within a day, unless that is off.
 export function resumesLabel(seconds, now = Date.now() / 1000, byItself = true) {
-  if (!Number.isFinite(seconds) || seconds <= 0) return "waiting for reset";
   const when = clock(seconds, now);
   if (!byItself || seconds - now > 24 * 3600) return `resets ${when} · needs you then`;
   const sameDay = new Date(seconds * 1000).toDateString() === new Date(now * 1000).toDateString();

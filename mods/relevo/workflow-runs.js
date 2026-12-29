@@ -32,7 +32,7 @@ export { trustKeys };
 const RUN_ACCOUNTS = "relevo.runs.accounts";
 
 // Who writes and who reviews a new run: the last choice unless it is full or filling soon; else a writer provider
-// with comfortable room, and a reviewer other than the writer, the repository's own account first.
+// with comfortable room, and a reviewer other than the writer, the repository's own account first. Waiting for the reset, it writes too.
 export function runAccountsFor(root, quotas, opts = {}) {
   const saved = shared(RUN_ACCOUNTS) ?? {};
   const { strategy, disabled: paused } = routing(opts);
@@ -46,7 +46,7 @@ export function runAccountsFor(root, quotas, opts = {}) {
   const room = (key) => all.includes(key) && !quotaRisk(quotas?.[key]);
   const clear = (key) => room(key) && !paused.has(key);
   const open = (key) => all.includes(key) && !full(quotas?.[key]);
-  const writers = [...all.filter((key) => providerFor(key).caps.writer), ...all];
+  const writers = [...(isWaitStrategy(strategy) ? [accountFor(root)] : []), ...all.filter((key) => providerFor(key).caps.writer), ...all];
   const executor = kept(saved.executor, writers) ?? (room(saved.executor) ? saved.executor
     : writers.find(clear) ?? (open(saved.executor) ? saved.executor : writers.find(open)) ?? all[0]);
   const reviewers = [accountFor(root), ...all].filter((key) => key && key !== executor);

@@ -25,7 +25,7 @@ export const isResetNear = (resetsAt, now = Date.now() / 1000, thresholdMinutes 
   Number.isFinite(resetsAt) && resetsAt > now && (resetsAt - now) <= thresholdMinutes * 60;
 
 export const shouldPreferWait = ({ strategy = "least-used", resetsAt = null, now = Date.now() / 1000, thresholdMinutes = NEAR_RESET_MINUTES } = {}) =>
-  isWaitStrategy(strategy) || isResetNear(resetsAt, now, thresholdMinutes);
+  resetsAt > now && (isWaitStrategy(strategy) || isResetNear(resetsAt, now, thresholdMinutes));
 
 export const isFable = (model) => /\bfable\b/i.test(model ?? "");
 export const fableLimit = (limits, key, model, now = Date.now() / 1000) => (isFable(model) && limits?.[key]?.resets > now ? limits[key] : null);

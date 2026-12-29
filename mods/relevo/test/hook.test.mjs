@@ -118,7 +118,7 @@ test("a turn that ends with a question labels its terminal and keeps the questio
 
 test("session end clears active labels and records agent.ended", () => {
   const got = labels(hook({ hook_event_name: "SessionEnd", transcript_path: "/t.jsonl", background_tasks: [{}] }));
-  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.fable", "agent.model", "agent.mcp", "agent.ask", "agent.ended", "agent.resume", "relevo.wait-reset", "relevo.wait-armed"]);
+  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.fable", "agent.model", "agent.mcp", "agent.ask", "agent.ended", "agent.resume", "relevo.wait-reset"]);
   for (const [k, v] of Object.entries(got)) {
     if (k === "agent.ended") assert.match(v, /^\d+$/);
     else assert.equal(v, "", k);
@@ -479,14 +479,14 @@ test("Notification handles MCP elicitation and quota auto-resume events inside a
     assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type })), { "agent.mcp": "" }, notification_type);
   }
   resetLog();
-  // A new prompt means the agent moved on from a limit cutoff or an MCP wait (while preserving relevo.wait-armed).
+  // A new prompt means the agent moved on from a limit cutoff or an MCP wait.
   assert.deepEqual(labels(hook({ hook_event_name: "UserPromptSubmit", prompt: "go on" })), { "agent.stop": "", "agent.mcp": "", "agent.ask": "", "agent.ended": "", "agent.resume": "", "relevo.wait-reset": "" });
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_fired" })), { "agent.stop": "", "agent.resume": "", "relevo.wait-reset": "", "relevo.wait-armed": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_fired" })), { "agent.stop": "", "agent.resume": "", "relevo.wait-reset": "" });
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_stale" })), { "agent.stop": "rate_limit", "agent.resume": "stale", "relevo.wait-reset": "", "relevo.wait-armed": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_stale" })), { "agent.stop": "rate_limit", "agent.resume": "stale", "relevo.wait-reset": "" });
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_disabled" })), { "agent.stop": "rate_limit", "agent.resume": "disabled", "relevo.wait-reset": "", "relevo.wait-armed": "" });
+  assert.deepEqual(labels(hook({ hook_event_name: "Notification", notification_type: "quota_auto_resume_disabled" })), { "agent.stop": "rate_limit", "agent.resume": "disabled", "relevo.wait-reset": "" });
   resetLog();
   // Unrelated notifications are ignored cleanly and exit 0.
   assert.deepEqual(hook({ hook_event_name: "Notification", notification_type: "idle_prompt" }), []);

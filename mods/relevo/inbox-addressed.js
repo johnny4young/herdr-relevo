@@ -1,7 +1,7 @@
 // Marking a local card addressed or waiting for quota reset. Mixed into Inbox, so `this` is the Inbox.
 import { exec, notify, terminals } from "herdr";
 import { ADDRESSED_LABEL, addressedValue, staleAddressed } from "./lib/addressed.js";
-import { WAIT_ARMED_LABEL, WAIT_RESET_LABEL, waitResetValue } from "./lib/limit-wait.js";
+import { WAIT_RESET_LABEL, waitResetValue } from "./lib/limit-wait.js";
 import { taskBag } from "./lib/tasks.js";
 
 export class LocalAddressed {
@@ -11,15 +11,7 @@ export class LocalAddressed {
   }
 
   waitResetLabel(address) {
-    const pending = this.waitLabelling?.[address];
-    if (pending && "wait" in pending) return pending.wait;
-    return this.terms?.get(address)?.labels?.[WAIT_RESET_LABEL] ?? "";
-  }
-
-  waitArmedLabel(address) {
-    const pending = this.waitLabelling?.[address];
-    if (pending && "armed" in pending) return pending.armed;
-    return this.terms?.get(address)?.labels?.[WAIT_ARMED_LABEL] ?? "";
+    return this.waitLabelling?.[address]?.wait ?? this.terms?.get(address)?.labels?.[WAIT_RESET_LABEL] ?? "";
   }
 
   readLabels(all, cx) {
@@ -40,12 +32,9 @@ export class LocalAddressed {
     for (const [address, pending] of Object.entries(this.waitLabelling)) {
       const k = this.terms.get(address);
       if (!k) { delete this.waitLabelling[address]; continue; }
-      const curWait = k.labels?.[WAIT_RESET_LABEL] ?? "";
-      const curArmed = k.labels?.[WAIT_ARMED_LABEL] ?? "";
-      const waitMatches = !("wait" in pending) || curWait === pending.wait;
-      const armedMatches = !("armed" in pending) || curArmed === pending.armed;
-      const externalChange = pending.doneAt && (curWait !== pending.beforeWait || curArmed !== pending.beforeArmed);
-      if ((waitMatches && armedMatches) || externalChange || (pending.doneAt && now - pending.doneAt >= 2000)) {
+      const label = k.labels?.[WAIT_RESET_LABEL] ?? "";
+      const changed = pending.doneAt && label !== pending.before;
+      if (label === pending.wait || changed || (pending.doneAt && now - pending.doneAt >= 2000)) {
         delete this.waitLabelling[address];
       }
     }
@@ -64,7 +53,7 @@ export class LocalAddressed {
     const address = item.agent.address;
     if (on) {
       const turn = this.terms?.get(address)?.turn ?? terminals().find((k) => k.address === address)?.turn ?? 0;
-      this.writeWaitReset(address, waitResetValue(item.resetsAt ?? 0, Date.now() / 1000, turn), cx);
+      this.writeWaitReset(address, waitResetValue(item.resetsAt, Date.now() / 1000, turn), cx);
     } else {
       this.clearWaitLabels(address, cx);
     }
@@ -76,10 +65,10 @@ export class LocalAddressed {
   // Shown at once: a label takes about 0.65 s to arrive.
   writeWaitReset(address, value, cx) {
     const labels = (this.terms?.get(address) ?? terminals().find((t) => t.address === address))?.labels;
-    const entry = { wait: value, armed: "", beforeWait: labels?.[WAIT_RESET_LABEL] ?? "", beforeArmed: labels?.[WAIT_ARMED_LABEL] ?? "", doneAt: 0 };
+    const entry = { wait: value, before: labels?.[WAIT_RESET_LABEL] ?? "", doneAt: 0 };
     (this.waitLabelling ??= {})[address] = entry;
     cx.spawn(async (cx) => {
-      const r = await exec("hc", ["label", address, `${WAIT_RESET_LABEL}=${value}`, `${WAIT_ARMED_LABEL}=`]).catch((e) => ({ code: 1, stderr: String(e) }));
+      const r = await exec("hc", ["label", address, `${WAIT_RESET_LABEL}=${value}`]).catch((e) => ({ code: 1, stderr: String(e) }));
       if (r.code === 0) { entry.doneAt = Date.now(); return; }
       if (this.waitLabelling[address] === entry) delete this.waitLabelling[address];
       notify({ title: value ? "Could not mark agent as waiting" : "Could not update the card", body: r.stderr.trim().split("\n")[0], level: "warning" });

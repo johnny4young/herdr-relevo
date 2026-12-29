@@ -343,6 +343,14 @@ test('a run its agent plan limit stopped can be unlocked, and resumed after Stop
   assert.equal(find(v.render(), 'workflow-action-resume'), null);
   v.tasks = [{ ...task, paused: true }];
   assert.ok(find(v.render(), 'workflow-action-resume'));
+
+  // At rest it may go on at the reset, in a checkout another run could have taken.
+  fake.agents = [{ address: 'gone', status: 'done' }];
+  fake.terminals = [{ address: 'gone', labels: { 'agent.stop': 'rate_limit' } }];
+  assert.equal(find(v.render(), 'workflow-reconcile-a1').isDisabled, true);
+  assert.match(text(v.render()), /close its tab, then unlock/);
+  fake.terminals[0].labels['agent.stop'] = '';
+  assert.ok(find(v.render(), 'workflow-reconcile-a1').handlers.on_click);
   v.close();
 });
 

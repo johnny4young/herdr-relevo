@@ -191,7 +191,7 @@ on_hook() {
   case $ev in
     SessionEnd)
       note_question ""
-      "$hc" label "$HC_TERMINAL_ID" agent.wait= agent.bg= agent.account= agent.jira= agent.transcript= agent.stop= agent.fable= agent.model= agent.mcp= agent.ask= "agent.ended=$(date +%s)" agent.resume= relevo.wait-reset= relevo.wait-armed= >/dev/null 2>&1
+      "$hc" label "$HC_TERMINAL_ID" agent.wait= agent.bg= agent.account= agent.jira= agent.transcript= agent.stop= agent.fable= agent.model= agent.mcp= agent.ask= "agent.ended=$(date +%s)" agent.resume= relevo.wait-reset= >/dev/null 2>&1
       return 0
       ;;
     StopFailure)
@@ -215,13 +215,13 @@ on_hook() {
           "$hc" label "$HC_TERMINAL_ID" agent.mcp= >/dev/null 2>&1
           ;;
         quota_auto_resume_fired)
-          "$hc" label "$HC_TERMINAL_ID" agent.stop= agent.resume= relevo.wait-reset= relevo.wait-armed= >/dev/null 2>&1
+          "$hc" label "$HC_TERMINAL_ID" agent.stop= agent.resume= relevo.wait-reset= >/dev/null 2>&1
           ;;
         quota_auto_resume_stale)
-          "$hc" label "$HC_TERMINAL_ID" agent.stop=rate_limit agent.resume=stale relevo.wait-reset= relevo.wait-armed= >/dev/null 2>&1
+          "$hc" label "$HC_TERMINAL_ID" agent.stop=rate_limit agent.resume=stale relevo.wait-reset= >/dev/null 2>&1
           ;;
         quota_auto_resume_disabled)
-          "$hc" label "$HC_TERMINAL_ID" agent.stop=rate_limit agent.resume=disabled relevo.wait-reset= relevo.wait-armed= >/dev/null 2>&1
+          "$hc" label "$HC_TERMINAL_ID" agent.stop=rate_limit agent.resume=disabled relevo.wait-reset= >/dev/null 2>&1
           ;;
       esac
       return 0
