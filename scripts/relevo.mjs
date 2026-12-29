@@ -96,6 +96,7 @@ export function sourceFiles(source, on = PANEL_KEYS) {
 
 // No empty last resort: it would make every path relative to the current folder.
 export const defaultHome = () => os.homedir() || os.userInfo().homedir;
+const isFolder = (dir) => { try { return fs.statSync(dir).isDirectory(); } catch { return false; } };
 export const versionOf = (source) => /^## (\d+\.\d+\.\d+)/m.exec(read(path.join(source, 'CHANGELOG.md'))?.toString() ?? '')?.[1] ?? 'unknown';
 const manifestPath = (root) => path.join(root, STATE, 'installed.json');
 export function readManifest(root) {
@@ -397,7 +398,7 @@ export function doctor({ source, root, filesOnly = false, json = false, redact =
 }
 
 export function stats({ root, days = 7, account = null, json = false, env = process.env, now = new Date(), log = () => {} }) {
-  const home = env.HOME ?? os.homedir();
+  const home = env.HOME || defaultHome();
   const reportFile = env.RELEVO_USAGE_REPORT || path.join(home, '.local/state/relevo/usage/report.json');
   const stateFile = path.join(root, 'relevo-workflow', 'state.json');
   const readJson = (file) => {
@@ -414,7 +415,7 @@ export function stats({ root, days = 7, account = null, json = false, env = proc
 
 export function main(argv, { log = console.log, errorLog = console.error, env = process.env } = {}) {
   const [command, ...rest] = argv, options = { source: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
-    root: env.HERDR_APP_HOME || path.join(env.HOME || defaultHome(), '.config/herdr-app') };
+    root: env.HERDR_APP_HOME };
   if (command === 'glance') {
     return import('../mods/relevo/runtime/glance-server.mjs')
       .then(({ runGlanceCli }) => runGlanceCli(rest, { log, env }))
@@ -424,9 +425,11 @@ export function main(argv, { log = console.log, errorLog = console.error, env = 
     let mcpRoot, mcpHome;
     for (let i = 0; i < rest.length; i++) {
       if (rest[i] === '--root' || rest[i] === '--home') {
-        if (!rest[i + 1]) { errorLog(`relevo: ${rest[i]} requires a directory`); return 2; }
-        if (rest[i] === '--root') mcpRoot = path.resolve(rest[++i]);
-        else mcpHome = path.resolve(rest[++i]);
+        const flag = rest[i], dir = rest[++i];
+        // A wrong folder would answer empty, as if there were no quotas or runs.
+        if (!dir || !isFolder(dir)) { errorLog(`relevo: ${flag} needs an existing folder${dir ? `, not ${dir}` : ''}`); return 2; }
+        if (flag === '--root') mcpRoot = path.resolve(dir);
+        else mcpHome = path.resolve(dir);
       } else {
         errorLog(`Unknown option: ${rest[i]}\n\n${HELP}`);
         return 2;
@@ -451,6 +454,8 @@ export function main(argv, { log = console.log, errorLog = console.error, env = 
     else { log(`Unknown option: ${rest[i]}\n\n${HELP}`); return 2; }
   }
   try {
+    // Looked up late: it can throw, and --root makes it needless.
+    options.root ||= path.join(env.HOME || defaultHome(), '.config/herdr-app');
     if (command === 'install') install({ ...options, log });
     else if (command === 'uninstall') uninstall({ ...options, log });
     else if (command === 'doctor') return doctor({ ...options, env, log }).failed ? 1 : 0;
@@ -466,4 +471,6 @@ export function main(argv, { log = console.log, errorLog = console.error, env = 
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) Promise.resolve(main(process.argv.slice(2))).then((code) => { process.exitCode = code; });
+// Real paths, so a checkout reached through a symlink still runs.
+const runDirectly = () => { try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
+if (runDirectly()) Promise.resolve(main(process.argv.slice(2))).then((code) => { process.exitCode = code; });

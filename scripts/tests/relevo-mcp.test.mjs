@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
@@ -210,4 +210,36 @@ test("a home that can't be resolved is an error, never the current folder", (t) 
   t.mock.method(os, "homedir", () => "");
   t.mock.method(os, "userInfo", () => { throw new Error("no passwd entry"); });
   assert.throws(defaultHome, /no passwd entry/);
+});
+
+const NO_HOME = `data:text/javascript,${encodeURIComponent('import os from "node:os"; os.homedir = os.userInfo = () => { throw new Error("no passwd entry"); };')}`;
+
+test("folders given as flags work for a user whose home can't be looked up", (t) => {
+  const { home, appHome } = homes(t);
+  const run = (...argv) => spawnSync(process.execPath, ["--import", NO_HOME, RELEVO_CLI, ...argv], {
+    env: { PATH: process.env.PATH, HOME: "" }, encoding: "utf8",
+    input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "relevo_quotas" } })}\n`,
+  });
+  const served = run("mcp", "--root", appHome, "--home", home);
+  assert.equal(served.status, 0, served.stderr);
+  assert.match(served.stdout, /used_percentage/);
+  const removed = run("uninstall", "--root", appHome);
+  assert.match(removed.stdout, /No install record/, removed.stderr);
+});
+
+test("mcp refuses a folder flag that doesn't name a folder, rather than answer empty", (t) => {
+  const { appHome } = homes(t);
+  for (const argv of [["--root", "--home"], ["--home", "~/nowhere"], ["--root", join(appHome, "gone")], ["--home", join(appHome, "relevo-goals.json")]]) {
+    const res = spawnSync(process.execPath, [RELEVO_CLI, "mcp", ...argv], { input: "", encoding: "utf8" });
+    assert.equal(res.status, 2, argv.join(" "));
+    assert.equal(res.stdout, "");
+  }
+});
+
+test("the command runs from a checkout reached through a symlink", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "relevo-mcp-link-")), link = join(dir, "checkout");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  symlinkSync(resolve(dirname(RELEVO_CLI), ".."), link);
+  const res = spawnSync(process.execPath, [join(link, "scripts/relevo.mjs"), "help"], { encoding: "utf8" });
+  assert.match(res.stdout, /^Usage: relevo\.mjs/, res.stderr);
 });

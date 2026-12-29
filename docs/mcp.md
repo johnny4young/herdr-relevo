@@ -18,7 +18,7 @@ Because an MCP client sends tool answers to its model provider, each tool picks 
 
 - **Excluded:** prompts, shell commands, terminal output, file paths, session titles, and raw `gh` error details (`detail`).
 - **Untitled runs:** a run saved without an explicit title is named by its prompt, so it and its tasks are returned by opaque ID (`goalId` / `id`) with `branch: null`.
-- **Secret redaction:** accidental API keys, GitHub/Slack/AWS tokens, `Bearer` values, or `op://` references inside titles or notes are replaced with `[redacted]`.
+- **Secret redaction:** in titles and notes, `sk-` keys, GitHub, Slack and AWS access key tokens, `Bearer` values and `op://` references are replaced with `[redacted]`. Other formats pass through, and a run's `branch` is built from its title without redaction, so keep secrets out of titles.
 - **Stderr-only diagnostics:** CLI flag errors and startup failures write only to `stderr` (exit `2` on invalid options) so `stdout` stays pure JSON-RPC.
 
 ## CLI options and environment
@@ -29,6 +29,8 @@ node <checkout>/scripts/relevo.mjs mcp [--root <dir>] [--home <dir>]
 
 - `--root <dir>`: Herdr app folder containing `relevo-workflow/` and `relevo-goals.json`. Defaults to `$HERDR_APP_HOME`, else `<home>/.config/herdr-app`.
 - `--home <dir>`: home folder containing `.cache/herdr-relevo/quota-*.json`. Defaults to `$RELEVO_HOME`, else `$HOME`, else `os.homedir()`.
+
+A folder named by `--root` or `--home` must exist. The path is taken as written: an MCP client's `args` get no shell, so `~` isn't expanded.
 
 ## Setup: Claude Code and Codex
 
@@ -74,7 +76,8 @@ Register Relevo via `POST /mcp/connections`:
 **Environment note:** Janusly spawns stdio children with a stripped environment (`PATH` plus resolved `envRefs`, with no `HOME`) and rejects `HOME` in `envRefs` (`400 mcp_env_ref_reserved`).
 
 - When Janusly runs under the same OS user as Herdr, no extra configuration is needed: `relevo-mcp.mjs` falls back to the OS user's home directory (`os.homedir()` / `os.userInfo().homedir`) when `HOME` is absent or empty.
-- When Janusly runs under a different service user or targets custom directories, pass `--root <dir>` and `--home <dir>` directly in `args`, or bind non-reserved `envRefs` to `HERDR_APP_HOME` and `RELEVO_HOME`.
+- To read other folders, pass `--root <dir>` and `--home <dir>` directly in `args`, or bind non-reserved `envRefs` to `HERDR_APP_HOME` and `RELEVO_HOME`.
+- Run Janusly as your own OS user. Relevo keeps `relevo-workflow/` private (folder `0700`, files `0600`), so for another user `relevo_runs` and `relevo_land_trains` fail with `-32603`.
 
 ### 3. Approve each tool by `definitionSha256`
 

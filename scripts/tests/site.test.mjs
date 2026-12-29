@@ -131,5 +131,5 @@ test("the page covers 0.30 capabilities, the MCP docs link, and the local-only n
   const safety = html.slice(html.indexOf('id="safety"'), html.indexOf('id="install"'));
   assert.match(safety, /no telemetry/i);
   assert.match(safety, /workplace monitoring/i);
-  assert.match(safety, /EU AI Act/i);
+  assert.match(safety, /not for monitoring other people/i);
 });
