@@ -55,10 +55,11 @@ test("only a session whose transcript is in one of your accounts goes on here", 
 });
 
 test("Pull here opens a copy and settles the row; Fork… offers only the accounts that can take the copy", async () => {
-  const { box, cx, row } = await inbox([session({ account: acct.key, transcript })]);
+  const { box, cx, row } = await inbox([session({ account: acct.key, model: "claude-fable-5-1", transcript })]);
   click(find(row("local_1"), "dk-fork-local_1"), cx);
   fake.props = { ...fake.overlays.at(-1).props, overlay: "ov" };
   assert.equal(fake.props.transcript, transcript);
+  assert.equal(fake.props.model, "claude-fable-5-1");
   const popup = new Handoff();
   popup.init({}, fakeCx());
   await flush();

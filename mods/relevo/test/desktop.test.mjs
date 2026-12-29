@@ -130,12 +130,14 @@ test("the watch publishes sessions and tells of a new question", async () => {
 
 test("a transcript's tail says what the session does now and what it said last", () => {
   const line = (...content) => JSON.stringify({ type: "assistant", message: { content } });
+  const by = (model, s) => JSON.stringify({ type: "assistant", message: { model, content: [{ type: "text", text: s }] } });
   const text = (s) => ({ type: "text", text: s }), tool = (name, input) => ({ type: "tool_use", name, input });
   const tail = ['{"type":"assist', line(text("Reading the code first.")), JSON.stringify({ type: "user", message: { content: [{ type: "tool_result" }] } }),
     line(text("Now the fix."), tool("Edit", { file_path: "/w/app/src/ui.js" }))].join("\n");
-  assert.deepEqual(desktopActivity(tail), { doing: "editing ui.js", said: "Now the fix." });
-  assert.deepEqual(desktopActivity(line(text("All done, 882 tests pass."))), { doing: null, said: "All done, 882 tests pass." });
-  assert.deepEqual(desktopActivity(""), { doing: null, said: null });
+  assert.deepEqual(desktopActivity(tail), { doing: "editing ui.js", said: "Now the fix.", model: null });
+  assert.deepEqual(desktopActivity(line(text("All done, 882 tests pass."))), { doing: null, said: "All done, 882 tests pass.", model: null });
+  assert.deepEqual(desktopActivity(""), { doing: null, said: null, model: null });
+  assert.deepEqual(desktopActivity([by("opus", "One."), by("claude-fable-5-1", "Two."), by("<synthetic>", "Limit reached")].join("\n")), { doing: null, said: "Limit reached", model: "claude-fable-5-1" });
   assert.equal(desktopActivity(line(text("Both are **merged** ([#121](https://example.com/pr/121)), see `ui.js`."))).said, "Both are merged (#121), see ui.js.");
   assert.equal(toolWords(tool("Bash", { command: "npm test -- --watch=false", description: "Run the tests" })), "Run the tests");
   assert.equal(toolWords(tool("Bash", { command: "npm test" })), "running npm");
