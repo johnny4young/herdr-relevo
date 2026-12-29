@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Agent time and turn receipts no longer count hours the Mac was asleep.** A gap over two minutes closes open stretches at the last tick and opens a fresh stretch on wake, and turn receipts subtract sleep gaps from `took`.
+- **Agent time and turn receipts no longer count hours the Mac was asleep.** When Relevo's three-second tick stops for over two minutes, it asks macOS whether the Mac slept: a stretch or a turn is cut around the sleep, and left whole when only the Sidebar was closed. macOS keeps only the last sleep.
 - **Tokens & Usage no longer double-counts Codex sessions when archived, unarchived, or forked.** Codex progress is now tracked by session id rather than file path, forked sessions count only their own turn (`last_token_usage`), and on upgrade only the Codex usage is counted again.
 - **Second opinion works when an agent runs in a repository subfolder.** The snapshot covers the whole repository, worktree or submodule and the reviewer is told the subfolder. A folder that is ignored, has nothing committed or sits in the home folder's repository is still refused.
 - **Codex runs use Codex's own default model unless `RUN_CODEX_MODEL` is set.** Relevo no longer passes a hardcoded `-m` model when `RUN_CODEX_MODEL` is unset, so Codex follows `~/.codex/config.toml` and the account's catalog. Settings › Health now probes every Codex speed tier (`fast` and `ultrafast`), and switching a Deep Review row's provider in Settings no longer carries one provider's model to another: switching back restores it, and a row left on the default model stays there.

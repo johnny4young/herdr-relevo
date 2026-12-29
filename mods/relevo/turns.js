@@ -5,7 +5,7 @@ import { claudeAccounts } from "./accounts.js";
 import { compact } from "./lib/usage.js";
 import { AWK, CLAUDE_SCAN, parseList, parseScan, plan } from "./lib/usage-scan.js";
 import { SIZES, heavy, keepReceipts, receiptOf, turnRanges } from "./lib/turns.js";
-import { SLEEP_GAP_S } from "./ledger.js";
+import { pauseSince, tickStopped } from "./ledger.js";
 
 export const TURNS = "relevo.turns";
 const FIND = 'for p; do for f in $p; do [ -f "$f" ] && echo "$f"; done; done';
@@ -25,7 +25,7 @@ async function measure(before, transcript, since) {
 
 export class TurnWatch {
   constructor() {
-    // key -> { transcript, sizes at the start, when, slept }
+    // key -> { transcript, sizes at the start, when, pauses }
     this.open = new Map();
     this.paths = new Map();
     this.desktopTick = 0;
@@ -33,11 +33,11 @@ export class TurnWatch {
   }
 
   noteTick(nowSec = Date.now() / 1000) {
-    if (this.lastTick !== null && nowSec - this.lastTick > SLEEP_GAP_S) {
-      const gap = nowSec - this.lastTick;
-      for (const turn of this.open.values()) turn.slept = (turn.slept ?? 0) + gap;
-    }
+    const last = this.lastTick;
     this.lastTick = nowSec;
+    if (!tickStopped(last, nowSec) || !this.open.size) return;
+    const pause = pauseSince(last);
+    for (const turn of this.open.values()) turn.pauses.push(pause);
   }
 
   // Marked open at once, so a second tick before the sizes arrive doesn't start it again.
@@ -45,7 +45,7 @@ export class TurnWatch {
     if (!transcript || this.open.get(key)?.transcript === transcript) return;
     // A terminal can start a new session between polls without ever looking idle.
     if (this.open.has(key)) this.end(key);
-    this.open.set(key, { transcript, where, surface, before: sizes(transcript), at: Date.now() / 1000, slept: 0 });
+    this.open.set(key, { transcript, where, surface, before: sizes(transcript), at: Date.now() / 1000, pauses: [] });
   }
 
   async end(key) {
@@ -55,8 +55,10 @@ export class TurnWatch {
     this.open.delete(key);
     const r = await measure(await turn.before, turn.transcript, turn.at - 1);
     if (!r.write && !r.output) return;
+    let paused = 0;
+    for (const pause of await Promise.all(turn.pauses)) if (pause) paused += Math.max(0, pause.to - Math.max(pause.from, turn.at));
     const nowSec = Date.now() / 1000;
-    const receipt = { ...r, where, surface, at: Math.round(nowSec), took: Math.max(0, Math.round(nowSec - turn.at - (turn.slept ?? 0))) };
+    const receipt = { ...r, where, surface, at: Math.round(nowSec), took: Math.max(0, Math.round(nowSec - turn.at - paused)) };
     setShared(TURNS, keepReceipts(shared(TURNS), receipt));
     if (!heavy(r)) return;
     const subs = r.subs ? `${r.subs} ${r.subs === 1 ? "subagent" : "subagents"}: ${compact(r.subWrite + r.subOutput)} · ` : "";

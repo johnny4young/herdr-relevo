@@ -402,6 +402,9 @@ shows.
   Nothing is written.
 - Every 45 seconds while the window can be seen it reads CPU load, memory and disk for the pressure pill with `sysctl`
   (`vm_stat` without a memory level) and `df`, or `/proc` and `df` on Linux.
+- After its three-second tick has stopped for over two minutes with agents at work, it runs
+  `sysctl -n kern.sleeptime kern.waketime kern.boottime` to tell the Mac's sleep from a closed Sidebar, so sleep
+  doesn't count as agent time.
 - Once when Reviews opens, and on its refresh, runs `command -v` for each known agent CLI and `herdr integration status` in your
   login shell; **Update hook** runs `herdr integration install <cli>`.
 - When Settings opens, and on Health's **Refresh**, runs your Codex `launcher` with `--version` and, once per version, `codex features list` with the arguments Relevo gives a writer and a reviewer. That opens no session and sends no prompt. **Health** says if Codex refuses one of them or calls it deprecated; what Codex checks only as its screen opens is not covered.
