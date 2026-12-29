@@ -459,7 +459,7 @@ shows.
 
 ## Tests
 
-`node --test 'test/*.test.mjs'` from `mods/relevo`, `mods/relevo-files`, `mods/relevo-agents`, `mods/relevo-spaces` and `mods/relevo-tabs`, `node --test 'scripts/tests/*.test.mjs'` from the root (the installer, into throwaway folders), and `npx eslint@10.13.0 mods scripts site` from the root for undefined names (Node from `.nvmrc`). CI runs all of them on every push.
+`node --test 'test/*.test.mjs'` from `mods/relevo`, `mods/relevo-files`, `mods/relevo-agents`, `mods/relevo-spaces` and `mods/relevo-tabs`, `node --test 'scripts/tests/*.test.mjs'` from the root (the installer, into throwaway folders), and `npx eslint@10.17.0 mods scripts site` from the root for undefined names (Node from `.nvmrc`). CI runs all of them on every push.
 
 ## License
 

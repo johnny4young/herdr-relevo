@@ -5,12 +5,18 @@ on:
     branches: [main]
   pull_request:
 
+# A new push replaces a pull request's run; every push to main gets its own group, so none is dropped.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -38,6 +44,6 @@ jobs:
       - name: Launcher and rollback tests
         run: ls scripts/tests/*.test.mjs > /dev/null && node --test 'scripts/tests/*.test.mjs'
       - name: Lint
-        run: npx --yes eslint@10.13.0 mods scripts site
+        run: npx --yes eslint@10.17.0 mods scripts site
       - name: No machine paths in the mods
         run: "! grep -rIn --exclude-dir=test -e '/Users/' -e '/home/[a-z]' mods layouts keys.json"
