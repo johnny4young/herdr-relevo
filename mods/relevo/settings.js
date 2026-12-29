@@ -9,10 +9,10 @@ import { readCodexHealth } from "./codex-health.js";
 import { quotaPollingMode } from "./quota.js";
 import { summarizeDiagnostics } from "./lib/diagnostics.js";
 import { taskBag } from "./lib/tasks.js";
-import { readRunState } from "./runtime-cli.js";
+import { readRunState, runtimeCommand, startRuntimeCommand } from "./runtime-cli.js";
 import { loadConfiguredReviewRules } from "./review-rules.js";
-import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, speedsFor } from "./lib/deep-setup.js";
-import { PROVIDERS } from "./lib/providers.js";
+import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, modelForAccountChange, speedsFor } from "./lib/deep-setup.js";
+import { PROVIDERS, providerOf } from "./lib/providers.js";
 import { replies } from "./replies.js";
 import { button, dialogHeader, grabFocus, icon, overlayHeight, spinner, surface, titleText } from "./ui.js";
 import { PANELS, PANELS_FILE, findNode, panelCommands, panelShown, panelsText } from "./lib/panels.js";
@@ -71,6 +71,13 @@ export class Settings {
     this.about = null;
     this.health = null;
     this.healthBusy = false;
+    // The Claude accounts in a folder of their own, and what their rows show: the open preview, the change running, its result.
+    this.instructions = [];
+    this.instructionsError = null;
+    this.previewing = null;
+    this.instructionsBusy = null;
+    this.instructionsNote = null;
+    this.showDismissed = false;
     this.h = cx.focus_handle?.() ?? null;
     if (this.h) taskBag(this).track(grabFocus(this.h, cx, () => !this.closed));
     taskBag(this).track(cx.spawn(async (cx) => {
@@ -82,6 +89,7 @@ export class Settings {
 
   loadHealth(cx) {
     if (this.healthBusy || this.closed || taskBag(this).closed) return;
+    this.loadInstructions(cx);
     this.healthBusy = true;
     cx.notify();
     taskBag(this).replace("health", cx.spawn(async (cx) => {
@@ -109,8 +117,74 @@ export class Settings {
     }));
   }
 
+  loadInstructions(cx) {
+    if (this.instructionsBusy) return;
+    taskBag(this).replace("instructions", cx.spawn(async (cx) => {
+      this.instructionsError = (await this.readInstructions(runtimeCommand(this.instructionsPayload(), { timeout: 5000 }))).error ?? null;
+      cx.notify();
+    }));
+  }
+
+  instructionsPayload(change = {}) {
+    const accounts = this.cfg.ACCOUNTS.filter((a) => a.claudeDir && providerOf(a) === PROVIDERS.claude).map(({ key, label, claudeDir }) => ({ key, label, claudeDir }));
+    return { action: "instructions", accounts, ...change };
+  }
+
+  // Every answer lists all the accounts: two can share a folder. One that failed leaves the rows as they were.
+  async readInstructions(started) {
+    const r = await started.catch((e) => ({ stderr: String(e?.message ?? e) }));
+    let out;
+    try { out = JSON.parse(r.stdout); } catch { out = { error: String(r?.stderr || "No answer from Node").trim().split("\n")[0] }; }
+    if (out.accounts) this.instructions = out.accounts;
+    return out;
+  }
+
+  // Takes the read's place in the task bag, so an older answer can't undo this one.
+  changeInstructions({ key, label, claudeDir }, change, cx) {
+    if (this.instructionsBusy) return;
+    const started = startRuntimeCommand(this.instructionsPayload({ account: { key, label, claudeDir }, ...change }), { timeout: 10000 });
+    this.instructionsBusy = key;
+    this.instructionsNote = null;
+    cx.notify();
+    taskBag(this).replace("instructions", cx.spawn(async (cx) => {
+      const out = await this.readInstructions(started);
+      this.instructionsBusy = null;
+      if (out.accounts) this.instructionsError = null;
+      if (!out.error) this.previewing = null;
+      if (!this.instructions.some((a) => a.dismissed)) this.showDismissed = false;
+      const note = [out.error, out.backup && `Backup: ${out.backup}`].filter(Boolean).join(" · ");
+      this.instructionsNote = note ? { key, text: note, bad: Boolean(out.error) } : null;
+      cx.notify();
+    }));
+  }
+
+  healthRow(t, item) {
+    return h_flex().id(`settings-health-${item.id}`).gap(8).items_center().text_size(13)
+      .child(div().size(8).flex_none().rounded(4).bg(item.status === "ok" ? t.done : item.status === "warn" ? t.ansi3 : t.blocked))
+      .child(div().w(128).flex_none().truncate().tooltip(item.label).text_color(t.foreground).child(item.label))
+      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(item.status === "bad" ? t.blocked : t.muted).child(item.detail));
+  }
+
+  instructionsRow(t, a) {
+    const id = `settings-instructions-${a.key}`, busy = Boolean(this.instructionsBusy), open = this.previewing === a.key && a.changes.length > 0;
+    const note = this.instructionsNote?.key === a.key ? this.instructionsNote : null;
+    const act = (name, label, run, opts = {}) => button(t, `${id}-${name}`, label, run, { size: "sm", disabled: busy, ...opts });
+    const preview = (key) => (cx) => { this.previewing = key; this.instructionsNote = null; cx.notify(); };
+    return v_flex().id(id).gap(6)
+      .child(this.healthRow(t, { id: `instructions-${a.key}`, label: `${a.label} instructions`, status: a.problems.length ? "warn" : "ok", detail: a.problems.join(", ") || "loads yours" })
+        .when(a.changes.length > 0 && !open, (el) => el.child(act("share", "Share my instructions", preview(a.key))))
+        .when(a.problems.length > 0, (el) => el.child(act("dismiss", a.dismissed ? "Restore" : "Dismiss",
+          (cx) => this.changeInstructions(a, { op: "dismiss", dismissed: !a.dismissed }, cx), { kind: "ghost" }))))
+      .when(open, (el) => el.child(v_flex().id(`${id}-preview`).p(10).gap(6).rounded(6).border_1().border_color(t.border).bg(t.raised).text_size(11)
+        .children(a.changes.map((change) => div().child(change)))
+        .child(h_flex().gap(6)
+          .child(act("apply", busy ? "Applying…" : "Apply", (cx) => this.changeInstructions(a, { op: "share", expected: a.changes }, cx), { kind: "solid" }))
+          .child(act("cancel", "Cancel", preview(null), { kind: "ghost" })))))
+      .when(note !== null, (el) => el.child(div().id(`${id}-note`).text_size(11).text_color(note.bad ? t.blocked : t.dim).child(note.text)));
+  }
+
   deepRow(r = { account: "repo", model: "", effort: "high" }) {
-    return { id: ++this.seq, account: r.account, effort: r.effort ?? "", ...(r.speed && r.speed !== "standard" ? { speed: r.speed } : {}), inputs: { model: this.input(r.model ?? "", "default model") } };
+    return { id: ++this.seq, account: r.account, effort: r.effort ?? "", ...(r.speed && r.speed !== "standard" ? { speed: r.speed } : {}), models: {}, inputs: { model: this.input(r.model ?? "", "default model") } };
   }
 
   // The accounts as the form has them now, for the provider each deep reviewer runs on.
@@ -120,8 +194,16 @@ export class Settings {
   }
 
   changeDeep(row, change, cx) {
+    const prevAccount = row.account;
     Object.assign(row, change);
     const accts = this.deepAccounts();
+    if (change.account && change.account !== prevAccount) {
+      // What the row had on each provider comes back with it.
+      const [from, to] = [prevAccount, row.account].map((key) => providerOf(accts.find((a) => a.key === key)).key);
+      row.models[from] = text(row.inputs.model);
+      const next = row.models[to] ?? modelForAccountChange(prevAccount, row.account, row.models[from], accts);
+      if (next !== row.inputs.model.value()) row.inputs.model.set_value(next);
+    }
     if (!effortsFor(row.account, accts).includes(row.effort)) row.effort = "high";
     if (row.speed && !speedsFor(row.account, accts).includes(row.speed)) delete row.speed;
     if (this.tried) this.errors = validate(this.collect());
@@ -489,12 +571,14 @@ export class Settings {
       .child(this.section(t, "settings-health", "HEALTH", [], [
         h_flex().gap(8).items_center()
           .child(div().flex_1().text_size(11).text_color(t.dim).child(this.health ? "" : "Checking…"))
+          .when(this.instructions.some((a) => a.dismissed), (el) => el.child(button(t, "settings-instructions-dismissed",
+            this.showDismissed ? "Hide dismissed" : `Show ${this.instructions.filter((a) => a.dismissed).length} dismissed`,
+            (cx) => { this.showDismissed = !this.showDismissed; cx.notify(); }, { size: "sm", kind: "ghost" })))
           .child(button(t, "settings-health-refresh", this.healthBusy ? "Checking…" : "Refresh", (cx) => this.loadHealth(cx),
             { size: "sm", disabled: Boolean(this.healthBusy) })),
-        ...(this.health ?? []).map((item) => h_flex().id(`settings-health-${item.id}`).gap(8).items_center().text_size(13)
-          .child(div().size(8).flex_none().rounded(4).bg(item.status === "ok" ? t.done : item.status === "warn" ? t.ansi3 : t.blocked))
-          .child(div().w(128).flex_none().text_color(t.foreground).child(item.label))
-          .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(item.status === "bad" ? t.blocked : t.muted).child(item.detail))),
+        ...(this.health ?? []).map((item) => this.healthRow(t, item)),
+        ...(this.health && this.instructionsError ? [this.healthRow(t, { id: "instructions", label: "Instructions", status: "warn", detail: `not checked: ${this.instructionsError}` })] : []),
+        ...(this.health ? this.instructions.filter((a) => !a.dismissed || this.showDismissed).map((a) => this.instructionsRow(t, a)) : []),
       ]))
       .child(this.section(t, "settings-about", "ABOUT", [], [
         div().id("settings-about-line").text_size(13).text_color(this.about ? t.foreground : t.dim).child(this.about?.text ?? "Reading versions…"),

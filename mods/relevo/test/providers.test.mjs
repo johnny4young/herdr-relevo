@@ -79,6 +79,11 @@ test("each provider says how to run, log and label its agents", () => {
   assert.deepEqual(PROVIDERS.claude.usageDirs({}, "/h"), []);
   assert.deepEqual(PROVIDERS.codex.usageDirs({}, "/h"), ["/h/.codex/sessions", "/h/.codex/archived_sessions"]);
   assert.equal(PROVIDERS.codex.defaultModel({ RUN_CODEX_MODEL: "gpt-x" }), "gpt-x");
+  assert.equal(PROVIDERS.codex.defaultModel({ RUN_CODEX_MODEL: " gpt-x " }), "gpt-x");
+  assert.equal(PROVIDERS.codex.defaultModel({}), "");
+  assert.equal(PROVIDERS.codex.defaultModel(undefined), "");
+  assert.equal(PROVIDERS.codex.defaultModel({ RUN_CODEX_MODEL: "" }), "");
+  assert.equal(PROVIDERS.codex.defaultModel({ RUN_CODEX_MODEL: "   " }), "");
   assert.equal(PROVIDERS.claude.defaultModel({}), "");
 });
 
@@ -96,6 +101,27 @@ test("a run's flags come from its provider", () => {
 
   assert.deepEqual(PROVIDERS.codex.runArgs({ role: "executor", home: "/app", sandboxed: false, config: { RUN_CODEX_MODEL: "gpt-x" } }),
     ["-m", "gpt-x", "--sandbox", "danger-full-access", "--ask-for-approval", "on-request", "--add-dir", "/app/relevo-workflow/reports"]);
+  assert.deepEqual(PROVIDERS.codex.runArgs({ role: "executor", home: "/app", sandboxed: false, config: {} }),
+    ["--sandbox", "danger-full-access", "--ask-for-approval", "on-request", "--add-dir", "/app/relevo-workflow/reports"],
+    "unset RUN_CODEX_MODEL omits -m so Codex uses its own default");
+  const codexReviewerDefault = PROVIDERS.codex.runArgs({ ...launch, config: {} });
+  assert.equal(codexReviewerDefault.includes("-m"), false, "reviewer omits -m when RUN_CODEX_MODEL is unset");
+  assert.deepEqual(codexReviewerDefault.slice(0, 2), ["--ask-for-approval", "never"]);
+  assert.deepEqual(
+    PROVIDERS.codex.modelArgs({ model: "gpt-x", effort: "high", speed: "ultrafast" }, ["--sandbox", "workspace-write"]),
+    ["-m", "gpt-x", "--sandbox", "workspace-write", "-c", 'model_reasoning_effort="high"', "-c", 'service_tier="ultrafast"'],
+    "modelArgs prepends -m when base omitted it",
+  );
+  assert.deepEqual(
+    PROVIDERS.codex.modelArgs({ model: "gpt-y", effort: "high" }, ["-m", "gpt-x", "--sandbox", "workspace-write"]),
+    ["-m", "gpt-y", "--sandbox", "workspace-write", "-c", 'model_reasoning_effort="high"'],
+    "modelArgs replaces existing -m without duplicating it",
+  );
+  assert.deepEqual(
+    PROVIDERS.codex.modelArgs({ model: "", effort: "high" }, ["--sandbox", "workspace-write"]),
+    ["--sandbox", "workspace-write", "-c", 'model_reasoning_effort="high"'],
+    "modelArgs omits -m when both base and reviewer leave model empty",
+  );
   const codexReviewer = PROVIDERS.codex.runArgs({ ...launch, config: { RUN_CODEX_MODEL: "gpt-x" } });
   const profile = codexReviewer[7], name = /^default_permissions="(relevo_reviewer_[a-z0-9]{12,})"$/.exec(codexReviewer[5])?.[1];
   assert.ok(name);
