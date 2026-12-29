@@ -220,6 +220,16 @@ test("cleanReport, taskNotes, and isDocsOnlyChange handle decidedOnMyOwn and doc
   const notes = taskNotes({ attempts: [{ role: "executor", report: cleaned }], checksResult: [] });
   assert.deepEqual(notes.decided, ["Kept default 10m cooldown"]);
 
+  const skippedReason = "checks not run: the Python environment belongs to the writer's folder";
+  const skippedNotes = taskNotes({
+    attempts: [{ role: "reviewer", report: { status: "completed", findings: [], notRun: [] } }],
+    checksResult: [
+      { argv: ["pytest"], code: "skipped", stderr: skippedReason },
+      { argv: ["mypy"], code: "skipped", stderr: skippedReason },
+    ],
+  });
+  assert.deepEqual(skippedNotes.unchecked, [skippedReason], "skipped check reasons appear once in unchecked");
+
   assert.equal(isDocsOnlyChange([{ path: "README.md" }, { path: "docs/guide.mdx" }]), true);
   assert.equal(isDocsOnlyChange([{ path: "README.md" }, { path: "src/app.js" }]), false);
   assert.equal(isDocsOnlyChange([]), false);
