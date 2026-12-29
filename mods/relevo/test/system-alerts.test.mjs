@@ -157,6 +157,17 @@ test("native systemNotify is skipped when Herdr window is active", () => {
   assert.equal(fake.notices.length, 1);
 });
 
+test("news seen in the window withdraws the older alert it replaces", () => {
+  const { shown, withdrawn } = installNative();
+  fake.window = { active: false };
+  prAlerts([{ kind: "ci-failed", title: "CI failed · app #42", repo: "acme/app", url: PR_URL }], () => "all");
+  assert.equal(shown.length, 1);
+  fake.window = { active: true };
+  prAlerts([{ kind: "ci-passed", title: "CI passed · app #42", repo: "acme/app", url: PR_URL }], () => "all");
+  assert.equal(shown.length, 1);
+  assert.deepEqual(withdrawn, ["pr:acme/app#42:ci"]);
+});
+
 test("settings().notifications === 'system' avoids duplicate OS alerts while keeping Relevo-only label asks", () => {
   const { shown } = installNative();
   fake.window = { active: false };
@@ -270,6 +281,7 @@ test("AgentWatch withdraws posted tag on resume, terminal close, or active focus
   assert.deepEqual(withdrawn, []);
 
   // Must NOT withdraw when never posted
+  resetAlertsForTest();
   aw = new AgentWatch();
   fake.window = { active: true };
   fake.agents = [{ address: "t9", status: "working", pane: "p1", tab_name: "fix" }];

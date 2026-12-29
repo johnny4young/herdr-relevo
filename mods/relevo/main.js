@@ -4,6 +4,7 @@ import { View } from "gpui-kit";
 import { PREVIEW_ROLES } from "./decision-preview.js";
 import { SnapshotDetail, SnapshotBanner } from "./snapshot-preview.js";
 import * as herdr from "herdr";
+import { checking, props, nextCommand, run } from "herdr";
 import { actionForTag, isRelevoTag } from "./lib/system-alerts.js";
 import { withdrawTag } from "./alerts.js";
 import { setSharedIfChanged } from "./shared-state.js";
@@ -45,16 +46,16 @@ const ROLES = {
 
 export default class Relevo extends View {
   init(_props, cx) {
-    const role = herdr.props()?.role ?? "accounts";
-    const snapshot = herdr.props()?.snapshotPreview === true;
-    const preview = herdr.props()?.syntheticPreview === true || snapshot;
+    const role = props()?.role ?? "accounts";
+    const snapshot = props()?.snapshotPreview === true;
+    const preview = props()?.syntheticPreview === true || snapshot;
     this.syntheticPreview = preview;
     const Part = preview
       ? ({ inbox: Inbox, accounts: Sidebar, "inbox-button": InboxButton, "panel-toggle": PanelToggle, "panel-bar": PanelBar }[role] ??
         (snapshot ? ({ "snapshot-detail": SnapshotDetail }[role] ?? SnapshotBanner) : PREVIEW_ROLES[role] ?? PREVIEW_ROLES["preview-banner"]))
       : ROLES[role] ?? Sidebar;
     this.part = new Part();
-    this.part.init?.(snapshot ? { ...herdr.props(), syntheticPreview: true } : herdr.props(), cx);
+    this.part.init?.(snapshot ? { ...props(), syntheticPreview: true } : props(), cx);
     // Preview roles never start account watchers, usage scans, or command listeners.
     if (preview) return;
     taskBag(this).track(cx.spawn(async (cx) => {
@@ -63,12 +64,12 @@ export default class Relevo extends View {
     }));
     // keys.json "relevo.<command>"; only the sidebar copy listens, so each runs once.
     if (role === "accounts" || (role === "account-status" && this.part.detail !== true)) {
-      const tell = (cx) => taskBag(this).track(cx.spawn(async (cx) => { if (!herdr.checking()) await tellHandoffs(cx); }));
+      const tell = (cx) => taskBag(this).track(cx.spawn(async (cx) => { if (!checking()) await tellHandoffs(cx); }));
       tell(cx);
       taskBag(this).track(cx.timer.every(3600000, tell));
       taskBag(this).track(cx.spawn(async (cx) => {
         for (;;) {
-          const cmd = await herdr.nextCommand();
+          const cmd = await nextCommand();
           if (taskBag(this).closed) return;
           this.command(cmd, cx);
         }
@@ -92,7 +93,7 @@ export default class Relevo extends View {
     if (action || isRelevoTag(tag)) withdrawTag(tag);
     if (!action) return;
     if (action.name.startsWith("relevo.")) this.command(action.name.slice(7), cx);
-    else herdr.run(action.name, action.args);
+    else run(action.name, action.args);
   }
 
   command(name, cx) {
