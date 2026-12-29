@@ -3,9 +3,9 @@ import { newOutcomeId } from "./lib/handoff.js";
 import { PROMPTS } from "./lib/launch.js";
 
 // The Herdr app's PATH lacks what a login shell adds (fnm, nvm, Homebrew); the installer records the node it ran with.
+// Read each time: an install can change it while the app is open.
 let found = null;
 export async function nodeBin() {
-  if (found) return found;
   const path = String(await readTextFile(`${appHome()}/relevo-install/node`).catch(() => null) ?? "").trim();
   if (path.startsWith("/")) found = path;
   return found ?? "node";

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, flush } from "./fake/ui.mjs";
 import { summarizeDiagnostics } from "../lib/diagnostics.js";
+import { PROVIDERS } from "../lib/providers.js";
 
 const { readCodexHealth } = await import("../codex-health.js");
 const { Settings } = await import("../settings.js");
@@ -32,12 +33,13 @@ const row = async () => summarizeDiagnostics({ codex: await readCodexHealth() })
 test("Health tries the arguments a writer and a reviewer start with, and never a prompt", async () => {
   codex("1.0.0");
   assert.deepEqual(await row(), { id: "codex", label: "Codex CLI", status: "ok", detail: "codex 1.0.0 takes Relevo's options" });
-  assert.deepEqual(tried.map(([role]) => role).sort(), ["reviewer", "writer"]);
   const [writer, reviewer] = ["writer", "reviewer"].map((role) => tried.find(([r]) => r === role)[1]);
   for (const args of [writer, reviewer]) {
     assert.deepEqual(args.slice(-2), ["features", "list"], "a command that opens no session");
-    assert.ok(args.includes('model_reasoning_effort="high"') && args.includes('service_tier="fast"'));
+    assert.ok(args.includes('model_reasoning_effort="high"'));
   }
+  assert.deepEqual([writer, reviewer].map((args) => args.find((a) => a.startsWith("service_tier="))).sort(),
+    PROVIDERS.codex.speeds.filter((s) => s !== "standard").map((s) => `service_tier="${s}"`).sort(), "every faster tier is tried");
   assert.ok(writer.includes("--ask-for-approval") && writer.includes("--add-dir"));
   assert.ok(reviewer.some((a) => a.startsWith("permissions.")) && reviewer.some((a) => a.includes('trust_level="untrusted"')));
 });

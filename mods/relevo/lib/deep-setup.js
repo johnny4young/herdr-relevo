@@ -9,6 +9,18 @@ export const MAX_REVIEWERS = 6;
 export const effortsFor = (key, accounts) => providerOf(accounts.find((a) => a.key === key)).efforts;
 export const speedsFor = (key, accounts) => providerOf(accounts.find((a) => a.key === key)).speeds ?? ["standard"];
 
+// Model to put in a deep-review row when switching accounts: keep it on the same provider, and keep an empty one.
+// Another provider's model becomes one of the new provider's, so a CLI never receives an incompatible slug.
+export function modelForAccountChange(prevAccount, nextAccount, currentModel, accounts) {
+  const prev = providerOf(accounts.find((a) => a.key === prevAccount));
+  const next = providerOf(accounts.find((a) => a.key === nextAccount));
+  const current = String(currentModel ?? "").trim();
+  if (prev.key === next.key || !current) return current;
+  const models = next.models ?? [];
+  if (!models.length) return "";
+  return models.includes(current) ? current : (models.includes("sonnet") ? "sonnet" : (models[0] ?? ""));
+}
+
 // Errors as { at, message }, `at` naming the row ("deepReview.1.effort").
 export function checkDeepReview(list, accounts) {
   const errors = [], fail = (at, message) => errors.push({ at, message });

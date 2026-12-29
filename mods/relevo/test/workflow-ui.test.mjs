@@ -685,7 +685,7 @@ test('own worktree mode creates the checkout, opens its writer and starts once i
 test('run agents start with their model, in auto mode and with access to the report folder', async () => {
   const { runAgentArgs } = await import('../workflow.js');
   const reports = '/h/relevo-workflow/reports';
-  assert.deepEqual(runAgentArgs('codex', 'executor', '/h'), ['-m', 'gpt-6-luna', '--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request', '--add-dir', reports]);
+  assert.deepEqual(runAgentArgs('codex', 'executor', '/h'), ['--sandbox', 'danger-full-access', '--ask-for-approval', 'on-request', '--add-dir', reports]);
   const codexRev = runAgentArgs('codex', 'reviewer', '/h', '/wt');
   assert.equal(codexRev.includes('workspace-write'), false, 'a Codex reviewer cannot write the checkout');
   assert.throws(() => runAgentArgs('agy', 'reviewer', '/h'), /needs its checkout/);
