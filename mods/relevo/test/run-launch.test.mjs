@@ -184,7 +184,7 @@ test("every reviewer's trust question carries what to check again: its arguments
   };
   const pr = { repo: "me/app", number: 7, url: "https://github.com/me/app/pull/7", title: "Fix", headRefOid: "b".repeat(40), headRefName: "feat/x", baseRefName: "main" };
   for (const [tab, folder, open] of [
-    ["app#7 · review 1 Codex · gpt-6-luna high", "/w/deep", (cx) => startDeepReview(pr, "/work/app", cx, [{ account: "codex", model: "", effort: "high" }])],
+    ["app#7 · review 1 Codex · high", "/w/deep", (cx) => startDeepReview(pr, "/work/app", cx, [{ account: "codex", model: "", effort: "high" }])],
     ["app · second opinion", "/w/snap", (cx) => askSecondOpinion({ address: "w1", name: "Writer" }, "/work/app", cx)],
   ]) {
     const { address, reviewer } = await trustOf(tab, folder, open);

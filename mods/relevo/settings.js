@@ -11,8 +11,8 @@ import { summarizeDiagnostics } from "./lib/diagnostics.js";
 import { taskBag } from "./lib/tasks.js";
 import { readRunState } from "./runtime-cli.js";
 import { loadConfiguredReviewRules } from "./review-rules.js";
-import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, speedsFor } from "./lib/deep-setup.js";
-import { PROVIDERS } from "./lib/providers.js";
+import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, modelForAccountChange, speedsFor } from "./lib/deep-setup.js";
+import { PROVIDERS, providerOf } from "./lib/providers.js";
 import { replies } from "./replies.js";
 import { button, dialogHeader, grabFocus, icon, overlayHeight, spinner, surface, titleText } from "./ui.js";
 import { PANELS, PANELS_FILE, findNode, panelCommands, panelShown, panelsText } from "./lib/panels.js";
@@ -110,7 +110,7 @@ export class Settings {
   }
 
   deepRow(r = { account: "repo", model: "", effort: "high" }) {
-    return { id: ++this.seq, account: r.account, effort: r.effort ?? "", ...(r.speed && r.speed !== "standard" ? { speed: r.speed } : {}), inputs: { model: this.input(r.model ?? "", "default model") } };
+    return { id: ++this.seq, account: r.account, effort: r.effort ?? "", ...(r.speed && r.speed !== "standard" ? { speed: r.speed } : {}), models: {}, inputs: { model: this.input(r.model ?? "", "default model") } };
   }
 
   // The accounts as the form has them now, for the provider each deep reviewer runs on.
@@ -120,8 +120,16 @@ export class Settings {
   }
 
   changeDeep(row, change, cx) {
+    const prevAccount = row.account;
     Object.assign(row, change);
     const accts = this.deepAccounts();
+    if (change.account && change.account !== prevAccount) {
+      // What the row had on each provider comes back with it.
+      const [from, to] = [prevAccount, row.account].map((key) => providerOf(accts.find((a) => a.key === key)).key);
+      row.models[from] = text(row.inputs.model);
+      const next = row.models[to] ?? modelForAccountChange(prevAccount, row.account, row.models[from], accts);
+      if (next !== row.inputs.model.value()) row.inputs.model.set_value(next);
+    }
     if (!effortsFor(row.account, accts).includes(row.effort)) row.effort = "high";
     if (row.speed && !speedsFor(row.account, accts).includes(row.speed)) delete row.speed;
     if (this.tried) this.errors = validate(this.collect());
