@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **A removal finishes even if you close the panel.** Remove, Delete forever, Forget, Delete branch, Land's cleanup and Cancel start used to stop halfway, which could leave the branch behind and the commit out of `deletions.log`.
 - **Configs without `QUOTA_POLLING` now default to Passive quota mode.** Relevo no longer reads Claude Keychain tokens or `~/.codex/auth.json` unless you explicitly opt in to Direct. Existing unset and legacy Direct setups receive a one-time upgrade notice, Settings checks Claude statusline snapshots (with setup steps for the new `hooks/relevo-statusline.sh`) and requires an explicit click to confirm switching to Direct, and routing notes show the snapshot age when using readings older than 30 minutes. A window that already ended shows no number instead of 0%, so an account with only old readings no longer looks empty to routing.
 - **Releases can be installed and updated without cloning the repository.** Each release now carries an archive with its SHA-256 and an installer that checks it. `relevo update` installs the latest release (or `--version <X.Y.Z>`) and runs `doctor`, and `relevo --version` prints the version. `install` and `doctor` give the command that installs `herdr-issues` when it is missing, and `install` refuses to replace a newer Relevo unless you pass `--allow-downgrade`.
 - **An update that stops halfway no longer leaves old files behind.** `doctor` says it did not finish, and the next update replaces what it wrote instead of keeping it as yours.

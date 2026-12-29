@@ -2,19 +2,21 @@
 import "./fake/register.mjs";
 import { test, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync, rmSync, realpathSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync, rmSync, realpathSync } from "node:fs";
 import { Buffer } from "node:buffer";
 import { tmpdir } from "node:os";
+import { setTimeout as sleep } from "node:timers/promises";
 import { join } from "node:path";
-import { fake, resetFake, calls, runtimeCli, theme } from "./fake/herdr.mjs";
+import { SANDBOXED, fake, resetFake, calls, runtimeCli, theme } from "./fake/herdr.mjs";
 import { fakeCx, find, flush, text } from "./fake/ui.mjs";
 import { actionsOf, canAdoptWorktree, groupOf, whyOf, sizeOf } from "../lib/trees.js";
 import { githubRepo, withoutLogin } from "../lib/git.js";
 
 const { TreeViews } = await import("../inbox-trees.js");
-const { REMOVE_TIMEOUT, removalCheck, treeState } = await import("../worktrees.js");
-const { backupsSize, deleteCheck, deleteWorktree, logRemoval, pushBackup, pushPlan, savedState, saveCommits, savePatch } = await import("../worktree-actions.js");
+const { removalCheck, removeWhole, treeState } = await import("../worktrees.js");
+const { REMOVE_TIMEOUT, STAGE } = await import("../lib/removal.js");
+const { backupsSize, deleteCheck, deleteWorktree, deletionEntry, pushBackup, pushPlan, savedState, saveCommits, savePatch } = await import("../worktree-actions.js");
 const settled = async () => { for (let i = 0; i < 12; i++) await flush(); };
 
 const NOW = 2_000_000_000, DAY = 86400, OLD = NOW - 30 * DAY;
@@ -568,14 +570,93 @@ test("real git: Delete through the row logs what it said, and the commit restore
   execFileSync("git", ["branch", "feat", entry.head], { cwd: w.main });
 });
 
+test("real git: one run of the runtime's CLI takes the worktree, writes its line and deletes its branch", async (t) => {
+  const { w, path } = realTree(t), root = rootOf(w), line = join(root, ".deletion.abc");
+  mkdirSync(root);
+  writeFileSync(line, "");
+  // Without a sandbox (Linux) the runtime takes no folder, only git's record.
+  const how = SANDBOXED ? "remove" : "forget";
+  const cli = runtimeCli("node", ["/home/test/.config/herdr-app/mods/relevo/runtime/cli.mjs", "--home", root, "command", JSON.stringify({ action: "remove", how, ...w, line })]);
+  const child = spawn(...cli), ended = new Promise((resolve) => { child.on("close", resolve); });
+  let out = "";
+  child.stdout.on("data", (d) => { out += d; });
+  // The view's write can land after git is done.
+  mock.timers.reset();
+  while (child.exitCode === null && existsSync(join(w.main, ".git/worktrees/wt"))) await sleep(10);
+  await sleep(300);
+  writeFileSync(line, `${JSON.stringify(deletionEntry({ ...w, repo: "app" }, "abc", "Remove"))}\n`);
+  await ended;
+  assert.deepEqual(JSON.parse(out), { ok: true, logged: true });
+  assert.equal(existsSync(path), how === "forget");
+  assert.equal(JSON.parse(readFileSync(join(root, "deletions.log"), "utf8")).path, path);
+  assert.equal(existsSync(line), false);
+  assert.equal(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/heads/feat"], { cwd: w.main }).status, 1);
+});
+
+test("real git: Delete forever stops when a commit came after the one it logs", async (t) => {
+  const { w, path, commit, git } = realTree(t), root = rootOf(w), real = fake.exec, tree = { ...w, repo: "app" };
+  fake.exec = (cmd, args, options) => real(cmd, args.map((a) => (a === "/home/test/relevo-backups" ? root : a)), options);
+  const entry = deletionEntry(tree, git("rev-parse", "HEAD").trim(), "Delete forever");
+  commit("late.txt");
+  assert.equal(await deleteWorktree(tree, entry), "changed, look again");
+  assert.deepEqual([existsSync(join(path, "late.txt")), readdirSync(root)], [true, []]);
+  // Its folder on another branch: the one the row names may hold commits too.
+  git("checkout", "-q", "-b", "other", entry.head);
+  assert.equal(await deleteWorktree(tree, entry), "changed, look again");
+  assert.equal(await deleteWorktree({ ...tree, branch: "other" }, entry), null);
+  assert.equal(existsSync(path), false);
+});
+
+test("real git: Delete forever stops when a file changes after Confirm, even one that was already changed", async (t) => {
+  const { w, path } = realTree(t), root = rootOf(w), real = fake.exec, tree = { ...w, repo: "app" };
+  write(path, "draft.txt", "one\n");
+  later();
+  let late = null;
+  fake.exec = (cmd, args, options) => {
+    // The last step before the runtime starts.
+    if (args[1] === STAGE && late) write(path, late, "two\n");
+    return real(cmd, args.map((a) => (a === "/home/test/relevo-backups" ? root : a)), options);
+  };
+  const { v } = view({}), cx = fakeCx();
+  v.worktrees = [tree];
+  const confirm = async () => { for (let i = 0; i < 2; i++) { v.askDelete(tree, cx); await settled(); } };
+  for (late of ["draft.txt", "new.txt"]) {
+    await confirm();
+    assert.equal(v.wtError[path], "its files changed, look again", late);
+    assert.equal(readFileSync(join(path, late), "utf8"), "two\n");
+    assert.deepEqual(readdirSync(root), []);
+  }
+  late = null;
+  await confirm();
+  assert.deepEqual([v.wtError[path], existsSync(path), readdirSync(root)], [undefined, false, ["deletions.log"]]);
+});
+
+test("real git: a line deletions.log can't take stays beside it", async (t) => {
+  const { w, git } = realTree(t), root = rootOf(w), real = fake.exec, tree = { ...w, repo: "app" };
+  // A folder in its place fails the write for root too.
+  mkdirSync(join(root, "deletions.log"), { recursive: true });
+  fake.exec = (cmd, args, options) => real(cmd, args.map((a) => (a === "/home/test/relevo-backups" ? root : a)), options);
+  const head = git("rev-parse", "HEAD").trim();
+  assert.equal(await deleteWorktree(tree, deletionEntry(tree, head, "Delete forever")), null);
+  const [left, ...rest] = readdirSync(root).filter((name) => name !== "deletions.log");
+  assert.deepEqual(rest, []);
+  assert.match(left, /^deletions\.log\.\w{6}$/);
+  assert.equal(statSync(join(root, left)).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(readFileSync(join(root, left), "utf8")).head, head);
+  assert.equal(fake.notices.at(-1).title, "Removed, but not written to deletions.log");
+});
+
 test("real git: the log only grows, keeps odd paths on one line and has no commit when none could be read", async (t) => {
-  const { w } = realTree(t), root = join(rootOf(w), "new", "backups");
+  const { w, git } = realTree(t), root = join(rootOf(w), "new", "backups"), tip = git("rev-parse", "HEAD").trim(), real = fake.exec;
+  fake.exec = (cmd, args, options) => real(cmd, args.map((a) => (a === "/home/test/relevo-backups" ? root : a)), options);
+  const log = async (branch, entry) => { git("branch", branch); return (await removeWhole({ how: "branch", main: w.main, branch, tip }, entry)).logged; };
   const odd = { repo: "app", path: "/w/a \"b\"\n$(touch x)", branch: null };
-  assert.equal(await logRemoval(odd, "", "Remove", root), true);
-  assert.equal(await logRemoval({ ...odd, path: "/w/second", branch: "feat" }, "abc", "Delete: nothing unsaved", root), true);
+  assert.equal(await log("one", deletionEntry(odd, "", "Remove")), true);
+  assert.equal(await log("two", deletionEntry({ ...odd, path: "/w/second", branch: "feat" }, "abc", "Delete: nothing unsaved")), true);
   const lines = readFileSync(join(root, "deletions.log"), "utf8").trimEnd().split("\n").map((l) => JSON.parse(l));
   assert.deepEqual(lines.map((e) => [e.path, e.branch, e.head]), [[odd.path, null, null], ["/w/second", "feat", "abc"]]);
   assert.equal(statSync(root).mode & 0o777, 0o700);
+  assert.deepEqual(readdirSync(root), ["deletions.log"], "each private file is gone");
 });
 
 test("real git: once saved, Delete says nothing is lost; a later edit says otherwise", async (t) => {

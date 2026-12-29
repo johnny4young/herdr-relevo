@@ -24,7 +24,7 @@ const grouped = (file, args, { cwd, env, timeout, encoding, input }) => new Prom
   if (input !== undefined) child.stdin.end(input);
 });
 // A missing object is fetched on demand only by a fetch or a push: a promisor remote would start its transport.
-const exec = async (cmd, args, { cwd, env, timeout = 30000, encoding = 'utf8', lazy = false, input, group = false } = {}) => {
+export const exec = async (cmd, args, { cwd, env, timeout = 30000, encoding = 'utf8', lazy = false, input, group = false } = {}) => {
   const tools = await toolPath(), file = cmd === 'sh' ? '/bin/sh' : cmd, runEnv = { ...process.env, ...env, PATH: env?.PATH ?? tools, ...(lazy ? {} : { GIT_NO_LAZY_FETCH: '1' }) };
   if (group) return grouped(file, args, { cwd, env: runEnv, timeout, encoding, input });
   return new Promise((resolve) => {

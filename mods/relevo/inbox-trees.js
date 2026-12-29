@@ -3,12 +3,12 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { exec, notify, run, settings } from "herdr";
-import { scanWorktrees, removeWorktree, removalCheck, treeState, treeSize, forgetWorktree } from "./worktrees.js";
+import { backupsRoot, scanWorktrees, removeWorktree, removalCheck, treeState, treeSize, forgetWorktree } from "./worktrees.js";
 import { actionsOf, bulkPlan, canAdoptWorktree, groupOf, ignoredSummary, justUsed, laneOf, loseOf, plural, reasonOf, sizeOf, totalKb, whyOf } from "./lib/trees.js";
 import { openTaskIn } from "./lib/run-folder.js";
 import { openGoal } from "./goals-editor.js";
 import { workflowCommand } from "./inbox-goals.js";
-import { backupsRoot, backupsSize, deleteCheck, deleteWorktree, headOf, logRemoval, pushBackup, pushPlan, savedState, saveCommits, savePatch } from "./worktree-actions.js";
+import { backupsSize, deleteCheck, deleteWorktree, deletionEntry, headOf, pushBackup, pushPlan, savedState, saveCommits, savePatch } from "./worktree-actions.js";
 import { button, checkbox, ease, foldBody, foldRow, joined, keycap, legHeader, row, spinner, LANE, MOTION } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
@@ -149,7 +149,7 @@ export class TreeViews {
     return { ...check, same: JSON.stringify([check.ignored, check.space]) === JSON.stringify([shownIgnored ?? [], shownSpace ?? null]) };
   }
 
-  // Only clean, unlocked worktrees get here; one with a space closes it first, as Herdr's dialog does.
+  // Only clean, unlocked worktrees get here; one with a space closes it too, as Herdr's dialog does.
   removeTree(w, cx) {
     this.checking ??= new Set();
     if (this.pathBusy(w.path)) return;
@@ -251,7 +251,7 @@ export class TreeViews {
     const asked = this.deleteAsk?.path === w.path ? this.deleteAsk.sign : null;
     cx.notify();
     cx.spawn(async (cx) => {
-      let said = null, ignored = [];
+      let said = null, ignored = [], tree = null;
       try {
         const check = await deleteCheck(w);
         if (check.error) {
@@ -260,6 +260,7 @@ export class TreeViews {
         } else if (asked !== check.sign) this.deleteAsk = { path: w.path, ...check };
         else {
           said = check.text;
+          tree = check.tree;
           ignored = check.ignored ?? [];
         }
       } finally {
@@ -267,7 +268,7 @@ export class TreeViews {
       }
       if (said) {
         this.deleteAsk = null;
-        await this.removeOne(w, cx, deleteWorktree, said, ignored);
+        await this.removeOne(w, cx, (gone, entry) => deleteWorktree(gone, entry, tree), said, ignored);
       }
       if (!taskBag(this).closed) cx.notify();
     });
@@ -278,11 +279,9 @@ export class TreeViews {
     delete this.wtError[w.path];
     cx.notify();
     try {
-      if (w.space) run("space.close", { id: w.space, confirmed: true });
       const head = await headOf(w);
-      const err = await remove(w);
+      const err = await remove(w, deletionEntry(w, head, said, ignored));
       if (!err) {
-        if (!await logRemoval(w, head, said, backupsRoot(), ignored)) notify({ title: "Removed, but not written to deletions.log", body: w.path, level: "warning" });
         this.backupsKb = await backupsSize();
         if (!taskBag(this).closed) {
           // The row folds away natively before it leaves the list.
