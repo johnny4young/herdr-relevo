@@ -30,6 +30,6 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: Doctor output (redact personal paths or tokens)
-      description: Output of `node scripts/relevo.mjs doctor` or relevant error message.
+      label: Doctor output
+      description: Output of `node scripts/relevo.mjs doctor --json --redact`, which hides your folders and accounts, or the error message without personal paths or tokens.
       render: shell
