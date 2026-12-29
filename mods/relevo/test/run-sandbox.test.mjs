@@ -15,7 +15,7 @@ import { checkoutRepo, commitReviewedTree, commitWorktree, openPullRequest, prep
   refreshIndex, refreshSnapshotReview, removeRunWorktree, removeSnapshotReview, snapshotTree, trustedEnv, changedFiltered, moveObjects } from '../runtime/worktree.mjs';
 import { restackBranch } from '../runtime/stack.mjs';
 import { changeOf } from '../runtime/coordinator.mjs';
-import { importObjects, personsPrograms } from '../runtime/run-git.mjs';
+import { IMPORT, importObjects, personsPrograms } from '../runtime/run-git.mjs';
 
 const mac = fs.existsSync('/usr/bin/sandbox-exec') ? {} : { skip: "needs macOS's sandbox-exec" };
 const lfs = spawnSync('sh', ['-c', 'command -v git-lfs']).status === 0 ? {} : { skip: 'needs git-lfs' };
@@ -703,4 +703,19 @@ test('an import that runs out of time leaves no git of its own running', { ...ma
   const running = () => spawnSync('lsof', ['-t', '+d', f.root], { encoding: 'utf8' }).stdout.trim();
   for (let i = 0; i < 5 && running(); i++) await new Promise((resolve) => globalThis.setTimeout(resolve, 50));
   assert.equal(running(), '');
+});
+
+// dash before 0.5.13 has no pipefail; macOS and Ubuntu 24.04 ship one.
+const dash = fs.existsSync('/bin/dash') ? {} : { skip: 'needs /bin/dash' };
+test('the import pipeline runs under dash, and fails when pack-objects does', dash, (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-import-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const [from, to] = ['from', 'to'].map((name) => { const at = path.join(base, name); execFileSync('git', ['init', '-q', at]); return at; });
+  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: from, input: 'moved\n', encoding: 'utf8' }).trim();
+  const run = (env) => spawnSync('/bin/dash', ['-c', IMPORT, 'sh', path.join(from, '.git/objects')], { cwd: to, env, input: `${blob}\n`, encoding: 'utf8' });
+  assert.equal(run(process.env).status, 0);
+  assert.equal(execFileSync('git', ['cat-file', 'blob', blob], { cwd: to, encoding: 'utf8' }), 'moved\n');
+  // A git whose pack-objects fails while unpack-objects is content: only the first one's status says so.
+  fs.writeFileSync(path.join(base, 'git'), '#!/bin/sh\ncase "$*" in *unpack-objects*) exec cat >/dev/null ;; *) exit 1 ;; esac\n', { mode: 0o755 });
+  assert.equal(run({ ...process.env, PATH: `${base}:/usr/bin:/bin` }).status, 1);
 });

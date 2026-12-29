@@ -8,9 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import {
-  AWK, CLAUDE_SCAN, CODEX_SCAN, CONTEXT_SCAN, addClaude, addCodex, contextOf, cutDay, emptyState, parseList, parseScan,
+  AWK, AGY_AWK, AGY_SCAN, CLAUDE_SCAN, CODEX_SCAN, CONTEXT_SCAN, addAgy, addClaude, addCodex, contextOf, cutDay, emptyState, parseList, parseScan,
   plan, prune, reportOf, SeenIds, upgrade,
 } from "../lib/usage-scan.js";
+import { PROVIDERS } from "../lib/providers.js";
 
 const { UsageScanner, AGENT_CONTEXT, ContextWatch } = await import("../usage-scan.js");
 
@@ -449,4 +450,29 @@ test("upgrading a saved state forgets only what Codex left in it", () => {
     files: { "/h/sessions/rollout-a.jsonl": {}, "/h/projects/t.jsonl": {} }, runs: { "/w\trollout-a": {}, "/w\ts-1": {} } };
   upgrade(state);
   assert.deepEqual([state.v, Object.keys(state.files), Object.keys(state.runs)], [2, ["/h/projects/t.jsonl"], ["/w\ts-1"]]);
+});
+
+test("Antigravity CLI usageDirs includes antigravity-cli/brain and addAgy counts CLI transcripts", () => {
+  assert.deepEqual(PROVIDERS.agy.usageDirs(null, "/home/u"), [
+    "/home/u/.gemini/antigravity/brain",
+    "/home/u/.gemini/antigravity-cli/brain",
+  ]);
+  const convDir = join(dir, ".gemini/antigravity-cli/brain/conv-12345678/.system_generated/logs");
+  mkdirSync(convDir, { recursive: true });
+  const f = join(convDir, "transcript.jsonl");
+  writeFileSync(f, `${JSON.stringify({
+    step_index: 1,
+    type: "PLANNER_RESPONSE",
+    created_at: stamp(),
+    model: "gemini-4-neon-high",
+    input_tokens: 1200,
+    cache_read_tokens: 4000,
+    output_tokens: 350,
+  })}\n`);
+  const parsed = parseScan(sh(AGY_SCAN, AGY_AWK, `${f}|0|${readFileSync(f).length}`));
+  const state = emptyState(), seen = new SeenIds(state);
+  addAgy(state, seen, parsed[0], { account: "agy", project: () => "app", cut: CUT });
+  const rows = reportOf(state, 0).rows;
+  assert.equal(rows.length, 1);
+  assert.deepEqual([rows[0].account, rows[0].surface, rows[0].write, rows[0].read, rows[0].output], ["agy", "agy", 1200, 4000, 350]);
 });
