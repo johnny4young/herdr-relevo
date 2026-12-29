@@ -4,8 +4,9 @@ import { accountOf, knownAccount, routing } from "./accounts.js";
 import { contextOfPath, inFocus } from "./context.js";
 import { CONTEXTS, FALLBACK } from "./config.js";
 import { runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
-import { WAIT_ARMED_LABEL, WAIT_RESET_LABEL, bestAlternate, limitResetAt, shouldPreferWait, waitResetState } from "./lib/quota-routing.js";
-import { handoffModel } from "./handoff.js";
+import { bestAlternate, shouldPreferWait } from "./lib/quota-routing.js";
+import { limitResetAt, limitWait } from "./lib/limit-wait.js";
+import { handoffModel, waitTargets } from "./handoff.js";
 import { newResults } from "./lib/run-alerts.js";
 import { batchScope } from "./lib/workflow-preferences.js";
 import { VERDICT } from "./lib/run-words.js";
@@ -79,15 +80,8 @@ export class AgentWatch {
     const snapOf = (address, a) => {
       const term = terms.get(address), labels = term?.labels;
       const stopErr = labels?.["agent.stop"] || null;
-      const waitState = waitResetState(labels?.[WAIT_RESET_LABEL], labels?.[WAIT_ARMED_LABEL], {
-        stopError: stopErr,
-        resume: labels?.["agent.resume"] || null,
-        status: a.status,
-        turn: term?.turn ?? 0,
-        now: nowSec,
-      });
-      const waiting = waitState.kind === "active" || waitState.kind === "promote";
-      const stop = !waiting && stopErr ? stopReason(stopErr) : null;
+      const waiting = limitWait(labels, { status: a.status, turn: term?.turn, now: nowSec }).kind === "waiting";
+      const stop = stopErr && !waiting ? stopReason(stopErr) : null;
       const mcp = labels?.["agent.mcp"] ? MCP_WAIT_REASON : null;
       return { status: a.status, stop, mcp, waiting, ask: !waiting && asksInProse(a, labels, contexts[address]) ? ASKED : null };
     };
@@ -207,17 +201,15 @@ export function quotaAlerts(quotas, opts = {}) {
       if (first || (context && !inFocus(context.key))) continue;
       playSound("sounds/quota.mp3");
       const handoff = full && knownAccount(key);
-      const effectiveReset = (q?.h5?.pct >= 100 || q?.d7?.pct >= 100)
-        ? limitResetAt(q, now)
-        : (Number.isFinite(w.resets) && w.resets > now ? w.resets : limitResetAt(q, now));
-      const resetStr = effectiveReset ? clock(effectiveReset, now) : null;
-      const preferWait = shouldPreferWait({ strategy: routeOpts.strategy, resetsAt: effectiveReset, now });
+      const resetsAt = limitResetAt(q, now), resetStr = resetsAt ? clock(resetsAt, now) : null;
+      const canWait = handoff && waitTargets(key).length > 0;
+      const preferWait = canWait && shouldPreferWait({ strategy: routeOpts.strategy, resetsAt, now });
       const alt = handoff && !preferWait ? bestAlternate(key, FALLBACK, quotas, { ...routeOpts, model: handoffModel(key) }) : null;
       const detail = alt ? [alt.room != null ? `${alt.room}% room` : null, alt.reason ?? null].filter(Boolean).join(" · ") : "";
       const out = runsOut(w, name === "5h" ? FIVE_HOURS : w.span ?? WEEK, now);
       const when = w.pct >= 100 ? "" : out ? ` · 100% at ${clock(out, now)}` : "";
-      const waitAction = preferWait || !alt;
-      const continueText = alt ? `Click to continue on ${accountOf(alt.key).label}${detail ? ` (${detail})` : ""}` : "";
+      const waitAction = canWait && !alt;
+      const continueText = alt ? `Click to continue on ${accountOf(alt.key).label}${detail ? ` (${detail})` : ""}` : "Click to continue its agent with another account";
       notify({
         title: `${accountOf(key).label} at ${w.pct}% (${name === "5h" ? name : windowLabel(w, name)})${when}`,
         level: "warning",

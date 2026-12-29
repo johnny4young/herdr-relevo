@@ -525,11 +525,15 @@ test("a remote agent wears its machine's color, as in Spaces, and an offline one
 });
 
 test("an agent waiting for quota reset shows its resume label instead of finished and stays out of Needs me / Done", async () => {
-  fake.stored["relevo.waitResets"] = { t1: "resumes at 15:40" };
   const { ui } = await open([agent("t1", { status: "done" }), agent("t2", { status: "done" })]);
+  const now = Math.floor(Date.now() / 1000), terminal = (address, labels = {}) => ({ address, state: "live", turn: 1, labels });
+  // Reviews may be closed: the terminal's own labels say who waits.
+  fake.terminals = [terminal("t1", { "agent.stop": "rate_limit", "relevo.wait-reset": `${now + 1200}:${now}:1` }), terminal("t2")];
   const drawn = ui();
-  assert.equal(text(find(drawn, "what-t1")), "resumes at 15:40");
+  assert.match(text(find(drawn, "what-t1")), /^resumes /);
   assert.equal(text(find(drawn, "what-t2")), "t2");
   // Priority order puts t2 (Done, rank 3) before t1 (waiting for reset, rank 2).
-  assert.ok(text(drawn).indexOf("t2") < text(drawn).indexOf("resumes at 15:40"), text(drawn));
+  assert.ok(text(drawn).indexOf("t2") < text(drawn).indexOf("resumes"), text(drawn));
+  fake.terminals = [terminal("t1"), terminal("t2")];
+  assert.doesNotMatch(text(find(ui(), "what-t1")), /resumes/);
 });

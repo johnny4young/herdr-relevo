@@ -6,6 +6,7 @@ import { fake, resetFake } from "./fake/herdr.mjs";
 import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
 import * as timeMod from "../lib/time.js";
 import * as routingMod from "../lib/quota-routing.js";
+import { limitResetAt, limitWait } from "../lib/limit-wait.js";
 
 const { pickAccount, withRoom, toggleRoutingPause } = await import("../accounts.js");
 const { quotaAlerts, AgentWatch } = await import("../alerts.js");
@@ -64,11 +65,10 @@ test("time helpers: clock formats same-day, weekday, 6d+/same-weekday DST-safely
   assert.equal(parsed.d7.pct, 42);
 });
 
-test("routing helpers: wait-for-reset strategy, limitResetAt, shouldPreferWait, and waitResetState", () => {
+test("routing helpers: wait-for-reset strategy, limitResetAt, shouldPreferWait, and limitWait", () => {
   const {
     QUOTA_STRATEGIES, NEAR_RESET_MINUTES, AUTO_RESUME_MAX_SECONDS,
-    limitResetAt, isResetNear, shouldPreferWait,
-    waitResetValue, waitArmedValue, waitResetState, rankAlternates, bestAlternate,
+    isResetNear, shouldPreferWait, rankAlternates, bestAlternate,
   } = routingMod;
 
   assert.deepEqual(QUOTA_STRATEGIES, ["least-used", "expiring-first", "wait-for-reset"]);
@@ -88,17 +88,17 @@ test("routing helpers: wait-for-reset strategy, limitResetAt, shouldPreferWait, 
     d7: { pct: 40, resets: now + 3 * 86400 },
   }, now), now + 20 * 60);
 
-  // minPct=95 with both 96%: prefers 5h when within 24h.
+  // Both at 96%: prefers 5h when within 24h.
   assert.equal(limitResetAt({
     h5: { pct: 96, resets: now + 45 * 60 },
     d7: { pct: 96, resets: now + 3 * 86400 },
-  }, now, { minPct: 95 }), now + 45 * 60);
+  }, now), now + 45 * 60);
 
-  // minPct=95 with low usage returns null.
+  // No window near its limit: no reset to wait for.
   assert.equal(limitResetAt({
     h5: { pct: 40, resets: now + 45 * 60 },
     d7: { pct: 20, resets: now + 3 * 86400 },
-  }, now, { minPct: 95 }), null);
+  }, now), null);
 
   assert.equal(isResetNear(now + 20 * 60, now), true);
   assert.equal(isResetNear(now + 45 * 60, now), false);
@@ -113,20 +113,21 @@ test("routing helpers: wait-for-reset strategy, limitResetAt, shouldPreferWait, 
   assert.deepEqual(rankAlternates("a", ["b"], quotas, { strategy: "wait-for-reset", now }), []);
   assert.equal(bestAlternate("a", ["b"], quotas, { strategy: "wait-for-reset", now }), null);
 
-  // waitResetState: active, unknown reset (0) never expires, expired after grace, promote from armed, stale/disabled clears.
-  const wUnknown = waitResetValue(0, now - 3600, 3);
-  assert.equal(waitResetState(wUnknown, "", { stopError: "rate_limit", status: "done", turn: 3, now }).kind, "active");
-
-  const wKnown = waitResetValue(now + 600, now - 60, 3);
-  assert.equal(waitResetState(wKnown, "", { stopError: "rate_limit", status: "done", turn: 3, now }).kind, "active");
-  assert.equal(waitResetState(wKnown, "", { stopError: "rate_limit", status: "done", turn: 3, now: now + 660 }).kind, "expired");
-  assert.equal(waitResetState(wKnown, "", { stopError: "rate_limit", resume: "stale", status: "done", turn: 3, now }).kind, "clear");
-  assert.equal(waitResetState(wKnown, "", { stopError: "rate_limit", resume: "disabled", status: "done", turn: 3, now }).kind, "clear");
-  assert.equal(waitResetState(wKnown, "", { stopError: "rate_limit", status: "done", turn: 4, now }).kind, "clear");
-
-  const armed = waitArmedValue(now + 600);
-  assert.equal(waitResetState("", armed, { stopError: null, status: "working", turn: 3, now }).kind, "armed");
-  assert.equal(waitResetState("", armed, { stopError: "rate_limit", status: "done", turn: 5, now }).kind, "promote");
+  // An unknown reset (0) never passes; a known one is over a minute after it; the next turn ends any wait.
+  const waits = (wait, armed, at = {}, labels = {}) => limitWait({ "agent.stop": "rate_limit", "relevo.wait-reset": wait, "relevo.wait-armed": armed, ...labels }, { status: "done", turn: 3, now, ...at });
+  assert.equal(waits(`0:${now - 3600}:3`, "").kind, "waiting");
+  const known = `${now + 600}:${now - 60}:3`;
+  assert.deepEqual([waits(known, "").kind, waits(known, "").label], ["waiting", known]);
+  assert.equal(waits(known, "", { now: now + 660 }).kind, "over");
+  assert.equal(waits(known, "", { turn: 4 }).kind, "over");
+  assert.equal(waits(known, "", { status: "working" }).kind, "over");
+  assert.equal(waits(known, "", { status: "blocked" }).kind, "asks");
+  // The hook ends a wait when Claude can't go on by itself, so a label beside that note is a newer choice.
+  assert.match(waits(known, "", {}, { "agent.resume": "disabled" }).says, /needs you then$/);
+  const armed = String(now + 600);
+  assert.equal(waits("", armed, {}, { "agent.stop": "" }).kind, "armed");
+  assert.equal(waits("", armed, { status: "working" }).kind, "armed");
+  assert.equal(waits("", armed, { turn: 5 }).label, `${now + 600}:${now}:5`);
 });
 
 test("wait-for-reset never reroutes any automatic launch caller, while explicit Pause and manual Handoff still work", () => {
@@ -166,7 +167,7 @@ test("wait-for-reset never reroutes any automatic launch caller, while explicit 
 
   // DeepReviewDialog.quotaAdvice suggests no alternate under wait-for-reset.
   const dlg = Object.assign(Object.create(DeepReviewDialog.prototype), {
-    pr: { repo }, quotas, rows: [{ account: "repo", effort: "high", speed: "standard" }],
+    pr: { repo }, quotas, rows: [{ account: "repo", model: { value: () => "opus" }, effort: "high", speed: "standard" }],
   });
   const advice = dlg.quotaAdvice({ strategy: "wait-for-reset" });
   assert.equal(advice.length, 1);
@@ -187,6 +188,9 @@ test("quotaAlerts: 20m reset prefers Wait, 3d reset under least-used prefers Con
   const in20m = now + 20 * 60;
   const in3d = now + 3 * 86400;
   const roomy = { h5: { pct: 10, resets: now + 3600 }, d7: { pct: 10, resets: in3d } };
+
+  fake.agents = [{ address: "t1", status: "working" }];
+  fake.terminals = [{ address: "t1", state: "live", labels: { "agent.account": own } }];
 
   // 20m reset under least-used -> Wait action with reset time.
   fake.stored["relevo.alerted"] = {};
@@ -226,7 +230,7 @@ test("waitFrom finds unfocused done rate-limited agent, arms working agent, neve
   // Unfocused done rate-limited agent.
   fake.agents = [{ address: "t1", status: "done", focused: false, pane: "p1", space: "sp1", tab_name: "app" }];
   fake.terminals = [{ address: "t1", state: "live", turn: 4, labels: { "agent.account": own, "agent.stop": "rate_limit" } }];
-  assert.equal(handoffMod.waitAgent(own)?.address, "t1");
+  assert.deepEqual(handoffMod.waitTargets(own).map((k) => k.address), ["t1"]);
 
   await handoffMod.waitFrom(own, quotas);
   assert.ok(fake.execs.some((cmd) => cmd.startsWith(`hc label t1 relevo.wait-reset=${in20m}:`) && cmd.endsWith(":4 relevo.wait-armed=")), fake.execs.join("\n"));
@@ -237,7 +241,7 @@ test("waitFrom finds unfocused done rate-limited agent, arms working agent, neve
   fake.agents = [{ address: "t2", status: "working", focused: false, pane: "p2", space: "sp1", tab_name: "app" }];
   fake.terminals = [{ address: "t2", state: "live", turn: 2, labels: { "agent.account": own } }];
   await handoffMod.waitFrom(own, quotas);
-  assert.ok(fake.execs.some((cmd) => cmd === `hc label t2 relevo.wait-armed=${in20m}`), fake.execs.join("\n"));
+  assert.ok(fake.execs.some((cmd) => cmd === `hc label t2 relevo.wait-reset= relevo.wait-armed=${in20m}`), fake.execs.join("\n"));
   assert.equal(fake.execs.some((cmd) => /^hc (send|keys)\b/.test(cmd)), false);
 
   // AccountStatus dispatches relevo.wait-from-<key> BEFORE dismiss().
@@ -289,31 +293,34 @@ test("AgentWatch suppresses finished/needs-you banners for active or armed-promo
   assert.ok(fake.execs.some((c) => c.includes("terminal-notifier") && c.includes("api needs you")), fake.execs.join("\n"));
 });
 
+// Runs the labels Reviews and the alerts set, and answers its git questions.
+const labelling = (cmd, args) => {
+  const line = args.join(" ");
+  if (cmd === "git" && line.includes("--show-toplevel")) return { code: 0, stdout: "/home/test/code/app\n" };
+  if (cmd === "git" && line.includes("remote get-url origin")) return { code: 0, stdout: "https://github.com/someone/app.git\n" };
+  if (cmd === "git" && line.includes("--shortstat")) return { code: 0, stdout: "" };
+  if (cmd === "hc" && args[0] === "label") {
+    const term = fake.terminals.find((k) => k.address === args[1]);
+    if (term) {
+      term.labels ??= {};
+      for (const pair of args.slice(2)) {
+        const i = pair.indexOf("=");
+        const k = pair.slice(0, i), v = pair.slice(i + 1);
+        if (v) term.labels[k] = v;
+        else delete term.labels[k];
+      }
+    }
+    return { code: 0, stdout: "" };
+  }
+  return { code: 0, stdout: "" };
+};
+
 test("Inbox: Wait action, reset backfill, armed promotion, PR-tab wait, expiry, and Stop waiting", async () => {
   const now = Math.floor(Date.now() / 1000);
   const in20m = now + 20 * 60;
   const in3d = now + 3 * 86400;
 
-  fake.exec = (cmd, args) => {
-    const line = args.join(" ");
-    if (cmd === "git" && line.includes("--show-toplevel")) return { code: 0, stdout: "/home/test/code/app\n" };
-    if (cmd === "git" && line.includes("remote get-url origin")) return { code: 0, stdout: "https://github.com/someone/app.git\n" };
-    if (cmd === "git" && line.includes("--shortstat")) return { code: 0, stdout: "" };
-    if (cmd === "hc" && args[0] === "label") {
-      const term = fake.terminals.find((k) => k.address === args[1]);
-      if (term) {
-        term.labels ??= {};
-        for (const pair of args.slice(2)) {
-          const i = pair.indexOf("=");
-          const k = pair.slice(0, i), v = pair.slice(i + 1);
-          if (v) term.labels[k] = v;
-          else delete term.labels[k];
-        }
-      }
-      return { code: 0, stdout: "" };
-    }
-    return { code: 0, stdout: "" };
-  };
+  fake.exec = labelling;
 
   fake.agents = [
     { address: "t1", status: "done", pane: "p1", tab: "tb1", tab_name: "app", space: "sp1", space_name: "app" },
@@ -346,7 +353,7 @@ test("Inbox: Wait action, reset backfill, armed promotion, PR-tab wait, expiry, 
   tree = inbox.render(cx);
   assert.ok(find(tree, "wait-t2"), "3d reset offers Wait alongside Continue with…");
 
-  // Click Wait on t1 -> moves to In flight, clears relevo.reasons, sets relevo.waitResets, never types.
+  // Click Wait on t1 -> moves to In flight, clears relevo.reasons, never types.
   inbox.sel = "in-t1";
   click(find(inbox.render(cx), "wait-t1"), cx);
   await flush();
@@ -354,7 +361,8 @@ test("Inbox: Wait action, reset backfill, armed promotion, PR-tab wait, expiry, 
   assert.equal(text(find(tree, "leg-me")), "NEEDS ME 1");
   assert.equal(text(find(tree, "leg-flight")), "IN FLIGHT 1");
   assert.equal(fake.stored["relevo.reasons"]?.t1, undefined);
-  assert.match(fake.stored["relevo.waitResets"]?.t1 ?? "", /^resumes /);
+  const saysOf = (address) => inbox.local.find((i) => i.agent.address === address)?.reason ?? "";
+  assert.match(saysOf("t1"), /^resumes /);
   assert.equal(fake.execs.some((c) => /^hc (send|keys)\b/.test(c)), false);
 
   // Stop waiting returns t1 to Needs me.
@@ -363,7 +371,6 @@ test("Inbox: Wait action, reset backfill, armed promotion, PR-tab wait, expiry, 
   await flush();
   tree = inbox.render(cx);
   assert.equal(text(find(tree, "leg-me")), "NEEDS ME 2");
-  assert.equal(fake.stored["relevo.waitResets"]?.t1, undefined);
 
   // Unknown reset (0) stays active and backfills when loadQuotas loads quota.
   fake.stored["relevo.quota.api"] = {};
@@ -371,13 +378,13 @@ test("Inbox: Wait action, reset backfill, armed promotion, PR-tab wait, expiry, 
   fake.terminals[0].labels["relevo.wait-reset"] = `0:${now - 30}:3`;
   inbox.scanLocal(cx);
   await flush();
-  assert.equal(fake.stored["relevo.waitResets"]?.t1, "waiting for reset");
+  assert.equal(saysOf("t1"), "waiting for reset");
   fake.stored["relevo.quota.api"] = {
     [own]: { updated: now, rate_limits: { five_hour: { used_percentage: 100, resets_at: in20m } } },
   };
   inbox.loadQuotas(cx);
   await flush();
-  assert.match(fake.stored["relevo.waitResets"]?.t1 ?? "", /^resumes /);
+  assert.match(saysOf("t1"), /^resumes /);
 
   // Armed wait promotes to relevo.wait-reset when rate_limit arrives on a later turn.
   delete fake.terminals[0].labels["relevo.wait-reset"];
@@ -388,12 +395,11 @@ test("Inbox: Wait action, reset backfill, armed promotion, PR-tab wait, expiry, 
   assert.ok(fake.terminals[0].labels["relevo.wait-reset"]?.startsWith(`${in20m}:`), "promoted armed wait");
   assert.equal(fake.terminals[0].labels["relevo.wait-armed"], undefined);
 
-  // PR-tab agent with active wait stays out of local cards (urgent=false) while publishing relevo.waitResets.
+  // PR-tab agent with active wait stays out of local cards (urgent=false).
   fake.stored["relevo.launched"] = { "https://github.com/someone/app/pull/1": { tab: "app", at: now - 10 } };
   inbox.scanLocal(cx);
   await flush();
   assert.equal(inbox.local.some((i) => i.agent.address === "t1"), false, "no duplicate card for PR-tab agent");
-  assert.match(fake.stored["relevo.waitResets"]?.t1 ?? "", /^resumes /);
   delete fake.stored["relevo.launched"];
 
   // Expired wait wakes watchLive, clears label, returns card to Needs me.
@@ -401,7 +407,122 @@ test("Inbox: Wait action, reset backfill, armed promotion, PR-tab wait, expiry, 
   cx.fire(1500);
   await flush();
   assert.equal(fake.terminals[0].labels["relevo.wait-reset"], undefined);
-  assert.equal(fake.stored["relevo.waitResets"]?.t1, undefined);
   assert.equal(inbox.local.find((i) => i.agent.address === "t1")?.kind, "stopped");
   inbox.close();
+});
+
+// One agent per entry, each in its own tab and folder, all on the repo's account.
+function stage(list, limits = null) {
+  const now = Math.floor(Date.now() / 1000);
+  fake.exec = labelling;
+  fake.agents = list.map(({ address, status = "done" }) => ({ address, status, pane: `p-${address}`, tab: `tb-${address}`, tab_name: address, space: "sp1", space_name: "app" }));
+  fake.panes = list.map(({ address }) => ({ pane: `p-${address}`, terminal: address, cwd: `/home/test/code/${address}`, branch: "feat/a" }));
+  fake.terminals = list.map(({ address, labels }) => ({ address, state: "live", turn: 1, labels: { "agent.account": own, "agent.stop": "rate_limit", ...labels } }));
+  if (limits) fake.stored["relevo.quota.api"] = { [own]: { updated: now, rate_limits: limits(now) } };
+  return now;
+}
+async function reviews() {
+  const inbox = new Inbox(), cx = fakeCx();
+  inbox.init({}, cx);
+  await flush();
+  const scan = async () => { inbox.scanLocal(cx); await flush(); };
+  await scan();
+  const card = (address) => inbox.local.find((i) => i.agent.address === address);
+  return { inbox, cx, scan, card, labels: (address) => fake.terminals.find((k) => k.address === address).labels };
+}
+const window5h = (pct, minutes) => (now) => ({ five_hour: { used_percentage: pct, resets_at: now + minutes * 60 } });
+
+test("Wait holds after auto-resume was off, and says the agent needs you at the reset", async () => {
+  stage([{ address: "t1", labels: { "agent.resume": "disabled" } }], window5h(100, 20));
+  const { inbox, cx, scan, card } = await reviews();
+  inbox.setWaitReset(card("t1"), true, cx);
+  await flush(); await scan(); await scan();
+  assert.equal(card("t1").kind, "waiting-reset");
+  assert.match(card("t1").reason, /needs you then$/);
+  inbox.close();
+});
+
+test("a stopped card names no reset when no window is near its limit", async () => {
+  stage([{ address: "t1" }], (now) => ({ five_hour: { used_percentage: 100, resets_at: now - 120 }, seven_day: { used_percentage: 40, resets_at: now + 3 * 86400 } }));
+  const { inbox, card } = await reviews();
+  assert.equal(card("t1").resetsAt, null);
+  assert.doesNotMatch(card("t1").reason, /resets/);
+  inbox.close();
+});
+
+test("another machine's waiting agent keeps its card", async () => {
+  fake.machines = [{ name: "vps", state: "connected" }];
+  const now = stage([{ address: "vps/t7" }], window5h(100, 20));
+  fake.terminals[0].labels["relevo.wait-reset"] = `${now + 1200}:${now}:1`;
+  const { inbox, card } = await reviews();
+  assert.equal(card("vps/t7")?.kind, "waiting-reset");
+  inbox.close();
+});
+
+test("an armed wait outlives a late status, and takes the window that filled", async () => {
+  const now = stage([{ address: "t1", status: "working", labels: { "relevo.wait-armed": "1" } }], (at) => ({
+    five_hour: { used_percentage: 97, resets_at: at + 1200 }, seven_day: { used_percentage: 100, resets_at: at + 3 * 86400 } }));
+  fake.terminals[0].labels["relevo.wait-armed"] = String(now + 1200);
+  const { inbox, scan, card, labels } = await reviews();
+  await scan();
+  assert.equal(labels("t1")["relevo.wait-armed"], String(now + 1200), "still working: not promoted yet");
+  fake.agents[0].status = "done";
+  await scan(); await scan();
+  assert.equal(card("t1").resetsAt, now + 3 * 86400);
+  assert.ok(labels("t1")["relevo.wait-reset"].startsWith(`${now + 3 * 86400}:`));
+  inbox.close();
+});
+
+test("an agent that asks something alerts while it has a wait, and one stopping into an armed wait doesn't", async () => {
+  fake.window = { active: false };
+  const now = 1_700_000_000, banners = () => fake.execs.filter((c) => c.includes("terminal-notifier") && c.includes("-title"));
+  const begin = () => {
+    stage([{ address: "t1", status: "working", labels: { "agent.stop": "", "relevo.wait-armed": String(now + 600) } }]);
+    fake.exec = (cmd) => (cmd === "sh" ? { code: 0, stdout: "/usr/bin/terminal-notifier\n/usr/bin/herdr-app\n" } : { code: 0, stdout: "" });
+    const watch = new AgentWatch();
+    watch.tick(null, now);
+    fake.terminals[0].labels["agent.stop"] = "rate_limit";
+    return watch;
+  };
+  const quiet = begin();
+  quiet.tick(null, now + 1);
+  fake.agents[0].status = "done";
+  quiet.tick(null, now + 2);
+  await flush();
+  assert.deepEqual(banners(), []);
+  const asks = begin();
+  fake.agents[0].status = "blocked";
+  asks.tick(null, now + 1);
+  await flush();
+  assert.match(banners().join("\n"), /t1 needs you/);
+});
+
+test("Wait marks every agent the limit stopped, once, and only agents whose hook reports a stop", async () => {
+  const now = stage([{ address: "t1" }, { address: "t2" }, { address: "t3", status: "working", labels: { "agent.stop": "" } }]);
+  const quotas = { [own]: { h5: { pct: 100, resets: now + 1200 } } }, marked = () => fake.execs.filter((c) => c.startsWith("hc label")).map((c) => c.split(" ")[2]);
+  await handoffMod.waitFrom(own, quotas);
+  assert.deepEqual(marked(), ["t1", "t2"]);
+  fake.execs.length = 0;
+  await handoffMod.waitFrom(own, quotas);
+  assert.deepEqual(marked(), ["t3"], "the stopped ones wait already: the one at work is armed");
+  fake.execs.length = 0;
+  await handoffMod.waitFrom(own, quotas);
+  assert.deepEqual(marked(), []);
+
+  fake.agents = [{ address: "t9", status: "working" }];
+  fake.terminals = [{ address: "t9", agent: "codex", state: "live", labels: {} }];
+  fake.stored["relevo.alerted"] = {};
+  quotaAlerts({ codex: { h5: { pct: 96, resets: now + 600 } } }, { now, strategy: "wait-for-reset" });
+  assert.equal(fake.notices.at(-1).action.name, "relevo.handoff-from-codex");
+});
+
+test("in place of a paused account, waiting for the reset picks one with room", () => {
+  const fullQ = { h5: { pct: 100, resets: Date.now() / 1000 + 3600 } }, roomyQ = { h5: { pct: 10 } }, third = ACCOUNTS.map((a) => a.key).find((k) => k !== own && k !== other);
+  const quotas = Object.fromEntries([...ACCOUNTS.map((a) => a.key), "codex"].map((k) => [k, k === other ? roomyQ : fullQ]));
+  toggleRoutingPause(own);
+  const sidebar = Object.assign(Object.create(Sidebar.prototype), { quota: quotas });
+  assert.equal(sidebar.best("/home/test/code/app", { strategy: "wait-for-reset" }), other);
+  fake.stored["relevo.runs.accounts"] = { executor: "codex", reviewer: own };
+  assert.deepEqual(runAccountsFor("/home/test/code/app", { ...quotas, ...(third ? { [third]: fullQ } : {}) }, { strategy: "wait-for-reset" }), { executor: "codex", reviewer: other });
+  toggleRoutingPause(own);
 });

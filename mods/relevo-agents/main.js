@@ -7,6 +7,7 @@ import * as herdr from "herdr";
 import { agents, exec, terminals, panes, focused, home, machines, spaces, run, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { theme } from "./lib/readable.js";
 import { folderColor, machineLook } from "./folder-colors.js";
+import { limitWait } from "./lib/limit-wait.js";
 import { folderOfSpace, kidStatus, leadPanes, plainTurn, RANK, rankOf as baseRankOf, turnOf as agentTurnOf } from "./lib/grouping.js";
 import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
 import { cacheState, contextWindowFor, formatModelName, kTokens } from "./lib/pulse.js";
@@ -496,10 +497,11 @@ export default class Agents extends View {
     this.track(list, now);
     this.hold(list);
     const byPriority = sort.id === "priority";
-    const waitResets = shared("relevo.waitResets") ?? {};
-    const isWaitingReset = (a) => a.status !== "working" && a.status !== "blocked" && Boolean(waitResets[a.address]);
+    const terms = new Map(live.map((k) => [k.address, k]));
+    // What an agent waiting for its plan limit to reset says, by address.
+    const waits = new Map(list.map((a) => [a.address, limitWait(terms.get(a.address)?.labels, { status: a.status, turn: terms.get(a.address)?.turn, now: now / 1000 }).says]));
     this.subStates = new Map(list.map((a) => [a.address, this.tree(live, a.address).map((s) => kidStatus(s.t, this.listed))]));
-    const urgency = new Map(list.map((a) => [a.address, Math.max(isWaitingReset(a) ? RANK.working : this.rank(a), ...this.subStates.get(a.address).map((s) => RANK[s] ?? 0))]));
+    const urgency = new Map(list.map((a) => [a.address, Math.max(waits.get(a.address) ? RANK.working : this.rank(a), ...this.subStates.get(a.address).map((s) => RANK[s] ?? 0))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
     this.migratePins(live);
@@ -571,7 +573,7 @@ export default class Agents extends View {
     const contexts = shared("relevo.agentContext") ?? {}, machineList = machines(), awayWhy = shared("relevo.machines") ?? {};
     const row = (a, i, subs = []) => {
       // A settled result has been dealt with, so it no longer waits on me.
-      const waitReset = a.status !== "working" && a.status !== "blocked" ? waitResets[a.address] ?? null : null;
+      const waitReset = waits.get(a.address);
       const baseTurn = isSettled(a) ? plainTurn(a.status) : this.turnOf(a);
       const turn = waitReset && baseTurn !== "me" ? "flight" : baseTurn, me = turn === "me";
       // What waits on me keeps its first line for the reason: its ticket and age go to the line below.

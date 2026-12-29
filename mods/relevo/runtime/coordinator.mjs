@@ -19,7 +19,7 @@ import { proposePreference, updatePreference, deletePreference, preferencesFor, 
 import { loadReviewRules } from './review-rules.mjs';
 import * as config from '../config.js';
 import { openTaskIn } from '../lib/run-folder.js';
-import { checksStopped } from '../lib/engine.js';
+import { checksStopped, limitHeld } from '../lib/engine.js';
 import { draftBody } from '../lib/workflow-navigation.js';
 import { commitTrouble } from '../lib/run-words.js';
 import { LEVELS, CONVENTIONAL, cleanReport, commitMessage, reviewStatus, feedbackOf, cleanProgress } from '../lib/run-report.js';
@@ -505,7 +505,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
     }
     if (action === 'reconcile') {
       const active = before.attempts.at(-1);
-      if (!active || !['uncertain', 'sending'].includes(active.delivery)) throw Error('No uncertain attempt to reconcile');
+      if (!active || !(['uncertain', 'sending'].includes(active.delivery) || limitHeld(before))) throw Error('No uncertain attempt to reconcile');
       if (payload.attemptId !== active.id || payload.confirmStopped !== true) throw Error('Inspect the agent, then explicitly confirm this attempt stopped');
       // Stopped: its terminal is gone or finished, or the agent rests; where it is now doesn't matter.
       const seen = await hc(['get', '--json', active.address]);

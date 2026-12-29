@@ -170,21 +170,20 @@ export class Sidebar {
     run("tab.new", { folder: pane?.cwd ?? f?.cwd ?? undefined, argv });
   }
 
-  // The Claude account with the most room left (or expiring soonest, or repo's own under wait-for-reset); skips paused accounts.
+  // The Claude account with the most room left (or expiring soonest); under wait-for-reset, the folder's own. Skips paused accounts.
   best(folder, opts = {}) {
     const own = CONTEXTS.find((c) => c.key === contextOfPath(folder))?.account;
     const all = [...new Set([own, ...FALLBACK, ...ACCOUNTS.map((a) => a.key)])].filter((k) => ACCOUNTS.some((a) => a.key === k));
     const { strategy, disabled: paused } = routing(opts), active = all.filter((k) => !paused.has(k));
-    if (isWaitStrategy(strategy)) {
-      const stay = own && ACCOUNTS.some((a) => a.key === own) && !paused.has(own) ? own : active[0] ?? all[0];
-      const q = this.quota?.[stay];
+    if (isWaitStrategy(strategy) && ACCOUNTS.some((a) => a.key === own) && !paused.has(own)) {
+      const q = this.quota?.[own];
       const used = [q?.h5 && `5h ${q.h5.pct}%`, q?.d7 && `${windowLabel(q.d7, "7d")} ${q.d7.pct}%`].filter(Boolean).join(" · ");
       notify({
-        title: `Starting ${ACCOUNTS.find((a) => a.key === stay).label}`,
+        title: `Starting ${ACCOUNTS.find((a) => a.key === own).label}`,
         body: used ? `Wait for reset · ${used}` : "Wait for reset",
         level: "info", timeout: 2500,
       });
-      return stay;
+      return own;
     }
     const pool = active.some((k) => !full(this.quota?.[k])) ? active : all;
     const pick = strategy === "expiring-first"

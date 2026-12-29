@@ -1,6 +1,6 @@
 import "./fake/git-env.mjs";
 import { test } from "node:test";
-import { setTimeout, clearTimeout } from "node:timers";
+import { setImmediate, setTimeout, clearTimeout } from "node:timers";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -1626,7 +1626,7 @@ async function rateLimitFixture({ maxMinutes = 20 } = {}) {
   const runCommand = async ([, ...args]) => {
     if (args[0] === "get") {
       const st = actorState.get(args[2]) ?? { state: "idle", labels: { "agent.account": "personal" } };
-      if (st.gone) return { code: 1, stdout: "", stderr: "no such terminal" };
+      if (st.gone) return { code: 1, stdout: "", stderr: '{"kind": "not_found"}' };
       return { code: 0, stdout: JSON.stringify({ state: "live", status: { app: "claude", state: st.state }, labels: st.labels ?? {}, report: st.report ?? null, cwd: root, turn: st.turn ?? 1 }) };
     }
     if (args[0] === "send") { sends.push(args); return { code: 0, stdout: "", stderr: "" }; }
@@ -1846,4 +1846,119 @@ test("Runs: a wait that passed stays blocked, Stop waiting ends a wait of days, 
   working.setActor("exec-rl", { ...limited(), state: "working" });
   await working.runtime.tick();
   assert.equal(working.task().attempts.at(-1).rateLimitedAt, undefined);
+});
+
+test("Runs: a limit's reset is read once from the agent's message, and from the window that filled", async (t) => {
+  const said = await rateLimitFixture();
+  t.after(() => fs.rmSync(said.base, { recursive: true, force: true }));
+  await said.runtime.tick();
+  said.setActor("exec-rl", { state: "blocked", report: { msg: "Individual quota reached. Resets in 1h0m0s." } });
+  await said.runtime.tick();
+  const reset = said.task().attempts.at(-1).resetsAt;
+  assert.equal(reset, said.now + 3600_000);
+  said.setNow(said.now + 50 * 60000);
+  await said.runtime.tick();
+  assert.equal(said.task().attempts.at(-1).resetsAt, reset);
+  said.setNow(said.now + 12 * 60000);
+  await said.runtime.tick();
+  assert.equal(said.task().state, "blocked");
+
+  // Armed at the alert for the weekly reset; the 5-hour window filled first.
+  const armed = await rateLimitFixture();
+  t.after(() => fs.rmSync(armed.base, { recursive: true, force: true }));
+  await armed.runtime.tick();
+  const sec = armed.now / 1000;
+  armed.writeQuota("personal", { updated: sec, rate_limits: { five_hour: { used_percentage: 100, resets_at: sec + 3600 }, seven_day: { used_percentage: 96, resets_at: sec + 5 * 86400 } } });
+  armed.setActor("exec-rl", { state: "done", labels: { "agent.account": "personal", "agent.stop": "rate_limit", "relevo.wait-armed": String(sec + 5 * 86400) } });
+  await armed.runtime.tick();
+  assert.equal(armed.task().attempts.at(-1).resetsAt, (sec + 3600) * 1000);
+  // Once that window starts over, only the armed guess is left; the wait keeps its end.
+  armed.setNow(armed.now + 3600_000 + 30_000);
+  await armed.runtime.tick();
+  assert.equal(armed.task().attempts.at(-1).resetsAt, (sec + 3600) * 1000);
+});
+
+test("Runs: a passed wait without a time does not start again, and an unknown quota is a limit", async (t) => {
+  const passed = await rateLimitFixture();
+  t.after(() => fs.rmSync(passed.base, { recursive: true, force: true }));
+  await passed.runtime.tick();
+  const sec = passed.now / 1000, stopped = (extra) => ({ state: "done", labels: { "agent.account": "personal", "agent.stop": "rate_limit", ...extra } });
+  passed.writeQuota("personal", { updated: sec, rate_limits: { five_hour: { used_percentage: 100, resets_at: sec + 1800 } } });
+  passed.setActor("exec-rl", stopped({ "relevo.wait-reset": `0:${sec}:1` }));
+  await passed.runtime.tick();
+  assert.equal(passed.task().state, "running");
+  for (const later of [32 * 60000, 15000, 48 * 3600_000]) {
+    passed.setNow(passed.now + later);
+    await passed.runtime.tick();
+    assert.equal(passed.task().state, "blocked");
+  }
+  passed.setActor("exec-rl", stopped({ "relevo.wait-reset": `0:${Math.ceil(passed.now / 1000)}:1` }));
+  await passed.runtime.tick();
+  assert.equal(passed.task().state, "running", "a new Wait starts it again");
+
+  const unknown = await rateLimitFixture();
+  t.after(() => fs.rmSync(unknown.base, { recursive: true, force: true }));
+  await unknown.runtime.tick();
+  unknown.setActor("exec-rl", stopped());
+  await unknown.runtime.tick();
+  assert.equal(unknown.task().stoppedBy, "limit");
+});
+
+test("Runs: an agent's own words about a rate limit are not a limit", async (t) => {
+  for (const actor of [{ state: "done", report: { msg: "I added the rate limit middleware" } }, { state: "blocked", report: { msg: "Allow editing the rate limit test?" } }]) {
+    const f = await rateLimitFixture();
+    t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+    await f.runtime.tick();
+    f.setActor("exec-rl", actor);
+    await f.runtime.tick();
+    assert.equal(f.task().state, "running", actor.state);
+    assert.equal(f.task().attempts.at(-1).rateLimitedAt, undefined);
+  }
+});
+
+test("Runs: a run stopped by a limit can be reconciled, and starts again after Stop all", async (t) => {
+  const held = async () => {
+    const f = await rateLimitFixture();
+    t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+    await f.runtime.tick();
+    f.setActor("exec-rl", { state: "done", labels: { "agent.account": "personal", "agent.stop": "rate_limit", "agent.resume": "disabled" } });
+    await f.runtime.tick();
+    assert.equal(f.task().stoppedBy, "limit");
+    return f;
+  };
+  const closed = await held();
+  closed.setActor("exec-rl", { gone: true });
+  closed.setNow(closed.now + 24 * 3600_000);
+  await closed.runtime.tick();
+  await closed.runtime.command({ action: "reconcile", taskId: closed.taskId, attemptId: closed.task().attempts.at(-1).id, confirmStopped: true });
+  closed.setActor("exec-rl", { state: "idle", labels: { "agent.account": "personal" } });
+  await closed.runtime.command({ action: "resume", taskId: closed.taskId });
+  await closed.runtime.tick();
+  assert.equal(closed.task().state, "running");
+  assert.equal(closed.sends.length, 2);
+
+  const off = await held();
+  await assert.rejects(off.runtime.command({ action: "resume", taskId: off.taskId }), /may still be running/);
+  await off.runtime.command({ action: "stop" });
+  off.report("completed", "Done before the stop");
+  await off.runtime.command({ action: "resume", taskId: off.taskId });
+  assert.equal(off.runtime.read().engine.enabled, true);
+  await off.runtime.tick();
+  assert.equal(off.task().attempts[0].state, "reported");
+});
+
+test("a tick that comes before the first beat after a sleep already counts it", async (t) => {
+  const f = await rateLimitFixture();
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  await f.runtime.tick();
+  let now = f.now, wake, seen;
+  const processRef = new EventEmitter(), timers = { ...globalThis, setTimeout: (fn) => { fn(); return 1; }, clearTimeout() {}, setInterval: () => 1, clearInterval() {} };
+  const serving = serve(f.home, { processRef, timers, clock: () => now, eventWatch: (_addresses, schedule) => { wake = schedule; return { close() {} }; },
+    runtimeFactory: () => ({ recover() {}, read: () => f.runtime.read(), tick: async () => { seen = f.task().attempts.at(-1).pausedMs ?? 0; } }) });
+  await new Promise((resolve) => setImmediate(resolve));
+  now += 3600_000;
+  wake();
+  processRef.emit("SIGTERM");
+  await serving;
+  assert.ok(seen > 3500_000, String(seen));
 });

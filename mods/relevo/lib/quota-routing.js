@@ -5,9 +5,6 @@ export const NEAR_FULL = 90;
 export const TIGHT_MINUTES = 15;
 export const NEAR_RESET_MINUTES = 30;
 export const AUTO_RESUME_MAX_SECONDS = 24 * 3600;
-export const WAIT_RESET_LABEL = "relevo.wait-reset";
-export const WAIT_ARMED_LABEL = "relevo.wait-armed";
-export const WAIT_GRACE_SECONDS = 60;
 export const QUOTA_STRATEGIES = ["least-used", "expiring-first", "wait-for-reset"];
 export const ROUTING_PAUSED = "relevo.quota.paused";
 // { account: { at, resets, terminal } }: the accounts out of Fable, with room for every other model.
@@ -22,73 +19,11 @@ export const tightWindow = (q) => ((q?.h5?.pct ?? 0) >= (q?.d7?.pct ?? 0) ? "5h"
 export const quotaStrategy = (cfg) => (QUOTA_STRATEGIES.includes(cfg?.QUOTA_STRATEGY) ? cfg.QUOTA_STRATEGY : "least-used");
 export const isWaitStrategy = (strategy) => strategy === "wait-for-reset";
 
-// Effective reset timestamp (seconds) for a near-full or full account, or null if unknown/expired.
-export function limitResetAt(q, now = Date.now() / 1000, { minPct = 0 } = {}) {
-  if (!q) return null;
-  const future = (w) => (Number.isFinite(w?.resets) && w.resets > now ? w : null);
-  const h5 = future(q.h5), d7 = future(q.d7);
-  const fulls = [h5, d7].filter((w) => w && (w.pct ?? 0) >= 100);
-  if (fulls.length) return Math.max(...fulls.map((w) => w.resets));
-  if (minPct > 0) {
-    const hot = [h5, d7].filter((w) => w && (w.pct ?? 0) >= minPct);
-    if (!hot.length) return null;
-    if (hot.length === 1) return hot[0].resets;
-    if (h5 && h5.resets - now <= AUTO_RESUME_MAX_SECONDS) return h5.resets;
-    return Math.max(...hot.map((w) => w.resets));
-  }
-  const primary = (q.h5?.pct ?? -1) >= (q.d7?.pct ?? -1) ? q.h5 : q.d7;
-  const secondary = primary === q.h5 ? q.d7 : q.h5;
-  if (future(primary)) return primary.resets;
-  if (future(secondary) && ((secondary.pct ?? 0) >= NEAR_FULL || !primary)) return secondary.resets;
-  return null;
-}
-
 export const isResetNear = (resetsAt, now = Date.now() / 1000, thresholdMinutes = NEAR_RESET_MINUTES) =>
   Number.isFinite(resetsAt) && resetsAt > now && (resetsAt - now) <= thresholdMinutes * 60;
 
 export const shouldPreferWait = ({ strategy = "least-used", resetsAt = null, now = Date.now() / 1000, thresholdMinutes = NEAR_RESET_MINUTES } = {}) =>
   isWaitStrategy(strategy) || isResetNear(resetsAt, now, thresholdMinutes);
-
-export const waitResetValue = (resetsAt = 0, markedAt = Math.floor(Date.now() / 1000), turn = 0) =>
-  `${Math.max(0, Math.round(resetsAt || 0))}:${Math.max(0, Math.round(markedAt || 0))}:${Math.max(0, Number(turn) || 0)}`;
-
-export function parseWaitReset(raw) {
-  const m = /^(\d+):(\d+):(\d+)$/.exec(String(raw ?? ""));
-  if (!m) return null;
-  const markedAt = Number(m[2]);
-  if (!markedAt) return null;
-  return { resetsAt: Number(m[1]), markedAt, turn: Number(m[3]) };
-}
-
-export const waitArmedValue = (resetsAt = 0) => `${Math.max(0, Math.round(resetsAt || 0))}`;
-
-export function parseWaitArmed(raw) {
-  const m = /^(\d+)$/.exec(String(raw ?? ""));
-  return m ? { resetsAt: Number(m[1]) } : null;
-}
-
-export function waitResetState(waitRaw, armedRaw, { stopError = null, resume = null, status = null, turn = 0, now = Date.now() / 1000, grace = WAIT_GRACE_SECONDS } = {}) {
-  const wait = parseWaitReset(waitRaw);
-  const armed = parseWaitArmed(armedRaw);
-  const hasAny = Boolean(waitRaw) || Boolean(armedRaw);
-  const resumeFailed = resume === "stale" || resume === "disabled";
-  if (stopError === "rate_limit" && !resumeFailed) {
-    if (wait) {
-      if (status === "working" || (Number.isFinite(turn) && turn > wait.turn)) return { kind: "clear" };
-      if (wait.resetsAt > 0 && now >= wait.resetsAt + grace) return { kind: "expired", ...wait };
-      return { kind: "active", ...wait };
-    }
-    if (armed) {
-      if (armed.resetsAt === 0 || now < armed.resetsAt + grace) return { kind: "promote", resetsAt: armed.resetsAt };
-      return { kind: "clear" };
-    }
-    return hasAny ? { kind: "clear" } : { kind: "none" };
-  }
-  if (!resumeFailed && armed && (armed.resetsAt === 0 || now < armed.resetsAt + grace)) {
-    return { kind: "armed", resetsAt: armed.resetsAt, clearWait: Boolean(waitRaw) };
-  }
-  return hasAny ? { kind: "clear" } : { kind: "none" };
-}
 
 export const isFable = (model) => /\bfable\b/i.test(model ?? "");
 export const fableLimit = (limits, key, model, now = Date.now() / 1000) => (isFable(model) && limits?.[key]?.resets > now ? limits[key] : null);

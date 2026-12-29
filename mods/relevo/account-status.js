@@ -6,15 +6,15 @@ import { Sidebar } from './sidebar.js';
 import { ACCOUNTS, CODEX, agentAccounts, chip, isRoutingPaused, providerFor, quotaError, routing, toggleRoutingPause } from './accounts.js';
 import { accountFor } from './context.js';
 import { clearFableLimit } from './fable-limit.js';
-import { fableLimit } from './lib/quota-routing.js';
+import { fableLimit, shouldPreferWait } from './lib/quota-routing.js';
 import { openSettings } from './settings.js';
 import { openUsage } from './usage.js';
 import { openWeek } from './week.js';
-import { handoffAgent, handoffFrom, stoppedFableAgent, waitAgent } from './handoff.js';
+import { handoffAgent, handoffFrom, stoppedFableAgent, waitTargets } from './handoff.js';
 import { band, button, digit, grabFocus, hairline, held, icon, keycap, meTint, overlayHeight, paced, quotaTone, surface, withKey } from './ui.js';
 import { clock, duration, resetClock, resetText, windowLabel } from './lib/time.js';
 import { HANDOFF_AT, QUOTA_WARN, accountNote, quotaRingDots, quotaStatusText, quotaSummary, readAge } from './lib/account-status.js';
-import { limitResetAt, shouldPreferWait } from './lib/quota-routing.js';
+import { limitResetAt } from './lib/limit-wait.js';
 import { taskBag } from './lib/tasks.js';
 
 const BAND = 108;
@@ -174,7 +174,7 @@ export class AccountStatus extends Sidebar {
   // Start a session, wait for the reset, or move the agent of an account about to stop, or out of Fable, to another one.
   action(account, s = this.summary(account), opts = {}) {
     const now = opts.now ?? Date.now() / 1000, resetsAt = limitResetAt(this.quota?.[account.key], now);
-    if (s.pct >= HANDOFF_AT && shouldPreferWait({ strategy: routing(opts).strategy, resetsAt, now }) && waitAgent(account.key)) {
+    if (s.pct >= HANDOFF_AT && shouldPreferWait({ strategy: routing(opts).strategy, resetsAt, now }) && waitTargets(account.key).length) {
       return {
         label: 'Wait', tip: `Wait for ${account.label}'s quota to reset${resetsAt ? ` (resets ${clock(resetsAt, now)})` : ''}`,
         run: () => { run(`relevo.wait-from-${account.key}`); this.dismiss(); },

@@ -1,7 +1,7 @@
 // Marking a local card addressed or waiting for quota reset. Mixed into Inbox, so `this` is the Inbox.
 import { exec, notify, terminals } from "herdr";
 import { ADDRESSED_LABEL, addressedValue, staleAddressed } from "./lib/addressed.js";
-import { WAIT_ARMED_LABEL, WAIT_RESET_LABEL, waitResetValue } from "./lib/quota-routing.js";
+import { WAIT_ARMED_LABEL, WAIT_RESET_LABEL, waitResetValue } from "./lib/limit-wait.js";
 import { taskBag } from "./lib/tasks.js";
 
 export class LocalAddressed {

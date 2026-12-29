@@ -333,6 +333,19 @@ test('decision drafts cannot leak from one task into another task', async () => 
   v.editDecisionNote(a, false, cx); assert.equal(v.form.decision.value(), 'Only for A'); v.close();
 });
 
+test('a run its agent plan limit stopped can be unlocked, and resumed after Stop all', async () => {
+  const { v, cx } = await setup();
+  const task = { id: 'task', goalId: 'g', title: 'Task', root: '/repo', state: 'blocked', stoppedBy: 'limit', error: 'Plan limit reached', round: 1, maxRounds: 2, checksResult: [],
+    attempts: [{ id: 'a1', role: 'executor', address: 'gone', state: 'running', delivery: 'acknowledged' }] };
+  v.tasks = [task]; v.selected = 'task';
+  click(find(v.render(), 'workflow-inspect-a1'), cx);
+  assert.ok(find(v.render(), 'workflow-reconcile-a1').handlers.on_click, 'its terminal is gone');
+  assert.equal(find(v.render(), 'workflow-action-resume'), null);
+  v.tasks = [{ ...task, paused: true }];
+  assert.ok(find(v.render(), 'workflow-action-resume'));
+  v.close();
+});
+
 test('number shortcuts follow the visible tab order and Escape keeps an input draft', async () => {
   const { v, cx } = await setup();
   v.tasks = [{ id: 'result', goalId: 'g', title: 'Result', state: 'needs_you' }]; v.selected = 'result';

@@ -7,8 +7,9 @@ import { exec, home, run, agents, panes, readTextFile, terminals, shared, setSha
 import { theme } from "./lib/readable.js";
 import { loadClaudeQuotas, routing } from "./accounts.js";
 import { accountFor, contextOfPath, inFocus } from "./context.js";
-import { ago, clock, nextSince, resumesLabel } from "./lib/time.js";
-import { WAIT_RESET_LABEL, limitResetAt, shouldPreferWait, waitResetState, waitResetValue } from "./lib/quota-routing.js";
+import { ago, clock, nextSince } from "./lib/time.js";
+import { FABLE_LIMITS, shouldPreferWait } from "./lib/quota-routing.js";
+import { WAIT_ARMED_LABEL, WAIT_RESET_LABEL, limitQuota, limitResetAt, limitWait } from "./lib/limit-wait.js";
 import { terminalAccount } from "./lib/handoff.js";
 import { today, duration } from "./ledger.js";
 import { openReview, REVIEW_SHORTCUT_ACTIONS } from "./review.js";
@@ -62,8 +63,6 @@ const HEAD_FOR = 15000;
 const hc = (args) => exec("hc", args);
 // Why each waiting agent waits: address -> a short line, for the agents list.
 const REASONS = "relevo.reasons";
-// Agents waiting for quota reset: address -> short resume label, for the agents list.
-const WAIT_RESETS = "relevo.waitResets";
 // Open PRs in Now by repo name, and how many need you, for the Spaces list.
 export const REPO_PRS = "relevo.repoPRs";
 // The same by clone, whose remote was read, for Dispatch: two owners can each have an "api".
@@ -151,7 +150,6 @@ export class Inbox {
     if (!panels.includes("inbox")) setShared("workspace.panels", [...panels, "inbox"]);
     this.labelling = {};
     this.waitLabelling = {};
-    this.waitResets = {};
     this.terms = new Map();
     this.glance = glanceEnabled() ? new GlanceExporter() : null;
     this.glanceScreenEvents = [];
@@ -251,7 +249,6 @@ export class Inbox {
       setBadge(n ? String(n) : null);
     }
     this.publishReasons();
-    this.publishWaitResets();
     this.publishAgentPRs();
     this.publishRepoPRs(entries);
     this.publishSettled();
@@ -297,11 +294,6 @@ export class Inbox {
   publishReasons() {
     const now = this.waitingReasons();
     if (JSON.stringify(shared(REASONS) ?? {}) !== JSON.stringify(now)) setShared(REASONS, now);
-  }
-
-  publishWaitResets() {
-    const now = this.waitResets ?? {};
-    if (JSON.stringify(shared(WAIT_RESETS) ?? {}) !== JSON.stringify(now)) setShared(WAIT_RESETS, now);
   }
 
   // A scan stuck on a call that never came back stops blocking the next one after LOCAL_STUCK.
@@ -362,35 +354,17 @@ export class Inbox {
         this.places = places;
         // Another machine's agent can still ask: its question is read over Herdr; its diff would need that machine's git.
         const known = machines(), termsByAddr = new Map(terminals().map((k) => [k.address, k]));
-        const ctxMap = shared(AGENT_CONTEXT) ?? {}, waitResets = {}, nowSec = Date.now() / 1000;
+        const ctxMap = shared(AGENT_CONTEXT) ?? {}, nowSec = Date.now() / 1000;
         for (const a of [...all].sort((x, y) => marked(x) - marked(y))) {
           const term = termsByAddr.get(a.address), labels = term?.labels;
           const stopError = labels?.["agent.stop"] || null;
-          const resumeLabel = labels?.["agent.resume"] || null;
-          const acct = terminalAccount(term);
-          const quota = acct ? this.quotas?.[acct] ?? null : null;
+          const acct = terminalAccount(term), quota = limitQuota(labels, this.quotas?.[acct], shared(FABLE_LIMITS)?.[acct]);
           const resetsAt = stopError === "rate_limit" ? limitResetAt(quota, nowSec) : null;
-          const waitState = waitResetState(this.waitResetLabel(a.address), this.waitArmedLabel(a.address), {
-            stopError, resume: resumeLabel, status: a.status, turn: term?.turn ?? 0, now: nowSec,
-          });
-          let isWaiting = false, waitResetsAt = null;
-          if (waitState.kind === "promote") {
-            const effReset = waitState.resetsAt || resetsAt || 0;
-            this.writeWaitReset(a.address, waitResetValue(effReset, nowSec, term?.turn ?? 0), cx);
-            isWaiting = true;
-            waitResetsAt = effReset || null;
-          } else if (waitState.kind === "active") {
-            if (waitState.resetsAt === 0 && resetsAt > 0) {
-              this.writeWaitReset(a.address, waitResetValue(resetsAt, waitState.markedAt, waitState.turn), cx);
-            }
-            isWaiting = true;
-            waitResetsAt = (waitState.resetsAt || resetsAt) || null;
-          } else if (waitState.kind === "expired" || waitState.kind === "clear") {
-            this.clearWaitLabels(a.address, cx);
-          } else if (waitState.kind === "armed" && waitState.clearWait) {
-            hc(["label", a.address, `${WAIT_RESET_LABEL}=`]).catch(() => {});
-          }
-          if (isWaiting) waitResets[a.address] = resumesLabel(waitResetsAt, nowSec);
+          const wait = limitWait({ ...labels, [WAIT_RESET_LABEL]: this.waitResetLabel(a.address), [WAIT_ARMED_LABEL]: this.waitArmedLabel(a.address) },
+            { status: a.status, turn: term?.turn, quota, now: nowSec });
+          const isWaiting = wait.kind === "waiting";
+          if (isWaiting && wait.label !== this.waitResetLabel(a.address)) this.writeWaitReset(a.address, wait.label, cx);
+          else if (wait.kind === "over") this.clearWaitLabels(a.address, cx);
           const mcpWait = Boolean(labels?.["agent.mcp"]);
           const asked = !isWaiting && asksInProse(a, labels, ctxMap[a.address]);
           const urgent = a.status === "blocked" || (Boolean(stopError) && !isWaiting) || mcpWait || asked;
@@ -400,7 +374,7 @@ export class Inbox {
             if (!urgent) continue;
           }
           const machine = machineOf(a.address), look = machine ? machineLook(machine, known) : null;
-          if (a.status === "working" || (machine && (!urgent || look.away))) continue;
+          if (a.status === "working" || (machine && ((!urgent && !isWaiting) || look.away))) continue;
           const pane = byPane.get(a.pane);
           if (!pane?.cwd && !machine) continue;
           const top = machine ? "" : this.tops.get(pane.cwd) ?? "";
@@ -420,7 +394,7 @@ export class Inbox {
           }
           if (stopError) {
             if (isWaiting) {
-              items.push({ kind: "waiting-reset", agent: a, top, repo, branch: pane?.branch, machine: look, stopError, account: acct, resetsAt: waitResetsAt, reason: resumesLabel(waitResetsAt, nowSec) });
+              items.push({ kind: "waiting-reset", agent: a, top, repo, branch: pane?.branch, machine: look, stopError, account: acct, resetsAt: wait.resetsAt, reason: wait.says });
               continue;
             }
             const reason = stopError === "rate_limit" && resetsAt ? `${stopReason(stopError)} · resets ${clock(resetsAt, nowSec)}` : stopReason(stopError);
@@ -475,16 +449,13 @@ export class Inbox {
         // Redraw only when a card or today's time changed, not on every scan.
         const sign = JSON.stringify([
           local.map((i) => [i.agent.address, i.kind, i.stopError ?? null, i.resetsAt ?? null, i.reason ?? null, i.mcpWait ?? false, i.machine?.color, i.files, i.add, i.del, i.said, Math.floor(i.at / 60), this.addressedLabel(i.agent.address)]),
-          waitResets,
           this.today,
         ]);
         this.local = local;
-        this.waitResets = waitResets;
         // A reply whose question went away (answered in the terminal) would keep holding the keyboard.
         if (this.replying && !local.some((i) => i.kind === "blocked" && i.agent.address === this.replying)) { this.replying = null; this.replyKey = null; this.reply?.blur?.(); }
         if (taskBag(this).closed) return;
         this.publishReasons();
-        this.publishWaitResets();
         this.publishAgentPRs();
         await this.watchRepos(seen, cx);
         if (taskBag(this).closed) return;

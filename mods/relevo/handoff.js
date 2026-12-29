@@ -6,7 +6,8 @@ import { clock, resetClock, resumesLabel } from "./lib/time.js";
 import { ACCOUNTS, accountOf, agentAccounts, claudeAccounts, loadClaudeQuotas, chip, full, routing } from "./accounts.js";
 import { band, digit, grabFocus, held, keycap, menuTitle, spinner, surface } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
-import { WAIT_ARMED_LABEL, WAIT_RESET_LABEL, bestAlternate, expiringReason, fableLimit, isWaitStrategy, limitResetAt, rankAlternates, waitArmedValue, waitResetValue } from "./lib/quota-routing.js";
+import { FABLE_LIMITS, bestAlternate, expiringReason, fableLimit, isWaitStrategy, rankAlternates } from "./lib/quota-routing.js";
+import { limitQuota, limitResetAt, limitWait, waitLabels } from "./lib/limit-wait.js";
 import { agentModel, clearFableLimit } from "./fable-limit.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
 import { tightestWindow } from "./lib/account-status.js";
@@ -55,16 +56,15 @@ export function handoffAgent(account) {
     ?? null;
 }
 
-// For waiting on a quota reset: prefer an agent already stopped by limit (including unfocused done/idle),
-// then focused, blocked, or working.
-export function waitAgent(account) {
-  const byAddr = new Map(terminals().filter((k) => terminalAccount(k) === account).map((k) => [k.address, k]));
-  const list = agents().filter((a) => byAddr.has(a.address));
-  return list.find((x) => byAddr.get(x.address)?.labels?.["agent.stop"] === "rate_limit")
-    ?? list.find((x) => x.focused)
-    ?? list.find((x) => x.status === "blocked")
-    ?? list.find((x) => x.status === "working")
-    ?? null;
+// The agents that can wait for an account's reset: those its limit stopped, else those at work. One without the hook never
+// says that it stopped, so it can't wait.
+export function waitTargets(account) {
+  const status = new Map(agents().map((a) => [a.address, a.status]));
+  const free = terminals().filter((k) => k.labels?.["agent.account"] === account && status.has(k.address))
+    .map((k) => ({ ...k, status: status.get(k.address), stopped: k.labels["agent.stop"] === "rate_limit" && status.get(k.address) !== "working" }))
+    .filter((k) => !["waiting", "armed"].includes(limitWait(k.labels, k).kind));
+  const stopped = free.filter((k) => k.stopped && k.status !== "blocked");
+  return stopped.length ? stopped : free.filter((k) => !k.stopped && ["working", "blocked"].includes(k.status));
 }
 
 const modelOf = (address) => agentModel(terminals().find((k) => k.address === address)?.labels, shared(AGENT_CONTEXT)?.[address]);
@@ -81,25 +81,19 @@ export function handoffFrom(account, a = handoffAgent(account)) {
   openHandoff(a.address, "quota");
 }
 
-// Marks an account's agent to wait for quota reset via terminal labels only; never sends input to the terminal.
+// Marks an account's agents to wait for its reset, by label only: Claude may go on at that same moment, so nothing is typed.
 export async function waitFrom(account, quotas = null) {
-  const a = waitAgent(account);
-  if (!a) return notify({ title: `No ${accountOf(account).label} agent to wait for reset`, level: "info" });
-  const term = terminals().find((k) => k.address === a.address);
-  const q = quotas?.[account] ?? (await loadClaudeQuotas().catch(() => ({})))?.[account] ?? null;
-  const now = Date.now() / 1000;
-  const resetsAt = limitResetAt(q, now) ?? 0;
-  const stopped = term?.labels?.["agent.stop"] === "rate_limit";
-  const args = stopped
-    ? ["label", a.address, `${WAIT_RESET_LABEL}=${waitResetValue(resetsAt, now, term?.turn ?? 0)}`, `${WAIT_ARMED_LABEL}=`]
-    : ["label", a.address, `${WAIT_ARMED_LABEL}=${waitArmedValue(resetsAt)}`];
-  const r = await exec("hc", args).catch((e) => ({ code: 1, stderr: String(e) }));
-  if (r.code !== 0) {
-    return notify({ title: "Could not mark agent as waiting", body: r.stderr?.trim().split("\n")[0] || "hc label failed", level: "warning" });
-  }
+  const targets = waitTargets(account), { label } = accountOf(account);
+  if (!targets.length) return notify({ title: `No ${label} agent to wait for reset`, level: "info" });
+  const q = quotas?.[account] ?? (await loadClaudeQuotas().catch(() => ({})))?.[account] ?? null, now = Date.now() / 1000;
+  const marked = targets.map((k) => ({ ...k, now, resetsAt: limitResetAt(limitQuota(k.labels, q, shared(FABLE_LIMITS)?.[account]), now) ?? 0 }));
+  const results = await Promise.all(marked.map((k) => exec("hc", ["label", k.address, ...waitLabels(k)]).catch((e) => ({ code: 1, stderr: String(e) }))));
+  const failed = results.find((r) => r.code !== 0);
+  if (failed) return notify({ title: "Could not mark agent as waiting", body: failed.stderr?.trim().split("\n")[0] || "hc label failed", level: "warning" });
+  const [{ stopped, resetsAt, labels }] = marked;
   notify({
-    title: `${accountOf(account).label}: waiting for reset`,
-    body: stopped ? resumesLabel(resetsAt, now) : (resetsAt ? `Will wait if it hits the limit · resets ${clock(resetsAt, now)}` : "Will wait if it hits the limit"),
+    title: `${label}: ${marked.length > 1 ? `${marked.length} agents wait` : "waiting"} for reset`,
+    body: stopped ? resumesLabel(resetsAt, now, !labels["agent.resume"]) : `Will wait if it hits the limit${resetsAt ? ` · resets ${clock(resetsAt, now)}` : ""}`,
     level: "info", timeout: 3000,
   });
 }
