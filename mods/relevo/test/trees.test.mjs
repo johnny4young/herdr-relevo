@@ -6,13 +6,14 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fake, resetFake, calls } from "./fake/herdr.mjs";
+import { fake, resetFake, calls, logged } from "./fake/herdr.mjs";
 import { fakeCx, flush, text } from "./fake/ui.mjs";
 
 const { TreeViews } = await import("../inbox-trees.js");
-const { removalCheck, forgetWorktree, scanWorktrees, touchedAt, REMOVE_TIMEOUT } = await import("../worktrees.js");
+const { removalCheck, removeWorktree, forgetWorktree, scanWorktrees, touchedAt } = await import("../worktrees.js");
+const { REMOVE_TIMEOUT } = await import("../lib/removal.js");
 const { ignoredSummary, laneOf, reasonOf } = await import("../lib/trees.js");
-const { logRemoval } = await import("../worktree-actions.js");
+const { deleteWorktree, deletionEntry } = await import("../worktree-actions.js");
 const PATH = "/work/wt", REMOVE = /worktree remove/;
 const tree = (over = {}) => ({ main: "/work/app", path: PATH, branch: "feat", repo: "app", name: "wt", merged: true, at: 1, ...over });
 
@@ -179,8 +180,6 @@ test("Remove N leaves out a worktree that gained a space or a terminal after the
   assert.equal(v.wtError["/work/wt2"], "open in a terminal");
 });
 
-const logged = () => fake.execs.filter((l) => l.includes("deletions.log")).map((l) => JSON.parse(l.slice(l.indexOf('{"at"'))));
-
 function removable({ remove = null, log = null } = {}) {
   fake.exec = (cmd, args) => {
     if (cmd === "sh" && args[1].includes("deletions.log")) return log;
@@ -217,7 +216,7 @@ test("a removal git refuses isn't logged", async () => {
   removable({ remove: { code: 1, stderr: "fatal: contains modified files\n" } });
   const v = view(), cx = fakeCx();
   await v.removeOne(tree(), cx);
-  assert.deepEqual(logged(), []);
+  assert.deepEqual([logged(), calls(/branch -/)], [[], []]);
   assert.equal(v.wtError[PATH], "fatal: contains modified files");
 });
 
@@ -228,6 +227,36 @@ test("a log that can't be written is said, and the row still leaves", async () =
   assert.match(fake.notices[0].title, /not written to deletions\.log/);
   assert.equal(fake.notices[0].body, PATH);
   assert.deepEqual(v.worktrees, []);
+});
+
+for (const [said, remove, step, flag] of [["Remove", removeWorktree, REMOVE, "-d"], ["Delete forever", deleteWorktree, REMOVE, "-D"], ["Forget", forgetWorktree, /rm -rf/, "-d"]]) {
+  test(`closing the view while ${said} runs still logs it and deletes the branch`, async () => {
+    removable();
+    const w = tree(), v = view(w), cx = fakeCx(), base = fake.exec;
+    fake.exec = (cmd, args) => { if (step.test(args.join(" "))) cx.dispose(); return base(cmd, args); };
+    cx.spawn(() => v.removeOne(w, cx, remove, said, [".env"]));
+    await flush();
+    assert.deepEqual(logged().map((e) => [e.said, e.head, e.ignored]), [[said, "abc123", [".env"]]]);
+    assert.doesNotMatch(calls(/"action":"remove"/)[0], /\.env/, "any program can read a process's arguments");
+    assert.deepEqual(calls(/ branch -/), [`git -C /work/app branch ${flag} feat`]);
+  });
+}
+
+test("a view that closes at any point of Remove leaves the space open, or the worktree gone and logged", async () => {
+  const seen = new Set();
+  for (let steps = 0; steps < 60; steps++) {
+    resetFake();
+    removable();
+    const w = tree({ space: "sp1" }), v = view(w), cx = fakeCx();
+    cx.spawn(() => v.removeOne(w, cx));
+    for (let i = 0; i < steps; i++) await Promise.resolve();
+    cx.dispose();
+    await flush();
+    const closed = fake.runs.filter(([name]) => name === "space.close").length;
+    assert.deepEqual([calls(REMOVE).length, logged().map((e) => e.path), calls(/branch -d feat/).length], closed ? [1, [PATH], 1] : [0, [], 0], `after ${steps} steps`);
+    seen.add(closed);
+  }
+  assert.deepEqual([...seen], [0, 1], "it closed both before and after the removal started");
 });
 
 test("a branch git keeps is reported", async () => {
@@ -500,11 +529,9 @@ test("confirmed Remove logs the full ignored file list, while plain Remove omits
   assert.deepEqual(withIgnored.ignored, [".env.local", "dev.sqlite", "notes.txt"]);
 });
 
-test("logRemoval caps oversized ignored lists at 64 KB with ignoredMore, and handles exec rejection cleanly", async () => {
+test("deletionEntry caps oversized ignored lists at 64 KB with ignoredMore, and a log that can't be written is told", async () => {
   const big = Array.from({ length: 1200 }, (_, i) => `nested/café-secret-folder-${String(i).padStart(4, "0")}/local-config-data-file.json`);
-  removable();
-  assert.equal(await logRemoval(tree(), "abc123", "Remove", "/home/test/relevo-backups", big), true);
-  const [entry] = logged();
+  const entry = deletionEntry(tree(), "abc123", "Remove", big);
   assert.ok(Array.isArray(entry.ignored) && entry.ignored.length > 0 && entry.ignored.length < big.length);
   assert.equal(entry.ignoredMore, big.length - entry.ignored.length);
   assert.ok(Buffer.byteLength(JSON.stringify(entry.ignored), "utf8") <= 64 * 1024);
@@ -518,7 +545,6 @@ test("logRemoval caps oversized ignored lists at 64 KB with ignoredMore, and han
     if (args.includes("rev-parse")) return { stdout: "abc123\n" };
     return null;
   };
-  assert.equal(await logRemoval(w, "abc123", "Remove", "/home/test/relevo-backups", [".env.local"]), false);
   await v.removeOne(w, cx);
   assert.match(fake.notices.at(-1).title, /not written to deletions\.log/);
   assert.equal(v.removing.has(w.path), false);
