@@ -28,7 +28,7 @@ test("quotaRisk detects accounts filling within 15m, near 90%, or full, and rout
   const now = 1_700_000_000;
   // 80% used in 40m of a 5h window -> ~10m left at this pace -> tight!
   const tight = { h5: { pct: 80, pace: 40 / 300, resets: now + 260 * 60 }, d7: { pct: 20, pace: 0.2, resets: now + 5 * 86400 } };
-  const roomy = { h5: { pct: 25, pace: 0.4, resets: now + 3 * 3600 }, d7: { pct: 30, pace: 0.4, resets: now + 4 * 86400 } };
+  const roomy = { updated: now, h5: { pct: 25, pace: 0.4, resets: now + 3 * 3600 }, d7: { pct: 30, pace: 0.4, resets: now + 4 * 86400 } };
   const risk = quotaRisk(tight, { now });
   assert.equal(risk?.level, "tight");
   assert.ok(risk.minutes <= 15);
