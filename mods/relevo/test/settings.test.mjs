@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as example from "../config.example.js";
 import { WRITE_SCRIPT, configuredAccountDialog, configuredQuotaPolling, configuredQuotaStrategy, newer, renderConfig, validate, slug, parseList } from "../lib/settings.js";
+import { summarizeDiagnostics } from "../lib/diagnostics.js";
+import { QUOTA_NOTICE_CHECKED, QUOTA_NOTICE_FILE, STATUSLINE_DOCS_URL } from "../lib/quota-notice.js";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
 
@@ -198,7 +200,7 @@ test("Settings UI: unset QUOTA_POLLING shows neither option selected with notice
   assert.equal(find(initial, "settings-quota-polling-direct").fill, null);
   assert.equal(
     text(find(initial, "settings-quota-polling-notice")),
-    "Relevo currently reads local credentials to get the quota. Choose Passive or Direct.",
+    "Relevo now uses Passive mode by default (statusline snapshots, no login reads). Choose Passive or Direct to save your preference.",
   );
 
   // Edit an unrelated setting and save without picking a quota mode.
@@ -235,37 +237,216 @@ test("Settings UI: Save starts its only program at once, and holds Esc and Cance
   s.close();
 });
 
-test("Settings UI: choosing Passive or Direct selects it, clears the notice, and persists it on save", async () => {
-  for (const mode of ["passive", "direct"]) {
-    resetFake();
-    const unset = plain(example);
-    delete unset.QUOTA_POLLING;
-    let written = null;
-    fake.exec = (cmd, args) => {
-      if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args[4];
-      return { code: 0, stdout: "", stderr: "" };
-    };
+test("Settings UI: choosing Passive saves in one click, while choosing Direct requires explicit click confirmation", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  // Choosing Passive from unset saves immediately.
+  resetFake();
+  const unset = plain(example);
+  delete unset.QUOTA_POLLING;
+  let written = null;
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args;
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const sp = new Settings(), cxp = fakeCx();
+  sp.init({ config: unset }, cxp);
+  const beforeP = sp.render();
+  assert.ok(find(beforeP, "settings-quota-polling-notice"));
+  click(find(beforeP, "settings-quota-polling-passive"), cxp);
+  assert.equal(sp.quotaPolling, "passive");
+  const afterP = sp.render();
+  assert.equal(find(afterP, "settings-quota-polling-passive").fill, "#selected");
+  assert.equal(find(afterP, "settings-quota-polling-direct").fill, null);
+  assert.equal(find(afterP, "settings-quota-polling-notice"), null);
+  assert.equal(find(afterP, "settings-quota-direct-warning"), null);
+  click(find(afterP, "settings-save"), cxp);
+  await flush();
+  assert.ok(written, "config.js was written");
+  assert.match(written[4], /export const QUOTA_POLLING = "passive";/);
+  assert.equal(written.includes(`/home/test/.config/herdr-app/${QUOTA_NOTICE_FILE}`), false);
+  sp.close();
 
-    const s = new Settings(), cx = fakeCx();
-    s.init({ config: unset }, cx);
-    const before = s.render();
-    assert.ok(find(before, "settings-quota-polling-notice"));
+  // Choosing Direct from unset shows warning, arms on first Save, ignores keyboard confirm, and writes quota-notice.json on click.
+  resetFake();
+  written = null;
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args;
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: unset }, cx);
+  click(find(s.render(), "settings-quota-polling-direct"), cx);
+  assert.equal(s.quotaPolling, "direct");
+  const directView = s.render();
+  assert.equal(find(directView, "settings-quota-polling-direct").fill, "#selected");
+  assert.equal(find(directView, "settings-quota-polling-notice"), null);
+  assert.ok(find(directView, "settings-quota-direct-warning"), "disclosure banner shown when Direct selected");
+  assert.match(text(find(directView, "settings-quota-direct-warning")), /Keychain/);
+  assert.equal(text(find(directView, "settings-save")), "Save");
 
-    click(find(before, `settings-quota-polling-${mode}`), cx);
-    assert.equal(s.quotaPolling, mode);
+  // First click arms confirmation without writing.
+  click(find(directView, "settings-save"), cx);
+  await flush();
+  assert.equal(written, null);
+  const armed = s.render();
+  assert.equal(text(find(armed, "settings-save")), "Confirm Direct & Save");
 
-    const after = s.render();
-    const other = mode === "passive" ? "direct" : "passive";
-    assert.equal(find(after, `settings-quota-polling-${mode}`).fill, "#selected");
-    assert.equal(find(after, `settings-quota-polling-${other}`).fill, null);
-    assert.equal(find(after, "settings-quota-polling-notice"), null);
+  // The second half of a double click doesn't confirm.
+  t.mock.timers.tick(300);
+  click(find(armed, "settings-save"), cx);
+  await flush();
+  assert.equal(written, null);
+  t.mock.timers.tick(1000);
 
-    click(find(after, "settings-save"), cx);
-    await flush();
-    assert.ok(written, "config.js was written");
-    assert.match(written, new RegExp(`export const QUOTA_POLLING = "${mode}";`));
-    s.close();
+  // Keyboard Cmd+S and Enter submit twice must NOT complete Direct confirmation.
+  const cmdS = () => s.key({ key: "s", modifiers: { platform: true } }, cx);
+  cmdS();
+  cmdS();
+  s.backupsRoot.emit?.("submit", {}, cx);
+  s.save(cx);
+  s.save(cx);
+  await flush();
+  assert.equal(written, null, "keyboard save never completes Direct confirmation");
+
+  // Switching back to Passive cancels confirmation and saves in 1 click.
+  click(find(armed, "settings-quota-polling-passive"), cx);
+  assert.equal(s.confirmingDirect, false);
+  assert.equal(text(find(s.render(), "settings-save")), "Save");
+
+  // Switch back to Direct, arm via Cmd+S, then click Confirm Direct & Save.
+  click(find(s.render(), "settings-quota-polling-direct"), cx);
+  cmdS();
+  assert.equal(s.confirmingDirect, true);
+  t.mock.timers.tick(1000);
+  assert.equal(written, null);
+  click(find(s.render(), "settings-save"), cx);
+  await flush();
+  assert.ok(written, "clicking Confirm Direct & Save writes config.js");
+  assert.match(written[4], /export const QUOTA_POLLING = "direct";/);
+  const noticeIdx = written.indexOf(`/home/test/.config/herdr-app/${QUOTA_NOTICE_FILE}`);
+  assert.ok(noticeIdx >= 5, "quota-notice.json passed as sidecar");
+  const rec = JSON.parse(written[noticeIdx + 1]);
+  assert.equal(rec.directConfirmed, true);
+  assert.equal(rec.directNoticeShown, true);
+  assert.equal(rec.migratedNoticeShown, true);
+  assert.equal(fake.stored[QUOTA_NOTICE_CHECKED], "direct");
+  s.close();
+});
+
+test("Settings UI: existing Direct config shows disclosure, saves unrelated changes in one click, and does not stamp directConfirmed", async () => {
+  const existingDirect = { ...plain(example), QUOTA_POLLING: "direct" };
+  let written = null;
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args;
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: existingDirect }, cx);
+  const view = s.render();
+  assert.ok(find(view, "settings-quota-direct-warning"), "disclosure still shown for existing Direct config");
+  assert.equal(text(find(view, "settings-save")), "Save");
+
+  s.backupsRoot.set_value("my-backups");
+  click(find(view, "settings-save"), cx);
+  await flush();
+  assert.ok(written, "saves in one click");
+  assert.match(written[4], /export const BACKUPS_ROOT = "my-backups";/);
+  assert.equal(written.includes(`/home/test/.config/herdr-app/${QUOTA_NOTICE_FILE}`), false);
+  s.close();
+});
+
+test("Settings UI: missing statusline snapshots show setup notice with link in Passive/unset mode and hide in Direct or when ready", async () => {
+  const unset = plain(example);
+  delete unset.QUOTA_POLLING;
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: unset }, cx);
+  await flush();
+  const view = s.render();
+  const notice = find(view, "settings-quota-statusline-notice");
+  assert.ok(notice, "statusline notice shown when snapshots missing");
+  assert.match(text(notice), /Personal/);
+  const stepsBtn = find(view, "settings-statusline-steps");
+  assert.ok(stepsBtn, "Setup steps button rendered");
+  click(stepsBtn, cx);
+  assert.ok(fake.execs.some((line) => line === `open ${STATUSLINE_DOCS_URL}`));
+
+  // Switching to Direct hides the statusline notice.
+  click(find(view, "settings-quota-polling-direct"), cx);
+  assert.equal(find(s.render(), "settings-quota-statusline-notice"), null);
+  s.close();
+
+  // When all Claude accounts have valid snapshots, the notice is hidden in Passive mode too.
+  resetFake();
+  const snap = JSON.stringify({ updated: Math.floor(Date.now() / 1000) - 60, rate_limits: { five_hour: { used_percentage: 20 } } });
+  fake.files["/home/test/.cache/herdr-relevo/quota-personal.json"] = snap;
+  fake.files["/home/test/.cache/herdr-relevo/quota-work.json"] = snap;
+  const s2 = new Settings(), cx2 = fakeCx();
+  s2.init({ config: plain(example) }, cx2);
+  await flush();
+  assert.equal(find(s2.render(), "settings-quota-statusline-notice"), null);
+  s2.close();
+});
+
+test("WRITE_SCRIPT: records the notice only after the config is saved, with or without panels", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "relevo-write-notice-"));
+  const cfg = join(dir, "config.js"), panels = join(dir, "install", "panels.json"), notice = join(dir, "install", "quota-notice.json");
+  const write = (...args) => execFileSync("sh", ["-c", WRITE_SCRIPT, "sh", ...args], { stdio: "ignore" });
+  const read = (...files) => Promise.all(files.map((f) => readFile(f, "utf8")));
+  try {
+    write(cfg, "cfg-1", panels, "pan-1", notice, "not-1");
+    assert.deepEqual(await read(cfg, panels, notice), ["cfg-1", "pan-1", "not-1"]);
+    write(cfg, "cfg-2", "", "", notice, "not-2");
+    assert.deepEqual(await read(cfg, panels, notice), ["cfg-2", "pan-1", "not-2"]);
+    write(cfg, "cfg-3", "", "", dir, "bad");
+    assert.deepEqual(await read(cfg), ["cfg-3"]);
+    assert.throws(() => write(dir, "cfg-4", panels, "pan-4", notice, "not-4"));
+    assert.deepEqual(await read(notice), ["not-2"]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("Settings UI: a Direct save that fails leaves the startup notice free to show", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const unset = plain(example);
+  delete unset.QUOTA_POLLING;
+  fake.stored[QUOTA_NOTICE_CHECKED] = "unset";
+  fake.exec = (cmd, args) => (cmd === "sh" && args[1] === WRITE_SCRIPT ? { code: 1, stdout: "", stderr: "config.js is a symlink or a folder" } : { code: 0, stdout: "", stderr: "" });
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: unset }, cx);
+  click(find(s.render(), "settings-quota-polling-direct"), cx);
+  click(find(s.render(), "settings-save"), cx);
+  t.mock.timers.tick(1000);
+  click(find(s.render(), "settings-save"), cx);
+  await flush();
+  assert.match(s.errors[0].message, /symlink/);
+  assert.equal(fake.stored[QUOTA_NOTICE_CHECKED], "unset");
+  s.close();
+});
+
+test("summarizeDiagnostics warns on passive quotas when statusline is not ready even if live === total", () => {
+  const accounts = [{ key: "personal" }, { key: "work" }];
+  const quotas = { personal: { h5: { pct: 10 } }, work: { h5: { pct: 20 } } };
+  const missing = summarizeDiagnostics({
+    accounts, quotas, quotaMode: "passive",
+    statusline: { ready: false, missing: ["Personal"], unverified: [] },
+  }).find((r) => r.id === "quotas");
+  assert.equal(missing.status, "warn");
+  assert.match(missing.detail, /statusline not set up/);
+
+  const waiting = summarizeDiagnostics({
+    accounts, quotas, quotaMode: "passive",
+    statusline: { ready: false, missing: [], unverified: ["Work"] },
+  }).find((r) => r.id === "quotas");
+  assert.equal(waiting.status, "warn");
+  assert.match(waiting.detail, /waiting for statusline snapshot/);
+
+  const ok = summarizeDiagnostics({
+    accounts, quotas, quotaMode: "passive",
+    statusline: { ready: true, missing: [], unverified: [] },
+  }).find((r) => r.id === "quotas");
+  assert.equal(ok.status, "ok");
+  assert.doesNotMatch(ok.detail, /statusline/);
 });
 
 test("Settings UI: hand-edited invalid QUOTA_POLLING normalizes to unset and unrelated overlay props do not override config", () => {
@@ -481,5 +662,30 @@ test("Settings UI: a deep review row keeps a model per provider, and an empty on
   assert.equal(pick(row, "repo"), "claude-opus-5-5");
 
   for (const account of ["agy", "codex", "work"]) assert.equal(pick(blank, account), "", account);
+  s.close();
+});
+
+test("Settings UI: an account prompt chosen while Direct waits for its confirmation is saved with it", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const unset = plain(example);
+  delete unset.HANDOFF_ACCOUNT_DIALOG;
+  delete unset.QUOTA_POLLING;
+  let written = null;
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args[4];
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: unset }, cx);
+  click(find(s.render(), "settings-quota-polling-direct"), cx);
+  click(find(s.render(), "settings-save"), cx);
+  click(find(s.render(), "settings-account-dialog-skip"), cx);
+  assert.equal(text(find(s.render(), "settings-save")), "Confirm Direct & Save");
+  assert.equal(written, null);
+  t.mock.timers.tick(1500);
+  click(find(s.render(), "settings-save"), cx);
+  await flush();
+  assert.match(written, /^export const QUOTA_POLLING = "direct";$/m);
+  assert.match(written, /^export const HANDOFF_ACCOUNT_DIALOG = "skip";$/m);
   s.close();
 });

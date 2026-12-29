@@ -10,7 +10,7 @@ import { newResults } from "./lib/run-alerts.js";
 import { batchScope } from "./lib/workflow-preferences.js";
 import { VERDICT } from "./lib/run-words.js";
 import { lastReview } from "./lib/workflow-navigation.js";
-import { HANDOFF_AT } from "./lib/account-status.js";
+import { HANDOFF_AT, staleQuotaAge } from "./lib/account-status.js";
 import { MCP_WAIT_REASON, stopReason } from "./lib/elsewhere.js";
 import { cacheState, kTokens } from "./lib/pulse.js";
 import { AGENT_CONTEXT, freshContext } from "./usage-scan.js";
@@ -191,11 +191,13 @@ export function quotaAlerts(quotas, opts = {}) {
       playSound("sounds/quota.mp3");
       const handoff = full && knownAccount(key);
       const alt = handoff ? bestAlternate(key, FALLBACK, quotas, { ...routeOpts, model: handoffModel(key) }) : null;
-      const detail = alt ? [alt.room != null ? `${alt.room}% room` : null, alt.reason ?? null].filter(Boolean).join(" · ") : "";
+      const detail = alt ? [alt.room != null ? `${alt.room}% room` : null, alt.reason ?? null, alt.age ?? null].filter(Boolean).join(" · ") : "";
       const out = runsOut(w, name === "5h" ? FIVE_HOURS : w.span ?? WEEK);
       const when = w.pct >= 100 ? "" : out ? ` · 100% at ${clock(out)}` : "";
+      const qAge = staleQuotaAge(q, routeOpts.now);
+      const winLabel = name === "5h" ? name : windowLabel(w, name);
       notify({
-        title: `${accountOf(key).label} at ${w.pct}% (${name === "5h" ? name : windowLabel(w, name)})${when}`,
+        title: `${accountOf(key).label} at ${w.pct}% (${winLabel}${qAge ? `, ${qAge}` : ""})${when}`,
         level: "warning",
         ...(handoff
           ? {

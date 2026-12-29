@@ -200,7 +200,7 @@ test("each row says its room and how the work continues; the account being left 
   const resets = Date.now() / 1000 + 3600, left = { h5: { pct: 100, resets }, d7: { pct: 40 } };
   fake.props = { ...PROPS, transcript: SESSION };
   const part = new Handoff();
-  part.quotas = { [FROM.key]: left, [TO.key]: { h5: { pct: 12 }, d7: { pct: 6 } }, [CODEX.key]: { h5: { pct: 12 }, d7: { pct: 64 } } };
+  part.quotas = { [FROM.key]: left, [TO.key]: { updated: resets - 3600, h5: { pct: 12 }, d7: { pct: 6 } }, [CODEX.key]: { updated: resets - 3600, h5: { pct: 12 }, d7: { pct: 64 } } };
   assert.equal(text(find(part.render(), "handoff-title")), "Continue work with…");
   assert.equal(text(row(part, TO)), `1 ${TO.letter} ${TO.label} 88% room same conversation`);
   assert.equal(text(row(part, CODEX)), `2 ${CODEX.letter} ${CODEX.label} 36% room from a note`, "room is what the tightest window leaves");
