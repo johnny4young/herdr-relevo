@@ -1,11 +1,16 @@
 // The MCP server answers from Relevo's real files, with the fields it names and nothing else of them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import os, { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { TOOLS, handleMessage, runMcpServer } from "../relevo-mcp.mjs";
+import { defaultHome, main } from "../relevo.mjs";
+
+const RELEVO_CLI = resolve(dirname(fileURLToPath(import.meta.url)), "../relevo.mjs");
 
 function homes(t) {
   const root = mkdtempSync(join(tmpdir(), "relevo-mcp-")), home = join(root, "home"), appHome = join(root, "app");
@@ -83,4 +88,158 @@ test("over stdio it says who it is, lists its tools as read-only and skips notif
   assert.ok(list.result.tools.length === TOOLS.length && list.result.tools.every((x) => x.annotations.readOnlyHint && x.inputSchema));
   assert.equal(bad.error.code, -32700);
   assert.deepEqual(more, []);
+});
+
+test("tools/call rejects non-object or unexpected arguments per additionalProperties: false", (t) => {
+  const ctx = homes(t);
+  const callArgs = (args) => handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "relevo_quotas", arguments: args } }, ctx);
+  assert.ok(callArgs(undefined).result);
+  assert.ok(callArgs(null).result);
+  assert.ok(callArgs({}).result);
+  for (const bad of [{ extra: 1 }, "bad", [], 42]) {
+    assert.equal(callArgs(bad).error.code, -32602, `rejects ${JSON.stringify(bad)}`);
+  }
+});
+
+test("SEP-2575 server/discover returns -32601 and does not disrupt initialize -> tools/list -> tools/call", async (t) => {
+  const { home, appHome } = homes(t), input = new PassThrough(), output = new PassThrough(), said = [];
+  output.on("data", (d) => said.push(d.toString()));
+  const done = runMcpServer({ env: { PATH: process.env.PATH }, home, appHome, input, output });
+  for (const line of [
+    { id: 1, method: "server/discover" },
+    { id: 2, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "janusly", version: "1.0.0" } } },
+    { method: "notifications/initialized" },
+    { id: 3, method: "tools/list" },
+    { id: 4, method: "tools/call", params: { name: "relevo_quotas", arguments: {} } },
+  ]) input.write(`${JSON.stringify({ jsonrpc: "2.0", ...line })}\n`);
+  input.end();
+  assert.equal(await done, 0);
+  const [discover, init, list, quotasRes] = said.join("").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(discover.error.code, -32601);
+  assert.equal(init.result.protocolVersion, "2024-11-05");
+  assert.equal(list.result.tools.length, TOOLS.length);
+  assert.equal(JSON.parse(quotasRes.result.content[0].text).personal.five_hour.used_percentage, 42);
+});
+
+test("runMcpServer handles empty HOME and non-reserved RELEVO_HOME", async (t) => {
+  const { home, appHome } = homes(t), input = new PassThrough(), output = new PassThrough(), said = [];
+  output.on("data", (d) => said.push(d.toString()));
+  const done = runMcpServer({ env: { HOME: "", RELEVO_HOME: home, HERDR_APP_HOME: appHome }, input, output });
+  input.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "relevo_quotas", arguments: {} } })}\n`);
+  assert.equal(await done, 0);
+  const [res] = said.join("").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(JSON.parse(res.result.content[0].text).personal.five_hour.used_percentage, 42);
+});
+
+test("relevo.mjs mcp accepts --root and --home under a stripped Janusly-style env without writing to stderr", async (t) => {
+  const { home, appHome } = homes(t);
+  const child = spawn(process.execPath, [RELEVO_CLI, "mcp", "--root", appHome, "--home", home], {
+    cwd: tmpdir(),
+    env: { PATH: process.env.PATH },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let out = "", err = "";
+  child.stdout.on("data", (d) => { out += d.toString(); });
+  child.stderr.on("data", (d) => { err += d.toString(); });
+  for (const [id, name] of [[1, "relevo_quotas"], [2, "relevo_runs"], [3, "relevo_land_trains"]]) {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: {} } })}\n`);
+  }
+  child.stdin.end();
+  const code = await new Promise((resolve) => child.on("close", resolve));
+  assert.equal(code, 0, err);
+  assert.equal(err, "");
+  const [q, r, tr] = out.trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(JSON.parse(q.result.content[0].text).personal.five_hour.used_percentage, 42);
+  assert.equal(JSON.parse(r.result.content[0].text)[0].run, "Rate limits");
+  assert.equal(JSON.parse(tr.result.content[0].text)[0].repository, "acme/api");
+});
+
+test("relevo.mjs mcp rejects unknown or incomplete options with exit 2 on stderr and empty stdout", () => {
+  for (const argv of [["mcp", "--bogus"], ["mcp", "--root"], ["mcp", "--home"]]) {
+    const res = spawnSync(process.execPath, [RELEVO_CLI, ...argv], { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+    assert.equal(res.status, 2, argv.join(" "));
+    assert.equal(res.stdout, "", "stdout stays empty so JSON-RPC is never corrupted");
+    assert.ok(res.stderr.trim().length > 0, "error goes to stderr");
+  }
+  const out = [], err = [];
+  assert.equal(main(["mcp", "--bogus"], { log: (s) => out.push(s), errorLog: (s) => err.push(s) }), 2);
+  assert.deepEqual(out, []);
+  assert.ok(err.length > 0);
+});
+
+test("relevo.mjs mcp with HOME='' does not read relative to cwd and resolves OS user home", async (t) => {
+  const decoyCwd = mkdtempSync(join(tmpdir(), "relevo-mcp-empty-home-"));
+  t.after(() => rmSync(decoyCwd, { recursive: true, force: true }));
+  mkdirSync(join(decoyCwd, ".cache/herdr-relevo"), { recursive: true });
+  writeFileSync(join(decoyCwd, ".cache/herdr-relevo/quota-decoy.json"), JSON.stringify({ updated: 1, rate_limits: { five_hour: { used_percentage: 99, resets_at: 2 } } }));
+  mkdirSync(join(decoyCwd, ".config/herdr-app/relevo-workflow"), { recursive: true });
+  writeFileSync(join(decoyCwd, ".config/herdr-app/relevo-goals.json"), JSON.stringify({ goals: [{ id: "g-decoy", title: "Decoy run", titled: true, criteria: "x" }] }));
+  writeFileSync(join(decoyCwd, ".config/herdr-app/relevo-workflow/state.json"), JSON.stringify({ tasks: [{ id: "t-decoy", goalId: "g-decoy", title: "Decoy task", state: "running" }] }));
+
+  const child = spawn(process.execPath, [RELEVO_CLI, "mcp"], {
+    cwd: decoyCwd,
+    env: { PATH: process.env.PATH, HOME: "" },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let out = "", err = "";
+  child.stdout.on("data", (d) => { out += d.toString(); });
+  child.stderr.on("data", (d) => { err += d.toString(); });
+  for (const [id, name] of [[1, "relevo_quotas"], [2, "relevo_runs"]]) {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: {} } })}\n`);
+  }
+  child.stdin.end();
+  const code = await new Promise((resolve) => child.on("close", resolve));
+  assert.equal(code, 0, err);
+  assert.equal(err, "");
+  const [q, r] = out.trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal("decoy" in JSON.parse(q.result.content[0].text), false, "must not read quotas from cwd when HOME=''");
+  assert.equal(JSON.parse(r.result.content[0].text).some((task) => task.run === "Decoy run"), false, "must not read runs from cwd when HOME=''");
+
+  const resolved = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", `import os from "node:os"; import { defaultHome } from ${JSON.stringify(RELEVO_CLI)}; console.log(JSON.stringify({ home: defaultHome(), expected: os.userInfo().homedir }));`],
+    { cwd: decoyCwd, env: { PATH: process.env.PATH, HOME: "" }, encoding: "utf8" },
+  );
+  assert.equal(resolved.status, 0, resolved.stderr);
+  const { home, expected } = JSON.parse(resolved.stdout);
+  assert.equal(home, expected);
+  assert.ok(home.length > 0);
+});
+
+test("a home that can't be resolved is an error, never the current folder", (t) => {
+  t.mock.method(os, "homedir", () => "");
+  t.mock.method(os, "userInfo", () => { throw new Error("no passwd entry"); });
+  assert.throws(defaultHome, /no passwd entry/);
+});
+
+const NO_HOME = `data:text/javascript,${encodeURIComponent('import os from "node:os"; os.homedir = os.userInfo = () => { throw new Error("no passwd entry"); };')}`;
+
+test("folders given as flags work for a user whose home can't be looked up", (t) => {
+  const { home, appHome } = homes(t);
+  const run = (...argv) => spawnSync(process.execPath, ["--import", NO_HOME, RELEVO_CLI, ...argv], {
+    env: { PATH: process.env.PATH, HOME: "" }, encoding: "utf8",
+    input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "relevo_quotas" } })}\n`,
+  });
+  const served = run("mcp", "--root", appHome, "--home", home);
+  assert.equal(served.status, 0, served.stderr);
+  assert.match(served.stdout, /used_percentage/);
+  const removed = run("uninstall", "--root", appHome);
+  assert.match(removed.stdout, /No install record/, removed.stderr);
+});
+
+test("mcp refuses a folder flag that doesn't name a folder, rather than answer empty", (t) => {
+  const { appHome } = homes(t);
+  for (const argv of [["--root", "--home"], ["--home", "~/nowhere"], ["--root", join(appHome, "gone")], ["--home", join(appHome, "relevo-goals.json")]]) {
+    const res = spawnSync(process.execPath, [RELEVO_CLI, "mcp", ...argv], { input: "", encoding: "utf8" });
+    assert.equal(res.status, 2, argv.join(" "));
+    assert.equal(res.stdout, "");
+  }
+});
+
+test("the command runs from a checkout reached through a symlink", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "relevo-mcp-link-")), link = join(dir, "checkout");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  symlinkSync(resolve(dirname(RELEVO_CLI), ".."), link);
+  const res = spawnSync(process.execPath, [join(link, "scripts/relevo.mjs"), "help"], { encoding: "utf8" });
+  assert.match(res.stdout, /^Usage: relevo\.mjs/, res.stderr);
 });
