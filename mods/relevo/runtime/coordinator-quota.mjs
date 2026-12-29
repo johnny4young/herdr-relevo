@@ -149,7 +149,7 @@ export function readHooklessTurn({ actor, attempt, userHome, accounts = [], cach
     const attemptAtMs = Date.parse(attempt.at ?? '');
     const attemptStartSec = Number.isFinite(attemptAtMs) ? Math.floor(attemptAtMs / 1000) - 5 : 0;
     const fableAt = Number(labels['agent.fable'] || 0);
-    const keepFableAt = turn.at === null && turn.kind === 'fable_limit' && labels['agent.stop'] === 'rate_limit' && fableAt >= attemptStartSec;
+    const keepFableAt = turn.at === null && turn.kind === 'fable_limit' && labels['agent.stop'] === 'rate_limit' && fableAt > 0 && fableAt >= attemptStartSec;
     at = keepFableAt ? fableAt : (turn.at ?? file.mtimeSec);
     if (turn.kind === 'fable_limit' && at >= attemptStartSec) {
       desired['agent.stop'] = 'rate_limit';

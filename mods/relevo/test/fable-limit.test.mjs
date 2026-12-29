@@ -275,4 +275,13 @@ test("readHooklessTurn keeps original agent.fable when turn.at is null and trail
   assert.equal(second.labels["agent.fable"], String(at));
   watch([term("r1", second.labels)]);
   assert.equal(mark(), null, "Clear remains honored after mtime bump");
+
+  // Missing/unparseable attempt.at with empty agent.fable (fableAt === 0) must still use mtimeSec, never "0".
+  const missingAt = readHooklessTurn({
+    actor: { ...actor, labels: { ...actor.labels, "agent.stop": "rate_limit", "agent.fable": "" } },
+    attempt: { role: "reviewer" },
+    userHome,
+    accounts,
+  });
+  assert.equal(missingAt.labelUpdates["agent.fable"], String(at + 45));
 });
