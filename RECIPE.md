@@ -327,9 +327,11 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
   only when one changes. A session is working when its last message is newer than its last turn and something
   happened in 15 minutes, blocked when its post-turn summary says so or needs an action, review when it's
   `review_ready`. **Open in Desktop** opens `claude://code/continue?session=<id>`.
-- **Alerts outside Herdr**: with the window inactive, each toast also goes to macOS: `terminal-notifier` with
-  `-activate dev.herdr.app` and `-execute` running the toast's own action through `herdr-app do`, or `osascript`.
-  An agent turning blocked or done gets one too, grouped by terminal and removed when it stops asking.
+- **Alerts outside Herdr**: with the window inactive, each toast also goes to the OS: `systemNotify` when Herdr offers it
+  and `ALERTS_VIA` is not `terminal-notifier` (a newer alert with the same tag replaces the older,
+  `withdrawSystemNotification` takes it down, and `nextSystemNotificationClick` routes the click), else `terminal-notifier` with `-activate dev.herdr.app` and `-execute`
+  running the toast's own action through `herdr-app do`, or `osascript`.
+  An agent turning blocked or done gets one too, grouped by terminal and removed when it stops asking, closes, or is focused.
 - **Land**: `gh pr merge <n> --<method> --match-head-commit <oid>` (the repo's `viewerDefaultMergeMethod`, else the
   first it allows; `--auto` for Land when ready); every 20 s `gh pr view` until merged (a queued auto-merge older than 5 minutes every 2 minutes), then `gh run list --commit
   <merge>`; no runs after 3 minutes counts as landed. Cleanup finds the PR branch's worktree, keeps it and closes
@@ -442,7 +444,7 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
 - **herdr**: `agents`, `panes`, `spaces`, `terminals`, `focused`, `layout`, `shared`/`setShared`, `exec`, `run`,
   `notify`, `openOverlay`, `playSound`, `readTextFile`, `writeTextFile`, `watchFolder`, `nextCommand`, `window`; commands `tab.new`, `space.new`,
   `space.close`, `pane.split`, `pane.focus`, `agent.focus`, `layout.select`, `layout.show`, `layout.toggle`.
-- **Programs**: `terminal-notifier` or `osascript`, `dd`, `awk`, `grep`, `/usr/bin/trash`, `open -R`, `mv -n`, `mkdir`, `find`, `git`, `gh` (GraphQL for PRs, `pr list --state merged`, `pr view`), `hc read`/`hc send`/`hc label`, `security`
+- **Programs**: `terminal-notifier` or `osascript` (when Herdr has no `systemNotify`), `dd`, `awk`, `grep`, `/usr/bin/trash`, `open -R`, `mv -n`, `mkdir`, `find`, `git`, `gh` (GraphQL for PRs, `pr list --state merged`, `pr view`), `hc read`/`hc send`/`hc label`, `security`
   (Keychain), the account launchers.
 
 ## Watch out

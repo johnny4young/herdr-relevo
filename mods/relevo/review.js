@@ -207,7 +207,9 @@ export class ReviewDiff {
     taskBag(this).cancelAll();
     this.closed = true;
     this.focus.release();
+    this.input?.blur?.();
     this.input.release();
+    this.search?.blur?.();
     this.search?.release();
     if (this.pane && shared(OPEN)?.[this.key] === this.pane) {
       const { [this.key]: _, ...rest } = live();
@@ -243,7 +245,8 @@ export class ReviewDiff {
 
   setScope(scope, cx) {
     if (scope === this.scope) return;
-    Object.assign(this, { scope, mergeBase: null, filesSign: null, diffSign: null, editing: null, anchor: null, seenCache: null });
+    this.dropEdit();
+    Object.assign(this, { scope, mergeBase: null, filesSign: null, diffSign: null, anchor: null, seenCache: null });
     this.load(cx);
     cx.notify();
   }
@@ -344,14 +347,14 @@ export class ReviewDiff {
   }
 
   showAbout(cx) {
-    this.editing = null;
+    this.dropEdit();
     this.reading = true;
     cx.notify();
   }
 
   async pick(file, cx, key = null) {
     if (this.open?.path !== file.path) {
-      this.editing = null;
+      this.dropEdit();
       this.anchor = null;
       this.diffSign = null;
       this.viewStart = 0;
@@ -415,12 +418,20 @@ export class ReviewDiff {
     cx.notify();
   }
 
+  // Closes an edit that lost its place. The keyboard goes to this pane, unless another one has it.
+  dropEdit() {
+    if (this.editing === null) return;
+    this.editing = null;
+    this.input?.blur?.();
+    if (!this.pane || focused()?.pane === this.pane) this.focus.focus();
+  }
+
   save(cx) {
     const text = this.input.value().trim(), e = this.editing;
     const stored = e?.id ? this.editingComment() : null;
     const ok = e === "file" ? Boolean(this.open) : e?.id ? stored : this.rows[e?.start] && this.rows[e?.end];
     if (!ok) {
-      this.editing = null;
+      this.dropEdit();
       return cx.notify();
     }
     if (!text) { this.note = "Enter a comment, or use Delete comment to remove it."; return cx.notify(); }
@@ -443,6 +454,7 @@ export class ReviewDiff {
     this.editing = null;
     this.anchor = null;
     this.input.set_value("");
+    this.input?.blur?.();
     this.focus.focus();
     cx.notify();
   }
@@ -653,6 +665,7 @@ export class ReviewDiff {
   closeSearch(cx) {
     this.searching = false;
     this.search?.set_value("");
+    this.search?.blur?.();
     this.matchAt = -1;
     this.viewStart = 0;
     this.focus.focus();

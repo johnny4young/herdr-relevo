@@ -17,7 +17,7 @@ const FOUND = SANDBOXED ? real : { status: 0, stdout: "/usr/bin/git\n/usr/libexe
 const never = new Promise(() => {});
 const blank = () => ({
   agents: [], terminals: [], panes: [], spaces: [], layout: { id: "root", children: [] }, focused: null, props: {},
-  window: { platform: "macos", titlebar: "none", active: true }, stored: {}, files: {},
+  window: { platform: "macos", titlebar: "none", active: true }, settings: { zoom: 1 }, stored: {}, files: {},
   read: null, write: null, exec: () => null, execs: [], runs: [], notices: [], overlays: [], closedOverlays: [], orders: [], badges: [], folderChanges: new Map(), folderWaits: new Map(), cancelledWatches: [], sharedWrites: [], sharedReads: {},
   reads: { panes: 0, terminals: 0 }, whole: false, home: null, codexSandbox: null, codexConfigCheck: null,
 });
@@ -25,14 +25,23 @@ const blank = () => ({
 export const fake = blank();
 export let terminalRows = undefined;
 export let layoutOptions = undefined;
+export let systemNotify = undefined;
+export let withdrawSystemNotification = undefined;
+export let nextSystemNotificationClick = undefined;
 export function setFakeCap(name, fn) {
   if (name === "terminalRows") terminalRows = fn;
   else if (name === "layoutOptions") layoutOptions = fn;
+  else if (name === "systemNotify") systemNotify = fn;
+  else if (name === "withdrawSystemNotification") withdrawSystemNotification = fn;
+  else if (name === "nextSystemNotificationClick") nextSystemNotificationClick = fn ? hostCall(fn) : undefined;
   else throw Error(`Unknown fake capability: ${name}`);
 }
 export const resetFake = () => {
   terminalRows = undefined;
   layoutOptions = undefined;
+  systemNotify = undefined;
+  withdrawSystemNotification = undefined;
+  nextSystemNotificationClick = undefined;
   return Object.assign(fake, blank());
 };
 // Git and hc calls made so far, as "cmd arg arg".
@@ -59,7 +68,7 @@ export const focused = () => fake.focused;
 export const props = () => fake.props;
 export const window = () => fake.window;
 export const theme = () => palette;
-export const settings = () => ({ zoom: 1 });
+export const settings = () => fake.settings ?? { zoom: 1 };
 export const home = () => fake.home ?? "/home/test";
 export const appHome = () => fake.appHome ?? "/home/test/.config/herdr-app";
 // The runtime CLI a mod starts in the app folder, as this checkout's: a real-git test runs it for real.

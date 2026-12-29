@@ -76,11 +76,13 @@ const flat = (name, v) => {
 };
 
 // What Settings edits; anything else config.js exports is written back as it was.
-const EDITED = ["ACCOUNTS", "CODEX", "USE_CODEX", "OTHER_CLIS", "IGNORED_CLIS", "CONTEXTS", "FALLBACK", "REPOS_ROOT", "BACKUPS_ROOT", "SKILLS", "REPLIES", "DEEP_REVIEW", "QUOTA_POLLING", "QUOTA_STRATEGY", "HANDOFF_ACCOUNT_DIALOG", "REVIEW_OWNERS"];
+const EDITED = ["ACCOUNTS", "CODEX", "USE_CODEX", "OTHER_CLIS", "IGNORED_CLIS", "CONTEXTS", "FALLBACK", "REPOS_ROOT", "BACKUPS_ROOT", "SKILLS", "REPLIES", "DEEP_REVIEW", "QUOTA_POLLING", "QUOTA_STRATEGY", "ALERTS_VIA", "HANDOFF_ACCOUNT_DIALOG", "REVIEW_OWNERS"];
 export const QUOTA_POLLING_MODES = ["passive", "direct"];
 export const configuredQuotaPolling = (c) => (QUOTA_POLLING_MODES.includes(c?.QUOTA_POLLING) ? c.QUOTA_POLLING : null);
 export { QUOTA_STRATEGIES };
 export const configuredQuotaStrategy = (c) => (QUOTA_STRATEGIES.includes(c?.QUOTA_STRATEGY) ? c.QUOTA_STRATEGY : null);
+export const ALERTS_VIAS = ["herdr", "terminal-notifier"];
+export const configuredAlertsVia = (c) => (ALERTS_VIAS.includes(c?.ALERTS_VIA) ? c.ALERTS_VIA : null);
 export { HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog };
 const DIALOG_NOTE = "// \"ask\": let Claude Code show its account-switch prompt on handoff; \"skip\": pass CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1.";
 const DIALOG_LINE = /^export const HANDOFF_ACCOUNT_DIALOG\s*=.*$/m;
@@ -164,6 +166,13 @@ export function renderConfig(c) {
       flat("QUOTA_STRATEGY", c.QUOTA_STRATEGY),
       "",
     ] : []),
+    ...(ALERTS_VIAS.includes(c.ALERTS_VIA) ? [
+      "// Alerts while Herdr is behind another app. \"herdr\": Herdr's own notifications when it offers them, else terminal-notifier.",
+      "// \"terminal-notifier\" (macOS): always that, for when macOS doesn't allow Herdr's. If it isn't installed, alerts show",
+      "// through osascript and a click on one doesn't open the agent.",
+      flat("ALERTS_VIA", c.ALERTS_VIA),
+      "",
+    ] : []),
     ...(HANDOFF_ACCOUNT_DIALOG_MODES.includes(c.HANDOFF_ACCOUNT_DIALOG) ? [
       DIALOG_NOTE,
       flat("HANDOFF_ACCOUNT_DIALOG", c.HANDOFF_ACCOUNT_DIALOG),
@@ -243,6 +252,9 @@ export function validate(c) {
   }
   if (c.QUOTA_STRATEGY != null && !QUOTA_STRATEGIES.includes(c.QUOTA_STRATEGY)) {
     fail("quotaStrategy", `Quota routing: choose ${QUOTA_STRATEGIES.join(" or ")}`);
+  }
+  if (c.ALERTS_VIA != null && !ALERTS_VIAS.includes(c.ALERTS_VIA)) {
+    fail("alertsVia", `Alerts: choose ${ALERTS_VIAS.join(" or ")}`);
   }
   if (c.HANDOFF_ACCOUNT_DIALOG != null && !HANDOFF_ACCOUNT_DIALOG_MODES.includes(c.HANDOFF_ACCOUNT_DIALOG)) {
     fail("handoffAccountDialog", `Account prompt: choose ${HANDOFF_ACCOUNT_DIALOG_MODES.join(" or ")}`);

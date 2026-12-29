@@ -439,7 +439,12 @@ export function doctor({ source, root, filesOnly = false, json = false, redact =
   const codexOn = onPath('codex', env) && !/^\s*export const USE_CODEX\s*=\s*false\b/m.test(read(path.join(root, CONFIG))?.toString() ?? '');
   // Under Rosetta an Apple silicon Mac reports x64 too.
   if (codexOn && platform === 'darwin' && arch === 'x64') warn('OpenAI ends Codex CLI support on Intel Macs on 2027-01-15. On an Apple silicon Mac, install the native Node and Codex');
-  if (!onPath('terminal-notifier', env)) warn('terminal-notifier is not installed: a click on an alert will not land on the agent');
+  // Herdr writes the API it offers next to its mods.
+  const nativeAlerts = /\bfunction systemNotify\b/.test(read(path.join(root, 'herdr.d.ts'))?.toString() ?? '');
+  const usesNotifier = /^\s*export const ALERTS_VIA\s*=\s*(["'])terminal-notifier\1/m.test(read(path.join(root, CONFIG))?.toString() ?? '');
+  if (platform === 'darwin' && (!nativeAlerts || usesNotifier) && !onPath('terminal-notifier', env)) {
+    warn('terminal-notifier is not installed: a click on an alert will not land on the agent');
+  }
   const problem = problemOf(nodeVersion);
   if (problem) fail(problem); else ok(`node ${show.version(nodeVersion)}`);
   if (signedIn === false) warn('gh is not signed in: run gh auth login');

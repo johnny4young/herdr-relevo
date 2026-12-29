@@ -152,6 +152,7 @@ export class RunViews {
   resetRun(task = null) {
     this.runTask = task; this.runChangeFor = null; this.acceptIntent = null; this.docPreview = null;
     this.runPicked = []; this.closeCompare();
+    if (task) this.dismissRow(`task-${task}`);
   }
 
   // The words sent as a follow-up stay typed until the run window has taken them.
@@ -182,9 +183,10 @@ export class RunViews {
   // A run opens in the panel; its first task, or the one asked for, is selected.
   enterRun(goal, taskId = null) {
     setShared(GOAL_SCOPE, goal.id);
+    this.dismissRow(`goal-${goal.id}`);
     this.resetRun();
     const first = taskId ?? this.orderedTasks(goal, false)[0]?.id;
-    this.sel = first ? `task-${first}` : null;
+    this.select(first ? `task-${first}` : null);
   }
 
   openRun(goal, cx, taskId = null) {
@@ -801,7 +803,7 @@ export class RunViews {
       div().flex_1().min_w(0).truncate().text_size(13).text_color(tone).tooltip(value).child(value));
     return row(t, id, {
       // A click selects, showing Edit, Close and Plan; a second click, or Enter, opens it.
-      turn: entry.turn, title: child ? `↳ ${goal.title}` : goal.title, selected: sel, onSelect: (cx) => { if (sel) this.openRun(goal, cx); else { this.sel = id; this.clicked = true; this.h.focus(); cx.notify(); } },
+      turn: entry.turn, title: child ? `↳ ${goal.title}` : goal.title, selected: sel, onSelect: (cx) => { if (sel) this.openRun(goal, cx); else { this.select(id); this.clicked = true; this.h.focus(); cx.notify(); } },
       lines: [answer("goal-now", "Now", entry.now, hot ? t.blocked : t.foreground),
         // A run starting shows its steps instead of what it shipped.
         ...(launch?.steps ? [div().pl(LANE).pr(8).py(2).child(launchStepsView(t, `launch-${goal.id}`, launch.steps))]
@@ -863,7 +865,7 @@ export class RunViews {
     const open = (cx) => { this.resetRun(task.id); this.h.focus(); cx.notify(); };
     const picking = turn === "me" && this.runPicked.length > 0;
     const main = picking ? { el: this.pickBox(t, task) } : turn === "me" ? { id: `task-review-${task.id}`, label: "Review", run: open, kind: "go" }
-      : turn === "stuck" ? { id: `task-why-${task.id}`, label: "See why", run: (cx) => { this.sel = id; this.clicked = true; this.h.focus(); cx.notify(); } } : null;
+      : turn === "stuck" ? { id: `task-why-${task.id}`, label: "See why", run: (cx) => { this.select(id); this.clicked = true; this.h.focus(); cx.notify(); } } : null;
     return this.item(t, id, {
       turn: turn === "done" ? (task.state === "accepted" ? "ready" : "old") : turn, kind: "relay", title: task.title, reason: picking ? this.thenReason(task, goal) : taskReason(task),
       age: at ? ago(at, true) : null, tip: task.title, main,

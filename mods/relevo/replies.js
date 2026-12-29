@@ -123,6 +123,7 @@ export class QuickReplies {
     if (this.closed) return;
     this.closed = true;
     this.h.release();
+    this.input?.blur?.();
     this.input.release();
   }
 
