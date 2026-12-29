@@ -8,6 +8,12 @@ export { duration } from "./lib/time.js";
 // One JSON line per stretch an agent worked: {start, end, jira, repo, branch, account}.
 export const LEDGER = ".local/state/relevo/ledger.jsonl";
 const OPEN = "relevo.ledger.open";
+const TICK = "relevo.ledger.tick";
+// A gap this long means the tick stopped: the Mac slept, or the view that ticks was closed.
+const STOPPED_S = 120;
+export const tickStopped = (last, now) => Number.isFinite(last) && now - last > STOPPED_S;
+// Each shared write redraws every mod, so the tick is saved this often, and only while a stretch is open.
+const TICK_EVERY = 30;
 const JIRA = /\b([A-Z][A-Z0-9]+-\d+)\b/;
 
 // readTextFile stops at 1 MiB, so past ROTATE_AT the older half of the lines moves to ledger.old.jsonl.
@@ -33,25 +39,65 @@ function projectOf(cwd) {
   return projects.get(cwd);
 }
 
-// Open stretches live in shared state, so a reload keeps counting.
-export function ledgerTick(snap = null) {
-  const run = tickChain.then(() => runLedgerTick(snap), () => runLedgerTick(snap));
-  tickChain = run.catch(() => null);
-  return run;
+let reading = null;
+// macOS's last sleep, last wake and boot. The ledger and the receipts of one tick share a read; one a closing view
+// cut off never settles, so it is asked again after a few seconds.
+function sleepTimes() {
+  if (reading && Math.abs(Date.now() - reading.at) < 5000) return reading.out;
+  const out = exec("sysctl", ["-n", "kern.sleeptime", "kern.waketime", "kern.boottime"])
+    .then((r) => (r.code === 0 ? r.stdout : ""), () => "")
+    .finally(() => { if (reading?.out === out) reading = null; });
+  reading = { at: Date.now(), out };
+  return out;
 }
 
-async function runLedgerTick(snap = null) {
+// What paused the work since the `last` tick, as { from, to }, or null when the Mac stayed awake. macOS keeps only its
+// last sleep. With no answer (another system, an error) the whole gap is the pause.
+export async function pauseSince(last) {
+  const now = Math.round(Date.now() / 1000);
+  const [slept, woke, booted] = [...(await sleepTimes()).matchAll(/\{ sec = (\d+)/g)].map((m) => Number(m[1]));
+  if (booted === undefined || booted > last) return { from: last, to: now };
+  return woke > last && slept <= woke ? { from: Math.max(slept, last), to: Math.min(woke, now) } : null;
+}
+
+// Open stretches live in shared state, so a reload keeps counting.
+export function ledgerTick(snap = null) {
+  const queue = (asked) => {
+    const run = tickChain.then(() => runLedgerTick(snap, asked), () => runLedgerTick(snap, asked));
+    tickChain = run.catch(() => null);
+    return run;
+  };
+  const last = shared(TICK);
+  if (!tickStopped(last, Date.now() / 1000) || !Object.keys(shared(OPEN) ?? {}).length) return queue();
+  // Asked before joining the chain: a read a closing view cuts off must not hold later ticks.
+  return pauseSince(last).then((pause) => queue({ last, pause }));
+}
+
+async function runLedgerTick(snap, asked) {
   const byPane = new Map((snap?.panesList ?? panes()).map((p) => [p.pane, p]));
   const labels = snap?.labels ?? new Map((snap?.termsList ?? terminals()).map((k) => [k.address, k.labels ?? {}]));
   const working = new Map((snap?.agentsList ?? agents()).filter((a) => a.status === "working").map((a) => [a.address, a]));
   const started = shared(OPEN) ?? {};
   const cwds = [...working.values()].filter((a) => !started[a.address]).map((a) => byPane.get(a.pane)?.cwd).filter(Boolean);
   const names = new Map(await Promise.all(cwds.map(async (cwd) => [cwd, await projectOf(cwd)])));
-  const open = { ...(shared(OPEN) ?? {}) }, now = Math.round(Date.now() / 1000), closed = [];
-  for (const [address, entry] of Object.entries(open)) {
-    if (working.has(address)) continue;
-    closed.push({ ...entry, end: now });
-    delete open[address];
+  const prevOpen = shared(OPEN) ?? {}, open = { ...prevOpen };
+  const now = Math.round(Date.now() / 1000), last = shared(TICK);
+  const stopped = tickStopped(last, now) && Object.keys(prevOpen).length > 0;
+  // Nothing is written until this gap has its answer: a later tick asks again.
+  if (stopped && asked?.last !== last) return;
+  const pause = stopped ? asked.pause : null, closed = [];
+  if (pause) {
+    for (const [address, entry] of Object.entries(open)) {
+      closed.push({ ...entry, end: Math.max(entry.start, pause.from) });
+      if (working.has(address)) open[address] = { ...entry, start: pause.to };
+      else delete open[address];
+    }
+  } else {
+    for (const [address, entry] of Object.entries(open)) {
+      if (working.has(address)) continue;
+      closed.push({ ...entry, end: now });
+      delete open[address];
+    }
   }
   for (const [address, a] of working) {
     if (open[address]) continue;
@@ -64,7 +110,9 @@ async function runLedgerTick(snap = null) {
       account: l["agent.account"] || accountOfApp(a.app),
     };
   }
-  if (closed.length || Object.keys(open).length !== Object.keys(shared(OPEN) ?? {}).length) setShared(OPEN, open);
+  const changed = closed.length > 0 || Object.keys(open).length !== Object.keys(prevOpen).length;
+  if (changed || (Object.keys(open).length && !(now - last < TICK_EVERY))) setShared(TICK, now);
+  if (changed) setShared(OPEN, open);
   return append(closed);
 }
 
@@ -86,7 +134,11 @@ function collectLinesSince(text, since, rows) {
 
 // Ledger lines that ended after `since`, plus the stretches still open.
 async function rowsSince(since) {
-  const now = Date.now() / 1000, rows = Object.values(shared(OPEN) ?? {}).map((e) => ({ ...e, end: now }));
+  const last = shared(TICK), stopped = tickStopped(last, Date.now() / 1000) && Object.keys(shared(OPEN) ?? {}).length > 0;
+  const pause = stopped ? await pauseSince(last) : null;
+  // Read after asking: a tick may have split the stretches meanwhile.
+  const now = Date.now() / 1000, rows = Object.values(shared(OPEN) ?? {})
+    .map((e) => ({ ...e, end: pause && e.start <= pause.from ? pause.from : now }));
   const path = `${home()}/${LEDGER}`;
   const text = (await readTextFile(path).catch(() => null)) ?? "";
   // Lines are appended in end order, so stop at the first one from before `since`; read rotated tail if needed.
