@@ -327,8 +327,8 @@ makes the same choice at install; later installs keep it, and `--only all` bring
 
 Waiting agents are answered from Reviews for Claude Code and Codex. Codex asks open questions only in Plan mode; in any
 mode, it can also stop to ask for command approval depending on your approval settings (and `RUN_CODEX_APPROVAL` for
-runs). Remote approval answers in [Glance](docs/glance.md) are off by default — leave them off while any Codex agent has
-network access.
+runs). Answering those from [Glance](docs/glance.md#optional-codex-command-approvals) is off by default; keep it off
+while any Codex agent has network access.
 
 ## Update
 
