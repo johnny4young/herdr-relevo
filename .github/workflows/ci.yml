@@ -60,8 +60,9 @@ jobs:
       - name: Sandbox tests
         working-directory: mods/relevo
         # Without sandbox-exec or git-lfs these tests skip and node still exits 0, as it does for a missing file.
+        # The time limit names a stuck test, and the forced exit stops waiting for what it left running.
         run: |
           suites=$(printf 'test/%s.test.mjs ' run-sandbox trusted-git adopt-worktree workflow-worktree run-snapshots review-seen trees worktree-triage)
           ls $suites > /dev/null
-          node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/sandbox.tap" $suites
+          node --test --test-timeout=180000 --test-force-exit --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/sandbox.tap" $suites
           grep -x '# skipped 0' "$RUNNER_TEMP/sandbox.tap"
