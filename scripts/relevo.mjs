@@ -349,7 +349,9 @@ export function doctor({ source, root, filesOnly = false, env = process.env, pla
   }
   for (const name of ['git', 'gh', 'hc', 'jq']) if (onPath(name, env)) ok(name); else fail(`${name} is not on PATH`);
   if (!onPath('claude', env) && !onPath('codex', env)) fail('neither claude nor codex is on PATH'); else ok(['claude', 'codex'].filter((name) => onPath(name, env)).join(' and '));
-  if (platform === 'darwin' && (!herdr.app || older(herdr.app, '0.1.22')) && !onPath('terminal-notifier', env)) {
+  // Herdr writes the API it offers next to its mods.
+  const nativeAlerts = /\bfunction systemNotify\b/.test(read(path.join(root, 'herdr.d.ts'))?.toString() ?? '');
+  if (platform === 'darwin' && !nativeAlerts && !onPath('terminal-notifier', env)) {
     warn('terminal-notifier is not installed: a click on an alert will not land on the agent');
   }
   const problem = nodeProblem(nodeVersion, source);

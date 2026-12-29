@@ -56,11 +56,11 @@ test("system-alerts codec round-trips every alert namespace and maps legacy grou
 
   assert.equal(quotaTag("work", "5h", false), "quota:work.5h");
   assert.equal(actionForTag(quotaTag("work", "5h", false)), null);
-  assert.equal(quotaTag("work", "5h", true), "quota-handoff:work");
+  assert.equal(quotaTag("work", "5h", true), "quota-handoff:work.5h");
   assert.deepEqual(actionForTag(quotaTag("work", "5h", true)), { name: "relevo.handoff-from-work" });
 
-  assert.equal(reviewTag(), "review:inbox");
-  assert.deepEqual(actionForTag(reviewTag()), { name: "layout.show", args: { id: "panel" } });
+  assert.equal(reviewTag({ url: PR_URL }), "review:acme/app#42");
+  assert.deepEqual(actionForTag(reviewTag({ url: PR_URL })), { name: "layout.show", args: { id: "panel" } });
 
   assert.equal(prTag({ url: PR_URL, repo: "acme/app", kind: "ci-failed" }), "pr:acme/app#42:ci");
   assert.equal(prTag({ url: PR_URL, repo: "acme/app", kind: "ci-passed" }), "pr:acme/app#42:ci");
@@ -87,8 +87,8 @@ test("system-alerts codec rejects malformed and injected tags", () => {
   for (const bad of [
     "", null, undefined, "unknown:x", "agent:", "agent:bad;rm", "agent:-flag",
     "agent:../x", "cache:a b", "bg:x\ny", "pr:acme/app#1:bogus", "pr:../a#1:ci",
-    "pr:-bad#1:ci", "merged:../x#1", "quota-handoff:a b", "quota-handoff:-x",
-    "result:x\ny", "batch:../g", "review:other",
+    "pr:-bad#1:ci", "merged:../x#1", "quota-handoff:a b.5h", "quota-handoff:-x.5h", "quota-handoff:work",
+    "result:x\ny", "batch:../g", "review:../x",
   ]) {
     assert.equal(actionForTag(bad), null, `expected null for ${JSON.stringify(bad)}`);
   }
@@ -124,7 +124,7 @@ test("native systemNotify delivers every alert with stable tags and spawns no su
   // reviewAlerts
   fake.stored["relevo.reviews.known"] = [];
   reviewAlerts([{ url: PR_URL, repo: "acme/app", number: 42, title: "Fix" }], () => "all");
-  assert.equal(shown.at(-1).tag, "review:inbox");
+  assert.equal(shown.at(-1).tag, "review:acme/app#42");
 
   // prAlerts topic-scoped
   prAlerts([
@@ -280,17 +280,45 @@ test("AgentWatch withdraws posted tag on resume, terminal close, or active focus
   aw.tick();
   assert.deepEqual(withdrawn, []);
 
-  // Must NOT withdraw when never posted
-  resetAlertsForTest();
-  aw = new AgentWatch();
-  fake.window = { active: true };
-  fake.agents = [{ address: "t9", status: "working", pane: "p1", tab_name: "fix" }];
-  aw.tick();
-  fake.agents = [{ address: "t9", status: "blocked", pane: "p1", tab_name: "fix" }];
-  aw.tick();
-  fake.agents = [{ address: "t9", status: "working", pane: "p1", tab_name: "fix" }];
-  aw.tick();
+});
+
+test("an agent answered after Herdr restarts or Relevo updates still loses its alert", async () => {
+  for (const native of [true, false]) {
+    resetFake();
+    resetAlertsForTest();
+    const withdrawn = native ? installNative().withdrawn : [];
+    fake.exec = (cmd) => (cmd === "sh" ? { stdout: "/opt/bin/terminal-notifier\n/opt/bin/herdr-app\n" } : null);
+    fake.window = { active: false };
+    fake.panes = [{ pane: "p1", cwd: "/w/app" }];
+    // The new run's first look finds it blocked: the alert is from the run before.
+    fake.agents = [{ address: "t1", status: "blocked", pane: "p1", tab_name: "fix" }];
+    const aw = new AgentWatch();
+    aw.tick();
+    fake.agents = [{ address: "t1", status: "working", pane: "p1", tab_name: "fix" }];
+    aw.tick();
+    await flush();
+    assert.deepEqual(withdrawn, native ? ["agent:t1"] : []);
+    assert.equal(calls(/terminal-notifier -remove relevo-t1/).length, native ? 0 : 1);
+  }
+});
+
+test("a second review request or quota window doesn't replace the first one's alert", () => {
+  const { shown, withdrawn } = installNative();
+  fake.window = { active: false };
+  const pr = (number) => ({ url: `https://github.com/acme/app/pull/${number}`, repo: "acme/app", number, title: "Fix" });
+  fake.stored["relevo.reviews.known"] = [];
+  reviewAlerts([pr(1), pr(2)], () => "all");
+  reviewAlerts([pr(1), pr(2), pr(3)], () => "all");
+  assert.deepEqual(shown.splice(0).map((n) => n.tag), ["review:acme/app#1", "review:acme/app#3"]);
+  // An alert goes once none of the PRs it lists waits.
+  reviewAlerts([pr(2), pr(3)], () => "all");
   assert.deepEqual(withdrawn, []);
+  reviewAlerts([pr(3)], () => "all");
+  assert.deepEqual(withdrawn, ["review:acme/app#1"]);
+
+  fake.stored["relevo.alerted"] = {};
+  quotaAlerts({ personal: { h5: { pct: 96, resets: 36000 }, d7: { pct: 97, resets: 72000 } } });
+  assert.equal(new Set(shown.map((n) => n.tag)).size, 2);
 });
 
 test("BackgroundWatch tracks and withdraws only when notify posted a banner", () => {
@@ -357,7 +385,7 @@ test("cacheExpiryAlerts, runResultAlerts, reviewAlerts, mergedAlert, and reconci
   fake.stored["relevo.reviews.known"] = [];
   reviewAlerts([{ url: PR_URL, repo: "acme/app", number: 42, title: "Fix" }], () => "all");
   reviewAlerts([], () => "all");
-  assert.deepEqual(withdrawn.splice(0), ["review:inbox"]);
+  assert.deepEqual(withdrawn.splice(0), ["review:acme/app#42"]);
 
   // reconcilePrAlerts preserves APPROVED, withdraws cleared threads/changes and closed PRs
   const PR2 = "https://github.com/acme/app/pull/43";
@@ -403,10 +431,18 @@ test("Inbox pick/reveal/keyboard nav/enterRun and Workflow.close dismiss posted 
   inbox.requested = [{ url: PR_URL, repo: "acme/app", number: 42, title: "Fix" }];
 
   inbox.pick(`pr-${PR_URL}`, cx);
-  assert.deepEqual(withdrawn.splice(0).sort(), ["pr:acme/app#42:ci", "review:inbox"]);
+  assert.deepEqual(withdrawn.splice(0).sort(), ["pr:acme/app#42:ci", "review:acme/app#42"]);
 
   inbox.reveal("result-r1");
   assert.deepEqual(withdrawn.splice(0), ["result:r1"]);
+
+  // A merged PR shows as its worktree or its landing row
+  for (const id of ["wt-/w/app-fix", `land-${PR_URL}`]) {
+    mergedAlert({ url: PR_URL, repo: "acme/app", title: "Merged" }, { path: "/w/app-fix", branch: "fix" }, () => "all");
+    inbox.sel = null;
+    inbox.pick(id, cx);
+    assert.deepEqual(withdrawn.splice(0), ["merged:acme/app#42"], id);
+  }
 
   // Keyboard navigation dismisses newly selected row
   prAlerts([{ kind: "threads", title: "T", repo: "acme/app", url: PR_URL }], () => "all");
@@ -489,8 +525,8 @@ test("Relevo coordinator subscribes once to nextSystemNotificationClick, routes 
   assert.deepEqual(withdrawn.splice(0), ["agent:t1"]);
   assert.deepEqual(fake.runs.at(-1), ["agent.focus", { terminal: "t1" }]);
 
-  await deliver("review:inbox");
-  assert.deepEqual(withdrawn.splice(0), ["review:inbox"]);
+  await deliver("review:acme/app#42");
+  assert.deepEqual(withdrawn.splice(0), ["review:acme/app#42"]);
   assert.deepEqual(fake.runs.at(-1), ["layout.show", { id: "panel" }]);
 
   await deliver("pr:acme/app#42:ci");
@@ -506,7 +542,7 @@ test("Relevo coordinator subscribes once to nextSystemNotificationClick, routes 
   await deliver("batch:g1");
   assert.equal(routedCommands.at(-1), "workflow-g1");
 
-  await deliver("quota-handoff:work");
+  await deliver("quota-handoff:work.5h");
   assert.equal(routedCommands.at(-1), "handoff-from-work");
 
   // Malformed and non-string tags are ignored without withdrawing or routing
@@ -601,7 +637,17 @@ test("dismissing a legacy banner while findTools() is pending prevents spawning 
   assert.equal(calls(/^osascript /).length, 0);
 });
 
-// 5. Fallback on herdr-app <= 0.1.21
+test("a lookup lost with the view that closed doesn't hold back later legacy banners", async () => {
+  fake.window = { active: false };
+  let lookups = 0;
+  fake.exec = (cmd) => (cmd !== "sh" ? null : ++lookups === 1 ? new Promise(() => {}) : { stdout: "\n\n" });
+  prAlerts([{ kind: "ci-failed", title: "CI failed · app #1", repo: "acme/app" }], () => "all");
+  prAlerts([{ kind: "ci-failed", title: "CI failed · web #2", repo: "acme/web" }], () => "all");
+  await flush();
+  assert.equal(calls(/^osascript [^]*web #2/).length, 1);
+});
+
+// 5. Fallback without the native API
 test("without systemNotify, AgentWatch and prAlerts preserve terminal-notifier and osascript fallback", async () => {
   fake.window = { active: false };
   fake.exec = (cmd) => (cmd === "sh" ? { stdout: "/opt/bin/terminal-notifier\n/opt/bin/herdr-app\n" } : null);

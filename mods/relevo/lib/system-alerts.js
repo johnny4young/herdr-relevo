@@ -17,12 +17,9 @@ export const cacheTag = (address) => (isSafe(address, SAFE_ADDR) ? `cache:${addr
 export const bgTag = (address) => (isSafe(address, SAFE_ADDR) ? `bg:${address}` : null);
 
 export const quotaTag = (key, win, handoff = false) => {
-  if (!isSafe(key, SAFE_ID)) return null;
-  if (handoff) return `quota-handoff:${key}`;
-  return isSafe(win, SAFE_ID) ? `quota:${key}.${win}` : null;
+  if (!isSafe(key, SAFE_ID) || !isSafe(win, SAFE_ID)) return null;
+  return `${handoff ? "quota-handoff" : "quota"}:${key}.${win}`;
 };
-
-export const reviewTag = () => "review:inbox";
 
 export function prTopic(kind) {
   if (kind === "ci-failed" || kind === "ci-passed") return "ci";
@@ -51,14 +48,21 @@ export const prTagsFor = (eventOrUrl) => {
   const id = prEntityId(eventOrUrl);
   return ["ci", "threads", "decision"].map((topic) => `pr:${id}:${topic}`);
 };
+// One alert lists the PRs that arrived together; the first names it.
+export const reviewTag = (pr) => `review:${prEntityId(pr)}`;
 export const mergedTag = (event) => `merged:${prEntityId(event)}`;
 export const resultTag = (taskId) => (isSafe(taskId, SAFE_ID) ? `result:${taskId}` : null);
 export const batchTag = (goalId) => (isSafe(goalId, SAFE_ID) ? `batch:${goalId}` : null);
 
+// The account of "<account>.<window>".
+function quotaKey(rest) {
+  const dot = rest.lastIndexOf("."), key = rest.slice(0, dot);
+  return dot > 0 && isSafe(key, SAFE_ID) && isSafe(rest.slice(dot + 1), SAFE_ID) ? key : null;
+}
+
 // Reconstructs the Herdr command from a notification tag alone so clicks survive reloads and restarts.
 export function actionForTag(tag) {
   if (typeof tag !== "string" || !tag) return null;
-  if (tag === "review:inbox") return { name: "layout.show", args: { id: "panel" } };
   const idx = tag.indexOf(":");
   if (idx <= 0) return null;
   const ns = tag.slice(0, idx);
@@ -67,7 +71,11 @@ export function actionForTag(tag) {
     return isSafe(rest, SAFE_ADDR) ? { name: "agent.focus", args: { terminal: rest } } : null;
   }
   if (ns === "quota-handoff") {
-    return isSafe(rest, SAFE_ID) ? { name: `relevo.handoff-from-${rest}` } : null;
+    const key = quotaKey(rest);
+    return key ? { name: `relevo.handoff-from-${key}` } : null;
+  }
+  if (ns === "review") {
+    return isSafe(rest, SAFE_PR) ? { name: "layout.show", args: { id: "panel" } } : null;
   }
   if (ns === "result") {
     return isSafe(rest, SAFE_ID) ? { name: `relevo.reveal-result-${rest}` } : null;
@@ -91,13 +99,7 @@ export function actionForTag(tag) {
 // True for any well-formed Relevo notification tag, including non-action quota alerts.
 export function isRelevoTag(tag) {
   if (typeof tag !== "string" || !tag) return false;
-  if (actionForTag(tag) !== null) return true;
-  if (tag.startsWith("quota:")) {
-    const rest = tag.slice(6);
-    const dot = rest.lastIndexOf(".");
-    return dot > 0 && isSafe(rest.slice(0, dot), SAFE_ID) && isSafe(rest.slice(dot + 1), SAFE_ID);
-  }
-  return false;
+  return actionForTag(tag) !== null || (tag.startsWith("quota:") && quotaKey(tag.slice(6)) !== null);
 }
 
 // Preserves legacy terminal-notifier -group naming (agent:<addr> -> relevo-<addr>).

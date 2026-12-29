@@ -43,8 +43,8 @@ import { LocalAddressed } from "./inbox-addressed.js";
 import { AwayViews } from "./inbox-away.js";
 import { DesktopViews } from "./inbox-desktop.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
-import { dismissPosted } from "./alerts.js";
-import { prTagsFor, mergedTag, resultTag, reviewTag, batchTag } from "./lib/system-alerts.js";
+import { dismissPosted, dismissRowAlerts } from "./alerts.js";
+import { prTagsFor, resultTag, batchTag } from "./lib/system-alerts.js";
 import { isElsewhereSettled } from "./lib/elsewhere.js";
 import { LandViews, LANDING } from "./inbox-land.js";
 import { NowViews, NOW_SECTIONS, MAINTENANCE_SECTIONS } from "./inbox-now.js";
@@ -512,14 +512,12 @@ export class Inbox {
     });
   }
 
-  // Withdraws any OS notification posted by this Inbox copy for the selected row.
+  // Withdraws the OS notifications whose news the selected row shows.
   dismissRow(id) {
     if (!id) return;
+    dismissRowAlerts(id);
     if (id.startsWith("pr-")) {
-      const url = id.slice(3);
-      for (const tag of prTagsFor({ url })) dismissPosted(tag);
-      dismissPosted(mergedTag({ url }));
-      if ((this.requested ?? []).some((p) => p.url === url)) dismissPosted(reviewTag());
+      for (const tag of prTagsFor({ url: id.slice(3) })) dismissPosted(tag);
     } else if (id.startsWith("result-")) {
       dismissPosted(resultTag(id.slice(7)));
     } else if (id.startsWith("goal-")) {

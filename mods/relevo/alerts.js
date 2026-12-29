@@ -27,8 +27,8 @@ const HERDR_APP = "dev.herdr.app";
 // terminal-notifier lets a click bring Herdr forward and run the alert's action; osascript can only show it.
 // Only a find is kept, so installing it later works without a restart.
 let tools = null;
-let toolsPending = null;
 let nextGen = 0;
+// Alerts sent to the OS, by tag; `rows` are the Reviews rows that show the same news. Every view shares it.
 const posted = new Map();
 const hasSystemNotify = () => typeof herdr.systemNotify === "function";
 const hostHandlesSystemToast = () => hasSystemNotify() && settings()?.notifications === "system";
@@ -40,20 +40,14 @@ function isFocusedAgent(foc, address, a) {
   return Boolean(a?.pane && foc.pane === a.pane);
 }
 
-const findTools = () => {
-  if (tools) return Promise.resolve(tools);
-  if (!toolsPending) {
-    toolsPending = exec("sh", ["-c", 'printf "%s\\n%s\\n" "$(command -v terminal-notifier)" "$(command -v herdr-app)"'])
-      .then((r) => {
-        const [notifier, app] = r.stdout.split("\n");
-        const found = { notifier: notifier || null, app: app || null };
-        if (found.notifier) tools = found;
-        return found;
-      }, () => ({ notifier: null, app: null }))
-      .finally(() => { toolsPending = null; });
-  }
-  return toolsPending;
-};
+// Each caller looks for itself: a lookup from a view that closes never answers.
+const findTools = async () => tools ?? exec("sh", ["-c", 'printf "%s\\n%s\\n" "$(command -v terminal-notifier)" "$(command -v herdr-app)"'])
+  .then((r) => {
+    const [notifier, app] = r.stdout.split("\n");
+    const found = { notifier: notifier || null, app: app || null };
+    if (found.notifier) tools = found;
+    return found;
+  }, () => ({ notifier: null, app: null }));
 
 const quote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
 
@@ -79,22 +73,22 @@ async function legacyBanner(title, body = "", action = null, group = null, tag =
     ...(click ? ["-execute", click] : []), ...(grp ? ["-group", grp] : [])]).catch(() => {});
 }
 
-async function takeBack(group) {
-  const { notifier } = await findTools(), grp = safeGroup(group);
-  if (notifier && grp) exec(notifier, ["-remove", grp]).catch(() => {});
+async function takeBack(tag) {
+  const { notifier } = await findTools(), grp = safeGroup(legacyGroup(tag));
+  if (notifier && grp && !posted.has(tag)) exec(notifier, ["-remove", grp]).catch(() => {});
 }
 
-// Guarded withdrawal for automatic resolution/focus paths: only removes tags posted by this copy.
+function takeDown(tag, native) {
+  if (!native) return void takeBack(tag);
+  try { herdr.withdrawSystemNotification?.(tag); } catch {}
+}
+
+// Withdraws an alert this run of the mod posted.
 export function dismissPosted(tag) {
-  if (typeof tag !== "string" || !tag) return false;
   const entry = posted.get(tag);
   if (!entry) return false;
   posted.delete(tag);
-  if (entry.mode === "native" && typeof herdr.withdrawSystemNotification === "function") {
-    try { herdr.withdrawSystemNotification(tag); } catch {}
-  } else if (entry.mode === "legacy") {
-    void takeBack(legacyGroup(tag));
-  }
+  takeDown(tag, entry.native);
   return true;
 }
 
@@ -103,22 +97,25 @@ function dismissWhere(prefix, gone) {
   for (const tag of [...posted.keys()]) if (tag.startsWith(prefix) && gone(tag.slice(prefix.length))) dismissPosted(tag);
 }
 
-// A clicked notification may be from another copy or an earlier run, so any Relevo tag is withdrawn.
+// The alerts whose news the Reviews row `id` shows.
+export function dismissRowAlerts(id) {
+  for (const [tag, { rows }] of [...posted]) if (rows.includes(id)) dismissPosted(tag);
+}
+
+// Also withdraws one posted before Herdr restarted or Relevo was updated, which `posted` no longer has.
 export function withdrawTag(tag) {
-  if (dismissPosted(tag) || !isRelevoTag(tag)) return;
-  try { herdr.withdrawSystemNotification?.(tag); } catch {}
+  if (!dismissPosted(tag) && isRelevoTag(tag)) takeDown(tag, hasSystemNotify());
 }
 
 export function resetAlertsForTest() {
   posted.clear();
   tools = null;
-  toolsPending = null;
   nextGen = 0;
 }
 
 // Herdr's toast only shows inside its window, so with another app in front the alert also goes to the OS.
-// Uses native systemNotify on Herdr 0.1.22+, falling back to terminal-notifier/osascript on older builds or error.
-function banner(title, body = "", action = null, tag = null) {
+// Uses systemNotify when Herdr has it, else terminal-notifier or osascript.
+function banner(title, body = "", action = null, tag = null, rows = []) {
   if (window()?.active !== false) {
     // News seen in the window replaces an older alert still in the OS.
     dismissPosted(tag);
@@ -132,18 +129,20 @@ function banner(title, body = "", action = null, tag = null) {
     const payload = { tag: cleanTag, title: cleanTitle, ...(body ? { body: String(body) } : {}) };
     try {
       herdr.systemNotify(payload);
-      posted.set(cleanTag, { mode: "native", gen });
+      posted.set(cleanTag, { native: true, gen, rows });
       return;
     } catch { /* fall through to legacy banner */ }
   }
-  if (tag) posted.set(tag, { mode: "legacy", gen });
+  if (tag) posted.set(tag, { native: false, gen, rows });
   void legacyBanner(title, body, action, tag ? legacyGroup(tag) : null, tag, gen);
 }
 
-function notify(n, tag = null) {
+function notify(n, tag = null, rows = []) {
   toast(n);
-  if (!hostHandlesSystemToast()) banner(n.title, n.body, n.action, tag);
+  if (!hostHandlesSystemToast()) banner(n.title, n.body, n.action, tag, rows);
 }
+
+const asking = (x) => x.status === "blocked" || Boolean(x.stop || x.mcp || x.ask);
 
 // An agent that starts asking or finishes while Herdr is behind another app; the window has its own marks.
 export class AgentWatch {
@@ -169,9 +168,10 @@ export class AgentWatch {
       for (const [address, a] of now) {
         const was = this.before.get(address), cur = next.get(address), tag = agentTag(address);
         if (!was || (was.status === cur.status && was.stop === cur.stop && was.mcp === cur.mcp && was.ask === cur.ask)) continue;
-        const asks = cur.status === "blocked" || Boolean(cur.stop) || Boolean(cur.mcp) || Boolean(cur.ask);
+        const asks = asking(cur);
         // Answered or resumed from anywhere: its banner goes too.
-        if (!asks) dismissPosted(tag);
+        if (!asks && asking(was)) withdrawTag(tag);
+        else if (!asks) dismissPosted(tag);
         const labelUrgent = cur.status === "done" && (Boolean(cur.stop) || Boolean(cur.mcp) || Boolean(cur.ask));
         const statusChanged = was.status !== cur.status;
         if ((!statusChanged && !labelUrgent) || (cur.status !== "blocked" && cur.status !== "done") || !inFocus(contextOfPath(folders.get(a.pane)))) continue;
@@ -301,7 +301,8 @@ export function quotaAlerts(quotas, opts = {}) {
 
 // New review requests and contributors' PRs since the last look.
 export function reviewAlerts(requested, contextOf) {
-  if (!requested.length) dismissPosted(reviewTag());
+  const waiting = new Set(requested.map((p) => `pr-${p.url}`));
+  for (const [tag, { rows }] of [...posted]) if (tag.startsWith("review:") && !rows.some((id) => waiting.has(id))) dismissPosted(tag);
   const stored = shared(KNOWN), known = new Set(stored ?? []);
   const fresh = requested.filter((p) => !known.has(p.url));
   if (fresh.length && stored != null) {
@@ -313,7 +314,7 @@ export function reviewAlerts(requested, contextOf) {
         body: shown.map((p) => `${p.repo.split("/")[1]} #${p.number} · ${p.title}`).join("\n"),
         level: "info",
         action: { name: "layout.show", args: { id: "panel" } },
-      }, reviewTag());
+      }, reviewTag(shown[0]), shown.map((p) => `pr-${p.url}`));
     }
   }
   if (fresh.length || stored == null) setShared(KNOWN, requested.map((p) => p.url));
@@ -329,7 +330,8 @@ export function mergedAlert(e, tree, contextOf) {
   if (!inFocus(contextOf(e.repo))) return;
   const note = !tree ? undefined : tree.dirty ? `${tree.branch}: its worktree has uncommitted changes`
     : `${tree.branch}: its worktree can go, Remove is in the Inbox`;
-  notify({ title: e.title, body: note, level: "success", action: { name: "relevo.panel-reviews" } }, mergedTag(e));
+  notify({ title: e.title, body: note, level: "success", action: { name: "relevo.panel-reviews" } }, mergedTag(e),
+    [`pr-${e.url}`, `land-${e.url}`, ...(tree ? [`wt-${tree.path}`] : [])]);
 }
 
 export function prAlerts(events, contextOf) {
