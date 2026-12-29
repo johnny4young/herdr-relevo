@@ -357,7 +357,9 @@ goes to `~/.config/herdr-app/relevo-install/backups/`, which keeps the ten newes
 you copied by hand replaces them, with that backup. `node scripts/relevo.mjs uninstall` removes what it installed and you didn't change.
 
 `doctor` also says what is left for you: the hook, when an account's copy is missing or outdated (the warning gives the
-command), and the space-folders mod, which Spaces replaces since 0.8.0 with the same folders. This is the way to update
+command), and the space-folders mod, which Spaces replaces since 0.8.0 with the same folders. For a bug report,
+`node scripts/relevo.mjs doctor --json --redact` prints it as JSON with your folders and accounts hidden
+([docs/doctor.md](docs/doctor.md)). This is the way to update
 any earlier install, including one made with `scripts/live-relevo.mjs`, which installs only `mods/relevo`.
 
 ### After Herdr updates
