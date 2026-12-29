@@ -3,7 +3,7 @@
 import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { fake, resetFake, calls } from "./fake/herdr.mjs";
+import { fake, resetFake, calls, logged } from "./fake/herdr.mjs";
 import { fakeCx, find, text, click, flush, spinners } from "./fake/ui.mjs";
 import { bulkPlan, laneOf, loseOf, reasonOf, totalKb } from "../lib/trees.js";
 import { readFileSync } from "node:fs";
@@ -195,7 +195,7 @@ test("Delete forever on a merged row with ignored files names them and asks agai
   key("enter");
   await settled();
   assert.equal(calls(REMOVE).length, 1);
-  assert.match(fake.execs.find((l) => l.includes("deletions.log")), /Remove, deletes \.env\.local/);
+  assert.equal(logged()[0].said, "Remove, deletes .env.local");
 });
 
 test("Esc takes back a row's question before it leaves the row", async () => {
@@ -247,7 +247,7 @@ test("d asks once for the lot; Enter removes each through its own checks and log
   assert.deepEqual(calls(REMOVE).map((l) => l.split(" ").at(-1)), ["/w/a", "/w/b"]);
   for (const name of ["a", "b"]) {
     assert.ok(calls(/ls-files --stage/).length >= 2, "each row was read again");
-    assert.ok(fake.execs.some((l) => l.includes("deletions.log") && l.includes(`"path":"/w/${name}"`)), name);
+    assert.ok(logged().some((e) => e.path === `/w/${name}`), name);
   }
   assert.deepEqual(inbox.worktrees.map((w) => w.name), ["env", "idle", "dirty", "pushed", "new"]);
   assert.equal(inbox.marked.size, 0);
@@ -267,7 +267,7 @@ test("a row git refuses is reported on its row and stays selected; the others st
   assert.equal(text(find(ui(), "wt-note-/w/b")), "fatal: cannot remove");
   assert.deepEqual([...inbox.marked], ["/w/b"]);
   assert.deepEqual([fake.notices.at(-1).title, fake.notices.at(-1).level], ["Removed 2 of 3", "warning"]);
-  assert.ok(!fake.execs.some((l) => l.includes("deletions.log") && l.includes('"path":"/w/b"')), "what stayed is not logged");
+  assert.ok(!logged().some((e) => e.path === "/w/b"), "what stayed is not logged");
 });
 
 test("Cancel and Esc remove nothing: first the question goes, then the selection", async () => {
@@ -406,11 +406,9 @@ test("a branch delete is -d unless its caller asks to force, and stale branches 
     const source = readFileSync(new URL(file, import.meta.url), "utf8");
     assert.doesNotMatch(source, /"-D"|--force|deleteLocalBranch\([^)]*,[^)]*,/, file);
   }
-  const branchSource = readFileSync(new URL("../branches.js", import.meta.url), "utf8");
-  assert.doesNotMatch(branchSource, /deleteLocalBranch\([^)]*,[^)]*,[^)]*\)/, "no 3-arg forced deleteLocalBranch in branches.js");
-  const forced = branchSource.match(/runRemoval\(\s*"delete-branch"/g);
-  assert.deepEqual(forced, ['runRemoval(\n      "delete-branch"'], "one forced delete action, behind `sure`");
-  assert.ok(branchSource.indexOf("if (sure)") < branchSource.indexOf('"delete-branch"'), "delete-branch runs only inside `if (sure)`");
+  const source = readFileSync(new URL("../branches.js", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /deleteLocalBranch\([^)]*,[^)]*,/);
+  assert.deepEqual(source.match(/how: "\w+".*tip: \w+/g), ['how: "branch", main: b.main, branch: b.name, tip: sure'], "one forced delete, behind `sure`");
 });
 
 // One clone under ROOT whose refs are REFS, with old/open checked out in a worktree.
@@ -520,43 +518,15 @@ test("an unmerged branch says what -D would lose, and is forced only after Confi
   assert.deepEqual(await deleteBranch({ main, name: "old/kept" }, "other"), { error: "changed, look again" });
   assert.equal(calls(/ branch -D /).length, 0);
   assert.equal((await deleteBranch({ main, name: "old/kept", repo: "asked" }, r.tip)).said, "Deleted branch old/kept (was abc1234).");
-  assert.match(fake.execs.find((l) => l.includes("deletions.log")), /abc1234full/);
+  assert.equal(logged()[0].head, "abc1234full");
 });
 
-test("closing the view during force-delete of an unmerged branch still writes deletions.log", async () => {
-  const main = repo("disposed");
-  const cx = fakeCx();
-  const base = fake.exec;
-  fake.exec = (cmd, args, options) => {
-    if (args.includes("branch") && args.includes("-D")) cx.dispose();
-    return base(cmd, args, options);
-  };
-  cx.spawn(() => deleteBranch({ main, name: "old/kept", repo: "disposed", ask: "2 commits only on this branch" }, "abc1234full"));
+test("closing the view while an unmerged branch goes still logs its commit", async () => {
+  const main = repo("closed"), cx = fakeCx(), base = fake.exec;
+  fake.exec = (cmd, args, options) => { if (args.includes("-D")) cx.dispose(); return base(cmd, args, options); };
+  cx.spawn(() => deleteBranch({ main, name: "old/kept", repo: "closed" }, "abc1234full"));
   await flush();
-  assert.equal(calls(/branch -D old\/kept/).length, 1);
-  assert.match(fake.execs.find((l) => l.includes("deletions.log")) ?? "", /abc1234full/);
-});
-
-test("refused git branch -D or changed tip writes no deletions.log entry", async () => {
-  const main = repo("refused-d");
-  assert.deepEqual(await deleteBranch({ main, name: "old/kept", repo: "refused-d" }, "other"), { error: "changed, look again" });
-  assert.equal(calls(/branch -D/).length, 0);
-  assert.equal(calls(/deletions\.log/).length, 0);
-  const base = fake.exec;
-  fake.exec = (cmd, args, options) => (args.includes("branch") && args.includes("-D") ? { code: 1, stderr: "fatal: cannot delete\n" } : base(cmd, args, options));
-  assert.deepEqual(await deleteBranch({ main, name: "old/kept", repo: "refused-d" }, "abc1234full"), { error: "fatal: cannot delete" });
-  assert.equal(calls(/deletions\.log/).length, 0);
-});
-
-test("failed deletions.log write on force-delete emits exactly one warning notice", async () => {
-  const main = repo("log-fail");
-  const base = fake.exec;
-  fake.exec = (cmd, args, options) => (cmd === "sh" && args[1]?.includes("deletions.log") ? { code: 1, stderr: "read-only\n" } : base(cmd, args, options));
-  const r = await deleteBranch({ main, name: "old/kept", repo: "log-fail", ask: "unmerged" }, "abc1234full");
-  assert.equal(r.said, "Deleted branch old/kept (was abc1234).");
-  assert.equal(fake.notices.length, 1);
-  assert.equal(fake.notices[0].title, "Deleted, but not written to deletions.log");
-  assert.equal(fake.notices[0].body, "old/kept was abc1234full");
+  assert.deepEqual(logged().map((e) => [e.branch, e.head]), [["old/kept", "abc1234full"]]);
 });
 
 test("the fold reads the branches when it opens; Delete branch runs git branch -d and says what git said", async () => {

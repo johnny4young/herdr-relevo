@@ -1,10 +1,9 @@
 // Stale local branches of the clones in ROOT: read, and deleted only the way git allows.
 import { exec } from "herdr";
 import { GIT_READ } from "./lib/git.js";
-import { buildDeletionEntry } from "./lib/deletion-log.js";
 import { REFS_FORMAT, checkedOut, staleBranches } from "./lib/branches.js";
-import { baseBranch, clones, deleteLocalBranch, runRemoval } from "./worktrees.js";
-import { backupsRoot } from "./worktree-actions.js";
+import { baseBranch, clones, deleteLocalBranch, removeWhole } from "./worktrees.js";
+import { deletionEntry } from "./worktree-actions.js";
 import { plural } from "./lib/trees.js";
 
 const STALE_TTL = 15 * 60 * 1000;
@@ -48,20 +47,10 @@ export async function scanStale(force = false) {
 // forces it, and the tip goes to deletions.log so it can come back.
 export async function deleteBranch(b, sure = null) {
   if (sure) {
-    const entry = buildDeletionEntry({ repo: b.repo, path: b.main, branch: b.name }, sure, `Delete branch, ${b.ask ?? "unmerged"}`);
-    const r = await runRemoval(
-      "delete-branch",
-      { main: b.main, name: b.name, sure },
-      {
-        log: { entry, root: backupsRoot() },
-        logTitle: "Deleted, but not written to deletions.log",
-        logBody: `${b.name} was ${sure}`,
-        fallback: "git branch -D failed",
-      },
-    );
-    if (!r.ok) return { error: r.error };
-    kept.delete(b.main);
-    return { said: r.said };
+    const entry = deletionEntry({ repo: b.repo, path: b.main, branch: b.name }, sure, `Delete branch, ${b.ask ?? "unmerged"}`);
+    const r = await removeWhole({ how: "branch", main: b.main, branch: b.name, tip: sure }, entry, { title: "Deleted, but not written to deletions.log", body: `${b.name} was ${sure}` });
+    if (!r.error) kept.delete(b.main);
+    return r.error ? { error: r.error } : { said: r.said };
   }
   const r = await deleteLocalBranch(b.main, b.name);
   if (r.code === 0) {

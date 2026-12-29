@@ -3,13 +3,12 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { exec, notify, run, settings } from "herdr";
-import { scanWorktrees, removeWorktree, removalCheck, treeState, treeSize, forgetWorktree } from "./worktrees.js";
+import { backupsRoot, scanWorktrees, removeWorktree, removalCheck, treeState, treeSize, forgetWorktree } from "./worktrees.js";
 import { actionsOf, bulkPlan, canAdoptWorktree, groupOf, ignoredSummary, justUsed, laneOf, loseOf, plural, reasonOf, sizeOf, totalKb, whyOf } from "./lib/trees.js";
 import { openTaskIn } from "./lib/run-folder.js";
 import { openGoal } from "./goals-editor.js";
 import { workflowCommand } from "./inbox-goals.js";
-import { buildDeletionEntry } from "./lib/deletion-log.js";
-import { backupsRoot, backupsSize, deleteCheck, deleteWorktree, headOf, pushBackup, pushPlan, savedState, saveCommits, savePatch } from "./worktree-actions.js";
+import { backupsSize, deleteCheck, deleteWorktree, deletionEntry, headOf, pushBackup, pushPlan, savedState, saveCommits, savePatch } from "./worktree-actions.js";
 import { button, checkbox, ease, foldBody, foldRow, joined, keycap, legHeader, row, spinner, LANE, MOTION } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
@@ -281,8 +280,7 @@ export class TreeViews {
     try {
       if (w.space) run("space.close", { id: w.space, confirmed: true });
       const head = await headOf(w);
-      const log = { entry: buildDeletionEntry(w, head, said, ignored), root: backupsRoot() };
-      const err = await (remove === removeWorktree ? remove(w, null, { log }) : remove(w, { log }));
+      const err = await remove(w, deletionEntry(w, head, said, ignored));
       if (!err) {
         this.backupsKb = await backupsSize();
         if (!taskBag(this).closed) {

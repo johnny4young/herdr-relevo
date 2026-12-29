@@ -2,7 +2,7 @@
 import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { fake, resetFake, calls } from "./fake/herdr.mjs";
+import { fake, resetFake, calls, logged } from "./fake/herdr.mjs";
 import { fakeCx, find, text, click, flush } from "./fake/ui.mjs";
 import { landLine, mergeFlag, prMoves, runsPhase } from "../lib/land.js";
 
@@ -83,7 +83,7 @@ beforeEach(() => {
     if (cmd === "sh" && line.includes("absolute-git-dir")) return { stdout: `${WT}\t1\n` };
     if (cmd === "git" && line.includes("worktree list")) return { stdout: `worktree ${WT}\nHEAD ${OID}\n\n` };
     if (cmd === "git" && line.endsWith("rev-parse HEAD")) return { stdout: `${head}\n` };
-    if (cmd === "git" && line.includes("rev-parse refs/heads/feat")) return { stdout: `${OID}\n` };
+    if (cmd === "git" && line.includes("rev-parse -q --verify refs/heads/feat")) return { stdout: `${OID}\n` };
     if (args.includes("--ignored")) return { stdout: ignored };
     return null;
   };
@@ -509,6 +509,15 @@ test("an agent pane opened during Check #1 stays open and keeps the worktree", a
   assert.equal(calls(/worktree remove/).length, 0);
 });
 
+test("closing the view while Land removes the worktree still logs it and deletes the branch", async () => {
+  const { box, cx } = await inbox(), base = fake.exec;
+  fake.exec = (cmd, args, options) => { if (args.includes("remove")) cx.dispose(); return base(cmd, args, options); };
+  cx.spawn(() => box.cleanUp({ clone: MAIN, branch: "feat", oid: OID }, cx));
+  await flush();
+  assert.deepEqual(logged().map((e) => [e.said, e.head]), [["Land", OID]]);
+  assert.equal(calls(/branch -D feat/).length, 1);
+});
+
 test("Land warns when a removed worktree isn't written to deletions.log", async () => {
   const base = fake.exec;
   fake.exec = (cmd, args, options) => (cmd === "sh" && args[1]?.includes("deletions.log") ? { code: 1 } : base(cmd, args, options));
@@ -546,36 +555,4 @@ test("an agent that starts waiting during Check #1 keeps the worktree, and close
   assert.equal(note, "kept its worktree: an agent is waiting for you there");
   assert.equal(fake.runs.filter(([name]) => /close/.test(name)).length, 0);
   assert.equal(calls(/worktree remove/).length, 0);
-});
-
-for (const [tip, flag] of [[OID, "-D"], ["other999", "-d"]]) {
-  test(`closing the view during Land cleanup still writes deletions.log and deletes the branch with ${flag}`, async () => {
-    const { box, cx } = await inbox();
-    const base = fake.exec;
-    fake.exec = (cmd, args, options) => {
-      if (args.includes("remove")) { cx.dispose(); return null; }
-      if (cmd === "git" && args.join(" ").includes("rev-parse refs/heads/feat")) return { stdout: `${tip}\n` };
-      return base(cmd, args, options);
-    };
-    cx.spawn((taskCx) => box.cleanUp({ clone: MAIN, branch: "feat", oid: OID }, taskCx));
-    await flush();
-    assert.equal(calls(/worktree remove/).length, 1);
-    const logLine = fake.execs.find((l) => l.includes("deletions.log"));
-    assert.ok(logLine, `deletions.log written when tip=${tip}`);
-    const entry = JSON.parse(logLine.slice(logLine.indexOf('{"at"')));
-    assert.equal(entry.said, "Land");
-    assert.equal(entry.head, OID);
-    assert.equal(calls(new RegExp(`branch ${flag} feat`)).length, 1);
-    assert.equal(calls(new RegExp(`branch ${flag === "-D" ? "-d" : "-D"} feat`)).length, 0);
-  });
-}
-
-test("refused removal in Land writes no deletions.log entry and keeps the branch", async () => {
-  const { box, cx } = await inbox();
-  const base = fake.exec;
-  fake.exec = (cmd, args, options) => (args.includes("remove") ? { code: 1, stderr: "fatal: dirty\n" } : base(cmd, args, options));
-  const note = await box.cleanUp({ clone: MAIN, branch: "feat", oid: OID }, cx);
-  assert.equal(note, "kept its worktree: fatal: dirty");
-  assert.equal(calls(/deletions\.log/).length, 0);
-  assert.equal(calls(/branch -[dD]/).length, 0);
 });

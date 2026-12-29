@@ -1,14 +1,11 @@
 // What a worktree with work can do before it goes: save its changes or commits, push a backup, delete it all.
-import { exec, home, panes, readTextFile, spaces } from "herdr";
-import * as config from "./config.js";
+import { exec, panes, readTextFile, spaces } from "herdr";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
-import { buildDeletionEntry } from "./lib/deletion-log.js";
+import { utf8Bytes } from "./lib/glance.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { refusal } from "./lib/trusted-git.js";
 import { RECENT_AFTER, plural, sizeOf } from "./lib/trees.js";
-import { COPY_INDEX, ignoredPaths, inSandbox, isLocked, nestedRepo, repoOf, runIn, runRemoval, touchedAt, treeSize, treeState } from "./worktrees.js";
-
-export const backupsRoot = () => `${home()}/${config.BACKUPS_ROOT ?? "relevo-backups"}`;
+import { COPY_INDEX, backupsRoot, baseBranch, ignoredPaths, inSandbox, isLocked, nestedRepo, removeWhole, repoOf, runIn, touchedAt, treeSize, treeState } from "./worktrees.js";
 
 // 0 when nothing was saved yet, so there's no folder to show.
 export async function backupsSize(root = backupsRoot()) {
@@ -226,13 +223,9 @@ export async function deleteCheck(w, root = backupsRoot()) {
 }
 
 // The one forced removal, and only after deleteCheck. GitHub, the main checkout and backups stay.
-export async function deleteWorktree(w, { log = null } = {}) {
-  const r = await runRemoval(
-    "remove-worktree",
-    { main: w.main, path: w.path, branch: w.branch ?? null, force: true, codexParent: w.path.includes("/.codex/worktrees/") },
-    { log, fallback: "git worktree remove failed" },
-  );
-  return r.ok ? null : r.error;
+export async function deleteWorktree(w, entry = null) {
+  const base = (await baseBranch(w.main)).replace(/^origin\//, "");
+  return (await removeWhole({ how: "delete", main: w.main, path: w.path, branch: w.branch === base ? null : w.branch }, entry)).error ?? null;
 }
 
 export const headOf = async (w) => {
@@ -245,13 +238,27 @@ export const headOf = async (w) => {
   }
 };
 
+const LOG_IGNORED_MAX_BYTES = 64 * 1024;
+
 // One JSON line per worktree Relevo removes: git keeps no record, and the commit can still restore its branch.
-export async function logRemoval(w, head, said, root = backupsRoot(), ignored = []) {
-  try {
-    const entry = buildDeletionEntry(w, head, said, ignored);
-    const r = await exec("sh", ["-c", 'umask 077; mkdir -p "$1" && printf "%s\\n" "$2" >> "$1/deletions.log"', "sh", root, JSON.stringify(entry)]);
-    return r.code === 0;
-  } catch {
-    return false;
+export function deletionEntry(w, head, said, ignored = []) {
+  const kept = [];
+  let bytes = 2;
+  for (const file of ignored) {
+    const add = utf8Bytes(JSON.stringify(file)) + (kept.length ? 1 : 0);
+    if (bytes + add > LOG_IGNORED_MAX_BYTES) break;
+    kept.push(file);
+    bytes += add;
   }
+  const more = ignored.length - kept.length;
+  return {
+    at: new Date().toISOString(),
+    said,
+    repo: w.repo,
+    path: w.path,
+    branch: w.branch ?? null,
+    head: head || null,
+    ...(kept.length ? { ignored: kept } : {}),
+    ...(more > 0 ? { ignoredMore: more } : {}),
+  };
 }

@@ -12,8 +12,7 @@ import { machineOf } from "./lib/machines.js";
 import { ago } from "./lib/time.js";
 import { ignoredSummary } from "./lib/trees.js";
 import { scanWorktrees, removalCheck, removeWorktree, runIn } from "./worktrees.js";
-import { buildDeletionEntry } from "./lib/deletion-log.js";
-import { backupsRoot, headOf } from "./worktree-actions.js";
+import { deletionEntry, headOf } from "./worktree-actions.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { sendTo } from "./replies.js";
 import { LANE, button, icon, openUrl } from "./ui.js";
@@ -401,7 +400,7 @@ export class LandViews {
     if (panes().some(inside) || spaces().some((s) => !s.machine && s.folder === w.path && s.id !== space?.id)) {
       return "kept its worktree: open in a terminal";
     }
-    const err = await removeWorktree(w, e.oid, { log: { entry: buildDeletionEntry(w, e.oid, "Land"), root: backupsRoot() } });
+    const err = await removeWorktree(w, deletionEntry(w, e.oid, "Land"), e.oid);
     if (err) return `kept its worktree: ${err}`;
     return "worktree removed";
   }

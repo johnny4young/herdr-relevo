@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Worktree and branch removals finish even if you close the panel.** Remove, Delete forever, Forget, Land cleanup, unmerged branch deletion, and Cancel start now run the git removal, `deletions.log` entry, and local branch cleanup in one process so closing Herdr mid-removal cannot leave the branch behind or drop the commit from `deletions.log`.
+- **A removal finishes even if you close the panel.** Remove, Delete forever, Forget, Delete branch, Land's cleanup and Cancel start used to stop halfway, which could leave the branch behind and the commit out of `deletions.log`.
 - **Relevo requires Node.js 26.15.1 or newer.** Earlier 26 releases have a critical bug in `JSON.parse` (CVE-2026-143945), so `install` refuses them and `doctor` also checks the Node your Runs use. After upgrading Node, run `./install.sh` again, and stop and start Glance and its forwarder if you use them.
 
 ## 0.30.0 · 2026-12-25
