@@ -352,6 +352,8 @@ worktrees that are safe to remove go in one Confirm. When your PR merges, the to
    sh install-release.sh
    ```
 
+   It adds no `relevo` command: pass `doctor`, `uninstall` or `--only` to it, as in `sh install-release.sh doctor`.
+
    **From a clone:**
 
    ```sh
@@ -399,13 +401,15 @@ relevo install
 relevo doctor
 ```
 
-**Latest GitHub release (without pulling a clone):**
+**Release installer (no clone):**
 
 ```sh
-relevo update              # or: node scripts/relevo.mjs update
+curl -fsSL https://github.com/johnny4young/herdr-relevo/releases/latest/download/install-release.sh -o install-release.sh
+sh install-release.sh
 ```
 
-`relevo update` downloads, SHA-256 verifies and installs the latest release (or `--version <X.Y.Z>`), then runs `doctor`.
+It downloads, SHA-256 verifies and installs the latest release (or `--version <X.Y.Z>`), then runs `doctor`.
+`relevo update` does the same from Homebrew, and `node scripts/relevo.mjs update` from a clone.
 
 **From a clone:**
 
@@ -417,7 +421,7 @@ node scripts/relevo.mjs doctor
 
 Settings › About shows the Relevo and Herdr versions installed, and says when a newer release is out (`relevo --version` prints the CLI's version).
 
-After upgrading Node.js, run `relevo install` (or `./install.sh`) again. If you use Glance, also stop and start it (`glance stop`, `glance start`)
+After upgrading Node.js, run `relevo install` (`./install.sh`, or `sh install-release.sh`) again. If you use Glance, also stop and start it (`glance stop`, `glance start`)
 and its forwarder (`glance forward stop`, `glance forward`): each keeps the Node it started with.
 
 Mods reload by themselves. An update replaces only the files it installed and you left alone. A file you changed stays,
