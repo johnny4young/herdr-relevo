@@ -29,6 +29,7 @@ import {
   redactPrompt,
   skippedCheck,
   statusFilePath,
+  withoutVenv,
 } from '../runtime/coordinator-transitions.mjs';
 
 const makeLogger = () => {
@@ -350,7 +351,7 @@ test('applyDecision handles accept, changes, defer, stale revision, and planScop
 });
 
 test('without the writer\'s Python environment, only a runner with its own or none runs, and a skipped check is no failure', () => {
-  for (const argv of [['uv', 'run', 'pytest'], ['tox'], ['npm', 'test'], ['/opt/bin/uv', 'run', 'pytest']]) assert.equal(needsVenv(argv), false, argv.join(' '));
+  for (const argv of [['uv', 'run', 'pytest'], ['tox'], ['npm', 'test'], ['/opt/bin/uv', 'run', 'pytest'], ['./gradlew', 'test'], ['swift', 'test'], ['vendor/bin/phpunit']]) assert.equal(needsVenv(argv), false, argv.join(' '));
   for (const argv of [['pytest'], ['.venv/bin/pytest'], ['venv/bin/tox'], ['make', 'test'], ['sh', '-c', 'uv run pytest'], ['poetry', 'run', 'pytest']]) assert.equal(needsVenv(argv), true, argv.join(' '));
 
   const skipped = skippedCheck(['pytest'], 'now'), passed = { argv: ['npm', 'test'], code: 0 }, failed = { argv: ['npm', 'run', 'lint'], code: 1 };
@@ -360,6 +361,11 @@ test('without the writer\'s Python environment, only a runner with its own or no
   assert.equal(checksLine([passed, failed]), '1 of 2 checks passed');
   assert.equal(checksLine([passed, skipped]), '1 of 1 checks passed, 1 not run');
   assert.equal(checksLine([skipped]), skipped.stderr);
+
+  for (const stderr of ['sh: .venv/bin/pytest: No such file or directory', 'sh: 1: .venv/bin/pytest: not found', 'error: Failed to spawn: `pytest`']) {
+    assert.deepEqual(withoutVenv({ argv: ['npm', 'test'], code: 127, stdout: 'unit ok', stderr, at: 'now' }), { ...skippedCheck(['npm', 'test'], 'now'), stdout: 'unit ok' }, stderr);
+  }
+  for (const check of [passed, { ...failed, stderr: 'sh: vitest: command not found' }, { ...failed, stdout: '1 failed' }]) assert.equal(withoutVenv(check), check, 'any other result stays');
 
   const task = baseTask({ state: 'blocked', revision: 'rev-1', maxRounds: 2, checksResult: [passed, skipped], attempts: [{ role: 'reviewer', state: 'reported' }] });
   applyRetryReview(baseDoc([task]), task.id, 'rev-1', { log: () => {} });

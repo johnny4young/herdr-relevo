@@ -538,20 +538,24 @@ test('a snapshot keeps its diff after an amend, gets the installed dependencies 
   assert.equal(fs.existsSync(snap.path), false);
 });
 
-test('the writer\'s Python environment never reaches a snapshot, even when .worktreeinclude lists it', async (t) => {
+test('the writer\'s Python environments never reach a snapshot: listed, not ignored, linked or under another name', async (t) => {
   const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const snap = await prepareSnapshotReview({ root, home });
   assert.deepEqual(await copyDependencies(snap), { venv: false });
   await removeSnapshotReview({ base: root, path: snap.path });
 
-  fs.appendFileSync(path.join(root, '.gitignore'), '.venv/\n'); fs.appendFileSync(path.join(root, '.worktreeinclude'), '.venv/\n');
-  fs.mkdirSync(path.join(root, 'api', '.venv', 'bin'), { recursive: true }); fs.writeFileSync(path.join(root, 'api', 'a.py'), 'a = 1\n');
-  fs.writeFileSync(path.join(root, 'api', '.venv', 'bin', 'pytest'), `#!${root}/api/.venv/bin/python\n`);
+  // Ignored and listed, not ignored, and a link, which a pattern with a slash doesn't ignore.
+  fs.appendFileSync(path.join(root, '.gitignore'), '.venv/\nenv/\n'); fs.appendFileSync(path.join(root, '.worktreeinclude'), '.venv/\nenv/\n');
+  const venvs = ['api/.venv', 'env', 'py'];
+  for (const name of venvs) { fs.mkdirSync(path.join(root, name, 'bin'), { recursive: true }); fs.writeFileSync(path.join(root, name, 'pyvenv.cfg'), ''); fs.writeFileSync(path.join(root, name, 'bin', 'pytest'), ''); }
+  fs.symlinkSync('../shared', path.join(root, '.venv'));
+  fs.writeFileSync(path.join(root, 'api', 'a.py'), 'a = 1\n'); fs.mkdirSync(path.join(root, 'venv')); fs.writeFileSync(path.join(root, 'venv', 'code.py'), '');
   const next = await prepareSnapshotReview({ root, home });
   for (const round of [1, 2]) {
     if (round === 2) await refreshSnapshotReview({ source: root, path: next.path, reviewBase: next.base });
     assert.deepEqual(await copyDependencies(next), { venv: true });
-    assert.equal(fs.existsSync(path.join(next.path, 'api', '.venv')), false, `round ${round}`);
+    for (const name of [...venvs, '.venv']) assert.equal(fs.lstatSync(path.join(next.path, name), { throwIfNoEntry: false }), undefined, `round ${round}: ${name}`);
+    assert.ok(['api/a.py', 'venv/code.py'].every((name) => fs.existsSync(path.join(next.path, name))), 'the work beside them does');
     assert.equal(fs.existsSync(path.join(next.path, 'node_modules', 'x')), true, 'the other dependencies follow');
     assert.equal(fs.existsSync(path.join(next.path, '.env')), true, 'the other listed files follow');
   }

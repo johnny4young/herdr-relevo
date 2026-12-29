@@ -163,14 +163,19 @@ export function worktreePath(root, slug, home = os.homedir()) {
   return path.join(home, ...WORKTREES, path.basename(root), slug);
 }
 
-const isVenv = (name) => name === '.venv' || name === 'venv';
+// The Python environments in a checkout that git doesn't track, ignored or not: a folder by its pyvenv.cfg, whatever
+// its name, and a link by the usual ones.
+const venvsIn = async (dir, env) => (await sandboxGit(dir, [...QUIET, 'ls-files', '-z', '--others', '-x', 'node_modules/', '--',
+  ':(glob)**/pyvenv.cfg', ':(glob)**/.venv', ':(glob)**/venv'], { env })).stdout.split('\0')
+  .map((name) => (name.endsWith('/pyvenv.cfg') ? path.dirname(name) : isLink(path.join(dir, name)) ? name : '')).filter(Boolean);
+const under = (name, dirs) => dirs.some((dir) => name === dir || name.startsWith(`${dir}/`));
 
 // Ignored files the repo lists in .worktreeinclude (an .env, say) follow the run, like cwt does.
-async function copyIncluded(root, dest, env, { venvs = true } = {}) {
+async function copyIncluded(root, dest, env, except = []) {
   const list = path.join(root, '.worktreeinclude');
   if (!fs.existsSync(list)) return 0;
   const { stdout } = await sandboxGit(root, [...QUIET, 'ls-files', '-z', '--others', '--ignored', `--exclude-from=${list}`], { env });
-  return copyListed(root, dest, stdout.split('\0').filter((name) => name && !name.endsWith('/') && (venvs || !name.split('/').some(isVenv))));
+  return copyListed(root, dest, stdout.split('\0').filter((name) => name && !name.endsWith('/') && !under(name, except)));
 }
 
 // A listed path never lands outside dest, through ".." or a symlinked directory inside it.
@@ -442,7 +447,7 @@ export async function prepareSnapshotReview({ root, home, base = null }) {
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
   await addTree(top, ['--detach', dest, commit], dest, { lfs: true, repo });
   try {
-    await copyIncluded(top, dest, repo.env, { venvs: false });
+    await copyIncluded(top, dest, repo.env, await venvsIn(top, repo.env));
     return { path: fs.realpathSync(dest), head: commit, base: head, source: fs.realpathSync(top), dirty };
   } catch (err) {
     await removeTree(top, real(dest), ['--force'], repo).catch(() => null);
@@ -465,7 +470,7 @@ export async function refreshSnapshotReview({ source, path: wtPath, reviewBase =
   const writes = grants(repo.common, env.GIT_DIR, realWt);
   await sandboxGit(realWt, [...QUIET, 'checkout', '--detach', '--force', commit], { env, writes, lfs: true });
   await sandboxGit(realWt, [...QUIET, 'clean', '-fdx'], { env, writes });
-  await copyIncluded(realSource, realWt, repo.env, { venvs: false });
+  await copyIncluded(realSource, realWt, repo.env, await venvsIn(realSource, repo.env));
   return { path: realWt, head: commit, base, source: realSource, dirty };
 }
 
@@ -477,13 +482,12 @@ const DEPENDENCIES = new Set(['node_modules', 'vendor']);
 export async function copyDependencies({ source, path: wtPath }) {
   const { stdout } = await sandboxGit(source, [...QUIET, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']);
   const clone = process.platform === 'darwin' ? ['-cR'] : ['-R', '--reflink=auto'];
-  const names = stdout.split('\0');
-  for (const name of names.filter((item) => item.endsWith('/')).map((item) => item.slice(0, -1))) {
+  for (const name of stdout.split('\0').filter((item) => item.endsWith('/')).map((item) => item.slice(0, -1))) {
     const from = path.join(source, name), to = path.join(wtPath, name);
     if (!DEPENDENCIES.has(path.basename(name)) || fs.existsSync(to) || !fs.existsSync(path.dirname(to))) continue;
     await execFile('cp', [...clone, from, to], { timeout: 300000 });
   }
-  return { venv: names.some((name) => isVenv(path.basename(name))) };
+  return { venv: (await venvsIn(source)).length > 0 };
 }
 
 // Removes a disposable detached snapshot worktree; never touches the base repository or a branch checkout.
@@ -553,7 +557,7 @@ function sweepStores(indexDir) {
     if (stat?.isDirectory() && Date.now() - stat.mtimeMs > 3600000) fs.rmSync(path.join(indexDir, name), { recursive: true, force: true });
   }
 }
-// `opinion`: a second opinion's, which says so when it refuses.
+// `opinion`: a second opinion's, which says so when it refuses and leaves out the writer's Python environments.
 export const snapshotTree = (dir, env, indexDir = null, { opinion = false } = {}) => withIndex(dir, 'HEAD', env, indexDir, async (real) => {
   if (indexDir) sweepStores(indexDir);
   refuseFiltered(await changedFiltered(dir, real), opinion);
@@ -565,6 +569,8 @@ export const snapshotTree = (dir, env, indexDir = null, { opinion = false } = {}
   fs.mkdirSync(path.join(store, 'info'), { recursive: true }); fs.writeFileSync(path.join(store, 'info', 'alternates'), `${path.join(real.common, 'objects')}\n`);
   try {
     const others = await untracked(dir, at), repos = [...new Set([...await linkedRepos(dir, at), ...reposIn(dir, others)])];
+    // Git refuses to add when an exclusion names an ignored path.
+    if (opinion) repos.push(...(await venvsIn(dir, at)).filter((venv) => others.some((name) => under(name, [venv]))));
     // The store is thrown away: its objects are compressed once, as they reach the repository.
     await pathspecs(at, ['.', ...repos.map((name) => `:(top,literal,exclude)${name}`)], (specs) => sandboxGit(dir, [...QUIET, '-c', 'core.looseCompression=0', '-c', 'pack.compression=0', 'add', '-A', ...specs], { env: at, writes: at.writes, lfs: true }));
     await assertFiltered(dir, at, opinion);

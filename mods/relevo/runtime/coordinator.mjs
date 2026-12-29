@@ -29,7 +29,7 @@ import {
 import { changeOf } from './change-diff.mjs';
 import { MAX_PLANS, createPlan, startPlan, cancelPlan } from './coordinator-plans.mjs';
 import {
-  MAX_FEEDBACK, failedChecks, findBrokenCheck, checkFailed, checksLine, needsVenv, skippedCheck,
+  MAX_FEEDBACK, failedChecks, findBrokenCheck, checkFailed, checksLine, needsVenv, skippedCheck, withoutVenv,
   commitNote, proves, redactPrompt, statusFilePath, buildAttemptPrompt,
   assertLocalReviewer, assertRetryText, applyAssignReviewer, applyReviewerOpenFailed, applyRetryReviewerOpen, applyStopAll,
   applyRetryTask, applyRetryReview, applyReconcile, applyPauseOrResume, applyCommitResult, applyDecision, applyRecover,
@@ -935,7 +935,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
         if (controller.signal.aborted) return [];
         const skipped = left?.venv ? task.checks.filter(needsVenv) : [];
         const ran = await checksImpl(task.root, task.checks.filter((argv) => !skipped.includes(argv)), { signal: controller.signal, timeoutMs: Math.min(task.maxMinutes, 10) * 60000 });
-        return [...ran, ...skipped.map((argv) => skippedCheck(argv, new Date(clock()).toISOString()))];
+        return [...(left?.venv ? ran.map(withoutVenv) : ran), ...skipped.map((argv) => skippedCheck(argv, new Date(clock()).toISOString()))];
       })
       .then((checks) => { pending.checks = checks; }, (error) => { pending.error = error; })
       .finally(() => { unwatch(); pending.done = true;

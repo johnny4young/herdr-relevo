@@ -1613,8 +1613,10 @@ test("a second opinion never runs a check in the writer's Python environment, in
   const git = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8" });
   git("init", "-q"); git("config", "user.email", "test@example.invalid"); git("config", "user.name", "Test");
   fs.writeFileSync(path.join(repo, ".gitignore"), ".venv/\n"); fs.writeFileSync(app, "v = 1\n");
+  fs.writeFileSync(path.join(repo, "package.json"), JSON.stringify({ scripts: { test: ".venv/bin/pytest" } }));
   git("add", "."); git("commit", "-qm", "init");
   // Like an editable install: the environment's scripts run the project from the writer's folder.
+  fs.writeFileSync(path.join(repo, ".venv", "pyvenv.cfg"), "");
   fs.writeFileSync(path.join(repo, ".venv", "bin", "pytest"), `#!/bin/sh\ncat '${app}'\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(home, "relevo-goals.json"), JSON.stringify({ goals: [{ id: "g1", state: "open" }] }));
   const { prepareSnapshotReview, removeSnapshotReview } = await import("../runtime/worktree.mjs");
@@ -1634,7 +1636,7 @@ test("a second opinion never runs a check in the writer's Python environment, in
   const id = (await runtime.command({ action: "create", start: true, task: {
     goalId: "g1", title: "Second opinion · py", criteria: "Safe?", root: snap.path, reviewBase: snap.base, reviewSource: snap.source,
     executor: { address: "writer-1", label: "Writer" }, reviewer: { address: "rev-1", label: "Reviewer" },
-    checks: [[".venv/bin/pytest"], readApp], reviewOnly: true,
+    checks: [[".venv/bin/pytest"], readApp, ["npm", "test"]], reviewOnly: true,
   } })).result.taskId;
   const task = () => runtime.read().tasks.find((x) => x.id === id);
   const until = async (done) => { for (let i = 0; i < 60 && !done(); i++) { await runtime.tick(); if (!done()) await new Promise((resolve) => setTimeout(resolve, 100)); } };
@@ -1642,11 +1644,11 @@ test("a second opinion never runs a check in the writer's Python environment, in
     const reports = path.join(home, "relevo-workflow", "reports"); fs.mkdirSync(reports, { recursive: true });
     fs.writeFileSync(path.join(reports, `${attempt.id}.json`), JSON.stringify({ attemptId: attempt.id, token: sends.at(-1).match(/"token":"([^"]+)"/)[1], ...body }));
   };
-  const results = () => task().checksResult.map((c) => [c.argv[0], c.code, c.stdout || c.stderr]);
+  const results = () => task().checksResult.map((c) => [c.argv[0], c.code, c.code === 0 ? c.stdout : c.stderr]);
   const reason = "checks not run: the Python environment belongs to the writer's folder";
 
   await until(() => sends.length === 1);
-  assert.deepEqual(results(), [[process.execPath, 0, "v = 1\n"], [".venv/bin/pytest", "skipped", reason]]);
+  assert.deepEqual(results(), [[process.execPath, 0, "v = 1\n"], ["npm", "skipped", reason], [".venv/bin/pytest", "skipped", reason]]);
   assert.ok(sends[0].includes(reason), "the reviewer is told");
 
   report(task().attempts.at(-1), { status: "changes_requested", summary: "Fix v", findings: [{ level: "major", where: "app.py:1", issue: "bad", fix: "use 3" }] });
@@ -1657,6 +1659,6 @@ test("a second opinion never runs a check in the writer's Python environment, in
   report(task().attempts.at(-1), { status: "completed", summary: "Set v to 3" });
   await until(() => sends.length === 3);
   assert.equal(task().attempts.at(-1).role, "reviewer", "a check that did not run sends nothing back to the writer");
-  assert.deepEqual(results(), [[process.execPath, 0, "v = 3\n"], [".venv/bin/pytest", "skipped", reason]]);
+  assert.deepEqual(results(), [[process.execPath, 0, "v = 3\n"], ["npm", "skipped", reason], [".venv/bin/pytest", "skipped", reason]]);
   assert.deepEqual(task().attempts.find((a) => a.role === "executor").tests, { passed: 1, total: 1 });
 });

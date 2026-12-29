@@ -10,11 +10,15 @@ import { terminalStates, text, recipient, tokenHash, actorRoot } from './validat
 export const MAX_FEEDBACK = 8000, MAX_STORED_PROMPT = 12000;
 
 // Runners that make their own Python environment, or need none. Any other command may count on the writer's.
-const OWN_ENV = new Set(['uv', 'uvx', 'tox', 'nox', 'hatch', 'pixi', 'npm', 'npx', 'pnpm', 'yarn', 'bun', 'node', 'go', 'cargo']);
+const OWN_ENV = new Set(['uv', 'uvx', 'tox', 'nox', 'hatch', 'pixi', 'npm', 'npx', 'pnpm', 'yarn', 'bun', 'node', 'deno', 'go', 'cargo',
+  'swift', 'xcodebuild', 'gradle', 'gradlew', 'mvn', 'mvnw', 'dotnet', 'bundle', 'composer', 'phpunit']);
 export const needsVenv = ([command]) => !OWN_ENV.has(path.basename(command)) || command.includes('venv/');
 export const skippedCheck = (argv, at) => ({ argv, code: 'skipped', stdout: '', stderr: "checks not run: the Python environment belongs to the writer's folder", at });
 
 export const checkFailed = (check) => check.code !== 0 && check.code !== 'skipped';
+// Those runners can still reach for the environment that stayed behind, from a script or through uv, and then say so.
+const missedVenv = (check) => checkFailed(check) && /venv\/.*(no such file|not found|ENOENT)|^error: Failed to spawn/im.test(`${check.stderr}\n${check.stdout}`);
+export const withoutVenv = (check) => (missedVenv(check) ? { ...skippedCheck(check.argv, check.at), stdout: check.stdout } : check);
 
 export function checksLine(checks) {
   const skipped = checks.filter((check) => check.code === 'skipped'), ran = checks.length - skipped.length;
