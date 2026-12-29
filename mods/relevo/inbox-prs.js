@@ -3,9 +3,9 @@ import { div } from "gpui-kit";
 import { h_flex, Button } from "gpui-base";
 import { agents, home, exec, run, notify, shared, setShared, openOverlay, readTextFile } from "herdr";
 import { setSharedIfChanged } from "./shared-state.js";
-import { accountOf, pickAccount, chip } from "./accounts.js";
+import { accountOf, pickAccount, chip, warnBlocked } from "./accounts.js";
 import { contextFor } from "./context.js";
-import { reviewAlerts, prAlerts, mergedAlert } from "./alerts.js";
+import { reviewAlerts, prAlerts, mergedAlert, reconcilePrAlerts } from "./alerts.js";
 import { REPOS_ROOT } from "./config.js";
 import * as config from "./config.js";
 import { LAUNCHED, SKILLS, configuredSkill, launched, launchSkill } from "./skills.js";
@@ -183,6 +183,7 @@ export class PrViews {
     this.away?.events.push(...changes.events);
     const heldUrls = this.systemic?.byUrl;
     prAlerts(changes.events.filter((e) => e.kind !== "merged" && !(e.kind === "ci-failed" && heldUrls?.has(e.url))), contextKey);
+    reconcilePrAlerts(this.prState);
     for (const e of changes.events.filter((x) => x.kind === "merged")) await this.merged(e);
     for (const p of [...this.mine, ...this.ready, ...this.requested]) {
       if (p.repo in this.clones) continue;
@@ -252,6 +253,7 @@ export class PrViews {
         .tooltip(tip).map(solid ? solidHalf(fill) : litInRow(t))
         .when(available, (el) => el.on_click((_e, cx) => {
           cx.stop_propagation();
+          warnBlocked(pick, this.quotas);
           launchSkill(pr, skill, pick.key, folder);
           this.publish();
           cx.notify();
@@ -512,7 +514,9 @@ export class PrViews {
         id: `skill-${s}-${pr.url}`,
         text: configuredSkill(s)?.name ?? s,
         run: () => {
-          launchSkill(pr, s, pickAccount(pr.repo, this.quotas).key, this.clones[pr.repo]);
+          const picked = pickAccount(pr.repo, this.quotas);
+          warnBlocked(picked, this.quotas);
+          launchSkill(pr, s, picked.key, this.clones[pr.repo]);
           this.publish();
         },
         kind: !seen && !requested && (s === "conflicts" || (pr.hot && s === "fix")) ? "solid" : undefined,

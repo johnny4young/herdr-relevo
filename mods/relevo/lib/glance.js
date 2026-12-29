@@ -334,25 +334,43 @@ function considerWindow(best, account, label, pctRaw, resetsRaw) {
   };
 }
 
+function accountUsageCandidate(account, data) {
+  let best = null;
+  best = considerWindow(best, account, "5h", data.h5?.pct, data.h5?.resets);
+  best = considerWindow(best, account, "Weekly", data.d7?.pct, data.d7?.resets);
+  if (Array.isArray(data.groups)) {
+    for (const g of data.groups) {
+      const name = g?.label ? `${account}/${g.label}` : account;
+      best = considerWindow(best, name, "5h", g?.h5?.pct, g?.h5?.resets);
+      best = considerWindow(best, name, "Weekly", g?.d7?.pct, g?.d7?.resets);
+    }
+  }
+  const rl = data.rate_limits ?? data;
+  if (rl && typeof rl === "object") {
+    best = considerWindow(best, account, "5h", rl.five_hour?.used_percentage, rl.five_hour?.resets_at);
+    best = considerWindow(best, account, "Weekly", rl.seven_day?.used_percentage, rl.seven_day?.resets_at);
+  }
+  const blocked = data.blocked ?? (rl && typeof rl === "object" ? rl.blocked : null);
+  if (blocked && typeof blocked === "object") {
+    const reason = clip(blocked.reason || "blocked", 80);
+    return best
+      ? { ...best, blocked: reason }
+      : { account: clip(account, 24), window: null, used: null, left: null, blocked: reason };
+  }
+  return best;
+}
+
 // Supports both normalized fromClaude() quota objects (h5/d7/groups) and raw rate_limits payloads.
 export function tightestUsage(quotas) {
   if (!quotas || typeof quotas !== "object") return null;
   let best = null;
   for (const [account, data] of Object.entries(quotas)) {
     if (!data || typeof data !== "object") continue;
-    best = considerWindow(best, account, "5h", data.h5?.pct, data.h5?.resets);
-    best = considerWindow(best, account, "Weekly", data.d7?.pct, data.d7?.resets);
-    if (Array.isArray(data.groups)) {
-      for (const g of data.groups) {
-        const name = g?.label ? `${account}/${g.label}` : account;
-        best = considerWindow(best, name, "5h", g?.h5?.pct, g?.h5?.resets);
-        best = considerWindow(best, name, "Weekly", g?.d7?.pct, g?.d7?.resets);
-      }
-    }
-    const rl = data.rate_limits ?? data;
-    if (rl && typeof rl === "object") {
-      best = considerWindow(best, account, "5h", rl.five_hour?.used_percentage, rl.five_hour?.resets_at);
-      best = considerWindow(best, account, "Weekly", rl.seven_day?.used_percentage, rl.seven_day?.resets_at);
+    const cand = accountUsageCandidate(account, data);
+    if (!cand) continue;
+    const candBlocked = Boolean(cand.blocked), bestBlocked = Boolean(best?.blocked);
+    if (!best || (candBlocked && !bestBlocked) || (candBlocked === bestBlocked && (cand.used ?? -1) > (best.used ?? -1))) {
+      best = cand;
     }
   }
   return best;

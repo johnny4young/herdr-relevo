@@ -14,6 +14,7 @@ import { fake, resetFake } from "./fake/herdr.mjs";
 import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
 
 const { Settings } = await import("../settings.js");
+const { resetAlertsForTest } = await import("../alerts.js");
 
 beforeEach(resetFake);
 
@@ -43,7 +44,7 @@ test("renderConfig: odd strings survive and long entries wrap under 130 columns"
   assert.deepEqual(await roundTrip(c), c);
   const lines = renderConfig(plain(example)).split("\n");
   assert.ok(lines.every((l) => l.length <= 130));
-  assert.equal(lines.filter((l) => l.startsWith("export const ")).length, 15);
+  assert.equal(lines.filter((l) => l.startsWith("export const ")).length, 16);
 });
 
 test("renderConfig: what Settings doesn't edit is written back, with its note", async () => {
@@ -108,6 +109,9 @@ test("validate: catches each rule", () => {
   assert.ok(!broken((c) => { c.QUOTA_STRATEGY = "least-used"; }).includes("quotaStrategy"));
   assert.ok(!broken((c) => { c.QUOTA_STRATEGY = "expiring-first"; }).includes("quotaStrategy"));
   assert.ok(!broken((c) => { c.QUOTA_STRATEGY = "wait-for-reset"; }).includes("quotaStrategy"));
+  assert.ok(broken((c) => { c.ALERTS_VIA = "growl"; }).includes("alertsVia"));
+  assert.ok(!broken((c) => { delete c.ALERTS_VIA; }).includes("alertsVia"));
+  assert.ok(!broken((c) => { c.ALERTS_VIA = "terminal-notifier"; }).includes("alertsVia"));
   assert.ok(broken((c) => { c.HANDOFF_ACCOUNT_DIALOG = "always"; }).includes("handoffAccountDialog"));
   assert.ok(!broken((c) => { delete c.HANDOFF_ACCOUNT_DIALOG; }).includes("handoffAccountDialog"));
   assert.ok(!broken((c) => { c.HANDOFF_ACCOUNT_DIALOG = null; }).includes("handoffAccountDialog"));
@@ -211,6 +215,42 @@ test("Settings UI: unset QUOTA_POLLING shows neither option selected with notice
   assert.ok(written, "config.js was written");
   assert.match(written, /export const BACKUPS_ROOT = "custom-backups";/);
   assert.equal(written.includes("QUOTA_POLLING"), false);
+  s.close();
+});
+
+test("Settings UI: Alerts chooses terminal-notifier, says when it is missing, and stays unset until chosen", async () => {
+  for (const installed of [true, false]) {
+    resetFake();
+    const unset = plain(example);
+    delete unset.ALERTS_VIA;
+    let written = null;
+    fake.exec = (cmd, args) => {
+      if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args[4];
+      const stdout = args.join(" ").includes("command -v terminal-notifier") && installed ? "/opt/bin/terminal-notifier\n\n" : "";
+      return { code: 0, stdout, stderr: "" };
+    };
+    const s = new Settings(), cx = fakeCx();
+    s.init({ config: unset }, cx);
+    await flush();
+    assert.equal(find(s.render(), "settings-alerts-missing"), null);
+    click(find(s.render(), "settings-save"), cx);
+    await flush();
+    assert.equal(written.includes("ALERTS_VIA"), false);
+    s.saving = false;
+    click(find(s.render(), "settings-alerts-via-terminal-notifier"), cx);
+    const missing = find(s.render(), "settings-alerts-missing");
+    assert.equal(missing && text(missing), installed ? null : "terminal-notifier is not installed: alerts still show, but a click on one doesn't open the agent.");
+    click(find(s.render(), "settings-save"), cx);
+    await flush();
+    assert.match(written, /export const ALERTS_VIA = "terminal-notifier";/);
+    s.close();
+    resetAlertsForTest();
+  }
+  resetFake();
+  fake.window = { platform: "linux", active: true };
+  const s = new Settings();
+  s.init({ config: plain(example) }, fakeCx());
+  assert.equal(find(s.render(), "settings-alerts"), null, "neither program exists outside macOS");
   s.close();
 });
 

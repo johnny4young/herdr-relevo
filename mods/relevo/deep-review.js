@@ -5,7 +5,7 @@ import { appHome, exec, notify, run, setShared } from "herdr";
 import { setSharedIfChanged } from "./shared-state.js";
 import { RUN_START } from "./run-launcher.js";
 import { GOAL_MODE, GOAL_SCOPE } from "./inbox-goals.js";
-import { accountOf, runnableAccounts, full, hasRoom, launchArgv, loadClaudeQuotas, pausedAccounts, providerFor, routing, withRoom } from "./accounts.js";
+import { accountOf, blockDoubt, runnableAccounts, full, hasRoom, launchArgv, loadClaudeQuotas, pausedAccounts, providerFor, routing, withRoom } from "./accounts.js";
 import { fableLimit, isWaitStrategy, quotaRisk } from "./lib/quota-routing.js";
 import { limitResetAt } from "./lib/limit-wait.js";
 import { clock } from "./lib/time.js";
@@ -28,12 +28,16 @@ export const deepSetup = () => config.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW;
 
 // Each reviewer of the setup on an account with room: a Claude account past 90% hands over to the one with the most
 // left, and a provider with a single account sits out. One that can't start says why in `out`; `limited`, by its limit.
+// A block that may be over only adds a warning.
 function seats(repo, quotas, setup, opts) {
   const { strategy, limits } = routing(opts);
   const seat = (r, key, note = null) => {
-    const { label } = accountOf(key), isFull = full(quotas?.[key]), fable = fableLimit(limits, key, r.model);
-    if (!isFull && !fable) return { ...r, key, note };
-    const resets = isFull ? limitResetAt(quotas[key]) : fable.resets;
+    const { label } = accountOf(key), q = quotas?.[key], doubt = blockDoubt(key, q), fable = fableLimit(limits, key, r.model);
+    const isFull = full(q) && !doubt;
+    if (!isFull && !fable) return { ...r, key, note: doubt ?? note, doubt: Boolean(doubt) };
+    // No reset ends a block, so nothing waits for it.
+    if (isFull && q.blocked) return { ...r, key, out: `${label} ${quotaRisk(q).reason}` };
+    const resets = isFull ? limitResetAt(q) : fable.resets;
     return { ...r, key, limited: true, out: `${label} is ${isFull ? "at its limit" : "out of Fable"}${resets ? ` until ${clock(resets)}` : ""}` };
   };
   return setup.map((r) => {
@@ -114,7 +118,7 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup(), opts =
         pr: { url: pr.url, number: pr.number, headRef: pr.headRefName, clone, head: pr.headRefOid }, prChecks: ci,
         ...(rules.length ? { reviewRules: rules } : {}), ...(note ? { reviewRulesNote: note } : {}), ...(first ? { checksFrom: first } : {}) } });
       first ??= made?.taskId ?? null;
-      if (r.note) notify({ title: "Deep review", body: r.note, level: "info", timeout: 5000 });
+      if (r.note) notify({ title: "Deep review", body: r.note, level: r.doubt ? "warning" : "info", timeout: 5000 });
     }
   } finally {
     setSharedIfChanged(RUN_LAUNCH, null);

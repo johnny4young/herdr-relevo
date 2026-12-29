@@ -408,6 +408,71 @@ if (mode === "unsupported") {
   }
 });
 
+test("codex-quota.mjs asks once more without params only when they are refused", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "relevo-codex-retry-"));
+  const stub = path.join(dir, "stub-codex"), log = path.join(dir, "sent");
+  const configCheck = fileURLToPath(new URL("../runtime/codex-config-check.mjs", import.meta.url));
+  fs.writeFileSync(stub, `#!/usr/bin/env node
+const fs = require("fs");
+require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.id === 1) return console.log(JSON.stringify({ id: 1, result: {} }));
+  if (msg.id === undefined) return;
+  fs.appendFileSync(process.env.STUB_LOG, line + "\\n");
+  console.log(JSON.stringify({ id: msg.id, error: JSON.parse(process.env.STUB_ERROR) }));
+});
+`, { mode: 0o755 });
+  const sent = (error, helper = HELPER, args = []) => {
+    fs.rmSync(log, { force: true });
+    const r = spawnSync(process.execPath, [helper, "4000", "100", ...args, stub, "app-server"], {
+      env: { ...process.env, STUB_ERROR: JSON.stringify(error), STUB_LOG: log }, encoding: "utf8", timeout: 5000,
+    });
+    return { out: r.stdout, params: fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line).params ?? null) };
+  };
+  const asked = { excludeResetCreditDetails: true };
+  try {
+    // Refused twice: the second answer stands.
+    const refused = sent({ code: -32602, message: "Invalid params" });
+    assert.deepEqual(refused.params, [asked, null]);
+    assert.match(refused.out, /"id":3/);
+    for (const error of [{ code: -32600, message: "Invalid request: unknown variant `account/rateLimits/read`" }, { code: -32603, message: "Internal error" }]) {
+      assert.deepEqual(sent(error).params, [asked], error.message);
+    }
+    assert.equal(sent({ code: -32602, message: "Invalid params" }, configCheck, [dir]).params.length, 1, "config/read needs its params");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a Codex answer with no usage at all is an error, from its server or the usage endpoint", async () => {
+  // Windowless all-null response still triggers direct fallback (or "no rate limits" in passive mode).
+  fake.exec = (cmd, args) => {
+    if (isCodexAppServerCall(cmd, args)) {
+      return {
+        code: 0,
+        stdout: JSON.stringify({ id: 2, result: { ordinaryUsageAllowed: null, rateLimits: { primary: null, secondary: null, spendControlReached: null } } }),
+        stderr: "",
+      };
+    }
+    return plainCodex(cmd, args) ?? { code: 1, stdout: "", stderr: "" };
+  };
+  const passive = await collectQuotas({ QUOTA_POLLING: "passive" });
+  assert.equal(passive.codex.error, "no rate limits");
+
+  // Direct wham/usage fallback returning an empty/unparseable payload fails with "no rate limits" instead of empty {}.
+  resetQuotaCaches();
+  fake.files["/home/test/.codex/auth.json"] = JSON.stringify({ tokens: { access_token: "tok" } });
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ rate_limit: { primary_window: null, secondary_window: null } }) });
+  try {
+    const direct = await collectQuotas({ QUOTA_POLLING: "direct" });
+    assert.equal(direct.codex.error, "no rate limits");
+    assert.equal(direct.codex.rate_limits, undefined);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
 test("a ps that fails while the helper ends still gives the server its SIGTERM and time, then takes it down", async (t) => {
   const dirs = [], pids = [];
   const alive = (pid) => { try { return process.kill(pid, 0); } catch { return false; } };

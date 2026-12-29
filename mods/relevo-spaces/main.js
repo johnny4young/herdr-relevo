@@ -214,7 +214,7 @@ export default class Spaces extends View {
   close() {
     taskBag(this).cancelAll();
     for (const dir of [...(this.watching?.keys() ?? [])]) this.unwatch(dir);
-    for (const input of [this.name, this.path, this.match]) input?.release?.();
+    for (const input of [this.name, this.path, this.match]) { input?.blur?.(); input?.release?.(); }
   }
 
   orderingDue(now) {

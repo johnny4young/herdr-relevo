@@ -58,5 +58,10 @@ export const QUOTA_POLLING = "passive";
 // "wait-for-reset": stay on the repo's account and wait for reset.
 export const QUOTA_STRATEGY = "least-used";
 
+// Alerts while Herdr is behind another app. "herdr": Herdr's own notifications when it offers them, else terminal-notifier.
+// "terminal-notifier" (macOS): always that, for when macOS doesn't allow Herdr's. If it isn't installed, alerts show
+// through osascript and a click on one doesn't open the agent.
+export const ALERTS_VIA = "herdr";
+
 // GitHub users or orgs whose repos' open PRs by others show in Reviews, asked or not; "@me" is you, [] only review requests.
 export const REVIEW_OWNERS = ["@me"];

@@ -123,6 +123,8 @@ Example response shape (`format: 1`):
 }
 ```
 
+When an account is blocked by a usage, credit, or spending limit, `usage` prioritizes it ahead of non-blocked accounts and includes `"blocked": "<reason>"` alongside its tightest window (`window`, `used`, and `left` are `null` if the provider reported no window percentages).
+
 ### `GET /api/glance?stream=1`
 
 `text/event-stream` (up to 16 concurrent clients, keepalive `: ping` every 25 s, automatic disconnect on slow/stalled buffers):

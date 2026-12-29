@@ -1,8 +1,8 @@
-import { home, readTextFile, run, setShared, spaces, shared, terminals } from "herdr";
+import { home, notify, readTextFile, run, setShared, spaces, shared, terminals } from "herdr";
 import { FALLBACK } from "./config.js";
 import * as config from "./config.js";
 import { FIVE_HOURS, fromClaude, windowOf, windowLabel } from "./lib/time.js";
-import { FABLE_LIMITS, NEAR_FULL, ROUTING_PAUSED, bestAlternate, fableLimit, isWaitStrategy, normalizePaused, quotaRisk, quotaStrategy, togglePaused, usedOf } from "./lib/quota-routing.js";
+import { FABLE_LIMITS, NEAR_FULL, ROUTING_PAUSED, bestAlternate, fableLimit, isWaitStrategy, movedRoute, normalizePaused, quotaRisk, quotaStrategy, togglePaused, usedOf } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import { ACCOUNTS, CODEX, accountOf, allAccounts, envPrefix, launchArgv, pos, spaceFor } from "./lib/launch.js";
 import { shellArgv } from "./lib/session-env.js";
@@ -34,6 +34,40 @@ export const runnableAccounts = () => agentAccounts().filter((a) => providerOf(a
 export { shellArgv } from "./lib/session-env.js";
 export { fromClaude };
 
+const hasRateReading = (rl) => Boolean(rl && (
+  rl.five_hour?.used_percentage != null
+  || rl.seven_day?.used_percentage != null
+  || rl.groups?.length
+  || rl.blocked
+  || rl.notice
+));
+
+const blockOf = (denied) => { const reason = denied.spend ?? denied.ordinary; return reason ? { reason, denied } : null; };
+
+// The block left after a new read: each signal that denied use holds it until a read answers for that signal.
+function blockAfter(old, rl) {
+  const held = Object.fromEntries(Object.entries(old?.denied ?? {}).filter(([signal]) => rl.block_unknown?.[signal]));
+  if (!Object.keys(held).length) return rl.blocked;
+  if (!rl.blocked) return blockOf(held);
+  const denied = { ...held, ...rl.blocked.denied };
+  return rl.blocked.resets ? blockOf(denied) : { ...rl.blocked, denied };
+}
+
+// Reconciles a new poll with prior API quotas so a failed or empty read never wipes an active block, except a limit
+// that resets by itself.
+export function mergeApiQuotas(prev, next) {
+  const out = {};
+  for (const [key, entry] of Object.entries(next ?? {})) {
+    const old = prev?.[key], oldBlock = old?.rate_limits?.blocked;
+    const rl = entry?.rate_limits, read = hasRateReading(rl) || rl?.block_clear;
+    const blocked = read ? blockAfter(oldBlock, rl) : oldBlock?.resets ? null : oldBlock;
+    if (!read && !blocked) { out[key] = entry; continue; }
+    const { blocked: _was, block_unknown: _unknown, block_clear: _clear, ...limits } = read ? rl : old.rate_limits;
+    out[key] = { ...(read ? entry : { ...old, ...(entry?.error ? { error: entry.error } : {}) }), rate_limits: blocked ? { ...limits, blocked } : limits };
+  }
+  return out;
+}
+
 // The newest source that still has this window: one without it, or whose window ended, says nothing about the current one.
 export function currentWindow(sources, name, now) {
   const known = sources.map((s) => s.rate_limits?.[name]).filter((w) => w?.used_percentage != null);
@@ -57,16 +91,22 @@ export async function loadClaudeQuotas() {
     } catch {
       file = null;
     }
-    const fromApi = api[p.key]?.rate_limits ? api[p.key] : null;
+    const fromApi = hasRateReading(api[p.key]?.rate_limits) ? api[p.key] : null;
     const sources = [fromApi, file].filter(Boolean).sort((a, b) => (b.updated || 0) - (a.updated || 0));
     if (!sources.length) {
       out[p.key] = null;
       return;
     }
     const groups = sources.find((s) => s.rate_limits?.groups)?.rate_limits.groups;
+    const rl0 = sources[0].rate_limits ?? {};
     out[p.key] = fromClaude({
       updated: sources[0].updated,
-      rate_limits: { five_hour: currentWindow(sources, "five_hour", now), seven_day: currentWindow(sources, "seven_day", now) },
+      rate_limits: {
+        five_hour: currentWindow(sources, "five_hour", now),
+        seven_day: currentWindow(sources, "seven_day", now),
+        ...(rl0.blocked ? { blocked: rl0.blocked } : {}),
+        ...(rl0.notice ? { notice: rl0.notice } : {}),
+      },
     });
     // A CLI whose models draw on separate quotas (Antigravity: Gemini, Claude/GPT) shows each one.
     if (groups?.length > 1) {
@@ -82,7 +122,7 @@ export function reportedQuota(provider, list) {
   return hit ? { updated: Math.floor(Date.now() / 1000), h5: windowOf(100, hit.resets, FIVE_HOURS), d7: null } : null;
 }
 
-export const full = (q) => (q?.h5?.pct >= 100 ? "5h" : q?.d7?.pct >= 100 ? windowLabel(q.d7, "7d") : null);
+export const full = (q) => (q?.blocked ? q.blocked.reason : q?.h5?.pct >= 100 ? "5h" : q?.d7?.pct >= 100 ? windowLabel(q.d7, "7d") : null);
 
 // Past this share of either window (or filling within 15 min) a new agent starts on another account.
 export { NEAR_FULL, ROUTING_PAUSED };
@@ -107,16 +147,30 @@ export const pickAccount = (repo, quotas, opts = {}) => withRoom(accountFor(repo
 
 export function withRoom(key, quotas, opts = {}) {
   const routeOpts = routing(opts), paused = routeOpts.disabled.has(key);
-  if (isWaitStrategy(routeOpts.strategy) && !paused) return { key, note: null };
+  if (isWaitStrategy(routeOpts.strategy) && !paused && !quotas?.[key]?.blocked) return { key, note: null };
   const risk = paused ? null : quotaRisk(quotas?.[key], { ...routeOpts, fable: fableLimit(routeOpts.limits, key, routeOpts.model, routeOpts.now) });
   if (!paused && !risk) return { key, note: null };
-  const altOpts = paused && isWaitStrategy(routeOpts.strategy) ? { ...routeOpts, strategy: "least-used" } : routeOpts;
-  const alt = bestAlternate(key, FALLBACK, quotas, altOpts);
-  if (!alt) return { key, note: paused ? `${accountOf(key).label} routing paused — no alternate with room` : null };
+  const alt = bestAlternate(key, FALLBACK, quotas, movedRoute(routeOpts));
+  if (!alt) {
+    if (paused) return { key, note: `${accountOf(key).label} routing paused — no alternate with room` };
+    if (risk?.level === "blocked") return { key, note: `${accountOf(key).label} ${risk.reason} — no alternate with room` };
+    return { key, note: null };
+  }
   const whyParts = [alt.reason, alt.age].filter(Boolean);
   const why = whyParts.length ? ` (${whyParts.join(" · ")})` : "";
   const trigger = paused ? "routing paused" : risk.reason;
   return { key: alt.key, note: `${accountOf(key).label} ${trigger} — using ${accountOf(alt.key).label}${why}` };
+}
+
+// Why a block may be over: it was kept because the reads after it failed. Such an account can still be chosen by hand.
+export function blockDoubt(key, q) {
+  const error = q?.blocked && !full({ ...q, blocked: null }) ? quotaError(key) : null;
+  return error ? `${accountOf(key).label} was blocked (${q.blocked.reason}), but the last read failed: ${error}` : null;
+}
+
+// Says why an account is blocked when a launch had to keep it for lack of another with room.
+export function warnBlocked({ key, note }, quotas) {
+  if (note && quotas?.[key]?.blocked) notify({ title: note, level: "warning" });
 }
 
 // The session id goes as a positional parameter, never into the shell text.

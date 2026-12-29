@@ -2,14 +2,14 @@
 import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { fake, resetFake } from "./fake/herdr.mjs";
+import { fake, resetFake, setFakeCap } from "./fake/herdr.mjs";
 import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
 import * as timeMod from "../lib/time.js";
 import * as routingMod from "../lib/quota-routing.js";
 import { limitQuota, limitResetAt, limitWait } from "../lib/limit-wait.js";
 
 const { accountOf, pickAccount, withRoom, toggleRoutingPause } = await import("../accounts.js");
-const { quotaAlerts, AgentWatch } = await import("../alerts.js");
+const { quotaAlerts, AgentWatch, resetAlertsForTest } = await import("../alerts.js");
 const { deepReviewers, startDeepReview } = await import("../deep-review.js");
 const { DeepReviewDialog } = await import("../deep-review-dialog.js");
 const { runAccountsFor } = await import("../workflow-runs.js");
@@ -24,6 +24,7 @@ const repo = "someone/app", own = accountFor(repo), other = FALLBACK.find((k) =>
 
 beforeEach(() => {
   resetFake();
+  resetAlertsForTest();
   localStorage.removeItem("since");
   localStorage.removeItem("launched");
   fake.focused = { pane: "p1", cwd: "/home/test/code/app" };
@@ -227,15 +228,61 @@ test("quotaAlerts: 20m reset prefers Wait, 3d reset under least-used prefers Con
   assert.equal(notice.action.name, `relevo.wait-from-${own}`);
   assert.match(notice.body, /Resets Wed 15:20 · Click to wait/);
 
-  // No agent has stopped yet: nothing can wait, so the alert offers another account.
+  // No agent has stopped yet: nothing can wait. The alert offers another account, or only the reset when that is awaited.
   fake.agents[0].status = "working";
   fake.terminals[0].labels["agent.stop"] = "";
   for (const strategy of ["least-used", "wait-for-reset"]) {
     fake.stored["relevo.alerted"] = {};
     quotaAlerts({ [own]: { h5: { pct: 96, resets: in20m }, d7: { pct: 40, resets: in3d } }, [other]: roomy }, { now, strategy });
-    assert.equal(fake.notices.at(-1).action.name, `relevo.handoff-from-${own}`);
-    assert.match(fake.notices.at(-1).body, /^Resets 15:40 · Click to continue/);
+    const waits = strategy === "wait-for-reset";
+    assert.equal(fake.notices.at(-1).action.name, waits ? "relevo.account-usage" : `relevo.handoff-from-${own}`);
+    assert.match(fake.notices.at(-1).body, waits ? /^Resets 15:40$/ : /^Resets 15:40 · Click to continue/);
   }
+});
+
+test("waiting for the reset, the 95% alert comes again with Wait once the limit stops an agent, and goes when it waits", () => {
+  const now = Date.now() / 1000, sent = [], gone = [];
+  fake.window = { active: false };
+  setFakeCap("systemNotify", (n) => { sent.push(n.tag); });
+  setFakeCap("withdrawSystemNotification", (tag) => { gone.push(tag); });
+  fake.stored["relevo.alerted"] = {};
+  const agent = (status, labels = {}) => {
+    fake.agents = [{ address: "t1", status, pane: "p1" }];
+    fake.terminals = [{ address: "t1", state: "live", turn: 1, labels: { "agent.account": own, ...labels } }];
+  };
+  const at = (pct) => quotaAlerts({ [own]: { h5: { pct, resets: now + 7200 } } }, { now, strategy: "wait-for-reset" }), watch = new AgentWatch();
+  agent("working"); watch.tick(null, now); at(96); at(100);
+  assert.deepEqual(sent, [`quota-usage:${own}.5h`]);
+
+  agent("done", { "agent.stop": "rate_limit" });
+  assert.equal(watch.tick(null, now), true, "the sidebar alerts at once");
+  at(100); at(100);
+  assert.deepEqual(sent.filter((tag) => tag.startsWith("quota")), [`quota-usage:${own}.5h`, `quota-wait:${own}.5h`]);
+  assert.equal(fake.notices.at(-1).action.name, `relevo.wait-from-${own}`);
+  assert.deepEqual(gone, [`quota-usage:${own}.5h`]);
+
+  agent("done", { "agent.stop": "rate_limit", "relevo.wait-reset": `${Math.round(now) + 7200}:${Math.round(now)}:1` });
+  assert.equal(watch.tick(null, now), false);
+  assert.deepEqual(gone.slice(1).sort(), ["agent:t1", `quota-wait:${own}.5h`]);
+  at(100);
+  assert.equal(sent.filter((tag) => tag.startsWith("quota")).length, 2);
+});
+
+test("a blocked account waits for no reset: new work moves, and its alert offers another account", () => {
+  const now = Date.now() / 1000, blocked = { h5: { pct: 100, resets: now + 600 }, blocked: { reason: "workspace out of credits" } };
+  const quotas = { [own]: blocked, [other]: { h5: { pct: 10 } } }, strategy = "wait-for-reset";
+  fake.agents = [{ address: "t1", status: "done" }];
+  fake.terminals = [{ address: "t1", state: "live", labels: { "agent.account": own, "agent.stop": "rate_limit" } }];
+  assert.equal(limitResetAt(blocked, now), null);
+  assert.equal(withRoom(own, quotas, { strategy }).key, other);
+  assert.equal(Object.assign(Object.create(Sidebar.prototype), { quota: quotas }).best("/home/test/code/app", { strategy }), other);
+  assert.notEqual(runAccountsFor("/home/test/code/app", quotas, { strategy }).executor, own);
+  fake.stored["relevo.alerted"] = {};
+  quotaAlerts(quotas, { now, strategy });
+  assert.equal(fake.notices.at(-1).action.name, `relevo.handoff-from-${own}`);
+  assert.match(fake.notices.at(-1).body, /^Click to continue on/);
+  const all = Object.fromEntries(ACCOUNTS.map((a) => [a.key, blocked]));
+  assert.deepEqual(deepReviewers(repo, all, [{ account: "repo", model: "opus" }], { strategy }), []);
 });
 
 test("waitFrom finds an unfocused agent the limit stopped, leaves one at work, never types, and AccountStatus dispatches before dismiss", async () => {
@@ -504,7 +551,7 @@ test("Wait marks every agent the limit stopped, once, and only agents whose hook
   fake.terminals = [{ address: "t9", agent: "codex", state: "live", labels: {} }];
   fake.stored["relevo.alerted"] = {};
   quotaAlerts({ codex: { h5: { pct: 96, resets: now + 600 } } }, { now, strategy: "wait-for-reset" });
-  assert.equal(fake.notices.at(-1).action.name, "relevo.handoff-from-codex");
+  assert.equal(fake.notices.at(-1).action.name, "relevo.account-usage");
 });
 
 test("a Deep review names the reviewer its limit leaves out, and under wait-for-reset does not start", async () => {

@@ -1,4 +1,4 @@
-import { GoalViews, GOAL_MODE } from "./inbox-goals.js";
+import { GoalViews, GOAL_MODE, GOAL_SCOPE } from "./inbox-goals.js";
 import { div } from "gpui-kit";
 import { PreviewInbox } from "./decision-preview.js";
 import { SnapshotInbox } from "./snapshot-preview.js";
@@ -46,6 +46,7 @@ import { LocalAddressed } from "./inbox-addressed.js";
 import { AwayViews } from "./inbox-away.js";
 import { DesktopViews } from "./inbox-desktop.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
+import { dismissRowAlerts } from "./alerts.js";
 import { isElsewhereSettled } from "./lib/elsewhere.js";
 import { LandViews, LANDING } from "./inbox-land.js";
 import { NowViews, NOW_SECTIONS, MAINTENANCE_SECTIONS } from "./inbox-now.js";
@@ -529,9 +530,24 @@ export class Inbox {
     });
   }
 
+  // Every way to select a row by hand: its OS notifications go too.
+  select(id) {
+    this.sel = id;
+    if (id) this.dismissRow(id);
+  }
+
+  dismissRow(id) {
+    dismissRowAlerts(id);
+    if (!id.startsWith("task-")) return;
+    // A PR's reviewers share one row, and a task shows its run.
+    const tasks = this.workflowTasks ?? [], pr = tasks.find((x) => `task-${x.id}` === id)?.pr, scope = shared(GOAL_SCOPE);
+    if (pr) for (const x of tasks) if (x.pr?.url === pr.url) dismissRowAlerts(`task-${x.id}`);
+    if (scope) dismissRowAlerts(`goal-${scope}`);
+  }
+
   // A click opens a row, or closes the one already open; the keyboard follows.
   pick(id, cx) {
-    this.sel = this.sel === id ? null : id;
+    this.select(this.sel === id ? null : id);
     this.clicked = true;
     this.filtering = false;
     this.h.focus();

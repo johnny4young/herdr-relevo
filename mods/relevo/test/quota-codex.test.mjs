@@ -157,6 +157,26 @@ test("a launcher with a profile still has its own login's quota read", { skip: n
   assert.deepEqual(seen().map((s) => [s.codexHome, s.args]), [[`${dir}/.codex-work`, ["app-server"]]]);
 });
 
+test("an answer that only allows usage still asks the endpoint in direct mode, and says it has no limits", { skip: noZsh }, async () => {
+  const clear = JSON.stringify({ id: 2, result: { ordinaryUsageAllowed: true, rateLimits: { primary: null, secondary: null } } });
+  put(ENTRY, `#!/usr/bin/env node
+process.stdin.on("data", (d) => { if (String(d).includes("rateLimits")) console.log(${JSON.stringify(clear)}); else console.log('{"id":1,"result":{}}'); });
+process.stdin.on("end", () => process.exit(0));
+`, 0o755);
+  const passive = await read("passive");
+  assert.deepEqual([passive.error, passive.rate_limits.five_hour], ["no rate limits", undefined]);
+  resetQuotaCaches();
+  const direct = await read();
+  assert.deepEqual([direct.error, direct.rate_limits.five_hour?.used_percentage], [undefined, 77]);
+  resetQuotaCaches();
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ rate_limit: { allowed: true } }) });
+  assert.equal((await read()).error, "no rate limits");
+  // It still lifts the block that was kept.
+  const { mergeApiQuotas } = await import("../accounts.js");
+  const kept = { codex: { updated: 1, rate_limits: { blocked: { reason: "x", denied: { ordinary: "x" } } } } };
+  assert.equal(mergeApiQuotas(kept, { codex: passive }).codex.rate_limits.blocked, undefined);
+});
+
 test("direct mode reads auth.json for a binary codesign says OpenAI signed", { skip: noZsh }, async () => {
   put("mode", "unsupported");
   fs.renameSync(path.join(dir, ENTRY), path.join(dir, "signed-codex"));
@@ -339,4 +359,34 @@ test("a timeout ends the server and what it started, and nothing else", async ()
   } finally {
     other.kill("SIGKILL");
   }
+});
+
+test("codex app-server retries once without params on older Codex CLI and parses blocked responses", { skip: noZsh }, async () => {
+  put("mode", "old-codex");
+  replace(`#!/usr/bin/env node
+const fs = require("fs"), home = process.env.HOME;
+const reply = (msg) => console.log(JSON.stringify({ jsonrpc: "2.0", ...msg }));
+let buf = "";
+process.stdin.on("data", (d) => {
+  buf += d;
+  for (let i; (i = buf.indexOf("\\n")) >= 0; ) {
+    const msg = JSON.parse(buf.slice(0, i));
+    buf = buf.slice(i + 1);
+    if (msg.id === 1) reply({ id: 1, result: {} });
+    else if (msg.id === 2) {
+      fs.writeFileSync(home + "/req2", JSON.stringify(msg));
+      reply({ id: 2, error: { code: -32600, message: "Invalid request: invalid type: map, expected unit" } });
+    } else if (msg.id === 3) {
+      fs.writeFileSync(home + "/req3", JSON.stringify(msg));
+      reply({ id: 3, result: { ordinaryUsageAllowed: false, rateLimits: { primary: { usedPercent: 20, windowDurationMins: 300, resetsAt: 1799000000 }, rateLimitReachedType: "workspace_owner_credits_depleted" } } });
+    }
+  }
+});
+process.stdin.on("end", () => process.exit(0));
+`);
+  const out = await read("passive");
+  assert.equal(out.rate_limits.five_hour.used_percentage, 20);
+  assert.deepEqual(out.rate_limits.blocked, { reason: "workspace out of credits", denied: { ordinary: "workspace out of credits" } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "req2"), "utf8")).params, { excludeResetCreditDetails: true });
+  assert.equal("params" in JSON.parse(fs.readFileSync(path.join(dir, "req3"), "utf8")), false);
 });

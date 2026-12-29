@@ -186,6 +186,7 @@ export class FileFinder {
     taskBag(this).cancelAll();
     if (this.closed) return;
     this.closed = true;
+    this.input?.blur?.();
     this.input.release();
   }
 

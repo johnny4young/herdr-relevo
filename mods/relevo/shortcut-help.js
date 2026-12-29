@@ -29,6 +29,7 @@ export class ShortcutHelp {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.input?.blur?.();
     this.input.release();
   }
 

@@ -21,7 +21,7 @@ const BAND = 108;
 // Group initial inside an 18px ring, not prose text.
 const RING_LETTER = 8;
 // Rough widths of a status item's parts, to pick the fullest look in which every account fits the block.
-const PART = { pad: 8, gap: 5, chip: 14, ring: 18, pct: 30, reset: 100, age: 36, char: 7, name: 80, between: 3 };
+const PART = { pad: 8, gap: 5, chip: 14, ring: 18, pct: 30, blocked: 50, reset: 100, age: 36, char: 7, name: 80, between: 3 };
 
 export function openAccountStatus() {
   openOverlay({ mod: 'relevo', kind: 'popup', width: 440, props: { role: 'account-status', detail: true } });
@@ -81,7 +81,8 @@ export class AccountStatus extends Sidebar {
     const quota = this.quota?.[account.key], s = this.summary(account), rings = this.groups(account)?.length ?? 1;
     const parts = [PART.chip, ...Array(rings).fill(PART.ring),
       !narrow && !hideName && account.key === current.key ? Math.min(PART.name, account.label.length * PART.char) : 0,
-      !narrow && s.warn ? PART.pct : 0, roomy && s.warn && resetClock(s.window) ? PART.reset : 0,
+      !narrow && s.warn ? (s.blocked ? PART.blocked : PART.pct) : 0,
+      roomy && s.warn && !s.blocked && resetClock(s.window) ? PART.reset : 0,
       !narrow && s.stale && Number.isFinite(quota?.updated) ? PART.age : 0].filter(Boolean);
     return PART.pad + parts.reduce((sum, w) => sum + w, 0) + PART.gap * (parts.length - 1);
   }
@@ -103,18 +104,20 @@ export class AccountStatus extends Sidebar {
   }
 
   level(t, s) {
-    if (!s.known) return t.dim;
+    if (s.blocked) return t.blocked;
+    if (!s.window) return t.dim;
     return s.stale && !s.warn ? t.dim : quotaTone(t, s.pct);
   }
 
   ring(t, s, id, badge = null) {
     const color = this.level(t, s);
+    const marker = s.blocked ? '!' : !s.window ? '?' : null;
     return div().id(id).relative().size(18).flex_none()
-      .children(quotaRingDots(s.pct).map((dot) => div().id(`${id}-dot-${dot.index}`).absolute().left(dot.x).top(dot.y).size(2).rounded(1)
+      .children(quotaRingDots(s.blocked ? 100 : s.pct).map((dot) => div().id(`${id}-dot-${dot.index}`).absolute().left(dot.x).top(dot.y).size(2).rounded(1)
         .bg(dot.active ? color : t.raised)))
-      .when(!s.known, (el) => el.child(div().id(`${id}-marker`).absolute().left(0).top(0).size(18).flex().items_center().justify_center()
-        .text_size(11).text_color(t.dim).child('?')))
-      .when(s.known && Boolean(badge), (el) => el.child(div().id(`${id}-badge`).absolute().left(0).top(0).size(18).flex().items_center().justify_center()
+      .when(Boolean(marker), (el) => el.child(div().id(`${id}-marker`).absolute().left(0).top(0).size(18).flex().items_center().justify_center()
+        .text_size(11).when(Boolean(s.blocked), (m) => m.font_semibold()).text_color(s.blocked ? color : t.dim).child(marker)))
+      .when(!marker && Boolean(badge), (el) => el.child(div().id(`${id}-badge`).absolute().left(0).top(0).size(18).flex().items_center().justify_center()
         .text_size(RING_LETTER).font_semibold().text_color(s.warn ? color : t.dim).child(badge)));
   }
 
@@ -122,6 +125,7 @@ export class AccountStatus extends Sidebar {
   statusItem(t, account, { current, narrow, roomy, hideName = false }) {
     const quota = this.quota?.[account.key], s = this.summary(account), { known, stale, warn, pct } = s, groups = this.groups(account);
     const isFocused = account.key === current.key, reset = resetClock(s.window), color = this.level(t, s);
+    const blockReason = s.blocked?.reason;
     // `detail` already carries the reset and the age of the reading, so the states only name themselves.
     const detail = groups
       ? `${account.label} · ${groups.map(({ g, s: gs }) => `${g.label} ${gs.known ? quotaStatusText({ updated: quota.updated, h5: g.h5, d7: g.d7 }, gs.freshness) : 'usage unavailable'}`).join(' · ')}`
@@ -130,16 +134,17 @@ export class AccountStatus extends Sidebar {
       isFocused ? 'Focused repository' : null,
       !known ? 'Usage unknown' : null,
       stale ? 'Stale reading' : null,
-      warn ? 'Nearly full' : null,
-      known && !stale && !warn && pct >= 50 ? 'Over half used' : null,
+      blockReason ? `Blocked: ${blockReason}` : warn ? 'Nearly full' : null,
+      !blockReason && s.notice ? s.notice : null,
+      known && !stale && !warn && Number.isFinite(pct) && pct >= 50 ? 'Over half used' : null,
     ].filter(Boolean);
     const id = `account-status-${account.key}`;
     return button(t, id,
       [chip(div, account, 14),
         isFocused && !narrow && !hideName ? div().id(`${id}-name`).max_w(80).min_w(0).truncate().text_size(11).text_color(t.foreground).child(account.label) : null,
         ...(groups ? groups.map(({ g, s: gs }, i) => this.ring(t, gs, `account-status-ring-${account.key}-${i}`, g.label?.[0] ?? null)) : [this.ring(t, s, `account-status-ring-${account.key}`)]),
-        warn && !narrow ? div().id(`${id}-pct`).text_size(11).font_semibold().text_color(color).child(`${Math.round(pct)}%`) : null,
-        warn && roomy && reset ? div().id(`${id}-reset`).flex_none().text_size(11).text_color(color).child(`resets ${reset}`) : null,
+        warn && !narrow ? div().id(`${id}-pct`).text_size(11).font_semibold().text_color(color).child(blockReason ? 'blocked' : `${Math.round(pct)}%`) : null,
+        warn && roomy && !blockReason && reset ? div().id(`${id}-reset`).flex_none().text_size(11).text_color(color).child(`resets ${reset}`) : null,
         stale && !narrow && Number.isFinite(quota.updated)
           ? div().id(`${id}-age`).flex_none().text_size(11).text_color(t.dim).child(duration(Date.now() / 1000 - quota.updated)) : null].filter(Boolean),
       () => openAccountStatus(), { kind: 'ghost', tip: detail, accessibleLabel: `${[detail, ...says].join('. ')}. Open account usage` })
@@ -180,7 +185,7 @@ export class AccountStatus extends Sidebar {
         run: () => { run(`relevo.wait-from-${account.key}`); this.dismiss(); },
       };
     }
-    const agent = (s.pct >= HANDOFF_AT && handoffAgent(account.key)) || (this.fable(account) && stoppedFableAgent(account.key));
+    const agent = ((s.blocked || s.pct >= HANDOFF_AT) && handoffAgent(account.key)) || (this.fable(account) && stoppedFableAgent(account.key));
     if (agent) {
       return {
         label: 'Continue with…', tip: `Continue ${account.label}'s agent with another account`,
@@ -231,13 +236,15 @@ export class AccountStatus extends Sidebar {
   section(t, account, index, current) {
     const quota = this.quota?.[account.key], s = this.summary(account);
     const note = accountNote(quota, { focused: account.key === current.key, summary: s }), action = this.action(account, s);
+    // A block outlives the reads that fail after it, and what fails them can be the thing to fix.
+    const readError = s.blocked ? quotaError(account.key) : null;
     const canPause = providerFor(account.key).caps.accounts, paused = canPause && isRoutingPaused(account.key);
     return v_flex().id(`account-status-card-${account.key}`).w_full().px(8).py(6).gap(3).rounded(6).when(s.warn, (el) => el.bg(meTint(t)))
       .child(h_flex().h(26).items_center().gap(7)
         .child(chip(div, account, 16))
         .child(div().flex_none().max_w(120).truncate().font_medium().text_size(13).child(account.label))
         .child(div().id(`acct-note-${account.key}`).flex_1().min_w(0).truncate().text_size(11)
-          .text_color(note?.kind === 'full-soon' ? t.blocked : note?.kind === 'stale' ? t.dim : t.muted).child(note?.text ?? ''))
+          .text_color(note?.kind === 'blocked' || note?.kind === 'full-soon' ? t.blocked : note?.kind === 'notice' ? t.ansi3 : note?.kind === 'stale' ? t.dim : t.muted).child(note?.text ?? ''))
         .when(canPause, (el) => el.child(button(t, `acct-pause-${account.key}`, paused ? 'Paused' : 'Pause',
           (cx) => { toggleRoutingPause(account.key); cx.notify(); }, {
             size: 'sm', kind: paused ? 'outline' : 'ghost',
@@ -248,7 +255,9 @@ export class AccountStatus extends Sidebar {
           (cx) => action.run(cx), { size: 'sm', tip: action.tip })))
       .when(!s.known, (el) => el.child(div().id(`account-status-${account.key}-unknown`).h(18).text_size(13).text_color(t.dim)
         .child(`Usage unavailable · ${quotaError(account.key) ?? 'no reading yet'}`)))
-      .when(s.known && !this.groups(account), (el) => el
+      .when(Boolean(readError), (el) => el.child(div().id(`account-status-${account.key}-error`).h(18).truncate().text_size(13).text_color(t.dim)
+        .child(`Last read failed · ${readError}`)))
+      .when(s.known && !this.groups(account) && Boolean(s.window), (el) => el
         .child(this.usageWindow(t, account, 'h5', quota?.h5, s))
         .child(this.usageWindow(t, account, 'd7', quota?.d7, s)))
       .when(s.known && Boolean(this.groups(account)), (el) => el.children(this.groups(account).flatMap(({ g, s: gs }, i) => [

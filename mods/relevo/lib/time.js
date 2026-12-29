@@ -51,6 +51,8 @@ export function fromClaude(json, now = Date.now() / 1000) {
     updated: json?.updated || null,
     h5: windowOf(r.five_hour?.used_percentage, r.five_hour?.resets_at, FIVE_HOURS, now),
     d7: windowOf(r.seven_day?.used_percentage, r.seven_day?.resets_at, r.seven_day?.window_seconds ?? WEEK, now),
+    ...(r.blocked ? { blocked: r.blocked } : {}),
+    ...(r.notice ? { notice: r.notice } : {}),
   };
 }
 

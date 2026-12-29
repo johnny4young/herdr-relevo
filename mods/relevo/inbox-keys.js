@@ -2,7 +2,7 @@ import { run, focused, shared, setShared } from "herdr";
 import { theme } from "./lib/readable.js";
 import { NOW_SECTIONS } from "./inbox-now.js";
 import { GOAL_MODE } from "./inbox-goals.js";
-import { pickAccount } from "./accounts.js";
+import { pickAccount, warnBlocked } from "./accounts.js";
 import { launchSkill } from "./skills.js";
 import { showPanel } from "./toolbar.js";
 import { openGoal } from "./goals-editor.js";
@@ -30,7 +30,9 @@ export class KeyNav {
     const agent = this.prAgents[pr.url], folder = this.clones[pr.repo];
     if (agent) return run("agent.focus", { terminal: agent.address });
     if (folder && pr.skills?.length) {
-      launchSkill(pr, pr.skills[0], pickAccount(pr.repo, this.quotas).key, folder);
+      const picked = pickAccount(pr.repo, this.quotas);
+      warnBlocked(picked, this.quotas);
+      launchSkill(pr, pr.skills[0], picked.key, folder);
       return this.publish();
     }
     openUrl(pr.url);
@@ -155,7 +157,7 @@ export class KeyNav {
       // A held key repeats; l arms on the first press, so a repeat must not confirm the merge.
       if (!e.is_held) rowKey(cx);
     } else if (gg || (key === "G" && reviews)) {
-      this.sel = items[gg ? 0 : items.length - 1]?.id ?? null;
+      this.select(items[gg ? 0 : items.length - 1]?.id ?? null);
     } else if (key === "u" && reviews && this.lastMark) {
       this.lastMark(cx);
       this.lastMark = null;
@@ -168,7 +170,7 @@ export class KeyNav {
     } else if (reviews && this.reviewView() === "maintenance" && this.maintenanceKey(e, cx)) {
       // x, X, d and Esc on the selection; s, o and d on the selected worktree.
     } else if (key === "home" || key === "end") {
-      this.sel = items[key === "home" ? 0 : items.length - 1]?.id ?? null;
+      this.select(items[key === "home" ? 0 : items.length - 1]?.id ?? null);
     } else if (key === "n" && reviews) {
       openGoal();
     } else if (key === "h" && reviews && this.reviewView() === "now" && at >= 0 && items[at]?.snooze) {
@@ -179,7 +181,7 @@ export class KeyNav {
       items[at].choose(Number(key), cx);
     } else if (key === "down" || key === "up") {
       const next = at < 0 ? 0 : Math.min(items.length - 1, Math.max(0, at + (key === "down" ? 1 : -1)));
-      this.sel = items[next]?.id ?? null;
+      this.select(items[next]?.id ?? null);
     } else if (key === "enter" && at >= 0) {
       // Enter may arm a land, so a repeat must not confirm it either.
       if (!e.is_held) items[at].go(cx);

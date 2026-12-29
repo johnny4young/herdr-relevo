@@ -1,5 +1,5 @@
 import { exec, run, agents, notify, spaces, openOverlay, shared, terminals } from "herdr";
-import { pickAccount, loadClaudeQuotas } from "./accounts.js";
+import { pickAccount, loadClaudeQuotas, warnBlocked } from "./accounts.js";
 import { launchSkill } from "./skills.js";
 import { focusedCwd } from "./panelbar.js";
 import { shortcut } from "./ui.js";
@@ -56,7 +56,10 @@ export async function respondPR() {
   const me = (await exec("gh", ["api", "user", "--jq", ".login"])).stdout.trim();
   const failing = (pr.statusCheckRollup ?? []).some((c) => ["FAILURE", "ERROR", "TIMED_OUT"].includes(c.conclusion ?? c.state));
   const skill = pr.author?.login !== me ? "review" : failing ? "fix" : "comments";
-  launchSkill(pr, skill, pickAccount(pr.repo, await loadClaudeQuotas()).key, pr.top);
+  const quotas = await loadClaudeQuotas();
+  const picked = pickAccount(pr.repo, quotas);
+  warnBlocked(picked, quotas);
+  launchSkill(pr, skill, picked.key, pr.top);
 }
 
 export function worktrees(action) {

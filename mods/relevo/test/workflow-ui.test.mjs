@@ -1135,6 +1135,42 @@ test('a task whose reviewer failed to open appears under Needs me with failure s
   v.close();
 });
 
+test('WorkflowRuns picker shows blocked pill, omits 0% for windowless notice, and refuses launchWorktreeRun when an assigned account is blocked', async () => {
+  fake.stored['relevo.runs.mode'] = 'worktree';
+  const { v, cx } = await setup();
+  v.selected = null; v.explicitNew = true; v.tab = 'Overview'; v.taskSetupOpen = true;
+  v.form.root.set_value('/work/app');
+  const blocked = { updated: Date.now() / 1000, h5: { pct: 20 }, blocked: { kind: 'workspace', reason: 'workspace out of credits' } };
+  v.quotas = {
+    personal: { updated: Date.now() / 1000, h5: null, d7: null, notice: 'usage limit reported' },
+    work: { updated: Date.now() / 1000, h5: { pct: 25 } },
+    codex: blocked,
+  };
+  const tree = v.render();
+  assert.match(text(find(tree, 'workflow-executor-account-codex')), /blocked/);
+  assert.doesNotMatch(text(find(tree, 'workflow-executor-account-codex')), /20%/);
+  assert.doesNotMatch(text(find(tree, 'workflow-executor-account-personal')), /0%/);
+
+  // When an assigned account is blocked, launchWorktreeRun refreshes quotas before creating/adopting a worktree (even when this.quotas is unloaded or stale).
+  const blockedRate = { updated: Date.now() / 1000, rate_limits: { five_hour: { used_percentage: 20 }, blocked: blocked.blocked } };
+  fake.stored['relevo.quota.api'] = { personal: blockedRate, work: blockedRate, codex: blockedRate };
+  for (const staleQuotas of [null, { personal: { h5: { pct: 10 } }, work: { h5: { pct: 10 } }, codex: { h5: { pct: 10 } } }]) {
+    v.quotas = staleQuotas;
+    v.error = null;
+    fake.execs.length = 0;
+    v.launchWorktreeRun({ goalId: 'g', title: 'Blocked run', root: '/work/app', criteria: 'c', checks: [] }, cx);
+    await flush();
+    assert.match(v.error ?? '', /is blocked \(workspace out of credits\)/);
+    assert.equal(v.launch ?? null, null);
+    assert.deepEqual(calls(/prepare-worktree|adopt-worktree/), []);
+  }
+  for (const entry of Object.values(fake.stored['relevo.quota.api'])) entry.error = 'timed out';
+  v.launchWorktreeRun({ goalId: 'g', title: 'Unreadable', root: '/work/app', criteria: 'c', checks: [] }, cx);
+  await flush();
+  assert.equal(calls(/prepare-worktree/).length, 1, 'a block that can\'t be read again only warns');
+  v.close();
+});
+
 test('workflow detail renders skipped checks with their reason and allows retrying a blocked review', async () => {
   const reason = "checks not run: the Python environment belongs to the writer's folder";
   const task = {

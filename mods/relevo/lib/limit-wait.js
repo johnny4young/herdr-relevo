@@ -14,9 +14,10 @@ export function parseWaitReset(raw) {
   return m && Number(m[2]) ? { resetsAt: Number(m[1]), markedAt: Number(m[2]), turn: Number(m[3]) } : null;
 }
 
-// When an account at its limit has room again, in seconds, or null: a window at 100% decides, the last one to reset when
+// When an account at its limit has room again, in seconds, or null (a block outlives every window): a window at 100% decides, the last one to reset when
 // both are; below that, the 5-hour one if it is near its limit too.
 export function limitResetAt(q, now = Date.now() / 1000, minPct = LIMIT_NEAR) {
+  if (q?.blocked) return null;
   const near = [q?.h5, q?.d7].filter((w) => w?.pct >= minPct && w.resets > now);
   const full = near.filter((w) => w.pct >= 100);
   return full.length ? Math.max(...full.map((w) => w.resets)) : near[0]?.resets ?? null;

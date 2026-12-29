@@ -21,6 +21,9 @@ export const tightWindow = (q) => ((q?.h5?.pct ?? 0) >= (q?.d7?.pct ?? 0) ? "5h"
 export const quotaStrategy = (cfg) => (QUOTA_STRATEGIES.includes(cfg?.QUOTA_STRATEGY) ? cfg.QUOTA_STRATEGY : "least-used");
 export const isWaitStrategy = (strategy) => strategy === "wait-for-reset";
 
+// Where an agent goes when it has to move anyway: a pause, a block or the person's choice.
+export const movedRoute = (route) => (isWaitStrategy(route.strategy) ? { ...route, strategy: "least-used" } : route);
+
 export const isResetNear = (resetsAt, now = Date.now() / 1000, thresholdMinutes = NEAR_RESET_MINUTES) =>
   Number.isFinite(resetsAt) && resetsAt > now && (resetsAt - now) <= thresholdMinutes * 60;
 
@@ -59,6 +62,7 @@ export function expiringReason(q, now = Date.now() / 1000) {
 // Returns null while an account has comfortable room, else why starting new work there is risky.
 export function quotaRisk(q, { nearFull = NEAR_FULL, tightMinutes = TIGHT_MINUTES, now = Date.now() / 1000, fable = null } = {}) {
   if (!q && !fable) return null;
+  if (q?.blocked) return { level: "blocked", pct: Math.round(usedOf(q)), minutes: 0, window: null, reason: `is blocked (${q.blocked.reason})` };
   const pct = Math.round(usedOf(q)), win = tightWindow(q), age = staleQuotaAge(q, now);
   const winNote = (w) => (age ? `${w}, ${age}` : w);
   if (pct >= 100) return { level: "full", pct, minutes: 0, window: win, reason: `is full (${winNote(win)})` };

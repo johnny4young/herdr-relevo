@@ -133,7 +133,7 @@ export class GoalViews {
     const goals = (this.nav ?? []).filter((n) => n.id.startsWith("goal-"));
     if (!goals.length) return;
     const at = goals.findIndex((n) => n.id === this.sel);
-    this.sel = goals[(at + 1) % goals.length].id;
+    this.select(goals[(at + 1) % goals.length].id);
     this.h.focus(); cx.notify();
   }
 
