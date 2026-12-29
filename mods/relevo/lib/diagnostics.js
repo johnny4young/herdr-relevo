@@ -18,6 +18,13 @@ function codexRow({ version, role, problem, notice }) {
   return { id: "codex", label: "Codex CLI", status, detail: detail.slice(0, 200) };
 }
 
+// gh exits 1 when any stored account is broken, even if the active one works.
+export function ghLogin(auth) {
+  const text = `${auth?.stdout ?? ""}\n${auth?.stderr ?? ""}`;
+  const active = /Logged in to \S+ account ([^\s(]+)[^\n]*\n\s*- Active account: true/i.exec(text)?.[1];
+  return { ok: auth?.code === 0 || Boolean(active), user: active ?? /Logged in to \S+ account ([^\s(]+)/i.exec(text)?.[1] };
+}
+
 export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts = [], quotaMode = null, statusline = null, repoRuns = null, rules = null, codex = null }) {
   const rows = [];
   const gitVer = /\d+\.\d+\.\d+/.exec(git?.stdout ?? "")?.[0];
@@ -27,11 +34,7 @@ export function summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, acc
     status: git?.code === 0 ? "ok" : "bad",
     detail: git?.code === 0 ? (gitVer ? `git ${gitVer}` : "available") : "git not found on PATH",
   });
-  // gh exits 1 when any stored account is broken, even if the active one works.
-  const ghText = `${ghAuth?.stdout ?? ""}\n${ghAuth?.stderr ?? ""}`;
-  const ghActive = /Logged in to \S+ account ([^\s(]+)[^\n]*\n\s*- Active account: true/i.exec(ghText)?.[1];
-  const ghOk = ghAuth?.code === 0 || Boolean(ghActive);
-  const ghUser = ghActive ?? /Logged in to \S+ account ([^\s(]+)/i.exec(ghText)?.[1];
+  const { ok: ghOk, user: ghUser } = ghLogin(ghAuth);
   rows.push({
     id: "gh",
     label: "GitHub CLI",

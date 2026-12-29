@@ -407,3 +407,39 @@ if (mode === "unsupported") {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a ps that fails while the helper ends still gives the server its SIGTERM and time, then takes it down", async (t) => {
+  const dirs = [], pids = [];
+  const alive = (pid) => { try { return process.kill(pid, 0); } catch { return false; } };
+  t.after(() => {
+    for (const pid of pids.filter(alive)) process.kill(pid, "SIGKILL");
+    for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+  });
+  // `ps` failing every time, only when the server's processes are first listed, or only while they are waited for.
+  const runs = ["true", '[ "$n" -eq 1 ]', '[ "$n" -eq 2 ]'].map((fails) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "relevo-codex-ps-"));
+    dirs.push(dir);
+    fs.writeFileSync(path.join(dir, "ps"), `#!/bin/sh\necho >> "${dir}/calls"; n=$(($(wc -l < "${dir}/calls")))\nif ${fails}; then exit 1; fi\nexec /bin/ps "$@"\n`, { mode: 0o755 });
+    // A server that needs a moment after SIGTERM to finish, and then still won't stop by itself.
+    fs.writeFileSync(path.join(dir, "stub-codex"), `#!/usr/bin/env node
+const fs = require("node:fs"), note = (name) => fs.writeFileSync(${JSON.stringify(dir)} + "/" + name, String(process.pid));
+note("pid");
+process.on("SIGTERM", () => setTimeout(() => note("finished"), 700));
+process.stdin.on("data", () => process.stdout.write('{"id":1,"result":{}}\\n{"id":2,"result":{}}\\n'));
+setInterval(() => {}, 1000);
+`, { mode: 0o755 });
+    const r = spawnSync(process.execPath, [HELPER, "4000", "100", path.join(dir, "stub-codex")], {
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.equal(r.status, 0);
+    pids.push(Number(fs.readFileSync(path.join(dir, "pid"), "utf8")));
+    return { dir, fails, pid: pids.at(-1) };
+  });
+  for (let i = 0; i < 100 && pids.some(alive); i++) await new Promise((resolve) => globalThis.setTimeout(resolve, 50));
+  for (const { dir, fails, pid } of runs) {
+    assert.equal(fs.existsSync(path.join(dir, "finished")), true, `ps fails when ${fails}: time to finish`);
+    assert.equal(alive(pid), false, `ps fails when ${fails}: stopped`);
+  }
+});

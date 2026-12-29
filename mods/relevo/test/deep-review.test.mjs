@@ -553,6 +553,20 @@ test("the dialog's models are what each account used here lately, then the names
   const d = new DeepReviewDialog(), cx = fakeCx(); d.init({}, cx); await flush();
   d.report = report;
   assert.deepEqual(d.modelOptions(d.rows[0]).map((o) => o.model), ["claude-sonnet-5-5", "claude-opus-5-5", "opus", "sonnet", "haiku"]);
+  d.close();
+});
+
+test("switching a reviewer account to Antigravity picks an Antigravity model, never sonnet", async () => {
+  const { DeepReviewDialog } = await import("../deep-review-dialog.js");
+  fake.props = { pr: { url: PR.url, number: 7, repo: "me/app", headRefOid: "a".repeat(40) }, folder: "/work/app", overlay: 1 };
+  const d = new DeepReviewDialog(), cx = fakeCx(); d.init({}, cx); await flush();
+  d.pick(d.rows[0], { account: "agy" }, cx);
+  assert.equal(d.rows[0].model.value(), "gemini-4-neon-high");
+  d.pick(d.rows[0], { account: "codex" }, cx);
+  assert.equal(d.rows[0].model.value(), "");
+  d.pick(d.rows[0], { account: "personal" }, cx);
+  assert.equal(d.rows[0].model.value(), "sonnet");
+  d.close();
 });
 
 test("a stalled start shows its steps, why one waits and the way on, instead of the form", async () => {
@@ -583,4 +597,31 @@ test("Send asks for the marked findings whole, and long ones are cut to what the
   const text = fixRequest(long, "Keep it small.");
   assert.ok(text.length <= TEXT_MAX - 100, "fits what the coordinator keeps");
   assert.match(text, /30\. \[minor\] f29\.js/); assert.match(text, /Also: Keep it small\.$/);
+});
+
+test("a Fable reviewer leaves an account out of Fable and keeps its model on another Claude account", async () => {
+  const { deepReviewers } = await import("../deep-review.js");
+  const { DeepReviewDialog, DEEP_LAST } = await import("../deep-review-dialog.js");
+  const { FABLE_LIMITS } = await import("../lib/quota-routing.js");
+  const now = Date.now() / 1000, mark = { at: now - 60, resets: now + 2 * 86400 };
+  const q = (pct) => ({ updated: now, h5: { pct, resets: now + 3600 }, d7: { pct, resets: now + 2 * 86400 } });
+  const quotas = { personal: q(40), work: q(35), codex: q(10) };
+  const setup = [{ account: "repo", model: "fable", effort: "high" }, { account: "repo", model: "opus", effort: "high" }];
+  const picks = () => deepReviewers("me/app", quotas, setup).map((r) => [r.model, r.key]);
+  fake.stored[FABLE_LIMITS] = { personal: mark, work: mark };
+  assert.deepEqual(picks(), [["opus", "personal"]], "with no account left for Fable, that reviewer sits out");
+  fake.stored[FABLE_LIMITS] = { personal: mark };
+  assert.deepEqual(picks(), [["fable", "work"], ["opus", "personal"]]);
+
+  fake.stored[DEEP_LAST] = setup;
+  fake.props = { pr: { url: PR.url, number: 7, repo: "me/app", headRefOid: "a".repeat(40) }, folder: "/work/app", overlay: 1 };
+  const d = new DeepReviewDialog(), cx = fakeCx();
+  d.init({}, cx); await flush();
+  d.quotas = quotas;
+  const tree = d.render();
+  assert.match(text(find(tree, "deep-0-account")), /Fable full/);
+  assert.doesNotMatch(text(find(tree, "deep-1-account")), /Fable full/);
+  d.switchTightAccounts(cx);
+  assert.deepEqual(d.rows.map((r) => [r.account, r.model.value()]), [["work", "fable"], ["repo", "opus"]], "Work, not Codex with more room");
+  d.close();
 });
