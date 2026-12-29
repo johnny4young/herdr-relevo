@@ -758,3 +758,23 @@ test("the command that starts it, and the one that tells how it ended, carry no 
   assert.deepEqual([cli.length, told.length], [1, 1]);
   assert.doesNotMatch(cli.concat(told).join(" "), /ran out|Continue|You are/);
 });
+
+test("a Fable agent is not offered an account out of Fable until its mark is cleared; an Opus one is", async () => {
+  const { FABLE_LIMITS } = await import("../lib/quota-routing.js");
+  const now = Date.now() / 1000, cx = fakeCx();
+  const q = (pct) => ({ updated: now, h5: { pct, resets: now + 3600 }, d7: { pct, resets: now + 2 * 86400 } });
+  fake.stored[FABLE_LIMITS] = { [TO.key]: { at: now - 60, resets: now + 2 * 86400 } };
+  const view = new Handoff(), picked = [];
+  view.quotas = { [FROM.key]: q(40), [TO.key]: q(20), [CODEX.key]: q(50) };
+  view.go = (to) => picked.push(to);
+  const enter = (model) => { fake.props = { ...PROPS, model }; view.key({ key: "enter" }, cx); return picked.at(-1); };
+
+  assert.equal(enter("opus"), TO.key);
+  assert.doesNotMatch(text(find(view.render(), `handoff-row-${TO.key}`)), /Fable/);
+  assert.equal(enter("fable"), CODEX.key);
+  const tree = view.render();
+  assert.match(text(find(tree, `handoff-row-${TO.key}`)), /Fable full · ~/);
+  find(tree, `handoff-clear-fable-${TO.key}`).handlers.on_click({}, cx);
+  assert.equal(picked.length, 2, "Clear does not start a handoff");
+  assert.equal(enter("fable"), TO.key);
+});
