@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **Settings says when a second Claude account doesn't load your global instructions.** Since Claude Code 2.1.347, an account with its own `CLAUDE_CONFIG_DIR` no longer loads `~/.claude/CLAUDE.md` and `~/.claude/rules`. Settings › Health now shows it for each account, and **Share my instructions** lists the changes before it adds the import (with a backup of the account's `CLAUDE.md`) and links `rules`. An account that has its own `rules` keeps them, and **Dismiss** hides the row of one you keep separate.
-- **Agent time and turn receipts no longer count hours the Mac was asleep.** When Relevo's three-second tick stops for over two minutes, it asks macOS whether the Mac slept: a stretch or a turn is cut around the sleep, and left whole when only the Sidebar was closed. macOS keeps only the last sleep.
+- **Agent time and turn receipts no longer count hours the Mac was asleep.** When Relevo's three-second tick stops for over two minutes, it asks macOS whether the Mac slept: a stretch or a turn is cut around the sleep, and left whole when only the Sidebar was closed. Every sleep of a night with short wakes is left out.
 - **Tokens & Usage no longer double-counts Codex sessions when archived, unarchived, or forked.** Codex progress is now tracked by session id rather than file path, forked sessions count only their own turn (`last_token_usage`), and on upgrade only the Codex usage is counted again.
 - **Second opinion works when an agent runs in a repository subfolder.** The snapshot covers the whole repository, worktree or submodule and the reviewer is told the subfolder. A folder that is ignored, has nothing committed or sits in the home folder's repository is still refused.
 - **Antigravity CLI sessions count in Tokens & Usage.** Gemini 4 context bars measure against its 512K window, and switching a Deep review reviewer to Antigravity picks one of its models instead of `sonnet`.
@@ -12,6 +12,7 @@
 - **Codex runs use Codex's own default model unless `RUN_CODEX_MODEL` is set.** Relevo no longer passes a hardcoded `-m` model when `RUN_CODEX_MODEL` is unset, so Codex follows `~/.codex/config.toml` and the account's catalog. Settings › Health now probes every Codex speed tier (`fast` and `ultrafast`), and switching a Deep Review row's provider in Settings no longer carries one provider's model to another: switching back restores it, and a row left on the default model stays there.
 - **Relevo requires Node.js 26.15.1 or newer.** Earlier 26 releases have a critical bug in `JSON.parse` (CVE-2026-143945), so `install` refuses them and `doctor` also checks the Node your Runs use. After upgrading Node, run `./install.sh` again, and stop and start Glance and its forwarder if you use them.
 - **Dated comparison and migration guide.** Added [docs/comparison.md](docs/comparison.md) comparing Relevo with Claude Code (`claude agents`), Conductor, Paradev, Vibe Kanban and Claude Squad, with verified source links and a concept map for adopting existing worktrees from other tools.
+- **The landing page includes an interactive keyboard-driven relay demo.** Visitors can step through all four lanes with `j`/`k` or the pointer to answer an agent, inspect and accept a run, land a pull request, and remove a merged worktree without installing Herdr first.
 
 ## 0.30.0 · 2026-12-25
 
