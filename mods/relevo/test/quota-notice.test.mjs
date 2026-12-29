@@ -21,15 +21,14 @@ import {
 } from "../lib/quota-notice.js";
 
 const { maybeNotifyQuotaMigration, checkStatuslineSetup } = await import("../quota-notice.js");
-const { ACCOUNTS, withRoom } = await import("../accounts.js");
-const { AccountStatus } = await import("../account-status.js");
+const { ACCOUNTS, loadClaudeQuotas, withRoom } = await import("../accounts.js");
 const { quotaAlerts } = await import("../alerts.js");
 const { Handoff } = await import("../handoff.js");
 const { DeepReviewDialog } = await import("../deep-review-dialog.js");
 const { Sidebar } = await import("../sidebar.js");
 
 const NOTICE_PATH = `/home/test/.config/herdr-app/${QUOTA_NOTICE_FILE}`;
-const README_PATH = fileURLToPath(new URL("../../../README.md", import.meta.url));
+const STATUSLINE_HOOK = fileURLToPath(new URL("../hooks/relevo-statusline.sh", import.meta.url));
 
 beforeEach(() => {
   resetFake();
@@ -207,13 +206,17 @@ test("classifyStatusline and summarizeStatusline validate snapshots strictly and
   assert.equal(decideQuotaNotice({ QUOTA_POLLING: "passive" }, {}, checked), null);
 });
 
-test("zero/missing updated timestamps render cleanly and Sidebar stale tooltip omits usage endpoint claim", () => {
+test("a snapshot without a time says so instead of an age, and the Sidebar tooltip omits the usage endpoint", async () => {
+  for (const updated of [undefined, 0]) {
+    fake.files["/home/test/.cache/herdr-relevo/quota-personal.json"] = JSON.stringify({ updated, rate_limits: { five_hour: { used_percentage: 30 } } });
+    assert.equal((await loadClaudeQuotas()).personal.updated, null);
+  }
   const now = 1_700_000_000;
-  assert.equal(readAge(0, now), "read time unknown");
+  assert.equal(readAge(null, now), "read time unknown");
   assert.equal(readAge(undefined, now), "read time unknown");
   assert.equal(readAge(now - 3600, now), "read 1h ago");
-  assert.equal(quotaFreshness({ updated: 0, h5: { pct: 30 } }, now), "stale");
-  assert.equal(staleQuotaAge({ updated: 0, h5: { pct: 30 } }, now), null);
+  assert.equal(quotaFreshness({ updated: null, h5: { pct: 30 } }, now), "stale");
+  assert.equal(staleQuotaAge({ updated: null, h5: { pct: 30 } }, now), null);
   assert.equal(staleQuotaAge({ updated: now - 3600, h5: { pct: 30 } }, now), "read 1h ago");
   assert.equal(staleQuotaAge({ updated: now - 60, h5: { pct: 30 } }, now), null);
 
@@ -223,15 +226,14 @@ test("zero/missing updated timestamps render cleanly and Sidebar stale tooltip o
   const acct = ACCOUNTS[0];
   s.quota = {
     [acct.key]: { updated: Math.floor(Date.now() / 1000) - 7200, h5: { pct: 40 }, d7: { pct: 20 } },
-    [ACCOUNTS[1].key]: { updated: 0, h5: { pct: 10 }, d7: { pct: 10 } },
+    [ACCOUNTS[1].key]: { updated: null, h5: { pct: 10 }, d7: { pct: 10 } },
   };
   const tree = s.render();
   const staleTip = find(tree, `account-name-${acct.key}`).tip;
   assert.match(staleTip, /no newer reading since/);
   assert.doesNotMatch(staleTip, /usage endpoint did not answer/);
-  const zeroTip = find(tree, `account-name-${ACCOUNTS[1].key}`).tip;
-  assert.match(zeroTip, /Last updated unknown; no newer reading since/);
-  assert.doesNotMatch(zeroTip, /\d{4,}d ago/);
+  const unknownTip = find(tree, `account-name-${ACCOUNTS[1].key}`).tip;
+  assert.match(unknownTip, /Last updated unknown; no newer reading since/);
   const card = s.accountCard({ dim: "#dim", foreground: "#fg", muted: "#m", raised: "#r", border: "#b" }, ACCOUNTS[1], s.quota[ACCOUNTS[1].key]);
   assert.match(card.map(text).join(" "), /Read time unknown/);
 });
@@ -248,28 +250,20 @@ test("stale quota reading age propagates to all routing surfaces and stays omitt
   const syntheticRoomy = { h5: { pct: 20 }, d7: { pct: 15 } };
 
   const rStale = quotaRisk(staleFull, { now });
-  assert.equal(rStale.stale, true);
-  assert.equal(rStale.age, "read 2h ago");
   assert.equal(rStale.reason, "is at 95% (5h, read 2h ago)");
 
   const rFresh = quotaRisk({ ...staleFull, updated: freshAt }, { now });
-  assert.equal(rFresh.stale, undefined);
   assert.equal(rFresh.reason, "is at 95% (5h)");
 
   const rSynth = quotaRisk({ h5: { pct: 95 }, d7: { pct: 30 } }, { now });
-  assert.equal(rSynth.stale, undefined);
   assert.equal(rSynth.reason, "is at 95% (5h)");
 
   const alts = rankAlternates("a", ["a", "b", "c", "d"], { a: staleFull, b: staleRoomy, c: freshRoomy, d: syntheticRoomy }, { now });
   const altB = alts.find((x) => x.key === "b");
   const altC = alts.find((x) => x.key === "c");
   const altD = alts.find((x) => x.key === "d");
-  assert.equal(altB.stale, true);
   assert.equal(altB.age, "read 2h ago");
-  assert.equal(altB.updated, staleAt);
-  assert.equal(altC.stale, undefined);
   assert.equal(altC.age, undefined);
-  assert.equal(altD.updated, undefined);
   assert.equal(altD.age, undefined);
 
   // withRoom
@@ -316,159 +310,54 @@ test("stale quota reading age propagates to all routing surfaces and stays omitt
   assert.match(fake.notices.at(-1).body, /read 2h ago/);
 });
 
-test("README statusline snapshot script handles all edge cases cleanly", () => {
-  const readme = readFileSync(README_PATH, "utf8");
-  const idx = readme.indexOf("### Claude statusline snapshots");
-  assert.ok(idx !== -1, "README.md has ### Claude statusline snapshots section");
-  const after = readme.slice(idx);
-  const match = /```sh\n([\s\S]*?)```/.exec(after);
-  assert.ok(match, "README.md has a fenced ```sh script block under ### Claude statusline snapshots");
-  const script = match[1];
-
+test("relevo-statusline.sh keeps the newest rate limits, privately, and never lets old numbers look recent", () => {
   const homeDir = mkdtempSync(join(tmpdir(), "relevo-sl-home-"));
-  const scriptFile = join(homeDir, "relevo-statusline.sh");
-  writeFileSync(scriptFile, script, { mode: 0o700 });
-  const snapPath = join(homeDir, ".cache", "herdr-relevo", "quota-personal.json");
-  const runScript = (args, input = "") => spawnSync("sh", [scriptFile, ...args], {
-    input,
+  const cache = join(homeDir, ".cache", "herdr-relevo"), snapPath = join(cache, "quota-personal.json");
+  const run = (key, limits) => spawnSync("sh", [STATUSLINE_HOOK, ...(key ? [key] : [])], {
+    input: JSON.stringify({ model: "opus", rate_limits: limits }),
     encoding: "utf8",
     env: { ...process.env, HOME: homeDir },
   });
+  const save = (limits) => { const r = run("personal", limits); assert.equal(r.status, 0, r.stderr); return JSON.parse(readFileSync(snapPath, "utf8")); };
+  const win = (used_percentage, resets_at) => ({ used_percentage, resets_at });
 
   try {
-    // 1. Missing $1 account key exits non-zero with usage on stderr and writes nothing.
-    const r1 = runScript([], JSON.stringify({ rate_limits: { five_hour: { used_percentage: 10, resets_at: 2000 } } }));
-    assert.notEqual(r1.status, 0);
-    assert.match(r1.stderr, /usage/i);
-    assert.equal(existsSync(snapPath), false);
+    for (const key of [null, "../escape", "my account", "bad.key"]) {
+      const r = run(key, { five_hour: win(10, 2000) });
+      assert.equal(r.status, 2, `refuses key ${key}`);
+      assert.match(r.stderr, /usage/i);
+    }
+    assert.equal(existsSync(cache), false);
 
-    // 2. First write on fresh HOME creates dir + valid 0600 snapshot with Unix-second updated.
-    const r2 = runScript(["personal"], JSON.stringify({
-      rate_limits: {
-        five_hour: { used_percentage: 25, resets_at: 2000 },
-        seven_day: { used_percentage: 40, resets_at: 9000 },
-      },
-    }));
-    assert.equal(r2.status, 0, r2.stderr);
+    const stored = { five_hour: win(30, 2000), seven_day: win(40, 9000) };
+    const first = save(stored);
+    assert.deepEqual(first.rate_limits, stored);
+    assert.ok(Math.abs(first.updated - Date.now() / 1000) < 60);
     assert.equal(statSync(snapPath).mode & 0o777, 0o600);
-    const snap2 = JSON.parse(readFileSync(snapPath, "utf8"));
-    assert.ok(Number.isInteger(snap2.updated) && snap2.updated > 1_700_000_000 && snap2.updated < 3_000_000_000);
-    assert.equal(snap2.rate_limits.five_hour.used_percentage, 25);
-    assert.equal(snap2.rate_limits.seven_day.used_percentage, 40);
+    assert.equal(statSync(cache).mode & 0o777, 0o700);
 
-    // 3. Corrupt existing snapshot JSON recovers and overwrites with valid snapshot.
-    writeFileSync(snapPath, "{not valid json", { mode: 0o600 });
-    const r3 = runScript(["personal"], JSON.stringify({
-      rate_limits: {
-        five_hour: { used_percentage: 30, resets_at: 2000 },
-        seven_day: { used_percentage: 40, resets_at: 9000 },
-      },
-    }));
-    assert.equal(r3.status, 0, r3.stderr);
-    const snap3 = JSON.parse(readFileSync(snapPath, "utf8"));
-    assert.equal(snap3.rate_limits.five_hour.used_percentage, 30);
-
-    // Pin updated to an older timestamp so we can detect unintended rewrites.
-    const pinnedAt = 1_700_000_100;
-    writeFileSync(snapPath, JSON.stringify({ updated: pinnedAt, rate_limits: snap3.rate_limits }), { mode: 0o600 });
-
-    // 4. Unchanged rate_limits is a no-op preserving updated.
-    const r4 = runScript(["personal"], JSON.stringify({ rate_limits: snap3.rate_limits }));
-    assert.equal(r4.status, 0, r4.stderr);
-    assert.equal(JSON.parse(readFileSync(snapPath, "utf8")).updated, pinnedAt);
-
-    // 5. Same resets_at with lower used_percentage is a no-op preserving higher value & updated.
-    const r5 = runScript(["personal"], JSON.stringify({
-      rate_limits: {
-        five_hour: { used_percentage: 12, resets_at: 2000 },
-        seven_day: { used_percentage: 10, resets_at: 9000 },
-      },
-    }));
-    assert.equal(r5.status, 0, r5.stderr);
-    const snap5 = JSON.parse(readFileSync(snapPath, "utf8"));
-    assert.equal(snap5.updated, pinnedAt);
-    assert.equal(snap5.rate_limits.five_hour.used_percentage, 30);
-
-    // 6. Older resets_at is a no-op preserving newer stored window & updated.
-    const r6 = runScript(["personal"], JSON.stringify({
-      rate_limits: {
-        five_hour: { used_percentage: 99, resets_at: 1500 },
-        seven_day: { used_percentage: 99, resets_at: 8000 },
-      },
-    }));
-    assert.equal(r6.status, 0, r6.stderr);
-    const snap6 = JSON.parse(readFileSync(snapPath, "utf8"));
-    assert.equal(snap6.updated, pinnedAt);
-    assert.equal(snap6.rate_limits.five_hour.resets_at, 2000);
-
-    // 7. Later resets_at with lower used_percentage writes new window & refreshes updated.
-    const r7 = runScript(["personal"], JSON.stringify({
-      rate_limits: {
-        five_hour: { used_percentage: 5, resets_at: 5000 },
-        seven_day: { used_percentage: 40, resets_at: 9000 },
-      },
-    }));
-    assert.equal(r7.status, 0, r7.stderr);
-    const snap7 = JSON.parse(readFileSync(snapPath, "utf8"));
-    assert.ok(snap7.updated > pinnedAt);
-    assert.equal(snap7.rate_limits.five_hour.used_percentage, 5);
-    assert.equal(snap7.rate_limits.five_hour.resets_at, 5000);
-
-    // 8. One window absent in incoming JSON keeps stored window while updating present window if newer.
-    const r8 = runScript(["personal"], JSON.stringify({
-      rate_limits: { five_hour: { used_percentage: 15, resets_at: 5000 } },
-    }));
-    assert.equal(r8.status, 0, r8.stderr);
-    const snap8 = JSON.parse(readFileSync(snapPath, "utf8"));
-    assert.equal(snap8.rate_limits.five_hour.used_percentage, 15);
-    assert.equal(snap8.rate_limits.seven_day.used_percentage, 40);
-    assert.equal(snap8.rate_limits.seven_day.resets_at, 9000);
-
-    // 9. Missing/empty rate_limits is a no-op preserving existing snapshot.
-    const pinnedAfter8 = snap8.updated;
-    const r9 = runScript(["personal"], JSON.stringify({ model: "opus", rate_limits: {} }));
-    assert.equal(r9.status, 0, r9.stderr);
-    const snap9 = JSON.parse(readFileSync(snapPath, "utf8"));
-    assert.equal(snap9.updated, pinnedAfter8);
-    assert.equal(snap9.rate_limits.five_hour.used_percentage, 15);
-
-    // 10. Cache dir created under umask 077 (0700), not world-readable 0755.
-    assert.equal(statSync(join(homeDir, ".cache", "herdr-relevo")).mode & 0o777, 0o700);
-
-    // 11. Valid JSON prefix + trailing garbage recovers cleanly instead of wedging forever.
-    writeFileSync(snapPath, '{"rate_limits":{"five_hour":{"used_percentage":10}}}GARBAGE', { mode: 0o600 });
-    const r11 = runScript(["personal"], JSON.stringify({
-      rate_limits: { five_hour: { used_percentage: 22, resets_at: 6000 } },
-    }));
-    assert.equal(r11.status, 0, r11.stderr);
-    const snap11 = JSON.parse(readFileSync(snapPath, "utf8"));
-    assert.equal(snap11.rate_limits.five_hour.used_percentage, 22);
-
-    // 12. Two concatenated JSON objects recover cleanly instead of failing --argjson.
-    writeFileSync(snapPath, "{}\n{}\n", { mode: 0o600 });
-    const r12 = runScript(["personal"], JSON.stringify({
-      rate_limits: { five_hour: { used_percentage: 33, resets_at: 7000 } },
-    }));
-    assert.equal(r12.status, 0, r12.stderr);
-    const snap12 = JSON.parse(readFileSync(snapPath, "utf8"));
-    assert.equal(snap12.rate_limits.five_hour.used_percentage, 33);
-
-    // 13. Invalid account key (path traversal / spaces / dots) is rejected without writing.
-    for (const badKey of ["../escape", "a/b", "my account", "bad.key"]) {
-      const rBad = runScript([badKey], JSON.stringify({ rate_limits: { five_hour: { used_percentage: 10, resets_at: 2000 } } }));
-      assert.notEqual(rBad.status, 0, `expected failure for key ${badKey}`);
+    // Nothing newer to say: the snapshot keeps its values and its time.
+    const pinned = { updated: 1_700_000_100, rate_limits: stored };
+    writeFileSync(snapPath, JSON.stringify(pinned));
+    for (const limits of [stored, { five_hour: win(12, 2000), seven_day: win(10, 9000) }, { five_hour: win(99, 1500) }, {}, undefined]) {
+      assert.deepEqual(save(limits), pinned);
     }
 
-    // 14. Symlink to a directory at snapshot path is refused without dropping temp files inside target dir.
-    const targetDir = join(homeDir, "victim-dir");
-    mkdirSync(targetDir, { mode: 0o700 });
-    const linkPath = join(homeDir, ".cache", "herdr-relevo", "quota-symlinked.json");
-    symlinkSync(targetDir, linkPath);
-    const rSym = runScript(["symlinked"], JSON.stringify({
-      rate_limits: { five_hour: { used_percentage: 44, resets_at: 8000 } },
-    }));
-    assert.notEqual(rSym.status, 0, "must refuse symlink to directory");
-    assert.deepEqual(readdirSync(targetDir), [], "target directory must stay untouched");
+    // A later window wins even with less use, and an absent one stays.
+    const next = save({ five_hour: win(5, 5000) });
+    assert.deepEqual(next.rate_limits, { five_hour: win(5, 5000), seven_day: win(40, 9000) });
+    assert.ok(next.updated > pinned.updated);
+
+    for (const broken of ["{not json", '{"rate_limits":{}}GARBAGE', "{}\n{}\n"]) {
+      writeFileSync(snapPath, broken);
+      assert.deepEqual(save({ five_hour: win(22, 6000) }).rate_limits, { five_hour: win(22, 6000) });
+    }
+
+    const target = join(homeDir, "target");
+    mkdirSync(target);
+    symlinkSync(target, join(cache, "quota-linked.json"));
+    assert.equal(run("linked", stored).status, 1);
+    assert.deepEqual(readdirSync(target), []);
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
   }
@@ -502,20 +391,6 @@ test("maybeNotifyQuotaMigration: bails without clobbering when Direct is confirm
   assert.equal(writes, 0, "must not overwrite quota-notice.json after Direct confirmation");
   assert.equal(fake.notices.length, 0);
   assert.equal(JSON.parse(fake.files[NOTICE_PATH]).directConfirmed, true);
-});
-
-test("AccountStatus statusItem and itemWidth omit stale duration badge when updated is 0", () => {
-  const view = new AccountStatus();
-  view.detail = false;
-  view.width = 600;
-  const acct = ACCOUNTS[0];
-  view.quota = { [acct.key]: { updated: 0, h5: { pct: 40 }, d7: { pct: 20 } } };
-  const tree = view.render();
-  assert.equal(find(tree, `account-status-${acct.key}-age`), null, "updated: 0 must not render ~56-year age badge");
-  const wZero = view.itemWidth(acct, { current: acct, narrow: false, roomy: true });
-  view.quota = { [acct.key]: { updated: Math.floor(Date.now() / 1000) - 7200, h5: { pct: 40 }, d7: { pct: 20 } } };
-  const wStale = view.itemWidth(acct, { current: acct, narrow: false, roomy: true });
-  assert.ok(wZero < wStale, "itemWidth should not budget PART.age when updated is 0");
 });
 
 test("quotaAlerts uses opts.now for both trigger title age and alternate body age", () => {

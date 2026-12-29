@@ -23,7 +23,7 @@ export function tightestWindow(quota) {
 
 export function quotaFreshness(quota, now = Date.now() / 1000) {
   if (!tightestWindow(quota)) return 'unknown';
-  if (!Number.isFinite(quota.updated) || quota.updated <= 0 || now - quota.updated > QUOTA_STALE_SECONDS) return 'stale';
+  if (!Number.isFinite(quota.updated) || now - quota.updated > QUOTA_STALE_SECONDS) return 'stale';
   return 'fresh';
 }
 
@@ -42,13 +42,13 @@ export function quotaStatusText(quota, freshness = quotaFreshness(quota)) {
 }
 
 export function readAge(updated, now = Date.now() / 1000) {
-  if (!Number.isFinite(updated) || updated <= 0) return 'read time unknown';
+  if (!Number.isFinite(updated)) return 'read time unknown';
   const age = ago(updated, false, now);
   return age === 'now' ? 'read just now' : `read ${age}`;
 }
 
 export function staleQuotaAge(quota, now = Date.now() / 1000) {
-  if (!Number.isFinite(quota?.updated) || quota.updated <= 0 || now - quota.updated <= QUOTA_STALE_SECONDS) return null;
+  if (!Number.isFinite(quota?.updated) || now - quota.updated <= QUOTA_STALE_SECONDS) return null;
   return readAge(quota.updated, now);
 }
 

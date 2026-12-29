@@ -46,15 +46,14 @@ export function quotaRisk(q, { nearFull = NEAR_FULL, tightMinutes = TIGHT_MINUTE
   if (!q) return null;
   const pct = Math.round(usedOf(q)), win = tightWindow(q), age = staleQuotaAge(q, now);
   const winNote = (w) => (age ? `${w}, ${age}` : w);
-  const staleMeta = age ? { stale: true, age } : {};
-  if (pct >= 100) return { level: "full", pct, minutes: 0, window: win, reason: `is full (${winNote(win)})`, ...staleMeta };
+  if (pct >= 100) return { level: "full", pct, minutes: 0, window: win, reason: `is full (${winNote(win)})` };
   const m5 = fullIn(q.h5, now), m7 = fullIn(q.d7, now);
   const minutes = [m5, m7].filter((m) => m != null).sort((a, b) => a - b)[0] ?? null;
   if (minutes !== null && minutes <= tightMinutes) {
     const w = m5 === minutes ? "5h" : windowLabel(q.d7, "7d");
-    return { level: "tight", pct, minutes, window: w, reason: `fills in ${minutes}m (${winNote(w)})`, ...staleMeta };
+    return { level: "tight", pct, minutes, window: w, reason: `fills in ${minutes}m (${winNote(w)})` };
   }
-  if (pct >= nearFull) return { level: "near", pct, minutes, window: win, reason: `is at ${pct}% (${winNote(win)})`, ...staleMeta };
+  if (pct >= nearFull) return { level: "near", pct, minutes, window: win, reason: `is at ${pct}% (${winNote(win)})` };
   return null;
 }
 
@@ -94,9 +93,8 @@ export function rankAlternates(key, candidates, quotas, opts = {}) {
     return {
       key: k,
       room: q ? Math.max(0, Math.round(100 - usedOf(q))) : null,
-      ...(Number.isFinite(q?.updated) && q.updated > 0 ? { updated: q.updated } : {}),
       ...(reason ? { reason } : {}),
-      ...(age ? { stale: true, age } : {}),
+      ...(age ? { age } : {}),
     };
   });
 }

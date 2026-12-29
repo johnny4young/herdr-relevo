@@ -218,7 +218,7 @@ export class Sidebar {
     const windows = (w, name = null) => [["5h", w?.h5], [windowLabel(w?.d7, "7d"), w?.d7]].filter(([, x]) => x)
       .map(([label, x]) => cardFact(t, name ? `${name} ${label}` : label, `${x.pct}% · ${meterTip(x, label)}`));
     const app = providerFor(p.key).short, key = shortcut(`relevo.launch-${p.key}`);
-    const updatedText = !q ? "No data yet" : Number.isFinite(q.updated) && q.updated > 0 ? `Updated ${ago(q.updated)}` : "Read time unknown";
+    const updatedText = !q ? "No data yet" : Number.isFinite(q.updated) ? `Updated ${ago(q.updated)}` : "Read time unknown";
     return [
       cardTitle(p.label, chip(div, p)),
       ...(q?.groups?.length > 1 ? q.groups.flatMap((g) => windows(g, g.label)) : windows(q)),
@@ -234,7 +234,7 @@ export class Sidebar {
   }
 
   row(t, p, q, barWidth, { id = p.key, label = p.label, group = null, first = true } = {}) {
-    const hasUpdated = Number.isFinite(q?.updated) && q.updated > 0;
+    const hasUpdated = Number.isFinite(q?.updated);
     const age = hasUpdated ? Date.now() / 1000 - q.updated : Infinity, stale = age > QUOTA_STALE_SECONDS;
     const note = !q
       ? "No data yet"
@@ -282,7 +282,7 @@ export class Sidebar {
   rail(t) {
     const cell = (p) => {
       const q = this.quota[p.key], w = [q?.h5, q?.d7].filter(Boolean).sort((a, b) => b.pct - a.pct)[0];
-      const stale = !q || !Number.isFinite(q.updated) || q.updated <= 0 || Date.now() / 1000 - q.updated > QUOTA_STALE_SECONDS;
+      const stale = !Number.isFinite(q?.updated) || Date.now() / 1000 - q.updated > QUOTA_STALE_SECONDS;
       const level = !w || stale ? t.dim : quotaTone(t, w.pct);
       const windows = (w) => [w?.h5 ? `5h ${w.h5.pct}%` : null, w?.d7 ? `${windowLabel(w.d7, "7d")} ${w.d7.pct}%` : null].filter(Boolean).join(" · ");
       const usage = (q?.groups?.length > 1 ? q.groups.map((g) => `${g.label} ${windows(g)}`).join(" · ") : windows(q)) || "no data";

@@ -79,7 +79,7 @@ export class AccountStatus extends Sidebar {
     const parts = [PART.chip, ...Array(rings).fill(PART.ring),
       !narrow && !hideName && account.key === current.key ? Math.min(PART.name, account.label.length * PART.char) : 0,
       !narrow && s.warn ? PART.pct : 0, roomy && s.warn && resetClock(s.window) ? PART.reset : 0,
-      !narrow && s.stale && Number.isFinite(quota?.updated) && quota.updated > 0 ? PART.age : 0].filter(Boolean);
+      !narrow && s.stale && Number.isFinite(quota?.updated) ? PART.age : 0].filter(Boolean);
     return PART.pad + parts.reduce((sum, w) => sum + w, 0) + PART.gap * (parts.length - 1);
   }
 
@@ -137,7 +137,7 @@ export class AccountStatus extends Sidebar {
         ...(groups ? groups.map(({ g, s: gs }, i) => this.ring(t, gs, `account-status-ring-${account.key}-${i}`, g.label?.[0] ?? null)) : [this.ring(t, s, `account-status-ring-${account.key}`)]),
         warn && !narrow ? div().id(`${id}-pct`).text_size(11).font_semibold().text_color(color).child(`${Math.round(pct)}%`) : null,
         warn && roomy && reset ? div().id(`${id}-reset`).flex_none().text_size(11).text_color(color).child(`resets ${reset}`) : null,
-        stale && !narrow && Number.isFinite(quota?.updated) && quota.updated > 0
+        stale && !narrow && Number.isFinite(quota.updated)
           ? div().id(`${id}-age`).flex_none().text_size(11).text_color(t.dim).child(duration(Date.now() / 1000 - quota.updated)) : null].filter(Boolean),
       () => openAccountStatus(), { kind: 'ghost', tip: detail, accessibleLabel: `${[detail, ...says].join('. ')}. Open account usage` })
       .h(22).px(4).gap(5).rounded(6).when(warn, (el) => el.bg(meTint(t))).hover((st) => st.bg(t.hover)).active((st) => st.bg(t.selected));

@@ -36,7 +36,7 @@ export { shellArgv } from "./lib/session-env.js";
 export function fromClaude(json) {
   const r = json?.rate_limits ?? {};
   return {
-    updated: json?.updated ?? 0,
+    updated: json?.updated || null,
     h5: windowOf(r.five_hour?.used_percentage, r.five_hour?.resets_at, FIVE_HOURS),
     d7: windowOf(r.seven_day?.used_percentage, r.seven_day?.resets_at, r.seven_day?.window_seconds ?? WEEK),
   };
