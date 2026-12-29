@@ -11,7 +11,7 @@ import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, find, click, flush, text } from "./fake/ui.mjs";
 import { fakeHost, withProcesses } from "./fake/process.mjs";
 import { accountFromTranscript, isSettled } from "../lib/desktop.js";
-import { handoffNotice, outcomesFolder, sendNotice } from "../lib/handoff.js";
+import { handoffNotice, outcomesFolder, pullNotice, sendNotice } from "../lib/handoff.js";
 import { forkArgv } from "../lib/launch.js";
 import { forkDesktop } from "../runtime/fork-desktop.mjs";
 import { clearAndSend } from "../runtime/clear-send.mjs";
@@ -66,10 +66,33 @@ test("Pull here opens a copy and settles the row; Fork… offers only the accoun
   assert.ok(popup.rows().length > 1);
   assert.ok(popup.rows().every((r) => r.leaving || r.how === "same conversation"));
   popup.close();
-  click(find(row("local_1"), "dk-pull-local_1"), cx);
-  assert.deepEqual(fake.runs.at(-1)[1].argv.slice(-3), ["--resume", CLI, "--fork-session"]);
-  assert.ok(box.addressed["desktop:local_1"]);
   box.close();
+});
+
+test("Pull here settles the row only once its copy runs, and says so when it waits or never reports", async () => {
+  for (const [status, title] of [["idle", null], ["blocked", `app is waiting for a response in Bridge · ${acct.letter}`], [null, "app hasn't reported yet"]]) {
+    resetFake();
+    const { box, cx, row } = await inbox([session({ account: acct.key, transcript })]), start = Promise.withResolvers();
+    let opened;
+    sends(forkDesktop, { openTab: async (tab) => { opened = tab; await start.promise; return "t-dk"; }, record: async () => status && { address: "t-dk", status }, sleep: async () => {} });
+    click(find(row("local_1"), "dk-pull-local_1"), cx);
+    assert.match(text(row("local_1")), /Opening…/);
+    assert.equal(find(row("local_1"), "dk-pull-local_1"), null);
+    start.resolve();
+    await until(() => !box.dkSending.size);
+    await flush();
+    assert.deepEqual(opened.argv.slice(-3), ["--resume", CLI, "--fork-session"]);
+    assert.deepEqual([fake.notices.at(-1)?.title ?? null, fake.notices.at(-1)?.action], [title, undefined]);
+    assert.equal(Boolean(box.addressed["desktop:local_1"]), status === "idle");
+    assert.ok(find(row("local_1"), "dk-pull-local_1") || status === "idle");
+    box.close();
+  }
+});
+
+test("a pull whose view closed is told by the copy that listens, with no message to copy", () => {
+  const end = { kind: "pull", name: "app", tab: "Bridge · P" };
+  assert.equal(pullNotice(end).title, "app continues in Bridge · P");
+  assert.deepEqual([pullNotice({ ...end, error: "No tab" }).title, pullNotice({ ...end, error: "No tab" }).action], ["app did not open here", undefined]);
 });
 
 test("after a Desktop session's copy starts, there is no agent here to close", () => {

@@ -61,10 +61,20 @@ export async function runtimeSend(payload, text, opts = undefined) {
   // The process starts first, with no await before the write: a view that closes can't come between them.
   const sending = exec(node, commandArgs({ ...payload, id }), opts);
   writeTextFile(`${dir}/${id}.json`, JSON.stringify(text), "").catch(() => null); // the process tells that it never came
+  return outcomeOf(sending, id, payload.name);
+}
+
+// The same with no message to pass.
+export function runtimePull(payload, opts = undefined) {
+  const id = newOutcomeId();
+  return outcomeOf(runtimeCommand({ ...payload, pull: true, id }, opts), id, payload.name);
+}
+
+async function outcomeOf(sending, id, name) {
   const r = await sending.catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
   let out = {};
   try { out = JSON.parse(r.stdout || "{}"); } catch { /* told below */ }
   const [kept] = await takeOutcomes(id), result = kept ?? out.result;
   if (result) return { ...result, told: !kept };
-  return { name: payload.name, error: String(out.error || r.stderr || "Relevo did not answer").trim().split("\n")[0].slice(0, 160) };
+  return { name, error: String(out.error || r.stderr || "Relevo did not answer").trim().split("\n")[0].slice(0, 160) };
 }

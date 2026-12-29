@@ -1,4 +1,4 @@
-// Answers a Claude Desktop session from a copy of it in a new Herdr tab; Desktop keeps its own.
+// Goes on with a Claude Desktop session from a copy of it in a new Herdr tab, with or without a message; Desktop keeps its own.
 import path from 'node:path';
 import { accountOf, findAccount, forkArgv } from '../lib/launch.js';
 import { withLimit } from './host.mjs';

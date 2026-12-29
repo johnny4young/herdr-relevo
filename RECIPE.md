@@ -84,7 +84,7 @@ Colors are the theme's, except `dim` and `muted`: every panel raises them toward
     base branch's newer run of the same workflow when that one passed or is running, and a failed card is read again every
     2 min, so a rerun that passes lands it.
   - `IN DESKTOP`: a row per Claude Desktop session that asks something; the ones ready for review fold under "▸ N ready for review": `project
-    · title`, its question or summary, its last message when selected, **Desktop** (`o`), **Pull here** (`p`), **Reply** (`r`), **Fork…** (`h`) and ✓, which folds it under "▸ N addressed" until it does
+    · title`, its question or summary, its last message when selected, **Desktop** (`o`), **Pull here** (`p`), **Reply** (`r`), **Fork…** (`h`) and ✓ (while a copy starts the row says **Opening…** or **Sending…** and offers only **Desktop** and ✓), which folds it under "▸ N addressed" until it does
     something new.
   - "▸ Agent time today · <total>" with **Week** on the line; open, one row per project with today's time, tickets included. The name and the time, nothing else.
   - **Maintenance** also lists TERMINALS TO TIDY, from the same terminal records as Spaces: a command that failed
@@ -175,7 +175,7 @@ Colors are the theme's, except `dim` and `muted`: every panel raises them toward
   last, dimmed, with "this is the one you leave". `1`–`9` pick a numbered row. On the first Claude-to-Claude resume
   handoff when `HANDOFF_ACCOUNT_DIALOG` is unset, the popup switches to an inline **Claude account prompt** step
   (**Let Claude ask** solid, **Skip prompt** outline); while prompting, `Esc` returns to the account list and `Enter`
-  and `1`–`9` are ignored.
+  and `1`–`9` are ignored, and so are clicks in its first second.
 - **Account status** (status bar block, 440px, min 150): one item per account and Codex, a chip and a ring of 20
   dots for its tightest window; a click opens the usage popup. Six states, each also in the item's accessibility
   label: the focused repository's account adds its name; from 50% the ring is `ansi3`, with no number; from 80% the
@@ -375,7 +375,8 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
   copies that file into the next account's `projects/` folder and opens a tab with `--resume <id> --fork-session`:
   the same conversation, told to check `git status` first. The first time you do this, Relevo asks whether to let Claude
   Code show its account-switch confirmation prompt in the new tab (`"ask"`, the fail-closed default) or opt into passing
-  `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` (`"skip"`), and saves that choice as `HANDOFF_ACCOUNT_DIALOG` in `config.js`.
+  `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` (`"skip"`), and saves that choice as `HANDOFF_ACCOUNT_DIALOG` in `config.js`
+  (`account-dialog.js`: the newest answer wins, only that line changes, and it waits while a dialog with fields is open).
   Otherwise (Codex on either side, or no label) it writes a
   note with the agent's last 160 screen lines, `git status` and the last 5 commits, and the new tab reads it (the
   screen is marked as a record, not instructions). Once the new agent is listed, a toast offers to close the old one,

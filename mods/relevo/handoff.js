@@ -11,9 +11,8 @@ import { bestAlternate, expiringReason, fableLimit, rankAlternates } from "./lib
 import { agentModel, clearFableLimit } from "./fable-limit.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
 import { tightestWindow } from "./lib/account-status.js";
-import { HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder, sendNotice } from "./lib/handoff.js";
-import { atomicWriteArgv } from "./lib/atomic-write.js";
-import { renderConfig } from "./lib/settings.js";
+import { HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder, pullNotice, sendNotice } from "./lib/handoff.js";
+import { SAVE_COMMAND, answerAccountDialog, answerPending, saveAccountDialog } from "./account-dialog.js";
 import { dropFolder } from "./lib/secrets.js";
 import { PROMPTS } from "./lib/launch.js";
 import { runtimeCommand, takeOutcomes } from "./runtime-cli.js";
@@ -23,6 +22,8 @@ import { safeHistory } from "./terminal-io.js";
 // Past the process's own limit and what telling the panel can add to it.
 const HANDOFF_MS = 240000;
 const POPUP_FIRST_MS = 2000;
+// The second click of a double click on an account must not answer the step it opened.
+const ANSWER_AFTER_MS = 1000;
 
 export function openHandoff(address = null, reason = null) {
   const a = agents().find((x) => (address ? x.address === address : x.focused));
@@ -91,26 +92,17 @@ export function closeHandedOff(old, next) {
   else run("terminal.kill", { terminal: old });
 }
 
-const noticeOf = (result) => result.kind === "send" ? sendNotice(result) : handoffNotice(result, accountOf(result.to).label, hasHelpers(result.terminal));
-
-// Saves the first-time account-prompt choice from the sidebar so a mod reload never cuts off the popup.
-export async function persistAccountDialog(choice, cfg = config) {
-  if (!HANDOFF_ACCOUNT_DIALOG_MODES.includes(choice) || configuredAccountDialog(cfg)) return;
-  const r = await exec("sh", atomicWriteArgv(`${appHome()}/mods/relevo/config.js`, renderConfig({ ...cfg, HANDOFF_ACCOUNT_DIALOG: choice })))
-    .catch((e) => ({ code: 1, stderr: String(e) }));
-  if (r?.code !== 0) notify({ title: "Could not save account prompt choice", body: r?.stderr?.trim() || "Could not write config.js", level: "warning" });
-}
+const noticeOf = (result) => result.kind === "send" ? sendNotice(result) : result.kind === "pull" ? pullNotice(result) : handoffNotice(result, accountOf(result.to).label, hasHelpers(result.terminal));
 
 // For the copy that listens: tells a handoff, or a message, whose panel closed. The panel, if still open, takes its result first.
 export async function tellHandoff(id, cx) {
   if (id && !outcomeId(id)) return;
   await cx.sleep(POPUP_FIRST_MS);
-  let toSave = null;
   for (const result of await takeOutcomes(id)) {
     notify(noticeOf(result));
-    if (result.saveAccountDialog) toSave = result.saveAccountDialog;
+    if (result.saveAccountDialog) answerAccountDialog(result.saveAccountDialog);
   }
-  if (toSave) await persistAccountDialog(toSave);
+  await saveAccountDialog();
 }
 
 // From the notice of a message that was not sent.
@@ -120,10 +112,10 @@ export async function copyMessage(id) {
 }
 
 // The ones that ended while no copy listened. It also removes the launch files whose terminal ended, what a killed
-// secret save left, and messages not sent a day ago.
+// secret save left, and messages not sent a day ago, and saves an answer that waited for a dialog.
 export async function tellHandoffs(cx) {
   const r = await exec("ls", [outcomesFolder(appHome()), launchesFolder(appHome()), dropFolder(home()), `${home()}/${PROMPTS}`]).catch(() => null);
-  if (/\.(json|sh|txt)$|^ask[-.]/m.test(r?.stdout ?? "")) await tellHandoff(null, cx);
+  if (/\.(json|sh|txt)$|^ask[-.]/m.test(r?.stdout ?? "") || answerPending()) await tellHandoff(null, cx);
 }
 
 export class Handoff {
@@ -143,7 +135,7 @@ export class Handoff {
     if (this.busy || !p?.cwd) return;
     const plan = p.reason === "cache" ? { mode: "note" } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: home() });
     if (plan.mode === "resume" && providerFor(to).key === "claude" && !configuredAccountDialog(p.config ?? config)) {
-      this.askDialog = { to };
+      this.askDialog = { to, at: Date.now() };
       this.error = null;
       cx.notify();
       return;
@@ -153,12 +145,13 @@ export class Handoff {
 
   chooseAccountDialog(choice, cx) {
     if (this.busy || !this.askDialog || !HANDOFF_ACCOUNT_DIALOG_MODES.includes(choice)) return;
-    const { to } = this.askDialog;
+    const { to, at } = this.askDialog, now = Date.now();
+    if (now - at < ANSWER_AFTER_MS) return;
     this.askDialog = null;
-    this.launch(to, cx, choice);
+    this.launch(to, cx, { choice, at: now });
   }
 
-  // `accountDialog`: a choice just made, saved once it works. Otherwise the process reads the saved one from config.js.
+  // `accountDialog`: a choice just made and when, saved once it works. Otherwise the process reads the saved one from config.js.
   launch(to, cx, accountDialog = null) {
     const p = props();
     if (this.busy || !p?.cwd) return;
@@ -189,7 +182,9 @@ export class Handoff {
       this.gone = true;
       closeOverlay(p.overlay);
       if (!told) notify(noticeOf(result));
-      if (!told && result.saveAccountDialog) run(`relevo.save-account-dialog-${result.saveAccountDialog}`);
+      if (told || !result.saveAccountDialog) return;
+      answerAccountDialog(result.saveAccountDialog);
+      run(SAVE_COMMAND);
     });
   }
 

@@ -37,20 +37,21 @@ async function takePrompt(userHome, id, host, waitMs) {
 }
 
 // How it ended is saved, as a handoff's is, for the panel or for the copy that listens. Until then the file says it
-// stopped midway, which is what a killed process leaves.
+// stopped midway, which is what a killed process leaves. A `pull` opens a copy with no message to keep.
 export async function sendPrompt(work, { home, userHome, payload, host, waitMs = WAIT_MS }) {
   const id = outcomeId(payload.id ?? '');
   if (!id) throw Error('Unknown message');
-  const file = path.join(privateDir(outcomesFolder(home)), `${id}.json`), result = { id, kind: 'send', name: String(payload.name || 'the agent').slice(0, 120) };
-  atomic(file, { ...result, error: 'It stopped midway', unconfirmed: true, kept: true, pid: process.pid, started: selfProcessIdentity()?.started });
+  const pull = payload.pull === true;
+  const file = path.join(privateDir(outcomesFolder(home)), `${id}.json`), result = { id, kind: pull ? 'pull' : 'send', name: String(payload.name || 'the agent').slice(0, 120) };
+  atomic(file, { ...result, error: 'It stopped midway', unconfirmed: true, kept: !pull, pid: process.pid, started: selfProcessIdentity()?.started });
   let prompt = null;
   try {
     sweepPrompts(userHome);
-    prompt = await takePrompt(userHome, id, host, waitMs);
-    const out = await work({ payload, host, prompt: prompt.text });
+    if (!pull) prompt = await takePrompt(userHome, id, host, waitMs);
+    const out = await work({ payload, host, prompt: prompt?.text ?? null });
     // Its tab may never take the message, so that stays to copy.
-    if (out?.blocked || out?.unconfirmed) Object.assign(result, { blocked: out.blocked, unconfirmed: out.unconfirmed, tab: out.tab, kept: true });
-    else prompt.done();
+    if (out?.blocked || out?.unconfirmed) Object.assign(result, { blocked: out.blocked, unconfirmed: out.unconfirmed, tab: out.tab, kept: !pull });
+    else { result.tab = out?.tab; prompt?.done(); }
   } catch (error) { Object.assign(result, { error: String(error?.message ?? error).slice(0, 160), kept: Boolean(prompt), ...(error?.unconfirmed ? { unconfirmed: true } : {}) }); }
   atomic(file, { ...result, at: Date.now() });
   await host.app(`${OUTCOME_COMMAND}${id}`).catch(() => null); // else read when a panel next opens

@@ -133,7 +133,7 @@ async function move(host, p, result, over, cfg) {
   const plan = p.reason === 'cache' ? { mode: 'note' } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: host.home() });
   let argv;
   if (plan.mode === 'resume' && seedResume(plan)) {
-    const env = providerFor(to).key === 'claude' ? accountDialogEnv(p.accountDialog ?? cfg.HANDOFF_ACCOUNT_DIALOG) : null;
+    const env = providerFor(to).key === 'claude' ? accountDialogEnv(p.accountDialog?.choice ?? cfg.HANDOFF_ACCOUNT_DIALOG) : null;
     argv = launchArgv(to, resumePrompt(accountOf(to).label, p.reason === 'quota'), ['--resume', plan.id, '--fork-session'], { env });
   } else {
     if (fromDesktop) throw Error('That account has turns of its own in this session, or it could not be copied');
@@ -153,7 +153,7 @@ async function move(host, p, result, over, cfg) {
 export async function handoff({ home, payload, host, limitMs = HANDOFF_LIMIT_MS, config = defaultConfig }) {
   const { terminal, to, from = null, cwd, space = null, tab, source = null } = payload;
   const fromDesktop = source === 'desktop';
-  if (!text(terminal, 120) || !/^[\w.:/-]+$/.test(terminal) || !findAccount(to) || (from != null && !text(from, 100)) || !path.isAbsolute(cwd ?? '') || (!fromDesktop && !text(space, 200)) || (tab != null && !text(tab, 500)) || (payload.accountDialog != null && !HANDOFF_ACCOUNT_DIALOG_MODES.includes(payload.accountDialog))) throw Error('Choose an agent and an account to hand it to');
+  if (!text(terminal, 120) || !/^[\w.:/-]+$/.test(terminal) || !findAccount(to) || (from != null && !text(from, 100)) || !path.isAbsolute(cwd ?? '') || (!fromDesktop && !text(space, 200)) || (tab != null && !text(tab, 500)) || (payload.accountDialog != null && !(HANDOFF_ACCOUNT_DIALOG_MODES.includes(payload.accountDialog.choice) && Number.isFinite(payload.accountDialog.at)))) throw Error('Choose an agent and an account to hand it to');
   // Two panels, or two clicks, start one next agent.
   const lock = acquireOwned(privateDir(path.join(stateDir(home), 'handoff')), terminal.replaceAll('/', '~'), { reclaimAbandoned: true, errors: LOCKS });
   const id = outcomeId(payload.id) ?? randomUUID(), file = path.join(outcomesFolder(home), `${id}.json`), result = { id, kind: 'handoff', terminal, to, tab: `${tab || 'handoff'} · ${accountOf(to).letter}`, next: null };

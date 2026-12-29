@@ -83,6 +83,17 @@ export const configuredQuotaPolling = (c) => (QUOTA_POLLING_MODES.includes(c?.QU
 export { QUOTA_STRATEGIES };
 export const configuredQuotaStrategy = (c) => (QUOTA_STRATEGIES.includes(c?.QUOTA_STRATEGY) ? c.QUOTA_STRATEGY : null);
 export { HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog };
+const DIALOG_NOTE = "// \"ask\": let Claude Code show its account-switch prompt on handoff; \"skip\": pass CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1.";
+const DIALOG_LINE = /^export const HANDOFF_ACCOUNT_DIALOG\s*=(.*)$/m;
+// config.js's text says it and changes nothing else in it, so what you wrote there by hand stays.
+export const savedAccountDialog = (text) => configuredAccountDialog({ HANDOFF_ACCOUNT_DIALOG: /^\s*["'](\w+)["']/.exec(DIALOG_LINE.exec(text)?.[1] ?? "")?.[1] });
+export function withAccountDialog(text, choice) {
+  const line = flat("HANDOFF_ACCOUNT_DIALOG", choice);
+  if (DIALOG_LINE.test(text)) return text.replace(DIALOG_LINE, line);
+  // Exported in some other way: a second one would stop the mod from loading.
+  if (/^(?!\s*\/\/).*\bHANDOFF_ACCOUNT_DIALOG\b/m.test(text)) return null;
+  return `${text.trimEnd()}\n\n${DIALOG_NOTE}\n${line}\n`;
+}
 const NOTES = {
   RUN_CODEX_MODEL: "// Optional model for a run's Codex agent (unset: Codex's own default).",
   RUN_CODEX_APPROVAL: "// \"approve-for-me\": Codex executors use --approve-for-me (implies workspace-write) instead of --ask-for-approval on-request. Without it, what Codex asks for goes to you.",
@@ -156,7 +167,7 @@ export function renderConfig(c) {
       "",
     ] : []),
     ...(HANDOFF_ACCOUNT_DIALOG_MODES.includes(c.HANDOFF_ACCOUNT_DIALOG) ? [
-      "// \"ask\": let Claude Code show its account-switch prompt on handoff; \"skip\": pass CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1.",
+      DIALOG_NOTE,
       flat("HANDOFF_ACCOUNT_DIALOG", c.HANDOFF_ACCOUNT_DIALOG),
       "",
     ] : []),

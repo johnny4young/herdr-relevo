@@ -46,6 +46,14 @@ export const OUTCOME_COMMAND = "relevo.outcome-";
 export const newOutcomeId = () => "xxxxxxxx-xxxx-4xxx-8xxx-xxxxxxxxxxxx".replace(/x/g, () => Math.floor(Math.random() * 16).toString(16));
 export const outcomeId = (value) => (/^[0-9a-f-]{36}$/.test(value) ? value : null);
 
+// How a session pulled here from Claude Desktop opened.
+export function pullNotice({ name, error, blocked = false, unconfirmed = false, tab }) {
+  if (error) return { title: `${name} did not open here`, body: error, level: "warning" };
+  if (blocked) return { title: `${name} is waiting for a response in ${tab}`, level: "warning" };
+  if (unconfirmed) return { title: `${name} hasn't reported yet`, body: `Check its tab, ${tab}.`, level: "warning" };
+  return { title: `${name} continues in ${tab}`, level: "success", timeout: 2000 };
+}
+
 // How a message a panel sent through the runtime ended. One that failed, or may not have arrived, is kept a day (runtime/prompt-file.mjs).
 export function sendNotice({ id, name, error, kept = false, unconfirmed = false, blocked = false, tab = null }, text = "") {
   const copy = kept ? { timeout: 20000, action: { name: `relevo.copy-message-${id}` } } : {};

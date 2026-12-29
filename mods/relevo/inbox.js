@@ -123,7 +123,7 @@ export class Inbox {
     this.dkReply = InputState.new({ value: "", placeholder: "Reply · Enter sends, Esc cancels" });
     this.dkReply.on("submit", (_e, cx) => this.sendDesktopReply(cx));
     this.dkReplying = null;
-    this.dkSending = new Set();
+    this.dkSending = new Map();
     this.secretField = InputState.new({ value: "", placeholder: "Paste secret · Enter saves to Keychain" });
     this.secretField.set_masked?.(true);
     this.secretField.on("submit", (_e, cx) => {
