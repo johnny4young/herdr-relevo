@@ -209,12 +209,18 @@ test("a shell typed in since its session ended, or with a job in the background,
   const tool = (name, body) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   // 10 rests, 11 was typed in at 200, 12 has a job, 13 is gone, 14's processes can't be read.
   tool("ps", 'eval "p=\\${$#}"; [ "$p" = 13 ] || echo "ttys0$p"');
-  tool("stat", 'case "$3" in /dev/ttys011) echo 200 ;; *) echo 100 ;; esac');
   tool("pgrep", 'case "$2" in 12) echo 999 ;; 14) exit 3 ;; *) exit 1 ;; esac');
   try {
-    const r = spawnSync("bash", ["-c", UNUSED, "bash", ...[10, 11, 12, 13, 14].map((pid) => `t${pid}:${pid}:105`)],
-      { encoding: "utf8", env: { ...process.env, PATH: `${bin}:/usr/bin:/bin` } });
-    assert.equal(r.stdout, "t10\n");
+    // Verify both GNU stat (-c %X) and BSD/macOS stat (-f %a, rejecting -c).
+    for (const statBody of [
+      '[ "$1" = "-c" ] && [ "$2" = "%X" ] || exit 1; case "$3" in /dev/ttys011) echo 200 ;; *) echo 100 ;; esac',
+      '[ "$1" = "-f" ] && [ "$2" = "%a" ] || exit 1; case "$3" in /dev/ttys011) echo 200 ;; *) echo 100 ;; esac',
+    ]) {
+      tool("stat", statBody);
+      const r = spawnSync("bash", ["-c", UNUSED, "bash", ...[10, 11, 12, 13, 14].map((pid) => `t${pid}:${pid}:105`)],
+        { encoding: "utf8", env: { ...process.env, PATH: `${bin}:/usr/bin:/bin` } });
+      assert.equal(r.stdout, "t10\n");
+    }
   } finally { fs.rmSync(bin, { recursive: true, force: true }); }
 });
 

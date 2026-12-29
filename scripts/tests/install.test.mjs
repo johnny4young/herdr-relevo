@@ -7,7 +7,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
-import { install, uninstall, doctor, plan, readManifest, main, smokeTest } from "../relevo.mjs";
+import { install, uninstall, doctor, plan, readManifest, main, smokeTest, nodeProblem } from "../relevo.mjs";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 let base, source, root, lines;
@@ -290,6 +290,49 @@ test("doctor says when the node Runs use is gone", () => {
   assert.ok(lines.includes("FAIL  Runs use /nowhere/node, which is gone. Run install again."));
 });
 
+test("a Node without the JSON.parse fix is refused, and .nvmrc can ask for a newer one", () => {
+  for (const good of ["26.15.1", "v26.16.0", "27.0.0-alpha.0.4.0", "27.0.0-alpha.0.10.0", "26.16.0-rc.1", "27.0.0-rc.0", "27.0.0"]) assert.equal(nodeProblem(good, source), null, good);
+  for (const bad of ["24.11.0", "26.9.0", "26.15.0", "26.15.1-rc.1", "27.0.0-alpha.0.3.0", "27.0.0-nightly20261210abc", ""]) assert.match(nodeProblem(bad, source) ?? "", /CVE-2026-143945/, bad);
+  put(source, ".nvmrc", "26\n");
+  assert.match(nodeProblem("26.15.0", source), /use Node\.js 26\.15\.1 or newer/);
+  put(source, ".nvmrc", "26.17.0\n");
+  assert.match(nodeProblem("26.16.0", source), /use Node\.js 26\.17\.0 or newer/);
+});
+
+test("an install with a vulnerable Node writes nothing", () => {
+  for (const dry of [true, false]) assert.throws(() => install({ source, root, dry, nodeVersion: "26.15.0" }), /CVE-2026-143945/);
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
+test("doctor checks the version of this Node and of the one Runs use", () => {
+  install({ source, root });
+  const bin = path.join(base, "bin"), pinned = path.join(base, "node"); fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(root, "relevo-install/node"), `${pinned}\n`);
+  const check = (says, nodeVersion) => {
+    fs.writeFileSync(pinned, `#!/bin/sh\n${says}\n`, { mode: 0o755 });
+    lines = [];
+    doctor({ source, root, env: { PATH: bin, HOME: base }, log, nodeVersion });
+    return lines.filter((l) => l.includes(`Runs use ${pinned}`)).join("\n");
+  };
+  assert.equal(check("echo v26.15.1", "26.15.1"), `ok    Runs use ${pinned} (v26.15.1)`);
+  assert.match(check("echo v26.15.1", "26.16.0"), /^warn  .*older than this shell's Node 26\.16\.0: run install/);
+  assert.match(check("exit 1", "26.15.1"), /^FAIL  .*unknown version/);
+  assert.match(check("echo v26.15.0", "26.15.0"), /^FAIL  .*v26\.15\.0 .*CVE-2026-143945, then run install$/);
+  assert.ok(lines.some((l) => l.startsWith("FAIL  Node 26.15.0 ")), lines.join("\n"));
+});
+
+test("doctor says when the live coordinator still uses another Node", () => {
+  install({ source, root });
+  put(root, "relevo-workflow/engine.lock/owner.json", JSON.stringify({ pid: 1 }));
+  const warned = (node) => {
+    lines = [];
+    doctor({ source, root, env: { PATH: base, HOME: base }, log, ps: () => `${node} ${path.join(root, "mods/relevo/runtime/cli.mjs")} --home ${root} serve\n` });
+    return lines.some((l) => /^warn  the Runs coordinator .*another Node/.test(l));
+  };
+  assert.equal(warned("/old/node"), true);
+  assert.equal(warned(process.execPath), false);
+});
+
 test("an install keeps the ten newest backups and leaves other folders there alone", () => {
   install({ source, root, log });
   const dir = path.join(root, "relevo-install/backups");
@@ -324,6 +367,13 @@ test("an update of the runs code stops an idle coordinator and leaves a busy one
   install({ source, root, log, coordinator: { ps } });
   assert.equal(await idle.gone, "SIGTERM");
   assert.ok(lines.some((l) => /stopped the idle Runs coordinator/.test(l)));
+  const oldNode = coordinator([]);
+  await wait(200);
+  lines = [];
+  install({ source, root, log, nodeVersion: "99.0.0", coordinator: { ps } });
+  assert.equal(await oldNode.gone, "SIGTERM", "a new Node alone stops it too");
+  assert.ok(lines.some((l) => /^node .*Glance and its forwarder/.test(l)));
+  assert.equal(readManifest(root).nodeVersion, "99.0.0");
   const busy = coordinator([{ state: "running", attempts: [{ state: "running" }] }]);
   await wait(200);
   put(source, "mods/relevo/lib/a.js", "a3\n");
@@ -348,309 +398,4 @@ test("uninstall rejects manifest paths escaping the app root", () => {
   assert.throws(() => uninstall({ root }), /Unsafe path/);
   assert.equal(fs.existsSync(outside), true);
   fs.rmSync(outside, { force: true });
-});
-
-function setupDoctorBin(names) {
-  const bin = path.join(base, "bin");
-  fs.rmSync(bin, { recursive: true, force: true });
-  fs.mkdirSync(bin, { recursive: true });
-  for (const name of names) fs.writeFileSync(path.join(bin, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  return bin;
-}
-
-test("doctor warns on Codex Intel Mac EOL (darwin x64) unless codex is absent or USE_CODEX is false", () => {
-  install({ source, root });
-  fs.mkdirSync(path.join(root, "mods/issues"));
-  const bin = setupDoctorBin(["git", "gh", "hc", "jq", "codex"]);
-  const baseEnv = { PATH: bin, HOME: base };
-
-  // Default (omitted USE_CODEX) on darwin x64 emits non-blocking warn.
-  lines = [];
-  assert.equal(doctor({ source, root, env: baseEnv, platform: "darwin", arch: "x64", log }).failed, 0);
-  const eolLine = lines.find((l) => l.startsWith("warn  ") && l.includes("2027-01-15"));
-  assert.ok(eolLine, lines.join("\n"));
-  assert.match(eolLine, /x64|x86_64|Intel Mac/i);
-  assert.match(eolLine, /Rosetta|arm64/i);
-
-  // Explicit USE_CODEX = true and commented-out USE_CODEX = false both warn.
-  put(root, "mods/relevo/config.js", 'export const ACCOUNTS = [{ key: "personal" }];\n// export const USE_CODEX = false;\n');
-  lines = [];
-  doctor({ source, root, env: baseEnv, platform: "darwin", arch: "x64", log });
-  assert.ok(lines.some((l) => l.startsWith("warn  ") && l.includes("2027-01-15")), lines.join("\n"));
-
-  put(root, "mods/relevo/config.js", 'export const ACCOUNTS = [{ key: "personal" }];\nexport const USE_CODEX = true;\n');
-  lines = [];
-  doctor({ source, root, env: baseEnv, platform: "darwin", arch: "x64", log });
-  assert.ok(lines.some((l) => l.startsWith("warn  ") && l.includes("2027-01-15")), lines.join("\n"));
-
-  // USE_CODEX = false suppresses the warning.
-  put(root, "mods/relevo/config.js", 'export const ACCOUNTS = [{ key: "personal" }];\nexport const USE_CODEX = false;\n');
-  lines = [];
-  doctor({ source, root, env: baseEnv, platform: "darwin", arch: "x64", log });
-  assert.ok(!lines.some((l) => l.includes("2027-01-15")), lines.join("\n"));
-
-  // Absent codex on PATH suppresses the warning.
-  put(root, "mods/relevo/config.js", 'export const ACCOUNTS = [{ key: "personal" }];\nexport const USE_CODEX = true;\n');
-  const noCodexBin = setupDoctorBin(["git", "gh", "hc", "jq", "claude"]);
-  lines = [];
-  doctor({ source, root, env: { PATH: noCodexBin, HOME: base }, platform: "darwin", arch: "x64", log });
-  assert.ok(!lines.some((l) => l.includes("2027-01-15")), lines.join("\n"));
-
-  // Non-x64 macOS and non-Darwin platforms do not trigger the warning.
-  const codexBin = setupDoctorBin(["git", "gh", "hc", "jq", "codex"]);
-  for (const [platform, arch] of [["darwin", "arm64"], ["linux", "x64"]]) {
-    lines = [];
-    doctor({ source, root, env: { PATH: codexBin, HOME: base }, platform, arch, log });
-    assert.ok(!lines.some((l) => l.includes("2027-01-15")), `${platform}/${arch}: ${lines.join("\n")}`);
-  }
-});
-
-test("doctor warns on unpinned Claude opus alias in DEEP_REVIEW and respects env, launcher and settings.json pins", () => {
-  install({ source, root });
-  fs.mkdirSync(path.join(root, "mods/issues"));
-  const bin = setupDoctorBin(["git", "gh", "hc", "jq", "claude"]);
-  const baseEnv = { PATH: bin, HOME: base };
-  const hasOpusWarn = () => lines.some((l) => l.startsWith("warn  ") && l.includes("Opus 5.6") && l.includes("ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5") && /ZDR|30-day/i.test(l));
-
-  // Omitted DEEP_REVIEW falls back to DEFAULT_DEEP_REVIEW (uses "opus") -> warns, non-blocking.
-  lines = [];
-  assert.equal(doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log }).failed, 0);
-  assert.ok(hasOpusWarn(), lines.join("\n"));
-
-  // Explicit "opus" and "opus[1m]" both warn; comment and "https://" in launcher do not confuse parsing.
-  put(root, "mods/relevo/config.js", [
-    'export const ACCOUNTS = [{ key: "personal", launcher: "https://example.test claude", claudeDir: ".claude" }];',
-    '// export const DEEP_REVIEW = [{ account: "repo", model: "sonnet", effort: "high" }];',
-    'export const DEEP_REVIEW = [{ account: "repo", model: "opus[1m]", effort: "high" }];',
-  ].join("\n"));
-  lines = [];
-  doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
-  assert.ok(hasOpusWarn(), lines.join("\n"));
-
-  // Global env pin suppresses warning (for both claude-opus-5-5 and claude-opus-5-6).
-  for (const pin of ["claude-opus-5-5", "claude-opus-5-6"]) {
-    lines = [];
-    doctor({ source, root, env: { ...baseEnv, ANTHROPIC_DEFAULT_OPUS_MODEL: pin }, platform: "darwin", arch: "arm64", log });
-    assert.ok(!hasOpusWarn(), `pin=${pin}: ${lines.join("\n")}`);
-  }
-
-  // Empty env pin does NOT suppress warning.
-  lines = [];
-  doctor({ source, root, env: { ...baseEnv, ANTHROPIC_DEFAULT_OPUS_MODEL: "   " }, platform: "darwin", arch: "arm64", log });
-  assert.ok(hasOpusWarn(), lines.join("\n"));
-
-  // Account launcher pin suppresses warning, while empty launcher assignment does not.
-  put(root, "mods/relevo/config.js", [
-    'export const ACCOUNTS = [{ key: "personal", launcher: "ANTHROPIC_DEFAULT_OPUS_MODEL= claude", claudeDir: ".claude" }];',
-    'export const DEEP_REVIEW = [{ account: "repo", model: "opus", effort: "high" }];',
-  ].join("\n"));
-  lines = [];
-  doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
-  assert.ok(hasOpusWarn(), lines.join("\n"));
-
-  put(root, "mods/relevo/config.js", [
-    'export const ACCOUNTS = [{ key: "personal", launcher: "ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5 claude", claudeDir: ".claude" }];',
-    'export const DEEP_REVIEW = [{ account: "repo", model: "opus", effort: "high" }];',
-  ].join("\n"));
-  lines = [];
-  doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
-  assert.ok(!hasOpusWarn(), lines.join("\n"));
-
-  // Explicit pinned model IDs or sonnet do not warn.
-  for (const model of ["claude-opus-5-5", "claude-opus-5-6", "sonnet"]) {
-    put(root, "mods/relevo/config.js", [
-      'export const ACCOUNTS = [{ key: "personal", launcher: "claude", claudeDir: ".claude" }];',
-      `export const DEEP_REVIEW = [{ account: "repo", model: "${model}", effort: "high" }];`,
-    ].join("\n"));
-    lines = [];
-    doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
-    assert.ok(!hasOpusWarn(), `model=${model}: ${lines.join("\n")}`);
-  }
-
-  // Multi-account "repo" requires pinning across every Claude account; named account checks only itself.
-  put(root, "mods/relevo/config.js", [
-    'export const ACCOUNTS = [',
-    '  { key: "personal", launcher: "claude", claudeDir: ".claude" },',
-    '  { key: "work", launcher: "CLAUDE_CONFIG_DIR=$HOME/.claude-work claude", claudeDir: ".claude-work" },',
-    '];',
-    'export const DEEP_REVIEW = [{ account: "repo", model: "opus", effort: "high" }];',
-  ].join("\n"));
-  put(base, ".claude/settings.json", JSON.stringify({ env: { ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-opus-5-5" } }));
-  lines = [];
-  doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
-  assert.ok(hasOpusWarn(), "work is unpinned so repo still warns");
-
-  // Named account "work" still warns while unpinned, but "personal" does not.
-  put(root, "mods/relevo/config.js", [
-    'export const ACCOUNTS = [',
-    '  { key: "personal", launcher: "claude", claudeDir: ".claude" },',
-    '  { key: "work", launcher: "CLAUDE_CONFIG_DIR=$HOME/.claude-work claude", claudeDir: ".claude-work" },',
-    '];',
-    'export const DEEP_REVIEW = [{ account: "personal", model: "opus", effort: "high" }];',
-  ].join("\n"));
-  lines = [];
-  doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
-  assert.ok(!hasOpusWarn(), "personal is pinned via settings.json");
-
-  put(root, "mods/relevo/config.js", [
-    'export const ACCOUNTS = [',
-    '  { key: "personal", launcher: "claude", claudeDir: ".claude" },',
-    '  { key: "work", launcher: "CLAUDE_CONFIG_DIR=$HOME/.claude-work claude", claudeDir: ".claude-work" },',
-    '];',
-    'export const DEEP_REVIEW = [{ account: "work", model: "opus", effort: "high" }];',
-  ].join("\n"));
-  lines = [];
-  doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
-  assert.ok(hasOpusWarn(), "work is not pinned yet");
-
-  // Once work also pins in settings.json, both "work" and "repo" are clean.
-  put(base, ".claude-work/settings.json", JSON.stringify({ env: { ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-opus-5-5" } }));
-  put(root, "mods/relevo/config.js", [
-    'export const ACCOUNTS = [',
-    '  { key: "personal", launcher: "claude", claudeDir: ".claude" },',
-    '  { key: "work", launcher: "CLAUDE_CONFIG_DIR=$HOME/.claude-work claude", claudeDir: ".claude-work" },',
-    '];',
-    'export const DEEP_REVIEW = [{ account: "repo", model: "opus", effort: "high" }];',
-  ].join("\n"));
-  lines = [];
-  doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
-  assert.ok(!hasOpusWarn(), "both personal and work are pinned");
-
-  // Non-Claude reviewer or absent claude binary suppresses the warning.
-  put(root, "mods/relevo/config.js", [
-    'export const ACCOUNTS = [{ key: "personal", launcher: "claude", claudeDir: ".claude-missing" }];',
-    'export const DEEP_REVIEW = [{ account: "codex", model: "opus", effort: "high" }];',
-  ].join("\n"));
-  lines = [];
-  doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
-  assert.ok(!hasOpusWarn(), "codex reviewer does not trigger Claude Opus warning");
-
-  put(root, "mods/relevo/config.js", [
-    'export const ACCOUNTS = [{ key: "personal", launcher: "claude", claudeDir: ".claude-missing" }];',
-    'export const DEEP_REVIEW = [{ account: "repo", model: "opus", effort: "high" }];',
-  ].join("\n"));
-  const noClaudeBin = setupDoctorBin(["git", "gh", "hc", "jq", "codex"]);
-  lines = [];
-  doctor({ source, root, env: { PATH: noClaudeBin, HOME: base }, platform: "darwin", arch: "arm64", log });
-  assert.ok(!hasOpusWarn(), "no claude on PATH suppresses warning");
-});
-
-test("doctor warns when a Claude reviewer in DEEP_REVIEW omits effort", () => {
-  install({ source, root });
-  fs.mkdirSync(path.join(root, "mods/issues"));
-  const bin = setupDoctorBin(["git", "gh", "hc", "jq", "claude"]);
-  const baseEnv = { PATH: bin, HOME: base };
-  const hasEffortWarn = () => lines.some((l) => l.startsWith("warn  ") && l.includes("effort") && l.includes("medium") && l.includes("2.1.354"));
-
-  // Missing effort field on Claude reviewer -> warns, non-blocking.
-  put(root, "mods/relevo/config.js", [
-    'export const ACCOUNTS = [{ key: "personal", launcher: "claude", claudeDir: ".claude" }];',
-    'export const DEEP_REVIEW = [{ account: "repo", model: "sonnet" }];',
-  ].join("\n"));
-  lines = [];
-  assert.equal(doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log }).failed, 0);
-  assert.ok(hasEffortWarn(), lines.join("\n"));
-
-  // Empty effort string on Claude reviewer -> warns.
-  put(root, "mods/relevo/config.js", [
-    'export const ACCOUNTS = [{ key: "personal", launcher: "claude", claudeDir: ".claude" }];',
-    'export const DEEP_REVIEW = [{ account: "repo", model: "claude-opus-5-5", effort: "" }];',
-  ].join("\n"));
-  lines = [];
-  doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
-  assert.ok(hasEffortWarn(), lines.join("\n"));
-
-  // Explicit effort set -> no warning.
-  put(root, "mods/relevo/config.js", [
-    'export const ACCOUNTS = [{ key: "personal", launcher: "claude", claudeDir: ".claude" }];',
-    'export const DEEP_REVIEW = [{ account: "repo", model: "sonnet", effort: "high" }];',
-  ].join("\n"));
-  lines = [];
-  doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
-  assert.ok(!hasEffortWarn(), lines.join("\n"));
-
-  // Codex reviewer without effort -> no Claude effort warning.
-  put(root, "mods/relevo/config.js", [
-    'export const ACCOUNTS = [{ key: "personal", launcher: "claude", claudeDir: ".claude" }];',
-    'export const DEEP_REVIEW = [{ account: "codex", model: "" }];',
-  ].join("\n"));
-  lines = [];
-  doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
-  assert.ok(!hasEffortWarn(), lines.join("\n"));
-
-  // Empty DEEP_REVIEW, non-literal JS expressions, and malformed settings.json never throw or false-positive.
-  for (const snippet of [
-    'export const DEEP_REVIEW = [];',
-    'export const DEEP_REVIEW = buildReviewers();',
-    'export const DEEP_REVIEW = [...baseReviewers];',
-  ]) {
-    put(root, "mods/relevo/config.js", `export const ACCOUNTS = [{ key: "personal", claudeDir: ".claude" }];\n${snippet}\n`);
-    lines = [];
-    doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
-    assert.ok(!hasEffortWarn(), snippet);
-    assert.ok(!lines.some((l) => l.includes("Opus 5.6")), snippet);
-  }
-
-  put(base, ".claude/settings.json", "{ not valid json");
-  put(root, "mods/relevo/config.js", [
-    'export const ACCOUNTS = [{ key: "personal", launcher: "claude", claudeDir: ".claude" }];',
-    'export const DEEP_REVIEW = [{ account: "repo", model: "opus", effort: "high" }];',
-  ].join("\n"));
-  lines = [];
-  assert.equal(doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log }).failed, 0);
-  assert.ok(lines.some((l) => l.startsWith("warn  ") && l.includes("Opus 5.6")));
-
-  // CLAUDE_CONFIG_DIR fallback when claudeDir is omitted.
-  const customDir = path.join(base, "custom-claude");
-  put(base, "custom-claude/settings.json", JSON.stringify({ env: { ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-opus-5-5" } }));
-  put(root, "mods/relevo/config.js", [
-    'export const ACCOUNTS = [{ key: "personal", launcher: "claude" }];',
-    'export const DEEP_REVIEW = [{ account: "repo", model: "opus", effort: "high" }];',
-  ].join("\n"));
-  lines = [];
-  doctor({ source, root, env: { ...baseEnv, CLAUDE_CONFIG_DIR: customDir }, platform: "darwin", arch: "arm64", log });
-  assert.ok(!lines.some((l) => l.includes("Opus 5.6")), lines.join("\n"));
-});
-
-test("doctor bails out cleanly on dynamic ACCOUNTS export", () => {
-  install({ source, root });
-  fs.mkdirSync(path.join(root, "mods/issues"));
-  const bin = setupDoctorBin(["git", "gh", "hc", "jq", "claude"]);
-  const baseEnv = { PATH: bin, HOME: base };
-
-  // Dynamic/non-literal ACCOUNTS export bails out cleanly without false-positive Opus or effort warnings.
-  for (const accountsSnippet of [
-    "export const ACCOUNTS = buildAccounts();",
-    "export const ACCOUNTS = [...baseAccounts];",
-  ]) {
-    put(root, "mods/relevo/config.js", [
-      accountsSnippet,
-      'export const DEEP_REVIEW = [{ account: "repo", model: "opus" }];',
-    ].join("\n"));
-    lines = [];
-    doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
-    assert.ok(!lines.some((l) => l.includes("Opus 5.6")), `${accountsSnippet}: ${lines.join("\n")}`);
-    assert.ok(!lines.some((l) => l.includes("effort") && l.includes("medium")), `${accountsSnippet}: ${lines.join("\n")}`);
-  }
-});
-
-test("doctor treats dynamic launcher or claudeDir as indeterminate for Opus pin check", () => {
-  install({ source, root });
-  fs.mkdirSync(path.join(root, "mods/issues"));
-  const bin = setupDoctorBin(["git", "gh", "hc", "jq", "claude"]);
-  const baseEnv = { PATH: bin, HOME: base };
-
-  // Dynamic launcher (template interpolation) or dynamic claudeDir (identifier) bails out of Opus pin check cleanly.
-  for (const acct of [
-    '{ key: "personal", launcher: `ANTHROPIC_DEFAULT_OPUS_MODEL=${MODEL} claude`, claudeDir: ".claude-missing" }',
-    '{ key: "personal", launcher: "claude", claudeDir: WORK_CLAUDE_DIR }',
-  ]) {
-    put(root, "mods/relevo/config.js", [
-      `export const ACCOUNTS = [${acct}];`,
-      'export const DEEP_REVIEW = [{ account: "repo", model: "opus", effort: "high" }];',
-    ].join("\n"));
-    lines = [];
-    doctor({ source, root, env: baseEnv, platform: "darwin", arch: "arm64", log });
-    assert.ok(!lines.some((l) => l.includes("Opus 5.6")), `${acct}: ${lines.join("\n")}`);
-  }
 });

@@ -52,12 +52,19 @@ function keep(timeout, grace, method, params, [cmd, ...args]) {
   }));
 
   // The server's processes, or all of the group while it isn't known. Only this group: a pid can be another's by now.
+  // null when `ps` fails: what runs is then unknown, not gone.
   const group = () => {
-    const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,pgid='], { encoding: 'utf8' }).split('\n').map((line) => line.trim().split(/\s+/).map(Number));
-    return rows.filter(([, , pgid]) => pgid === child.pid);
+    try {
+      const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,pgid='], { encoding: 'utf8' }).split('\n').map((line) => line.trim().split(/\s+/).map(Number));
+      return rows.filter(([, , pgid]) => pgid === child.pid);
+    } catch {
+      return null;
+    }
   };
+  // Below zero, the whole group: without `ps` the server can't be told apart, and a launcher may not pass a signal on.
   const serverPids = () => {
     const rows = group();
+    if (!rows) return [-child.pid];
     if (!rows.some(([pid]) => pid === server)) return rows.map(([pid]) => pid);
     const pids = new Set([server]);
     for (let size = 0; size < pids.size;) {
@@ -76,7 +83,10 @@ function keep(timeout, grace, method, params, [cmd, ...args]) {
     child.stdin.end();
     await sleep(grace);
     stopping = true;
-    const pids = serverPids(), left = () => group().map(([pid]) => pid).filter((pid) => pids.includes(pid));
+    const pids = serverPids(), left = () => {
+      const rows = group();
+      return rows ? pids.filter((pid) => rows.some(([other]) => pid < 0 || other === pid)) : pids;
+    };
     for (const pid of pids) signal(pid, 'SIGTERM');
     for (const start = Date.now(); Date.now() - start < 2000 && left().length;) await sleep(100);
     for (const pid of left()) signal(pid, 'SIGKILL');

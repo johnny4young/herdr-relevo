@@ -39,11 +39,9 @@ test("renderConfig: odd strings survive and long entries wrap under 130 columns"
   c.CONTEXTS[1].orgs = Array.from({ length: 30 }, (_, i) => `org-${i}`);
   c.FALLBACK = Array.from({ length: 2 }, () => "personal");
   assert.deepEqual(await roundTrip(c), c);
-  const rendered = renderConfig(plain(example));
-  const lines = rendered.split("\n");
+  const lines = renderConfig(plain(example)).split("\n");
   assert.ok(lines.every((l) => l.length <= 130));
   assert.equal(lines.filter((l) => l.startsWith("export const ")).length, 15);
-  assert.match(rendered, /ANTHROPIC_DEFAULT_OPUS_MODEL[\s\S]*ZDR[\s\S]*export const DEEP_REVIEW =/);
 });
 
 test("renderConfig: what Settings doesn't edit is written back, with its note", async () => {
@@ -51,7 +49,7 @@ test("renderConfig: what Settings doesn't edit is written back, with its note", 
   assert.deepEqual(await roundTrip({ ...c, helper: () => 1, MISSING: undefined }), c);
   const text = renderConfig(c);
   assert.match(text, /\/\/ A run's reviewer sends the work back only for findings at this level or above[^\n]*\nexport const RUN_MUST_FIX = "minor";/);
-  assert.match(text, /\/\/ The model a run's Codex agent uses\.\nexport const RUN_CODEX_MODEL = "gpt-x";/);
+  assert.match(text, /\/\/ Optional model for a run's Codex agent \(unset: Codex's own default\)\.\nexport const RUN_CODEX_MODEL = "gpt-x";/);
   assert.match(text, /owner\/repo[^\n]*\n\/\/ setupCommand and acceptCommand only apply to "owner\/repo" or exact absolute-path keys/);
 });
 
@@ -355,4 +353,38 @@ test("Settings UI: Quota routing toggle preserves unset on unrelated save and pe
   await flush();
   assert.match(written, /export const QUOTA_STRATEGY = "expiring-first";/);
   s2.close();
+});
+
+test("Settings UI: a deep review row keeps a model per provider, and an empty one stays empty", () => {
+  const cfg = {
+    ...plain(example),
+    OTHER_CLIS: [{ key: "agy", label: "Antigravity", letter: "A", launcher: "agy", bg: "#8aadf4", fg: "#1e2030", provider: "agy" }],
+    DEEP_REVIEW: [
+      { account: "repo", model: "opus", effort: "high" },
+      { account: "repo", model: "", effort: "high" },
+    ],
+  };
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: cfg }, cx);
+  const [row, blank] = s.deep;
+  const pick = (r, account) => {
+    click(find(s.render(), `sd-account-${r.id}-${account}`), cx);
+    assert.equal(r.account, account);
+    return r.inputs.model.value();
+  };
+
+  assert.equal(pick(row, "agy"), "gemini-4-neon-high", "never another provider's model");
+  row.inputs.model.set_value("gemini-4-argon-high");
+  assert.equal(pick(row, "codex"), "");
+  assert.equal(pick(row, "repo"), "opus", "Claude's comes back");
+  assert.equal(pick(row, "agy"), "gemini-4-argon-high", "Antigravity's too");
+
+  pick(row, "work");
+  row.inputs.model.set_value("claude-opus-5-5");
+  assert.equal(pick(row, "personal"), "claude-opus-5-5", "same provider");
+  pick(row, "codex");
+  assert.equal(pick(row, "repo"), "claude-opus-5-5");
+
+  for (const account of ["agy", "codex", "work"]) assert.equal(pick(blank, account), "", account);
+  s.close();
 });

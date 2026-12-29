@@ -2,6 +2,7 @@
 
 // Each Claude account: `launcher` is the shell command that starts it, `claudeDir` its
 // CLAUDE_CONFIG_DIR under home, `bg`/`fg` its chip colors, `provider` its CLI (lib/providers.js; "claude" if unset).
+// An account outside ~/.claude doesn't load its CLAUDE.md and rules; Settings > Health can share them.
 export const ACCOUNTS = [
   { key: "personal", label: "Personal", letter: "P", launcher: "claude", claudeDir: ".claude", bg: "#c3e88d", fg: "#1e2030" },
   {
@@ -42,8 +43,6 @@ export const SKILLS = { review: "review", fix: "fix-ci", comments: "address-comm
 export const REPLIES = ["Continue", "Tested and it works: commit and push", "Fix all of it"];
 
 // Who reviews a PR in Deep review: an account ("repo" is the repo's own), its model (empty: the default) and effort.
-// "opus" tracks Claude's default Opus (Opus 5.6 requires 30-day retention unless ZDR is confirmed); pin
-// ANTHROPIC_DEFAULT_OPUS_MODEL=claude-opus-5-5 or an explicit model ID for ZDR, and set effort so 2.1.354+ won't use medium.
 export const DEEP_REVIEW = [
   { account: "repo", model: "opus", effort: "high" },
   { account: "repo", model: "sonnet", effort: "high" },
