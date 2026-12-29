@@ -45,7 +45,10 @@ test("a click on a PR of a repository cloned here opens Review; anything else go
   const remotes = { [clone]: "origin\tgit@github.com:me/app.git (fetch)\nupstream\thttps://github.com/acme/app.git (fetch)\n" };
   fake.exec = (cmd, args) => {
     const line = args.join(" ");
-    if (cmd === "git" && line.endsWith("remote -v")) return remotes[args[1]] ? { code: 0, stdout: remotes[args[1]] } : { code: 128, stdout: "" };
+    if (cmd === "git" && line.endsWith("remote -v")) {
+      const target = args[args.indexOf("-C") + 1];
+      return remotes[target] ? { code: 0, stdout: remotes[target] } : { code: 128, stdout: "" };
+    }
     if (cmd === "gh" && line.startsWith("pr view 7 -R acme/app")) {
       return { code: 0, stdout: JSON.stringify({ number: 7, url: "https://github.com/acme/app/pull/7", baseRefName: "main", headRefName: "fix", isCrossRepository: false }) };
     }

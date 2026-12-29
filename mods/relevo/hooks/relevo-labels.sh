@@ -253,7 +253,7 @@ on_hook() {
   { IFS= read -r wait; IFS= read -r bg; IFS= read -r account; IFS= read -r cwd; IFS= read -r transcript; IFS= read -r question; IFS= read -r model; } <<<"$out"
   note_question "$question"
   [ -n "$question" ] && ask=question
-  branch=$(git -C "${cwd:-$PWD}" branch --show-current 2>/dev/null)
+  branch=$(git --no-optional-locks -c core.fsmonitor=false -c diff.autoRefreshIndex=false -c core.hooksPath=/dev/null -C "${cwd:-$PWD}" branch --show-current 2>/dev/null)
   local ticket='(^|[^A-Za-z0-9_])([A-Z][A-Z0-9]+-[0-9]+)([^A-Za-z0-9_]|$)'
   [[ $branch =~ $ticket ]] && jira=${BASH_REMATCH[2]}
   "$hc" label "$HC_TERMINAL_ID" "agent.wait=$wait" "agent.bg=$bg" "agent.account=$account" "agent.jira=$jira" \

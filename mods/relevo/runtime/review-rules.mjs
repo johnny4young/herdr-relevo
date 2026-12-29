@@ -6,6 +6,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { run } from './process.mjs';
 import { privateDir, stateDir } from './store.mjs';
+import { GIT_READ } from '../lib/git.js';
 import { MAX_RULES_BYTES, RULES_CACHE_TTL_MS, parseReviewRules, parseReviewRulesSource } from '../lib/review-rules.js';
 
 const MAX_CACHE_ENTRIES = 16;
@@ -105,7 +106,7 @@ async function fetchGithubFile(endpoint, runCommand) {
 // Worktrees and subfolders of one repository share its common git folder.
 async function sameRepository(a, b, runCommand) {
   const common = async (dir) => {
-    const r = await runCommand(['git', '-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { timeout: 5000, limit: 4096 }).catch(() => null);
+    const r = await runCommand(['git', ...GIT_READ, '-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { timeout: 5000, limit: 4096 }).catch(() => null);
     return r?.code === 0 ? r.stdout.trim() : '';
   };
   const [left, right] = await Promise.all([common(a), common(b)]);

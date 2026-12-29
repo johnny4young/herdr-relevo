@@ -13,7 +13,7 @@ const ROOT = config.REPOS_ROOT;
 export const backupsRoot = () => `${home()}/${config.BACKUPS_ROOT ?? "relevo-backups"}`;
 
 // Every linked worktree of clones that actually have a .git/worktrees entry, skipping single-checkout repos with 0 forks.
-const LIST = 'for d in "$1"/*/; do [ -d "$d.git/worktrees" ] || continue; for _w in "$d.git/worktrees"/*; do [ -e "$_w" ] || continue; git -C "$d" worktree list --porcelain 2>/dev/null | awk -v d="${d%/}" \'{ print d "\t" $0 }\'; break; done; done';
+const LIST = 'for d in "$1"/*/; do [ -d "$d.git/worktrees" ] || continue; for _w in "$d.git/worktrees"/*; do [ -e "$_w" ] || continue; git ' + GIT_READ.join(" ") + ' -C "$d" worktree list --porcelain 2>/dev/null | awk -v d="${d%/}" \'{ print d "\t" $0 }\'; break; done; done';
 
 // The clones in ROOT, as full paths.
 const CLONES = 'for d in "$1"/*/; do [ ! -d "$d.git" ] || printf "%s\\n" "${d%/}"; done';
@@ -48,7 +48,7 @@ async function githubMerged(main, force) {
   const hit = mergedOnGitHub.get(main);
   if (hit && !force && Date.now() - hit.at < MERGED_TTL) return hit.branches;
   let branches = new Map();
-  const remote = async (name) => githubRepo(withoutLogin((await exec("git", ["-C", main, "remote", "get-url", name])).stdout));
+  const remote = async (name) => githubRepo(withoutLogin((await exec("git", [...GIT_READ, "-C", main, "remote", "get-url", name])).stdout));
   const merged = (repo, more = []) => exec("gh", ["pr", "list", "-R", repo, "--state", "merged", "--limit", "100", ...more,
     "--json", "headRefName,isCrossRepository,headRepositoryOwner,number,mergedAt"]);
   const repo = await remote("origin");
@@ -71,7 +71,7 @@ async function githubMerged(main, force) {
 // always fresh), which have none.
 async function mergedBranches(main, force) {
   const out = new Map(await githubMerged(main, force));
-  const refs = await exec("git", ["-C", main, "for-each-ref", "--format=%(refname:short)\t%(upstream:track)", "refs/heads"]);
+  const refs = await exec("git", [...GIT_READ, "-C", main, "for-each-ref", "--format=%(refname:short)\t%(upstream:track)", "refs/heads"]);
   for (const l of refs.stdout.split("\n")) if (l.endsWith("[gone]") && !out.has(l.split("\t")[0])) out.set(l.split("\t")[0], null);
   return out;
 }
@@ -208,7 +208,7 @@ export async function nestedRepo(w, paths) {
 }
 
 export async function isLocked(w) {
-  const out = (await exec("git", ["-C", w.main, "worktree", "list", "--porcelain"])).stdout;
+  const out = (await exec("git", [...GIT_READ, "-C", w.main, "worktree", "list", "--porcelain"])).stdout;
   return out.split("\n\n").some((b) => b.split("\n")[0] === `worktree ${w.path}` && /^locked\b/m.test(b));
 }
 
@@ -270,7 +270,16 @@ export async function removalCheck(w) {
 export async function outsideGit(clone) {
   const old = await exec("sh", ["-c", VERSION]);
   if (old.code !== 0) return { error: old.stderr.trim() || "Relevo could not read git's version" };
-  const [keys, format] = await Promise.all([exec("git", ["-C", clone, ...HOOKS]), exec("git", ["-C", clone, "rev-parse", "--show-object-format"])]);
+  const [keys, format] = await Promise.all([
+    exec("git", [...GIT_READ, "-C", clone, ...HOOKS]),
+    exec("git", [...GIT_READ, "-C", clone, "rev-parse", "--show-object-format"]),
+  ]);
+  if (keys.code !== 0 && !(keys.code === 1 && !String(keys.stdout ?? "") && !String(keys.stderr ?? "").trim())) {
+    return { error: String(keys.stderr ?? "").trim().split("\n")[0] || "Relevo could not read git's hook config" };
+  }
+  if (format.code !== 0) {
+    return { error: String(format.stderr ?? "").trim().split("\n")[0] || "Relevo could not read the repository's object format" };
+  }
   const names = new Set(keys.stdout.split("\0").filter(Boolean).map((k) => k.slice(5, k.lastIndexOf("."))));
   const pairs = [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"], ...[...names].map((n) => [`hook.${n}.enabled`, "false"])];
   const attrs = NO_ATTRS[format.stdout.trim() === "sha256" ? "sha256" : "sha1"];
@@ -309,7 +318,7 @@ export const removeWorktree = async (w, entry = null, merged = null) => (await r
 
 // Where a branch is checked out: the clone itself or one of its worktrees; null when nowhere.
 export async function checkoutOf(clone, branch) {
-  const out = (await exec("git", ["-C", clone, "worktree", "list", "--porcelain"])).stdout;
+  const out = (await exec("git", [...GIT_READ, "-C", clone, "worktree", "list", "--porcelain"])).stdout;
   let path = null;
   for (const line of out.split("\n")) {
     if (line.startsWith("worktree ")) path = line.slice(9);

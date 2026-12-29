@@ -5,6 +5,7 @@ import { ADDRESSED_LABEL } from "./lib/addressed.js";
 import { ASK_LABEL } from "./lib/agent-ask.js";
 import { WAIT_RESET_LABEL, limitWait } from "./lib/limit-wait.js";
 import { capMap } from "./lib/cache.js";
+import { GIT_READ } from "./lib/git.js";
 import { LOCAL_EVERY, TREES_EVERY, endedFolders, gitStateChanged, isDue, repoOf, runningCommands } from "./lib/refresh.js";
 import { taskBag } from "./lib/tasks.js";
 
@@ -112,7 +113,7 @@ export class LiveViews {
     const dirs = new Set();
     for (const top of tops) {
       if (!this.gitDirs.has(top)) {
-        const r = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: top });
+        const r = await exec("git", [...GIT_READ, "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: top });
         this.gitDirs.set(top, r.code === 0 ? r.stdout.trim() : "");
       }
       if (this.gitDirs.get(top)) dirs.add(this.gitDirs.get(top));

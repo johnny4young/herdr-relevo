@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { TextDecoder } from 'node:util';
-import { HOOKS, SANDBOX, hooksOff, sandbox } from '../lib/trusted-git.js';
+import { GIT_READ } from '../lib/git.js';
+import { HOOKS, PROTOCOLS, SANDBOX, hooksOff, sandbox } from '../lib/trusted-git.js';
 import { loginEnv } from './process.mjs';
 import { WORKTREES } from '../lib/run-folder.js';
 
@@ -121,17 +122,12 @@ export async function filtersOff(cwd, env) {
   return new Set(listed(read, 'config').split('\0').map((k) => /^filter\.(.+)\.(clean|smudge|process)$/.exec(k)?.[1]).filter((name) => name && !(lfs && name === 'lfs')));
 }
 
-// Transports Relevo's remotes use. A setting for one protocol beats protocol.allow, so each other one is named: ext::
-// and fd:: can start a program. Submodules aren't fetched or pushed: their config isn't the base repository's.
-const PROTOCOLS = [['allow', 'never'], ['https.allow', 'always'], ['ssh.allow', 'always'], ['file.allow', 'always'],
-  ['ext.allow', 'never'], ['fd.allow', 'never'], ['git.allow', 'never'], ['http.allow', 'never']].flatMap(([k, v]) => ['-c', `protocol.${k}=${v}`])
-  .concat(['-c', 'push.recurseSubmodules=no', '-c', 'fetch.recurseSubmodules=no']);
 // Commands that change refs, check out files or talk to a remote, and so can start a hook.
 const HOOKED = new Set(['fetch', 'push', 'update-ref', 'branch', 'worktree', 'commit-tree', 'reset', 'rebase', 'checkout', 'merge', 'commit', 'cherry-pick']);
 // Outside the sandbox: no hook, neither the hooks folder nor the config's, and no alternate refs command.
 export async function outsideGit(cwd, args, { env, timeout = 120000 } = {}) {
   const command = commandOf(args);
-  const off = HOOKED.has(command) ? hooksOff(listed(await exec('git', ['-C', cwd, ...HOOKS], { cwd, env: { ...env, ...BYTES }, encoding: 'buffer' }), 'config')) : '';
+  const off = HOOKED.has(command) ? hooksOff(listed(await exec('git', [...GIT_READ, '-C', cwd, ...HOOKS], { cwd, env: { ...env, ...BYTES }, encoding: 'buffer' }), 'config')) : '';
   const r = await exec('git', ['-C', cwd, '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'core.alternateRefsCommand=', ...PROTOCOLS, ...args],
     { cwd, timeout, lazy: command === 'fetch' || command === 'push', env: { ...env, ...(off ? { GIT_CONFIG_PARAMETERS: [env?.GIT_CONFIG_PARAMETERS, off].filter(Boolean).join(' ') } : {}) } });
   if (r.code !== 0) throw failed(r, args);

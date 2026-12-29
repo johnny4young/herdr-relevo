@@ -16,13 +16,14 @@ import { openTaskIn, runFolder } from "./lib/run-folder.js";
 import { checksText, parseChecks } from "./lib/run-checks.js";
 import { removeWhole } from "./worktrees.js";
 import { setSharedIfChanged } from "./shared-state.js";
+import { GIT_READ } from "./lib/git.js";
 import { readTerminalTail, sendSingleKey } from "./terminal-io.js";
 
 
 // The repository a folder belongs to: a run's own worktree gives the repository it was made from.
 export async function repoOf(cwd) {
   if (!runFolder(cwd)) return cwd;
-  const r = await exec("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"]).catch(() => null);
+  const r = await exec("git", [...GIT_READ, "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"]).catch(() => null);
   const common = r?.code === 0 ? r.stdout.trim().replace(/\/+$/, "") : "";
   return common.endsWith("/.git") ? common.slice(0, -5) : cwd;
 }

@@ -5,20 +5,18 @@ import { execFile as nodeExecFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { WORKTREES } from '../lib/run-folder.js';
-import { githubRepo, originDefault, withoutLogin } from '../lib/git.js';
+import { GIT_READ, githubRepo, originDefault, withoutLogin } from '../lib/git.js';
 import { formatRunBranch, isSafeAdoptedBranch, isSafeRunBranch } from '../lib/repo-runs.js';
 import { filtersOff, importObjects, outsideGit, sandboxGit, toolPath } from './run-git.mjs';
 import { privateDir, stateDir } from './store.mjs';
 
 const execFile = promisify(nodeExecFile);
-// A run's agents can edit the hooks a relative core.hooksPath (husky) names, and a commit can carry its own: that folder is off.
-const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
 // A missing object is never fetched on demand: a promisor remote would start its transport.
 const NO_LAZY = { GIT_NO_LAZY_FETCH: '1' };
-const git = async (cwd, args, env) => execFile('git', ['-C', cwd, ...NO_HOOKS, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ...env, PATH: await toolPath(), ...NO_LAZY } });
+const git = async (cwd, args, env) => execFile('git', [...GIT_READ, '-C', cwd, ...args], { encoding: 'utf8', timeout: 30000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ...env, PATH: await toolPath(), ...NO_LAZY } });
 // A checkout an agent writes to must not make git start a program of its own.
 // Nested repositories keep their own config, and git starts itself inside them to look: submodules are left alone.
-export const QUIET = [...NO_HOOKS, '-c', 'core.fsmonitor=false', '-c', 'diff.external=', '-c', 'diff.ignoreSubmodules=all',
+export const QUIET = [...GIT_READ, '-c', 'diff.external=', '-c', 'diff.ignoreSubmodules=all',
   '-c', 'submodule.recurse=false', '-c', 'status.submoduleSummary=false'];
 
 // A run's agents can rewrite its worktree, the `.git` file in it too, and point it at a config of theirs. Git reads the

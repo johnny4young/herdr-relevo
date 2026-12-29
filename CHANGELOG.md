@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **PR review fetches and panel/hook git reads now disable repository hooks, fsmonitor, and automatic tag imports.** `reviewPR` now fetches through `outsideGit` with Relevo's protocol/submodule restrictions and `--no-tags`, `outsideGit` and local branch deletion fail closed if hook config cannot be read, and unsandboxed read-only `git` calls across panels, runtime helpers, and `hooks/relevo-labels.sh` pass `GIT_READ`.
 - **Homebrew installs match checkout hashes bit for bit, and the README and landing page cover Homebrew and release installs.** Removed unused Node shebangs from `mods/relevo/runtime/*.mjs` so Homebrew no longer rewrites them during installation, and documented `brew install johnny4young/tap/relevo`, `install-release.sh`, and `relevo update` in `README.md` and `site/index.html`.
 
 ## 0.31.0 · 2026-12-29

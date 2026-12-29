@@ -1,6 +1,7 @@
 import { exec, home, shared, setShared } from "herdr";
 import { CONTEXTS, REPOS_ROOT as ROOT } from "./config.js";
 import { contextFor } from "./context.js";
+import { GIT_READ } from "./lib/git.js";
 import { atomicWriteArgv } from "./lib/atomic-write.js";
 
 // The Spaces list keeps its folders in this file and in shared "space-folders".
@@ -35,7 +36,7 @@ function save(next) {
 
 // Folder rules can only match paths, so each context's folder lists the clones its orgs own.
 async function reposByContext() {
-  const script = 'for d in "$1"/*/; do n=${d%/}; n=${n##*/}; u=$(git -C "$d" remote get-url origin 2>/dev/null) && printf "%s\\t%s\\n" "$n" "$u"; done';
+  const script = 'for d in "$1"/*/; do n=${d%/}; n=${n##*/}; u=$(git ' + GIT_READ.join(" ") + ' -C "$d" remote get-url origin 2>/dev/null) && printf "%s\\t%s\\n" "$n" "$u"; done';
   const r = await exec("sh", ["-c", script, "sh", `${home()}/${ROOT}`]);
   const out = Object.fromEntries(BASE.map((b) => [b.id, []]));
   for (const line of r.stdout.split("\n").filter(Boolean).sort()) {

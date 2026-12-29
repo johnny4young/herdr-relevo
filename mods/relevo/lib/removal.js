@@ -1,7 +1,8 @@
 // Removing a worktree or a branch, over `exec` as a mod or the runtime has it. A view that closes stops waiting for
 // what it started, so runtime/cli.mjs runs `remove` whole: the folder, its line in deletions.log and its branch.
+import { GIT_READ } from "./git.js";
 import { RECORD, snapshots } from "./snapshot-tree.js";
-import { refusal, sandbox } from "./trusted-git.js";
+import { HOOKS, hooksOff, refusal, sandbox } from "./trusted-git.js";
 
 // A build folder of many GB takes git longer than exec's 30 s default to delete.
 export const REMOVE_TIMEOUT = 600_000;
@@ -20,7 +21,7 @@ export const STAGE = 'umask 077; mkdir -p "$1" && find "$1" -maxdepth 1 -name ".
 const LOG = 'umask 077; n=0; until [ -s "$1" ] && [ -z "$(tail -c 1 "$1")" ]; do [ $n -lt 50 ] || exit 1; n=$((n+1)); sleep 0.1; done; cat "$1" >> "${1%/*}/deletions.log" || { mv "$1" "${1%/*}/deletions.log${1##*/.deletion}"; exit 1; }';
 
 export function removals(exec, inSandbox = sandbox(exec)) {
-  const git = (main, ...args) => exec("git", ["-C", main, ...args]);
+  const git = (main, ...args) => exec("git", [...GIT_READ, "-C", main, ...args]);
   const failed = (e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) });
 
   // A folder Relevo chose, by its real path but for its last part: the sandbox matches real paths, and a link above it
@@ -53,7 +54,14 @@ export function removals(exec, inSandbox = sandbox(exec)) {
   // Every local branch delete goes through here. -d unless the caller proved the branch can't hold work git still needs.
   async function deleteLocalBranch(main, name, force = false) {
     if (!name || name.startsWith("-")) return failed("invalid branch name");
-    return git(main, "branch", force ? "-D" : "-d", name);
+    const keys = await git(main, ...HOOKS);
+    if (keys.code !== 0 && !(keys.code === 1 && !String(keys.stdout ?? "") && !String(keys.stderr ?? "").trim())) {
+      return failed(String(keys.stderr ?? "").trim().split("\n")[0] || "could not read git hook config");
+    }
+    const off = hooksOff(keys.stdout);
+    const args = ["branch", force ? "-D" : "-d", name];
+    if (off) return exec("env", [`GIT_CONFIG_PARAMETERS=${off}`, "git", ...GIT_READ, "-C", main, ...args]);
+    return git(main, ...args);
   }
   const tipOf = async (main, name) => (await git(main, "rev-parse", "-q", "--verify", `refs/heads/${name}`)).stdout.trim();
 

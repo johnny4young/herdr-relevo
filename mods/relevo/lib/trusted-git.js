@@ -10,6 +10,11 @@ export const QUIET = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c",
 // What sandbox() asks git itself: the folder's object format, and the config's hooks before a change.
 export const FORMAT = ["rev-parse", "--show-object-format"];
 export const HOOKS = ["config", "--name-only", "-z", "--get-regexp", "^hook\\..*\\.(command|event)$"];
+// Transports Relevo's remotes use. A per-protocol setting beats protocol.allow, so each other one is named: ext::
+// and fd:: can start a program. Submodules stay off because their config isn't the base repository's.
+export const PROTOCOLS = [["allow", "never"], ["https.allow", "always"], ["ssh.allow", "always"], ["file.allow", "always"],
+  ["ext.allow", "never"], ["fd.allow", "never"], ["git.allow", "never"], ["http.allow", "never"]].flatMap(([k, v]) => ["-c", `protocol.${k}=${v}`])
+  .concat(["-c", "push.recurseSubmodules=no", "-c", "fetch.recurseSubmodules=no"]);
 // Attributes can be turned off from git 2.40 on; an older one would read them.
 export const VERSION = `v=$(git version 2>/dev/null); set -- $v; v=\${3:-}; m=\${v%%.*}; n=\${v#*.}; n=\${n%%.*}
 [ "$m" -gt 2 ] 2>/dev/null || { [ "$m" -eq 2 ] && [ "$n" -ge 40 ]; } 2>/dev/null || { echo "Relevo needs git 2.40 or later, which can turn attributes off; this git is \${v:-missing}, at $(command -v git || echo "no path")" >&2; exit 97; }`;

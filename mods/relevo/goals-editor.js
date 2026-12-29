@@ -15,7 +15,7 @@ import { focusedCwd } from "./panelbar.js";
 import { accountOf, loadClaudeQuotas } from "./accounts.js";
 import { runAccountsFor, runQuotaAdvice } from "./workflow-runs.js";
 import { parseIssueRef, issuePrompt, issueTitle } from "./lib/issue-prompt.js";
-import { githubRepo, withoutLogin } from "./lib/git.js";
+import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
 import { RUN_START } from "./run-launcher.js";
 import { GOAL_MODE, GOAL_SCOPE } from "./inbox-goals.js";
 import { showPanel } from "./toolbar.js";
@@ -93,7 +93,7 @@ export class GoalEditor {
           if (!root) {
             const cwd = focusedCwd();
             if (cwd) {
-              const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd }).catch(() => null);
+              const top = await exec("git", [...GIT_READ, "rev-parse", "--show-toplevel"], { cwd }).catch(() => null);
               root = top?.code === 0 ? top.stdout.trim() : null;
             }
           }
@@ -159,7 +159,7 @@ export class GoalEditor {
         // Another repo's issue text would land in this repo's PR body: the second Load confirms it.
         const root = this.runDefaults?.root;
         if (ref.repo && root) {
-          const origin = await exec("git", ["-C", root, "remote", "get-url", "origin"]).catch(() => null);
+          const origin = await exec("git", [...GIT_READ, "-C", root, "remote", "get-url", "origin"]).catch(() => null);
           const here = origin?.code === 0 ? githubRepo(withoutLogin(origin.stdout)) : null;
           const key = `${ref.repo}#${ref.number}`.toLowerCase();
           if (here && here.toLowerCase() !== ref.repo.toLowerCase() && this.crossRepoOk !== key) {

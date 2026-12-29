@@ -6,6 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { GIT_READ } from "../lib/git.js";
 import { fake, resetFake, calls, logged } from "./fake/herdr.mjs";
 import { fakeCx, flush, text } from "./fake/ui.mjs";
 
@@ -238,7 +239,7 @@ for (const [said, remove, step, flag] of [["Remove", removeWorktree, REMOVE, "-d
     await flush();
     assert.deepEqual(logged().map((e) => [e.said, e.head, e.ignored]), [[said, "abc123", [".env"]]]);
     assert.doesNotMatch(calls(/"action":"remove"/)[0], /\.env/, "any program can read a process's arguments");
-    assert.deepEqual(calls(/ branch -/), [`git -C /work/app branch ${flag} feat`]);
+    assert.deepEqual(calls(/ branch -/), [`git ${GIT_READ.join(" ")} -C /work/app branch ${flag} feat`]);
   });
 }
 
