@@ -484,7 +484,7 @@ shows.
 
 ### Claude statusline snapshots
 
-In Passive mode, Claude usage bars read `~/.cache/herdr-relevo/quota-<key>.json`, where `<key>` is the account's `key` in `config.js` (also in the account chip tooltip in Settings). The installed `relevo-statusline.sh` (needs `jq`) writes it from the `rate_limits` Claude Code passes to its `statusLine` command. Add it to each Claude account's `<claudeDir>/settings.json`, for example `~/.claude/settings.json` with key `personal`:
+In Passive mode, Claude usage bars read `~/.cache/herdr-relevo/quota-<key>.json`, where `<key>` is the account's `key` in `config.js` (also in the account chip tooltip in Settings). The installed `relevo-statusline.sh` (needs `jq`) writes it from the `rate_limits` Claude Code passes to its `statusLine` command. Each session's last numbers and its id are kept in the same private file, so a new login or a lower reading counts at once and an idle session's old one doesn't. Add it to each Claude account's `<claudeDir>/settings.json`, for example `~/.claude/settings.json` with key `personal`:
 
 ```json
 {

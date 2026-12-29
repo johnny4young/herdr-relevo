@@ -6,7 +6,7 @@ import { marginOf, mostMargin } from "../lib/margin.js";
 
 const { Sidebar } = await import("../sidebar.js");
 const { ACCOUNTS } = await import("../accounts.js");
-const q = (h5, d7) => ({ h5: h5 == null ? null : { pct: h5 }, d7: d7 == null ? null : { pct: d7 } });
+const q = (h5, d7) => ({ updated: Date.now() / 1000, h5: h5 == null ? null : { pct: h5 }, d7: d7 == null ? null : { pct: d7 } });
 
 test("marginOf: the fuller window decides; no data is unknown", () => {
   assert.equal(marginOf(q(20, 70)), 30);

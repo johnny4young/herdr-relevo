@@ -1,6 +1,7 @@
 #!/bin/sh
 # Claude Code statusLine command: saves the rate limits it gets on stdin for Relevo's Passive quota mode.
-# Writes only a newer window or a higher use, so an idle session's old numbers never look recent.
+# A session's numbers count only when they differ from its own last ones: it just made a request. So a new login or a real
+# drop shows at once, and an idle session redrawing its line never brings old numbers back.
 set -eu
 key=${1:-}
 case "$key" in
@@ -19,26 +20,17 @@ if [ -L "$out" ] || [ -d "$out" ]; then
   exit 1
 fi
 input=$(cat)
-prev=$(jq -sc '.[0].rate_limits | if type == "object" then . else {} end' "$out" 2>/dev/null || true)
+prev=$(jq -sc '.[0] | if type == "object" then . else {} end' "$out" 2>/dev/null || true)
 [ -n "$prev" ] || prev='{}'
 next=$(printf '%s' "$input" | jq -c --argjson prev "$prev" '
-  def ok: type == "object" and (.used_percentage | type == "number");
-  def pick($a; $b):
-    if ($b | ok) | not then $a
-    elif ($a | ok) | not then $b
-    elif ($b.resets_at // 0) > ($a.resets_at // 0) then $b
-    elif ($b.resets_at // 0) == ($a.resets_at // 0) and $b.used_percentage > $a.used_percentage then $b
-    else $a end;
-  (.rate_limits // {}) as $in |
-  if ((($in.five_hour | ok) | not) and (($in.seven_day | ok) | not)) then empty
-  else
-    ({
-      five_hour: pick($prev.five_hour; $in.five_hour),
-      seven_day: pick($prev.seven_day; $in.seven_day)
-    } | with_entries(select(.value != null))) as $merged |
-    if $merged == $prev then empty
-    else { updated: (now | floor), rate_limits: $merged } end
-  end
+  def live: type == "object" and (.used_percentage | type == "number") and ((.resets_at // infinite) > now);
+  (.session_id // "" | tostring) as $id |
+  (.rate_limits // {} | { five_hour, seven_day }) as $said |
+  # After 8 days both windows of a forgotten session have ended, so it has nothing old left to say.
+  ($prev.sessions | if type == "object" then with_entries(select((.value.at? // 0) > now - 691200)) else {} end) as $seen |
+  ($said | with_entries(select(.value | live))) as $limits |
+  if $limits == {} or $seen[$id].said? == $said then empty
+  else { updated: (now | floor), rate_limits: $limits, sessions: ($seen + { ($id): { at: (now | floor), said: $said } }) } end
 ' 2>/dev/null || true)
 [ -n "$next" ] || exit 0
 tmp=$(mktemp "$dir/.tmp.XXXXXX")

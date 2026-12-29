@@ -39,8 +39,9 @@ export const duration = (s) => (s < 3600
 export function windowOf(pct, resets, length) {
   if (pct == null) return null;
   const now = Date.now() / 1000;
+  // One that ended says nothing about the current window.
+  if (resets && resets < now) return null;
   const long = length > 8 * 86400 ? { span: length } : {};
-  if (resets && resets < now) return { pct: 0, resets: null, pace: null, ...long };
   const pace = resets ? Math.min(1, Math.max(0, 1 - (resets - now) / length)) : null;
   return { pct: Math.round(pct), resets, pace, ...long };
 }

@@ -1,5 +1,6 @@
 // Pre-flight quota risk and alternate-account routing shared by Inbox, Runs, Deep review and Handoff alerts.
 import { staleQuotaAge } from "./account-status.js";
+import { marginOf } from "./margin.js";
 import { fullIn, windowLabel } from "./time.js";
 
 export const NEAR_FULL = 90;
@@ -64,7 +65,7 @@ export function quotaRisk(q, { nearFull = NEAR_FULL, tightMinutes = TIGHT_MINUTE
 }
 
 function expiringScore(q, now) {
-  if (!q) return -1;
+  if (marginOf(q) == null) return -1;
   const d7 = q.d7;
   if (d7 && Number.isFinite(d7.resets) && d7.resets > now) {
     const hoursLeft = Math.max((d7.resets - now) / 3600, 1 / 60);
@@ -85,7 +86,7 @@ export function rankAlternates(key, candidates, quotas, opts = {}) {
       const q = quotas?.[k];
       return {
         k, i, q,
-        rank: q ? usedOf(q) : 100,
+        rank: 100 - (marginOf(q) ?? 0),
         score: mode === "expiring-first" ? expiringScore(q, now) : 0,
       };
     });
@@ -95,10 +96,10 @@ export function rankAlternates(key, candidates, quotas, opts = {}) {
   });
   return items.map(({ k, q }) => {
     const reason = mode === "expiring-first" ? expiringReason(q, now) : null;
-    const age = staleQuotaAge(q, now);
+    const age = staleQuotaAge(q, now), room = marginOf(q);
     return {
       key: k,
-      room: q ? Math.max(0, Math.round(100 - usedOf(q))) : null,
+      room: room == null ? null : Math.max(0, Math.round(room)),
       ...(reason ? { reason } : {}),
       ...(age ? { age } : {}),
     };

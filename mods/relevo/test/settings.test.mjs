@@ -232,7 +232,8 @@ test("Settings UI: Save starts its only program at once, and holds Esc and Cance
   s.close();
 });
 
-test("Settings UI: choosing Passive saves in one click, while choosing Direct requires explicit click confirmation", async () => {
+test("Settings UI: choosing Passive saves in one click, while choosing Direct requires explicit click confirmation", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   // Choosing Passive from unset saves immediately.
   resetFake();
   const unset = plain(example);
@@ -285,6 +286,13 @@ test("Settings UI: choosing Passive saves in one click, while choosing Direct re
   const armed = s.render();
   assert.equal(text(find(armed, "settings-save")), "Confirm Direct & Save");
 
+  // The second half of a double click doesn't confirm.
+  t.mock.timers.tick(300);
+  click(find(armed, "settings-save"), cx);
+  await flush();
+  assert.equal(written, null);
+  t.mock.timers.tick(1000);
+
   // Keyboard Cmd+S and Enter submit twice must NOT complete Direct confirmation.
   const cmdS = () => s.key({ key: "s", modifiers: { platform: true } }, cx);
   cmdS();
@@ -304,6 +312,7 @@ test("Settings UI: choosing Passive saves in one click, while choosing Direct re
   click(find(s.render(), "settings-quota-polling-direct"), cx);
   cmdS();
   assert.equal(s.confirmingDirect, true);
+  t.mock.timers.tick(1000);
   assert.equal(written, null);
   click(find(s.render(), "settings-save"), cx);
   await flush();
@@ -392,7 +401,8 @@ test("WRITE_SCRIPT: records the notice only after the config is saved, with or w
   }
 });
 
-test("Settings UI: a Direct save that fails leaves the startup notice free to show", async () => {
+test("Settings UI: a Direct save that fails leaves the startup notice free to show", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const unset = plain(example);
   delete unset.QUOTA_POLLING;
   fake.stored[QUOTA_NOTICE_CHECKED] = "unset";
@@ -401,6 +411,7 @@ test("Settings UI: a Direct save that fails leaves the startup notice free to sh
   s.init({ config: unset }, cx);
   click(find(s.render(), "settings-quota-polling-direct"), cx);
   click(find(s.render(), "settings-save"), cx);
+  t.mock.timers.tick(1000);
   click(find(s.render(), "settings-save"), cx);
   await flush();
   assert.match(s.errors[0].message, /symlink/);

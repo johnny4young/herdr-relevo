@@ -220,7 +220,7 @@ test("a snapshot without a time says so instead of an age, and the Sidebar toolt
   assert.equal(readAge(undefined, now), "read time unknown");
   assert.equal(readAge(now - 3600, now), "read 1h ago");
   assert.equal(quotaFreshness({ updated: null, h5: { pct: 30 } }, now), "stale");
-  assert.equal(staleQuotaAge({ updated: null, h5: { pct: 30 } }, now), null);
+  assert.equal(staleQuotaAge({ updated: null, h5: { pct: 30 } }, now), "read time unknown");
   assert.equal(staleQuotaAge({ updated: now - 3600, h5: { pct: 30 } }, now), "read 1h ago");
   assert.equal(staleQuotaAge({ updated: now - 60, h5: { pct: 30 } }, now), null);
 
@@ -242,7 +242,7 @@ test("a snapshot without a time says so instead of an age, and the Sidebar toolt
   assert.match(card.map(text).join(" "), /Read time unknown/);
 });
 
-test("stale quota reading age propagates to all routing surfaces and stays omitted for fresh or synthetic readings", async () => {
+test("stale quota reading age propagates to all routing surfaces and stays omitted for fresh ones", async () => {
   const now = Math.floor(Date.now() / 1000);
   const staleAt = now - 2 * 3600;
   const freshAt = now - 60;
@@ -251,7 +251,7 @@ test("stale quota reading age propagates to all routing surfaces and stays omitt
   const staleFull = { updated: staleAt, h5: { pct: 95, resets: now + 3600 }, d7: { pct: 30 } };
   const staleRoomy = { updated: staleAt, h5: { pct: 20 }, d7: { pct: 15 } };
   const freshRoomy = { updated: freshAt, h5: { pct: 20 }, d7: { pct: 15 } };
-  const syntheticRoomy = { h5: { pct: 20 }, d7: { pct: 15 } };
+  const untimedRoomy = { h5: { pct: 20 }, d7: { pct: 15 } };
 
   const rStale = quotaRisk(staleFull, { now });
   assert.equal(rStale.reason, "is at 95% (5h, read 2h ago)");
@@ -259,16 +259,16 @@ test("stale quota reading age propagates to all routing surfaces and stays omitt
   const rFresh = quotaRisk({ ...staleFull, updated: freshAt }, { now });
   assert.equal(rFresh.reason, "is at 95% (5h)");
 
-  const rSynth = quotaRisk({ h5: { pct: 95 }, d7: { pct: 30 } }, { now });
-  assert.equal(rSynth.reason, "is at 95% (5h)");
+  const rUntimed = quotaRisk({ h5: { pct: 95 }, d7: { pct: 30 } }, { now });
+  assert.equal(rUntimed.reason, "is at 95% (5h, read time unknown)");
 
-  const alts = rankAlternates("a", ["a", "b", "c", "d"], { a: staleFull, b: staleRoomy, c: freshRoomy, d: syntheticRoomy }, { now });
+  const alts = rankAlternates("a", ["a", "b", "c", "d"], { a: staleFull, b: staleRoomy, c: freshRoomy, d: untimedRoomy }, { now });
   const altB = alts.find((x) => x.key === "b");
   const altC = alts.find((x) => x.key === "c");
   const altD = alts.find((x) => x.key === "d");
   assert.equal(altB.age, "read 2h ago");
   assert.equal(altC.age, undefined);
-  assert.equal(altD.age, undefined);
+  assert.equal(altD.age, "read time unknown");
 
   // withRoom
   const picked = withRoom("work", { work: staleFull, personal: staleRoomy });
@@ -314,20 +314,21 @@ test("stale quota reading age propagates to all routing surfaces and stays omitt
   assert.match(fake.notices.at(-1).body, /read 2h ago/);
 });
 
-test("relevo-statusline.sh keeps the newest rate limits, privately, and never lets old numbers look recent", () => {
+test("relevo-statusline.sh takes a session's new numbers, even lower ones, and ignores an idle session's old ones", () => {
   const homeDir = mkdtempSync(join(tmpdir(), "relevo-sl-home-"));
   const cache = join(homeDir, ".cache", "herdr-relevo"), snapPath = join(cache, "quota-personal.json");
-  const run = (key, limits) => spawnSync("sh", [STATUSLINE_HOOK, ...(key ? [key] : [])], {
-    input: JSON.stringify({ model: "opus", rate_limits: limits }),
+  const run = (key, rate_limits, session_id = "a") => spawnSync("sh", [STATUSLINE_HOOK, ...(key ? [key] : [])], {
+    input: JSON.stringify({ session_id, rate_limits }),
     encoding: "utf8",
     env: { ...process.env, HOME: homeDir },
   });
-  const save = (limits) => { const r = run("personal", limits); assert.equal(r.status, 0, r.stderr); return JSON.parse(readFileSync(snapPath, "utf8")); };
-  const win = (used_percentage, resets_at) => ({ used_percentage, resets_at });
+  const read = () => JSON.parse(readFileSync(snapPath, "utf8"));
+  const save = (limits, session) => { const r = run("personal", limits, session); assert.equal(r.status, 0, r.stderr); return read(); };
+  const now = Math.floor(Date.now() / 1000), win = (used_percentage, hours) => ({ used_percentage, resets_at: now + hours * 3600 });
 
   try {
     for (const key of [null, "../escape", "my account", "bad.key"]) {
-      const r = run(key, { five_hour: win(10, 2000) });
+      const r = run(key, { five_hour: win(10, 2) });
       assert.equal(r.status, 2, `refuses key ${key}`);
       assert.match(r.stderr, /usage/i);
     }
@@ -336,34 +337,42 @@ test("relevo-statusline.sh keeps the newest rate limits, privately, and never le
     assert.match(noJq.stderr, /needs jq/);
     assert.equal(existsSync(cache), false);
 
-    const stored = { five_hour: win(30, 2000), seven_day: win(40, 9000) };
-    const first = save(stored);
-    assert.deepEqual(first.rate_limits, stored);
-    assert.ok(Math.abs(first.updated - Date.now() / 1000) < 60);
+    const full = { five_hour: win(30, 2), seven_day: win(100, 160) };
+    const first = save(full, "a");
+    assert.deepEqual(first.rate_limits, full);
+    assert.ok(Math.abs(first.updated - now) < 60);
     assert.equal(statSync(snapPath).mode & 0o777, 0o600);
     assert.equal(statSync(cache).mode & 0o777, 0o700);
 
-    // Nothing newer to say: the snapshot keeps its values and its time.
-    const pinned = { updated: 1_700_000_100, rate_limits: stored };
-    writeFileSync(snapPath, JSON.stringify(pinned));
-    for (const limits of [stored, { five_hour: win(12, 2000), seven_day: win(10, 9000) }, { five_hour: win(99, 1500) }, {}, undefined]) {
-      assert.deepEqual(save(limits), pinned);
-    }
+    // Another login in the same folder: less use and an earlier reset, from a new session or the same one.
+    const login = { five_hour: win(3, 4), seven_day: win(5, 90) };
+    assert.deepEqual(save(login, "b").rate_limits, login);
+    const again = { five_hour: win(4, 4), seven_day: win(2, 90) };
+    assert.deepEqual(save(again, "b").rate_limits, again, "a drop in the same window counts too");
 
-    // A later window wins even with less use, and an absent one stays.
-    const next = save({ five_hour: win(5, 5000) });
-    assert.deepEqual(next.rate_limits, { five_hour: win(5, 5000), seven_day: win(40, 9000) });
+    // Session a redraws what it said before, or nothing: values and time stay.
+    const pinned = { ...read(), updated: now - 7200 };
+    writeFileSync(snapPath, JSON.stringify(pinned));
+    for (const limits of [full, {}, undefined]) assert.deepEqual(save(limits, "a"), pinned);
+    const next = save({ five_hour: win(6, 4) }, "a");
+    assert.deepEqual(next.rate_limits, { five_hour: win(6, 4) }, "an absent window is unknown, not another login's");
     assert.ok(next.updated > pinned.updated);
 
-    for (const broken of ["{not json", '{"rate_limits":{}}GARBAGE', "{}\n{}\n"]) {
+    // Sessions from over a week ago are forgotten; one that comes back with ended windows says nothing.
+    const gone = { five_hour: win(80, -200), seven_day: win(90, -30) };
+    writeFileSync(snapPath, JSON.stringify({ ...next, sessions: { ...next.sessions, old: { at: now - 9 * 86400, said: gone } } }));
+    assert.equal(save({ five_hour: win(7, 4) }, "a").sessions.old, undefined);
+    assert.deepEqual(save(gone, "old").rate_limits, { five_hour: win(7, 4) });
+
+    for (const broken of ["{not json", '{"rate_limits":{}}GARBAGE', "{}\n{}\n", '{"sessions":[1]}', '{"sessions":{"a":1}}']) {
       writeFileSync(snapPath, broken);
-      assert.deepEqual(save({ five_hour: win(22, 6000) }).rate_limits, { five_hour: win(22, 6000) });
+      assert.deepEqual(save({ five_hour: win(22, 3) }).rate_limits, { five_hour: win(22, 3) });
     }
 
     const target = join(homeDir, "target");
     mkdirSync(target);
     symlinkSync(target, join(cache, "quota-linked.json"));
-    assert.equal(run("linked", stored).status, 1);
+    assert.equal(run("linked", full).status, 1);
     assert.deepEqual(readdirSync(target), []);
   } finally {
     rmSync(homeDir, { recursive: true, force: true });

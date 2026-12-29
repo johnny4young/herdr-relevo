@@ -19,6 +19,8 @@ import { replies } from "./replies.js";
 import { button, dialogHeader, grabFocus, icon, openUrl, overlayHeight, spinner, surface, titleText } from "./ui.js";
 import { PANELS, PANELS_FILE, findNode, panelCommands, panelShown, panelsText } from "./lib/panels.js";
 
+// A double click must not both arm Direct and confirm it.
+const CONFIRM_AFTER_MS = 1000;
 const COLORS = ["ansi2", "ansi4", "ansi5", "ansi6", "ansi3", "ansi1"];
 const COLS = { label: 104, letter: 40, dir: 116, color: 76, ctxLabel: 140, model: 150 };
 
@@ -403,9 +405,10 @@ export class Settings {
     if (this.needsDirectConfirm()) {
       if (!this.confirmingDirect) {
         this.confirmingDirect = true;
+        this.armedAt = Date.now();
         return cx.notify();
       }
-      if (!fromClick) return cx.notify();
+      if (!fromClick || Date.now() - this.armedAt < CONFIRM_AFTER_MS) return cx.notify();
     }
     this.saving = true;
     cx.notify();

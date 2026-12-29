@@ -48,8 +48,7 @@ export function readAge(updated, now = Date.now() / 1000) {
 }
 
 export function staleQuotaAge(quota, now = Date.now() / 1000) {
-  if (!Number.isFinite(quota?.updated) || now - quota.updated <= QUOTA_STALE_SECONDS) return null;
-  return readAge(quota.updated, now);
+  return quotaFreshness(quota, now) === 'stale' ? readAge(quota.updated, now) : null;
 }
 
 // The one thing to say beside an account's name: what stops work first, then what the reading is worth.
