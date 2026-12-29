@@ -212,6 +212,7 @@ echo "$2 $*" >> "$CALLS"
 case "$2" in
   list) [ -z "$DOWN" ] || { echo "HTTP 502" >&2; exit 1; }; printf "$RELEASES" ;;
   view) printf "$ASSETS" ;;
+  upload) [ -z "$UPLOAD_FAILS" ] || exit 1 ;;
   create) for last; do :; done; cp "$last" "$CALLS.notes" ;;
   download) for last; do :; done; echo "${old}  herdr-relevo-1.2.3.tar.gz" > "$last/SHA256SUMS.txt" ;;
 esac
@@ -233,10 +234,8 @@ esac
 
   const again = publish({ RELEASES: "v1.2.3 false\\n", ASSETS: "SHA256SUMS.txt\\nherdr-relevo-1.2.3.tar.gz\\ninstall-release.sh\\n" });
   assert.deepEqual([again.status, again.sum, again.did], [0, old, ["list", "view", "download"]], "the published files stay");
-  const empty = publish({ RELEASES: "v1.2.3 false\\n" });
-  assert.deepEqual(empty.did, ["list", "view", "upload"]);
-  assert.doesNotMatch(empty.log, /--clobber/);
-  for (const bad of [{ DOWN: "1" }, { RELEASES: "v1.2.3 true\\nv1.2.3 false\\n" }, { RELEASES: "v1.2.3 false\\n", ASSETS: "SHA256SUMS.txt\\n" }]) {
+  assert.deepEqual(publish({ UPLOAD_FAILS: "1" }).did, ["list", "create", "upload"], "a draft without its files stays a draft");
+  for (const bad of [{ DOWN: "1" }, { RELEASES: "v1.2.3 true\\nv1.2.3 false\\n" }, { RELEASES: "v1.2.3 false\\n" }, { RELEASES: "v1.2.3 false\\n", ASSETS: "SHA256SUMS.txt\\n" }]) {
     const r = publish(bad);
     assert.equal(r.status, 1);
     assert.deepEqual(r.did.filter((name) => name !== "list" && name !== "view"), [], JSON.stringify(bad));
@@ -245,6 +244,9 @@ esac
   assert.deepEqual([publish({}).status, publish({}).did], [1, []]);
 });
 
-test("only a tag starts release.yml", () => {
-  assert.match(fs.readFileSync(path.join(REPO, ".github/workflows/release.yml"), "utf8"), /^on:\n {2}push:\n {4}tags:\n {6}- "v\*"\n\npermissions:/m);
+test("only a tag starts release.yml, and its actions are pinned to a commit", () => {
+  const workflow = fs.readFileSync(path.join(REPO, ".github/workflows/release.yml"), "utf8");
+  const actions = workflow.match(/uses: (?!\.\/).+/g);
+  assert.deepEqual(actions.filter((line) => !/@[0-9a-f]{40} # v\d+\.\d+\.\d+$/.test(line)), []);
+  assert.match(workflow, /^on:\n {2}push:\n {4}tags:\n {6}- "v\*"\n\npermissions:/m);
 });

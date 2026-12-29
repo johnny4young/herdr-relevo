@@ -42,3 +42,12 @@ On Linux, prefix the `mods/relevo` test command with `RELEVO_TEST_NO_SANDBOX=1`.
 - Use Conventional Commits (`fix(relevo): ...`, `feat(...): ...`, `docs: ...`, `ci: ...`).
 - Add a bullet under `## Unreleased` in `CHANGELOG.md` for user-visible changes.
 - For UI, layout, or visual changes, include Before/After screenshots in the PR description.
+
+## Releases
+
+1. In a pull request, rename `## Unreleased` in `CHANGELOG.md` to `## X.Y.Z · YYYY-MM-DD`.
+2. Once it is on `main`, push the tag `vX.Y.Z` on that commit. `release.yml` runs the checks, publishes the release with its files and updates the Homebrew tap. It refuses a tag that is not on `main`.
+
+- **Don't create the release by hand**: the workflow adds the files while it is a draft, and stops if it finds one published without them.
+- **A bad release needs a new version**: a published release and its files don't change. Fix the problem and tag the next version.
+- **`TAP_DEPLOY_KEY` is optional**: this repository secret is a deploy key that can write to `johnny4young/homebrew-tap`. Without it the release is published and the tap stays as it was. After you add it, re-run that release's workflow, within 30 days, to update the tap.

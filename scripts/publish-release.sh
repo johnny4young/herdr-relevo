@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Publishes the files in dist/ as a tag's GitHub release and prints the archive's published SHA-256.
-# release.yml runs it, from the repository's root. Running it again never replaces a published file.
+# release.yml runs it, from the repository's root. Every file goes up while the release is a draft: once published,
+# it and its files can't change.
 set -euo pipefail
 
 tag="${1:?Usage: publish-release.sh <vX.Y.Z>}"
@@ -23,15 +24,11 @@ draft="$(awk -v tag="$tag" '$1 == tag { print $2 }' <<<"$releases")"
 case "$draft" in
   false)
     assets="$(gh release view "$tag" --json assets --jq '.assets[].name')"
-    if [[ -z "$assets" ]]; then
-      gh release upload "$tag" "${files[@]}" >&2
-    else
-      for file in "${files[@]}"; do
-        grep -qxF "${file##*/}" <<<"$assets" || { echo "publish-release.sh: ${tag} is published without ${file##*/}" >&2; exit 1; }
-      done
-      gh release download "$tag" --pattern SHA256SUMS.txt --dir "$tmp" >&2
-      sums="${tmp}/SHA256SUMS.txt"
-    fi
+    for file in "${files[@]}"; do
+      grep -qxF "${file##*/}" <<<"$assets" || { echo "publish-release.sh: ${tag} is published without ${file##*/}: release a new version" >&2; exit 1; }
+    done
+    gh release download "$tag" --pattern SHA256SUMS.txt --dir "$tmp" >&2
+    sums="${tmp}/SHA256SUMS.txt"
     ;;
   true | "")
     if [[ -z "$draft" ]]; then
