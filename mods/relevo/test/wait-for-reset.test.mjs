@@ -534,6 +534,13 @@ test("a Deep review names the reviewer its limit leaves out, and under wait-for-
   await start([mine, theirs], "least-used").catch(() => {});
   assert.ok(fake.notices.some((n) => n.body === `Without ${accountOf(own).label} is at its limit until ${timeMod.clock(at)}`), JSON.stringify(fake.notices));
   toggleRoutingPause(other);
+
+  // A provider with one account is named too.
+  const codex = { account: "codex", model: "", effort: "high" };
+  fake.stored["relevo.quota.api"] = { codex: window(95) };
+  await assert.rejects(start([codex], "least-used"), /^Error: No reviewer can start: Codex is at 95% /);
+  fake.stored["relevo.quota.api"] = { codex: window(100) };
+  await assert.rejects(start([codex], "wait-for-reset"), /^Error: Codex is at its limit until .* waits for the reset\.$/);
 });
 
 test("in place of a paused account, waiting for the reset picks one with room", () => {
