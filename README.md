@@ -263,6 +263,12 @@ and the minor notes, with **Ask to fix** on what is left. Accepting it pushes to
 tries offers **Try again**, one more try in the same worktree with the findings you mark. The ▾ beside **Deep review**
 runs the review skills you use most, such as `/code-review`, on the PR. Codex is offered only where it is installed and on.
 
+**Claude Opus 5.6 and zero data retention.** Since Claude Code 2.1.354, `opus` is Opus 5.6 on most plans and providers. It
+requires data retention unless [your organization is confirmed for zero data retention with it](https://claude.com/changelog/claude-opus-5-6-data-retention);
+Free, Pro and Max plans see no change. To stay on Opus 5.5, use `claude-opus-5-5` as the reviewer's model, or set
+`ANTHROPIC_DEFAULT_OPUS_MODEL` to it under `env` in that account's `settings.json`. Opus 5.6 and Sonnet 5.6 also start at
+medium effort, and a level you saved for 5.5 doesn't carry over: choose one for each reviewer.
+
 **Approved repository review rules (`REVIEW_RULES_SOURCE`).** Optionally set `REVIEW_RULES_SOURCE` in `config.js` to
 load approved review rules from a local file (`"~/rules.md"` or `"/path/rules.json"`) or a GitHub repository
 (`"owner/repo:path/to/rules.json"` or `{ repo, path, ref }`) into Deep review and Second opinion. When unset or `null`,
@@ -357,7 +363,8 @@ goes to `~/.config/herdr-app/relevo-install/backups/`, which keeps the ten newes
 you copied by hand replaces them, with that backup. `node scripts/relevo.mjs uninstall` removes what it installed and you didn't change.
 
 `doctor` also says what is left for you: the hook, when an account's copy is missing or outdated (the warning gives the
-command), and the space-folders mod, which Spaces replaces since 0.8.0 with the same folders. For a bug report,
+command), and the space-folders mod, which Spaces replaces since 0.8.0 with the same folders. On an Intel Mac with
+Codex on, it warns that OpenAI ends support for the Codex CLI there on 2027-01-15. For a bug report,
 `node scripts/relevo.mjs doctor --json --redact` prints it as JSON with your folders and accounts hidden
 ([docs/doctor.md](docs/doctor.md)). This is the way to update
 any earlier install, including one made with `scripts/live-relevo.mjs`, which installs only `mods/relevo`.

@@ -296,7 +296,7 @@ export async function smokeTest({ root, env = process.env, log = () => {}, run }
   return result;
 }
 
-export function doctor({ source, root, filesOnly = false, json = false, redact = false, env = process.env, log = () => {}, nodeVersion = process.versions.node, ps }) {
+export function doctor({ source, root, filesOnly = false, json = false, redact = false, env = process.env, log = () => {}, nodeVersion = process.versions.node, platform = process.platform, arch = process.arch, ps }) {
   const checks = [], add = (level, text) => { checks.push({ level, text }); if (!json) log(`${level === 'fail' ? 'FAIL' : level.padEnd(4)}  ${text}`); };
   const ok = (text) => add('ok', text), warn = (text) => add('warn', text), fail = (text) => add('fail', text);
   const show = names({ root, source, home: env.HOME ?? os.homedir(), redact, env });
@@ -311,7 +311,7 @@ export function doctor({ source, root, filesOnly = false, json = false, redact =
   const done = () => {
     const failed = checks.filter((check) => check.level === 'fail').length;
     if (json) log(JSON.stringify({
-      schemaVersion: 1, ok: !failed, redacted: redact, platform: `${process.platform} ${process.arch}`,
+      schemaVersion: 1, ok: !failed, redacted: redact, platform: `${platform} ${arch}`,
       relevo: { installed: manifest?.version ?? null, checkout: current, root: show.root, source: source ? show.source : null },
       herdr: herdr && { app: show.version(herdr.app), hc: show.version(herdr.core), smoke: smokeState },
       node: { version: show.version(nodeVersion), nvmrc: show.version(nvmrc), problem: problemOf(nodeVersion), runs },
@@ -380,6 +380,9 @@ export function doctor({ source, root, filesOnly = false, json = false, redact =
   }
   for (const name of ['git', 'gh', 'hc', 'jq']) if (onPath(name, env)) ok(name); else fail(`${name} is not on PATH`);
   if (!onPath('claude', env) && !onPath('codex', env)) fail('neither claude nor codex is on PATH'); else ok(['claude', 'codex'].filter((name) => onPath(name, env)).join(' and '));
+  const codexOn = onPath('codex', env) && !/^\s*export const USE_CODEX\s*=\s*false\b/m.test(read(path.join(root, CONFIG))?.toString() ?? '');
+  // Under Rosetta an Apple silicon Mac reports x64 too.
+  if (codexOn && platform === 'darwin' && arch === 'x64') warn('OpenAI ends Codex CLI support on Intel Macs on 2027-01-15. On an Apple silicon Mac, install the native Node and Codex');
   if (!onPath('terminal-notifier', env)) warn('terminal-notifier is not installed: a click on an alert will not land on the agent');
   const problem = problemOf(nodeVersion);
   if (problem) fail(problem); else ok(`node ${show.version(nodeVersion)}`);
