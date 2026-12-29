@@ -21,11 +21,15 @@ export const OVERLAYS = {
   week: ["mods/relevo/week.js", "LedgerWeek", { role: "ledger-week" }, 720, 460],
   usage: ["mods/relevo/usage.js", "UsageDialog", { role: "usage" }, 880, 620],
   settings: ["mods/relevo/settings.js", "Settings", { role: "settings" }, 760, 620],
+  "settings-instructions": ["mods/relevo/settings.js", "Settings", { role: "settings" }, 760, 620],
   dispatch: ["mods/relevo/dispatch.js", "Dispatch", { role: "dispatch" }, 580, 520],
   "deep-review": ["mods/relevo/deep-review-dialog.js", "DeepReviewDialog", { role: "deep-review", pr: PR, folder: ROOT }, 620, 300],
   "account-status": ["mods/relevo/account-status.js", "AccountStatus", { role: "account-status", detail: true }, 440, 480],
   "goal-editor": ["mods/relevo/goals-editor.js", "GoalEditor", { role: "goal-editor", newRun: true }, 620, 320],
 };
+
+const INSTRUCTIONS = { key: "work", label: "Work", claudeDir: ".claude-work", problems: ["doesn't load your CLAUDE.md", "doesn't load your rules"], dismissed: false,
+  changes: ["Back up ~/.claude-work/CLAUDE.md and add @~/.claude/CLAUDE.md at its top", "Link ~/.claude-work/rules to ~/.claude/rules"] };
 
 export default async function scene({ fake, cx, flush, load, repo }) {
   const name = process.env.OVERLAY ?? "file-menu", entry = OVERLAYS[name];
@@ -41,13 +45,15 @@ export default async function scene({ fake, cx, flush, load, repo }) {
   fake.exec = (cmd, args) => (cmd === "git" && args.includes("worktree")
     ? { stdout: `worktree ${ROOT}\nHEAD 1111111\nbranch refs/heads/main\n\nworktree ${ROOT}-cache\nHEAD 2222222\nbranch refs/heads/fix/cache-auth\n` }
     : cmd === "git" && args.includes("ls-files") ? { stdout: ["src/limiter/clock.ts", "src/limiter/bucket.ts", "test/ratelimit.test.ts", "README.md"].join("\0") }
-      : null);
+      : name === "settings-instructions" && args.at(-1)?.includes?.('"action":"instructions"') ? { stdout: JSON.stringify({ accounts: [INSTRUCTIONS] }) }
+        : null);
   // The repo's own bindings, so a row shows the key a new install gets.
   fake.files["/home/demo/.config/herdr-app/keys.json"] = readFileSync(join(repo, "keys.json"), "utf8");
   await (await load("mods/relevo/ui.js")).loadKeys();
   const View = (await load(file))[exported], view = new View();
   await view.init?.(fake.props, cx);
   await flush();
+  if (name === "settings-instructions") view.previewing = "work";
   if (process.env.MENU_AT) (view.part ?? view).menuAt = process.env.MENU_AT;
   return { el: view.render(cx), width, height };
 }

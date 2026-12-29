@@ -26,6 +26,8 @@ export async function readRunState(rev) {
 
 // Runs one command of the run coordinator (runtime/cli.mjs) and returns exec's result.
 const commandArgs = (payload) => [`${appHome()}/mods/relevo/runtime/cli.mjs`, "--home", appHome(), "command", JSON.stringify(payload)];
+// Starts before it returns, for a write that a closing view must not stop: finding node first would let it.
+export const startRuntimeCommand = (payload, opts = undefined) => exec(found ?? "node", commandArgs(payload), opts);
 export async function runtimeCommand(payload, opts = undefined) {
   return exec(await nodeBin(), commandArgs(payload), opts);
 }

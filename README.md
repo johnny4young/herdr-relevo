@@ -263,6 +263,12 @@ and the minor notes, with **Ask to fix** on what is left. Accepting it pushes to
 tries offers **Try again**, one more try in the same worktree with the findings you mark. The ▾ beside **Deep review**
 runs the review skills you use most, such as `/code-review`, on the PR. Codex is offered only where it is installed and on.
 
+**Claude Opus 5.6 and zero data retention.** Since Claude Code 2.1.354, `opus` is Opus 5.6 on most plans and providers. It
+requires data retention unless [your organization is confirmed for zero data retention with it](https://claude.com/changelog/claude-opus-5-6-data-retention);
+Free, Pro and Max plans see no change. To stay on Opus 5.5, use `claude-opus-5-5` as the reviewer's model, or set
+`ANTHROPIC_DEFAULT_OPUS_MODEL` to it under `env` in that account's `settings.json`. Opus 5.6 and Sonnet 5.6 also start at
+medium effort, and a level you saved for 5.5 doesn't carry over: choose one for each reviewer.
+
 **Approved repository review rules (`REVIEW_RULES_SOURCE`).** Optionally set `REVIEW_RULES_SOURCE` in `config.js` to
 load approved review rules from a local file (`"~/rules.md"` or `"/path/rules.json"`) or a GitHub repository
 (`"owner/repo:path/to/rules.json"` or `{ repo, path, ref }`) into Deep review and Second opinion. When unset or `null`,
@@ -313,6 +319,7 @@ worktrees that are safe to remove go in one Confirm. When your PR merges, the to
    have to `keys.json`; a key you already use stays yours. It needs Node.js >= 26.15.1 (see `.nvmrc`).
 3. Switch to the layout (`ctrl-shift-l`) and open **Settings** (the gear button in the bottom status bar, or inside the Account usage popup): your accounts, the GitHub
    orgs that use each one, and where your clones live. It writes `mods/relevo/config.js`, which you can also edit.
+   Since Claude Code 2.1.347, an account with its own `CLAUDE_CONFIG_DIR` doesn't load `~/.claude/CLAUDE.md` or `~/.claude/rules`: **Health**, in Settings, shows it and offers **Share my instructions**.
 
 Only want some of it? Settings → Panels turns Spaces, Agents, Tabs, Files, and Reviews and Runs on or off. A panel
 turned off is hidden at once and its mod no longer starts at the next launch. `./install.sh --only spaces,agents`
@@ -356,7 +363,10 @@ goes to `~/.config/herdr-app/relevo-install/backups/`, which keeps the ten newes
 you copied by hand replaces them, with that backup. `node scripts/relevo.mjs uninstall` removes what it installed and you didn't change.
 
 `doctor` also says what is left for you: the hook, when an account's copy is missing or outdated (the warning gives the
-command), and the space-folders mod, which Spaces replaces since 0.8.0 with the same folders. This is the way to update
+command), and the space-folders mod, which Spaces replaces since 0.8.0 with the same folders. On an Intel Mac with
+Codex on, it warns that OpenAI ends support for the Codex CLI there on 2027-01-15. For a bug report,
+`node scripts/relevo.mjs doctor --json --redact` prints it as JSON with your folders and accounts hidden
+([docs/doctor.md](docs/doctor.md)). This is the way to update
 any earlier install, including one made with `scripts/live-relevo.mjs`, which installs only `mods/relevo`.
 
 ### After Herdr updates
@@ -399,12 +409,18 @@ shows.
   can't name each port's process), `ps -ax -o pid,ppid,comm` and `lsof -d cwd` for the listening processes, to show each
   terminal's ports and servers started in other apps under your home folder. For a shell an ended Claude session left it
   also asks `ps`, `stat` and `pgrep` if anyone typed in it later than 5 seconds after that or something runs in it, again when you press **Tidy**.
-  Nothing is written.
+  Nothing is written. On Linux, input typed within about 8 seconds of the last read may not be recorded, so **Tidy** can offer
+  a shell you just typed in; a shell with a command still running is never closed.
 - Every 45 seconds while the window can be seen it reads CPU load, memory and disk for the pressure pill with `sysctl`
   (`vm_stat` without a memory level) and `df`, or `/proc` and `df` on Linux.
+- When the Sidebar opens, and after its three-second tick comes over ten seconds late, it runs
+  `sysctl -n kern.sleeptime kern.waketime kern.boottime`, and `/usr/bin/perl` to compare the system clock that counts
+  sleep with the one that doesn't. That tells the Mac's sleep, however many times it woke, from a closed Sidebar, so
+  a sleep of over two minutes doesn't count as agent time.
 - Once when Reviews opens, and on its refresh, runs `command -v` for each known agent CLI and `herdr integration status` in your
   login shell; **Update hook** runs `herdr integration install <cli>`.
 - When Settings opens, and on Health's **Refresh**, runs your Codex `launcher` with `--version` and, once per version, `codex features list` with the arguments Relevo gives a writer and a reviewer. That opens no session and sends no prompt. **Health** says if Codex refuses one of them or calls it deprecated; what Codex checks only as its screen opens is not covered.
+- When Settings opens, and on Health's **Refresh**, reads the `CLAUDE.md` (and the files it imports) and `rules` of `~/.claude` and of each other Claude account's folder. It changes them only when you click **Apply** in **Share my instructions**: it adds `@~/.claude/CLAUDE.md` at the top of the account's `CLAUDE.md`, with a `CLAUDE.md.relevo-backup-<time>` beside it, and links `rules`. A `rules` folder or a `CLAUDE.md` that is a link stays as it is. Dismissed accounts are kept in `~/.local/state/relevo/claude-instructions.json`.
 - A `--profile` (`-p`) in your Codex `launcher` is left out where Relevo asks `codex app-server`, which refuses it: the reviewer's config check and the quota read. That needs `codex` or `codex@version` as the command (a path to it works too), alone or after `VAR=value`, `command`, `exec`, `nohup`, `noglob`, `nocorrect`, `time`, `env` (`-i`, `-u NAME`), `nice` (`-n N`), `caffeinate` (`-dimsu`), `npx` (`-y`, `--yes`), `bunx`, `mise exec --` or `op run --`, and `-p` needs its value right after it. Written another way, such as `codex-nightly`, `npx -p` or a wrapper that passes `-p` on, those reads fail and the Codex reviewer doesn't open.
 - Runs `git`, `gh`, `hc`, `node` (for `codex app-server` quota reads and the Runs coordinator), `cat` (the hook's notes of a permission the screen cuts), `find` (to look for repos in a worktree's ignored folders) and the launchers in `config.js`; Files runs `/usr/bin/trash`, `open -R`, `mv -n` and `mkdir`. When the optional `relevo-labels.sh` hook is installed alongside `relevo-ask.sh` and Reviews is open, `PermissionRequest` approvals can be answered directly via the hook's official decision JSON instead of terminal keypresses. Run and Deep review agents start with a small `PATH` guard (`relevo-workflow/guard/bin`) that prevents accidental `hc server stop|restart|update` or `pkill herdr-core` calls from terminating the live Herdr session.
 - Quotas (`QUOTA_POLLING` and `QUOTA_STRATEGY` in `config.js` / Settings):
@@ -412,6 +428,7 @@ shows.
   - **`"direct"`** (opt-in): additionally polls Anthropic's usage endpoint using each Claude account's Keychain OAuth token (read-only; Relevo never refreshes or writes it), and falls back to ChatGPT's usage endpoint using `~/.codex/auth.json` (read-only) when `codex app-server` is unavailable. That happens only when Relevo can tell the login is the launcher's own: the launcher is `codex`, your login shell finds it as the binary OpenAI signed or its npm package's entry point (not an alias, a function, a wrapper or a version manager's shim) and `CODEX_HOME` is unset or `~/.codex`. Otherwise the quota shows as unavailable, with the reason, never another account's.
   - Earlier configs without `QUOTA_POLLING` stay on `direct` at runtime until you explicitly choose **Passive** or **Direct** in Settings; saving unrelated changes in Settings leaves `QUOTA_POLLING` unset rather than pinning `"direct"` (if you saved Settings on an older release that already wrote `"direct"`, you can switch to **Passive** in Settings).
   - **Quota routing (`QUOTA_STRATEGY`)**: `"least-used"` (default) picks the alternate with the most quota left; `"expiring-first"` prefers the alternate whose weekly quota resets soonest when rerouting or picking the best account (showing its reset hint in handoffs and alerts). Any Claude account can also be temporarily paused from automatic routing (including runs and Deep review defaults) in the accounts menu or Account usage popup until Herdr restarts or you resume it, without editing `config.js`.
+  - **Fable's own weekly limit**: no reading reports it, so Relevo learns it from a Claude session with the hook that stops on a message that names it ("Fable limit reached"). A stop that names no limit marks nothing, and Deep review's own reviewers run without hooks, so a limit they hit is not learned. The reset time is a guess: the account's weekly one. Until then, or until Fable answers there again, Deep review and **Continue with…** keep Fable off that account; **Clear** in either place removes the mark. Restarting Herdr forgets it, unless the stopped session is still open.
 - Reads each Claude account's `history.jsonl` to rank the skills a PR's menu and Dispatch offer (counts only), its short
   one-line prompts to suggest quick replies you keep typing, and its sessions for `⌥⌘E`, with the title, branch and
   PR from the end of each session file (in memory, never written anywhere). `⌥⌘E` also reads the first line of Codex's sessions of the last 30 days, archived ones aside,
@@ -419,7 +436,7 @@ shows.
 - When an Antigravity account is on, reads `~/.gemini/antigravity-cli/history.jsonl` (what you typed, and in which folder) and the end of
   those conversations' transcripts under `~/.gemini/antigravity-cli/brain/`, for what each does, asks and last said. Kept in memory only.
 - Reads the end of each working Claude agent's transcript for what it is doing, and its screen when the transcript stands still for a minute.
-- Reads every Claude account's `projects/` transcripts, Codex's `~/.codex/sessions`, and (when an Antigravity account is configured) `~/.gemini/antigravity/brain/` for token counts (message
+- Reads every Claude account's `projects/` transcripts, Codex's `~/.codex/sessions`, and (when an Antigravity account is configured) `~/.gemini/antigravity/brain/` and `~/.gemini/antigravity-cli/brain/` for token counts (message
   ids, models, token numbers, folders, session titles), and Claude Desktop's session files in
   `~/Library/Application Support/Claude/claude-code-sessions` (title, folder, and whether a session asks or waits for
   a review). Keeps the counts in `~/.local/state/relevo/usage/` and snoozed items in `~/.local/state/relevo/snoozed.json`.
@@ -437,7 +454,7 @@ shows.
   - **Secrets CLI (`node scripts/relevo-secret.mjs`)**: stores secrets in macOS Keychain (up to about 2.7 KB each; for a longer one, save its `op://` reference), runs subprocesses with streaming stdout/stderr redaction, and lets agents request missing secrets via a masked card in Reviews without ever putting values in chat.
   - **Stacked PR restack**: detects PRs whose base branch already merged and offers a 2-step **Restack** action that rebases inside a temporary detached worktree, pushes with `--force-with-lease`, and retargets the PR base.
   - **Post-reboot revive**: records active agent sessions against the host boot ID and offers one-click **Restart all** / **Dismiss** in Reviews after a machine restart.
-  - **MCP server (`node scripts/relevo.mjs mcp`)**: runs only while an MCP client you set up starts it, for example `claude mcp add relevo -- node <this folder>/scripts/relevo.mjs mcp`. It talks over stdio, opens no port and changes nothing. It reads the quota snapshots, the runs and the Land Trains, and answers with percentages and reset times, the titles you gave runs and tasks, their states and branches, account names, PR links and titles and why a train stopped, in Relevo's words. The client sends those to its model's provider, for all your accounts alike. Prompts, commands, session titles and paths are left out: a run you didn't title is named by its prompt, so it and its tasks appear by id, without their branch, and so do runs saved before Relevo noted who named them.
+  - **MCP server (`node scripts/relevo.mjs mcp`)**: runs only while an MCP client you set up starts it, for example `claude mcp add relevo -- node <this folder>/scripts/relevo.mjs mcp`. It talks over stdio, opens no port and changes nothing. It reads the quota snapshots, the runs and the Land Trains, and answers with percentages and reset times, the titles you gave runs and tasks, their states and branches, account names, PR links and titles and why a train stopped, in Relevo's words. The client sends those to its model's provider, for all your accounts alike. Prompts, commands, session titles and paths are left out: a run you didn't title is named by its prompt, so it and its tasks appear by id, without their branch, and so do runs saved before Relevo noted who named them. See [docs/mcp.md](docs/mcp.md) for `--root`/`--home` flags, Claude Code/Codex setup, and Janusly stdio integration.
   - **Opt-in Glance SSE feed (`GLANCE_ENABLED = true`)**: exports a compact (≤15 KB) status snapshot of Relevo's PR queue, Runs, quotas, and machine health to `~/.local/state/relevo/glance/snapshot.json` and pairs with `node scripts/relevo.mjs glance start` (`127.0.0.1:7790`, `0600` Bearer token, optional `--tailscale` pinning) for menu bars, Raycast, Shortcuts, or scripts. Remote single-turn Allow/Deny works for Claude Code `PermissionRequest` hooks (`answer`) and, only with `GLANCE_CODEX_APPROVALS = true` (off by default, because the command goes to every Glance client), Codex command approvals (`screen-answer`, which re-verifies the live screen's prompt hash before pressing any key and discards stale answers without sending keys); Antigravity waits, truncated commands (>240 chars) and multi-line Codex commands stay read-only. See [docs/glance.md](docs/glance.md) for setup, schema, `curl` examples, and how it compares to Herdr's official mobile app.
 - Writes `~/relevo-backups/deletions.log` (each worktree it removes: time, repo, path, branch, commit, and any ignored files you confirmed deleting),
   `~/.local/state/relevo/ledger.jsonl` (agent time), `~/.local/state/relevo/replies.json` (how often you send
@@ -454,18 +471,20 @@ shows.
   statusline writes to `~/.cache/herdr-relevo/quota-<account>.json` (only when the values change, or an idle session's
   old values look new); `agent.account`, `agent.jira` and
   `agent.transcript` terminal labels from a Claude hook, for account chips, per-ticket time and resumed handoffs.
-- That hook is one optional Claude hook on four events (SessionStart, Stop, SessionEnd, PermissionRequest), in bash with
-  `jq`. On the first three it only sets terminal labels: account, ticket, session file and background tasks. On a
+- That hook is one optional Claude hook on seven events (SessionStart, Stop, StopFailure, SessionEnd, Notification,
+  UserPromptSubmit, PermissionRequest), in bash with `jq`. On all but the last it sets terminal labels: account, ticket,
+  session file, background tasks, model and why a turn stopped. On a
   permission request it writes what the agent asks (the tool and its whole input, such as a command) to
   a file per request under `~/.local/state/relevo/asks/<terminal>/`, readable only by you, removed after a minute or when the turn ends, and keeps the question a turn ended with in `~/.local/state/relevo/questions/<terminal>` until you answer; it never answers
   the request. Without it Relevo still runs; you lose account chips, resumed handoffs (handoffs use the note) and the
   background-task marker, ticket time falls back to the ticket in the branch name, and a command or plan longer than the
   agent's screen shows as "Can't read all of what this asks" instead of whole. The card only uses a note when it is the one request noted as the wait began and its end is
   exactly what the screen still shows. To set it up, tell your agent: `Read ~/.config/herdr-app/mods/relevo/hooks/HOOK.md and follow it.`
+- **Local-only, no telemetry, not workplace monitoring**: Relevo runs on your own computer, for your own work, with no telemetry and no hosted service. What it reads of your Claude Code, Codex, Antigravity and Claude Desktop sessions leaves your Mac only through what you use: the agents and reviewers it starts for you (and so their model providers), GitHub when you open a draft pull request or post a draft review (with the run's prompt, the agent's summary or the review), and the MCP clients, Glance feeds and webhooks you set up. It is a personal developer tool for your own work, not for monitoring other people.
 
 ## Website
 
-`site/` is the landing page, published at <https://johnny4young.github.io/herdr-relevo/> on every push to `main` that changes it: static HTML, CSS and one script, with no build step and nothing loaded from another host. Open `site/index.html`, or serve the folder. `node scripts/shots/site.mjs` redraws its pictures from the mods.
+`site/` is the landing page, published at <https://johnny4young.github.io/herdr-relevo/> on every push to `main` that changes it: static HTML, CSS and scripts, with no build step and nothing loaded from another host. Open `site/index.html`, or serve the folder. `node scripts/shots/site.mjs` redraws its pictures from the mods.
 
 ## Tests
 

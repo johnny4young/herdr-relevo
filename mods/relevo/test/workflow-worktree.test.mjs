@@ -279,6 +279,7 @@ test('prepareSnapshotReview detaches at HEAD on a clean repo and rejects an unbo
   fs.mkdirSync(unborn);
   execFileSync('git', ['init', '-q'], { cwd: unborn });
   await assert.rejects(prepareSnapshotReview({ root: unborn, home }), /no commits yet/);
+  await assert.rejects(prepareSnapshotReview({ root: base, home }), /Choose the repository root \(/);
 });
 
 test('a review worktree never runs the hooks its commit carries', async (t) => {

@@ -118,7 +118,7 @@ export async function checkoutRepo(dir, base = null) {
   if (base) { const common = await commonOf(base); return { common, env: await trustedEnv({ base, common, path: dir }) }; }
   // Each path as the disk spells it, so a name in other letter case is still the same folder.
   const top = fs.realpathSync.native(dir), dotGit = path.join(top, '.git'), stat = fs.lstatSync(dotGit, { throwIfNoEntry: false });
-  if (!stat) throw Error('Choose the repository root');
+  if (!stat) throw Error(`Choose the repository root (${dir})`);
   if (stat.isSymbolicLink()) throw Error(LAYOUT);
   if (stat.isDirectory()) {
     // A `commondir` there would make git use another repository's objects, refs and config. A run's worktree has a

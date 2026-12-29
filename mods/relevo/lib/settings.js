@@ -107,6 +107,7 @@ export function renderConfig(c) {
     "",
     "// Each Claude account: `launcher` is the shell command that starts it, `claudeDir` its",
     "// CLAUDE_CONFIG_DIR under home, `bg`/`fg` its chip colors, `provider` its CLI (lib/providers.js; \"claude\" if unset).",
+    "// An account outside ~/.claude doesn't load its CLAUDE.md and rules; Settings > Health can share them.",
     list("ACCOUNTS", c.ACCOUNTS),
     "",
     block(c.CODEX, 0, "export const CODEX = ", ";"),
@@ -138,6 +139,8 @@ export function renderConfig(c) {
     flat("REPLIES", c.REPLIES ?? []),
     "",
     "// Who reviews a PR in Deep review: an account (\"repo\" is the repo's own), its model (empty: the default) and effort.",
+    "// \"opus\" is Opus 5.6 since Claude Code 2.1.354. If your organization needs zero data retention and isn't confirmed for 5.6,",
+    "// use \"claude-opus-5-5\". Without an effort, 5.6 models start at medium.",
     list("DEEP_REVIEW", c.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW),
     "",
     ...(QUOTA_POLLING_MODES.includes(c.QUOTA_POLLING) ? [

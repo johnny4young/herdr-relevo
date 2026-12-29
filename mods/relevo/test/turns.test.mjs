@@ -232,3 +232,43 @@ test("TurnWatch times a turn from when it first sees it, the same start its toke
   assert.equal(r.write, 4_000);
   assert.ok(r.took <= 5, `took counts from first sight, not a.since (${r.took}s)`);
 });
+
+test("a turn receipt drops the Mac's sleep from its time, not a stopped tick", async (t) => {
+  const start = Date.parse("2026-11-05T18:00:00Z"), at = (min) => start / 1000 + min * 60;
+  const sysctl = (...secs) => ({ code: 0, stdout: secs.map((s) => `{ sec = ${s}, usec = 0 } Thu Nov  5 13:00:00 2026\n`).join("") });
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const real = fake.exec;
+  // The tick stops for two hours after the first minute: what sysctl answers, the turn's seconds, and all the Mac slept.
+  for (const [i, [name, says, took, slept]] of [
+    ["only the Sidebar was closed", sysctl(0, 0, at(-60)), 7260],
+    ["it slept for an hour of it", sysctl(at(30), at(90), at(-60)), 3660],
+    ["it slept several times, 70 minutes in all", sysctl(at(80), at(90), at(-60)), 3060, 470],
+    ["sysctl fails", { code: 1, stdout: "" }, 60],
+  ].entries()) {
+    resetFake();
+    t.mock.timers.setTime(start);
+    let clock = 400;
+    fake.exec = (cmd, args) => {
+      if (cmd === "/usr/bin/perl") return slept ? { code: 0, stdout: String(clock * 60) } : null;
+      return cmd === "sysctl" ? says : real(cmd, args);
+    };
+    const main = join(dir, `sleep-${i}.jsonl`);
+    writeFileSync(main, "");
+    const watch = new TurnWatch(), labels = new Map([["t1", { "agent.transcript": main }]]);
+    const tick = (status) => watch.agents([{ address: "t1", status, tab_name: "sleepy" }], labels);
+    // The ledger keeps what the Mac had slept before the turn.
+    if (slept) fake.stored["relevo.ledger.slept"] = clock * 60;
+    tick("working");
+    await settle();
+    t.mock.timers.tick(60_000);
+    tick("working");
+    t.mock.timers.tick(2 * 3600_000);
+    clock = slept;
+    appendFileSync(main, line(1, 5000));
+    tick("done");
+    // The ledger's tick comes right after and moves that total on.
+    if (slept) fake.stored["relevo.ledger.slept"] = clock * 60;
+    await settle();
+    assert.equal(fake.stored[TURNS][0].took, took, name);
+  }
+});

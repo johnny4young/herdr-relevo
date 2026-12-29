@@ -1467,7 +1467,7 @@ test("a run whose reviewer opens late waits for it after the checks, then review
   await assert.rejects(f.runtime.command({ action: "assign-reviewer", taskId: id, reviewer: { address: "other" } }), /already has its reviewer/);
 });
 
-test("a snapshot second opinion isolates the reviewer from live writer edits and never becomes stale", async (t) => {
+test("a snapshot second opinion of a writer in a subfolder isolates the reviewer from its live edits and never becomes stale", async (t) => {
   const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-snap-rt-"));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const home = path.join(base, "home"), repo = path.join(base, "repo");
@@ -1475,14 +1475,17 @@ test("a snapshot second opinion isolates the reviewer from live writer edits and
   const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" });
   git(repo, "init", "-q"); git(repo, "config", "user.email", "test@example.invalid"); git(repo, "config", "user.name", "Test");
   fs.writeFileSync(path.join(repo, "app.js"), "export const v = 1;\n");
-  fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\n");
+  fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules/\nscratch/\n");
   fs.mkdirSync(path.join(repo, "node_modules")); fs.writeFileSync(path.join(repo, "node_modules", "dep.js"), "");
+  const writer = path.join(repo, "packages", "api"), nested = path.join(repo, "scratch", "nested");
+  fs.mkdirSync(writer, { recursive: true }); fs.writeFileSync(path.join(writer, "index.js"), "");
   git(repo, "add", "."); git(repo, "commit", "-qm", "init");
+  fs.mkdirSync(nested, { recursive: true }); git(nested, "init", "-q");
   fs.writeFileSync(path.join(repo, "app.js"), "export const v = 2;\n");
   fs.writeFileSync(path.join(repo, "extra.js"), "export const extra = true;\n");
   fs.writeFileSync(path.join(home, "relevo-goals.json"), JSON.stringify({ goals: [{ id: "g1", state: "open" }] }));
 
-  const sends = [], actorCwd = new Map([["writer-1", repo]]);
+  const sends = [], actorCwd = new Map([["writer-1", writer], ["writer-2", nested]]);
   const runCommand = async ([, ...args]) => {
     if (args[0] === "get") return { code: 0, stdout: JSON.stringify({ state: "live", status: { app: "codex", state: "idle" }, cwd: actorCwd.get(args[2]) ?? repo, turn: 1 }) };
     if (args[0] === "send") { sends.push(args); return { code: 0, stdout: "", stderr: "" }; }
@@ -1502,12 +1505,14 @@ test("a snapshot second opinion isolates the reviewer from live writer edits and
     fs.writeFileSync(path.join(repo, "app.js"), "export const v = 999;\n");
     return [{ argv: ["npm", "test"], code: 0, stdout: "ok", stderr: "" }];
   } });
-  const created = await runtime.command({ action: "create", start: true, task: {
+  const opinion = {
     goalId: "g1", title: "Second opinion · repo", criteria: "Is it safe?",
     root: snap.path, reviewBase: snap.base, reviewSource: snap.source,
     executor: { address: "writer-1", label: "Writer" }, reviewer: { address: "rev-1", label: "Reviewer" },
     checks: [["npm", "test"]], reviewOnly: true,
-  } });
+  };
+  await assert.rejects(runtime.command({ action: "create", task: { ...opinion, executor: { address: "writer-2" } } }), /different checkout/);
+  const created = await runtime.command({ action: "create", start: true, task: opinion });
   const id = created.result.taskId, task = () => runtime.read().tasks.find((x) => x.id === id);
   // Git and the checks can outlast the grace a tick gives them.
   const until = async (done) => { for (let i = 0; i < 60 && !done(); i++) { await runtime.tick(); if (!done()) await new Promise((resolve) => setTimeout(resolve, 100)); } };

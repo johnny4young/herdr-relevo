@@ -25,7 +25,7 @@ jobs:
           check-latest: true
       - name: Tests
         working-directory: mods/relevo
-        # Linux has no sandbox-exec: the runs' git runs unsandboxed there, and the sandbox tests run on a Mac.
+        # Linux has no sandbox-exec: the runs' git runs unsandboxed here, and the sandbox tests run in the sandbox job.
         env:
           RELEVO_TEST_NO_SANDBOX: "1"
         run: ls test/*.test.mjs > /dev/null && node --test 'test/*.test.mjs'
@@ -47,3 +47,22 @@ jobs:
         run: npx --yes eslint@10.17.0 mods scripts site
       - name: No machine paths in the mods
         run: "! grep -rIn --exclude-dir=test -e '/Users/' -e '/home/[a-z]' mods layouts keys.json"
+
+  sandbox:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+      - name: Sandbox tests
+        working-directory: mods/relevo
+        # Without sandbox-exec or git-lfs these tests skip and node still exits 0, as it does for a missing file.
+        # The time limit names a stuck test, and the forced exit stops waiting for what it left running.
+        run: |
+          suites=$(printf 'test/%s.test.mjs ' run-sandbox trusted-git adopt-worktree workflow-worktree run-snapshots review-seen trees worktree-triage)
+          ls $suites > /dev/null
+          node --test --test-timeout=180000 --test-force-exit --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/sandbox.tap" $suites
+          grep -x '# skipped 0' "$RUNNER_TEMP/sandbox.tap"
