@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -25,9 +25,6 @@ test('no mod view draws a 2–6 px left accent bar', () => {
 });
 
 test('landing page CSS draws no 2–6 px left accent bar', () => {
-  const cssPath = join(repoRoot, 'site', 'site.css');
-  assert.ok(existsSync(cssPath));
-  const css = readFileSync(cssPath, 'utf8');
-  assert.doesNotMatch(css, /\bborder-(?:left|inline-start)\s*:\s*[2-6]px\b/);
-  assert.doesNotMatch(css, /\bborder-(?:left|inline-start)-width\s*:\s*[2-6]px\b/);
+  const css = readFileSync(join(repoRoot, 'site', 'site.css'), 'utf8');
+  assert.doesNotMatch(css, /\bborder-(?:left|inline-start)(?:-width)?\s*:[^;{}]*(?<![\d.])[2-6]px\b/);
 });
