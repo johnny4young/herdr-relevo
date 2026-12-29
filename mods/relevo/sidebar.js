@@ -31,6 +31,7 @@ import { AliveWatch } from "./alive.js";
 import { MachineWatch } from "./machine-watch.js";
 import { ReviveWatch } from "./revive-watch.js";
 import { TurnWatch } from "./turns.js";
+import { watchFableLimit } from "./fable-limit.js";
 import { smokeAfterUpdate } from "./smoke-watch.js";
 import { taskBag } from "./lib/tasks.js";
 
@@ -71,6 +72,7 @@ export class Sidebar {
       this.watch.tick(snap);
       this.agentWatch.tick(snap);
       this.turns.agents(agentsList, labels);
+      watchFableLimit(termsList, this.quota);
       bag.track(cx.spawn(async () => {
         await cacheExpiryAlerts(shared(AGENT_CONTEXT), agentsList, panesList);
       }));

@@ -1,0 +1,57 @@
+name: Sandbox
+
+# Kept out of CI and not required: GitHub often has no macOS machine, and the job is then cancelled before it starts.
+on:
+  schedule:
+    - cron: '41 7 * * *'
+  workflow_dispatch:
+  pull_request:
+    # What the eight suites below load.
+    paths:
+      - .github/workflows/sandbox.yml
+      - .nvmrc
+      - mods/relevo/*.js
+      - mods/relevo/lib/**
+      - mods/relevo/runtime/**
+      - mods/relevo/test/fake/**
+      - mods/relevo/test/run-sandbox.test.mjs
+      - mods/relevo/test/trusted-git.test.mjs
+      - mods/relevo/test/adopt-worktree.test.mjs
+      - mods/relevo/test/workflow-worktree.test.mjs
+      - mods/relevo/test/run-snapshots.test.mjs
+      - mods/relevo/test/review-seen.test.mjs
+      - mods/relevo/test/trees.test.mjs
+      - mods/relevo/test/worktree-triage.test.mjs
+      - mods/relevo-files/*.js
+      - mods/relevo-files/lib/**
+      - mods/relevo-spaces/git.js
+      - mods/relevo-spaces/trusted-git.js
+      - mods/relevo-spaces/lib/porcelain.js
+
+# A new push replaces a pull request's run.
+concurrency:
+  group: sandbox-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          check-latest: true
+      - name: Sandbox tests
+        working-directory: mods/relevo
+        # Without sandbox-exec or git-lfs these tests skip and node still exits 0, as it does for a missing file.
+        # The time limit names a stuck test, and the forced exit stops waiting for what it left running.
+        run: |
+          suites=$(printf 'test/%s.test.mjs ' run-sandbox trusted-git adopt-worktree workflow-worktree run-snapshots review-seen trees worktree-triage)
+          ls $suites > /dev/null
+          node --test --test-timeout=180000 --test-force-exit --test-reporter=spec --test-reporter-destination=stdout --test-reporter=tap --test-reporter-destination="$RUNNER_TEMP/sandbox.tap" $suites
+          grep -x '# skipped 0' "$RUNNER_TEMP/sandbox.tap"

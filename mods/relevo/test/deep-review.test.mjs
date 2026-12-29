@@ -379,6 +379,10 @@ test("the fix at a glance: majors handled and left, Ask to fix on what is left, 
   const { statusWords } = await import("../lib/run-panel.js");
   assert.equal(statusWords({ state: "needs_you", checks: [["make", "test"]], checksResult: [{ argv: ["make", "test"], code: 0 }], reviewer: { label: "Codex" },
     attempts: [{ role: "executor", report: { status: "completed" } }, { role: "reviewer", report: { status: "completed" } }] }).text, "Ready to accept · make test passed · Codex approved");
+  assert.equal(statusWords({ state: "needs_you", checks: [["npm", "test"], ["pytest"]], checksResult: [{ argv: ["npm", "test"], code: 0 }, { argv: ["pytest"], code: "skipped" }], reviewer: { label: "Codex" },
+    attempts: [{ role: "executor", report: { status: "completed" } }, { role: "reviewer", report: { status: "completed" } }] }).text, "Ready to accept · 1 of 1 check passed · 1 not run · Codex approved");
+  assert.equal(statusWords({ state: "needs_you", checks: [["pytest"]], checksResult: [{ argv: ["pytest"], code: "skipped" }], reviewer: { label: "Codex" },
+    attempts: [{ role: "reviewer", report: { status: "completed" } }] }).text, "Ready to accept · tests not run · Codex approved");
 });
 
 test("an accepted run commits with the writer's message in the repository's style, never the prompt", async () => {
@@ -621,5 +625,32 @@ test("DeepReviewDialog shows blocked badge on blocked accounts and omits 0% on w
   const menuTree = d.render();
   assert.doesNotMatch(text(find(menuTree, "deep-0-account-personal")), /0%/);
   assert.match(text(find(menuTree, "deep-0-account-codex")), /blocked/);
+  d.close();
+});
+
+test("a Fable reviewer leaves an account out of Fable and keeps its model on another Claude account", async () => {
+  const { deepReviewers } = await import("../deep-review.js");
+  const { DeepReviewDialog, DEEP_LAST } = await import("../deep-review-dialog.js");
+  const { FABLE_LIMITS } = await import("../lib/quota-routing.js");
+  const now = Date.now() / 1000, mark = { at: now - 60, resets: now + 2 * 86400 };
+  const q = (pct) => ({ updated: now, h5: { pct, resets: now + 3600 }, d7: { pct, resets: now + 2 * 86400 } });
+  const quotas = { personal: q(40), work: q(35), codex: q(10) };
+  const setup = [{ account: "repo", model: "fable", effort: "high" }, { account: "repo", model: "opus", effort: "high" }];
+  const picks = () => deepReviewers("me/app", quotas, setup).map((r) => [r.model, r.key]);
+  fake.stored[FABLE_LIMITS] = { personal: mark, work: mark };
+  assert.deepEqual(picks(), [["opus", "personal"]], "with no account left for Fable, that reviewer sits out");
+  fake.stored[FABLE_LIMITS] = { personal: mark };
+  assert.deepEqual(picks(), [["fable", "work"], ["opus", "personal"]]);
+
+  fake.stored[DEEP_LAST] = setup;
+  fake.props = { pr: { url: PR.url, number: 7, repo: "me/app", headRefOid: "a".repeat(40) }, folder: "/work/app", overlay: 1 };
+  const d = new DeepReviewDialog(), cx = fakeCx();
+  d.init({}, cx); await flush();
+  d.quotas = quotas;
+  const tree = d.render();
+  assert.match(text(find(tree, "deep-0-account")), /Fable full/);
+  assert.doesNotMatch(text(find(tree, "deep-1-account")), /Fable full/);
+  d.switchTightAccounts(cx);
+  assert.deepEqual(d.rows.map((r) => [r.account, r.model.value()]), [["work", "fable"], ["repo", "opus"]], "Work, not Codex with more room");
   d.close();
 });

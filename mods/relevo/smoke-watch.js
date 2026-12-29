@@ -15,7 +15,7 @@ export async function smokeAfterUpdate() {
   await writeTextFile(file, `${JSON.stringify(smokeRecord(result), null, 2)}\n`, text).catch(() => {});
   if (result.failed) {
     const first = result.results.find((r) => r.level === "fail")?.text;
-    notify({ level: "error", title: `Relevo may not work with Herdr ${result.app ?? ""}`.trim(), body: `${first}. More: node scripts/relevo.mjs smoke`, timeout: 30000 });
+    notify({ level: "error", title: `Relevo may not work with Herdr ${result.app ?? ""}`.trim(), body: `${first}. More: relevo smoke (or node scripts/relevo.mjs smoke)`, timeout: 30000 });
   }
   return result;
 }

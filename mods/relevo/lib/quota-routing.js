@@ -5,6 +5,8 @@ export const NEAR_FULL = 90;
 export const TIGHT_MINUTES = 15;
 export const QUOTA_STRATEGIES = ["least-used", "expiring-first"];
 export const ROUTING_PAUSED = "relevo.quota.paused";
+// { account: { at, resets, terminal } }: the accounts out of Fable, with room for every other model.
+export const FABLE_LIMITS = "relevo.quota.fable";
 
 const EXPIRING_REASON_HOURS = 24;
 const EXPIRING_MIN_FREE = 10;
@@ -15,6 +17,9 @@ export const isWindowExhaustedBlock = (q) => Boolean(q?.blocked?.exhausted);
 export const usedOf = (q) => Math.max(q?.h5?.pct ?? 0, q?.d7?.pct ?? 0);
 export const tightWindow = (q) => ((q?.h5?.pct ?? 0) >= (q?.d7?.pct ?? 0) ? "5h" : windowLabel(q?.d7, "7d"));
 export const quotaStrategy = (cfg) => (QUOTA_STRATEGIES.includes(cfg?.QUOTA_STRATEGY) ? cfg.QUOTA_STRATEGY : "least-used");
+
+export const isFable = (model) => /\bfable\b/i.test(model ?? "");
+export const fableLimit = (limits, key, model, now = Date.now() / 1000) => (isFable(model) && limits?.[key]?.resets > now ? limits[key] : null);
 
 export const normalizePaused = (raw) =>
   new Set((Array.isArray(raw) || raw instanceof Set ? [...raw] : []).filter((k) => typeof k === "string" && k));
@@ -43,14 +48,15 @@ export function expiringReason(q, now = Date.now() / 1000) {
 }
 
 // Returns null while an account has comfortable room, else why starting new work there is risky.
-export function quotaRisk(q, { nearFull = NEAR_FULL, tightMinutes = TIGHT_MINUTES, now = Date.now() / 1000 } = {}) {
-  if (!q) return null;
-  if (q.blocked) {
+export function quotaRisk(q, { nearFull = NEAR_FULL, tightMinutes = TIGHT_MINUTES, now = Date.now() / 1000, fable = null } = {}) {
+  if (!q && !fable) return null;
+  if (q?.blocked) {
     const pct = hasWindows(q) ? Math.round(usedOf(q)) : 100;
     return { level: "blocked", pct, minutes: 0, window: null, reason: `is blocked (${q.blocked.reason})` };
   }
   const pct = Math.round(usedOf(q)), win = tightWindow(q);
   if (pct >= 100) return { level: "full", pct, minutes: 0, window: win, reason: `is full (${win})` };
+  if (fable) return { level: "fable", pct, minutes: 0, window: "7d", reason: "Fable limit reached" };
   const m5 = fullIn(q.h5, now), m7 = fullIn(q.d7, now);
   const minutes = [m5, m7].filter((m) => m != null).sort((a, b) => a - b)[0] ?? null;
   if (minutes !== null && minutes <= tightMinutes) {
@@ -74,11 +80,11 @@ function expiringScore(q, now) {
 
 // Eligible alternates with comfortable room, ordered by strategy (known before unknown).
 export function rankAlternates(key, candidates, quotas, opts = {}) {
-  const { strategy = "least-used", now = Date.now() / 1000, disabled = null, ...riskOpts } = opts;
+  const { strategy = "least-used", now = Date.now() / 1000, disabled = null, model = null, limits = null, ...riskOpts } = opts;
   const mode = QUOTA_STRATEGIES.includes(strategy) ? strategy : "least-used";
   const excluded = normalizePaused(disabled);
   const items = [...new Set(candidates)]
-    .filter((k) => k && k !== key && !excluded.has(k) && !quotaRisk(quotas?.[k], { ...riskOpts, now }))
+    .filter((k) => k && k !== key && !excluded.has(k) && !quotaRisk(quotas?.[k], { ...riskOpts, now, fable: fableLimit(limits, k, model, now) }))
     .map((k, i) => {
       const q = quotas?.[k], known = hasWindows(q);
       return {

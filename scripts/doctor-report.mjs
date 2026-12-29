@@ -36,9 +36,11 @@ export function names({ root, source, home, redact, env }) {
   const real = (file) => { try { return fs.realpathSync(file); } catch { return path.resolve(file); } };
   const homes = [path.resolve(home), real(home)];
   const inHome = (file) => { const at = homes.find((dir) => file.startsWith(`${dir}/`)); return at ? `~${file.slice(at.length)}` : file; };
-  // Install also copies files the person added to the checkout, so only the ones git tracks are Relevo's.
+  // Install also copies files the person added to the source, so only the ones git tracks, or a release lists, are Relevo's.
+  let listed = '';
+  try { listed = fs.readFileSync(path.join(source ?? '', 'FILES'), 'utf8'); } catch { /* a checkout */ }
   const tracked = source ? ask('git', ['-c', 'core.fsmonitor=false', '-C', source, 'ls-files', '-z', 'mods', 'layouts'], env, 5000) : { stdout: '' };
-  const files = new Set([...RELEVO_MODS.map((mod) => `mods/${mod}`), ...tracked.stdout.split('\0')]);
+  const files = new Set([...RELEVO_MODS.map((mod) => `mods/${mod}`), ...tracked.stdout.split('\0'), ...listed.split('\n')]);
   const accounts = new Map();
   const account = (key) => {
     if (PUBLIC_ACCOUNTS.has(key)) return key;

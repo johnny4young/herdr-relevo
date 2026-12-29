@@ -5,6 +5,7 @@ import { contextOfPath, inFocus } from "./context.js";
 import { CONTEXTS, FALLBACK } from "./config.js";
 import { runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
 import { bestAlternate, isWindowExhaustedBlock } from "./lib/quota-routing.js";
+import { handoffModel } from "./handoff.js";
 import { newResults } from "./lib/run-alerts.js";
 import { batchScope } from "./lib/workflow-preferences.js";
 import { VERDICT } from "./lib/run-words.js";
@@ -188,7 +189,7 @@ export function quotaAlerts(quotas, opts = {}) {
         if (!first && (!context || inFocus(context.key))) {
           playSound("sounds/quota.mp3");
           const handoff = knownAccount(key);
-          const alt = handoff ? bestAlternate(key, FALLBACK, quotas, routeOpts) : null;
+          const alt = handoff ? bestAlternate(key, FALLBACK, quotas, { ...routeOpts, model: handoffModel(key) }) : null;
           const detail = alt ? [alt.room != null ? `${alt.room}% room` : null, alt.reason ?? null].filter(Boolean).join(" · ") : "";
           notify({
             title: `${accountOf(key).label} blocked · ${reason}`,
@@ -221,7 +222,7 @@ export function quotaAlerts(quotas, opts = {}) {
       if (first || (context && !inFocus(context.key))) continue;
       playSound("sounds/quota.mp3");
       const handoff = full && knownAccount(key);
-      const alt = handoff ? bestAlternate(key, FALLBACK, quotas, routeOpts) : null;
+      const alt = handoff ? bestAlternate(key, FALLBACK, quotas, { ...routeOpts, model: handoffModel(key) }) : null;
       const detail = alt ? [alt.room != null ? `${alt.room}% room` : null, alt.reason ?? null].filter(Boolean).join(" · ") : "";
       const out = runsOut(w, name === "5h" ? FIVE_HOURS : w.span ?? WEEK);
       const when = w.pct >= 100 ? "" : out ? ` · 100% at ${clock(out)}` : "";

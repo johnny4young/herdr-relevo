@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { acceptanceEffect, queueSummary, resultMeta, workflowBucket, workflowCheckSummary, testCount, workflowItems } from '../lib/workflow-navigation.js';
+import { acceptanceEffect, draftBody, queueSummary, resultMeta, workflowBucket, workflowCheckSummary, testCount, workflowItems } from '../lib/workflow-navigation.js';
 import { runProgress } from '../lib/goal-workflow.js';
 import { dependencyWaitReason } from '../runtime/validation.mjs';
 import { runRow, runBucket } from '../lib/run-panel.js';
@@ -96,6 +96,17 @@ test('a check says what ran and, when its runner prints it, how many tests', () 
   assert.equal(workflowCheckSummary({ checks: [['npm', 'test'], ['npm', 'run', 'e2e']], checksResult: [ran(['npm', 'test'], 0, node), ran(['npm', 'run', 'e2e'], 0, mocha)] }).label, '2 checks passed · 10 tests');
   assert.equal(workflowCheckSummary({ checks: [['npm', 'test'], ['npm', 'run', 'lint']], checksResult: [ran(['npm', 'test'], 0, node), ran(['npm', 'run', 'lint'], 0, '')] }).label, '2 checks passed');
   assert.equal(workflowCheckSummary({ checks: [['npm', 'test'], ['npm', 'run', 'lint']], checksResult: [ran(['npm', 'test'], 0, node), ran(['npm', 'run', 'lint'], 1, '')] }).label, '1 of 2 checks failed: npm run lint');
+});
+
+test('workflowCheckSummary, resultMeta, and draftBody handle skipped checks distinctly from failures', () => {
+  const skipped = { argv: ['pytest'], code: 'skipped', stderr: "checks not run: the Python environment belongs to the writer's folder" };
+  const passed = { argv: ['npm', 'test'], code: 0, stdout: '' };
+  const failed = { argv: ['npm', 'test'], code: 1, stdout: '' };
+  assert.deepEqual(workflowCheckSummary({ checks: [['pytest']], checksResult: [skipped] }), { label: 'Not run', tone: 'muted' });
+  assert.deepEqual(workflowCheckSummary({ checks: [['npm', 'test'], ['pytest']], checksResult: [passed, skipped] }), { label: '1 of 1 check passed · 1 not run', tone: 'muted' });
+  assert.deepEqual(workflowCheckSummary({ checks: [['npm', 'test'], ['pytest']], checksResult: [failed, skipped] }), { label: '1 of 1 check failed: npm test · 1 not run', tone: 'failure' });
+  assert.equal(resultMeta({ checks: [['npm', 'test'], ['pytest']], checksResult: [passed, skipped], attempts: [] }), '1 of 1 check passed · 1 not run');
+  assert.match(draftBody({ criteria: 'Ship it', checksResult: [passed, skipped] }), /Checks: npm test passed, pytest not run\./);
 });
 
 test('a task whose reviewer failed to open lands in Needs me and surfaces in runProgress', () => {

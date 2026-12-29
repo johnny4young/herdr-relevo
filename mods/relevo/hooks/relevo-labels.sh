@@ -4,9 +4,9 @@
 # Optional Claude Code hook for Relevo. It only sets terminal labels; setup is in HOOK.md.
 #
 # As a hook (SessionStart, Stop, SessionEnd, StopFailure, Notification, UserPromptSubmit) it reads Claude's JSON on
-# stdin and sets agent.account, agent.jira, agent.transcript, agent.wait, agent.bg, agent.stop, agent.mcp and
-# agent.ask. On PermissionRequest it only notes what is asked, for the Inbox card. Outside Herdr it only notes the session in a
-# terminal for Relevo's Elsewhere list (see note_elsewhere).
+# stdin and sets agent.account, agent.jira, agent.transcript, agent.wait, agent.bg, agent.stop, agent.fable,
+# agent.model, agent.mcp and agent.ask. On PermissionRequest it only notes what is asked, for the Inbox card. Outside
+# Herdr it only notes the session in a terminal for Relevo's Elsewhere list (see note_elsewhere).
 # --check, --install and --uninstall manage it in the settings of each account in config.js. Needs jq.
 
 jq=jq
@@ -28,6 +28,10 @@ locate() {
 ACCOUNTS='[scan("key:\\s*\"([^\"]+)\"[^{}]*?claudeDir:\\s*\"([^\"]+)\"")]'
 STOP_ERR_JQ='((.error // "") | if type == "string" then ascii_downcase else "" end) | if test("^[a-z0-9][a-z0-9_-]{0,63}$") then . else "error" end'
 NOTIFY_TYPE_JQ='(.notification_type // "") | if type == "string" then . else "" end'
+
+# Whether Claude's error text names Fable's own limit ("Fable limit reached", "You've hit your Fable 5.1 limit").
+FABLE_JQ='.last_assistant_message | (type == "string" and test("\\bfable( [0-9.]+)?( weekly)? limit\\b"; "i"))'
+MODEL_JQ='(.model // "") | if type == "string" and test("^[A-Za-z0-9][][A-Za-z0-9._:/@-]{0,99}$") then . else "" end'
 
 # The question a turn ended with: its message's last line, when a sentence there ends in "?". One line, or nothing.
 QUESTION_JQ='(if .hook_event_name == "Stop" then .last_assistant_message // "" else "" end)
@@ -186,14 +190,15 @@ on_hook() {
   case $ev in
     SessionEnd)
       note_question ""
-      "$hc" label "$HC_TERMINAL_ID" agent.wait= agent.bg= agent.account= agent.jira= agent.transcript= agent.stop= agent.mcp= agent.ask= "agent.ended=$(date +%s)" >/dev/null 2>&1
+      "$hc" label "$HC_TERMINAL_ID" agent.wait= agent.bg= agent.account= agent.jira= agent.transcript= agent.stop= agent.fable= agent.model= agent.mcp= agent.ask= "agent.ended=$(date +%s)" >/dev/null 2>&1
       return 0
       ;;
     StopFailure)
-      local stop_err
+      local stop_err fable=""
       stop_err=$("$jq" -r "$STOP_ERR_JQ" <<<"$input" 2>/dev/null) || stop_err=error
       [ -n "$stop_err" ] || stop_err=error
-      "$hc" label "$HC_TERMINAL_ID" "agent.stop=$stop_err" agent.mcp= agent.ask= >/dev/null 2>&1
+      [ "$stop_err" = rate_limit ] && "$jq" -e "$FABLE_JQ" <<<"$input" >/dev/null 2>&1 && fable=$(date +%s)
+      "$hc" label "$HC_TERMINAL_ID" "agent.stop=$stop_err" "agent.fable=$fable" agent.mcp= agent.ask= >/dev/null 2>&1
       return 0
       ;;
     Notification)
@@ -222,7 +227,7 @@ on_hook() {
     *) return 0 ;;
   esac
   locate
-  local dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude} out wait bg account cwd transcript question branch jira="" ask=""
+  local dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude} out wait bg account cwd transcript question model branch jira="" ask=""
   dir=${dir%/}
   # Counts background tasks by type, most first, ties in the order they came.
   out=$("$jq" -r --arg rel "${dir#"$HOME"/}" --rawfile cfg "$config" '
@@ -235,16 +240,16 @@ on_hook() {
           | sort_by(-.[0]) | map(plural(.[0]; .[1])) | join(" · "))]
       elif ($c | length) > 0 then ["timer", "⏰ " + plural($c | length; "wakeup")]
       else ["", ""] end)
-    + [($cfg | '"$ACCOUNTS"' | map(select(.[1] == $rel)) | last | .[0] // ""), .cwd // "", .transcript_path // "", '"($QUESTION_JQ)"']
+    + [($cfg | '"$ACCOUNTS"' | map(select(.[1] == $rel)) | last | .[0] // ""), .cwd // "", .transcript_path // "", '"($QUESTION_JQ), ($MODEL_JQ)"']
     | .[]' <<<"$input" 2>/dev/null) || return 0
-  { IFS= read -r wait; IFS= read -r bg; IFS= read -r account; IFS= read -r cwd; IFS= read -r transcript; IFS= read -r question; } <<<"$out"
+  { IFS= read -r wait; IFS= read -r bg; IFS= read -r account; IFS= read -r cwd; IFS= read -r transcript; IFS= read -r question; IFS= read -r model; } <<<"$out"
   note_question "$question"
   [ -n "$question" ] && ask=question
   branch=$(git -C "${cwd:-$PWD}" branch --show-current 2>/dev/null)
   local ticket='(^|[^A-Za-z0-9_])([A-Z][A-Z0-9]+-[0-9]+)([^A-Za-z0-9_]|$)'
   [[ $branch =~ $ticket ]] && jira=${BASH_REMATCH[2]}
   "$hc" label "$HC_TERMINAL_ID" "agent.wait=$wait" "agent.bg=$bg" "agent.account=$account" "agent.jira=$jira" \
-    "agent.transcript=$transcript" "agent.stop=" "agent.mcp=" "agent.ask=$ask" "agent.ended=" >/dev/null 2>&1
+    "agent.transcript=$transcript" "agent.stop=" "agent.mcp=" "agent.ask=$ask" "agent.ended=" ${model:+"agent.model=$model"} >/dev/null 2>&1
   return 0
 }
 
