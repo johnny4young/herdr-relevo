@@ -31,7 +31,7 @@ export class LocalAddressed {
     for (const a of all) {
       if (staleAddressed(this.addressedLabel(a.address), a.status, this.terms.get(a.address)?.turn)) this.writeAddressed(a.address, "", cx);
     }
-    this.readWaitLabels(all, cx);
+    this.readWaitLabels();
   }
 
   readWaitLabels() {
@@ -71,41 +71,18 @@ export class LocalAddressed {
     this.scanLocal(cx);
   }
 
+  clearWaitLabels(address, cx) { this.writeWaitReset(address, "", cx); }
+
+  // Shown at once: a label takes about 0.65 s to arrive.
   writeWaitReset(address, value, cx) {
-    this.waitLabelling ??= {};
-    const k = this.terms?.get(address) ?? terminals().find((t) => t.address === address);
-    const entry = {
-      wait: value, armed: "",
-      beforeWait: k?.labels?.[WAIT_RESET_LABEL] ?? "",
-      beforeArmed: k?.labels?.[WAIT_ARMED_LABEL] ?? "",
-      doneAt: 0,
-    };
-    this.waitLabelling[address] = entry;
+    const labels = (this.terms?.get(address) ?? terminals().find((t) => t.address === address))?.labels;
+    const entry = { wait: value, armed: "", beforeWait: labels?.[WAIT_RESET_LABEL] ?? "", beforeArmed: labels?.[WAIT_ARMED_LABEL] ?? "", doneAt: 0 };
+    (this.waitLabelling ??= {})[address] = entry;
     cx.spawn(async (cx) => {
       const r = await exec("hc", ["label", address, `${WAIT_RESET_LABEL}=${value}`, `${WAIT_ARMED_LABEL}=`]).catch((e) => ({ code: 1, stderr: String(e) }));
       if (r.code === 0) { entry.doneAt = Date.now(); return; }
       if (this.waitLabelling[address] === entry) delete this.waitLabelling[address];
-      notify({ title: "Could not mark agent as waiting", body: r.stderr.trim().split("\n")[0], level: "warning" });
-      this.publish();
-      if (!taskBag(this).closed) cx.notify();
-    });
-  }
-
-  clearWaitLabels(address, cx) {
-    this.waitLabelling ??= {};
-    const k = this.terms?.get(address) ?? terminals().find((t) => t.address === address);
-    const entry = {
-      wait: "", armed: "",
-      beforeWait: k?.labels?.[WAIT_RESET_LABEL] ?? "",
-      beforeArmed: k?.labels?.[WAIT_ARMED_LABEL] ?? "",
-      doneAt: 0,
-    };
-    this.waitLabelling[address] = entry;
-    cx.spawn(async (cx) => {
-      const r = await exec("hc", ["label", address, `${WAIT_RESET_LABEL}=`, `${WAIT_ARMED_LABEL}=`]).catch((e) => ({ code: 1, stderr: String(e) }));
-      if (r.code === 0) { entry.doneAt = Date.now(); return; }
-      if (this.waitLabelling[address] === entry) delete this.waitLabelling[address];
-      notify({ title: "Could not update the card", body: r.stderr.trim().split("\n")[0], level: "warning" });
+      notify({ title: value ? "Could not mark agent as waiting" : "Could not update the card", body: r.stderr.trim().split("\n")[0], level: "warning" });
       this.publish();
       if (!taskBag(this).closed) cx.notify();
     });

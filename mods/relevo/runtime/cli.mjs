@@ -6,7 +6,6 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { processCommand, run } from './process.mjs';
 import { attemptDue, createRuntime } from './coordinator.mjs';
-import { waitDeadline } from './validation.mjs';
 import { sampleHealth } from './health.mjs';
 import { updateSnoozedFile } from './snooze-store.mjs';
 import { dismissInstructions, inspectInstructions, shareInstructions } from './claude-instructions.mjs';
@@ -249,22 +248,18 @@ async function serveOnce(home, { runtimeFactory = createRuntime, fsImpl = fs, ti
       if (needsEngine(doc.tasks)) idleSince = now;
       else if (now - idleSince >= idleMs) { rest(); return; }
       if (agentWatcher?.broken) refreshAgentWatch(doc);
-      // Periodic work handles attempt deadlines, reset wait expirations, machine-busy dispatch holds, and memory-guard checks.
+      // Periodic work handles attempt deadlines, machine-busy dispatch holds, and memory-guard checks.
       const deadlineDue = doc.tasks.some((task) => ['running', 'blocked'].includes(task.state)
         && !(task.state === 'blocked' && task.stoppedBy === 'limit')
         && !checksStopped(task) && task.attempts.at(-1)?.state === 'running' && !task.attempts.at(-1).timedOut
         && now >= attemptDue(task.attempts.at(-1), task.maxMinutes, now));
-      const resetWaitDue = doc.tasks.some((task) => task.state === 'running' && !checksStopped(task)
-        && task.attempts.at(-1)?.state === 'running' && !task.attempts.at(-1).timedOut
-        && Number.isFinite(task.attempts.at(-1).rateLimitedAt)
-        && waitDeadline(task.attempts.at(-1)) != null && now >= waitDeadline(task.attempts.at(-1)));
       const healthDue = now - healthTickAt >= 15000 && doc.tasks.some((task) => !task.paused && (
         (task.state === 'ready' && typeof task.waitsFor === 'string' && task.waitsFor.startsWith('Machine busy:'))
         || task.attempts.at(-1)?.state === 'running'));
       // A start or resume whose wake was lost. Only after a change, so work that can't start yet causes no ticks.
       const changed = doc.revision !== seenRevision && doc.tasks.some((task) => !task.paused && (['ready', 'needs_review'].includes(task.state) || checksStopped(task)));
       seenRevision = doc.revision;
-      if (deadlineDue || resetWaitDue || healthDue || changed) {
+      if (deadlineDue || healthDue || changed) {
         if (healthDue) healthTickAt = now;
         void tick();
       }
