@@ -72,7 +72,7 @@ function redactBranch(branch, sources = []) {
       if (part && part.length <= out.length) needles.add(part);
     }
   }
-  if (needles.size > 0) collectNeedles(out.toLowerCase(), needles, spans);
+  if (needles.size > 0) collectNeedles(out.replace(/[A-Z]/g, (c) => c.toLowerCase()), needles, spans);
   if (spans.length === 0) return out;
   spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
   let result = "", pos = 0, [curStart, curEnd] = spans[0];

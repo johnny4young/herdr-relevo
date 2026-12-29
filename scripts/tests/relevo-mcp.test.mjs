@@ -544,3 +544,21 @@ test("handles 40K-char tokens without crashing and scales linearly on 8,000 toke
   assert.ok(elapsed < 1000, `8,000-token redaction stayed fast (${elapsed.toFixed(1)} ms)`);
   assert.ok(run3.branch.startsWith("[redacted]-[redacted]") && !run3.branch.includes("op-t"));
 });
+
+test("preserves UTF-16 span offsets when branch or note contains U+0130 (İ)", (t) => {
+  const ctx = homes(t), fx = secretFixtures();
+  const readRuns = () => JSON.parse(call("relevo_runs", ctx).result.content[0].text)[0];
+  const readTrain = () => JSON.parse(call("relevo_land_trains", ctx).result.content[0].text)[0];
+  const slugify = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const secretTitle = `Fix ${fx.op}`;
+  const slugPart = slugify(fx.op);
+
+  writeRunAndTrain(ctx.appHome, {
+    taskTitle: secretTitle,
+    worktree: { branch: `feat/\u0130stanbul-${slugPart}` },
+    carTitle: secretTitle,
+    carNote: `Conflicts with feat/\u0130stanbul-${slugPart}`,
+  });
+  assert.equal(readRuns().branch, "feat/\u0130stanbul-[redacted]");
+  assert.equal(readTrain().pull_requests[0].note, "Conflicts with feat/\u0130stanbul-[redacted]");
+});
