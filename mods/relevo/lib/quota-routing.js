@@ -50,6 +50,7 @@ export function expiringReason(q, now = Date.now() / 1000) {
 // Returns null while an account has comfortable room, else why starting new work there is risky.
 export function quotaRisk(q, { nearFull = NEAR_FULL, tightMinutes = TIGHT_MINUTES, now = Date.now() / 1000, fable = null } = {}) {
   if (!q && !fable) return null;
+  if (q?.blocked) return { level: "blocked", pct: Math.round(usedOf(q)), minutes: 0, window: null, reason: `is blocked (${q.blocked.reason})` };
   const pct = Math.round(usedOf(q)), win = tightWindow(q), age = staleQuotaAge(q, now);
   const winNote = (w) => (age ? `${w}, ${age}` : w);
   if (pct >= 100) return { level: "full", pct, minutes: 0, window: win, reason: `is full (${winNote(win)})` };

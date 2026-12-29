@@ -156,10 +156,11 @@ export class DeepReviewDialog {
   // Each account with its letter, its color and how much of its quota is used.
   accountChoice(t, key, model) {
     const repo = key === "repo", acct = accountOf(repo ? accountFor(this.pr.repo) : key), q = this.quotas?.[acct.key], room = marginOf(q), pct = room === null ? null : Math.round(100 - room);
-    const out = fableLimit(routing().limits, acct.key, model), full = out || (q && !hasRoom(q));
+    const out = fableLimit(routing().limits, acct.key, model), full = out || (q && !hasRoom(q)), stop = q?.blocked ? "blocked" : out ? "Fable full" : null;
     return [chip(div, acct, 16), div().min_w(0).truncate().text_size(13).text_color(full ? t.dim : t.foreground).child(repo ? `${acct.label} · repo's` : acct.label),
-      ...(out ? [div().flex_none().text_size(11).text_color(t.blocked).child("Fable full")] : pct === null ? [] : [h_flex().flex_none().w(36).h(4).rounded(2).bg(t.border).child(div().h_full().rounded(2).w(Math.max(2, Math.round(36 * pct / 100)))
-        .bg(pct >= 90 ? t.blocked : pct >= 60 ? t.ansi3 : t.done)), div().flex_none().text_size(11).text_color(t.dim).child(`${pct}%`)])];
+      ...(stop ? [div().flex_none().text_size(11).text_color(t.blocked).child(stop)]
+        : pct === null ? [] : [h_flex().flex_none().w(36).h(4).rounded(2).bg(t.border).child(div().h_full().rounded(2).w(Math.max(2, Math.round(36 * pct / 100)))
+          .bg(pct >= 90 ? t.blocked : pct >= 60 ? t.ansi3 : t.done)), div().flex_none().text_size(11).text_color(t.dim).child(`${pct}%`)])];
   }
 
   // Models this account used here lately, newest first, then the names its CLI takes for any of them.

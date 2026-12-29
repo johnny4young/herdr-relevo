@@ -351,6 +351,113 @@ test('temporary routing pause toggles from AccountMenu and AccountStatus via sha
   assert.equal(text(find(status.render(), `acct-pause-${first.key}`)), 'Pause');
 });
 
+test('blocked and notice quotas render across AccountStatus, Sidebar, AccountMenu, and quotaAlerts', async () => {
+  const { Sidebar } = await import('../sidebar.js');
+  const { quotaAlerts } = await import('../alerts.js');
+  const now = Date.now() / 1000, soon = now + 3600;
+  const wsBlock = { kind: 'workspace', reason: 'workspace out of credits' };
+  const spendBlock = { kind: 'spend', reason: 'spending limit reached' };
+
+
+  const blockedAt20 = { updated: now, h5: { pct: 20, resets: soon, pace: 0.4 }, d7: null, blocked: wsBlock };
+  const windowlessBlocked = { updated: now, h5: null, d7: null, blocked: spendBlock };
+  const noticeWindowless = { updated: now, h5: null, d7: null, notice: 'usage limit reported' };
+
+  // AccountStatus status bar: blocked at 20% shows ! ring, blocked badge, no resets, and Blocked: reason label.
+  const bar = new AccountStatus();
+  bar.detail = false;
+  bar.width = 700;
+  bar.quota = { [ACCOUNTS[0].key]: { updated: now, h5: { pct: 20, resets: soon }, d7: null }, [CODEX.key]: blockedAt20 };
+  const barTree = bar.render();
+  assert.equal(text(find(barTree, `account-status-ring-${CODEX.key}-marker`)), '!');
+  assert.equal(text(find(barTree, `account-status-${CODEX.key}-pct`)), 'blocked');
+  assert.equal(find(barTree, `account-status-${CODEX.key}-reset`), null, 'non-window blocks omit reset clock');
+  assert.match(find(barTree, `account-status-${CODEX.key}`).accessibleLabel, /Blocked: workspace out of credits/);
+  assert.doesNotMatch(find(barTree, `account-status-${CODEX.key}`).accessibleLabel, /Nearly full/);
+
+  // AccountStatus popup: blocked at 20% shows reason note, keeps existing windows, and offers Continue with… when agent is active.
+  fake.agents = [{ address: 't1', status: 'working', focused: true }];
+  fake.terminals = [{ address: 't1', labels: { 'agent.account': CODEX.key } }];
+  const popup = new AccountStatus();
+  popup.detail = true;
+  popup.quota = { [CODEX.key]: blockedAt20 };
+  const popTree = popup.render();
+  assert.equal(text(find(popTree, `acct-note-${CODEX.key}`)), 'workspace out of credits');
+  assert.ok(find(popTree, `account-status-${CODEX.key}-h5`), 'keeps window rows when windows exist');
+  assert.match(text(find(popTree, `acct-action-${CODEX.key}`)), /Continue with…/);
+
+  // Reads that fail after the block say why under it.
+  assert.equal(find(popTree, `account-status-${CODEX.key}-error`), null);
+  fake.stored['relevo.quota.api'] = { [CODEX.key]: { error: 'Codex needs a ChatGPT sign-in', rate_limits: { blocked: wsBlock } } };
+  assert.match(text(find(popup.render(), `account-status-${CODEX.key}-error`)), /Codex needs a ChatGPT sign-in/);
+  delete fake.stored['relevo.quota.api'];
+
+  // Windowless blocked: hides empty "no data" window rows and shows reason note.
+  popup.quota = { [CODEX.key]: windowlessBlocked };
+  const popWinless = popup.render();
+  assert.equal(text(find(popWinless, `acct-note-${CODEX.key}`)), 'spending limit reached');
+  assert.equal(find(popWinless, `account-status-${CODEX.key}-h5`), null);
+  assert.equal(find(popWinless, `account-status-${CODEX.key}-d7`), null);
+
+  // Windowless notice-only: shows ? ring, no 0% pct, and surfaces notice in popup.
+  bar.quota = { [CODEX.key]: noticeWindowless };
+  const noticeBarTree = bar.render();
+  assert.equal(text(find(noticeBarTree, `account-status-ring-${CODEX.key}-marker`)), '?');
+  assert.equal(find(noticeBarTree, `account-status-${CODEX.key}-pct`), null);
+  assert.match(find(noticeBarTree, `account-status-${CODEX.key}`).accessibleLabel, /usage limit reported/);
+  popup.quota = { [CODEX.key]: noticeWindowless };
+  assert.equal(text(find(popup.render(), `acct-note-${CODEX.key}`)), 'usage limit reported');
+
+  // Sidebar expanded row, folded rail, and accountCard show block reason.
+  const sb = new Sidebar();
+  sb.loaded = true;
+  sb.width = 268;
+  sb.quota = { [CODEX.key]: blockedAt20 };
+  const rowTree = sb.render();
+  assert.equal(text(find(rowTree, `account-blocked-${CODEX.key}`)), 'workspace out of credits');
+  assert.equal(find(rowTree, `meter-5h-${CODEX.key}`), null);
+  sb.width = 80;
+  const railTree = sb.render();
+  assert.match(find(railTree, `account-${CODEX.key}`).accessibleLabel, /workspace out of credits/);
+  const cardText = sb.accountCard(t, CODEX, blockedAt20).filter(Boolean).map(text).join(' ');
+  assert.match(cardText, /workspace out of credits/);
+
+  // AccountMenu shows block reason in #menu-usage and dims unselected blocked chip.
+  fake.props = { pr: { repo: 'acme/app', number: 7, url: 'https://github.com/acme/app/pull/7', headRefName: 'feat' }, current: CODEX.key, skill: 'review', folder: '/work/app' };
+  const menu = new AccountMenu();
+  menu.account = CODEX.key;
+  menu.quotas = { [ACCOUNTS[0].key]: { updated: now, h5: { pct: 20 } }, [CODEX.key]: blockedAt20 };
+  menu.uses = {};
+  assert.match(text(find(menu.render(), 'menu-usage')), /workspace out of credits/);
+  menu.account = ACCOUNTS[0].key;
+  const codexChip = find(menu.render(), `menu-acct-${CODEX.key}`);
+  assert.match(codexChip.tip ?? '', /workspace out of credits/);
+
+  // quotaAlerts: startup suppression, dedup, clears on recovery, never recommends blocked alternate.
+  fake.notices.length = 0;
+  delete fake.stored['relevo.alerted'];
+  quotaAlerts({ [CODEX.key]: blockedAt20 });
+  assert.equal(fake.notices.length, 0, 'startup suppression skips first poll');
+  assert.equal(fake.stored['relevo.alerted'][`${CODEX.key}.blocked`], 'workspace out of credits');
+
+  // Recovery clears seen key so a later block alerts again.
+  quotaAlerts({ [CODEX.key]: { updated: now, h5: { pct: 20, resets: soon } } });
+  assert.equal(`${CODEX.key}.blocked` in fake.stored['relevo.alerted'], false);
+  quotaAlerts({ [CODEX.key]: blockedAt20, [ACCOUNTS[0].key]: { updated: now, h5: { pct: 20 } } });
+  assert.equal(fake.notices.length, 1);
+  assert.match(fake.notices[0].title, /Codex blocked · workspace out of credits/);
+  assert.equal(fake.notices[0].action.name, `relevo.handoff-from-${CODEX.key}`);
+
+  // Never recommends a blocked alternate when another account hits 95%.
+  fake.notices.length = 0;
+  quotaAlerts({
+    [ACCOUNTS[0].key]: { updated: now, h5: { pct: 96, resets: soon } },
+    [ACCOUNTS[1].key]: blockedAt20,
+    [CODEX.key]: blockedAt20,
+  });
+  assert.doesNotMatch(fake.notices.at(-1).body ?? '', new RegExp(ACCOUNTS[1].label));
+});
+
 test('an account out of Fable says so, can be cleared, and offers to move its stopped Fable agent', async () => {
   const { FABLE_LIMITS } = await import('../lib/quota-routing.js');
   const [first] = ACCOUNTS, now = Date.now() / 1000, cx = fakeCx();

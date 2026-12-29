@@ -327,6 +327,25 @@ test("a second review request or quota window doesn't replace the first one's al
   assert.equal(new Set(shown.map((n) => n.tag)).size, 2);
 });
 
+test("a blocked account's alert opens its handoff and goes away when the block ends, even after a reload", () => {
+  const { shown, withdrawn } = installNative(), tag = "quota-handoff:personal.blocked";
+  const blocked = (reason) => ({ personal: { h5: { pct: 20, resets: 36000 }, blocked: { reason } } }), free = { personal: { h5: { pct: 20, resets: 36000 } } };
+  fake.window = { active: false };
+  fake.stored["relevo.alerted"] = {};
+  quotaAlerts(blocked("usage not allowed"));
+  quotaAlerts(blocked("usage not allowed"));
+  assert.deepEqual(shown.map((n) => n.tag), [tag]);
+  assert.deepEqual(actionForTag(tag), { name: "relevo.handoff-from-personal" });
+  // Another reason takes the same alert's place.
+  quotaAlerts(blocked("spending limit reached"));
+  assert.deepEqual(shown.map((n) => n.tag), [tag, tag]);
+  assert.deepEqual(withdrawn, []);
+  resetAlertsForTest();
+  quotaAlerts(free);
+  quotaAlerts(free);
+  assert.deepEqual(withdrawn, [tag]);
+});
+
 test("BackgroundWatch tracks and withdraws only when notify posted a banner", () => {
   const { withdrawn } = installNative();
   fake.window = { active: false };

@@ -4,7 +4,7 @@ import { run, focused, panes, notify, agents, terminals, shared } from "herdr";
 import { theme } from "./lib/readable.js";
 import { setSharedIfChanged } from "./shared-state.js";
 import { AgentWatch, BackgroundWatch, cacheExpiryAlerts, quotaAlerts } from "./alerts.js";
-import { ACCOUNTS, API_QUOTAS, agentAccounts, allAccounts, launchArgv, chip, full, loadClaudeQuotas, providerFor, routing } from "./accounts.js";
+import { ACCOUNTS, API_QUOTAS, agentAccounts, allAccounts, launchArgv, chip, full, loadClaudeQuotas, mergeApiQuotas, providerFor, routing } from "./accounts.js";
 import { FOCUS, focus, publishSetup, contextOfPath } from "./context.js";
 import { ago, resetText, resetClock, runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
 
@@ -140,7 +140,7 @@ export class Sidebar {
       try {
         const api = await collectQuotas();
         if (taskBag(this).closed) return;
-        setSharedIfChanged(API_QUOTAS, api);
+        setSharedIfChanged(API_QUOTAS, mergeApiQuotas(shared(API_QUOTAS), api));
         Object.assign(this.quota, await loadClaudeQuotas());
         if (taskBag(this).closed) return;
         quotaAlerts(this.quota);
@@ -216,12 +216,15 @@ export class Sidebar {
 
   // The card beside an account: each window with its reset and pace, how fresh the reading is, and the key that starts it.
   accountCard(t, p, q) {
+    const blockReason = q?.blocked?.reason;
     const windows = (w, name = null) => [["5h", w?.h5], [windowLabel(w?.d7, "7d"), w?.d7]].filter(([, x]) => x)
       .map(([label, x]) => cardFact(t, name ? `${name} ${label}` : label, `${x.pct}% · ${meterTip(x, label)}`));
     const app = providerFor(p.key).short, key = shortcut(`relevo.launch-${p.key}`);
     const updatedText = !q ? "No data yet" : Number.isFinite(q.updated) ? `Updated ${ago(q.updated)}` : "Read time unknown";
     return [
       cardTitle(p.label, chip(div, p)),
+      blockReason && div().text_color(t.blocked).child(blockReason),
+      !blockReason && q?.notice && div().text_color(t.ansi3).child(q.notice),
       ...(q?.groups?.length > 1 ? q.groups.flatMap((g) => windows(g, g.label)) : windows(q)),
       div().text_color(t.dim).child(updatedText),
       key && cardKey(t, `Start ${app} here`, key),
@@ -237,10 +240,11 @@ export class Sidebar {
   row(t, p, q, barWidth, { id = p.key, label = p.label, group = null, first = true } = {}) {
     const hasUpdated = Number.isFinite(q?.updated);
     const age = hasUpdated ? Date.now() / 1000 - q.updated : Infinity, stale = age > QUOTA_STALE_SECONDS;
+    const blockReason = q?.blocked?.reason;
     const note = !q
       ? "No data yet"
-      : !hasUpdated ? "Last updated unknown; no newer reading since"
-        : stale ? `Last updated ${ago(q.updated)}; no newer reading since` : `Updated ${ago(q.updated)}`;
+      : `${blockReason ? `${blockReason} · ` : ""}${!hasUpdated ? "Last updated unknown; no newer reading since"
+        : stale ? `Last updated ${ago(q.updated)}; no newer reading since` : `Updated ${ago(q.updated)}`}`;
     const hovered = this.hovered === id, app = providerFor(p.key).short;
     return h_flex().id(`account-${id}`).h(30).px(8).gap(8).items_center().rounded(6)
       .cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
@@ -255,7 +259,9 @@ export class Sidebar {
         .child(div().flex_1().min_w(0).truncate().text_size(13).font_medium().text_color(stale ? t.muted : t.foreground)
           .child(label)))
       .when(!this.loaded && !q, (el) => el.child(h_flex().flex_1().justify_center().child(spinner(t.dim, 10))))
-      .when(this.loaded || Boolean(q), (el) => el
+      .when((this.loaded || Boolean(q)) && Boolean(blockReason), (el) => el
+        .child(div().id(`account-blocked-${id}`).flex_1().min_w(0).truncate().text_size(11).text_color(t.blocked).tooltip(blockReason).child(blockReason)))
+      .when((this.loaded || Boolean(q)) && !blockReason, (el) => el
         .child(this.meter(t, `meter-5h-${id}`, "5h", q?.h5, barWidth, stale, hovered))
         .child(this.meter(t, `meter-7d-${id}`, windowLabel(q?.d7, "7d"), q?.d7, barWidth, stale, hovered)));
   }
@@ -283,19 +289,20 @@ export class Sidebar {
   rail(t) {
     const cell = (p) => {
       const q = this.quota[p.key], w = [q?.h5, q?.d7].filter(Boolean).sort((a, b) => b.pct - a.pct)[0];
+      const blockReason = q?.blocked?.reason;
       const stale = !Number.isFinite(q?.updated) || Date.now() / 1000 - q.updated > QUOTA_STALE_SECONDS;
-      const level = !w || stale ? t.dim : quotaTone(t, w.pct);
+      const level = blockReason ? t.blocked : !w || stale ? t.dim : quotaTone(t, w.pct);
       const windows = (w) => [w?.h5 ? `5h ${w.h5.pct}%` : null, w?.d7 ? `${windowLabel(w.d7, "7d")} ${w.d7.pct}%` : null].filter(Boolean).join(" · ");
-      const usage = (q?.groups?.length > 1 ? q.groups.map((g) => `${g.label} ${windows(g)}`).join(" · ") : windows(q)) || "no data";
+      const usage = blockReason ?? ((q?.groups?.length > 1 ? q.groups.map((g) => `${g.label} ${windows(g)}`).join(" · ") : windows(q)) || "no data");
       const chipCell = v_flex().id(`account-${p.key}`).w_full().py(3).gap(3).items_center().rounded(6)
         .cursor_pointer().hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
         .accessibility_label(`${p.label}, ${usage}`)
         .on_click(() => this.launch(p.key))
         .child(chip(div, p, 20))
         .child(div().relative().w(20).h(3).rounded(2).bg(t.raised)
-          .when(Boolean(w?.pct), (el) => el.child(
+          .when(Boolean(blockReason) || Boolean(w?.pct), (el) => el.child(
             div().absolute().left(0).top(0).h(3).rounded(2).bg(level)
-              .w(Math.max(2, 20 * Math.min(w.pct, 100) / 100)))));
+              .w(blockReason ? 20 : Math.max(2, 20 * Math.min(w.pct, 100) / 100)))));
       return hoverCard(t, `account-card-${p.key}`, chipCell, this.accountCard(t, p, q));
     };
     return v_flex().id("relevo-accounts").size_full().px(6).pt(4).gap(2).bg(t.chrome).text_color(t.foreground)

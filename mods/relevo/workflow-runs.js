@@ -3,7 +3,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, exec, appHome, home as userHome, notify, run, panes, shared, setShared, spaces } from "herdr";
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, openUrl } from "./ui.js";
-import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, pausedAccounts, providerFor } from "./accounts.js";
+import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, pausedAccounts, providerFor, quotaError } from "./accounts.js";
 import { marginOf } from "./lib/margin.js";
 import { quotaRisk } from "./lib/quota-routing.js";
 import { WorkflowDraftView } from "./workflow-draft-view.js";
@@ -58,6 +58,16 @@ export function runQuotaAdvice(chosen, quotas) {
   }
   return out;
 }
+
+// Refuses a run on a blocked account. One whose last read failed may be free again, so that is only a warning.
+export function refuseBlockedRun(chosen, quotas) {
+  const blocked = [["Writer", chosen?.executor], ["Reviewer", chosen?.reviewer]]
+    .filter(([, key]) => key && quotas?.[key]?.blocked)
+    .map(([role, key]) => ({ says: `${role} (${accountOf(key).label}) is blocked (${quotas[key].blocked.reason})`, error: quotaError(key) }));
+  const sure = blocked.find(({ error }) => !error);
+  if (sure) throw Error(sure.says);
+  for (const { says, error } of blocked) notify({ title: says, body: `Starting anyway: the last read failed · ${error}`, level: "warning" });
+}
 // The name of the tab a terminal is shown in, if any.
 const tabName = (address) => {
   const tab = panes().find((pane) => pane.terminal === address)?.tab;
@@ -87,13 +97,15 @@ export class WorkflowRuns extends WorkflowDraftView {
     return h_flex().w_full().min_w(0).gap(8).items_center()
       .child(div().w(80).flex_none().text_size(11).text_color(t.dim).child(label))
       .child(h_flex().flex_1().min_w(0).flex_wrap().gap(4).children(runnableAccounts().map((account) => {
-        const q = this.quotas?.[account.key], room = marginOf(q), pct = room === null ? null : Math.round(100 - room), on = chosen[role] === account.key, taken = other === account.key;
+        const q = this.quotas?.[account.key], blocked = Boolean(q?.blocked), room = marginOf(q);
+        const pct = blocked || room === null ? null : Math.round(100 - room), on = chosen[role] === account.key, taken = other === account.key;
         return h_flex().id(`workflow-${role}-account-${account.key}`).h(28).px(8).gap(6).items_center().rounded(7).border_1()
           .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.background)
           .when(!taken, (el) => el.cursor_pointer().hover((st) => st.border_color(t.accent))
             .on_click((_e, cx) => { setShared(RUN_ACCOUNTS, { ...chosen, [role]: account.key }); cx.notify(); }))
           .when(taken, (el) => el.opacity(0.4).tooltip("Already chosen for the other role"))
           .child(chip(div, account, 16)).child(div().text_size(13).text_color(full(q) ? t.dim : t.foreground).child(account.label))
+          .when(blocked, (el) => el.child(div().text_size(11).text_color(t.blocked).child("blocked")))
           .when(pct !== null, (el) => el.child(div().text_size(11).text_color(pct >= 90 ? t.blocked : t.dim).child(`${pct}%`)));
       })));
   }
@@ -149,10 +161,16 @@ export class WorkflowRuns extends WorkflowDraftView {
   // A worktree run: create the checkout, open its writer beside the repo's tabs, then start once it is ready.
   // The reviewer opens when the review comes (openPendingReviewers), as for a run started from the Inbox.
   launchWorktreeRun(fields, cx) {
-    const accounts = this.runAccounts();
+    let accounts = this.runAccounts();
     this.busy = true; this.error = null; this.launch = { stage: "preparing", fields, accounts, at: Date.now() }; cx.notify();
     cx.spawn(async (cx) => {
       try {
+        const fresh = await loadClaudeQuotas().catch(() => null);
+        if (this.closed || taskBag(this).closed) return;
+        if (fresh) this.quotas = fresh;
+        accounts = runAccountsFor(fields.root, this.quotas);
+        refuseBlockedRun(accounts, this.quotas);
+        this.launch = { ...this.launch, accounts };
         const adopted = this.adoptedFor(fields.root);
         const pr = !adopted && this.prTarget?.root === fields.root ? this.prTarget : null;
         const result = adopted

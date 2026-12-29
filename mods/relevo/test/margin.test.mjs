@@ -66,3 +66,17 @@ test("an account whose models draw on separate quotas shows a row per group, the
   assert.ok(find(split, `meter-7d-${first.key}-0`) && find(split, `meter-7d-${first.key}-1`));
   assert.equal(wrap(bar.rows(theme(), first, { updated, ...q(10, 10) }, 80)).items.length, 1);
 });
+
+test("the best account is never a blocked one while another has room or no reading", () => {
+  const [first, second] = ACCOUNTS;
+  const blockedLow = { ...q(20, 10), blocked: { reason: "workspace out of credits" } };
+  assert.equal(marginOf(blockedLow), 0);
+  fake.focused = { pane: "p1" };
+  fake.panes = [{ pane: "p1", cwd: "/r/app" }];
+  const bar = new Sidebar();
+  // Room, no reading, ended windows, and nearly full.
+  for (const other of [q(50, 50), null, { h5: null, d7: null }, q(96, 10)]) {
+    bar.quota = { [first.key]: blockedLow, [second.key]: other };
+    assert.equal(bar.best("/r/app"), second.key);
+  }
+});

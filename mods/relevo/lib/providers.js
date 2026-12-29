@@ -345,6 +345,73 @@ function codexWindowsFrom(snapshot) {
   return Object.keys(out).length ? out : null;
 }
 
+const WORKSPACE_REASONS = {
+  workspace_owner_credits_depleted: "workspace out of credits",
+  workspace_member_credits_depleted: "workspace out of credits",
+  workspace_owner_usage_limit_reached: "workspace usage limit reached",
+  workspace_member_usage_limit_reached: "workspace usage limit reached",
+};
+
+const boolOrNull = (v) => (typeof v === "boolean" || v === null ? v : undefined);
+// Null means unavailable, so it stands only when no copy of the limits has an answer.
+const firstDefined = (...vals) => vals.find((v) => v != null) ?? vals.find((v) => v !== undefined);
+
+function reachedTypeOf(obj) {
+  if (!obj || typeof obj !== "object") return undefined;
+  const raw = obj.rateLimitReachedType ?? obj.rate_limit_reached_type;
+  if (typeof raw === "string" && raw.trim()) return raw.trim();
+  if (raw && typeof raw === "object" && typeof raw.type === "string" && raw.type.trim()) return raw.type.trim();
+  return undefined;
+}
+
+function codexBlockFrom(root, snapshots, windows) {
+  const list = snapshots.filter((s) => s && typeof s === "object" && !Array.isArray(s));
+  const pick = (fn) => firstDefined(...list.map(fn));
+  const ordinaryAllowed = firstDefined(
+    boolOrNull(root?.ordinaryUsageAllowed),
+    boolOrNull(root?.ordinary_usage_allowed),
+    pick((s) => boolOrNull(s.allowed)),
+  );
+  const spendReached = firstDefined(
+    pick((s) => firstDefined(boolOrNull(s.spendControlReached), boolOrNull(s.spend_control_reached), boolOrNull(s.spend_control?.reached))),
+    boolOrNull(root?.spend_control?.reached),
+    boolOrNull(root?.spendControlReached),
+    boolOrNull(root?.spend_control_reached),
+  );
+  const reachedType = firstDefined(pick(reachedTypeOf), reachedTypeOf(root));
+  const workspace = reachedType && Object.hasOwn(WORKSPACE_REASONS, reachedType) ? WORKSPACE_REASONS[reachedType] : null;
+  const limitReached = firstDefined(
+    pick((s) => firstDefined(boolOrNull(s.limit_reached), boolOrNull(s.limitReached))),
+    boolOrNull(root?.limit_reached),
+    boolOrNull(root?.limitReached),
+  );
+
+  const rateLimited = reachedType === "rate_limit_reached" || limitReached === true, unknownReached = Boolean(reachedType && !workspace && !rateLimited);
+  const usedUp = [windows?.five_hour, windows?.seven_day].some((w) => Math.round(w?.used_percentage ?? 0) >= 100);
+  // A used-up window already says so, and ends at its reset: `blocked` holds only what the windows don't explain.
+  const byWindow = usedUp || rateLimited;
+  const denied = {};
+  if (spendReached === true) denied.spend = "spending limit reached";
+  if (ordinaryAllowed === false && !byWindow) denied.ordinary = workspace ?? (unknownReached ? "usage limit reached" : "usage not allowed");
+  const reported = workspace ?? denied.spend ?? (rateLimited ? "rate limit reached" : null);
+
+  // Codex saying the included usage is allowed settles it: what else it reports is only worth a mention.
+  const allowed = ordinaryAllowed === true, reason = allowed ? null : workspace ?? denied.spend ?? denied.ordinary ?? (rateLimited && !usedUp ? "rate limit reached" : null);
+  const blocked = reason ? { reason, ...(Object.keys(denied).length ? { denied } : {}), ...(reason === "rate limit reached" ? { resets: true } : {}) } : null;
+  const notice = allowed && reported ? reported : !blocked && unknownReached ? "usage limit reported" : null;
+  const blockClear = !windows && !blocked && !notice && (allowed || spendReached === false);
+  // The signals this read leaves without an answer. A denial that the windows explain doesn't answer for an earlier one.
+  let blockUnknown = null;
+  if (ordinaryAllowed === null || (ordinaryAllowed === false && byWindow) || (blockClear && !allowed)) (blockUnknown ??= {}).ordinary = true;
+  if (!allowed && spendReached === null) (blockUnknown ??= {}).spend = true;
+  const out = {};
+  if (blocked) out.blocked = blocked;
+  if (notice) out.notice = notice;
+  if (blockUnknown) out.block_unknown = blockUnknown;
+  if (blockClear) out.block_clear = true;
+  return Object.keys(out).length ? out : null;
+}
+
 function parseCodexMessage(msg) {
   if (!msg || typeof msg !== "object" || Array.isArray(msg)) return null;
   if (msg.error) return isUnsupportedRpcError(msg.error) ? { unsupported: true } : null;
@@ -355,11 +422,12 @@ function parseCodexMessage(msg) {
   // Another limit's usage stands in only when the response has no codex entry at all.
   const topIsOwn = top?.limitId == null || top.limitId === "codex";
   const candidates = own.length ? [...(topIsOwn ? [top] : []), ...own] : [top, ...entries];
-  for (const snapshot of candidates) {
-    const windows = codexWindowsFrom(snapshot);
-    if (windows) return windows;
-  }
-  return codexWindowsFrom(root);
+  const selected = candidates.find(codexWindowsFrom) ?? candidates.find((s) => codexBlockFrom(null, [s], null));
+  const windows = codexWindowsFrom(selected ?? root);
+  const snapshots = [...new Set([selected, ...(topIsOwn && top ? [top] : []), ...own])];
+  const status = codexBlockFrom(root, snapshots, windows);
+  if (!windows && !status?.blocked && !status?.notice && !status?.block_clear) return null;
+  return { ...(windows ?? {}), ...(status ?? {}) };
 }
 
 // `codex app-server` `account/rateLimits/read` response -> Relevo's rate_limits shape.

@@ -112,17 +112,21 @@ export class AccountMenu {
     const base = accountFor(p.pr.repo), acct = accountOf(this.account), provider = providerFor(this.account);
     const canSkill = provider.caps.skills, canPause = provider.caps.accounts, paused = canPause && isRoutingPaused(this.account);
     const q = this.quotas?.[this.account];
+    const blockReason = q?.blocked?.reason;
     const usage = [q?.h5 ? `5h ${q.h5.pct}%` : null, q?.d7 ? `${windowLabel(q.d7, "7d")} ${q.d7.pct}%` : null].filter(Boolean).join(" · ");
+    const statusText = blockReason ? `${blockReason}${usage ? ` · ${usage}` : ""}`
+      : q?.notice ? `${q.notice}${usage ? ` · ${usage}` : ""}` : usage;
     const pickChip = (a) => {
       const chipPaused = providerFor(a.key).caps.accounts && isRoutingPaused(a.key);
+      const chipBlocked = this.quotas?.[a.key]?.blocked?.reason;
       return Button.new(`menu-acct-${a.key}`).id(`menu-acct-${a.key}`).tab_index(0)
-        .accessibility_label(`Use ${a.label}${a.key === base ? ", repository default" : ""}${chipPaused ? ", routing paused" : ""}`).selected(a.key === this.account)
+        .accessibility_label(`Use ${a.label}${a.key === base ? ", repository default" : ""}${chipPaused ? ", routing paused" : ""}${chipBlocked ? `, blocked: ${chipBlocked}` : ""}`).selected(a.key === this.account)
         .disabled(Boolean(this.opening || this.busy)).focus((s) => s.border_2().border_color(t.accent))
         .min_w(28).min_h(28).p(2).rounded(6).cursor_pointer()
         .when(a.key === this.account, (el) => el.bg(t.selected))
-        .when(chipPaused && a.key !== this.account, (el) => el.opacity(0.6))
+        .when((chipPaused || Boolean(chipBlocked)) && a.key !== this.account, (el) => el.opacity(0.6))
         .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected))
-        .tooltip(`${a.label}${a.key === base ? " · repo default" : ""}${chipPaused ? " · routing paused" : ""}`)
+        .tooltip(`${a.label}${a.key === base ? " · repo default" : ""}${chipPaused ? " · routing paused" : ""}${chipBlocked ? ` · ${chipBlocked}` : ""}`)
         .on_click((_e, cx) => {
           if (this.opening || this.busy) return;
           cx.stop_propagation();
@@ -142,8 +146,9 @@ export class AccountMenu {
         .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(`${p.pr.repo.split("/").pop()} #${p.pr.number} with`))
         .children(agentAccounts().map(pickChip)) },
       { el: h_flex().px(8).pb(4).gap(8).items_center()
-        .child(div().id("menu-usage").flex_1().min_w(0).truncate().text_size(11).text_color(t.muted)
-          .child(this.quotaError ? `${acct.label} · Usage unavailable` : this.quotas ? `${acct.label}${usage ? ` · ${usage}` : ""}` : spinner(t.dim, 10)))
+        .child(div().id("menu-usage").flex_1().min_w(0).truncate().text_size(11)
+          .text_color(blockReason ? t.blocked : q?.notice ? t.ansi3 : t.muted)
+          .child(this.quotaError ? `${acct.label} · Usage unavailable` : this.quotas ? `${acct.label}${statusText ? ` · ${statusText}` : ""}` : spinner(t.dim, 10)))
         .when(canPause, (el) => el.child(Button.new("menu-routing-pause").id("menu-routing-pause").tab_index(0)
           .accessibility_label(paused ? `Resume automatic routing for ${acct.label}` : `Pause automatic routing for ${acct.label}`)
           .tooltip(paused ? `${acct.label} is excluded from automatic quota routing. Click to resume.` : `Temporarily exclude ${acct.label} from automatic quota routing`)

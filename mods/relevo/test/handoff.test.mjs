@@ -779,6 +779,38 @@ test("the command that starts it, and the one that tells how it ended, carry no 
   assert.doesNotMatch(cli.concat(told).join(" "), /ran out|Continue|You are/);
 });
 
+test("Handoff dims blocked accounts with their reason, and offers one whose block may be over", async () => {
+  const now = Date.now() / 1000, soon = now + 3600;
+  const view = new Handoff();
+  fake.props = { ...PROPS, from: FROM.key };
+  view.quotas = {
+    [FROM.key]: { updated: now, h5: { pct: 95, resets: soon } },
+    [TO.key]: { updated: now, h5: { pct: 20, resets: soon } },
+    [CODEX.key]: { updated: now, h5: { pct: 20, resets: soon }, blocked: { reason: "workspace out of credits" } },
+  };
+  const tree = view.render();
+  const codexRow = find(tree, `handoff-row-${CODEX.key}`);
+  assert.match(text(codexRow), /workspace out of credits/);
+  assert.doesNotMatch(text(codexRow), /resets|80% room/);
+  assert.match(codexRow.accessibleLabel, /Blocked: workspace out of credits/);
+  assert.equal(view.rows().find((r) => r.acct.key === CODEX.key).n, undefined, "blocked row is not numbered");
+
+  // Once the reads after the block fail it may be over: last in line, never the default, but it can be picked.
+  fake.stored["relevo.quota.api"] = { [CODEX.key]: { error: "timed out" } };
+  const doubtful = view.rows().find((r) => r.acct.key === CODEX.key), row = find(view.render(), `handoff-row-${CODEX.key}`);
+  assert.equal(doubtful.n, view.rows().filter((r) => r.n).length);
+  assert.match(text(row), /workspace out of credits.*last read failed/);
+  assert.match(row.accessibleLabel, /was blocked \(workspace out of credits\), but the last read failed: timed out/);
+  const went = [];
+  view.go = (key) => went.push(key);
+  view.key({ key: "enter", modifiers: {} }, fakeCx());
+  view.key({ key: String(doubtful.n), modifiers: {} }, fakeCx());
+  assert.deepEqual(went, [TO.key, CODEX.key]);
+  // Full by its window too, it stays out.
+  view.quotas[CODEX.key].h5.pct = 100;
+  assert.equal(view.rows().find((r) => r.acct.key === CODEX.key).n, undefined);
+});
+
 // Past the first second, when the step ignores clicks.
 const answer = (part, choice, cx) => { part.askDialog.at -= 1000; click(find(part.render(), `handoff-dialog-${choice}`), cx); };
 const EXAMPLE = "// Mine\nexport const ACCOUNTS = [];\n";
