@@ -27,6 +27,16 @@ test("awaySummary: what finished, waits, changed on your PRs and was spent, or n
   assert.equal(awaySummary({ since: 0, now: 1, agents: [{ address: "t4", status: "idle" }], worked: new Set(), events: [] }), null);
 });
 
+test("awaySummary: a window unknown before counts from 0, unless it was already open when you left", () => {
+  const since = 1_700_000_000_000, left = since / 1000, now = since + 6 * 3_600_000;
+  const spent = (before, after) => awaySummary({ since, now, agents: [], worked: new Set(), events: [], quotasBefore: { p: before }, quotasNow: { p: after } })?.quota ?? null;
+  const d7 = { pct: 12 }, week = 7 * 86400;
+  assert.deepEqual(spent({ h5: null, d7 }, { h5: { pct: 40 }, d7 }), [{ key: "p", label: "p", h5: 40, d7: 0 }]);
+  assert.deepEqual(spent({ h5: null, d7: null }, { h5: null, d7: { pct: 9, resets: left + week + 60 } }), [{ key: "p", label: "p", h5: 0, d7: 9 }]);
+  assert.equal(spent({ h5: null, d7: null }, { h5: null, d7: { pct: 58, resets: left + 3 * 86400 } }), null);
+  assert.equal(spent(null, { h5: { pct: 40 }, d7 }), null);
+});
+
 test("timeWithin: only the part of each stretch inside the window", () => {
   assert.equal(timeWithin([{ start: 0, end: 100 }, { start: 150, end: 400 }, { start: 500, end: 600 }], 50, 300), 50 + 150);
 });

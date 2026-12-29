@@ -1,12 +1,14 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile } from "herdr";
+import { exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, setShared, shared } from "herdr";
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
 import { WRITE_SCRIPT, QUOTA_POLLING_MODES, configuredQuotaPolling, configuredQuotaStrategy, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
 import { agentAccounts, chip, codexOn, loadClaudeQuotas } from "./accounts.js";
 import { readCodexHealth } from "./codex-health.js";
 import { quotaPollingMode } from "./quota.js";
+import { checkStatuslineSetup } from "./quota-notice.js";
+import { DIRECT_CONFIRM_WARNING, QUOTA_NOTICE_CHECKED, QUOTA_NOTICE_FILE, STATUSLINE_DOCS_URL, mergeQuotaNoticeRecord, parseQuotaNoticeRecord } from "./lib/quota-notice.js";
 import { summarizeDiagnostics } from "./lib/diagnostics.js";
 import { taskBag } from "./lib/tasks.js";
 import { readRunState, runtimeCommand, startRuntimeCommand } from "./runtime-cli.js";
@@ -14,9 +16,11 @@ import { loadConfiguredReviewRules } from "./review-rules.js";
 import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, modelForAccountChange, speedsFor } from "./lib/deep-setup.js";
 import { PROVIDERS, providerOf } from "./lib/providers.js";
 import { replies } from "./replies.js";
-import { button, dialogHeader, grabFocus, icon, overlayHeight, spinner, surface, titleText } from "./ui.js";
+import { button, dialogHeader, grabFocus, icon, openUrl, overlayHeight, spinner, surface, titleText } from "./ui.js";
 import { PANELS, PANELS_FILE, findNode, panelCommands, panelShown, panelsText } from "./lib/panels.js";
 
+// A double click must not both arm Direct and confirm it.
+const CONFIRM_AFTER_MS = 1000;
 const COLORS = ["ansi2", "ansi4", "ansi5", "ansi6", "ansi3", "ansi1"];
 const COLS = { label: 104, letter: 40, dir: 116, color: 76, ctxLabel: 140, model: 150 };
 
@@ -62,6 +66,9 @@ export class Settings {
     this.reviewOwners = this.input((cfg.REVIEW_OWNERS ?? ["@me"]).join(", "), "@me, your-org");
     this.quotaPolling = configuredQuotaPolling(cfg);
     this.quotaStrategy = configuredQuotaStrategy(cfg);
+    this.confirmingDirect = false;
+    this.statusline = null;
+    this.noticeRecord = {};
     this.deep = (cfg.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW).map((r) => this.deepRow(r));
     // Only in a layout that has Relevo's blocks; elsewhere there is nothing to show or hide.
     const tree = layout();
@@ -80,11 +87,19 @@ export class Settings {
     this.showDismissed = false;
     this.h = cx.focus_handle?.() ?? null;
     if (this.h) taskBag(this).track(grabFocus(this.h, cx, () => !this.closed));
+    taskBag(this).track(cx.spawn(async () => {
+      const raw = await readTextFile(`${appHome()}/${QUOTA_NOTICE_FILE}`).catch(() => null);
+      if (!this.closed && !taskBag(this).closed) this.noticeRecord = parseQuotaNoticeRecord(raw);
+    }));
     taskBag(this).track(cx.spawn(async (cx) => {
       this.about = aboutLine(await installedVersions());
       if (!this.closed && !taskBag(this).closed) cx.notify();
     }));
     this.loadHealth(cx);
+  }
+
+  needsDirectConfirm() {
+    return this.quotaPolling === "direct" && configuredQuotaPolling(this.cfg) !== "direct";
   }
 
   loadHealth(cx) {
@@ -96,20 +111,22 @@ export class Settings {
       try {
         const hookPath = `${appHome()}/mods/relevo/hooks/relevo-labels.sh`;
         const rulesSource = this.cfg.REVIEW_RULES_SOURCE ?? null;
-        const [git, ghAuth, hc, hook, rawState, quotas, rules, codex] = await Promise.all([
+        const [git, ghAuth, hc, hook, rawState, quotas, statusline, rules, codex] = await Promise.all([
           exec("git", ["--version"], { timeout: 4000 }).catch(() => ({ code: 1 })),
           exec("gh", ["auth", "status"], { timeout: 5000 }).catch(() => ({ code: 1 })),
           exec("hc", ["--version"], { timeout: 4000 }).catch(() => ({ code: 1 })),
           exec("bash", [hookPath, "--check"], { timeout: 5000 }).catch(() => null),
           readRunState().catch(() => null),
           loadClaudeQuotas().catch(() => ({})),
+          checkStatuslineSetup(this.cfg.ACCOUNTS).catch(() => null),
           rulesSource ? loadConfiguredReviewRules({ source: rulesSource }) : null,
           codexOn() ? readCodexHealth().catch(() => null) : null,
         ]);
         if (this.closed || taskBag(this).closed) return;
+        this.statusline = statusline;
         let state = null;
         try { state = rawState ? JSON.parse(rawState) : null; } catch { state = null; }
-        this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(), quotaMode: quotaPollingMode(this.cfg), repoRuns: this.cfg.REPO_RUNS, rules, codex });
+        this.health = summarizeDiagnostics({ git, ghAuth, hc, hook, state, quotas, accounts: agentAccounts(), quotaMode: quotaPollingMode(this.cfg), statusline, repoRuns: this.cfg.REPO_RUNS, rules, codex });
       } finally {
         this.healthBusy = false;
         if (!this.closed && !taskBag(this).closed) cx.notify();
@@ -380,23 +397,42 @@ export class Settings {
     cx.notify();
   }
 
-  save(cx) {
+  save(cx, { fromClick = false } = {}) {
     if (this.saving) return;
     this.tried = true;
     this.errors = validate(this.collect());
     if (this.errors.length) return cx.notify();
+    if (this.needsDirectConfirm()) {
+      if (!this.confirmingDirect) {
+        this.confirmingDirect = true;
+        this.armedAt = Date.now();
+        return cx.notify();
+      }
+      if (!fromClick || Date.now() - this.armedAt < CONFIRM_AFTER_MS) return cx.notify();
+    }
     this.saving = true;
     cx.notify();
     const path = `${appHome()}/mods/relevo/config.js`;
     // One program, started at once: closing the dialog stops this view's tasks, but not that.
     const on = this.panels && PANELS.filter((p) => this.panels[p.key]).map((p) => p.key);
-    const writing = exec("sh", ["-c", WRITE_SCRIPT, "sh", path, renderConfig({ ...this.cfg, ...this.collect() }), ...(on ? [`${appHome()}/${PANELS_FILE}`, panelsText(on)] : [])])
+    const extra = on ? [`${appHome()}/${PANELS_FILE}`, panelsText(on)] : [];
+    const checked = shared(QUOTA_NOTICE_CHECKED) ?? null;
+    if (this.confirmingDirect) {
+      extra.push(
+        ...(on ? [] : ["", ""]),
+        `${appHome()}/${QUOTA_NOTICE_FILE}`,
+        mergeQuotaNoticeRecord(this.noticeRecord, { directConfirmed: true, directNoticeShown: true, migratedNoticeShown: true }),
+      );
+      setShared(QUOTA_NOTICE_CHECKED, "direct");
+    }
+    const writing = exec("sh", ["-c", WRITE_SCRIPT, "sh", path, renderConfig({ ...this.cfg, ...this.collect() }), ...extra])
       .catch((e) => ({ code: 1, stderr: String(e) }));
     // The window changes now; the file is what the next install writes into the layout.
     if (on) for (const [name, args] of panelCommands(layout(), on)) run(name, args);
     cx.spawn(async (cx) => {
       const r = await writing;
       if (r.code === 0) return closeOverlay(props()?.overlay);
+      if (this.confirmingDirect) setShared(QUOTA_NOTICE_CHECKED, checked);
       this.saving = false;
       this.errors = [{ at: "write", message: r.stderr.trim() || "Could not write config.js" }];
       cx.notify();
@@ -514,13 +550,26 @@ export class Settings {
           .child(h_flex().gap(6).items_center()
             .child(div().text_size(11).text_color(t.dim).child("Quota source"))
             .child(this.choice(t, "settings-quota-polling", [["passive", "Passive (local)"], ["direct", "Direct (opt-in)"]], this.quotaPolling,
-              (v, cx) => { this.quotaPolling = v; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("quotaPolling"))
+              (v, cx) => { this.quotaPolling = v; this.confirmingDirect = false; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("quotaPolling"))
               .when(!this.bad("quotaPolling") && !QUOTA_POLLING_MODES.includes(this.quotaPolling), (el) => el.border_1().border_color(t.border).bg(t.background)))),
         ...(!QUOTA_POLLING_MODES.includes(this.quotaPolling) ? [
           h_flex().id("settings-quota-polling-notice").px(10).py(6).gap(8).items_center().rounded(6)
             .border_1().border_color(`${t.ansi3}55`).bg(`${t.ansi3}14`).text_size(11).text_color(t.foreground)
             .child(icon("warn", t.ansi3, 12))
-            .child(div().flex_1().min_w(0).child("Relevo currently reads local credentials to get the quota. Choose Passive or Direct.")),
+            .child(div().flex_1().min_w(0).child("Relevo now uses Passive mode by default (statusline snapshots, no login reads). Choose Passive or Direct to save your preference.")),
+        ] : []),
+        ...(this.quotaPolling === "direct" ? [
+          h_flex().id("settings-quota-direct-warning").px(10).py(6).gap(8).items_center().rounded(6)
+            .border_1().border_color(`${t.ansi3}55`).bg(`${t.ansi3}14`).text_size(11).text_color(t.foreground)
+            .child(icon("warn", t.ansi3, 12))
+            .child(div().flex_1().min_w(0).child(DIRECT_CONFIRM_WARNING)),
+        ] : []),
+        ...(this.quotaPolling !== "direct" && this.statusline && !this.statusline.ready ? [
+          h_flex().id("settings-quota-statusline-notice").px(10).py(6).gap(8).items_center().rounded(6)
+            .border_1().border_color(`${t.ansi3}55`).bg(`${t.ansi3}14`).text_size(11).text_color(t.foreground)
+            .child(icon("warn", t.ansi3, 12))
+            .child(div().flex_1().min_w(0).child(this.statusline.message))
+            .child(button(t, "settings-statusline-steps", "Setup steps", () => openUrl(STATUSLINE_DOCS_URL), { kind: "outline", size: "sm", tip: STATUSLINE_DOCS_URL })),
         ] : []),
       ]))
       .child(this.section(t, "settings-codex", "CODEX", ["codex"], [
@@ -588,10 +637,12 @@ export class Settings {
       .child(div().flex_1().min_w(0).truncate().text_size(11)
         .when(Boolean(failed), (el) => el.text_color(t.blocked).child(failed?.message ?? ""))
         .when(!failed && this.errors.length > 0, (el) => el.text_color(t.blocked)
-          .child(`${this.errors.length} to fix before saving`)))
+          .child(`${this.errors.length} to fix before saving`))
+        .when(!failed && !this.errors.length && this.confirmingDirect, (el) => el.text_color(t.ansi3)
+          .child("Click Confirm Direct & Save to confirm (reads local login tokens)")))
       .when(Boolean(this.saving), (el) => el.child(spinner(t.dim)))
       .child(button(t, "settings-cancel", "Cancel", () => closeOverlay(props()?.overlay), { size: "lg", disabled: Boolean(this.saving) }))
-      .child(button(t, "settings-save", "Save", (cx) => this.save(cx),
+      .child(button(t, "settings-save", this.confirmingDirect ? "Confirm Direct & Save" : "Save", (cx) => this.save(cx, { fromClick: true }),
         { kind: "solid", size: "lg", disabled: Boolean(this.saving) }));
     return surface(t, "settings", "page").size_full()
       .when(Boolean(this.h), (el) => el.track_focus(this.h))

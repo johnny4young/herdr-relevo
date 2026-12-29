@@ -766,6 +766,8 @@ test('worktree setup skips an account at its limit by default and marks it in th
   assert.notEqual(executor, 'codex');
   v.taskSetupOpen = true; v.form.title.set_value('t'); v.form.criteria.set_value('c');
   assert.match(text(find(v.render(), 'workflow-executor-account-codex')), /^X Codex 100%$/);
+  v.quotas = { codex: { updated: 1, h5: null, d7: null } };
+  assert.match(text(find(v.render(), 'workflow-executor-account-codex')), /^X Codex$/, 'ended windows show no number');
   v.close();
 });
 

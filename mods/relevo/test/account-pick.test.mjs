@@ -14,7 +14,7 @@ const { accountFor } = await import("../context.js");
 const { FALLBACK } = await import("../config.js");
 
 const repo = "someone/app", own = accountFor(repo), other = FALLBACK.find((k) => k !== own);
-const q = (h5, d7 = 0) => ({ h5: { pct: h5 }, d7: { pct: d7, resets: Date.now() / 1000 + 86400 } });
+const q = (h5, d7 = 0) => ({ updated: Date.now() / 1000, h5: { pct: h5 }, d7: { pct: d7, resets: Date.now() / 1000 + 86400 } });
 
 beforeEach(resetFake);
 
@@ -44,12 +44,21 @@ test("quotaStrategy defaults to least-used when unset or invalid", () => {
   assert.equal(quotaStrategy({ QUOTA_STRATEGY: "wait-for-reset" }), "wait-for-reset");
 });
 
+test("an account whose windows all ended is unknown, so it never beats a known one", () => {
+  const now = 1_700_000_000, ended = { updated: now - 86400, h5: null, d7: null };
+  const quotas = { ended, busy: { updated: now, h5: { pct: 60 }, d7: { pct: 50, resets: now + 6 * 86400 } } };
+  for (const strategy of ["least-used", "expiring-first"]) {
+    assert.equal(bestAlternate("x", ["ended", "busy"], quotas, { strategy, now }).key, "busy");
+  }
+  assert.deepEqual(bestAlternate("x", ["ended"], quotas, { now }), { key: "ended", room: null });
+});
+
 test("expiring-first prefers an account whose weekly quota resets soon over a lower-used one resetting in days", () => {
   const now = 1_700_000_000;
   const quotas = {
     full: { h5: { pct: 100 }, d7: { pct: 80, resets: now + 2 * 86400 } },
-    a: { h5: { pct: 20 }, d7: { pct: 60, resets: now + 3 * 3600 } },
-    b: { h5: { pct: 10 }, d7: { pct: 30, resets: now + 6 * 86400 } },
+    a: { updated: now, h5: { pct: 20 }, d7: { pct: 60, resets: now + 3 * 3600 } },
+    b: { updated: now, h5: { pct: 10 }, d7: { pct: 30, resets: now + 6 * 86400 } },
   };
   assert.deepEqual(bestAlternate("full", ["a", "b"], quotas, { now }), { key: "b", room: 70 });
   assert.deepEqual(bestAlternate("full", ["a", "b"], quotas, { strategy: "least-used", now }), { key: "b", room: 70 });
@@ -117,7 +126,7 @@ test("temporarily disabled accounts are excluded from bestAlternate, withRoom an
   const liveNow = Date.now() / 1000;
   const liveQuotas = {
     [own]: { h5: { pct: 15 }, d7: { pct: 15, resets: liveNow + 5 * 86400 } },
-    [other]: { h5: { pct: 20 }, d7: { pct: 60, resets: liveNow + 3 * 3600 } },
+    [other]: { updated: liveNow, h5: { pct: 20 }, d7: { pct: 60, resets: liveNow + 3 * 3600 } },
   };
   const routed = withRoom(own, liveQuotas, { strategy: "expiring-first", now: liveNow });
   assert.equal(routed.key, other);

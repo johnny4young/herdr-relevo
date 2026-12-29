@@ -113,7 +113,8 @@ export function withRoom(key, quotas, opts = {}) {
   const altOpts = paused && isWaitStrategy(routeOpts.strategy) ? { ...routeOpts, strategy: "least-used" } : routeOpts;
   const alt = bestAlternate(key, FALLBACK, quotas, altOpts);
   if (!alt) return { key, note: paused ? `${accountOf(key).label} routing paused — no alternate with room` : null };
-  const why = alt.reason ? ` (${alt.reason})` : "";
+  const whyParts = [alt.reason, alt.age].filter(Boolean);
+  const why = whyParts.length ? ` (${whyParts.join(" · ")})` : "";
   const trigger = paused ? "routing paused" : risk.reason;
   return { key: alt.key, note: `${accountOf(key).label} ${trigger} — using ${accountOf(alt.key).label}${why}` };
 }
