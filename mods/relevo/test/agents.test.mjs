@@ -265,6 +265,18 @@ test("Settle hides a session until it does something new, with no Reviews panel 
   assert.ok(find(ui(), "dk-local_1"));
 });
 
+test("Pull here leaves the session listed until Relevo settles it, and is not offered again meanwhile", async () => {
+  fake.stored["relevo.desktop"] = [{ id: "local_1", project: "app", account: "work", state: "blocked", at: Date.now() / 1000, needs: "Pick one" }];
+  const { ui, cx } = await open([]);
+  click(find(ui(), "dk-local_1"), cx);
+  click(find(ui(), "dk-pull-local_1"), cx);
+  assert.deepEqual(fake.runs.at(-1), ["relevo.pull-desktop-local_1", undefined]);
+  assert.ok(find(ui(), "dk-pull-local_1"));
+  fake.stored["relevo.desktop.copying"] = { local_1: { says: "Opening…", at: Date.now() } };
+  assert.equal(find(ui(), "dk-pull-local_1"), null);
+  assert.ok(find(ui(), "dk-local_1"));
+});
+
 test("Claude in a terminal outside Herdr joins the section of its state, with its app, and a click offers to show that app", async () => {
   const now = Date.now() / 1000;
   fake.stored["relevo.elsewhere"] = [

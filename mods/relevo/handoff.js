@@ -2,25 +2,29 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, exec, run, home, agents, panes, terminals, notify, props, shared, openOverlay, closeOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
+import * as config from "./config.js";
 import { resetClock, resumesLabel } from "./lib/time.js";
-import { ACCOUNTS, accountOf, agentAccounts, claudeAccounts, loadClaudeQuotas, chip, full, routing } from "./accounts.js";
-import { band, digit, grabFocus, held, keycap, menuTitle, spinner, surface } from "./ui.js";
+import { ACCOUNTS, accountOf, agentAccounts, claudeAccounts, loadClaudeQuotas, chip, full, providerFor, routing } from "./accounts.js";
+import { band, button, digit, grabFocus, held, keycap, menuTitle, spinner, surface } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
 import { FABLE_LIMITS, bestAlternate, expiringReason, fableLimit, isWaitStrategy, rankAlternates } from "./lib/quota-routing.js";
 import { limitQuota, limitResetAt, limitWait, WAIT_RESET_LABEL, waitResetValue } from "./lib/limit-wait.js";
 import { agentModel, clearFableLimit } from "./fable-limit.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
 import { staleQuotaAge, tightestWindow } from "./lib/account-status.js";
-import { terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder, sendNotice } from "./lib/handoff.js";
+import { HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder, pullNotice, sendNotice } from "./lib/handoff.js";
+import { copyRan, endCopy } from "./desktop-copy.js";
 import { dropFolder } from "./lib/secrets.js";
 import { PROMPTS } from "./lib/launch.js";
-import { runtimeCommand, takeOutcomes } from "./runtime-cli.js";
+import { startRuntimeCommand, takeOutcomes } from "./runtime-cli.js";
 import { taskBag } from "./lib/tasks.js";
 import { safeHistory } from "./terminal-io.js";
 
 // Past the process's own limit and what telling the panel can add to it.
 const HANDOFF_MS = 240000;
 const POPUP_FIRST_MS = 2000;
+// The second click of a double click on an account must not answer the step it opened.
+const ANSWER_AFTER_MS = 1000;
 
 export function openHandoff(address = null, reason = null) {
   const a = agents().find((x) => (address ? x.address === address : x.focused));
@@ -29,7 +33,7 @@ export function openHandoff(address = null, reason = null) {
   const k = terminals().find((x) => x.address === a.address), from = terminalAccount(k);
   const rows = agentAccounts().length;
   openOverlay({
-    mod: "relevo", kind: "popup", width: 380, height: 44 + rows * 48,
+    mod: "relevo", kind: "popup", width: 380, height: Math.max(188, 44 + rows * 48),
     props: {
       role: "handoff", terminal: a.address, space: a.space, tab: a.tab_name, cwd,
       from, model: modelOf(a.address), transcript: k?.labels?.["agent.transcript"] || null, reason,
@@ -40,7 +44,7 @@ export function openHandoff(address = null, reason = null) {
 // Another Claude account goes on from a copy of a Desktop session; nothing stops in Desktop.
 export function openDesktopHandoff({ id, title, project, cwd, account, model, transcript }) {
   openOverlay({
-    mod: "relevo", kind: "popup", width: 380, height: 44 + claudeAccounts().length * 48,
+    mod: "relevo", kind: "popup", width: 380, height: Math.max(188, 44 + claudeAccounts().length * 48),
     props: { role: "handoff", source: "desktop", terminal: `desktop:${id}`, tab: title || project, cwd, from: account, model, transcript },
   });
 }
@@ -120,13 +124,17 @@ export function closeHandedOff(old, next) {
   else run("terminal.kill", { terminal: old });
 }
 
-const noticeOf = (result) => result.kind === "send" ? sendNotice(result) : handoffNotice(result, accountOf(result.to).label, hasHelpers(result.terminal));
+const noticeOf = (result) => result.kind === "send" ? sendNotice(result) : result.kind === "pull" ? pullNotice(result) : handoffNotice(result, accountOf(result.to).label, hasHelpers(result.terminal));
 
 // For the copy that listens: tells a handoff, or a message, whose panel closed. The panel, if still open, takes its result first.
 export async function tellHandoff(id, cx) {
   if (id && !outcomeId(id)) return;
   await cx.sleep(POPUP_FIRST_MS);
-  for (const result of await takeOutcomes(id)) notify(noticeOf(result));
+  for (const result of await takeOutcomes(id)) {
+    notify(noticeOf(result));
+    if (result.session) endCopy(result.session, copyRan(result));
+    if (result.unsaved) notify({ title: "Could not save account prompt choice", body: result.unsaved, level: "warning" });
+  }
 }
 
 // From the notice of a message that was not sent.
@@ -157,15 +165,47 @@ export class Handoff {
   go(to, cx) {
     const p = props();
     if (this.busy || !p?.cwd) return;
+    const plan = p.reason === "cache" ? { mode: "note" } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: home() });
+    if (plan.mode === "resume" && providerFor(to).key === "claude" && !configuredAccountDialog(p.config ?? config)) {
+      this.askDialog = { to, at: Date.now() };
+      this.error = null;
+      cx.notify();
+      return;
+    }
+    this.launch(to, cx);
+  }
+
+  chooseAccountDialog(choice, cx) {
+    if (this.busy || !this.askDialog || !HANDOFF_ACCOUNT_DIALOG_MODES.includes(choice)) return;
+    const { to, at } = this.askDialog;
+    if (Date.now() - at < ANSWER_AFTER_MS) return;
+    this.askDialog = null;
+    this.launch(to, cx, choice);
+  }
+
+  // `accountDialog`: a choice just made. The process saves it in config.js first, which reloads the mod, so the popup closes
+  // and the copy that listens tells the result. Otherwise the process reads the saved one.
+  launch(to, cx, accountDialog = null) {
+    const p = props();
+    if (this.busy || !p?.cwd) return;
     this.busy = to;
     this.error = null;
     cx.notify();
+    const id = newOutcomeId(), { terminal, space, tab, cwd, from, transcript, reason, source = null } = p;
+    const running = startRuntimeCommand({
+      action: "handoff", id, terminal, to, space, tab, cwd, from, transcript, reason, source, accountDialog,
+      history: source === "desktop" ? 0 : safeHistory(terminal, 400),
+    }, { timeout: HANDOFF_MS });
+    if (accountDialog) {
+      running.catch(() => null);
+      this.gone = true;
+      return closeOverlay(p.overlay);
+    }
     cx.spawn(async (cx) => {
-      const id = newOutcomeId();
       let result;
       try {
-        const { terminal, space, tab, cwd, from, transcript, reason, source = null } = p;
-        const r = await runtimeCommand({ action: "handoff", id, terminal, to, space, tab, cwd, from, transcript, reason, source, history: source === "desktop" ? 0 : safeHistory(terminal, 400) }, { timeout: HANDOFF_MS });
+        const r = await running;
+        if (taskBag(this).closed) return; // the copy that listens tells it
         const out = JSON.parse(r.stdout || "{}");
         if (r.code !== 0 || !out.result) throw Error(out.error || r.stderr || "The handoff did not answer");
         ({ result } = out);
@@ -221,6 +261,14 @@ export class Handoff {
   }
 
   key(e, cx) {
+    if (this.askDialog) {
+      if (e.key === "escape" && !held(e)) {
+        this.askDialog = null;
+        cx.notify();
+        cx.stop_propagation();
+      }
+      return;
+    }
     if (e.key === "escape" && !held(e)) {
       this.gone = true;
       closeOverlay(props()?.overlay);
@@ -275,6 +323,19 @@ export class Handoff {
   render() {
     const t = theme(), p = props();
     if (!p?.terminal) return div();
+    if (this.askDialog) {
+      return surface(t, "handoff", "menu").size_full().gap(8)
+        .when(Boolean(this.h), (el) => el.track_focus(this.h))
+        .on_key_down((e, cx) => this.key(e, cx))
+        .child(menuTitle(t, "handoff-title", "Claude account prompt"))
+        .child(v_flex().id("handoff-account-dialog").px(8).gap(10)
+          .child(div().text_size(11).text_color(t.muted).child(
+            `Claude Code asks to confirm resuming a session on ${accountOf(this.askDialog.to).label}. Skip that prompt on future handoffs, or let Claude Code ask in the new tab? You can change this in Settings.`,
+          ))
+          .child(h_flex().gap(6).justify_end()
+            .child(button(t, "handoff-dialog-ask", "Let Claude ask", (cx) => this.chooseAccountDialog("ask", cx), { kind: "solid", size: "sm" }))
+            .child(button(t, "handoff-dialog-skip", "Skip prompt", (cx) => this.chooseAccountDialog("skip", cx), { kind: "outline", size: "sm" }))));
+    }
     const rows = this.rows();
     const noneOpen = Boolean(this.quotas) && !rows.some((r) => !r.leaving && !r.out);
     return surface(t, "handoff", "menu").size_full().gap(1)

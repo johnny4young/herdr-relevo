@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as example from "../config.example.js";
-import { WRITE_SCRIPT, configuredQuotaPolling, configuredQuotaStrategy, newer, renderConfig, validate, slug, parseList } from "../lib/settings.js";
+import { WRITE_SCRIPT, configuredAccountDialog, configuredQuotaPolling, configuredQuotaStrategy, newer, renderConfig, validate, slug, parseList } from "../lib/settings.js";
 import { summarizeDiagnostics } from "../lib/diagnostics.js";
 import { QUOTA_NOTICE_CHECKED, QUOTA_NOTICE_FILE, STATUSLINE_DOCS_URL } from "../lib/quota-notice.js";
 import { fake, resetFake } from "./fake/herdr.mjs";
@@ -108,6 +108,11 @@ test("validate: catches each rule", () => {
   assert.ok(!broken((c) => { c.QUOTA_STRATEGY = "least-used"; }).includes("quotaStrategy"));
   assert.ok(!broken((c) => { c.QUOTA_STRATEGY = "expiring-first"; }).includes("quotaStrategy"));
   assert.ok(!broken((c) => { c.QUOTA_STRATEGY = "wait-for-reset"; }).includes("quotaStrategy"));
+  assert.ok(broken((c) => { c.HANDOFF_ACCOUNT_DIALOG = "always"; }).includes("handoffAccountDialog"));
+  assert.ok(!broken((c) => { delete c.HANDOFF_ACCOUNT_DIALOG; }).includes("handoffAccountDialog"));
+  assert.ok(!broken((c) => { c.HANDOFF_ACCOUNT_DIALOG = null; }).includes("handoffAccountDialog"));
+  assert.ok(!broken((c) => { c.HANDOFF_ACCOUNT_DIALOG = "ask"; }).includes("handoffAccountDialog"));
+  assert.ok(!broken((c) => { c.HANDOFF_ACCOUNT_DIALOG = "skip"; }).includes("handoffAccountDialog"));
 });
 
 test("slug and parseList", () => {
@@ -556,6 +561,96 @@ test("Settings UI: Quota routing toggle preserves unset on unrelated save and pe
   s3.close();
 });
 
+test("renderConfig: unset HANDOFF_ACCOUNT_DIALOG is omitted while ask and skip round-trip under 130 cols", async () => {
+  assert.equal(configuredAccountDialog({}), null);
+  assert.equal(configuredAccountDialog({ HANDOFF_ACCOUNT_DIALOG: null }), null);
+  assert.equal(configuredAccountDialog({ HANDOFF_ACCOUNT_DIALOG: "bogus" }), null);
+  assert.equal(configuredAccountDialog({ HANDOFF_ACCOUNT_DIALOG: "ask" }), "ask");
+  assert.equal(configuredAccountDialog({ HANDOFF_ACCOUNT_DIALOG: "skip" }), "skip");
+
+  const unset = plain(example);
+  delete unset.HANDOFF_ACCOUNT_DIALOG;
+  assert.equal(renderConfig(unset).includes("HANDOFF_ACCOUNT_DIALOG"), false);
+  assert.equal("HANDOFF_ACCOUNT_DIALOG" in (await roundTrip(unset)), false);
+
+  for (const mode of ["ask", "skip"]) {
+    const chosen = { ...unset, HANDOFF_ACCOUNT_DIALOG: mode };
+    const rendered = renderConfig(chosen);
+    assert.ok(rendered.split("\n").every((l) => l.length <= 130), `rendered ${mode} exceeds 130 cols`);
+    assert.match(rendered, new RegExp(`export const HANDOFF_ACCOUNT_DIALOG = "${mode}";`));
+    assert.equal((await roundTrip(chosen)).HANDOFF_ACCOUNT_DIALOG, mode);
+  }
+});
+
+test("Settings UI: Account prompt preserves unset on unrelated save and persists ask or skip", async () => {
+  const unset = plain(example);
+  delete unset.HANDOFF_ACCOUNT_DIALOG;
+  let written = null;
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args[4];
+    return { code: 0, stdout: "", stderr: "" };
+  };
+
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: unset }, cx);
+  assert.equal(s.handoffAccountDialog, null);
+  const initial = s.render();
+  assert.equal(find(initial, "settings-account-dialog-ask").fill, null);
+  assert.equal(find(initial, "settings-account-dialog-skip").fill, null);
+
+  s.backupsRoot.set_value("custom-backups");
+  click(find(initial, "settings-save"), cx);
+  await flush();
+  assert.ok(written);
+  assert.equal(written.includes("HANDOFF_ACCOUNT_DIALOG"), false);
+  s.close();
+
+  for (const mode of ["ask", "skip"]) {
+    resetFake();
+    written = null;
+    fake.exec = (cmd, args) => {
+      if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args[4];
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const s2 = new Settings(), cx2 = fakeCx();
+    s2.init({ config: unset }, cx2);
+    click(find(s2.render(), `settings-account-dialog-${mode}`), cx2);
+    assert.equal(s2.handoffAccountDialog, mode);
+    const after = s2.render();
+    const other = mode === "ask" ? "skip" : "ask";
+    assert.equal(find(after, `settings-account-dialog-${mode}`).fill, "#selected");
+    assert.equal(find(after, `settings-account-dialog-${other}`).fill, null);
+    click(find(after, "settings-save"), cx2);
+    await flush();
+    assert.match(written, new RegExp(`export const HANDOFF_ACCOUNT_DIALOG = "${mode}";`));
+    s2.close();
+  }
+});
+
+test("Settings UI: switching to expiring-first shows a one-time notice, hidden when already configured", () => {
+  for (const initialStrategy of [undefined, "least-used"]) {
+    resetFake();
+    const cfg = plain(example);
+    if (initialStrategy === undefined) delete cfg.QUOTA_STRATEGY;
+    else cfg.QUOTA_STRATEGY = initialStrategy;
+    const s = new Settings(), cx = fakeCx();
+    s.init({ config: cfg }, cx);
+    assert.equal(find(s.render(), "settings-quota-strategy-notice"), null);
+    click(find(s.render(), "settings-quota-strategy-expiring-first"), cx);
+    assert.ok(find(s.render(), "settings-quota-strategy-notice"));
+    click(find(s.render(), "settings-quota-strategy-least-used"), cx);
+    assert.equal(find(s.render(), "settings-quota-strategy-notice"), null);
+    s.close();
+  }
+
+  resetFake();
+  const already = { ...plain(example), QUOTA_STRATEGY: "expiring-first" };
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: already }, cx);
+  assert.equal(find(s.render(), "settings-quota-strategy-notice"), null);
+  s.close();
+});
+
 test("Settings UI: a deep review row keeps a model per provider, and an empty one stays empty", () => {
   const cfg = {
     ...plain(example),
@@ -587,5 +682,30 @@ test("Settings UI: a deep review row keeps a model per provider, and an empty on
   assert.equal(pick(row, "repo"), "claude-opus-5-5");
 
   for (const account of ["agy", "codex", "work"]) assert.equal(pick(blank, account), "", account);
+  s.close();
+});
+
+test("Settings UI: an account prompt chosen while Direct waits for its confirmation is saved with it", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const unset = plain(example);
+  delete unset.HANDOFF_ACCOUNT_DIALOG;
+  delete unset.QUOTA_POLLING;
+  let written = null;
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args[4];
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: unset }, cx);
+  click(find(s.render(), "settings-quota-polling-direct"), cx);
+  click(find(s.render(), "settings-save"), cx);
+  click(find(s.render(), "settings-account-dialog-skip"), cx);
+  assert.equal(text(find(s.render(), "settings-save")), "Confirm Direct & Save");
+  assert.equal(written, null);
+  t.mock.timers.tick(1500);
+  click(find(s.render(), "settings-save"), cx);
+  await flush();
+  assert.match(written, /^export const QUOTA_POLLING = "direct";$/m);
+  assert.match(written, /^export const HANDOFF_ACCOUNT_DIALOG = "skip";$/m);
   s.close();
 });

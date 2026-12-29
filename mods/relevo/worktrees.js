@@ -1,11 +1,16 @@
-import { exec, home, notify, spaces, panes } from "herdr";
-import { REPOS_ROOT as ROOT } from "./config.js";
+import { exec, home, notify, run, spaces, panes, writeTextFile } from "herdr";
+import * as config from "./config.js";
 import { mergedByHead } from "./lib/github.js";
 import { GIT_READ, githubRepo, originDefault, withoutLogin } from "./lib/git.js";
+import { REMOVE_TIMEOUT, STAGE, removals } from "./lib/removal.js";
+import { snapshots } from "./lib/snapshot-tree.js";
 import { HOOKS, NO_ATTRS, VERSION, refusal, sandbox } from "./lib/trusted-git.js";
 import { openTaskIn } from "./lib/run-folder.js";
 import { groupOf, isEphemeralAgentWorktree, justUsed } from "./lib/trees.js";
-import { readRunState } from "./runtime-cli.js";
+import { nodeBin, readRunState, startRuntimeCommand } from "./runtime-cli.js";
+
+const ROOT = config.REPOS_ROOT;
+export const backupsRoot = () => `${home()}/${config.BACKUPS_ROOT ?? "relevo-backups"}`;
 
 // Every linked worktree of clones that actually have a .git/worktrees entry, skipping single-checkout repos with 0 forks.
 const LIST = 'for d in "$1"/*/; do [ -d "$d.git/worktrees" ] || continue; for _w in "$d.git/worktrees"/*; do [ -e "$_w" ] || continue; git -C "$d" worktree list --porcelain 2>/dev/null | awk -v d="${d%/}" \'{ print d "\t" $0 }\'; break; done; done';
@@ -117,6 +122,7 @@ export async function scanWorktrees(force = false, { scratch = false } = {}) {
 const REBUILT = new Set(["node_modules", ".build", "SourcePackages", "__pycache__", ".pytest_cache", ".next", ".nuxt", ".turbo", ".gradle", ".venv", "DerivedData", ".DS_Store"]);
 // Git in a folder an agent can write to, sandboxed: its config, hooks and `.git` are the agent's.
 export const inSandbox = sandbox(exec);
+export const { repoOf } = snapshots(exec, inSandbox);
 export const inFolder = (cwd, ...command) => inSandbox(command, { cwd });
 export const inTree = (w, ...command) => inFolder(w.path, ...command);
 const ignoredFiles = async (w) => {
@@ -258,74 +264,6 @@ export async function removalCheck(w) {
   }
 }
 
-// git's record of a worktree that is gone or in the Trash, removed the way `git worktree prune` would; its files
-// stay where they are. Its branch goes only with -d.
-const FORGET = 'for a in "$1"/*/; do [ "$(cat "$a/gitdir" 2>/dev/null)" = "$2" ] && exec rm -rf "${a%/}"; done; echo "git has no record of it" >&2; exit 1';
-export async function forgetWorktree(w) {
-  const common = await exec("git", ["-C", w.main, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-  if (common.code !== 0) return "could not read the repo";
-  const r = await exec("sh", ["-c", FORGET, "sh", `${common.stdout.trim()}/worktrees`, `${w.path}/.git`]);
-  if (r.code !== 0) return r.stderr.trim().split("\n")[0] || "could not forget it";
-  if (w.branch) {
-    const b = await deleteLocalBranch(w.main, w.branch);
-    if (b.code !== 0) notify({ title: `Kept branch ${w.branch}`, body: b.stderr.trim().split("\n")[0], level: "warning" });
-  }
-  return null;
-}
-
-// Every local branch delete goes through here. -d unless the caller proved the branch can't hold work git still needs.
-export const deleteLocalBranch = (main, name, force = false) => {
-  if (!name || name.startsWith("-")) return Promise.resolve({ code: 1, stdout: "", stderr: "invalid branch name" });
-  return exec("git", ["-C", main, "branch", force ? "-D" : "-d", name]);
-};
-
-// A build folder of many GB takes git longer than exec's 30 s default to delete.
-export const REMOVE_TIMEOUT = 600_000;
-
-// A worktree record's path to its `.git`, absolute: a relative one is from the record's own folder.
-const RECORD = 'g=$(head -c 4096 "$f"); case $g in /*) ;; *) g=${f%/gitdir}/$g;; esac; ';
-// The repository a checkout's git may write to, and its git folder, where the worktree can't claim them: its own `.git`
-// folder, the repository whose record lists it, or a git folder whose core.worktree names it (a submodule). Not a git
-// folder its `.git` file merely points at, which may be another checkout's. Paths compare as strings: a hard-linked
-// `.git` would be the same file as another checkout's. null too when its refs or objects are links.
-const COMMON = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) && g=$(git -C "$1" rev-parse --absolute-git-dir) && cd -P "$c" || exit 1; c=$PWD; '
-  + 'for p in refs objects reftable packed-refs; do [ ! -L "$c/$p" ] || exit 1; done; [ -d "$c/refs" ] && [ -d "$c/objects" ] && [ -f "$c/HEAD" ] || exit 1; '
-  + 'ok() { printf "%s\\0%s" "$c" "$1"; exit 0; }; canon() { (cd -P "${1%/*}/" 2>/dev/null && printf %s/%s "${PWD%/}" "${1##*/}"); }; t=$g; '
-  + 'if [ -d "$1/.git" ] && [ ! -L "$1/.git" ]; then [ "$1/.git" -ef "$c" ] && [ "$t" -ef "$c" ] && ok "$c"; exit 1; fi; [ -f "$1/.git" ] && [ ! -L "$1/.git" ] && [ -n "$(find "$1/.git" -prune -links 1)" ] || exit 1; d=$(canon "$1/.git"); t=$(cd -P "$t" && pwd) || exit 1; '
-  + `for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] || continue; ${RECORD}a=$(cd -P "\${f%/gitdir}" && pwd) && [ "$(canon "$g")" = "$d" ] && [ "$a" = "$t" ] && ok "$a"; done; `
-  + '[ "$t" -ef "$c" ] && w=$(git config -f "$c/config" core.worktree) || exit 1; case $w in /*) ;; *) w=$c/$w;; esac; [ "$w" -ef "$1" ] && ok "$c"; exit 1';
-// { common, gitDir } by their real paths, or null.
-export async function repoOf(root) {
-  const r = await inSandbox(["sh", "-c", COMMON, "sh", root], { cwd: root });
-  const fields = r.code === 0 ? r.stdout.split("\0") : [], [common, gitDir] = fields;
-  return fields.length === 2 && fields.every((p) => p.startsWith("/")) ? { common, gitDir } : null;
-}
-// A copy of the index in git folder $1 at $2, keeping its time, which git needs to notice a same-size edit made in the
-// second it was written. Only a regular file of up to 1 GB; else none, and git builds it again.
-export const COPY_INDEX = 'f=$1/index; if [ -n "$1" ] && [ -f "$f" ] && [ ! -L "$f" ] && [ "$(wc -c < "$f")" -le 1073741824 ]; then head -c 1073741824 "$f" > "$2" && touch -r "$f" "$2"; else rm -f "$2"; fi';
-// A worktree's own git folder, from its repository's record, which agents can't write. null: not listed there.
-const ADMIN = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir) && c=$(cd -P "$c" && pwd) || exit 1; for f in "$c"/worktrees/*/gitdir; do [ -f "$f" ] || continue; '
-  + `${RECORD}[ "\${g%/.git}" = "$2" ] || [ "\${g%/.git}" -ef "$2" ] || continue; printf %s "\${f%/gitdir}"; exit 0; done; `
-  + 'echo "Relevo can\'t find $2 in its repository\'s records, so it changed nothing" >&2; exit 1';
-// Sandboxed too, allowed to change only the worktree and its git folder: without them git would delete the files and
-// fail on the record, so it doesn't start.
-// A folder Relevo chose, by its real path but for its last part: the sandbox matches real paths, and a link above it
-// (a ~/.herdr kept elsewhere) is the person's. The last part stays, so a link there is still refused.
-export async function realParent(path) {
-  const r = await exec("sh", ["-c", 'd=$(cd -P "${1%/*}/" 2>/dev/null && pwd) && printf %s "${d%/}/${1##*/}"', "sh", path]);
-  return r.code === 0 && r.stdout.startsWith("/") ? r.stdout : path;
-}
-export async function removeTree(main, path, ...flags) {
-  try {
-    path = await realParent(path);
-    const admin = await inSandbox(["sh", "-c", ADMIN, "sh", main, path], { cwd: main });
-    if (admin.code !== 0) return { code: 1, stdout: "", stderr: admin.stderr };
-    const writes = [path, ...(admin.stdout ? [admin.stdout] : [])];
-    return await inSandbox(["git", "worktree", "remove", ...flags, path], { cwd: main, writes, timeout: REMOVE_TIMEOUT });
-  } catch (e) {
-    return { code: 1, stdout: "", stderr: String(e?.message ?? e) };
-  }
-}
 // For git a program starts outside the sandbox (gh): no hook, from a folder or the config, and no attributes, whose
 // filters could run what it checks out.
 // { env } for `env`, or { error } with a git that would read attributes anyway.
@@ -339,18 +277,35 @@ export async function outsideGit(clone) {
   return { env: [`GIT_CONFIG_COUNT=${pairs.length}`, ...pairs.flatMap(([k, v], i) => [`GIT_CONFIG_KEY_${i}=${k}`, `GIT_CONFIG_VALUE_${i}=${v}`]), `GIT_ATTR_SOURCE=${attrs}`] };
 }
 
+export const { realParent, removeTree, deleteLocalBranch } = removals(exec, inSandbox);
+
+// Runs one removal of lib/removal.js in the runtime, which finishes it if this view closes. `entry`: its line for
+// deletions.log. `space`: the space that closes with it. Returns { error } or what git said.
+export async function removeWhole(work, entry = null, { space = null, unlogged = { title: "Removed, but not written to deletions.log", body: work.path } } = {}) {
+  let line = null;
+  if (entry) {
+    const [, made] = await Promise.all([nodeBin(), exec("sh", ["-c", STAGE, "sh", backupsRoot()]).catch(() => null)]);
+    line = made?.stdout.trim() || null;
+  }
+  // The process starts first, with no await before the rest: a view that closes can't come between them.
+  const removing = startRuntimeCommand({ action: "remove", ...work, line }, { timeout: REMOVE_TIMEOUT + 60_000 });
+  if (line) writeTextFile(line, `${JSON.stringify(entry)}\n`, "").catch(() => null); // the process tells that it never came
+  if (space) run("space.close", { id: space, confirmed: true });
+  const r = await removing.catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+  let out = {};
+  try { out = JSON.parse(r.stdout || "{}"); } catch { /* told below */ }
+  if (r.code !== 0) return { error: String(out.error || r.stderr || "").trim().split("\n")[0] || "git could not remove it" };
+  if (entry && !out.logged) notify({ ...unlogged, level: "warning" });
+  if (out.kept) notify({ title: `Kept branch ${work.branch}`, body: out.kept, level: "warning" });
+  return out;
+}
+
+const treeOf = ({ main, path, branch = null }) => ({ main, path, branch });
+// Its branch goes only with -d.
+export const forgetWorktree = async (w, entry = null) => (await removeWhole({ how: "forget", ...treeOf(w) }, entry, { space: w.space })).error ?? null;
 // Never forced: git keeps a worktree with changes, and -d keeps a branch with unmerged commits. A branch whose
 // tip is the PR head that merged goes with -D, since a squash or rebase merge leaves it looking unmerged.
-export async function removeWorktree(w, merged = null) {
-  const r = await removeTree(w.main, w.path);
-  if (r.code !== 0) return r.stderr.trim().split("\n")[0] || "git worktree remove failed";
-  if (w.branch) {
-    const tip = merged ? (await exec("git", ["-C", w.main, "rev-parse", `refs/heads/${w.branch}`])).stdout.trim() : "";
-    const b = await deleteLocalBranch(w.main, w.branch, Boolean(tip) && tip === merged);
-    if (b.code !== 0) notify({ title: `Kept branch ${w.branch}`, body: b.stderr.trim().split("\n")[0], level: "warning" });
-  }
-  return null;
-}
+export const removeWorktree = async (w, entry = null, merged = null) => (await removeWhole({ how: "remove", ...treeOf(w), tip: merged }, entry, { space: w.space })).error ?? null;
 
 // Where a branch is checked out: the clone itself or one of its worktrees; null when nowhere.
 export async function checkoutOf(clone, branch) {

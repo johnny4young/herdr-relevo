@@ -84,7 +84,7 @@ Colors are the theme's, except `dim` and `muted`: every panel raises them toward
     base branch's newer run of the same workflow when that one passed or is running, and a failed card is read again every
     2 min, so a rerun that passes lands it.
   - `IN DESKTOP`: a row per Claude Desktop session that asks something; the ones ready for review fold under "▸ N ready for review": `project
-    · title`, its question or summary, its last message when selected, **Desktop** (`o`), **Pull here** (`p`), **Reply** (`r`), **Fork…** (`h`) and ✓, which folds it under "▸ N addressed" until it does
+    · title`, its question or summary, its last message when selected, **Desktop** (`o`), **Pull here** (`p`), **Reply** (`r`), **Fork…** (`h`) and ✓ (while a copy starts the row says **Opening…** or **Sending…** and offers only **Desktop** and ✓), which folds it under "▸ N addressed" until it does
     something new.
   - "▸ Agent time today · <total>" with **Week** on the line; open, one row per project with today's time, tickets included. The name and the time, nothing else.
   - **Maintenance** also lists TERMINALS TO TIDY, from the same terminal records as Spaces: a command that failed
@@ -114,8 +114,8 @@ Colors are the theme's, except `dim` and `muted`: every panel raises them toward
     anything changed), **Open**/**Go**, `o` **Open folder** and `d` **Delete forever** or **Remove**. Remove reads
     the state again and stops if the row changed; on a clean row with ignored files it is called Delete forever,
     names them and waits for **Confirm**. On a row with work, Delete forever (idle 7 days, not open, locked or
-    holding a repo) first says what would be lost, then reads again; `worktree remove --force`, the only forced
-    removal, and `branch -D`. `d` only asks; Enter or the button answers, Esc takes the question back.
+    holding a repo) first says what would be lost, then reads again, and once more as it starts: a commit or a
+    changed file since Confirm stops it. `worktree remove --force`, the only forced removal, and `branch -D`. `d` only asks; Enter or the button answers, Esc takes the question back.
   - **Several at once**: `x` selects the focused worktree and `X` every one in Safe to remove that has no space
     (**Remove N** does the same); selected rows show a checkbox at the edge. A bar at the foot of the list says "N
     selected · <size>" with `esc` **Cancel** and `d` **Remove N**. Remove N asks once, in a card in place of the bar:
@@ -165,14 +165,17 @@ Colors are the theme's, except `dim` and `muted`: every panel raises them toward
   **Pull here** and **Desktop**, **Resume here** (Antigravity, not while its turn runs) or **Show <app>**. A working agent whose screen and transcript stand still for
   5 minutes gets a `quiet 6m` tag in `ansi3`; a click on it peeks at the terminal.
 - **Settings dialog** (800×700, gear button in the bottom status bar): accounts (chip preview, label, letter, launcher, Claude
-  dir, colors), Codex's launcher, OTHER CLIS (launcher, On/Off, × and **Offer again** for an ignored one), contexts (label, account, orgs), fallback order, repos root, skills, review owners, live **HEALTH** diagnostics (git, gh auth, hc, hook, Codex CLI, runs runtime, account quotas, and the instructions of each Claude account in its own folder, with **Share my instructions** and **Dismiss**) and **ABOUT**; Save.
+  dir, colors), account policy controls (**Quota routing** with a one-time reminder when switching to **Expiring first**, **Quota source**, and **Account prompt**), Codex's launcher, OTHER CLIS (launcher, On/Off, × and **Offer again** for an ignored one), contexts (label, account, orgs), fallback order, repos root, skills, review owners, live **HEALTH** diagnostics (git, gh auth, hc, hook, Codex CLI, runs runtime, account quotas, and the instructions of each Claude account in its own folder, with **Share my instructions** and **Dismiss**) and **ABOUT**; Save.
 - **Week dialog** (720×460): `Agent time · week of <date>` with ‹ › and **Copy**, a table of tickets × Mon–Sun
   plus total, today's column in the accent color.
-- **Handoff popup** (340px): "Continue <tab> with…", then one 46px row per account, Codex included: a number
+- **Handoff popup** (380px, min 188px tall): "Continue <tab> with…", then one 46px row per account, Codex included: a number
   keycap, the chip, the label over a thin band of its tightest window, and on the right "88% room" (100 minus that
   window) over how the work continues: "same conversation" between Claude accounts, "from a note" to or from Codex.
   A full account is dimmed, says "full · resets 23:00", has no number and can't be picked; the account being left is
-  last, dimmed, with "this is the one you leave". `1`–`9` pick a numbered row.
+  last, dimmed, with "this is the one you leave". `1`–`9` pick a numbered row. On the first Claude-to-Claude resume
+  handoff when `HANDOFF_ACCOUNT_DIALOG` is unset, the popup switches to an inline **Claude account prompt** step
+  (**Let Claude ask** solid, **Skip prompt** outline); while prompting, `Esc` returns to the account list and `Enter`
+  and `1`–`9` are ignored, and so are clicks in its first second.
 - **Account status** (status bar block, 440px, min 150): one item per account and Codex, a chip and a ring of 20
   dots for its tightest window; a click opens the usage popup. Six states, each also in the item's accessibility
   label: the focused repository's account adds its name; from 50% the ring is `ansi3`, with no number; from 80% the
@@ -370,7 +373,11 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
   working agent gets the stop key first, and nothing starts unless it stopped, so only one edits the tree and the next
   gets its last turn; a resting or waiting agent gets none. Between two Claude accounts, when the agent's `agent.transcript` label names its session file, it
   copies that file into the next account's `projects/` folder and opens a tab with `--resume <id> --fork-session`:
-  the same conversation, told to check `git status` first. Otherwise (Codex on either side, or no label) it writes a
+  the same conversation, told to check `git status` first. The first time you do this, Relevo asks whether to let Claude
+  Code show its account-switch confirmation prompt in the new tab (`"ask"`, the fail-closed default) or opt into passing
+  `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` (`"skip"`), and saves that choice as `HANDOFF_ACCOUNT_DIALOG` in `config.js` as you answer
+  (only that line changes). The write reloads the mod, so the popup closes and a notice tells how the handoff ended.
+  Otherwise (Codex on either side, or no label) it writes a
   note with the agent's last 160 screen lines, `git status` and the last 5 commits, and the new tab reads it (the
   screen is marked as a record, not instructions). Once the new agent is listed, a toast offers to close the old one,
   which happens only if it's resting, the new one is still there and no helpers run.

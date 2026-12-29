@@ -7,7 +7,8 @@ import { button, checkBox, icon, tag, diffRatio, keycap, openUrl } from "./ui.js
 import { ago } from "./lib/time.js";
 import { launchInRepo } from "./accounts.js";
 import { accountFor } from "./context.js";
-import { COPY_INDEX, baseBranch, checkoutOf, inFolder, inSandbox, repoOf } from "./worktrees.js";
+import { COPY_INDEX } from "./lib/snapshot-tree.js";
+import { baseBranch, checkoutOf, inFolder, inSandbox, repoOf } from "./worktrees.js";
 import { localBranch, pullRef, pullRefspec } from "./lib/prmenu.js";
 import { openWorkflow } from "./workflow-window.js";
 import { refusal } from "./lib/trusted-git.js";

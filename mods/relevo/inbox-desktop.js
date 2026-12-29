@@ -6,25 +6,37 @@ import { DESKTOP, openDesktop } from "./desktop.js";
 import { ELSEWHERE, openBackgroundSession } from "./elsewhere.js";
 import { contextOfPath, inFocus } from "./context.js";
 import { AGY_SESSIONS, AGY_SETTLED } from "./agy-watch.js";
-import { accountOf, claudeAccounts, forkArgv, openInFolder } from "./accounts.js";
+import { claudeAccounts } from "./accounts.js";
+import { SETTLED, copyRan, copying, endCopy, startCopy } from "./desktop-copy.js";
 import { openDesktopHandoff } from "./handoff.js";
-import { readyToSend, runtimeSend } from "./runtime-cli.js";
-import { sendNotice } from "./lib/handoff.js";
+import { readyToSend, runtimeSend, startPull } from "./runtime-cli.js";
+import { pullNotice, sendNotice } from "./lib/handoff.js";
 import { desktopKey, isSettled } from "./lib/desktop.js";
 import { elsewhereKey, isElsewhereSettled } from "./lib/elsewhere.js";
+import { taskBag } from "./lib/tasks.js";
 import { ago } from "./lib/time.js";
 
-// Each holds { session id: when it was settled }, so a session shows again once it does something later.
-const SETTLED = "relevo.desktop.settled";
 const ELSEWHERE_SETTLED = "relevo.elsewhere.settled";
 const RANK = { blocked: 0, review: 1 };
 
-// Goes on with a Claude Desktop session in a tab here, from a copy; Desktop keeps its own.
-export function pullDesktopSession(id) {
-  const s = (shared(DESKTOP) ?? []).find((x) => x.id === id);
-  if (!s?.account || !s.cwd) return false;
-  openInFolder({ name: s.project, folder: s.cwd, tab: `${(s.title || s.project).slice(0, 24)} · ${accountOf(s.account).letter}`, argv: forkArgv(s.account, s.cli) });
-  return true;
+// Copies start in a process of their own (runtime/fork-desktop.mjs), which waits for the new agent.
+const FORK_MS = 120000;
+const forkOf = (s) => ({ action: "fork-desktop", name: s.project, account: s.account, sessionId: s.cli, cwd: s.cwd, title: s.title });
+
+// Goes on with a Claude Desktop session in a tab here, from a copy; Desktop keeps its own. It starts outside the task, which
+// a view that closes now would stop first; the copy that listens then tells how it ended.
+export function pullDesktopSession(id, cx, { closed = () => false, done = () => {} } = {}) {
+  const s = (shared(DESKTOP) ?? []).find((x) => x.id === id), session = s?.account && s.cwd ? startCopy(id, "Opening…") : null;
+  if (!session) return;
+  const ended = startPull({ ...forkOf(s), session }, { timeout: FORK_MS });
+  cx.spawn(async (cx) => {
+    const r = await ended(closed);
+    if (!r) return;
+    const runs = copyRan(r);
+    endCopy(session, runs);
+    if (!runs && !r.told) notify(pullNotice(r));
+    done(cx);
+  });
 }
 
 export class DesktopViews {
@@ -111,17 +123,28 @@ export class DesktopViews {
     cx.notify();
   }
 
-  // Answers from a copy in a tab here. The tab opens from a process of its own (runtime/fork-desktop.mjs).
+  pullDesktop(s, cx) {
+    pullDesktopSession(s.id, cx, { closed: () => taskBag(this).closed, done: (cx) => { this.publish(); cx.notify(); } });
+    cx.notify();
+  }
+
+  // Answers from a copy in a tab here.
   sendDesktopReply(cx) {
     const gone = this.dropGoneReply(cx), s = (shared(DESKTOP) ?? []).find((x) => x.id === this.dkReplying), text = this.dkReply.value().trim();
-    if (s && !text) return;
+    // The field keeps the text while another copy of it starts.
+    if (s && (!text || copying(s.id))) return;
     if (!gone) this.endDesktopReply(cx);
     if (!s?.account) return notify({ title: "That session is no longer listed", body: "Nothing was sent.", level: "warning" });
+    const session = startCopy(s.id, "Sending…");
+    cx.notify();
     cx.spawn(async (cx) => {
-      const r = await runtimeSend({ action: "fork-desktop", name: s.project, account: s.account, sessionId: s.cli, cwd: s.cwd, title: s.title }, text, { timeout: 60000 });
+      const r = await runtimeSend({ ...forkOf(s), session }, text, { timeout: FORK_MS });
+      endCopy(session, copyRan(r));
+      this.publish();
+      cx.notify();
       if (!r.told) notify(sendNotice(r, text));
-      if (!r.error) this.settleDesktop(s, true, cx);
-      else if (!this.dkReplying && !this.replying && this.replyListed(s.id)) this.startDesktopReply(s, cx, text);
+      if (!r.error) return;
+      if (!this.dkReplying && !this.replying && this.replyListed(s.id)) this.startDesktopReply(s, cx, text);
       else this.dkDraft = { id: s.id, text };
     });
   }
@@ -131,9 +154,9 @@ export class DesktopViews {
   desktopActions(s, settled = false) {
     return {
       main: { id: `dk-open-${s.id}`, key: "o", label: "Desktop", tip: "Open in Claude Desktop", run: () => openDesktop(s.id), kind: s.state === "blocked" ? "go" : "outline" },
-      actions: !s.account ? [] : [
+      actions: !s.account || copying(s.id) ? [] : [
         { id: `dk-pull-${s.id}`, key: "p", label: "Pull here", tip: "Continue in a tab here, from a copy", kind: "outline",
-          run: (cx) => { if (pullDesktopSession(s.id)) this.settleDesktop(s, true, cx); } },
+          run: (cx) => this.pullDesktop(s, cx) },
         { id: `dk-reply-${s.id}`, key: "r", label: "Reply", tip: "Answer in a tab here, from a copy", kind: "outline", run: (cx) => this.startDesktopReply(s, cx) },
         ...(claudeAccounts().length > 1 ? [{ id: `dk-fork-${s.id}`, key: "h", label: "Fork…", tip: "Continue a copy with another account", kind: "outline", run: () => openDesktopHandoff(s) }] : []),
       ],
@@ -155,7 +178,7 @@ export class DesktopViews {
     const replying = this.dkReplying === s.id;
     return this.item(t, `dk-${s.id}`, {
       turn: asks ? "me" : "ready", done: settled, kind: "desktop", title: s.project, reason: s.needs || s.detail || (asks ? "asks you" : "ready for review"),
-      tip: named, age: ago(s.at, true),
+      tip: named, age: ago(s.at, true), status: copying(s.id)?.says ?? null,
       lines: [
         named ? div().id(`dk-says-${s.id}`).truncate().text_size(11).text_color(t.muted).child(named) : null,
         s.said ? div().id(`dk-said-${s.id}`).text_size(11).text_color(t.foreground).child(s.said.length > 320 ? `${s.said.slice(0, 319)}…` : s.said) : null,

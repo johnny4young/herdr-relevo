@@ -163,7 +163,7 @@ test("the 95% alert does not name an account out of Fable for a Fable agent", as
     return fake.notices.at(-1).body;
   };
   assert.match(alert("opus"), /Click to continue on .*80% room/);
-  assert.match(alert("fable"), /Click to wait$/);
+  assert.equal(alert("fable"), "Click to continue its agent with another account");
 });
 
 test("a pause demotes an account below those with room, never past a full one or the user's own pick", () => {

@@ -91,6 +91,8 @@ const SECTION = {
 // Past this share of its window an agent's context band turns yellow.
 const CTX_WARN = 80;
 // Where a row's words start, past its glyph; the row's own padding and outline come before it.
+// As long as Relevo waits for a copy to start (its desktop-copy.js).
+const COPY_MS = 130000;
 const GUTTER = 22, ROW_PAD = 7;
 const HOVER_SETTLE_MS = 60;
 const URGENT = { me: 2, flight: 1 };
@@ -368,7 +370,7 @@ export default class Agents extends View {
         .when(Boolean(go || secondary || settleKind), (c) => c.child(h_flex().gap(6).items_center().flex_wrap()
           .when(Boolean(secondary), (b) => b.child(div().id(`${prefix}-pull-${s.id}`).px(6).h(22).flex().flex_none().items_center().whitespace_nowrap().rounded(5).border_1()
             .border_color(t.accent).text_color(t.foreground).hover((b) => b.bg(t.hover)).active((b) => b.bg(t.selected))
-            .on_click((_e, cx) => { cx.stop_propagation(); secondary.run(); settleOutside(cx); })
+            .on_click((_e, cx) => { cx.stop_propagation(); secondary.run(); })
             .child(secondary.label)))
           .when(Boolean(go), (b) => b.child(div().id(`${prefix}-open-${s.id}`).px(6).h(22).flex().flex_none().items_center().whitespace_nowrap().rounded(5).border_1()
             .border_color(t.border).text_color(t.foreground).hover((b) => b.bg(t.hover)).active((b) => b.bg(t.selected))
@@ -385,7 +387,8 @@ export default class Agents extends View {
   desktopRow(t, s, now, where = {}) {
     return this.outsideRow(t, s, now, { prefix: "dk", settleKind: "desktop", ...where,
       // Its transcript was found in one of your accounts, so a copy can go on here.
-      secondary: s.account ? { label: "Pull here", run: () => run(`relevo.pull-desktop-${s.id}`) } : null,
+      // Relevo settles the session once the copy runs.
+      secondary: s.account && !(now - shared("relevo.desktop.copying")?.[s.id]?.at < COPY_MS) ? { label: "Pull here", run: () => run(`relevo.pull-desktop-${s.id}`) } : null,
       open: { label: "Desktop", tip: "Open in Claude Desktop", run: () => exec("open", [desktopLink(s.id)]) } });
   }
 
