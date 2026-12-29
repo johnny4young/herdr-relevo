@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Homebrew installs match checkout hashes bit for bit, and the README and landing page cover Homebrew and release installs.** Removed unused Node shebangs from `mods/relevo/runtime/*.mjs` so Homebrew no longer rewrites them during installation, and documented `brew install johnny4young/tap/relevo`, `install-release.sh`, and `relevo update` in `README.md` and `site/index.html`.
+
 ## 0.31.0 · 2026-12-29
 
 - **Relevo requires Node.js 26.15.1 or newer.** Earlier 26 releases have a critical bug in `JSON.parse` (CVE-2026-143945), so `install` refuses them and `doctor` also checks the Node your Runs use. After upgrading Node, run `./install.sh` again, and stop and start Glance and its forwarder if you use them.

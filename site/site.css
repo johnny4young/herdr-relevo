@@ -203,6 +203,8 @@ kbd { display: inline-grid; place-items: center; min-width: 26px; height: 26px; 
 .close__text { display: grid; gap: 20px; justify-items: start; max-width: 34rem; }
 .code { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; padding: 22px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--band); }
 .code pre { overflow-x: auto; padding-bottom: 4px; color: var(--ink); font-size: 0.88rem; line-height: 1.9; }
+.code pre[hidden] { display: none; }
+.install-tabs { justify-self: start; flex-wrap: wrap; max-width: 100%; }
 .copy { display: flex; align-items: center; gap: 14px; }
 .copy__tip { color: var(--ready); font-size: 0.88rem; opacity: 0; transition: opacity 0.16s; }
 [data-copied] + .copy__tip, [data-failed] + .copy__tip { opacity: 1; }

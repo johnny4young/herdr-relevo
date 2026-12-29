@@ -2,13 +2,28 @@
 
 // Theme: one picture, three of Herdr's palettes.
 const turns = document.getElementById("turns");
-for (const button of document.querySelectorAll(".themes button")) {
+for (const button of document.querySelectorAll(".themes button[data-shot]")) {
   button.addEventListener("click", () => {
     for (const other of button.parentElement.querySelectorAll("button")) other.setAttribute("aria-pressed", String(other === button));
     // The picture on show stays until the next one has loaded.
     const next = new Image();
     next.onload = () => { if (button.getAttribute("aria-pressed") === "true") turns.src = next.src; };
     next.src = button.dataset.shot;
+  });
+}
+
+// Install methods: switch between Homebrew, release installer and clone commands.
+const copyButton = document.getElementById("install-copy");
+for (const button of document.querySelectorAll(".install-tabs button[data-target]")) {
+  button.addEventListener("click", () => {
+    const group = button.parentElement;
+    for (const other of group.querySelectorAll("button[data-target]")) {
+      const on = other === button;
+      other.setAttribute("aria-pressed", String(on));
+      const panel = document.getElementById(other.getAttribute("aria-controls"));
+      if (panel) panel.hidden = !on;
+    }
+    if (copyButton) copyButton.setAttribute("commandfor", button.dataset.target);
   });
 }
 

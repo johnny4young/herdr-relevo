@@ -123,7 +123,7 @@ test("every link inside the page lands, and every control finds what it names", 
   }
 });
 
-test("the page covers 0.30 capabilities, the MCP docs link, and the local-only non-monitoring boundary", () => {
+test("the page covers core fleet capabilities, install methods, the MCP docs link, and the local-only non-monitoring boundary", () => {
   for (const phrase of ["Land Train", "Dispatch", "Fleet Wall", "Antigravity", "Claude Desktop", "relevo.mjs mcp"]) {
     assert.ok(html.includes(phrase), `missing ${phrase}`);
   }
@@ -132,4 +132,8 @@ test("the page covers 0.30 capabilities, the MCP docs link, and the local-only n
   assert.match(safety, /no telemetry/i);
   assert.match(safety, /workplace monitoring/i);
   assert.match(safety, /not for monitoring other people/i);
+  const install = html.slice(html.indexOf('id="install"'));
+  assert.ok(install.includes("brew install johnny4young/tap/relevo"), "missing Homebrew install");
+  assert.ok(install.includes("install-release.sh"), "missing release installer");
+  assert.ok(install.includes("./install.sh"), "missing clone install");
 });

@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 // Opt-in loopback HTTP + SSE Glance daemon for phone/watch companions (typically fronted by Tailscale Serve).
 import crypto from "node:crypto";
 import fs from "node:fs";

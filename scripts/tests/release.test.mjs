@@ -77,6 +77,12 @@ test("a release holds checksummed files with no links or tests, and its scripts 
   assert.deepEqual(entries.filter((e) => e.isSymbolicLink() || e.name === "test" || e.name.startsWith("._")).map((e) => e.name), []);
   assert.equal(run(process.execPath, path.join(unpacked, "scripts/relevo.mjs"), "--version"), `${VERSION}\n`);
   assert.ok(fs.statSync(path.join(unpacked, "mods/relevo/hooks/relevo-labels.sh")).mode & 0o111);
+  // Homebrew rewrites `#!/usr/bin/env node` on any file inside libexec, which would make installed mod hashes diverge from a checkout.
+  const modShebangs = fs.readdirSync(path.join(unpacked, "mods"), { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile() && e.name.endsWith(".mjs"))
+    .map((e) => path.join(e.parentPath, e.name))
+    .filter((file) => fs.readFileSync(file, "utf8").startsWith("#!"));
+  assert.deepEqual(modShebangs, []);
   for (const name of fs.readdirSync(path.join(unpacked, "scripts")).filter((file) => file.endsWith(".mjs"))) {
     const source = fs.readFileSync(path.join(unpacked, "scripts", name), "utf8");
     for (const [, from] of source.matchAll(/(?:from |import\()["'](\.[^"']+)["']/g)) assert.ok(fs.existsSync(path.join(unpacked, "scripts", from)), `${name} imports ${from}`);
