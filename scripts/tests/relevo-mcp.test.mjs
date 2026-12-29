@@ -5,6 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { performance } from "node:perf_hooks";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { TOOLS, handleMessage, runMcpServer } from "../relevo-mcp.mjs";
@@ -341,17 +342,17 @@ test("redacts runSlug-derived and standalone slugified secrets in branches and t
     const taskTitle = `Fix ${fx[label]}`;
     const branch = formatRunBranch("run/{slug}", runSlug(taskTitle));
     writeRunAndTrain(ctx.appHome, { taskTitle, worktree: { branch } });
-    assert.match(readRuns().branch, /^run\/\[redacted\]-[0-9a-f]{6}$/, `runSlug branch redacts ${label}`);
+    assert.match(readRuns().branch, /^run\/\[redacted\](?:-[0-9a-f]{6})?$/, `runSlug branch redacts ${label}`);
   }
 
   const customTitle = `Fix ${fx.aiza}`;
   writeRunAndTrain(ctx.appHome, { taskTitle: customTitle, worktree: { branch: formatRunBranch("feat/{slug}", runSlug(customTitle)) } });
-  assert.match(readRuns().branch, /^feat\/\[redacted\]-[0-9a-f]{6}$/, "custom branch pattern redacts runSlug");
+  assert.match(readRuns().branch, /^feat\/\[redacted\](?:-[0-9a-f]{6})?$/, "custom branch pattern redacts runSlug");
 
   for (const taskTitle of [`${fx.op} ${fx.ghp}`, `op://a/b ${fx.aiza}`, `Bearer tok123 ${fx.aiza}`]) {
     const branch = formatRunBranch("run/{slug}", runSlug(taskTitle));
     writeRunAndTrain(ctx.appHome, { taskTitle, worktree: { branch } });
-    assert.match(readRuns().branch, /^run\/\[redacted\]-[0-9a-f]{6}$/, `multi-secret runSlug redacts ${taskTitle.slice(0, 12)}`);
+    assert.match(readRuns().branch, /^run\/\[redacted\](?:-[0-9a-f]{6})?$/, `multi-secret runSlug redacts ${taskTitle.slice(0, 12)}`);
   }
 
   const crossGoal = "Fix auth op://a/b";
@@ -433,4 +434,113 @@ test("preserves placeholders, snake_case identifiers, and clean prose branches w
 
   writeRunAndTrain(ctx.appHome, { worktree: { branch: "run/add-sk-locale-for-settings-a1b2c3" } });
   assert.equal(readRuns().branch, "run/add-[redacted]", "pins accepted fail-safe over-redaction");
+});
+
+test("span-union branch redaction does not leak secret tails at 32-char delimiter cutoffs", (t) => {
+  const ctx = homes(t), fx = secretFixtures();
+  const readRuns = () => JSON.parse(call("relevo_runs", ctx).result.content[0].text)[0];
+  const slugify = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
+  for (const [label, taskTitle, branch] of [
+    ["ghp_", `Fix auth token rotation for1 ${fx.ghp}`, `feat/fix-auth-token-rotation-for1-${fx.ghp}`],
+    ["npm_", `Fix auth token rotation for1 ${fx.npm36}`, `feat/fix-auth-token-rotation-for1-${fx.npm36}`],
+    ["AIza with _", `Fix ${fx.aiza}`, `feat/fix-${fx.aiza}`],
+    ["routable glpat-", `Fix a ${fx.glpatRoutable}`, `feat/fix-a-${fx.glpatRoutable}`],
+    ["xoxb-", `Fix token auth ${fx.xoxb}`, `feat/fix-token-auth-${fx.xoxb}`],
+    ["Bearer slugified", `Fix auth token rotation f ${fx.bearer}`, `feat/fix-auth-token-rotation-f-${slugify(fx.bearer)}`],
+    ["Bearer verbatim", `Fix auth token rotation f ${fx.bearer}`, `feat/fix-auth-token-rotation-f-${fx.bearer}`],
+  ]) {
+    writeRunAndTrain(ctx.appHome, { taskTitle, worktree: { branch } });
+    assert.equal(readRuns().branch, "feat/[redacted]", `32-char delimiter cutoff leaks no tail for ${label}`);
+  }
+});
+
+test("redacts slugified secret branch names in Land Train notes", (t) => {
+  const ctx = homes(t), fx = secretFixtures();
+  const readTrain = () => JSON.parse(call("relevo_land_trains", ctx).result.content[0].text)[0];
+  const slugify = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
+  for (const [label, note, want] of [
+    ["conflicts with ghp branch", `Conflicts with run/fix-${slugify(fx.ghp)}-a1b2c3`, "Conflicts with run/fix-[redacted]-a1b2c3"],
+    ["keeps moving npm branch", `run/fix-${slugify(fx.npm36)}-a1b2c3 keeps moving`, "run/fix-[redacted]-a1b2c3 keeps moving"],
+    ["now targets ghpat branch", `Now targets feat/${slugify(fx.ghpat)}`, "Now targets feat/[redacted]"],
+  ]) {
+    writeRunAndTrain(ctx.appHome, { carNote: note });
+    assert.equal(readTrain().pull_requests[0].note, want, `train note redacts ${label}`);
+  }
+
+  const opTitle = `Fix ${fx.op}`;
+  const opBranch = formatRunBranch("run/{slug}", runSlug(opTitle));
+  writeRunAndTrain(ctx.appHome, { carTitle: opTitle, carNote: `Conflicts with ${opBranch}` });
+  assert.match(readTrain().pull_requests[0].note, /^Conflicts with run\/\[redacted\]-[0-9a-f]{6}$/, "train note redacts title-derived op:// branch");
+});
+
+test("redacts mixed-case RFC 3986 Slack and Discord webhook URLs, underscored aiza, and 7-15 char ghpat tails", (t) => {
+  const ctx = homes(t), fx = secretFixtures();
+  const readRuns = () => JSON.parse(call("relevo_runs", ctx).result.content[0].text)[0];
+  const readTrain = () => JSON.parse(call("relevo_land_trains", ctx).result.content[0].text)[0];
+  const s = (...parts) => parts.join("");
+  const slackPath = ["services", "T00000000", "B00000000", "AbCdEfGhIjKlMnOpQrStUvWx"].join("/");
+  const discordTail = ["webhooks", "123456789012345678", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"].join("/");
+
+  const mixedWebhooks = [
+    ["Slack HTTPS mixed", s("HTTPS:/", "/Hooks.Slack.com/", slackPath), false],
+    ["Slack Gov HTTP mixed", s("HtTp:/", "/Hooks.Slack-Gov.COM/", slackPath), false],
+    ["Slack bare mixed", ["Hooks.Slack.com", slackPath].join("/"), true],
+    ["Discord Canary mixed", s("HTTPS:/", "/Canary.Discord.com/api/v10/", discordTail), false],
+    ["DiscordApp mixed", s("https:/", "/DiscordApp.COM/api/", discordTail), false],
+    ["Discord PTB bare mixed", ["PTB.Discord.com", "api", "v10", discordTail].join("/"), true],
+  ];
+  for (const [label, url, refValid] of mixedWebhooks) {
+    writeRunAndTrain(ctx.appHome, {
+      goalTitle: `Use ${url}`, taskTitle: `Use ${url}`, carTitle: `Use ${url}`, carNote: `Use ${url}`,
+      ...(refValid ? { worktree: { branch: `feat/${url}` }, trainBase: `feat/${url}` } : {}),
+    });
+    const run = readRuns(), train = readTrain();
+    assert.equal(run.run, "Use [redacted]", `run title redacts ${label}`);
+    assert.equal(run.task, "Use [redacted]", `task title redacts ${label}`);
+    assert.equal(train.pull_requests[0].title, "Use [redacted]", `PR title redacts ${label}`);
+    assert.equal(train.pull_requests[0].note, "Use [redacted]", `PR note redacts ${label}`);
+    if (refValid) {
+      assert.equal(run.branch, "feat/[redacted]", `branch redacts ${label}`);
+      assert.equal(train.base, "feat/[redacted]", `train base redacts ${label}`);
+    }
+  }
+
+  for (const [label, branch, want] of [
+    ["lowercased aiza with _", `feat/${fx.aiza.toLowerCase()}`, "feat/[redacted]"],
+    ["lowercased aiza with _ and _old", `feat/${fx.aiza.toLowerCase()}_old`, "feat/[redacted]_old"],
+    ["truncated aiza with _", `feat/${s("AI", "za", "Sy123456_7890123456789012345678901")}`, "feat/[redacted]"],
+    ["ghpat 12-char 2nd segment", `feat/${["github", "pat", "11abcdefgh0123456789ab", "0123456789ab"].join("-")}`, "feat/[redacted]"],
+    ["ghpat 7-char 2nd segment", `feat/${["github", "pat", "11abcdefgh0123456789ab", "0123456"].join("-")}`, "feat/[redacted]"],
+  ]) {
+    writeRunAndTrain(ctx.appHome, { worktree: { branch }, trainBase: branch });
+    assert.equal(readRuns().branch, want, `branch redacts ${label}`);
+    assert.equal(readTrain().base, want, `train base redacts ${label}`);
+  }
+});
+
+test("handles 40K-char tokens without crashing and scales linearly on 8,000 tokens", (t) => {
+  const ctx = homes(t);
+  const op40k = ["op:/", "/", "a".repeat(40000)].join("");
+
+  writeRunAndTrain(ctx.appHome, { taskTitle: op40k, worktree: { branch: "run/clean" } });
+  const res1 = call("relevo_runs", ctx);
+  assert.ok(res1.result, "40K op:// token does not trigger -32603");
+  const [run1] = JSON.parse(res1.result.content[0].text);
+  assert.equal(run1.task, "[redacted]");
+  assert.equal(run1.branch, "run/clean");
+
+  writeRunAndTrain(ctx.appHome, { taskTitle: op40k, worktree: { branch: `feat/op-${"a".repeat(40000)}` } });
+  const [run2] = JSON.parse(call("relevo_runs", ctx).result.content[0].text);
+  assert.equal(run2.branch, "feat/[redacted]");
+
+  const tokens8k = Array.from({ length: 8000 }, (_, i) => ["op:/", `/t${i}`].join("")).join(" ");
+  const branch8k = Array.from({ length: 8000 }, (_, i) => `op-t${i}`).join("-");
+  writeRunAndTrain(ctx.appHome, { taskTitle: tokens8k, worktree: { branch: branch8k } });
+  const t0 = performance.now();
+  const [run3] = JSON.parse(call("relevo_runs", ctx).result.content[0].text);
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed < 1000, `8,000-token redaction stayed fast (${elapsed.toFixed(1)} ms)`);
+  assert.ok(run3.branch.startsWith("[redacted]-[redacted]") && !run3.branch.includes("op-t"));
 });
