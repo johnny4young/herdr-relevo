@@ -6,7 +6,9 @@ import { setSharedIfChanged } from "./shared-state.js";
 import { RUN_START } from "./run-launcher.js";
 import { GOAL_MODE, GOAL_SCOPE } from "./inbox-goals.js";
 import { accountOf, runnableAccounts, full, hasRoom, launchArgv, loadClaudeQuotas, pausedAccounts, providerFor, routing, withRoom } from "./accounts.js";
-import { fableLimit } from "./lib/quota-routing.js";
+import { fableLimit, isWaitStrategy, quotaRisk } from "./lib/quota-routing.js";
+import { limitResetAt } from "./lib/limit-wait.js";
+import { clock } from "./lib/time.js";
 import { accountFor } from "./context.js";
 import * as config from "./config.js";
 import { DEFAULT_DEEP_REVIEW, reviewerLabel } from "./lib/deep-setup.js";
@@ -25,18 +27,30 @@ import { loadConfiguredReviewRules } from "./review-rules.js";
 export const deepSetup = () => config.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW;
 
 // Each reviewer of the setup on an account with room: a Claude account past 90% hands over to the one with the most
-// left, and a provider with a single account sits out.
-export function deepReviewers(repo, quotas, setup = deepSetup(), opts = {}) {
-  return setup.flatMap((r) => {
+// left, and a provider with a single account sits out. One that can't start says why in `out`; `limited`, by its limit.
+function seats(repo, quotas, setup, opts) {
+  const { strategy, limits } = routing(opts);
+  const seat = (r, key, note = null) => {
+    const { label } = accountOf(key), isFull = full(quotas?.[key]), fable = fableLimit(limits, key, r.model);
+    if (!isFull && !fable) return { ...r, key, note };
+    const resets = isFull ? limitResetAt(quotas[key]) : fable.resets;
+    return { ...r, key, limited: true, out: `${label} is ${isFull ? "at its limit" : "out of Fable"}${resets ? ` until ${clock(resets)}` : ""}` };
+  };
+  return setup.map((r) => {
     if (r.account !== "repo" && !providerFor(r.account).caps.accounts) {
-      return runnableAccounts().some((a) => a.key === r.account) && hasRoom(quotas?.[r.account]) ? [{ ...r, key: r.account, note: null }] : [];
+      const { label } = accountOf(r.account), q = quotas?.[r.account];
+      if (!runnableAccounts().some((a) => a.key === r.account)) return { ...r, key: r.account, out: `${label} is not set up` };
+      // Waiting for the reset, only a full account stops it.
+      return full(q) || hasRoom(q) || isWaitStrategy(strategy) ? seat(r, r.account) : { ...r, key: r.account, limited: true, out: `${label} ${quotaRisk(q).reason}` };
     }
     // A pause moves only the repo's reviewer; one named in the setup keeps its account.
     const key = r.account === "repo" ? accountFor(repo) : r.account;
     const pick = withRoom(key, quotas, { ...opts, model: r.model, ...(r.account === "repo" ? {} : { disabled: [...pausedAccounts()].filter((k) => k !== key) }) });
-    return full(quotas?.[pick.key]) || fableLimit(routing().limits, pick.key, r.model) ? [] : [{ ...r, key: pick.key, note: pick.note }];
+    return seat(r, pick.key, pick.note);
   });
 }
+
+export const deepReviewers = (repo, quotas, setup = deepSetup(), opts = {}) => seats(repo, quotas, setup, opts).filter((r) => !r.out);
 
 // What GitHub's checks say of the PR, for every reviewer: one line each.
 async function ciOf(pr) {
@@ -56,12 +70,15 @@ async function command(payload) {
 
 const SLOTS = ["first", "second", "third", "fourth", "fifth", "sixth"];
 
-export async function startDeepReview(pr, clone, cx, setup = deepSetup()) {
+export async function startDeepReview(pr, clone, cx, setup = deepSetup(), opts = {}) {
   if (pr?.untrusted || pr?.isCrossRepository) throw Error("Deep review is disabled on fork pull requests");
   noteUse("deep-review");
   const name = pr.repo.split("/").pop(), at = Date.now();
-  const reviewers = deepReviewers(pr.repo, await loadClaudeQuotas().catch(() => ({})), setup);
-  if (!reviewers.length) throw Error("Every reviewer in the deep review setup is out of quota");
+  const all = seats(pr.repo, await loadClaudeQuotas().catch(() => ({})), setup, opts), reviewers = all.filter((r) => !r.out);
+  const left = [...new Set(all.map((r) => r.out).filter(Boolean))].join(" · ");
+  if (isWaitStrategy(routing(opts).strategy) && all.some((r) => r.limited)) throw Error(`${left}. Quota routing waits for the reset.`);
+  if (!reviewers.length) throw Error(`No reviewer can start: ${left}`);
+  if (left) notify({ title: "Deep review", body: `Without ${left}`, level: "info", timeout: 5000 });
   const goal = { ...newGoal(`goal-${at}-${Math.random().toString(36).slice(2, 8)}`, reviewTitle({ url: pr.url, number: pr.number, head: pr.headRefOid }).slice(0, 240)),
     criteria: `Review pull request ${pr.url} (“${pr.title}”) as a whole against ${pr.baseRefName}: is it correct, complete, safe and ready to merge?` };
   await writeGoal(goal, 0);

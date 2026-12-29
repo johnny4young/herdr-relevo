@@ -8,9 +8,9 @@ import * as timeMod from "../lib/time.js";
 import * as routingMod from "../lib/quota-routing.js";
 import { limitResetAt, limitWait } from "../lib/limit-wait.js";
 
-const { pickAccount, withRoom, toggleRoutingPause } = await import("../accounts.js");
+const { accountOf, pickAccount, withRoom, toggleRoutingPause } = await import("../accounts.js");
 const { quotaAlerts, AgentWatch } = await import("../alerts.js");
-const { deepReviewers } = await import("../deep-review.js");
+const { deepReviewers, startDeepReview } = await import("../deep-review.js");
 const { DeepReviewDialog } = await import("../deep-review-dialog.js");
 const { runAccountsFor } = await import("../workflow-runs.js");
 const { Sidebar } = await import("../sidebar.js");
@@ -395,11 +395,14 @@ test("Inbox: Wait action, reset backfill, armed promotion, PR-tab wait, expiry, 
   assert.ok(fake.terminals[0].labels["relevo.wait-reset"]?.startsWith(`${in20m}:`), "promoted armed wait");
   assert.equal(fake.terminals[0].labels["relevo.wait-armed"], undefined);
 
-  // PR-tab agent with active wait stays out of local cards (urgent=false).
+  // PR-tab agent with active wait keeps its card, so the wait can be stopped.
   fake.stored["relevo.launched"] = { "https://github.com/someone/app/pull/1": { tab: "app", at: now - 10 } };
   inbox.scanLocal(cx);
   await flush();
-  assert.equal(inbox.local.some((i) => i.agent.address === "t1"), false, "no duplicate card for PR-tab agent");
+  assert.equal(inbox.local.find((i) => i.agent.address === "t1")?.kind, "waiting-reset");
+  inbox.sel = "in-t1";
+  assert.ok(find(inbox.render(cx), "stop-wait-t1"));
+  assert.ok(find(inbox.render(cx), "handoff-t1"));
   delete fake.stored["relevo.launched"];
 
   // Expired wait wakes watchLive, clears label, returns card to Needs me.
@@ -514,6 +517,23 @@ test("Wait marks every agent the limit stopped, once, and only agents whose hook
   fake.stored["relevo.alerted"] = {};
   quotaAlerts({ codex: { h5: { pct: 96, resets: now + 600 } } }, { now, strategy: "wait-for-reset" });
   assert.equal(fake.notices.at(-1).action.name, "relevo.handoff-from-codex");
+});
+
+test("a Deep review names the reviewer its limit leaves out, and under wait-for-reset does not start", async () => {
+  const at = Math.floor(Date.now() / 1000) + 3 * 86400, pr = { repo, number: 7, url: "https://github.com/someone/app/pull/7", title: "Fix" };
+  const window = (pct) => ({ rate_limits: { seven_day: { used_percentage: pct, resets_at: at } } });
+  const start = (setup, strategy) => startDeepReview(pr, "/work/app", fakeCx(), setup, { strategy });
+  const mine = { account: "repo", model: "opus", effort: "high" }, theirs = { ...mine, account: other };
+  fake.stored["relevo.quota.api"] = { [own]: window(100), [other]: window(10) };
+  const said = `${accountOf(own).label} is at its limit until ${timeMod.clock(at)}. Quota routing waits for the reset.`;
+  await assert.rejects(start([mine, theirs], "wait-for-reset"), { message: said });
+
+  // Elsewhere the rest goes on, and the notice says who is missing.
+  fake.stored["relevo.quota.api"] = Object.fromEntries(ACCOUNTS.map((a) => [a.key, window(a.key === other ? 85 : 100)]));
+  toggleRoutingPause(other);
+  await start([mine, theirs], "least-used").catch(() => {});
+  assert.ok(fake.notices.some((n) => n.body === `Without ${accountOf(own).label} is at its limit until ${timeMod.clock(at)}`), JSON.stringify(fake.notices));
+  toggleRoutingPause(other);
 });
 
 test("in place of a paused account, waiting for the reset picks one with room", () => {

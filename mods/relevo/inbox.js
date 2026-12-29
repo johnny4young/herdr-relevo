@@ -371,7 +371,7 @@ export class Inbox {
           const url = byTab.get(a.tab_name);
           if (url) {
             prAgents[url] = a;
-            if (!urgent) continue;
+            if (!urgent && !isWaiting) continue;
           }
           const machine = machineOf(a.address), look = machine ? machineLook(machine, known) : null;
           if (a.status === "working" || (machine && ((!urgent && !isWaiting) || look.away))) continue;
