@@ -1048,3 +1048,31 @@ test("openHandoff keeps hookless reviewer handoffs in note mode (transcript null
   part.quotas = { [FROM.key]: { h5: { pct: 40 }, d7: { pct: 40 } }, [TO.key]: { h5: { pct: 10 }, d7: { pct: 10 } } };
   assert.equal(part.rows().find((r) => r.acct.key === TO.key).how, "from a note");
 });
+
+test("direct runtime handoff forces note mode when the source terminal carries relevo.reviewer-session even if transcript is passed", async () => {
+  fake.agents = [agent("r1", { status: "done", tab_name: "review" }), agent("t2", { status: "working" })];
+  fake.terminals = [{
+    address: "r1",
+    state: "live",
+    agent: "claude",
+    labels: {
+      "agent.account": FROM.key,
+      "agent.transcript": SESSION,
+      [REVIEWER_SESSION_LABEL]: UUID,
+    },
+  }];
+  const res = await handoff({
+    home: APP,
+    payload: { terminal: "r1", to: TO.key, from: FROM.key, space: "sp1", tab: "review", cwd: "/work/app", transcript: SESSION, reason: "quota" },
+    host: fakeHost({ home: HOME, appHome: APP }),
+    config: SKIP,
+  });
+  assert.equal(res.error, undefined);
+  const [made] = tabNews();
+  assert.ok(made, "opened successor tab");
+  assert.equal(made.argv.includes("--resume"), false, "never forks a reviewer session");
+  assert.equal(made.argv.includes("--fork-session"), false);
+  assert.match(made.argv.join(" "), /Read \S+\.md/, "uses note mode");
+  // Consume the saved outcome file so afterEach verifies clean outcomesFolder.
+  await takeOutcomes(APP, res.id);
+});

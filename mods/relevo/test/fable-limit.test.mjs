@@ -202,3 +202,77 @@ test("readHooklessTurn feeds watchFableLimit with deterministic timestamps that 
   watch([term("r1", probedLater.labels)]);
   assert.equal(mark(), null);
 });
+
+test("readHooklessTurn rejects symlinked projectsDir and evicts cache on parent-dir symlink swap", (t) => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-fable-sym-")));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const sid = "33333333-4444-4555-8666-777777777777";
+  const outside = path.join(base, "outside");
+  fs.mkdirSync(outside, { recursive: true });
+  const fableLine = `${JSON.stringify({
+    type: "assistant", isApiErrorMessage: true, error: "rate_limit", timestamp: new Date(at * 1000).toISOString(),
+    message: { model: "<synthetic>", content: [{ type: "text", text: "Fable limit reached" }] },
+  })}\n`;
+  fs.writeFileSync(path.join(outside, `${sid}.jsonl`), fableLine);
+
+  const actor = { state: "live", status: { app: "claude", state: "done" }, labels: { "agent.account": "personal", [REVIEWER_SESSION_LABEL]: sid } };
+  const attempt = { role: "reviewer", at: new Date((at - 20) * 1000).toISOString() };
+  const accounts = [{ key: "personal", claudeDir: ".claude" }];
+
+  // (a) projectsDir itself is a symlink -> refused.
+  const symHome = path.join(base, "sym-home");
+  fs.mkdirSync(path.join(symHome, ".claude"), { recursive: true });
+  fs.mkdirSync(path.join(outside, "proj"), { recursive: true });
+  fs.writeFileSync(path.join(outside, "proj", `${sid}.jsonl`), fableLine);
+  fs.symlinkSync(outside, path.join(symHome, ".claude", "projects"));
+  assert.equal(readHooklessTurn({ actor, attempt, userHome: symHome, accounts }), null);
+
+  // (b) Cache hit after tick 1 when <projects>/<entry> is swapped to a symlink outside projectsDir -> evicted and returns null.
+  const userHome = path.join(base, "real-home");
+  const slugDir = path.join(userHome, ".claude", "projects", "-w-app");
+  fs.mkdirSync(slugDir, { recursive: true });
+  fs.writeFileSync(path.join(slugDir, `${sid}.jsonl`), fableLine);
+  const cache = new Map();
+  const first = readHooklessTurn({ actor, attempt, userHome, accounts, cache });
+  assert.equal(first?.labelUpdates["agent.fable"], String(at));
+  assert.equal(cache.size, 1);
+
+  fs.rmSync(slugDir, { recursive: true, force: true });
+  fs.symlinkSync(outside, slugDir);
+  const swapped = readHooklessTurn({ actor: { ...actor, labels: first.labels }, attempt, userHome, accounts, cache });
+  assert.equal(swapped, null);
+  assert.equal(cache.size, 0, "cache evicted on symlink swap");
+});
+
+test("readHooklessTurn keeps original agent.fable when turn.at is null and trailing non-turn writes bump mtime", (t) => {
+  const userHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-fable-mtime-")));
+  t.after(() => fs.rmSync(userHome, { recursive: true, force: true }));
+  const sid = "44444444-5555-4666-8777-888888888888";
+  const file = path.join(userHome, ".claude", "projects", "-w-app", `${sid}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  // Fable rate_limit record with NO timestamp -> falls back to mtimeSec on initial detection.
+  fs.writeFileSync(file, `${JSON.stringify({
+    type: "assistant", isApiErrorMessage: true, error: "rate_limit",
+    message: { model: "<synthetic>", content: [{ type: "text", text: "Fable limit reached" }] },
+  })}\n`);
+  fs.utimesSync(file, at, at);
+
+  const actor = { state: "live", status: { app: "claude", state: "done" }, labels: { "agent.account": "personal", [REVIEWER_SESSION_LABEL]: sid } };
+  const attempt = { role: "reviewer", at: new Date((at - 20) * 1000).toISOString() };
+  const accounts = [{ key: "personal", claudeDir: ".claude" }];
+
+  const first = readHooklessTurn({ actor, attempt, userHome, accounts });
+  assert.equal(first.labelUpdates["agent.fable"], String(at));
+  watch([term("r1", first.labels)]);
+  assert.equal(mark()?.at, at);
+  clearFableLimit("personal");
+
+  // Trailing non-turn record bumps file mtime without adding a new stop.
+  fs.appendFileSync(file, `${JSON.stringify({ type: "system", subtype: "progress" })}\n`);
+  fs.utimesSync(file, at + 45, at + 45);
+  const second = readHooklessTurn({ actor: { ...actor, labels: first.labels }, attempt, userHome, accounts });
+  assert.deepEqual(second.labelUpdates, {}, "does not drift agent.fable to newer mtime");
+  assert.equal(second.labels["agent.fable"], String(at));
+  watch([term("r1", second.labels)]);
+  assert.equal(mark(), null, "Clear remains honored after mtime bump");
+});

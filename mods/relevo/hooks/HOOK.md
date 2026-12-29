@@ -34,8 +34,9 @@ needs `jq`, which macOS 15 and later ship in `/usr/bin`; elsewhere, `brew instal
 | `agent.ask` | `question` when a turn's last line ends a sentence with "?"; cleared on `UserPromptSubmit`, `SessionStart`, `StopFailure`, `SessionEnd` and a `Stop` without one. The line itself waits in `~/.local/state/relevo/questions/<terminal>`, readable only by you, until then | questions in Needs me and the next-waiting shortcut |
 | (no label) the request file | the tool and its input of a permission request | cards for a command or plan longer than the screen |
 
-For hookless Claude reviewers (`disableAllHooks: true`), Relevo's launcher and runs coordinator also write `agent.account`,
-`agent.transcript`, `agent.stop`, `agent.fable`, `agent.model`, and `relevo.wait-reset` directly from the reviewer's
+For hookless Claude reviewers (`disableAllHooks: true`), Relevo's launcher sets `agent.account`,
+`relevo.reviewer-session`, and `agent.model` at startup, and the runs coordinator updates `agent.transcript`,
+`agent.stop`, and `agent.fable` (and clears `relevo.wait-reset` on recovery or report) from the reviewer's
 session transcript.
 
 ## Rules

@@ -225,6 +225,8 @@ test("labelledArgv quotes values safely against spaces, $HOME, and globs (includ
     "agent.note": "a b $HOME *",
     "bad key": "ignored",
     "bad;cmd": "ignored",
+    "--help": "ignored",
+    "-f": "ignored",
     "agent.empty": "",
     "agent.nul": "a\0b",
   };

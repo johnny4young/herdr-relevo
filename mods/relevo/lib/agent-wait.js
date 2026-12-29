@@ -41,7 +41,7 @@ export function restrictedFolderKeys(screen) {
 export const OPENING_LABEL = "relevo.opening";
 export const REVIEWER_SESSION_LABEL = "relevo.reviewer-session";
 
-const LABEL_KEY = /^[A-Za-z0-9._-]+$/;
+const LABEL_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const MODEL_LABEL = /^[A-Za-z0-9][[\]A-Za-z0-9._:/@-]{0,99}$/;
 
 export function labelledArgv(labels, argv) {

@@ -40,16 +40,41 @@ function statRegularFile(filePath) {
   }
 }
 
-function findSessionTranscript(userHome, claudeDir, sessionId) {
-  if (!userHome || !SESSION_UUID.test(sessionId ?? '')) return null;
+function resolvedProjectsDir(userHome, claudeDir) {
+  if (!userHome) return null;
   const cleanDir = cleanRelativeDir(claudeDir);
   if (!cleanDir) return null;
   const projectsDir = path.join(userHome, cleanDir, 'projects');
+  try {
+    const stat = fs.lstatSync(projectsDir);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
+    const projectsReal = fs.realpathSync(projectsDir);
+    const prefix = projectsReal.endsWith(path.sep) ? projectsReal : `${projectsReal}${path.sep}`;
+    return { projectsDir, projectsReal, prefix };
+  } catch {
+    return null;
+  }
+}
+
+function isConfinedProjectDir(dirPath, prefix) {
+  try {
+    const stat = fs.lstatSync(dirPath);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
+    return fs.realpathSync(dirPath).startsWith(prefix);
+  } catch {
+    return false;
+  }
+}
+
+function findSessionTranscript(base, sessionId) {
+  if (!base || !SESSION_UUID.test(sessionId ?? '')) return null;
   let entries;
-  try { entries = fs.readdirSync(projectsDir, { withFileTypes: true }); } catch { return null; }
+  try { entries = fs.readdirSync(base.projectsDir, { withFileTypes: true }); } catch { return null; }
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-    const hit = statRegularFile(path.join(projectsDir, entry.name, `${sessionId}.jsonl`));
+    const entryDir = path.join(base.projectsDir, entry.name);
+    if (!isConfinedProjectDir(entryDir, base.prefix)) continue;
+    const hit = statRegularFile(path.join(entryDir, `${sessionId}.jsonl`));
     if (hit) return hit;
   }
   return null;
@@ -91,13 +116,23 @@ export function readHooklessTurn({ actor, attempt, userHome, accounts = [], cach
   if (!account) return null;
 
   const cacheKey = `${accountKey}:${sessionId}`;
+  const base = resolvedProjectsDir(userHome, account.claudeDir);
+  if (!base) {
+    cache?.delete(cacheKey);
+    return null;
+  }
   let file = null;
   if (cache?.has(cacheKey)) {
-    file = statRegularFile(cache.get(cacheKey));
+    const cachedPath = cache.get(cacheKey);
+    if (!isConfinedProjectDir(path.dirname(cachedPath), base.prefix)) {
+      cache.delete(cacheKey);
+      return null;
+    }
+    file = statRegularFile(cachedPath);
     if (!file) cache.delete(cacheKey);
   }
   if (!file) {
-    file = findSessionTranscript(userHome, account.claudeDir, sessionId);
+    file = findSessionTranscript(base, sessionId);
     if (!file) return null;
     if (cache) {
       if (cache.size >= TRANSCRIPT_CACHE_MAX && !cache.has(cacheKey)) cache.delete(cache.keys().next().value);
@@ -111,10 +146,11 @@ export function readHooklessTurn({ actor, attempt, userHome, accounts = [], cach
   const desired = { 'agent.transcript': file.path };
   let at = null;
   if (turn !== null) {
-    at = turn.at ?? file.mtimeSec;
     const attemptAtMs = Date.parse(attempt.at ?? '');
     const attemptStartSec = Number.isFinite(attemptAtMs) ? Math.floor(attemptAtMs / 1000) - 5 : 0;
     const fableAt = Number(labels['agent.fable'] || 0);
+    const keepFableAt = turn.at === null && turn.kind === 'fable_limit' && labels['agent.stop'] === 'rate_limit' && fableAt >= attemptStartSec;
+    at = keepFableAt ? fableAt : (turn.at ?? file.mtimeSec);
     if (turn.kind === 'fable_limit' && at >= attemptStartSec) {
       desired['agent.stop'] = 'rate_limit';
       desired['agent.fable'] = String(at);
