@@ -8,6 +8,7 @@ import { processCommand, run } from './process.mjs';
 import { attemptDue, createRuntime } from './coordinator.mjs';
 import { sampleHealth } from './health.mjs';
 import { updateSnoozedFile } from './snooze-store.mjs';
+import { dismissInstructions, inspectInstructions, shareInstructions } from './claude-instructions.mjs';
 import { backupRemote, pushBackup } from './worktree.mjs';
 import { exec } from './run-git.mjs';
 import { removals } from '../lib/removal.js';
@@ -288,6 +289,12 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
         del: parsed.payload.del,
       }, { nowSec });
       return { code: 0, output: { ok: true, snoozed } };
+    }
+    // Neither do the instructions each Claude account loads.
+    if (parsed.payload.action === 'instructions') {
+      const { op, accounts, account, expected, dismissed } = parsed.payload, home = deps.userHome ?? os.homedir();
+      const done = op === 'share' ? shareInstructions(home, account, expected) : op === 'dismiss' ? await dismissInstructions(home, account, dismissed) : {};
+      return { code: 0, output: { ...done, accounts: inspectInstructions(home, accounts) } };
     }
     // Maintenance's worktree backups and removals touch no run state.
     if (parsed.payload.action === 'backup-remote') return { code: 0, output: { ok: true, urls: await backupRemote(parsed.payload) } };

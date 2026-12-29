@@ -198,7 +198,7 @@ function realTree(t) {
   git(main, "worktree", "add", "-q", path, "-b", "feat");
   fake.whole = true;
   fake.exec = (cmd, args, options) => {
-    const r = spawnSync(...runtimeCli(cmd, args), { cwd: options?.cwd, encoding: "utf8" });
+    const r = spawnSync(...runtimeCli(cmd, args), { cwd: options?.cwd, encoding: "utf8", timeout: 60000 });
     return { code: r.status, stdout: r.stdout, stderr: r.stderr };
   };
   fake.read = (file) => { try { return readFileSync(file, "utf8"); } catch { return null; } };

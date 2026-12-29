@@ -36,7 +36,7 @@ function parse(out) {
 }
 
 // "<path>\t<newest of last commit, index and HEAD>": the index moves with any git use there.
-const TOUCHED = 'for w; do g=$(git -C "$w" rev-parse --absolute-git-dir 2>/dev/null) || continue; c=$(git -C "$w" log -1 --format=%ct 2>/dev/null); m=$(stat -f %m "$g/index" "$g/HEAD" 2>/dev/null | sort -n | tail -1); printf "%s\t%s\n" "$w" "$(printf "%s\n%s\n" "${c:-0}" "${m:-0}" | sort -n | tail -1)"; done';
+const TOUCHED = 'for w; do g=$(git -C "$w" rev-parse --absolute-git-dir 2>/dev/null) || continue; c=$(git -C "$w" log -1 --format=%ct 2>/dev/null); m=$(for f in "$g/index" "$g/HEAD"; do [ ! -e "$f" ] || stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null; done | sort -n | tail -1); printf "%s\t%s\n" "$w" "$(printf "%s\n%s\n" "${c:-0}" "${m:-0}" | sort -n | tail -1)"; done';
 
 // GitHub's merged PRs per repo, asked again after MERGED_TTL or on a forced refresh;
 // scans also run on every space change, and this is the network call in them.
@@ -229,6 +229,7 @@ export async function removalCheck(w) {
       return { error: "open in a terminal" };
     }
     if (here.some((p) => p.status === "working")) return { error: "an agent is working here" };
+    if (here.some((p) => p.status === "blocked")) return { error: "an agent is waiting for you here" };
     if (await isLocked(w)) return { error: "locked" };
     const at = (await touchedAt([w.path])).get(w.path) ?? 0;
     // Land already proved its HEAD is the merged commit, so recent use loses nothing.

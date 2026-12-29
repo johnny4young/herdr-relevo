@@ -190,7 +190,7 @@ test("a `.git` that is a pipe or too big to be a pointer hangs no panel", mac, a
   assert.deepEqual(started, { pipe: [], big: [] });
 });
 
-const ran = [], real = (cmd, args, options) => { ran.push([cmd, ...args].join(" ")); const r = spawnSync(cmd, args, { cwd: options?.cwd, encoding: "utf8" }); return Promise.resolve({ code: r.status, stdout: r.stdout, stderr: r.stderr }); };
+const ran = [], real = (cmd, args, options) => { ran.push([cmd, ...args].join(" ")); const r = spawnSync(cmd, args, { cwd: options?.cwd, encoding: "utf8", timeout: 60000 }); return Promise.resolve({ code: r.status, stdout: r.stdout, stderr: r.stderr }); };
 
 test("without the sandbox git doesn't run at all", async () => {
   const missing = lib.sandbox((cmd, args, options) => real(cmd, args[1] === lib.FIND ? ["-c", lib.FIND.replaceAll(lib.SANDBOX, "/nonexistent/sandbox-exec")] : args, options));
@@ -366,7 +366,7 @@ test("a git older than 2.40, which can't turn attributes off, runs nowhere", mac
   const f = fixture(t), stub = path.join(f.dir, "old");
   write(path.join(stub, "git"), "#!/bin/sh\necho 'git version 2.39.5 (Apple Git-154)'\n"); fs.chmodSync(path.join(stub, "git"), 0o755);
   const env = { ...f.env, PATH: `${stub}:${process.env.PATH}` }, ran = [];
-  const old = lib.sandbox((cmd, args, o) => { ran.push(cmd); const r = spawnSync(cmd, args, { cwd: o?.cwd, env, encoding: "utf8" }); return Promise.resolve({ code: r.status, stdout: r.stdout, stderr: r.stderr }); });
+  const old = lib.sandbox((cmd, args, o) => { ran.push(cmd); const r = spawnSync(cmd, args, { cwd: o?.cwd, env, encoding: "utf8", timeout: 60000 }); return Promise.resolve({ code: r.status, stdout: r.stdout, stderr: r.stderr }); });
   const r = await old(["git", "status"], { cwd: f.tree });
   assert.deepEqual([r.code, lib.refusal(r)], [97, `Relevo needs git 2.40 or later, which can turn attributes off; this git is 2.39.5, at ${path.join(stub, "git")}`]);
   assert.deepEqual(ran, ["sh"]);
@@ -376,7 +376,7 @@ test("a git older than 2.40, which can't turn attributes off, runs nowhere", mac
 
 test("git is found again after an upgrade moves it", mac, async (t) => {
   const f = fixture(t), copy = path.join(f.dir, "moved/git");
-  const run = (cmd, args, o) => { const r = spawnSync(cmd, args, { cwd: o?.cwd, env: f.env, encoding: "utf8" }); return Promise.resolve({ code: r.status, stdout: r.stdout, stderr: r.stderr }); };
+  const run = (cmd, args, o) => { const r = spawnSync(cmd, args, { cwd: o?.cwd, env: f.env, encoding: "utf8", timeout: 60000 }); return Promise.resolve({ code: r.status, stdout: r.stdout, stderr: r.stderr }); };
   const real = spawnSync("sh", ["-c", lib.FIND], { env: f.env, encoding: "utf8" }).stdout.split("\n");
   fs.mkdirSync(path.dirname(copy)); fs.copyFileSync(real[0], copy); fs.chmodSync(copy, 0o755);
   let finds = 0;
