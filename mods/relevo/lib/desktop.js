@@ -78,18 +78,19 @@ export function toolWords({ name = "", input = {} }) {
 export const accountFromTranscript = (path, accounts, home) =>
   accounts.find((a) => path.startsWith(`${home}/${a.claudeDir.replace(/\/+$/, "")}/projects/`))?.key ?? null;
 
-// The tail of a session's transcript: what the agent does now (its last block is a tool call) and its last words.
+// The tail of a session's transcript: what the agent does now (its last block is a tool call), its last words and its model.
 export function desktopActivity(text) {
-  let doing, said = null;
+  let doing, said = null, model = null;
   const lines = String(text ?? "").split("\n");
-  for (let i = lines.length - 1; i >= 0 && (doing === undefined || said === null); i--) {
+  for (let i = lines.length - 1; i >= 0 && (doing === undefined || said === null || model === null); i--) {
     let e;
     try { e = JSON.parse(lines[i]); } catch { continue; }
     if (e?.type !== "assistant" || !Array.isArray(e.message?.content)) continue;
+    if (e.message.model !== "<synthetic>") model ??= e.message.model ?? null;
     for (const c of [...e.message.content].reverse()) {
       if (doing === undefined) doing = c.type === "tool_use" ? toolWords(c) : null;
       if (said === null && c.type === "text" && c.text?.trim()) said = clip(plain(c.text), 600);
     }
   }
-  return { doing: doing ?? null, said };
+  return { doing: doing ?? null, said, model };
 }

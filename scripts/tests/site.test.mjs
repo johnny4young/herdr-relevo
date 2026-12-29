@@ -122,3 +122,14 @@ test("every link inside the page lands, and every control finds what it names", 
     assert.ok(ids.has(required), `missing #${required}`);
   }
 });
+
+test("the page covers 0.30 capabilities, the MCP docs link, and the local-only non-monitoring boundary", () => {
+  for (const phrase of ["Land Train", "Dispatch", "Fleet Wall", "Antigravity", "Claude Desktop", "relevo.mjs mcp"]) {
+    assert.ok(html.includes(phrase), `missing ${phrase}`);
+  }
+  assert.ok(html.includes("https://github.com/johnny4young/herdr-relevo/blob/main/docs/mcp.md"), "links to docs/mcp.md");
+  const safety = html.slice(html.indexOf('id="safety"'), html.indexOf('id="install"'));
+  assert.match(safety, /no telemetry/i);
+  assert.match(safety, /workplace monitoring/i);
+  assert.match(safety, /not for monitoring other people/i);
+});
