@@ -334,7 +334,7 @@ makes the same choice at install; later installs keep it, and `--only all` bring
   - `0.1.13+`: `terminal.search` (`cmd-f`).
   - `0.1.18+`: command palette (`palette`), hidden-window throttling (`window().visible`), and `link_handlers`.
   - `0.1.19+`: native `AgentInfo.since`, `terminalRows` / `terminal.send_key`, `.blur()`, and **Settings › Look** layout options (`Compact sidebar`, `Fold sub-agents`, `Pane gaps`).
-  - When Herdr offers it: native OS notifications (`systemNotify`). On macOS they need Herdr running as an app and allowed in System Settings › Notifications.
+  - When Herdr offers it: native OS notifications (`systemNotify`). On macOS they need Herdr running as an app and allowed in System Settings › Notifications. Relevo can't tell when they aren't allowed, so if no alert arrives, choose `terminal-notifier` in Settings › Alerts (`ALERTS_VIA` in `config.js`). Without `terminal-notifier` installed, alerts then show through `osascript` and a click on one doesn't open the agent.
 - **Node.js:** `26.15.1+`, which fixes CVE-2026-143945.
 - **CLI tools:** `git`, the GitHub CLI (`gh auth login`), `claude`, and optionally `codex` on your `PATH`. Run `node scripts/relevo.mjs doctor` to check installed files, keys and required tools.
 
@@ -449,7 +449,7 @@ shows.
 - The installer (`install.sh`, `scripts/relevo.mjs`) writes only inside the Herdr app folder: the mods, the layout, the
   keys it adds to `keys.json`, and `relevo-install/` (a sha256 of each file it installed, and backups of what it replaced).
 - Runs keep their state in `~/.config/herdr-app/relevo-workflow/` (tasks, attempts, agent reports and status lines, evidence up to 100 MB, the archive, the command of a handoff or late reviewer tab, with its opening prompt, until about an hour after that terminal ends while Relevo is open, and briefly how a handoff ended) and run metadata in `~/.config/herdr-app/relevo-goals.json`. While a run is working, a coordinator (`node`, started with `hc run --bg`) sends each agent its task with `hc send`, runs the checks you configured in the run's checkout with your login shell's PATH (read once from `zsh -ilc`), and exits after ten minutes with nothing left to do. A worktree run adds a worktree under `~/.herdr/worktrees/` and a `run/…` branch; it commits to that branch only when you accept, and pushes it and runs `gh pr create --draft` only when you click **Open draft PR**.
-- Shows OS notifications through Herdr when it offers them (`systemNotify`), else on macOS with `terminal-notifier` when installed, else `osascript`.
+- Shows OS notifications through Herdr when it offers them (`systemNotify`), else on macOS with `terminal-notifier` when installed, else `osascript`. Settings › Alerts can skip Herdr's.
 - Optional companion & resilience features (all opt-in or strictly scoped):
   - **Machine health guardrails (`MACHINE_LIMITS`)**: holds new run dispatches while CPU load, RAM, or disk exceeds thresholds and shows a quiet pressure pill in Spaces only when stressed.
   - **Secrets CLI (`node scripts/relevo-secret.mjs`)**: stores secrets in macOS Keychain (up to about 2.7 KB each; for a longer one, save its `op://` reference), runs subprocesses with streaming stdout/stderr redaction, and lets agents request missing secrets via a masked card in Reviews without ever putting values in chat.

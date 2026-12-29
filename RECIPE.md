@@ -325,8 +325,8 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
   happened in 15 minutes, blocked when its post-turn summary says so or needs an action, review when it's
   `review_ready`. **Open in Desktop** opens `claude://code/continue?session=<id>`.
 - **Alerts outside Herdr**: with the window inactive, each toast also goes to the OS: `systemNotify` when Herdr offers it
-  (a newer alert with the same tag replaces the older, `withdrawSystemNotification` takes it down, and
-  `nextSystemNotificationClick` routes the click), else `terminal-notifier` with `-activate dev.herdr.app` and `-execute`
+  and `ALERTS_VIA` is not `terminal-notifier` (a newer alert with the same tag replaces the older,
+  `withdrawSystemNotification` takes it down, and `nextSystemNotificationClick` routes the click), else `terminal-notifier` with `-activate dev.herdr.app` and `-execute`
   running the toast's own action through `herdr-app do`, or `osascript`.
   An agent turning blocked or done gets one too, grouped by terminal and removed when it stops asking, closes, or is focused.
 - **Land**: `gh pr merge <n> --<method> --match-head-commit <oid>` (the repo's `viewerDefaultMergeMethod`, else the

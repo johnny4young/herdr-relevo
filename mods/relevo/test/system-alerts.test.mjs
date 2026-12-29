@@ -168,7 +168,7 @@ test("news seen in the window withdraws the older alert it replaces", () => {
   assert.deepEqual(withdrawn, ["pr:acme/app#42:ci"]);
 });
 
-test("settings().notifications === 'system' avoids duplicate OS alerts while keeping Relevo-only label asks", () => {
+test("settings().notifications === 'system' leaves plain blocked and done to Herdr and still says why an agent stopped", () => {
   const { shown } = installNative();
   fake.window = { active: false };
   fake.settings = { zoom: 1, notifications: "system" };
@@ -179,7 +179,7 @@ test("settings().notifications === 'system' avoids duplicate OS alerts while kee
   assert.equal(fake.notices.length, 1);
   assert.equal(shown.length, 0);
 
-  // AgentWatch skips plain blocked, plain done, and working -> done + agent.stop in one tick
+  // AgentWatch skips plain blocked and plain done
   const aw = new AgentWatch();
   fake.agents = [{ address: "t1", status: "working", pane: "p1", tab_name: "fix" }];
   fake.terminals = [{ address: "t1", labels: {} }];
@@ -192,9 +192,15 @@ test("settings().notifications === 'system' avoids duplicate OS alerts while kee
   fake.agents = [{ address: "t1", status: "working", pane: "p1", tab_name: "fix" }];
   aw.tick();
   fake.agents = [{ address: "t1", status: "done", pane: "p1", tab_name: "fix" }];
+  aw.tick();
+  assert.equal(shown.length, 0, "Herdr already says it finished");
+
+  fake.agents = [{ address: "t1", status: "working", pane: "p1", tab_name: "fix" }];
+  aw.tick();
+  fake.agents = [{ address: "t1", status: "done", pane: "p1", tab_name: "fix" }];
   fake.terminals = [{ address: "t1", labels: { "agent.stop": "max_tokens" } }];
   aw.tick();
-  assert.equal(shown.length, 0, "working -> done with agent.stop in one tick is already handled by Herdr core");
+  assert.deepEqual(shown.splice(0).map((n) => [n.tag, n.title]), [["agent:t1", "fix needs you"]], "Herdr only says it finished");
 
   // Label-only transition while already done MUST still post via systemNotify
   fake.terminals = [{ address: "t1", labels: {} }];

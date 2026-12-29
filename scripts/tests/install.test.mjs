@@ -427,4 +427,7 @@ test("doctor asks for terminal-notifier only on a Mac whose Herdr has no OS noti
   assert.equal(warned("darwin"), true);
   fs.appendFileSync(path.join(root, "herdr.d.ts"), "export function systemNotify(notification: object): null;\n");
   assert.equal(warned("darwin"), false);
+  fs.appendFileSync(path.join(root, "mods/relevo/config.js"), '\nexport const ALERTS_VIA = "terminal-notifier";\n');
+  assert.equal(warned("darwin"), true, "Settings asks for it");
+  assert.equal(warned("linux"), false);
 });

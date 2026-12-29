@@ -3,6 +3,7 @@ import * as herdr from "herdr";
 import { agents, exec, panes, terminals, playSound, notify as toast, shared, setShared, window, focused, settings } from "herdr";
 import { accountOf, knownAccount, routing } from "./accounts.js";
 import { contextOfPath, inFocus } from "./context.js";
+import * as config from "./config.js";
 import { CONTEXTS, FALLBACK } from "./config.js";
 import { runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
 import { bestAlternate } from "./lib/quota-routing.js";
@@ -31,7 +32,8 @@ let tools = null;
 let nextGen = 0;
 // Alerts sent to the OS, by tag; `rows` are the Reviews rows that show the same news. Every view shares it.
 const posted = new Map();
-const hasSystemNotify = () => typeof herdr.systemNotify === "function";
+const usesNotifier = () => config.ALERTS_VIA === "terminal-notifier" && window()?.platform === "macos";
+const hasSystemNotify = () => typeof herdr.systemNotify === "function" && !usesNotifier();
 const hostHandlesSystemToast = () => hasSystemNotify() && settings()?.notifications === "system";
 
 function isFocusedAgent(foc, address, a) {
@@ -42,7 +44,7 @@ function isFocusedAgent(foc, address, a) {
 }
 
 // Each caller looks for itself: a lookup from a view that closes never answers.
-const findTools = async () => tools ?? exec("sh", ["-c", 'printf "%s\\n%s\\n" "$(command -v terminal-notifier)" "$(command -v herdr-app)"'])
+export const findTools = async () => tools ?? exec("sh", ["-c", 'printf "%s\\n%s\\n" "$(command -v terminal-notifier)" "$(command -v herdr-app)"'])
   .then((r) => {
     const [notifier, app] = r.stdout.split("\n");
     const found = { notifier: notifier || null, app: app || null };
@@ -115,7 +117,7 @@ export function resetAlertsForTest() {
 }
 
 // Herdr's toast only shows inside its window, so with another app in front the alert also goes to the OS.
-// Uses systemNotify when Herdr has it, else terminal-notifier or osascript.
+// Uses systemNotify when Herdr has it and ALERTS_VIA doesn't rule it out, else terminal-notifier or osascript.
 function banner(title, body = "", action = null, tag = null, rows = []) {
   if (window()?.active !== false) {
     // News seen in the window replaces an older alert still in the OS.
@@ -173,11 +175,11 @@ export class AgentWatch {
         // Answered or resumed from anywhere: its banner goes too.
         if (!asks && asking(was)) withdrawTag(tag);
         else if (!asks) dismissPosted(tag);
-        const labelUrgent = cur.status === "done" && (Boolean(cur.stop) || Boolean(cur.mcp) || Boolean(cur.ask));
+        const labelUrgent = cur.status === "done" && asks;
         const statusChanged = was.status !== cur.status;
         if ((!statusChanged && !labelUrgent) || (cur.status !== "blocked" && cur.status !== "done") || !inFocus(contextOfPath(folders.get(a.pane)))) continue;
-        // Herdr core already posts OS notifications for Blocked/Done status transitions in system mode.
-        if (hostHandlesSystemToast() && statusChanged) continue;
+        // In system mode Herdr already says it is blocked or done, but not why it stopped.
+        if (hostHandlesSystemToast() && statusChanged && !labelUrgent) continue;
         const name = a.tab_name || a.space_name || address;
         const body = cur.status === "blocked" ? (shared("relevo.reasons")?.[address] || cur.mcp) : (cur.stop ?? cur.mcp ?? (cur.ask ? shared("relevo.reasons")?.[address] ?? cur.ask : a.space_name));
         banner(asks ? `${name} needs you` : `${name} finished`, body,

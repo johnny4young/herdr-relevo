@@ -76,11 +76,13 @@ const flat = (name, v) => {
 };
 
 // What Settings edits; anything else config.js exports is written back as it was.
-const EDITED = ["ACCOUNTS", "CODEX", "USE_CODEX", "OTHER_CLIS", "IGNORED_CLIS", "CONTEXTS", "FALLBACK", "REPOS_ROOT", "BACKUPS_ROOT", "SKILLS", "REPLIES", "DEEP_REVIEW", "QUOTA_POLLING", "QUOTA_STRATEGY", "REVIEW_OWNERS"];
+const EDITED = ["ACCOUNTS", "CODEX", "USE_CODEX", "OTHER_CLIS", "IGNORED_CLIS", "CONTEXTS", "FALLBACK", "REPOS_ROOT", "BACKUPS_ROOT", "SKILLS", "REPLIES", "DEEP_REVIEW", "QUOTA_POLLING", "QUOTA_STRATEGY", "ALERTS_VIA", "REVIEW_OWNERS"];
 export const QUOTA_POLLING_MODES = ["passive", "direct"];
 export const configuredQuotaPolling = (c) => (QUOTA_POLLING_MODES.includes(c?.QUOTA_POLLING) ? c.QUOTA_POLLING : null);
 export { QUOTA_STRATEGIES };
 export const configuredQuotaStrategy = (c) => (QUOTA_STRATEGIES.includes(c?.QUOTA_STRATEGY) ? c.QUOTA_STRATEGY : null);
+export const ALERTS_VIAS = ["herdr", "terminal-notifier"];
+export const configuredAlertsVia = (c) => (ALERTS_VIAS.includes(c?.ALERTS_VIA) ? c.ALERTS_VIA : null);
 const NOTES = {
   RUN_CODEX_MODEL: "// Optional model for a run's Codex agent (unset: Codex's own default).",
   RUN_CODEX_APPROVAL: "// \"approve-for-me\": Codex executors use --approve-for-me (implies workspace-write) instead of --ask-for-approval on-request. Without it, what Codex asks for goes to you.",
@@ -151,6 +153,13 @@ export function renderConfig(c) {
     ...(QUOTA_STRATEGIES.includes(c.QUOTA_STRATEGY) ? [
       "// \"least-used\": pick the alternate with the most quota left; \"expiring-first\": spend weekly quota that resets soonest first.",
       flat("QUOTA_STRATEGY", c.QUOTA_STRATEGY),
+      "",
+    ] : []),
+    ...(ALERTS_VIAS.includes(c.ALERTS_VIA) ? [
+      "// Alerts while Herdr is behind another app. \"herdr\": Herdr's own notifications when it offers them, else terminal-notifier.",
+      "// \"terminal-notifier\" (macOS): always that, for when macOS doesn't allow Herdr's. If it isn't installed, alerts show",
+      "// through osascript and a click on one doesn't open the agent.",
+      flat("ALERTS_VIA", c.ALERTS_VIA),
       "",
     ] : []),
     "// GitHub users or orgs whose repos' open PRs by others show in Reviews, asked or not; \"@me\" is you, [] only review requests.",
@@ -227,6 +236,9 @@ export function validate(c) {
   }
   if (c.QUOTA_STRATEGY != null && !QUOTA_STRATEGIES.includes(c.QUOTA_STRATEGY)) {
     fail("quotaStrategy", `Quota routing: choose ${QUOTA_STRATEGIES.join(" or ")}`);
+  }
+  if (c.ALERTS_VIA != null && !ALERTS_VIAS.includes(c.ALERTS_VIA)) {
+    fail("alertsVia", `Alerts: choose ${ALERTS_VIAS.join(" or ")}`);
   }
   if (new Set(c.REPLIES ?? []).size !== (c.REPLIES ?? []).length) fail("replies", "Replies: each one once");
   const runnable = (c.OTHER_CLIS ?? []).filter((a) => PROVIDERS[a.provider]?.caps.runs);
