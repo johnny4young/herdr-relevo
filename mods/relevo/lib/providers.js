@@ -258,9 +258,6 @@ export const PROVIDERS = {
   },
 };
 
-// The CLIs with one login each, whose account Relevo adds from what it finds on the machine.
-export const singleProviders = () => Object.values(PROVIDERS).filter((p) => !p.caps.accounts);
-
 // A full quota from what Herdr reports for an agent: "Individual quota reached. … Resets in 1h0m27s."
 // Returns { resets } in epoch seconds, or null.
 export function quotaOf(msg, now = Date.now() / 1000) {
