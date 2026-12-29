@@ -107,6 +107,7 @@ export function renderConfig(c) {
     "",
     "// Each Claude account: `launcher` is the shell command that starts it, `claudeDir` its",
     "// CLAUDE_CONFIG_DIR under home, `bg`/`fg` its chip colors, `provider` its CLI (lib/providers.js; \"claude\" if unset).",
+    "// An account outside ~/.claude doesn't load its CLAUDE.md and rules; Settings > Health can share them.",
     list("ACCOUNTS", c.ACCOUNTS),
     "",
     block(c.CODEX, 0, "export const CODEX = ", ";"),
