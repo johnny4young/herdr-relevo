@@ -10,7 +10,7 @@ import { fake, resetFake, calls } from "./fake/herdr.mjs";
 import { fakeCx, flush, text } from "./fake/ui.mjs";
 
 const { TreeViews } = await import("../inbox-trees.js");
-const { removalCheck, forgetWorktree, scanWorktrees, REMOVE_TIMEOUT } = await import("../worktrees.js");
+const { removalCheck, forgetWorktree, scanWorktrees, touchedAt, REMOVE_TIMEOUT } = await import("../worktrees.js");
 const { ignoredSummary, laneOf, reasonOf } = await import("../lib/trees.js");
 const { logRemoval } = await import("../worktree-actions.js");
 const PATH = "/work/wt", REMOVE = /worktree remove/;
@@ -480,6 +480,13 @@ test("removalCheck allows idle foreign agents only when allowIdleAgents is set",
 
   fake.panes = [{ pane: "p1", tab: "other", cwd: PATH, status: "working", program: { agent: "claude" } }];
   assert.equal((await removalCheck({ ...w, allowIdleAgents: true })).error, "an agent is working here");
+
+  fake.spaces = [{ id: "sp1", folder: PATH, tabs: [{ id: "tab1" }] }];
+  fake.panes = [{ pane: "p1", tab: "tab1", cwd: PATH, status: "blocked", program: { agent: "claude" } }];
+  assert.equal((await removalCheck(w)).error, "an agent is waiting for you here");
+
+  fake.panes = [{ pane: "p1", tab: "tab1", cwd: PATH, status: "done", program: { agent: "claude" } }];
+  assert.equal((await removalCheck(w)).error, undefined);
 });
 
 test("confirmed Remove logs the full ignored file list, while plain Remove omits ignored", async () => {
@@ -527,4 +534,19 @@ test("removeChecked syncs w.ignored so stale ignored files do not leak into dele
   assert.equal(entry.said, "Remove");
   assert.equal("ignored" in entry, false);
   assert.deepEqual(w.ignored, []);
+});
+
+test("a checkout's last use is read with GNU or BSD stat", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "relevo-touched-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of ["index", "HEAD"]) writeFileSync(join(dir, name), "");
+  const tool = (name, body) => writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  // The last commit is at 100, the index and HEAD were used at 900.
+  tool("git", `case "$*" in *absolute-git-dir*) echo "${dir}" ;; *) echo 100 ;; esac`);
+  fake.exec = (cmd, args) => (cmd === "sh" ? { stdout: spawnSync(cmd, args, { encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } }).stdout } : null);
+  for (const flag of ["-c", "-f"]) {
+    // GNU reads -f as the file system and prints that instead of a time.
+    tool("stat", `[ "$1" = "${flag}" ] || { echo "File: $3"; exit 1; }; echo 900`);
+    assert.equal((await touchedAt([dir])).get(dir), 900, `stat ${flag}`);
+  }
 });

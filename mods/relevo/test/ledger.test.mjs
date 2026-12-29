@@ -7,10 +7,10 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fake, resetFake, calls, theme } from "./fake/herdr.mjs";
-import { find, text } from "./fake/ui.mjs";
+import { find, flush, text } from "./fake/ui.mjs";
 import { repoOfGitDir, totals } from "../lib/ledger.js";
 
-const { ledgerTick, today } = await import("../ledger.js");
+const { agentTimeBetween, ledgerTick, pauseSince, today } = await import("../ledger.js");
 const OPEN = "relevo.ledger.open";
 
 function repos(t) {
@@ -154,4 +154,149 @@ test("past its limit the ledger keeps its newest half and moves the rest to ledg
   assert.deepEqual([...old, ...kept], [1, 2, 3, 4, 5, 6]);
   assert.equal(kept.at(-1), 6);
   assert.ok(kept.length < 6);
+});
+
+test("the last tick is saved every 30 seconds while a stretch is open, and not while idle", async (t) => {
+  mock.timers.enable({ apis: ["Date"], now: new Date().setHours(12, 0, 0, 0) });
+  t.after(() => mock.timers.reset());
+  const { main } = repos(t);
+  const saves = async () => {
+    const before = fake.sharedWrites.length;
+    for (let i = 0; i < 20; i++) {
+      await ledgerTick();
+      mock.timers.tick(3000);
+    }
+    return fake.sharedWrites.slice(before).filter((key) => key === "relevo.ledger.tick").length;
+  };
+  working();
+  assert.equal(await saves(), 0);
+  working(["t1", main]);
+  assert.equal(await saves(), 2);
+});
+
+// As macOS prints kern.sleeptime, kern.waketime and kern.boottime, one a line.
+const sysctl = (...secs) => secs.map((s) => `{ sec = ${s}, usec = 0 } Sun Dec 27 20:27:47 2026\n`).join("");
+
+// A ledger whose appended rows are kept, and whose sysctl answers what `mac.says`.
+function mac(t) {
+  const start = new Date().setHours(9, 0, 0, 0), at = (min) => start / 1000 + min * 60;
+  mock.timers.enable({ apis: ["Date"], now: start });
+  t.after(() => mock.timers.reset());
+  const { main } = repos(t), git = fake.exec, seen = { start, at, main };
+  seen.reset = (says) => {
+    resetFake();
+    mock.timers.setTime(start);
+    Object.assign(seen, { says, reads: 0, rows: [] });
+    fake.exec = (cmd, args, options) => {
+      if (cmd === "sysctl") {
+        seen.reads++;
+        return seen.says;
+      }
+      if (cmd === "sh" && args[1]?.includes("ledger")) seen.rows.push(...args[4].split("\n").map((l) => JSON.parse(l)));
+      return git(cmd, args, options);
+    };
+  };
+  // Ticks a minute apart up to minute five, then none until an hour after the start.
+  seen.stop = async () => {
+    working(["t1", main]);
+    for (let i = 0; i < 5; i++) {
+      await ledgerTick();
+      mock.timers.tick(60_000);
+    }
+    await ledgerTick();
+    mock.timers.tick(55 * 60_000);
+  };
+  return seen;
+}
+
+test("a stopped tick cuts a stretch only when the Mac says it slept", async (t) => {
+  const m = mac(t), { at } = m, printed = (...secs) => ({ code: 0, stdout: sysctl(...secs) });
+  // What sysctl answers; then the rows written and the open stretch's start, in minutes, and the minutes seen before the tick.
+  for (const [name, says, rows, start, before] of [
+    ["only the Sidebar was closed", printed(0, 0, at(-60)), [], 0, 60],
+    ["it slept before the tick stopped", printed(at(-30), at(-20), at(-60)), [], 0, 60],
+    ["it slept while the tick was stopped", printed(at(20), at(50), at(-60)), [[0, 20]], 50, 20],
+    ["it was falling asleep at the last tick", printed(at(4), at(50), at(-60)), [[0, 5]], 50, 5],
+    ["it restarted", printed(0, 0, at(40)), [[0, 5]], 60, 5],
+    ["sysctl fails", { code: 1, stdout: "" }, [[0, 5]], 60, 5],
+    ["sysctl prints something else", { code: 0, stdout: "12\n" }, [[0, 5]], 60, 5],
+  ]) {
+    m.reset(says);
+    await m.stop();
+    assert.equal(m.reads, 0, `${name}: an ordinary tick asks nothing`);
+    assert.equal(await agentTimeBetween(at(0), at(60)), before * 60, `${name}: seen before the tick`);
+    m.reads = 0;
+    await ledgerTick();
+    await ledgerTick();
+    assert.equal(m.reads, 1, `${name}: asked once`);
+    assert.deepEqual(m.rows.map((r) => [(r.start - at(0)) / 60, (r.end - at(0)) / 60]), rows, name);
+    assert.equal((opened().t1.start - at(0)) / 60, start, name);
+  }
+});
+
+test("the ledger and the receipts of one tick share a read", async (t) => {
+  const m = mac(t), { at } = m;
+  m.reset({ code: 0, stdout: sysctl(0, 0, at(-60)) });
+  await Promise.all([pauseSince(at(0)), pauseSince(at(0))]);
+  assert.equal(m.reads, 1);
+});
+
+test("a sleep check cut off by a closing view writes nothing and doesn't hold the next tick", async (t) => {
+  const m = mac(t), { at } = m;
+  m.reset(new Promise(() => {}));
+  await m.stop();
+  const writes = fake.sharedWrites.length;
+  ledgerTick();
+  await flush();
+  assert.deepEqual([m.reads, fake.sharedWrites.length, m.rows.length], [1, writes, 0]);
+  mock.timers.tick(60_000);
+  m.says = { code: 0, stdout: sysctl(at(20), at(50), at(-60)) };
+  await ledgerTick();
+  assert.deepEqual(m.rows.map((r) => r.end), [at(20)]);
+  assert.equal(opened().t1.start, at(50));
+});
+
+test("sleep gaps close open stretches at the last tick instead of counting overnight sleep", async (t) => {
+  const start = new Date().setHours(18, 0, 0, 0);
+  mock.timers.enable({ apis: ["Date"], now: start });
+  t.after(() => mock.timers.reset());
+  const { main } = repos(t);
+  const appended = [];
+  const baseExec = fake.exec;
+  fake.exec = (cmd, args, options) => {
+    if (cmd === "sh" && args[1]?.includes("ledger")) {
+      appended.push(...args[4].split("\n").map((l) => JSON.parse(l)));
+      return { code: 0, stdout: "" };
+    }
+    return baseExec(cmd, args, options);
+  };
+
+  // 5 minutes of real work, ticking every 30s (does not split).
+  working(["t1", main], ["t2", main]);
+  await ledgerTick();
+  for (let i = 0; i < 10; i++) {
+    mock.timers.tick(30_000);
+    await ledgerTick();
+  }
+  assert.equal(appended.length, 0, "30-second gaps do not split stretches");
+
+  // 14 hours of Mac sleep with no ticks; t2 stopped during sleep, t1 is still working.
+  mock.timers.tick(14 * 3600_000);
+  // Before the next tick runs, today() clamps open stretches to the last tick.
+  const onWake = await today();
+  assert.ok((onWake[0]?.seconds ?? 0) <= 305, `wake view should not include 14h sleep (${onWake[0]?.seconds}s)`);
+
+  working(["t1", main]);
+  await ledgerTick();
+  assert.equal(appended.length, 2, "both open stretches closed at the last tick before sleep");
+  for (const row of appended) assert.equal(row.end - row.start, 300, "each pre-sleep stretch is 5 minutes");
+  assert.deepEqual(Object.keys(opened()), ["t1"], "only the still-working agent reopened after wake");
+
+  // 2 more minutes of real work after waking, then finish.
+  mock.timers.tick(120_000);
+  working();
+  await ledgerTick();
+  const t1Rows = appended.filter((r) => r.end - r.start !== 300);
+  assert.equal(t1Rows.length, 1);
+  assert.equal(t1Rows[0].end - t1Rows[0].start, 120);
 });

@@ -68,8 +68,6 @@ export function fixChecklist(task) {
   return { groups, head: groups.map((g) => `${g.items.length} ${g.verdict.toLowerCase()}`).join(" · ") };
 }
 
-export const deepReviewDone = (tasks) => tasks.length > 0 && tasks.every((t) => reportOf(t) || ["accepted", "cancelled", "failed"].includes(t.state));
-
 const findingLine = (f) => `- **${f.level}**${f.where ? ` \`${f.where}\`` : ""}: ${f.issue}${f.fix ? ` Fix: ${f.fix}` : ""} _(${f.by.join(", ")})_`;
 
 // `inline`: findings with a file and line go as line comments; GitHub refuses lines outside the diff, so the caller

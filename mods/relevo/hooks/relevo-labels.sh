@@ -41,7 +41,9 @@ note_question() {
     rm -f "$dir/$HC_TERMINAL_ID" 2>/dev/null
     return 0
   fi
-  mkdir -p "$dir" 2>/dev/null && chmod 700 "${dir%/*}" "$dir" && tmp=$(mktemp "$dir/.new-XXXXXX" 2>/dev/null) || return 0
+  mkdir -p "$dir" 2>/dev/null && chmod 700 "${dir%/*}" "$dir" || return 0
+  find "$dir" -type f -mtime +7 -delete 2>/dev/null
+  tmp=$(mktemp "$dir/.new-XXXXXX" 2>/dev/null) || return 0
   printf '%s\n' "$1" >"$tmp" && mv "$tmp" "$dir/$HC_TERMINAL_ID"
 }
 
