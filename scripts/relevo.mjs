@@ -41,116 +41,22 @@ const sha = (data) => createHash('sha256').update(data).digest('hex');
 const read = (file) => { try { return fs.readFileSync(file); } catch { return null; } };
 const skipped = (rel) => rel.split('/').some((part) => part.startsWith('.') || part === 'test') || /\.d\.ts$|\.new$|(^|\/)jsconfig\.json$/.test(rel);
 
-export const MIN_NODE = '26.15.1';
-const MIN_NODE_27_ALPHA = '27.0.0-alpha.0.4.0';
-const STRICT_NODE_V = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
-
-export function parseNodeVersion(raw) {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  const match = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(trimmed);
-  if (!match) return null;
-  const pre = match[4] ?? null;
-  if (pre !== null && pre.split('.').some((part) => !part)) return null;
-  const major = Number(match[1]), minor = Number(match[2] ?? 0), patch = Number(match[3] ?? 0);
-  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) return null;
-  const text = trimmed.replace(/^v/, '').replace(/\+.*$/, '');
-  return { major, minor, patch, pre, text };
-}
-
-function normalizeNodeVersion(value) {
-  if (typeof value === 'string') return parseNodeVersion(value);
-  if (value && typeof value === 'object'
-    && Number.isSafeInteger(value.major) && value.major >= 0
-    && Number.isSafeInteger(value.minor) && value.minor >= 0
-    && Number.isSafeInteger(value.patch) && value.patch >= 0
-    && (value.pre === null || (typeof value.pre === 'string' && !value.pre.split('.').some((part) => !part)))) {
-    return value;
-  }
-  return null;
-}
-
-export function compareNodeVersion(a, b) {
-  const left = normalizeNodeVersion(a), right = normalizeNodeVersion(b);
-  if (!left || !right) throw new TypeError('Invalid Node.js version');
-  for (const field of ['major', 'minor', 'patch']) {
-    if (left[field] !== right[field]) return left[field] < right[field] ? -1 : 1;
-  }
-  if (left.pre === right.pre) return 0;
-  if (left.pre === null) return 1;
-  if (right.pre === null) return -1;
-  const lp = left.pre.split('.'), rp = right.pre.split('.');
-  for (let i = 0; i < Math.min(lp.length, rp.length); i++) {
-    if (lp[i] === rp[i]) continue;
-    const ln = /^\d+$/.test(lp[i]), rn = /^\d+$/.test(rp[i]);
-    if (ln && rn) {
-      const la = BigInt(lp[i]), rb = BigInt(rp[i]);
-      if (la !== rb) return la < rb ? -1 : 1;
-      continue;
-    }
-    if (ln !== rn) return ln ? -1 : 1;
-    return lp[i] < rp[i] ? -1 : 1;
-  }
-  return lp.length === rp.length ? 0 : lp.length < rp.length ? -1 : 1;
-}
-
-export function minNodeVersion(source) {
-  const nvmrc = source ? parseNodeVersion(read(path.join(source, '.nvmrc'))?.toString()) : null;
-  return nvmrc && compareNodeVersion(nvmrc, MIN_NODE) > 0 ? nvmrc.text : MIN_NODE;
-}
-
-export function checkNodeVersion(version, { source } = {}) {
-  const min = minNodeVersion(source), parsed = parseNodeVersion(version);
-  if (!parsed) {
-    return { ok: false, version: null, min, cve: null, reason: `Could not read a Node.js version (need Node.js >= ${min})` };
-  }
-  if (parsed.major === 26 && compareNodeVersion(parsed, MIN_NODE) < 0) {
-    return {
-      ok: false, version: parsed.text, min, cve: 'CVE-2026-143945',
-      reason: `Node ${parsed.text} is vulnerable to CVE-2026-143945 (V8 JSON.parse UAF); upgrade to Node.js >= ${min}`,
-    };
-  }
-  if (parsed.major === 27 && parsed.minor === 0 && parsed.patch === 0 && parsed.pre !== null) {
-    const parts = parsed.pre.split('.');
-    const tag = parts[0].toLowerCase();
-    const target = compareNodeVersion(min, MIN_NODE_27_ALPHA) > 0 ? min : MIN_NODE_27_ALPHA;
-    const ltsHint = compareNodeVersion(min, MIN_NODE) === 0 ? ` or Node 26 LTS >= ${MIN_NODE}` : '';
-    if (tag === 'alpha') {
-      if (parts.slice(1).some((part) => !/^\d+$/.test(part))) {
-        return {
-          ok: false, version: parsed.text, min: target, cve: 'CVE-2026-143945',
-          reason: `Node ${parsed.text} cannot confirm the fix for CVE-2026-143945; upgrade to Node.js >= ${target}${ltsHint}`,
-        };
-      }
-      if (compareNodeVersion(parsed, MIN_NODE_27_ALPHA) < 0) {
-        return {
-          ok: false, version: parsed.text, min: target, cve: 'CVE-2026-143945',
-          reason: `Node ${parsed.text} is vulnerable to CVE-2026-143945 (V8 JSON.parse UAF); upgrade to Node.js >= ${target}${ltsHint}`,
-        };
-      }
-    } else if (!['beta', 'rc'].includes(tag)) {
-      return {
-        ok: false, version: parsed.text, min: target, cve: 'CVE-2026-143945',
-        reason: `Node ${parsed.text} cannot confirm the fix for CVE-2026-143945; upgrade to Node.js >= ${target}${ltsHint}`,
-      };
-    }
-  }
-  if (compareNodeVersion(parsed, min) < 0) {
-    return { ok: false, version: parsed.text, min, cve: null, reason: `Node ${parsed.text} runs this; Relevo needs Node.js >= ${min}` };
-  }
-  return { ok: true, version: parsed.text, min, cve: null, reason: null };
-}
-
-const isNodeDashV = (raw) => typeof raw === 'string' && STRICT_NODE_V.test(raw.trim()) && parseNodeVersion(raw) !== null;
-
-const probeNodeVersion = (bin, env) => {
-  if (typeof bin !== 'string' || !path.isAbsolute(bin)) return null;
-  try { if (!fs.statSync(bin).isFile()) return null; } catch { return null; }
-  const r = spawnSync(bin, ['-v'], { env, encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'pipe'] });
-  if (r.error || r.status !== 0) return null;
-  const out = (r.stdout ?? '').trim();
-  return isNodeDashV(out) ? out : null;
+// Node 26 before 26.15.1 and the 27 alphas before 0.4.0 can corrupt memory in JSON.parse. .nvmrc can ask for more.
+const MIN_NODE = '26.15.1', MIN_NODE_27_ALPHA = '27.0.0-alpha.0.4.0';
+const numbers = (version) => (version.match(/\d+/g) ?? []).map(Number);
+const older = (a, b) => {
+  const left = numbers(a), right = numbers(b), at = right.findIndex((n, i) => n !== (left[i] ?? 0));
+  return at >= 0 && (left[at] ?? 0) < right[at];
 };
+
+// Why this Node can't run Relevo, or null. A nightly is refused: its version doesn't say whether it has the fix.
+export function nodeProblem(version, source) {
+  const pinned = read(path.join(source ?? '', '.nvmrc'))?.toString().trim() ?? '';
+  const min = older(MIN_NODE, pinned) ? pinned : MIN_NODE;
+  const floor = version.includes('-') && !older(version, min) ? MIN_NODE_27_ALPHA : min;
+  if (/^v?\d+\.\d+\.\d+(-(alpha|rc)\.[\d.]+)?$/.test(version) && !older(version, floor)) return null;
+  return `Node ${version || 'of unknown version'} can't run Relevo: use Node.js ${floor} or newer, which fixes CVE-2026-143945`;
+}
 
 function walk(dir, base = dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -266,51 +172,28 @@ export function pruneBackups(root, keep = KEEP_BACKUPS) {
   return gone;
 }
 
-function readCoordinatorOwner(root) {
-  try {
-    const owner = JSON.parse(fs.readFileSync(path.join(root, 'relevo-workflow', 'engine.lock', 'owner.json'), 'utf8'));
-    if (!Number.isSafeInteger(owner?.pid) || owner.pid <= 0) return null;
-    return { pid: owner.pid, token: typeof owner.token === 'string' ? owner.token : null };
-  } catch { return null; }
-}
-
-const sameNodeBin = (prefix, target) => prefix === target
-  || (prefix.startsWith(`${target} `) && /^-[A-Za-z-][^\s/]*(?:\s|$)/.test(prefix.slice(target.length + 1).trimStart()));
-
 // A coordinator that is running keeps the code it started with. An idle one is stopped, so the next run starts
 // the new version; a busy one finishes its runs first and then rests on its own.
 export function stopIdleCoordinator(root, { log = () => {}, kill = process.kill,
-  ps = (pid) => spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '',
-  onlyIfDifferentNode = null, staleCoordinator = null } = {}) {
+  ps = (pid) => spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' }).stdout ?? '' } = {}) {
   const dir = path.join(root, 'relevo-workflow');
-  const owner = readCoordinatorOwner(root);
-  if (!owner) return 'none';
-  const command = String(ps(owner.pid));
-  const cli = path.join(root, 'mods/relevo/runtime/cli.mjs');
-  const cliIdx = command.indexOf(cli);
-  if (cliIdx <= 0 || !/\s/.test(command[cliIdx - 1]) || !command.includes(`--home ${root} serve`)) return 'none';
-  const isStaleOwner = Boolean(
-    staleCoordinator
-    && owner.pid === staleCoordinator.pid
-    && (staleCoordinator.token == null || owner.token === staleCoordinator.token),
-  );
-  if (onlyIfDifferentNode && !isStaleOwner && sameNodeBin(command.slice(0, cliIdx).trim(), onlyIfDifferentNode)) return 'none';
-  let tasks = null;
+  let pid, tasks = null;
+  try { pid = JSON.parse(fs.readFileSync(path.join(dir, 'engine.lock', 'owner.json'), 'utf8')).pid; } catch { return 'none'; }
+  const command = Number.isSafeInteger(pid) && pid > 0 ? String(ps(pid)) : '';
+  if (!command.includes(path.join(root, 'mods/relevo/runtime/cli.mjs')) || !command.includes(`--home ${root} serve`)) return 'none';
   try { tasks = JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).tasks; } catch { /* unreadable: leave it running */ }
   if (!Array.isArray(tasks) || needsEngine(tasks)) { log('runs   the Runs coordinator keeps the previous version until its runs are done'); return 'busy'; }
-  try { kill(owner.pid, 'SIGTERM'); } catch { return 'none'; }
+  try { kill(pid, 'SIGTERM'); } catch { return 'none'; }
   log('runs   stopped the idle Runs coordinator: the next run starts the new version');
   return 'stopped';
 }
 
 export function install({ source, root, dry = false, log = () => {}, coordinator = {}, panels, nodeVersion = process.versions.node }) {
   if (!fs.existsSync(root)) throw Error(`${root} does not exist. Open the Herdr app once, or pass --root.`);
-  const nodeCheck = checkNodeVersion(nodeVersion, { source });
-  if (!nodeCheck.ok) throw Error(nodeCheck.reason);
-  const prevNode = read(path.join(root, STATE, 'node'))?.toString().trim() || null;
-  const prevManifest = readManifest(root);
-  const nodeChanged = Boolean((prevNode || prevManifest) && (prevNode !== process.execPath || prevManifest?.nodeVersion !== nodeCheck.version));
-  if (nodeChanged) log(`node   ${process.execPath} (Node ${nodeCheck.version})`);
+  const problem = nodeProblem(nodeVersion, source);
+  if (problem) throw Error(problem);
+  const before = readManifest(root), nodeFile = path.join(root, STATE, 'node');
+  const nodeChanged = Boolean(before) && (before.nodeVersion !== nodeVersion || read(nodeFile)?.toString().trim() !== process.execPath);
   const on = panels ?? storedPanels(root);
   if (panels) log(`panels ${PANEL_KEYS.map((k) => `${k} ${on.includes(k) ? 'on' : 'off'}`).join(', ')}`);
   if (panels && !dry) writeAtomic(path.join(root, PANELS_FILE), panelsText(on));
@@ -342,28 +225,14 @@ export function install({ source, root, dry = false, log = () => {}, coordinator
       if (fs.existsSync(real)) writeAtomic(path.join(backup, 'keys.json'), fs.readFileSync(real));
       writeAtomic(real, `${JSON.stringify({ ...keys.theirs, 'layout:relevo': keys.section }, null, 2)}\n`);
     }
+    writeAtomic(manifestPath(root), `${JSON.stringify({ version: versionOf(source), installedAt: new Date().toISOString(), nodeVersion, files, keys: keys.ours }, null, 2)}\n`);
     // The Herdr app's PATH has no node from fnm or nvm: Runs start the node this install ran with.
-    writeAtomic(path.join(root, STATE, 'node'), `${process.execPath}\n`);
-    const runtimeChanged = steps.some((step) => !['same', 'keep', 'stay'].includes(step.how) && /^mods\/relevo\/(runtime|lib)\//.test(step.rel));
-    const coordinatorState = stopIdleCoordinator(root, {
-      log,
-      ...coordinator,
-      ...(runtimeChanged || nodeChanged ? {} : { onlyIfDifferentNode: process.execPath, staleCoordinator: prevManifest?.staleCoordinator ?? null }),
-    });
-    const staleCoordinator = coordinatorState === 'busy' ? readCoordinatorOwner(root) : null;
-    writeAtomic(manifestPath(root), `${JSON.stringify({
-      version: versionOf(source),
-      installedAt: new Date().toISOString(),
-      nodeVersion: nodeCheck.version,
-      ...(staleCoordinator ? { staleCoordinator } : {}),
-      files,
-      keys: keys.ours,
-    }, null, 2)}\n`);
-    if (nodeChanged) log('node   restart Herdr (and any running Glance server or forwarder) once open runs finish so mods use the new Node, then run install again if a run was open or started before the restart');
+    writeAtomic(nodeFile, `${process.execPath}\n`);
+    if (nodeChanged || steps.some((step) => !['same', 'keep', 'stay'].includes(step.how) && /^mods\/relevo\/(runtime|lib)\//.test(step.rel))) stopIdleCoordinator(root, { log, ...coordinator });
   }
+  if (nodeChanged) log(`node   Runs use Node ${nodeVersion}: restart Herdr, and Glance if it runs, to leave the previous one`);
   const summary = [...Object.entries(count).filter(([how]) => how !== 'same' && how !== 'stay').map(([how, n]) => `${n} ${how}`),
-    ...(Object.keys(keys.add).length + keys.moved.length ? [`${Object.keys(keys.add).length + keys.moved.length} keys`] : []),
-    ...(nodeChanged ? ['node'] : [])].join(', ');
+    ...(Object.keys(keys.add).length + keys.moved.length ? [`${Object.keys(keys.add).length + keys.moved.length} keys`] : []), ...(nodeChanged ? ['node'] : [])].join(', ');
   log(`${dry ? 'Would install' : 'Installed'} Relevo ${versionOf(source)} in ${root}: ${summary || 'nothing to change'}.`);
   if (!dry && fs.existsSync(backup)) log(`What it replaced is in ${backup}`);
   if (!dry) pruneBackups(root);
@@ -417,7 +286,7 @@ export async function smokeTest({ root, env = process.env, log = () => {}, run }
   return result;
 }
 
-export function doctor({ source, root, filesOnly = false, env = process.env, log = () => {}, nodeVersion = process.versions.node, probeNode }) {
+export function doctor({ source, root, filesOnly = false, env = process.env, log = () => {}, nodeVersion = process.versions.node }) {
   let failed = 0;
   const ok = (text) => log(`ok    ${text}`), warn = (text) => log(`warn  ${text}`), fail = (text) => { failed++; log(`FAIL  ${text}`); };
   const manifest = readManifest(root);
@@ -436,17 +305,15 @@ export function doctor({ source, root, filesOnly = false, env = process.env, log
   if (total && !missing.length) ok(`${total} files of Relevo ${manifest.version}${changed.length ? `, ${changed.length} changed by you` : ''}`);
   if (fs.existsSync(path.join(root, CONFIG))) ok('config.js is there'); else fail(`${CONFIG} is missing. Run install.`);
   const node = read(path.join(root, STATE, 'node'))?.toString().trim();
-  let pinnedOk = false;
   if (!node) fail('Relevo does not know which node runs its Runs. Run install.');
-  else if (!path.isAbsolute(node)) fail(`Runs use ${node}, which is not an absolute path. Run install again.`);
   else {
     try {
-      if (!fs.statSync(node).isFile()) fail(`Runs use ${node}, which is not an executable file. Run install again.`);
-      else {
-        fs.accessSync(node, fs.constants.X_OK);
-        pinnedOk = true;
-        if (filesOnly) ok(`Runs use ${node}`);
-      }
+      fs.accessSync(node, fs.constants.X_OK);
+      const version = filesOnly ? null : (spawnSync(node, ['-v'], { env, encoding: 'utf8', timeout: 5000 }).stdout ?? '').trim();
+      const problem = filesOnly ? null : nodeProblem(version, source);
+      if (problem) fail(`Runs use ${node}. ${problem}, then run install`);
+      else if (version && older(version, nodeVersion)) warn(`Runs use ${node} (${version}), older than this shell's Node ${nodeVersion}: run install to update`);
+      else ok(`Runs use ${node}${version ? ` (${version})` : ''}`);
     } catch { fail(`Runs use ${node}, which is gone. Run install again.`); }
   }
   const current = source && fs.existsSync(path.join(source, 'CHANGELOG.md')) ? versionOf(source) : null;
@@ -471,27 +338,8 @@ export function doctor({ source, root, filesOnly = false, env = process.env, log
   for (const name of ['git', 'gh', 'hc', 'jq']) if (onPath(name, env)) ok(name); else fail(`${name} is not on PATH`);
   if (!onPath('claude', env) && !onPath('codex', env)) fail('neither claude nor codex is on PATH'); else ok(['claude', 'codex'].filter((name) => onPath(name, env)).join(' and '));
   if (!onPath('terminal-notifier', env)) warn('terminal-notifier is not installed: a click on an alert will not land on the agent');
-  const currentNode = checkNodeVersion(nodeVersion, { source });
-  if (!currentNode.ok) fail(currentNode.reason);
-  else ok(`node ${currentNode.version}`);
-  if (pinnedOk) {
-    const pinnedRaw = (probeNode ?? ((bin) => probeNodeVersion(bin, env)))(node);
-    if (!isNodeDashV(pinnedRaw)) {
-      fail(`Runs use ${node}, which did not report a Node.js version. Run install again.`);
-    } else {
-      const pinnedCheck = checkNodeVersion(pinnedRaw, { source });
-      if (!pinnedCheck.ok) {
-        const hint = currentNode.ok
-          ? `your shell has Node ${currentNode.version}: run install to update`
-          : 'upgrade Node.js and run install';
-        fail(`Runs use ${node} (${pinnedCheck.reason}); ${hint}`);
-      } else if (currentNode.ok && compareNodeVersion(pinnedCheck.version, currentNode.version) < 0) {
-        warn(`Runs use ${node} (Node ${pinnedCheck.version}), behind this shell's Node ${currentNode.version}: run install to update`);
-      } else {
-        ok(`Runs use ${node} (Node ${pinnedCheck.version})`);
-      }
-    }
-  }
+  const problem = nodeProblem(nodeVersion, source);
+  if (problem) fail(problem); else ok(`node ${nodeVersion}`);
   if (onPath('gh', env) && spawnSync('gh', ['auth', 'status'], { env, stdio: 'ignore' }).status !== 0) warn('gh is not signed in: run gh auth login');
   const hook = path.join(root, 'mods/relevo/hooks/relevo-labels.sh');
   if (fs.existsSync(hook) && onPath('jq', env)) {

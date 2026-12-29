@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Relevo requires Node.js 26.15.1 or newer.** `install` and `doctor` reject older Node.js releases (blocking CVE-2026-143945), `doctor` checks the version of the pinned `relevo-install/node` binary, and a Node-only reinstall stops an idle coordinator and reminds you to restart Herdr and any running Glance server or forwarder.
+- **Relevo requires Node.js 26.15.1 or newer.** Earlier 26 releases have a critical bug in `JSON.parse` (CVE-2026-143945), so `install` refuses them and `doctor` also checks the Node your Runs use. After upgrading Node, run `./install.sh` again and restart Herdr.
 
 ## 0.30.0 · 2026-12-25
 
