@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView } from "gpui-base";
-import { agents, exec, notify, run, terminals } from "herdr";
+import { agents, notify, run, terminals } from "herdr";
+import { openExternal } from "./lib/platform.js";
 import { button, openUrl, pill } from "./ui.js";
 import { openReview } from "./review.js";
 import * as config from "./config.js";
@@ -394,7 +395,7 @@ export class WorkflowDetail extends WorkflowRuns {
       .child(div().font_semibold().child("Evidence for this result"))
       .when(!items.length, (el) => el.child(row(t, "No evidence attached to this task yet.")))
       .children(items.map((item) => v_flex().gap(8).p(12).rounded(8).bg(t.raised).child(row(t, `${item.kind ?? "Attachment"} · ${item.label ?? String(item.path ?? "").split("/").pop()} · ${item.valid === false ? "Missing or changed" : task.revision && item.revision === task.revision ? "From this result" : "From an earlier try"}`))
-        .child(h_flex().gap(5).child(button(t, `workflow-open-${item.id}`, "Open file", () => exec("open", [item.path]),
+        .child(h_flex().gap(5).child(button(t, `workflow-open-${item.id}`, "Open file", () => openExternal(item.path),
           { disabled: !item.path, tip: "Open this recorded local evidence file" }))
           .child(button(t, `workflow-remove-${item.id}`, "Remove", (context) => this.command({ action: "remove-artifact", taskId: task.id, artifactId: item.id }, context),
           { disabled: this.busy, size: "sm", kind: "danger", tip: "Remove this evidence record" })))))

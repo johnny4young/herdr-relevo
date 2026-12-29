@@ -1,6 +1,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
-import { exec, home, readTextFile, notify } from "herdr";
+import { home, readTextFile, notify } from "herdr";
+import { copyToClipboard } from "./lib/platform.js";
 import { SNOOZE_PRESETS, isSnoozed, nextWake, pruneSnoozed, snoozeLabel, snoozeUntil } from "./lib/snooze.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, foldBody, foldRow, icon, menuItem, menuList } from "./ui.js";
@@ -142,9 +143,14 @@ export class ActionViews {
         label: "Copy PR URL",
         section: "Actions",
         run: (cx) => {
-          exec("sh", ["-c", 'printf "%s" "$1" | pbcopy', "sh", entry.copyUrl]).catch(() => {});
-          notify({ title: "Copied PR URL", body: entry.copyUrl, level: "info", timeout: 1500 });
+          const url = entry.copyUrl;
           this.closeActionMenu(cx);
+          copyToClipboard(url, cx).then((r) => {
+            if (r?.code === 0) notify({ title: "Copied PR URL", body: url, level: "info", timeout: 1500 });
+            else notify({ title: "Could not copy PR URL", body: r?.stderr?.trim() || "Clipboard command failed", level: "error" });
+          }, () => {
+            notify({ title: "Could not copy PR URL", body: "Clipboard command failed", level: "error" });
+          });
         },
       });
     }

@@ -18,6 +18,7 @@ import { dropFolder } from "./lib/secrets.js";
 import { PROMPTS } from "./lib/launch.js";
 import { startRuntimeCommand, takeOutcomes } from "./runtime-cli.js";
 import { taskBag } from "./lib/tasks.js";
+import { copyFileToClipboard } from "./lib/platform.js";
 import { safeHistory } from "./terminal-io.js";
 
 // Past the process's own limit and what telling the panel can add to it.
@@ -139,8 +140,10 @@ export async function tellHandoff(id, cx) {
 
 // From the notice of a message that was not sent.
 export async function copyMessage(id) {
-  const r = outcomeId(id) ? await exec("sh", ["-c", 'pbcopy < "$1"', "sh", `${home()}/${PROMPTS}/${id}.txt`]).catch(() => null) : null;
-  notify(r?.code === 0 ? { title: "Message copied", level: "success", timeout: 2000 } : { title: "That message is no longer kept", level: "info" });
+  const r = outcomeId(id) ? await copyFileToClipboard(`${home()}/${PROMPTS}/${id}.txt`).catch(() => null) : null;
+  if (r?.code === 0) return notify({ title: "Message copied", level: "success", timeout: 2000 });
+  if (r?.code === 127) return notify({ title: "Could not copy message", body: r.stderr?.trim() || "No clipboard tool found", level: "error" });
+  notify({ title: "That message is no longer kept", level: "info" });
 }
 
 // The ones that ended while no copy listened. It also removes the launch files whose terminal ended, what a killed

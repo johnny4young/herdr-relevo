@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Button } from "gpui-base";
-import { appHome, exec, readTextFile, settings, shared, setShared, window } from "herdr";
+import { appHome, readTextFile, settings, shared, setShared, window } from "herdr";
 import { relevoKeys, formatShortcut } from "./lib/keys.js";
 import { QUOTA_WARN } from "./lib/account-status.js";
 import { button, check, checkMark, ease, hoverCard, keyCap, lit, reveal, tipKey } from "./lib/controls.js";
@@ -10,10 +10,7 @@ export { MOTION } from "./lib/scale.js";
 export { button, ease, lit, litInRow, reveal, surface, menu, menuFocus, menuList, menuNav, menuItem, menuTitle, menuSeparator, dialogHeader, dialogTitle, fieldFrame, titleText,
   hoverCard, restingCard, cardTitle, cardFact, cardKey, keyCap, tipKey, oneFill, isFilled, skeleton, skeletonRows, emptyState } from "./lib/controls.js";
 
-// Opens only HTTPS links so untrusted PR/run data cannot invoke local schemes or open(1) flags.
-export function openUrl(url) {
-  if (typeof url === "string" && /^https:\/\/\S+$/i.test(url)) exec("open", [url]);
-}
+export { openUrl } from "./lib/platform.js";
 
 // The window can't be seen: minimized, on another Space, fully covered or on a sleeping display.
 export const unseen = () => window()?.visible === false;

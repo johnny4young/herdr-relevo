@@ -94,6 +94,8 @@ export function fakeCx() {
     disposed: false,
     notified: 0,
     slept: [],
+    clipboard: null,
+    write_to_clipboard(text) { cx.clipboard = text; },
     dispose() {
       cx.disposed = true;
       for (const entry of [...timers, ...spawns]) entry.cancel();

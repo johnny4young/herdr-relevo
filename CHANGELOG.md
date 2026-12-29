@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Linux UI actions no longer call macOS-only commands.** Opening PRs, folders, localhost ports, evidence files, and Claude Desktop links now uses `xdg-open`, Files uses **Open parent folder** and `gio trash`/`trash-put`, clipboard actions use Herdr's native clipboard or `wl-copy`/`xclip`/`xsel`, fallback OS alerts use `notify-send`, and the macOS-only `Show <app>` bundle button is hidden on Linux.
 - **Homebrew installs match checkout hashes bit for bit, and the README and landing page cover Homebrew and release installs.** Removed unused Node shebangs from `mods/relevo/runtime/*.mjs` so Homebrew no longer rewrites them during installation, and documented `brew install johnny4young/tap/relevo`, `install-release.sh`, and `relevo update` in `README.md` and `site/index.html`.
 
 ## 0.31.0 · 2026-12-29
