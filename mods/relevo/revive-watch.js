@@ -61,10 +61,11 @@ function codexHomeFromPs(stdout, argv, homeDir) {
     return { ok: true, codexHome: norm, effectiveHome: norm ?? found };
   }
   const hasHome = Boolean(parseEnvFromPs(env, "HOME"));
+  if (!hasHome) return { ok: false, codexHome: null, effectiveHome: null };
   // Started without it: record default home when multiple accounts or a launcher home could pick another on restart.
   const needsDefault = CODEX_ACCOUNTS.length > 1 || CODEX_ACCOUNTS.some((a) => setsCodexHome(a.launcher) || a.home !== DEFAULT_CODEX_HOME);
   const effectiveHome = `${homeDir}/${DEFAULT_CODEX_HOME}`;
-  return { ok: true, codexHome: needsDefault && hasHome ? effectiveHome : null, effectiveHome };
+  return { ok: true, codexHome: needsDefault ? effectiveHome : null, effectiveHome };
 }
 
 async function inspectCodexHome(k, homeDir) {
@@ -79,7 +80,7 @@ async function inspectCodexHome(k, homeDir) {
   const proc = await exec("ps", ["eww", "-o", "command=", "-p", String(pid)]).catch(() => null);
   if (proc?.code !== 0 || !proc.stdout) return { ok: false, codexHome: null, effectiveHome: null };
   const resolved = codexHomeFromPs(proc.stdout, k.foreground.argv, homeDir);
-  codexHomeByPid.set(pid, resolved);
+  if (resolved.ok) codexHomeByPid.set(pid, resolved);
   return resolved;
 }
 

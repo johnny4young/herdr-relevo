@@ -3,6 +3,8 @@ import * as config from "./config.js";
 import { mergedByHead } from "./lib/github.js";
 import { GIT_READ, githubRepo, originDefault, withoutLogin } from "./lib/git.js";
 import { REMOVE_TIMEOUT, STAGE, removals } from "./lib/removal.js";
+import { CODEX_ACCOUNTS } from "./lib/launch.js";
+import { codexWorktreeHomes } from "./lib/codex-home.js";
 import { snapshots } from "./lib/snapshot-tree.js";
 import { HOOKS, NO_ATTRS, VERSION, refusal, sandbox } from "./lib/trusted-git.js";
 import { openTaskIn } from "./lib/run-folder.js";
@@ -277,7 +279,10 @@ export async function outsideGit(clone) {
   return { env: [`GIT_CONFIG_COUNT=${pairs.length}`, ...pairs.flatMap(([k, v], i) => [`GIT_CONFIG_KEY_${i}=${k}`, `GIT_CONFIG_VALUE_${i}=${v}`]), `GIT_ATTR_SOURCE=${attrs}`] };
 }
 
-export const { realParent, removeTree, deleteLocalBranch } = removals(exec, inSandbox);
+export const { realParent, removeTree, deleteLocalBranch } = removals(exec, inSandbox, {
+  codexHomes: () => codexWorktreeHomes(CODEX_ACCOUNTS, home()),
+  anchored: true,
+});
 
 // Runs one removal of lib/removal.js in the runtime, which finishes it if this view closes. `entry`: its line for
 // deletions.log. `space`: the space that closes with it. Returns { error } or what git said.

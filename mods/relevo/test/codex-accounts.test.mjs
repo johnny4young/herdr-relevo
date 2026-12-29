@@ -93,7 +93,7 @@ test("codex-home: normalizes relative homes, rejects unsafe/TOML-breaking paths,
   assert.equal(normalizeCodexRelHome(".codex"), ".codex");
   assert.equal(normalizeCodexRelHome("~/.codex-work/"), ".codex-work");
   assert.equal(normalizeCodexRelHome(".config/codex-work///"), ".config/codex-work");
-  for (const bad of ["", "  ", "~", "/", "/abs/path", "../outside", ".codex/../other", ".codex/./a", 'a"b', "a\\b", ".codex\nwork"]) {
+  for (const bad of ["", "  ", "~", "/", "/abs/path", "../outside", ".codex/../other", ".codex/./a", 'a"b', "a\\b", ".codex\nwork", ".codex(work)", ".codex[1]", ".codex{a}", ".codex*", ".codex?", ".codex,a"]) {
     assert.equal(normalizeCodexRelHome(bad), null, `expected invalid: ${JSON.stringify(bad)}`);
   }
 
@@ -109,11 +109,20 @@ test("codex-home: normalizes relative homes, rejects unsafe/TOML-breaking paths,
       { key: "cx-p", label: "Personal", letter: "P", launcher: "codex", home: "~/.codex/" },
       { key: "cx-w", label: "Work", letter: "W", launcher: "CODEX_HOME=$HOME/.codex-work codex" },
     ],
-  });
+  }, PROVIDERS.codex.chip);
   assert.deepEqual(fromList.map((a) => [a.key, a.home, a.bg, a.fg]), [
     ["cx-p", ".codex", PROVIDERS.codex.chip.bg, PROVIDERS.codex.chip.fg],
     ["cx-w", ".codex-work", PROVIDERS.codex.chip.bg, PROVIDERS.codex.chip.fg],
   ]);
+
+  // Invalid explicit home fails closed instead of silently falling back to ".codex".
+  const invalidEntry = configuredCodexAccounts({
+    CODEX_ACCOUNTS: [{ key: "cx-bad", label: "Bad", letter: "B", launcher: "codex", home: "/abs/codex-work" }],
+  }, PROVIDERS.codex.chip)[0];
+  assert.equal(invalidEntry.home, null);
+  assert.equal(invalidEntry.invalidHome, "/abs/codex-work");
+  assert.equal(codexHomeDir(invalidEntry, "/home/test"), null);
+  assert.deepEqual(PROVIDERS.codex.usageDirs(invalidEntry, "/home/test"), []);
 
   const fromEmptyList = configuredCodexAccounts({
     CODEX_ACCOUNTS: [],
@@ -290,6 +299,18 @@ process.stdin.on("end", () => process.exit(0));
   const quotas = await collectQuotas({ QUOTA_POLLING: "direct" });
   assert.equal(quotas["codex-work"]?.rate_limits, undefined);
   assert.match(quotas["codex-work"]?.error ?? "", /another account|unsupported/);
+  // Invalid explicit home fails closed in launchArgv and codexAppServer (never falls back to .codex or Direct auth.json).
+  CODEX_ACCOUNTS.push({
+    key: "codex-invalid", label: "Invalid", letter: "I", launcher: "codex", home: null, invalidHome: "/abs/codex-bad",
+    bg: "#7aa2f7", fg: "#1e2030", provider: "codex", file: "quota-codex-invalid.json",
+  });
+  assert.throws(() => launchArgv("codex-invalid", "hi"), /Invalid Codex home/);
+  const invalidRes = await codexAppServer(CODEX_ACCOUNTS.at(-1));
+  assert.match(invalidRes.error ?? "", /invalid Codex home/i);
+  assert.equal(invalidRes.fallback, false);
+  const invalidQuotas = await collectQuotas({ QUOTA_POLLING: "direct" });
+  assert.equal(invalidQuotas["codex-invalid"]?.rate_limits, undefined);
+  assert.match(invalidQuotas["codex-invalid"]?.error ?? "", /invalid Codex home/i);
   assert.deepEqual(authReads, []);
 });
 
@@ -389,6 +410,30 @@ test("ReviveWatch labels Codex before session arrives, clears stale labels, boun
   assert.equal(watch.needsCodexLabelCheck(fake.terminals, fake.agents), false, "bounded: ad-hoc PID not re-checked on 3s loop");
   assert.equal(psCalls, 2);
 
+  // Restricted/truncated ps output without HOME= must NOT be treated as default .codex or cached.
+  let restrictedPsCalls = 0;
+  fake.exec = (cmd, args) => {
+    if (cmd === "sysctl") return { code: 0, stdout: "{ sec = 2000, usec = 1 }\n" };
+    if (cmd === "ps" && args.at(-1) === "205") {
+      restrictedPsCalls += 1;
+      return restrictedPsCalls === 1
+        ? { code: 0, stdout: "codex --model gpt-x\n" }
+        : { code: 0, stdout: "codex --model gpt-x HOME=/home/test CODEX_HOME=/home/test/.codex-work\n" };
+    }
+    return { code: 0, stdout: "" };
+  };
+  fake.agents = [{ address: "t-restricted" }];
+  fake.terminals = [{
+    address: "t-restricted", state: "live", agent: "codex", cwd: "/code/app",
+    foreground: { pid: 205, argv: ["codex", "--model", "gpt-x"], cwd: "/code/app" },
+    labels: { "agent.account": "codex-work" },
+  }];
+  const watch2 = new ReviveWatch();
+  await watch2.tick();
+  assert.equal(calls(/^hc label t-restricted agent\.account=codex-personal$/).length, 0, "must not overwrite codex-work with default .codex when HOME= is absent");
+  await watch2.tick();
+  assert.equal(restrictedPsCalls, 2, "failed/restricted ps without HOME= is not cached");
+
   // restartDroppedAgent preserves launcher flags (-p work) when recorded codexHome matches codexAcct.home.
   const entry = {
     address: "t-drop", kind: "codex", session: "sess-work-1", argv: ["codex"], cwd: "/code/work-app", boot: "1000.1",
@@ -474,31 +519,34 @@ test("contextOf, resolveRunContext, Runs, Second Opinion, Deep Review, and Agent
   assert.equal(pickExplicit.executor, "codex-personal");
   delete fake.stored["relevo.runs.accounts"];
 
-  // launchRun with space-folders unset resolves origin remote and launches codex-work.
+  // launchRun with space-folders unset resolves origin remote and launches codex-work (Writer) + work (Reviewer).
   let openCount = 0;
+  let seenLaunch = null;
   fake.agents = [];
-  const origRun = fake.runs;
   await assert.rejects(
     (async () => {
-      // Short-circuit openAgent by having prepare-worktree fail after we inspect nothing? Better: check launchArgv via fake.runs.
       fake.exec = (cmd, args) => {
         if (cmd === "git" && args.includes("get-url")) return { code: 0, stdout: "git@github.com:your-org/work-repo.git\n" };
         if (/cli\.mjs$/.test(args?.[0] ?? "")) {
           const payload = JSON.parse(args.at(-1));
           if (payload.action === "prepare-worktree") {
             openCount += 1;
+            seenLaunch = fake.stored["relevo.runs.launch"];
             throw Error("stop-after-account-pick");
           }
         }
         return { code: 0, stdout: "" };
       };
-      // Confirm RUN_LAUNCH reports Writer = "Codex Work".
       await launchRun({ goalId: "g1", title: "T", root: "/code/work-repo", criteria: "ok" }, null, fakeCx());
     })(),
     /stop-after-account-pick/,
   );
   assert.equal(openCount, 1);
-  assert.ok(origRun);
+  assert.ok(seenLaunch, "RUN_LAUNCH published before prepare-worktree");
+  assert.deepEqual(
+    seenLaunch.steps.filter((s) => s.label === "Writer" || s.label === "Reviewer").map((s) => [s.label, s.note]),
+    [["Writer", "Codex Work"], ["Reviewer", "Work"]],
+  );
 
   // opinionAccount isolates per context and excludes other Codex accounts.
   assert.equal(opinionAccount("work", { "codex-personal": roomy, "codex-work": roomy, personal: roomy, work: roomy }, { root: "/code/work-repo", remote: "your-org/work-repo" }), "codex-work");
@@ -584,15 +632,23 @@ test("Codex-to-Codex handoff uses note mode, and multi-home PROBE rejects any re
   fs.chmodSync(path.join(fakeHome, ".codex", "auth.json"), 0o600);
   fs.chmodSync(path.join(fakeHome, ".codex-work", "auth.json"), 0o600);
 
-  // removal cleans empty parent under custom Codex worktree dir too.
+  // Anchored removal cleans empty slot under $HOME/<rel>/worktrees/<slot>/<repo>, never outside $HOME or directly on worktrees/.
   const rmCalls = [];
   const fakeExec = async (cmd, a) => { rmCalls.push([cmd, ...a]); return { code: 0, stdout: "", stderr: "" }; };
   const fakeSandbox = async (a) => {
     if (a[0] === "sh") return { code: 0, stdout: "/repo/.git/worktrees/wt1", stderr: "" };
     return { code: 0, stdout: "", stderr: "" };
   };
-  await removals(fakeExec, fakeSandbox).remove({ how: "delete", main: "/repo", path: "/home/test/.codex-work/worktrees/abc/repo" });
+  const rem = removals(fakeExec, fakeSandbox, {
+    codexHomes: () => codexWorktreeHomes(CODEX_ACCOUNTS, "/home/test"),
+    anchored: true,
+  });
+  await rem.remove({ how: "delete", main: "/repo", path: "/home/test/.codex-work/worktrees/abc/repo/" });
   assert.ok(rmCalls.some(([cmd, arg]) => cmd === "rmdir" && arg === "/home/test/.codex-work/worktrees/abc"));
+  rmCalls.length = 0;
+  await rem.remove({ how: "delete", main: "/repo", path: "/tmp/.codex-work/worktrees/abc/repo" });
+  await rem.remove({ how: "delete", main: "/repo", path: "/home/test/.codex-work/worktrees/only-one" });
+  assert.equal(rmCalls.some(([cmd]) => cmd === "rmdir"), false, "never rmdir outside $HOME or on worktrees/ itself");
 });
 
 test("Settings UI supports CODEX_ACCOUNTS rows, key preservation on expand, per-context codexAccount, and empty CODEX_ACCOUNTS round-trip", async () => {

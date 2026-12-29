@@ -1,6 +1,6 @@
 // What each agent CLI can do, so features ask a provider instead of comparing account keys. Pure.
 // A provider without several accounts has one account, whose key is the provider's key.
-import { DEFAULT_CODEX_CHIP, codexAuthSecrets, codexHomeDir } from "./codex-home.js";
+import { codexAuthSecrets, codexHomeDir } from "./codex-home.js";
 
 // What a run's Claude agent may not edit in the app folder: its state, locks, mods or settings. A bare "*" would also
 // match the reports folder: app files all carry an extension, folders are listed.
@@ -146,7 +146,7 @@ export const PROVIDERS = {
     bin: "codex",
     apps: ["codex"],
     integration: "codex",
-    chip: DEFAULT_CODEX_CHIP,
+    chip: { label: "Codex", letter: "X", bg: "#4fd6be", fg: "#1e2030" },
     // Uses Codex's own default model unless RUN_CODEX_MODEL is set in config.js: no list to pick from.
     models: [],
     efforts: ["minimal", "low", "medium", "high", "xhigh"],
@@ -156,7 +156,7 @@ export const PROVIDERS = {
     defaultModel: (config) => String(config?.RUN_CODEX_MODEL ?? "").trim(),
     usageDirs: (a, home) => {
       const dir = codexHomeDir(a, home);
-      return [`${dir}/sessions`, `${dir}/archived_sessions`];
+      return dir ? [`${dir}/sessions`, `${dir}/archived_sessions`] : [];
     },
     // Model goes with -m (replacing any base -m or prepending when omitted); effort/service tier go as config overrides.
     modelArgs(r, base) {

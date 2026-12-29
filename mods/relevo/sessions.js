@@ -132,15 +132,16 @@ export class SessionFinder {
 
   // Antigravity's and Codex's. One open in a tab here is left out; one that may be open says so.
   async otherSessions() {
-    const codexList = codexAccounts();
+    const userHome = home();
+    const codexList = codexAccounts().map((a) => ({ a, dir: codexHomeDir(a, userHome) })).filter((x) => x.dir);
     const [agy, ...codexRuns] = await Promise.all([
       agyConversations().catch(() => ({ list: [] })),
-      ...codexList.map((a) => exec("sh", ["-c", CODEX_INDEX, "sh", codexHomeDir(a, home())]).catch(() => null)),
+      ...codexList.map(({ dir }) => exec("sh", ["-c", CODEX_INDEX, "sh", dir]).catch(() => null)),
     ]);
     const working = new Set((shared(AGY_SESSIONS) ?? []).filter((s) => s.state === "working").map((s) => s.id));
     const typed = agy.list.filter((s) => !working.has(s.id))
       .map((s) => ({ account: agyAccount().key, provider: "agy", at: Math.max(s.at, agy.times.get(s.path) * 1000), project: s.cwd, id: s.id, title: s.title }));
-    const codexSessions = codexList.flatMap((a, i) => parseCodexIndex(codexRuns[i]?.stdout ?? "", a.key));
+    const codexSessions = codexList.flatMap(({ a }, i) => parseCodexIndex(codexRuns[i]?.stdout ?? "", a.key));
     return [...withOpen("agy", typed), ...withOpen("codex", codexSessions)];
   }
 

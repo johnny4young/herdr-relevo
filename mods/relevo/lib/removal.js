@@ -2,8 +2,7 @@
 // what it started, so runtime/cli.mjs runs `remove` whole: the folder, its line in deletions.log and its branch.
 import { RECORD, snapshots } from "./snapshot-tree.js";
 import { refusal, sandbox } from "./trusted-git.js";
-import { CODEX_ACCOUNTS } from "./launch.js";
-import { codexWorktreeHomes } from "./codex-home.js";
+import { codexWorktreeHomes, codexWorktreeParent } from "./codex-home.js";
 
 // A build folder of many GB takes git longer than exec's 30 s default to delete.
 export const REMOVE_TIMEOUT = 600_000;
@@ -21,7 +20,7 @@ export const STAGE = 'umask 077; mkdir -p "$1" && find "$1" -maxdepth 1 -name ".
 // The view writes the line as the process starts, so it may take a moment more: whole, it ends in a line break.
 const LOG = 'umask 077; n=0; until [ -s "$1" ] && [ -z "$(tail -c 1 "$1")" ]; do [ $n -lt 50 ] || exit 1; n=$((n+1)); sleep 0.1; done; cat "$1" >> "${1%/*}/deletions.log" || { mv "$1" "${1%/*}/deletions.log${1##*/.deletion}"; exit 1; }';
 
-export function removals(exec, inSandbox = sandbox(exec), { codexHomes = () => codexWorktreeHomes(CODEX_ACCOUNTS) } = {}) {
+export function removals(exec, inSandbox = sandbox(exec), { codexHomes = () => codexWorktreeHomes(), anchored = false } = {}) {
   const git = (main, ...args) => exec("git", ["-C", main, ...args]);
   const failed = (e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) });
 
@@ -80,7 +79,8 @@ export function removals(exec, inSandbox = sandbox(exec), { codexHomes = () => c
       const logged = Boolean(line) && (await exec("sh", ["-c", LOG, "sh", line]).catch(failed)).code === 0;
       if (how === "branch") return { logged, said: gone.stdout.trim() };
       const markers = typeof codexHomes === "function" ? codexHomes() : codexHomes;
-      if (how === "delete" && markers.some((m) => path.includes(m))) await exec("rmdir", [path.split("/").slice(0, -1).join("/")]);
+      const parent = how === "delete" ? codexWorktreeParent(path, markers, { anchored }) : null;
+      if (parent) await exec("rmdir", [parent]);
       if (!branch) return { logged };
       // A squash or rebase merge leaves a branch looking unmerged: one still at the head that merged goes with -D.
       const all = how === "delete" || how === "cancel", merged = !all && tip && await tipOf(main, branch) === tip;

@@ -9,9 +9,9 @@ import { DEFAULT_CODEX_HOME, codexHomeEnvPrefix, configuredCodexAccounts, hasExp
 // `file` is the statusline's quota snapshot for that account.
 const withFile = (a, provider) => ({ ...a, provider: a.provider ?? provider, file: `quota-${a.key}.json` });
 export const ACCOUNTS = (config.ACCOUNTS ?? []).map((a) => withFile(a, "claude"));
-export const CODEX_ACCOUNTS = configuredCodexAccounts(config).map((a) => withFile(a, "codex"));
+export const CODEX_ACCOUNTS = configuredCodexAccounts(config, PROVIDERS.codex.chip).map((a) => withFile(a, "codex"));
 export const CODEX = CODEX_ACCOUNTS[0];
-const DEFAULT_CODEX = withFile(configuredCodexAccounts({})[0], "codex");
+const DEFAULT_CODEX = withFile(configuredCodexAccounts({}, PROVIDERS.codex.chip)[0], "codex");
 // The other CLIs with one login each, added from Reviews when Relevo finds them.
 export const OTHERS = (config.OTHER_CLIS ?? []).map((a) => withFile(a, a.provider));
 export const isExplicitCodexList = () => hasExplicitCodexAccounts(config) || CODEX_ACCOUNTS.length > 1;

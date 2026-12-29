@@ -16,7 +16,7 @@ import { readRunState, runtimeCommand, startRuntimeCommand } from "./runtime-cli
 import { loadConfiguredReviewRules } from "./review-rules.js";
 import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, modelForAccountChange, speedsFor } from "./lib/deep-setup.js";
 import { PROVIDERS, providerOf } from "./lib/providers.js";
-import { DEFAULT_CODEX_CHIP, DEFAULT_CODEX_HOME, configuredCodexAccounts, hasExplicitCodexAccounts, normalizeCodexRelHome } from "./lib/codex-home.js";
+import { DEFAULT_CODEX_HOME, configuredCodexAccounts, extractLauncherCodexHome, hasExplicitCodexAccounts, normalizeCodexRelHome } from "./lib/codex-home.js";
 import { replies } from "./replies.js";
 import { button, dialogHeader, grabFocus, icon, openUrl, overlayHeight, spinner, surface, titleText } from "./ui.js";
 import { PANELS, PANELS_FILE, findNode, panelCommands, panelShown, panelsText } from "./lib/panels.js";
@@ -55,7 +55,7 @@ export class Settings {
     this.errors = [];
     this.accounts = (cfg.ACCOUNTS ?? []).map((a) => this.accountRow(a));
     this.hasCodexList = hasExplicitCodexAccounts(cfg);
-    this.codexAccounts = configuredCodexAccounts(cfg).map((a) => this.codexRow(a));
+    this.codexAccounts = configuredCodexAccounts(cfg, PROVIDERS.codex.chip).map((a) => this.codexRow(a));
     this.useCodex = cfg.USE_CODEX !== false;
     this.clis = (cfg.OTHER_CLIS ?? []).map((a) => ({ orig: a, on: a.on !== false, inputs: { launcher: this.input(a.launcher, PROVIDERS[a.provider]?.bin ?? "") } }));
     this.ignored = [...(cfg.IGNORED_CLIS ?? [])];
@@ -336,13 +336,21 @@ export class Settings {
       id: ++this.seq, orig: a,
       inputs: {
         label: f("label", "Codex Work"),
-        letter: f("letter", DEFAULT_CODEX_CHIP.letter),
+        letter: f("letter", PROVIDERS.codex.chip.letter),
         launcher: f("launcher", "codex"),
-        home: f("home", ".codex-work"),
-        bg: f("bg", DEFAULT_CODEX_CHIP.bg),
-        fg: f("fg", DEFAULT_CODEX_CHIP.fg),
+        home: this.input(a?.home ?? a?.invalidHome ?? "", ".codex-work"),
+        bg: f("bg", PROVIDERS.codex.chip.bg),
+        fg: f("fg", PROVIDERS.codex.chip.fg),
       },
     };
+  }
+
+  // Shared between collect() and render() so validation error paths (`codex.0.*` vs `codex.*`) always match.
+  usesCodexList() {
+    if (this.hasCodexList || this.codexAccounts.length !== 1) return true;
+    const rawHome = text(this.codexAccounts[0].inputs.home);
+    if (!rawHome) return false;
+    return normalizeCodexRelHome(rawHome) !== DEFAULT_CODEX_HOME;
   }
 
   contextRow(c = null) {
@@ -376,7 +384,7 @@ export class Settings {
       return ctx;
     });
     const codexItems = this.codexAccounts.map((r) => {
-      const { provider: _p, file: _f, ...orig } = r.orig ?? {};
+      const { provider: _p, file: _f, invalidHome: _ih, ...orig } = r.orig ?? {};
       const item = {
         ...orig,
         key: this.keyOf(r),
@@ -389,14 +397,15 @@ export class Settings {
       };
       return item;
     });
-    const useList = this.hasCodexList
-      || codexItems.length !== 1
-      || (normalizeCodexRelHome(codexItems[0].home) ?? DEFAULT_CODEX_HOME) !== DEFAULT_CODEX_HOME;
+    const useList = this.usesCodexList();
     const codexConfig = useList
       ? { CODEX_ACCOUNTS: codexItems }
       : (() => {
         const { home: h, ...rest } = codexItems[0];
-        return { CODEX: { ...rest, ...(this.cfg.CODEX?.home ? { home: h } : {}) } };
+        const norm = h ? normalizeCodexRelHome(h) : null;
+        const fromLauncher = extractLauncherCodexHome(rest.launcher);
+        const keepHome = Boolean(this.cfg.CODEX?.home) || (Boolean(h) && (!norm || (fromLauncher && fromLauncher !== norm)));
+        return { CODEX: { ...rest, ...(keepHome ? { home: h } : {}) } };
       })();
     return {
       ACCOUNTS: this.accounts.map((r) => ({
@@ -709,7 +718,7 @@ export class Settings {
       .child(this.section(t, "settings-codex", "CODEX", ["codex"], [
         head([["", 20], ["Label", COLS.label], ["Letter", COLS.letter], ["Launcher", 0], ["Codex home", COLS.dir],
           ["Background", COLS.color], ["Text", COLS.color], ["", 20]]),
-        ...this.codexAccounts.map((r, i) => this.codexRowView(t, r, i, this.hasCodexList || this.codexAccounts.length > 1)),
+        ...this.codexAccounts.map((r, i) => this.codexRowView(t, r, i, this.usesCodexList())),
         h_flex().gap(12).items_center()
           .child(button(t, "settings-add-codex", "+ Codex account", (cx) => this.addCodexAccount(cx), { size: "sm" }))
           .child(div().flex_1())

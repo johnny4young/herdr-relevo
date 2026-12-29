@@ -571,7 +571,7 @@ export class Workflow extends WorkflowDetail {
         .child(h_flex().w_full().gap(8).items_center()
           .child(div().w(80).flex_none().text_size(11).text_color(t.dim).child("Runs in"))
           .child(h_flex().p(2).gap(2).rounded(7).bg(t.background)
-            .child(button(t, "workflow-mode-worktree", "Its own worktree", (cx) => { setSharedIfChanged(RUN_MODE, "worktree"); cx.notify(); }, { kind: "ghost", size: "sm", selected: isolated }))
+            .child(button(t, "workflow-mode-worktree", "Its own worktree", (cx) => { setSharedIfChanged(RUN_MODE, "worktree"); this.resolveRootContext?.(cx); cx.notify(); }, { kind: "ghost", size: "sm", selected: isolated }))
             .child(button(t, "workflow-mode-sessions", "Agents already open", (cx) => { setSharedIfChanged(RUN_MODE, "sessions"); cx.notify(); }, { kind: "ghost", size: "sm", selected: !isolated }))))
         .when(isolated, (panel) => panel.child(this.accountPicker(t, "executor", role("executor").pick)).child(this.accountPicker(t, "reviewer", role("reviewer").pick)))
         .when(!isolated, (panel) => panel.child(this.agentPicker(t, "executor", role("executor").pick)).child(this.agentPicker(t, "reviewer", role("reviewer").pick)))))

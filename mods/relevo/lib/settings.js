@@ -236,7 +236,7 @@ export function validate(c) {
     const hasHome = a?.home != null && String(a.home).trim() !== "";
     const normHome = hasHome ? normalizeCodexRelHome(a.home) : (extractLauncherCodexHome(a?.launcher) ?? DEFAULT_CODEX_HOME);
     if (hasHome && !normHome) {
-      fail(`${prefix}.home`, `${name}: home must be a relative folder under home (no /, .., quotes or backslashes)`);
+      fail(`${prefix}.home`, `${name}: home must be a relative folder under home (no /, .., quotes, backslashes, brackets or glob chars)`);
     } else if (hasHome) {
       const fromLauncher = extractLauncherCodexHome(a?.launcher);
       if (fromLauncher && fromLauncher !== normHome) {

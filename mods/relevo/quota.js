@@ -113,6 +113,9 @@ async function codexDirect() {
 }
 
 export async function codexAppServer(account) {
+  if (account?.invalidHome || (account?.home != null && !normalizeCodexRelHome(account.home))) {
+    return { error: "invalid Codex home", fallback: false };
+  }
   const launcher = account?.launcher?.trim() || "codex";
   const relHome = normalizeCodexRelHome(account?.home) ?? DEFAULT_CODEX_HOME;
   const cacheKey = `${launcher}\0${relHome}`;
@@ -156,6 +159,7 @@ export async function codexAppServer(account) {
 
 // Whether ~/.codex/auth.json is this launcher's login. Anything it can't tell counts as another account's.
 async function usesDefaultLogin(account) {
+  if (account?.invalidHome || (account?.home != null && !normalizeCodexRelHome(account.home))) return false;
   const relHome = normalizeCodexRelHome(account?.home) ?? DEFAULT_CODEX_HOME;
   if (relHome !== DEFAULT_CODEX_HOME) return false;
   if ((account?.launcher?.trim() || "codex") !== "codex") return false;

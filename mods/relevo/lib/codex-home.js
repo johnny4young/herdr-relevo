@@ -1,7 +1,6 @@
 // Pure helpers for Codex accounts and their CODEX_HOME folders under $HOME.
 
 export const DEFAULT_CODEX_HOME = ".codex";
-export const DEFAULT_CODEX_CHIP = { label: "Codex", letter: "X", bg: "#4fd6be", fg: "#1e2030" };
 
 const hasControlChar = (s) => {
   for (let i = 0; i < s.length; i += 1) {
@@ -11,13 +10,15 @@ const hasControlChar = (s) => {
   return false;
 };
 
+const DISALLOWED_HOME_CHARS = /[()[\]{}*?,]/;
+
 export const setsCodexHome = (launcher) => /\bCODEX_HOME=/.test(launcher ?? "");
 
-// Relative folder under $HOME, safe for inline TOML permission rules and shell positional arguments.
+// Relative folder under $HOME, safe for inline TOML permission rules, Claude/Antigravity deny globs, and shell args.
 export function normalizeCodexRelHome(value) {
   if (typeof value !== "string") return null;
   const raw = value.trim();
-  if (!raw || raw === "~" || hasControlChar(raw) || raw.includes('"') || raw.includes("\\")) return null;
+  if (!raw || raw === "~" || hasControlChar(raw) || raw.includes('"') || raw.includes("\\") || DISALLOWED_HOME_CHARS.test(raw)) return null;
   const stripped = raw.startsWith("~/") ? raw.slice(2) : raw;
   const trimmed = stripped.replace(/\/+$/, "");
   if (!trimmed || trimmed.startsWith("/")) return null;
@@ -44,41 +45,51 @@ export function extractLauncherCodexHome(launcher) {
 
 export const hasExplicitCodexAccounts = (cfg) => Array.isArray(cfg?.CODEX_ACCOUNTS) && cfg.CODEX_ACCOUNTS.length > 0;
 
-function normalizeCodexEntry(a) {
+function normalizeCodexEntry(a, chip = {}) {
   const launcher = typeof a?.launcher === "string" ? a.launcher : "codex";
-  const rawHome = a?.home != null && String(a.home).trim() !== "" ? a.home : null;
-  const home = (rawHome ? normalizeCodexRelHome(rawHome) : extractLauncherCodexHome(launcher)) ?? DEFAULT_CODEX_HOME;
+  const rawHome = a?.home != null && String(a.home).trim() !== "" ? String(a.home).trim() : null;
+  const normExplicit = rawHome ? normalizeCodexRelHome(rawHome) : null;
+  const invalidHome = rawHome && !normExplicit ? rawHome : null;
+  const home = invalidHome ? null : (normExplicit ?? extractLauncherCodexHome(launcher) ?? DEFAULT_CODEX_HOME);
+  const bg = a?.bg || chip?.bg;
+  const fg = a?.fg || chip?.fg;
   return {
-    ...DEFAULT_CODEX_CHIP,
+    ...chip,
     ...a,
     key: a?.key || "codex",
-    label: a?.label || DEFAULT_CODEX_CHIP.label,
-    letter: a?.letter || DEFAULT_CODEX_CHIP.letter,
+    label: a?.label || chip?.label || "Codex",
+    letter: a?.letter || chip?.letter || "X",
     launcher,
     home,
-    bg: a?.bg || DEFAULT_CODEX_CHIP.bg,
-    fg: a?.fg || DEFAULT_CODEX_CHIP.fg,
+    ...(invalidHome ? { invalidHome } : {}),
+    ...(bg ? { bg } : {}),
+    ...(fg ? { fg } : {}),
     provider: "codex",
   };
 }
 
 // Precedence: non-empty CODEX_ACCOUNTS > CODEX > default single Codex account.
-export function configuredCodexAccounts(cfgOrAccounts) {
+export function configuredCodexAccounts(cfgOrAccounts, chip = {}) {
   if (Array.isArray(cfgOrAccounts)) {
     const list = cfgOrAccounts.filter((a) => a && typeof a === "object");
-    return list.length ? list.map(normalizeCodexEntry) : [normalizeCodexEntry({})];
+    return list.length ? list.map((a) => normalizeCodexEntry(a, chip)) : [normalizeCodexEntry({}, chip)];
   }
   if (hasExplicitCodexAccounts(cfgOrAccounts)) {
-    return cfgOrAccounts.CODEX_ACCOUNTS.filter((a) => a && typeof a === "object").map(normalizeCodexEntry);
+    return cfgOrAccounts.CODEX_ACCOUNTS.filter((a) => a && typeof a === "object").map((a) => normalizeCodexEntry(a, chip));
   }
   if (cfgOrAccounts?.CODEX && typeof cfgOrAccounts.CODEX === "object") {
-    return [normalizeCodexEntry(cfgOrAccounts.CODEX)];
+    return [normalizeCodexEntry(cfgOrAccounts.CODEX, chip)];
   }
-  return [normalizeCodexEntry({})];
+  return [normalizeCodexEntry({}, chip)];
 }
 
 export function codexHomeDir(account, userHome) {
-  const rel = normalizeCodexRelHome(account?.home) ?? extractLauncherCodexHome(account?.launcher) ?? DEFAULT_CODEX_HOME;
+  if (account?.invalidHome) return null;
+  const hasExplicit = account?.home != null && String(account.home).trim() !== "";
+  const rel = hasExplicit
+    ? normalizeCodexRelHome(account.home)
+    : (extractLauncherCodexHome(account?.launcher) ?? DEFAULT_CODEX_HOME);
+  if (!rel) return null;
   const base = String(userHome ?? "").replace(/\/+$/, "");
   return `${base}/${rel}`;
 }
@@ -109,20 +120,46 @@ export function codexAuthSecrets(cfgOrAccounts) {
   return [...out];
 }
 
-export function codexWorktreeHomes(cfgOrAccounts) {
-  const out = new Set([`/${DEFAULT_CODEX_HOME}/worktrees/`]);
+export function codexWorktreeHomes(cfgOrAccounts = null, userHome = null) {
+  const rels = new Set([DEFAULT_CODEX_HOME]);
   if (cfgOrAccounts) {
     for (const a of configuredCodexAccounts(cfgOrAccounts)) {
       const rel = normalizeCodexRelHome(a.home);
-      if (rel) out.add(`/${rel}/worktrees/`);
+      if (rel) rels.add(rel);
     }
   }
-  return [...out];
+  const base = typeof userHome === "string" && userHome.trim() ? userHome.trim().replace(/\/+$/, "") : null;
+  return [...rels].map((rel) => (base ? `${base}/${rel}/worktrees/` : `/${rel}/worktrees/`));
+}
+
+// Returns the empty slot parent under `<home>/<rel>/worktrees/<slot>/<repo>`, or null if the path does not match.
+export function codexWorktreeParent(worktreePath, prefixes, { anchored = false } = {}) {
+  const normalized = String(worktreePath ?? "").replace(/\/+$/, "");
+  if (!normalized) return null;
+  for (const rawPrefix of prefixes ?? []) {
+    const prefix = String(rawPrefix ?? "");
+    if (!prefix) continue;
+    let rest = null;
+    if (anchored) {
+      if (normalized.startsWith(prefix)) rest = normalized.slice(prefix.length);
+    } else {
+      const idx = normalized.indexOf(prefix);
+      if (idx >= 0) rest = normalized.slice(idx + prefix.length);
+    }
+    if (!rest) continue;
+    const parts = rest.split("/").filter(Boolean);
+    if (parts.length >= 2) return normalized.split("/").slice(0, -1).join("/");
+  }
+  return null;
 }
 
 // Shell prefix isolating CODEX_HOME for a Codex account without interpolating untrusted values into the script.
 export function codexHomeEnvPrefix(account, { explicitList = false, start = 1, pos } = {}) {
   if (!account || account.provider !== "codex") return { prefix: "", values: [] };
+  if (account.invalidHome) throw Error(`Invalid Codex home for ${account.key || "codex"}: ${account.invalidHome}`);
+  if (account.home != null && !normalizeCodexRelHome(account.home)) {
+    throw Error(`Invalid Codex home for ${account.key || "codex"}: ${account.home}`);
+  }
   if (setsCodexHome(account.launcher)) return { prefix: "", values: [] };
   const rel = normalizeCodexRelHome(account.home) ?? DEFAULT_CODEX_HOME;
   if (rel !== DEFAULT_CODEX_HOME) {

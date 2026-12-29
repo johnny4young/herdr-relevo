@@ -131,7 +131,7 @@ test("validate: catches each rule", () => {
     delete c.CODEX;
     c.CODEX_ACCOUNTS = [{ key: "personal", label: "Dup", letter: "D", launcher: "codex", home: ".codex" }];
   }).includes("codex.0.key"));
-  for (const badHome of ["/etc/codex", "../outside", 'a"b', "a\\b"]) {
+  for (const badHome of ["/etc/codex", "../outside", 'a"b', "a\\b", ".codex(work)", ".codex[1]", ".codex*"]) {
     assert.ok(broken((c) => {
       delete c.CODEX;
       c.CODEX_ACCOUNTS = [{ key: "cx-bad", label: "Bad", letter: "B", launcher: "codex", home: badHome }];
@@ -780,5 +780,32 @@ test("Settings UI: an account prompt chosen while Direct waits for its confirmat
   await flush();
   assert.match(written, /^export const QUOTA_POLLING = "direct";$/m);
   assert.match(written, /^export const HANDOFF_ACCOUNT_DIALOG = "skip";$/m);
+  s.close();
+});
+
+test("Settings UI: legacy single-CODEX refuses invalid or conflicting home and highlights matching field", async () => {
+  let written = null;
+  fake.exec = (cmd, args) => {
+    if (cmd === "sh" && args[1] === WRITE_SCRIPT) written = args[4];
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: plain(example) }, cx);
+  // 1. Typing an invalid absolute home blocks save instead of silently dropping home.
+  s.codexAccounts[0].inputs.home.set_value("/etc/codex");
+  click(find(s.render(), "settings-save"), cx);
+  await flush();
+  assert.equal(written, null, "invalid home must block save");
+  assert.ok(s.errors.some((e) => e.at === "codex.0.home"), `expected codex.0.home error, got ${JSON.stringify(s.errors)}`);
+  assert.equal(find(s.render(), `scx-home-${s.codexAccounts[0].id}`).stroke, "#blocked");
+
+  // 2. Launcher CODEX_HOME contradicting ".codex" home blocks save too.
+  s.codexAccounts[0].inputs.launcher.set_value("CODEX_HOME=$HOME/.codex-work codex");
+  s.codexAccounts[0].inputs.home.set_value(".codex");
+  click(find(s.render(), "settings-save"), cx);
+  await flush();
+  assert.equal(written, null, "conflicting home must block save");
+  assert.ok(s.errors.some((e) => e.at === "codex.home"), `expected codex.home error, got ${JSON.stringify(s.errors)}`);
+  assert.equal(find(s.render(), `scx-home-${s.codexAccounts[0].id}`).stroke, "#blocked");
   s.close();
 });

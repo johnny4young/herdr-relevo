@@ -112,6 +112,7 @@ export class WorkflowRuns extends WorkflowDraftView {
   }
 
   resolveRootContext(cx) {
+    if (this.runMode?.() !== "worktree") return;
     const root = this.form.root.value().trim();
     if (!root.startsWith("/") || this.rootContextFor === root) return;
     this.rootContextFor = root;
