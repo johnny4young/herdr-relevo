@@ -6,7 +6,6 @@ import { tokenHash } from '../runtime/validation.mjs';
 import {
   MAX_FEEDBACK,
   MAX_STORED_PROMPT,
-  REPORTED_PROMPT,
   applyAssignReviewer,
   applyCommitResult,
   applyDecision,
@@ -72,11 +71,6 @@ test('coordinator.mjs preserves its exported API contract', () => {
     Object.keys(coordinator).sort(),
     ['attemptDue', 'changeOf', 'checkoutBusy', 'createRuntime', 'slotWait'],
   );
-  assert.equal(typeof coordinator.slotWait, 'function');
-  assert.equal(typeof coordinator.checkoutBusy, 'function');
-  assert.equal(typeof coordinator.attemptDue, 'function');
-  assert.equal(typeof coordinator.changeOf, 'function');
-  assert.equal(typeof coordinator.createRuntime, 'function');
 });
 
 test('failedChecks filters non-zero codes, tails stdout/stderr to 2000 chars, and caps at MAX_FEEDBACK', () => {
@@ -94,7 +88,6 @@ test('failedChecks filters non-zero codes, tails stdout/stderr to 2000 chars, an
     argv: [`cmd-${i}`], code: 2, stdout: 'x'.repeat(2000), stderr: 'y'.repeat(2000),
   })));
   assert.equal(huge.length, MAX_FEEDBACK);
-  assert.equal(REPORTED_PROMPT, 2000);
 });
 
 test('findBrokenCheck matches string spawn error codes and ignores numeric, timeout and cancelled codes', () => {
@@ -134,9 +127,8 @@ test('commitNote, proves, redactPrompt, statusFilePath, assertLocalReviewer and 
   assert.throws(() => assertRetryText('   '), /Say what the next try should fix/);
 });
 
-test('buildAttemptPrompt renders executor, reviewer and pr-reviewer with explicit mustFix and nonce', () => {
+test('buildAttemptPrompt renders executor, reviewer and pr-reviewer with the given mustFix', () => {
   const reportsDir = '/tmp/state/reports';
-  const nonce = '11111111-2222-3333-4444-555555555555';
   const task = baseTask({
     reviewRules: [{ id: 'r1', text: 'Always check null paths' }],
     worktree: { baseCommit: 'abcdef1234567890' },
@@ -148,7 +140,6 @@ test('buildAttemptPrompt renders executor, reviewer and pr-reviewer with explici
     preferences: [],
     reportsDir,
     mustFix: 'blocker',
-    nonce,
   });
   assert.ok(execPrompt.includes(path.join(reportsDir, 'a-exec.status.json')));
   assert.ok(execPrompt.includes(path.join(reportsDir, 'a-exec.json')));
@@ -161,12 +152,10 @@ test('buildAttemptPrompt renders executor, reviewer and pr-reviewer with explici
     change: '+added line',
     reportsDir,
     mustFix: 'blocker',
-    nonce,
   });
-  assert.ok(revPrompt.includes('blocker'));
+  assert.ok(revPrompt.includes('fix every finding at blocker or above'));
   assert.ok(revPrompt.includes('+added line'));
   assert.ok(revPrompt.includes('Always check null paths'));
-  assert.ok(revPrompt.includes(nonce));
 
   const prPrompt = buildAttemptPrompt({
     task: baseTask({
@@ -179,7 +168,6 @@ test('buildAttemptPrompt renders executor, reviewer and pr-reviewer with explici
     change: '+pr change',
     reportsDir,
     mustFix: 'minor',
-    nonce,
   });
   assert.ok(prPrompt.includes('https://github.com/org/repo/pull/42'));
   assert.ok(prPrompt.includes('CI green'));
@@ -241,11 +229,10 @@ test('applyStopAll increments stops, pauses active tasks, and stops running chec
 test('applyRetryTask, applyRetryReview, applyReconcile, applyCommitResult, and applyRecover', () => {
   const logger = makeLogger();
   const clock = () => Date.parse('2026-04-01T12:00:00Z');
-  const nextId = () => 'id-1';
 
   const stuck = baseTask({ state: 'blocked', round: 2, maxRounds: 2, error: 'stuck', stoppedBy: 'error', stoppedWhy: 'err' });
   const doc = baseDoc([stuck]);
-  applyRetryTask(doc, 't1', { text: 'Try again' }, { clock, uid: nextId, log: logger.log });
+  applyRetryTask(doc, 't1', { text: 'Try again' }, { clock, log: logger.log });
   assert.equal(stuck.maxRounds, 3);
   assert.equal(stuck.state, 'ready');
   assert.equal(stuck.nextRole, 'executor');
@@ -329,33 +316,32 @@ test('applyPauseOrResume handles pause, checksStopped resume, reviewOnly reset, 
 test('applyDecision handles accept, changes, defer, stale revision, and planScopeIssue', () => {
   const logger = makeLogger();
   const clock = () => Date.parse('2026-04-01T12:00:00Z');
-  const nextId = () => 'dec-1';
 
   const tAccept = baseTask({ state: 'needs_you', revision: 'rev-1' });
   const doc = baseDoc([tAccept]);
   assert.throws(
-    () => applyDecision(doc, tAccept, { outcome: 'accept', revision: 'old' }, 'rev-1', { clock, uid: nextId, planScopeIssue: () => null, log: logger.log }),
+    () => applyDecision(doc, tAccept, { outcome: 'accept', revision: 'old' }, 'rev-1', { clock, planScopeIssue: () => null, log: logger.log }),
     /This review is stale/,
   );
   assert.throws(
-    () => applyDecision(doc, tAccept, { outcome: 'accept', revision: 'rev-1' }, 'rev-1', { clock, uid: nextId, planScopeIssue: () => 'Goal changed', log: logger.log }),
+    () => applyDecision(doc, tAccept, { outcome: 'accept', revision: 'rev-1' }, 'rev-1', { clock, planScopeIssue: () => 'Goal changed', log: logger.log }),
     /Goal changed/,
   );
 
-  applyDecision(doc, tAccept, { outcome: 'accept', revision: 'rev-1', text: 'Looks good' }, 'rev-1', { clock, uid: nextId, planScopeIssue: () => null, log: logger.log });
+  applyDecision(doc, tAccept, { outcome: 'accept', revision: 'rev-1', text: 'Looks good' }, 'rev-1', { clock, planScopeIssue: () => null, log: logger.log });
   assert.equal(tAccept.state, 'accepted');
   assert.equal(tAccept.paused, false);
 
   const tChanges = baseTask({ state: 'needs_you', revision: 'rev-2' });
   const doc2 = baseDoc([tChanges]);
-  applyDecision(doc2, tChanges, { outcome: 'changes', revision: 'rev-2', text: 'Fix edge case' }, 'rev-2', { clock, uid: nextId, planScopeIssue: () => null, log: logger.log });
+  applyDecision(doc2, tChanges, { outcome: 'changes', revision: 'rev-2', text: 'Fix edge case' }, 'rev-2', { clock, planScopeIssue: () => null, log: logger.log });
   assert.equal(tChanges.state, 'ready');
   assert.equal(tChanges.nextRole, 'executor');
   assert.equal(tChanges.feedback, 'Fix edge case');
   assert.equal(doc2.engine.enabled, true);
 
   const tDefer = baseTask({ state: 'needs_you', revision: 'rev-3' });
-  applyDecision(baseDoc([tDefer]), tDefer, { outcome: 'defer', revision: 'rev-3' }, 'rev-3', { clock, uid: nextId, planScopeIssue: () => null, log: logger.log });
+  applyDecision(baseDoc([tDefer]), tDefer, { outcome: 'defer', revision: 'rev-3' }, 'rev-3', { clock, planScopeIssue: () => null, log: logger.log });
   assert.equal(tDefer.paused, true);
   assert.equal(tDefer.state, 'needs_you');
 });

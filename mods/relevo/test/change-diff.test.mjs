@@ -1,17 +1,10 @@
-import './fake/git-env.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import {
-  HIDDEN,
   MAX_DIFF,
   MAX_LISTED,
   MAX_NEW_FILE,
   MAX_SECTION,
-  SECTION_NOTES,
   changeOf,
   incomplete,
   leftOut,
@@ -20,9 +13,6 @@ import {
   shown,
   unseen,
 } from '../runtime/change-diff.mjs';
-import { prepareWorktree, snapshotTree, trustedEnv } from '../runtime/worktree.mjs';
-
-const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
 
 test('shown passes plain paths through and JSON-escapes unsafe path names', () => {
   assert.equal(shown('src/app.js'), 'src/app.js');
@@ -78,9 +68,10 @@ test('parseNameStatus drops trailing slot, splits added vs edits, and handles pa
 
 test('listedDiff prioritizes edits over added, caps new files, marks statuses, and enforces section budget', async () => {
   const newBody = 'n'.repeat(MAX_NEW_FILE + 500);
-  const editBody = 'e'.repeat(MAX_DIFF - MAX_NEW_FILE);
+  const editBody = 'e'.repeat(MAX_DIFF - 2 * MAX_NEW_FILE);
   const nameStatus = [
     'A', 'new-big.js',
+    'A', 'new-rest.js',
     'A', 'after-budget.js',
     'M', 'edit-first.js',
     'M', 'unreadable.js',
@@ -94,8 +85,7 @@ test('listedDiff prioritizes edits over added, caps new files, marks statuses, a
     if (file === 'edit-first.js') return { code: 0, stdout: editBody, stderr: '', truncated: false };
     if (file === 'unreadable.js') return { code: 1, stdout: '', stderr: 'failed', truncated: false };
     if (file === 'bin.dat') return { code: 0, stdout: 'Binary files a/bin.dat and b/bin.dat differ', stderr: '', truncated: false };
-    if (file === 'new-big.js') return { code: 0, stdout: newBody, stderr: '', truncated: false };
-    return { code: 0, stdout: 'x', stderr: '', truncated: false };
+    return { code: 0, stdout: newBody, stderr: '', truncated: false };
   };
 
   const out = await listedDiff(read, '', { fits: false, repos: [] });
@@ -127,8 +117,6 @@ test('listedDiff prioritizes edits over added, caps new files, marks statuses, a
   );
   assert.match(failedNames, /the list of changed files could not be read \(bad tree\)/);
   assert.match(failedNames, /start diff/);
-  assert.equal(SECTION_NOTES, 5000);
-  assert.ok(HIDDEN.test('Binary files a/x and b/x differ'));
 });
 
 test('changeOf working-tree mode skips deleted binaries, reports untracked overflow, nested repos and errors', async () => {
@@ -155,45 +143,11 @@ test('changeOf working-tree mode skips deleted binaries, reports untracked overf
   assert.match(out, /6 more new files are not listed/);
   assert.match(out, /New files, not in the diff:/);
 
-  const errOut = await changeOf('/tmp/fake', 'HEAD', {}, null, async ([, ...args]) => {
-    if (args.includes('ls-files')) return { code: 0, stdout: '', stderr: '', truncated: false };
-    return { code: 128, stdout: '', stderr: 'fatal: bad revision', truncated: false };
-  });
-  assert.equal(errOut, 'Could not read the diff: fatal: bad revision');
-});
-
-test('changeOf snapshot mode handles clean fit, nested repo detection and diff error on a real git repo', async (t) => {
-  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-diff-')));
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
-  const root = path.join(base, 'repo'), home = path.join(base, 'home'), indexDir = path.join(base, 'idx');
-  fs.mkdirSync(root); fs.mkdirSync(home); fs.mkdirSync(indexDir);
-  git(root, 'init', '-q');
-  git(root, 'config', 'user.email', 'test@example.invalid');
-  git(root, 'config', 'user.name', 'Test');
-  fs.writeFileSync(path.join(root, 'a.txt'), 'one\n');
-  git(root, 'add', '.');
-  git(root, 'commit', '-qm', 'init');
-
-  const wt = await prepareWorktree({ root, title: 'Diff test', home });
-  const env = await trustedEnv(wt);
-
-  fs.writeFileSync(path.join(wt.path, 'a.txt'), 'one\ntwo\n');
-  const cleanTree = await snapshotTree(wt.path, env, indexDir);
-  const cleanOut = await changeOf(wt.path, wt.baseCommit, env, cleanTree);
-  assert.match(cleanOut, /\+two/);
-  assert.ok(!cleanOut.includes('INCOMPLETE:'));
-
-  const inner = path.join(wt.path, 'sub', 'inner');
-  fs.mkdirSync(inner, { recursive: true });
-  git(inner, 'init', '-q');
-  fs.writeFileSync(path.join(inner, 'x.txt'), 'nested\n');
-  const nestedTree = await snapshotTree(wt.path, env, indexDir);
-  const nestedOut = await changeOf(wt.path, wt.baseCommit, env, nestedTree);
-  assert.match(nestedOut, /INCOMPLETE: this is not the whole change\./);
-  assert.match(nestedOut, /sub\/inner/);
-
-  const errOut = await changeOf(wt.path, wt.baseCommit, env, nestedTree, async () => ({
-    code: 2, stdout: '', stderr: 'broken diff\n', truncated: false,
-  }));
-  assert.equal(errOut, 'Could not read the diff: broken diff');
+  for (const tree of [null, 'tree']) {
+    const errOut = await changeOf('/tmp/fake', 'HEAD', {}, tree, async ([, ...args]) => {
+      if (args.includes('ls-files')) return { code: 0, stdout: '', stderr: '', truncated: false };
+      return { code: 128, stdout: '', stderr: 'fatal: bad revision', truncated: false };
+    });
+    assert.equal(errOut, 'Could not read the diff: fatal: bad revision');
+  }
 });

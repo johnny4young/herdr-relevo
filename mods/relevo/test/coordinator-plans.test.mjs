@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_MAX_MINUTES } from '../lib/run-report.js';
 import {
-  MAX_PLANS,
   assertStartablePlanSnapshot,
   isSamePlanRequest,
   selectGoalSteps,
@@ -13,7 +12,6 @@ import {
 } from '../runtime/coordinator-plans.mjs';
 
 test('validateCreatePlanPayload accepts 1-20 unique step IDs and rejects invalid payloads', () => {
-  assert.equal(MAX_PLANS, 200);
   assert.equal(
     validateCreatePlanPayload({ planId: 'p1', goalId: 'g1', goalVersion: 1, stepIds: ['s1', 's2'] }),
     'p1',
@@ -116,10 +114,6 @@ test('isSamePlanRequest handles reordered stepIds, realpath canonicalization, de
   assert.equal(isSamePlanRequest(doc, plan, { ...samePayload, checks: [['npm', 'test']] }), false);
   assert.equal(isSamePlanRequest(doc, plan, { ...samePayload, root: path.join(base, 'missing') }), false);
   assert.equal(isSamePlanRequest(doc, plan, { ...samePayload, root: undefined }), false);
-  assert.equal(
-    isSamePlanRequest(doc, plan, samePayload, { realpath: () => { throw Error('ENOENT'); } }),
-    false,
-  );
 });
 
 test('assertStartablePlanSnapshot detects goal drift, step drift and paused tasks', () => {

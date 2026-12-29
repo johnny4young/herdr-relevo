@@ -7,7 +7,7 @@ import { checksStopped, reviewerOpenFailed, reviewerOpening } from '../lib/engin
 import { TEXT_MAX } from '../lib/run-report.js';
 import { terminalStates, text, recipient, tokenHash, actorRoot } from './validation.mjs';
 
-export const MAX_FEEDBACK = 8000, MAX_STORED_PROMPT = 12000, REPORTED_PROMPT = 2000;
+export const MAX_FEEDBACK = 8000, MAX_STORED_PROMPT = 12000;
 
 export const failedChecks = (checks) => `Checks failed: ${JSON.stringify(checks.filter((check) => check.code !== 0).map((check) => ({
   argv: check.argv, code: check.code, stdout: String(check.stdout ?? '').slice(-2000), stderr: String(check.stderr ?? '').slice(-2000) })))}`.slice(0, MAX_FEEDBACK);
@@ -19,18 +19,18 @@ export const commitNote = ({ failure, warning }) => ({ ...(failure ? { commitErr
 
 export const proves = (attempt, written) => written?.attemptId === attempt.id && (attempt.tokenHash ? tokenHash(written.token) === attempt.tokenHash : written.token === attempt.token);
 
-export function redactPrompt(fullPrompt, token, maxStored = MAX_STORED_PROMPT) {
+export function redactPrompt(fullPrompt, token) {
   const stored = fullPrompt.split(token).join('<token>');
-  return stored.length > maxStored ? `${stored.slice(0, maxStored)}…` : stored;
+  return stored.length > MAX_STORED_PROMPT ? `${stored.slice(0, MAX_STORED_PROMPT)}…` : stored;
 }
 
 export const statusFilePath = (reportsDir, attemptId) => path.join(reportsDir, `${attemptId}.status.json`);
 
 // The words of each role live in roles/<role>.md; this only fills them in.
-export function buildAttemptPrompt({ task, attempt, preferences, change = '', reportsDir, mustFix, nonce = uid() }) {
+export function buildAttemptPrompt({ task, attempt, preferences, change = '', reportsDir, mustFix }) {
   const proof = { attemptId: attempt.id, token: attempt.token }, reviewer = attempt.role === 'reviewer';
   const prefText = preferenceContext(preferences);
-  const rulesBlock = reviewer ? formatReviewRulesBlock(task.reviewRules, nonce) : '';
+  const rulesBlock = reviewer ? formatReviewRulesBlock(task.reviewRules, uid()) : '';
   const combinedPreferences = [prefText, rulesBlock].filter(Boolean).join('\n\n');
   return renderRole(reviewer && task.pr ? 'pr-reviewer' : attempt.role, {
     ci: task.prChecks ?? '', pr: task.pr?.url ?? '',
@@ -99,12 +99,12 @@ export function applyStopAll(doc, { log }) {
   log(doc, null, 'Coordinator stopped', 'No new dispatches. Running agents keep their sessions.', 'Human');
 }
 
-export function applyRetryTask(doc, taskId, payload, { clock, uid: nextId = uid, log }) {
+export function applyRetryTask(doc, taskId, payload, { clock, log }) {
   const task = taskById(doc, taskId);
   if (!['blocked', 'failed'].includes(task.state) || !task.executor || task.pr || task.worktree?.removed) throw Error('Only a stuck run with its writer can try again');
   if (task.attempts.at(-1)?.state === 'running') throw Error('An attempt is still running');
   task.maxRounds = Math.max(task.maxRounds, task.round + 1); task.error = null; delete task.stoppedBy; delete task.stoppedWhy;
-  task.decisions.push({ id: nextId(), outcome: 'retry', text: payload.text.slice(0, TEXT_MAX), revision: task.revision, at: new Date(clock()).toISOString() });
+  task.decisions.push({ id: uid(), outcome: 'retry', text: payload.text.slice(0, TEXT_MAX), revision: task.revision, at: new Date(clock()).toISOString() });
   task.state = 'ready'; task.nextRole = 'executor'; task.feedback = payload.text; task.paused = false; doc.engine.enabled = true;
   log(doc, task, 'Human decision', `retry: ${payload.text}`, 'Human');
 }
@@ -157,7 +157,7 @@ export function applyCommitResult(doc, task, { sha, failure, warning, final }, {
   if (failure) log(doc, task, 'Commit failed', failure, 'Human');
 }
 
-export function applyDecision(doc, task, payload, current, { clock, uid: nextId = uid, planScopeIssue, log }) {
+export function applyDecision(doc, task, payload, current, { clock, planScopeIssue, log }) {
   if (task.state !== 'needs_you' || !task.revision || payload.revision !== task.revision || current !== task.revision) throw Error('This review is stale or no longer awaiting a decision. Refresh it.');
   if (!['accept', 'changes', 'defer'].includes(payload.outcome)) throw Error('Choose Accept result, Request changes or Defer');
   if (payload.outcome === 'accept') {
@@ -167,7 +167,7 @@ export function applyDecision(doc, task, payload, current, { clock, uid: nextId 
   if (payload.outcome === 'changes' && !task.executor) throw Error('A pull request review has no agent to send changes to; fix it with a run');
   if (payload.outcome === 'changes' && !text(payload.text, TEXT_MAX)) throw Error('Explain the requested changes');
   if (payload.outcome === 'changes' && task.round >= task.maxRounds) throw Error('Attempt budget exhausted. Create a new bounded task for further changes.');
-  task.decisions.push({ id: nextId(), outcome: payload.outcome, text: String(payload.text ?? '').slice(0, TEXT_MAX), revision: task.revision, at: new Date(clock()).toISOString() });
+  task.decisions.push({ id: uid(), outcome: payload.outcome, text: String(payload.text ?? '').slice(0, TEXT_MAX), revision: task.revision, at: new Date(clock()).toISOString() });
   if (payload.outcome === 'accept') { task.state = 'accepted'; task.paused = false; }
   else if (payload.outcome === 'changes') { task.state = 'ready'; task.nextRole = 'executor'; task.feedback = payload.text; task.paused = false; doc.engine.enabled = true; }
   else task.paused = true;

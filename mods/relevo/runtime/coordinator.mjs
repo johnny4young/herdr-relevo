@@ -29,7 +29,7 @@ import {
 import { changeOf } from './change-diff.mjs';
 import { MAX_PLANS, createPlan, startPlan, cancelPlan } from './coordinator-plans.mjs';
 import {
-  MAX_FEEDBACK, REPORTED_PROMPT, failedChecks, findBrokenCheck, commitNote, proves, redactPrompt, statusFilePath, buildAttemptPrompt,
+  MAX_FEEDBACK, failedChecks, findBrokenCheck, commitNote, proves, redactPrompt, statusFilePath, buildAttemptPrompt,
   assertLocalReviewer, assertRetryText, applyAssignReviewer, applyReviewerOpenFailed, applyRetryReviewerOpen, applyStopAll,
   applyRetryTask, applyRetryReview, applyReconcile, applyPauseOrResume, applyCommitResult, applyDecision, applyRecover,
 } from './coordinator-transitions.mjs';
@@ -39,6 +39,7 @@ export { slotWait, checkoutBusy, attemptDue, changeOf };
 // Older config.js files lack the newer names; a missing named import would stop the coordinator.
 const SKILLS = config.SKILLS ?? {};
 const MUST_FIX = LEVELS.includes(config.RUN_MUST_FIX) ? config.RUN_MUST_FIX : 'major';
+const REPORTED_PROMPT = 2000;
 // Checks shorter than this finish inside the tick; longer ones finish in the background and wake the coordinator.
 const CHECK_GRACE_MS = 500;
 // A file event can come late or never, so running checks also look for a stop this often.
@@ -359,7 +360,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     // A stuck run tries once more in place: same worktree, writer and reviewer, with what to fix.
     if (action === 'retry') {
       assertRetryText(payload.text);
-      return update((doc) => applyRetryTask(doc, before.id, payload, { clock, uid, log }));
+      return update((doc) => applyRetryTask(doc, before.id, payload, { clock, log }));
     }
     if (action === 'decide') {
       const current = await fp(before);
@@ -556,7 +557,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   }
 
   const logCommit = (doc, task, result) => applyCommitResult(doc, task, result, { log });
-  const decide = (doc, task, payload, current) => applyDecision(doc, task, payload, current, { clock, uid, planScopeIssue, log });
+  const decide = (doc, task, payload, current) => applyDecision(doc, task, payload, current, { clock, planScopeIssue, log });
   async function deliverMessage(taskId, messageId) {
     const task = taskById(readState(home), taskId), message = task.messages.find((m) => m.id === messageId);
     if (!message || message.status !== 'queued') return;

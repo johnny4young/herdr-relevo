@@ -4,15 +4,17 @@ import { sandboxRead } from './run-git.mjs';
 // What a reviewer is shown of the change: it has no shell to read the diff itself. A submodule shows by the commit it
 // points to, read from files: git starts nothing inside it.
 // `tree`: the snapshot accepting would commit. Without one, the checkout as git reads it through its own index.
-export const MAX_DIFF = 24000, MAX_NEW_FILE = 6000, MAX_LISTED = 200, MAX_NAMES = 8 * 1024 * 1024;
+export const MAX_DIFF = 24000, MAX_NEW_FILE = 6000, MAX_LISTED = 200;
+const MAX_NAMES = 8 * 1024 * 1024;
 // Bytes, not characters: the prompt travels as one argument of `hc send`, at most 128 KiB on Linux, and the rest of it
 // (expected outcome, check output, feedback, preferences) can take some 50 KB.
-export const MAX_SECTION = 76000, SECTION_NOTES = 5000;
+export const MAX_SECTION = 76000;
+const SECTION_NOTES = 5000;
 // A file name can hold a newline and pass for a line of the list, so such a name is quoted and escaped.
 export const shown = (name) => (/^\(|[\p{Cc}"\\\u2028\u2029]| -> /u.test(name)
   ? JSON.stringify(name).replace(/[\u007f-\u009f\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`) : name);
 // Git's own line for a file it takes as binary: a NUL byte or a `-diff` attribute is enough. Lines of content start with +, - or a space.
-export const HIDDEN = /(?:^|\n)Binary files [^\n]* differ(?=\n|$)/g;
+const HIDDEN = /(?:^|\n)Binary files [^\n]* differ(?=\n|$)/g;
 export const incomplete = (missing) => (missing.length ? `INCOMPLETE: this is not the whole change. ${missing.join('; ')}. Say in your report what you could not review.` : '');
 export const unseen = (count) => count > 0 && `the content of ${count} files is not shown`;
 export const leftOut = (repos) => (repos ? repos.length > 0 && `these repositories inside the checkout are in neither the change nor the commit: ${repos.slice(0, 10).map((name) => shown(name).slice(0, 100)).join(', ')}${repos.length > 10 ? ` and ${repos.length - 10} more` : ''}`
@@ -28,7 +30,7 @@ export function parseNameStatus(stdout) {
 }
 
 // Read in the sandbox: with no snapshot, the diff is the agent's files, whose attributes stay off.
-export const readGit = ([, ...args], options) => sandboxRead(args[0] === '-C' ? args[1] : undefined, args, options);
+const readGit = ([, ...args], options) => sandboxRead(args[0] === '-C' ? args[1] : undefined, args, options);
 
 export async function changeOf(root, base, env, tree = null, runImpl = readGit) {
   const git = (args, limit = MAX_DIFF * 2) => runImpl(['git', '-C', root, '--no-optional-locks', ...QUIET, ...args], { timeout: 30000, limit, env: { ...process.env, ...env, GIT_NO_LAZY_FETCH: '1' } });

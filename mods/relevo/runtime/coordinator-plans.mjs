@@ -29,10 +29,10 @@ export function selectGoalSteps(goalsDoc, { goalId, goalVersion, stepIds }) {
   return { goal, steps: ordered };
 }
 
-export function isSamePlanRequest(doc, plan, payload, { realpath = fs.realpathSync } = {}) {
+export function isSamePlanRequest(doc, plan, payload) {
   const tasks = plan.taskIds.map((id) => doc.tasks.find((task) => task.id === id));
   let root;
-  try { root = realpath(payload.root); } catch { return false; }
+  try { root = fs.realpathSync(payload.root); } catch { return false; }
   return plan.goalId === payload.goalId && plan.goalVersion === payload.goalVersion &&
     plan.stepIds.length === payload.stepIds.length && plan.stepIds.every((id) => payload.stepIds.includes(id)) && tasks.length === payload.stepIds.length &&
     tasks.every((task, index) => task?.planId === payload.planId && task.goalId === payload.goalId && task.goalStep?.id === plan.stepIds[index] &&
