@@ -55,16 +55,15 @@ test("an account whose models draw on separate quotas shows a row per group, the
   assert.equal(wrap(bar.rows(theme(), first, { updated, ...q(10, 10) }, 80)).items.length, 1);
 });
 
-test("marginOf, mostMargin, and Sidebar.best skip blocked accounts even at low usage", () => {
+test("the best account is never a blocked one while another has room or no reading", () => {
   const [first, second] = ACCOUNTS;
   const blockedLow = { ...q(20, 10), blocked: { kind: "workspace", reason: "workspace out of credits" } };
   assert.equal(marginOf(blockedLow), 0);
-  assert.equal(mostMargin(["a", "b"], { a: blockedLow, b: q(50, 50) }).key, "b");
-  assert.equal(mostMargin(["a", "b"], { a: blockedLow, b: null }).key, "b", "unknown ranks ahead of blocked");
-
   fake.focused = { pane: "p1" };
   fake.panes = [{ pane: "p1", cwd: "/r/app" }];
   const bar = new Sidebar();
-  bar.quota = { [first.key]: blockedLow, [second.key]: q(50, 50) };
-  assert.equal(bar.best("/r/app"), second.key);
+  for (const other of [q(50, 50), null]) {
+    bar.quota = { [first.key]: blockedLow, [second.key]: other };
+    assert.equal(bar.best("/r/app"), second.key);
+  }
 });

@@ -3,7 +3,7 @@ import { div } from "gpui-kit";
 import { h_flex, Button } from "gpui-base";
 import { agents, home, exec, run, notify, shared, setShared, openOverlay, readTextFile } from "herdr";
 import { setSharedIfChanged } from "./shared-state.js";
-import { accountOf, pickAccount, chip } from "./accounts.js";
+import { accountOf, pickAccount, chip, warnBlocked } from "./accounts.js";
 import { contextFor } from "./context.js";
 import { reviewAlerts, prAlerts, mergedAlert } from "./alerts.js";
 import { REPOS_ROOT } from "./config.js";
@@ -252,7 +252,7 @@ export class PrViews {
         .tooltip(tip).map(solid ? solidHalf(fill) : litInRow(t))
         .when(available, (el) => el.on_click((_e, cx) => {
           cx.stop_propagation();
-          if (this.quotas?.[pick.key]?.blocked && pick.note) notify({ title: pick.note, level: "warning" });
+          warnBlocked(pick, this.quotas);
           launchSkill(pr, skill, pick.key, folder);
           this.publish();
           cx.notify();
@@ -514,7 +514,7 @@ export class PrViews {
         text: configuredSkill(s)?.name ?? s,
         run: () => {
           const picked = pickAccount(pr.repo, this.quotas);
-          if (this.quotas?.[picked.key]?.blocked && picked.note) notify({ title: picked.note, level: "warning" });
+          warnBlocked(picked, this.quotas);
           launchSkill(pr, s, picked.key, this.clones[pr.repo]);
           this.publish();
         },

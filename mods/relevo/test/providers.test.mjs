@@ -540,6 +540,12 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
     five_hour: { used_percentage: 20, resets_at: 1799000000, window_seconds: 18000 },
   });
 
+  // With no codex entry at all, another limit's block stands in as its usage does.
+  assert.deepEqual(parseCodexRateLimits({
+    id: 2,
+    result: { rateLimits: { limitId: "other", primary: null, secondary: null, spendControlReached: true } },
+  }), { blocked: { kind: "spend", reason: "spending limit reached" } });
+
   // wham/usage snake_case payload shapes.
   assert.deepEqual(parseCodexRateLimits({
     rate_limit: { allowed: false, limit_reached: true, primary_window: { used_percent: 20, limit_window_seconds: 18000, reset_at: 1799000000 } },

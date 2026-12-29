@@ -174,9 +174,7 @@ export class Sidebar {
     const own = CONTEXTS.find((c) => c.key === contextOfPath(folder))?.account;
     const all = [...new Set([own, ...FALLBACK, ...ACCOUNTS.map((a) => a.key)])].filter((k) => ACCOUNTS.some((a) => a.key === k));
     const { strategy, disabled: paused } = routing(), active = all.filter((k) => !paused.has(k));
-    const open = active.filter((k) => !full(this.quota?.[k]));
-    const fallbackOpen = all.filter((k) => !full(this.quota?.[k]));
-    const pool = open.length ? open : fallbackOpen.length ? fallbackOpen : active.length ? active : all;
+    const pool = [active, all].map((keys) => keys.filter((k) => !full(this.quota?.[k]))).find((keys) => keys.length) ?? all;
     const pick = strategy === "expiring-first"
       ? (bestAlternate(null, pool, this.quota, { strategy }) ?? mostMargin(pool, this.quota))
       : mostMargin(pool, this.quota);

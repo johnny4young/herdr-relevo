@@ -105,7 +105,7 @@ function keep(timeout, grace, method, params, retryWithoutParams, [cmd, ...args]
   const settle = async (code, answer) => { await say(code, answer); await end(); };
 
   const send = (msg) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n`);
-  let requestId = 2, retried = false;
+  let requestId = 2;
   const handle = (line) => {
     server ??= Number(/^relevo-server=(\d+)$/.exec(line)?.[1]) || null;
     // A launcher can print an escape code with no line end before the message.
@@ -114,8 +114,8 @@ function keep(timeout, grace, method, params, retryWithoutParams, [cmd, ...args]
     try { msg = JSON.parse(answer); } catch { return; }
     // The server's own requests can reuse an id: only an answer has a result or an error.
     if (ending || !msg || typeof msg !== 'object' || 'method' in msg || !('result' in msg || 'error' in msg)) return;
-    if (!retried && retryWithoutParams && params !== undefined && msg.id === 2 && msg.error && isParamsRejected(msg.error)) {
-      retried = true;
+    // An older server rejects params it doesn't know: ask it once more without them.
+    if (retryWithoutParams && requestId === 2 && msg.id === 2 && isParamsRejected(msg.error)) {
       requestId = 3;
       send({ id: 3, method });
       return;

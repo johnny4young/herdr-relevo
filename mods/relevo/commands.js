@@ -1,5 +1,5 @@
 import { exec, run, agents, notify, spaces, openOverlay, shared, terminals } from "herdr";
-import { pickAccount, loadClaudeQuotas } from "./accounts.js";
+import { pickAccount, loadClaudeQuotas, warnBlocked } from "./accounts.js";
 import { launchSkill } from "./skills.js";
 import { focusedCwd } from "./panelbar.js";
 import { shortcut } from "./ui.js";
@@ -58,7 +58,7 @@ export async function respondPR() {
   const skill = pr.author?.login !== me ? "review" : failing ? "fix" : "comments";
   const quotas = await loadClaudeQuotas();
   const picked = pickAccount(pr.repo, quotas);
-  if (quotas?.[picked.key]?.blocked && picked.note) notify({ title: picked.note, level: "warning" });
+  warnBlocked(picked, quotas);
   launchSkill(pr, skill, picked.key, pr.top);
 }
 

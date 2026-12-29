@@ -424,23 +424,8 @@ function parseCodexMessage(msg) {
   // Another limit's usage stands in only when the response has no codex entry at all.
   const topIsOwn = top?.limitId == null || top.limitId === "codex";
   const candidates = own.length ? [...(topIsOwn ? [top] : []), ...own] : [top, ...entries];
-  let windows = null, selected = null;
-  for (const snapshot of candidates) {
-    const w = codexWindowsFrom(snapshot);
-    if (w) { windows = w; selected = snapshot; break; }
-  }
-  if (!windows) {
-    for (const snapshot of candidates) {
-      const s = codexBlockFrom(null, [snapshot], null);
-      if (s?.blocked || s?.notice || s?.block_clear) { selected = snapshot; break; }
-    }
-    if (!selected) {
-      for (const snapshot of candidates) {
-        if (codexBlockFrom(null, [snapshot], null)) { selected = snapshot; break; }
-      }
-    }
-    if (!selected && !own.length) windows = codexWindowsFrom(root);
-  }
+  const selected = candidates.find(codexWindowsFrom) ?? candidates.find((s) => codexBlockFrom(null, [s], null));
+  const windows = codexWindowsFrom(selected ?? root);
   const snapshots = [...new Set([selected, ...(topIsOwn && top ? [top] : []), ...own])];
   const status = codexBlockFrom(root, snapshots, windows);
   if (!windows && !status?.blocked && !status?.notice && !status?.block_clear) return null;

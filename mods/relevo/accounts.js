@@ -1,4 +1,4 @@
-import { home, readTextFile, run, setShared, spaces, shared, terminals } from "herdr";
+import { home, notify, readTextFile, run, setShared, spaces, shared, terminals } from "herdr";
 import { FALLBACK } from "./config.js";
 import * as config from "./config.js";
 import { FIVE_HOURS, WEEK, windowOf, windowLabel } from "./lib/time.js";
@@ -167,6 +167,11 @@ export function withRoom(key, quotas, opts = {}) {
   const why = alt.reason ? ` (${alt.reason})` : "";
   const trigger = paused ? "routing paused" : risk.reason;
   return { key: alt.key, note: `${accountOf(key).label} ${trigger} — using ${accountOf(alt.key).label}${why}` };
+}
+
+// Says why an account is blocked when a launch had to keep it for lack of another with room.
+export function warnBlocked({ key, note }, quotas) {
+  if (note && quotas?.[key]?.blocked) notify({ title: note, level: "warning" });
 }
 
 // The session id goes as a positional parameter, never into the shell text.
