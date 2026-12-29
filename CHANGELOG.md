@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Codex runs use Codex's own default model unless `RUN_CODEX_MODEL` is set.** Relevo no longer passes a hardcoded `-m` model when `RUN_CODEX_MODEL` is unset, so Codex follows `~/.codex/config.toml` and the account's catalog. Settings › Health now probes every Codex speed tier (`fast` and `ultrafast`), and switching a Deep Review row's provider in Settings no longer carries one provider's model to another: switching back restores it, and a row left on the default model stays there.
+- **Relevo requires Node.js 26.15.1 or newer.** Earlier 26 releases have a critical bug in `JSON.parse` (CVE-2026-143945), so `install` refuses them and `doctor` also checks the Node your Runs use. After upgrading Node, run `./install.sh` again, and stop and start Glance and its forwarder if you use them.
+
 ## 0.30.0 · 2026-12-25
 
 - **Several ready pull requests of a repository can land in order.** With two or more on the same base, Reviews offers **Land 3 in order**: arrange them, confirm once, and Relevo merges each at the commit you saw, after updating its branch and waiting for the checks it had. It goes on with Reviews closed, and stops at new commits, a conflict, a red check, someone's new comment, a base with a merge queue, or when the computer sleeps. **Stop** ends it before the next merge.
