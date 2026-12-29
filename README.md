@@ -399,7 +399,8 @@ shows.
   can't name each port's process), `ps -ax -o pid,ppid,comm` and `lsof -d cwd` for the listening processes, to show each
   terminal's ports and servers started in other apps under your home folder. For a shell an ended Claude session left it
   also asks `ps`, `stat` and `pgrep` if anyone typed in it later than 5 seconds after that or something runs in it, again when you press **Tidy**.
-  Nothing is written.
+  Nothing is written. On Linux, input typed within about 8 seconds of the last read may not be recorded, so **Tidy** can offer
+  a shell you just typed in; a shell with a command still running is never closed.
 - Every 45 seconds while the window can be seen it reads CPU load, memory and disk for the pressure pill with `sysctl`
   (`vm_stat` without a memory level) and `df`, or `/proc` and `df` on Linux.
 - Once when Reviews opens, and on its refresh, runs `command -v` for each known agent CLI and `herdr integration status` in your
