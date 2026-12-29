@@ -309,7 +309,10 @@ test("account and CODEX_HOME helpers validate strictly", () => {
   assert.equal(missingAccountOf({ kind: "claude", account: "deleted-work" }, ACCOUNTS), "deleted-work");
   assert.equal(missingAccountOf({ kind: "claude", account: "codex" }, ACCOUNTS), "codex");
   assert.equal(missingAccountOf({ kind: "claude", account: "bad\nkey" }, ACCOUNTS), "bad key");
-  assert.equal(missingAccountOf({ kind: "codex", account: "deleted-work" }, ACCOUNTS), null);
+  assert.equal(missingAccountOf({ kind: "codex", account: null }, ACCOUNTS), null);
+  assert.equal(missingAccountOf({ kind: "codex", account: "deleted-work" }, ACCOUNTS), "deleted-work");
+  assert.equal(missingAccountOf({ kind: "codex", account: "codex-work" }, [...ACCOUNTS, { key: "codex-work", provider: "codex" }]), null);
+  assert.equal(missingAccountOf({ kind: "agy", account: "deleted-work" }, ACCOUNTS), null);
 
   assert.equal(normalizeCodexHome("/home/test/.codex-work", "/home/test"), "/home/test/.codex-work");
   assert.equal(normalizeCodexHome("~/.codex-work/", "/home/test"), "/home/test/.codex-work");

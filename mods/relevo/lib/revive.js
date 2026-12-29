@@ -23,13 +23,16 @@ export function normalizeAccount(value) {
   return trimmed;
 }
 
-// Returns the unconfigured account label when a Claude resume record names an account missing from `accounts`, else null.
+// Returns the unconfigured account label when a Claude or Codex resume record names an account missing from `accounts`, else null.
 export function missingAccountOf(entry, accounts = []) {
-  if (entry?.kind !== "claude") return null;
+  if (entry?.kind !== "claude" && entry?.kind !== "codex") return null;
   if (entry.account == null || entry.account === "") return null;
   const acct = normalizeAccount(entry.account);
   if (!acct) return stripControlChars(entry.account).trim().slice(0, 64) || "(invalid)";
-  const found = accounts.some((a) => (a?.provider ?? "claude") === "claude" && a?.key === acct);
+  if (entry.kind === "codex" && acct === "codex") {
+    return accounts.some((a) => (a?.provider ?? "claude") === "codex") ? null : acct;
+  }
+  const found = accounts.some((a) => (a?.provider ?? "claude") === entry.kind && a?.key === acct);
   return found ? null : acct;
 }
 

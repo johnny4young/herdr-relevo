@@ -1,23 +1,30 @@
 // The configured accounts and the command that starts an agent on one: the app and the runtime's own processes read both here.
-import { ACCOUNTS as CONFIGURED, CODEX as CODEX_ACCOUNT } from "../config.js";
 import * as config from "../config.js";
 import { PROVIDERS, providerOf } from "./providers.js";
 import { accountDialogEnv } from "./handoff.js";
 import { shellArgv } from "./session-env.js";
 import { SESSION_UUID } from "./elsewhere.js";
+import { DEFAULT_CODEX_HOME, codexHomeEnvPrefix, configuredCodexAccounts, hasExplicitCodexAccounts } from "./codex-home.js";
 
 // `file` is the statusline's quota snapshot for that account.
 const withFile = (a, provider) => ({ ...a, provider: a.provider ?? provider, file: `quota-${a.key}.json` });
-export const ACCOUNTS = CONFIGURED.map((a) => withFile(a, "claude"));
-export const CODEX = withFile(CODEX_ACCOUNT, "codex");
+export const ACCOUNTS = (config.ACCOUNTS ?? []).map((a) => withFile(a, "claude"));
+export const CODEX_ACCOUNTS = configuredCodexAccounts(config).map((a) => withFile(a, "codex"));
+export const CODEX = CODEX_ACCOUNTS[0];
+const DEFAULT_CODEX = withFile(configuredCodexAccounts({})[0], "codex");
 // The other CLIs with one login each, added from Reviews when Relevo finds them.
 export const OTHERS = (config.OTHER_CLIS ?? []).map((a) => withFile(a, a.provider));
+export const isExplicitCodexList = () => hasExplicitCodexAccounts(config) || CODEX_ACCOUNTS.length > 1;
 
 // Every account the config names, on or off.
-export const allAccounts = () => [...ACCOUNTS, CODEX, ...OTHERS];
+export const allAccounts = () => [...ACCOUNTS, ...CODEX_ACCOUNTS, ...OTHERS];
 export const findAccount = (key) => allAccounts().find((p) => p.key === key) ?? null;
 // A one-login CLI running here without its account in the config is still itself, not the first Claude account.
+// Retired "codex" keys (from older configs, queued reviews, or usage rows) resolve to a Codex account, never Claude.
 const unlisted = (key) => {
+  if (key === "codex") {
+    return CODEX_ACCOUNTS.find((a) => a.home === DEFAULT_CODEX_HOME) ?? CODEX_ACCOUNTS[0] ?? DEFAULT_CODEX;
+  }
   const p = Object.hasOwn(PROVIDERS, key ?? "") ? PROVIDERS[key] : null;
   return p?.chip && !p.caps.accounts ? withFile({ key: p.key, launcher: p.bin, ...p.chip }, p.key) : null;
 };
@@ -52,12 +59,18 @@ export function launchArgv(key, prompt, args = [], { guardBin = null, env = null
   const p = accountOf(key), lead = prompt ? providerOf(p).promptArgs(prompt) : [];
   const guardPrefix = guardBin ? '[ -d "$1" ] && export PATH="$1:$PATH" HERDR_GUARD_SESSION="${HC_SESSION:-default}"; ' : "";
   const guardArgs = guardBin ? [guardBin] : [];
-  const { prefix: envAssign, values: envValues } = envPrefix(env, 1 + guardArgs.length);
-  const shift = guardArgs.length + envValues.length;
+  const { prefix: codexPrefix, values: codexValues } = codexHomeEnvPrefix(p, {
+    explicitList: isExplicitCodexList(),
+    start: 1 + guardArgs.length,
+    pos,
+  });
+  const { prefix: envAssign, values: envValues } = envPrefix(env, 1 + guardArgs.length + codexValues.length);
+  const shift = guardArgs.length + codexValues.length + envValues.length;
   const ref = (from) => (_, i) => ` ${pos(i + from)}`;
   return shellArgv(
-    `${guardPrefix}${envAssign}${p.launcher}${args.map(ref(lead.length + 1 + shift)).join("")}${lead.map(ref(1 + shift)).join("")}`,
+    `${guardPrefix}${codexPrefix}${envAssign}${p.launcher}${args.map(ref(lead.length + 1 + shift)).join("")}${lead.map(ref(1 + shift)).join("")}`,
     ...guardArgs,
+    ...codexValues,
     ...envValues,
     ...lead,
     ...args,
@@ -80,7 +93,8 @@ export function forkArgv(key, id, prompt = null, { accountDialog = config.HANDOF
 // checkout (SwiftPM, a first npm install) fail.
 export function runArgsFor(key, role, { home, userHome, root = null }) {
   if (role === "reviewer" && !root) throw Error("A reviewer needs its checkout");
-  return providerFor(key).runArgs({ role, home, root, userHome, sandboxed: config.RUN_SANDBOX === true, config });
+  const effectiveConfig = CODEX_ACCOUNTS.length ? { ...config, CODEX_ACCOUNTS } : config;
+  return providerFor(key).runArgs({ role, home, root, userHome, sandboxed: config.RUN_SANDBOX === true, config: effectiveConfig });
 }
 
 // A run's tabs say their role first, so a cut name still tells the writer from the reviewer.

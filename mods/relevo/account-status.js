@@ -3,7 +3,7 @@ import { h_flex, v_flex } from 'gpui-base';
 import { closeOverlay, focused, openOverlay, panes, props, run } from 'herdr';
 import { theme } from './lib/readable.js';
 import { Sidebar } from './sidebar.js';
-import { ACCOUNTS, CODEX, agentAccounts, chip, isRoutingPaused, providerFor, quotaError, routing, toggleRoutingPause } from './accounts.js';
+import { ACCOUNTS, CODEX, CODEX_ACCOUNTS, agentAccounts, canPauseAccount, chip, isRoutingPaused, quotaError, routing, toggleRoutingPause } from './accounts.js';
 import { accountFor } from './context.js';
 import { clearFableLimit } from './fable-limit.js';
 import { fableLimit, shouldPreferWait } from './lib/quota-routing.js';
@@ -63,7 +63,7 @@ export class AccountStatus extends Sidebar {
   focusedAccount() {
     const focus = focused();
     const pane = focus?.pane ? panes().find((item) => item.pane === focus.pane) : null;
-    return ACCOUNTS.find((item) => item.key === accountFor(pane?.cwd ?? focus?.cwd)) ?? ACCOUNTS[0] ?? CODEX;
+    return ACCOUNTS.find((item) => item.key === accountFor(pane?.cwd ?? focus?.cwd)) ?? ACCOUNTS[0] ?? CODEX_ACCOUNTS[0] ?? CODEX;
   }
 
   summary(account) {
@@ -238,7 +238,7 @@ export class AccountStatus extends Sidebar {
     const note = accountNote(quota, { focused: account.key === current.key, summary: s }), action = this.action(account, s);
     // A block outlives the reads that fail after it, and what fails them can be the thing to fix.
     const readError = s.blocked ? quotaError(account.key) : null;
-    const canPause = providerFor(account.key).caps.accounts, paused = canPause && isRoutingPaused(account.key);
+    const canPause = canPauseAccount(account.key), paused = canPause && isRoutingPaused(account.key);
     return v_flex().id(`account-status-card-${account.key}`).w_full().px(8).py(6).gap(3).rounded(6).when(s.warn, (el) => el.bg(meTint(t)))
       .child(h_flex().h(26).items_center().gap(7)
         .child(chip(div, account, 16))

@@ -1,7 +1,6 @@
 // Claude's separate weekly limit for Fable: no quota reading reports it, so it is learned from a turn whose error names it.
 import { setShared, shared } from "herdr";
-import { terminalAccount } from "./lib/handoff.js";
-import { providerFor } from "./lib/launch.js";
+import { providerFor, terminalAccountOf } from "./accounts.js";
 import { PROVIDERS } from "./lib/providers.js";
 import { FABLE_LIMITS, isFable } from "./lib/quota-routing.js";
 import { WEEK } from "./lib/time.js";
@@ -30,7 +29,7 @@ export function watchFableLimit(terms, quotas, now = Date.now() / 1000) {
   // Kept for the week a mark can last: a terminal of another machine can drop off the list and come back.
   const stops = Object.fromEntries(Object.entries(shared(FABLE_STOPS) ?? {}).filter(([, at]) => at > now - WEEK));
   for (const k of terms) {
-    const account = terminalAccount(k), context = contexts[k.address], mark = limits[account];
+    const account = terminalAccountOf(k), context = contexts[k.address], mark = limits[account];
     if (!account || k.state !== "live" || providerFor(account) !== PROVIDERS.claude) continue;
     // A message's time is rounded and the hook's is cut, so they can be a second apart.
     if (mark && isFable(context?.model) && context.at > mark.at + (mark.terminal === k.address ? 1 : SETTLE)) delete limits[account];

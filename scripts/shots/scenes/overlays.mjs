@@ -21,6 +21,7 @@ export const OVERLAYS = {
   week: ["mods/relevo/week.js", "LedgerWeek", { role: "ledger-week" }, 720, 460],
   usage: ["mods/relevo/usage.js", "UsageDialog", { role: "usage" }, 880, 620],
   settings: ["mods/relevo/settings.js", "Settings", { role: "settings" }, 760, 620],
+  "settings-codex": ["mods/relevo/settings.js", "Settings", { role: "settings" }, 760, 860],
   "settings-instructions": ["mods/relevo/settings.js", "Settings", { role: "settings" }, 760, 620],
   dispatch: ["mods/relevo/dispatch.js", "Dispatch", { role: "dispatch" }, 580, 520],
   "deep-review": ["mods/relevo/deep-review-dialog.js", "DeepReviewDialog", { role: "deep-review", pr: PR, folder: ROOT }, 620, 300],
@@ -51,6 +52,18 @@ export default async function scene({ fake, cx, flush, load, repo }) {
   fake.files["/home/demo/.config/herdr-app/keys.json"] = readFileSync(join(repo, "keys.json"), "utf8");
   await (await load("mods/relevo/ui.js")).loadKeys();
   const View = (await load(file))[exported], view = new View();
+  if (name === "settings-codex") {
+    const example = await load("mods/relevo/config.example.js");
+    const demoConfig = JSON.parse(JSON.stringify({ ...example }));
+    delete demoConfig.CODEX;
+    demoConfig.CODEX_ACCOUNTS = [
+      { key: "codex-personal", label: "Personal", letter: "X", launcher: "codex", home: ".codex", bg: "#4fd6be", fg: "#1e2030" },
+      { key: "codex-work", label: "Work", letter: "W", launcher: "codex -p work", home: ".codex-work", bg: "#7aa2f7", fg: "#1e2030" },
+    ];
+    demoConfig.CONTEXTS[0].codexAccount = "codex-personal";
+    demoConfig.CONTEXTS[1].codexAccount = "codex-work";
+    fake.props = { ...fake.props, config: demoConfig };
+  }
   await view.init?.(fake.props, cx);
   await flush();
   if (name === "settings-instructions") view.previewing = "work";

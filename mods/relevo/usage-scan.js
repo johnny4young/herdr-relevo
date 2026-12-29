@@ -9,7 +9,7 @@ import { liveAgySessions } from "./agy-watch.js";
 import { readTerminalTail } from "./terminal-io.js";
 import {
   AWK, AGY_AWK, AGY_SCAN, CLAUDE_SCAN, CODEX_SCAN, CONTEXT_SCAN, LIST, STATE_VERSION, addAgy, addClaude, addCodex, contextOf, cutDay, emptyState, parseList,
-  parseScan, plan, projectFromPath, prune, reportOf, runFolders, SeenIds, upgrade,
+  parseScan, plan, projectFromPath, prune, rekeyCodexRows, reportOf, runFolders, SeenIds, upgrade,
 } from "./lib/usage-scan.js";
 
 const DIR = ".local/state/relevo/usage";
@@ -159,14 +159,24 @@ export class UsageScanner {
     try {
       if (!this.state) await this.load();
       const cut = cutDay(), { listed, complete } = await this.list(), account = new Map();
+      const configuredCodex = new Set(allAccounts().filter((a) => providerOf(a) === PROVIDERS.codex).map((a) => a.key));
+      let migrated = false;
       const changed = [];
       for (const [path, { size, account: key }] of listed) {
         const f = this.state.files[path];
+        const kind = key === "agy" || providerFor(key) === PROVIDERS.agy ? "agy" : providerFor(key) === PROVIDERS.codex ? "codex" : "claude";
+        if (f && kind === "codex") {
+          const oldAccount = f.account ?? "codex";
+          if (oldAccount !== key) {
+            f.account = key;
+            migrated = true;
+            if (!configuredCodex.has(oldAccount) && rekeyCodexRows(this.state, oldAccount, key)) migrated = true;
+          }
+        }
         if (f?.size === size) continue;
         // A file that shrank was rewritten: read it again, and the ids keep its messages from counting twice.
         const from = f && f.size < size ? f.size : 0;
         account.set(path, key);
-        const kind = key === "agy" || providerFor(key) === PROVIDERS.agy ? "agy" : providerFor(key) === PROVIDERS.codex ? "codex" : "claude";
         changed.push({ path, size, from, prev: from ? f.prev ?? "" : "", kind });
       }
       const batches = [
@@ -191,7 +201,7 @@ export class UsageScanner {
         await this.resolve(files);
         for (const file of files) {
           if (kind === "codex") {
-            addCodex(this.state, file, { project: (cwd) => this.project(cwd), cut });
+            addCodex(this.state, file, { account: account.get(file.path) ?? "codex", project: (cwd) => this.project(cwd), cut });
             continue;
           }
           if (kind === "agy") {
@@ -211,7 +221,7 @@ export class UsageScanner {
       }
       // Nothing read and nothing aged out: the saved report is still right, and a write would redraw every mod.
       if (run !== this.scanRun) return;
-      if (prune(this.state, cut, complete ? new Set(listed.keys()) : null) || batches.length || !this.files.report.text || this.legacy) await this.save(true);
+      if (prune(this.state, cut, complete ? new Set(listed.keys()) : null) || batches.length || migrated || !this.files.report.text || this.legacy) await this.save(true);
     } finally {
       if (run === this.scanRun) {
         this.seen?.forget();

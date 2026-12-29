@@ -4,7 +4,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { closeOverlay, openOverlay, props, run, setShared, shared } from "herdr";
 import { theme } from "./lib/readable.js";
-import { CODEX, accountOf, allAccounts, chip, cliFound, codexOn, runnableAccounts, hasRoom, loadClaudeQuotas, providerFor, routing } from "./accounts.js";
+import { CODEX, CODEX_ACCOUNTS, accountOf, allAccounts, chip, cliFound, codexOn, runnableAccounts, hasRoom, loadClaudeQuotas, providerFor, routing } from "./accounts.js";
 import { bestAlternate, fableLimit, quotaRisk } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import * as config from "./config.js";
@@ -32,7 +32,7 @@ export class DeepReviewDialog {
     this.pr = p.pr; this.folder = p.folder;
     this.remember = true;
     this.quotas = null;
-    const start = (shared(DEEP_LAST) ?? deepSetup()).filter((r) => r.account === "repo" || providerFor(r.account).caps.accounts || runnableAccounts().some((a) => a.key === r.account));
+    const start = (shared(DEEP_LAST) ?? deepSetup()).filter((r) => r.account === "repo" || runnableAccounts().some((a) => a.key === r.account));
     this.rows = (start.length ? start : deepSetup()).slice(0, MAX_REVIEWERS).map((r) => this.row(r));
     this.h = cx.focus_handle();
     taskBag(this).track(grabFocus(this.h, cx, () => !this.gone));
@@ -182,7 +182,7 @@ export class DeepReviewDialog {
     const list = field === "account" ? [...["repo", ...runnableAccounts().map((a) => a.key)].map((key) => option(`deep-${i}-account-${key}`, key === "repo" ? "Repository default" : accountOf(key).label, this.accountChoice(t, key, r.model.value()), r.account === key,
         (cx) => this.pick(r, { account: key }, cx))),
       ...(codexOff ? [h_flex().id(`deep-${i}-account-codex-off`).h(31).px(8).gap(6).items_center().opacity(0.5)
-        .child(chip(div, CODEX, 16)).child(div().text_size(13).child("Codex"))
+        .child(chip(div, CODEX_ACCOUNTS[0] ?? CODEX, 16)).child(div().text_size(13).child("Codex"))
         .child(div().id(`deep-${i}-codex-on`).text_size(11).text_color(t.accent).cursor_pointer().on_click((_e, cx) => { cx.stop_propagation(); closeOverlay(props().overlay); openSettings(); })
           .child("off in Settings · turn on"))] : [])]
       : field === "model" ? this.modelOptions(r).map(({ model, note }) => option(`deep-${i}-model-${model || "default"}`, model || "default",

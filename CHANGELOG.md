@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Support multiple Codex accounts with separate launchers and `CODEX_HOME` folders.** Configure `CODEX_ACCOUNTS` (and optional per-context `CONTEXTS[].codexAccount`) in `config.js` or **Settings › Codex** for separate purposes such as personal and work. Each account gets isolated `CODEX_HOME` launches and `.zshrc` protection, independent `codex app-server` quota reads, per-account token attribution (migrating legacy `"codex"` rows without double-counting), multi-home session discovery, live terminal account labeling and cleanup, per-context Runs / Second opinion / Agents sidebar isolation without cross-account Codex quota pooling, note-based Codex-to-Codex handoffs, and reviewer sandbox denial of every configured `<home>/auth.json` across Claude, Codex, and Antigravity reviewers.
 - **Homebrew installs match checkout hashes bit for bit, and the README and landing page cover Homebrew and release installs.** Removed unused Node shebangs from `mods/relevo/runtime/*.mjs` so Homebrew no longer rewrites them during installation, and documented `brew install johnny4young/tap/relevo`, `install-release.sh`, and `relevo update` in `README.md` and `site/index.html`.
 
 ## 0.31.0 · 2026-12-29

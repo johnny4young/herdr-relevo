@@ -5,6 +5,7 @@ import { statusOf, terminalStates, waitDeadline } from './validation.mjs';
 import { HANDOFF_AT } from '../lib/account-status.js';
 import { correctedReset, limitResetAt, limitWait } from '../lib/limit-wait.js';
 import { terminalAccount } from '../lib/handoff.js';
+import { allAccounts } from '../lib/launch.js';
 import { quotaOf } from '../lib/providers.js';
 import { AUTO_RESUME_MAX_SECONDS, usedOf } from '../lib/quota-routing.js';
 import { classifyStopCause } from '../lib/revive.js';
@@ -50,7 +51,7 @@ export function limitStep(task, attempt, seen, { now, userHome }) {
   if (!held && waiting && now >= waitDeadline(attempt)) return { kind: 'stop', why: NOT_RESUMED[labels['agent.resume']] ?? PASSED };
 
   // Fable's own limit shows in no window.
-  const quota = labels['agent.fable'] ? null : savedQuota(userHome, terminalAccount({ labels, agent: actor.agent ?? actor.status?.app }), nowSec);
+  const quota = labels['agent.fable'] ? null : savedQuota(userHome, terminalAccount({ labels, agent: actor.agent ?? actor.status?.app }, { accounts: allAccounts(), home: userHome }), nowSec);
   const asked = limitWait(labels, { status, turn: actor.turn, quota, now: nowSec });
   // A wait chosen before this limit blocked the run is over: only a new one starts it again.
   const chosen = asked.kind === 'waiting' && (!held || asked.markedAt >= (attempt.limitBlockedAt ?? 0));

@@ -4,7 +4,9 @@
 import { appHome, exec, home, notify, run, terminals } from "herdr";
 import { sandbox } from "./lib/trusted-git.js";
 import { setSharedIfChanged } from "./shared-state.js";
-import { accountOf, runnableAccounts, blockDoubt, full, launchArgv, loadClaudeQuotas, providerFor } from "./accounts.js";
+import { accountOf, runnableAccounts, blockDoubt, full, launchArgv, loadClaudeQuotas, providerFor, terminalAccountOf } from "./accounts.js";
+import { contextOf, resolveRunContext } from "./context.js";
+import { PROVIDERS } from "./lib/providers.js";
 import { RUN_LAUNCH, openAgent, repoChecks } from "./run-launch.js";
 import { newGoal } from "./lib/goals.js";
 import { writeGoal } from "./goals-store.js";
@@ -31,9 +33,13 @@ async function repoOf(cwd) {
 }
 
 // Who reviews: another provider than the writer's when it has quota, else another account that does, else one whose block
-// may be over.
-export function opinionAccount(writer, quotas) {
-  const keys = runnableAccounts().map((account) => account.key), mine = providerFor(writer);
+// may be over. When the repo's context names a Codex account, other Codex accounts stay out.
+export function opinionAccount(writer, quotas, { root = null, remote = null } = {}) {
+  const ctxCodex = root || remote ? contextOf(root || remote, { remote })?.codexAccount ?? null : null;
+  const keys = runnableAccounts()
+    .map((account) => account.key)
+    .filter((key) => !ctxCodex || providerFor(key) !== PROVIDERS.codex || key === ctxCodex);
+  const mine = providerFor(writer);
   // A provider whose quota Relevo reads goes before one it can't, within each group.
   const known = (list) => [...list.filter((key) => providerFor(key).caps.quota), ...list.filter((key) => !providerFor(key).caps.quota)];
   const order = [...known(keys.filter((key) => providerFor(key) !== mine)), ...known(keys.filter((key) => providerFor(key) === mine))];
@@ -44,12 +50,17 @@ export function opinionAccount(writer, quotas) {
 // `agent` is the one whose work is reviewed; `cwd` its folder. Returns the task id, or throws with what went wrong.
 export async function askSecondOpinion(agent, cwd, cx) {
   noteUse("opinion");
-  const writer = terminals().find((k) => k.address === agent.address)?.labels?.["agent.account"] ?? null;
-  const quotas = await loadClaudeQuotas().catch(() => ({})), reviewer = opinionAccount(writer, quotas);
+  const term = terminals().find((k) => k.address === agent.address);
+  const writer = terminalAccountOf(term);
+  const { root: repoRoot, sub } = await repoOf(trimSlash(cwd));
+  const [quotas, { remote }] = await Promise.all([
+    loadClaudeQuotas().catch(() => ({})),
+    resolveRunContext(repoRoot).catch(() => ({ remote: null })),
+  ]);
+  const reviewer = opinionAccount(writer, quotas, { root: repoRoot, remote });
   if (!reviewer) throw Error("Every other account is out of quota");
   const doubt = blockDoubt(reviewer, quotas?.[reviewer]);
   if (doubt) notify({ title: "Second opinion", body: doubt, level: "warning" });
-  const { root: repoRoot, sub } = await repoOf(trimSlash(cwd));
   const repo = repoRoot.split("/").pop(), tab = `${repo} · second opinion`, label = accountOf(reviewer).label;
   const where = sub ? `${repo} (started in ${sub})` : repo;
   const goal = { ...newGoal(`goal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, `Second opinion · ${repo}`),

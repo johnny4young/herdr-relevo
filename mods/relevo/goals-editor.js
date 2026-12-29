@@ -13,6 +13,7 @@ import { openWorkflow } from "./workflow.js";
 import { noteUse } from "./run-usage.js";
 import { focusedCwd } from "./panelbar.js";
 import { accountOf, loadClaudeQuotas } from "./accounts.js";
+import { resolveRunContext } from "./context.js";
 import { runAccountsFor, runQuotaAdvice } from "./workflow-runs.js";
 import { parseIssueRef, issuePrompt, issueTitle } from "./lib/issue-prompt.js";
 import { githubRepo, withoutLogin } from "./lib/git.js";
@@ -98,8 +99,11 @@ export class GoalEditor {
             }
           }
           if (root) {
-            const quotas = await loadClaudeQuotas().catch(() => ({}));
-            const picked = runAccountsFor(root, quotas);
+            const [quotas, { remote }] = await Promise.all([
+              loadClaudeQuotas().catch(() => ({})),
+              resolveRunContext(root).catch(() => ({ remote: null })),
+            ]);
+            const picked = runAccountsFor(root, quotas, { remote });
             this.runDefaults = {
               root,
               repo: root.split("/").pop(),

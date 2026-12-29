@@ -74,7 +74,9 @@ export class Workflow extends WorkflowDetail {
     this.form.root.on("change", (_event, cx) => {
       this.executor = ""; this.reviewer = "";
       this.form.executorSearch.set_value(""); this.form.reviewerSearch.set_value("");
-      this.setupReuseNotice = null; this.setupReuseWarning = null; cx.notify();
+      this.setupReuseNotice = null; this.setupReuseWarning = null;
+      this.resolveRootContext?.(cx);
+      cx.notify();
     });
     for (const key of ["title", "criteria"]) onSubmitChord(this.form[key], (cx) => { if (this.composing() && !this.busy) this.create(cx, { start: true }); });
     onSubmitChord(this.form.decision, (cx) => { const task = this.tasks?.find((item) => item.id === this.requestChangesFor); if (task) this.sendChanges(task, cx); });

@@ -117,6 +117,39 @@ test("validate: catches each rule", () => {
   assert.ok(!broken((c) => { c.HANDOFF_ACCOUNT_DIALOG = null; }).includes("handoffAccountDialog"));
   assert.ok(!broken((c) => { c.HANDOFF_ACCOUNT_DIALOG = "ask"; }).includes("handoffAccountDialog"));
   assert.ok(!broken((c) => { c.HANDOFF_ACCOUNT_DIALOG = "skip"; }).includes("handoffAccountDialog"));
+  // CODEX_ACCOUNTS validation: unique keys, unique normalized homes, safe/TOML-clean homes, launcher-vs-home mismatch, empty when USE_CODEX !== false, contexts[].codexAccount.
+  assert.ok(broken((c) => { c.CODEX_ACCOUNTS = []; c.USE_CODEX = true; }).includes("codex"));
+  assert.deepEqual(broken((c) => { c.CODEX_ACCOUNTS = []; c.USE_CODEX = false; }), []);
+  assert.ok(broken((c) => {
+    delete c.CODEX;
+    c.CODEX_ACCOUNTS = [
+      { key: "cx-a", label: "A", letter: "A", launcher: "codex", home: ".codex" },
+      { key: "cx-b", label: "B", letter: "B", launcher: "codex", home: "~/.codex/" },
+    ];
+  }).includes("codex.1.home"));
+  assert.ok(broken((c) => {
+    delete c.CODEX;
+    c.CODEX_ACCOUNTS = [{ key: "personal", label: "Dup", letter: "D", launcher: "codex", home: ".codex" }];
+  }).includes("codex.0.key"));
+  for (const badHome of ["/etc/codex", "../outside", 'a"b', "a\\b"]) {
+    assert.ok(broken((c) => {
+      delete c.CODEX;
+      c.CODEX_ACCOUNTS = [{ key: "cx-bad", label: "Bad", letter: "B", launcher: "codex", home: badHome }];
+    }).includes("codex.0.home"), badHome);
+  }
+  assert.ok(broken((c) => {
+    delete c.CODEX;
+    c.CODEX_ACCOUNTS = [{ key: "cx-m", label: "Mismatch", letter: "M", launcher: "CODEX_HOME=$HOME/.codex-a codex", home: ".codex-b" }];
+  }).includes("codex.0.home"));
+  assert.ok(broken((c) => { c.CONTEXTS[1].codexAccount = "no-such-codex"; }).includes("contexts.1.codexAccount"));
+  assert.deepEqual(broken((c) => {
+    delete c.CODEX;
+    c.CODEX_ACCOUNTS = [
+      { key: "cx-p", label: "Personal", letter: "P", launcher: "codex", home: ".codex" },
+      { key: "cx-w", label: "Work", letter: "W", launcher: "codex -p work", home: ".codex-work" },
+    ];
+    c.CONTEXTS[1].codexAccount = "cx-w";
+  }), []);
 });
 
 test("slug and parseList", () => {

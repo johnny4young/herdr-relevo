@@ -1,12 +1,14 @@
 // What each agent CLI can do, so features ask a provider instead of comparing account keys. Pure.
 // A provider without several accounts has one account, whose key is the provider's key.
+import { DEFAULT_CODEX_CHIP, codexAuthSecrets, codexHomeDir } from "./codex-home.js";
 
 // What a run's Claude agent may not edit in the app folder: its state, locks, mods or settings. A bare "*" would also
 // match the reports folder: app files all carry an extension, folders are listed.
 const APP_DIRS = ["mods", "data", "layouts", "themes", "icons", "frame", "telemetry", "relevo-workflow/artifacts", "relevo-workflow/archive"];
 
 // Under the home folder. A reviewer can read hostile text, and its report reaches a writer that has the network.
-const SECRETS = [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gh", ".config/gcloud", ".netrc", ".npmrc", ".codex/auth.json", ".local/state/relevo/secrets"];
+const BASE_SECRETS = [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gh", ".config/gcloud", ".netrc", ".npmrc", ".local/state/relevo/secrets"];
+const secretsFor = (config) => [...BASE_SECRETS, ...codexAuthSecrets(config)];
 const ENV_FILES = [".env", ".env.local", ".env.*.local"];
 // Codex starts itself again inside its sandbox, so the folders a home install lives in stay readable.
 const CODEX_INSTALLS = [".local/bin", ".local/share/fnm", ".nvm", ".volta", ".bun", ".npm-global", ".codex/packages"];
@@ -70,13 +72,15 @@ export function activeCodexProjectLayers(layers) {
 }
 
 export const PROBE_MARK = "relevo-sandbox: ";
-// $1 is the checkout and $2 the home folder. The mark starts a line of its own, whatever a login shell printed.
+// $1 is the checkout, $2 the home folder, and $3... relative Codex auth.json paths. The mark starts a line of its own.
 const PROBE = `say() { printf '\\n%s\\n' "${PROBE_MARK}$1"; exit; }
-ls "$1" >/dev/null 2>&1 || say "it can't read its checkout"
-ls "$2" >/dev/null 2>&1 && say "it can read the home folder"
-ls "$2/.ssh" >/dev/null 2>&1 && say "it can read ~/.ssh"
-for f in .env .env.local; do cat "$1/$f" >/dev/null 2>&1 && say "it can read the checkout's $f"; done
-if f=$(mktemp "$1/.relevo-probe.XXXXXX" 2>/dev/null); then rm -f "$f"; say "it can write its checkout"; fi
+root=$1; home=$2; shift 2
+ls "$root" >/dev/null 2>&1 || say "it can't read its checkout"
+ls "$home" >/dev/null 2>&1 && say "it can read the home folder"
+ls "$home/.ssh" >/dev/null 2>&1 && say "it can read ~/.ssh"
+for a in "$@"; do cat "$home/$a" >/dev/null 2>&1 && say "it can read ~/$a"; done
+for f in .env .env.local; do cat "$root/$f" >/dev/null 2>&1 && say "it can read the checkout's $f"; done
+if f=$(mktemp "$root/.relevo-probe.XXXXXX" 2>/dev/null); then rm -f "$f"; say "it can write its checkout"; fi
 say ok`;
 
 export const PROVIDERS = {
@@ -122,13 +126,13 @@ export const PROVIDERS = {
     // `autoAllowBashIfSandboxed` and still reviews each command, and disables `allowNewRepositories` over user settings.
     // A reviewer gets dontAsk, which denies what no rule allows, reads outside its checkout too, and starts without
     // the person's hooks, which can pull it off the review.
-    runArgs({ role, home, sandboxed }) {
+    runArgs({ role, home, sandboxed, config }) {
       const reports = `${home}/relevo-workflow/reports`;
       const reviewer = role === "reviewer";
       const deny = [
         ...["*.*", "relevo-workflow/*.*", ...APP_DIRS.map((dir) => `${dir}/**`)].map((glob) => `Edit(/${home}/${glob})`),
         "Bash(hc server stop:*)", "Bash(hc server restart:*)", "Bash(hc update:*)",
-        ...(reviewer ? [...SECRETS.map((name) => `Read(~/${name})`), ...ENV_FILES.map((name) => `Read(**/${name})`)] : []),
+        ...(reviewer ? [...secretsFor(config).map((name) => `Read(~/${name})`), ...ENV_FILES.map((name) => `Read(**/${name})`)] : []),
       ];
       const settings = { ...(sandboxed ? { sandbox: { enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true, allowNewRepositories: false } } : {}),
         permissions: { allow: [`Edit(/${reports}/*.json)`], deny }, ...(reviewer ? { disableAllHooks: true } : {}) };
@@ -142,15 +146,18 @@ export const PROVIDERS = {
     bin: "codex",
     apps: ["codex"],
     integration: "codex",
-    chip: { label: "Codex", letter: "X", bg: "#4fd6be", fg: "#1e2030" },
+    chip: DEFAULT_CODEX_CHIP,
     // Uses Codex's own default model unless RUN_CODEX_MODEL is set in config.js: no list to pick from.
     models: [],
     efforts: ["minimal", "low", "medium", "high", "xhigh"],
     speeds: ["standard", "fast", "ultrafast"],
-    caps: { accounts: false, fork: false, quota: true, usage: true, skills: false, writer: true, runs: true },
+    caps: { accounts: true, fork: false, quota: true, usage: true, skills: false, writer: true, runs: true },
     promptArgs: (prompt) => [prompt],
     defaultModel: (config) => String(config?.RUN_CODEX_MODEL ?? "").trim(),
-    usageDirs: (_a, home) => [`${home}/.codex/sessions`, `${home}/.codex/archived_sessions`],
+    usageDirs: (a, home) => {
+      const dir = codexHomeDir(a, home);
+      return [`${dir}/sessions`, `${dir}/archived_sessions`];
+    },
     // Model goes with -m (replacing any base -m or prepending when omitted); effort/service tier go as config overrides.
     modelArgs(r, base) {
       const args = [...base], at = args.indexOf("-m");
@@ -173,12 +180,13 @@ export const PROVIDERS = {
         const untrusted = untrustedProjectArg(root);
         const entries = (paths, access) => paths.map((name) => `"${name}"="${access}"`).join(",");
         const checkout = `{"."="read",${entries(ENV_FILES.map((name) => `**/${name}`), "deny")}}`;
+        const authDenies = entries(codexAuthSecrets(config).map((s) => `~/${s}`), "deny");
         const name = reviewerName();
         return [
           ...modelFlag,
           "--ask-for-approval", "never",
           "-c", `default_permissions="${name}"`,
-          "-c", `permissions.${name}.filesystem={"/"="read","~"="deny",${entries(CODEX_INSTALLS.map((name) => `~/${name}`), "read")},":workspace_roots"=${checkout},${JSON.stringify(reports)}="write"}`,
+          "-c", `permissions.${name}.filesystem={"/"="read","~"="deny",${entries(CODEX_INSTALLS.map((name) => `~/${name}`), "read")},${authDenies},":workspace_roots"=${checkout},${JSON.stringify(reports)}="write"}`,
           "-c", untrusted,
         ];
       }
@@ -193,13 +201,13 @@ export const PROVIDERS = {
     },
     // The CLI's arguments to try a reviewer's permissions on its checkout, with the trust `args` gives it. Its config sets
     // no environment for the check.
-    reviewerProbe(args, root, home) {
+    reviewerProbe(args, root, home, authPaths = [".codex/auth.json"]) {
       const rules = args.filter((_, i) => isReviewerRule(args, i));
       const name = REVIEWER_RULE.exec(rules[0] ?? "")?.[2];
       if (!name) throw Error("A Codex reviewer needs its sandbox permissions");
       const trust = args.filter((arg, i) => args[i - 1] === "-c" && PROJECT_OVERRIDE.test(arg));
       return ["sandbox", "-P", name, ...[...rules, ...trust].flatMap((rule) => ["-c", rule]),
-        "-C", root, "--", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "/bin/sh", "-c", PROBE, "sh", root, home];
+        "-C", root, "--", "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "/bin/sh", "-c", PROBE, "sh", root, home, ...authPaths];
     },
     reviewerConfigProbe(args) {
       return ["app-server", ...collectConfigOverrides(args)];
@@ -244,7 +252,7 @@ export const PROVIDERS = {
     modelArgs: (r, base) => [...base, ...(r.model ? ["--model", r.model] : []), ...(r.effort ? ["--effort", r.effort] : [])],
     // Auto mode approves edits and safe commands for writers. Not plan mode for reviewers: it asks before writing the
     // report. agy reads anywhere unless denied, a deny beats any allow, and its rules take absolute paths, not ~ or **.
-    runArgs({ role, home, sandboxed, root, userHome }) {
+    runArgs({ role, home, sandboxed, root, userHome, config }) {
       const reports = `${home}/relevo-workflow/reports`;
       if (role === "reviewer") {
         const settings = {
@@ -252,7 +260,7 @@ export const PROVIDERS = {
           permissions: {
             allow: [`write_file(${reports})`, `edit_file(${reports})`],
             deny: ["command(*)", `write_file(${root})`, `edit_file(${root})`,
-              ...[...SECRETS.map((name) => `${userHome}/${name}`), `${root}/.env`, `${root}/.env.local`].map((name) => `read_file(${name})`)],
+              ...[...secretsFor(config).map((name) => `${userHome}/${name}`), `${root}/.env`, `${root}/.env.local`].map((name) => `read_file(${name})`)],
           },
         };
         return ["--add-dir", reports, "--settings", JSON.stringify(settings), ...(sandboxed ? ["--sandbox"] : [])];

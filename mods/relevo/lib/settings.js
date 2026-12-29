@@ -4,6 +4,7 @@ import { CODEX_APPROVALS_SETTING } from "./glance.js";
 import { DEFAULT_DEEP_REVIEW, checkDeepReview } from "./deep-setup.js";
 import { OWNER } from "./github.js";
 import { PROVIDERS, providerOf } from "./providers.js";
+import { DEFAULT_CODEX_HOME, configuredCodexAccounts, extractLauncherCodexHome, hasExplicitCodexAccounts, normalizeCodexRelHome } from "./codex-home.js";
 import { validateReviewRulesSource } from "./review-rules.js";
 import { QUOTA_STRATEGIES } from "./quota-routing.js";
 import { HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog } from "./handoff.js";
@@ -76,7 +77,7 @@ const flat = (name, v) => {
 };
 
 // What Settings edits; anything else config.js exports is written back as it was.
-const EDITED = ["ACCOUNTS", "CODEX", "USE_CODEX", "OTHER_CLIS", "IGNORED_CLIS", "CONTEXTS", "FALLBACK", "REPOS_ROOT", "BACKUPS_ROOT", "SKILLS", "REPLIES", "DEEP_REVIEW", "QUOTA_POLLING", "QUOTA_STRATEGY", "ALERTS_VIA", "HANDOFF_ACCOUNT_DIALOG", "REVIEW_OWNERS"];
+const EDITED = ["ACCOUNTS", "CODEX", "CODEX_ACCOUNTS", "USE_CODEX", "OTHER_CLIS", "IGNORED_CLIS", "CONTEXTS", "FALLBACK", "REPOS_ROOT", "BACKUPS_ROOT", "SKILLS", "REPLIES", "DEEP_REVIEW", "QUOTA_POLLING", "QUOTA_STRATEGY", "ALERTS_VIA", "HANDOFF_ACCOUNT_DIALOG", "REVIEW_OWNERS"];
 export const QUOTA_POLLING_MODES = ["passive", "direct"];
 export const configuredQuotaPolling = (c) => (QUOTA_POLLING_MODES.includes(c?.QUOTA_POLLING) ? c.QUOTA_POLLING : null);
 export { QUOTA_STRATEGIES };
@@ -115,6 +116,12 @@ function others(c) {
 }
 
 export function renderConfig(c) {
+  const codexBlock = hasExplicitCodexAccounts(c)
+    ? [
+      "// Separate Codex accounts (e.g. personal and work), each with its own launcher and CODEX_HOME under home.",
+      list("CODEX_ACCOUNTS", c.CODEX_ACCOUNTS),
+    ]
+    : [block(c.CODEX ?? configuredCodexAccounts(c)[0], 0, "export const CODEX = ", ";")];
   return [
     "// Everything personal to one setup: accounts, contexts, folders and skills. Relevo's Settings rewrites this file.",
     "",
@@ -123,7 +130,7 @@ export function renderConfig(c) {
     "// An account outside ~/.claude doesn't load its CLAUDE.md and rules; Settings > Health can share them.",
     list("ACCOUNTS", c.ACCOUNTS),
     "",
-    block(c.CODEX, 0, "export const CODEX = ", ";"),
+    ...codexBlock,
     "// false: Codex stays out of every account list and every default (runs, second opinions, deep reviews, handoffs).",
     flat("USE_CODEX", c.USE_CODEX ?? true),
     "",
@@ -191,6 +198,10 @@ export function validate(c) {
   const errors = [];
   const fail = (at, message) => errors.push({ at, message });
   const accounts = c.ACCOUNTS ?? [], contexts = c.CONTEXTS ?? [];
+  const useCodexList = hasExplicitCodexAccounts(c);
+  const emptyCodexList = Array.isArray(c.CODEX_ACCOUNTS) && c.CODEX_ACCOUNTS.length === 0;
+  const codexList = useCodexList ? c.CODEX_ACCOUNTS : (c.CODEX ? [c.CODEX] : []);
+  const legacyCodexKey = !useCodexList ? c.CODEX?.key : null;
   if (!accounts.length) fail("accounts", "Add at least one account");
   const seen = new Set();
   accounts.forEach((a, i) => {
@@ -200,20 +211,48 @@ export function validate(c) {
     }
     if (a.provider && !PROVIDERS[a.provider]) fail(`accounts.${i}.provider`, `${name}: provider is one of ${Object.keys(PROVIDERS).join(", ")}`);
     if (a.key && !/^[A-Za-z0-9_-]+$/.test(a.key)) fail(`accounts.${i}.key`, `${name}: the key takes letters, digits and dashes`);
-    else if (a.key && (seen.has(a.key) || a.key === c.CODEX?.key)) fail(`accounts.${i}.key`, `${name}: key "${a.key}" is taken`);
+    else if (a.key && (seen.has(a.key) || (legacyCodexKey && a.key === legacyCodexKey))) fail(`accounts.${i}.key`, `${name}: key "${a.key}" is taken`);
     seen.add(a.key);
     if (a.letter && [...a.letter].length > 2) fail(`accounts.${i}.letter`, `${name}: the letter is one or two characters`);
     for (const field of ["bg", "fg"]) {
       if (a[field] && !isHex(a[field])) fail(`accounts.${i}.${field}`, `${name}: ${field} is a hex color like #1e2030`);
     }
   });
-  for (const field of ACCOUNT_FIELDS) if (!c.CODEX?.[field]?.trim()) fail(`codex.${field}`, `Codex: ${field} is required`);
+  if ((emptyCodexList || !codexList.length) && c.USE_CODEX !== false) {
+    fail("codex", "Codex: add at least one Codex account or turn Codex off");
+  }
+  const codexKeys = new Set(), seenCodexHomes = new Set();
+  codexList.forEach((a, i) => {
+    const prefix = useCodexList ? `codex.${i}` : "codex";
+    const name = useCodexList ? (a?.label || `Codex ${i + 1}`) : "Codex";
+    const required = useCodexList ? ["key", "label", "letter", "launcher"] : ACCOUNT_FIELDS;
+    for (const field of required) if (!a?.[field]?.trim()) fail(`${prefix}.${field}`, `${name}: ${field} is required`);
+    if (a?.key && !/^[A-Za-z0-9_-]+$/.test(a.key)) fail(`${prefix}.key`, `${name}: the key takes letters, digits and dashes`);
+    else if (a?.key && (seen.has(a.key) || codexKeys.has(a.key))) fail(`${prefix}.key`, `${name}: key "${a.key}" is taken`);
+    if (a?.letter && [...a.letter].length > 2) fail(`${prefix}.letter`, `${name}: the letter is one or two characters`);
+    for (const field of ["bg", "fg"]) {
+      if (a?.[field] && !isHex(a[field])) fail(`${prefix}.${field}`, `${name}: ${field} is a hex color like #1e2030`);
+    }
+    const hasHome = a?.home != null && String(a.home).trim() !== "";
+    const normHome = hasHome ? normalizeCodexRelHome(a.home) : (extractLauncherCodexHome(a?.launcher) ?? DEFAULT_CODEX_HOME);
+    if (hasHome && !normHome) {
+      fail(`${prefix}.home`, `${name}: home must be a relative folder under home (no /, .., quotes or backslashes)`);
+    } else if (hasHome) {
+      const fromLauncher = extractLauncherCodexHome(a?.launcher);
+      if (fromLauncher && fromLauncher !== normHome) {
+        fail(`${prefix}.home`, `${name}: home "${normHome}" does not match CODEX_HOME="${fromLauncher}" in launcher`);
+      }
+    }
+    if (normHome && seenCodexHomes.has(normHome)) fail(`${prefix}.home`, `${name}: Codex home "${normHome}" is already used by another account`);
+    if (normHome) seenCodexHomes.add(normHome);
+    if (a?.key) codexKeys.add(a.key);
+  });
   const clis = new Set();
   (c.OTHER_CLIS ?? []).forEach((a, i) => {
     const p = PROVIDERS[a.provider], name = a.label || p?.name || `CLI ${i + 1}`;
     if (!p || p.caps.accounts || p.key === "codex") fail(`otherClis.${i}.provider`, `${name}: provider is a one-login CLI other than Codex`);
     else if (a.key !== p.key) fail(`otherClis.${i}.key`, `${name}: its key is "${p.key}", as its provider`);
-    else if (seen.has(a.key) || clis.has(a.key)) fail(`otherClis.${i}.key`, `${name}: key "${a.key}" is taken`);
+    else if (seen.has(a.key) || codexKeys.has(a.key) || clis.has(a.key)) fail(`otherClis.${i}.key`, `${name}: key "${a.key}" is taken`);
     for (const field of ACCOUNT_FIELDS) if (!a[field]?.trim?.()) fail(`otherClis.${i}.${field}`, `${name}: ${field} is required`);
     clis.add(a.key);
   });
@@ -226,6 +265,9 @@ export function validate(c) {
     else if (contextKeys.has(ctx.key)) fail(`contexts.${i}.label`, `${name}: key "${ctx.key}" is taken`);
     contextKeys.add(ctx.key);
     if (!seen.has(ctx.account)) fail(`contexts.${i}.account`, `${name}: pick one of the accounts`);
+    if (ctx.codexAccount != null && ctx.codexAccount !== "" && !codexKeys.has(ctx.codexAccount)) {
+      fail(`contexts.${i}.codexAccount`, `${name}: pick one of the Codex accounts`);
+    }
   });
   if (contexts[0]?.orgs?.length) fail("contexts.0.orgs", "The first context is the default and claims no orgs");
   const fallback = c.FALLBACK ?? [];
@@ -262,6 +304,6 @@ export function validate(c) {
   }
   if (new Set(c.REPLIES ?? []).size !== (c.REPLIES ?? []).length) fail("replies", "Replies: each one once");
   const runnable = (c.OTHER_CLIS ?? []).filter((a) => PROVIDERS[a.provider]?.caps.runs);
-  errors.push(...checkDeepReview(c.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW, [...accounts, ...(c.CODEX?.key ? [{ ...c.CODEX, provider: "codex" }] : []), ...runnable]));
+  errors.push(...checkDeepReview(c.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW, [...accounts, ...codexList.filter((a) => a?.key).map((a) => ({ ...a, provider: "codex" })), ...runnable]));
   return errors;
 }

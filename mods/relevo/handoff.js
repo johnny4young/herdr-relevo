@@ -4,7 +4,7 @@ import { appHome, exec, run, home, agents, panes, terminals, notify, props, shar
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
 import { resetClock, resumesLabel } from "./lib/time.js";
-import { ACCOUNTS, accountOf, agentAccounts, blockDoubt, claudeAccounts, loadClaudeQuotas, chip, full, providerFor, routing } from "./accounts.js";
+import { accountOf, agentAccounts, allAccounts, blockDoubt, claudeAccounts, loadClaudeQuotas, chip, full, providerFor, routing, terminalAccountOf } from "./accounts.js";
 import { band, button, digit, grabFocus, held, keycap, menuTitle, spinner, surface } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
 import { FABLE_LIMITS, bestAlternate, expiringReason, fableLimit, movedRoute, rankAlternates } from "./lib/quota-routing.js";
@@ -12,7 +12,7 @@ import { limitQuota, limitResetAt, limitWait, WAIT_RESET_LABEL, waitResetValue }
 import { agentModel, clearFableLimit } from "./fable-limit.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
 import { staleQuotaAge, tightestWindow } from "./lib/account-status.js";
-import { HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder, pullNotice, sendNotice } from "./lib/handoff.js";
+import { HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder, pullNotice, sendNotice } from "./lib/handoff.js";
 import { copyRan, endCopy } from "./desktop-copy.js";
 import { dropFolder } from "./lib/secrets.js";
 import { PROMPTS } from "./lib/launch.js";
@@ -30,7 +30,7 @@ export function openHandoff(address = null, reason = null) {
   const a = agents().find((x) => (address ? x.address === address : x.focused));
   if (!a) return notify({ title: "Focus the agent to hand off first", level: "info" });
   const cwd = panes().find((p) => p.pane === a.pane)?.cwd;
-  const k = terminals().find((x) => x.address === a.address), from = terminalAccount(k);
+  const k = terminals().find((x) => x.address === a.address), from = terminalAccountOf(k);
   const rows = agentAccounts().length;
   openOverlay({
     mod: "relevo", kind: "popup", width: 380, height: Math.max(188, 44 + rows * 48),
@@ -51,7 +51,7 @@ export function openDesktopHandoff({ id, title, project, cwd, account, model, tr
 
 // From a full account: its focused agent, else one stopped by limit, else waiting on you, else working.
 export function handoffAgent(account) {
-  const byAddr = new Map(terminals().filter((k) => terminalAccount(k) === account).map((k) => [k.address, k]));
+  const byAddr = new Map(terminals().filter((k) => terminalAccountOf(k) === account).map((k) => [k.address, k]));
   const list = agents().filter((a) => byAddr.has(a.address));
   return list.find((x) => x.focused)
     ?? list.find((x) => byAddr.get(x.address)?.labels?.["agent.stop"] === "rate_limit")
@@ -72,7 +72,7 @@ const modelOf = (address) => agentModel(terminals().find((k) => k.address === ad
 export const handoffModel = (account) => modelOf(handoffAgent(account)?.address);
 
 export function stoppedFableAgent(account) {
-  const stopped = new Set(terminals().filter((k) => terminalAccount(k) === account && k.labels?.["agent.stop"] && k.labels["agent.fable"]).map((k) => k.address));
+  const stopped = new Set(terminals().filter((k) => terminalAccountOf(k) === account && k.labels?.["agent.stop"] && k.labels["agent.fable"]).map((k) => k.address));
   return agents().find((a) => stopped.has(a.address)) ?? null;
 }
 
@@ -165,7 +165,7 @@ export class Handoff {
   go(to, cx) {
     const p = props();
     if (this.busy || !p?.cwd) return;
-    const plan = p.reason === "cache" ? { mode: "note" } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: home() });
+    const plan = p.reason === "cache" ? { mode: "note" } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: allAccounts(), home: home() });
     if (plan.mode === "resume" && providerFor(to).key === "claude" && !configuredAccountDialog(p.config ?? config)) {
       this.askDialog = { to, at: Date.now() };
       this.error = null;
@@ -226,7 +226,7 @@ export class Handoff {
 
   // Accounts with room first, numbered; full ones after them, and the one being left last.
   rows() {
-    const p = props(), plan = (to) => (p.reason === "cache" ? { mode: "note" } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: home() }));
+    const p = props(), plan = (to) => (p.reason === "cache" ? { mode: "note" } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: allAccounts(), home: home() }));
     const { strategy, disabled, limits } = routing({ strategy: p.strategy });
     // A heavy context with no cache can start again on its own account too. A Desktop session only goes on as a copy.
     const offered = agentAccounts().filter((a) => p.source !== "desktop" || a.key === p.from || plan(a.key).mode === "resume");

@@ -9,7 +9,7 @@ import { acquireOwned, atomic, privateDir, releaseOwned, stateDir } from './stor
 import { withLimit } from './host.mjs';
 import { statusOf } from './validation.mjs';
 import * as defaultConfig from '../config.js';
-import { ACCOUNTS, accountOf, findAccount, launchArgv, providerFor } from '../lib/launch.js';
+import { accountOf, allAccounts, findAccount, launchArgv, providerFor } from '../lib/launch.js';
 import { HANDOFF_ACCOUNT_DIALOG_MODES, NOTES, OUTCOME_COMMAND, SEED_MARK, accountDialogEnv, handoffPlan, notePrompt, outcomeId, outcomesFolder, resumePrompt } from '../lib/handoff.js';
 import { atomicWriteArgv } from '../lib/atomic-write.js';
 import { withAccountDialog } from '../lib/settings.js';
@@ -133,7 +133,7 @@ async function move(host, p, result, over, cfg) {
     if (!await host.canOpenIn(p.space)) throw Error("Herdr can't open a tab beside this agent, so it wasn't stopped");
     if (!await stopAgent(host, p.terminal)) throw Error("Couldn't stop this agent, so nothing started");
   }
-  const plan = p.reason === 'cache' ? { mode: 'note' } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: host.home() });
+  const plan = p.reason === 'cache' ? { mode: 'note' } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: allAccounts(), home: host.home() });
   let argv;
   if (plan.mode === 'resume' && seedResume(plan)) {
     const env = providerFor(to).key === 'claude' ? accountDialogEnv(p.accountDialog ?? cfg.HANDOFF_ACCOUNT_DIALOG) : null;

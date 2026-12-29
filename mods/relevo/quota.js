@@ -1,6 +1,8 @@
 import { appHome, exec, home, readTextFile, setShared, shared } from "herdr";
 import * as config from "./config.js";
 import { CLI_FOUND, agentAccounts } from "./accounts.js";
+import { isExplicitCodexList, pos } from "./lib/launch.js";
+import { DEFAULT_CODEX_HOME, codexHomeEnvPrefix, normalizeCodexRelHome } from "./lib/codex-home.js";
 import { agyUsage, parseCodexRateLimits, providerOf } from "./lib/providers.js";
 import { shellArgv, wrapServerLaunch, withoutProfile } from "./lib/session-env.js";
 import { nodeBin } from "./runtime-cli.js";
@@ -112,17 +114,24 @@ async function codexDirect() {
 
 export async function codexAppServer(account) {
   const launcher = account?.launcher?.trim() || "codex";
-  const inFlight = codexInFlight.get(launcher);
+  const relHome = normalizeCodexRelHome(account?.home) ?? DEFAULT_CODEX_HOME;
+  const cacheKey = `${launcher}\0${relHome}`;
+  const inFlight = codexInFlight.get(cacheKey);
   if (inFlight) return inFlight;
-  const at = Date.now(), last = shared(CODEX_READS)?.[launcher];
+  const at = Date.now(), last = shared(CODEX_READS)?.[cacheKey];
   if (last && at - last.startedAt < CODEX_EVERY_MS) return last;
-  const keep = (entry) => setShared(CODEX_READS, { ...shared(CODEX_READS), [launcher]: { ...entry, startedAt: at } });
+  const keep = (entry) => setShared(CODEX_READS, { ...shared(CODEX_READS), [cacheKey]: { ...entry, startedAt: at } });
   keep(last ?? { error: "still reading", at });
 
   const read = async () => {
     // The launcher runs in the interactive login shell, as sessions do, so aliases and functions pick its login.
+    const { prefix, values } = codexHomeEnvPrefix({ ...account, provider: "codex", launcher, home: relHome }, {
+      explicitList: isExplicitCodexList(),
+      start: 1,
+      pos,
+    });
     const r = await exec(await nodeBin(), [`${appHome()}/mods/relevo/runtime/codex-quota.mjs`, String(CODEX_TIMEOUT_MS), String(CODEX_GRACE_MS),
-      ...wrapServerLaunch(withoutProfile(shellArgv(`${launcher} app-server`)))], { timeout: CODEX_TIMEOUT_MS + 5000 }).catch(() => null);
+      ...wrapServerLaunch(withoutProfile(shellArgv(`${prefix}${launcher} app-server`, ...values)))], { timeout: CODEX_TIMEOUT_MS + 5000 }).catch(() => null);
     if (!r) return { error: "codex app-server did not start", fallback: true };
     const parsed = parseCodexRateLimits(r.stdout), rpc = rpcError(r.stdout);
     const tail = String(r.stderr ?? "").trim().split(/\r?\n/).slice(-10);
@@ -137,16 +146,18 @@ export async function codexAppServer(account) {
     keep(entry);
     return entry;
   });
-  codexInFlight.set(launcher, run);
+  codexInFlight.set(cacheKey, run);
   try {
     return await run;
   } finally {
-    if (codexInFlight.get(launcher) === run) codexInFlight.delete(launcher);
+    if (codexInFlight.get(cacheKey) === run) codexInFlight.delete(cacheKey);
   }
 }
 
 // Whether ~/.codex/auth.json is this launcher's login. Anything it can't tell counts as another account's.
 async function usesDefaultLogin(account) {
+  const relHome = normalizeCodexRelHome(account?.home) ?? DEFAULT_CODEX_HOME;
+  if (relHome !== DEFAULT_CODEX_HOME) return false;
   if ((account?.launcher?.trim() || "codex") !== "codex") return false;
   const [cmd, ...args] = shellArgv(CODEX_HOME_SCRIPT, OPENAI);
   const r = await exec(cmd, args, { timeout: FETCH_TIMEOUT_MS }).catch(() => null);

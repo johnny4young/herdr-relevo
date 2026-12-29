@@ -44,8 +44,9 @@ test("every provider declares the same capabilities and its efforts", () => {
 
 test("a terminal's account: the hook's label, else a single-account provider by its app", () => {
   assert.equal(terminalAccount({ labels: { "agent.account": "team" }, agent: "claude" }), "team");
-  assert.equal(terminalAccount({ labels: {}, agent: "codex" }), "codex");
-  // Claude has several accounts, so its app alone doesn't say which.
+  assert.equal(terminalAccount({ labels: {}, agent: "agy" }), "agy");
+  // Claude and Codex can have several accounts, so their app alone doesn't say which without a single-account list.
+  assert.equal(terminalAccount({ labels: {}, agent: "codex" }), null);
   assert.equal(terminalAccount({ labels: {}, agent: "claude" }), null);
   assert.equal(terminalAccount({ labels: {}, agent: "pi" }), null);
 });
@@ -220,9 +221,32 @@ test("a sandboxed Claude writer stays in auto mode, and the sandbox approves no 
 });
 
 test("an app alone names the account only for a provider with one", () => {
-  assert.equal(accountOfApp("codex"), "codex");
+  assert.equal(accountOfApp("codex"), null);
+  assert.equal(accountOfApp("agy"), "agy");
   assert.equal(accountOfApp("claude-code"), null);
   assert.equal(accountOfApp(undefined), null);
+});
+
+test("multi-home Codex reviewers deny every configured Codex auth.json across Claude, Codex, and Antigravity", () => {
+  const config = {
+    CODEX_ACCOUNTS: [
+      { key: "codex-personal", label: "Personal", letter: "X", launcher: "codex", home: ".codex" },
+      { key: "codex-work", label: "Work", letter: "W", launcher: "codex -p work", home: ".codex-work" },
+    ],
+  };
+  const launch = { role: "reviewer", home: "/app", sandboxed: false, root: "/wt", userHome: "/me", config };
+  const claudeDeny = JSON.parse(PROVIDERS.claude.runArgs(launch)[5]).permissions.deny;
+  assert.ok(claudeDeny.includes("Read(~/.codex/auth.json)"));
+  assert.ok(claudeDeny.includes("Read(~/.codex-work/auth.json)"));
+  const agyDeny = JSON.parse(PROVIDERS.agy.runArgs(launch)[3]).permissions.deny;
+  assert.ok(agyDeny.includes("read_file(/me/.codex/auth.json)"));
+  assert.ok(agyDeny.includes("read_file(/me/.codex-work/auth.json)"));
+  const codexProfile = PROVIDERS.codex.runArgs(launch).find((a) => a.startsWith("permissions."));
+  assert.ok(codexProfile.includes('"~/.codex/auth.json"="deny"'));
+  assert.ok(codexProfile.includes('"~/.codex-work/auth.json"="deny"'));
+  const probe = PROVIDERS.codex.reviewerProbe(PROVIDERS.codex.runArgs(launch), "/wt", "/me", [".codex/auth.json", ".codex-work/auth.json"]);
+  assert.deepEqual(probe.slice(-2), [".codex/auth.json", ".codex-work/auth.json"]);
+  assert.deepEqual(PROVIDERS.codex.usageDirs({ home: ".codex-work" }, "/h"), ["/h/.codex-work/sessions", "/h/.codex-work/archived_sessions"]);
 });
 
 test("Antigravity runs writers in auto mode; its reviewers write only their report and read no credentials", async () => {
