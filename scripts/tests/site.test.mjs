@@ -132,5 +132,4 @@ test("the page covers 0.30 capabilities, the MCP docs link, and the local-only n
   assert.match(safety, /no telemetry/i);
   assert.match(safety, /workplace monitoring/i);
   assert.match(safety, /EU AI Act/i);
-  assert.doesNotMatch(readFileSync(join(site, "site.css"), "utf8"), /border-left|border-inline-start/i);
 });

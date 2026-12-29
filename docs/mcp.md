@@ -105,4 +105,4 @@ Relevo's local Runs coordinator (`mods/relevo/runtime/cli.mjs`) and Land Train r
 Use the two tools according to their boundary:
 
 - **While your Mac is awake:** a local Janusly instance reads `relevo_quotas`, `relevo_runs`, and `relevo_land_trains` over stdio to make quota-, run-, and merge-train-aware workflow decisions and enqueue durable follow-up jobs in Janusly's Postgres-backed queue.
-- **After your Mac sleeps:** local agents and Land Trains wait until wake, while already-queued jobs continue running in Janusly off-laptop. For push notifications from Relevo into an external workflow runner while awake, pair with `node scripts/relevo.mjs glance forward` webhooks (see [docs/glance.md](glance.md)).
+- **After your Mac sleeps:** local agents and Land Trains wait until it wakes, and so does a Janusly running on it. Only work already handed to a Janusly worker on another machine goes on, without reading Relevo. For push notifications from Relevo into an external workflow runner while awake, pair with `node scripts/relevo.mjs glance forward` webhooks (see [docs/glance.md](glance.md)).

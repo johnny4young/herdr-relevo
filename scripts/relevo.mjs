@@ -91,7 +91,8 @@ export function sourceFiles(source, on = PANEL_KEYS) {
   return files;
 }
 
-export const defaultHome = () => os.homedir() || (() => { try { return os.userInfo().homedir; } catch { return ''; } })();
+// No empty last resort: it would make every path relative to the current folder.
+export const defaultHome = () => os.homedir() || os.userInfo().homedir;
 export const versionOf = (source) => /^## (\d+\.\d+\.\d+)/m.exec(read(path.join(source, 'CHANGELOG.md'))?.toString() ?? '')?.[1] ?? 'unknown';
 const manifestPath = (root) => path.join(root, STATE, 'installed.json');
 export function readManifest(root) {

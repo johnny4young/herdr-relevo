@@ -469,8 +469,7 @@ shows.
   background-task marker, ticket time falls back to the ticket in the branch name, and a command or plan longer than the
   agent's screen shows as "Can't read all of what this asks" instead of whole. The card only uses a note when it is the one request noted as the wait began and its end is
   exactly what the screen still shows. To set it up, tell your agent: `Read ~/.config/herdr-app/mods/relevo/hooks/HOOK.md and follow it.`
-
-- **Local-only, no telemetry, not workplace monitoring**: Relevo runs strictly on your own computer for your own workflow. Multi-app session and transcript reads (Claude Code, Codex, Antigravity, Claude Desktop) never leave your Mac, and Relevo has no telemetry or central server. It is built as a personal developer tool—not for employer surveillance or workplace performance monitoring (EU AI Act Art. 50 / workplace monitoring boundary).
+- **Local-only, no telemetry, not workplace monitoring**: Relevo runs on your own computer, for your own work, with no telemetry and no hosted service. What it reads of your Claude Code, Codex, Antigravity and Claude Desktop sessions leaves your Mac only through the agents and reviewers it starts for you (and so their model providers), and the MCP clients, Glance feeds and webhooks you set up. It is built as a personal developer tool—not for employer surveillance or workplace performance monitoring (EU AI Act workplace monitoring boundary).
 
 ## Website
 

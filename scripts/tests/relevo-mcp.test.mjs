@@ -3,12 +3,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { TOOLS, handleMessage, runMcpServer } from "../relevo-mcp.mjs";
-import { main } from "../relevo.mjs";
+import { defaultHome, main } from "../relevo.mjs";
 
 const RELEVO_CLI = resolve(dirname(fileURLToPath(import.meta.url)), "../relevo.mjs");
 
@@ -204,4 +204,10 @@ test("relevo.mjs mcp with HOME='' does not read relative to cwd and resolves OS 
   const { home, expected } = JSON.parse(resolved.stdout);
   assert.equal(home, expected);
   assert.ok(home.length > 0);
+});
+
+test("a home that can't be resolved is an error, never the current folder", (t) => {
+  t.mock.method(os, "homedir", () => "");
+  t.mock.method(os, "userInfo", () => { throw new Error("no passwd entry"); });
+  assert.throws(defaultHome, /no passwd entry/);
 });
