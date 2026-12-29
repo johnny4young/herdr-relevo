@@ -5,6 +5,7 @@ import { contextOfPath, inFocus } from "./context.js";
 import { CONTEXTS, FALLBACK } from "./config.js";
 import { runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
 import { WAIT_ARMED_LABEL, WAIT_RESET_LABEL, bestAlternate, limitResetAt, shouldPreferWait, waitResetState } from "./lib/quota-routing.js";
+import { handoffModel } from "./handoff.js";
 import { newResults } from "./lib/run-alerts.js";
 import { batchScope } from "./lib/workflow-preferences.js";
 import { VERDICT } from "./lib/run-words.js";
@@ -211,7 +212,7 @@ export function quotaAlerts(quotas, opts = {}) {
         : (Number.isFinite(w.resets) && w.resets > now ? w.resets : limitResetAt(q, now));
       const resetStr = effectiveReset ? clock(effectiveReset, now) : null;
       const preferWait = shouldPreferWait({ strategy: routeOpts.strategy, resetsAt: effectiveReset, now });
-      const alt = handoff && !preferWait ? bestAlternate(key, FALLBACK, quotas, routeOpts) : null;
+      const alt = handoff && !preferWait ? bestAlternate(key, FALLBACK, quotas, { ...routeOpts, model: handoffModel(key) }) : null;
       const detail = alt ? [alt.room != null ? `${alt.room}% room` : null, alt.reason ?? null].filter(Boolean).join(" · ") : "";
       const out = runsOut(w, name === "5h" ? FIVE_HOURS : w.span ?? WEEK, now);
       const when = w.pct >= 100 ? "" : out ? ` · 100% at ${clock(out, now)}` : "";

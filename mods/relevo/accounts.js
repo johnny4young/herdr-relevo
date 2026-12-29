@@ -2,7 +2,7 @@ import { home, readTextFile, run, setShared, spaces, shared, terminals } from "h
 import { FALLBACK } from "./config.js";
 import * as config from "./config.js";
 import { FIVE_HOURS, fromClaude, windowOf, windowLabel } from "./lib/time.js";
-import { NEAR_FULL, ROUTING_PAUSED, bestAlternate, isWaitStrategy, normalizePaused, quotaRisk, quotaStrategy, togglePaused, usedOf } from "./lib/quota-routing.js";
+import { FABLE_LIMITS, NEAR_FULL, ROUTING_PAUSED, bestAlternate, fableLimit, isWaitStrategy, normalizePaused, quotaRisk, quotaStrategy, togglePaused, usedOf } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import { ACCOUNTS, CODEX, accountOf, allAccounts, envPrefix, launchArgv, pos, spaceFor } from "./lib/launch.js";
 import { shellArgv } from "./lib/session-env.js";
@@ -89,11 +89,12 @@ export { NEAR_FULL, ROUTING_PAUSED };
 export const hasRoom = (q) => !quotaRisk(q) && usedOf(q) < NEAR_FULL;
 export const pausedAccounts = () => normalizePaused(shared(ROUTING_PAUSED));
 export const isRoutingPaused = (key) => pausedAccounts().has(key);
-// QUOTA_STRATEGY and the paused accounts, for every caller that picks an alternate; tests may override either.
+// QUOTA_STRATEGY, the paused accounts and those out of Fable, for every caller that picks an alternate; tests may override them.
 export const routing = (opts = {}) => ({
   ...opts,
   strategy: opts.strategy ?? quotaStrategy(config),
   disabled: opts.disabled != null ? normalizePaused(opts.disabled) : pausedAccounts(),
+  limits: opts.limits ?? shared(FABLE_LIMITS),
 });
 export function toggleRoutingPause(key) {
   const next = togglePaused(shared(ROUTING_PAUSED), key);
@@ -101,13 +102,13 @@ export function toggleRoutingPause(key) {
   return next.includes(key);
 }
 
-// The repo's account unless it is full, filling soon or paused; then the best fallback per QUOTA_STRATEGY.
+// The repo's account unless it is full, filling soon, paused or out of the `model` asked for; then the best fallback per QUOTA_STRATEGY.
 export const pickAccount = (repo, quotas, opts = {}) => withRoom(accountFor(repo), quotas, opts);
 
 export function withRoom(key, quotas, opts = {}) {
   const routeOpts = routing(opts), paused = routeOpts.disabled.has(key);
   if (isWaitStrategy(routeOpts.strategy) && !paused) return { key, note: null };
-  const risk = paused ? null : quotaRisk(quotas?.[key], routeOpts);
+  const risk = paused ? null : quotaRisk(quotas?.[key], { ...routeOpts, fable: fableLimit(routeOpts.limits, key, routeOpts.model, routeOpts.now) });
   if (!paused && !risk) return { key, note: null };
   const altOpts = paused && isWaitStrategy(routeOpts.strategy) ? { ...routeOpts, strategy: "least-used" } : routeOpts;
   const alt = bestAlternate(key, FALLBACK, quotas, altOpts);

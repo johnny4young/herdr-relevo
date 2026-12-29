@@ -118,7 +118,7 @@ test("a turn that ends with a question labels its terminal and keeps the questio
 
 test("session end clears active labels and records agent.ended", () => {
   const got = labels(hook({ hook_event_name: "SessionEnd", transcript_path: "/t.jsonl", background_tasks: [{}] }));
-  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.mcp", "agent.ask", "agent.ended", "agent.resume", "relevo.wait-reset", "relevo.wait-armed"]);
+  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.fable", "agent.model", "agent.mcp", "agent.ask", "agent.ended", "agent.resume", "relevo.wait-reset", "relevo.wait-armed"]);
   for (const [k, v] of Object.entries(got)) {
     if (k === "agent.ended") assert.match(v, /^\d+$/);
     else assert.equal(v, "", k);
@@ -429,19 +429,23 @@ test("StopFailure labels agent.stop with a sanitized error token, clears asks, a
   hook(request());
   assert.equal(files().length, 1);
   const resetLog = () => fs.rmSync(log, { force: true });
+  const stopLabels = (error) => {
+    const { "agent.fable": _fable, ...rest } = labels(hook({ hook_event_name: "StopFailure", error }));
+    return rest;
+  };
   resetLog();
 
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "rate_limit" })), { "agent.stop": "rate_limit", "agent.mcp": "", "agent.ask": "", "agent.resume": "" });
+  assert.deepEqual(stopLabels("rate_limit"), { "agent.stop": "rate_limit", "agent.mcp": "", "agent.ask": "", "agent.resume": "" });
   assert.equal(fs.existsSync(asksDir()), false);
 
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "AUTHENTICATION_FAILED" })), { "agent.stop": "authentication_failed", "agent.mcp": "", "agent.ask": "", "agent.resume": "", "relevo.wait-reset": "" });
+  assert.deepEqual(stopLabels("AUTHENTICATION_FAILED"), { "agent.stop": "authentication_failed", "agent.mcp": "", "agent.ask": "", "agent.resume": "", "relevo.wait-reset": "" });
 
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: "../bad; rm -rf /" })), { "agent.stop": "error", "agent.mcp": "", "agent.ask": "", "agent.resume": "", "relevo.wait-reset": "" });
+  assert.deepEqual(stopLabels("../bad; rm -rf /"), { "agent.stop": "error", "agent.mcp": "", "agent.ask": "", "agent.resume": "", "relevo.wait-reset": "" });
 
   resetLog();
-  assert.deepEqual(labels(hook({ hook_event_name: "StopFailure", error: { type: "rate_limit" } })), { "agent.stop": "error", "agent.mcp": "", "agent.ask": "", "agent.resume": "", "relevo.wait-reset": "" });
+  assert.deepEqual(stopLabels({ type: "rate_limit" }), { "agent.stop": "error", "agent.mcp": "", "agent.ask": "", "agent.resume": "", "relevo.wait-reset": "" });
 
   // SessionStart, Stop and SessionEnd all clear agent.stop.
   for (const event of ["SessionStart", "Stop", "SessionEnd"]) {
@@ -578,4 +582,29 @@ test("an inherited CLAUDE_JOB_DIR without a readable job session still labels th
     assert.equal(got["agent.account"], "personal", dir);
   }
   assert.equal(fs.existsSync(dirtyPath), false);
+});
+
+test("a stop is Fable's only when a rate limit's message names that limit", () => {
+  const fable = (last_assistant_message, error = "rate_limit") => {
+    fs.rmSync(log, { force: true });
+    return labels(hook({ hook_event_name: "StopFailure", error, last_assistant_message }))["agent.fable"];
+  };
+  for (const message of [
+    "Fable limit reached · continuing on Fable 5.1 uses usage credits, and the prompt to confirm went unanswered",
+    "Fable 5 limit reached", "You've hit your Fable limit · resets Mon 12:00am", "API Error: 429 You've hit your Fable 5.1 weekly limit",
+  ]) assert.match(fable(message), /^\d+$/, message);
+  for (const message of [
+    "You've hit your session limit · resets 3:45pm", "You've hit your weekly limit · resets Mon 12:00am", "You've hit your Opus limit · resets 3:45pm",
+    "You've hit your monthly spend limit", "You've hit your org's monthly usage limit", "You've hit your limit · resets 3pm", "5-hour limit reached",
+    "API Error: Rate limit reached", "API Error: Request rejected (429)", "API Error: Server is temporarily limiting requests (not your usage limit)",
+    "API Error: Usage credits required for 1M context", "Fable is experiencing high load, please use /model to switch to Sonnet", { text: "Fable limit" }, undefined,
+  ]) assert.equal(fable(message), "", JSON.stringify(message));
+  assert.equal(fable("Fable limit reached", "server_error"), "");
+});
+
+test("SessionStart and Stop label the model Claude names, and keep the last one when it names none", () => {
+  const model = (over) => { fs.rmSync(log, { force: true }); return labels(hook({ cwd: home, ...over }))["agent.model"]; };
+  assert.equal(model({ hook_event_name: "SessionStart", model: "claude-fable-5-1[1m]" }), "claude-fable-5-1[1m]");
+  assert.equal(model({ hook_event_name: "Stop", model: "claude-opus-4-8" }), "claude-opus-4-8");
+  for (const bad of [undefined, "", "bad model; x", 7]) assert.equal(model({ hook_event_name: "Stop", model: bad }), undefined);
 });

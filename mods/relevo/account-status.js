@@ -5,10 +5,12 @@ import { theme } from './lib/readable.js';
 import { Sidebar } from './sidebar.js';
 import { ACCOUNTS, CODEX, agentAccounts, chip, isRoutingPaused, providerFor, quotaError, routing, toggleRoutingPause } from './accounts.js';
 import { accountFor } from './context.js';
+import { clearFableLimit } from './fable-limit.js';
+import { fableLimit } from './lib/quota-routing.js';
 import { openSettings } from './settings.js';
 import { openUsage } from './usage.js';
 import { openWeek } from './week.js';
-import { handoffFrom, waitAgent } from './handoff.js';
+import { handoffAgent, handoffFrom, stoppedFableAgent, waitAgent } from './handoff.js';
 import { band, button, digit, grabFocus, hairline, held, icon, keycap, meTint, overlayHeight, paced, quotaTone, surface, withKey } from './ui.js';
 import { clock, duration, resetClock, resetText, windowLabel } from './lib/time.js';
 import { HANDOFF_AT, QUOTA_WARN, accountNote, quotaRingDots, quotaStatusText, quotaSummary, readAge } from './lib/account-status.js';
@@ -169,22 +171,20 @@ export class AccountStatus extends Sidebar {
     if (overlay) closeOverlay(overlay);
   }
 
-  // Start a session, wait for reset, or move the agent of an account about to stop to another one.
+  // Start a session, wait for the reset, or move the agent of an account about to stop, or out of Fable, to another one.
   action(account, s = this.summary(account), opts = {}) {
-    if (s.pct >= HANDOFF_AT && waitAgent(account.key)) {
-      const now = opts.now ?? Date.now() / 1000;
-      const resetsAt = limitResetAt(this.quota?.[account.key], now);
-      const { strategy } = routing(opts);
-      if (shouldPreferWait({ strategy, resetsAt, now })) {
-        const when = resetsAt ? ` (resets ${clock(resetsAt, now)})` : '';
-        return {
-          label: 'Wait', tip: `Wait for ${account.label}'s quota to reset${when}`,
-          run: () => { run(`relevo.wait-from-${account.key}`); this.dismiss(); },
-        };
-      }
+    const now = opts.now ?? Date.now() / 1000, resetsAt = limitResetAt(this.quota?.[account.key], now);
+    if (s.pct >= HANDOFF_AT && shouldPreferWait({ strategy: routing(opts).strategy, resetsAt, now }) && waitAgent(account.key)) {
+      return {
+        label: 'Wait', tip: `Wait for ${account.label}'s quota to reset${resetsAt ? ` (resets ${clock(resetsAt, now)})` : ''}`,
+        run: () => { run(`relevo.wait-from-${account.key}`); this.dismiss(); },
+      };
+    }
+    const agent = (s.pct >= HANDOFF_AT && handoffAgent(account.key)) || (this.fable(account) && stoppedFableAgent(account.key));
+    if (agent) {
       return {
         label: 'Continue with…', tip: `Continue ${account.label}'s agent with another account`,
-        run: () => { this.dismiss(); handoffFrom(account.key); },
+        run: () => { this.dismiss(); handoffFrom(account.key, agent); },
       };
     }
     return { label: 'Start here', tip: `Start ${account.label} in the focused repository`, run: () => { this.launch(account.key); this.dismiss(); } };
@@ -216,6 +216,18 @@ export class AccountStatus extends Sidebar {
         .text_color(hot ? quotaTone(t, w.pct) : faded || !known ? t.dim : t.muted).when(hot, (el) => el.font_semibold()).child(value));
   }
 
+  fable(account) {
+    return fableLimit(routing().limits, account.key, 'fable');
+  }
+
+  fableRow(t, account, limit) {
+    return h_flex().id(`account-status-${account.key}-fable`).h(18).gap(8).items_center()
+      .child(div().w(48).flex_none().text_size(11).text_color(t.muted).child('Fable'))
+      .child(div().flex_1().min_w(0).truncate().text_size(11).font_semibold().text_color(t.blocked).child(`exhausted · ~resets ${resetClock(limit)}`))
+      .child(button(t, `acct-clear-fable-${account.key}`, 'Clear', (cx) => { clearFableLimit(account.key); cx.notify(); },
+        { size: 'sm', kind: 'ghost', tip: `Use ${account.label} for Fable again` }).h(18).px(5));
+  }
+
   section(t, account, index, current) {
     const quota = this.quota?.[account.key], s = this.summary(account);
     const note = accountNote(quota, { focused: account.key === current.key, summary: s }), action = this.action(account, s);
@@ -242,7 +254,8 @@ export class AccountStatus extends Sidebar {
       .when(s.known && Boolean(this.groups(account)), (el) => el.children(this.groups(account).flatMap(({ g, s: gs }, i) => [
         this.usageWindow(t, account, 'h5', g.h5, gs, { ...g, i }),
         this.usageWindow(t, account, 'd7', g.d7, gs, { ...g, i }),
-      ])));
+      ])))
+      .children([this.fable(account)].filter(Boolean).map((limit) => this.fableRow(t, account, limit)));
   }
 
   detailView(t) {

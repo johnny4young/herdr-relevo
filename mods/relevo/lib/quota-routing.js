@@ -10,6 +10,8 @@ export const WAIT_ARMED_LABEL = "relevo.wait-armed";
 export const WAIT_GRACE_SECONDS = 60;
 export const QUOTA_STRATEGIES = ["least-used", "expiring-first", "wait-for-reset"];
 export const ROUTING_PAUSED = "relevo.quota.paused";
+// { account: { at, resets, terminal } }: the accounts out of Fable, with room for every other model.
+export const FABLE_LIMITS = "relevo.quota.fable";
 
 const EXPIRING_REASON_HOURS = 24;
 const EXPIRING_MIN_FREE = 10;
@@ -88,6 +90,9 @@ export function waitResetState(waitRaw, armedRaw, { stopError = null, resume = n
   return hasAny ? { kind: "clear" } : { kind: "none" };
 }
 
+export const isFable = (model) => /\bfable\b/i.test(model ?? "");
+export const fableLimit = (limits, key, model, now = Date.now() / 1000) => (isFable(model) && limits?.[key]?.resets > now ? limits[key] : null);
+
 export const normalizePaused = (raw) =>
   new Set((Array.isArray(raw) || raw instanceof Set ? [...raw] : []).filter((k) => typeof k === "string" && k));
 
@@ -115,10 +120,11 @@ export function expiringReason(q, now = Date.now() / 1000) {
 }
 
 // Returns null while an account has comfortable room, else why starting new work there is risky.
-export function quotaRisk(q, { nearFull = NEAR_FULL, tightMinutes = TIGHT_MINUTES, now = Date.now() / 1000 } = {}) {
-  if (!q) return null;
+export function quotaRisk(q, { nearFull = NEAR_FULL, tightMinutes = TIGHT_MINUTES, now = Date.now() / 1000, fable = null } = {}) {
+  if (!q && !fable) return null;
   const pct = Math.round(usedOf(q)), win = tightWindow(q);
   if (pct >= 100) return { level: "full", pct, minutes: 0, window: win, reason: `is full (${win})` };
+  if (fable) return { level: "fable", pct, minutes: 0, window: "7d", reason: "Fable limit reached" };
   const m5 = fullIn(q.h5, now), m7 = fullIn(q.d7, now);
   const minutes = [m5, m7].filter((m) => m != null).sort((a, b) => a - b)[0] ?? null;
   if (minutes !== null && minutes <= tightMinutes) {
@@ -142,12 +148,12 @@ function expiringScore(q, now) {
 
 // Eligible alternates with comfortable room, ordered by strategy (known before unknown).
 export function rankAlternates(key, candidates, quotas, opts = {}) {
-  const { strategy = "least-used", now = Date.now() / 1000, disabled = null, ...riskOpts } = opts;
+  const { strategy = "least-used", now = Date.now() / 1000, disabled = null, model = null, limits = null, ...riskOpts } = opts;
   const mode = QUOTA_STRATEGIES.includes(strategy) ? strategy : "least-used";
   if (mode === "wait-for-reset") return [];
   const excluded = normalizePaused(disabled);
   const items = [...new Set(candidates)]
-    .filter((k) => k && k !== key && !excluded.has(k) && !quotaRisk(quotas?.[k], { ...riskOpts, now }))
+    .filter((k) => k && k !== key && !excluded.has(k) && !quotaRisk(quotas?.[k], { ...riskOpts, now, fable: fableLimit(limits, k, model, now) }))
     .map((k, i) => {
       const q = quotas?.[k];
       return {

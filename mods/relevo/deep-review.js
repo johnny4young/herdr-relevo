@@ -5,7 +5,8 @@ import { appHome, exec, notify, run, setShared } from "herdr";
 import { setSharedIfChanged } from "./shared-state.js";
 import { RUN_START } from "./run-launcher.js";
 import { GOAL_MODE, GOAL_SCOPE } from "./inbox-goals.js";
-import { accountOf, runnableAccounts, full, hasRoom, launchArgv, loadClaudeQuotas, pausedAccounts, providerFor, withRoom } from "./accounts.js";
+import { accountOf, runnableAccounts, full, hasRoom, launchArgv, loadClaudeQuotas, pausedAccounts, providerFor, routing, withRoom } from "./accounts.js";
+import { fableLimit } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import * as config from "./config.js";
 import { DEFAULT_DEEP_REVIEW, reviewerLabel } from "./lib/deep-setup.js";
@@ -32,8 +33,8 @@ export function deepReviewers(repo, quotas, setup = deepSetup(), opts = {}) {
     }
     // A pause moves only the repo's reviewer; one named in the setup keeps its account.
     const key = r.account === "repo" ? accountFor(repo) : r.account;
-    const pick = withRoom(key, quotas, r.account === "repo" ? opts : { ...opts, disabled: [...pausedAccounts()].filter((k) => k !== key) });
-    return full(quotas?.[pick.key]) ? [] : [{ ...r, key: pick.key, note: pick.note }];
+    const pick = withRoom(key, quotas, { ...opts, model: r.model, ...(r.account === "repo" ? {} : { disabled: [...pausedAccounts()].filter((k) => k !== key) }) });
+    return full(quotas?.[pick.key]) || fableLimit(routing().limits, pick.key, r.model) ? [] : [{ ...r, key: pick.key, note: pick.note }];
   });
 }
 
