@@ -186,12 +186,13 @@ function mac(t) {
   seen.reset = (says) => {
     resetFake();
     mock.timers.setTime(start);
-    Object.assign(seen, { says, reads: 0, rows: [] });
+    Object.assign(seen, { says, clock: null, reads: 0, rows: [] });
     fake.exec = (cmd, args, options) => {
       if (cmd === "sysctl") {
         seen.reads++;
         return seen.says;
       }
+      if (cmd === "/usr/bin/perl") return seen.clock;
       if (cmd === "sh" && args[1]?.includes("ledger")) seen.rows.push(...args[4].split("\n").map((l) => JSON.parse(l)));
       return git(cmd, args, options);
     };
@@ -232,6 +233,49 @@ test("a stopped tick cuts a stretch only when the Mac says it slept", async (t) 
     assert.deepEqual(m.rows.map((r) => [(r.start - at(0)) / 60, (r.end - at(0)) / 60]), rows, name);
     assert.equal((opened().t1.start - at(0)) / 60, start, name);
   }
+});
+
+test("every sleep in a gap is left out, not only the last one macOS names", async (t) => {
+  const m = mac(t), { at } = m, printed = (...secs) => ({ code: 0, stdout: sysctl(...secs) });
+  const clock = (min) => ({ code: 0, stdout: String(min * 60 + 0.00001) });
+  // What sysctl and the clocks answer after the gap; then the rows written and the open stretch's start, in minutes.
+  for (const [name, says, slept, rows, start] of [
+    ["several sleeps", printed(at(45), at(50), at(-900)), clock(440), [[0, 10]], 50],
+    ["one sleep", printed(at(20), at(50), at(-900)), clock(430), [[0, 20]], 50],
+    ["only the Sidebar was closed", printed(at(-500), at(-100), at(-900)), clock(400), [], 0],
+    ["short sleeps from before the gap don't fit in it", printed(at(20), at(50), at(-900)), clock(450), [[0, 5]], 50],
+    ["it restarted", printed(at(45), at(50), at(40)), clock(5), [[0, 5]], 60],
+    ["the clocks can't be read", printed(at(45), at(50), at(-900)), { code: 2, stdout: "" }, [[0, 45]], 50],
+    ["the clocks print something else", printed(at(45), at(50), at(-900)), { code: 0, stdout: "no clock\n" }, [[0, 45]], 50],
+    ["sysctl fails", { code: 1, stdout: "" }, clock(440), [[0, 5]], 60],
+  ]) {
+    // The night before, with no agent at work, the Mac slept 400 minutes: not this gap's.
+    m.reset(printed(at(-500), at(-100), at(-900)));
+    m.clock = clock(400);
+    fake.stored["relevo.ledger.tick"] = at(-600);
+    await m.stop();
+    assert.equal(m.reads, 1, `${name}: asked when work starts after a gap`);
+    Object.assign(m, { says, clock: slept });
+    const worked = rows.length ? rows[0][1] : 60;
+    assert.equal(await agentTimeBetween(at(0), at(60)), worked * 60, `${name}: seen before the tick`);
+    await ledgerTick();
+    assert.deepEqual(m.rows.map((r) => [(r.start - at(0)) / 60, (r.end - at(0)) / 60]), rows, name);
+    assert.equal((opened().t1.start - at(0)) / 60, start, name);
+  }
+});
+
+test("a second night counts only its own sleeps", async (t) => {
+  const m = mac(t), { at } = m;
+  m.reset({ code: 0, stdout: sysctl(at(45), at(50), at(-60)) });
+  m.clock = { code: 0, stdout: "2400" };
+  await m.stop();
+  await ledgerTick();
+  mock.timers.tick(60 * 60_000);
+  m.says = { code: 0, stdout: sysctl(at(100), at(110), at(-60)) };
+  m.clock = { code: 0, stdout: "4200" };
+  await ledgerTick();
+  assert.deepEqual(m.rows.map((r) => [(r.start - at(0)) / 60, (r.end - at(0)) / 60]), [[0, 45], [50, 80]]);
+  assert.equal(opened().t1.start, at(110));
 });
 
 test("the ledger and the receipts of one tick share a read", async (t) => {
