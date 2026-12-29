@@ -1,10 +1,10 @@
 import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, statSync, rmSync, existsSync, symlinkSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, statSync, rmSync, existsSync, symlinkSync, readdirSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, URL } from "node:url";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, find, flush, text } from "./fake/ui.mjs";
@@ -26,6 +26,7 @@ const { quotaAlerts } = await import("../alerts.js");
 const { Handoff } = await import("../handoff.js");
 const { DeepReviewDialog } = await import("../deep-review-dialog.js");
 const { Sidebar } = await import("../sidebar.js");
+const { theme } = await import("../lib/readable.js");
 
 const NOTICE_PATH = `/home/test/.config/herdr-app/${QUOTA_NOTICE_FILE}`;
 const STATUSLINE_HOOK = fileURLToPath(new URL("../hooks/relevo-statusline.sh", import.meta.url));
@@ -304,6 +305,9 @@ test("stale quota reading age propagates to all routing surfaces and stays omitt
   const drTree = dr.render();
   assert.match(text(find(drTree, "deep-quota-warn")), /read 2h ago/);
   assert.match(text(find(drTree, "deep-quota-switch")), /Personal \(read 2h ago\)/);
+  // An account whose windows all ended shows no number, not 0%.
+  dr.quotas.personal = { updated: staleAt, h5: null, d7: null };
+  assert.doesNotMatch(dr.accountChoice(theme(), "personal", "sonnet").map(text).join(" "), /%/);
   dr.close();
 
   // Sidebar.best toast
@@ -358,22 +362,41 @@ test("relevo-statusline.sh takes a session's new numbers, even lower ones, and i
     assert.deepEqual(next.rate_limits, { five_hour: win(6, 4) }, "an absent window is unknown, not another login's");
     assert.ok(next.updated > pinned.updated);
 
-    // Sessions from over a week ago are forgotten; one that comes back with ended windows says nothing.
-    const gone = { five_hour: win(80, -200), seven_day: win(90, -30) };
-    writeFileSync(snapPath, JSON.stringify({ ...next, sessions: { ...next.sessions, old: { at: now - 9 * 86400, said: gone } } }));
-    assert.equal(save({ five_hour: win(7, 4) }, "a").sessions.old, undefined);
-    assert.deepEqual(save(gone, "old").rate_limits, { five_hour: win(7, 4) });
-
-    for (const broken of ["{not json", '{"rate_limits":{}}GARBAGE', "{}\n{}\n", '{"sessions":[1]}', '{"sessions":{"a":1}}']) {
-      writeFileSync(snapPath, broken);
-      assert.deepEqual(save({ five_hour: win(22, 3) }).rate_limits, { five_hour: win(22, 3) });
-    }
+    // Sessions silent for over a week are forgotten; one that comes back with ended windows says nothing.
+    const sessions = join(cache, "sessions-personal"), longAgo = now - 10 * 86400;
+    utimesSync(join(sessions, "b"), longAgo, longAgo);
+    save({ five_hour: win(7, 4) }, "a");
+    assert.deepEqual(readdirSync(sessions), ["a"]);
+    assert.deepEqual(save({ five_hour: win(80, -200), seven_day: win(90, -30) }, "b").rate_limits, { five_hour: win(7, 4) });
+    save({ five_hour: win(8, 4) }, "../../x");
+    assert.deepEqual(readdirSync(sessions).sort(), ["______x", "a"]);
 
     const target = join(homeDir, "target");
     mkdirSync(target);
     symlinkSync(target, join(cache, "quota-linked.json"));
     assert.equal(run("linked", full).status, 1);
     assert.deepEqual(readdirSync(target), []);
+  } finally {
+    rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test("relevo-statusline.sh: sessions that redraw together all stay known, so none brings old numbers back", async () => {
+  const homeDir = mkdtempSync(join(tmpdir(), "relevo-sl-home-"));
+  const resets_at = Math.floor(Date.now() / 1000) + 7200, snapPath = join(homeDir, ".cache/herdr-relevo/quota-personal.json");
+  const redraw = (session_id, used_percentage) => new Promise((done) => {
+    const p = spawn("sh", [STATUSLINE_HOOK, "personal"], { env: { ...process.env, HOME: homeDir }, stdio: ["pipe", "ignore", "ignore"] });
+    p.on("close", done);
+    p.stdin.end(JSON.stringify({ session_id, rate_limits: { five_hour: { used_percentage, resets_at } } }));
+  });
+  try {
+    const ids = Array.from({ length: 24 }, (_, i) => `s${i}`);
+    for (let i = 0; i < ids.length; i += 8) assert.deepEqual(await Promise.all(ids.slice(i, i + 8).map((id) => redraw(id, 30))), Array(8).fill(0));
+    await redraw("busy", 85);
+    const latest = readFileSync(snapPath, "utf8");
+    for (let i = 0; i < ids.length; i += 8) await Promise.all(ids.slice(i, i + 8).map((id) => redraw(id, 30)));
+    assert.equal(readFileSync(snapPath, "utf8"), latest);
+    assert.equal(readdirSync(join(homeDir, ".cache/herdr-relevo/sessions-personal")).length, 25, "one file per session, no leftovers");
   } finally {
     rmSync(homeDir, { recursive: true, force: true });
   }

@@ -177,9 +177,8 @@ export class Sidebar {
     const all = [...new Set([own, ...FALLBACK, ...ACCOUNTS.map((a) => a.key)])].filter((k) => ACCOUNTS.some((a) => a.key === k));
     const { strategy, disabled: paused } = routing(), active = all.filter((k) => !paused.has(k));
     const pool = active.some((k) => !full(this.quota?.[k])) ? active : all;
-    const pick = strategy === "expiring-first"
-      ? (bestAlternate(null, pool, this.quota, { strategy }) ?? mostMargin(pool, this.quota))
-      : mostMargin(pool, this.quota);
+    // One with room, then one with no reading, then the least full.
+    const pick = bestAlternate(null, pool, this.quota, { strategy }) ?? mostMargin(pool, this.quota);
     const q = this.quota?.[pick.key];
     const used = [q?.h5 && `5h ${q.h5.pct}%`, q?.d7 && `${windowLabel(q.d7, "7d")} ${q.d7.pct}%`, staleQuotaAge(q)].filter(Boolean).join(" · ");
     const margin = pick.margin ?? pick.room ?? null;
