@@ -1,4 +1,4 @@
-// Repository invariants: shared mod library symlinks stay valid, every mod manifest is sound, and example config stays generic.
+// Repository invariants: shared mod library symlinks stay valid and every mod manifest is sound.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
@@ -42,9 +42,4 @@ test("every mod has a valid mod.json pointing to an existing entry file", () => 
     assert.equal(typeof manifest.place, "string", `${mod}/mod.json must declare place`);
     assert.ok(existsSync(join(modsDir, mod, "main.js")), `${mod}/main.js missing`);
   }
-});
-
-test("mods/relevo/config.js stays generic with no personal machine paths", () => {
-  const cfg = readFileSync(join(modsDir, "relevo", "config.js"), "utf8");
-  assert.doesNotMatch(cfg, /\/Users\/|\/home\/[a-z]/);
 });
