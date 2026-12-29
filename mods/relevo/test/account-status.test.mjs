@@ -351,42 +351,25 @@ test('temporary routing pause toggles from AccountMenu and AccountStatus via sha
   assert.equal(text(find(status.render(), `acct-pause-${first.key}`)), 'Pause');
 });
 
-test('AccountStatus shows active Fable exhaustion with Clear and targets only a matching stopped Fable agent for Continue with', async () => {
-  const { MODEL_LIMITS } = await import('../lib/quota-routing.js');
-  const [first] = ACCOUNTS;
-  const now = Date.now() / 1000, cx = fakeCx();
-  fake.stored[MODEL_LIMITS] = { [first.key]: { fable: { at: now - 60, resets: now + 2 * 86400 } } };
+test('an account out of Fable says so, can be cleared, and offers to move its stopped Fable agent', async () => {
+  const { FABLE_LIMITS } = await import('../lib/quota-routing.js');
+  const [first] = ACCOUNTS, now = Date.now() / 1000, cx = fakeCx();
+  fake.stored[FABLE_LIMITS] = { [first.key]: { at: now - 60, resets: now + 2 * 86400 } };
   fake.props = { overlay: 'acct-popup' };
-
-  // A working Opus agent and a stopped Opus agent must NOT trigger Continue with for a Fable mark.
-  fake.terminals = [
-    { address: 't-opus-work', agent: 'claude', state: 'live', labels: { 'agent.account': first.key, 'agent.model': 'opus' } },
-    { address: 't-opus-stop', agent: 'claude', state: 'live', labels: { 'agent.account': first.key, 'agent.model': 'opus', 'agent.stop': 'rate_limit' } },
-  ];
-  fake.agents = [
-    { address: 't-opus-work', status: 'working', tab_name: 'work' },
-    { address: 't-opus-stop', status: 'done', tab_name: 'done-opus' },
-  ];
+  const term = (address, model) => ({ address, agent: 'claude', state: 'live', labels: { 'agent.account': first.key, 'agent.model': model, 'agent.stop': 'rate_limit' } });
+  fake.terminals = [term('t-opus', 'opus')];
+  fake.agents = [{ address: 't-opus', status: 'done' }];
   const view = new AccountStatus();
   view.detail = true;
   view.quota = { [first.key]: { updated: now, h5: { pct: 40, resets: now + 3600 }, d7: { pct: 45, resets: now + 2 * 86400 } } };
-  const treeNoFable = view.render();
-  assert.match(text(find(treeNoFable, `account-status-${first.key}-model-fable`)), /Fable.*exhausted.*~resets/);
-  assert.match(text(find(treeNoFable, `acct-action-${first.key}`)), /Start here/);
+  assert.match(text(find(view.render(), `account-status-${first.key}-fable`)), /Fable.*exhausted · ~resets/);
+  assert.match(text(find(view.render(), `acct-action-${first.key}`)), /Start here/);
 
-  // Adding a stopped Fable agent offers Continue with… and hands off that exact Fable agent over the working Opus agent.
-  fake.terminals.push({ address: 't-fable-stop', agent: 'claude', state: 'live', labels: { 'agent.account': first.key, 'agent.model': 'claude-fable-1-0', 'agent.stop': 'rate_limit' } });
-  fake.agents.push({ address: 't-fable-stop', status: 'done', tab_name: 'fable-tab', pane: 'p-fable', space: 's1' });
-  fake.panes.push({ pane: 'p-fable', cwd: '/work/app' });
-  const treeWithFable = view.render();
-  assert.match(text(find(treeWithFable, `acct-action-${first.key}`)), /Continue with…/);
-  click(find(treeWithFable, `acct-action-${first.key}`), cx);
-  assert.deepEqual(fake.runs.at(-1), ['agent.focus', { terminal: 't-fable-stop' }]);
-  assert.equal(fake.overlays.at(-1).props.terminal, 't-fable-stop');
-  assert.equal(fake.overlays.at(-1).props.model, 'claude-fable-1-0');
+  fake.terminals.push(term('t-fable', 'claude-fable-5-1'));
+  fake.agents.push({ address: 't-fable', status: 'done', pane: 'p-fable' });
+  click(find(view.render(), `acct-action-${first.key}`), cx);
+  assert.deepEqual([fake.overlays.at(-1).props.terminal, fake.overlays.at(-1).props.model], ['t-fable', 'claude-fable-5-1']);
 
-  // Clear removes the Fable mark immediately.
-  click(find(treeWithFable, `acct-clear-model-${first.key}-fable`), cx);
-  assert.equal(fake.stored[MODEL_LIMITS], null);
-  assert.equal(find(view.render(), `account-status-${first.key}-model-fable`), null);
+  click(find(view.render(), `acct-clear-fable-${first.key}`), cx);
+  assert.equal(find(view.render(), `account-status-${first.key}-fable`), null);
 });

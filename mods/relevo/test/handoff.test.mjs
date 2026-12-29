@@ -759,77 +759,22 @@ test("the command that starts it, and the one that tells how it ended, carry no 
   assert.doesNotMatch(cli.concat(told).join(" "), /ran out|Continue|You are/);
 });
 
-test("Handoff excludes Fable-exhausted accounts for Fable sessions, keeps them open for Opus, supports Clear and preserves handoffAgent priority", async () => {
-  const { handoffAgent } = await import("../handoff.js");
-  const { MODEL_LIMITS } = await import("../lib/quota-routing.js");
+test("a Fable agent is not offered an account out of Fable until its mark is cleared; an Opus one is", async () => {
+  const { FABLE_LIMITS } = await import("../lib/quota-routing.js");
   const now = Date.now() / 1000, cx = fakeCx();
-  fake.stored[MODEL_LIMITS] = { [TO.key]: { fable: { at: now - 60, resets: now + 2 * 86400 } } };
-  const quotas = {
-    [FROM.key]: { updated: now, h5: { pct: 40, resets: now + 3600 }, d7: { pct: 40, resets: now + 2 * 86400 } },
-    [TO.key]: { updated: now, h5: { pct: 20, resets: now + 3600 }, d7: { pct: 20, resets: now + 2 * 86400 } },
-    [CODEX.key]: { updated: now, h5: { pct: 50, resets: now + 3600 }, d7: { pct: 50, resets: now + 2 * 86400 } },
-  };
+  const q = (pct) => ({ updated: now, h5: { pct, resets: now + 3600 }, d7: { pct, resets: now + 2 * 86400 } });
+  fake.stored[FABLE_LIMITS] = { [TO.key]: { at: now - 60, resets: now + 2 * 86400 } };
+  const view = new Handoff(), picked = [];
+  view.quotas = { [FROM.key]: q(40), [TO.key]: q(20), [CODEX.key]: q(50) };
+  view.go = (to) => picked.push(to);
+  const enter = (model) => { fake.props = { ...PROPS, model }; view.key({ key: "enter" }, cx); return picked.at(-1); };
 
-  // Fable handoff: TO is unnumbered / excluded from Enter, Codex is picked instead.
-  fake.props = { ...PROPS, model: "fable" };
-  const fableView = new Handoff();
-  fableView.quotas = quotas;
-  const fableRows = fableView.rows();
-  const toRow = fableRows.find((r) => r.acct.key === TO.key);
-  const codexRow = fableRows.find((r) => r.acct.key === CODEX.key);
-  assert.equal(toRow.n, undefined);
-  assert.equal(codexRow.n, 1);
-  const fableTree = fableView.render();
-  assert.match(text(find(fableTree, `handoff-row-${TO.key}`)), /Fable full/);
-  assert.ok(find(fableTree, `handoff-clear-${TO.key}-fable`));
-
-  // Pressing Enter picks Codex (not TO).
-  let picked = null;
-  fableView.go = (to) => { picked = to; };
-  fableView.key({ key: "enter" }, cx);
-  assert.equal(picked, CODEX.key);
-
-  // Opus handoff: TO remains open and numbered, with inline Fable note + Clear.
-  fake.props = { ...PROPS, model: "opus" };
-  const opusView = new Handoff();
-  opusView.quotas = quotas;
-  const opusRows = opusView.rows();
-  assert.equal(opusRows.find((r) => r.acct.key === TO.key).n, 1);
-  assert.match(text(find(opusView.render(), `handoff-row-${TO.key}`)), /Fable full/);
-
-  // Clicking Clear restores TO for Fable handoffs without starting a handoff.
-  fake.props = { ...PROPS, model: "fable" };
-  let clickedGo = false;
-  fableView.go = () => { clickedGo = true; };
-  find(fableTree, `handoff-clear-${TO.key}-fable`).handlers.on_click({}, cx);
-  assert.equal(clickedGo, false);
-  assert.equal(fake.stored[MODEL_LIMITS], null);
-  assert.equal(fableView.rows().find((r) => r.acct.key === TO.key).n, 1);
-
-  // handoffAgent without model preserves focused -> blocked -> working priority over an old stopped tab,
-  // while handoffAgent with model targets ONLY a matching rate_limit-stopped agent.
-  fake.terminals = [
-    { address: "t-stop-fable", agent: "claude", state: "live", labels: { "agent.account": FROM.key, "agent.model": "fable", "agent.stop": "rate_limit" } },
-    { address: "t-work-opus", agent: "claude", state: "live", labels: { "agent.account": FROM.key, "agent.model": "opus" } },
-    { address: "t-stop-opus", agent: "claude", state: "live", labels: { "agent.account": FROM.key, "agent.model": "opus", "agent.stop": "rate_limit" } },
-  ];
-  fake.agents = [
-    agent("t-stop-fable", { status: "done" }),
-    agent("t-work-opus", { status: "working" }),
-    agent("t-stop-opus", { status: "done" }),
-  ];
-  assert.equal(handoffAgent(FROM.key).address, "t-work-opus");
-  assert.equal(handoffAgent(FROM.key, { model: "fable" }).address, "t-stop-fable");
-  assert.equal(handoffAgent(FROM.key, { model: "haiku" }), null);
-  fake.agents = [agent("t-stop-fable", { status: "done" })];
-  assert.equal(handoffAgent(FROM.key).address, "t-stop-fable", "falls back to stopped agent when none focused/blocked/working");
-
-  // openHandoff short-circuits agent.model=ambiguous instead of falling back to stale AGENT_CONTEXT.
-  const { AGENT_CONTEXT } = await import("../usage-scan.js");
-  fake.terminals = [{ address: "t-amb", agent: "claude", state: "live", labels: { "agent.account": FROM.key, "agent.model": "ambiguous" } }];
-  fake.agents = [agent("t-amb", { focused: true })];
-  fake.panes = [{ pane: "p-t-amb", cwd: "/work/app" }];
-  fake.stored[AGENT_CONTEXT] = { "t-amb": { model: "claude-fable-1-0", at: now } };
-  openHandoff("t-amb", "quota");
-  assert.equal(fake.overlays.at(-1).props.model, null);
+  assert.equal(enter("opus"), TO.key);
+  assert.doesNotMatch(text(find(view.render(), `handoff-row-${TO.key}`)), /Fable/);
+  assert.equal(enter("fable"), CODEX.key);
+  const tree = view.render();
+  assert.match(text(find(tree, `handoff-row-${TO.key}`)), /Fable full · ~/);
+  find(tree, `handoff-clear-fable-${TO.key}`).handlers.on_click({}, cx);
+  assert.equal(picked.length, 2, "Clear does not start a handoff");
+  assert.equal(enter("fable"), TO.key);
 });

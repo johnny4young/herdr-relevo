@@ -5,8 +5,8 @@
 #
 # As a hook (SessionStart, Stop, SessionEnd, StopFailure, Notification, UserPromptSubmit) it reads Claude's JSON on
 # stdin and sets agent.account, agent.jira, agent.transcript, agent.wait, agent.bg, agent.stop, agent.stop-at,
-# agent.limit, agent.model, agent.turn-at, agent.mcp and agent.ask. On PermissionRequest it only notes what is asked,
-# for the Inbox card. Outside Herdr it only notes the session in a terminal for Relevo's Elsewhere list (see note_elsewhere).
+# agent.limit, agent.model, agent.mcp and agent.ask. On PermissionRequest it only notes what is asked, for the Inbox
+# card. Outside Herdr it only notes the session in a terminal for Relevo's Elsewhere list (see note_elsewhere).
 # --check, --install and --uninstall manage it in the settings of each account in config.js. Needs jq.
 
 jq=jq
@@ -29,138 +29,18 @@ ACCOUNTS='[scan("key:\\s*\"([^\"]+)\"[^{}]*?claudeDir:\\s*\"([^\"]+)\"")]'
 STOP_ERR_JQ='((.error // "") | if type == "string" then ascii_downcase else "" end) | if test("^[a-z0-9][a-z0-9_-]{0,63}$") then . else "error" end'
 NOTIFY_TYPE_JQ='(.notification_type // "") | if type == "string" then . else "" end'
 
+# Which limit stopped a turn, from Claude's own error text: fable, other (shared, another model's or a passing one) or unknown.
+LIMIT_JQ='(.last_assistant_message // "") | if type == "string" then ascii_downcase else "" end
+  | if test("temporar|per minute|overloaded|high load|1m context") then "other"
+    elif test("\\bfable\\b[^·\n]{0,30}\\b(limit|cap)\\b|\\b(limit|cap) (for|on)\\b[^·\n]{0,10}\\bfable\\b") then "fable"
+    elif test("\\b(session|weekly|opus|sonnet|haiku)\\b[^·\n]{0,20}\\blimit\\b|\\b429\\b|too many requests") then "other"
+    else "unknown" end'
+MODEL_JQ='(.model // "") | if type == "string" and test("^[A-Za-z0-9][][A-Za-z0-9._:/@-]{0,99}$") then . else "" end'
+
 # The question a turn ended with: its message's last line, when a sentence there ends in "?". One line, or nothing.
 QUESTION_JQ='(if .hook_event_name == "Stop" then .last_assistant_message // "" else "" end)
   | if type == "string" then . else "" end | .[-4000:] | split("\n") | map(gsub("^[\\s>*_#-]+|[\\s*_`]+$"; "")) | map(select(. != "")) | last // ""
   | if test("[?？][\"\u0027”’»)*_`]*(\\s|$)") then .[-600:] else "" end'
-
-model_family_sh() {
-  local low re='(^|[-_/:])(fable|opus|sonnet|haiku)($|[-_.[:space:]]|\[)'
-  low=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-  [[ $low =~ $re ]] && printf '%s' "${BASH_REMATCH[2]}"
-}
-
-# Classifies StopFailure rate-limit text as throttle|model|session|weekly|unknown and extracts any named family.
-classify_limit_msg() {
-  local low
-  low=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
-  local re_transient='temporarily[[:space:]]+limiting|request[[:space:]]+rejected[[:space:]]*\(429\)|temporary[[:space:]]+capacity|tokens[[:space:]]+per[[:space:]]+minute|requests[[:space:]]+per[[:space:]]+minute|overloaded'
-  if [[ $low =~ $re_transient ]]; then
-    printf 'throttle\t\n'
-    return 0
-  fi
-  local re_fwd="(^|[^a-z])(fable|opus|sonnet|haiku)('s|’s)?([[:space:]]+([0-9]+\\.[0-9]+|[a-z0-9_-]+)){0,3}[[:space:]]+(limit|cap)([^a-z]|$)"
-  local re_rev='(^|[^a-z])(limit|cap)([[:space:]]+(for|on|reached[[:space:]]+for))([[:space:]]+claude)?[[:space:]]+(fable|opus|sonnet|haiku)([^a-z]|$)'
-  if [[ $low =~ $re_fwd ]]; then
-    printf 'model\t%s\n' "${BASH_REMATCH[2]}"
-    return 0
-  fi
-  if [[ $low =~ $re_rev ]]; then
-    printf 'model\t%s\n' "${BASH_REMATCH[6]}"
-    return 0
-  fi
-  if [[ $low =~ session[[:space:]]+limit ]]; then
-    printf 'session\t\n'
-    return 0
-  fi
-  if [[ $low =~ weekly[[:space:]]+limit ]]; then
-    printf 'weekly\t\n'
-    return 0
-  fi
-  local re_generic_429='(^|[^0-9])429([^0-9]|$)|too[[:space:]]+many[[:space:]]+requests'
-  if [[ $low =~ $re_generic_429 ]]; then
-    printf 'throttle\t\n'
-    return 0
-  fi
-  printf 'unknown\t\n'
-}
-
-transcript_model() {
-  LC_ALL=C tail -c 524288 -- "$1" 2>/dev/null | LC_ALL=C awk '
-    {
-      if (index($0, "\"type\":\"assistant\"") || index($0, "\"type\": \"assistant\"")) {
-        s = substr($0, 1, 1000)
-        i = index(s, "\"model\":\""); off = 9
-        if (!i) { i = index(s, "\"model\": \""); off = 10 }
-        if (i) {
-          r = substr(s, i + off)
-          e = index(r, "\"")
-          if (e > 1) {
-            m = substr(r, 1, e - 1)
-            if (m != "<synthetic>") last = m
-          }
-        }
-      }
-    }
-    END { if (last != "") print last }
-  '
-}
-
-# Walks at most two parent hops (sh -c -> claude) to recover an explicit --model launch flag.
-parent_claude_model() {
-  local pid=$PPID hops=0 line ppid args tok next=0
-  local toks=()
-  while [ "$hops" -lt 2 ] && [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null; do
-    line=$(ps -o ppid=,args= -p "$pid" 2>/dev/null) || break
-    line=${line#"${line%%[![:space:]]*}"}
-    [ -n "$line" ] || break
-    ppid=${line%%[[:space:]]*}
-    args=${line#"$ppid"}
-    args=${args#"${args%%[![:space:]]*}"}
-    if [[ $args =~ (^|[[:space:]/])claude([[:space:]]|$) ]]; then
-      next=0
-      toks=()
-      IFS=$' \t' read -r -a toks <<<"$args"
-      for tok in "${toks[@]}"; do
-        if [ "$next" = 1 ]; then
-          case $tok in -*) return 0 ;; esac
-          printf '%s' "$tok"
-          return 0
-        fi
-        case $tok in
-          --model=*) printf '%s' "${tok#--model=}"; return 0 ;;
-          --model) next=1 ;;
-        esac
-      done
-      return 0
-    fi
-    pid=$ppid
-    hops=$((hops + 1))
-  done
-  return 0
-}
-
-session_model() {
-  local input=$1 transcript=$2 msg_family=$3 model="" t_model="" p_model="" t_fam="" p_fam=""
-  if [ -n "$msg_family" ]; then
-    model=$msg_family
-  else
-    model=$("$jq" -r '(.model // "") | if type == "string" then . else "" end' <<<"$input" 2>/dev/null)
-    if [ -z "$model" ]; then
-      [ -n "$transcript" ] && [ -f "$transcript" ] && [ ! -L "$transcript" ] && t_model=$(transcript_model "$transcript")
-      p_model=$(parent_claude_model)
-      if [ -n "$t_model" ] && [ -n "$p_model" ]; then
-        t_fam=$(model_family_sh "$t_model")
-        p_fam=$(model_family_sh "$p_model")
-        if [ -n "$t_fam" ] && [ -n "$p_fam" ] && [ "$t_fam" != "$p_fam" ]; then
-          printf '%s' ambiguous
-          return 0
-        fi
-      fi
-      if [ -n "$t_model" ]; then
-        model=$t_model
-      elif [ -n "$p_model" ]; then
-        model=$p_model
-      else
-        model=${ANTHROPIC_MODEL:-}
-      fi
-    fi
-  fi
-  local re='^[][A-Za-z0-9._:-]{1,80}$'
-  if [ -n "$model" ] && [ "$model" != "<synthetic>" ] && [[ $model =~ $re ]]; then
-    printf '%s' "$model"
-  fi
-}
 
 # Kept in a private file, since a label's value shows in the process list: the label only says there is one.
 note_question() {
@@ -197,7 +77,7 @@ note_ask() {
 # list it. Claude Desktop and scripts set another entrypoint and are left out.
 note_elsewhere() {
   [ "${CLAUDE_CODE_ENTRYPOINT:-cli}" = cli ] || return 0
-  local input=$1 dir=$HOME/.local/state/relevo/elsewhere id ev cfg tmp stop_err="" ntype="" transcript="" last_msg="" limit_class="" msg_family="" model=""
+  local input=$1 dir=$HOME/.local/state/relevo/elsewhere id ev cfg tmp stop_err="" ntype=""
   id=$("$jq" -r '.session_id // ""' <<<"$input" 2>/dev/null)
   [[ $id =~ ^[A-Za-z0-9-]+$ ]] || return 0
   ev=$("$jq" -r '.hook_event_name // ""' <<<"$input" 2>/dev/null)
@@ -209,13 +89,6 @@ note_elsewhere() {
     StopFailure)
       stop_err=$("$jq" -r "$STOP_ERR_JQ" <<<"$input" 2>/dev/null) || stop_err=error
       [ -n "$stop_err" ] || stop_err=error
-      transcript=$("$jq" -r '(.transcript_path // "") | if type == "string" then . else "" end' <<<"$input" 2>/dev/null)
-      if [ "$stop_err" = rate_limit ]; then
-        last_msg=$("$jq" -r '(.last_assistant_message // "") | if type == "string" then . else "" end' <<<"$input" 2>/dev/null)
-        IFS=$'\t' read -r limit_class msg_family < <(classify_limit_msg "$last_msg")
-      fi
-      model=$(session_model "$input" "$transcript" "$msg_family")
-      [ "$model" = ambiguous ] && model=""
       ;;
     Notification)
       ntype=$("$jq" -r "$NOTIFY_TYPE_JQ" <<<"$input" 2>/dev/null) || return 0
@@ -224,23 +97,17 @@ note_elsewhere() {
         *) return 0 ;;
       esac
       ;;
-    SessionStart | Stop)
-      transcript=$("$jq" -r '(.transcript_path // "") | if type == "string" then . else "" end' <<<"$input" 2>/dev/null)
-      model=$(session_model "$input" "$transcript" "")
-      [ "$model" = ambiguous ] && model=""
-      ;;
-    PermissionRequest | UserPromptSubmit) ;;
+    SessionStart | Stop | PermissionRequest | UserPromptSubmit) ;;
     *) return 0 ;;
   esac
   cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
   cfg=${cfg%/}
   mkdir -p "$dir" && chmod 700 "${dir%/*}" "$dir" && tmp=$(mktemp "$dir/.note-XXXXXX") || return 0
   if "$jq" -c --arg app "${TERM_PROGRAM:-}" --arg bundle "${__CFBundleIdentifier:-}" --arg rel "${cfg#"$HOME"/}" \
-    --arg stop_err "$stop_err" --arg ntype "$ntype" --arg model "$model" --argjson at "$(date +%s)" \
+    --arg stop_err "$stop_err" --arg ntype "$ntype" --argjson at "$(date +%s)" \
     '{session: .session_id, event: .hook_event_name, cwd: (.cwd // ""),
       transcript: (.transcript_path // ""), app: $app, bundle: $bundle, dir: $rel, at: $at,
       tool: (if .hook_event_name == "PermissionRequest" then .tool_name // "" else "" end)}
-     + (if $model != "" then {model: $model} else {} end)
      + (if .hook_event_name == "StopFailure" then {error: $stop_err} else {} end)
      + (if .hook_event_name == "Notification" then {notification_type: $ntype} else {} end)' <<<"$input" >"$tmp" 2>/dev/null; then
     mv "$tmp" "$dir/$id.json"
@@ -327,35 +194,36 @@ on_hook() {
   case $ev in
     SessionEnd)
       note_question ""
-      "$hc" label "$HC_TERMINAL_ID" agent.wait= agent.bg= agent.account= agent.jira= agent.transcript= \
-        agent.stop= agent.stop-at= agent.limit= agent.model= agent.turn-at= agent.mcp= agent.ask= "agent.ended=$(date +%s)" >/dev/null 2>&1
+      "$hc" label "$HC_TERMINAL_ID" agent.wait= agent.bg= agent.account= agent.jira= agent.transcript= agent.stop= agent.stop-at= agent.limit= agent.model= agent.mcp= agent.ask= "agent.ended=$(date +%s)" >/dev/null 2>&1
       return 0
       ;;
     StopFailure)
-      local stop_err sf_transcript="" sf_msg="" limit_class="" msg_family="" sf_model=""
+      local stop_err at="" limit="" model="" transcript
       stop_err=$("$jq" -r "$STOP_ERR_JQ" <<<"$input" 2>/dev/null) || stop_err=error
       [ -n "$stop_err" ] || stop_err=error
-      sf_transcript=$("$jq" -r '(.transcript_path // "") | if type == "string" then . else "" end' <<<"$input" 2>/dev/null)
       if [ "$stop_err" = rate_limit ]; then
-        sf_msg=$("$jq" -r '(.last_assistant_message // "") | if type == "string" then . else "" end' <<<"$input" 2>/dev/null)
-        IFS=$'\t' read -r limit_class msg_family < <(classify_limit_msg "$sf_msg")
+        at=$(date +%s)
+        limit=$("$jq" -r "$LIMIT_JQ" <<<"$input" 2>/dev/null)
+        model=$("$jq" -r "$MODEL_JQ" <<<"$input" 2>/dev/null)
+        transcript=$("$jq" -r '.transcript_path // "" | strings' <<<"$input" 2>/dev/null)
+        [ "$limit" = fable ] && model=fable
+        # The error itself is logged as <synthetic>. With no reply yet, the label SessionStart set stays.
+        [ -z "$model" ] && [ -f "$transcript" ] && model=$(tail -c 524288 -- "$transcript" | "$jq" -Rrn "[inputs | fromjson? | objects
+          | select(.type == \"assistant\" and (.isSidechain | not)) | .message | objects | $MODEL_JQ | select(. != \"\")] | last // \"\"" 2>/dev/null)
       fi
-      sf_model=$(session_model "$input" "$sf_transcript" "$msg_family")
-      local sf_args=("agent.stop=$stop_err" "agent.stop-at=$(date +%s)" "agent.limit=$limit_class" agent.turn-at= agent.mcp= agent.ask=)
-      [ -n "$sf_model" ] && sf_args+=("agent.model=$sf_model")
-      "$hc" label "$HC_TERMINAL_ID" "${sf_args[@]}" >/dev/null 2>&1
+      "$hc" label "$HC_TERMINAL_ID" "agent.stop=$stop_err" "agent.stop-at=$at" "agent.limit=$limit" ${model:+"agent.model=$model"} agent.mcp= agent.ask= >/dev/null 2>&1
       return 0
       ;;
     Notification)
       case $ntype in
         elicitation_dialog | elicitation_url_dialog)
-          "$hc" label "$HC_TERMINAL_ID" agent.mcp=wait agent.stop= agent.stop-at= agent.limit= >/dev/null 2>&1
+          "$hc" label "$HC_TERMINAL_ID" agent.mcp=wait agent.stop= >/dev/null 2>&1
           ;;
         elicitation_response | elicitation_complete)
           "$hc" label "$HC_TERMINAL_ID" agent.mcp= >/dev/null 2>&1
           ;;
         quota_auto_resume_fired)
-          "$hc" label "$HC_TERMINAL_ID" agent.stop= agent.stop-at= agent.limit= >/dev/null 2>&1
+          "$hc" label "$HC_TERMINAL_ID" agent.stop= >/dev/null 2>&1
           ;;
         quota_auto_resume_stale)
           "$hc" label "$HC_TERMINAL_ID" agent.stop=rate_limit >/dev/null 2>&1
@@ -365,14 +233,14 @@ on_hook() {
       ;;
     UserPromptSubmit)
       note_question ""
-      "$hc" label "$HC_TERMINAL_ID" agent.stop= agent.stop-at= agent.limit= agent.mcp= agent.ask= agent.ended= >/dev/null 2>&1
+      "$hc" label "$HC_TERMINAL_ID" agent.stop= agent.mcp= agent.ask= agent.ended= >/dev/null 2>&1
       return 0
       ;;
     SessionStart | Stop) ;;
     *) return 0 ;;
   esac
   locate
-  local dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude} out wait bg account cwd transcript question branch jira="" ask=""
+  local dir=${CLAUDE_CONFIG_DIR:-$HOME/.claude} out wait bg account cwd transcript question model branch jira="" ask=""
   dir=${dir%/}
   # Counts background tasks by type, most first, ties in the order they came.
   out=$("$jq" -r --arg rel "${dir#"$HOME"/}" --rawfile cfg "$config" '
@@ -385,23 +253,16 @@ on_hook() {
           | sort_by(-.[0]) | map(plural(.[0]; .[1])) | join(" · "))]
       elif ($c | length) > 0 then ["timer", "⏰ " + plural($c | length; "wakeup")]
       else ["", ""] end)
-    + [($cfg | '"$ACCOUNTS"' | map(select(.[1] == $rel)) | last | .[0] // ""), .cwd // "", .transcript_path // "", '"($QUESTION_JQ)"']
+    + [($cfg | '"$ACCOUNTS"' | map(select(.[1] == $rel)) | last | .[0] // ""), .cwd // "", .transcript_path // "", '"($QUESTION_JQ), ($MODEL_JQ)"']
     | .[]' <<<"$input" 2>/dev/null) || return 0
-  { IFS= read -r wait; IFS= read -r bg; IFS= read -r account; IFS= read -r cwd; IFS= read -r transcript; IFS= read -r question; } <<<"$out"
+  { IFS= read -r wait; IFS= read -r bg; IFS= read -r account; IFS= read -r cwd; IFS= read -r transcript; IFS= read -r question; IFS= read -r model; } <<<"$out"
   note_question "$question"
   [ -n "$question" ] && ask=question
   branch=$(git -C "${cwd:-$PWD}" branch --show-current 2>/dev/null)
   local ticket='(^|[^A-Za-z0-9_])([A-Z][A-Z0-9]+-[0-9]+)([^A-Za-z0-9_]|$)'
   [[ $branch =~ $ticket ]] && jira=${BASH_REMATCH[2]}
-  local s_model="" label_args=(
-    "agent.wait=$wait" "agent.bg=$bg" "agent.account=$account" "agent.jira=$jira"
-    "agent.transcript=$transcript" "agent.stop=" "agent.stop-at=" "agent.limit="
-    "agent.mcp=" "agent.ask=$ask" "agent.ended="
-  )
-  [ "$ev" = Stop ] && label_args+=("agent.turn-at=$(date +%s)")
-  s_model=$(session_model "$input" "$transcript" "")
-  [ -n "$s_model" ] && label_args+=("agent.model=$s_model")
-  "$hc" label "$HC_TERMINAL_ID" "${label_args[@]}" >/dev/null 2>&1
+  "$hc" label "$HC_TERMINAL_ID" "agent.wait=$wait" "agent.bg=$bg" "agent.account=$account" "agent.jira=$jira" \
+    "agent.transcript=$transcript" "agent.stop=" "agent.mcp=" "agent.ask=$ask" "agent.ended=" ${model:+"agent.model=$model"} >/dev/null 2>&1
   return 0
 }
 

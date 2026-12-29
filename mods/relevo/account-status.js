@@ -3,12 +3,14 @@ import { h_flex, v_flex } from 'gpui-base';
 import { closeOverlay, focused, openOverlay, panes, props } from 'herdr';
 import { theme } from './lib/readable.js';
 import { Sidebar } from './sidebar.js';
-import { ACCOUNTS, CODEX, accountModelLimits, agentAccounts, chip, clearModelExhausted, isRoutingPaused, modelLimits, providerFor, quotaError, toggleRoutingPause } from './accounts.js';
+import { ACCOUNTS, CODEX, agentAccounts, chip, isRoutingPaused, providerFor, quotaError, routing, toggleRoutingPause } from './accounts.js';
 import { accountFor } from './context.js';
+import { clearFableLimit } from './fable-limit.js';
+import { fableLimit } from './lib/quota-routing.js';
 import { openSettings } from './settings.js';
 import { openUsage } from './usage.js';
 import { openWeek } from './week.js';
-import { handoffAgent, handoffFrom } from './handoff.js';
+import { handoffAgent, handoffFrom, stoppedFableAgent } from './handoff.js';
 import { band, button, digit, grabFocus, hairline, held, icon, keycap, meTint, overlayHeight, paced, quotaTone, surface, withKey } from './ui.js';
 import { duration, resetClock, resetText, windowLabel } from './lib/time.js';
 import { HANDOFF_AT, QUOTA_WARN, accountNote, quotaRingDots, quotaStatusText, quotaSummary, readAge } from './lib/account-status.js';
@@ -168,19 +170,13 @@ export class AccountStatus extends Sidebar {
     if (overlay) closeOverlay(overlay);
   }
 
-  // Start a session, or move the agent of an account about to stop (or stopped on a model cap) to another one.
-  action(account, s = this.summary(account), marks = accountModelLimits(modelLimits(), account.key)) {
-    if (s.pct >= HANDOFF_AT && handoffAgent(account.key)) {
+  // Start a session, or move the agent of an account about to stop, or out of Fable, to another one.
+  action(account, s = this.summary(account)) {
+    const agent = (s.pct >= HANDOFF_AT && handoffAgent(account.key)) || (this.fable(account) && stoppedFableAgent(account.key));
+    if (agent) {
       return {
         label: 'Continue with…', tip: `Continue ${account.label}'s agent with another account`,
-        run: () => { this.dismiss(); handoffFrom(account.key); },
-      };
-    }
-    const stoppedMark = marks.find((m) => handoffAgent(account.key, { model: m.family }));
-    if (stoppedMark) {
-      return {
-        label: 'Continue with…', tip: `Continue ${account.label}'s ${stoppedMark.label} agent with another account`,
-        run: () => { this.dismiss(); handoffFrom(account.key, { model: stoppedMark.family }); },
+        run: () => { this.dismiss(); handoffFrom(account.key, agent); },
       };
     }
     return { label: 'Start here', tip: `Start ${account.label} in the focused repository`, run: () => { this.launch(account.key); this.dismiss(); } };
@@ -212,24 +208,21 @@ export class AccountStatus extends Sidebar {
         .text_color(hot ? quotaTone(t, w.pct) : faded || !known ? t.dim : t.muted).when(hot, (el) => el.font_semibold()).child(value));
   }
 
-  modelLimitRow(t, account, mark) {
-    const reset = resetClock(mark);
-    const id = `account-status-${account.key}-model-${mark.family}`;
-    return h_flex().id(id).h(18).gap(8).items_center()
-      .tooltip(`${mark.label} weekly cap inferred from a rate-limit stop${mark.estimated ? ' · reset time is estimated' : ''}`)
-      .child(div().w(48).flex_none().truncate().text_size(11).text_color(t.muted).child(mark.label))
-      .child(div().flex_1().min_w(0).truncate().text_size(11).font_semibold().text_color(t.blocked)
-        .child(`exhausted${reset ? ` · ~resets ${reset}` : ''}`))
-      .child(button(t, `acct-clear-model-${account.key}-${mark.family}`, 'Clear', (cx) => {
-        clearModelExhausted(account.key, mark.family);
-        cx.notify();
-      }, { size: 'sm', kind: 'ghost', tip: `Clear ${mark.label} limit mark for ${account.label}` }).h(18).px(5));
+  fable(account) {
+    return fableLimit(routing().limits, account.key, 'fable');
+  }
+
+  fableRow(t, account, limit) {
+    return h_flex().id(`account-status-${account.key}-fable`).h(18).gap(8).items_center()
+      .child(div().w(48).flex_none().text_size(11).text_color(t.muted).child('Fable'))
+      .child(div().flex_1().min_w(0).truncate().text_size(11).font_semibold().text_color(t.blocked).child(`exhausted · ~resets ${resetClock(limit)}`))
+      .child(button(t, `acct-clear-fable-${account.key}`, 'Clear', (cx) => { clearFableLimit(account.key); cx.notify(); },
+        { size: 'sm', kind: 'ghost', tip: `Use ${account.label} for Fable again` }).h(18).px(5));
   }
 
   section(t, account, index, current) {
     const quota = this.quota?.[account.key], s = this.summary(account);
-    const marks = accountModelLimits(modelLimits(), account.key);
-    const note = accountNote(quota, { focused: account.key === current.key, summary: s }), action = this.action(account, s, marks);
+    const note = accountNote(quota, { focused: account.key === current.key, summary: s }), action = this.action(account, s);
     const canPause = providerFor(account.key).caps.accounts, paused = canPause && isRoutingPaused(account.key);
     return v_flex().id(`account-status-card-${account.key}`).w_full().px(8).py(6).gap(3).rounded(6).when(s.warn, (el) => el.bg(meTint(t)))
       .child(h_flex().h(26).items_center().gap(7)
@@ -254,7 +247,7 @@ export class AccountStatus extends Sidebar {
         this.usageWindow(t, account, 'h5', g.h5, gs, { ...g, i }),
         this.usageWindow(t, account, 'd7', g.d7, gs, { ...g, i }),
       ])))
-      .children(marks.map((mark) => this.modelLimitRow(t, account, mark)));
+      .children([this.fable(account)].filter(Boolean).map((limit) => this.fableRow(t, account, limit)));
   }
 
   detailView(t) {
