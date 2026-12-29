@@ -153,14 +153,20 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   };
   const log = (doc, task, type, detail, actor) => event(doc, task, type, detail, actor, clock());
   const hc = (args) => runCommand(['hc', ...args], { timeout: 45000, limit: 65536 });
-  const getActor = async (actor, root) => {
+  // A second opinion's writer may work in a folder of its checkout; a repository nested there is another checkout.
+  const inCheckout = (dir, root) => {
+    for (; dir !== root; dir = path.dirname(dir)) if (dir === path.dirname(dir) || fs.existsSync(path.join(dir, '.git'))) return false;
+    return true;
+  };
+  const getActor = async (actor, task, role) => {
+    const root = actorRoot(task, role), writer = role === 'executor' && Boolean(task.reviewSource);
     const r = await hc(['get', '--json', actor.address]);
     if (r.code !== 0) throw Error(`Agent ${actor.address} is unavailable`);
     const found = JSON.parse(r.stdout);
     found.status = statusOf(found);
     if (found.state !== 'live' || !['idle', 'done', 'working'].includes(found.status)) throw Error(`Agent ${actor.address} is not ready (${found.status ?? found.state})`);
     const cwd = found.foreground?.cwd ?? found.cwd;
-    if (!cwd || fs.realpathSync(cwd) !== root) throw Error(`Agent ${actor.address} is in a different checkout. Select or move it explicitly.`);
+    if (!cwd || !(writer ? inCheckout(fs.realpathSync(cwd), root) : fs.realpathSync(cwd) === root)) throw Error(`Agent ${actor.address} is in a different checkout. Select or move it explicitly.`);
     return found;
   };
   // Why a run whose checks a Stop ended still waits for its agent. Null when the agent is idle, gone or on another run.
@@ -175,7 +181,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
   };
   const interruptAttempt = async (task, attempt) => {
     try {
-      const actor = await getActor({ address: attempt.address }, actorRoot(task, attempt.role));
+      const actor = await getActor({ address: attempt.address }, task, attempt.role);
       if (['idle', 'done'].includes(actor.status)) return { code: 0 };
       if (!Number.isInteger(attempt.startedTurn) || !Number.isInteger(actor.turn) || actor.turn > attempt.startedTurn + 1) return { code: 1, stderr: 'Agent turn changed; inspect it before interrupting' };
       return await hc(['interrupt', attempt.address]);
@@ -282,8 +288,8 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (repoSlug) task.repoSlug = repoSlug;
       const skippedSetup = task.worktree && !task.worktree.adopted && (await resolveRepoConfig(task.worktree.base, repoSlug)).ignored?.setupCommand;
       await fp(task);
-      if (task.executor) await getActor(task.executor, actorRoot(task, 'executor'));
-      if (task.reviewer) await getActor(task.reviewer, actorRoot(task, 'reviewer'));
+      if (task.executor) await getActor(task.executor, task, 'executor');
+      if (task.reviewer) await getActor(task.reviewer, task, 'reviewer');
       await makeRoom(1);
       const start = (doc) => {
         validateTask(payload.task, doc); roomFor(doc, 1); doc.tasks.push(task); log(doc, task, 'Task created', 'Existing agents linked; no message sent', 'Human');
@@ -565,7 +571,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
     if (task.attempts.at(-1)?.role === 'reviewer' && task.attempts.at(-1)?.state === 'running') return;
     // A queued follow-up cannot change the checkout underneath independent review.
     if (message.mode === 'queue' && (task.state === 'running' || task.state === 'needs_review')) return;
-    const actor = await getActor(task.executor, actorRoot(task, 'executor'));
+    const actor = await getActor(task.executor, task, 'executor');
     if (message.mode === 'queue' && !['idle', 'done'].includes(actor.status)) return;
     update((doc) => { const m = taskById(doc, taskId).messages.find((m) => m.id === messageId); if (m.status !== 'queued') throw Error('Message already submitted'); m.status = 'sending'; });
     let result;
@@ -676,7 +682,7 @@ export function createRuntime({ home, runCommand = run, clock = Date.now, finger
       if (busyReason) waits = `Machine busy: ${busyReason}.`;
     }
     if (!waits) {
-      try { observed = await getActor(actor, actorRoot(task, role)); } catch (e) {
+      try { observed = await getActor(actor, task, role); } catch (e) {
         // A reviewer on a prompt or busy elsewhere is waited for: blocking would cost the checked implementation its review.
         if (role !== 'reviewer' || !/is not ready/.test(e.message)) { block(task.id, e.message); return; }
       }
