@@ -40,9 +40,9 @@ test("a value can come down: an early reset, a new login or a new plan", async (
   assert.equal((await quota()).d7.pct, 30);
 });
 
-test("a window that ended shows as reset unless another source has the new one", async () => {
+test("a window that ended is unknown unless another source has the new one", async () => {
   fake.files[FILE] = snapshot({ five_hour: window(99, GONE) });
-  assert.equal((await quota()).h5.pct, 0);
+  assert.equal((await quota()).h5, null);
   api({ five_hour: window(3, LATER) }, NOW - 300);
   assert.equal((await quota()).h5.pct, 3);
 });

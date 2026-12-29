@@ -170,13 +170,31 @@ when the branch isn't checked out.
 
 ![The review pane with range and line comments](screenshots/review.png)
 
-### Never stop at 100%
+### Move work between your accounts
 
-Each quota bar says when it runs out at the current pace. Click an agent's account chip, or press `⌥⌘A`, to continue it
-with another account; an alert offers the same at 95%. Between Claude accounts the next one resumes the same conversation (setting `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in the resumed process environment so Claude Code's account-switch prompt doesn't stall it); to or from Codex it starts from a note
-with the last screen and the working tree. The popup shows how much room each account has left and which of the two it will do; a number key picks one. `⌥⌘N` starts a new agent on the Claude account with the most room left.
+Each quota bar says when it runs out at the current pace. Click an agent's account chip, or press `⌥⌘A`, to continue a
+conversation on another account you hold (for example, between personal and work accounts); an alert offers the same at 95%.
+Between Claude accounts, the next one resumes a copy of the conversation; to or from Codex, it starts from a note with
+the last screen and the working tree. The popup shows how much room each account has left and which of the two it will
+do; a number key picks one. `⌥⌘N` starts a new agent on the Claude account with the most room left.
+
+On your first Claude-to-Claude resume handoff, Relevo asks whether to **Let Claude ask** (leaving Claude Code's own
+account-switch confirmation prompt enabled in the new tab; Relevo warns when the tab is waiting for your response or hasn't reported, also after **Pull here** or **Reply**) or
+**Skip prompt** (opt-in `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` in the resumed process environment). Claude Code's
+`--allow-account-switch` flag only works with `--print`, so interactive tabs use that environment variable when opted in.
+Your choice is saved as `HANDOFF_ACCOUNT_DIALOG` (`"ask"` or `"skip"`) in `config.js` as you answer, even if that
+handoff then fails, and can be changed any time in Settings. The popup closes, and a notice tells how the handoff ended.
 
 ![Account usage: one account about to fill, with Continue with…](screenshots/handoff.png)
+
+### Accounts and provider terms
+
+Relevo's multi-account support is for accounts you hold for separate purposes, such as personal and work accounts or
+different providers. Follow each provider's current terms and usage policies for your accounts:
+
+- Anthropic: [Consumer Terms](https://www.anthropic.com/legal/consumer-terms), [Commercial Terms](https://www.anthropic.com/legal/commercial-terms), [Acceptable Use Policy](https://www.anthropic.com/legal/aup)
+- OpenAI: [Policies](https://openai.com/policies/)
+- Google: [Terms of Service](https://policies.google.com/terms)
 
 ### See where your tokens go
 
@@ -425,10 +443,11 @@ shows.
 - A `--profile` (`-p`) in your Codex `launcher` is left out where Relevo asks `codex app-server`, which refuses it: the reviewer's config check and the quota read. That needs `codex` or `codex@version` as the command (a path to it works too), alone or after `VAR=value`, `command`, `exec`, `nohup`, `noglob`, `nocorrect`, `time`, `env` (`-i`, `-u NAME`), `nice` (`-n N`), `caffeinate` (`-dimsu`), `npx` (`-y`, `--yes`), `bunx`, `mise exec --` or `op run --`, and `-p` needs its value right after it. Written another way, such as `codex-nightly`, `npx -p` or a wrapper that passes `-p` on, those reads fail and the Codex reviewer doesn't open.
 - Runs `git`, `gh`, `hc`, `node` (for `codex app-server` quota reads and the Runs coordinator), `cat` (the hook's notes of a permission the screen cuts), `find` (to look for repos in a worktree's ignored folders) and the launchers in `config.js`; Files runs `/usr/bin/trash`, `open -R`, `mv -n` and `mkdir`. When the optional `relevo-labels.sh` hook is installed alongside `relevo-ask.sh` and Reviews is open, `PermissionRequest` approvals can be answered directly via the hook's official decision JSON instead of terminal keypresses. Run and Deep review agents start with a small `PATH` guard (`relevo-workflow/guard/bin`) that prevents accidental `hc server stop|restart|update` or `pkill herdr-core` calls from terminating the live Herdr session.
 - Quotas (`QUOTA_POLLING` and `QUOTA_STRATEGY` in `config.js` / Settings):
-  - **`"passive"`** (default for new configs): Relevo itself never reads macOS Keychain or `~/.codex/auth.json`; it reads local statusline snapshots (`~/.cache/herdr-relevo/quota-<account>.json`), live terminal reports, and official CLI usage (`agy -p /usage --output-format json` for Antigravity and `codex app-server` `account/rateLimits/read` for Codex, when enabled and installed, at most every five minutes; Codex only once Reviews has found its CLI). Codex runs through its launcher in your login shell, from `/` so no project's `.codex` or `.env` applies. **Codex may refresh its own login during a read**, as it does whenever it runs, and then rewrites it wherever it keeps it; a read that takes over 25 s is given up, but Codex gets 30 s more to finish before it is stopped.
-  - **`"direct"`** (opt-in): additionally polls Anthropic's usage endpoint using each Claude account's Keychain OAuth token (read-only; Relevo never refreshes or writes it), and falls back to ChatGPT's usage endpoint using `~/.codex/auth.json` (read-only) when `codex app-server` is unavailable. That happens only when Relevo can tell the login is the launcher's own: the launcher is `codex`, your login shell finds it as the binary OpenAI signed or its npm package's entry point (not an alias, a function, a wrapper or a version manager's shim) and `CODEX_HOME` is unset or `~/.codex`. Otherwise the quota shows as unavailable, with the reason, never another account's.
-  - Earlier configs without `QUOTA_POLLING` stay on `direct` at runtime until you explicitly choose **Passive** or **Direct** in Settings; saving unrelated changes in Settings leaves `QUOTA_POLLING` unset rather than pinning `"direct"` (if you saved Settings on an older release that already wrote `"direct"`, you can switch to **Passive** in Settings).
-  - **Quota routing (`QUOTA_STRATEGY`)**: `"least-used"` (default) picks the alternate with the most quota left; `"expiring-first"` prefers the alternate whose weekly quota resets soonest when rerouting or picking the best account (showing its reset hint in handoffs and alerts). Any Claude account can also be temporarily paused from automatic routing (including runs and Deep review defaults) in the accounts menu or Account usage popup until Herdr restarts or you resume it, without editing `config.js`.
+  - **`"passive"`** (default for all configs, including configs without `QUOTA_POLLING`): Relevo itself never reads macOS Keychain or `~/.codex/auth.json`; it reads local statusline snapshots (`~/.cache/herdr-relevo/quota-<account>.json` — see [Claude statusline snapshots](#claude-statusline-snapshots)), live terminal reports, and official CLI usage (`agy -p /usage --output-format json` for Antigravity and `codex app-server` `account/rateLimits/read` for Codex, when enabled and installed, at most every five minutes; Codex only once Reviews has found its CLI). Codex runs through its launcher in your login shell, from `/` so no project's `.codex` or `.env` applies. **Codex may refresh its own login during a read**, as it does whenever it runs, and then rewrites it wherever it keeps it; a read that takes over 25 s is given up, but Codex gets 30 s more to finish before it is stopped.
+  - **`"direct"`** (opt-in): additionally polls Anthropic's usage endpoint using each Claude account's Keychain OAuth token (read-only; Relevo never refreshes or writes it), and falls back to ChatGPT's usage endpoint using `~/.codex/auth.json` (read-only) when `codex app-server` is unavailable. That happens only when Relevo can tell the login is the launcher's own: the launcher is `codex`, your login shell finds it as the binary OpenAI signed or its npm package's entry point (not an alias, a function, a wrapper or a version manager's shim) and `CODEX_HOME` is unset or `~/.codex`. Otherwise the quota shows as unavailable, with the reason, never another account's. Switching to Direct in Settings requires confirming what it reads and that providers may restrict third-party use of login tokens. Existing configs with `QUOTA_POLLING = "direct"` stay untouched, and saving unrelated settings on an unset config keeps `QUOTA_POLLING` omitted (meaning `"passive"`).
+  - To check whether Passive snapshots are set up, Relevo reads each Claude account's `<claudeDir>/settings.json` only to check whether `statusLine` is configured (no values or commands are stored, logged, or rendered), and writes `~/.config/herdr-app/relevo-install/quota-notice.json` to record the one-time upgrade notice and Direct opt-in confirmation.
+  - **Quota routing (`QUOTA_STRATEGY`)**: `"least-used"` (default) picks the alternate with the most quota left; `"expiring-first"` prefers the alternate whose weekly quota resets soonest when rerouting or picking the best account (showing its reset hint in handoffs and alerts). Switching to `"expiring-first"` in Settings shows a one-time reminder to check each provider's terms. Any Claude account can also be temporarily paused from automatic routing (including runs and Deep review defaults) in the accounts menu or Account usage popup until Herdr restarts or you resume it, without editing `config.js`.
+  - **Account prompt (`HANDOFF_ACCOUNT_DIALOG`)**: unset until you choose on your first Claude-to-Claude resume handoff or in Settings. `"ask"` (and unset) never sets `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG`, and Relevo clears one it inherited, so Claude Code can prompt in the new tab; a handoff, **Pull here** or **Reply** whose tab is waiting or hasn't reported says so, and the last two leave the Desktop session in the list. `"skip"` opts into passing `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1` for resumed Claude handoffs and copies of Desktop sessions.
   - **Fable's own weekly limit**: no reading reports it, so Relevo learns it from a Claude session with the hook that stops on a message that names it ("Fable limit reached"). A stop that names no limit marks nothing, and Deep review's own reviewers run without hooks, so a limit they hit is not learned. The reset time is a guess: the account's weekly one. Until then, or until Fable answers there again, Deep review and **Continue with…** keep Fable off that account; **Clear** in either place removes the mark. Restarting Herdr forgets it, unless the stopped session is still open.
 - Reads each Claude account's `history.jsonl` to rank the skills a PR's menu and Dispatch offer (counts only), its short
   one-line prompts to suggest quick replies you keep typing, and its sessions for `⌥⌘E`, with the title, branch and
@@ -457,11 +476,11 @@ shows.
   - **Post-reboot revive**: records active agent sessions against the host boot ID and offers one-click **Restart all** / **Dismiss** in Reviews after a machine restart.
   - **MCP server (`node scripts/relevo.mjs mcp`)**: runs only while an MCP client you set up starts it, for example `claude mcp add relevo -- node <this folder>/scripts/relevo.mjs mcp`. It talks over stdio, opens no port and changes nothing. It reads the quota snapshots, the runs and the Land Trains, and answers with percentages and reset times, the titles you gave runs and tasks, their states and branches, account names, PR links and titles and why a train stopped, in Relevo's words. The client sends those to its model's provider, for all your accounts alike. Prompts, commands, session titles and paths are left out: a run you didn't title is named by its prompt, so it and its tasks appear by id, without their branch, and so do runs saved before Relevo noted who named them. See [docs/mcp.md](docs/mcp.md) for `--root`/`--home` flags, Claude Code/Codex setup, and Janusly stdio integration.
   - **Opt-in Glance SSE feed (`GLANCE_ENABLED = true`)**: exports a compact (≤15 KB) status snapshot of Relevo's PR queue, Runs, quotas, and machine health to `~/.local/state/relevo/glance/snapshot.json` and pairs with `node scripts/relevo.mjs glance start` (`127.0.0.1:7790`, `0600` Bearer token, optional `--tailscale` pinning) for menu bars, Raycast, Shortcuts, or scripts. Remote single-turn Allow/Deny works for Claude Code `PermissionRequest` hooks (`answer`) and, only with `GLANCE_CODEX_APPROVALS = true` (off by default, because the command goes to every Glance client), Codex command approvals (`screen-answer`, which re-verifies the live screen's prompt hash before pressing any key and discards stale answers without sending keys); Antigravity waits, truncated commands (>240 chars) and multi-line Codex commands stay read-only. See [docs/glance.md](docs/glance.md) for setup, schema, `curl` examples, and how it compares to Herdr's official mobile app.
-- Writes `~/relevo-backups/deletions.log` (each worktree it removes: time, repo, path, branch, commit, and any ignored files you confirmed deleting),
+- Writes `~/relevo-backups/deletions.log` (each worktree it removes: time, repo, path, branch, commit, and any ignored files you confirmed deleting; a line that can't be added stays beside it as `deletions.log.*`),
   `~/.local/state/relevo/ledger.jsonl` (agent time), `~/.local/state/relevo/replies.json` (how often you send
   each saved quick reply), `~/.local/state/relevo/addressed.json` (PRs marked
   addressed) and `~/.local/state/relevo/handoff/` (handoff notes). A reply to a Desktop session, or one sent after `/clear`, waits in a private file in
-  `~/.local/state/relevo/prompts/` until it is sent. One that fails is kept there for a day, and its notice copies it to the clipboard; a PR session adds a worktree under
+  `~/.local/state/relevo/prompts/` until it is sent. One that fails, or whose new tab is waiting or hasn't reported, is kept there for a day, and its notice copies it to the clipboard; a PR session adds a worktree under
   `~/.herdr/worktrees/`;
   a handoff between Claude accounts copies the session file into the next account's `projects/` folder, with its size in `.relevo-copy.<session>` beside it,
   and never over a file with turns the source lacks;
@@ -482,6 +501,21 @@ shows.
   agent's screen shows as "Can't read all of what this asks" instead of whole. The card only uses a note when it is the one request noted as the wait began and its end is
   exactly what the screen still shows. To set it up, tell your agent: `Read ~/.config/herdr-app/mods/relevo/hooks/HOOK.md and follow it.`
 - **Local-only, no telemetry, not workplace monitoring**: Relevo runs on your own computer, for your own work, with no telemetry and no hosted service. What it reads of your Claude Code, Codex, Antigravity and Claude Desktop sessions leaves your Mac only through what you use: the agents and reviewers it starts for you (and so their model providers), GitHub when you open a draft pull request or post a draft review (with the run's prompt, the agent's summary or the review), and the MCP clients, Glance feeds and webhooks you set up. It is a personal developer tool for your own work, not for monitoring other people.
+
+### Claude statusline snapshots
+
+In Passive mode, Claude usage bars read `~/.cache/herdr-relevo/quota-<key>.json`, where `<key>` is the account's `key` in `config.js` (also in the account chip tooltip in Settings). The installed `relevo-statusline.sh` (needs `jq`) writes it from the `rate_limits` Claude Code passes to its `statusLine` command. Each session's last numbers are kept in `~/.cache/herdr-relevo/sessions-<key>/`, in a private file named after its id and deleted after about a week, so a new login or a lower reading counts at once and an idle session's old one doesn't. Add it to each Claude account's `<claudeDir>/settings.json`, for example `~/.claude/settings.json` with key `personal`:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "sh ~/.config/herdr-app/mods/relevo/hooks/relevo-statusline.sh personal"
+  }
+}
+```
+
+If you already have a statusline command, give both the same input: `input=$(cat); printf '%s' "$input" | sh ~/.config/herdr-app/mods/relevo/hooks/relevo-statusline.sh personal; printf '%s' "$input" | your-statusline`.
 
 ## Website
 

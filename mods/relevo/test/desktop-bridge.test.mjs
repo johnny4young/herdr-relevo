@@ -8,10 +8,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fake, resetFake } from "./fake/herdr.mjs";
-import { fakeCx, find, click, flush } from "./fake/ui.mjs";
+import { fakeCx, find, click, flush, text } from "./fake/ui.mjs";
 import { fakeHost, withProcesses } from "./fake/process.mjs";
-import { accountFromTranscript } from "../lib/desktop.js";
-import { handoffNotice, outcomesFolder, sendNotice } from "../lib/handoff.js";
+import { accountFromTranscript, isSettled } from "../lib/desktop.js";
+import { handoffNotice, outcomesFolder, pullNotice, sendNotice } from "../lib/handoff.js";
 import { forkArgv } from "../lib/launch.js";
 import { forkDesktop } from "../runtime/fork-desktop.mjs";
 import { clearAndSend } from "../runtime/clear-send.mjs";
@@ -21,7 +21,9 @@ import { sendPrompt, sweepPrompts } from "../runtime/prompt-file.mjs";
 const { ACCOUNTS } = await import("../accounts.js");
 const { DESKTOP, DesktopWatch } = await import("../desktop.js");
 const { Handoff, copyMessage, tellHandoff } = await import("../handoff.js");
+const { COPYING, copying } = await import("../desktop-copy.js");
 const { Inbox } = await import("../inbox.js");
+const { pullDesktopSession } = await import("../inbox-desktop.js");
 const { QuickReplies } = await import("../replies.js");
 const { readyToSend, runtimeSend } = await import("../runtime-cli.js");
 
@@ -66,10 +68,85 @@ test("Pull here opens a copy and settles the row; Fork… offers only the accoun
   assert.ok(popup.rows().length > 1);
   assert.ok(popup.rows().every((r) => r.leaving || r.how === "same conversation"));
   popup.close();
-  click(find(row("local_1"), "dk-pull-local_1"), cx);
-  assert.deepEqual(fake.runs.at(-1)[1].argv.slice(-3), ["--resume", CLI, "--fork-session"]);
-  assert.ok(box.addressed["desktop:local_1"]);
   box.close();
+});
+
+test("Pull here settles the row only once its copy runs, and says so when it waits or never reports", async () => {
+  for (const [status, title] of [["idle", null], ["blocked", `app is waiting for a response in Bridge · ${acct.letter}`], [null, "app hasn't reported yet"]]) {
+    resetFake();
+    const { box, cx, row } = await inbox([session({ account: acct.key, transcript })]), start = Promise.withResolvers();
+    let opened;
+    sends(forkDesktop, { openTab: async (tab) => { opened = tab; await start.promise; return "t-dk"; }, record: async () => status && { address: "t-dk", status }, sleep: async () => {} });
+    click(find(row("local_1"), "dk-pull-local_1"), cx);
+    assert.match(text(row("local_1")), /Opening…/);
+    assert.equal(find(row("local_1"), "dk-pull-local_1"), null);
+    start.resolve();
+    await until(() => !copying("local_1"));
+    await flush();
+    assert.deepEqual(opened.argv.slice(-3), ["--resume", CLI, "--fork-session"]);
+    assert.deepEqual([fake.notices.at(-1)?.title ?? null, fake.notices.at(-1)?.action], [title, undefined]);
+    assert.equal(Boolean(box.addressed["desktop:local_1"]), status === "idle");
+    assert.ok(find(row("local_1"), "dk-pull-local_1") || status === "idle");
+    box.close();
+  }
+});
+
+test("a copy whose Reviews closed at once still starts, blocks a second one, and settles its session when it runs", async () => {
+  for (const act of ["pull", "reply"]) {
+    resetFake();
+    const listed = [session({ account: acct.key, transcript })], { box, cx, row } = await inbox(listed), start = Promise.withResolvers();
+    let opened = 0;
+    sends(forkDesktop, { openTab: async () => { opened++; await start.promise; return "t-dk"; }, record: async () => ({ address: "t-dk", status: "working" }) });
+    await readyToSend();
+    if (act === "pull") {
+      click(find(row("local_1"), "dk-pull-local_1"), cx);
+      assert.ok(fake.execs.some((line) => line.includes("fork-desktop")), "started with the click");
+    }
+    else {
+      box.startDesktopReply(listed[0], cx);
+      box.dkReply.set_value("Go on");
+      box.sendDesktopReply(cx);
+      await until(() => opened);
+    }
+    box.close();
+    cx.dispose();
+    await until(() => opened);
+    fake.files = {};
+    const again = await inbox(listed);
+    assert.match(text(again.row("local_1")), /(Opening|Sending)…/);
+    for (const other of ["pull", "reply"]) assert.equal(find(again.row("local_1"), `dk-${other}-local_1`), null);
+    pullDesktopSession("local_1", again.cx);
+    start.resolve();
+    await until(() => fake.runs.some(([name]) => name.startsWith("relevo.outcome-")));
+    await flush();
+    await tellHandoff(outcome()[0].id, fakeCx());
+    assert.equal(opened, 1);
+    assert.equal(copying("local_1"), null);
+    again.box.publishSettled();
+    assert.ok(isSettled(listed[0], again.box.addressed), act);
+    again.box.close();
+  }
+});
+
+test("a reply typed while its session is being pulled stays in its field", async () => {
+  const s = session({ account: acct.key, transcript }), { box, cx } = await inbox([s]);
+  box.startDesktopReply(s, cx);
+  box.dkReply.set_value("Ship it");
+  fake.stored[COPYING] = { local_1: { says: "Opening…", at: Date.now() } };
+  box.sendDesktopReply(cx);
+  await flush();
+  assert.deepEqual([box.dkReplying, box.dkReply.value()], ["local_1", "Ship it"]);
+  assert.equal(fake.execs.some((line) => line.includes("fork-desktop")), false);
+  fake.stored[COPYING].local_1.at -= 200000;
+  assert.equal(copying("local_1"), null, "one whose process never told ends too");
+  box.close();
+});
+
+test("a pull whose view closed is told by the copy that listens, with no message to copy", () => {
+  const end = { kind: "pull", name: "app", tab: "Bridge · P" };
+  assert.equal(pullNotice(end).title, "app continues in Bridge · P");
+  assert.equal(pullNotice({ ...end, error: "It stopped midway", unconfirmed: true }).title, "Check if app opened here");
+  assert.deepEqual([pullNotice({ ...end, error: "No tab" }).title, pullNotice({ ...end, error: "No tab" }).action], ["app did not open here", undefined]);
 });
 
 test("after a Desktop session's copy starts, there is no agent here to close", () => {
@@ -106,6 +183,7 @@ function sends(work, host = {}, { late = null } = {}) {
   fake.exec = withProcesses({ "fork-desktop": run, "clear-and-send": run }, appHome(), (cmd, args) => (args[1]?.includes("pbcopy") ? { code: 0 } : cmd === "sh" ? { stdout: execFileSync(cmd, args, { encoding: "utf8" }) } : null));
 }
 const kept = () => readdirSync(join(root, ".local/state/relevo/prompts"));
+const copies = () => kept().filter((name) => name.endsWith(".txt"));
 const until = async (done) => { for (let i = 0; i < 200 && !done(); i++) await sleep(5); };
 
 test("a message reaches the runtime in a private folder, never in the command, and is gone once it was sent", async () => {
@@ -245,4 +323,99 @@ test("the runtime opens the copy with the reply, and refuses an id that isn't a 
   await forkDesktop({ payload, prompt: "- fix the tests", host });
   assert.equal(opened[1].argv.at(-4), " - fix the tests");
   assert.throws(() => forkArgv(acct.key, "x; rm"), /Invalid session id/);
+});
+
+test("forkArgv omits CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG by default and sets it only when opted in", () => {
+  const def = forkArgv(acct.key, CLI);
+  assert.doesNotMatch(def[def.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
+  const optIn = forkArgv(acct.key, CLI, null, { accountDialog: "skip" });
+  assert.match(optIn[optIn.indexOf("-ilc") + 1], /^export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG="\$1"; /);
+  assert.equal(optIn[optIn.indexOf("-ilc") + 3], "1");
+});
+
+test("blocked Desktop Reply warns, leaves the Desktop row unsettled, and does not reopen the reply field", async () => {
+  const s = session({ account: acct.key, transcript });
+  const { box, cx, row } = await inbox([s]);
+  sends(forkDesktop, {
+    openTab: async () => "t-dk",
+    record: async (addr) => (addr === "t-dk" ? { address: "t-dk", status: "blocked" } : null),
+  });
+  click(find(row("local_1"), "dk-reply-local_1"), cx);
+  box.dkReply.set_value("Continue");
+  box.sendDesktopReply(cx);
+  await until(() => fake.notices.length > 0);
+  await flush();
+  const notice = fake.notices.at(-1);
+  assert.equal(notice.title, `app is waiting for a response in Bridge · ${acct.letter}`);
+  assert.equal(notice.level, "warning");
+  assert.deepEqual(copies(), [`${notice.action.name.replace("relevo.copy-message-", "")}.txt`], "the message stays to copy");
+  assert.equal(box.addressed["desktop:local_1"], undefined, "row stays unsettled while blocked");
+  assert.equal(box.dkReplying, null, "reply field does not reopen on blocked start");
+  box.close();
+});
+
+test("a Desktop Reply whose agent never reports warns, keeps the message and leaves the row", async () => {
+  const s = session({ account: acct.key, transcript });
+  const { box, cx, row } = await inbox([s]);
+  sends(forkDesktop, {
+    openTab: async () => "t-dk",
+    record: async () => null,
+    sleep: async () => {},
+  });
+  click(find(row("local_1"), "dk-reply-local_1"), cx);
+  box.dkReply.set_value("Continue");
+  box.sendDesktopReply(cx);
+  await until(() => fake.notices.length > 0);
+  await flush();
+  const notice = fake.notices.at(-1);
+  assert.deepEqual([notice.title, notice.level], ["app hasn't reported yet", "warning"]);
+  assert.match(notice.body, /Check its tab, Bridge · .*copy your message/);
+  assert.deepEqual(copies(), [`${notice.action.name.replace("relevo.copy-message-", "")}.txt`]);
+  assert.equal(box.addressed["desktop:local_1"], undefined);
+  box.close();
+});
+
+test("while a Desktop Reply starts its row can't start another copy, and what the session asks meanwhile still shows", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const s = session({ account: acct.key, transcript }), { box, cx, row } = await inbox([s]), start = Promise.withResolvers();
+  sends(forkDesktop, { openTab: async () => { await start.promise; return "t-dk"; }, record: async () => ({ address: "t-dk", status: "working" }) });
+  click(find(row("local_1"), "dk-reply-local_1"), cx);
+  box.dkReply.set_value("Continue");
+  box.sendDesktopReply(cx);
+  for (const act of ["pull", "reply", "fork"]) assert.equal(find(row("local_1"), `dk-${act}-local_1`), null, act);
+  assert.match(text(row("local_1")), /Sending…/);
+  t.mock.timers.setTime(Date.now() + 30000);
+  const asked = { ...s, at: Math.floor(Date.now() / 1000) - 10 };
+  start.resolve();
+  await until(() => fake.notices.length > 0);
+  await flush();
+  assert.equal(fake.notices.at(-1).title, "Sent to app");
+  assert.deepEqual([isSettled(s, box.addressed), isSettled(asked, box.addressed)], [true, false]);
+  box.close();
+});
+
+test("a launch doesn't take the skipped account prompt of the session Herdr started from", () => {
+  writeFileSync(join(root, acct.launcher), '#!/bin/sh\nprintf %s "${CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG-unset}"\n', { mode: 0o755 });
+  const env = { ...process.env, PATH: `${root}:${process.env.PATH}`, CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" };
+  // sh in place of the login shell, whose own files would change the PATH.
+  const seen = (accountDialog) => {
+    const [bin, ...args] = forkArgv(acct.key, CLI, null, { accountDialog }).map((word) => (word === "zsh" ? "sh" : word === "-ilc" ? "-c" : word));
+    return execFileSync(bin, args, { env, encoding: "utf8" });
+  };
+  assert.deepEqual([seen("ask"), seen("skip")], ["unset", "1"]);
+});
+
+test("forkDesktop bounds started() wall-clock time so a stalled hc get settles cleanly", async () => {
+  const host = {
+    openTab: async () => "t-dk",
+    record: () => new Promise(() => {}),
+    sleep: async () => {},
+  };
+  const payload = { account: acct.key, sessionId: CLI, cwd: "/w/app", title: "Bridge" };
+  const result = await Promise.race([
+    forkDesktop({ payload, prompt: "Continue", host, startLimitMs: 30 }),
+    sleep(200).then(() => "TIMEOUT"),
+  ]);
+  assert.notEqual(result, "TIMEOUT", "forkDesktop must bound started() well before runtimeSend timeout");
+  assert.deepEqual(result, { ok: true, tab: `Bridge · ${acct.letter}`, blocked: false, unconfirmed: true });
 });
