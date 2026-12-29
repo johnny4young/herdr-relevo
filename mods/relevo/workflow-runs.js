@@ -4,7 +4,7 @@ import { agents, terminals, exec, appHome, home as userHome, notify, run, panes,
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, openUrl } from "./ui.js";
 import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, pausedAccounts, providerFor } from "./accounts.js";
-import { hasWindows, quotaRisk } from "./lib/quota-routing.js";
+import { hasWindows, isWindowExhaustedBlock, quotaRisk } from "./lib/quota-routing.js";
 import { WorkflowDraftView } from "./workflow-draft-view.js";
 import { accountFor } from "./context.js";
 import { RUN_LAUNCH, answerTrust, launchSteps, ownFolderKeys, reportsFolder, repoChecks, runTab, trustKeys } from "./run-launch.js";
@@ -58,10 +58,11 @@ export function runQuotaAdvice(chosen, quotas) {
   return out;
 }
 
+// A window that is only used up comes back by itself, so the run starts with the usual advice.
 export function blockedRunAccount(chosen, quotas) {
   for (const [role, key] of [["Writer", chosen?.executor], ["Reviewer", chosen?.reviewer]]) {
-    const blocked = key ? quotas?.[key]?.blocked : null;
-    if (blocked) return `${role} (${accountOf(key).label}) is blocked (${blocked.reason})`;
+    const q = key ? quotas?.[key] : null, blocked = q?.blocked;
+    if (blocked && !isWindowExhaustedBlock(q)) return `${role} (${accountOf(key).label}) is blocked (${blocked.reason})`;
   }
   return null;
 }

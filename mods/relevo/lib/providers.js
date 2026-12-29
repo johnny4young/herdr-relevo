@@ -354,7 +354,13 @@ const CODEX_LIMIT_REASONS = {
 };
 
 const boolOrNull = (v) => (typeof v === "boolean" || v === null ? v : undefined);
-const firstDefined = (...vals) => vals.find((v) => v !== undefined);
+// Null means unavailable, so it stands only when no copy of the limits has an answer.
+const firstDefined = (...vals) => vals.find((v) => v != null) ?? vals.find((v) => v !== undefined);
+// What a block says once only this signal still holds it.
+export const DENIED_BLOCK = {
+  ordinary: { kind: "usage", reason: "usage not allowed" },
+  spend: { kind: "spend", reason: "spending limit reached" },
+};
 
 function reachedTypeOf(obj) {
   if (!obj || typeof obj !== "object") return undefined;
@@ -389,23 +395,23 @@ function codexBlockFrom(root, snapshots, windows) {
 
   let blocked = null;
   if (knownReached?.kind === "workspace") blocked = { ...knownReached };
-  else if (spendReached === true) blocked = { kind: "spend", reason: "spending limit reached" };
+  else if (spendReached === true) blocked = { ...DENIED_BLOCK.spend };
   else if (knownReached?.kind === "rate_limit") blocked = { ...knownReached };
-  else if (ordinaryAllowed === false) blocked = { kind: "usage", reason: unknownReached ? "usage limit reached" : "usage not allowed" };
+  else if (ordinaryAllowed === false) blocked = { ...DENIED_BLOCK.ordinary, ...(unknownReached ? { reason: "usage limit reached" } : {}) };
   else if (limitReached === true) blocked = { kind: "rate_limit", reason: "rate limit reached" };
 
   if (blocked && (blocked.kind === "rate_limit" || blocked.kind === "usage")
     && ((windows?.five_hour?.used_percentage ?? 0) >= 100 || (windows?.seven_day?.used_percentage ?? 0) >= 100)) {
     blocked.exhausted = true;
   }
+  const denied = [ordinaryAllowed === false && "ordinary", spendReached === true && "spend"].filter(Boolean);
+  if (denied.length) blocked.denied = denied;
 
   const notice = !blocked && unknownReached ? "usage limit reported" : null;
   const blockClear = !windows && !blocked && !notice && (ordinaryAllowed === true || spendReached === false);
   let blockUnknown = null;
-  if (!blocked) {
-    if (ordinaryAllowed === null || (blockClear && ordinaryAllowed !== true)) (blockUnknown ??= {}).ordinary = true;
-    if (spendReached === null || (blockClear && spendReached !== false)) (blockUnknown ??= {}).spend = true;
-  }
+  if (ordinaryAllowed === null || (blockClear && ordinaryAllowed !== true)) (blockUnknown ??= {}).ordinary = true;
+  if (spendReached === null || (blockClear && spendReached !== false)) (blockUnknown ??= {}).spend = true;
   const out = {};
   if (blocked) out.blocked = blocked;
   if (notice) out.notice = notice;

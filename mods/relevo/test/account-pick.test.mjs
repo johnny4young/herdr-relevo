@@ -228,6 +228,11 @@ test("blocked accounts at low usage are skipped everywhere, guard run launches, 
   );
   assert.equal(execCalls.some((c) => c.includes("prepare-worktree") || c.includes("adopt-worktree")), false);
 
+  // A window that is only used up doesn't stop a run: it comes back by itself.
+  const { blockedRunAccount } = await import("../workflow-runs.js");
+  const usedUp = { ...q(100), blocked: { kind: "rate_limit", reason: "rate limit reached", exhausted: true } };
+  assert.equal(blockedRunAccount({ executor: "work", reviewer: "codex" }, { work: roomy, codex: usedUp }), null);
+
   // inbox-keys.js notifies on blocked fallback.
   fake.notices.length = 0;
   const nav = Object.assign(Object.create(KeyNav.prototype), {

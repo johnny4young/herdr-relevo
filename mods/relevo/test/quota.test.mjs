@@ -72,8 +72,8 @@ test("Codex rate limits from parseCodexRateLimits load into h5 and d7 windows", 
 test("mergeApiQuotas and loadClaudeQuotas preserve and clear blocked state across errors, scoped nulls, and resets", async () => {
   const { mergeApiQuotas } = await import("../accounts.js");
   const { quotaAlerts } = await import("../alerts.js");
-  const wsBlock = { kind: "workspace", reason: "workspace out of credits" };
-  const spendBlock = { kind: "spend", reason: "spending limit reached" };
+  const wsBlock = { kind: "workspace", reason: "workspace out of credits", denied: ["ordinary"] };
+  const spendBlock = { kind: "spend", reason: "spending limit reached", denied: ["spend"] };
   const exhaustedBlock = { kind: "rate_limit", reason: "rate limit reached", exhausted: true };
   const prevWs = { codex: { updated: Math.floor(NOW) - 60, rate_limits: { five_hour: window(20, SOON), blocked: wsBlock } } };
 
@@ -167,4 +167,27 @@ test("mergeApiQuotas and loadClaudeQuotas preserve and clear blocked state acros
   const ordinaryOnlyClear = parseCodexRateLimits({ id: 2, result: { ordinaryUsageAllowed: true, rateLimits: { primary: null, secondary: null } } });
   assert.deepEqual(mergeApiQuotas(prevSpend, { codex: { updated: Math.floor(NOW), rate_limits: ordinaryOnlyClear } }).codex.rate_limits.blocked, spendBlock);
   assert.equal(mergeApiQuotas(prevWs, { codex: { updated: Math.floor(NOW), rate_limits: ordinaryOnlyClear } }).codex.rate_limits.blocked, undefined);
+});
+
+test("a block lasts until a read answers for each signal that denied use, and no longer", async () => {
+  const { mergeApiQuotas } = await import("../accounts.js");
+  const { parseCodexRateLimits } = await import("../lib/providers.js");
+  // Each poll is [ordinaryUsageAllowed, spendControlReached, used %, rateLimitReachedType].
+  const after = (...polls) => polls.reduce((prev, [ordinaryUsageAllowed, spendControlReached, usedPercent, rateLimitReachedType = null]) => mergeApiQuotas(prev, {
+    codex: {
+      updated: NOW,
+      rate_limits: parseCodexRateLimits({ id: 2, result: { ordinaryUsageAllowed, rateLimits: { primary: { usedPercent, windowDurationMins: 300, resetsAt: SOON }, spendControlReached, rateLimitReachedType } } }),
+    },
+  }), {}).codex.rate_limits.blocked;
+
+  // Two signals: lifting one leaves the other, whatever the reads between them say.
+  assert.deepEqual(after([false, true, 20], [null, false, 20]), { kind: "usage", reason: "usage not allowed", denied: ["ordinary"] });
+  assert.equal(after([false, true, 20], [null, true, 20], [null, false, 20])?.reason, "usage not allowed");
+  assert.equal(after([false, true, 20], [true, null, 20])?.reason, "spending limit reached");
+  assert.equal(after([false, true, 20], [null, false, 20], [true, false, 20]), undefined);
+
+  // A denial isn't lifted by null, but a limit only reported by its type ends when the type does.
+  assert.equal(after([false, null, 100, "rate_limit_reached"], [null, null, 2])?.reason, "rate limit reached");
+  assert.equal(after([null, null, 100, "rate_limit_reached"])?.reason, "rate limit reached");
+  assert.equal(after([null, null, 100, "rate_limit_reached"], [null, null, 2]), undefined);
 });

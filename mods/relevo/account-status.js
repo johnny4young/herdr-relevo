@@ -214,6 +214,8 @@ export class AccountStatus extends Sidebar {
   section(t, account, index, current) {
     const quota = this.quota?.[account.key], s = this.summary(account);
     const note = accountNote(quota, { focused: account.key === current.key, summary: s }), action = this.action(account, s);
+    // A block outlives the reads that fail after it, and what fails them can be the thing to fix.
+    const readError = s.blocked ? quotaError(account.key) : null;
     const canPause = providerFor(account.key).caps.accounts, paused = canPause && isRoutingPaused(account.key);
     return v_flex().id(`account-status-card-${account.key}`).w_full().px(8).py(6).gap(3).rounded(6).when(s.warn, (el) => el.bg(meTint(t)))
       .child(h_flex().h(26).items_center().gap(7)
@@ -231,6 +233,8 @@ export class AccountStatus extends Sidebar {
           (cx) => action.run(cx), { size: 'sm', tip: action.tip })))
       .when(!s.known, (el) => el.child(div().id(`account-status-${account.key}-unknown`).h(18).text_size(13).text_color(t.dim)
         .child(`Usage unavailable · ${quotaError(account.key) ?? 'no reading yet'}`)))
+      .when(Boolean(readError), (el) => el.child(div().id(`account-status-${account.key}-error`).h(18).truncate().text_size(13).text_color(t.dim)
+        .child(`Last read failed · ${readError}`)))
       .when(s.known && !this.groups(account) && Boolean(s.window), (el) => el
         .child(this.usageWindow(t, account, 'h5', quota?.h5, s))
         .child(this.usageWindow(t, account, 'd7', quota?.d7, s)))

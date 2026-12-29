@@ -388,6 +388,12 @@ test('blocked and notice quotas render across AccountStatus, Sidebar, AccountMen
   assert.ok(find(popTree, `account-status-${CODEX.key}-h5`), 'keeps window rows when windows exist');
   assert.match(text(find(popTree, `acct-action-${CODEX.key}`)), /Continue with…/);
 
+  // Reads that fail after the block say why under it.
+  assert.equal(find(popTree, `account-status-${CODEX.key}-error`), null);
+  fake.stored['relevo.quota.api'] = { [CODEX.key]: { error: 'Codex needs a ChatGPT sign-in', rate_limits: { blocked: wsBlock } } };
+  assert.match(text(find(popup.render(), `account-status-${CODEX.key}-error`)), /Codex needs a ChatGPT sign-in/);
+  delete fake.stored['relevo.quota.api'];
+
   // Windowless blocked: hides empty "no data" window rows and shows reason note.
   popup.quota = { [CODEX.key]: windowlessBlocked };
   const popWinless = popup.render();

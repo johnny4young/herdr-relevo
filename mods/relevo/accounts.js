@@ -7,7 +7,7 @@ import { accountFor } from "./context.js";
 import { ACCOUNTS, CODEX, accountOf, allAccounts, envPrefix, launchArgv, pos, spaceFor } from "./lib/launch.js";
 import { shellArgv } from "./lib/session-env.js";
 import { BG_JOB_ID, SESSION_UUID } from "./lib/elsewhere.js";
-import { PROVIDERS, providerOf, providerOfApp, quotaOf } from "./lib/providers.js";
+import { DENIED_BLOCK, PROVIDERS, providerOf, providerOfApp, quotaOf } from "./lib/providers.js";
 
 export const API_QUOTAS = "relevo.quota.api";
 export const quotaError = (key) => shared(API_QUOTAS)?.[key]?.error ?? null;
@@ -49,7 +49,15 @@ const hasRateReading = (rl) => Boolean(rl && (
   || rl.notice
 ));
 
-// Reconciles a new poll with prior API quotas so failed/empty reads or explicit-null channels never wipe an active block.
+// The block left after a new read: each signal that denied use holds it until a read answers for that signal.
+function blockAfter(old, rl) {
+  const now = rl.blocked, denied = old?.denied ?? [], held = denied.filter((signal) => rl.block_unknown?.[signal]);
+  if (!held.length) return now;
+  if (now) return { ...now, denied: [...new Set([...(now.denied ?? []), ...held])] };
+  return held.length === denied.length ? old : { ...DENIED_BLOCK[held[0]], denied: held };
+}
+
+// Reconciles a new poll with prior API quotas so a failed or empty read never wipes an active block.
 export function mergeApiQuotas(prev, next) {
   const out = {};
   for (const [key, entry] of Object.entries(next ?? {})) {
@@ -59,10 +67,8 @@ export function mergeApiQuotas(prev, next) {
       out[key] = oldBlock ? { ...old, rate_limits: stripBlockMeta(oldRl), ...(entry?.error ? { error: entry.error } : {}) } : entry;
       continue;
     }
-    const keepBlock = !rl.blocked && oldBlock
-      && (oldBlock.kind === "spend" ? Boolean(rl.block_unknown?.spend) : Boolean(rl.block_unknown?.ordinary));
-    const clean = stripBlockMeta(rl);
-    out[key] = { ...entry, rate_limits: keepBlock ? { ...clean, blocked: oldBlock } : clean };
+    const blocked = blockAfter(oldBlock, rl), clean = stripBlockMeta(rl);
+    out[key] = { ...entry, rate_limits: blocked ? { ...clean, blocked } : clean };
   }
   return out;
 }

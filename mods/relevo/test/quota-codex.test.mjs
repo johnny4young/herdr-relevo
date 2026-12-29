@@ -366,7 +366,7 @@ process.stdin.on("end", () => process.exit(0));
 `);
   const out = await read("passive");
   assert.equal(out.rate_limits.five_hour.used_percentage, 20);
-  assert.deepEqual(out.rate_limits.blocked, { kind: "workspace", reason: "workspace out of credits" });
+  assert.deepEqual(out.rate_limits.blocked, { kind: "workspace", reason: "workspace out of credits", denied: ["ordinary"] });
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "req2"), "utf8")).params, { excludeResetCreditDetails: true });
   assert.equal("params" in JSON.parse(fs.readFileSync(path.join(dir, "req3"), "utf8")), false);
 });
