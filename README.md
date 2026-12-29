@@ -399,7 +399,8 @@ shows.
   can't name each port's process), `ps -ax -o pid,ppid,comm` and `lsof -d cwd` for the listening processes, to show each
   terminal's ports and servers started in other apps under your home folder. For a shell an ended Claude session left it
   also asks `ps`, `stat` and `pgrep` if anyone typed in it later than 5 seconds after that or something runs in it, again when you press **Tidy**.
-  Nothing is written.
+  Nothing is written. On Linux, input typed within about 8 seconds of the last read may not be recorded, so **Tidy** can offer
+  a shell you just typed in; a shell with a command still running is never closed.
 - Every 45 seconds while the window can be seen it reads CPU load, memory and disk for the pressure pill with `sysctl`
   (`vm_stat` without a memory level) and `df`, or `/proc` and `df` on Linux.
 - Once when Reviews opens, and on its refresh, runs `command -v` for each known agent CLI and `herdr integration status` in your
@@ -419,7 +420,7 @@ shows.
 - When an Antigravity account is on, reads `~/.gemini/antigravity-cli/history.jsonl` (what you typed, and in which folder) and the end of
   those conversations' transcripts under `~/.gemini/antigravity-cli/brain/`, for what each does, asks and last said. Kept in memory only.
 - Reads the end of each working Claude agent's transcript for what it is doing, and its screen when the transcript stands still for a minute.
-- Reads every Claude account's `projects/` transcripts, Codex's `~/.codex/sessions`, and (when an Antigravity account is configured) `~/.gemini/antigravity/brain/` for token counts (message
+- Reads every Claude account's `projects/` transcripts, Codex's `~/.codex/sessions`, and (when an Antigravity account is configured) `~/.gemini/antigravity/brain/` and `~/.gemini/antigravity-cli/brain/` for token counts (message
   ids, models, token numbers, folders, session titles), and Claude Desktop's session files in
   `~/Library/Application Support/Claude/claude-code-sessions` (title, folder, and whether a session asks or waits for
   a review). Keeps the counts in `~/.local/state/relevo/usage/` and snoozed items in `~/.local/state/relevo/snoozed.json`.

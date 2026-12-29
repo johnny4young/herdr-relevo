@@ -3,6 +3,10 @@ import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout } from "node:timers";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, find, flush, text } from "./fake/ui.mjs";
 import { showable } from "../lib/desktop.js";
@@ -499,4 +503,38 @@ test("the sidebar reads Claude Desktop before the hook notes, so a Desktop sessi
   release();
   await Promise.all(runs);
   assert.deepEqual(order, ["desktop", "desktop done", "elsewhere"]);
+});
+
+test("job files are marked with GNU or BSD stat, and an account whose stat fails is asked anyway", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "relevo-jobs-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, ".claude/jobs/aaaa1111"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".claude/jobs/aaaa1111/state.json"), "{}");
+  let asked = 0;
+  fake.home = dir;
+  fake.exec = (cmd, args) => {
+    if (cmd === "/usr/bin/env") {
+      asked++;
+      return { code: 0, stdout: `${AGENTS_MARK}\n[]`, stderr: "" };
+    }
+    if (cmd === "sh" && args[1]?.includes("/jobs/")) {
+      const r = spawnSync(cmd, args, { encoding: "utf8", env: { ...process.env, PATH: `${dir}:/usr/bin:/bin` } });
+      return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const stat = (body) => fs.writeFileSync(path.join(dir, "stat"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const polls = async (watch) => { const before = asked; await watch.pollBg(); return asked - before; };
+  for (const flag of ["-c", "-f"]) {
+    // Whole seconds unless the format asks for the fraction, as both stats do.
+    const at = (mtime) => stat(`[ "$1" = "${flag}" ] || exit 1\ncase "$2" in *%.Y*|*%Fm*) echo "${mtime} 2 $4" ;; *) echo "${mtime.split(".")[0]} 2 $4" ;; esac`);
+    const watch = new ElsewhereWatch();
+    at("100.25");
+    assert.deepEqual([await polls(watch), await polls(watch)], [1, 0], `stat ${flag}`);
+    at("100.75");
+    assert.equal(await polls(watch), 1, `stat ${flag}: a job file rewritten within the second is news`);
+  }
+  stat("exit 1");
+  const watch = new ElsewhereWatch();
+  assert.deepEqual([await polls(watch), await polls(watch)], [1, 1]);
 });

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Antigravity CLI sessions count in Tokens & Usage.** Gemini 4 context bars measure against its 512K window, and switching a Deep review reviewer to Antigravity picks one of its models instead of `sonnet`.
+- **Maintenance's Remove refuses a worktree where an agent is waiting for your answer**, as Land does.
+- **Linux fixes.** **Tidy N** finds ended shells, background sessions are noticed when they change, a worktree used lately is not removed or deleted, and a run's commits no longer fail where `/bin/sh` is an older dash. A kept question that was never answered is deleted after a week, and a failing `ps` no longer leaves a Codex server running.
 - **Codex runs use Codex's own default model unless `RUN_CODEX_MODEL` is set.** Relevo no longer passes a hardcoded `-m` model when `RUN_CODEX_MODEL` is unset, so Codex follows `~/.codex/config.toml` and the account's catalog. Settings › Health now probes every Codex speed tier (`fast` and `ultrafast`), and switching a Deep Review row's provider in Settings no longer carries one provider's model to another: switching back restores it, and a row left on the default model stays there.
 - **Relevo requires Node.js 26.15.1 or newer.** Earlier 26 releases have a critical bug in `JSON.parse` (CVE-2026-143945), so `install` refuses them and `doctor` also checks the Node your Runs use. After upgrading Node, run `./install.sh` again, and stop and start Glance and its forwarder if you use them.
 - **Dated comparison and migration guide.** Added [docs/comparison.md](docs/comparison.md) comparing Relevo with Claude Code (`claude agents`), Conductor, Paradev, Vibe Kanban and Claude Squad, with verified source links and a concept map for adopting existing worktrees from other tools.
