@@ -3,6 +3,10 @@ import "./fake/register.mjs";
 import { registerHooks } from "node:module";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, find, text, flush } from "./fake/ui.mjs";
 
@@ -43,15 +47,43 @@ test("a second opinion carries the rules and the note", async () => {
   assert.deepEqual(created(), [[RULES, NOTE]]);
 });
 
-test("a second opinion from a subfolder snapshots the repository and says where the agent works", async () => {
-  // What git says of the folder, then the top Reviews already had, for when git says nothing.
-  for (const [said, known] of [["/work/app\npackages/api/\n", null], ["", "/work/app"]]) {
+test("a second opinion from a subfolder reviews the repository only when the folder is part of it", async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "relevo-opinion-")));
+  t.after(() => { rmSync(base, { recursive: true, force: true }); delete fake.home; });
+  const app = join(base, "app"), mine = join(base, "me"), link = join(base, "link");
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd });
+  for (const folder of [join(app, "packages/api"), join(app, "build"), join(mine, "notes")]) {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "a.js"), "");
+  }
+  mkdirSync(join(app, "scratch"));
+  writeFileSync(join(app, ".gitignore"), "build/\n");
+  for (const repo of [app, mine]) {
+    git(repo, "init", "-q");
+    git(repo, "add", "-A");
+    if (repo === app) git(repo, "add", "-f", "build/a.js");
+    git(repo, "commit", "-qm", "i");
+  }
+  symlinkSync(join(app, "packages/api"), link);
+  fake.home = mine;
+  // The agent's folder, what gets snapshotted, and the folder the reviewer is told about.
+  for (const [folder, root, told] of [
+    [join(app, "packages/api"), app, "app (started in packages/api)"],
+    [link, app, "app (started in packages/api)"],
+    [join(app, "build"), join(app, "build"), "build"], // ignored
+    [join(app, "scratch"), join(app, "scratch"), "scratch"], // nothing committed
+    [join(mine, "notes"), join(mine, "notes"), "notes"], // the home folder's repository
+  ]) {
     answer("/work/opinion");
     const cli = fake.exec;
-    fake.exec = (cmd, args, options) => (args.includes("--show-prefix") ? { code: 0, stdout: said } : cli(cmd, args, options));
-    await askSecondOpinion({ address: "t1", name: "t1" }, "/work/app/packages/api", fakeCx(), known);
-    for (const action of ["prepare-snapshot-review", "load-review-rules"]) assert.equal(sent.find((p) => p.action === action).root, "/work/app");
-    assert.match(sent.find((p) => p.action === "create").task.criteria, /in app \(started in packages\/api\)/);
+    fake.exec = (cmd, args, options) => {
+      if (cmd !== "git") return cli(cmd, args, options);
+      const r = spawnSync(cmd, args, { cwd: options.cwd, encoding: "utf8" });
+      return { code: r.status, stdout: r.stdout };
+    };
+    await askSecondOpinion({ address: "t1", name: "t1" }, folder, fakeCx());
+    for (const action of ["prepare-snapshot-review", "load-review-rules"]) assert.equal(sent.find((p) => p.action === action).root, root, folder);
+    assert.ok(sent.find((p) => p.action === "create").task.criteria.includes(`work of t1 in ${told}:`), folder);
   }
 });
 

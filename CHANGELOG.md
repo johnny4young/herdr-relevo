@@ -3,8 +3,8 @@
 ## Unreleased
 
 - **Agent time and turn receipts no longer count hours the Mac was asleep.** A gap over two minutes closes open stretches at the last tick and opens a fresh stretch on wake, and turn receipts subtract sleep gaps from `took`.
-- **Tokens & Usage no longer double-counts Codex sessions when archived, unarchived, or forked.** Codex progress is now tracked by session id rather than file path, forked sessions count only their own turn (`last_token_usage`), and saved usage state rebuilds once cleanly on upgrade.
-- **Second opinion works when an agent runs in a repository subfolder.** Relevo resolves the enclosing repository, worktree, or submodule root for the snapshot and review rules while noting the subfolder in the review instructions.
+- **Tokens & Usage no longer double-counts Codex sessions when archived, unarchived, or forked.** Codex progress is now tracked by session id rather than file path, forked sessions count only their own turn (`last_token_usage`), and on upgrade only the Codex usage is counted again.
+- **Second opinion works when an agent runs in a repository subfolder.** The snapshot covers the whole repository, worktree or submodule and the reviewer is told the subfolder. A folder that is ignored, has nothing committed or sits in the home folder's repository is still refused.
 
 ## 0.30.0 · 2026-12-25
 

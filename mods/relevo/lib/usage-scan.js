@@ -226,6 +226,16 @@ export function projectFromPath(cwd) {
 export const STATE_VERSION = 2;
 export const emptyState = () => ({ v: STATE_VERSION, files: {}, codex: {}, projects: {}, rows: {}, sessions: {}, runs: {}, seen: {} });
 
+// Version 1 counted a moved or forked Codex session again. Only what Codex added is read again: the other rows may
+// have no transcript left.
+export function upgrade(state) {
+  const rollout = (name) => name.startsWith("rollout-");
+  for (const key of Object.keys(state.rows)) if (key.split("\t")[2] === "codex") delete state.rows[key];
+  for (const path of Object.keys(state.files)) if (rollout(sessionOf(path))) delete state.files[path];
+  for (const key of Object.keys(state.runs)) if (rollout(key.split("\t")[1])) delete state.runs[key];
+  state.v = STATE_VERSION;
+}
+
 // A transcript's session: its file name without the extension.
 export const sessionOf = (path) => path.split("/").pop().replace(/\.jsonl$/, "");
 
@@ -348,7 +358,8 @@ export function addCodex(state, file, { project, cut }) {
     if (day < cut) continue;
     const tokens = [Math.max(0, input - cached), 0, Math.max(0, cached), Math.max(0, output)];
     addRow(state, [day, "codex", "codex", project(f.cwd), "main", "codex"].join("\t"), [...tokens, 1, 0, 0]);
-    addRun(state, sid, f.cwd, ts, tokens[0] + tokens[2], tokens[3]);
+    // By file name, which is how a run's recorded transcript is matched.
+    addRun(state, sessionOf(file.path), f.cwd, ts, tokens[0] + tokens[2], tokens[3]);
   }
   f.size = file.size;
 }

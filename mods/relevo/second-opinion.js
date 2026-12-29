@@ -1,7 +1,7 @@
 // A second opinion: another model reviews an open agent's uncommitted work in a detached snapshot worktree, so it
 // never shares a checkout with the writer. The coordinator runs the repository's tests, sends the diff and brings the
 // verdict to Runs.
-import { appHome, exec, notify, run, terminals } from "herdr";
+import { appHome, exec, home, notify, run, terminals } from "herdr";
 import { sandbox } from "./lib/trusted-git.js";
 import { setSharedIfChanged } from "./shared-state.js";
 import { accountOf, runnableAccounts, full, launchArgv, loadClaudeQuotas, providerFor } from "./accounts.js";
@@ -18,14 +18,16 @@ const parseJson = (text) => { try { return JSON.parse(text || "{}"); } catch { r
 const inSandbox = sandbox(exec);
 const trimSlash = (p) => String(p ?? "").replace(/\/+$/, "");
 
-// The repository holding `cwd` and the folder's path in it. git says both, so a path through a link still works.
-async function repoOf(cwd, fallbackTop) {
-  const probed = await inSandbox(["git", "rev-parse", "--show-toplevel", "--show-prefix"], { cwd }).catch(() => null);
-  const [top, prefix] = probed?.code === 0 ? probed.stdout.split("\n") : [];
-  if (top && prefix) return { root: top, sub: trimSlash(prefix) };
-  const known = trimSlash(fallbackTop);
-  if (!top && known && cwd.startsWith(`${known}/`)) return { root: known, sub: cwd.slice(known.length + 1) };
-  return { root: cwd, sub: "" };
+// The repository to review from `cwd`. A folder below its top counts only when it is part of it: in the last commit,
+// not ignored, and not in the home folder's repository. Otherwise `cwd` stands, which the snapshot refuses.
+async function repoOf(cwd) {
+  const git = (args, dir = cwd) => inSandbox(["git", ...args], { cwd: dir }).catch(() => null);
+  const probed = await git(["rev-parse", "--show-toplevel", "--show-prefix"]);
+  const [root, prefix] = probed?.code === 0 ? probed.stdout.split("\n") : [];
+  const sub = trimSlash(prefix);
+  if (!root || !sub || root === trimSlash(home())) return { root: cwd, sub: "" };
+  const [ignored, committed] = await Promise.all([git(["check-ignore", "-q", "--no-index", "--", sub], root), git(["rev-parse", "-q", "--verify", `HEAD:${sub}`])]);
+  return ignored?.code === 1 && committed?.code === 0 ? { root, sub } : { root: cwd, sub: "" };
 }
 
 // Who reviews: another provider than the writer's when it has quota, else another account that does.
@@ -38,12 +40,12 @@ export function opinionAccount(writer, quotas) {
 }
 
 // `agent` is the one whose work is reviewed; `cwd` its folder. Returns the task id, or throws with what went wrong.
-export async function askSecondOpinion(agent, cwd, cx, fallbackTop = null) {
+export async function askSecondOpinion(agent, cwd, cx) {
   noteUse("opinion");
   const writer = terminals().find((k) => k.address === agent.address)?.labels?.["agent.account"] ?? null;
   const reviewer = opinionAccount(writer, await loadClaudeQuotas().catch(() => ({})));
   if (!reviewer) throw Error("Every other account is out of quota");
-  const { root: repoRoot, sub } = await repoOf(trimSlash(cwd), fallbackTop);
+  const { root: repoRoot, sub } = await repoOf(trimSlash(cwd));
   const repo = repoRoot.split("/").pop(), tab = `${repo} · second opinion`, label = accountOf(reviewer).label;
   const where = sub ? `${repo} (started in ${sub})` : repo;
   const goal = { ...newGoal(`goal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, `Second opinion · ${repo}`),

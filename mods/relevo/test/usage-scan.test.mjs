@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import {
   AWK, CLAUDE_SCAN, CODEX_SCAN, CONTEXT_SCAN, addClaude, addCodex, contextOf, cutDay, emptyState, parseList, parseScan,
-  plan, prune, reportOf, SeenIds,
+  plan, prune, reportOf, SeenIds, upgrade,
 } from "../lib/usage-scan.js";
 
 const { UsageScanner, AGENT_CONTEXT, ContextWatch } = await import("../usage-scan.js");
@@ -427,18 +427,26 @@ test("a Codex session resumed after the window adds only its new turn", () => {
   assert.equal(sum(reportOf(state, 0).rows, "output"), 50);
 });
 
-test("an older saved usage state version is rebuilt once cleanly on load", async () => {
+test("an older saved state reads Codex again and keeps what has no transcript left", async () => {
   const { home, projects } = realHome();
-  const f = join(projects, "a.jsonl");
-  writeFileSync(f, line(1, stamp(), { write: 100 }));
+  writeFileSync(join(projects, "a.jsonl"), line(1, stamp(), { write: 100 }));
   const udir = join(home, ".local/state/relevo/usage");
   mkdirSync(udir, { recursive: true });
-  // Seed a v1 state with inflated duplicate totals.
-  writeFileSync(join(udir, "state.json"), JSON.stringify({ v: 1, projects: {}, rows: { [`${CUT}\tcodex\tcodex\tapp\tmain\tcodex`]: [0, 0, 0, 99999, 1, 0, 0] }, sessions: {}, runs: {} }));
-  const scanner = new UsageScanner();
-  await scanner.scan();
+  const day = stamp(48).slice(0, 10);
+  writeFileSync(join(udir, "state.json"), JSON.stringify({
+    v: 1, files: {}, projects: {}, sessions: {}, runs: {},
+    rows: { [`${day}\tpersonal\tcli\tapp\tmain\tclaude-x`]: [0, 7, 0, 3, 1, 0, 0], [`${day}\tcodex\tcodex\tapp\tmain\tcodex`]: [0, 0, 0, 99999, 1, 0, 0] },
+  }));
+  await new UsageScanner().scan();
   const report = JSON.parse(fake.read("/home/test/.local/state/relevo/usage/report.json"));
-  assert.equal(sum(report.rows, "write"), 100);
-  assert.equal(sum(report.rows, "output"), 10, "stale v1 rows were discarded on rebuild");
+  assert.equal(sum(report.rows, "write"), 107, "a Claude row whose transcript is gone stays");
+  assert.equal(sum(report.rows, "output"), 13, "the Codex row is dropped");
   assert.equal(JSON.parse(readFileSync(join(udir, "state.json"), "utf8")).v, 2);
+});
+
+test("upgrading a saved state forgets only what Codex left in it", () => {
+  const state = { ...emptyState(), v: 1,
+    files: { "/h/sessions/rollout-a.jsonl": {}, "/h/projects/t.jsonl": {} }, runs: { "/w\trollout-a": {}, "/w\ts-1": {} } };
+  upgrade(state);
+  assert.deepEqual([state.v, Object.keys(state.files), Object.keys(state.runs)], [2, ["/h/projects/t.jsonl"], ["/w\ts-1"]]);
 });
