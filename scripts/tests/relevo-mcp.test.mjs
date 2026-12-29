@@ -9,6 +9,8 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { TOOLS, handleMessage, runMcpServer } from "../relevo-mcp.mjs";
 import { defaultHome, main } from "../relevo.mjs";
+import { formatRunBranch } from "../../mods/relevo/lib/repo-runs.js";
+import { runSlug } from "../../mods/relevo/runtime/worktree.mjs";
 
 const RELEVO_CLI = resolve(dirname(fileURLToPath(import.meta.url)), "../relevo.mjs");
 
@@ -242,4 +244,193 @@ test("the command runs from a checkout reached through a symlink", (t) => {
   symlinkSync(resolve(dirname(RELEVO_CLI), ".."), link);
   const res = spawnSync(process.execPath, [join(link, "scripts/relevo.mjs"), "help"], { encoding: "utf8" });
   assert.match(res.stdout, /^Usage: relevo\.mjs/, res.stderr);
+});
+
+function secretFixtures() {
+  const s = (...parts) => parts.join("");
+  const slackPath = ["services", "T00000000", "B00000000", "AbCdEfGhIjKlMnOpQrStUvWx"].join("/");
+  const discordTail = ["webhooks", "123456789012345678", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"].join("/");
+  return {
+    sk: ["sk", "proj", "AbCdEfGhIjKlMnOpQrStUvWxYz"].join("-"),
+    ghp: ["ghp", "AbCdEfGhIj0123456789AbCdEfGhIj012345"].join("_"),
+    ghpat: ["github", "pat", "11ABCDEFGH0123456789ab", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789a"].join("_"),
+    xoxb: ["xoxb", "123456789012", "123456789012", "AbCdEfGhIjKlMnOpQrStUvWx"].join("-"),
+    akia: s("AK", "IA", "IOSFODNN7EXAMPLE"),
+    bearer: ["Bearer", ["tok_header_01", "payload_part", "sig-part=="].join(".")].join(" "),
+    op: s("op:/", "/vault-name/item-name/credential"),
+    aiza: s("AI", "za", "SyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe"),
+    npm36: ["npm", "aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789"].join("_"),
+    glpat: ["glpat", "AbCdEfGhIjKlMnOpQrSt"].join("-"),
+    glpatRoutable: ["glpat", "AbCdEfGhIjKlMnOpQrSt.01.123456789"].join("-"),
+    hf34: ["hf", "aBcDeFgHiJkLmNoPqRsTuVwXyZ01234567"].join("_"),
+    skLive: ["sk", "live", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_"),
+    rkLive: ["rk", "live", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_"),
+    slackHttps: s("https:/", "/hooks.slack.com/", slackPath),
+    slackHttp: s("http:/", "/hooks.slack-gov.com/", slackPath),
+    slackBare: ["hooks.slack.com", slackPath].join("/"),
+    discordHttps: s("https:/", "/discord.com/api/", discordTail),
+    discordAppHttp: s("http:/", "/discordapp.com/api/", discordTail),
+    discordCanaryV10: s("https:/", "/canary.discord.com/api/v10/", discordTail),
+    discordBare: ["ptb.discord.com", "api", "v10", discordTail].join("/"),
+  };
+}
+
+function writeRunAndTrain(appHome, opts) {
+  const { goalTitle = "Goal", taskTitle = "Task", trainBase = "main", carTitle = "PR", carNote = "Note" } = opts;
+  const worktree = "worktree" in opts ? opts.worktree : { branch: "run/clean" };
+  writeFileSync(join(appHome, "relevo-goals.json"), JSON.stringify({ goals: [{ id: "g1", title: goalTitle, titled: true, criteria: "unrelated prompt" }] }));
+  writeFileSync(join(appHome, "relevo-workflow/state.json"), JSON.stringify({ tasks: [{ id: "t1", goalId: "g1", title: taskTitle, criteria: "unrelated prompt", state: "running", ...(worktree === undefined ? {} : { worktree }) }] }));
+  writeFileSync(join(appHome, "relevo-workflow/trains.json"), JSON.stringify({ a: { id: "a", repo: "acme/api", base: trainBase, status: "running", updatedAt: 1, cars: [{ number: 1, title: carTitle, url: "u", status: "queued", note: carNote }] } }));
+}
+
+test("redacts expanded secret formats across titles, notes, branches, and Land Train bases", (t) => {
+  const ctx = homes(t), fx = secretFixtures();
+  const readRuns = () => JSON.parse(call("relevo_runs", ctx).result.content[0].text)[0];
+  const readTrain = () => JSON.parse(call("relevo_land_trains", ctx).result.content[0].text)[0];
+
+  for (const [label, token] of Object.entries(fx)) {
+    writeRunAndTrain(ctx.appHome, { goalTitle: `Use ${token}`, taskTitle: `Use ${token}`, carTitle: `Use ${token}`, carNote: `Use ${token}` });
+    const run = readRuns(), train = readTrain();
+    assert.equal(run.run, "Use [redacted]", `run title redacts ${label}`);
+    assert.equal(run.task, "Use [redacted]", `task title redacts ${label}`);
+    assert.equal(train.pull_requests[0].title, "Use [redacted]", `PR title redacts ${label}`);
+    assert.equal(train.pull_requests[0].note, "Use [redacted]", `PR note redacts ${label}`);
+  }
+
+  for (const label of ["sk", "ghp", "ghpat", "xoxb", "akia", "aiza", "npm36", "glpat", "glpatRoutable", "hf34", "skLive", "rkLive", "slackBare", "discordBare"]) {
+    const token = fx[label];
+    writeRunAndTrain(ctx.appHome, { worktree: { branch: `feat/${token}` }, trainBase: `feat/${token}` });
+    assert.equal(readRuns().branch, "feat/[redacted]", `branch redacts ${label}`);
+    assert.equal(readTrain().base, "feat/[redacted]", `train base redacts ${label}`);
+  }
+
+  for (const label of ["ghp", "aiza", "npm36", "hf34", "skLive", "rkLive", "akia", "glpat"]) {
+    const token = fx[label];
+    writeRunAndTrain(ctx.appHome, { worktree: { branch: `feat/fix_${token}` }, trainBase: `feat/fix_${token}` });
+    assert.equal(readRuns().branch, "feat/fix_[redacted]", `leading-_ branch redacts ${label}`);
+    assert.equal(readTrain().base, "feat/fix_[redacted]", `leading-_ train base redacts ${label}`);
+  }
+
+  for (const label of ["akia", "skLive", "rkLive", "npm36", "hf34", "aiza"]) {
+    const token = fx[label];
+    writeRunAndTrain(ctx.appHome, { worktree: { branch: `feat/${token}_old` }, trainBase: `feat/${token}_old` });
+    assert.equal(readRuns().branch, "feat/[redacted]_old", `trailing-_ branch redacts ${label}`);
+    assert.equal(readTrain().base, "feat/[redacted]_old", `trailing-_ train base redacts ${label}`);
+  }
+
+  for (const [input, want] of [
+    [`Rotate ${fx.glpat}.`, "Rotate [redacted]."],
+    [`Rotate ${fx.glpatRoutable}.`, "Rotate [redacted]."],
+    [`key_${fx.aiza}`, "key_[redacted]"],
+    [`${fx.akia}_old`, "[redacted]_old"],
+    [`use_${fx.npm36}_old`, "use_[redacted]_old"],
+    [`use_${fx.hf34}_old`, "use_[redacted]_old"],
+  ]) {
+    writeRunAndTrain(ctx.appHome, { taskTitle: input });
+    assert.equal(readRuns().task, want);
+  }
+});
+
+test("redacts runSlug-derived and standalone slugified secrets in branches and train bases", (t) => {
+  const ctx = homes(t), fx = secretFixtures();
+  const readRuns = () => JSON.parse(call("relevo_runs", ctx).result.content[0].text)[0];
+  const readTrain = () => JSON.parse(call("relevo_land_trains", ctx).result.content[0].text)[0];
+  const slugify = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
+  for (const label of ["ghp", "ghpat", "aiza", "akia", "npm36", "hf34", "rkLive", "bearer", "op", "slackHttps", "discordHttps"]) {
+    const taskTitle = `Fix ${fx[label]}`;
+    const branch = formatRunBranch("run/{slug}", runSlug(taskTitle));
+    writeRunAndTrain(ctx.appHome, { taskTitle, worktree: { branch } });
+    assert.match(readRuns().branch, /^run\/\[redacted\]-[0-9a-f]{6}$/, `runSlug branch redacts ${label}`);
+  }
+
+  const customTitle = `Fix ${fx.aiza}`;
+  writeRunAndTrain(ctx.appHome, { taskTitle: customTitle, worktree: { branch: formatRunBranch("feat/{slug}", runSlug(customTitle)) } });
+  assert.match(readRuns().branch, /^feat\/\[redacted\]-[0-9a-f]{6}$/, "custom branch pattern redacts runSlug");
+
+  for (const taskTitle of [`${fx.op} ${fx.ghp}`, `op://a/b ${fx.aiza}`, `Bearer tok123 ${fx.aiza}`]) {
+    const branch = formatRunBranch("run/{slug}", runSlug(taskTitle));
+    writeRunAndTrain(ctx.appHome, { taskTitle, worktree: { branch } });
+    assert.match(readRuns().branch, /^run\/\[redacted\]-[0-9a-f]{6}$/, `multi-secret runSlug redacts ${taskTitle.slice(0, 12)}`);
+  }
+
+  const crossGoal = "Fix auth op://a/b";
+  const crossTask = `Fix auth op://a/b ${fx.ghp}`;
+  writeRunAndTrain(ctx.appHome, { goalTitle: crossGoal, taskTitle: crossTask, worktree: { branch: formatRunBranch("run/{slug}", runSlug(crossTask)) } });
+  assert.match(readRuns().branch, /^run\/\[redacted\]-[0-9a-f]{6}$/, "cross-source prefix truncation redacts completely");
+
+  for (const [label, branch, want] of [
+    ["ghp", `run/fix-${slugify(fx.ghp)}-a1b2c3`, "run/fix-[redacted]-a1b2c3"],
+    ["ghpat truncated", formatRunBranch("run/{slug}", runSlug(fx.ghpat)), /^run\/\[redacted\]-[0-9a-f]{6}$/],
+    ["ghpat full", `feat/${slugify(fx.ghpat)}`, "feat/[redacted]"],
+    ["ghpat trailing _", `feat/${slugify(fx.ghpat)}_old`, "feat/[redacted]_old"],
+    ["sk-live", `run/fix-${slugify(fx.skLive)}-a1b2c3`, "run/fix-[redacted]"],
+    ["rk-live", `run/fix-${slugify(fx.rkLive)}-a1b2c3`, "run/fix-[redacted]-a1b2c3"],
+    ["npm", `run/fix-${slugify(fx.npm36)}-a1b2c3`, "run/fix-[redacted]-a1b2c3"],
+    ["hf", `run/fix-${slugify(fx.hf34)}-a1b2c3`, "run/fix-[redacted]-a1b2c3"],
+    ["aiza", `run/use-${slugify(fx.aiza).slice(0, 20)}-a1b2c3`, "run/use-[redacted]"],
+    ["akia", `run/fix-${slugify(fx.akia)}-a1b2c3`, "run/fix-[redacted]-a1b2c3"],
+    ["akia trailing _", `feat/${slugify(fx.akia)}_old`, "feat/[redacted]_old"],
+    ["slack webhook", `feat/${slugify(fx.slackBare)}`, "feat/[redacted]"],
+    ["discord webhook", `feat/${slugify(fx.discordBare)}`, "feat/[redacted]"],
+  ]) {
+    writeRunAndTrain(ctx.appHome, { goalTitle: "Clean goal", taskTitle: "Clean task", worktree: { branch }, trainBase: branch });
+    if (want instanceof RegExp) {
+      assert.match(readRuns().branch, want, `standalone branch redacts ${label}`);
+      assert.match(readTrain().base, want, `standalone train base redacts ${label}`);
+    } else {
+      assert.equal(readRuns().branch, want, `standalone branch redacts ${label}`);
+      assert.equal(readTrain().base, want, `standalone train base redacts ${label}`);
+    }
+  }
+});
+
+test("preserves null, empty, and clean branch and train base values", (t) => {
+  const ctx = homes(t);
+  const readRuns = () => JSON.parse(call("relevo_runs", ctx).result.content[0].text)[0];
+  const readTrain = () => JSON.parse(call("relevo_land_trains", ctx).result.content[0].text)[0];
+
+  for (const worktree of [undefined, { branch: null }, { branch: "" }]) {
+    writeRunAndTrain(ctx.appHome, { worktree });
+    assert.equal(readRuns().branch, null);
+  }
+  writeRunAndTrain(ctx.appHome, { trainBase: null });
+  assert.equal(readTrain().base, null);
+  writeRunAndTrain(ctx.appHome, { trainBase: "main" });
+  assert.equal(readTrain().base, "main");
+});
+
+test("preserves placeholders, snake_case identifiers, and clean prose branches while pinning fail-safe over-redaction", (t) => {
+  const ctx = homes(t), fx = secretFixtures();
+  const readRuns = () => JSON.parse(call("relevo_runs", ctx).result.content[0].text)[0];
+
+  const benignTexts = [
+    "AIzaSySHORT", "npm_12345", "hf_12345", "glpat-short", "sk_live_short",
+    ["https:/", "/hooks.slack.com/services/T00/B00/XXX"].join(""),
+    ["https:/", "/discord.com/api/webhooks/123/short"].join(""),
+    "npm_config_registry_url", "npm_package_description", "npm_dependencyresolution_v2",
+    "hf_hub_download_cache_dir", "hf_transformersmodel_cache",
+    ["pk", "live", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_"),
+    ["sk", "test", "AbCdEfGhIjKlMnOpQrStUvWx"].join("_"),
+  ];
+  for (const text of benignTexts) {
+    writeRunAndTrain(ctx.appHome, { taskTitle: text });
+    assert.equal(readRuns().task, text, `keeps benign text: ${text}`);
+  }
+
+  for (const branch of ["run/fix-github-pat-rotation-settings-a1b2c3", "run/update-github-pat-validation-a1b2c3", "run/limits"]) {
+    writeRunAndTrain(ctx.appHome, { worktree: { branch } });
+    assert.equal(readRuns().branch, branch, `keeps clean branch: ${branch}`);
+  }
+
+  writeRunAndTrain(ctx.appHome, { taskTitle: "Use op://x", worktree: { branch: "run/stop-xml-a1b2c3" } });
+  assert.equal(readRuns().branch, "run/stop-xml-a1b2c3", "short secret slug respects word boundaries");
+
+  const lateSecretTitle = `Fix rate limiting and retry policy for worker queues ${fx.ghp}`;
+  const lateSecretBranch = formatRunBranch("run/{slug}", runSlug(lateSecretTitle));
+  writeRunAndTrain(ctx.appHome, { taskTitle: lateSecretTitle, worktree: { branch: lateSecretBranch } });
+  assert.equal(readRuns().branch, lateSecretBranch, "keeps branch when secret sits past 32-char runSlug window");
+
+  writeRunAndTrain(ctx.appHome, { worktree: { branch: "run/add-sk-locale-for-settings-a1b2c3" } });
+  assert.equal(readRuns().branch, "run/add-[redacted]", "pins accepted fail-safe over-redaction");
 });

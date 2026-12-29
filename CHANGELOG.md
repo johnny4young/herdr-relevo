@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **MCP server redacts more secret formats and branch names.** `relevo_runs` and `relevo_land_trains` now also redact Google/Gemini, npm, GitLab, Hugging Face, Stripe live keys, and Slack/Discord webhook URLs across titles and notes, and redact verbatim and slugified secrets in `relevo_runs.branch` and `relevo_land_trains.base` without changing MCP tool definitions.
 - **Homebrew installs match checkout hashes bit for bit, and the README and landing page cover Homebrew and release installs.** Removed unused Node shebangs from `mods/relevo/runtime/*.mjs` so Homebrew no longer rewrites them during installation, and documented `brew install johnny4young/tap/relevo`, `install-release.sh`, and `relevo update` in `README.md` and `site/index.html`.
 
 ## 0.31.0 · 2026-12-29

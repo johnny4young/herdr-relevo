@@ -8,9 +8,28 @@ import { fileURLToPath } from "node:url";
 import { TRAINS_FILE, stalled } from "../mods/relevo/lib/land-train.js";
 import { defaultHome, versionOf } from "./relevo.mjs";
 
-const SECRET = /\b(?:sk-[\w-]{16,}|gh[pousr]_\w{16,}|github_pat_\w{16,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|Bearer\s+[\w.~+/-]+=*|op:\/\/[^\s"']+)/g;
+const SECRET = /(?<![A-Za-z0-9])(?:sk-[\w-]{16,}|(?:sk|rk)_live_[0-9A-Za-z]{16,}|gh[pousr]_\w{16,}|github_pat_\w{16,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|npm_(?:[A-Za-z0-9]{36,}|[A-Za-z0-9]{16,}\b)|glpat-[\w-]{16,}(?:\.[\w-]+)*|hf_(?:[A-Za-z0-9]{34,}|[A-Za-z0-9]{16,}\b)|Bearer\s+[\w.~+/-]+=*|op:\/\/[^\s"']+|(?:https?:\/\/)?hooks\.slack(?:-gov)?\.com\/services\/[A-Za-z0-9]+\/[A-Za-z0-9]+\/[A-Za-z0-9_-]{16,}|(?:https?:\/\/)?(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/[A-Za-z0-9_-]{16,})/g;
 // A title someone typed can hold one by mistake.
 const title = (text) => String(text ?? "").replace(SECRET, "[redacted]");
+// Worktree branches slugify and truncate titles to 32 chars, so match both title-derived slugs and standalone branch tokens.
+const BRANCH_SECRET = /(?<![a-z0-9])(?:gh[pousr]-[a-z0-9]{16,}|github-pat-[a-z0-9]{16,}(?:-[a-z0-9]{16,})?|(?:sk|rk)-live-[a-z0-9]{16,}|akia[a-z0-9]{16}(?![a-z0-9])|aiza[a-z0-9-]{16,}|npm-(?:[a-z0-9]{36,}|[a-z0-9]{16,}\b)|hf-(?:[a-z0-9]{34,}|[a-z0-9]{16,}\b)|hooks-slack(?:-gov)?-com-services-[a-z0-9]+-[a-z0-9]+-[a-z0-9-]{16,}|(?:(?:ptb|canary)-)?discord(?:app)?-com-api-(?:v\d+-)?webhooks-\d+-[a-z0-9-]{16,})/gi;
+const slugWords = (text, max = 32) => String(text ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, max).replace(/-+$/, "");
+const replaceSlug = (text, needle) => (needle ? text.replace(new RegExp(`(?<![a-z0-9])${needle}(?![a-z0-9])`, "gi"), "[redacted]") : text);
+function redactBranch(branch, sources = []) {
+  let out = String(branch ?? "");
+  const raws = [], parts = [];
+  for (const src of sources) {
+    if (!src) continue;
+    const text = String(src), matches = text.match(SECRET);
+    if (!matches) continue;
+    const raw = slugWords(text);
+    if (raw && slugWords(text.replace(SECRET, "0")) !== raw) raws.push(raw);
+    for (const m of matches) parts.push(slugWords(m, m.length));
+  }
+  for (const needle of raws.sort((a, b) => b.length - a.length)) out = replaceSlug(out, needle);
+  for (const needle of parts.sort((a, b) => b.length - a.length)) out = replaceSlug(out, needle);
+  return title(out).replace(BRANCH_SECRET, "[redacted]");
+}
 
 // A file that isn't there is empty; one that can't be read is an error, not an empty answer.
 const absent = (error) => { if (error.code !== "ENOENT") throw error; };
@@ -46,14 +65,14 @@ function runs({ appHome }) {
     const goal = byId.get(task.goalId), named = goal?.titled === true && !opens(goal.title, goal.criteria) && !opens(goal.title, task.criteria), own = named && !opens(task.title, task.criteria);
     return {
       run: named ? title(goal.title) : task.goalId, task: own ? title(task.title) : task.id, state: task.state, paused: Boolean(task.paused), attempt: task.round ?? null,
-      writer: task.executor?.label ?? null, reviewer: task.reviewer?.label ?? null, branch: own ? task.worktree?.branch ?? null : null, pull_request: task.worktree?.prUrl ?? null,
+      writer: task.executor?.label ?? null, reviewer: task.reviewer?.label ?? null, branch: own && task.worktree?.branch ? redactBranch(task.worktree.branch, [goal?.title, task.title]) : null, pull_request: task.worktree?.prUrl ?? null,
     };
   });
 }
 
 // A car's note is Relevo's own words; what gh said is in `detail`, and stays on this computer.
 const trains = ({ appHome }) => Object.values(readJson(path.join(appHome, TRAINS_FILE))).map((train) => ({
-  repository: train.repo, base: train.base, status: stalled(train) ? "stopped" : train.status, updated: train.updatedAt,
+  repository: train.repo, base: train.base ? redactBranch(train.base) : train.base, status: stalled(train) ? "stopped" : train.status, updated: train.updatedAt,
   pull_requests: train.cars.map((car) => ({ number: car.number, title: title(car.title), url: car.url, status: car.status, note: car.note ? title(car.note) : null })),
 }));
 
