@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, setShared } from "herdr";
+import { exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, setShared, shared } from "herdr";
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
 import { WRITE_SCRIPT, QUOTA_POLLING_MODES, configuredQuotaPolling, configuredQuotaStrategy, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
@@ -338,21 +338,24 @@ export class Settings {
     const path = `${appHome()}/mods/relevo/config.js`;
     // One program, started at once: closing the dialog stops this view's tasks, but not that.
     const on = this.panels && PANELS.filter((p) => this.panels[p.key]).map((p) => p.key);
-    const sidecars = [...(on ? [`${appHome()}/${PANELS_FILE}`, panelsText(on)] : [])];
+    const extra = on ? [`${appHome()}/${PANELS_FILE}`, panelsText(on)] : [];
+    const checked = shared(QUOTA_NOTICE_CHECKED) ?? null;
     if (this.confirmingDirect) {
-      sidecars.push(
+      extra.push(
+        ...(on ? [] : ["", ""]),
         `${appHome()}/${QUOTA_NOTICE_FILE}`,
         mergeQuotaNoticeRecord(this.noticeRecord, { directConfirmed: true, directNoticeShown: true, migratedNoticeShown: true }),
       );
       setShared(QUOTA_NOTICE_CHECKED, "direct");
     }
-    const writing = exec("sh", ["-c", WRITE_SCRIPT, "sh", path, renderConfig({ ...this.cfg, ...this.collect() }), ...sidecars])
+    const writing = exec("sh", ["-c", WRITE_SCRIPT, "sh", path, renderConfig({ ...this.cfg, ...this.collect() }), ...extra])
       .catch((e) => ({ code: 1, stderr: String(e) }));
     // The window changes now; the file is what the next install writes into the layout.
     if (on) for (const [name, args] of panelCommands(layout(), on)) run(name, args);
     cx.spawn(async (cx) => {
       const r = await writing;
       if (r.code === 0) return closeOverlay(props()?.overlay);
+      if (this.confirmingDirect) setShared(QUOTA_NOTICE_CHECKED, checked);
       this.saving = false;
       this.errors = [{ at: "write", message: r.stderr.trim() || "Could not write config.js" }];
       cx.notify();

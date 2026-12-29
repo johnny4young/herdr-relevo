@@ -373,26 +373,39 @@ test("Settings UI: missing statusline snapshots show setup notice with link in P
   s2.close();
 });
 
-test("WRITE_SCRIPT: writes multiple sidecars before config and still writes config if a sidecar fails", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "relevo-write-multi-"));
+test("WRITE_SCRIPT: records the notice only after the config is saved, with or without panels", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "relevo-write-notice-"));
+  const cfg = join(dir, "config.js"), panels = join(dir, "install", "panels.json"), notice = join(dir, "install", "quota-notice.json");
+  const write = (...args) => execFileSync("sh", ["-c", WRITE_SCRIPT, "sh", ...args], { stdio: "ignore" });
+  const read = (...files) => Promise.all(files.map((f) => readFile(f, "utf8")));
   try {
-    const cfg = join(dir, "config.js");
-    const panels = join(dir, "install", "panels.json");
-    const notice = join(dir, "install", "quota-notice.json");
-    execFileSync("sh", ["-c", WRITE_SCRIPT, "sh", cfg, "cfg-1", panels, "pan-1", notice, "not-1"]);
-    assert.deepEqual(
-      [await readFile(cfg, "utf8"), await readFile(panels, "utf8"), await readFile(notice, "utf8")],
-      ["cfg-1", "pan-1", "not-1"],
-    );
-    // Sidecar failure (dir as path) still writes remaining sidecars and config.
-    execFileSync("sh", ["-c", WRITE_SCRIPT, "sh", cfg, "cfg-2", dir, "bad", notice, "not-2"]);
-    assert.deepEqual([await readFile(cfg, "utf8"), await readFile(notice, "utf8")], ["cfg-2", "not-2"]);
-    // Config failure still wrote both sidecars first.
-    assert.throws(() => execFileSync("sh", ["-c", WRITE_SCRIPT, "sh", dir, "cfg-3", panels, "pan-3", notice, "not-3"], { stdio: "ignore" }));
-    assert.deepEqual([await readFile(panels, "utf8"), await readFile(notice, "utf8")], ["pan-3", "not-3"]);
+    write(cfg, "cfg-1", panels, "pan-1", notice, "not-1");
+    assert.deepEqual(await read(cfg, panels, notice), ["cfg-1", "pan-1", "not-1"]);
+    write(cfg, "cfg-2", "", "", notice, "not-2");
+    assert.deepEqual(await read(cfg, panels, notice), ["cfg-2", "pan-1", "not-2"]);
+    write(cfg, "cfg-3", "", "", dir, "bad");
+    assert.deepEqual(await read(cfg), ["cfg-3"]);
+    assert.throws(() => write(dir, "cfg-4", panels, "pan-4", notice, "not-4"));
+    assert.deepEqual(await read(notice), ["not-2"]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("Settings UI: a Direct save that fails leaves the startup notice free to show", async () => {
+  const unset = plain(example);
+  delete unset.QUOTA_POLLING;
+  fake.stored[QUOTA_NOTICE_CHECKED] = "unset";
+  fake.exec = (cmd, args) => (cmd === "sh" && args[1] === WRITE_SCRIPT ? { code: 1, stdout: "", stderr: "config.js is a symlink or a folder" } : { code: 0, stdout: "", stderr: "" });
+  const s = new Settings(), cx = fakeCx();
+  s.init({ config: unset }, cx);
+  click(find(s.render(), "settings-quota-polling-direct"), cx);
+  click(find(s.render(), "settings-save"), cx);
+  click(find(s.render(), "settings-save"), cx);
+  await flush();
+  assert.match(s.errors[0].message, /symlink/);
+  assert.equal(fake.stored[QUOTA_NOTICE_CHECKED], "unset");
+  s.close();
 });
 
 test("summarizeDiagnostics warns on passive quotas when statusline is not ready even if live === total", () => {

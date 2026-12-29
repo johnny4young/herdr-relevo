@@ -1,5 +1,6 @@
 // Pure migration notice decisions, persisted record helpers, and statusline setup checks.
 import { configuredQuotaPolling } from "./settings.js";
+import { WEEK } from "./time.js";
 
 export const QUOTA_NOTICE_FILE = "relevo-install/quota-notice.json";
 export const QUOTA_NOTICE_CHECKED = "relevo.quota.notice.checked";
@@ -23,13 +24,14 @@ export function mergeQuotaNoticeRecord(record, patch, at = Date.now()) {
 }
 
 // Classifies one Claude account's statusline setup without ever exposing settings.json contents.
-export function classifyStatusline(snapshotRaw, settingsRaw) {
+// After a week every window in a snapshot has ended, so nothing is refreshing it.
+export function classifyStatusline(snapshotRaw, settingsRaw, now = Date.now() / 1000) {
   if (typeof snapshotRaw === "string" && snapshotRaw.trim()) {
     try {
       const snap = JSON.parse(snapshotRaw);
       const rl = snap?.rate_limits;
       if (snap && typeof snap === "object" && !Array.isArray(snap)
-        && Number.isFinite(snap.updated) && snap.updated > 0
+        && Number.isFinite(snap.updated) && now - snap.updated <= WEEK
         && rl && typeof rl === "object" && !Array.isArray(rl)
         && (Number.isFinite(rl.five_hour?.used_percentage) || Number.isFinite(rl.seven_day?.used_percentage))) {
         return "snapshot";
@@ -56,7 +58,7 @@ export function summarizeStatusline(entries) {
     parts.push(`Statusline snapshot not set up for ${missing.join(", ")} — bars stay empty in Passive mode until configured.`);
   }
   if (unverified.length) {
-    parts.push(`No statusline snapshot yet for ${unverified.join(", ")} — run a Claude session or check setup.`);
+    parts.push(`No recent statusline snapshot for ${unverified.join(", ")} — run a Claude session or check setup.`);
   }
   return { ready: false, missing, unverified, message: parts.join(" ") };
 }

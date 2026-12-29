@@ -182,6 +182,10 @@ test("classifyStatusline and summarizeStatusline validate snapshots strictly and
   assert.equal(classifyStatusline(JSON.stringify({ updated: now, rate_limits: null }), null), "missing");
   assert.equal(classifyStatusline(JSON.stringify({ updated: now, rate_limits: {} }), null), "missing");
   assert.equal(classifyStatusline(JSON.stringify({ updated: 0, rate_limits: { five_hour: { used_percentage: 20 } } }), null), "missing");
+  // One nobody refreshes any more doesn't either.
+  const old = JSON.stringify({ updated: now - 8 * 86400, rate_limits: { five_hour: { used_percentage: 20 } } });
+  assert.equal(classifyStatusline(old, null), "missing");
+  assert.equal(classifyStatusline(old, JSON.stringify({ statusLine: { command: "x" } })), "statusline-only");
   assert.equal(classifyStatusline("{bad json", JSON.stringify({ statusLine: { command: "MY_SECRET_TOKEN=xyz ~/.local/bin/sl.sh" }, env: { API_KEY: "super-secret" } })), "statusline-only");
   assert.equal(classifyStatusline(null, JSON.stringify({ statusLine: "   " })), "missing");
 
@@ -327,6 +331,9 @@ test("relevo-statusline.sh keeps the newest rate limits, privately, and never le
       assert.equal(r.status, 2, `refuses key ${key}`);
       assert.match(r.stderr, /usage/i);
     }
+    const noJq = spawnSync("/bin/sh", [STATUSLINE_HOOK, "personal"], { input: "{}", encoding: "utf8", env: { HOME: homeDir, PATH: join(homeDir, "empty") } });
+    assert.equal(noJq.status, 1);
+    assert.match(noJq.stderr, /needs jq/);
     assert.equal(existsSync(cache), false);
 
     const stored = { five_hour: win(30, 2000), seven_day: win(40, 9000) };

@@ -9,6 +9,7 @@ case "$key" in
     exit 2
     ;;
 esac
+command -v jq >/dev/null 2>&1 || { echo "$0 needs jq" >&2; exit 1; }
 umask 077
 dir="$HOME/.cache/herdr-relevo"
 out="$dir/quota-$key.json"
