@@ -249,7 +249,7 @@ test("the runtime opens the copy with the reply, and refuses an id that isn't a 
 test("forkArgv omits CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG by default and sets it only when opted in", () => {
   const def = forkArgv(acct.key, CLI);
   assert.doesNotMatch(def[def.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
-  const optIn = forkArgv(acct.key, CLI, null, { skipAccountDialog: true });
+  const optIn = forkArgv(acct.key, CLI, null, { accountDialog: "skip" });
   assert.match(optIn[optIn.indexOf("-ilc") + 1], /^export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG="\$1"; /);
   assert.equal(optIn[optIn.indexOf("-ilc") + 3], "1");
 });
@@ -306,4 +306,12 @@ test("forkDesktop bounds started() wall-clock time so a stalled hc get settles c
   ]);
   assert.notEqual(result, "TIMEOUT", "forkDesktop must bound started() well before runtimeSend timeout");
   assert.deepEqual(result, { ok: true, tab: `Bridge · ${acct.letter}`, blocked: false });
+
+  // Past the limit it stops asking too, so its process can end.
+  let asked = 0;
+  await forkDesktop({ payload, prompt: "Continue", host: { ...host, record: async () => { asked++; return null; }, sleep: () => sleep(5) }, startLimitMs: 20 });
+  await sleep(10);
+  const before = asked;
+  await sleep(40);
+  assert.equal(asked, before);
 });

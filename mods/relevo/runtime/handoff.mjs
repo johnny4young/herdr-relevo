@@ -9,7 +9,7 @@ import { withLimit } from './host.mjs';
 import { statusOf } from './validation.mjs';
 import * as defaultConfig from '../config.js';
 import { ACCOUNTS, accountOf, findAccount, launchArgv, providerFor } from '../lib/launch.js';
-import { HANDOFF_ACCOUNT_DIALOG_MODES, NOTES, OUTCOME_COMMAND, SEED_MARK, configuredAccountDialog, handoffPlan, notePrompt, outcomeId, outcomesFolder, resumePrompt, shouldSkipAccountDialog } from '../lib/handoff.js';
+import { HANDOFF_ACCOUNT_DIALOG_MODES, NOTES, OUTCOME_COMMAND, SEED_MARK, accountDialogEnv, handoffPlan, notePrompt, outcomeId, outcomesFolder, resumePrompt } from '../lib/handoff.js';
 import { refusal, sandbox } from '../lib/trusted-git.js';
 
 export const HANDOFF_LIMIT_MS = 180000;
@@ -43,19 +43,18 @@ export async function started(host, address, over = () => false) {
   let current = null;
   for (let i = 0; i < START_TRIES && !current && !over(); i++) {
     current = await agent();
-    if (!current && !over()) await host.sleep(500);
+    if (!current) await host.sleep(500);
   }
-  if (!current || over()) return null;
+  if (!current) return null;
   let settled = current.status === 'blocked' ? 0 : 1;
   for (let i = 0; i < BLOCKED_TRIES && !over(); i++) {
     if (settled >= (current.status === 'working' ? SETTLE_TRIES : IDLE_TRIES)) return { address, blocked: false };
     await host.sleep(500);
-    if (over()) return null;
     current = await agent();
     if (!current) return null;
     settled = current.status === 'blocked' ? 0 : settled + 1;
   }
-  return over() ? null : { address, blocked: current.status === 'blocked' };
+  return { address, blocked: current.status === 'blocked' };
 }
 
 const stampOf = (file) => { const s = fs.lstatSync(file, { throwIfNoEntry: false }); return s ? `${s.ino} ${s.size} ${s.mtimeMs}` : null; };
@@ -134,8 +133,7 @@ async function move(host, p, result, over, cfg) {
   const plan = p.reason === 'cache' ? { mode: 'note' } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: host.home() });
   let argv;
   if (plan.mode === 'resume' && seedResume(plan)) {
-    const dialogChoice = HANDOFF_ACCOUNT_DIALOG_MODES.includes(p.accountDialog) ? p.accountDialog : configuredAccountDialog(cfg);
-    const env = providerFor(to).key === 'claude' && shouldSkipAccountDialog(dialogChoice) ? { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: '1' } : null;
+    const env = providerFor(to).key === 'claude' ? accountDialogEnv(p.accountDialog ?? cfg.HANDOFF_ACCOUNT_DIALOG) : null;
     argv = launchArgv(to, resumePrompt(accountOf(to).label, p.reason === 'quota'), ['--resume', plan.id, '--fork-session'], { env });
   } else {
     if (fromDesktop) throw Error('That account has turns of its own in this session, or it could not be copied');
@@ -165,9 +163,7 @@ export async function handoff({ home, payload, host, limitMs = HANDOFF_LIMIT_MS,
     atomic(file, { ...result, pid: process.pid, started: selfProcessIdentity()?.started });
     try { await withLimit(limitMs, 'It took too long', (over) => move(host, { ...payload, from }, result, over, config)); }
     catch (error) { if (!result.opened) result.error = String(error?.message ?? error).slice(0, 80); }
-    if (!result.error && payload.saveAccountDialog === true && HANDOFF_ACCOUNT_DIALOG_MODES.includes(payload.accountDialog)) {
-      result.saveAccountDialog = payload.accountDialog;
-    }
+    if (!result.error && payload.accountDialog) result.saveAccountDialog = payload.accountDialog;
     // Whoever shows it first takes the file: the popup if it is still open, else the copy that hears this command.
     atomic(file, { ...result, at: Date.now() });
     await host.app(`${OUTCOME_COMMAND}${id}`).catch(() => null); // else read when a panel next opens

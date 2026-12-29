@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as example from "../config.example.js";
 import { WRITE_SCRIPT, configuredAccountDialog, configuredQuotaPolling, configuredQuotaStrategy, newer, renderConfig, validate, slug, parseList } from "../lib/settings.js";
-import { ACCOUNT_DIALOG_SHARED } from "../lib/handoff.js";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
 
@@ -449,66 +448,6 @@ test("Settings UI: switching to expiring-first shows a one-time notice, hidden w
   s.init({ config: already }, cx);
   assert.equal(find(s.render(), "settings-quota-strategy-notice"), null);
   s.close();
-});
-
-test("Settings UI: pre-reload ACCOUNT_DIALOG_SHARED overrides stale config.js", () => {
-  fake.stored[ACCOUNT_DIALOG_SHARED] = "ask";
-  const s = new Settings(), cx = fakeCx();
-  s.init({ config: { ...plain(example), HANDOFF_ACCOUNT_DIALOG: "skip" } }, cx);
-  assert.equal(s.handoffAccountDialog, "ask");
-  assert.equal(find(s.render(), "settings-account-dialog-ask").fill, "#selected");
-  assert.equal(find(s.render(), "settings-account-dialog-skip").fill, null);
-  s.close();
-});
-
-test("Settings UI: ACCOUNT_DIALOG_SHARED updates only after WRITE_SCRIPT succeeds, never leaks on failure or view close", async () => {
-  // 1. Failed write while open: shared state is never mutated and never receives undefined.
-  const unset = plain(example);
-  delete unset.HANDOFF_ACCOUNT_DIALOG;
-  let resolveWrite;
-  fake.exec = (cmd, args) => {
-    if (cmd === "sh" && args[1] === WRITE_SCRIPT) return new Promise((resolve) => { resolveWrite = resolve; });
-    return { code: 0, stdout: "", stderr: "" };
-  };
-  const s = new Settings(), cx = fakeCx();
-  s.init({ config: unset }, cx);
-  click(find(s.render(), "settings-account-dialog-skip"), cx);
-  click(find(s.render(), "settings-save"), cx);
-  assert.equal(fake.stored[ACCOUNT_DIALOG_SHARED], undefined, "not mutated while WRITE_SCRIPT is in flight");
-  assert.equal(fake.sharedWrites.includes(ACCOUNT_DIALOG_SHARED), false);
-  resolveWrite({ code: 1, stdout: "", stderr: "permission denied" });
-  await flush();
-  assert.equal(fake.stored[ACCOUNT_DIALOG_SHARED], undefined);
-  assert.equal(fake.sharedWrites.includes(ACCOUNT_DIALOG_SHARED), false, "never writes undefined to setShared");
-  s.close();
-
-  // 2. View closes before a failing write finishes: shared state still does not leak "skip".
-  resetFake();
-  let resolveClosed;
-  fake.exec = (cmd, args) => {
-    if (cmd === "sh" && args[1] === WRITE_SCRIPT) return new Promise((resolve) => { resolveClosed = resolve; });
-    return { code: 0, stdout: "", stderr: "" };
-  };
-  const s2 = new Settings(), cx2 = fakeCx();
-  s2.init({ config: unset }, cx2);
-  click(find(s2.render(), "settings-account-dialog-skip"), cx2);
-  click(find(s2.render(), "settings-save"), cx2);
-  s2.close();
-  cx2.dispose();
-  resolveClosed({ code: 1, stdout: "", stderr: "disk full" });
-  await flush();
-  assert.equal(fake.stored[ACCOUNT_DIALOG_SHARED], undefined, "closing before failed write does not leak skip");
-
-  // 3. Successful write updates ACCOUNT_DIALOG_SHARED immediately for pre-reload views.
-  resetFake();
-  fake.exec = () => ({ code: 0, stdout: "", stderr: "" });
-  const s3 = new Settings(), cx3 = fakeCx();
-  s3.init({ config: { ...plain(example), HANDOFF_ACCOUNT_DIALOG: "skip" } }, cx3);
-  click(find(s3.render(), "settings-account-dialog-ask"), cx3);
-  click(find(s3.render(), "settings-save"), cx3);
-  await flush();
-  assert.equal(fake.stored[ACCOUNT_DIALOG_SHARED], "ask");
-  s3.close();
 });
 
 test("Settings UI: a deep review row keeps a model per provider, and an empty one stays empty", () => {

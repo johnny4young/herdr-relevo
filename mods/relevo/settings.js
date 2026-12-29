@@ -1,11 +1,9 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, shared } from "herdr";
+import { exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile } from "herdr";
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
-import { setSharedIfChanged } from "./shared-state.js";
 import { WRITE_SCRIPT, QUOTA_POLLING_MODES, HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, configuredQuotaPolling, configuredQuotaStrategy, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
-import { ACCOUNT_DIALOG_SHARED } from "./lib/handoff.js";
 import { agentAccounts, chip, codexOn, loadClaudeQuotas } from "./accounts.js";
 import { readCodexHealth } from "./codex-health.js";
 import { quotaPollingMode } from "./quota.js";
@@ -64,7 +62,7 @@ export class Settings {
     this.reviewOwners = this.input((cfg.REVIEW_OWNERS ?? ["@me"]).join(", "), "@me, your-org");
     this.quotaPolling = configuredQuotaPolling(cfg);
     this.quotaStrategy = configuredQuotaStrategy(cfg);
-    this.handoffAccountDialog = configuredAccountDialog({ HANDOFF_ACCOUNT_DIALOG: shared(ACCOUNT_DIALOG_SHARED) }) ?? configuredAccountDialog(cfg);
+    this.handoffAccountDialog = configuredAccountDialog(cfg);
     this.deep = (cfg.DEEP_REVIEW ?? DEFAULT_DEEP_REVIEW).map((r) => this.deepRow(r));
     // Only in a layout that has Relevo's blocks; elsewhere there is nothing to show or hide.
     const tree = layout();
@@ -391,7 +389,6 @@ export class Settings {
     if (this.errors.length) return cx.notify();
     this.saving = true;
     cx.notify();
-    const nextDialog = this.handoffAccountDialog;
     const path = `${appHome()}/mods/relevo/config.js`;
     // One program, started at once: closing the dialog stops this view's tasks, but not that.
     const on = this.panels && PANELS.filter((p) => this.panels[p.key]).map((p) => p.key);
@@ -401,12 +398,7 @@ export class Settings {
     if (on) for (const [name, args] of panelCommands(layout(), on)) run(name, args);
     cx.spawn(async (cx) => {
       const r = await writing;
-      if (r.code === 0) {
-        if (nextDialog !== configuredAccountDialog(this.cfg) || shared(ACCOUNT_DIALOG_SHARED) != null) {
-          setSharedIfChanged(ACCOUNT_DIALOG_SHARED, nextDialog ?? null);
-        }
-        return closeOverlay(props()?.overlay);
-      }
+      if (r.code === 0) return closeOverlay(props()?.overlay);
       this.saving = false;
       this.errors = [{ at: "write", message: r.stderr.trim() || "Could not write config.js" }];
       cx.notify();

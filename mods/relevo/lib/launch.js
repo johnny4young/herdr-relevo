@@ -2,7 +2,7 @@
 import { ACCOUNTS as CONFIGURED, CODEX as CODEX_ACCOUNT } from "../config.js";
 import * as config from "../config.js";
 import { PROVIDERS, providerOf } from "./providers.js";
-import { shouldSkipAccountDialog } from "./handoff.js";
+import { accountDialogEnv } from "./handoff.js";
 import { shellArgv } from "./session-env.js";
 import { SESSION_UUID } from "./elsewhere.js";
 
@@ -68,12 +68,10 @@ export function launchArgv(key, prompt, args = [], { guardBin = null, env = null
 export const PROMPTS = ".local/state/relevo/prompts";
 
 // A copy of a Claude session that goes on by itself: two programs writing one session file would damage it.
-export function forkArgv(key, id, prompt = null, { skipAccountDialog = shouldSkipAccountDialog(config.HANDOFF_ACCOUNT_DIALOG) } = {}) {
+export function forkArgv(key, id, prompt = null, { accountDialog = config.HANDOFF_ACCOUNT_DIALOG } = {}) {
   if (!SESSION_UUID.test(id ?? "")) throw Error("Invalid session id");
   // Claude would take a message that starts with a dash as an option.
-  return launchArgv(key, prompt?.startsWith("-") ? ` ${prompt}` : prompt, ["--resume", id, "--fork-session"], {
-    env: skipAccountDialog ? { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" } : null,
-  });
+  return launchArgv(key, prompt?.startsWith("-") ? ` ${prompt}` : prompt, ["--resume", id, "--fork-session"], { env: accountDialogEnv(accountDialog) });
 }
 
 // Agents write only their checkout and the reports folder, each by its own CLI's flags (lib/providers.js). `root` is

@@ -4,9 +4,7 @@ import { View } from "gpui-kit";
 import { PREVIEW_ROLES } from "./decision-preview.js";
 import { SnapshotDetail, SnapshotBanner } from "./snapshot-preview.js";
 import { checking, props, nextCommand } from "herdr";
-import * as config from "./config.js";
 import { setSharedIfChanged } from "./shared-state.js";
-import { ACCOUNT_DIALOG_SHARED, configuredAccountDialog } from "./lib/handoff.js";
 import { Sidebar } from "./sidebar.js";
 import { AccountStatus } from "./account-status.js";
 import { Inbox } from "./inbox.js";
@@ -63,7 +61,6 @@ export default class Relevo extends View {
     }));
     // keys.json "relevo.<command>"; only the sidebar copy listens, so each runs once.
     if (role === "accounts" || (role === "account-status" && this.part.detail !== true)) {
-      if (configuredAccountDialog(props()?.config ?? config)) setSharedIfChanged(ACCOUNT_DIALOG_SHARED, null);
       const tell = (cx) => taskBag(this).track(cx.spawn(async (cx) => { if (!checking()) await tellHandoffs(cx); }));
       tell(cx);
       taskBag(this).track(cx.timer.every(3600000, tell));

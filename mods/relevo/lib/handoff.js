@@ -35,9 +35,9 @@ export const SEED_MARK = ".relevo-copy.";
 export const NOTES = ".local/state/relevo/handoff";
 
 export const HANDOFF_ACCOUNT_DIALOG_MODES = ["ask", "skip"];
-export const ACCOUNT_DIALOG_SHARED = "relevo.handoff.accountDialog";
 export const configuredAccountDialog = (c) => (HANDOFF_ACCOUNT_DIALOG_MODES.includes(c?.HANDOFF_ACCOUNT_DIALOG) ? c.HANDOFF_ACCOUNT_DIALOG : null);
-export const shouldSkipAccountDialog = (value) => value === "skip";
+// Claude Code's account-switch prompt stays on unless the user chose to skip it.
+export const accountDialogEnv = (choice) => (choice === "skip" ? { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" } : null);
 
 // How a handoff ended is a file here until someone tells it; the command names it to the copy that listens.
 export const outcomesFolder = (appHome) => `${appHome}/relevo-workflow/outcomes`;

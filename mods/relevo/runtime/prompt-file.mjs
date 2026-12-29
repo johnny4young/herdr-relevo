@@ -48,7 +48,7 @@ export async function sendPrompt(work, { home, userHome, payload, host, waitMs =
     sweepPrompts(userHome);
     prompt = await takePrompt(userHome, id, host, waitMs);
     const out = await work({ payload, host, prompt: prompt.text });
-    if (out?.blocked) Object.assign(result, { blocked: true, ...(out.tab ? { tab: out.tab } : {}) });
+    if (out?.blocked) Object.assign(result, { blocked: true, tab: out.tab });
     prompt.done();
   } catch (error) { Object.assign(result, { error: String(error?.message ?? error).slice(0, 160), kept: Boolean(prompt), ...(error?.unconfirmed ? { unconfirmed: true } : {}) }); }
   atomic(file, { ...result, at: Date.now() });

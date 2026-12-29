@@ -14,7 +14,7 @@ import { fakeHost, tempHome, withProcesses } from "./fake/process.mjs";
 
 const { Handoff, openHandoff, openDesktopHandoff, handoffFrom, closeHandedOff, persistAccountDialog, tellHandoff } = await import("../handoff.js");
 const { handoff, seedResume, takeOutcomes } = await import("../runtime/handoff.mjs");
-const { ACCOUNT_DIALOG_SHARED, handoffNotice, outcomesFolder } = await import("../lib/handoff.js");
+const { handoffNotice, outcomesFolder } = await import("../lib/handoff.js");
 const { main } = await import("../runtime/cli.mjs");
 const { dropFolder } = await import("../lib/secrets.js");
 const { sweepDrops } = await import("../runtime/secret-cli.mjs");
@@ -31,6 +31,7 @@ writeFileSync(SESSION, "{}\n");
 after(() => rmSync(HOME, { recursive: true, force: true }));
 const agent = (address, over = {}) => ({ address, pane: `p-${address}`, space: "sp1", tab: `tb-${address}`, tab_name: "work", status: "working", ...over });
 const tabNews = () => fake.runs.filter(([name]) => name === "tab.new").map(([, args]) => args);
+const SKIP = { HANDOFF_ACCOUNT_DIALOG: "skip" }, ASK = { HANDOFF_ACCOUNT_DIALOG: "ask" };
 const PROPS = { terminal: "t1", space: "sp1", tab: "work", cwd: "/work/app", from: FROM.key };
 const outcome = (value) => ({ stdout: JSON.stringify({ outcome: value, key: "esc" }) });
 
@@ -274,7 +275,7 @@ test("only a handoff from a full account says the quota ran out", async () => {
   for (const [reason, says] of [[null, false], ["quota", true]]) {
     fake.runs.length = 0;
     fake.agents = [agent("t1")];
-    go({ transcript: SESSION, reason, accountDialog: "ask" });
+    go({ transcript: SESSION, reason, config: ASK });
     await flush();
     const prompt = tabNews()[0].argv.join(" ");
     assert.match(prompt, new RegExp(`on the ${accountOf(TO.key).label} account`));
@@ -431,17 +432,19 @@ test("launchArgv and resumeArgv reject invalid env names and unsafe values", () 
 
 test("resume handoff sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 only when opted in, while note and Codex handoffs never do", async () => {
   // Forked Claude-to-Claude resume with explicit "skip" sets the env var via positional param.
-  go({ transcript: SESSION, accountDialog: "skip" });
+  answering((cmd, args) => (cmd === "hc" && args[0] === "interrupt" ? outcome("stopped") : null), { config: SKIP });
+  go({ transcript: SESSION, config: SKIP });
   await flush();
   const resumeArgvCall = tabNews()[0].argv;
   const resumeScript = resumeArgvCall[resumeArgvCall.indexOf("-ilc") + 1];
   assert.match(resumeScript, /^export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG="\$1"; /);
   assert.equal(resumeArgvCall[resumeArgvCall.indexOf("-ilc") + 3], "1");
 
-  // Forked Claude-to-Claude resume with explicit "ask" omits it.
+  // The process reads the saved choice itself: "ask" saved while an older popup still says "skip" omits it.
+  answering((cmd, args) => (cmd === "hc" && args[0] === "interrupt" ? outcome("stopped") : null), { config: ASK });
   fake.runs.length = 0;
   fake.agents = [agent("t1")];
-  go({ transcript: SESSION, accountDialog: "ask" });
+  go({ transcript: SESSION, config: SKIP });
   await flush();
   const askArgvCall = tabNews()[0].argv;
   assert.doesNotMatch(askArgvCall[askArgvCall.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
@@ -485,7 +488,7 @@ test("a spawned agent that clears blocked to working emits Continued on", async 
     if (cx.sleeps === 1) fake.agents.push(agent("t2", { tab_name: TAB, status: "blocked" }));
     else if (cx.sleeps === 3) fake.agents.find((a) => a.address === "t2").status = "working";
   };
-  fake.props = { ...PROPS, transcript: SESSION, accountDialog: "ask" };
+  fake.props = { ...PROPS, transcript: SESSION, config: ASK };
   waits = cx;
   part.go(TO.key, cx);
   await flush();
@@ -504,7 +507,7 @@ test("a spawned agent that appears working and then flips to blocked emits a war
     if (cx.sleeps === 1) fake.agents.push(agent("t2", { tab_name: TAB, status: "working" }));
     else if (cx.sleeps === 2) fake.agents.find((a) => a.address === "t2").status = "blocked";
   };
-  fake.props = { ...PROPS, transcript: SESSION, accountDialog: "ask" };
+  fake.props = { ...PROPS, transcript: SESSION, config: ASK };
   waits = cx;
   part.go(TO.key, cx);
   await flush();
@@ -534,7 +537,7 @@ test("a spawned agent that stays blocked emits a warning instead of Continued on
     cx.sleeps++;
     if (cx.sleeps === 1) fake.agents.push(agent("t2", { tab_name: TAB, status: "blocked" }));
   };
-  fake.props = { ...PROPS, transcript: SESSION, accountDialog: "ask" };
+  fake.props = { ...PROPS, transcript: SESSION, config: ASK };
   waits = cx;
   part.go(TO.key, cx);
   await flush();
@@ -553,7 +556,7 @@ test("a spawned agent that disappears while blocked reports it hasn't reported y
     if (cx.sleeps === 1) fake.agents.push(agent("t2", { tab_name: TAB, status: "blocked" }));
     else if (cx.sleeps === 2) fake.agents = fake.agents.filter((a) => a.address !== "t2");
   };
-  fake.props = { ...PROPS, transcript: SESSION, accountDialog: "ask" };
+  fake.props = { ...PROPS, transcript: SESSION, config: ASK };
   waits = cx;
   part.go(TO.key, cx);
   await flush();
@@ -769,7 +772,7 @@ test("each hour the copy that listens asks again, when a file waits", async () =
 test("the command that starts it, and the one that tells how it ended, carry no prompt", async () => {
   const sent = [], inner = fake.exec;
   fake.exec = (cmd, args, opts) => { sent.push([cmd, ...args].join(" ")); return inner(cmd, args, opts); };
-  go({ transcript: SESSION, reason: "quota", accountDialog: "ask" });
+  go({ transcript: SESSION, reason: "quota", config: ASK });
   await flush();
   const cli = sent.filter((line) => line.includes('"action":"handoff"')), told = fake.runs.map(([name]) => name).filter((name) => name.startsWith("relevo.outcome-"));
   assert.deepEqual([cli.length, told.length], [1, 1]);
@@ -782,7 +785,7 @@ function withTempHandoff(t, inner = () => null, { arrives = true, status = "idle
   mkdirSync(dirname(session), { recursive: true });
   writeFileSync(session, "{}\n");
   Object.assign(fake, { home, appHome, agents: [agent("t1")] });
-  const cx = fakeCx();
+  const cx = fakeCx(), saved = { config: {} };
   cx.sleeps = 0;
   cx.sleep = async () => {
     cx.sleeps++;
@@ -793,7 +796,7 @@ function withTempHandoff(t, inner = () => null, { arrives = true, status = "idle
   waits = cx;
   fake.exec = withProcesses({ handoff: async (payload) => {
     running++;
-    try { return await handoff({ home: appHome, payload, host: fakeHost({ home, appHome, sleep: (ms) => waits.sleep(ms) }), config: {} }); }
+    try { return await handoff({ home: appHome, payload, host: fakeHost({ home, appHome, sleep: (ms) => waits.sleep(ms) }), config: saved.config }); }
     finally { running--; }
   } }, appHome, (cmd, args, opts) => {
     const own = inner(cmd, args, opts);
@@ -805,7 +808,7 @@ function withTempHandoff(t, inner = () => null, { arrives = true, status = "idle
     }
     return null;
   });
-  return { home, appHome, session, cx, configFile: join(appHome, "mods/relevo/config.js") };
+  return { home, appHome, session, cx, saved, configFile: join(appHome, "mods/relevo/config.js") };
 }
 
 test("first Claude resume handoff prompts inline, ignores Enter and digits, and Esc returns to the account list", () => {
@@ -834,7 +837,7 @@ test("first Claude resume handoff prompts inline, ignores Enter and digits, and 
 });
 
 test("choosing Skip prompt sets env var, closes overlay before saving, and persists across restart", async (t) => {
-  const { session, cx, configFile } = withTempHandoff(t);
+  const { session, cx, saved, configFile } = withTempHandoff(t);
   fake.props = { ...PROPS, overlay: "ov", transcript: session };
   const part = new Handoff();
   part.go(TO.key, cx);
@@ -858,12 +861,11 @@ test("choosing Skip prompt sets env var, closes overlay before saving, and persi
   assert.equal(existsSync(configFile), true);
   assert.match(readFileSync(configFile, "utf8"), /export const HANDOFF_ACCOUNT_DIALOG = "skip";/);
 
-  // Simulate full restart: clear shared state and import the written config.js.
-  fake.stored = {};
+  // After the reload, the written config.js is what the popup and the process read.
   fake.runs.length = 0;
   fake.agents = [agent("t1")];
-  const savedConfig = await import(`${pathToFileURL(configFile).href}?t=${Date.now()}`);
-  fake.props = { ...PROPS, overlay: "ov2", transcript: session, config: savedConfig };
+  saved.config = await import(`${pathToFileURL(configFile).href}?t=${Date.now()}`);
+  fake.props = { ...PROPS, overlay: "ov2", transcript: session, config: saved.config };
   const fresh = new Handoff();
   fresh.go(TO.key, cx);
   assert.equal(find(fresh.render(), "handoff-account-dialog"), null, "persisted choice skips prompt on restart");
@@ -873,7 +875,7 @@ test("choosing Skip prompt sets env var, closes overlay before saving, and persi
 });
 
 test("choosing Let Claude ask omits env var, reports blocked tab, and persists across restart", async (t) => {
-  const { session, cx, configFile } = withTempHandoff(t, () => null, { status: "blocked" });
+  const { session, cx, saved, configFile } = withTempHandoff(t, () => null, { status: "blocked" });
   fake.props = { ...PROPS, overlay: "ov", transcript: session };
   const part = new Handoff();
   part.go(TO.key, cx);
@@ -893,12 +895,11 @@ test("choosing Let Claude ask omits env var, reports blocked tab, and persists a
   await flush();
   assert.match(readFileSync(configFile, "utf8"), /export const HANDOFF_ACCOUNT_DIALOG = "ask";/);
 
-  // Restart with cleared shared state: starts immediately without prompting and omits env var.
-  fake.stored = {};
+  // After the reload it starts at once and still omits the env var.
   fake.runs.length = 0;
   fake.agents = [agent("t1")];
-  const savedConfig = await import(`${pathToFileURL(configFile).href}?t=${Date.now()}`);
-  fake.props = { ...PROPS, overlay: "ov2", transcript: session, config: savedConfig };
+  saved.config = await import(`${pathToFileURL(configFile).href}?t=${Date.now()}`);
+  fake.props = { ...PROPS, overlay: "ov2", transcript: session, config: saved.config };
   const fresh = new Handoff();
   fresh.go(TO.key, cx);
   assert.equal(find(fresh.render(), "handoff-account-dialog"), null);
@@ -906,7 +907,7 @@ test("choosing Let Claude ask omits env var, reports blocked tab, and persists a
   assert.doesNotMatch(tabNews()[0].argv[tabNews()[0].argv.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
 });
 
-test("failed first attempt after prompt does not save or leak shared state; retry prompts and saves on success", async (t) => {
+test("failed first attempt after prompt does not save; retry prompts and saves on success", async (t) => {
   let failStop = true;
   const { session, cx, configFile } = withTempHandoff(t, (cmd, args) => (
     cmd === "hc" && args[0] === "interrupt" ? outcome(failStop ? "still_working" : "stopped") : null
@@ -922,8 +923,6 @@ test("failed first attempt after prompt does not save or leak shared state; retr
   assert.deepEqual(fake.closedOverlays, []);
   assert.equal(fake.runs.some(([name]) => name.startsWith("relevo.save-account-dialog-")), false);
   assert.equal(existsSync(configFile), false);
-  // Failed first handoff must NOT leak ACCOUNT_DIALOG_SHARED into Settings or future handoffs.
-  assert.equal(fake.stored[ACCOUNT_DIALOG_SHARED], undefined);
 
   // Retry prompts again cleanly, and on success saves config.js.
   failStop = false;
@@ -973,15 +972,7 @@ test("persistAccountDialog skips already-configured config, never overwrites Set
   assert.equal(fake.execs.length, 0, "no exec when config already has another explicit choice");
   assert.equal(existsSync(configFile), false);
 
-  // Any pre-reload Settings choice in ACCOUNT_DIALOG_SHARED (different OR matching) skips writing stale cfg.
-  fake.stored[ACCOUNT_DIALOG_SHARED] = "ask";
-  await persistAccountDialog("skip");
-  assert.equal(fake.execs.length, 0, "no exec when pre-reload Settings choice differs");
-  await persistAccountDialog("ask");
-  assert.equal(fake.execs.length, 0, "no exec when pre-reload Settings choice matches");
-  delete fake.stored[ACCOUNT_DIALOG_SHARED];
-
-  // Symlink target must be refused by atomicWriteArgv and emit a warning toast without setting shared state.
+  // Symlink target must be refused by atomicWriteArgv and emit a warning toast.
   const target = join(appHome, "outside.js");
   mkdirSync(dirname(configFile), { recursive: true });
   writeFileSync(target, "untouched");
@@ -990,7 +981,6 @@ test("persistAccountDialog skips already-configured config, never overwrites Set
   assert.equal(readFileSync(target, "utf8"), "untouched");
   assert.equal(fake.notices.at(-1).title, "Could not save account prompt choice");
   assert.equal(fake.notices.at(-1).level, "warning");
-  assert.equal(fake.stored[ACCOUNT_DIALOG_SHARED], undefined);
 });
 
 test("Desktop cross-account Fork prompts on first handoff and sets min height 188", () => {
@@ -1022,28 +1012,22 @@ test("direct runtime handoff is fail-closed without accountDialog and rejects in
   );
 });
 
-test("pre-reload ACCOUNT_DIALOG_SHARED overrides stale config.js skip to stay fail-closed", async (t) => {
-  const { session, cx } = withTempHandoff(t);
-  fake.stored[ACCOUNT_DIALOG_SHARED] = "ask";
-  fake.props = { ...PROPS, overlay: "ov", transcript: session, config: { HANDOFF_ACCOUNT_DIALOG: "skip" } };
-  const part = new Handoff();
-  part.go(TO.key, cx);
-  await flush();
-  const argv = tabNews()[0].argv;
-  assert.doesNotMatch(argv[argv.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
+test("a first choice is saved only with a handoff that worked, even with the popup closed", async () => {
+  const start = () => handoff({
+    home: APP,
+    payload: { terminal: "t1", to: TO.key, from: FROM.key, space: "sp1", tab: "work", cwd: "/work/app", transcript: SESSION, accountDialog: "skip" },
+    host: fakeHost({ home: HOME, appHome: APP }),
+    config: {},
+  });
+  hc(outcome("still_working"));
+  await start();
+  const [failed] = kept();
+  assert.match(failed.error, /Couldn't stop/);
+  assert.equal(failed.saveAccountDialog, undefined);
+
+  hc();
+  fake.agents.push(agent("t2", { status: "working" }));
+  await start();
+  assert.equal(kept()[0].saveAccountDialog, "skip");
 });
 
-test("sidebar init preserves ACCOUNT_DIALOG_SHARED when unset and clears it once config is configured", () => {
-  fake.stored[ACCOUNT_DIALOG_SHARED] = "skip";
-  fake.props = { role: "accounts" };
-  const relevo = new Relevo();
-  relevo.init({}, fakeCx());
-  assert.equal(fake.stored[ACCOUNT_DIALOG_SHARED], "skip");
-  relevo.close?.();
-
-  fake.props = { role: "accounts", config: { HANDOFF_ACCOUNT_DIALOG: "ask" } };
-  const reloaded = new Relevo();
-  reloaded.init({}, fakeCx());
-  assert.equal(fake.stored[ACCOUNT_DIALOG_SHARED], null);
-  reloaded.close?.();
-});

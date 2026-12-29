@@ -1,16 +1,15 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { appHome, exec, run, home, agents, panes, terminals, notify, props, openOverlay, closeOverlay, shared } from "herdr";
+import { appHome, exec, run, home, agents, panes, terminals, notify, props, openOverlay, closeOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
-import { setSharedIfChanged } from "./shared-state.js";
 import { resetClock } from "./lib/time.js";
 import { ACCOUNTS, accountOf, agentAccounts, claudeAccounts, loadClaudeQuotas, chip, full, providerFor, routing } from "./accounts.js";
 import { band, button, digit, grabFocus, held, keycap, menuTitle, spinner, surface } from "./ui.js";
 import { marginOf } from "./lib/margin.js";
 import { bestAlternate, expiringReason, rankAlternates } from "./lib/quota-routing.js";
 import { tightestWindow } from "./lib/account-status.js";
-import { ACCOUNT_DIALOG_SHARED, HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder, sendNotice } from "./lib/handoff.js";
+import { HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder, sendNotice } from "./lib/handoff.js";
 import { atomicWriteArgv } from "./lib/atomic-write.js";
 import { renderConfig } from "./lib/settings.js";
 import { dropFolder } from "./lib/secrets.js";
@@ -88,15 +87,9 @@ const noticeOf = (result) => result.kind === "send" ? sendNotice(result) : hando
 // Saves the first-time account-prompt choice from the sidebar so a mod reload never cuts off the popup.
 export async function persistAccountDialog(choice, cfg = config) {
   if (!HANDOFF_ACCOUNT_DIALOG_MODES.includes(choice) || configuredAccountDialog(cfg)) return;
-  const pending = configuredAccountDialog({ HANDOFF_ACCOUNT_DIALOG: shared(ACCOUNT_DIALOG_SHARED) });
-  if (pending) return;
   const r = await exec("sh", atomicWriteArgv(`${appHome()}/mods/relevo/config.js`, renderConfig({ ...cfg, HANDOFF_ACCOUNT_DIALOG: choice })))
     .catch((e) => ({ code: 1, stderr: String(e) }));
-  if (r?.code !== 0) {
-    notify({ title: "Could not save account prompt choice", body: r?.stderr?.trim() || "Could not write config.js", level: "warning" });
-    return;
-  }
-  setSharedIfChanged(ACCOUNT_DIALOG_SHARED, choice);
+  if (r?.code !== 0) notify({ title: "Could not save account prompt choice", body: r?.stderr?.trim() || "Could not write config.js", level: "warning" });
 }
 
 // For the copy that listens: tells a handoff, or a message, whose panel closed. The panel, if still open, takes its result first.
@@ -106,7 +99,7 @@ export async function tellHandoff(id, cx) {
   let toSave = null;
   for (const result of await takeOutcomes(id)) {
     notify(noticeOf(result));
-    if (!result.error && result.saveAccountDialog) toSave = result.saveAccountDialog;
+    if (result.saveAccountDialog) toSave = result.saveAccountDialog;
   }
   if (toSave) await persistAccountDialog(toSave);
 }
@@ -135,37 +128,29 @@ export class Handoff {
     }));
   }
 
-  accountDialogChoice(p) {
-    const cfg = p?.config ?? config;
-    const explicit = HANDOFF_ACCOUNT_DIALOG_MODES.includes(p?.accountDialog) ? p.accountDialog : null;
-    const sharedChoice = configuredAccountDialog({ HANDOFF_ACCOUNT_DIALOG: shared(ACCOUNT_DIALOG_SHARED) });
-    return explicit ?? sharedChoice ?? configuredAccountDialog(cfg);
-  }
-
   // One process stops this agent and starts the next (runtime/handoff.mjs), so closing the popup doesn't cut it short.
   go(to, cx) {
     const p = props();
     if (this.busy || !p?.cwd) return;
     const plan = p.reason === "cache" ? { mode: "note" } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: home() });
-    const choice = this.accountDialogChoice(p);
-    const claudeResume = plan.mode === "resume" && providerFor(to).key === "claude";
-    if (claudeResume && !choice) {
+    if (plan.mode === "resume" && providerFor(to).key === "claude" && !configuredAccountDialog(p.config ?? config)) {
       this.askDialog = { to };
       this.error = null;
       cx.notify();
       return;
     }
-    this.launch(to, cx, { accountDialog: choice });
+    this.launch(to, cx);
   }
 
   chooseAccountDialog(choice, cx) {
     if (this.busy || !this.askDialog || !HANDOFF_ACCOUNT_DIALOG_MODES.includes(choice)) return;
     const { to } = this.askDialog;
     this.askDialog = null;
-    this.launch(to, cx, { accountDialog: choice, saveAccountDialog: true });
+    this.launch(to, cx, choice);
   }
 
-  launch(to, cx, { accountDialog = null, saveAccountDialog = false } = {}) {
+  // `accountDialog`: a choice just made, saved once it works. Otherwise the process reads the saved one from config.js.
+  launch(to, cx, accountDialog = null) {
     const p = props();
     if (this.busy || !p?.cwd) return;
     this.busy = to;
@@ -177,8 +162,7 @@ export class Handoff {
       try {
         const { terminal, space, tab, cwd, from, transcript, reason, source = null } = p;
         const r = await runtimeCommand({
-          action: "handoff", id, terminal, to, space, tab, cwd, from, transcript, reason, source,
-          accountDialog, saveAccountDialog,
+          action: "handoff", id, terminal, to, space, tab, cwd, from, transcript, reason, source, accountDialog,
           history: source === "desktop" ? 0 : safeHistory(terminal, 400),
         }, { timeout: HANDOFF_MS });
         const out = JSON.parse(r.stdout || "{}");
