@@ -6,29 +6,67 @@ import { join } from "node:path";
 import { URL, fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-const demoPath = join(fileURLToPath(new URL("../../site/", import.meta.url)), "demo.js");
+const site = fileURLToPath(new URL("../../site/", import.meta.url));
+const demoPath = join(site, "demo.js");
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
-function loadDemo() {
-  const code = readFileSync(demoPath, "utf8");
-  const windowObj = {};
-  const documentObj = {
-    getElementById: () => null,
+// Runs demo.js with only the DOM it touches. With `nodes`, the demo mounts on them.
+function loadDemo(nodes = {}, document = {}) {
+  const window = { addEventListener() {} };
+  Object.assign(document, {
+    createElement: (tag) => makeNode(tag, document),
+    createTextNode: (text) => ({ textContent: String(text) }),
+    getElementById: (id) => nodes[id] ?? null,
     querySelectorAll: () => [],
-    addEventListener: () => {},
+  });
+  vm.runInNewContext(readFileSync(demoPath, "utf8"), { window, document, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout }, { filename: "site/demo.js" });
+  assert.ok(window.RelevoDemo, "demo.js attaches window.RelevoDemo");
+  return window.RelevoDemo;
+}
+
+function makeNode(tag, document) {
+  const attrs = new Map();
+  return {
+    tagName: tag.toUpperCase(),
+    className: "",
+    textContent: "",
+    children: [],
+    handlers: {},
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.get(k) ?? null; },
+    appendChild(child) { this.children.push(child); return child; },
+    replaceChildren(...children) { this.children = children; },
+    addEventListener(type, fn) { this.handlers[type] = fn; },
+    closest(sel) { return sel === "button[data-action]" && this.getAttribute("data-action") ? this : null; },
+    contains: () => true,
+    focus() { document.activeElement = this; },
+    querySelector(sel) { return findByFocusId(this, sel.match(/^\[data-focus-id="([^"]+)"\]$/)[1]); },
   };
-  const sandbox = {
-    window: windowObj,
-    document: documentObj,
-    setTimeout: globalThis.setTimeout,
-    clearTimeout: globalThis.clearTimeout,
+}
+
+function findByFocusId(root, id) {
+  if (root.getAttribute?.("data-focus-id") === id) return root;
+  for (const child of root.children ?? []) {
+    const found = findByFocusId(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+// The mounted demo: click a control by its focus id, and read where focus went.
+function mountDemo() {
+  const document = { activeElement: null };
+  const app = makeNode("div", document), stage = makeNode("div", document);
+  loadDemo({ "demo-app": app, "demo-stage": stage }, document);
+  return {
+    stage,
+    click(id) {
+      const target = findByFocusId(stage, id);
+      assert.ok(target, `no control ${id}`);
+      app.handlers.click({ target });
+    },
+    focused: () => document.activeElement?.getAttribute("data-focus-id"),
   };
-  windowObj.window = windowObj;
-  windowObj.document = documentObj;
-  windowObj.addEventListener = () => {};
-  vm.runInNewContext(code, sandbox, { filename: "site/demo.js" });
-  assert.ok(windowObj.RelevoDemo, "demo.js attaches window.RelevoDemo");
-  return windowObj.RelevoDemo;
 }
 
 function press(demo, state, key, overrides = {}) {
@@ -346,120 +384,36 @@ test("Escape ignores invisible diffOpen when another row is selected and clears 
   assert.equal(demo.formatAnnouncement(state), "Cleared worktree selection");
 });
 
-test("rendered .demo__legend sets role=group alongside aria-label", () => {
-  const code = readFileSync(demoPath, "utf8");
-  function makeNode(tag) {
-    const attrs = new Map();
-    const node = {
-      tagName: tag.toUpperCase(),
-      className: "",
-      textContent: "",
-      children: [],
-      setAttribute(k, v) { attrs.set(k, String(v)); },
-      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
-      appendChild(child) { this.children.push(child); return child; },
-      replaceChildren(...nodes) { this.children = nodes; },
-      addEventListener() {},
-      querySelector() { return null; },
-      querySelectorAll() { return []; },
-      contains() { return false; },
-    };
-    return node;
+test("the page's static copy shows the rows the script starts with", () => {
+  const demo = loadDemo();
+  const html = readFileSync(join(site, "index.html"), "utf8");
+  const texts = (name) => [...html.matchAll(new RegExp(`<span class="demo__row-${name}">([^<]*)</span>`, "g"))].map((m) => m[1]);
+  const rows = plain(demo.visibleOrder(demo.createInitialState()));
+  for (const name of ["title", "age", "reason"]) {
+    assert.deepEqual(texts(name), rows.map((item) => item[name]), name);
   }
-  const appEl = makeNode("div");
-  const stageEl = makeNode("div");
-  const liveEl = makeNode("p");
-  const windowObj = { addEventListener() {} };
-  const documentObj = {
-    createElement: makeNode,
-    createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
-    getElementById: (id) => (id === "demo-app" ? appEl : id === "demo-stage" ? stageEl : id === "demo-live" ? liveEl : null),
-    querySelectorAll: () => [],
-    addEventListener: () => {},
-  };
-  windowObj.window = windowObj;
-  windowObj.document = documentObj;
-  vm.runInNewContext(code, {
-    window: windowObj,
-    document: documentObj,
-    setTimeout: globalThis.setTimeout,
-    clearTimeout: globalThis.clearTimeout,
-  }, { filename: "site/demo.js" });
+});
 
-  const legend = stageEl.children.find((n) => n.className === "demo__legend");
-  assert.ok(legend, "legend element rendered");
+test("an accepted run lands like any ready PR", () => {
+  const { click, stage } = mountDemo();
+  for (const id of ["row-run-result", "arm-accept", "confirm-accept", "row-run-result", "arm-land", "confirm-land"]) click(id);
+  const text = (node) => (node.textContent ?? "") + (node.children ?? []).map(text).join("");
+  assert.match(text(findByFocusId(stage, "row-run-result")), /Landed #84/);
+  assert.doesNotMatch(text(findByFocusId(stage, "row-ready-pr")), /Landed/);
+});
+
+test("the shortcut legend is a named group", () => {
+  const legend = mountDemo().stage.children.find((n) => n.className === "demo__legend");
   assert.equal(legend.getAttribute("aria-label"), "Keyboard shortcuts");
   assert.equal(legend.getAttribute("role"), "group");
 });
 
-test("clicking Inspect diff while Accept is armed focuses toggle-diff even if activeElement does not move on click", () => {
-  const code = readFileSync(demoPath, "utf8");
-  const handlers = new Map();
-  let focusedNode = null;
-
-  function findByFocusId(root, id) {
-    if (root.getAttribute && root.getAttribute("data-focus-id") === id) return root;
-    for (const child of root.children ?? []) {
-      const found = findByFocusId(child, id);
-      if (found) return found;
-    }
-    return null;
-  }
-
-  function makeNode(tag) {
-    const attrs = new Map();
-    const node = {
-      tagName: tag.toUpperCase(),
-      className: "",
-      textContent: "",
-      children: [],
-      setAttribute(k, v) { attrs.set(k, String(v)); },
-      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
-      appendChild(child) { this.children.push(child); return child; },
-      replaceChildren(...nodes) { this.children = nodes; },
-      addEventListener(type, fn) { handlers.set(type, fn); },
-      closest(sel) { return sel === "button[data-action]" && this.getAttribute("data-action") ? this : null; },
-      focus() { focusedNode = this; documentObj.activeElement = this; },
-      querySelector(sel) {
-        const m = sel.match(/^\[data-focus-id="([^"]+)"\]$/);
-        return m ? findByFocusId(this, m[1]) : null;
-      },
-      querySelectorAll() { return []; },
-      contains() { return true; },
-    };
-    return node;
-  }
-
-  const appEl = makeNode("div");
-  const stageEl = makeNode("div");
-  const liveEl = makeNode("p");
-  const windowObj = { addEventListener() {} };
-  const documentObj = {
-    activeElement: null,
-    createElement: makeNode,
-    createTextNode: (t) => ({ nodeType: 3, textContent: String(t) }),
-    getElementById: (id) => (id === "demo-app" ? appEl : id === "demo-stage" ? stageEl : id === "demo-live" ? liveEl : null),
-    querySelectorAll: () => [],
-    addEventListener: () => {},
-  };
-  windowObj.window = windowObj;
-  windowObj.document = documentObj;
-  vm.runInNewContext(code, {
-    window: windowObj,
-    document: documentObj,
-    setTimeout: globalThis.setTimeout,
-    clearTimeout: globalThis.clearTimeout,
-  }, { filename: "site/demo.js" });
-
-  const click = handlers.get("click");
-  // Select run-result and arm Accept.
-  click({ target: findByFocusId(stageEl, "row-run-result") });
-  click({ target: findByFocusId(stageEl, "arm-accept") });
-  assert.equal(focusedNode?.getAttribute("data-focus-id"), "confirm-accept");
-
-  // Click Inspect diff without browser moving document.activeElement (Safari/Firefox macOS).
-  const diffBtn = findByFocusId(stageEl, "toggle-diff");
-  assert.ok(diffBtn);
-  click({ target: diffBtn });
-  assert.equal(focusedNode?.getAttribute("data-focus-id"), "toggle-diff");
+// Safari doesn't focus a button on click, so activeElement still names the previous control.
+test("Inspect diff keeps focus while Accept is armed", () => {
+  const { click, focused } = mountDemo();
+  click("row-run-result");
+  click("arm-accept");
+  assert.equal(focused(), "confirm-accept");
+  click("toggle-diff");
+  assert.equal(focused(), "toggle-diff");
 });

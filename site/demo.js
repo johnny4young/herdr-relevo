@@ -55,7 +55,6 @@
           commentRange: "L4–6",
           commentText: "Keep fixedClock in test/ only so production code cannot rely on a static clock.",
         },
-        accepted: false,
       },
       {
         id: "working-agent",
@@ -71,6 +70,7 @@
         id: "ready-pr",
         lane: "ready",
         kind: "pr",
+        number: 81,
         repo: "acme/billing",
         title: "billing #81 · Round invoices per line item",
         reason: "CI green · approved",
@@ -126,11 +126,15 @@
     return state.items.find((it) => it.id === id) || null;
   }
 
+  function isLandable(item) {
+    return Boolean(item && item.lane === "ready" && item.kind === "pr");
+  }
+
   function pickNextSelection(items, movedId) {
     const order = visibleOrder({ items });
     const other = order.filter((it) => it.id !== movedId);
     const next = other.find((it) => it.lane === "needs_me")
-      || other.find((it) => it.lane === "ready" && it.kind === "pr")
+      || other.find(isLandable)
       || other.find((it) => it.lane === "maintenance" && it.kind === "worktree")
       || other[0]
       || order[0];
@@ -203,7 +207,7 @@
     }
 
     if (key === "l") {
-      if (selected && selected.id === "ready-pr" && selected.lane === "ready") {
+      if (isLandable(selected)) {
         return state.armedAction === "land" ? { type: "confirm_land" } : { type: "arm", action: "land" };
       }
       return null;
@@ -226,7 +230,7 @@
       if (selected && selected.id === "run-result" && selected.lane === "needs_me") {
         return { type: "arm", action: "accept" };
       }
-      if (selected && selected.id === "ready-pr" && selected.lane === "ready") {
+      if (isLandable(selected)) {
         return { type: "arm", action: "land" };
       }
       return event.targetKind === "row" ? { type: "noop_handled" } : null;
@@ -360,13 +364,12 @@
         });
       }
       if (action.action === "land") {
-        const pr = findItem(state, "ready-pr");
-        if (!pr || pr.lane !== "ready") return state;
+        const pr = findItem(state, state.selectedId);
+        if (!isLandable(pr)) return state;
         return Object.assign({}, state, {
-          selectedId: pr.id,
           armedAction: "land",
           armedTargets: [pr.id],
-          lastEvent: { kind: "armed_land" },
+          lastEvent: { kind: "armed_land", number: pr.number },
         });
       }
       if (action.action === "remove") {
@@ -395,9 +398,13 @@
       if (!run || run.lane !== "needs_me" || state.armedAction !== "accept") return state;
       const items = moveItemToEnd(state.items, run.id, {
         lane: "ready",
+        kind: "pr",
+        number: 84,
         reason: "Accepted · PR #84 ready to land",
         age: "now",
-        accepted: true,
+        branch: "feat/84 → main",
+        checks: "CI passed · accepted by you",
+        changes: "+64 −11 in 3 files",
       });
       const completed = Object.assign({}, state.completed, { accept: true });
       return Object.assign({}, state, {
@@ -412,12 +419,12 @@
     }
 
     if (action.type === "confirm_land") {
-      const pr = findItem(state, "ready-pr");
-      if (!pr || pr.lane !== "ready" || state.armedAction !== "land") return state;
+      const pr = findItem(state, state.selectedId);
+      if (!isLandable(pr) || state.armedAction !== "land") return state;
       const items = moveItemToEnd(state.items, pr.id, {
         lane: "maintenance",
         kind: "landed",
-        reason: "Landed #81 · worktree cleaned up",
+        reason: `Landed #${pr.number} · worktree cleaned up`,
         age: "now",
       });
       const completed = Object.assign({}, state.completed, { land: true });
@@ -427,7 +434,7 @@
         armedAction: null,
         armedTargets: [],
         completed,
-        lastEvent: { kind: "landed" },
+        lastEvent: { kind: "landed", number: pr.number },
       });
     }
 
@@ -476,10 +483,10 @@
       return `Accepted billing run. Moved to Ready as PR #84. ${done} of 3 tried.`;
     }
     if (e.kind === "armed_land") {
-      return "Confirm landing billing #81: press l or Enter again, or Esc to cancel";
+      return `Confirm landing billing #${e.number}: press l or Enter again, or Esc to cancel`;
     }
     if (e.kind === "landed") {
-      return `Landed billing #81. Moved to Maintenance. ${done} of 3 tried.`;
+      return `Landed billing #${e.number}. Moved to Maintenance. ${done} of 3 tried.`;
     }
     if (e.kind === "marked") {
       return `${e.marked ? "Marked" : "Unmarked"} ${e.title}. ${e.count} selected.`;
@@ -621,7 +628,7 @@
         el("div", { className: "demo__bulk-actions" }, [
           el("button", {
             type: "button",
-            className: "demo__btn demo__btn--ghost",
+            className: "btn btn--small",
             "data-action": "clear-marks",
             "data-focus-id": "bulk-clear",
           }, [kbd("Esc"), " Clear"]),
@@ -629,7 +636,7 @@
             ? el("span", { className: "demo__bulk-note", textContent: "Confirm in panel" })
             : el("button", {
               type: "button",
-              className: "demo__btn demo__btn--solid",
+              className: "btn btn--small btn--solid",
               "data-action": "arm-remove",
               "data-focus-id": "bulk-remove",
             }, [kbd("d"), " Remove"]),
@@ -685,77 +692,70 @@
         className: "demo__status-card",
         textContent: `Answer sent (${item.chosen}). The agent resumed in its own worktree.`,
       }));
-    } else if (item.id === "run-result") {
-      const steps = el("ol", { className: "demo__steps" }, item.relaySteps.map((step, i) => el("li", {
-        className: i === 3 && item.lane === "needs_me" ? "is-you" : "",
+    } else if (item.kind === "run") {
+      const steps = el("ol", { className: "demo__steps" }, item.relaySteps.map((step) => el("li", {
+        className: step.role === "You" ? "is-you" : "",
       }, [
         el("strong", { textContent: step.role }),
         el("span", { textContent: step.detail }),
       ])));
       body.push(steps);
 
-      if (item.lane === "needs_me") {
-        const diffBtn = el("button", {
+      const diffBtn = el("button", {
+        type: "button",
+        className: "btn btn--small",
+        "aria-expanded": String(state.diffOpen),
+        "data-action": "toggle-diff",
+        "data-focus-id": "toggle-diff",
+      }, [kbd("d"), state.diffOpen ? " Hide diff" : " Inspect diff"]);
+
+      const acceptBtn = state.armedAction === "accept"
+        ? el("button", {
           type: "button",
-          className: "demo__btn demo__btn--ghost",
-          "aria-expanded": String(state.diffOpen),
-          "data-action": "toggle-diff",
-          "data-focus-id": "toggle-diff",
-        }, [kbd("d"), state.diffOpen ? " Hide diff" : " Inspect diff"]);
+          className: "btn btn--small demo__confirm",
+          "data-action": "confirm-accept",
+          "data-focus-id": "confirm-accept",
+        }, [kbd("Enter"), " Confirm accept"])
+        : el("button", {
+          type: "button",
+          className: "btn btn--small btn--solid",
+          "data-action": "arm-accept",
+          "data-focus-id": "arm-accept",
+        }, [kbd("a"), " Accept"]);
 
-        const acceptBtn = state.armedAction === "accept"
-          ? el("button", {
-            type: "button",
-            className: "demo__btn demo__btn--danger",
-            "data-action": "confirm-accept",
-            "data-focus-id": "confirm-accept",
-          }, [kbd("Enter"), " Confirm accept"])
-          : el("button", {
-            type: "button",
-            className: "demo__btn demo__btn--solid",
-            "data-action": "arm-accept",
-            "data-focus-id": "arm-accept",
-          }, [kbd("a"), " Accept"]);
+      const actionBar = [diffBtn, acceptBtn];
+      if (state.armedAction === "accept") {
+        actionBar.push(el("button", {
+          type: "button",
+          className: "btn btn--small",
+          "data-action": "cancel-arm",
+          "data-focus-id": "cancel-arm",
+        }, [kbd("Esc"), " Cancel"]));
+      }
+      body.push(el("div", { className: "demo__actions" }, actionBar));
 
-        const actionBar = [diffBtn, acceptBtn];
-        if (state.armedAction === "accept") {
-          actionBar.push(el("button", {
-            type: "button",
-            className: "demo__btn demo__btn--ghost",
-            "data-action": "cancel-arm",
-            "data-focus-id": "cancel-arm",
-          }, [kbd("Esc"), " Cancel"]));
-        }
-        body.push(el("div", { className: "demo__actions" }, actionBar));
-
-        if (state.diffOpen) {
-          const codeLines = item.diff.lines.map((line) => el("div", {
-            className: `demo__diff-line${line.commented ? " is-commented" : ""}`,
-          }, [
-            el("span", { className: "demo__diff-num", textContent: String(line.num) }),
-            el("code", { textContent: line.text }),
-          ]));
-          body.push(el("div", { className: "demo__diff" }, [
-            el("div", { className: "demo__diff-head" }, [
-              el("code", { textContent: item.diff.file }),
-              el("span", { textContent: item.diff.hunk }),
-            ]),
-            el("div", { className: "demo__diff-code" }, codeLines),
-            el("div", { className: "demo__comment" }, [
-              el("strong", { textContent: `Reviewer note · ${item.diff.commentRange}` }),
-              el("p", { textContent: item.diff.commentText }),
-            ]),
-          ]));
-        }
-      } else {
-        body.push(el("p", {
-          className: "demo__status-card",
-          textContent: "Accepted. Committed the exact reviewed tree to PR #84.",
-        }));
+      if (state.diffOpen) {
+        const codeLines = item.diff.lines.map((line) => el("div", {
+          className: `demo__diff-line${line.commented ? " is-commented" : ""}`,
+        }, [
+          el("span", { className: "demo__diff-num", textContent: String(line.num) }),
+          el("code", { textContent: line.text }),
+        ]));
+        body.push(el("div", { className: "demo__diff" }, [
+          el("div", { className: "demo__diff-head" }, [
+            el("code", { textContent: item.diff.file }),
+            el("span", { textContent: item.diff.hunk }),
+          ]),
+          el("div", { className: "demo__diff-code" }, codeLines),
+          el("div", { className: "demo__comment" }, [
+            el("strong", { textContent: `Reviewer note · ${item.diff.commentRange}` }),
+            el("p", { textContent: item.diff.commentText }),
+          ]),
+        ]));
       }
     } else if (item.id === "working-agent") {
       body.push(el("p", { className: "demo__status-card", textContent: item.detail }));
-    } else if (item.id === "ready-pr" && item.lane === "ready") {
+    } else if (isLandable(item)) {
       body.push(el("dl", { className: "demo__facts" }, [
         el("div", null, [el("dt", { textContent: "Branch" }), el("dd", { textContent: item.branch })]),
         el("div", null, [el("dt", { textContent: "Checks" }), el("dd", { textContent: item.checks })]),
@@ -765,20 +765,20 @@
       if (state.armedAction === "land") {
         landActions.push(el("button", {
           type: "button",
-          className: "demo__btn demo__btn--danger",
+          className: "btn btn--small demo__confirm",
           "data-action": "confirm-land",
           "data-focus-id": "confirm-land",
         }, [kbd("l"), " Confirm land"]));
         landActions.push(el("button", {
           type: "button",
-          className: "demo__btn demo__btn--ghost",
+          className: "btn btn--small",
           "data-action": "cancel-arm",
           "data-focus-id": "cancel-arm",
         }, [kbd("Esc"), " Cancel"]));
       } else {
         landActions.push(el("button", {
           type: "button",
-          className: "demo__btn demo__btn--solid",
+          className: "btn btn--small btn--solid",
           "data-action": "arm-land",
           "data-focus-id": "arm-land",
         }, [kbd("l"), " Land"]));
@@ -800,27 +800,27 @@
       if (state.armedAction === "remove") {
         wtActions.push(el("button", {
           type: "button",
-          className: "demo__btn demo__btn--danger",
+          className: "btn btn--small demo__confirm",
           "data-action": "confirm-remove",
           "data-focus-id": "confirm-remove",
         }, [kbd("Enter"), ` Confirm remove (${count})`]));
         wtActions.push(el("button", {
           type: "button",
-          className: "demo__btn demo__btn--ghost",
+          className: "btn btn--small",
           "data-action": "cancel-arm",
           "data-focus-id": "cancel-arm",
         }, [kbd("Esc"), " Cancel"]));
       } else {
         wtActions.push(el("button", {
           type: "button",
-          className: "demo__btn demo__btn--ghost",
+          className: "btn btn--small",
           "data-action": "toggle-mark",
           "data-id": item.id,
           "data-focus-id": `detail-mark-${item.id}`,
         }, [kbd("x"), isMarked ? " Unmark" : " Mark"]));
         wtActions.push(el("button", {
           type: "button",
-          className: "demo__btn demo__btn--solid",
+          className: "btn btn--small btn--solid",
           "data-action": "arm-remove",
           "data-focus-id": "arm-remove",
         }, [kbd("d"), " Remove"]));
@@ -840,7 +840,7 @@
       }),
       el("button", {
         type: "button",
-        className: "demo__btn demo__btn--ghost demo__btn--compact",
+        className: "btn btn--small",
         "data-action": "reset",
         "data-focus-id": "reset",
         textContent: "Reset",
