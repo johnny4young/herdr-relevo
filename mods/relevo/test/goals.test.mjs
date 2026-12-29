@@ -492,6 +492,9 @@ test('a run command goes to the node the installer recorded, not the Herdr app P
   fake.exec = (cmd, args) => { seen = [cmd, args.at(-1)]; return { code: 0, stdout: '{}' }; };
   await runtimeCommand({ action: 'read' });
   assert.deepEqual(seen, ['/opt/fnm/node-versions/v26/bin/node', '{"action":"read"}']);
+  fake.files['/home/test/.config/herdr-app/relevo-install/node'] = '/opt/fnm/node-versions/v27/bin/node\n';
+  await runtimeCommand({ action: 'read' });
+  assert.equal(seen[0], '/opt/fnm/node-versions/v27/bin/node', 'an install while the app is open counts at once');
 });
 
 test('a goal file whose log is full keeps saving, with the newest thousand saves', () => {

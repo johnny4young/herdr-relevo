@@ -143,18 +143,21 @@ export const PROVIDERS = {
     apps: ["codex"],
     integration: "codex",
     chip: { label: "Codex", letter: "X", bg: "#4fd6be", fg: "#1e2030" },
-    // Its model is config's RUN_CODEX_MODEL: no list to pick from.
+    // Uses Codex's own default model unless RUN_CODEX_MODEL is set in config.js: no list to pick from.
     models: [],
     efforts: ["minimal", "low", "medium", "high", "xhigh"],
     speeds: ["standard", "fast", "ultrafast"],
     caps: { accounts: false, fork: false, quota: true, usage: true, skills: false, writer: true, runs: true },
     promptArgs: (prompt) => [prompt],
-    defaultModel: (config) => config?.RUN_CODEX_MODEL ?? "gpt-6-luna",
+    defaultModel: (config) => String(config?.RUN_CODEX_MODEL ?? "").trim(),
     usageDirs: (_a, home) => [`${home}/.codex/sessions`, `${home}/.codex/archived_sessions`],
-    // Its model goes with -m, already in a run's base flags, and its effort/service tier as config overrides.
+    // Model goes with -m (replacing any base -m or prepending when omitted); effort/service tier go as config overrides.
     modelArgs(r, base) {
       const args = [...base], at = args.indexOf("-m");
-      if (r.model && at >= 0) args[at + 1] = r.model;
+      if (r.model) {
+        if (at >= 0) args[at + 1] = r.model;
+        else args.unshift("-m", r.model);
+      }
       if (r.effort) args.push("-c", `model_reasoning_effort="${r.effort}"`);
       if (r.speed === "fast" || r.speed === "ultrafast") args.push("-c", `service_tier="${r.speed}"`);
       return args;
@@ -165,13 +168,14 @@ export const PROVIDERS = {
     // Codex rejects --sandbox alongside --approve-for-me (which implies workspace-write).
     runArgs({ role, home, root, sandboxed, config }) {
       const reports = `${home}/relevo-workflow/reports`;
+      const model = this.defaultModel(config), modelFlag = model ? ["-m", model] : [];
       if (role === "reviewer") {
         const untrusted = untrustedProjectArg(root);
         const entries = (paths, access) => paths.map((name) => `"${name}"="${access}"`).join(",");
         const checkout = `{"."="read",${entries(ENV_FILES.map((name) => `**/${name}`), "deny")}}`;
         const name = reviewerName();
         return [
-          "-m", this.defaultModel(config),
+          ...modelFlag,
           "--ask-for-approval", "never",
           "-c", `default_permissions="${name}"`,
           "-c", `permissions.${name}.filesystem={"/"="read","~"="deny",${entries(CODEX_INSTALLS.map((name) => `~/${name}`), "read")},":workspace_roots"=${checkout},${JSON.stringify(reports)}="write"}`,
@@ -185,7 +189,7 @@ export const PROVIDERS = {
       const modeArgs = approveForMe
         ? ["--approve-for-me"]
         : ["--sandbox", sandbox, "--ask-for-approval", "on-request", ...(sandbox === "workspace-write" ? ["-c", 'approvals_reviewer="user"'] : [])];
-      return ["-m", this.defaultModel(config), ...modeArgs, "--add-dir", reports];
+      return [...modelFlag, ...modeArgs, "--add-dir", reports];
     },
     // The CLI's arguments to try a reviewer's permissions on its checkout, with the trust `args` gives it. Its config sets
     // no environment for the check.
@@ -257,9 +261,6 @@ export const PROVIDERS = {
     },
   },
 };
-
-// The CLIs with one login each, whose account Relevo adds from what it finds on the machine.
-export const singleProviders = () => Object.values(PROVIDERS).filter((p) => !p.caps.accounts);
 
 // A full quota from what Herdr reports for an agent: "Individual quota reached. … Resets in 1h0m27s."
 // Returns { resets } in epoch seconds, or null.
