@@ -100,7 +100,7 @@ git branch --show-current
 git rev-parse HEAD
 node --test --test-concurrency=1 mods/relevo/test/workflow-runtime.test.mjs mods/relevo/test/workflow-plan.test.mjs
 node --test --test-concurrency=1 mods/relevo/test/*.test.mjs mods/relevo-files/test/*.test.mjs scripts/tests/*.test.mjs
-npx --yes eslint@10.13.0 mods scripts
+npx --yes eslint@10.17.0 mods scripts
 git diff --check
 ```
 
