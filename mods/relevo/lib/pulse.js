@@ -6,13 +6,12 @@ export const STALL_MS = 5 * 60 * 1000;
 const HEAVY_TOKENS = 150000;
 const HOUR_S = 3600, EXPIRING_S = 600;
 
-const hasMidWindow = (model) => /^gemini-4(?:\b|-)/.test(model ?? "");
-// Claude models before 4.6 have the standard window; Gemini 4 uses 512K; later Claude and other Gemini models use 1M.
-const hasLongWindow = (model) => /^(?:gemini-(?!4(?:\b|-))|claude-(?!3|[a-z]+-(?:3|4-[0-5]|4-\d{8})(?!\d)))/.test(model ?? "");
+// Claude models before 4.6 have the standard window; later ones, and Gemini, the long one. Gemini 4 has one in between.
+const hasLongWindow = (model) => /^(?:gemini-|claude-(?!3|[a-z]+-(?:3|4-[0-5]|4-\d{8})(?!\d)))/.test(model ?? "");
 
 export const contextWindowFor = (model, context = 0) => {
-  if (hasMidWindow(model)) return context > MID_WINDOW ? LONG_WINDOW : MID_WINDOW;
-  return context > WINDOW || hasLongWindow(model) ? LONG_WINDOW : WINDOW;
+  const window = /^gemini-4-/.test(model ?? "") ? MID_WINDOW : hasLongWindow(model) ? LONG_WINDOW : WINDOW;
+  return context > window ? LONG_WINDOW : window;
 };
 
 const named = (word) => `${word[0].toUpperCase()}${word.slice(1)}`;

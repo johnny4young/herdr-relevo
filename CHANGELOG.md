@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- **Antigravity CLI transcripts count in Tokens & Usage, and Gemini 4 context bars measure against 512K.** `PROVIDERS.agy.usageDirs` now includes `~/.gemini/antigravity-cli/brain`, Gemini 4 models measure context against 512K (expanding to 1M if observed higher), and switching a Deep review reviewer to Antigravity picks an Antigravity model instead of `"sonnet"`.
-- **Maintenance's Remove refuses a worktree where an agent is waiting for your answer**, matching Land.
-- **Cross-platform shell portability and cleanup.** `elsewhere.js` and `ended-shells.js` now support GNU `stat -c` alongside BSD `stat -f` (failing open when `stat` fails on a job file), `importObjects` avoids `set -o pipefail` for POSIX `/bin/sh` (`dash`) compatibility, `relevo-labels.sh` prunes orphaned question files older than 7 days, and `codex-rpc.mjs` still tears down its child process group if `ps` fails.
+- **Antigravity CLI sessions count in Tokens & Usage.** Gemini 4 context bars measure against its 512K window, and switching a Deep review reviewer to Antigravity picks one of its models instead of `sonnet`.
+- **Maintenance's Remove refuses a worktree where an agent is waiting for your answer**, as Land does.
+- **Linux fixes.** **Tidy N** finds ended shells, background sessions are noticed when they change, and a run's commits no longer fail where `/bin/sh` is an older dash. A kept question that was never answered is deleted after a week, and a failing `ps` no longer leaves a Codex server running.
 
 ## 0.30.0 · 2026-12-25
 

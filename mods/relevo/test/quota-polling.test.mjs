@@ -380,3 +380,26 @@ if (mode === "unsupported") {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("a ps that fails while the helper ends still takes down a server that won't stop by itself", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "relevo-codex-ps-"));
+  const stub = path.join(dir, "stub-codex"), pidFile = path.join(dir, "pid");
+  let pid = 0;
+  const alive = () => { try { return process.kill(pid, 0); } catch { return false; } };
+  t.after(() => { if (pid && alive()) process.kill(pid, "SIGKILL"); fs.rmSync(dir, { recursive: true, force: true }); });
+  fs.writeFileSync(path.join(dir, "ps"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  fs.writeFileSync(stub, `#!/usr/bin/env node
+require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+process.stdin.on("data", () => process.stdout.write('{"id":1,"result":{}}\\n{"id":2,"result":{}}\\n'));
+setInterval(() => {}, 1000);
+`, { mode: 0o755 });
+  const r = spawnSync(process.execPath, [HELPER, "4000", "100", stub], {
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  assert.equal(r.status, 0);
+  pid = Number(fs.readFileSync(pidFile, "utf8"));
+  for (let i = 0; i < 60 && alive(); i++) await new Promise((resolve) => globalThis.setTimeout(resolve, 50));
+  assert.equal(alive(), false);
+});

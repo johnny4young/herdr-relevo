@@ -3,6 +3,10 @@ import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout } from "node:timers";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, find, flush, text } from "./fake/ui.mjs";
 import { showable } from "../lib/desktop.js";
@@ -501,22 +505,35 @@ test("the sidebar reads Claude Desktop before the hook notes, so a Desktop sessi
   assert.deepEqual(order, ["desktop", "desktop done", "elsewhere"]);
 });
 
-test("ElsewhereWatch.jobMarks fails open when stat fails on an existing job file so pollBg still polls", async (t) => {
-  t.mock.timers.enable({ apis: ["Date"], now: 1_900_000_000_000 });
-  const asked = [];
+test("job files are marked with GNU or BSD stat, and an account whose stat fails is asked anyway", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "relevo-jobs-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, ".claude/jobs/aaaa1111"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".claude/jobs/aaaa1111/state.json"), "{}");
+  let asked = 0;
+  fake.home = dir;
   fake.exec = (cmd, args) => {
     if (cmd === "/usr/bin/env") {
-      asked.push(args[args.indexOf("-ilc") + 1].includes("CLAUDE_CONFIG_DIR") ? "work" : "personal");
+      asked++;
       return { code: 0, stdout: `${AGENTS_MARK}\n[]`, stderr: "" };
     }
     if (cmd === "sh" && args[1]?.includes("/jobs/")) {
-      assert.match(args[1], /stat -c "%Y %s %n"/, "supports GNU stat on Linux");
-      assert.match(args[1], /stat -f "%Fm %z %N"/, "supports BSD stat on macOS");
-      return { code: 0, stdout: ".claude ERR\nend\n", stderr: "" };
+      const r = spawnSync(cmd, args, { encoding: "utf8", env: { ...process.env, PATH: `${dir}:/usr/bin:/bin` } });
+      return { code: r.status, stdout: r.stdout, stderr: r.stderr };
     }
     return { code: 0, stdout: "", stderr: "" };
   };
+  const stat = (body) => fs.writeFileSync(path.join(dir, "stat"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  const polls = async (watch) => { const before = asked; await watch.pollBg(); return asked - before; };
+  for (const flag of ["-c", "-f"]) {
+    const at = (mtime) => stat(`[ "$1" = "${flag}" ] && echo "${mtime} 2 $4" || exit 1`);
+    const watch = new ElsewhereWatch();
+    at(100);
+    assert.deepEqual([await polls(watch), await polls(watch)], [1, 0], `stat ${flag}`);
+    at(200);
+    assert.equal(await polls(watch), 1, `stat ${flag}: a changed job file is news`);
+  }
+  stat("exit 1");
   const watch = new ElsewhereWatch();
-  await watch.pollBg();
-  assert.deepEqual(asked, ["personal"], "only the account whose stat failed is polled; empty-dir work is seeded without spawning claude");
+  assert.deepEqual([await polls(watch), await polls(watch)], [1, 1]);
 });
