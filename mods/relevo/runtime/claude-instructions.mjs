@@ -18,9 +18,10 @@ const read = (file) => (stat(file)?.isFile() ? attempt(() => fs.readFileSync(fil
 // The files a CLAUDE.md imports. Claude skips an @path in code or in a comment.
 function imports(file, home) {
   const prose = (read(file) ?? '')
-    .replace(/^ {0,3}(`{3,}(?!.*`)|~{3,})[\s\S]*?(?:^ {0,3}\1|(?![\s\S]))/gm, '')
-    .split('<!--').map((part, i) => (i ? part.split('-->').slice(1).join('-->') : part)).join(' ')
-    .replace(/(`+)[^`]*\1/g, ' ');
+    .replace(/^ {0,3}(`{3,}(?!.*`)|~{3,})[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm, '')
+    .replace(/(?<=^|\n[ \t]*\n)(?:(?: {4}|\t).*(?:\n|$))+/g, '')
+    .replace(/(`+)(?:(?!\n[ \t]*\n)[^`])*\1/g, ' ')
+    .split('<!--').map((part, i) => (i ? part.split('-->').slice(1).join('-->') : part)).join(' ');
   return [...prose.matchAll(/(?:^|\s)@((?:\\ |\S)+)/g)].map(([, raw]) => {
     const target = raw.replaceAll('\\ ', ' ');
     return target.startsWith('~/') ? path.join(home, target.slice(2)) : path.resolve(path.dirname(file), target);
@@ -42,27 +43,40 @@ function reaches(file, global, home) {
 function mdState(file, global, home) {
   if (absent(file)) return 'missing';
   if (same(file, global) || reaches(file, global, home)) return 'ok';
+  if (read(file) === null) return 'unreadable';
   // A link leads to a file that may serve other accounts, so it isn't edited.
-  return fs.lstatSync(file).isFile() && read(file) !== null ? 'no-import' : 'own';
+  return fs.lstatSync(file).isSymbolicLink() ? 'own' : 'no-import';
 }
+
+const visible = (dir) => attempt(() => fs.readdirSync(dir).filter((name) => !name.startsWith('.')));
+
+function rulesState(dir, global) {
+  if (same(dir, global)) return 'ok';
+  if (absent(dir)) return 'missing';
+  const names = visible(dir);
+  if (!names) return 'unreadable';
+  if (!names.length) return 'empty';
+  const has = (target) => names.some((name) => same(path.join(dir, name), target));
+  return has(global) || visible(global).every((name) => has(path.join(global, name))) ? 'ok' : 'own';
+}
+
+const MD_PROBLEMS = { missing: "doesn't load your CLAUDE.md", 'no-import': "doesn't load your CLAUDE.md", own: 'keeps its own CLAUDE.md', unreadable: "its CLAUDE.md can't be read" };
+const RULES_PROBLEMS = { missing: "doesn't load your rules", empty: 'its rules folder is empty', own: 'keeps its own rules', unreadable: "its rules can't be read" };
 
 export function inspectInstructions(home, accounts) {
   const main = path.join(home, '.claude'), globalMd = path.join(main, 'CLAUDE.md'), globalRules = path.join(main, 'rules');
   const hasMd = Boolean(read(globalMd)?.trim());
-  const hasRules = attempt(() => fs.readdirSync(globalRules), []).some((name) => !name.startsWith('.'));
+  const hasRules = Boolean(visible(globalRules)?.length);
   if (!hasMd && !hasRules) return [];
   const stored = attempt(() => readRegularJson(path.join(home, DISMISSED)).data?.dismissed);
   const dismissed = Array.isArray(stored) ? stored : [];
   return accounts.map((account) => ({ ...account, dir: path.join(home, account.claudeDir) }))
     .filter(({ dir }) => stat(dir)?.isDirectory() && !same(dir, main))
     .map(({ key, label, claudeDir, dir }) => {
-      const shown = `~/${path.relative(home, dir)}`, rulesDir = path.join(dir, 'rules');
+      const shown = `~/${path.relative(home, dir)}`;
       const md = hasMd ? mdState(path.join(dir, 'CLAUDE.md'), globalMd, home) : 'ok';
-      const rules = !hasRules || same(rulesDir, globalRules) ? 'ok' : absent(rulesDir) ? 'missing' : 'own';
-      const problems = [
-        md === 'own' ? 'keeps its own CLAUDE.md' : md !== 'ok' && "doesn't load your CLAUDE.md",
-        rules === 'own' ? 'keeps its own rules' : rules !== 'ok' && "doesn't load your rules",
-      ].filter(Boolean);
+      const rules = hasRules ? rulesState(path.join(dir, 'rules'), globalRules) : 'ok';
+      const problems = [MD_PROBLEMS[md], RULES_PROBLEMS[rules]].filter(Boolean);
       const changes = [
         md === 'missing' && `Create ${shown}/CLAUDE.md with ${IMPORT}`,
         md === 'no-import' && `Back up ${shown}/CLAUDE.md and add ${IMPORT} at its top`,
@@ -72,13 +86,14 @@ export function inspectInstructions(home, accounts) {
     });
 }
 
-const inspectOne = (home, account) => inspectInstructions(home, [account])[0] ?? null;
-const failure = (home, error) => String(error?.message ?? error).replaceAll(home, '~');
+const CHANGED = 'The files changed. Check the changes again.';
+// The real path first: it can contain the other.
+const failure = (home, error) => String(error?.message ?? error).replaceAll(fs.realpathSync(home), '~').replaceAll(home, '~');
 
 // Makes the changes the person saw in `expected`, and none if they are no longer the same.
 export function shareInstructions(home, account, expected, now = new Date()) {
-  const before = inspectOne(home, account);
-  if (JSON.stringify(before?.changes) !== JSON.stringify(expected)) return { account: before, error: 'The files changed. Check the changes again.' };
+  const [before] = inspectInstructions(home, [account]);
+  if (JSON.stringify(before?.changes) !== JSON.stringify(expected)) return { backup: null, error: CHANGED };
   let backup = null, error = null;
   try {
     // atomicText refuses a folder that is a link.
@@ -88,12 +103,17 @@ export function shareInstructions(home, account, expected, now = new Date()) {
       const { mode } = fs.statSync(file), copy = `${file}.relevo-backup-${now.toISOString().replace(/\D/g, '').slice(0, 14)}`;
       fs.copyFileSync(file, copy, fs.constants.COPYFILE_EXCL);
       backup = `~/${path.join(account.claudeDir, path.basename(copy))}`;
-      atomicText(file, Buffer.concat([Buffer.from(`${IMPORT}\n\n`), fs.readFileSync(copy)]));
-      fs.chmodSync(file, mode & 0o777);
+      const own = fs.readFileSync(copy), next = `${copy}.new`;
+      try {
+        atomicText(next, Buffer.concat([Buffer.from(`${IMPORT}\n\n`), own]));
+        fs.chmodSync(next, mode & 0o777);
+        if (!fs.readFileSync(file).equals(own)) throw Error(CHANGED);
+        fs.renameSync(next, file);
+      } finally { fs.rmSync(next, { force: true }); }
     }
     if (before.rules === 'missing') fs.symlinkSync(path.join(home, '.claude', 'rules'), path.join(dir, 'rules'));
   } catch (e) { error = failure(home, e); }
-  return { account: inspectOne(home, account), backup, error };
+  return { backup, error };
 }
 
 export async function dismissInstructions(home, account, dismissed) {
@@ -103,6 +123,6 @@ export async function dismissInstructions(home, account, dismissed) {
       const others = (Array.isArray(current.dismissed) ? current.dismissed : []).filter((d) => d !== dir);
       return { version: 1, dismissed: dismissed ? [...others, dir] : others };
     });
-    return { account: inspectOne(home, account), error: null };
-  } catch (e) { return { account: inspectOne(home, account), error: failure(home, e) }; }
+    return { error: null };
+  } catch (e) { return { error: failure(home, e) }; }
 }

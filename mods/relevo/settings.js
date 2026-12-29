@@ -73,6 +73,7 @@ export class Settings {
     this.healthBusy = false;
     // The Claude accounts in a folder of their own, and what their rows show: the open preview, the change running, its result.
     this.instructions = [];
+    this.instructionsError = null;
     this.previewing = null;
     this.instructionsBusy = null;
     this.instructionsNote = null;
@@ -118,27 +119,37 @@ export class Settings {
 
   loadInstructions(cx) {
     if (this.instructionsBusy) return;
-    const accounts = this.cfg.ACCOUNTS.filter((a) => a.claudeDir && providerOf(a) === PROVIDERS.claude).map(({ key, label, claudeDir }) => ({ key, label, claudeDir }));
     taskBag(this).replace("instructions", cx.spawn(async (cx) => {
-      const r = await runtimeCommand({ action: "instructions", accounts }, { timeout: 5000 }).catch(() => null);
-      try { this.instructions = JSON.parse(r.stdout).accounts ?? []; } catch { this.instructions = []; }
+      this.instructionsError = (await this.readInstructions(runtimeCommand(this.instructionsPayload(), { timeout: 5000 }))).error ?? null;
       cx.notify();
     }));
+  }
+
+  instructionsPayload(change = {}) {
+    const accounts = this.cfg.ACCOUNTS.filter((a) => a.claudeDir && providerOf(a) === PROVIDERS.claude).map(({ key, label, claudeDir }) => ({ key, label, claudeDir }));
+    return { action: "instructions", accounts, ...change };
+  }
+
+  // Every answer lists all the accounts: two can share a folder. One that failed leaves the rows as they were.
+  async readInstructions(started) {
+    const r = await started.catch((e) => ({ stderr: String(e?.message ?? e) }));
+    let out;
+    try { out = JSON.parse(r.stdout); } catch { out = { error: String(r?.stderr || "No answer from Node").trim().split("\n")[0] }; }
+    if (out.accounts) this.instructions = out.accounts;
+    return out;
   }
 
   // Takes the read's place in the task bag, so an older answer can't undo this one.
   changeInstructions({ key, label, claudeDir }, change, cx) {
     if (this.instructionsBusy) return;
-    const started = startRuntimeCommand({ action: "instructions", account: { key, label, claudeDir }, ...change }, { timeout: 10000 });
+    const started = startRuntimeCommand(this.instructionsPayload({ account: { key, label, claudeDir }, ...change }), { timeout: 10000 });
     this.instructionsBusy = key;
     this.instructionsNote = null;
     cx.notify();
     taskBag(this).replace("instructions", cx.spawn(async (cx) => {
-      const r = await started.catch((e) => ({ stderr: String(e?.message ?? e) }));
-      let out;
-      try { out = JSON.parse(r.stdout); } catch { out = { error: String(r.stderr || "No answer from Node").trim().split("\n")[0] }; }
+      const out = await this.readInstructions(started);
       this.instructionsBusy = null;
-      if (out.account) this.instructions = this.instructions.map((a) => (a.key === key ? out.account : a));
+      if (out.accounts) this.instructionsError = null;
       if (!out.error) this.previewing = null;
       if (!this.instructions.some((a) => a.dismissed)) this.showDismissed = false;
       const note = [out.error, out.backup && `Backup: ${out.backup}`].filter(Boolean).join(" · ");
@@ -566,6 +577,7 @@ export class Settings {
           .child(button(t, "settings-health-refresh", this.healthBusy ? "Checking…" : "Refresh", (cx) => this.loadHealth(cx),
             { size: "sm", disabled: Boolean(this.healthBusy) })),
         ...(this.health ?? []).map((item) => this.healthRow(t, item)),
+        ...(this.health && this.instructionsError ? [this.healthRow(t, { id: "instructions", label: "Instructions", status: "warn", detail: `not checked: ${this.instructionsError}` })] : []),
         ...(this.health ? this.instructions.filter((a) => !a.dismissed || this.showDismissed).map((a) => this.instructionsRow(t, a)) : []),
       ]))
       .child(this.section(t, "settings-about", "ABOUT", [], [

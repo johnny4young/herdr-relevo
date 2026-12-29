@@ -291,8 +291,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     // Neither do the instructions each Claude account loads.
     if (parsed.payload.action === 'instructions') {
       const { op, accounts, account, expected, dismissed } = parsed.payload, home = deps.userHome ?? os.homedir();
-      return { code: 0, output: op === 'share' ? shareInstructions(home, account, expected)
-        : op === 'dismiss' ? await dismissInstructions(home, account, dismissed) : { accounts: inspectInstructions(home, accounts) } };
+      const done = op === 'share' ? shareInstructions(home, account, expected) : op === 'dismiss' ? await dismissInstructions(home, account, dismissed) : {};
+      return { code: 0, output: { ...done, accounts: inspectInstructions(home, accounts) } };
     }
     // Maintenance's worktree backups touch no run state.
     if (parsed.payload.action === 'backup-remote') return { code: 0, output: { ok: true, urls: await backupRemote(parsed.payload) } };
