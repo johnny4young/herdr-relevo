@@ -14,7 +14,7 @@ import { runArgsFor } from "./lib/launch.js";
 import { taskBag } from "./lib/tasks.js";
 import { openTaskIn, runFolder } from "./lib/run-folder.js";
 import { checksText, parseChecks } from "./lib/run-checks.js";
-import { removeTree } from "./worktrees.js";
+import { removeWhole } from "./worktrees.js";
 import { setSharedIfChanged } from "./shared-state.js";
 import { readTerminalTail, sendSingleKey } from "./terminal-io.js";
 
@@ -129,10 +129,8 @@ export class WorkflowRuns extends WorkflowDraftView {
     this.launch = null; this.launchNotice = null; this.busy = false; this.error = null; this.shareLaunch(null);
     const opened = new Set(Object.values(l.tabs ?? {}));
     for (const tab of spaces().flatMap((space) => space.tabs ?? []).filter((tab) => opened.has(tab.name))) run("tab.close", { id: tab.id, confirmed: true });
-    if (l.worktree && !l.worktree.adopted) cx.spawn(async () => {
-      await removeTree(l.worktree.base, l.worktree.path);
-      await exec("git", ["-C", l.worktree.base, "branch", "-D", l.worktree.branch]).catch(() => null);
-    });
+    // Not in a task: a view that closes now would stop it before it starts, and nothing else knows the worktree.
+    if (l.worktree && !l.worktree.adopted) removeWhole({ how: "cancel", main: l.worktree.base, path: l.worktree.path, branch: l.worktree.branch });
     cx.notify();
   }
 

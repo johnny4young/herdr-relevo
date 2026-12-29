@@ -3,7 +3,7 @@ import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, setShared, shared } from "herdr";
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
-import { WRITE_SCRIPT, QUOTA_POLLING_MODES, configuredQuotaPolling, configuredQuotaStrategy, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
+import { WRITE_SCRIPT, QUOTA_POLLING_MODES, HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, configuredQuotaPolling, configuredQuotaStrategy, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
 import { agentAccounts, chip, codexOn, loadClaudeQuotas } from "./accounts.js";
 import { readCodexHealth } from "./codex-health.js";
 import { quotaPollingMode } from "./quota.js";
@@ -66,6 +66,7 @@ export class Settings {
     this.reviewOwners = this.input((cfg.REVIEW_OWNERS ?? ["@me"]).join(", "), "@me, your-org");
     this.quotaPolling = configuredQuotaPolling(cfg);
     this.quotaStrategy = configuredQuotaStrategy(cfg);
+    this.handoffAccountDialog = configuredAccountDialog(cfg);
     this.confirmingDirect = false;
     this.statusline = null;
     this.noticeRecord = {};
@@ -358,6 +359,7 @@ export class Settings {
       FIX_AGENT_LABELS: this.cfg.FIX_AGENT_LABELS,
       QUOTA_POLLING: this.quotaPolling,
       QUOTA_STRATEGY: this.quotaStrategy,
+      HANDOFF_ACCOUNT_DIALOG: this.handoffAccountDialog,
       DEEP_REVIEW: this.deep.map((r) => ({ account: r.account, model: text(r.inputs.model), effort: r.effort, ...(r.speed && r.speed !== "standard" ? { speed: r.speed } : {}) })),
     };
   }
@@ -537,13 +539,13 @@ export class Settings {
           this.choice(t, `settings-panel-${p.key}`, [["on", "On"], ["off", "Off"]], this.panels[p.key] ? "on" : "off",
             (v, cx) => { this.panels[p.key] = v === "on"; cx.notify(); })))),
       ])))
-      .child(this.section(t, "settings-accounts", "ACCOUNTS", ["accounts", "quotaPolling", "quotaStrategy"], [
+      .child(this.section(t, "settings-accounts", "ACCOUNTS", ["accounts", "quotaPolling", "quotaStrategy", "handoffAccountDialog"], [
         head([["", 20], ["Label", COLS.label], ["Letter", COLS.letter], ["Launcher", 0], ["Claude dir", COLS.dir],
           ["Background", COLS.color], ["Text", COLS.color], ["", 20]]),
         ...this.accounts.map((r, i) => this.accountRowView(t, r, i)),
-        h_flex().gap(12).items_center()
-          .child(button(t, "settings-add-account", "+ Account", (cx) => this.addAccount(cx), { size: "sm" }))
-          .child(div().flex_1())
+        h_flex().items_center()
+          .child(button(t, "settings-add-account", "+ Account", (cx) => this.addAccount(cx), { size: "sm" })),
+        h_flex().flex_wrap().gap(12).items_center()
           .child(h_flex().gap(6).items_center()
             .child(div().text_size(11).text_color(t.dim).child("Quota routing"))
             .child(this.choice(t, "settings-quota-strategy", [["least-used", "Least used"], ["expiring-first", "Expiring first"]], this.quotaStrategy ?? "least-used",
@@ -552,7 +554,13 @@ export class Settings {
             .child(div().text_size(11).text_color(t.dim).child("Quota source"))
             .child(this.choice(t, "settings-quota-polling", [["passive", "Passive (local)"], ["direct", "Direct (opt-in)"]], this.quotaPolling,
               (v, cx) => { this.quotaPolling = v; this.confirmingDirect = false; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("quotaPolling"))
-              .when(!this.bad("quotaPolling") && !QUOTA_POLLING_MODES.includes(this.quotaPolling), (el) => el.border_1().border_color(t.border).bg(t.background)))),
+              .when(!this.bad("quotaPolling") && !QUOTA_POLLING_MODES.includes(this.quotaPolling), (el) => el.border_1().border_color(t.border).bg(t.background))))
+          .child(h_flex().gap(6).items_center()
+            .child(div().text_size(11).text_color(t.dim).child("Account prompt"))
+            .child(this.choice(t, "settings-account-dialog", [["ask", "Let Claude ask"], ["skip", "Skip prompt"]], this.handoffAccountDialog,
+              (v, cx) => { this.handoffAccountDialog = v; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("handoffAccountDialog"))
+              .when(!this.bad("handoffAccountDialog") && !HANDOFF_ACCOUNT_DIALOG_MODES.includes(this.handoffAccountDialog),
+                (el) => el.border_1().border_color(t.border).bg(t.background)))),
         ...(!QUOTA_POLLING_MODES.includes(this.quotaPolling) ? [
           h_flex().id("settings-quota-polling-notice").px(10).py(6).gap(8).items_center().rounded(6)
             .border_1().border_color(`${t.ansi3}55`).bg(`${t.ansi3}14`).text_size(11).text_color(t.foreground)
@@ -571,6 +579,12 @@ export class Settings {
             .child(icon("warn", t.ansi3, 12))
             .child(div().flex_1().min_w(0).child(this.statusline.message))
             .child(button(t, "settings-statusline-steps", "Setup steps", () => openUrl(STATUSLINE_DOCS_URL), { kind: "outline", size: "sm", tip: STATUSLINE_DOCS_URL })),
+        ] : []),
+        ...(this.quotaStrategy === "expiring-first" && configuredQuotaStrategy(this.cfg) !== "expiring-first" ? [
+          h_flex().id("settings-quota-strategy-notice").px(10).py(6).gap(8).items_center().rounded(6)
+            .border_1().border_color(`${t.ansi3}55`).bg(`${t.ansi3}14`).text_size(11).text_color(t.foreground)
+            .child(icon("warn", t.ansi3, 12))
+            .child(div().flex_1().min_w(0).child("Expiring first routes across your accounts by weekly reset time. Make sure your account setup follows each provider's terms before saving.")),
         ] : []),
       ]))
       .child(this.section(t, "settings-codex", "CODEX", ["codex"], [

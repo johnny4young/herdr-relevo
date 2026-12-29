@@ -1,7 +1,9 @@
 // The app's API over state a test sets. Unknown exec calls succeed with no output.
 import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { URL, fileURLToPath } from "node:url";
-import { hostCall } from "./life.mjs";
+import { hostCall, inTask } from "./life.mjs";
+import { STAGE, removals } from "../../lib/removal.js";
 import { FIND, FORMAT, HOOKS, PRELUDE, SANDBOX } from "../../lib/trusted-git.js";
 import { unsandboxed } from "./sandbox.mjs";
 import { prAnswer } from "./github.mjs";
@@ -35,6 +37,8 @@ export const resetFake = () => {
 };
 // Git and hc calls made so far, as "cmd arg arg".
 export const calls = (pattern) => fake.execs.filter((line) => pattern.test(line));
+// The lines written to deletions.log, each from the private file it came in.
+export const logged = () => calls(/deletions\.log/).map((line) => JSON.parse(fake.files[line.split(" ").at(-1)]));
 export function changeFolder(path, changed) {
   const waiting = fake.folderWaits.get(path);
   if (waiting) {
@@ -83,12 +87,25 @@ export const writeTextFile = hostCall(async (path, body, expected) => {
   // Herdr replaces a file only when it still says what the caller last read; null is one that isn't there.
   if (expected === undefined) throw Error(`writeTextFile without what ${path} says now`);
   if (fake.write) return fake.write(path, body, expected);
+  // The private file a real-git test just made for deletions.log.
+  if (fake.whole && /\/\.deletion\.\w+$/.test(path)) return writeFileSync(path, body);
   if ((fake.files[path] ?? null) !== expected) throw Error(`${path} changed`);
   fake.files[path] = body;
 });
 // A test sees git as if no sandbox were there; one that runs real git sets `fake.whole` to sandbox it too.
 export const exec = hostCall(async (cmd, args = [], options = {}) => {
   if (cmd === "sh" && args[1] === FIND) return { code: FOUND.status, stdout: FOUND.stdout, stderr: FOUND.stderr };
+  // The runtime's removal is a process of its own: it goes on here when the view that asked closes.
+  if (args[0] === `${appHome()}/mods/relevo/runtime/cli.mjs` && args.at(-1).startsWith('{"action":"remove",')) {
+    fake.execs.push([cmd, ...args].join(" "));
+    return inTask(undefined, () => removals(exec).remove(JSON.parse(args.at(-1))))
+      .then((out) => ({ code: 0, stdout: JSON.stringify(out), stderr: "" }), (e) => ({ code: 1, stdout: JSON.stringify({ error: e.message }), stderr: "" }));
+  }
+  if (!fake.whole && args[1] === STAGE) {
+    const path = `${args[3]}/.deletion.${Object.keys(fake.files).length}`;
+    fake.files[path] = "";
+    return { code: 0, stdout: `${path}\n`, stderr: "" };
+  }
   const unwrap = !fake.whole || !SANDBOXED;
   if (unwrap && cmd === SANDBOX) {
     [cmd, ...args] = unsandboxed(cmd, args);

@@ -6,6 +6,7 @@ import { OWNER } from "./github.js";
 import { PROVIDERS, providerOf } from "./providers.js";
 import { validateReviewRulesSource } from "./review-rules.js";
 import { QUOTA_STRATEGIES } from "./quota-routing.js";
+import { HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog } from "./handoff.js";
 
 const WIDTH = 130;
 const SKILL_KEYS = ["review", "fix", "comments"];
@@ -75,11 +76,22 @@ const flat = (name, v) => {
 };
 
 // What Settings edits; anything else config.js exports is written back as it was.
-const EDITED = ["ACCOUNTS", "CODEX", "USE_CODEX", "OTHER_CLIS", "IGNORED_CLIS", "CONTEXTS", "FALLBACK", "REPOS_ROOT", "BACKUPS_ROOT", "SKILLS", "REPLIES", "DEEP_REVIEW", "QUOTA_POLLING", "QUOTA_STRATEGY", "REVIEW_OWNERS"];
+const EDITED = ["ACCOUNTS", "CODEX", "USE_CODEX", "OTHER_CLIS", "IGNORED_CLIS", "CONTEXTS", "FALLBACK", "REPOS_ROOT", "BACKUPS_ROOT", "SKILLS", "REPLIES", "DEEP_REVIEW", "QUOTA_POLLING", "QUOTA_STRATEGY", "HANDOFF_ACCOUNT_DIALOG", "REVIEW_OWNERS"];
 export const QUOTA_POLLING_MODES = ["passive", "direct"];
 export const configuredQuotaPolling = (c) => (QUOTA_POLLING_MODES.includes(c?.QUOTA_POLLING) ? c.QUOTA_POLLING : null);
 export { QUOTA_STRATEGIES };
 export const configuredQuotaStrategy = (c) => (QUOTA_STRATEGIES.includes(c?.QUOTA_STRATEGY) ? c.QUOTA_STRATEGY : null);
+export { HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog };
+const DIALOG_NOTE = "// \"ask\": let Claude Code show its account-switch prompt on handoff; \"skip\": pass CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1.";
+const DIALOG_LINE = /^export const HANDOFF_ACCOUNT_DIALOG\s*=.*$/m;
+// config.js's text with the choice and nothing else changed, so what you wrote there by hand stays.
+export function withAccountDialog(text, choice) {
+  const line = flat("HANDOFF_ACCOUNT_DIALOG", choice);
+  if (DIALOG_LINE.test(text)) return text.replace(DIALOG_LINE, line);
+  // Exported in some other way: a second one would stop the mod from loading.
+  if (/^(?!\s*\/\/).*\bHANDOFF_ACCOUNT_DIALOG\b/m.test(text)) return null;
+  return `${text.trimEnd()}\n\n${DIALOG_NOTE}\n${line}\n`;
+}
 const NOTES = {
   RUN_CODEX_MODEL: "// Optional model for a run's Codex agent (unset: Codex's own default).",
   RUN_CODEX_APPROVAL: "// \"approve-for-me\": Codex executors use --approve-for-me (implies workspace-write) instead of --ask-for-approval on-request. Without it, what Codex asks for goes to you.",
@@ -148,8 +160,13 @@ export function renderConfig(c) {
       "",
     ] : []),
     ...(QUOTA_STRATEGIES.includes(c.QUOTA_STRATEGY) ? [
-      "// \"least-used\": pick the alternate with the most quota left; \"expiring-first\": spend weekly quota that resets soonest first.",
+      "// \"least-used\": pick the alternate with the most quota left; \"expiring-first\": prefer the one whose weekly quota resets soonest.",
       flat("QUOTA_STRATEGY", c.QUOTA_STRATEGY),
+      "",
+    ] : []),
+    ...(HANDOFF_ACCOUNT_DIALOG_MODES.includes(c.HANDOFF_ACCOUNT_DIALOG) ? [
+      DIALOG_NOTE,
+      flat("HANDOFF_ACCOUNT_DIALOG", c.HANDOFF_ACCOUNT_DIALOG),
       "",
     ] : []),
     "// GitHub users or orgs whose repos' open PRs by others show in Reviews, asked or not; \"@me\" is you, [] only review requests.",
@@ -226,6 +243,9 @@ export function validate(c) {
   }
   if (c.QUOTA_STRATEGY != null && !QUOTA_STRATEGIES.includes(c.QUOTA_STRATEGY)) {
     fail("quotaStrategy", `Quota routing: choose ${QUOTA_STRATEGIES.join(" or ")}`);
+  }
+  if (c.HANDOFF_ACCOUNT_DIALOG != null && !HANDOFF_ACCOUNT_DIALOG_MODES.includes(c.HANDOFF_ACCOUNT_DIALOG)) {
+    fail("handoffAccountDialog", `Account prompt: choose ${HANDOFF_ACCOUNT_DIALOG_MODES.join(" or ")}`);
   }
   if (new Set(c.REPLIES ?? []).size !== (c.REPLIES ?? []).length) fail("replies", "Replies: each one once");
   const runnable = (c.OTHER_CLIS ?? []).filter((a) => PROVIDERS[a.provider]?.caps.runs);
