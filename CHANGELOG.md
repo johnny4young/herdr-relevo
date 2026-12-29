@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`doctor` can write a report to paste in an issue.** `node scripts/relevo.mjs doctor --json --redact` prints the versions, checks, agent CLIs, hooks and quota mode as JSON, with your folders, accounts and error details hidden. `--redact` also works on the plain text, and a broken link in the checkout is named instead of stopping `doctor`.
 - **Settings says when a second Claude account doesn't load your global instructions.** Since Claude Code 2.1.347, an account with its own `CLAUDE_CONFIG_DIR` no longer loads `~/.claude/CLAUDE.md` and `~/.claude/rules`. Settings › Health now shows it for each account, and **Share my instructions** lists the changes before it adds the import (with a backup of the account's `CLAUDE.md`) and links `rules`. An account that has its own `rules` keeps them, and **Dismiss** hides the row of one you keep separate.
 - **Agent time and turn receipts no longer count hours the Mac was asleep.** When Relevo's three-second tick stops for over two minutes, it asks macOS whether the Mac slept: a stretch or a turn is cut around the sleep, and left whole when only the Sidebar was closed. Every sleep of a night with short wakes is left out.
 - **Tokens & Usage no longer double-counts Codex sessions when archived, unarchived, or forked.** Codex progress is now tracked by session id rather than file path, forked sessions count only their own turn (`last_token_usage`), and on upgrade only the Codex usage is counted again.
