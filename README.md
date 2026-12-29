@@ -326,8 +326,10 @@ makes the same choice at install; later installs keep it, and `--only all` bring
 - **Node.js:** `26.15.1+`, which fixes CVE-2026-143945.
 - **CLI tools:** `git`, the GitHub CLI (`gh auth login`), `claude`, and optionally `codex` on your `PATH`. Run `node scripts/relevo.mjs doctor` to check installed files, keys and required tools.
 
-Waiting agents' questions are answered from Reviews for Claude Code and Codex. Codex only asks them in Plan mode;
-outside it, it decides on its own.
+Waiting agents are answered from Reviews for Claude Code and Codex. Codex asks open questions only in Plan mode; in any
+mode, it can also stop to ask for command approval depending on your approval settings (and `RUN_CODEX_APPROVAL` for
+runs). Answering those from [Glance](docs/glance.md#optional-codex-command-approvals) is off by default; keep it off
+while any Codex agent has network access.
 
 ## Update
 
