@@ -16,7 +16,8 @@ const ADMIN = 'c=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir
 const FORGET = 'for a in "$1"/*/; do [ "$(cat "$a/gitdir" 2>/dev/null)" = "$2" ] && exec rm -rf "${a%/}"; done; echo "git has no record of it" >&2; exit 1';
 // The line comes in a private file beside the log: it can name every ignored file that goes.
 export const STAGE = 'umask 077; mkdir -p "$1" && find "$1" -maxdepth 1 -name ".deletion.*" -mtime +0 -delete; mktemp "$1/.deletion.XXXXXX"';
-const LOG = 'umask 077; [ -s "$1" ] && cat "$1" >> "${1%/*}/deletions.log"';
+// A log that can't be written leaves its line beside it, as deletions.log.XXXXXX: nothing else records what went.
+const LOG = 'umask 077; [ -s "$1" ] || exit 1; cat "$1" >> "${1%/*}/deletions.log" || { mv "$1" "${1%/*}/deletions.log${1##*/.deletion}"; exit 1; }';
 
 export function removals(exec, inSandbox = sandbox(exec)) {
   const git = (main, ...args) => exec("git", ["-C", main, ...args]);
@@ -57,10 +58,15 @@ export function removals(exec, inSandbox = sandbox(exec)) {
   const tipOf = async (main, name) => (await git(main, "rev-parse", "-q", "--verify", `refs/heads/${name}`)).stdout.trim();
 
   // `how`: "remove" (never forced), "delete" (all of it), "forget" (only git's record), "cancel" (a start's worktree,
-  // its branch even when the folder won't go) or "branch". `tip`: the commit a forced branch delete must still find.
+  // its branch even when the folder won't go) or "branch". `tip`: the commit a forced delete must still find.
   async function remove({ how, main, path, branch, tip = null, line = null }) {
     try {
       if (how === "branch" && await tipOf(main, branch) !== tip) throw Error("changed, look again");
+      // The line for deletions.log names `tip`: a commit made since would be in no record.
+      if (how === "delete" && tip) {
+        const head = await inSandbox(["git", "rev-parse", "HEAD"], { cwd: path });
+        if (head.stdout.trim() !== tip || (branch && await tipOf(main, branch) !== tip)) throw Error(refusal(head) || "changed, look again");
+      }
       const gone = how === "branch" ? await deleteLocalBranch(main, branch, true)
         : how === "forget" ? await forget(main, path) : await removeTree(main, path, ...(how === "delete" ? ["--force"] : []));
       if (gone.code !== 0 && how !== "cancel") throw Error(refusal(gone) || gone.stderr.trim().split("\n")[0] || "git could not remove it");

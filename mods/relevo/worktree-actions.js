@@ -225,7 +225,7 @@ export async function deleteCheck(w, root = backupsRoot()) {
 // The one forced removal, and only after deleteCheck. GitHub, the main checkout and backups stay.
 export async function deleteWorktree(w, entry = null) {
   const base = (await baseBranch(w.main)).replace(/^origin\//, "");
-  return (await removeWhole({ how: "delete", main: w.main, path: w.path, branch: w.branch === base ? null : w.branch }, entry)).error ?? null;
+  return (await removeWhole({ how: "delete", main: w.main, path: w.path, branch: w.branch === base ? null : w.branch, tip: entry?.head }, entry)).error ?? null;
 }
 
 export const headOf = async (w) => {

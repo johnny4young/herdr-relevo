@@ -583,6 +583,35 @@ test("real git: one run of the runtime's CLI takes the worktree, writes its line
   assert.equal(spawnSync("git", ["rev-parse", "-q", "--verify", "refs/heads/feat"], { cwd: w.main }).status, 1);
 });
 
+test("real git: Delete forever stops when a commit came after the one it logs", async (t) => {
+  const { w, path, commit, git } = realTree(t), root = rootOf(w), real = fake.exec, tree = { ...w, repo: "app" };
+  fake.exec = (cmd, args, options) => real(cmd, args.map((a) => (a === "/home/test/relevo-backups" ? root : a)), options);
+  const entry = deletionEntry(tree, git("rev-parse", "HEAD").trim(), "Delete forever");
+  commit("late.txt");
+  assert.equal(await deleteWorktree(tree, entry), "changed, look again");
+  assert.deepEqual([existsSync(join(path, "late.txt")), readdirSync(root)], [true, []]);
+  // Its folder on another branch: the one the row names may hold commits too.
+  git("checkout", "-q", "-b", "other", entry.head);
+  assert.equal(await deleteWorktree(tree, entry), "changed, look again");
+  assert.equal(await deleteWorktree({ ...tree, branch: "other" }, entry), null);
+  assert.equal(existsSync(path), false);
+});
+
+test("real git: a line deletions.log can't take stays beside it", async (t) => {
+  const { w, git } = realTree(t), root = rootOf(w), real = fake.exec, tree = { ...w, repo: "app" };
+  // A folder in its place fails the write for root too.
+  mkdirSync(join(root, "deletions.log"), { recursive: true });
+  fake.exec = (cmd, args, options) => real(cmd, args.map((a) => (a === "/home/test/relevo-backups" ? root : a)), options);
+  const head = git("rev-parse", "HEAD").trim();
+  assert.equal(await deleteWorktree(tree, deletionEntry(tree, head, "Delete forever")), null);
+  const [left, ...rest] = readdirSync(root).filter((name) => name !== "deletions.log");
+  assert.deepEqual(rest, []);
+  assert.match(left, /^deletions\.log\.\w{6}$/);
+  assert.equal(statSync(join(root, left)).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(readFileSync(join(root, left), "utf8")).head, head);
+  assert.equal(fake.notices.at(-1).title, "Removed, but not written to deletions.log");
+});
+
 test("real git: the log only grows, keeps odd paths on one line and has no commit when none could be read", async (t) => {
   const { w, git } = realTree(t), root = join(rootOf(w), "new", "backups"), tip = git("rev-parse", "HEAD").trim(), real = fake.exec;
   fake.exec = (cmd, args, options) => real(cmd, args.map((a) => (a === "/home/test/relevo-backups" ? root : a)), options);
