@@ -372,7 +372,7 @@ setInterval(() => {}, 1000);
   assert.equal(alive(), false, "hanging server process must not survive timeout cleanup");
 });
 
-test("a Codex reviewer's checkout is named as the disk spells it", async (t) => {
+test("Codex and Antigravity reviewers' checkouts are named as the disk spells them", async (t) => {
   const { reviewerRoot } = await import("../reviewer-sandbox.js");
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-canon-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -384,9 +384,14 @@ test("a Codex reviewer's checkout is named as the disk spells it", async (t) => 
     return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
   };
   assert.equal(await reviewerRoot("codex", link), target);
-  if (fs.existsSync(path.join(dir, "REAL"))) assert.equal(await reviewerRoot("codex", path.join(dir, "REAL")), target);
+  assert.equal(await reviewerRoot("agy", link), target);
+  if (fs.existsSync(path.join(dir, "REAL"))) {
+    assert.equal(await reviewerRoot("codex", path.join(dir, "REAL")), target);
+    assert.equal(await reviewerRoot("agy", path.join(dir, "REAL")), target);
+  }
   assert.equal(await reviewerRoot("codex", path.join(dir, "does-not-exist")), path.join(dir, "does-not-exist"));
-  assert.equal(await reviewerRoot("personal", link), link, "only Codex looks trust up by it");
+  assert.equal(await reviewerRoot("agy", path.join(dir, "does-not-exist")), path.join(dir, "does-not-exist"));
+  assert.equal(await reviewerRoot("personal", link), link, "Claude keeps the path as given");
 });
 
 test("real Codex CLI: reviewer isolates project MCP servers (trusted repo & worktree), preserves user MCP, and minimizes secrets", real, async (t) => {

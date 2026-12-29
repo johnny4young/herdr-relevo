@@ -252,6 +252,20 @@ test("Antigravity runs writers in auto mode; its reviewers write only their repo
     "write_file(/me/.gemini/antigravity-cli/settings.json)",
     "write_file(/app/mods)",
     "write_file(/app/relevo-workflow/artifacts)",
+    "write_file(/app/relevo-workflow/guard)",
+    "write_file(/app/relevo-workflow/outcomes)",
+    "write_file(/app/relevo-workflow/launch)",
+    "write_file(/app/relevo-workflow/engine.lock)",
+    "write_file(/app/relevo-install)",
+    "write_file(/app/relevo-workflow/state.json)",
+    "write_file(/app/relevo-workflow/state.rev)",
+    "write_file(/app/relevo-workflow/trains.json)",
+    "write_file(/app/relevo-goals.json)",
+    "write_file(/app/keys.json)",
+    "read_file(/me/.gemini/config/hooks.json)",
+    "read_file(/me/.gemini/config/mcp_config.json)",
+    "read_file(/me/.gemini/settings.json)",
+    "read_file(/me/.gemini/antigravity-cli/settings.json)",
     "read_file(/me/.ssh)",
     "read_file(/me/.config/gh)",
     "read_file(/wt/.env)",
@@ -262,6 +276,7 @@ test("Antigravity runs writers in auto mode; its reviewers write only their repo
   ]) {
     assert.ok(permissions.deny.includes(rule), rule);
   }
+  assert.equal(permissions.deny.some((r) => r.includes("/relevo-workflow/reports")), false, "reports stay writable");
   const allRules = [...permissions.allow, ...permissions.deny];
   for (const rule of allRules) {
     assert.match(rule, /^(command|read_file|write_file|read_url|execute_url|mcp)\(.*\)$/, `valid agy CLI rule: ${rule}`);
@@ -280,14 +295,12 @@ test("Antigravity runs writers in auto mode; its reviewers write only their repo
   assert.ok(slashedPerms.deny.includes("read_file(/me/.ssh)"));
   assert.equal([...slashedPerms.allow, ...slashedPerms.deny].some((r) => r.includes("//")), false);
 
-  for (const bad of [undefined, "", "/", "///", "wt"]) {
-    assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", root: bad, userHome: "/me" }), /needs its checkout/, `root=${bad}`);
-  }
-  for (const bad of [undefined, "", "/", "///", "me"]) {
-    assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", root: "/wt", userHome: bad }), /needs the user's home folder/, `userHome=${bad}`);
-  }
-  for (const bad of [undefined, "", "/", "///", "app"]) {
-    assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: bad, root: "/wt", userHome: "/me" }), /needs the app folder/, `home=${bad}`);
+  const badPaths = [undefined, null, 123, {}, "", "/", "///", "wt", "/ ", "/wt/ /a", "//wt", "/wt//", "/wt//sub", "/wt/.", "/wt/..", "/a/b/../c", "/wt\n/x", "/wt\0", "/wt\x7f", "/wt(1)", "/wt)", "/wt/*"];
+  for (const bad of badPaths) {
+    assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", root: bad, userHome: "/me" }), /needs its checkout/, `root=${JSON.stringify(bad)}`);
+    assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", root: "/wt", userHome: bad }), /needs the user's home folder/, `userHome=${JSON.stringify(bad)}`);
+    assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: bad, root: "/wt", userHome: "/me" }), /needs the app folder/, `reviewer home=${JSON.stringify(bad)}`);
+    assert.throws(() => PROVIDERS.agy.runArgs({ role: "executor", home: bad, sandboxed: false }), /needs the app folder/, `executor home=${JSON.stringify(bad)}`);
   }
 
   assert.deepEqual(PROVIDERS.agy.modelArgs({ model: "gemini-4-neon-high", effort: "high" }, ["--mode", "auto"]),

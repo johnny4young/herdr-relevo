@@ -9,8 +9,40 @@ const APP_DIRS = ["mods", "data", "layouts", "themes", "icons", "frame", "teleme
 const SECRETS = [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gh", ".config/gcloud", ".netrc", ".npmrc", ".codex/auth.json", ".local/state/relevo/secrets"];
 const ENV_FILES = [".env", ".env.local", ".env.*.local"];
 const AGY_ENV_FILES = [...ENV_FILES.filter((name) => !name.includes("*")), ".env.development.local", ".env.production.local", ".env.test.local"];
-const AGY_CONFIG_PATHS = [".gemini/config", ".gemini/config/hooks.json", ".gemini/config/mcp_config.json", ".gemini/settings.json", ".gemini/antigravity-cli/settings.json"];
-const trimSlash = (p) => String(p ?? "").replace(/\/+$/, "");
+const AGY_CONFIG_FILES = [".gemini/config/hooks.json", ".gemini/config/mcp_config.json", ".gemini/settings.json", ".gemini/antigravity-cli/settings.json"];
+const AGY_CONFIG_WRITE_PATHS = [".gemini/config", ...AGY_CONFIG_FILES];
+const AGY_APP_PATHS = [
+  ...APP_DIRS,
+  "relevo-workflow/guard",
+  "relevo-workflow/outcomes",
+  "relevo-workflow/launch",
+  "relevo-workflow/engine.lock",
+  "relevo-install",
+  "relevo-workflow/state.json",
+  "relevo-workflow/state.rev",
+  "relevo-workflow/trains.json",
+  "relevo-goals.json",
+  "keys.json",
+];
+const hasControlChar = (s) => {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 32 || c === 127) return true;
+  }
+  return false;
+};
+function normalizeAgyPath(value, errorMsg) {
+  if (typeof value !== "string" || !value.startsWith("/") || hasControlChar(value) || /[()*]/.test(value)) {
+    throw Error(errorMsg);
+  }
+  const normalized = value.replace(/\/$/, "");
+  if (!normalized) throw Error(errorMsg);
+  const segments = normalized.slice(1).split("/");
+  if (segments.some((seg) => !seg || !seg.trim() || seg === "." || seg === "..")) {
+    throw Error(errorMsg);
+  }
+  return normalized;
+}
 // Codex starts itself again inside its sandbox, so the folders a home install lives in stay readable.
 const CODEX_INSTALLS = [".local/bin", ".local/share/fnm", ".nvm", ".volta", ".bun", ".npm-global", ".codex/packages"];
 
@@ -151,6 +183,7 @@ export const PROVIDERS = {
     efforts: ["minimal", "low", "medium", "high", "xhigh"],
     speeds: ["standard", "fast", "ultrafast"],
     caps: { accounts: false, fork: false, quota: true, usage: true, skills: false, writer: true, runs: true },
+    needsRealRoot: true,
     promptArgs: (prompt) => [prompt],
     defaultModel: (config) => String(config?.RUN_CODEX_MODEL ?? "").trim(),
     usageDirs: (_a, home) => [`${home}/.codex/sessions`, `${home}/.codex/archived_sessions`],
@@ -240,6 +273,7 @@ export const PROVIDERS = {
     efforts: ["low", "medium", "high", "xhigh", "max"],
     speeds: ["standard"],
     caps: { accounts: false, fork: false, quota: true, usage: true, skills: true, writer: false, runs: true },
+    needsRealRoot: true,
     reportsQuota: true,
     promptArgs: (prompt) => ["-i", prompt],
     defaultModel: () => "",
@@ -248,14 +282,12 @@ export const PROVIDERS = {
     // Writers run in auto mode. Reviewers disable auto mode and outside-workspace access (outside reads ask, and deny
     // overrides user allow rules); agy read_file takes literal absolute paths (no ~ or **), so only root env files are denied.
     runArgs({ role, home, sandboxed, root, userHome }) {
-      const appHome = trimSlash(home);
+      const who = role === "reviewer" ? "reviewer" : "writer";
+      const appHome = normalizeAgyPath(home, `An Antigravity ${who} needs the app folder`);
       const reports = `${appHome}/relevo-workflow/reports`;
       if (role === "reviewer") {
-        if (!appHome || !appHome.startsWith("/")) throw Error("An Antigravity reviewer needs the app folder");
-        const checkout = trimSlash(root);
-        if (!checkout || !checkout.startsWith("/")) throw Error("An Antigravity reviewer needs its checkout");
-        const homeDir = trimSlash(userHome);
-        if (!homeDir || !homeDir.startsWith("/")) throw Error("An Antigravity reviewer needs the user's home folder");
+        const checkout = normalizeAgyPath(root, "An Antigravity reviewer needs its checkout");
+        const homeDir = normalizeAgyPath(userHome, "An Antigravity reviewer needs the user's home folder");
         const settings = {
           agentMode: "",
           allowNonWorkspaceAccess: false,
@@ -268,9 +300,13 @@ export const PROVIDERS = {
               "read_url(*)",
               "execute_url(*)",
               `write_file(${checkout})`,
-              ...AGY_CONFIG_PATHS.map((name) => `write_file(${homeDir}/${name})`),
-              ...APP_DIRS.map((name) => `write_file(${appHome}/${name})`),
-              ...[...SECRETS.map((name) => `${homeDir}/${name}`), ...AGY_ENV_FILES.map((name) => `${checkout}/${name}`)].map((name) => `read_file(${name})`),
+              ...AGY_CONFIG_WRITE_PATHS.map((name) => `write_file(${homeDir}/${name})`),
+              ...AGY_APP_PATHS.map((name) => `write_file(${appHome}/${name})`),
+              ...[
+                ...SECRETS.map((name) => `${homeDir}/${name}`),
+                ...AGY_CONFIG_FILES.map((name) => `${homeDir}/${name}`),
+                ...AGY_ENV_FILES.map((name) => `${checkout}/${name}`),
+              ].map((name) => `read_file(${name})`),
             ],
           },
         };
