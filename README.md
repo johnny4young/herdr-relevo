@@ -310,7 +310,7 @@ worktrees that are safe to remove go in one Confirm. When your PR merges, the to
    its folder into `~/.config/herdr-app/mods/`).
 2. From a clone of this repo, run `./install.sh --dry-run` to see what it would do, then `./install.sh`. It copies the
    five mods and the layout into `~/.config/herdr-app`, creates `mods/relevo/config.js` and adds the keys you don't
-   have to `keys.json`; a key you already use stays yours. It needs Node (see `.nvmrc`).
+   have to `keys.json`; a key you already use stays yours. It needs Node.js >= 26.15.1 (see `.nvmrc`).
 3. Switch to the layout (`ctrl-shift-l`) and open **Settings** (the gear button in the bottom status bar, or inside the Account usage popup): your accounts, the GitHub
    orgs that use each one, and where your clones live. It writes `mods/relevo/config.js`, which you can also edit.
 
@@ -327,10 +327,13 @@ makes the same choice at install; later installs keep it, and `--only all` bring
   - `0.1.13+`: `terminal.search` (`cmd-f`).
   - `0.1.18+`: command palette (`palette`), hidden-window throttling (`window().visible`), and `link_handlers`.
   - `0.1.19+`: native `AgentInfo.since`, `terminalRows` / `terminal.send_key`, `.blur()`, and **Settings › Look** layout options (`Compact sidebar`, `Fold sub-agents`, `Pane gaps`).
+- **Node.js:** `26.15.1+`, which fixes CVE-2026-143945.
 - **CLI tools:** `git`, the GitHub CLI (`gh auth login`), `claude`, and optionally `codex` on your `PATH`. Run `node scripts/relevo.mjs doctor` to check installed files, keys and required tools.
 
-Waiting agents' questions are answered from Reviews for Claude Code and Codex. Codex only asks them in Plan mode;
-outside it, it decides on its own.
+Waiting agents are answered from Reviews for Claude Code and Codex. Codex asks open questions only in Plan mode; in any
+mode, it can also stop to ask for command approval depending on your approval settings (and `RUN_CODEX_APPROVAL` for
+runs). Answering those from [Glance](docs/glance.md#optional-codex-command-approvals) is off by default; keep it off
+while any Codex agent has network access.
 
 ## Update
 
@@ -343,6 +346,9 @@ node scripts/relevo.mjs doctor
 ```
 
 Settings › About shows the Relevo and Herdr versions installed, and says when a newer release is out.
+
+After upgrading Node.js, run `./install.sh` again. If you use Glance, also stop and start it (`glance stop`, `glance start`)
+and its forwarder (`glance forward stop`, `glance forward`): each keeps the Node it started with.
 
 Mods reload by themselves. An update replaces only the files it installed and you left alone. A file you changed stays,
 with the new one beside it as `<file>.new`; your `config.js` and your own icons are never touched. Whatever it replaces
@@ -463,7 +469,7 @@ shows.
 
 ## Tests
 
-`node --test 'test/*.test.mjs'` from `mods/relevo`, `mods/relevo-files`, `mods/relevo-agents`, `mods/relevo-spaces` and `mods/relevo-tabs`, `node --test 'scripts/tests/*.test.mjs'` from the root (the installer, into throwaway folders), and `npx eslint@10.13.0 mods scripts site` from the root for undefined names (Node from `.nvmrc`). CI runs all of them on every push.
+`node --test 'test/*.test.mjs'` from `mods/relevo`, `mods/relevo-files`, `mods/relevo-agents`, `mods/relevo-spaces` and `mods/relevo-tabs`, `node --test 'scripts/tests/*.test.mjs'` from the root (the installer, into throwaway folders), and `npx eslint@10.17.0 mods scripts site` from the root for undefined names (Node from `.nvmrc`). CI runs all of them on every push.
 
 ## License
 

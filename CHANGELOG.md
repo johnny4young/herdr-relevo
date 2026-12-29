@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Relevo requires Node.js 26.15.1 or newer.** Earlier 26 releases have a critical bug in `JSON.parse` (CVE-2026-143945), so `install` refuses them and `doctor` also checks the Node your Runs use. After upgrading Node, run `./install.sh` again, and stop and start Glance and its forwarder if you use them.
 - **Dated comparison and migration guide.** Added [docs/comparison.md](docs/comparison.md) comparing Relevo with Claude Code (`claude agents`), Conductor, Paradev, Vibe Kanban and Claude Squad, with verified source links and a concept map for adopting existing worktrees from other tools.
 
 ## 0.30.0 · 2026-12-25
