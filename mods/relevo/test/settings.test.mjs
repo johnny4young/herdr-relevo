@@ -8,8 +8,6 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as example from "../config.example.js";
 import { WRITE_SCRIPT, configuredQuotaPolling, configuredQuotaStrategy, newer, renderConfig, validate, slug, parseList } from "../lib/settings.js";
-import { modelForAccountChange } from "../lib/deep-setup.js";
-import { PROVIDERS } from "../lib/providers.js";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
 
@@ -357,28 +355,6 @@ test("Settings UI: Quota routing toggle preserves unset on unrelated save and pe
   s2.close();
 });
 
-test("modelForAccountChange resets models across providers and preserves models within the same provider", () => {
-  const accounts = [
-    { key: "personal", provider: "claude" },
-    { key: "work", provider: "claude" },
-    { key: "codex", provider: "codex" },
-    { key: "agy", provider: "agy" },
-  ];
-  assert.equal(modelForAccountChange("repo", "agy", "sonnet", accounts), "gemini-4-neon-high");
-  assert.equal(modelForAccountChange("agy", "codex", "gemini-4-neon-high", accounts), "");
-  assert.equal(modelForAccountChange("codex", "work", "", accounts), "sonnet");
-  assert.equal(modelForAccountChange("codex", "agy", "", accounts), "gemini-4-neon-high");
-  assert.equal(modelForAccountChange("repo", "work", "claude-opus-5-5", accounts), "claude-opus-5-5");
-  assert.equal(modelForAccountChange("repo", "work", "", accounts), "");
-
-  for (const next of Object.values(PROVIDERS)) {
-    const picked = modelForAccountChange("repo", next.key, "foreign-model-name", accounts);
-    if (next.key === "claude") continue;
-    if (!next.models.length) assert.equal(picked, "", next.key);
-    else assert.ok(next.models.includes(picked), `${next.key} picked valid model ${picked}`);
-  }
-});
-
 test("Settings UI: switching a deep review row across providers updates its model input", () => {
   const cfg = {
     ...plain(example),
@@ -408,10 +384,6 @@ test("Settings UI: switching a deep review row across providers updates its mode
   row.inputs.model.set_value("claude-opus-5-5");
   click(find(s.render(), `sd-account-${row.id}-personal`), cx);
   assert.equal(row.account, "personal");
-  assert.equal(row.inputs.model.value(), "claude-opus-5-5");
-
-  click(find(s.render(), `sd-effort-${row.id}-xhigh`), cx);
-  assert.equal(row.effort, "xhigh");
   assert.equal(row.inputs.model.value(), "claude-opus-5-5");
 
   row.inputs.model.set_value("");

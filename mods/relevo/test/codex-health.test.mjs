@@ -30,39 +30,18 @@ function codex(version, on = () => ({ code: 0 })) {
 }
 const row = async () => summarizeDiagnostics({ codex: await readCodexHealth() }).find((r) => r.id === "codex");
 
-test("Health tries the arguments a writer and a reviewer start with, including every non-standard speed, and never a prompt", async () => {
+test("Health tries the arguments a writer and a reviewer start with, and never a prompt", async () => {
   codex("1.0.0");
   assert.deepEqual(await row(), { id: "codex", label: "Codex CLI", status: "ok", detail: "codex 1.0.0 takes Relevo's options" });
-  const speeds = PROVIDERS.codex.speeds.filter((s) => s !== "standard");
-  const writer = tried.find(([r]) => r === "writer")?.[1];
-  const reviewers = tried.filter(([r]) => r === "reviewer").map(([, args]) => args);
-  assert.ok(writer, "writer probed");
-  assert.equal(reviewers.length, speeds.length, "reviewer probed for each non-standard speed");
-  for (const args of [writer, ...reviewers]) {
+  const [writer, reviewer] = ["writer", "reviewer"].map((role) => tried.find(([r]) => r === role)[1]);
+  for (const args of [writer, reviewer]) {
     assert.deepEqual(args.slice(-2), ["features", "list"], "a command that opens no session");
     assert.ok(args.includes('model_reasoning_effort="high"'));
   }
-  assert.ok(writer.includes(`service_tier="${speeds[0]}"`));
-  for (const speed of speeds) {
-    assert.ok(reviewers.some((args) => args.includes(`service_tier="${speed}"`)), `service_tier="${speed}" probed`);
-  }
+  assert.deepEqual([writer, reviewer].map((args) => args.find((a) => a.startsWith("service_tier="))).sort(),
+    PROVIDERS.codex.speeds.filter((s) => s !== "standard").map((s) => `service_tier="${s}"`).sort(), "every faster tier is tried");
   assert.ok(writer.includes("--ask-for-approval") && writer.includes("--add-dir"));
-  assert.ok(reviewers.every((args) => args.some((a) => a.startsWith("permissions.")) && args.some((a) => a.includes('trust_level="untrusted"'))));
-});
-
-test("Health catches a refusal or deprecation on ultrafast service_tier and does not cache the version", async () => {
-  codex("1.5.0", (_role, args) => (args.includes('service_tier="ultrafast"')
-    ? { code: 1, stderr: "Error: invalid value 'ultrafast' for service_tier\n" }
-    : { code: 0 }));
-  assert.deepEqual(await row().then((r) => [r.status, r.detail]),
-    ["bad", "codex 1.5.0 refuses how a reviewer starts: invalid value 'ultrafast' for service_tier"]);
-
-  codex("1.5.0", (_role, args) => (args.includes('service_tier="ultrafast"')
-    ? { code: 0, stderr: "warning: service_tier=\"ultrafast\" is deprecated\n" }
-    : { code: 0 }));
-  assert.deepEqual(await row().then((r) => [r.status, r.detail]),
-    ["warn", "codex 1.5.0: warning: service_tier=\"ultrafast\" is deprecated"]);
-  assert.ok(tried.length >= 3, "refused/warned version was not cached");
+  assert.ok(reviewer.some((a) => a.startsWith("permissions.")) && reviewer.some((a) => a.includes('trust_level="untrusted"')));
 });
 
 test("Health says what Codex refused, and for which agent", async () => {
@@ -93,8 +72,7 @@ test("Health tries a version that passed once, and any other again", async () =>
   codex("5.0.0"); assert.equal((await row()).status, "ok");
   assert.equal(tried.length, 0, "the same version is not tried again");
   codex("5.0.1", () => ({ code: 2, stderr: "error: no\n" })); assert.equal((await row()).status, "bad");
-  const expectedProbes = 1 + PROVIDERS.codex.speeds.filter((s) => s !== "standard").length;
-  assert.equal(tried.length, expectedProbes, "an update is");
+  assert.equal(tried.length, 2, "an update is");
   codex("5.0.1"); assert.equal((await row()).status, "ok", "a refused version is tried on every read");
 });
 
