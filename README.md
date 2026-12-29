@@ -343,7 +343,8 @@ node scripts/relevo.mjs doctor
 
 Settings › About shows the Relevo and Herdr versions installed, and says when a newer release is out.
 
-After upgrading Node.js, run `./install.sh` again and restart Herdr, and Glance if it runs, so they use the new one.
+After upgrading Node.js, run `./install.sh` again. If you use Glance, also stop and start it (`glance stop`, `glance start`)
+and its forwarder (`glance forward stop`, `glance forward`): each keeps the Node it started with.
 
 Mods reload by themselves. An update replaces only the files it installed and you left alone. A file you changed stays,
 with the new one beside it as `<file>.new`; your `config.js` and your own icons are never touched. Whatever it replaces

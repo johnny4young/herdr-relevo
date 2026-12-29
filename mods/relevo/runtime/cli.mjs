@@ -58,12 +58,13 @@ export async function ensureEngine(home, { runCommand = run, cli = cliPath, node
   home = path.resolve(home); cli = path.resolve(cli);
   const name = engineName(home), expected = [node, cli, '--home', home, 'serve'];
   const lock = path.join(stateDir(home), 'engine.lock', 'owner.json');
+  // Any Node will do: after an upgrade, a busy coordinator finishes its runs on the one it started with.
   const currentForHome = async () => {
     const current = await runCommand(['hc', 'get', '--json', name], { timeout: 10000, limit: 8192 }).catch(() => ({ code: 1 }));
     if (current.code !== 0) return false;
     try {
       const value = JSON.parse(current.stdout), argv = terminalArgv(value);
-      return liveTerminal(value) && Array.isArray(argv) && argv.length === expected.length && argv.every((arg, i) => arg === expected[i]);
+      return liveTerminal(value) && Array.isArray(argv) && argv.length === expected.length && argv.every((arg, i) => i === 0 || arg === expected[i]);
     } catch { return false; }
   };
   try {

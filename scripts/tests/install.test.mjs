@@ -291,8 +291,8 @@ test("doctor says when the node Runs use is gone", () => {
 });
 
 test("a Node without the JSON.parse fix is refused, and .nvmrc can ask for a newer one", () => {
-  for (const good of ["26.15.1", "v26.16.0", "27.0.0-alpha.0.4.0", "27.0.0-alpha.0.10.0", "27.0.0"]) assert.equal(nodeProblem(good, source), null, good);
-  for (const bad of ["24.11.0", "26.9.0", "26.15.0", "27.0.0-alpha.0.3.0", "27.0.0-nightly20261210abc", ""]) assert.match(nodeProblem(bad, source) ?? "", /CVE-2026-143945/, bad);
+  for (const good of ["26.15.1", "v26.16.0", "27.0.0-alpha.0.4.0", "27.0.0-alpha.0.10.0", "26.16.0-rc.1", "27.0.0-rc.0", "27.0.0"]) assert.equal(nodeProblem(good, source), null, good);
+  for (const bad of ["24.11.0", "26.9.0", "26.15.0", "26.15.1-rc.1", "27.0.0-alpha.0.3.0", "27.0.0-nightly20261210abc", ""]) assert.match(nodeProblem(bad, source) ?? "", /CVE-2026-143945/, bad);
   put(source, ".nvmrc", "26\n");
   assert.match(nodeProblem("26.15.0", source), /use Node\.js 26\.15\.1 or newer/);
   put(source, ".nvmrc", "26.17.0\n");
@@ -319,6 +319,18 @@ test("doctor checks the version of this Node and of the one Runs use", () => {
   assert.match(check("exit 1", "26.15.1"), /^FAIL  .*unknown version/);
   assert.match(check("echo v26.15.0", "26.15.0"), /^FAIL  .*v26\.15\.0 .*CVE-2026-143945, then run install$/);
   assert.ok(lines.some((l) => l.startsWith("FAIL  Node 26.15.0 ")), lines.join("\n"));
+});
+
+test("doctor says when the live coordinator still uses another Node", () => {
+  install({ source, root });
+  put(root, "relevo-workflow/engine.lock/owner.json", JSON.stringify({ pid: 1 }));
+  const warned = (node) => {
+    lines = [];
+    doctor({ source, root, env: { PATH: base, HOME: base }, log, ps: () => `${node} ${path.join(root, "mods/relevo/runtime/cli.mjs")} --home ${root} serve\n` });
+    return lines.some((l) => /^warn  the Runs coordinator .*another Node/.test(l));
+  };
+  assert.equal(warned("/old/node"), true);
+  assert.equal(warned(process.execPath), false);
 });
 
 test("an install keeps the ten newest backups and leaves other folders there alone", () => {
@@ -360,7 +372,7 @@ test("an update of the runs code stops an idle coordinator and leaves a busy one
   lines = [];
   install({ source, root, log, nodeVersion: "99.0.0", coordinator: { ps } });
   assert.equal(await oldNode.gone, "SIGTERM", "a new Node alone stops it too");
-  assert.ok(lines.some((l) => /^node .*restart Herdr/.test(l)));
+  assert.ok(lines.some((l) => /^node .*Glance and its forwarder/.test(l)));
   assert.equal(readManifest(root).nodeVersion, "99.0.0");
   const busy = coordinator([{ state: "running", attempts: [{ state: "running" }] }]);
   await wait(200);
