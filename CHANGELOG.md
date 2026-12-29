@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Codex runs use Codex's own default model unless `RUN_CODEX_MODEL` is set.** Relevo no longer passes a hardcoded `-m` model when `RUN_CODEX_MODEL` is unset, so Codex follows `~/.codex/config.toml` and the account's catalog. Settings › Health now probes every Codex speed tier (`fast` and `ultrafast`), and switching a Deep Review row's provider in Settings updates its model instead of carrying another provider's slug across.
+- **Codex runs use Codex's own default model unless `RUN_CODEX_MODEL` is set.** Relevo no longer passes a hardcoded `-m` model when `RUN_CODEX_MODEL` is unset, so Codex follows `~/.codex/config.toml` and the account's catalog. Settings › Health now probes every Codex speed tier (`fast` and `ultrafast`), and switching a Deep Review row's provider in Settings no longer carries one provider's model to another: switching back restores it, and a row left on the default model stays there.
 
 ## 0.30.0 · 2026-12-25
 

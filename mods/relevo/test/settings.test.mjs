@@ -355,39 +355,36 @@ test("Settings UI: Quota routing toggle preserves unset on unrelated save and pe
   s2.close();
 });
 
-test("Settings UI: switching a deep review row across providers updates its model input", () => {
+test("Settings UI: a deep review row keeps a model per provider, and an empty one stays empty", () => {
   const cfg = {
     ...plain(example),
     OTHER_CLIS: [{ key: "agy", label: "Antigravity", letter: "A", launcher: "agy", bg: "#8aadf4", fg: "#1e2030", provider: "agy" }],
     DEEP_REVIEW: [
       { account: "repo", model: "opus", effort: "high" },
-      { account: "repo", model: "sonnet", effort: "high" },
+      { account: "repo", model: "", effort: "high" },
     ],
   };
   const s = new Settings(), cx = fakeCx();
   s.init({ config: cfg }, cx);
-  const row = s.deep[1];
-  assert.equal(row.inputs.model.value(), "sonnet");
+  const [row, blank] = s.deep;
+  const pick = (r, account) => {
+    click(find(s.render(), `sd-account-${r.id}-${account}`), cx);
+    assert.equal(r.account, account);
+    return r.inputs.model.value();
+  };
 
-  click(find(s.render(), `sd-account-${row.id}-agy`), cx);
-  assert.equal(row.account, "agy");
-  assert.equal(row.inputs.model.value(), "gemini-4-neon-high");
+  assert.equal(pick(row, "agy"), "gemini-4-neon-high", "never another provider's model");
+  row.inputs.model.set_value("gemini-4-argon-high");
+  assert.equal(pick(row, "codex"), "");
+  assert.equal(pick(row, "repo"), "opus", "Claude's comes back");
+  assert.equal(pick(row, "agy"), "gemini-4-argon-high", "Antigravity's too");
 
-  click(find(s.render(), `sd-account-${row.id}-codex`), cx);
-  assert.equal(row.account, "codex");
-  assert.equal(row.inputs.model.value(), "");
-
-  click(find(s.render(), `sd-account-${row.id}-work`), cx);
-  assert.equal(row.account, "work");
-  assert.equal(row.inputs.model.value(), "sonnet");
-
+  pick(row, "work");
   row.inputs.model.set_value("claude-opus-5-5");
-  click(find(s.render(), `sd-account-${row.id}-personal`), cx);
-  assert.equal(row.account, "personal");
-  assert.equal(row.inputs.model.value(), "claude-opus-5-5");
+  assert.equal(pick(row, "personal"), "claude-opus-5-5", "same provider");
+  pick(row, "codex");
+  assert.equal(pick(row, "repo"), "claude-opus-5-5");
 
-  row.inputs.model.set_value("");
-  click(find(s.render(), `sd-account-${row.id}-repo`), cx);
-  assert.equal(row.inputs.model.value(), "");
+  for (const account of ["agy", "codex", "work"]) assert.equal(pick(blank, account), "", account);
   s.close();
 });
