@@ -20,6 +20,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="site.css">
 <script defer src="site.js"></script>
+<script defer src="demo.js"></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -31,6 +32,7 @@
       Relevo
     </a>
     <nav class="nav__links" aria-label="Sections">
+      <a href="#demo">Demo</a>
       <a href="#lanes">Lanes</a>
       <a href="#runs">Runs</a>
       <a href="#review">Review</a>
@@ -61,6 +63,61 @@
         <img class="shot" src="shots/app.png" width="1394" height="604" fetchpriority="high"
           alt="Relevo in Herdr: spaces and agents on the left, an agent's terminal in the middle, and the Reviews panel listing an agent's question, a failing pull request and finished work.">
       </picture>
+    </div>
+  </section>
+
+  <section class="screen band" id="demo">
+    <div class="wrap">
+      <div class="head demo__head">
+        <h2>Try the relay</h2>
+        <div class="head__side">
+          <p>Step through the four lanes with <kbd>j</kbd>/<kbd>k</kbd> or clicks: answer an agent, inspect and accept a run, land a pull request, and remove a merged worktree.</p>
+        </div>
+      </div>
+      <div class="demo" id="demo-app" tabindex="-1">
+        <div class="demo__stage" id="demo-stage">
+          <div class="demo__grid">
+            <div class="demo__pane demo__pane--list">
+              <div class="demo__lanes">
+                <div class="demo__lane">
+                  <h3 class="demo__lane-head"><span class="glyph glyph--me" aria-hidden="true"></span><span>Needs me</span><span class="demo__count">2</span></h3>
+                  <ul class="demo__list" role="list">
+                    <li class="demo__item"><div class="demo__row is-selected is-needs-me"><span class="demo__row-top"><span class="demo__row-title">api-gateway · ABC-142 rate limit</span><span class="demo__row-age">4m</span></span><span class="demo__row-reason">Which strategy should the rate limiter use?</span></div></li>
+                    <li class="demo__item"><div class="demo__row is-needs-me"><span class="demo__row-top"><span class="demo__row-title">billing · Verify ready-review queue</span><span class="demo__row-age">12m</span></span><span class="demo__row-reason">Writer + tests + Haiku approved</span></div></li>
+                  </ul>
+                </div>
+                <div class="demo__lane">
+                  <h3 class="demo__lane-head"><span class="glyph glyph--flight" aria-hidden="true"></span><span>In flight</span><span class="demo__count">1</span></h3>
+                  <ul class="demo__list" role="list">
+                    <li class="demo__item"><div class="demo__row"><span class="demo__row-top"><span class="demo__row-title">docs · ABC-160 search</span><span class="demo__row-age">6m</span></span><span class="demo__row-reason">Editing src/search-index.ts</span></div></li>
+                  </ul>
+                </div>
+                <div class="demo__lane">
+                  <h3 class="demo__lane-head"><span class="glyph glyph--ready" aria-hidden="true"></span><span>Ready</span><span class="demo__count">1</span></h3>
+                  <ul class="demo__list" role="list">
+                    <li class="demo__item"><div class="demo__row"><span class="demo__row-top"><span class="demo__row-title">billing #81 · Round invoices per line item</span><span class="demo__row-age">18m</span></span><span class="demo__row-reason">CI green · approved</span></div></li>
+                  </ul>
+                </div>
+                <div class="demo__lane">
+                  <h3 class="demo__lane-head"><span class="glyph glyph--later" aria-hidden="true"></span><span>Maintenance</span><span class="demo__count">1</span></h3>
+                  <ul class="demo__list" role="list">
+                    <li class="demo__item"><div class="demo__row"><span class="demo__row-top"><span class="demo__row-title">web · fix/checkout-retry</span><span class="demo__row-age">3d</span></span><span class="demo__row-reason">Merged #312 · 42 MB</span></div></li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+            <div class="demo__pane demo__pane--detail">
+              <div class="demo__detail-head">
+                <div class="demo__meta"><span class="demo__pill"><span class="glyph glyph--me" aria-hidden="true"></span>Needs me</span><span class="demo__repo">acme/api-gateway</span><span class="demo__age">4m</span></div>
+                <h3 class="demo__detail-title">api-gateway · ABC-142 rate limit</h3>
+                <p class="demo__detail-reason">Which strategy should the rate limiter use?</p>
+              </div>
+              <noscript><p class="fact">Enable JavaScript to try the interactive relay here.</p></noscript>
+            </div>
+          </div>
+        </div>
+      </div>
+      <p id="demo-live" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></p>
     </div>
   </section>
 
