@@ -11,8 +11,7 @@ class Relevo < Formula
     libexec.install Dir["*"]
     libexec.install ".nvmrc" if File.exist?(".nvmrc")
     (bin/"relevo").write_env_script libexec/"scripts/relevo.mjs",
-      PATH:            "#{Formula["node"].opt_bin}:$PATH",
-      RELEVO_NODE_BIN: "#{Formula["node"].opt_bin}/node"
+      PATH: "#{Formula["node"].opt_bin}:$PATH"
   end
 
   def caveats

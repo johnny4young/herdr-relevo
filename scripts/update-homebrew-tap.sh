@@ -7,116 +7,26 @@ readonly SCRIPT_DIR
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 readonly REPO_ROOT
 
-usage() {
-  cat <<'EOF'
-Usage: update-homebrew-tap.sh --version <X.Y.Z> --sha256 <64-hex> [options]
+readonly TAP="johnny4young/homebrew-tap" BRANCH="main"
 
-  --version <X.Y.Z>    Release version (required)
-  --sha256 <64-hex>    SHA-256 hex digest of herdr-relevo-<version>.tar.gz (required)
-  --url <https://...>  Release archive URL (default: GitHub release URL)
-  --formula <path>     Formula template path (default: packaging/Formula/relevo.rb)
-  --tap <owner/repo>   Tap repository (default: johnny4young/homebrew-tap)
-  --repo <owner/repo>  Upstream repository (default: johnny4young/herdr-relevo)
-  --branch <name>      Target tap branch (default: main)
-EOF
-}
-
-version=""
-sha256=""
-url=""
-formula_template="${REPO_ROOT}/packaging/Formula/relevo.rb"
-tap_repo="johnny4young/homebrew-tap"
-upstream_repo="johnny4young/herdr-relevo"
-branch="main"
-
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    --version)
-      [[ $# -ge 2 ]] || { echo "update-homebrew-tap.sh: --version requires a value" >&2; exit 2; }
-      version="$2"
-      shift 2
-      ;;
-    --sha256)
-      [[ $# -ge 2 ]] || { echo "update-homebrew-tap.sh: --sha256 requires a value" >&2; exit 2; }
-      sha256="$2"
-      shift 2
-      ;;
-    --url)
-      [[ $# -ge 2 ]] || { echo "update-homebrew-tap.sh: --url requires a value" >&2; exit 2; }
-      url="$2"
-      shift 2
-      ;;
-    --formula)
-      [[ $# -ge 2 ]] || { echo "update-homebrew-tap.sh: --formula requires a value" >&2; exit 2; }
-      formula_template="$2"
-      shift 2
-      ;;
-    --tap)
-      [[ $# -ge 2 ]] || { echo "update-homebrew-tap.sh: --tap requires a value" >&2; exit 2; }
-      tap_repo="$2"
-      shift 2
-      ;;
-    --repo)
-      [[ $# -ge 2 ]] || { echo "update-homebrew-tap.sh: --repo requires a value" >&2; exit 2; }
-      upstream_repo="$2"
-      shift 2
-      ;;
-    --branch)
-      [[ $# -ge 2 ]] || { echo "update-homebrew-tap.sh: --branch requires a value" >&2; exit 2; }
-      branch="$2"
-      shift 2
-      ;;
-    *)
-      echo "update-homebrew-tap.sh: unknown argument: $1" >&2
-      usage >&2
-      exit 2
-      ;;
-  esac
-done
-
-version="${version#v}"
-if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-  echo "update-homebrew-tap.sh: invalid --version: ${version}" >&2
+if [[ $# -ne 2 ]]; then
+  echo "Usage: update-homebrew-tap.sh <X.Y.Z> <sha256 of herdr-relevo-X.Y.Z.tar.gz>" >&2
   exit 2
 fi
-
-sha256="$(printf '%s' "$sha256" | tr '[:upper:]' '[:lower:]')"
-if [[ ! "$sha256" =~ ^[0-9a-f]{64}$ ]] || [[ "$sha256" == "0000000000000000000000000000000000000000000000000000000000000000" ]]; then
-  echo "update-homebrew-tap.sh: invalid --sha256: ${sha256}" >&2
+version="$1"
+sha256="$2"
+if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "update-homebrew-tap.sh: invalid version: ${version}" >&2
   exit 2
 fi
-
-is_valid_repo() {
-  [[ "$1" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
-  case "$1" in
-    ./*|../*|*/.|*/..) return 1 ;;
-  esac
-  return 0
-}
-
-if ! is_valid_repo "$upstream_repo" || ! is_valid_repo "$tap_repo"; then
-  echo "update-homebrew-tap.sh: invalid repository format" >&2
+if [[ ! "$sha256" =~ ^[0-9a-f]{64}$ || "$sha256" =~ ^0+$ ]]; then
+  echo "update-homebrew-tap.sh: invalid SHA-256: ${sha256}" >&2
   exit 2
 fi
-
-if [[ -z "$url" ]]; then
-  url="https://github.com/${upstream_repo}/releases/download/v${version}/herdr-relevo-${version}.tar.gz"
-fi
-if [[ ! "$url" =~ ^https://[A-Za-z0-9._~:/?\&=+%-]+$ ]]; then
-  echo "update-homebrew-tap.sh: --url must be a valid https:// URL without interpolation or shell/Ruby metacharacters" >&2
-  exit 2
-fi
-if [[ ! -f "$formula_template" ]]; then
-  echo "update-homebrew-tap.sh: formula template not found: ${formula_template}" >&2
-  exit 1
-fi
+url="https://github.com/johnny4young/herdr-relevo/releases/download/v${version}/herdr-relevo-${version}.tar.gz"
 
 if [[ -z "${RELEVO_TAP_REMOTE:-}" && -z "${TAP_DEPLOY_KEY:-}" ]]; then
-  msg="TAP_DEPLOY_KEY is not set; skipping Homebrew tap update for v${version} (${tap_repo})."
+  msg="TAP_DEPLOY_KEY is not set; skipping Homebrew tap update for v${version} (${TAP})."
   echo "warning: ${msg}" >&2
   if [[ "${GITHUB_ACTIONS:-}" == "true" ]]; then
     echo "::warning::${msg}"
@@ -162,36 +72,26 @@ NODE
   printf -v escaped_key '%q' "$key_file"
   printf -v escaped_known_hosts '%q' "$known_hosts"
   export GIT_SSH_COMMAND="ssh -i ${escaped_key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${escaped_known_hosts}"
-  remote="git@github.com:${tap_repo}.git"
+  remote="git@github.com:${TAP}.git"
 fi
 
 tap_dir="${tmp_dir}/tap"
-git clone --branch "$branch" --single-branch "$remote" "$tap_dir"
+git clone --branch "$BRANCH" --single-branch "$remote" "$tap_dir"
 
 target_formula="${tap_dir}/Formula/relevo.rb"
 mkdir -p "${tap_dir}/Formula"
 if [[ ! -f "$target_formula" ]]; then
-  cp "$formula_template" "$target_formula"
+  cp "${REPO_ROOT}/packaging/Formula/relevo.rb" "$target_formula"
 fi
 
-node - "$target_formula" "$url" "$sha256" "$version" <<'NODE'
+node - "$target_formula" "$url" "$sha256" <<'NODE'
   const fs = require("node:fs");
-  const [file, url, sha, version] = process.argv.slice(2);
-  if (!/^https:\/\/[A-Za-z0-9._~:/?&=+%-]+$/.test(url)) {
-    throw new Error(`Refusing unsafe formula URL: ${url}`);
-  }
+  const [file, url, sha] = process.argv.slice(2);
   let src = fs.readFileSync(file, "utf8");
-  let urlCount = 0;
-  let shaCount = 0;
-  src = src.replace(/^(\s*url\s+)"[^"]+"/m, (_, p) => { urlCount++; return `${p}"${url}"`; });
-  src = src.replace(/^(\s*sha256\s+)"[^"]+"/m, (_, p) => { shaCount++; return `${p}"${sha}"`; });
-  if (urlCount !== 1 || shaCount !== 1) {
-    throw new Error(`Expected one url and one sha256 stanza in ${file} (got url=${urlCount}, sha256=${shaCount})`);
-  }
-  if (/^\s*version\s+"[^"]+"/m.test(src)) {
-    src = src.replace(/^(\s*version\s+)"[^"]+"/m, `$1"${version}"`);
-  } else if (!url.includes(`-${version}.`)) {
-    throw new Error(`Formula omits version stanza but URL does not embed -${version}.: ${url}`);
+  for (const [stanza, value] of [["url", url], ["sha256", sha]]) {
+    const line = new RegExp(`^(\\s*${stanza}\\s+)"[^"]+"`, "m");
+    if (!line.test(src)) throw new Error(`${file} has no ${stanza}`);
+    src = src.replace(line, `$1"${value}"`);
   }
   fs.writeFileSync(file, src);
 NODE
@@ -200,8 +100,8 @@ if command -v ruby >/dev/null 2>&1; then
   ruby -c "$target_formula" >/dev/null
 fi
 
-if git -C "$tap_dir" diff --quiet -- Formula/relevo.rb && [[ -z "$(git -C "$tap_dir" status --porcelain -- Formula/relevo.rb)" ]]; then
-  echo "Homebrew tap ${tap_repo} is already at v${version}."
+if [[ -z "$(git -C "$tap_dir" status --porcelain -- Formula/relevo.rb)" ]]; then
+  echo "Homebrew tap ${TAP} is already at v${version}."
   exit 0
 fi
 
@@ -211,12 +111,12 @@ git -C "$tap_dir" add Formula/relevo.rb
 git -C "$tap_dir" commit -m "chore(relevo): bump to ${version}"
 
 for attempt in 1 2 3; do
-  if git -C "$tap_dir" push origin "HEAD:${branch}"; then
-    echo "Updated ${tap_repo} Formula/relevo.rb to v${version}."
+  if git -C "$tap_dir" push origin "HEAD:${BRANCH}"; then
+    echo "Updated ${TAP} Formula/relevo.rb to v${version}."
     exit 0
   fi
   if [[ "$attempt" -lt 3 ]]; then
-    git -C "$tap_dir" pull --rebase origin "$branch"
+    git -C "$tap_dir" pull --rebase origin "$BRANCH"
   fi
 done
 

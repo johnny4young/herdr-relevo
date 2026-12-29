@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # release.yml runs these checks on a tag before it publishes.
+  workflow_call:
 
 # A new push replaces a pull request's run; every push to main gets its own group, so none is dropped.
 concurrency:

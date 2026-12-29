@@ -4,74 +4,42 @@ on:
   push:
     tags:
       - "v*"
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "Release tag to build and publish (vX.Y.Z)"
-        required: true
-        type: string
 
 permissions:
   contents: read
 
 jobs:
-  build-and-test:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: test
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    timeout-minutes: 10
     outputs:
-      tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.tag || github.ref }}
 
       - name: Validate release tag
         id: meta
-        env:
-          RAW_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          if [[ ! "$RAW_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::Release tag must match vX.Y.Z (got: $RAW_TAG)"
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Release tag must match vX.Y.Z (got: $GITHUB_REF_NAME)"
             exit 1
           fi
-          version="${RAW_TAG#v}"
-          echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
           check-latest: true
 
-      - name: Tests (relevo)
-        working-directory: mods/relevo
-        env:
-          RELEVO_TEST_NO_SANDBOX: "1"
-        run: ls test/*.test.mjs > /dev/null && node --test 'test/*.test.mjs'
-
-      - name: Tests (other mods)
-        run: |
-          for mod in mods/relevo-files mods/relevo-agents mods/relevo-spaces mods/relevo-tabs; do
-            (cd "$mod" && ls test/*.test.mjs > /dev/null && node --test 'test/*.test.mjs')
-          done
-
-      - name: Script tests
-        run: ls scripts/tests/*.test.mjs > /dev/null && node --test 'scripts/tests/*.test.mjs'
-
-      - name: Lint and static checks
-        run: |
-          npx --yes eslint@10.13.0 mods scripts site
-          ! grep -rIn --exclude-dir=test -e '/Users/' -e '/home/[a-z]' mods layouts keys.json
-          sh -n scripts/install-release.sh
-          bash -n scripts/update-homebrew-tap.sh
-
       - name: Build and smoke-test release artifacts
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          node scripts/release-archive.mjs --version "$VERSION" --out dist
+          node scripts/release-archive.mjs "$VERSION" dist
           (cd dist && sha256sum -c SHA256SUMS.txt)
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
@@ -84,7 +52,7 @@ jobs:
           test "$installed" = "$VERSION"
 
       - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-dist
           path: dist
@@ -92,14 +60,13 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: build-and-test
+    needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.build-and-test.outputs.tag }}
 
       - uses: actions/setup-node@v7
         with:
@@ -107,14 +74,14 @@ jobs:
           check-latest: true
 
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-dist
           path: dist
 
       - name: Verify release artifacts
         env:
-          VERSION: ${{ needs.build-and-test.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           for f in "dist/herdr-relevo-${VERSION}.tar.gz" "dist/install-release.sh" "dist/SHA256SUMS.txt"; do
             test -s "$f"
@@ -125,8 +92,8 @@ jobs:
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build-and-test.outputs.tag }}
-          VERSION: ${{ needs.build-and-test.outputs.version }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           set -euo pipefail
           archive="herdr-relevo-${VERSION}.tar.gz"
@@ -215,11 +182,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
-          VERSION: ${{ needs.build-and-test.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
           SHA256: ${{ steps.release.outputs.sha256 }}
-          REPO: ${{ github.repository }}
         run: |
-          scripts/update-homebrew-tap.sh \
-            --version "$VERSION" \
-            --sha256 "$SHA256" \
-            --repo "$REPO"
+          scripts/update-homebrew-tap.sh "$VERSION" "$SHA256"
