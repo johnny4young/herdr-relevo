@@ -334,8 +334,10 @@ worktrees that are safe to remove go in one Confirm. When your PR merges, the to
    its folder into `~/.config/herdr-app/mods/`). `relevo install` and `relevo doctor` also print the command when it is missing.
 2. Install Relevo into `~/.config/herdr-app` (needs Node.js >= 26.15.1, see `.nvmrc`). It copies the five mods and the
    layout, creates `mods/relevo/config.js`, and adds the keys you don't have to `keys.json`; a key you already use stays yours.
+   It installs on Linux too, but Relevo's git needs macOS's `sandbox-exec`: there, Spaces, Files, Reviews, the review
+   pane, Maintenance, Save patch and Runs don't run git.
 
-   **Homebrew (macOS and Linux):**
+   **Homebrew:**
 
    ```sh
    brew install johnny4young/tap/relevo
