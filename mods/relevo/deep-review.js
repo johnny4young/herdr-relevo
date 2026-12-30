@@ -5,7 +5,7 @@ import { appHome, exec, notify, run, setShared } from "herdr";
 import { setSharedIfChanged } from "./shared-state.js";
 import { RUN_START } from "./run-launcher.js";
 import { GOAL_MODE, GOAL_SCOPE } from "./inbox-goals.js";
-import { accountOf, blockDoubt, runnableAccounts, full, hasRoom, launchArgv, loadClaudeQuotas, pausedAccounts, providerFor, routing, withRoom } from "./accounts.js";
+import { accountOf, blockDoubt, runnableAccounts, full, hasRoom, launchArgv, loadClaudeQuotas, pausedAccounts, providerFor, resolveAccount, routing, withRoom } from "./accounts.js";
 import { fableLimit, isWaitStrategy, quotaRisk } from "./lib/quota-routing.js";
 import { limitResetAt } from "./lib/limit-wait.js";
 import { clock } from "./lib/time.js";
@@ -42,8 +42,11 @@ function seats(repo, quotas, setup, opts) {
     const resets = isFull ? limitResetAt(q) : fable.resets;
     return { ...r, key, limited: true, out: `${label} is ${isFull ? "at its limit" : "out of Fable"}${resets ? ` until ${clock(resets)}` : ""}` };
   };
-  return setup.map((r) => {
-    if (r.account !== "repo" && !providerFor(r.account).caps.accounts) {
+  return setup.map((asked) => {
+    const named = asked.account === "repo" ? null : resolveAccount(asked.account);
+    if (asked.account !== "repo" && !named) return { ...asked, key: asked.account, out: `${asked.account} is not set up` };
+    const r = named ? { ...asked, account: named.key } : asked;
+    if (named && providerFor(r.account) !== PROVIDERS.claude) {
       const { label } = accountOf(r.account), q = quotas?.[r.account];
       if (!runnableAccounts().some((a) => a.key === r.account)) return { ...r, key: r.account, out: `${label} is not set up` };
       // Waiting for the reset, only a full account stops it.

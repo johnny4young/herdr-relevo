@@ -299,7 +299,7 @@ test("Deep review runs from the Action Panel, and Maintenance offers no snooze",
 
 test("the session finder resumes a session once when Enter reaches both handlers", () => {
   const finder = new SessionFinder();
-  const row = { project: "/work/app", title: "Fix", account: "a", id: "0b8e2a8c-1d2e-4f50-9a6b-7c8d9e0f1a2b" };
+  const row = { project: "/work/app", title: "Fix", account: "personal", id: "0b8e2a8c-1d2e-4f50-9a6b-7c8d9e0f1a2b" };
   finder.open(row);
   finder.open(row);
   assert.equal(fake.runs.filter(([name]) => name === "space.new" || name === "tab.new").length, 1);

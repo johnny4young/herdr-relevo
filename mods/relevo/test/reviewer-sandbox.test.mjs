@@ -658,3 +658,31 @@ test("real Codex CLI: afterTrust catches TOCTOU .codex/config.toml, hooks-only .
   assert.equal(await answerTrust({ address: "t-toctou", reviewer }), true);
   assert.deepEqual(calls(/^hc keys /), ["hc keys t-toctou enter"]);
 });
+
+test("real Codex CLI: reviewer sandbox denies a second configured Codex home auth.json and rejects when it is readable", real, async (t) => {
+  const { reviewerChecks } = await import("../lib/reviewer-sandbox.js");
+  const { home, root, app, runReal, runConfigCheck } = machine(t, "");
+  fs.mkdirSync(path.join(home, ".codex-work"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".codex", "auth.json"), '{"tok":"personal"}\n');
+  fs.writeFileSync(path.join(home, ".codex-work", "auth.json"), '{"tok":"work"}\n');
+  fake.codexSandbox = runReal;
+  fake.codexConfigCheck = runConfigCheck;
+  const cfg = {
+    CODEX_ACCOUNTS: [
+      { key: "codex", label: "Personal", letter: "X", launcher: "codex", home: ".codex" },
+      { key: "codex-work", label: "Work", letter: "W", launcher: "codex", home: ".codex-work" },
+    ],
+  };
+  const { exec, appHome } = await import("herdr");
+  const { checkReviewerSandbox } = reviewerChecks({
+    exec,
+    home: () => home,
+    appHome,
+    nodeBin: async () => process.execPath,
+    codexAuths: [".codex/auth.json", ".codex-work/auth.json"],
+  });
+  const strictArgs = PROVIDERS.codex.runArgs({ role: "reviewer", home: app, root, config: cfg });
+  await checkReviewerSandbox("codex", strictArgs, root);
+  const leakyArgs = strictArgs.map((a) => a.replace('"~/.codex-work/auth.json"="deny"', '"~/.codex-work/auth.json"="read"'));
+  await assert.rejects(checkReviewerSandbox("codex", leakyArgs, root), /can read ~\/\.codex-work\/auth\.json/);
+});

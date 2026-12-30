@@ -4,7 +4,8 @@ import * as config from "./config.js";
 import { FIVE_HOURS, fromClaude, windowOf, windowLabel } from "./lib/time.js";
 import { FABLE_LIMITS, NEAR_FULL, ROUTING_PAUSED, bestAlternate, fableLimit, isWaitStrategy, movedRoute, normalizePaused, quotaRisk, quotaStrategy, togglePaused, usedOf } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
-import { ACCOUNTS, CODEX, accountOf, allAccounts, envPrefix, launchArgv, pos, spaceFor } from "./lib/launch.js";
+import { ACCOUNTS, CODEX_ACCOUNTS, accountOf, allAccounts, envPrefix, launchAccount, launchArgv, pos, providerFor, spaceFor } from "./lib/launch.js";
+import { terminalAccount } from "./lib/handoff.js";
 import { shellArgv } from "./lib/session-env.js";
 import { BG_JOB_ID, SESSION_UUID } from "./lib/elsewhere.js";
 import { PROVIDERS, providerOf, providerOfApp, quotaOf } from "./lib/providers.js";
@@ -12,21 +13,27 @@ import { PROVIDERS, providerOf, providerOfApp, quotaOf } from "./lib/providers.j
 export const API_QUOTAS = "relevo.quota.api";
 export const quotaError = (key) => shared(API_QUOTAS)?.[key]?.error ?? null;
 
-export { ACCOUNTS, CODEX, OTHERS, accountOf, allAccounts, findAccount, forkArgv, launchArgv, providerFor } from "./lib/launch.js";
+export { ACCOUNTS, CODEX, CODEX_ACCOUNTS, OTHERS, accountOf, allAccounts, findAccount, forkArgv, launchArgv, providerFor, resolveAccount } from "./lib/launch.js";
 export const knownAccount = (key) => allAccounts().some((a) => a.key === key);
 // The accounts whose own Claude Code files (history, transcripts) Relevo reads.
 export const claudeAccounts = () => ACCOUNTS.filter((a) => providerOf(a) === PROVIDERS.claude && a.claudeDir);
 // Which CLIs the machine has, { bin: boolean }: Reviews looks once. One not looked for yet counts as there.
 export const CLI_FOUND = "relevo.cli.found";
 export const cliFound = (bin) => shared(CLI_FOUND)?.[bin] !== false;
-// A one-login CLI is off with USE_CODEX = false (Codex) or `on: false` (the others), and on a machine without it:
-// then it stays out of every list and every default.
+// Codex accounts follow USE_CODEX and CLI availability; other one-login CLIs follow `on !== false` and CLI availability.
 export const isOn = (a) => {
   const p = providerOf(a);
+  if (p === PROVIDERS.codex) return config.USE_CODEX !== false && a.on !== false && cliFound(p.bin);
   if (p.caps.accounts) return true;
-  return (a.key === CODEX.key ? config.USE_CODEX !== false : a.on !== false) && cliFound(p.bin);
+  return a.on !== false && cliFound(p.bin);
 };
-export const codexOn = () => isOn(CODEX);
+export const codexAccounts = () => CODEX_ACCOUNTS.filter(isOn);
+export const codexOn = () => codexAccounts().length > 0;
+export const canPauseAccount = (key) => {
+  const p = providerFor(key);
+  return p === PROVIDERS.claude || (p === PROVIDERS.codex && CODEX_ACCOUNTS.length > 1);
+};
+export const terminalAccountOf = (terminal) => terminalAccount(terminal, { accounts: allAccounts(), home: home() });
 export const agentAccounts = () => allAccounts().filter(isOn);
 // The accounts whose CLI Relevo can run unattended: Runs and Deep review offer only these.
 export const runnableAccounts = () => agentAccounts().filter((a) => providerOf(a).caps.runs);
@@ -127,7 +134,8 @@ export const full = (q) => (q?.blocked ? q.blocked.reason : q?.h5?.pct >= 100 ? 
 // Past this share of either window (or filling within 15 min) a new agent starts on another account.
 export { NEAR_FULL, ROUTING_PAUSED };
 export const hasRoom = (q) => !quotaRisk(q) && usedOf(q) < NEAR_FULL;
-export const pausedAccounts = () => normalizePaused(shared(ROUTING_PAUSED));
+// A pause nothing can undo any more, on what is now the only Codex account, doesn't count.
+export const pausedAccounts = () => new Set([...normalizePaused(shared(ROUTING_PAUSED))].filter(canPauseAccount));
 export const isRoutingPaused = (key) => pausedAccounts().has(key);
 // QUOTA_STRATEGY, the paused accounts and those out of Fable, for every caller that picks an alternate; tests may override them.
 export const routing = (opts = {}) => ({
@@ -177,7 +185,7 @@ export function warnBlocked({ key, note }, quotas) {
 export const resumeArgv = (key, id, { env = null } = {}) => {
   if (!SESSION_UUID.test(String(id ?? ""))) throw Error("Invalid session id");
   const { prefix, values } = envPrefix(env, 1);
-  return shellArgv(`${prefix}${accountOf(key).launcher} --resume ${pos(values.length + 1)}`, ...values, id);
+  return shellArgv(`${prefix}${launchAccount(key).launcher} --resume ${pos(values.length + 1)}`, ...values, id);
 };
 
 // Attaches to a Claude background session, tagging this terminal while attached so Reviews hides the duplicate.
@@ -187,7 +195,7 @@ export const attachArgv = (key, jobId) => {
     'hc=hc; command -v hc >/dev/null || hc="$HOME/.local/bin/hc"',
     '[ -n "${HC_TERMINAL_ID:-}" ] && "$hc" label "$HC_TERMINAL_ID" "agent.bg-attach=$1" >/dev/null 2>&1',
     'trap \'[ -n "${HC_TERMINAL_ID:-}" ] && "$hc" label "$HC_TERMINAL_ID" agent.bg-attach= >/dev/null 2>&1\' EXIT',
-    `${accountOf(key).launcher} attach "$1"`,
+    `${launchAccount(key).launcher} attach "$1"`,
   ].join("; ");
   return shellArgv(script, jobId);
 };

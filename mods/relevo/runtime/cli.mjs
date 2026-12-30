@@ -12,6 +12,8 @@ import { dismissInstructions, inspectInstructions, shareInstructions } from './c
 import { backupRemote, pushBackup } from './worktree.mjs';
 import { exec } from './run-git.mjs';
 import { removals } from '../lib/removal.js';
+import { CODEX_ACCOUNTS } from '../lib/launch.js';
+import { codexWorktreeHomes } from '../lib/codex-home.js';
 import { acquireOwned, alive, privateDir, readState, releaseOwned, stateDir, transaction } from './store.mjs';
 import { checksStopped, limitHeld, needsEngine } from '../lib/engine.js';
 import { processHost } from './host.mjs';
@@ -308,7 +310,10 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     // Maintenance's worktree backups and removals touch no run state.
     if (parsed.payload.action === 'backup-remote') return { code: 0, output: { ok: true, urls: await backupRemote(parsed.payload) } };
     if (parsed.payload.action === 'backup-push') return { code: 0, output: { ok: true, ...(await pushBackup(parsed.payload)) } };
-    if (parsed.payload.action === 'remove') return { code: 0, output: { ok: true, ...(await removals(exec).remove(parsed.payload)) } };
+    if (parsed.payload.action === 'remove') {
+      const userHome = deps.userHome ?? os.homedir();
+      return { code: 0, output: { ok: true, ...(await removals(exec, undefined, { codexHomes: () => codexWorktreeHomes(CODEX_ACCOUNTS, userHome), anchored: true }).remove(parsed.payload)) } };
+    }
     // These go on whatever happens to the panel that asked.
     if (parsed.payload.action === 'handoff') {
       return { code: 0, output: { result: await handoff({ home: parsed.home, payload: parsed.payload, host: (deps.host ?? processHost)({ appHome: parsed.home }), ...deps.handoffOptions }) } };

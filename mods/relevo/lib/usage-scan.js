@@ -317,9 +317,18 @@ export function addClaude(state, seen, file, { account, kind, project, cut }) {
   f.size = file.size;
 }
 
+// Moves Codex rows from each old account key to its new one, all at once: two accounts can swap theirs.
+export function rekeyCodexRows(state, moves) {
+  const moved = Object.entries(state.rows ?? {}).map(([key, values]) => [key, values, key.split("\t")])
+    .filter(([, , parts]) => parts[2] === "codex" && moves.has(parts[1]));
+  for (const [key] of moved) delete state.rows[key];
+  for (const [, values, parts] of moved) addRow(state, parts.with(1, moves.get(parts[1])).join("\t"), values);
+}
+
 // One Codex session's new events: keyed by session id so archiving, unarchiving or forking never counts a session twice.
-export function addCodex(state, file, { project, cut }) {
-  const f = state.files[file.path] ?? (state.files[file.path] = { size: 0, cwd: null, sid: null, forked: false });
+export function addCodex(state, file, { account = "codex", project, cut }) {
+  const f = state.files[file.path] ?? (state.files[file.path] = { size: 0, cwd: null, sid: null, forked: false, account });
+  f.account = account;
   if (file.cwd) f.cwd = file.cwd;
   if (file.sid) f.sid = file.sid;
   if (file.forkedFrom) f.forked = true;
@@ -357,7 +366,7 @@ export function addCodex(state, file, { project, cut }) {
     const day = dayKey(new Date(ts));
     if (day < cut) continue;
     const tokens = [Math.max(0, input - cached), 0, Math.max(0, cached), Math.max(0, output)];
-    addRow(state, [day, "codex", "codex", project(f.cwd), "main", "codex"].join("\t"), [...tokens, 1, 0, 0]);
+    addRow(state, [day, account, "codex", project(f.cwd), "main", "codex"].join("\t"), [...tokens, 1, 0, 0]);
     // By file name, which is how a run's recorded transcript is matched.
     addRun(state, sessionOf(file.path), f.cwd, ts, tokens[0] + tokens[2], tokens[3]);
   }

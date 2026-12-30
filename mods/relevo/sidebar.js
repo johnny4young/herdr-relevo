@@ -85,6 +85,11 @@ export class Sidebar {
       bag.track(cx.spawn(async () => {
         await this.elsewhere?.checkDirty();
       }));
+      if (this.revive?.needsCodexLabelCheck?.(termsList, agentsList)) {
+        bag.track(cx.spawn(async () => {
+          await this.revive.tick();
+        }));
+      }
     }));
     bag.track(cx.timer.every(600000, paced((cx) => bag.track(cx.spawn(async () => {
       await syncFolders();

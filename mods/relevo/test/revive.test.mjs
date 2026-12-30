@@ -310,7 +310,10 @@ test("account and CODEX_HOME helpers validate strictly", () => {
   assert.equal(missingAccountOf({ kind: "claude", account: "deleted-work" }, ACCOUNTS), "deleted-work");
   assert.equal(missingAccountOf({ kind: "claude", account: "codex" }, ACCOUNTS), "codex");
   assert.equal(missingAccountOf({ kind: "claude", account: "bad\nkey" }, ACCOUNTS), "bad key");
-  assert.equal(missingAccountOf({ kind: "codex", account: "deleted-work" }, ACCOUNTS), null);
+  assert.equal(missingAccountOf({ kind: "codex", account: null }, ACCOUNTS), null);
+  assert.equal(missingAccountOf({ kind: "codex", account: "deleted-work" }, ACCOUNTS), "deleted-work");
+  assert.equal(missingAccountOf({ kind: "codex", account: "codex-work" }, [...ACCOUNTS, { key: "codex-work", provider: "codex" }]), null);
+  assert.equal(missingAccountOf({ kind: "agy", account: "deleted-work" }, ACCOUNTS), null);
 
   assert.equal(normalizeCodexHome("/home/test/.codex-work", "/home/test"), "/home/test/.codex-work");
   assert.equal(normalizeCodexHome("~/.codex-work/", "/home/test"), "/home/test/.codex-work");
@@ -841,4 +844,7 @@ test("ReviveWatch skips terminals carrying relevo.reviewer-session even when age
   await watch.tick();
   assert.deepEqual(calls(/^hc label /), []);
   assert.deepEqual(fake.stored[REBOOT_DROP] ?? [], []);
+  // The tick leaves such a tab alone, so it must not ask for one every few seconds either.
+  const reused = { ...fake.terminals[0], agent: "codex", foreground: { pid: 100, argv: ["codex"] } };
+  assert.equal(watch.needsCodexLabelCheck([reused], fake.agents), false);
 });

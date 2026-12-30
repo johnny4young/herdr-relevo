@@ -128,7 +128,9 @@ function icon(p, size, color) {
 let frame = null;
 const setup = () => frame?.setup ?? shared("relevo.setup") ?? { accounts: {}, contexts: [] };
 
-function repoAccount(cwd) {
+const APP_PROVIDER = { claude: "claude", "claude-code": "claude", codex: "codex", antigravity: "agy", agy: "agy" };
+
+function repoContext(cwd) {
   if (frame?.repos.has(cwd)) return frame.repos.get(cwd);
   const { contexts } = setup(), parts = (cwd ?? "").split("/");
   const folders = frame?.folders ?? shared("space-folders")?.[""]?.list ?? [];
@@ -136,9 +138,20 @@ function repoAccount(cwd) {
     const names = folders.find((f) => f.id === c.key)?.match?.split(", ") ?? [];
     return names.some((n) => n && parts.includes(n));
   });
-  const account = (owner ?? contexts[0])?.account ?? null;
-  frame?.repos.set(cwd, account);
-  return account;
+  const ctx = owner ?? contexts[0] ?? null;
+  frame?.repos.set(cwd, ctx);
+  return ctx;
+}
+
+function resolvedAccountKey(a, labels) {
+  const { accounts, apps } = setup();
+  const appName = a.program?.key ?? a.app;
+  const appProvider = APP_PROVIDER[appName] ?? null;
+  const appKey = apps?.[appName] ?? null;
+  const rawLabel = labels["agent.account"] || null;
+  const labelProvider = rawLabel ? (accounts[rawLabel]?.provider ?? APP_PROVIDER[rawLabel] ?? null) : null;
+  const validLabel = rawLabel && !(labelProvider && appProvider && labelProvider !== appProvider) ? rawLabel : null;
+  return validLabel || appKey;
 }
 
 // Background shells or wakeups the Claude hook reports (agent.bg); full text in the tooltip.
@@ -155,14 +168,14 @@ function backgroundTag(t, a, labels) {
 const CHIP_LETTER = 9;
 
 function accountTag(t, a, labels, pane, { ticket = true } = {}) {
-  const { accounts, apps } = setup();
-  const appKey = apps?.[a.program?.key ?? a.app] ?? null;
-  const acctKey = labels["agent.account"] || appKey;
+  const { accounts } = setup();
+  const acctKey = resolvedAccountKey(a, labels);
   const acc = accounts[acctKey], jira = ticket ? labels["agent.jira"] : null;
   if (!acc && !jira) return null;
-  // A repo's account is a Claude one, so Codex or Antigravity can't be borrowing it.
-  const borrowed = acc && !acc.single && acctKey !== repoAccount(pane?.cwd ?? a.cwd);
-  const tip = [acc && `${acc.label} account${borrowed ? `, borrowed: this repo uses ${accounts[repoAccount(pane?.cwd ?? a.cwd)]?.label ?? "another"}` : ""}`, jira].filter(Boolean).join(" · ");
+  const ctx = repoContext(pane?.cwd ?? a.cwd);
+  const expectedKey = acc ? ((acc.provider ?? "claude") === "codex" ? (ctx?.codexAccount ?? null) : (ctx?.account ?? null)) : null;
+  const borrowed = Boolean(acc && !acc.single && expectedKey && acctKey !== expectedKey);
+  const tip = [acc && `${acc.label} account${borrowed ? `, borrowed: this repo uses ${accounts[expectedKey]?.label ?? "another"}` : ""}`, jira].filter(Boolean).join(" · ");
   // Local agents only: a handoff reads and starts things on this computer.
   const canMove = Boolean(acc) && !a.address.includes("/");
   return h_flex().id(`acct-${a.address}`).flex_none().gap(4).items_center().tooltip(canMove ? `${tip} · Click to continue with another account` : tip)
@@ -740,7 +753,7 @@ export default class Agents extends View {
         .when(away, (el) => el.opacity(0.5))
         // Entering a row redraws it, so only that row builds its card, and keeps it when the pointer leaves for the card.
         .child(hoverCard(t, `card-${a.address}`, line, this.cardFor === a.address ? agentCard(t, {
-          name, what, account: setup().accounts[own["agent.account"]]?.label, cwd, branch: paneOf.get(a.pane)?.branch, pr, machine: machineTip,
+          name, what, account: setup().accounts[resolvedAccountKey(a, own)]?.label, cwd, branch: paneOf.get(a.pane)?.branch, pr, machine: machineTip,
         }) : []))
         .when(Boolean(second), (el) => el.child(second));
     };

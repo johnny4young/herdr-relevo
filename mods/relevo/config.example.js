@@ -12,6 +12,14 @@ export const ACCOUNTS = [
 ];
 
 export const CODEX = { key: "codex", label: "Codex", letter: "X", launcher: "codex", bg: "#4fd6be", fg: "#1e2030" };
+// Optional: replace CODEX above with CODEX_ACCOUNTS when you keep separate Codex accounts for different purposes
+// (for example, personal and work — not for quota pooling). `home` is the CODEX_HOME folder relative to `$HOME`
+// (default ".codex"); declare `home` explicitly whenever `launcher` is a
+// shell alias, function, or wrapper script, or sets CODEX_HOME to an absolute path.
+// export const CODEX_ACCOUNTS = [
+//   { key: "codex-personal", label: "Codex Personal", letter: "X", launcher: "codex", home: ".codex", bg: "#4fd6be", fg: "#1e2030" },
+//   { key: "codex-work", label: "Codex Work", letter: "W", launcher: "codex -p work", home: ".codex-work", bg: "#7aa2f7", fg: "#1e2030" },
+// ];
 // false: Codex stays out of every account list and every default (runs, second opinions, deep reviews, handoffs).
 export const USE_CODEX = true;
 
@@ -21,7 +29,7 @@ export const OTHER_CLIS = [];
 export const IGNORED_CLIS = [];
 
 // The first context is the default. The others claim the repos whose GitHub owner is in `orgs`,
-// and each gets a space folder with that key.
+// and each gets a space folder with that key. With CODEX_ACCOUNTS, an optional `codexAccount` pins that context's Codex account.
 export const CONTEXTS = [
   { key: "personal", label: "Personal", account: "personal", color: "ansi2" },
   { key: "work", label: "Work", account: "work", color: "ansi4", orgs: ["your-org"] },

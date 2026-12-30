@@ -2,7 +2,8 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { exec, home, panes, props, shared, terminals, openOverlay, closeOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
-import { accountOf, chip, claudeAccounts, codexOn, launchArgv, openInFolder, resumeArgv } from "./accounts.js";
+import { accountOf, chip, claudeAccounts, codexAccounts, launchArgv, openInFolder, resumeArgv, terminalAccountOf } from "./accounts.js";
+import { codexHomeDir } from "./lib/codex-home.js";
 import { contextOfPath, inFocus } from "./context.js";
 import { focusedCwd } from "./panelbar.js";
 import { emptyState, fieldFrame, grabFocus, icon, lit, skeletonRows, surface } from "./ui.js";
@@ -30,7 +31,7 @@ const DETAILS = 'for s; do k=${s%%|*}; id=${s##*|}; d=${s#*|}; d=${d%|*}; key="$
 const MISSING = 'for p; do [ -d "$p" ] || printf "%s\\n" "$p"; done';
 const STAT_HISTORY = 'for s; do f=${s#*|}; [ -f "$f" ] && stat -f "%m:%z" "$f" 2>/dev/null || stat -c "%Y:%s" "$f" 2>/dev/null; done';
 // Codex sessions a person had, by their first line, with the names Codex gives them: scripts (`codex exec`) write there too.
-export const CODEX_INDEX = 'h=$1/.codex; d="$h/sessions"; [ -d "$d" ] && '
+export const CODEX_INDEX = 'h=$1; d="$h/sessions"; [ -d "$d" ] && '
   + 'find "$d" -name "*.jsonl" -type f -mtime -30 -exec env LC_ALL=C awk \'FNR == 1 && /"source":"(cli|vscode)"/ && match($0, /"cwd":"[^"]*"/) '
   + '{ print FILENAME "\t" substr($0, RSTART + 7, RLENGTH - 8) } { nextfile }\' {} + | while IFS="$(printf "\\t")" read -r f cwd; do '
   + 'printf "%s\\t%s\\t%s\\n" "$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")" "$f" "$cwd"; done; '
@@ -44,11 +45,14 @@ function withOpen(app, sessions) {
   const cwdOf = new Map(panes().map((p) => [p.terminal, p.cwd]));
   const live = terminals().filter((k) => k.state === "live" && providerOfApp(k.agent)?.key === app).map((k) => ({
     at: k.created_ms ?? 0, names: JSON.stringify([k.argv, k.foreground?.argv, k.labels]),
+    acct: terminalAccountOf(k),
     folders: new Set([cwdOf.get(k.address), k.foreground?.cwd, k.cwd].filter(Boolean).map(folderOf)),
   }));
+  const sameAccount = (k, s) => !k.acct || !s.account || k.acct === s.account;
   return sessions.flatMap((s) => {
-    const here = live.filter((k) => k.folders.has(folderOf(s.project)));
-    if (live.some((k) => k.names.includes(s.id)) || here.some((k) => s.at >= k.at)) return [];
+    const mine = live.filter((k) => sameAccount(k, s));
+    const here = mine.filter((k) => k.folders.has(folderOf(s.project)));
+    if (mine.some((k) => k.names.includes(s.id)) || here.some((k) => s.at >= k.at)) return [];
     return [here.length || Date.now() - s.at < RECENT_MS ? { ...s, maybeOpen: true } : s];
   });
 }
@@ -128,14 +132,17 @@ export class SessionFinder {
 
   // Antigravity's and Codex's. One open in a tab here is left out; one that may be open says so.
   async otherSessions() {
-    const [agy, codex] = await Promise.all([
+    const userHome = home();
+    const codexList = codexAccounts().map((a) => ({ a, dir: codexHomeDir(a, userHome) })).filter((x) => x.dir);
+    const [agy, ...codexRuns] = await Promise.all([
       agyConversations().catch(() => ({ list: [] })),
-      codexOn() ? exec("sh", ["-c", CODEX_INDEX, "sh", home()]).catch(() => null) : null,
+      ...codexList.map(({ dir }) => exec("sh", ["-c", CODEX_INDEX, "sh", dir]).catch(() => null)),
     ]);
     const working = new Set((shared(AGY_SESSIONS) ?? []).filter((s) => s.state === "working").map((s) => s.id));
     const typed = agy.list.filter((s) => !working.has(s.id))
       .map((s) => ({ account: agyAccount().key, provider: "agy", at: Math.max(s.at, agy.times.get(s.path) * 1000), project: s.cwd, id: s.id, title: s.title }));
-    return [...withOpen("agy", typed), ...withOpen("codex", parseCodexIndex(codex?.stdout ?? ""))];
+    const codexSessions = codexList.flatMap(({ a }, i) => parseCodexIndex(codexRuns[i]?.stdout ?? "", a.key));
+    return [...withOpen("agy", typed), ...withOpen("codex", codexSessions)];
   }
 
   close() {
