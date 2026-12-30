@@ -12,7 +12,8 @@ import { fake, resetFake, calls } from "./fake/herdr.mjs";
 import { click, fakeCx, find, text, flush as settle } from "./fake/ui.mjs";
 import { fakeHost, tempHome, withProcesses } from "./fake/process.mjs";
 
-const { Handoff, openHandoff, openDesktopHandoff, handoffFrom, closeHandedOff, tellHandoff } = await import("../handoff.js");
+const { Handoff, handoffAgent, openHandoff, stoppedFableAgent, openDesktopHandoff, handoffFrom, closeHandedOff, tellHandoff } = await import("../handoff.js");
+const { REVIEWER_SESSION_LABEL } = await import("../lib/agent-wait.js");
 const { handoff, seedResume, takeOutcomes } = await import("../runtime/handoff.mjs");
 const { handoffNotice, outcomesFolder } = await import("../lib/handoff.js");
 const { main } = await import("../runtime/cli.mjs");
@@ -1018,4 +1019,28 @@ test("a Fable agent is not offered an account out of Fable until its mark is cle
   find(tree, `handoff-clear-fable-${TO.key}`).handlers.on_click({}, cx);
   assert.equal(picked.length, 2, "Clear does not start a handoff");
   assert.equal(enter("fable"), TO.key);
+});
+
+test("a reviewer is never handed off: its limits are launch arguments no next agent would get", async () => {
+  const labels = { "agent.account": FROM.key, "agent.stop": "rate_limit", "agent.fable": "1700000000", [REVIEWER_SESSION_LABEL]: UUID };
+  fake.agents = [agent("r1", { status: "working", focused: true })];
+  fake.panes = [{ pane: "p-r1", terminal: "r1", cwd: "/work/app" }];
+  fake.terminals = [{ address: "r1", state: "live", agent: "claude", labels }];
+  const popups = fake.overlays.length;
+  openHandoff("r1", "quota");
+  assert.equal(fake.overlays.length, popups);
+  assert.match(fake.notices.at(-1).title, /reviewer can't continue/);
+  assert.equal(handoffAgent(FROM.key), null, "nor picked for its account, even working or focused");
+  assert.equal(stoppedFableAgent(FROM.key), null);
+
+  const res = await handoff({
+    home: APP,
+    payload: { terminal: "r1", to: TO.key, from: FROM.key, space: "sp1", tab: "review", cwd: "/work/app", transcript: SESSION, reason: "quota" },
+    host: fakeHost({ home: HOME, appHome: APP }),
+    config: SKIP,
+  });
+  assert.match(res.error, /reviewer can't continue/);
+  assert.equal(calls(/^hc interrupt/).length, 0, "it keeps working");
+  assert.equal(tabNews().length, 0);
+  await takeOutcomes(APP, res.id);
 });

@@ -13,6 +13,7 @@ import { sendNotice } from "../lib/handoff.js";
 import { clearAndSend } from "../runtime/clear-send.mjs";
 
 const { ACCOUNTS } = await import("../accounts.js");
+const { REVIEWER_SESSION_LABEL } = await import("../lib/agent-wait.js");
 const { cacheExpiryAlerts } = await import("../alerts.js");
 const { Handoff } = await import("../handoff.js");
 const { QuickReplies, openReplies } = await import("../replies.js");
@@ -121,6 +122,15 @@ test("a heavy cache about to expire is told once per message, and never from an 
   for (let i = 0; i < 2; i++) await tick();
   assert.equal(fake.notices.length, 1);
   assert.match(fake.notices[0].title, /5m/);
+
+  // Hookless reviewer terminals do not raise prompt-cache expiry alerts.
+  fake.notices.length = 0;
+  fake.stored["relevo.cache.alerted"] = {};
+  const revAt = lastMessage(t, 3305);
+  fake.terminals[0].labels[REVIEWER_SESSION_LABEL] = "11111111-2222-4333-8444-555555555555";
+  shares(revAt);
+  await tick();
+  assert.deepEqual(fake.notices, []);
 });
 
 test("Quick replies never offers to clear a cache that is still warm", async (t) => {

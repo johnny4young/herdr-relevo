@@ -1610,7 +1610,7 @@ test("a reviewer that did not open waits for a retry, and new work starts withou
   assert.equal(task().reviewerOpenError, null);
 });
 
-async function rateLimitFixture({ maxMinutes = 20 } = {}) {
+async function rateLimitFixture({ maxMinutes = 20, reviewOnly = false, accounts = [{ key: "personal", claudeDir: ".claude" }, { key: "work", claudeDir: ".claude-work" }] } = {}) {
   const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-rl-"));
   const home = path.join(base, "home"), userHome = path.join(base, "user"), root = path.join(base, "repo");
   fs.mkdirSync(home); fs.mkdirSync(path.join(userHome, ".cache", "herdr-relevo"), { recursive: true }); fs.mkdirSync(root);
@@ -1620,7 +1620,7 @@ async function rateLimitFixture({ maxMinutes = 20 } = {}) {
   fs.writeFileSync(path.join(root, "README.md"), "fixture\n");
   execFileSync("git", ["add", "."], { cwd: root }); execFileSync("git", ["commit", "-qm", "fixture"], { cwd: root });
   fs.writeFileSync(path.join(home, "relevo-goals.json"), JSON.stringify({ goals: [{ id: "g1", state: "open" }] }));
-  const sends = [], interrupts = [];
+  const sends = [], interrupts = [], labelCalls = [];
   const actorState = new Map();
   let now = Date.parse("2026-01-02T12:00:00Z");
   const runCommand = async ([, ...args]) => {
@@ -1630,22 +1630,43 @@ async function rateLimitFixture({ maxMinutes = 20 } = {}) {
       if (st.unreadable) return { code: 1, stdout: "", stderr: "timed out" };
       return { code: 0, stdout: JSON.stringify({ state: "live", status: { app: "claude", state: st.state }, labels: st.labels ?? {}, report: st.report ?? null, cwd: root, turn: st.turn ?? 1 }) };
     }
+    if (args[0] === "label") {
+      labelCalls.push(args);
+      const addr = args[1];
+      const st = actorState.get(addr) ?? { state: "idle", labels: {} };
+      st.labels = { ...(st.labels ?? {}) };
+      for (const pair of args.slice(2)) {
+        const eq = pair.indexOf("=");
+        if (eq > 0) st.labels[pair.slice(0, eq)] = pair.slice(eq + 1);
+      }
+      actorState.set(addr, st);
+      return { code: 0, stdout: "", stderr: "" };
+    }
     if (args[0] === "send") { sends.push(args); return { code: 0, stdout: "", stderr: "" }; }
     if (args[0] === "interrupt") { interrupts.push(args[1]); return { code: 0, stdout: "" }; }
     throw new Error(`unexpected hc ${args[0]}`);
   };
   const runtime = createRuntime({
-    home, userHome, runCommand, clock: () => now,
+    home, userHome, runCommand, clock: () => now, accounts,
     fingerprintImpl: async () => "rev-1",
     checksImpl: async () => [{ argv: ["npm", "test"], code: 0, stdout: "", stderr: "" }],
   });
   const created = await runtime.command({ action: "create", start: true, task: {
     goalId: "g1", title: "Rate limited run", criteria: "Completes after reset", root,
-    executor: { address: "exec-rl", label: "Personal" }, reviewer: { address: "rev-rl", label: "Work" },
-    checks: [["npm", "test"]], maxRounds: 2, maxMinutes,
+    ...(reviewOnly
+      ? { reviewOnly: true, reviewBase: "b".repeat(40), pr: { url: "https://github.com/me/app/pull/7", number: 7, headRef: "feat/x", clone: root, head: "a".repeat(40) } }
+      : { executor: { address: "exec-rl", label: "Personal" } }),
+    reviewer: { address: "rev-rl", label: "Work" },
+    checks: reviewOnly ? [] : [["npm", "test"]], maxRounds: 2, maxMinutes,
   } });
   const taskId = created.result.taskId;
   const writeQuota = (account, payload) => fs.writeFileSync(path.join(userHome, ".cache", "herdr-relevo", `quota-${account}.json`), JSON.stringify(payload));
+  const writeTranscript = (claudeDir, sid, entries, slug = "-repo") => {
+    const file = path.join(userHome, claudeDir, "projects", slug, `${sid}.jsonl`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, entries.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join("\n") + "\n");
+    return file;
+  };
   const report = (status, summary) => {
     const t = runtime.read().tasks.find((x) => x.id === taskId), a = t.attempts.at(-1);
     const token = sends.map((args) => args.at(-1)).find((txt) => txt.includes(a.id))?.match(/"token":"([^"]+)"/)?.[1];
@@ -1653,8 +1674,9 @@ async function rateLimitFixture({ maxMinutes = 20 } = {}) {
     fs.writeFileSync(path.join(reports, `${a.id}.json`), JSON.stringify({ attemptId: a.id, token, status, summary }));
   };
   return {
-    base, home, userHome, runtime, taskId, sends, interrupts, writeQuota, report,
+    base, home, userHome, runtime, taskId, sends, interrupts, labelCalls, writeQuota, writeTranscript, report,
     task: () => runtime.read().tasks.find((x) => x.id === taskId),
+    actor: (addr) => actorState.get(addr),
     setActor: (addr, val) => actorState.set(addr, val),
     setNow: (ms) => { now = ms; },
     get now() { return now; },
@@ -2064,4 +2086,240 @@ test("a second opinion never runs a check in the writer's Python environment, in
   assert.equal(task().attempts.at(-1).role, "reviewer", "a check that did not run sends nothing back to the writer");
   assert.deepEqual(results(), [["sh", 0, "v = 3\n"], ["npm", "skipped", reason], [".venv/bin/pytest", "skipped", reason]]);
   assert.deepEqual(task().attempts.find((a) => a.role === "executor").tests, { passed: 1, total: 1 });
+});
+
+test("Runs: hookless Claude reviewer learns Fable and general rate limits from its session transcript, stays idempotent, and resists spoofs", async (t) => {
+  const SID = "11111111-2222-4333-8444-555555555555";
+  const f = await rateLimitFixture({ reviewOnly: true });
+  t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+  f.setActor("rev-rl", { state: "idle", labels: { "agent.account": "work", "relevo.reviewer-session": SID, "agent.model": "fable" } });
+  await f.runtime.tick();
+  await f.runtime.tick();
+  assert.equal(f.task().state, "running");
+
+  const stopMs = f.now + 10_000, stopSec = Math.floor(stopMs / 1000);
+  f.setNow(stopMs);
+  const file = f.writeTranscript(".claude-work", SID, [{
+    type: "assistant", isApiErrorMessage: true, error: "rate_limit", timestamp: new Date(stopMs).toISOString(),
+    message: { model: "<synthetic>", content: [{ type: "text", text: "Fable limit reached · resets Mon 12:00am" }] },
+  }]);
+  f.setActor("rev-rl", { state: "done", labels: { "agent.account": "work", "relevo.reviewer-session": SID, "agent.model": "fable" } });
+  await f.runtime.tick();
+
+  assert.equal(f.task().state, "blocked");
+  assert.equal(f.task().stoppedBy, "limit");
+  assert.match(f.task().stoppedWhy, /Wait or start another review\.$/);
+  assert.equal(f.labelCalls.length, 1);
+  assert.equal(f.actor("rev-rl").labels["agent.stop"], "rate_limit");
+  assert.equal(f.actor("rev-rl").labels["agent.fable"], String(stopSec));
+  assert.equal(f.actor("rev-rl").labels["agent.transcript"], file);
+
+  // Subsequent ticks are idempotent: no redundant hc label calls.
+  await f.runtime.tick();
+  assert.equal(f.labelCalls.length, 1);
+
+  // Non-Fable rate limit sets agent.stop=rate_limit and clears prior agent.fable.
+  const genMs = stopMs + 20_000;
+  f.setNow(genMs);
+  f.writeQuota("work", { updated: genMs / 1000, rate_limits: { five_hour: { used_percentage: 100, resets_at: genMs / 1000 + 3600 } } });
+  f.writeTranscript(".claude-work", SID, [{
+    type: "assistant", isApiErrorMessage: true, error: "rate_limit", timestamp: new Date(genMs).toISOString(),
+    message: { model: "<synthetic>", content: [{ type: "text", text: "You've hit your session limit · resets 3:45pm" }] },
+  }]);
+  await f.runtime.tick();
+  assert.equal(f.actor("rev-rl").labels["agent.stop"], "rate_limit");
+  assert.equal(f.actor("rev-rl").labels["agent.fable"], "");
+
+  // Negative controls on the same fixture: spoofed user prompt, spoofed normal assistant reply, symlinked transcript,
+  // invalid sessionId, hooked executor, and hooked reviewer reporting without relevo.reviewer-session.
+  for (const [label, runCase] of [
+    ["spoofed user prompt", async (fx) => {
+      fx.writeTranscript(".claude-work", SID, [{ type: "user", timestamp: new Date(fx.now + 5000).toISOString(), message: { content: "Fable limit reached" } }]);
+      fx.setActor("rev-rl", { state: "done", labels: { "agent.account": "work", "relevo.reviewer-session": SID } });
+      await fx.runtime.tick();
+      assert.equal(fx.task().state, "running");
+      assert.equal(fx.actor("rev-rl").labels["agent.stop"], undefined);
+    }],
+    ["spoofed normal assistant reply", async (fx) => {
+      fx.writeTranscript(".claude-work", SID, [{ type: "assistant", timestamp: new Date(fx.now + 5000).toISOString(), message: { model: "claude-fable-5-1", content: [{ type: "text", text: "Fable limit reached" }] } }]);
+      fx.setActor("rev-rl", { state: "done", labels: { "agent.account": "work", "relevo.reviewer-session": SID } });
+      await fx.runtime.tick();
+      assert.equal(fx.task().state, "running");
+      assert.equal(fx.actor("rev-rl").labels["agent.stop"], undefined);
+    }],
+    ["symlinked jsonl", async (fx) => {
+      const target = path.join(fx.base, "outside.jsonl");
+      fs.writeFileSync(target, `${JSON.stringify({ type: "assistant", isApiErrorMessage: true, error: "rate_limit", timestamp: new Date(fx.now + 5000).toISOString(), message: { model: "<synthetic>", content: [{ type: "text", text: "Fable limit reached" }] } })}\n`);
+      const dir = path.join(fx.userHome, ".claude-work", "projects", "-repo");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.symlinkSync(target, path.join(dir, `${SID}.jsonl`));
+      fx.setActor("rev-rl", { state: "done", labels: { "agent.account": "work", "relevo.reviewer-session": SID } });
+      await fx.runtime.tick();
+      assert.equal(fx.task().state, "running");
+      assert.equal(fx.labelCalls.length, 0);
+    }],
+    ["invalid sessionId", async (fx) => {
+      fx.setActor("rev-rl", { state: "done", labels: { "agent.account": "work", "relevo.reviewer-session": "../escape" } });
+      await fx.runtime.tick();
+      assert.equal(fx.task().state, "running");
+      assert.equal(fx.labelCalls.length, 0);
+    }],
+    ["hooked reviewer without relevo.reviewer-session", async (fx) => {
+      fx.writeTranscript(".claude-work", SID, [{ type: "assistant", isApiErrorMessage: true, error: "rate_limit", timestamp: new Date(fx.now + 5000).toISOString(), message: { model: "<synthetic>", content: [{ type: "text", text: "Fable limit reached" }] } }]);
+      fx.setActor("rev-rl", { state: "done", labels: { "agent.account": "work", "agent.stop": "rate_limit" } });
+      fx.report("completed", "Looks good");
+      await fx.runtime.tick();
+      assert.equal(fx.task().state, "needs_you");
+      assert.equal(fx.labelCalls.length, 0, "never races with relevo-labels.sh on hooked reviewers");
+    }],
+  ]) {
+    const fx = await rateLimitFixture({ reviewOnly: true });
+    t.after(() => fs.rmSync(fx.base, { recursive: true, force: true }));
+    fx.setActor("rev-rl", { state: "idle", labels: { "agent.account": "work", "relevo.reviewer-session": SID } });
+    await fx.runtime.tick();
+    await fx.runtime.tick();
+    assert.equal(fx.task().state, "running", label);
+    await runCase(fx);
+  }
+
+  // Hooked executor negative control: role === "executor" is never probed even if a synthetic limit exists.
+  const execFx = await rateLimitFixture({ reviewOnly: false });
+  t.after(() => fs.rmSync(execFx.base, { recursive: true, force: true }));
+  execFx.setActor("exec-rl", { state: "idle", labels: { "agent.account": "personal" } });
+  await execFx.runtime.tick();
+  execFx.writeTranscript(".claude", SID, [{ type: "assistant", isApiErrorMessage: true, error: "rate_limit", timestamp: new Date(execFx.now + 5000).toISOString(), message: { model: "<synthetic>", content: [{ type: "text", text: "Fable limit reached" }] } }]);
+  execFx.setActor("exec-rl", { state: "done", labels: { "agent.account": "personal", "relevo.reviewer-session": SID } });
+  await execFx.runtime.tick();
+  assert.equal(execFx.task().state, "running");
+  assert.equal(execFx.labelCalls.length, 0);
+});
+
+test("Runs: a run's limited reviewer goes on in its own tab, or is unlocked with that tab open", async (t) => {
+  const SID = "33333333-4444-4555-8666-777777777777", labels = { "agent.account": "work", "relevo.reviewer-session": SID };
+  const held = async () => {
+    const f = await rateLimitFixture();
+    t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+    f.setActor("rev-rl", { state: "idle", labels });
+    await f.runtime.tick();
+    f.report("completed", "Written");
+    f.setActor("exec-rl", { state: "done", labels: { "agent.account": "personal" } });
+    for (let i = 0; i < 4 && f.task().attempts.at(-1).role !== "reviewer"; i++) await f.runtime.tick();
+    assert.equal(f.task().attempts.at(-1).role, "reviewer");
+    f.writeTranscript(".claude-work", SID, [{ type: "assistant", isApiErrorMessage: true, error: "rate_limit", timestamp: new Date(f.now + 5000).toISOString(), message: { model: "<synthetic>", content: [{ type: "text", text: "Fable limit reached" }] } }]);
+    f.setActor("rev-rl", { state: "done", labels });
+    await f.runtime.tick();
+    assert.equal(f.task().state, "blocked");
+    assert.match(f.task().stoppedWhy, /Wait or go on in its tab\.$/);
+    return f;
+  };
+  const went = await held();
+  went.setActor("rev-rl", { state: "working", labels: went.actor("rev-rl").labels });
+  await went.runtime.tick();
+  assert.equal(went.task().state, "running");
+  went.report("completed", "Clean");
+  went.setActor("rev-rl", { state: "done", labels });
+  await went.runtime.tick();
+  assert.equal(went.task().state, "needs_you");
+
+  const unlocked = await held(), last = () => unlocked.task().attempts.at(-1);
+  await unlocked.runtime.command({ action: "reconcile", taskId: unlocked.taskId, attemptId: last().id, confirmStopped: true });
+  assert.equal(last().state, "abandoned");
+  await unlocked.runtime.command({ action: "resume", taskId: unlocked.taskId });
+  await unlocked.runtime.tick();
+  assert.deepEqual([last().role, unlocked.task().round], ["executor", 2], "a new round");
+
+  const closed = await held(), now = closed.now / 1000;
+  closed.actor("rev-rl").labels["relevo.wait-reset"] = `${now + 1800}:${now}:1`;
+  await closed.runtime.tick();
+  assert.equal(closed.task().state, "running");
+  closed.setActor("rev-rl", { gone: true });
+  await closed.runtime.tick();
+  assert.match(closed.task().stoppedWhy, /can't open another reviewer\.$/);
+});
+
+test("Runs: hookless reviewer recovery, report-path single-write cleanup, stale limits, server_error, and unreadable tail", async (t) => {
+  const SID = "22222222-3333-4444-8555-666666666666";
+
+  // (a) Fable limit -> same-second real assistant answer + valid report clears agent.stop and relevo.wait-reset in one hc label.
+  const a = await rateLimitFixture({ reviewOnly: true });
+  t.after(() => fs.rmSync(a.base, { recursive: true, force: true }));
+  a.setActor("rev-rl", { state: "idle", labels: { "agent.account": "work", "relevo.reviewer-session": SID } });
+  await a.runtime.tick();
+  await a.runtime.tick();
+  assert.equal(a.task().state, "running");
+  const t1 = a.now + 5000, t1Sec = Math.floor(t1 / 1000);
+  a.setNow(t1);
+  a.writeTranscript(".claude-work", SID, [{ type: "assistant", isApiErrorMessage: true, error: "rate_limit", timestamp: new Date(t1).toISOString(), message: { model: "<synthetic>", content: [{ type: "text", text: "Fable limit reached" }] } }]);
+  a.setActor("rev-rl", { state: "done", labels: { "agent.account": "work", "relevo.reviewer-session": SID } });
+  await a.runtime.tick();
+  assert.equal(a.task().state, "blocked");
+  a.actor("rev-rl").labels["relevo.wait-reset"] = `${t1Sec + 3600}:${t1Sec}:1`;
+  a.labelCalls.length = 0;
+  // Same-second answer + report.
+  a.writeTranscript(".claude-work", SID, [
+    { type: "assistant", isApiErrorMessage: true, error: "rate_limit", timestamp: new Date(t1).toISOString(), message: { model: "<synthetic>", content: [{ type: "text", text: "Fable limit reached" }] } },
+    { type: "assistant", timestamp: new Date(t1).toISOString(), message: { model: "claude-fable-5-1", content: [{ type: "text", text: "Done reviewing." }] } },
+  ]);
+  a.report("completed", "Clean");
+  await a.runtime.tick();
+  assert.equal(a.task().state, "needs_you");
+  assert.equal(a.labelCalls.length, 1, "single hc label write on report path");
+  assert.equal(a.actor("rev-rl").labels["agent.stop"], "");
+  assert.equal(a.actor("rev-rl").labels["relevo.wait-reset"], "");
+
+  // (b) Valid report followed by a Fable limit on the closing message preserves agent.fable, clears agent.stop, and completes.
+  const b = await rateLimitFixture({ reviewOnly: true });
+  t.after(() => fs.rmSync(b.base, { recursive: true, force: true }));
+  b.setActor("rev-rl", { state: "idle", labels: { "agent.account": "work", "relevo.reviewer-session": SID } });
+  await b.runtime.tick();
+  await b.runtime.tick();
+  assert.equal(b.task().state, "running");
+  const tb = b.now + 5000, tbSec = Math.floor(tb / 1000);
+  b.setNow(tb);
+  const bFile = b.writeTranscript(".claude-work", SID, [{ type: "assistant", isApiErrorMessage: true, error: "rate_limit", timestamp: new Date(tb).toISOString(), message: { model: "<synthetic>", content: [{ type: "text", text: "Fable limit reached" }] } }]);
+  b.setActor("rev-rl", { state: "done", labels: { "agent.account": "work", "relevo.reviewer-session": SID, "agent.stop": "rate_limit" } });
+  b.report("completed", "Report written before closing Fable error");
+  await b.runtime.tick();
+  assert.equal(b.task().state, "needs_you");
+  assert.equal(b.labelCalls.length, 1);
+  assert.equal(b.actor("rev-rl").labels["agent.fable"], String(tbSec));
+  assert.equal(b.actor("rev-rl").labels["agent.transcript"], bFile);
+  assert.equal(b.actor("rev-rl").labels["agent.stop"], "");
+
+  // (c) Stale earlier limit (at < attemptStartSec), (d) server_error, (e) newer user prompt clear agent.stop, while unreadable tail preserves it.
+  const c = await rateLimitFixture({ reviewOnly: true });
+  t.after(() => fs.rmSync(c.base, { recursive: true, force: true }));
+  c.setActor("rev-rl", { state: "idle", labels: { "agent.account": "work", "relevo.reviewer-session": SID } });
+  await c.runtime.tick();
+  await c.runtime.tick();
+  assert.equal(c.task().state, "running");
+  // Stale limit from 10 minutes before attempt start clears stale agent.stop.
+  c.writeTranscript(".claude-work", SID, [{ type: "assistant", isApiErrorMessage: true, error: "rate_limit", timestamp: new Date(c.now - 600_000).toISOString(), message: { model: "<synthetic>", content: [{ type: "text", text: "Fable limit reached" }] } }]);
+  c.setActor("rev-rl", { state: "done", labels: { "agent.account": "work", "relevo.reviewer-session": SID, "agent.stop": "rate_limit" } });
+  await c.runtime.tick();
+  assert.equal(c.actor("rev-rl").labels["agent.stop"], "");
+
+  // rate_limit followed by server_error clears agent.stop.
+  const tc = c.now + 5000;
+  c.setNow(tc);
+  c.writeTranscript(".claude-work", SID, [{ type: "assistant", isApiErrorMessage: true, error: "server_error", timestamp: new Date(tc).toISOString(), message: { model: "<synthetic>", content: [{ type: "text", text: "Fable limit reached" }] } }]);
+  c.actor("rev-rl").labels["agent.stop"] = "rate_limit";
+  await c.runtime.tick();
+  assert.equal(c.actor("rev-rl").labels["agent.stop"], "");
+
+  // Newer user prompt clears agent.stop.
+  c.writeTranscript(".claude-work", SID, [
+    { type: "assistant", isApiErrorMessage: true, error: "rate_limit", timestamp: new Date(tc).toISOString(), message: { model: "<synthetic>", content: [{ type: "text", text: "Fable limit reached" }] } },
+    { type: "user", timestamp: new Date(tc + 1000).toISOString(), message: { content: "continue" } },
+  ]);
+  c.actor("rev-rl").labels["agent.stop"] = "rate_limit";
+  await c.runtime.tick();
+  assert.equal(c.actor("rev-rl").labels["agent.stop"], "");
+
+  // Unreadable/empty tail preserves existing agent.stop.
+  c.writeTranscript(".claude-work", SID, ["{broken"]);
+  c.actor("rev-rl").labels["agent.stop"] = "rate_limit";
+  c.actor("rev-rl").labels["agent.fable"] = String(Math.floor(tc / 1000));
+  await c.runtime.tick();
+  assert.equal(c.actor("rev-rl").labels["agent.stop"], "rate_limit");
 });

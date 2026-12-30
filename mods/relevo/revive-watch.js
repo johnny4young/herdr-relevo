@@ -1,6 +1,7 @@
 // Tracks running local agents via `relevo.resume` labels and surfaces sessions dropped by a machine reboot.
 import { agents, exec, home, notify, setShared, shared, terminals } from "herdr";
 import { CODEX, allAccounts, findAccount, openInFolder, shellArgv } from "./accounts.js";
+import { REVIEWER_SESSION_LABEL } from "./lib/agent-wait.js";
 import { PROVIDERS } from "./lib/providers.js";
 import { checkReviewerSandbox, reviewerRoot } from "./reviewer-sandbox.js";
 import { openAddresses, waitForAgent } from "./run-launch.js";
@@ -108,6 +109,7 @@ export class ReviveWatch {
       const dropped = [];
       for (const k of terminals()) {
         if (!k?.address || k.address.includes("/") || k.state !== "live") continue;
+        if (k.labels?.[REVIEWER_SESSION_LABEL]) continue;
         if (Number.isInteger(k?.foreground?.pid) && k.foreground.pid > 0) seenPids.add(k.foreground.pid);
         const running = liveAgents.has(k.address);
         const rec = parseRecord(k);

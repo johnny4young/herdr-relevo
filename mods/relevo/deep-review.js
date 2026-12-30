@@ -12,7 +12,9 @@ import { clock } from "./lib/time.js";
 import { accountFor } from "./context.js";
 import * as config from "./config.js";
 import { DEFAULT_DEEP_REVIEW, reviewerLabel } from "./lib/deep-setup.js";
-import { RUN_LAUNCH, openAgent, repoChecks } from "./run-launch.js";
+import { RUN_LAUNCH, labelledArgv, openAgent, repoChecks, reviewerLabels } from "./run-launch.js";
+import { newSessionId } from "./lib/launch.js";
+import { PROVIDERS } from "./lib/providers.js";
 import { runAgentArgs } from "./workflow-runs.js";
 import { checkReviewerSandbox, reviewerRoot } from "./reviewer-sandbox.js";
 import { removeTree } from "./worktrees.js";
@@ -100,7 +102,8 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup(), opts =
         const seat = { r, label, tree };
         ready.push(seat); // before anything that can throw, so its worktree is removed
         seat.root = await reviewerRoot(r.key, tree.path);
-        seat.args = provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome(), seat.root));
+        seat.sessionId = provider === PROVIDERS.claude ? newSessionId() : null;
+        seat.args = provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome(), seat.root, { sessionId: seat.sessionId }));
         await checkReviewerSandbox(r.key, seat.args, seat.root);
       }
     } catch (error) {
@@ -108,12 +111,12 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup(), opts =
       for (const { tree } of ready) if (tree.created && (await removeTree(clone, tree.path)).code !== 0) left.push(tree.path);
       throw left.length ? Error(`${error.message}. Worktree left: ${left.join(", ")}`) : error;
     }
-    for (const [i, { r, label, tree, root, args }] of ready.entries()) {
+    for (const [i, { r, label, tree, root, args, sessionId }] of ready.entries()) {
       say(`Opening ${label} on #${pr.number}…`);
       // The tests run once, in the first reviewer's worktree; the other reviewer reads their results there.
       const checks = i === 0 ? await repoChecks(tree.path) : [];
       const agent = await openAgent({ name, folder: tree.path, tab: `${name}#${pr.number} · review ${i + 1} ${label}`, label, cx, reviewer: { key: r.key, args, root },
-        argv: launchArgv(r.key, null, args, { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
+        argv: labelledArgv(reviewerLabels(r.key, { sessionId, model: r.model }), launchArgv(r.key, null, args, { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` })),
         ask: (trust) => say(trust ? `${label} asks whether to trust ${name} before it reviews.` : `Opening ${label} on #${pr.number}…`, trust) });
       const made = await command({ action: "create", start: true, task: { goalId: goal.id, title: `${label} · #${pr.number} ${pr.title}`.slice(0, 240), criteria: goal.criteria,
         root: tree.path, reviewer: { address: agent.address, label }, checks, maxRounds: 1, maxMinutes: 30, reviewOnly: true, reviewBase: tree.base,

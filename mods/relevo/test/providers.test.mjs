@@ -713,3 +713,20 @@ test("parseCodexRateLimits: usage-not-allowed, spend control, rateLimitReachedTy
     block_clear: true,
   });
 });
+
+test("PROVIDERS.claude.runArgs appends --session-id only for reviewers with a valid UUID and keeps disableAllHooks", () => {
+  const sid = "11111111-2222-4333-8444-555555555555";
+  const reviewer = PROVIDERS.claude.runArgs({ role: "reviewer", home: "/app", sandboxed: false, sessionId: sid });
+  assert.deepEqual(reviewer.slice(-2), ["--session-id", sid]);
+  assert.equal(JSON.parse(reviewer[reviewer.indexOf("--settings") + 1]).disableAllHooks, true);
+
+  for (const bad of [null, "", "not-a-uuid", "../escape", `${sid};rm`]) {
+    const out = PROVIDERS.claude.runArgs({ role: "reviewer", home: "/app", sandboxed: false, sessionId: bad });
+    assert.equal(out.includes("--session-id"), false, String(bad));
+    assert.equal(JSON.parse(out[out.indexOf("--settings") + 1]).disableAllHooks, true);
+  }
+
+  const executor = PROVIDERS.claude.runArgs({ role: "executor", home: "/app", sandboxed: false, sessionId: sid });
+  assert.equal(executor.includes("--session-id"), false);
+  assert.equal(JSON.parse(executor[executor.indexOf("--settings") + 1]).disableAllHooks, undefined);
+});

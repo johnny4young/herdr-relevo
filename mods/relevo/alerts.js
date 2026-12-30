@@ -1,4 +1,5 @@
 import { ASKED, asksInProse } from "./lib/agent-ask.js";
+import { REVIEWER_SESSION_LABEL } from "./lib/agent-wait.js";
 import * as herdr from "herdr";
 import { agents, exec, panes, terminals, playSound, notify as toast, shared, setShared, window, focused, settings } from "herdr";
 import { accountOf, knownAccount, routing } from "./accounts.js";
@@ -211,8 +212,13 @@ export async function cacheExpiryAlerts(contexts, agentsList = agents(), panesLi
   const due = [];
   const seen = { ...(shared(CACHE_ALERTED) ?? {}) };
   const paneCwd = new Map(panesList.map((p) => [p.pane, p.cwd]));
+  const reviewerAddrs = new Set(terminals().filter((k) => k?.labels?.[REVIEWER_SESSION_LABEL]).map((k) => k.address));
   let changed = false;
   for (const a of agentsList) {
+    if (reviewerAddrs.has(a.address)) {
+      dismissPosted(cacheTag(a.address));
+      continue;
+    }
     const ctx = contexts[a.address];
     if (!ctx) {
       dismissPosted(cacheTag(a.address));
@@ -227,7 +233,7 @@ export async function cacheExpiryAlerts(contexts, agentsList = agents(), panesLi
     changed = true;
     due.push(a);
   }
-  const active = new Set(agentsList.map((a) => a.address));
+  const active = new Set(agentsList.filter((a) => !reviewerAddrs.has(a.address)).map((a) => a.address));
   for (const addr of Object.keys(seen)) {
     if (!active.has(addr)) { delete seen[addr]; changed = true; }
   }

@@ -1,5 +1,6 @@
 // What each agent CLI can do, so features ask a provider instead of comparing account keys. Pure.
 // A provider without several accounts has one account, whose key is the provider's key.
+import { SESSION_UUID } from "./elsewhere.js";
 
 // What a run's Claude agent may not edit in the app folder: its state, locks, mods or settings. A bare "*" would also
 // match the reports folder: app files all carry an extension, folders are listed.
@@ -153,7 +154,7 @@ export const PROVIDERS = {
     // `autoAllowBashIfSandboxed` and still reviews each command, and disables `allowNewRepositories` over user settings.
     // A reviewer gets dontAsk, which denies what no rule allows, reads outside its checkout too, and starts without
     // the person's hooks, which can pull it off the review.
-    runArgs({ role, home, sandboxed }) {
+    runArgs({ role, home, sandboxed, sessionId = null }) {
       const reports = `${home}/relevo-workflow/reports`;
       const reviewer = role === "reviewer";
       const deny = [
@@ -163,7 +164,11 @@ export const PROVIDERS = {
       ];
       const settings = { ...(sandboxed ? { sandbox: { enabled: true, allowUnsandboxedCommands: false, failIfUnavailable: true, allowNewRepositories: false } } : {}),
         permissions: { allow: [`Edit(/${reports}/*.json)`], deny }, ...(reviewer ? { disableAllHooks: true } : {}) };
-      return ["--add-dir", reports, "--permission-mode", reviewer ? "dontAsk" : "auto", "--settings", JSON.stringify(settings), ...(reviewer ? ["--tools", "Read,Write,Grep,Glob"] : [])];
+      return [
+        "--add-dir", reports, "--permission-mode", reviewer ? "dontAsk" : "auto", "--settings", JSON.stringify(settings),
+        ...(reviewer ? ["--tools", "Read,Write,Grep,Glob"] : []),
+        ...(reviewer && sessionId && SESSION_UUID.test(sessionId) ? ["--session-id", sessionId] : []),
+      ];
     },
   },
   codex: {

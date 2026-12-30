@@ -83,7 +83,7 @@ const LAUNCH_TIMEOUT = 180000;
 // Codex asks to update before it starts; Esc is its own "skip" and changes nothing.
 export const codexUpdatePrompt = (screen) => /Update available · \S+ → \S+/.test(screen) && /esc skip/.test(screen);
 
-export const runAgentArgs = (key, role, home, root = null) => runArgsFor(key, role, { home, userHome: userHome(), root });
+export const runAgentArgs = (key, role, home, root = null, { sessionId = null } = {}) => runArgsFor(key, role, { home, userHome: userHome(), root, sessionId });
 
 export class WorkflowRuns extends WorkflowDraftView {
   loadQuotas(cx) {
