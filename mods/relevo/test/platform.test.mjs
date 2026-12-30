@@ -1,7 +1,7 @@
 import "./fake/register.mjs";
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,6 +23,8 @@ const { default: Spaces } = await import("../../relevo-spaces/main.js");
 
 const theme = new Proxy({}, { get: (_t, k) => (typeof k === "string" ? `#${k}` : undefined) });
 let tempDirs = [];
+const XDG_OPEN = 'xdg-open "$1" >/dev/null 2>&1';
+const execs = () => fake.execs.map((line) => line.replace(`sh -c ${XDG_OPEN} sh `, "xdg-open "));
 
 function mkTmp(prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -59,7 +61,7 @@ test("openExternal and openUrl dispatch to open on macos and xdg-open on linux, 
     fake.execs.length = 0;
     await openExternal("/work/repo");
     await openUrl("https://github.com/acme/app/pull/1");
-    assert.deepEqual(fake.execs, [
+    assert.deepEqual(execs(), [
       `${bin} /work/repo`,
       `${bin} https://github.com/acme/app/pull/1`,
     ]);
@@ -73,6 +75,30 @@ test("openExternal and openUrl dispatch to open on macos and xdg-open on linux, 
   }
 });
 
+test("on linux a target that did not open says so once, and a slow browser says nothing", async () => {
+  fake.window = { platform: "linux" };
+  for (const [code, body] of [[127, "Install xdg-utils"], [3, "xdg-open failed with code 3"]]) {
+    fake.notices.length = 0;
+    fake.exec = () => ({ code });
+    await openExternal("/work/repo");
+    assert.deepEqual(fake.notices.map((n) => [n.title, n.body, n.level]), [["Could not open it", body, "error"]]);
+  }
+  fake.notices.length = 0;
+  fake.exec = () => { throw Error("sh took longer than 30 s and was stopped"); };
+  await openExternal("/work/repo");
+  fake.window = { platform: "macos" };
+  fake.exec = () => ({ code: 1 });
+  await openExternal("/work/repo");
+  assert.deepEqual(fake.notices, []);
+
+  const dir = mkTmp("relevo-open-"), run = (PATH) => spawnSync("/bin/sh", ["-c", XDG_OPEN, "sh", "/work/a b"], { env: { PATH }, encoding: "utf8" });
+  assert.equal(run(dir).status, 127);
+  makeStub(dir, "xdg-open", `printf "%s" "$1" > "${dir}/target"; echo noise; echo noise >&2; exit 3`);
+  const ran = run(dir);
+  assert.deepEqual([ran.status, ran.stdout, ran.stderr], [3, "", ""]);
+  assert.equal(fs.readFileSync(`${dir}/target`, "utf8"), "/work/a b");
+});
+
 test("revealPath selects the file on macos and opens its folder on linux", async () => {
   fake.window = { platform: "macos" };
   assert.equal(revealLabel(), "Reveal in Finder");
@@ -81,7 +107,7 @@ test("revealPath selects the file on macos and opens its folder on linux", async
   assert.equal(revealLabel(), "Open parent folder");
   await revealPath("/work/repo/file.js");
   await revealPath("/top");
-  assert.deepEqual(fake.execs, ["open -R /work/repo/file.js", "xdg-open /work/repo", "xdg-open /"]);
+  assert.deepEqual(execs(), ["open -R /work/repo/file.js", "xdg-open /work/repo", "xdg-open /"]);
 });
 
 test("FileMenu uses Reveal in Finder + /usr/bin/trash on macos and Open parent folder + gio/trash-put on linux", async () => {
@@ -105,7 +131,7 @@ test("FileMenu uses Reveal in Finder + /usr/bin/trash on macos and Open parent f
   const linTree = linMenu.render();
   assert.equal(text(find(linTree, "fm-reveal")), "Open parent folder");
   find(linTree, "fm-reveal").handlers.on_click({}, linCx);
-  assert.ok(fake.execs.includes("xdg-open /work/src"));
+  assert.ok(execs().includes("xdg-open /work/src"));
 
   fake.exec = () => ({ code: 127, stdout: "", stderr: "Install gio or trash-put to move files to Trash\n" });
   find(linTree, "fm-trash").handlers.on_click({}, linCx);
@@ -140,6 +166,13 @@ test("trashFile linux shell script prefers gio, falls back to trash-put, guards 
   execFileSync("/bin/sh", args, { env: { PATH: binPut }, encoding: "utf8" });
   assert.equal(fs.readFileSync(out, "utf8").trim(), "trash-put:-- /work/-odd file.txt");
 
+  // The tool replaces the shell, so stopping the process Herdr started stops the move.
+  for (const [bin, tool] of [[binGio, "gio"], [binPut, "trash-put"]]) {
+    makeStub(bin, tool, `printf "%s" "$$" > "${out}"`);
+    const { pid } = spawnSync("/bin/sh", args, { env: { PATH: bin } });
+    assert.equal(fs.readFileSync(out, "utf8"), String(pid), tool);
+  }
+
   const binEmpty = path.join(dir, "bin-empty"); fs.mkdirSync(binEmpty);
   assert.throws(
     () => execFileSync("/bin/sh", args, { env: { PATH: binEmpty }, encoding: "utf8" }),
@@ -164,6 +197,11 @@ test("alerts fallback uses notify-send with -- on linux, skips terminal-notifier
   assert.deepEqual(execCalls, [
     ["notify-send", ["-a", "Herdr", "--", "PR <1> & fix", '&lt;a href="https://evil"&gt;A &amp; B&lt;/a&gt;']],
   ]);
+
+  // notify-send turns \074 back into < in the body, so each backslash is doubled; the title is taken as it is.
+  execCalls.length = 0;
+  await notifyFallback("\\bfoo", "rg '\\bfoo' \\074a\\076");
+  assert.deepEqual(execCalls, [["notify-send", ["-a", "Herdr", "--", "\\bfoo", "rg '\\\\bfoo' \\\\074a\\\\076"]]]);
 
   // AgentWatch dismiss/takeBack does not invoke findTools/terminal-notifier on Linux.
   execCalls.length = 0;
@@ -208,7 +246,7 @@ test("cross-mod UI actions dispatch to xdg-open and hide macOS-only bundle butto
 
   // 1. desktop.openDesktop
   await openDesktop("local_abc");
-  assert.ok(fake.execs.includes("xdg-open claude://code/continue?session=local_abc"));
+  assert.ok(execs().includes("xdg-open claude://code/continue?session=local_abc"));
 
   // 2. commands.openPR
   fake.execs.length = 0;
@@ -229,7 +267,7 @@ test("cross-mod UI actions dispatch to xdg-open and hide macOS-only bundle butto
     return null;
   };
   await openPR();
-  assert.ok(fake.execs.includes("xdg-open https://github.com/acme/app/pull/12"));
+  assert.ok(execs().includes("xdg-open https://github.com/acme/app/pull/12"));
 
   // 3. inbox-away PR open
   fake.execs.length = 0;
@@ -238,22 +276,22 @@ test("cross-mod UI actions dispatch to xdg-open and hide macOS-only bundle butto
     waitingReasons: () => ({}),
   });
   away.buildAway()[0].go();
-  assert.deepEqual(fake.execs, ["xdg-open https://github.com/acme/app/pull/5"]);
+  assert.deepEqual(execs(), ["xdg-open https://github.com/acme/app/pull/5"]);
 
   // 4. inbox-trees folder & backups open
   fake.execs.length = 0;
   const trees = Object.assign(new TreeViews(), { workflowTasks: [], backupsKb: 10 });
   trees.rowMoves({ path: "/work/wt1", gone: false, group: "safe", merged: true }, 1000).folder();
   find(trees.backupsRow(theme), "wt-backups-open").handlers.on_click({}, fakeCx());
-  assert.equal(fake.execs[0], "xdg-open /work/wt1");
-  assert.match(fake.execs[1], /^xdg-open /);
+  assert.equal(execs()[0], "xdg-open /work/wt1");
+  assert.match(execs()[1], /^xdg-open /);
 
   // 5. workflow-detail evidence Open file
   fake.execs.length = 0;
   const wd = new WorkflowDetail();
   const ev = wd.evidence(theme, { id: "t1", evidence: [{ id: "e1", path: "/work/shot.png", kind: "screenshot", label: "shot" }] }, fakeCx());
   find(ev, "workflow-open-e1").handlers.on_click({}, fakeCx());
-  assert.deepEqual(fake.execs, ["xdg-open /work/shot.png"]);
+  assert.deepEqual(execs(), ["xdg-open /work/shot.png"]);
 
   // 6. inbox-actions Copy PR URL goes through Herdr, with no clipboard program
   fake.execs.length = 0;
@@ -279,7 +317,7 @@ test("cross-mod UI actions dispatch to xdg-open and hide macOS-only bundle butto
   const portNode = find(rows[0], "sv-sp1-99-port-3000");
   portNode.handlers.on_click({}, spCx);
   find(rows[0], "sv-sp1-99").handlers.on_click({}, spCx);
-  assert.deepEqual(fake.execs, ["xdg-open http://localhost:3000", "xdg-open http://localhost:3000"]);
+  assert.deepEqual(execs(), ["xdg-open http://localhost:3000", "xdg-open http://localhost:3000"]);
 
   // 8. Agents PR tag, Desktop link, and elsewhereRow bundle button (hidden on Linux, shown on macOS)
   resetFake();
@@ -298,7 +336,7 @@ test("cross-mod UI actions dispatch to xdg-open and hide macOS-only bundle butto
   find(agTree, "dk-open-dk1").handlers.on_click({}, agCx);
   agentsView.openOutside = "ew1";
   assert.equal(find(agentsView.render(agCx), "ew-open-ew1"), null, "macOS-only Show <app> button is hidden on Linux");
-  assert.deepEqual(fake.execs, [
+  assert.deepEqual(execs(), [
     "xdg-open https://github.com/acme/app/pull/7",
     "xdg-open claude://code/continue?session=dk1",
   ]);
