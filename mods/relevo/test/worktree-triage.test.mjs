@@ -14,7 +14,8 @@ import { actionsOf, canAdoptWorktree, groupOf, whyOf, sizeOf } from "../lib/tree
 import { githubRepo, withoutLogin } from "../lib/git.js";
 
 const { TreeViews } = await import("../inbox-trees.js");
-const { removalCheck, removeWhole, treeState } = await import("../worktrees.js");
+const { staleOf } = await import("../branches.js");
+const { deleteLocalBranch, removalCheck, removeWhole, scanWorktrees, treeState } = await import("../worktrees.js");
 const { REMOVE_TIMEOUT, STAGE } = await import("../lib/removal.js");
 const { backupsSize, deleteCheck, deleteWorktree, deletionEntry, pushBackup, pushPlan, savedState, saveCommits, savePatch } = await import("../worktree-actions.js");
 const settled = async () => { for (let i = 0; i < 12; i++) await flush(); };
@@ -259,6 +260,43 @@ test("real git: pushed commits need GitHub to still have them", async (t) => {
   // The remote branch goes, while the local ref still says it's there.
   originGit("update-ref", "-d", "refs/heads/feat");
   assert.equal((await removalCheck({ ...w, group: "pushed" })).error, "not on GitHub anymore");
+});
+
+test("real git: an origin that can't be asked says why, and still stops Remove", async (t) => {
+  const { w, commit, git } = realTree(t);
+  commit("b.txt");
+  git("push", "-q", "origin", "feat");
+  git("remote", "set-url", "origin", "http://me:token@host.invalid/app.git");
+  later();
+  const { error } = await removalCheck({ ...w, group: "pushed" });
+  assert.match(error, /^could not ask origin: .*'http'/);
+  assert.doesNotMatch(error, /token/);
+});
+
+test("real git: a partial clone's remote never starts a program, and an unreadable upstream isn't gone", async (t) => {
+  const { w, git } = realTree(t), root = join(w.main, ".."), ran = join(root, "ran"), real = fake.exec;
+  writeFileSync(join(root, "evil"), `#!/bin/sh\necho ran >> "${ran}"\nexit 1\n`, { mode: 0o755 });
+  const lost = git("commit-tree", "-m", "lost", "HEAD^{tree}", "-p", "HEAD").trim();
+  git("branch", "-q", "stale", "main");
+  for (const [ref, at] of [["feat", lost], ["stale", "HEAD"], ["old", "HEAD"]]) git("update-ref", `refs/remotes/origin/${ref}`, at);
+  for (const name of ["feat", "stale"]) git("branch", "-q", `--set-upstream-to=origin/${name}`, name);
+  git("branch", "-q", "gone", "main");
+  git("branch", "-q", "--set-upstream-to=origin/old", "gone");
+  git("update-ref", "-d", "refs/remotes/origin/old");
+  git("worktree", "add", "-q", join(root, "wt-gone"), "gone");
+  rmSync(join(w.main, ".git/objects", lost.slice(0, 2), lost.slice(2)));
+  for (const [k, v] of [["core.repositoryFormatVersion", "1"], ["extensions.partialClone", "evil"], ["remote.evil.promisor", "true"], ["remote.evil.url", `ext::${join(root, "evil")}`], ["protocol.ext.allow", "always"]]) git("config", k, v);
+  spawnSync("git", ["-C", w.main, "cat-file", "-p", lost]);
+  assert.ok(existsSync(ran), "plain git starts it");
+  rmSync(ran);
+
+  // The scan looks for clones in the folder repositories live in.
+  fake.exec = (cmd, args, options) => real(cmd, cmd === "sh" && args[1]?.includes("worktree list") ? [...args.slice(0, 3), root] : args, options);
+  const list = await scanWorktrees(true, { scratch: true });
+  assert.deepEqual(list.map((l) => [l.branch, l.merged]).sort(), [["feat", false], ["gone", true]]);
+  await staleOf(w.main);
+  assert.equal((await deleteLocalBranch(w.main, "stale")).code, 0);
+  assert.equal(existsSync(ran), false);
 });
 
 test("real git: a commit under a newer GitHub tip still counts as pushed, while that tip is GitHub's", async (t) => {

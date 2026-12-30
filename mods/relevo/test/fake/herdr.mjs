@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { URL, fileURLToPath } from "node:url";
 import { hostCall, inTask } from "./life.mjs";
+import { OFFLINE } from "../../lib/git.js";
 import { STAGE, removals } from "../../lib/removal.js";
 import { FIND, FORMAT, HOOKS, PRELUDE, SANDBOX } from "../../lib/trusted-git.js";
 import { unsandboxed } from "./sandbox.mjs";
@@ -121,6 +122,9 @@ export const exec = hostCall(async (cmd, args = [], options = {}) => {
     // What the sandbox asks for itself: an ordinary repository with no hooks.
     if ([FORMAT, HOOKS].some((q) => q.join(" ") === args.join(" "))) return { code: 0, stdout: "", stderr: "" };
   }
+  // Nor does it see what keeps a read from fetching a missing object.
+  const own = cmd === "env" ? args.findIndex((a) => !OFFLINE.includes(a)) : 0;
+  if (!fake.whole && own > 0 && args[own] === "git") [cmd, args] = ["git", args.slice(own + 1)];
   let body = null;
   if (unwrap && cmd === "sh" && args[1]?.startsWith(PRELUDE)) {
     const writes = Number(args[7]);

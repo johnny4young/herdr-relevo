@@ -1,6 +1,6 @@
 // What a worktree with work can do before it goes: save its changes or commits, push a backup, delete it all.
 import { exec, panes, readTextFile, spaces } from "herdr";
-import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
+import { githubRepo, gitRead, withoutLogin } from "./lib/git.js";
 import { utf8Bytes } from "./lib/glance.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { line, snapshots } from "./lib/snapshot-tree.js";
@@ -193,7 +193,7 @@ export async function deleteWorktree(w, entry = null, tree = null) {
 export const headOf = async (w) => {
   try {
     return line(await (w.gone
-      ? exec("git", [...GIT_READ, "-C", w.main, "rev-parse", "-q", "--verify", `refs/heads/${w.branch}`])
+      ? exec(...gitRead("-C", w.main, "rev-parse", "-q", "--verify", `refs/heads/${w.branch}`))
       : git(w, ["rev-parse", "HEAD"])));
   } catch {
     return "";

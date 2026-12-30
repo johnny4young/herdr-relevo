@@ -11,7 +11,7 @@ import { archivable, stageArchive, publishArchive, MAX_TASKS } from './archive.m
 import { safeGuardDir } from './guard.mjs';
 import { holdReason, memoryGuardStep } from '../lib/machine-health.js';
 import { repoRunConfig, ignoredCommandNote } from '../lib/repo-runs.js';
-import { githubRepo, withoutLogin } from '../lib/git.js';
+import { githubRepo, gitRead, withoutLogin } from '../lib/git.js';
 import { finishedAgents } from '../lib/run-panel.js';
 import { classifyStopCause } from '../lib/revive.js';
 import { restackBranch } from './stack.mjs';
@@ -71,7 +71,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
     } catch { return null; }
   };
   const originSlug = async (root) => {
-    const remote = await run(['git', '-C', root, ...QUIET, 'remote', 'get-url', 'origin'], { timeout: 5000, limit: 1024 }).catch(() => null);
+    const remote = await run(gitRead('-C', root, 'remote', 'get-url', 'origin').flat(), { timeout: 5000, limit: 1024 }).catch(() => null);
     return remote?.code === 0 ? githubRepo(withoutLogin(remote.stdout.trim())) : null;
   };
   const realpath = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
@@ -551,7 +551,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
     try {
       const wt = task.worktree;
       // The repository's own style: conventional when most of its recent subjects are.
-      const recent = await run(['git', '-C', wt.base, ...QUIET, 'log', '-20', '--format=%s'], { timeout: 15000, limit: 8000 }).catch(() => null);
+      const recent = await run(gitRead('-C', wt.base, 'log', '-20', '--format=%s').flat(), { timeout: 15000, limit: 8000 }).catch(() => null);
       const subjects = String(recent?.stdout ?? '').split('\n').filter(Boolean);
       const { subject, body } = commitMessage(task, subjects.length > 0 && subjects.filter((s) => CONVENTIONAL.test(s)).length * 2 >= subjects.length);
       // Only a reviewer that was told its diff came from the working tree; older runs have no `tree` and commit as before.

@@ -1,6 +1,6 @@
 // Removing a worktree or a branch, over `exec` as a mod or the runtime has it. A view that closes stops waiting for
 // what it started, so runtime/cli.mjs runs `remove` whole: the folder, its line in deletions.log and its branch.
-import { GIT_READ } from "./git.js";
+import { OFFLINE, gitOutside, gitRead } from "./git.js";
 import { RECORD, snapshots } from "./snapshot-tree.js";
 import { configHooks, hooksOff, refusal, sandbox } from "./trusted-git.js";
 import { codexWorktreeHomes, codexWorktreeParent } from "./codex-home.js";
@@ -22,7 +22,6 @@ export const STAGE = 'umask 077; mkdir -p "$1" && find "$1" -maxdepth 1 -name ".
 const LOG = 'umask 077; n=0; until [ -s "$1" ] && [ -z "$(tail -c 1 "$1")" ]; do [ $n -lt 50 ] || exit 1; n=$((n+1)); sleep 0.1; done; cat "$1" >> "${1%/*}/deletions.log" || { mv "$1" "${1%/*}/deletions.log${1##*/.deletion}"; exit 1; }';
 
 export function removals(exec, inSandbox = sandbox(exec), { codexHomes = () => codexWorktreeHomes(), anchored = false } = {}) {
-  const git = (main, ...args) => exec("git", [...GIT_READ, "-C", main, ...args]);
   const failed = (e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) });
 
   // A folder Relevo chose, by its real path but for its last part: the sandbox matches real paths, and a link above it
@@ -47,26 +46,30 @@ export function removals(exec, inSandbox = sandbox(exec), { codexHomes = () => c
   }
 
   async function forget(main, path) {
-    const common = await git(main, "rev-parse", "--path-format=absolute", "--git-common-dir");
+    const common = await exec(...gitRead("-C", main, "rev-parse", "--path-format=absolute", "--git-common-dir"));
     if (common.code !== 0) return failed("could not read the repo");
     return exec("sh", ["-c", FORGET, "sh", `${common.stdout.trim()}/worktrees`, `${path}/.git`]);
   }
 
   // Every local branch delete goes through here. -d unless the caller proved the branch can't hold work git still needs.
-  async function deleteLocalBranch(main, name, force = false) {
+  // `hooks`: the config's, when the caller read them before a step it can't undo.
+  async function deleteLocalBranch(main, name, force = false, hooks = null) {
     if (!name || name.startsWith("-")) return failed("invalid branch name");
-    const hooks = await configHooks(exec, main);
+    hooks ??= await configHooks(exec, main);
     if (hooks.error) return failed(hooks.error);
-    const off = hooksOff(hooks.out), args = ["branch", force ? "-D" : "-d", name];
-    return off ? exec("env", [`GIT_CONFIG_PARAMETERS=${off}`, "git", ...GIT_READ, "-C", main, ...args]) : git(main, ...args);
+    const off = hooksOff(hooks.out);
+    return exec(...gitOutside([...OFFLINE, ...(off ? [`GIT_CONFIG_PARAMETERS=${off}`] : [])], "-C", main, "branch", force ? "-D" : "-d", name));
   }
-  const tipOf = async (main, name) => (await git(main, "rev-parse", "-q", "--verify", `refs/heads/${name}`)).stdout.trim();
+  const refOf = (main, name) => exec(...gitRead("-C", main, "rev-parse", "-q", "--verify", `refs/heads/${name}`));
+  const tipOf = async (main, name) => (await refOf(main, name)).stdout.trim();
 
   // `how`: "remove" (never forced), "delete" (all of it), "forget" (only git's record), "cancel" (a start's worktree,
   // its branch even when the folder won't go) or "branch". `tip` and `tree`: the commit
   // and the files a forced delete must still find.
   async function remove({ how, main, path, branch, tip = null, tree = null, line = null }) {
     try {
+      const hooks = branch ? await configHooks(exec, main) : null;
+      if (hooks?.error) throw Error(hooks.error);
       if (how === "branch" && await tipOf(main, branch) !== tip) throw Error("changed, look again");
       if (how === "delete" && tree) {
         const now = await snapshots(exec, inSandbox).treeOf({ path });
@@ -77,7 +80,7 @@ export function removals(exec, inSandbox = sandbox(exec), { codexHomes = () => c
         const head = await inSandbox(["git", "rev-parse", "HEAD"], { cwd: path });
         if (head.stdout.trim() !== tip || (branch && await tipOf(main, branch) !== tip)) throw Error(refusal(head) || "changed, look again");
       }
-      const gone = how === "branch" ? await deleteLocalBranch(main, branch, true)
+      const gone = how === "branch" ? await deleteLocalBranch(main, branch, true, hooks)
         : how === "forget" ? await forget(main, path) : await removeTree(main, path, ...(how === "delete" ? ["--force"] : []));
       if (gone.code !== 0 && how !== "cancel") throw Error(refusal(gone) || gone.stderr.trim().split("\n")[0] || "git could not remove it");
       const logged = Boolean(line) && (await exec("sh", ["-c", LOG, "sh", line]).catch(failed)).code === 0;
@@ -88,8 +91,10 @@ export function removals(exec, inSandbox = sandbox(exec), { codexHomes = () => c
       if (!branch) return { logged };
       // A squash or rebase merge leaves a branch looking unmerged: one still at the head that merged goes with -D.
       const all = how === "delete" || how === "cancel", merged = !all && tip && await tipOf(main, branch) === tip;
-      const b = await deleteLocalBranch(main, branch, all || Boolean(merged));
-      return { logged, ...(b.code !== 0 && !all ? { kept: b.stderr.trim().split("\n")[0] } : {}) };
+      const b = await deleteLocalBranch(main, branch, all || Boolean(merged), hooks);
+      // 1: there is no such branch.
+      const left = b.code !== 0 && (await refOf(main, branch)).code !== 1;
+      return { logged, ...(left ? { kept: b.stderr.trim().split("\n")[0] } : {}) };
     } finally {
       if (line) await exec("rm", ["-f", line]).catch(() => null);
     }

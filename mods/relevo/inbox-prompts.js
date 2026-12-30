@@ -22,7 +22,7 @@ import { readPrompt, samePrompt, sameChoicesBut, submitKeys, freeOption, moveKey
 import { MCP_WAIT_REASON } from "./lib/elsewhere.js";
 import { button, checkbox, icon, keycap, litInRow } from "./ui.js";
 import { readTerminalRows } from "./terminal-io.js";
-import { GIT_READ } from "./lib/git.js";
+import { gitRead } from "./lib/git.js";
 import { taskBag } from "./lib/tasks.js";
 
 const SETTLE_TRIES = 8;
@@ -123,7 +123,7 @@ export class PromptViews {
       try {
         let repoName = "";
         if (ask.cwd) {
-          const common = await exec("git", [...GIT_READ, "-C", ask.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"]).catch(() => null);
+          const common = await exec(...gitRead("-C", ask.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")).catch(() => null);
           const trimmed = common?.code === 0 ? common.stdout.trim().replace(/\/+$/, "") : "";
           const root = trimmed.endsWith("/.git") ? trimmed.slice(0, -5) : ask.cwd.replace(/\/+$/, "");
           repoName = root.split("/").pop() || "";

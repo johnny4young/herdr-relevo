@@ -4,7 +4,7 @@ import { exec, run, spaces, panes, focused, layout, props, openOverlay, closeOve
 import { theme } from "./lib/readable.js";
 import { inFolder, touchedAt } from "./worktrees.js";
 import { ago } from "./lib/time.js";
-import { GIT_READ } from "./lib/git.js";
+import { gitRead } from "./lib/git.js";
 import { refusal } from "./lib/trusted-git.js";
 import { spinner, shortcut, withKey, icon, grabFocus, paced, fieldFrame, menuFocus, menuList, menuNav, menuSeparator, menuTitle, surface, emptyState, skeletonRows } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
@@ -31,9 +31,9 @@ export function focusedCwd() {
 }
 
 async function checkouts(cwd) {
-  const top = (await exec("git", [...GIT_READ, "rev-parse", "--show-toplevel"], { cwd })).stdout.trim();
+  const top = (await exec(...gitRead("rev-parse", "--show-toplevel"), { cwd })).stdout.trim();
   if (!top) return { top: null, list: [] };
-  const out = (await exec("git", [...GIT_READ, "worktree", "list", "--porcelain"], { cwd })).stdout, list = [];
+  const out = (await exec(...gitRead("worktree", "list", "--porcelain"), { cwd })).stdout, list = [];
   for (const line of out.split("\n")) {
     if (line.startsWith("worktree ")) list.push({ path: line.slice(9) });
     else if (line.startsWith("branch refs/heads/")) list.at(-1).branch = line.slice(18);

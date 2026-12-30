@@ -1,7 +1,7 @@
 import { agents, panes, terminals, exec, home, shared, setShared, readTextFile } from "herdr";
 import { repoOfGitDir, totals, week, weekStart } from "./lib/ledger.js";
 import { timeWithin } from "./lib/away.js";
-import { GIT_READ } from "./lib/git.js";
+import { gitRead } from "./lib/git.js";
 import { terminalAccountOf } from "./accounts.js";
 export { duration } from "./lib/time.js";
 
@@ -38,7 +38,7 @@ function append(entries) {
 const projects = new Map();
 function projectOf(cwd) {
   if (!projects.has(cwd)) {
-    projects.set(cwd, exec("git", [...GIT_READ, "rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd })
+    projects.set(cwd, exec(...gitRead("rev-parse", "--path-format=absolute", "--git-common-dir"), { cwd })
       .then((r) => (r.code === 0 ? repoOfGitDir(r.stdout.trim()) : null), () => null));
   }
   return projects.get(cwd);

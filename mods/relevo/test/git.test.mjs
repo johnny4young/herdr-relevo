@@ -3,7 +3,7 @@ import "./fake/git-env.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, utimesSync, writeFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GIT_READ } from "../lib/git.js";
@@ -94,3 +94,34 @@ test("deleting a branch runs no hook, and stops when the config's hooks can't be
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+for (const how of ["delete", "cancel"]) {
+  test(`${how}: hooks that can't be told stop it before anything goes, and a branch git keeps is told`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "relevo-half-")), main = join(dir, "main"), tree = join(dir, "tree");
+    const git = (...args) => execFileSync("git", ["-c", "user.email=a@b.c", "-c", "user.name=t", ...args], { cwd: main, encoding: "utf8" });
+    const exec = async (cmd, args, options) => {
+      const r = spawnSync(cmd, args, { cwd: options?.cwd, encoding: "utf8" });
+      return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
+    };
+    const { remove } = removals(exec, ([cmd, ...args], options) => exec(cmd, args, options));
+    try {
+      mkdirSync(main);
+      git("init", "-q", "-b", "main");
+      git("commit", "-q", "--allow-empty", "-m", "one");
+      git("worktree", "add", "-q", "-b", "feat", tree);
+      const config = readFileSync(join(main, ".git/config"));
+      appendFileSync(join(main, ".git/config"), Buffer.from('[hook "\xff"]\n\tcommand = true\n\tevent = reference-transaction\n', "latin1"));
+      await assert.rejects(remove({ how, main, path: tree, branch: "feat" }), /isn't UTF-8/);
+      assert.ok(existsSync(tree));
+
+      writeFileSync(join(main, ".git/config"), config);
+      writeFileSync(join(main, ".git/refs/heads/feat.lock"), "");
+      const out = await remove({ how, main, path: tree, branch: "feat" });
+      assert.equal(existsSync(tree), false);
+      assert.match(out.kept, /feat/);
+      assert.equal((await remove({ how: "cancel", main, path: tree, branch: "never-made" })).kept, undefined);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}

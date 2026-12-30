@@ -21,7 +21,7 @@ import { DETAILS, OWNER, othersQuery, detailsQuery, joinPRs, mineQuery, minePRs,
 import { mergeFlag, prMoves } from "./lib/land.js";
 import { agentOnPR } from "./lib/github.js";
 import { keepListed } from "./lib/addressed.js";
-import { GIT_READ } from "./lib/git.js";
+import { gitRead } from "./lib/git.js";
 import { PROTOCOLS } from "./lib/trusted-git.js";
 import { atomicWriteArgv } from "./lib/atomic-write.js";
 import { DESKTOP } from "./desktop.js";
@@ -191,7 +191,7 @@ export class PrViews {
       if (p.repo in this.clones) continue;
       const path = `${home()}/${REPOS_ROOT}/${p.repo.split("/")[1]}`;
       // Same folder name can belong to another owner's repo.
-      const origin = await exec("git", [...GIT_READ, "-C", path, "remote", "get-url", "origin"]);
+      const origin = await exec(...gitRead("-C", path, "remote", "get-url", "origin"));
       const same = origin.code === 0 && origin.stdout.trim().replace(/\.git$/, "").toLowerCase()
         .endsWith(`github.com${origin.stdout.includes("@github.com:") ? ":" : "/"}${p.repo.toLowerCase()}`);
       this.clones[p.repo] = same ? path : null;
@@ -711,7 +711,7 @@ export class PrViews {
       const [prRes, lsRes] = await Promise.all([
         exec("gh", ["pr", "list", "--repo", repo, "--head", base, "--state", "all", "--limit", "10",
           "--json", "number,state,isCrossRepository,baseRefName,headRefName,headRefOid"], { timeout: 15000 }).catch(() => null),
-        exec("git", [...GIT_READ, ...PROTOCOLS, "-C", clone, "ls-remote", "--heads", "origin", `refs/heads/${base}`], { timeout: 10000 }).catch(() => null),
+        exec(...gitRead(...PROTOCOLS, "-C", clone, "ls-remote", "--heads", "origin", `refs/heads/${base}`), { timeout: 10000 }).catch(() => null),
       ]);
       if (prRes?.code !== 0 || lsRes?.code !== 0) return;
       let basePRs = [];

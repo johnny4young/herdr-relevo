@@ -27,16 +27,16 @@ export async function openPrSession(pr, clone, account, { prompt = null, tab: na
   if (!path) {
     path = worktreePath(home(), pr.repo, branch);
     if ((await exec("test", ["-e", path])).code === 0) return `${path} already exists`;
-    const outside = await outsideGit(clone);
-    if (outside.error) return outside.error;
     await exec("mkdir", ["-p", path.replace(/\/[^/]*$/, "")]);
     path = await realParent(path);
     // Relative worktree paths are a setting git records in the repository's config.
     const common = (await repoOf(clone))?.common, admin = common ? ["worktrees", "config", "config.lock"].map((p) => `${common}/${p}`) : [];
     const add = await inSandbox(["git", "worktree", "add", "--detach", path], { cwd: clone, writes: [path, ...admin] });
     if (add.code !== 0) return add.stderr.trim().split("\n").pop() || "git worktree add failed";
+    // Read in the worktree: an includeIf can give it config, and hooks, the clone doesn't show.
+    const outside = await outsideGit(path);
     // Files come without filters, as the pull request's attributes could point one at its own code.
-    const co = await exec("env", [...outside.env, "gh", ...checkoutArgs(pr)], { cwd: path });
+    const co = outside.error ? { code: 1, stderr: outside.error } : await exec("env", [...outside.env, "gh", ...checkoutArgs(pr)], { cwd: path });
     if (co.code !== 0) {
       await removeTree(clone, path, "--force");
       return co.stderr.trim().split("\n").pop() || "gh pr checkout failed";

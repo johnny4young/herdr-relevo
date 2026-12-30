@@ -262,6 +262,9 @@ test("a pull request session checks out its files without the clone's filters an
   for (const [key, value] of [["filter.x.smudge", "./tools/x.sh"], ["filter.x.process", "./tools/x.sh"], ["hook.h.command", "./tools/x.sh"], ["hook.h.event", "post-checkout"]]) git(base, "config", key, value);
   const real2 = fake.exec;
   fake.exec = (cmd, args, options) => (cmd === "env" && args.includes("gh") ? real2(cmd, [...args.slice(0, args.indexOf("gh")), "git", "checkout", "-q", "-b", "pr-7", "feat"], options) : real2(cmd, args, options));
+  // One more that only a worktree of it shows.
+  write(path.join(f.dir, "more"), `[hook "more"]\n\tcommand = ${f.evil}\n\tevent = post-checkout\n`);
+  git(base, "config", "includeIf.gitdir:**/worktrees/**.path", path.join(f.dir, "more"));
   f.clear();
   assert.equal(await openPrSession({ repo: "me/app", number: 7, headRefName: "feat", url: "u" }, base, "personal"), null);
   const at = git(base, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9)).find((p) => p.includes(".herdr/worktrees/me/app") || p.includes("feat"));
@@ -517,6 +520,16 @@ test("reviewPR fetches with no hook, fsmonitor, tag or ext:: remote, and keeps t
   git(clone, "config", "core.sshCommand", script(path.join(dir, "ssh"), `exec git-upload-pack "${origin}"`));
   assert.equal(await reviewPR(pr(8), clone), true, fake.notices.at(-1)?.body);
   assert.equal(fetched(8), head);
+
+  // A clone without its blobs still gets a pull request's.
+  const partial = path.join(dir, "partial"), commit = (body) => { write(path.join(origin, "a.txt"), body); git(origin, "add", "."); git(origin, "commit", "-qm", body); };
+  commit("one");
+  git(origin, "config", "uploadpack.allowFilter", "true");
+  git(dir, "clone", "-q", "--no-checkout", "--filter=blob:none", `file://${origin}`, partial);
+  commit("two");
+  git(origin, "update-ref", "refs/pull/9/head", "HEAD");
+  assert.equal(await reviewPR(pr(9), partial), true, fake.notices.at(-1)?.body);
+  assert.equal(git(partial, "rev-parse", "refs/relevo/pr/9"), git(origin, "rev-parse", "HEAD"));
 
   fs.appendFileSync(path.join(clone, ".git/config"), Buffer.from('[hook "\xff"]\n\tcommand = true\n\tevent = reference-transaction\n', "latin1"));
   git(clone, "-c", "core.hooksPath=/dev/null", "-c", "hook.h.enabled=false", "update-ref", "-d", "refs/relevo/pr/8");

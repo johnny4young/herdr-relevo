@@ -17,14 +17,14 @@ import { openTaskIn, runFolder } from "./lib/run-folder.js";
 import { checksText, parseChecks } from "./lib/run-checks.js";
 import { removeWhole } from "./worktrees.js";
 import { setSharedIfChanged } from "./shared-state.js";
-import { GIT_READ } from "./lib/git.js";
+import { gitRead } from "./lib/git.js";
 import { readTerminalTail, sendSingleKey } from "./terminal-io.js";
 
 
 // The repository a folder belongs to: a run's own worktree gives the repository it was made from.
 export async function repoOf(cwd) {
   if (!runFolder(cwd)) return cwd;
-  const r = await exec("git", [...GIT_READ, "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"]).catch(() => null);
+  const r = await exec(...gitRead("-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")).catch(() => null);
   const common = r?.code === 0 ? r.stdout.trim().replace(/\/+$/, "") : "";
   return common.endsWith("/.git") ? common.slice(0, -5) : cwd;
 }
@@ -204,7 +204,8 @@ export class WorkflowRuns extends WorkflowDraftView {
     const opened = new Set(Object.values(l.tabs ?? {}));
     for (const tab of spaces().flatMap((space) => space.tabs ?? []).filter((tab) => opened.has(tab.name))) run("tab.close", { id: tab.id, confirmed: true });
     // Not in a task: a view that closes now would stop it before it starts, and nothing else knows the worktree.
-    if (l.worktree && !l.worktree.adopted) removeWhole({ how: "cancel", main: l.worktree.base, path: l.worktree.path, branch: l.worktree.branch });
+    if (l.worktree && !l.worktree.adopted) removeWhole({ how: "cancel", main: l.worktree.base, path: l.worktree.path, branch: l.worktree.branch })
+      .then(({ error }) => { if (error) notify({ title: "Could not remove the run's worktree", body: error, level: "warning" }); });
     cx.notify();
   }
 
