@@ -31,7 +31,7 @@ async function stopAgent(host, address) {
   const seen = await host.exec('hc', ['get', address, '--json']);
   if (seen.code !== 0) return /"kind":\s*"(not_found|finished)"/.test(`${seen.stdout}${seen.stderr}`);
   const agent = JSON.parse(seen.stdout);
-  if (isReviewer(agent)) throw Error("A reviewer can't continue elsewhere; start another review");
+  if (isReviewer(agent)) throw Error("A reviewer can't continue elsewhere: its tool limits would be lost");
   if (statusOf(agent) !== 'working') return true;
   const r = await host.exec('hc', ['interrupt', address, '--json']);
   try {

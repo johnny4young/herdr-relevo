@@ -259,6 +259,25 @@ test("labelledArgv quotes values safely against spaces, $HOME, and globs (includ
   assert.deepEqual(reviewerLabels("codex", { sessionId: sid, mark: "m1" }), { [OPENING_LABEL]: "m1" });
 });
 
+test("each run of a reviewer's launch takes a session id of its own, for its label and Claude, typed again or from a file", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "relevo-session-")); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "hc"), `#!/bin/sh\nprintf '%s\\n' "$@" > "${dir}/said"\n`, { mode: 0o755 });
+  const sid = "11111111-2222-4333-8444-555555555555", file = join(dir, "launch.sh"), quote = (a) => `'${a.replaceAll("'", "'\\''")}'`;
+  const argv = labelledArgv(reviewerLabels("personal", { sessionId: sid, mark: "m1" }), ["printf", "%s\n", "a b", "*", "--session-id", sid, "last"]);
+  writeFileSync(file, `exec ${argv.map(quote).join(" ")}\n`);
+  const run = (cmd, path = `${dir}:/usr/bin:/bin`) => {
+    const { stdout, status } = spawnSync(cmd[0], cmd.slice(1), { cwd: dir, encoding: "utf8", env: { PATH: path, HOME: dir, HC_TERMINAL_ID: "t9" } });
+    assert.equal(status, 0);
+    const [first, glob, flag, id, last] = stdout.trim().split("\n");
+    assert.deepEqual([first, glob, flag, last], ["a b", "*", "--session-id", "last"]);
+    assert.deepEqual(readFileSync(join(dir, "said"), "utf8").trim().split("\n"), ["label", "t9", `${OPENING_LABEL}=m1`, "agent.account=personal", `${REVIEWER_SESSION_LABEL}=${id}`]);
+    assert.match(id, SESSION_UUID);
+    return id;
+  };
+  const fromFile = ["sh", "-c", '. "$1"', "sh", file];
+  assert.equal(new Set([sid, run(argv), run(argv), run(fromFile), run(fromFile)]).size, 5);
+});
+
 test("startDeepReview and askSecondOpinion pass --session-id and startup labels for Claude reviewers while leaving Codex unchanged", async (t) => {
   const { startDeepReview } = await import("../deep-review.js");
   const { askSecondOpinion } = await import("../second-opinion.js");

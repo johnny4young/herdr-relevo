@@ -1,15 +1,8 @@
 // What can be done with a terminal that is not an agent, for Spaces and Maintenance: open, restart, stop, close.
 import { agents, exec, notify, panes, run, terminals } from "herdr";
-import { newSessionId } from "./lib/launch.js";
 import { terminalRow } from "./lib/terminals.js";
 
 const quote = (a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replaceAll("'", "'\\''")}'`);
-
-// Claude refuses a session id already used: the command, and the label it sets, get a new one.
-function withNewSession(argv) {
-  const used = argv[argv.indexOf("--session-id") + 1], next = newSessionId();
-  return argv.includes("--session-id") ? argv.map((a) => (a === used ? next : a)) : argv;
-}
 
 // True once the terminal's own shell is in front again, so typed text reaches the shell and nothing else.
 async function shellIsBack(address, tries = 15) {
@@ -30,7 +23,7 @@ export async function restartTerminal(r) {
     if (!(await shellIsBack(r.address))) {
       return notify({ title: `${r.title} did not stop`, body: "Its shell is not back in front, so nothing was typed.", level: "warning" });
     }
-    return exec("hc", ["send", r.address, withNewSession(r.rerun).map(quote).join(" ")]);
+    return exec("hc", ["send", r.address, r.rerun.map(quote).join(" ")]);
   }
   if (r.live) await exec("hc", ["kill", r.address]);
   await exec("hc", ["rm", r.address]);

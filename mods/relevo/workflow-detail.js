@@ -8,6 +8,7 @@ import * as config from "./config.js";
 import { acceptanceEffect, workflowCheckSummary, decideGuard, decidePayload, acceptArmed, draftOnAccept } from "./lib/workflow-navigation.js";
 import { linkedDecision } from "./lib/goal-workflow.js";
 import { followUpAvailable, taskNotes, changesPlan } from "./lib/run-panel.js";
+import { isReviewer } from "./lib/agent-wait.js";
 import { limitHeld, resumesAtReset, reviewerOpenFailed, shownState } from "./lib/engine.js";
 import { taskBag } from "./lib/tasks.js";
 import { agentMarkdown } from "./lib/agent-markdown.js";
@@ -486,8 +487,11 @@ export class WorkflowDetail extends WorkflowRuns {
     const observed = agents().find((agent) => agent.address === attempt.address)?.status;
     // A closed tab's terminal can stay listed; as for the coordinator, only a live one counts.
     const live = terminals().find((k) => k.address === attempt.address && k.state === "live"), waits = resumesAtReset(live?.labels);
+    const next = waits ? "It can go on by itself at the reset: close its tab, then unlock the task."
+      : held && isReviewer(live) && !task.reviewOnly ? "Go on in its tab and keep it open: this run can't open another reviewer. Unlocking starts a new round."
+        : "Check its tab; once it has stopped, unlock the task.";
     const inspected = this.reconcileConfirmed === attempt.id;
-    return v_flex().gap(5).child(row(t, `${held ? "The agent stopped at its plan limit" : "Not sure the agent got the last message"} (its tab says: ${observed ?? "not connected"}). ${waits ? "It can go on by itself at the reset: close its tab, then unlock the task." : "Check its tab; once it has stopped, unlock the task."}`))
+    return v_flex().gap(5).child(row(t, `${held ? "The agent stopped at its plan limit" : "Not sure the agent got the last message"} (its tab says: ${observed ?? "not connected"}). ${next}`))
       .child(button(t, `workflow-inspect-${attempt.id}`, "I inspected this session", (cx) => { this.reconcileConfirmed = attempt.id; cx.notify(); },
         { tip: "Inspect the matching session in Herdr before confirming it stopped" }))
       .when(inspected, (el) => el.child(button(t, `workflow-reconcile-${attempt.id}`, "Confirm stopped and unlock", (cx) => this.command({

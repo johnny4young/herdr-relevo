@@ -4,6 +4,7 @@ import { PROVIDERS, providerOf } from "./providers.js";
 import { accountOf, pos, providerFor, reportsFolderOf } from "./launch.js";
 import { SESSION_UUID } from "./elsewhere.js";
 import { machineOf } from "./machines.js";
+import { isPlainShell } from "./terminals.js";
 import { WAIT_RESET_LABEL } from "./limit-wait.js";
 import { baseBin } from "./revive.js";
 
@@ -42,6 +43,11 @@ export function restrictedFolderKeys(screen) {
 export const OPENING_LABEL = "relevo.opening";
 export const REVIEWER_SESSION_LABEL = "relevo.reviewer-session";
 
+// Claude refuses a session id it has seen, and Restart runs the same command again: each run takes its own, for the
+// label and the argument. The one given stays where the system can't make another.
+const newSession = (n) => `new=$({ uuidgen || cat /proc/sys/kernel/random/uuid; } 2>/dev/null | tr A-F a-f); old=${pos(n)}; `
+  + '[ -n "$new" ] && for a in "$@"; do shift; [ "$a" = "$old" ] && a=$new; set -- "$@" "$a"; done';
+
 const LABEL_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const MODEL_LABEL = /^[A-Za-z0-9][[\]A-Za-z0-9._:/@-]{0,99}$/;
 
@@ -50,8 +56,10 @@ export function labelledArgv(labels, argv) {
   if (!entries.length) return argv;
   const assigns = entries.map(([k], i) => `${k}=${pos(i + 1)}`).join(" ");
   const values = entries.map(([, v]) => v);
+  const session = entries.findIndex(([k]) => k === REVIEWER_SESSION_LABEL) + 1;
   const shift = values.length === 1 ? "shift" : `shift ${values.length}`;
   return ["sh", "-c", [
+    ...(session ? [newSession(session)] : []),
     'hc=hc; command -v hc >/dev/null || hc="$HOME/.local/bin/hc"',
     `[ -n "$HC_TERMINAL_ID" ] && "$hc" label "$HC_TERMINAL_ID" ${assigns} >/dev/null 2>&1`,
     `${shift}; exec "$@"`,
@@ -72,14 +80,15 @@ export function reviewerLabels(key, { sessionId = null, model = "", mark = null 
   return out;
 }
 
-// A reviewer has no hooks to take its labels back: a turn ends its limit, and once its process is not the one in front
-// all of them go, or the tab's next agent would pass for it.
+// A reviewer has no hooks to take its labels back: a turn ends its limit, and all of them go once the tab's own shell
+// or another agent is in front, or that agent would pass for it. Anything else in front can be its launcher, starting.
 const STOP_LABELS = ["agent.stop", WAIT_RESET_LABEL];
 const PROCESS_LABELS = [REVIEWER_SESSION_LABEL, "agent.account", "agent.model", "agent.transcript", "agent.fable", ...STOP_LABELS];
 export function staleReviewerLabels(terminal, working) {
-  const labels = terminal?.labels ?? {}, session = labels[REVIEWER_SESSION_LABEL], argv = terminal?.foreground?.argv;
+  const labels = terminal?.labels ?? {}, session = labels[REVIEWER_SESSION_LABEL], fg = terminal?.foreground, argv = fg?.argv ?? [];
   if (!session) return [];
-  return (argv?.length && !argv.includes(session) ? PROCESS_LABELS : working ? STOP_LABELS : []).filter((name) => labels[name]);
+  const shell = fg?.pid === terminal.pid && isPlainShell(argv), other = Boolean(terminal.status?.app && argv.length) && !argv.includes(session);
+  return (shell || other ? PROCESS_LABELS : working ? STOP_LABELS : []).filter((name) => labels[name]);
 }
 
 // Its limits (tools, folders, no hooks) are launch arguments, which no handoff carries.

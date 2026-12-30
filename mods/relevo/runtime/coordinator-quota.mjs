@@ -18,6 +18,7 @@ const NOT_RESUMED = {
   stale: 'Plan limit reached; auto-resume expired before resuming. Resume or hand off the agent.',
 };
 const CLOSED = 'Plan limit reached, and its terminal was closed. Unlock the task to go on.';
+const REVIEWER_CLOSED = "Plan limit reached, and the reviewer's terminal was closed. This run can't open another reviewer.";
 const PASSED = 'Plan limit reached; quota reset passed without resuming.';
 
 const TAIL_BYTES = 65536;
@@ -86,7 +87,7 @@ export function limitStep(task, attempt, seen, { now, userHome }) {
   const held = limitHeld(task);
   if (task.state !== 'running' && !held) return null;
   const waiting = Number.isFinite(attempt.rateLimitedAt), nowSec = now / 1000;
-  if (seen.state === 'gone') return held ? { kind: 'hold' } : waiting ? { kind: 'stop', why: CLOSED } : null;
+  if (seen.state === 'gone') return held ? { kind: 'hold' } : waiting ? { kind: 'stop', why: attempt.role === 'reviewer' && !task.reviewOnly ? REVIEWER_CLOSED : CLOSED } : null;
   if (seen.state === 'unreadable') return held || waiting ? { kind: 'hold' } : null;
 
   const { actor } = seen, labels = actor.labels ?? {}, status = statusOf(actor), message = actor.report?.msg;
@@ -95,7 +96,7 @@ export function limitStep(task, attempt, seen, { now, userHome }) {
     && (Boolean(quotaOf(message, nowSec)) || (Boolean(actor.error) && classifyStopCause({ error: actor.error }).stoppedBy === 'limit'));
   const limited = said || (status !== 'working' && labels['agent.stop'] === 'rate_limit');
   if (!limited) return held || waiting ? { kind: 'resume' } : null;
-  if (!held && waiting && now >= waitDeadline(attempt)) return { kind: 'stop', why: NOT_RESUMED[labels['agent.resume']] ?? `${PASSED} ${isReviewer(actor) ? 'Resume the agent or start another review.' : 'Resume or hand off the agent.'}` };
+  if (!held && waiting && now >= waitDeadline(attempt)) return { kind: 'stop', why: NOT_RESUMED[labels['agent.resume']] ?? `${PASSED} ${isReviewer(actor) ? `Go on in its tab${task.reviewOnly ? ', or start another review' : ''}.` : 'Resume or hand off the agent.'}` };
 
   // Fable's own limit shows in no window.
   const quota = labels['agent.fable'] ? null : savedQuota(userHome, terminalAccount({ labels, agent: actor.agent ?? actor.status?.app }), nowSec);
@@ -115,7 +116,7 @@ export function limitStep(task, attempt, seen, { now, userHome }) {
   }
   // A stop that names no limit, on an account no reading shows at its limit, can be a passing 429: it keeps the deadline.
   if (!waiting && !reset && !said && !labels['agent.fable'] && usedOf(quota) < HANDOFF_AT) return null;
-  return { kind: 'stop', why: `Plan limit reached${reset ? ` (resets ${clock(reset, nowSec)})` : '; reset time unknown'}. Wait or ${isReviewer(actor) ? 'start another review' : 'hand off the agent'}.` };
+  return { kind: 'stop', why: `Plan limit reached${reset ? ` (resets ${clock(reset, nowSec)})` : '; reset time unknown'}. Wait or ${!isReviewer(actor) ? 'hand off the agent' : task.reviewOnly ? 'start another review' : 'go on in its tab'}.` };
 }
 
 // The time spent waiting is no agent's work, so the deadline moves by it.

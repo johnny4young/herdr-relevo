@@ -32,7 +32,7 @@ export function openHandoff(address = null, reason = null) {
   if (!a) return notify({ title: "Focus the agent to hand off first", level: "info" });
   const cwd = panes().find((p) => p.pane === a.pane)?.cwd;
   const k = terminals().find((x) => x.address === a.address), from = terminalAccount(k);
-  if (isReviewer(k)) return notify({ title: "A reviewer can't continue elsewhere", body: "Start another review with the account you want.", level: "info" });
+  if (isReviewer(k)) return notify({ title: "A reviewer can't continue elsewhere", body: "Its limits on tools and folders would be lost. Go on in its tab.", level: "info" });
   const rows = agentAccounts().length;
   openOverlay({
     mod: "relevo", kind: "popup", width: 380, height: Math.max(188, 44 + rows * 48),

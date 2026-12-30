@@ -2194,6 +2194,49 @@ test("Runs: hookless Claude reviewer learns Fable and general rate limits from i
   assert.equal(execFx.labelCalls.length, 0);
 });
 
+test("Runs: a run's limited reviewer goes on in its own tab, or is unlocked with that tab open", async (t) => {
+  const SID = "33333333-4444-4555-8666-777777777777", labels = { "agent.account": "work", "relevo.reviewer-session": SID };
+  const held = async () => {
+    const f = await rateLimitFixture();
+    t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+    f.setActor("rev-rl", { state: "idle", labels });
+    await f.runtime.tick();
+    f.report("completed", "Written");
+    f.setActor("exec-rl", { state: "done", labels: { "agent.account": "personal" } });
+    for (let i = 0; i < 4 && f.task().attempts.at(-1).role !== "reviewer"; i++) await f.runtime.tick();
+    assert.equal(f.task().attempts.at(-1).role, "reviewer");
+    f.writeTranscript(".claude-work", SID, [{ type: "assistant", isApiErrorMessage: true, error: "rate_limit", timestamp: new Date(f.now + 5000).toISOString(), message: { model: "<synthetic>", content: [{ type: "text", text: "Fable limit reached" }] } }]);
+    f.setActor("rev-rl", { state: "done", labels });
+    await f.runtime.tick();
+    assert.equal(f.task().state, "blocked");
+    assert.match(f.task().stoppedWhy, /Wait or go on in its tab\.$/);
+    return f;
+  };
+  const went = await held();
+  went.setActor("rev-rl", { state: "working", labels: went.actor("rev-rl").labels });
+  await went.runtime.tick();
+  assert.equal(went.task().state, "running");
+  went.report("completed", "Clean");
+  went.setActor("rev-rl", { state: "done", labels });
+  await went.runtime.tick();
+  assert.equal(went.task().state, "needs_you");
+
+  const unlocked = await held(), last = () => unlocked.task().attempts.at(-1);
+  await unlocked.runtime.command({ action: "reconcile", taskId: unlocked.taskId, attemptId: last().id, confirmStopped: true });
+  assert.equal(last().state, "abandoned");
+  await unlocked.runtime.command({ action: "resume", taskId: unlocked.taskId });
+  await unlocked.runtime.tick();
+  assert.deepEqual([last().role, unlocked.task().round], ["executor", 2], "a new round");
+
+  const closed = await held(), now = closed.now / 1000;
+  closed.actor("rev-rl").labels["relevo.wait-reset"] = `${now + 1800}:${now}:1`;
+  await closed.runtime.tick();
+  assert.equal(closed.task().state, "running");
+  closed.setActor("rev-rl", { gone: true });
+  await closed.runtime.tick();
+  assert.match(closed.task().stoppedWhy, /can't open another reviewer\.$/);
+});
+
 test("Runs: hookless reviewer recovery, report-path single-write cleanup, stale limits, server_error, and unreadable tail", async (t) => {
   const SID = "22222222-3333-4444-8555-666666666666";
 
