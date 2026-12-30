@@ -1,71 +1,26 @@
-// Contract test for Inbox mixin registration: preserves exports and guards against prototype method collisions.
+// Inbox mixes in every class of its inbox-*.js files; a repeated method name would silently replace another.
 import "./fake/register.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { URL } from "node:url";
 
-const { MERGED, RunViews } = await import("../inbox-runs.js");
-const { RunTaskViews } = await import("../inbox-run-task.js");
+const { Inbox } = await import("../inbox.js");
 
-test("inbox-runs.js and inbox-run-task.js preserve expected exports", () => {
-  assert.equal(MERGED, "relevo.runs.merged");
-  assert.equal(typeof RunViews, "function");
-  assert.equal(typeof RunTaskViews, "function");
-});
-
-test("all Inbox mixins discovered from inbox.js have zero duplicate or colliding prototype methods", async () => {
-  const inboxSrc = readFileSync(new URL("../inbox.js", import.meta.url), "utf8");
-
-  const mixinMatch = inboxSrc.match(/for\s*\(\s*const\s+views\s+of\s+\[([^\]]+)\]\s*\)/);
-  assert.ok(mixinMatch, "expected mixin registration loop in inbox.js");
-  const mixinNames = mixinMatch[1].split(",").map((name) => name.trim()).filter(Boolean);
-  assert.ok(mixinNames.includes("RunViews"), "expected RunViews in inbox.js mixin list");
-  assert.ok(mixinNames.includes("RunTaskViews"), "expected RunTaskViews in inbox.js mixin list");
-
-  const importPaths = new Map();
-  for (const match of inboxSrc.matchAll(/^import\s+\{([^}]+)\}\s+from\s+["']([^"']+)["'];/gm)) {
-    const [, names, spec] = match;
-    for (const part of names.split(",")) {
-      const cleaned = part.trim().split(/\s+as\s+/).at(-1);
-      if (cleaned) importPaths.set(cleaned, spec);
+test("every Inbox mixin is registered and no two methods share a name", async () => {
+  const files = readdirSync(new URL("../", import.meta.url)).filter((f) => /^inbox-.+\.js$/.test(f));
+  const mixins = (await Promise.all(files.map((f) => import(`../${f}`))))
+    .flatMap((mod) => Object.values(mod)).filter((x) => typeof x === "function" && /^class\b/.test(String(x)));
+  assert.ok(mixins.some((m) => m.name === "RunTaskViews"), "found the mixins");
+  const wrong = [];
+  for (const mixin of mixins) {
+    for (const name of Object.getOwnPropertyNames(mixin.prototype)) {
+      if (name === "constructor") continue;
+      const mixed = Object.getOwnPropertyDescriptor(Inbox.prototype, name);
+      if (mixed?.value !== mixin.prototype[name]) wrong.push(`${mixin.name}.${name} is not on Inbox, or another mixin replaced it`);
+      // Assigning over a class's own method keeps it non-enumerable; a new name is enumerable.
+      else if (!mixed.enumerable) wrong.push(`${mixin.name}.${name} replaces Inbox's own method`);
     }
   }
-
-  const classStart = inboxSrc.indexOf("export class Inbox {");
-  assert.ok(classStart >= 0, "expected export class Inbox in inbox.js");
-  const classTail = inboxSrc.slice(classStart);
-  const classEnd = classTail.indexOf("\n}\n");
-  assert.ok(classEnd > 0, "expected closing brace of class Inbox in inbox.js");
-  const classBody = classTail.slice(0, classEnd);
-
-  const ownMethods = new Set();
-  for (const match of classBody.matchAll(/^  (?:async )?([A-Za-z_]\w*)\(.*\{/gm)) {
-    ownMethods.add(match[1]);
-  }
-  assert.ok(ownMethods.has("init"), "expected Inbox own method init");
-  assert.ok(ownMethods.has("item"), "expected Inbox own method item");
-  assert.ok(ownMethods.has("headOf"), "expected Inbox own method headOf");
-
-  const seen = new Map();
-  const duplicates = [];
-  const ownCollisions = [];
-
-  for (const name of mixinNames) {
-    const spec = importPaths.get(name);
-    assert.ok(spec, `missing import statement for mixin ${name}`);
-    const mod = await import(new URL(spec, new URL("../inbox.js", import.meta.url)));
-    const Mixin = mod[name];
-    assert.equal(typeof Mixin, "function", `expected ${name} to be a class exported from ${spec}`);
-
-    for (const method of Object.getOwnPropertyNames(Mixin.prototype)) {
-      if (method === "constructor") continue;
-      if (seen.has(method)) duplicates.push(`${method} (${seen.get(method)} and ${name})`);
-      else seen.set(method, name);
-      if (ownMethods.has(method)) ownCollisions.push(`${method} (Inbox and ${name})`);
-    }
-  }
-
-  assert.deepEqual(duplicates, [], `duplicate mixin methods: ${duplicates.join(", ")}`);
-  assert.deepEqual(ownCollisions, [], `mixin methods colliding with Inbox: ${ownCollisions.join(", ")}`);
+  assert.deepEqual(wrong, []);
 });

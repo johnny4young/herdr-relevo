@@ -26,7 +26,7 @@ import { OPENING_MS, acceptButton, acceptEffectText, decideNotice, decisionLeave
   fixesOfReviews, isSafeDocRelPath, reviewOpenAskKey, taskDiffKey, toggleFindingPicks } from "./lib/run-views.js";
 
 const WHY_LINES = 4, FILE_LINES = 8;
-// Each is one process that goes on if the panel closes; Herdr ends it at this limit, past the process's own.
+// An acceptance is one process that goes on if the panel closes; Herdr ends it at this limit, past the process's own.
 const ACCEPT_MS = 300000;
 // What a step of a task is, as the lane glyph of its row.
 const LEG_MARK = { ok: ["check", "done"], bad: ["warn", "blocked"], run: [null, "working"], you: [null, "accent"], wait: [null, "dim"] };
