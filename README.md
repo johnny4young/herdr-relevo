@@ -8,7 +8,7 @@ A Herdr Desktop layout for running coding agents across multiple accounts:
 
 It also includes a Reviews panel to answer waiting agents and triage PRs, a diff review pane that sends line, range and file comments back to the agent, Spaces grouped by folder, and alerts when CI or reviews change.
 
-See [how Relevo compares with other agent managers](docs/comparison.md) (Claude Code `claude agents`, Conductor, Paradev, Vibe Kanban and Claude Squad).
+See [how Relevo compares with other agent managers](docs/comparison.md) (Claude Code `claude agents`, Conductor, Paradev, T3 Code, Vibe Kanban and Claude Squad).
 
 ![Relevo](preview.png)
 
