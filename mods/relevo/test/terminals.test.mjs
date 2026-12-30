@@ -4,6 +4,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, resetFake, calls } from "./fake/herdr.mjs";
 import { fakeCx, find, text, click, flush } from "./fake/ui.mjs";
+import { SESSION_UUID } from "../lib/elsewhere.js";
 import { parseListening, parseProcs, portsOf, terminalRow } from "../lib/terminals.js";
 
 const { restartTerminal } = await import("../terminals.js");
@@ -120,6 +121,13 @@ test("a tab's command runs in a shell that stays: it reads as that command, ende
   fake.terminals[1].foreground.pid = 100;
   await restartTerminal({ ...ran, rerun: ["node", "it's here.mjs"] });
   assert.equal(calls(/^hc send w1/).at(-1), "hc send w1 node 'it'\\''s here.mjs'");
+  // A reviewer's session id can't be used twice; its label takes the new one too.
+  const used = "11111111-2222-4333-8444-555555555555";
+  await restartTerminal({ ...ran, rerun: ["sh", "-c", "label", "sh", used, "claude", "--session-id", used] });
+  const [, label, id] = /label sh (\S+) claude --session-id (\S+)$/.exec(calls(/^hc send w1/).at(-1));
+  assert.equal(label, id);
+  assert.match(id, SESSION_UUID);
+  assert.notEqual(id, used);
   const odd = terminalRow(term("w3", { argv: [...wrap.slice(0, 4), "echo", "a\u001b[201~b"] }), { now: NOW });
   assert.deepEqual([odd.rerun, odd.canRestart], [null, false], "a control character is never typed back");
 });

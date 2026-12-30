@@ -141,6 +141,11 @@ test("transcriptTurn parses synthetic Fable rate-limit entries, matches FABLE_JQ
   assert.equal(transcriptTurn(afterPrompt).kind, "fable_limit");
   assert.deepEqual(transcriptTurn(`${apiErr("Fable limit reached")}\n${line({ type: "user", timestamp: "2026-01-02T12:01:00Z" })}`), { kind: "user", at: tsSec + 60 });
 
+  // A command that Claude Code runs itself goes on with nothing; a prompt command does
+  const typed = (content) => transcriptTurn(`${apiErr("Fable limit reached")}\n${line({ type: "user", message: { content } })}`).kind;
+  for (const local of ["<command-name>/usage</command-name>", "<local-command-stdout>ok</local-command-stdout>", "<bash-input>ls</bash-input>"]) assert.equal(typed(local), "fable_limit", local);
+  assert.equal(typed("<command-message>review</command-message>\n<command-name>/review</command-name>"), "user");
+
   // Survives truncated first line after bounded tail read; returns null on empty/unparseable text
   assert.equal(transcriptTurn(`{"broken":\n${apiErr("Fable limit reached")}\n`).kind, "fable_limit");
   assert.equal(transcriptTurn(""), null);
@@ -174,6 +179,12 @@ test("readHooklessTurn feeds watchFableLimit with deterministic timestamps that 
   const reviewerTerm = term("r1", probed.labels);
   watch([reviewerTerm]);
   assert.deepEqual(mark(), { at, resets: now + 2 * DAY, terminal: "r1" });
+
+  // A last line longer than the tail read is an answer or a prompt, never a limit.
+  const said = fs.readFileSync(file);
+  fs.appendFileSync(file, `${JSON.stringify({ type: "user", timestamp: stopIso, message: { content: "x".repeat(70_000) } })}\n`);
+  assert.equal(readHooklessTurn({ actor: { ...actor, labels: probed.labels }, attempt, userHome, accounts }).labels["agent.stop"], "");
+  fs.writeFileSync(file, said);
 
   // Clicking Clear stays cleared across subsequent ticks because agent.fable uses deterministic timestamp.
   clearFableLimit("personal");

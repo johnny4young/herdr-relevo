@@ -3,7 +3,7 @@ import path from 'node:path';
 import { taskById } from './store.mjs';
 import { statusOf, terminalStates, waitDeadline } from './validation.mjs';
 import { HANDOFF_AT } from '../lib/account-status.js';
-import { REVIEWER_SESSION_LABEL } from '../lib/agent-wait.js';
+import { REVIEWER_SESSION_LABEL, isReviewer } from '../lib/agent-wait.js';
 import { SESSION_UUID } from '../lib/elsewhere.js';
 import { correctedReset, limitResetAt, limitWait, WAIT_RESET_LABEL } from '../lib/limit-wait.js';
 import { terminalAccount } from '../lib/handoff.js';
@@ -18,7 +18,7 @@ const NOT_RESUMED = {
   stale: 'Plan limit reached; auto-resume expired before resuming. Resume or hand off the agent.',
 };
 const CLOSED = 'Plan limit reached, and its terminal was closed. Unlock the task to go on.';
-const PASSED = 'Plan limit reached; quota reset passed without resuming. Resume or hand off the agent.';
+const PASSED = 'Plan limit reached; quota reset passed without resuming.';
 
 const TAIL_BYTES = 65536;
 
@@ -38,7 +38,7 @@ function transcriptTail(projects, sessionId) {
       if (!stat.isFile()) continue;
       const tail = Buffer.alloc(Math.min(stat.size, TAIL_BYTES));
       const read = fs.readSync(fd, tail, 0, tail.length, stat.size - tail.length);
-      return { file, tail: tail.toString('utf8', 0, read) };
+      return { file, tail: tail.toString('utf8', 0, read), cut: stat.size > TAIL_BYTES };
     } catch { /* not in this folder */ } finally {
       if (fd !== undefined) fs.closeSync(fd);
     }
@@ -58,7 +58,7 @@ export function readHooklessTurn({ actor, attempt, userHome, accounts }) {
   if (/_limit$/.test(turn?.kind) && turn.at >= Math.floor(Date.parse(attempt.at) / 1000) - 5) {
     desired['agent.stop'] = 'rate_limit';
     desired['agent.fable'] = turn.kind === 'fable_limit' ? String(turn.at) : '';
-  } else if (turn) {
+  } else if (turn || found.cut) { // a last line longer than the tail is no limit: those are short
     desired['agent.stop'] = '';
     desired[WAIT_RESET_LABEL] = '';
   }
@@ -95,7 +95,7 @@ export function limitStep(task, attempt, seen, { now, userHome }) {
     && (Boolean(quotaOf(message, nowSec)) || (Boolean(actor.error) && classifyStopCause({ error: actor.error }).stoppedBy === 'limit'));
   const limited = said || (status !== 'working' && labels['agent.stop'] === 'rate_limit');
   if (!limited) return held || waiting ? { kind: 'resume' } : null;
-  if (!held && waiting && now >= waitDeadline(attempt)) return { kind: 'stop', why: NOT_RESUMED[labels['agent.resume']] ?? PASSED };
+  if (!held && waiting && now >= waitDeadline(attempt)) return { kind: 'stop', why: NOT_RESUMED[labels['agent.resume']] ?? `${PASSED} ${isReviewer(actor) ? 'Resume the agent or start another review.' : 'Resume or hand off the agent.'}` };
 
   // Fable's own limit shows in no window.
   const quota = labels['agent.fable'] ? null : savedQuota(userHome, terminalAccount({ labels, agent: actor.agent ?? actor.status?.app }), nowSec);
@@ -115,7 +115,7 @@ export function limitStep(task, attempt, seen, { now, userHome }) {
   }
   // A stop that names no limit, on an account no reading shows at its limit, can be a passing 429: it keeps the deadline.
   if (!waiting && !reset && !said && !labels['agent.fable'] && usedOf(quota) < HANDOFF_AT) return null;
-  return { kind: 'stop', why: `Plan limit reached${reset ? ` (resets ${clock(reset, nowSec)})` : '; reset time unknown'}. Wait or hand off the agent.` };
+  return { kind: 'stop', why: `Plan limit reached${reset ? ` (resets ${clock(reset, nowSec)})` : '; reset time unknown'}. Wait or ${isReviewer(actor) ? 'start another review' : 'hand off the agent'}.` };
 }
 
 // The time spent waiting is no agent's work, so the deadline moves by it.

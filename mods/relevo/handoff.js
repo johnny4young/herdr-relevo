@@ -15,7 +15,7 @@ import { staleQuotaAge, tightestWindow } from "./lib/account-status.js";
 import { HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, terminalAccount, handoffNotice, handoffPlan, launchesFolder, newOutcomeId, outcomeId, outcomesFolder, pullNotice, sendNotice } from "./lib/handoff.js";
 import { copyRan, endCopy } from "./desktop-copy.js";
 import { dropFolder } from "./lib/secrets.js";
-import { REVIEWER_SESSION_LABEL } from "./lib/agent-wait.js";
+import { isReviewer } from "./lib/agent-wait.js";
 import { PROMPTS } from "./lib/launch.js";
 import { startRuntimeCommand, takeOutcomes } from "./runtime-cli.js";
 import { taskBag } from "./lib/tasks.js";
@@ -32,14 +32,13 @@ export function openHandoff(address = null, reason = null) {
   if (!a) return notify({ title: "Focus the agent to hand off first", level: "info" });
   const cwd = panes().find((p) => p.pane === a.pane)?.cwd;
   const k = terminals().find((x) => x.address === a.address), from = terminalAccount(k);
+  if (isReviewer(k)) return notify({ title: "A reviewer can't continue elsewhere", body: "Start another review with the account you want.", level: "info" });
   const rows = agentAccounts().length;
   openOverlay({
     mod: "relevo", kind: "popup", width: 380, height: Math.max(188, 44 + rows * 48),
     props: {
       role: "handoff", terminal: a.address, space: a.space, tab: a.tab_name, cwd,
-      from, model: modelOf(a.address),
-      transcript: k?.labels?.[REVIEWER_SESSION_LABEL] ? null : (k?.labels?.["agent.transcript"] || null),
-      reason,
+      from, model: modelOf(a.address), transcript: k?.labels?.["agent.transcript"] || null, reason,
     },
   });
 }
@@ -54,7 +53,7 @@ export function openDesktopHandoff({ id, title, project, cwd, account, model, tr
 
 // From a full account: its focused agent, else one stopped by limit, else waiting on you, else working.
 export function handoffAgent(account) {
-  const byAddr = new Map(terminals().filter((k) => terminalAccount(k) === account).map((k) => [k.address, k]));
+  const byAddr = new Map(terminals().filter((k) => terminalAccount(k) === account && !isReviewer(k)).map((k) => [k.address, k]));
   const list = agents().filter((a) => byAddr.has(a.address));
   return list.find((x) => x.focused)
     ?? list.find((x) => byAddr.get(x.address)?.labels?.["agent.stop"] === "rate_limit")
@@ -75,7 +74,7 @@ const modelOf = (address) => agentModel(terminals().find((k) => k.address === ad
 export const handoffModel = (account) => modelOf(handoffAgent(account)?.address);
 
 export function stoppedFableAgent(account) {
-  const stopped = new Set(terminals().filter((k) => terminalAccount(k) === account && k.labels?.["agent.stop"] && k.labels["agent.fable"]).map((k) => k.address));
+  const stopped = new Set(terminals().filter((k) => terminalAccount(k) === account && !isReviewer(k) && k.labels?.["agent.stop"] && k.labels["agent.fable"]).map((k) => k.address));
   return agents().find((a) => stopped.has(a.address)) ?? null;
 }
 

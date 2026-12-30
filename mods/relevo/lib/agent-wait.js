@@ -4,6 +4,7 @@ import { PROVIDERS, providerOf } from "./providers.js";
 import { accountOf, pos, providerFor, reportsFolderOf } from "./launch.js";
 import { SESSION_UUID } from "./elsewhere.js";
 import { machineOf } from "./machines.js";
+import { WAIT_RESET_LABEL } from "./limit-wait.js";
 import { baseBin } from "./revive.js";
 
 // A new worktree asks Claude, Codex and Antigravity whether to trust it: the keys that answer yes, or null. Pressed only on the
@@ -70,6 +71,19 @@ export function reviewerLabels(key, { sessionId = null, model = "", mark = null 
   }
   return out;
 }
+
+// A reviewer has no hooks to take its labels back: a turn ends its limit, and once its process is not the one in front
+// all of them go, or the tab's next agent would pass for it.
+const STOP_LABELS = ["agent.stop", WAIT_RESET_LABEL];
+const PROCESS_LABELS = [REVIEWER_SESSION_LABEL, "agent.account", "agent.model", "agent.transcript", "agent.fable", ...STOP_LABELS];
+export function staleReviewerLabels(terminal, working) {
+  const labels = terminal?.labels ?? {}, session = labels[REVIEWER_SESSION_LABEL], argv = terminal?.foreground?.argv;
+  if (!session) return [];
+  return (argv?.length && !argv.includes(session) ? PROCESS_LABELS : working ? STOP_LABELS : []).filter((name) => labels[name]);
+}
+
+// Its limits (tools, folders, no hooks) are launch arguments, which no handoff carries.
+export const isReviewer = (terminal) => Boolean(terminal?.labels?.[REVIEWER_SESSION_LABEL]);
 
 // Whether the terminal a failed opening made can close: no open task uses its agent and nothing else runs in it.
 export function leftoverCloses(terminal, task, tasks) {

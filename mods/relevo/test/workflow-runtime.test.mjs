@@ -2108,6 +2108,7 @@ test("Runs: hookless Claude reviewer learns Fable and general rate limits from i
 
   assert.equal(f.task().state, "blocked");
   assert.equal(f.task().stoppedBy, "limit");
+  assert.match(f.task().stoppedWhy, /Wait or start another review\.$/);
   assert.equal(f.labelCalls.length, 1);
   assert.equal(f.actor("rev-rl").labels["agent.stop"], "rate_limit");
   assert.equal(f.actor("rev-rl").labels["agent.fable"], String(stopSec));

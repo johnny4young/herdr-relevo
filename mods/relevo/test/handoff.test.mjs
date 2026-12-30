@@ -12,7 +12,7 @@ import { fake, resetFake, calls } from "./fake/herdr.mjs";
 import { click, fakeCx, find, text, flush as settle } from "./fake/ui.mjs";
 import { fakeHost, tempHome, withProcesses } from "./fake/process.mjs";
 
-const { Handoff, openHandoff, openDesktopHandoff, handoffFrom, closeHandedOff, tellHandoff } = await import("../handoff.js");
+const { Handoff, handoffAgent, openHandoff, stoppedFableAgent, openDesktopHandoff, handoffFrom, closeHandedOff, tellHandoff } = await import("../handoff.js");
 const { REVIEWER_SESSION_LABEL } = await import("../lib/agent-wait.js");
 const { handoff, seedResume, takeOutcomes } = await import("../runtime/handoff.mjs");
 const { handoffNotice, outcomesFolder } = await import("../lib/handoff.js");
@@ -1021,58 +1021,26 @@ test("a Fable agent is not offered an account out of Fable until its mark is cle
   assert.equal(enter("fable"), TO.key);
 });
 
-test("openHandoff keeps hookless reviewer handoffs in note mode (transcript null) while preserving from and model", () => {
-  fake.agents = [agent("r1", { status: "done", tab_name: "review" })];
+test("a reviewer is never handed off: its limits are launch arguments no next agent would get", async () => {
+  const labels = { "agent.account": FROM.key, "agent.stop": "rate_limit", "agent.fable": "1700000000", [REVIEWER_SESSION_LABEL]: UUID };
+  fake.agents = [agent("r1", { status: "working", focused: true })];
   fake.panes = [{ pane: "p-r1", terminal: "r1", cwd: "/work/app" }];
-  fake.terminals = [{
-    address: "r1",
-    state: "live",
-    agent: "claude",
-    labels: {
-      "agent.account": FROM.key,
-      "agent.transcript": SESSION,
-      "agent.model": "claude-fable-5-1",
-      "agent.stop": "rate_limit",
-      "agent.fable": "1700000000",
-      [REVIEWER_SESSION_LABEL]: UUID,
-    },
-  }];
+  fake.terminals = [{ address: "r1", state: "live", agent: "claude", labels }];
+  const popups = fake.overlays.length;
   openHandoff("r1", "quota");
-  const ov = fake.overlays.at(-1);
-  assert.equal(ov.props.from, FROM.key);
-  assert.equal(ov.props.model, "fable");
-  assert.equal(ov.props.transcript, null, "never forks a reviewer transcript with --resume --fork-session");
+  assert.equal(fake.overlays.length, popups);
+  assert.match(fake.notices.at(-1).title, /reviewer can't continue/);
+  assert.equal(handoffAgent(FROM.key), null, "nor picked for its account, even working or focused");
+  assert.equal(stoppedFableAgent(FROM.key), null);
 
-  fake.props = { ...ov.props, overlay: "ov", config: SKIP };
-  const part = new Handoff();
-  part.quotas = { [FROM.key]: { h5: { pct: 40 }, d7: { pct: 40 } }, [TO.key]: { h5: { pct: 10 }, d7: { pct: 10 } } };
-  assert.equal(part.rows().find((r) => r.acct.key === TO.key).how, "from a note");
-});
-
-test("direct runtime handoff forces note mode when the source terminal carries relevo.reviewer-session even if transcript is passed", async () => {
-  fake.agents = [agent("r1", { status: "done", tab_name: "review" }), agent("t2", { status: "working" })];
-  fake.terminals = [{
-    address: "r1",
-    state: "live",
-    agent: "claude",
-    labels: {
-      "agent.account": FROM.key,
-      "agent.transcript": SESSION,
-      [REVIEWER_SESSION_LABEL]: UUID,
-    },
-  }];
   const res = await handoff({
     home: APP,
     payload: { terminal: "r1", to: TO.key, from: FROM.key, space: "sp1", tab: "review", cwd: "/work/app", transcript: SESSION, reason: "quota" },
     host: fakeHost({ home: HOME, appHome: APP }),
     config: SKIP,
   });
-  assert.equal(res.error, undefined);
-  const [made] = tabNews();
-  assert.ok(made, "opened successor tab");
-  assert.equal(made.argv.includes("--resume"), false, "never forks a reviewer session");
-  assert.equal(made.argv.includes("--fork-session"), false);
-  assert.match(made.argv.join(" "), /Read \S+\.md/, "uses note mode");
-  // Consume the saved outcome file so afterEach verifies clean outcomesFolder.
+  assert.match(res.error, /reviewer can't continue/);
+  assert.equal(calls(/^hc interrupt/).length, 0, "it keeps working");
+  assert.equal(tabNews().length, 0);
   await takeOutcomes(APP, res.id);
 });

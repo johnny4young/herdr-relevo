@@ -11,6 +11,7 @@ import { ago, clock, nextSince } from "./lib/time.js";
 import { FABLE_LIMITS, isWaitStrategy, shouldPreferWait } from "./lib/quota-routing.js";
 import { WAIT_RESET_LABEL, limitQuota, limitResetAt, limitWait } from "./lib/limit-wait.js";
 import { terminalAccount } from "./lib/handoff.js";
+import { isReviewer } from "./lib/agent-wait.js";
 import { today, duration } from "./ledger.js";
 import { openReview, REVIEW_SHORTCUT_ACTIONS } from "./review.js";
 import { askSecondOpinion, secondOpinionNotice } from "./second-opinion.js";
@@ -590,7 +591,15 @@ export class Inbox {
     if (cx) this.scanLocal(cx);
   }
 
+  // A reviewer's card has everything but its handoff.
   localActions(item, addressed = false, opts = {}) {
+    const all = this.agentActions(item, addressed, opts);
+    if (!isReviewer(terminals().find((k) => k.address === item.agent.address))) return all;
+    const actions = all.actions.filter((x) => !x?.id.startsWith("handoff-"));
+    return { ...all, actions, main: all.main?.id.startsWith("handoff-") ? actions[0] : all.main };
+  }
+
+  agentActions(item, addressed, opts) {
     const a = item.agent, goAgent = { id: `agent-${a.address}`, key: "o", label: "Agent", run: () => run("agent.focus", { terminal: a.address }) };
     if (item.kind === "blocked") {
       const p = item.prompt ?? { question: "", options: [] };

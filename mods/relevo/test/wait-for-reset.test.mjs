@@ -509,6 +509,17 @@ test("once its reset passed, a stopped agent offers no Wait", async () => {
   inbox.close();
 });
 
+test("a stopped reviewer's card offers Wait and its tab, not another account", async () => {
+  stage([{ address: "t1", labels: { "relevo.reviewer-session": "11111111-2222-4333-8444-555555555555" } }], window5h(100, 20));
+  const { inbox, cx, scan, card } = await reviews();
+  const offers = () => { const { main, actions } = inbox.localActions(card("t1"), false, { strategy: "least-used" }); return [main.id, actions.map((a) => a.id)]; };
+  assert.deepEqual(offers(), ["wait-t1", ["wait-t1", "go-t1"]]);
+  inbox.setWaitReset(card("t1"), true, cx);
+  await flush(); await scan();
+  assert.deepEqual(offers(), ["go-t1", ["go-t1", "stop-wait-t1"]]);
+  inbox.close();
+});
+
 test("a wait takes the window that fills after it began", async () => {
   const limits = (weekly) => (at) => ({ five_hour: { used_percentage: 97, resets_at: at + 1200 }, seven_day: { used_percentage: weekly, resets_at: at + 3 * 86400 } });
   const now = stage([{ address: "t1" }], limits(90));

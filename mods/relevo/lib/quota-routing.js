@@ -37,12 +37,15 @@ export const FABLE_LIMIT_TEXT = /\bfable(?: [0-9.]+)?(?: weekly)? limit\b/i;
 
 // The last turn in the tail of a Claude transcript. Only the errors Claude Code writes itself count as a limit, so text
 // that names one, in a prompt or an answer, does not.
+// A command that runs in Claude Code itself (/usage, !ls) is no turn; one that prompts starts with <command-message>.
+const LOCAL_COMMAND = /^\s*<(command-name>|local-command-|bash-)/;
 export function transcriptTurn(tail) {
   for (const line of tail.split("\n").reverse()) {
     let e;
     try { e = JSON.parse(line); } catch { continue; } // the first line of a tail is cut
     const at = Math.floor(Date.parse(e?.timestamp) / 1000);
     if (!at || e.isSidechain || e.isMeta || !["user", "assistant"].includes(e.type)) continue;
+    if (LOCAL_COMMAND.test(e.message?.content)) continue;
     if (e.type === "user") return { kind: "user", at };
     if (!e.isApiErrorMessage) return { kind: "answer", at };
     if (e.error !== "rate_limit") return { kind: "error", at };
