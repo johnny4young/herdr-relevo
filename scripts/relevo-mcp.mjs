@@ -8,9 +8,18 @@ import { fileURLToPath } from "node:url";
 import { TRAINS_FILE, stalled } from "../mods/relevo/lib/land-train.js";
 import { defaultHome, versionOf } from "./relevo.mjs";
 
-const SECRET = /\b(?:sk-[\w-]{16,}|gh[pousr]_\w{16,}|github_pat_\w{16,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|Bearer\s+[\w.~+/-]+=*|op:\/\/[^\s"']+)/g;
+const SECRET = /(?<![A-Za-z0-9])(?:[sr]k_live_[A-Za-z0-9]{16,}|gh[pousr]_\w{16,}|github_pat_\w{16,}|glpat-[\w-]{16,}(?:\.[\w-]+)*|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{35}|(?:npm|hf)_[A-Za-z0-9]{16,}|Bearer\s+[\w.~+/-]+=*|op:\/\/[^\s"']+)/g;
+const SK = /(?<![A-Za-z0-9])sk-[\w-]{16,}/g;
+const WEBHOOK = /(?:https?:\/\/)?(?:hooks\.slack(?:-gov)?\.com\/(?:services|triggers|workflows)|(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks)\/[\w/-]{16,}/gi;
+// A token as a branch holds it: in lowercase and dashes, and cut short. Words follow "sk-" in plain names, so it needs an unbroken run.
+const SLUG = /(?<![a-z0-9])(?:(?:gh[pousr]|github-pat|rk-live|npm|hf|sk(?:-\w{1,12}){0,3})-[a-z0-9]{16}|akia[a-z0-9]{16}|aiza[\w-]{16})/i;
+const branches = (text) => String(text ?? "").replace(SECRET, "[redacted]").replace(WEBHOOK, "[redacted]").replace(/\S+/g, (word) => (SLUG.test(word) ? "[redacted]" : word));
 // A title someone typed can hold one by mistake.
-const title = (text) => String(text ?? "").replace(SECRET, "[redacted]");
+const title = (text) => branches(text).replace(SK, "[redacted]");
+// What runSlug keeps of a title.
+const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-/, "").slice(0, 32).replace(/-$/, "");
+// An adopted branch can be named after another run's title.
+const secretSlugs = (items) => items.map((x) => String(x.title ?? "")).filter((text) => title(text) !== text).map(slug);
 
 // A file that isn't there is empty; one that can't be read is an error, not an empty answer.
 const absent = (error) => { if (error.code !== "ENOENT") throw error; };
@@ -42,19 +51,20 @@ const opens = (name, prompt) => !words(name) || words(prompt).startsWith(words(n
 function runs({ appHome }) {
   const tasks = readJson(path.join(appHome, "relevo-workflow", "state.json")).tasks ?? [], goals = readJson(path.join(appHome, "relevo-goals.json")).goals ?? [];
   const byId = new Map(goals.map((g) => [g.id, g]));
+  const cut = secretSlugs([...goals, ...tasks]), runBranch = (name) => (cut.some((part) => name.includes(part)) ? "[redacted]" : branches(name));
   return tasks.map((task) => {
     const goal = byId.get(task.goalId), named = goal?.titled === true && !opens(goal.title, goal.criteria) && !opens(goal.title, task.criteria), own = named && !opens(task.title, task.criteria);
     return {
       run: named ? title(goal.title) : task.goalId, task: own ? title(task.title) : task.id, state: task.state, paused: Boolean(task.paused), attempt: task.round ?? null,
-      writer: task.executor?.label ?? null, reviewer: task.reviewer?.label ?? null, branch: own ? task.worktree?.branch ?? null : null, pull_request: task.worktree?.prUrl ?? null,
+      writer: task.executor?.label ?? null, reviewer: task.reviewer?.label ?? null, branch: own && task.worktree?.branch ? runBranch(task.worktree.branch) : null, pull_request: task.worktree?.prUrl ?? null,
     };
   });
 }
 
 // A car's note is Relevo's own words; what gh said is in `detail`, and stays on this computer.
 const trains = ({ appHome }) => Object.values(readJson(path.join(appHome, TRAINS_FILE))).map((train) => ({
-  repository: train.repo, base: train.base, status: stalled(train) ? "stopped" : train.status, updated: train.updatedAt,
-  pull_requests: train.cars.map((car) => ({ number: car.number, title: title(car.title), url: car.url, status: car.status, note: car.note ? title(car.note) : null })),
+  repository: train.repo, base: train.base ? branches(train.base) : train.base, status: stalled(train) ? "stopped" : train.status, updated: train.updatedAt,
+  pull_requests: train.cars.map((car) => ({ number: car.number, title: title(car.title), url: car.url, status: car.status, note: car.note ? branches(car.note) : null })),
 }));
 
 const tool = (name, description, read) => ({ name, description, read, inputSchema: { type: "object", properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } });
