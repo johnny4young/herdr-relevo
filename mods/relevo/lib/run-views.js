@@ -65,7 +65,7 @@ export function decideNotice(task, outcome, result = {}) {
 // A pull request fix leaves once its push lands; a draft PR run once its PR is open.
 export function decisionLeavesTask(task, outcome, result = {}) {
   const kept = outcome === "accept" && Boolean(task.worktree);
-  return !kept || (outcome === "accept" && Boolean(result?.pr || result?.pushed));
+  return !kept || Boolean(result?.pr || result?.pushed);
 }
 
 export function reviewOpenAskKey(task, opening, now = Date.now()) {
