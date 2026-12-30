@@ -17,13 +17,18 @@ function launcherWords(argv) {
 }
 
 export function reviewerChecks({ exec, home, appHome, nodeBin }) {
-  // The checkout a reviewer's arguments name. Codex looks trust up by the path as the disk spells it, letter case too,
-  // which `pwd -P` doesn't give.
+  // The checkout a reviewer's arguments name. Codex looks trust up by the path as the disk spells it (letter case too,
+  // which `pwd -P` doesn't give), and Antigravity matches literal path rules.
   async function reviewerRoot(key, dir) {
-    if (!providerFor(key).reviewerProbe) return dir;
+    const provider = providerFor(key);
+    if (!provider.needsRealRoot) return dir;
     const r = await exec("realpath", ["--", dir]).catch(() => null);
     const resolved = r?.code === 0 ? String(r.stdout ?? "").trim() : "";
-    return resolved.startsWith("/") ? resolved : dir;
+    if (provider.reviewerProbe) return resolved.startsWith("/") ? resolved : dir;
+    // With no probe, nothing else catches rules that name another path. GNU realpath answers for a missing last part.
+    const there = resolved.startsWith("/") && (await exec("test", ["-d", resolved]).catch(() => null))?.code === 0;
+    if (!there) throw Error(`${provider.short} did not open: the real path of ${dir} could not be read`);
+    return resolved;
   }
 
   // Throws unless the CLI applies the permissions in `args` and keeps project-local config inactive. `afterTrust`: as it
