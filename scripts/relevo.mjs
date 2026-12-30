@@ -274,7 +274,9 @@ export function install({ source, root, dry = false, allowDowngrade = false, log
       if (fs.existsSync(real)) writeAtomic(path.join(backup, 'keys.json'), fs.readFileSync(real));
       writeAtomic(real, `${JSON.stringify({ ...keys.theirs, 'layout:relevo': keys.section }, null, 2)}\n`);
     }
-    writeAtomic(manifestPath(root), `${JSON.stringify({ version: versionOf(source), installedAt: new Date().toISOString(), nodeVersion, files, keys: keys.ours }, null, 2)}\n`);
+    // Where the mods look for what `brew upgrade` downloads. `relevo update` keeps it; a clone's install ends it.
+    const homebrew = /^(.+)\/Cellar\/relevo\/[^/]+\/libexec$/.exec(source)?.[1] ?? (fs.existsSync(path.join(source, '.git')) ? undefined : before?.homebrew);
+    writeAtomic(manifestPath(root), `${JSON.stringify({ version: versionOf(source), homebrew, installedAt: new Date().toISOString(), nodeVersion, files, keys: keys.ours }, null, 2)}\n`);
     // The Herdr app's PATH has no node from fnm or nvm: Runs start the node this install ran with.
     writeAtomic(nodeFile, `${node}\n`);
     if (nodeChanged || steps.some((step) => !['same', 'keep', 'stay'].includes(step.how) && /^mods\/relevo\/(runtime|lib)\//.test(step.rel))) stopIdleCoordinator(root, { log, ...coordinator });

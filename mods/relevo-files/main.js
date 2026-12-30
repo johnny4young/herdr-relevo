@@ -10,6 +10,7 @@ import { FileView } from "./view.js";
 import { refusal, sandbox } from "./lib/trusted-git.js";
 import { moved, isUnder, parentOf } from "./lib/paths.js";
 import { taskBag } from "./lib/tasks.js";
+import { watchInUse } from "./lib/in-use.js";
 
 const git = sandbox(exec);
 
@@ -265,6 +266,8 @@ export class Files {
       .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")));
   }
 
+  inUse() { return Boolean(this.editor?.inUse()); }
+
   close() {
     taskBag(this).cancelAll();
     this.stopWatch();
@@ -298,6 +301,7 @@ export default class RelevoFiles extends View {
   init(_props, cx) {
     this.part = new (ROLES[props()?.role] ?? Files)();
     this.part.init?.(props(), cx);
+    if (this.part.inUse) watchInUse(this, cx, () => this.part.inUse());
   }
 
   close(cx) {

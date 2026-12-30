@@ -16,7 +16,7 @@ class Relevo < Formula
 
   def caveats
     <<~EOS
-      Run `relevo install` to install or update Relevo's mods and layout in Herdr Desktop.
+      Run `relevo install` once to add Relevo to Herdr Desktop. After `brew upgrade`, Relevo updates itself there.
       Run `relevo doctor` to check prerequisites and optional community mods.
     EOS
   end

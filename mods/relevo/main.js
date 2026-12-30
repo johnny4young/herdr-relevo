@@ -34,6 +34,7 @@ import { Dispatch, openDispatch } from "./dispatch.js";
 import { WallHeader, openFleetWall } from "./fleet-wall.js";
 import { nodeBin } from "./runtime-cli.js";
 import { taskBag } from "./lib/tasks.js";
+import { watchInUse } from "./lib/in-use.js";
 
 const ROLES = {
   workflow: Workflow, "account-status": AccountStatus,
@@ -59,6 +60,7 @@ export default class Relevo extends View {
     this.part.init?.(snapshot ? { ...props(), syntheticPreview: true } : props(), cx);
     // Preview roles never start account watchers, usage scans, or command listeners.
     if (preview) return;
+    if (this.part.inUse) watchInUse(this, cx, () => this.part.inUse());
     // Known before a click that must start a process at once.
     nodeBin().catch(() => null);
     taskBag(this).track(cx.spawn(async (cx) => {

@@ -46,9 +46,22 @@ test("a first install writes the files, config.js and the keys of the accounts t
   assert.deepEqual(JSON.parse(get("keys.json")), { "layout:relevo": { "cmd-j": "relevo.next-waiting", "cmd-alt-p": "relevo.launch-personal" } });
   const manifest = readManifest(root);
   assert.equal(manifest.version, "1.2.3");
+  assert.equal("homebrew" in manifest, false);
   assert.equal("mods/relevo/config.js" in manifest.files, false);
   assert.equal(Object.keys(manifest.files).length, 13);
   assert.match(lines.at(-1), /^Installed Relevo 1\.2\.3 in .*: 14 new, 2 keys\.$/);
+});
+
+test("an install from Homebrew records its prefix; a release over it keeps it and a clone ends it", () => {
+  const keg = path.join(base, "brew/Cellar/relevo/1.2.3/libexec");
+  fs.cpSync(source, keg, { recursive: true });
+  install({ source: keg, root, log });
+  assert.equal(readManifest(root).homebrew, path.join(base, "brew"));
+  install({ source, root, log });
+  assert.equal(readManifest(root).homebrew, path.join(base, "brew"));
+  put(source, ".git", "gitdir: elsewhere\n");
+  install({ source, root, log });
+  assert.equal("homebrew" in readManifest(root), false);
 });
 
 test("a file one mod links from another is installed as a copy; a link out of the mods is left out", () => {

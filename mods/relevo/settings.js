@@ -12,6 +12,8 @@ import { checkStatuslineSetup } from "./quota-notice.js";
 import { DIRECT_CONFIRM_WARNING, QUOTA_NOTICE_CHECKED, QUOTA_NOTICE_FILE, STATUSLINE_DOCS_URL, mergeQuotaNoticeRecord, parseQuotaNoticeRecord } from "./lib/quota-notice.js";
 import { summarizeDiagnostics } from "./lib/diagnostics.js";
 import { taskBag } from "./lib/tasks.js";
+import { BREW_UPGRADE } from "./lib/brew-update.js";
+import { brewUpdate, installBrewUpdate, updateWaitsFor } from "./brew-update.js";
 import { readRunState, runtimeCommand, startRuntimeCommand } from "./runtime-cli.js";
 import { loadConfiguredReviewRules } from "./review-rules.js";
 import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, modelForAccountChange, speedsFor } from "./lib/deep-setup.js";
@@ -82,6 +84,8 @@ export class Settings {
       ? Object.fromEntries(PANELS.map((p) => [p.key, panelShown(tree, p)])) : null;
     this.closed = false;
     this.about = null;
+    this.brew = null; // { version, bin, error, waits } while Homebrew has a newer Relevo
+    this.updating = false;
     this.health = null;
     this.healthBusy = false;
     // The Claude accounts in a folder of their own, and what their rows show: the open preview, the change running, its result.
@@ -98,7 +102,10 @@ export class Settings {
       if (!this.closed && !taskBag(this).closed) this.noticeRecord = parseQuotaNoticeRecord(raw);
     }));
     taskBag(this).track(cx.spawn(async (cx) => {
-      this.about = aboutLine(await installedVersions());
+      const [versions, { homebrew }] = await Promise.all([installedVersions(), this.readBrew()]);
+      // Once upgraded in Homebrew, that version's own row says so.
+      if (versions.latest === this.brew?.version) versions.latest = null;
+      this.about = aboutLine({ ...versions, homebrew: homebrew ? BREW_UPGRADE : null });
       if (!this.closed && !taskBag(this).closed) cx.notify();
     }));
     if (this.alerts) taskBag(this).track(cx.spawn(async (cx) => {
@@ -142,6 +149,35 @@ export class Settings {
         if (!this.closed && !taskBag(this).closed) cx.notify();
       }
     }));
+  }
+
+  async readBrew() {
+    const found = await brewUpdate();
+    this.brew = found.pending && { ...found.pending, waits: await updateWaitsFor({ dialogs: false }) };
+    return found;
+  }
+
+  installUpdate(cx) {
+    if (this.updating || !this.brew) return;
+    this.updating = true;
+    cx.notify();
+    const started = installBrewUpdate(this.brew);
+    // Still here only when it failed, or changed nothing this dialog loads.
+    taskBag(this).track(cx.spawn(async (cx) => {
+      await started;
+      await this.readBrew();
+      this.updating = false;
+      cx.notify();
+    }));
+  }
+
+  brewRow(t) {
+    const { version, error, tried, waits } = this.brew;
+    const text = error ? `${version} could not be installed: ${error}` : tried ? `${version} ready` : `${version} ready · waits for ${waits ?? "Settings to close"}`;
+    return h_flex().id("settings-brew").gap(8).items_center()
+      .child(div().id("settings-brew-text").flex_1().min_w(0).text_size(13).text_color(error ? t.blocked : t.foreground).child(text))
+      .child(button(t, "settings-brew-install", this.updating ? "Updating…" : error ? "Retry" : "Update now", (cx) => this.installUpdate(cx),
+        { size: "sm", disabled: this.updating, tip: "Reloads Relevo's panels: unsaved text in them is lost" }));
   }
 
   loadInstructions(cx) {
@@ -786,6 +822,7 @@ export class Settings {
       ]))
       .child(this.section(t, "settings-about", "ABOUT", [], [
         div().id("settings-about-line").text_size(13).text_color(this.about ? t.foreground : t.dim).child(this.about?.text ?? "Reading versions…"),
+        this.brew ? this.brewRow(t) : null,
         this.about?.update ? div().id("settings-about-update").text_size(11).text_color(t.dim).child(this.about.update) : null,
       ].filter(Boolean)));
     const failed = this.errors.find((e) => e.at === "write");
