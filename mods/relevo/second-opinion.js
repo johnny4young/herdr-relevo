@@ -4,11 +4,11 @@
 import { appHome, exec, home, notify, run, terminals } from "herdr";
 import { sandbox } from "./lib/trusted-git.js";
 import { setSharedIfChanged } from "./shared-state.js";
-import { accountOf, runnableAccounts, blockDoubt, full, launchArgv, loadClaudeQuotas, providerFor, terminalAccountOf } from "./accounts.js";
+import { accountOf, runnableAccounts, blockDoubt, full, launchArgv, loadClaudeQuotas, providerFor, resolveAccount, terminalAccountOf } from "./accounts.js";
 import { contextOf, resolveRunContext } from "./context.js";
 import { RUN_LAUNCH, labelledArgv, openAgent, repoChecks, reviewerLabels } from "./run-launch.js";
 import { newSessionId } from "./lib/launch.js";
-import { PROVIDERS } from "./lib/providers.js";
+import { PROVIDERS, providerOfApp } from "./lib/providers.js";
 import { newGoal } from "./lib/goals.js";
 import { writeGoal } from "./goals-store.js";
 import { runtimeCommand } from "./runtime-cli.js";
@@ -35,12 +35,12 @@ async function repoOf(cwd) {
 
 // Who reviews: another provider than the writer's when it has quota, else another account that does, else one whose block
 // may be over. When the repo's context names a Codex account, other Codex accounts stay out.
-export function opinionAccount(writer, quotas, { root = null, remote = null } = {}) {
+export function opinionAccount(writer, quotas, { root = null, remote = null, app = null } = {}) {
   const ctxCodex = root || remote ? contextOf(root || remote, { remote })?.codexAccount ?? null : null;
   const keys = runnableAccounts()
     .map((account) => account.key)
     .filter((key) => !ctxCodex || providerFor(key) !== PROVIDERS.codex || key === ctxCodex);
-  const mine = providerFor(writer);
+  const mine = providerOfApp(app) ?? providerFor(writer);
   // A provider whose quota Relevo reads goes before one it can't, within each group.
   const known = (list) => [...list.filter((key) => providerFor(key).caps.quota), ...list.filter((key) => !providerFor(key).caps.quota)];
   const order = [...known(keys.filter((key) => providerFor(key) !== mine)), ...known(keys.filter((key) => providerFor(key) === mine))];
@@ -58,7 +58,7 @@ export async function askSecondOpinion(agent, cwd, cx) {
     loadClaudeQuotas().catch(() => ({})),
     resolveRunContext(repoRoot).catch(() => ({ remote: null })),
   ]);
-  const reviewer = opinionAccount(writer, quotas, { root: repoRoot, remote });
+  const reviewer = opinionAccount(writer, quotas, { root: repoRoot, remote, app: term?.agent });
   if (!reviewer) throw Error("Every other account is out of quota");
   const doubt = blockDoubt(reviewer, quotas?.[reviewer]);
   if (doubt) notify({ title: "Second opinion", body: doubt, level: "warning" });
@@ -92,7 +92,7 @@ export async function askSecondOpinion(agent, cwd, cx) {
       ask: (trust) => launch(trust ? `${label} asks whether to trust ${repo} before it reviews.` : `Opening ${label} to review ${repo}…`, trust) });
     const result = await runtimeCommand({ action: "create", start: true, task: { goalId: goal.id, title: goal.title, criteria: goal.criteria,
       root: tree.path, reviewBase: tree.base, reviewSource: tree.source,
-      executor: { address: agent.address, label: writer ? accountOf(writer).label : agent.name ?? agent.address }, reviewer: { address: found.address, label },
+      executor: { address: agent.address, label: resolveAccount(writer)?.label ?? agent.name ?? agent.address }, reviewer: { address: found.address, label },
       checks, maxRounds: 2, maxMinutes: 20, reviewOnly: true, ...(rules.length ? { reviewRules: rules } : {}), ...(note ? { reviewRulesNote: note } : {}) } });
     const response = parseJson(result.stdout);
     saved = Boolean(response.saved);

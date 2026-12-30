@@ -244,6 +244,8 @@ test("multi-home Codex reviewers deny every configured Codex auth.json across Cl
   const codexProfile = PROVIDERS.codex.runArgs(launch).find((a) => a.startsWith("permissions."));
   assert.ok(codexProfile.includes('"~/.codex/auth.json"="deny"'));
   assert.ok(codexProfile.includes('"~/.codex-work/auth.json"="deny"'));
+  // Codex's installer keeps its versions under the CODEX_HOME it ran with.
+  assert.ok(codexProfile.includes('"~/.codex/packages"="read"') && codexProfile.includes('"~/.codex-work/packages"="read"'));
   const probe = PROVIDERS.codex.reviewerProbe(PROVIDERS.codex.runArgs(launch), "/wt", "/me", [".codex/auth.json", ".codex-work/auth.json"]);
   assert.deepEqual(probe.slice(-2), [".codex/auth.json", ".codex-work/auth.json"]);
   assert.deepEqual(PROVIDERS.codex.usageDirs({ home: ".codex-work" }, "/h"), ["/h/.codex-work/sessions", "/h/.codex-work/archived_sessions"]);

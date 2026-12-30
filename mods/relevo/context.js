@@ -57,27 +57,23 @@ export const contextOfPath = (path) => (contextOfPathMatch(path) ?? CONTEXTS[0])
 
 const isLocalPath = (v) => typeof v === "string" && (v.startsWith("/") || v.startsWith("~/") || v === "~");
 
+// Whose a repo is: its origin says so. Without one, a folder's repo names, then the owner its path can hold (<owner>/<repo>).
 export function contextOf(remoteOrPath, { remote = null } = {}) {
-  if (isLocalPath(remoteOrPath)) {
-    return contextOfPathMatch(remoteOrPath) ?? (remote ? contextFor(remote) : CONTEXTS[0]);
-  }
-  return contextFor(remoteOrPath);
+  if (!isLocalPath(remoteOrPath)) return contextFor(remoteOrPath);
+  return remote ? contextFor(remote) : contextOfPathMatch(remoteOrPath) ?? contextFor(remoteOrPath);
 }
 
 const inSandbox = sandbox(exec);
 export async function resolveRunContext(root) {
   if (!root) return { context: CONTEXTS[0], remote: null };
   if (!isLocalPath(root)) return { context: contextFor(root), remote: root };
-  const matched = contextOfPathMatch(root);
-  if (matched) return { context: matched, remote: null };
   const r = await inSandbox(["git", "remote", "get-url", "origin"], { cwd: root }).catch(() => null);
   const cleaned = r?.code === 0 ? withoutLogin(r.stdout).trim() : "";
   const remote = cleaned ? (githubRepo(cleaned) ?? cleaned) : null;
-  return { context: remote ? contextFor(remote) : CONTEXTS[0], remote };
+  return { context: contextOf(root, { remote }), remote };
 }
 
 export const accountFor = (remoteOrPath, opts) => contextOf(remoteOrPath, opts).account;
-export const codexAccountFor = (remoteOrPath, opts) => contextOf(remoteOrPath, opts).codexAccount ?? null;
 
 export const inFocus = (context) => {
   const now = focus();

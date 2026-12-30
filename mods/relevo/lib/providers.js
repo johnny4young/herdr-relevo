@@ -1,6 +1,6 @@
 // What each agent CLI can do, so features ask a provider instead of comparing account keys. Pure.
 // A provider without several accounts has one account, whose key is the provider's key.
-import { codexAuthSecrets, codexHomeDir } from "./codex-home.js";
+import { codexAuthSecrets, codexHomeDir, codexHomes } from "./codex-home.js";
 import { SESSION_UUID } from "./elsewhere.js";
 
 // What a run's Claude agent may not edit in the app folder: its state, locks, mods or settings. A bare "*" would also
@@ -43,7 +43,9 @@ function normalizeAgyPath(value, errorMsg) {
   return path;
 }
 // Codex starts itself again inside its sandbox, so the folders a home install lives in stay readable.
-const CODEX_INSTALLS = [".local/bin", ".local/share/fnm", ".nvm", ".volta", ".bun", ".npm-global", ".codex/packages"];
+const CODEX_INSTALLS = [".local/bin", ".local/share/fnm", ".nvm", ".volta", ".bun", ".npm-global"];
+// Its own installer keeps each version in the packages folder of the CODEX_HOME it ran with.
+const codexInstalls = (config) => [...CODEX_INSTALLS, ...codexHomes(config).map((home) => `${home}/packages`)];
 
 // A project's own Codex config merges into any permission profile it can name, so each launch gets a name of its own.
 const reviewerName = () => `relevo_reviewer_${[0, 0].map(() => Math.random().toString(36).slice(2)).join("")}`;
@@ -223,7 +225,7 @@ export const PROVIDERS = {
           ...modelFlag,
           "--ask-for-approval", "never",
           "-c", `default_permissions="${name}"`,
-          "-c", `permissions.${name}.filesystem={"/"="read","~"="deny",${entries(CODEX_INSTALLS.map((name) => `~/${name}`), "read")},${authDenies},":workspace_roots"=${checkout},${JSON.stringify(reports)}="write"}`,
+          "-c", `permissions.${name}.filesystem={"/"="read","~"="deny",${entries(codexInstalls(config).map((name) => `~/${name}`), "read")},${authDenies},":workspace_roots"=${checkout},${JSON.stringify(reports)}="write"}`,
           "-c", untrusted,
         ];
       }

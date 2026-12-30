@@ -285,6 +285,18 @@ test("only a handoff from a full account says the quota ran out", async () => {
   }
 });
 
+test("an agent of no known account hands off as its own CLI, not as Claude", async () => {
+  fake.agents = [agent("t1")];
+  fake.terminals = [{ address: "t1", agent: "codex", labels: { "agent.account": "codex-gone" } }];
+  openHandoff("t1");
+  const { from, app } = fake.overlays.at(-1).props;
+  go({ from, app });
+  await flush();
+  assert.match(tabNews()[0].argv.join(" "), /a task a Codex session started/);
+  const note = readFileSync(/Read (\S+\.md)/.exec(tabNews()[0].argv.join(" "))[1], "utf8");
+  assert.match(note, /^# Handoff from another account to /);
+});
+
 test("the reason reaches the popup only from a full account", () => {
   fake.agents = [agent("t1", { status: "blocked" })];
   fake.terminals = [{ address: "t1", labels: { "agent.account": FROM.key } }];

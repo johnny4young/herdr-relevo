@@ -159,7 +159,8 @@ export class UsageScanner {
     try {
       if (!this.state) await this.load();
       const cut = cutDay(), { listed, complete } = await this.list(), account = new Map();
-      const configuredCodex = new Set(allAccounts().filter((a) => providerOf(a) === PROVIDERS.codex).map((a) => a.key));
+      // An account's rows are its own once one of its files was read; until then those under its key are of who had it before.
+      const read = new Set([...listed].filter(([path, { account: key }]) => this.state.files[path] && (this.state.files[path].account ?? "codex") === key).map(([, { account: key }]) => key));
       let migrated = false;
       const changed = [];
       for (const [path, { size, account: key }] of listed) {
@@ -170,7 +171,7 @@ export class UsageScanner {
           if (oldAccount !== key) {
             f.account = key;
             migrated = true;
-            if (!configuredCodex.has(oldAccount) && rekeyCodexRows(this.state, oldAccount, key)) migrated = true;
+            if (!read.has(oldAccount)) rekeyCodexRows(this.state, oldAccount, key);
           }
         }
         if (f?.size === size) continue;

@@ -4,7 +4,7 @@ import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
 import { closeOverlay, openOverlay, props, run, setShared, shared } from "herdr";
 import { theme } from "./lib/readable.js";
-import { CODEX, CODEX_ACCOUNTS, accountOf, allAccounts, chip, cliFound, codexOn, runnableAccounts, hasRoom, loadClaudeQuotas, providerFor, routing } from "./accounts.js";
+import { CODEX, CODEX_ACCOUNTS, accountOf, allAccounts, chip, cliFound, codexOn, runnableAccounts, hasRoom, loadClaudeQuotas, providerFor, resolveAccount, routing } from "./accounts.js";
 import { bestAlternate, fableLimit, quotaRisk } from "./lib/quota-routing.js";
 import { accountFor } from "./context.js";
 import * as config from "./config.js";
@@ -32,7 +32,7 @@ export class DeepReviewDialog {
     this.pr = p.pr; this.folder = p.folder;
     this.remember = true;
     this.quotas = null;
-    const start = (shared(DEEP_LAST) ?? deepSetup()).filter((r) => r.account === "repo" || runnableAccounts().some((a) => a.key === r.account));
+    const start = (shared(DEEP_LAST) ?? deepSetup()).map((r) => ({ ...r, account: resolveAccount(r.account)?.key ?? r.account })).filter((r) => r.account === "repo" || runnableAccounts().some((a) => a.key === r.account));
     this.rows = (start.length ? start : deepSetup()).slice(0, MAX_REVIEWERS).map((r) => this.row(r));
     this.h = cx.focus_handle();
     taskBag(this).track(grabFocus(this.h, cx, () => !this.gone));

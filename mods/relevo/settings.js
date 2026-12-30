@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, setShared, shared, window } from "herdr";
+import { exec, appHome, home, props, openOverlay, closeOverlay, layout, run, readTextFile, setShared, shared, window } from "herdr";
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
 import { WRITE_SCRIPT, QUOTA_POLLING_MODES, HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, configuredQuotaPolling, configuredQuotaStrategy, configuredAlertsVia, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
@@ -236,7 +236,7 @@ export class Settings {
     }
     if (!effortsFor(row.account, accts).includes(row.effort)) row.effort = "high";
     if (row.speed && !speedsFor(row.account, accts).includes(row.speed)) delete row.speed;
-    if (this.tried) this.errors = validate(this.collect());
+    if (this.tried) this.errors = this.check();
     cx.notify();
   }
 
@@ -249,7 +249,7 @@ export class Settings {
   removeDeep(row, cx) {
     this.deep = this.deep.filter((r) => r !== row);
     this.drop(row);
-    if (this.tried) this.errors = validate(this.collect());
+    if (this.tried) this.errors = this.check();
     cx.notify();
   }
 
@@ -295,7 +295,7 @@ export class Settings {
   removeReply(row, cx) {
     this.replies = this.replies.filter((r) => r !== row);
     this.drop(row);
-    if (this.tried) this.errors = validate(this.collect());
+    if (this.tried) this.errors = this.check();
     cx.notify();
   }
 
@@ -303,7 +303,7 @@ export class Settings {
     const state = InputState.new({ value: value ?? "", placeholder });
     // Chips and keys preview as you type; after a failed save the errors follow the fixes.
     state.on("change", (_e, cx) => {
-      if (this.tried) this.errors = validate(this.collect());
+      if (this.tried) this.errors = this.check();
       cx.notify();
     });
     state.on("submit", (_e, cx) => this.save(cx));
@@ -371,6 +371,8 @@ export class Settings {
   keyOf(row) {
     return row.orig?.key ?? slug(text(row.inputs.label));
   }
+
+  check() { return validate(this.collect(), { userHome: home() }); }
 
   collect() {
     const contexts = this.contexts.map((r) => {
@@ -446,7 +448,7 @@ export class Settings {
     this.accounts = this.accounts.filter((r) => r !== row);
     for (const c of this.contexts) if (c.account === row) c.account = null;
     this.drop(row);
-    if (this.tried) this.errors = validate(this.collect());
+    if (this.tried) this.errors = this.check();
     cx.notify();
   }
 
@@ -460,7 +462,7 @@ export class Settings {
   removeContext(row, cx) {
     this.contexts = this.contexts.filter((r) => r !== row);
     this.drop(row);
-    if (this.tried) this.errors = validate(this.collect());
+    if (this.tried) this.errors = this.check();
     cx.notify();
   }
 
@@ -475,26 +477,26 @@ export class Settings {
     this.codexAccounts = this.codexAccounts.filter((r) => r !== row);
     for (const c of this.contexts) if (c.codexAccount === row) c.codexAccount = null;
     this.drop(row);
-    if (this.tried) this.errors = validate(this.collect());
+    if (this.tried) this.errors = this.check();
     cx.notify();
   }
 
   pickAccount(ctx, acct, cx) {
     ctx.account = acct;
-    if (this.tried) this.errors = validate(this.collect());
+    if (this.tried) this.errors = this.check();
     cx.notify();
   }
 
   pickCodexAccount(ctx, acct, cx) {
     ctx.codexAccount = acct;
-    if (this.tried) this.errors = validate(this.collect());
+    if (this.tried) this.errors = this.check();
     cx.notify();
   }
 
   save(cx, { fromClick = false } = {}) {
     if (this.saving) return;
     this.tried = true;
-    this.errors = validate(this.collect());
+    this.errors = this.check();
     if (this.errors.length) return cx.notify();
     if (this.needsDirectConfirm()) {
       if (!this.confirmingDirect) {
@@ -677,16 +679,16 @@ export class Settings {
           .child(h_flex().gap(6).items_center()
             .child(div().text_size(11).text_color(t.dim).child("Quota routing"))
             .child(this.choice(t, "settings-quota-strategy", [["least-used", "Least used"], ["expiring-first", "Expiring first"], ["wait-for-reset", "Wait for reset"]], this.quotaStrategy ?? "least-used",
-              (v, cx) => { this.quotaStrategy = v; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("quotaStrategy"))))
+              (v, cx) => { this.quotaStrategy = v; if (this.tried) this.errors = this.check(); cx.notify(); }, this.bad("quotaStrategy"))))
           .child(h_flex().gap(6).items_center()
             .child(div().text_size(11).text_color(t.dim).child("Quota source"))
             .child(this.choice(t, "settings-quota-polling", [["passive", "Passive (local)"], ["direct", "Direct (opt-in)"]], this.quotaPolling,
-              (v, cx) => { this.quotaPolling = v; this.confirmingDirect = false; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("quotaPolling"))
+              (v, cx) => { this.quotaPolling = v; this.confirmingDirect = false; if (this.tried) this.errors = this.check(); cx.notify(); }, this.bad("quotaPolling"))
               .when(!this.bad("quotaPolling") && !QUOTA_POLLING_MODES.includes(this.quotaPolling), (el) => el.border_1().border_color(t.border).bg(t.background))))
           .child(h_flex().gap(6).items_center()
             .child(div().text_size(11).text_color(t.dim).child("Account prompt"))
             .child(this.choice(t, "settings-account-dialog", [["ask", "Let Claude ask"], ["skip", "Skip prompt"]], this.handoffAccountDialog,
-              (v, cx) => { this.handoffAccountDialog = v; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("handoffAccountDialog"))
+              (v, cx) => { this.handoffAccountDialog = v; if (this.tried) this.errors = this.check(); cx.notify(); }, this.bad("handoffAccountDialog"))
               .when(!this.bad("handoffAccountDialog") && !HANDOFF_ACCOUNT_DIALOG_MODES.includes(this.handoffAccountDialog),
                 (el) => el.border_1().border_color(t.border).bg(t.background)))),
         ...(!QUOTA_POLLING_MODES.includes(this.quotaPolling) ? [
@@ -723,7 +725,7 @@ export class Settings {
           .child(button(t, "settings-add-codex", "+ Codex account", (cx) => this.addCodexAccount(cx), { size: "sm" }))
           .child(div().flex_1())
           .child(this.choice(t, "settings-use-codex", [["on", "Use Codex"], ["off", "Off"]], this.useCodex ? "on" : "off",
-            (v, cx) => { this.useCodex = v === "on"; if (this.tried) this.errors = validate(this.collect()); cx.notify(); })),
+            (v, cx) => { this.useCodex = v === "on"; if (this.tried) this.errors = this.check(); cx.notify(); })),
       ]))
       .when(this.clis.length > 0 || this.ignored.length > 0, (el) => el.child(this.section(t, "settings-clis", "OTHER CLIS", ["otherClis"], [
         ...this.clis.map((r, i) => h_flex().id(`settings-cli-${r.orig.key}`).gap(12).items_end()

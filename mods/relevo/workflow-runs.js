@@ -3,7 +3,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { agents, terminals, exec, appHome, home as userHome, notify, run, panes, shared, setShared, spaces } from "herdr";
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, openUrl } from "./ui.js";
-import { accountOf, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, providerFor, quotaError, routing } from "./accounts.js";
+import { accountOf, resolveAccount, runnableAccounts, chip, launchArgv, openInFolder, loadClaudeQuotas, full, providerFor, quotaError, routing } from "./accounts.js";
 import { marginOf } from "./lib/margin.js";
 import { isWaitStrategy, quotaRisk } from "./lib/quota-routing.js";
 import { WorkflowDraftView } from "./workflow-draft-view.js";
@@ -32,23 +32,30 @@ export { trustKeys };
 
 const RUN_ACCOUNTS = "relevo.runs.accounts";
 
+// With a Codex account set for the context, only that one is picked without a click.
+const allowedAuto = (ctx, key) => !ctx.codexAccount || providerFor(key) !== PROVIDERS.codex || key === ctx.codexAccount;
+
+// The roles picked by hand for a context. A choice made before its Codex account was set, or changed, can't go against
+// it; nor can one saved for every repo, as it was before contexts had their own.
+function savedRunAccounts(ctx) {
+  const raw = shared(RUN_ACCOUNTS) ?? {}, own = raw[ctx.key] && typeof raw[ctx.key] === "object" ? raw[ctx.key] : null;
+  const from = own ?? raw, current = own && (own.codexAccount ?? null) === (ctx.codexAccount ?? null);
+  return Object.fromEntries(["executor", "reviewer"].map((role) => [role, typeof from[role] === "string" ? resolveAccount(from[role])?.key : null])
+    .filter(([, key]) => key && (current || allowedAuto(ctx, key))));
+}
+
+function saveRunAccount(ctx, role, key) {
+  const raw = shared(RUN_ACCOUNTS) ?? {};
+  setShared(RUN_ACCOUNTS, { ...raw, [ctx.key]: { ...savedRunAccounts(ctx), [role]: key, codexAccount: ctx.codexAccount ?? null } });
+}
+
 // Who writes and who reviews a new run: the last choice unless it is full or filling soon; else a writer provider
 // with comfortable room, and a reviewer other than the writer, the repository's own account first. Waiting for the reset, it writes too.
 export function runAccountsFor(root, quotas, opts = {}) {
-  const ctx = contextOf(root, { remote: opts.remote });
-  const ctxKey = ctx?.key ?? "default";
-  const ctxCodex = ctx?.codexAccount ?? null;
-  const rawSaved = shared(RUN_ACCOUNTS) ?? {};
-  const scopedSaved = rawSaved[ctxKey] && typeof rawSaved[ctxKey] === "object" ? rawSaved[ctxKey] : null;
-  const legacyFlat = !scopedSaved && (typeof rawSaved.executor === "string" || typeof rawSaved.reviewer === "string") ? rawSaved : null;
-  const allowedAuto = (key) => !ctxCodex || providerFor(key) !== PROVIDERS.codex || key === ctxCodex;
-  const saved = scopedSaved ?? {
-    executor: legacyFlat?.executor && allowedAuto(legacyFlat.executor) ? legacyFlat.executor : null,
-    reviewer: legacyFlat?.reviewer && allowedAuto(legacyFlat.reviewer) ? legacyFlat.reviewer : null,
-  };
+  const ctx = contextOf(root, { remote: opts.remote }), ctxCodex = ctx.codexAccount ?? null, saved = savedRunAccounts(ctx);
   const { strategy, disabled: paused } = routing(opts);
   const all = runnableAccounts().map((account) => account.key);
-  const autoPool = all.filter(allowedAuto);
+  const autoPool = all.filter((key) => allowedAuto(ctx, key));
   // Waiting for the reset, a role keeps its account whatever its quota, unless it is blocked; one in place of a paused account needs room.
   const kept = (choice, candidates) => {
     const key = all.includes(choice) ? choice : candidates.find((k) => all.includes(k));
@@ -64,13 +71,13 @@ export function runAccountsFor(root, quotas, opts = {}) {
     ...autoPool.filter((key) => providerFor(key).caps.writer),
     ...(autoPool.includes(ctx.account) ? [ctx.account] : []),
     ...autoPool,
-  ])];
+  ])].sort((a, b) => (a === saved.reviewer) - (b === saved.reviewer));
   const executor = kept(saved.executor, writers) ?? (room(saved.executor) ? saved.executor
-    : writers.find(clear) ?? (open(saved.executor) ? saved.executor : writers.find(open)) ?? autoPool[0] ?? all[0]);
+    : writers.find(clear) ?? (open(saved.executor) ? saved.executor : writers.find(open)) ?? autoPool[0]);
   const reviewers = [...new Set([ctx.account, ...autoPool])].filter((key) => key && key !== executor);
   const other = saved.reviewer !== executor ? saved.reviewer : null;
   const reviewer = kept(other, reviewers) ?? (room(other) ? other
-    : reviewers.find(clear) ?? (open(other) ? other : reviewers.find(open)) ?? autoPool.find((key) => key !== executor) ?? all.find((key) => key !== executor));
+    : reviewers.find(clear) ?? (open(other) ? other : reviewers.find(open)) ?? autoPool.find((key) => key !== executor));
   return { executor, reviewer };
 }
 
@@ -83,8 +90,13 @@ export function runQuotaAdvice(chosen, quotas) {
   return out;
 }
 
-// Refuses a run on a blocked account. One whose last read failed may be free again, so that is only a warning.
+export const roleLabel = (key) => (key ? accountOf(key).label : "no account");
+
+// Refuses a run without an account for each role, or on a blocked one. One whose last read failed may be free again, so
+// that is only a warning.
 export function refuseBlockedRun(chosen, quotas) {
+  const none = !chosen?.executor ? "writer" : !chosen.reviewer ? "reviewer" : null;
+  if (none) throw Error(`No account of this repository's context can be the ${none}. Pick one, or turn one on in Settings`);
   const blocked = [["Writer", chosen?.executor], ["Reviewer", chosen?.reviewer]]
     .filter(([, key]) => key && quotas?.[key]?.blocked)
     .map(([role, key]) => ({ says: `${role} (${accountOf(key).label}) is blocked (${quotas[key].blocked.reason})`, error: quotaError(key) }));
@@ -116,14 +128,33 @@ export class WorkflowRuns extends WorkflowDraftView {
     const root = this.form.root.value().trim();
     if (!root.startsWith("/") || this.rootContextFor === root) return;
     this.rootContextFor = root;
-    this.rootRemotes ??= new Map();
     taskBag(this).replace("root-context", cx.spawn(async (cx) => {
-      const { remote } = await resolveRunContext(root).catch(() => ({ remote: null }));
-      if (this.closed || taskBag(this).closed || this.rootContextFor !== root) return;
-      if (this.rootRemotes.get(root) !== remote) {
-        this.rootRemotes.set(root, remote);
-        cx.notify();
-      }
+      await this.readRootRemote(root);
+      if (!this.closed && !taskBag(this).closed) cx.notify();
+    }));
+  }
+
+  // Those who ask while it is being read share the answer, in the order they asked.
+  readRootRemote(root) {
+    const reads = this.rootReads ??= new Map();
+    if (!reads.has(root)) {
+      reads.set(root, resolveRunContext(root).catch(() => ({ remote: null })).then(({ remote }) => {
+        (this.rootRemotes ??= new Map()).set(root, remote);
+        reads.delete(root);
+        return remote;
+      }));
+    }
+    return reads.get(root);
+  }
+
+  // The repository's origin says whose it is, so a click before it was read waits for it.
+  chooseRunAccount(role, key, cx) {
+    const root = this.form.root.value().trim(), save = () => saveRunAccount(contextOf(root, { remote: this.rootRemotes?.get(root) ?? null }), role, key);
+    if (!root.startsWith("/") || this.rootRemotes?.has(root)) { save(); return cx.notify(); }
+    taskBag(this).track(cx.spawn(async (cx) => {
+      await this.readRootRemote(root);
+      save();
+      if (!this.closed && !taskBag(this).closed) cx.notify();
     }));
   }
 
@@ -134,8 +165,6 @@ export class WorkflowRuns extends WorkflowDraftView {
 
   // One line per role: the label, then each account as its colored letter, its name and how full its quota is.
   accountPicker(t, role, label) {
-    const root = this.form.root.value().trim();
-    const ctxKey = contextOf(root, { remote: this.rootRemotes?.get(root) ?? null })?.key ?? "default";
     const chosen = this.runAccounts(), other = chosen[role === "executor" ? "reviewer" : "executor"];
     return h_flex().w_full().min_w(0).gap(8).items_center()
       .child(div().w(80).flex_none().text_size(11).text_color(t.dim).child(label))
@@ -145,12 +174,7 @@ export class WorkflowRuns extends WorkflowDraftView {
         return h_flex().id(`workflow-${role}-account-${account.key}`).h(28).px(8).gap(6).items_center().rounded(7).border_1()
           .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.background)
           .when(!taken, (el) => el.cursor_pointer().hover((st) => st.border_color(t.accent))
-            .on_click((_e, cx) => {
-              const prev = shared(RUN_ACCOUNTS);
-              const base = prev && typeof prev === "object" && !("executor" in prev) && !("reviewer" in prev) ? prev : {};
-              setShared(RUN_ACCOUNTS, { ...base, [ctxKey]: { ...chosen, [role]: account.key } });
-              cx.notify();
-            }))
+            .on_click((_e, cx) => this.chooseRunAccount(role, account.key, cx)))
           .when(taken, (el) => el.opacity(0.4).tooltip("Already chosen for the other role"))
           .child(chip(div, account, 16)).child(div().text_size(13).text_color(full(q) ? t.dim : t.foreground).child(account.label))
           .when(blocked, (el) => el.child(div().text_size(11).text_color(t.blocked).child("blocked")))
@@ -213,14 +237,9 @@ export class WorkflowRuns extends WorkflowDraftView {
     this.busy = true; this.error = null; this.launch = { stage: "preparing", fields, accounts, at: Date.now() }; cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const [fresh, { remote }] = await Promise.all([
-          loadClaudeQuotas().catch(() => null),
-          resolveRunContext(fields.root).catch(() => ({ remote: null })),
-        ]);
+        const [fresh, remote] = await Promise.all([loadClaudeQuotas().catch(() => null), this.readRootRemote(fields.root)]);
         if (this.closed || taskBag(this).closed) return;
         if (fresh) this.quotas = fresh;
-        this.rootRemotes ??= new Map();
-        this.rootRemotes.set(fields.root, remote);
         accounts = runAccountsFor(fields.root, this.quotas, { remote });
         refuseBlockedRun(accounts, this.quotas);
         this.launch = { ...this.launch, accounts };
@@ -377,7 +396,7 @@ export class WorkflowRuns extends WorkflowDraftView {
   launchStepsNow() {
     const l = this.launch;
     if (!l) return null;
-    const labels = [["Worktree", l.worktree?.branch ?? l.fields.root.split("/").pop()], ["Writer", accountOf(l.accounts.executor).label], ["Reviewer", `${accountOf(l.accounts.reviewer).label} · opens to review`]];
+    const labels = [["Worktree", l.worktree?.branch ?? l.fields.root.split("/").pop()], ["Writer", roleLabel(l.accounts.executor)], ["Reviewer", `${roleLabel(l.accounts.reviewer)} · opens to review`]];
     const at = l.stage === "preparing" ? 0 : !l.ready?.executor ? 1 : 2;
     return launchSteps(labels, at, Boolean(l.trust || l.stuck));
   }

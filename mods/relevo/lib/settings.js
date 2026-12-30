@@ -4,7 +4,7 @@ import { CODEX_APPROVALS_SETTING } from "./glance.js";
 import { DEFAULT_DEEP_REVIEW, checkDeepReview } from "./deep-setup.js";
 import { OWNER } from "./github.js";
 import { PROVIDERS, providerOf } from "./providers.js";
-import { DEFAULT_CODEX_HOME, configuredCodexAccounts, extractLauncherCodexHome, hasExplicitCodexAccounts, normalizeCodexRelHome } from "./codex-home.js";
+import { DEFAULT_CODEX_HOME, configuredCodexAccounts, extractLauncherCodexHome, hasExplicitCodexAccounts, launcherHomeConflict, normalizeCodexRelHome } from "./codex-home.js";
 import { validateReviewRulesSource } from "./review-rules.js";
 import { QUOTA_STRATEGIES } from "./quota-routing.js";
 import { HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog } from "./handoff.js";
@@ -198,7 +198,7 @@ export function renderConfig(c) {
 }
 
 // Errors as { at, message }; `at` names the field ("accounts.1.bg", "codex.launcher", "fallback").
-export function validate(c) {
+export function validate(c, { userHome = null } = {}) {
   const errors = [];
   const fail = (at, message) => errors.push({ at, message });
   const accounts = c.ACCOUNTS ?? [], contexts = c.CONTEXTS ?? [];
@@ -242,10 +242,10 @@ export function validate(c) {
     if (hasHome && !normHome) {
       fail(`${prefix}.home`, `${name}: home must be a relative folder under home (no /, .., quotes, backslashes, brackets or glob chars)`);
     } else if (hasHome) {
-      const fromLauncher = extractLauncherCodexHome(a?.launcher);
-      if (fromLauncher && fromLauncher !== normHome) {
-        fail(`${prefix}.home`, `${name}: home "${normHome}" does not match CODEX_HOME="${fromLauncher}" in launcher`);
-      }
+      const other = extractLauncherCodexHome(a?.launcher) || useCodexList ? launcherHomeConflict(a?.launcher, normHome, userHome) : null;
+      if (other) fail(`${prefix}.home`, `${name}: home "${normHome}" does not match CODEX_HOME="${other}" in launcher`);
+    } else if (useCodexList && launcherHomeConflict(a?.launcher, null, userHome)) {
+      fail(`${prefix}.home`, `${name}: enter the folder its launcher sets as CODEX_HOME`);
     }
     if (normHome && seenCodexHomes.has(normHome)) fail(`${prefix}.home`, `${name}: Codex home "${normHome}" is already used by another account`);
     if (normHome) seenCodexHomes.add(normHome);

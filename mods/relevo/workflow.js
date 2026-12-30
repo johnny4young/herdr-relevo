@@ -16,9 +16,8 @@ import { batchTag } from "./lib/system-alerts.js";
 import { ShortcutHelp } from "./shortcut-help.js";
 import { savedSetups } from "./workflow-setups.js";
 import { RUN_PANES, RUN_REQUEST, RUN_FOLLOW_UP, liveRunPanes, takeAsk } from "./workflow-window.js";
-import { accountOf } from "./accounts.js";
 import { checksLabel, checksText, parseChecks } from "./lib/run-checks.js";
-import { repoOf } from "./workflow-runs.js";
+import { repoOf, roleLabel } from "./workflow-runs.js";
 import { WorkflowDetail } from "./workflow-detail.js";
 import { row, taskState, caption, agentLabel, role, count } from "./workflow-labels.js";
 import { noteUse } from "./run-usage.js";
@@ -536,7 +535,7 @@ export class Workflow extends WorkflowDetail {
     const rootName = this.form.root.value().trim().split("/").filter(Boolean).at(-1);
     const isolated = this.runMode() === "worktree", accounts = this.runAccounts(), checks = this.checksNow();
     const adopted = this.adoptedFor();
-    const setupLabel = isolated ? [rootName, adopted ? `${adopted.branch} (adopted)` : this.prTarget ? (this.prTarget.number ? `fixes #${this.prTarget.number}` : `pushes to ${this.prTarget.headRef}`) : "own worktree", `${accountOf(accounts.executor).label} → ${accountOf(accounts.reviewer).label}`, checks ? checksLabel(checks) : "custom tests"].filter(Boolean).join(" · ") : chosen === 2 ? [rootName, `${agentName(this.executor)} → ${agentName(this.reviewer)}`].filter(Boolean).join(" · ") : `Repository & agents · ${chosen}/2 selected`;
+    const setupLabel = isolated ? [rootName, adopted ? `${adopted.branch} (adopted)` : this.prTarget ? (this.prTarget.number ? `fixes #${this.prTarget.number}` : `pushes to ${this.prTarget.headRef}`) : "own worktree", `${roleLabel(accounts.executor)} → ${roleLabel(accounts.reviewer)}`, checks ? checksLabel(checks) : "custom tests"].filter(Boolean).join(" · ") : chosen === 2 ? [rootName, `${agentName(this.executor)} → ${agentName(this.reviewer)}`].filter(Boolean).join(" · ") : `Repository & agents · ${chosen}/2 selected`;
     return v_flex().w_full().min_w(0).gap(12)
       .child(div().font_semibold().child(fromPrompt ? "Start run" : "New task"))
       .when(fromPrompt && !this.editRunPrompt, (el) => el.child(h_flex().gap(8).items_center()

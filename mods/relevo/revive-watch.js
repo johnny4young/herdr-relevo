@@ -1,6 +1,6 @@
 // Tracks running local agents via `relevo.resume` labels and surfaces sessions dropped by a machine reboot.
 import { agents, exec, home, notify, setShared, shared, terminals } from "herdr";
-import { CODEX_ACCOUNTS, accountOf, allAccounts, findAccount, openInFolder, shellArgv } from "./accounts.js";
+import { CODEX_ACCOUNTS, allAccounts, findAccount, openInFolder, resolveAccount, shellArgv } from "./accounts.js";
 import { REVIEWER_SESSION_LABEL } from "./lib/agent-wait.js";
 import { isExplicitCodexList } from "./lib/launch.js";
 import { DEFAULT_CODEX_HOME, codexAccountForHome, codexHomeDir, extractLauncherCodexHome, setsCodexHome } from "./lib/codex-home.js";
@@ -110,7 +110,7 @@ export class ReviveWatch {
     this.inspectedCodex = new Set();
   }
 
-  // True when a live local Codex terminal is newly unlabeled or provider-mismatched (or a non-Codex terminal carries a stale Codex label).
+  // True when a live local Codex process hasn't been looked at (or a non-Codex terminal carries a stale Codex label).
   needsCodexLabelCheck(termsList = terminals(), agentsList = agents()) {
     const liveAgents = new Set(agentsList.map((a) => a.address));
     for (const k of termsList) {
@@ -119,8 +119,8 @@ export class ReviveWatch {
       const label = normalizeAccount(k.labels?.["agent.account"]);
       const isCodex = running && (providerOfApp(k.agent) === PROVIDERS.codex || stripResumeFlags(k.foreground?.argv ?? k.argv).kind === "codex");
       if (isCodex) {
-        const labelOk = label && isCodexAccountKey(label);
-        if (!labelOk && !this.inspectedCodex.has(codexCheckSig(k))) return true;
+        // A label can be the last process's: each one is looked at once.
+        if (!this.inspectedCodex.has(codexCheckSig(k))) return true;
       } else if (isCodexAccountKey(label) && !this.inspectedCodex.has(codexCheckSig(k))) {
         return true;
       }
@@ -169,7 +169,8 @@ export class ReviveWatch {
           if (isCodex) {
             this.inspectedCodex.add(codexCheckSig(k));
             const info = await inspectCodexHome(k, userHome);
-            codexHome = info.codexHome;
+            // Kept as it is when no account has it, so a restart refuses it too.
+            codexHome = info.codexHome ?? (isExplicitCodexList() && !codexAccountForHome(info.effectiveHome, CODEX_ACCOUNTS, userHome) ? info.effectiveHome : null);
             if (info.ok) {
               const matched = codexAccountForHome(info.effectiveHome, CODEX_ACCOUNTS, userHome);
               const wantLabel = matched?.key ?? null;
@@ -193,6 +194,8 @@ export class ReviveWatch {
           }
           const session = sessionFromTerminal(k);
           if (!parsed.kind || !session) continue;
+          // Its folder couldn't be read, so nothing says whose it is: the next look tries again.
+          if (isCodex && isExplicitCodexList() && !account && !codexHome) continue;
           if (handled.has(k.address)) continue;
           const next = {
             kind: parsed.kind,
@@ -239,8 +242,7 @@ function launchOf({ kind, account, codexHome, codexAcct }, resumeCmd, homeDir = 
   const rest = resumeCmd.slice(1);
   if (kind === "claude" && account) return shellArgv(`${findAccount(account).launcher} "$@"`, ...rest);
   if (kind !== "codex") return shellArgv('exec "$@"', ...resumeCmd);
-  const acct = codexAcct ?? CODEX_ACCOUNTS[0] ?? accountOf("codex");
-  const launcher = acct?.launcher?.trim() || "codex";
+  const acct = codexAcct, launcher = acct.launcher?.trim() || "codex";
   const launcherHome = extractLauncherCodexHome(launcher);
   const acctHomeDir = codexHomeDir(acct, homeDir);
   if (!codexHome) {
@@ -260,6 +262,13 @@ function launchOf({ kind, account, codexHome, codexAcct }, resumeCmd, homeDir = 
     return shellArgv(`export CODEX_HOME="$1"; shift; ${matchesLauncher ? launcher : "codex"} "$@"`, codexHome, ...rest);
   }
   return shellArgv(`export CODEX_HOME="$1"; shift; ${launcher} "$@"`, codexHome, ...rest);
+}
+
+// The account a dropped Codex session goes on with, or null when none has its folder. A single CODEX runs any folder, as
+// it always did. A record from before CODEX_ACCOUNTS names neither account nor folder: it ran on ~/.codex.
+function codexAccountOf(account, codexHome, userHome) {
+  if (!isExplicitCodexList()) return CODEX_ACCOUNTS[0];
+  return codexHome ? codexAccountForHome(codexHome, CODEX_ACCOUNTS, userHome) : resolveAccount(account || "codex");
 }
 
 // Re-validates the untrusted label record and opens a native Herdr tab via login-shell positional argv.
@@ -287,12 +296,15 @@ export async function restartDroppedAgent(entry, { bare = false, cx = null } = {
   const userHome = home();
   const codexHome = parsed.kind === "codex" && entry.codexHome ? normalizeCodexHome(entry.codexHome, userHome) : null;
   if (parsed.kind === "codex" && entry.codexHome && !codexHome) throw Error("Invalid CODEX_HOME path");
-  const codexAcct = parsed.kind === "codex"
-    ? ((account && findAccount(account) && providerOf(findAccount(account)) === PROVIDERS.codex ? findAccount(account) : null)
-      ?? (codexHome ? codexAccountForHome(codexHome, CODEX_ACCOUNTS, userHome) : null)
-      ?? (account === "codex" ? accountOf("codex") : null)
-      ?? CODEX_ACCOUNTS[0] ?? accountOf("codex"))
-    : null;
+  const codexAcct = parsed.kind === "codex" ? codexAccountOf(account, codexHome, userHome) : null;
+  if (parsed.kind === "codex" && !codexAcct) {
+    return {
+      status: "skipped",
+      reason: "missing-account",
+      account: account ?? codexHome,
+      warning: `No Codex account uses ${codexHome ?? "~/.codex"} — skipped resuming codex (${name}) instead of using another account.`,
+    };
+  }
   const launch = (cmd) => launchOf({ kind: parsed.kind, account, codexHome, codexAcct }, cmd, userHome);
   // A reviewer keeps its sandbox even without its options; detect synchronously so the claim precedes any await.
   const isReviewer = parsed.kind === "codex" && Boolean(PROVIDERS.codex.renewReviewer(parsed.argv, folder));

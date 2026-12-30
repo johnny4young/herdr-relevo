@@ -38,7 +38,7 @@ export function openHandoff(address = null, reason = null) {
     mod: "relevo", kind: "popup", width: 380, height: Math.max(188, 44 + rows * 48),
     props: {
       role: "handoff", terminal: a.address, space: a.space, tab: a.tab_name, cwd,
-      from, model: modelOf(a.address), transcript: k?.labels?.["agent.transcript"] || null, reason,
+      from, app: k?.agent ?? null, model: modelOf(a.address), transcript: k?.labels?.["agent.transcript"] || null, reason,
     },
   });
 }
@@ -195,9 +195,9 @@ export class Handoff {
     this.busy = to;
     this.error = null;
     cx.notify();
-    const id = newOutcomeId(), { terminal, space, tab, cwd, from, transcript, reason, source = null } = p;
+    const id = newOutcomeId(), { terminal, space, tab, cwd, from, app = null, transcript, reason, source = null } = p;
     const running = startRuntimeCommand({
-      action: "handoff", id, terminal, to, space, tab, cwd, from, transcript, reason, source, accountDialog,
+      action: "handoff", id, terminal, to, space, tab, cwd, from, app, transcript, reason, source, accountDialog,
       history: source === "desktop" ? 0 : safeHistory(terminal, 400),
     }, { timeout: HANDOFF_MS });
     if (accountDialog) {

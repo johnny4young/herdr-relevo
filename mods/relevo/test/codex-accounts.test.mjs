@@ -39,7 +39,9 @@ const {
   codexOn,
   isOn,
   launchArgv,
+  pausedAccounts,
   providerFor,
+  resolveAccount,
   terminalAccountOf,
 } = accountsMod;
 const { codexAppServer, collectQuotas, resetQuotaCaches } = await import("../quota.js");
@@ -48,7 +50,11 @@ const { CODEX_INDEX, SessionFinder } = await import("../sessions.js");
 const { ReviveWatch, resetReviveHandled, restartDroppedAgent } = await import("../revive-watch.js");
 const { CONTEXTS } = await import("../config.js");
 const { contextOf, publishSetup, resolveRunContext } = await import("../context.js");
-const { runAccountsFor } = await import("../workflow-runs.js");
+const { refuseBlockedRun, runAccountsFor } = await import("../workflow-runs.js");
+const { Workflow } = await import("../workflow.js");
+const { DeepReviewDialog } = await import("../deep-review-dialog.js");
+const { runArgsFor } = await import("../lib/launch.js");
+const { limitStep } = await import("../runtime/coordinator-quota.mjs");
 const { launchRun } = await import("../run-launcher.js");
 const { opinionAccount } = await import("../second-opinion.js");
 const { deepReviewers } = await import("../deep-review.js");
@@ -130,7 +136,6 @@ test("codex-home: normalizes relative homes, rejects unsafe/TOML-breaking paths,
   assert.equal(unread.home, null);
   assert.equal(unread.invalidHome, "/abs/codex-work");
   assert.equal(configuredCodexAccounts([unread])[0].invalidHome, "/abs/codex-work");
-  assert.equal(configuredCodexAccounts({ CODEX_ACCOUNTS: [{ ...absolute, home: ".codex-work" }] })[0].home, ".codex-work");
   assert.equal(configuredCodexAccounts({ CODEX: absolute })[0].home, ".codex");
 
   const fromEmptyList = configuredCodexAccounts({
@@ -157,10 +162,10 @@ test("retired codex key resolves to default-home Codex account (never Claude) wh
   setTwoCodexAccounts();
   assert.equal(accountOf("codex").key, "codex-personal");
   assert.equal(providerFor("codex"), PROVIDERS.codex);
-  // When no account uses .codex, falls back to first Codex account, never Claude.
+  // When no account uses .codex it is still shown as Codex, but stands for no account.
   CODEX_ACCOUNTS[0].home = ".codex-alt";
-  assert.equal(accountOf("codex").key, "codex-personal");
   assert.equal(providerFor("codex"), PROVIDERS.codex);
+  assert.equal(resolveAccount("codex"), null);
   // missingAccountOf allows retired "codex" while rejecting removed explicit Codex accounts.
   assert.equal(missingAccountOf({ kind: "codex", account: "codex" }, CODEX_ACCOUNTS), null);
   assert.equal(missingAccountOf({ kind: "codex", account: null }, CODEX_ACCOUNTS), null);
@@ -173,7 +178,7 @@ test("provider caps, isOn, canPauseAccount, and terminalAccount cross-provider g
   assert.equal(PROVIDERS.codex.caps.fork, false);
   assert.equal(accountOfApp("codex"), null);
   assert.equal(accountOfApp("agy"), "agy");
-  assert.ok(PARENT_SESSION.includes("CODEX_HOME"));
+  assert.equal(PARENT_SESSION.includes("CODEX_HOME"), false, "a single CODEX keeps the CODEX_HOME Herdr was started with");
 
   // Single Codex: not pausable; unlabeled Codex terminal falls back to the sole Codex account.
   assert.equal(canPauseAccount("personal"), true);
@@ -370,6 +375,14 @@ test("usage-scan: attributes per Codex account, migrates retired codex rows on u
   await scanner.scan();
   assert.equal(scanner.state.files[file1.path].account, "codex-personal");
   assert.equal(JSON.parse(scanner.writtenReport).rows[0].account, "codex-personal");
+
+  // The key "codex" now names another folder: what ~/.codex used goes with ~/.codex.
+  CODEX_ACCOUNTS[1].key = "codex";
+  const moved = emptyState();
+  addCodex(moved, file1, { project: () => "app", cut: "2020-01-01" });
+  scanner.state = moved;
+  await scanner.scan();
+  assert.deepEqual(JSON.parse(scanner.writtenReport).rows.map((r) => r.account), ["codex-personal"]);
 });
 
 test("ReviveWatch labels Codex before session arrives, clears stale labels, bounds 3s checks, and preserves launcher flags on restart", async (t) => {
@@ -536,7 +549,7 @@ test("contextOf, resolveRunContext, Runs, Second Opinion, Deep Review, and Agent
   assert.notEqual(pickFull.reviewer, "codex-personal", "reviewer never leaks codex-personal either");
 
   // Explicit per-context user click under RUN_ACCOUNTS[ctxKey] is honored.
-  fake.stored["relevo.runs.accounts"] = { work: { executor: "codex-personal", reviewer: "work" } };
+  fake.stored["relevo.runs.accounts"] = { work: { executor: "codex-personal", reviewer: "work", codexAccount: "codex-work" } };
   const pickExplicit = runAccountsFor("/code/work-repo", { "codex-personal": roomy, "codex-work": roomy, personal: roomy, work: roomy }, { remote: "your-org/work-repo" });
   assert.equal(pickExplicit.executor, "codex-personal");
   delete fake.stored["relevo.runs.accounts"];
@@ -733,4 +746,182 @@ test("Settings UI supports CODEX_ACCOUNTS rows, key preservation on expand, per-
     fs.rmSync(dir, { recursive: true, force: true });
   }
   assert.ok(liveConfig.CODEX);
+});
+
+const ROOMY = { h5: { pct: 10 }, d7: { pct: 10 } };
+const RUNS = "relevo.runs.accounts";
+const allRoomy = { "codex-personal": ROOMY, "codex-work": ROOMY, personal: ROOMY, work: ROOMY };
+const originIs = (url) => { fake.exec = (cmd, args) => ({ code: cmd === "git" && args.includes("get-url") && url ? 0 : 1, stdout: url ? `${url}\n` : "" }); };
+
+test("a repository's origin decides its context; a folder name, then its owner folder, only without one", async (t) => {
+  t.after(restoreAccountsAndContexts);
+  setTwoCodexAccounts();
+  fake.stored["space-folders"] = { "": { list: [{ id: "work", match: "api, web" }] } };
+  originIs("git@github.com:me/api.git");
+  assert.equal((await resolveRunContext("/code/personal/api")).context.key, CONTEXTS[0].key);
+  assert.equal(contextOf("/code/personal/api", { remote: "me/api" }).key, CONTEXTS[0].key);
+  originIs(null);
+  assert.equal((await resolveRunContext("/code/x/api")).context.key, "work");
+  assert.equal((await resolveRunContext("/code/your-org/other")).context.key, "work");
+  assert.equal(contextOf("/code/your-org/other").key, "work");
+});
+
+test("a click in the run form keeps one role, for the context the origin names, and yields to a Codex account set later", async (t) => {
+  t.after(restoreAccountsAndContexts);
+  setTwoCodexAccounts();
+  let answer;
+  fake.exec = (cmd, args) => (cmd === "git" && args.includes("get-url") ? new Promise((resolve) => { answer = () => resolve({ code: 0, stdout: "git@github.com:your-org/app.git\n" }); }) : { code: 1, stdout: "" });
+  fake.stored["relevo.runs.mode"] = "worktree";
+  fake.props = { goalId: "g", overlay: "o" };
+  const v = new Workflow(), cx = fakeCx();
+  v.init({}, cx);
+  await flush();
+  v.form.root.set_value("/code/app");
+  v.quotas = allRoomy;
+  v.taskSetupOpen = true;
+  click(find(v.render(), "workflow-reviewer-account-personal"), cx);
+  await flush();
+  assert.equal(fake.stored[RUNS], undefined, "nothing is saved before the origin is read");
+  answer();
+  await flush();
+  assert.deepEqual(fake.stored[RUNS], { work: { reviewer: "personal", codexAccount: "codex-work" } });
+  assert.deepEqual(v.runAccounts(), { executor: "codex-work", reviewer: "personal" });
+  v.close();
+
+  const pick = () => runAccountsFor("/code/app", allRoomy, { remote: "your-org/app" });
+  // Saved before the context had a Codex account, or with the other role's automatic pick.
+  for (const saved of [{ work: { executor: "codex-personal", reviewer: "work" } }, { work: { executor: "codex-personal", codexAccount: null } }, { executor: "codex-personal" }]) {
+    fake.stored[RUNS] = saved;
+    assert.equal(pick().executor, "codex-work", JSON.stringify(saved));
+  }
+  // A reviewer picked by hand isn't taken by the automatic writer.
+  fake.stored[RUNS] = { work: { reviewer: "codex-work", codexAccount: "codex-work" } };
+  assert.equal(pick().reviewer, "codex-work");
+});
+
+test("a run without the context's Codex account never takes another one", (t) => {
+  t.after(restoreAccountsAndContexts);
+  setTwoCodexAccounts();
+  CODEX_ACCOUNTS[1].on = false;
+  const claude = accountsMod.ACCOUNTS.splice(1);
+  t.after(() => accountsMod.ACCOUNTS.push(...claude));
+  const picked = runAccountsFor("/code/app", allRoomy, { remote: "your-org/app" });
+  assert.deepEqual(picked, { executor: "personal", reviewer: undefined });
+  assert.throws(() => refuseBlockedRun(picked, {}), /can be the reviewer/);
+});
+
+test("a key no account has any more starts nothing, and a reviewer waits for every Codex home to be known", (t) => {
+  t.after(restoreAccountsAndContexts);
+  setTwoCodexAccounts();
+  const opts = { home: "/app", userHome: "/home/test", root: "/wt" };
+  assert.equal(resolveAccount("codex-old"), null);
+  assert.throws(() => launchArgv("codex-old", "hi"), /"codex-old" is not set up/);
+  assert.throws(() => runArgsFor("codex-old", "reviewer", opts), /"codex-old" is not set up/);
+  CODEX_ACCOUNTS[0].home = ".codex-alt";
+  assert.throws(() => launchArgv("codex", "hi"), /"codex" is not set up/);
+  Object.assign(CODEX_ACCOUNTS[1], { home: null, invalidHome: "/abs/codex" });
+  assert.throws(() => runArgsFor("personal", "reviewer", opts), /Set the Codex home of Codex Work/);
+  assert.ok(runArgsFor("personal", "executor", opts));
+});
+
+test("a Deep review that names the old codex key keeps its reviewer after a rename", (t) => {
+  t.after(restoreAccountsAndContexts);
+  setTwoCodexAccounts();
+  const setup = [{ account: "codex", model: "", effort: "high" }];
+  assert.deepEqual(deepReviewers("me/app", allRoomy, setup).map((r) => r.key), ["codex-personal"]);
+  assert.deepEqual(deepReviewers("me/app", allRoomy, [{ account: "codex-old", model: "", effort: "high" }]), []);
+  fake.stored["relevo.deep.last"] = setup;
+  fake.props = { pr: { repo: "me/app", number: 1 }, folder: "/code/app", overlay: "o" };
+  const d = new DeepReviewDialog();
+  d.init({}, fakeCx());
+  assert.deepEqual(d.setup().map((r) => r.account), ["codex-personal"]);
+  d.close();
+});
+
+test("a second opinion on a Codex agent of no known account still goes to another provider first", (t) => {
+  t.after(restoreAccountsAndContexts);
+  setTwoCodexAccounts();
+  assert.equal(providerFor(opinionAccount(null, allRoomy, { app: "codex" })), PROVIDERS.claude);
+});
+
+test("a dropped Codex session goes on only with the account of its folder", async (t) => {
+  t.after(restoreAccountsAndContexts);
+  setTwoCodexAccounts();
+  CODEX_ACCOUNTS.reverse();
+  const entry = { kind: "codex", session: "sess-old-1", argv: ["codex"], cwd: "/code/app", boot: "1000.1" };
+  const script = () => { const { argv } = fake.runs.at(-1)[1]; return argv[argv.indexOf("-ilc") + 1]; };
+  assert.equal((await restartDroppedAgent({ ...entry, address: "t-old" })).status, "restarted");
+  assert.match(script(), /^unset CODEX_HOME; codex "\$@"/, "a record from before the list ran on ~/.codex");
+  const runs = fake.runs.length;
+  for (const over of [{ codexHome: "/home/test/.codex-gone" }, { account: "codex-work", codexHome: "/home/test/.codex-gone" }]) {
+    const r = await restartDroppedAgent({ ...entry, address: "t-gone", ...over });
+    assert.equal(r.status, "skipped");
+    assert.match(r.warning, /No Codex account uses \/home\/test\/\.codex-gone/);
+  }
+  CODEX_ACCOUNTS.find((a) => a.home === ".codex").home = ".codex-alt";
+  assert.equal((await restartDroppedAgent({ ...entry, address: "t-none" })).status, "skipped");
+  assert.equal(fake.runs.length, runs, "nothing opened");
+});
+
+test("a session's folder is recorded as it is when no account has it, and a new process is looked at once", async (t) => {
+  t.after(restoreAccountsAndContexts);
+  setTwoCodexAccounts();
+  let env = "HOME=/home/test CODEX_HOME=/abs/codex";
+  fake.exec = (cmd) => (cmd === "sysctl" ? { code: 0, stdout: "{ sec = 2000, usec = 1 }\n" } : { code: 0, stdout: cmd === "ps" ? `codex ${env}\n` : "" });
+  fake.agents = [{ address: "t1" }];
+  const term = (pid, labels) => [{ address: "t1", state: "live", agent: "codex", cwd: "/code/app", foreground: { pid, argv: ["codex"], cwd: "/code/app" }, labels: { "agent.session": "sess-abc-1", ...labels } }];
+  const recorded = () => calls(/relevo\.resume=/).map((c) => JSON.parse(/relevo\.resume=(.*)$/.exec(c)[1]));
+  const watch = new ReviveWatch();
+  fake.terminals = term(301, {});
+  await watch.tick();
+  assert.equal(recorded().at(-1).codexHome, "/abs/codex");
+  // Its environment can't be read: nothing is recorded, or a restart would take it for ~/.codex.
+  env = "";
+  fake.terminals = term(302, {});
+  const before = recorded().length;
+  await watch.tick();
+  assert.equal(recorded().length, before);
+  // The label is the last process's.
+  fake.terminals = term(303, { "agent.account": "codex-work" });
+  assert.equal(watch.needsCodexLabelCheck(), true);
+  await watch.tick();
+  assert.equal(watch.needsCodexLabelCheck(), false);
+});
+
+test("a launcher's own CODEX_HOME has to be the home of its account", () => {
+  const cfg = (launcher, home) => ({ ...plain(example), CODEX: undefined, CODEX_ACCOUNTS: [{ key: "cx", label: "Cx", letter: "C", launcher, ...(home ? { home } : {}) }] });
+  const errors = (launcher, home) => validate(cfg(launcher, home), { userHome: "/home/test" }).map((e) => e.at);
+  const abs = "CODEX_HOME=/home/test/.codex-work codex";
+  assert.deepEqual(errors(abs, ".codex-work"), []);
+  for (const [launcher, home] of [[abs, null], [abs, ".codex"], [abs, ".codex-b"], ["CODEX_HOME=/other/.codex-work codex", ".codex-work"], ["CODEX_HOME=$WORK codex", ".codex"], ["CODEX_HOME=$WORK codex", null]]) {
+    assert.deepEqual(errors(launcher, home), ["codex.0.home"], `${launcher} · ${home}`);
+  }
+  assert.deepEqual(errors("CODEX_HOME=$WORK codex", ".codex-work"), [], "only the person can say where a variable goes");
+  // The same for a config.js written by hand, and nothing new for a single CODEX.
+  const homeOf = (launcher, home) => { const [a] = configuredCodexAccounts(cfg(launcher, home)); return a.home ?? a.invalidHome; };
+  assert.equal(homeOf(abs, ".codex-work"), ".codex-work");
+  assert.equal(homeOf(abs, ".codex-b"), "/home/test/.codex-work");
+  assert.equal(homeOf("CODEX_HOME=$HOME/.codex-work codex", ".codex-b"), ".codex-work");
+  assert.equal(configuredCodexAccounts(cfg("CODEX_HOME=$HOME/.codex-work codex", ".codex-b"))[0].home, null);
+  assert.deepEqual(validate({ ...plain(example), CODEX: { ...plain(example).CODEX, launcher: abs } }, { userHome: "/home/test" }), []);
+});
+
+test("a pause left on what is now the only Codex account doesn't count", (t) => {
+  t.after(restoreAccountsAndContexts);
+  fake.stored["relevo.quota.paused"] = ["codex", "work"];
+  assert.deepEqual([...pausedAccounts()], ["work"]);
+  setTwoCodexAccounts();
+  fake.stored["relevo.quota.paused"] = ["codex-work"];
+  assert.deepEqual([...pausedAccounts()], ["codex-work"]);
+});
+
+test("a run's limit is read from the quota of its terminal's own Codex account", (t) => {
+  t.after(restoreAccountsAndContexts);
+  setTwoCodexAccounts();
+  const userHome = fs.mkdtempSync(path.join(os.tmpdir(), "relevo-limit-")), now = Date.now(), resets = Math.floor(now / 1000) + 3600;
+  t.after(() => fs.rmSync(userHome, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(userHome, ".cache/herdr-relevo"), { recursive: true });
+  fs.writeFileSync(path.join(userHome, ".cache/herdr-relevo/quota-codex-work.json"), JSON.stringify({ updated: now / 1000, rate_limits: { five_hour: { used_percentage: 100, resets_at: resets } } }));
+  const actor = { state: "live", status: { app: "codex", state: "idle" }, labels: { "agent.stop": "rate_limit", "codex.home": `${userHome}/.codex-work` } };
+  assert.deepEqual(limitStep({ state: "running" }, { role: "executor", at: new Date(now).toISOString() }, { state: "known", actor }, { now, userHome }), { kind: "wait", resetsAt: resets * 1000 });
 });

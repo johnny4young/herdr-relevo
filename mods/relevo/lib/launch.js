@@ -20,15 +20,21 @@ export const isExplicitCodexList = () => hasExplicitCodexAccounts(config) || COD
 export const allAccounts = () => [...ACCOUNTS, ...CODEX_ACCOUNTS, ...OTHERS];
 export const findAccount = (key) => allAccounts().find((p) => p.key === key) ?? null;
 // A one-login CLI running here without its account in the config is still itself, not the first Claude account.
-// Retired "codex" keys (from older configs, queued reviews, or usage rows) resolve to a Codex account, never Claude.
+// "codex" was the only Codex account, on ~/.codex: whichever account has that folder now takes its place.
 const unlisted = (key) => {
-  if (key === "codex") {
-    return CODEX_ACCOUNTS.find((a) => a.home === DEFAULT_CODEX_HOME) ?? CODEX_ACCOUNTS[0] ?? DEFAULT_CODEX;
-  }
+  if (key === "codex") return CODEX_ACCOUNTS.find((a) => a.home === DEFAULT_CODEX_HOME) ?? null;
   const p = Object.hasOwn(PROVIDERS, key ?? "") ? PROVIDERS[key] : null;
   return p?.chip && !p.caps.accounts ? withFile({ key: p.key, launcher: p.bin, ...p.chip }, p.key) : null;
 };
-export const accountOf = (key) => findAccount(key) ?? unlisted(key) ?? ACCOUNTS[0];
+// The account a key names, or null once none has it: work never moves to another account by itself.
+export const resolveAccount = (key) => findAccount(key) ?? unlisted(key);
+// To show one. To launch, launchAccount.
+export const accountOf = (key) => resolveAccount(key) ?? (key === "codex" ? DEFAULT_CODEX : ACCOUNTS[0]);
+export function launchAccount(key) {
+  const account = resolveAccount(key);
+  if (!account) throw Error(`The account "${key ?? "unknown"}" is not set up, so nothing started. Choose another one.`);
+  return account;
+}
 export const providerFor = (key) => providerOf(accountOf(key));
 
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
@@ -56,7 +62,7 @@ export function envPrefix(env, start = 1) {
 
 // `args` go before the prompt as positional parameters, never into the shell text.
 export function launchArgv(key, prompt, args = [], { guardBin = null, env = null } = {}) {
-  const p = accountOf(key), lead = prompt ? providerOf(p).promptArgs(prompt) : [];
+  const p = launchAccount(key), lead = prompt ? providerOf(p).promptArgs(prompt) : [];
   const guardPrefix = guardBin ? '[ -d "$1" ] && export PATH="$1:$PATH" HERDR_GUARD_SESSION="${HC_SESSION:-default}"; ' : "";
   const guardArgs = guardBin ? [guardBin] : [];
   const { prefix: codexPrefix, values: codexValues } = codexHomeEnvPrefix(p, {
@@ -95,7 +101,9 @@ export const newSessionId = () => (globalThis.crypto?.randomUUID?.() ?? newOutco
 // checkout (SwiftPM, a first npm install) fail.
 export function runArgsFor(key, role, { home, userHome, root = null, sessionId = null }) {
   if (role === "reviewer" && !root) throw Error("A reviewer needs its checkout");
-  return providerFor(key).runArgs({ role, home, root, userHome, sandboxed: config.RUN_SANDBOX === true, config, sessionId });
+  const invalid = role === "reviewer" && CODEX_ACCOUNTS.find((a) => a.invalidHome);
+  if (invalid) throw Error(`Set the Codex home of ${invalid.label} in Settings: a reviewer could read its login`);
+  return providerOf(launchAccount(key)).runArgs({ role, home, root, userHome, sandboxed: config.RUN_SANDBOX === true, config, sessionId });
 }
 
 // A run's tabs say their role first, so a cut name still tells the writer from the reviewer.

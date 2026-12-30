@@ -43,11 +43,17 @@ export function extractLauncherCodexHome(launcher) {
   return last;
 }
 
-// What a launcher sets CODEX_HOME to when that isn't a folder under home Relevo can read, else null.
-function unreadLauncherHome(launcher) {
-  if (!setsCodexHome(launcher) || extractLauncherCodexHome(launcher)) return null;
-  const last = [...launcher.matchAll(LAUNCHER_CODEX_HOME)].at(-1);
-  return last?.[1] ?? last?.[2] ?? last?.[3] ?? "CODEX_HOME";
+// What a launcher sets CODEX_HOME to when `home` isn't known to be that folder, else null: Codex would run on one while
+// Relevo protects and reads another. The default folder doesn't answer for a value only the shell knows, since a form
+// fills it in by itself. Without `userHome`, an absolute path counts by its end.
+export function launcherHomeConflict(launcher, home, userHome = null) {
+  if (!setsCodexHome(launcher)) return null;
+  const read = extractLauncherCodexHome(launcher);
+  if (read) return !home || home === read ? null : read;
+  const last = [...launcher.matchAll(LAUNCHER_CODEX_HOME)].at(-1), raw = last?.[1] ?? last?.[2] ?? last?.[3] ?? "CODEX_HOME";
+  if (!raw.startsWith("/")) return home && home !== DEFAULT_CODEX_HOME ? null : raw;
+  const folder = raw.replace(/\/+$/, "");
+  return home && (userHome ? folder === `${userHome.replace(/\/+$/, "")}/${home}` : folder.endsWith(`/${home}`)) ? null : raw;
 }
 
 export const hasExplicitCodexAccounts = (cfg) => Array.isArray(cfg?.CODEX_ACCOUNTS) && cfg.CODEX_ACCOUNTS.length > 0;
@@ -56,7 +62,7 @@ function normalizeCodexEntry(a, chip = {}, { listed = false } = {}) {
   const launcher = typeof a?.launcher === "string" ? a.launcher : "codex";
   const rawHome = a?.home != null && String(a.home).trim() !== "" ? String(a.home).trim() : null;
   const normExplicit = rawHome ? normalizeCodexRelHome(rawHome) : null;
-  const invalidHome = rawHome ? (normExplicit ? null : rawHome) : (a?.invalidHome ?? (listed ? unreadLauncherHome(launcher) : null));
+  const invalidHome = rawHome && !normExplicit ? rawHome : (a?.invalidHome ?? (listed ? launcherHomeConflict(launcher, normExplicit) : null));
   const home = invalidHome ? null : (normExplicit ?? extractLauncherCodexHome(launcher) ?? DEFAULT_CODEX_HOME);
   const bg = a?.bg || chip?.bg;
   const fg = a?.fg || chip?.fg;
@@ -79,7 +85,7 @@ function normalizeCodexEntry(a, chip = {}, { listed = false } = {}) {
 export function configuredCodexAccounts(cfgOrAccounts, chip = {}) {
   if (Array.isArray(cfgOrAccounts)) {
     const list = cfgOrAccounts.filter((a) => a && typeof a === "object");
-    return list.length ? list.map((a) => normalizeCodexEntry(a, chip, { listed: true })) : [normalizeCodexEntry({}, chip)];
+    return list.length ? list.map((a) => normalizeCodexEntry(a, chip)) : [normalizeCodexEntry({}, chip)];
   }
   if (hasExplicitCodexAccounts(cfgOrAccounts)) {
     return cfgOrAccounts.CODEX_ACCOUNTS.filter((a) => a && typeof a === "object").map((a) => normalizeCodexEntry(a, chip, { listed: true }));
@@ -116,27 +122,17 @@ export function codexAccountForHome(rawHome, accounts, userHome) {
   return list.find((a) => codexHomeDir(a, base) === target) ?? null;
 }
 
-export function codexAuthSecrets(cfgOrAccounts) {
-  const out = new Set([`${DEFAULT_CODEX_HOME}/auth.json`]);
-  if (cfgOrAccounts) {
-    for (const a of configuredCodexAccounts(cfgOrAccounts)) {
-      const rel = normalizeCodexRelHome(a.home);
-      if (rel) out.add(`${rel}/auth.json`);
-    }
-  }
-  return [...out];
+// ~/.codex and every configured home, relative to the home folder.
+export function codexHomes(cfgOrAccounts = null) {
+  const configured = cfgOrAccounts ? configuredCodexAccounts(cfgOrAccounts).map((a) => normalizeCodexRelHome(a.home)) : [];
+  return [...new Set([DEFAULT_CODEX_HOME, ...configured.filter(Boolean)])];
 }
 
+export const codexAuthSecrets = (cfgOrAccounts) => codexHomes(cfgOrAccounts).map((home) => `${home}/auth.json`);
+
 export function codexWorktreeHomes(cfgOrAccounts = null, userHome = null) {
-  const rels = new Set([DEFAULT_CODEX_HOME]);
-  if (cfgOrAccounts) {
-    for (const a of configuredCodexAccounts(cfgOrAccounts)) {
-      const rel = normalizeCodexRelHome(a.home);
-      if (rel) rels.add(rel);
-    }
-  }
   const base = typeof userHome === "string" && userHome.trim() ? userHome.trim().replace(/\/+$/, "") : null;
-  return [...rels].map((rel) => (base ? `${base}/${rel}/worktrees/` : `/${rel}/worktrees/`));
+  return codexHomes(cfgOrAccounts).map((rel) => (base ? `${base}/${rel}/worktrees/` : `/${rel}/worktrees/`));
 }
 
 // Returns the empty slot parent under `<home>/<rel>/worktrees/<slot>/<repo>`, or null if the path does not match.
