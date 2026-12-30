@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { appHome, exec, run, home, agents, panes, terminals, notify, props, shared, openOverlay, closeOverlay } from "herdr";
+import { appHome, exec, run, home, agents, panes, terminals, notify, props, readTextFile, shared, openOverlay, closeOverlay } from "herdr";
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
 import { resetClock, resumesLabel } from "./lib/time.js";
@@ -138,9 +138,11 @@ export async function tellHandoff(id, cx) {
 }
 
 // From the notice of a message that was not sent.
-export async function copyMessage(id) {
-  const r = outcomeId(id) ? await exec("sh", ["-c", 'pbcopy < "$1"', "sh", `${home()}/${PROMPTS}/${id}.txt`]).catch(() => null) : null;
-  notify(r?.code === 0 ? { title: "Message copied", level: "success", timeout: 2000 } : { title: "That message is no longer kept", level: "info" });
+export async function copyMessage(id, cx) {
+  const message = outcomeId(id) ? await readTextFile(`${home()}/${PROMPTS}/${id}.txt`).catch(() => null) : null;
+  if (message == null) return notify({ title: "That message is no longer kept", level: "info" });
+  cx.write_to_clipboard(message);
+  notify({ title: "Message copied", level: "success", timeout: 2000 });
 }
 
 // The ones that ended while no copy listened. It also removes the launch files whose terminal ended, what a killed

@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input } from "gpui-base";
-import { exec, home, readTextFile, notify } from "herdr";
+import { home, readTextFile, notify } from "herdr";
 import { SNOOZE_PRESETS, isSnoozed, nextWake, pruneSnoozed, snoozeLabel, snoozeUntil } from "./lib/snooze.js";
 import { runtimeCommand } from "./runtime-cli.js";
 import { button, foldBody, foldRow, icon, menuItem, menuList } from "./ui.js";
@@ -142,7 +142,7 @@ export class ActionViews {
         label: "Copy PR URL",
         section: "Actions",
         run: (cx) => {
-          exec("sh", ["-c", 'printf "%s" "$1" | pbcopy', "sh", entry.copyUrl]).catch(() => {});
+          cx.write_to_clipboard(entry.copyUrl);
           notify({ title: "Copied PR URL", body: entry.copyUrl, level: "info", timeout: 1500 });
           this.closeActionMenu(cx);
         },
