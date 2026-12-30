@@ -8,7 +8,7 @@ const APP_DIRS = ["mods", "data", "layouts", "themes", "icons", "frame", "teleme
 // Under the home folder. A reviewer can read hostile text, and its report reaches a writer that has the network.
 const SECRETS = [".ssh", ".aws", ".gnupg", ".kube", ".docker", ".config/gh", ".config/gcloud", ".netrc", ".npmrc", ".codex/auth.json", ".local/state/relevo/secrets"];
 const ENV_FILES = [".env", ".env.local", ".env.*.local"];
-const AGY_ENV_FILES = [...ENV_FILES.filter((name) => !name.includes("*")), ".env.development.local", ".env.production.local", ".env.test.local"];
+const AGY_ENV_FILES = [".env", ".env.local", ...["development", "production", "staging", "test"].flatMap((mode) => [`.env.${mode}`, `.env.${mode}.local`])];
 const AGY_CONFIG_FILES = [".gemini/config/hooks.json", ".gemini/config/mcp_config.json", ".gemini/settings.json", ".gemini/antigravity-cli/settings.json"];
 const AGY_CONFIG_WRITE_PATHS = [".gemini/config", ...AGY_CONFIG_FILES];
 const AGY_APP_PATHS = [
@@ -17,6 +17,12 @@ const AGY_APP_PATHS = [
   "relevo-workflow/outcomes",
   "relevo-workflow/launch",
   "relevo-workflow/engine.lock",
+  "relevo-workflow/engine.wake",
+  "relevo-workflow/tmp",
+  "relevo-workflow/handoff",
+  "relevo-workflow/after-accept",
+  "relevo-workflow/review-rules-cache.json",
+  "shared.json",
   "relevo-install",
   "relevo-workflow/state.json",
   "relevo-workflow/state.rev",
@@ -27,7 +33,8 @@ const AGY_APP_PATHS = [
 // A path that goes into a permission rule as written: absolute, and nothing a rule could read otherwise.
 function normalizeAgyPath(value, errorMsg) {
   const path = typeof value === "string" ? value.replace(/\/$/, "") : "";
-  if (!path.startsWith("/") || /[\p{Cc}()*]/u.test(path) || path.slice(1).split("/").some((seg) => !seg.trim() || seg === "." || seg === "..")) {
+  if (/[\p{Cc}()*]/u.test(path)) throw Error(`An Antigravity reviewer can't open: its permission rules can't name a path with (, ), * or a control character: ${JSON.stringify(value)}`);
+  if (!path.startsWith("/") || path.slice(1).split("/").some((seg) => !seg.trim() || seg === "." || seg === "..")) {
     throw Error(errorMsg);
   }
   return path;

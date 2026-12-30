@@ -201,6 +201,24 @@ test("a deep review tries every reviewer before it opens one, and says which wor
   await assert.rejects(deep(), /Worktree left: \/w\/second$/);
 });
 
+test("a deep review removes the worktree of a reviewer whose arguments are refused", async () => {
+  const { startDeepReview } = await import("../deep-review.js");
+  const { newAccount } = await import("../lib/clis.js");
+  const { OTHERS } = await import("../accounts.js");
+  const pr = { repo: "me/app", number: 7, url: "https://github.com/me/app/pull/7", title: "Fix", headRefOid: "b".repeat(40), headRefName: "feat/x", baseRefName: "main" };
+  fake.exec = (cmd, args) => {
+    if (cmd === "realpath") return { code: 0, stdout: `${args.at(-1)}\n` };
+    if (!/cli\.mjs$/.test(args?.[0] ?? "")) return { code: 0, stdout: "" };
+    const { action } = JSON.parse(args.at(-1));
+    return { code: 0, stdout: JSON.stringify({ result: action === "prepare-review" ? { path: "/w/my-app (copy)", base: "a".repeat(40), created: true } : {} }) };
+  };
+  OTHERS.push(newAccount("agy"));
+  try {
+    await assert.rejects(startDeepReview(pr, "/work/app", fakeCx(), [{ account: "agy", model: "" }]), /control character: "\/w\/my-app \(copy\)"$/);
+  } finally { OTHERS.pop(); }
+  assert.equal(calls(/worktree remove \/w\/my-app \(copy\)/).length, 1);
+});
+
 test("a launcher that sets its own sandbox opens no Codex reviewer, however it writes the flag", async () => {
   const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
   const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
@@ -390,7 +408,7 @@ test("Codex and Antigravity reviewers' checkouts are named as the disk spells th
     assert.equal(await reviewerRoot("agy", path.join(dir, "REAL")), target);
   }
   assert.equal(await reviewerRoot("codex", path.join(dir, "does-not-exist")), path.join(dir, "does-not-exist"));
-  assert.equal(await reviewerRoot("agy", path.join(dir, "does-not-exist")), path.join(dir, "does-not-exist"));
+  await assert.rejects(reviewerRoot("agy", path.join(dir, "does-not-exist")), /^Error: Antigravity did not open: the real path of .*does-not-exist could not be read$/, "nothing would try its rules");
   assert.equal(await reviewerRoot("personal", link), link, "Claude keeps the path as given");
 });
 

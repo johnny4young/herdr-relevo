@@ -20,10 +20,14 @@ export function reviewerChecks({ exec, home, appHome, nodeBin }) {
   // The checkout a reviewer's arguments name. Codex looks trust up by the path as the disk spells it (letter case too,
   // which `pwd -P` doesn't give), and Antigravity matches literal path rules.
   async function reviewerRoot(key, dir) {
-    if (!providerFor(key).needsRealRoot) return dir;
+    const provider = providerFor(key);
+    if (!provider.needsRealRoot) return dir;
     const r = await exec("realpath", ["--", dir]).catch(() => null);
     const resolved = r?.code === 0 ? String(r.stdout ?? "").trim() : "";
-    return resolved.startsWith("/") ? resolved : dir;
+    if (resolved.startsWith("/")) return resolved;
+    // With no probe, nothing else catches rules that name another path.
+    if (!provider.reviewerProbe) throw Error(`${provider.short} did not open: the real path of ${dir} could not be read`);
+    return dir;
   }
 
   // Throws unless the CLI applies the permissions in `args` and keeps project-local config inactive. `afterTrust`: as it
