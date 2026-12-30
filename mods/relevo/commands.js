@@ -3,6 +3,7 @@ import { pickAccount, loadClaudeQuotas, warnBlocked } from "./accounts.js";
 import { launchSkill } from "./skills.js";
 import { focusedCwd } from "./panelbar.js";
 import { openUrl, shortcut } from "./ui.js";
+import { gitRead } from "./lib/git.js";
 import { waitsForYou } from "./lib/agent-ask.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
 
@@ -40,7 +41,7 @@ async function currentPR() {
     return null;
   }
   const pr = JSON.parse(r.stdout);
-  const top = (await exec("git", ["rev-parse", "--show-toplevel"], { cwd })).stdout.trim();
+  const top = (await exec(...gitRead("rev-parse", "--show-toplevel"), { cwd })).stdout.trim();
   return { ...pr, repo: `${pr.headRepositoryOwner.login}/${pr.headRepository.name}`, top };
 }
 

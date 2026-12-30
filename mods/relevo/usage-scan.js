@@ -6,6 +6,7 @@ import { PROVIDERS, providerOf } from "./lib/providers.js";
 import { desktopActivity } from "./lib/desktop.js";
 import { STALL_MS, quietSince } from "./lib/pulse.js";
 import { liveAgySessions } from "./agy-watch.js";
+import { gitRead } from "./lib/git.js";
 import { readTerminalTail } from "./terminal-io.js";
 import {
   AWK, AGY_AWK, AGY_SCAN, CLAUDE_SCAN, CODEX_SCAN, CONTEXT_SCAN, LIST, STATE_VERSION, addAgy, addClaude, addCodex, contextOf, cutDay, emptyState, parseList,
@@ -113,7 +114,7 @@ export class UsageScanner {
     const cwds = new Set(files.flatMap((f) => f.msgs.map((m) => m.cwd)).concat(files.map((f) => f.cwd)));
     for (const cwd of cwds) {
       if (!cwd || projectFromPath(cwd) || cwd in this.state.projects) continue;
-      const r = await exec("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"]).catch(() => null);
+      const r = await exec(...gitRead("-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")).catch(() => null);
       const common = r?.code === 0 ? r.stdout.trim().replace(/\/+$/, "") : "";
       this.state.projects[cwd] = common.endsWith("/.git") ? basename(common.slice(0, -5)) : basename(cwd);
     }

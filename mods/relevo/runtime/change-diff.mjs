@@ -33,7 +33,7 @@ export function parseNameStatus(stdout) {
 const readGit = ([, ...args], options) => sandboxRead(args[0] === '-C' ? args[1] : undefined, args, options);
 
 export async function changeOf(root, base, env, tree = null, runImpl = readGit) {
-  const git = (args, limit = MAX_DIFF * 2) => runImpl(['git', '-C', root, '--no-optional-locks', ...QUIET, ...args], { timeout: 30000, limit, env: { ...process.env, ...env, GIT_NO_LAZY_FETCH: '1' } });
+  const git = (args, limit = MAX_DIFF * 2) => runImpl(['git', '-C', root, ...QUIET, ...args], { timeout: 30000, limit, env: { ...process.env, ...env, GIT_NO_LAZY_FETCH: '1' } });
   if (tree) {
     const read = (args, files = [], limit = undefined) => git(['diff', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short', '--ignore-submodules=dirty', ...args, base, tree, '--', ...files.map((name) => `:(top,literal)${name}`)], limit);
     const [diff, repos] = await Promise.all([read([]), leftOutRepos(root, tree, env).catch(() => null)]);

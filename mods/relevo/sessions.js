@@ -11,6 +11,7 @@ import { ago } from "./lib/time.js";
 import { SESSION_PROVIDERS, parseCodexIndex, parseIndex, parseDetails, titleOf, inRepo, matches } from "./lib/sessions.js";
 import { AGY_SESSIONS, agyAccount, agyConversations, resumeAgy } from "./agy-watch.js";
 import { providerOfApp } from "./lib/providers.js";
+import { gitRead } from "./lib/git.js";
 import { taskBag } from "./lib/tasks.js";
 
 const SHOWN = 60, CHECKED = 150, FIRST_BATCH = 25, INDEX_TTL_MS = 60000;
@@ -61,7 +62,7 @@ export async function openSessions() {
   const cwd = focusedCwd();
   let top = null;
   if (cwd) {
-    const r = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
+    const r = await exec(...gitRead("rev-parse", "--path-format=absolute", "--git-common-dir"), { cwd });
     if (r.code === 0) top = r.stdout.trim().replace(/\/\.git\/?$/, "");
   }
   openOverlay({ mod: "relevo", kind: "dialog", width: 760, height: 0.6, props: { role: "sessions", top } });

@@ -1,6 +1,18 @@
 // Reads that write nothing under .git (index refresh, lock, fsmonitor cookie), which a folder watch would wake on.
 // No hook either: with a relative core.hooksPath (husky) they are files an agent in that worktree can edit.
 export const GIT_READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", "-c", "core.hooksPath=/dev/null"];
+// A partial clone's missing object is never fetched on demand: its config can name a program as the remote. Git before
+// 2.45 doesn't know the first variable; the second allows it no transport.
+export const OFFLINE = ["GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none"];
+export const SH_GIT_READ = `${OFFLINE.join(" ")} git ${GIT_READ.join(" ")}`;
+const READS = /^(rev-parse|for-each-ref|cherry|ls-remote|remote (-v|get-url)|worktree list|log|symbolic-ref --short)( |$)/;
+// git outside the sandbox, as exec's first two arguments. A change needs the config's hooks off too, in `env`.
+export const gitOutside = (env, ...args) => ["env", [...env, "git", ...GIT_READ, ...args]];
+export function gitRead(...args) {
+  const command = args.slice(args.findIndex((a, i) => !a.startsWith("-") && !["-c", "-C"].includes(args[i - 1]))).join(" ");
+  if (!READS.test(command)) throw Error(`Not a read: git ${command}`);
+  return gitOutside(command.startsWith("ls-remote") ? OFFLINE.slice(0, 1) : OFFLINE, ...args);
+}
 
 // Only a URL whose host is exactly github.com names a GitHub repo.
 export function githubRepo(url) {

@@ -18,6 +18,7 @@ import {
   normalizeScope,
   scopeChain,
 } from "../lib/secrets.js";
+import { gitRead } from "../lib/git.js";
 import { atomicText, ensurePrivateDir, readRegularJson, updateLocked, withFileLock } from "./store.mjs";
 
 const cliPath = fileURLToPath(import.meta.url);
@@ -298,7 +299,7 @@ export function sweepDrops(home = os.homedir()) {
 function inferRepoScope(cwd, execSync = execFileSync) {
   if (!cwd) return null;
   try {
-    const common = String(execSync("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    const common = String(execSync(...gitRead("-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"), {
       encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"],
     }) ?? "").trim().replace(/\/+$/, "");
     const root = common.endsWith("/.git") ? common.slice(0, -5) : cwd;

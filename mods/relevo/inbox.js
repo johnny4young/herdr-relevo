@@ -23,7 +23,7 @@ import { AGENT_PRS, agentPRs, seconds } from "./lib/github.js";
 import { isAddressed } from "./lib/addressed.js";
 import { ASKED, QUESTIONS, agyQuestion, asksInProse, questionOf } from "./lib/agent-ask.js";
 import { capMap } from "./lib/cache.js";
-import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
+import { githubRepo, gitRead, withoutLogin } from "./lib/git.js";
 import { refusal } from "./lib/trusted-git.js";
 import { inFolder } from "./worktrees.js";
 import { STATS_FOR } from "./lib/refresh.js";
@@ -331,13 +331,13 @@ export class Inbox {
         const placeOf = async (cwd) => {
           if (!this.tops.has(cwd)) {
             // A folder that is gone (a removed worktree) rejects: that agent goes without a repo, the scan goes on.
-            const r = await exec("git", ["rev-parse", "--show-toplevel"], { cwd }).catch(() => null);
+            const r = await exec(...gitRead("rev-parse", "--show-toplevel"), { cwd }).catch(() => null);
             if (r) this.tops.set(cwd, r.stdout.trim());
           }
           const top = this.tops.get(cwd) ?? "";
           // A worktree's folder isn't named after its repo, so origin says which it is.
           if (top && !this.origins.has(top)) {
-            const origin = await exec("git", ["-C", top, "remote", "get-url", "origin"]).catch(() => null);
+            const origin = await exec(...gitRead("-C", top, "remote", "get-url", "origin")).catch(() => null);
             if (!origin) { this.tops.delete(cwd); return null; }
             this.origins.set(top, githubRepo(withoutLogin(origin.stdout)));
           }
@@ -493,7 +493,7 @@ export class Inbox {
     this.heads ??= new Map();
     const kept = this.heads.get(top);
     if (kept && Date.now() - kept.at < HEAD_FOR && !this.dirty.has(top)) return kept.head;
-    const r = await exec("git", [...GIT_READ, "-C", top, "rev-parse", "HEAD"]).catch(() => null);
+    const r = await exec(...gitRead("-C", top, "rev-parse", "HEAD")).catch(() => null);
     if (!r || r.code !== 0) {
       this.heads.delete(top);
       return "";

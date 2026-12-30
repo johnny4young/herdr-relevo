@@ -1,12 +1,12 @@
 import { exec, home, notify, run, spaces, panes, writeTextFile } from "herdr";
 import * as config from "./config.js";
 import { mergedByHead } from "./lib/github.js";
-import { GIT_READ, githubRepo, originDefault, withoutLogin } from "./lib/git.js";
+import { githubRepo, gitRead, originDefault, SH_GIT_READ, withoutLogin } from "./lib/git.js";
 import { REMOVE_TIMEOUT, STAGE, removals } from "./lib/removal.js";
 import { CODEX_ACCOUNTS } from "./lib/launch.js";
 import { codexWorktreeHomes } from "./lib/codex-home.js";
 import { snapshots } from "./lib/snapshot-tree.js";
-import { HOOKS, NO_ATTRS, VERSION, refusal, sandbox } from "./lib/trusted-git.js";
+import { NO_ATTRS, PROTOCOLS, VERSION, configHooks, refusal, sandbox } from "./lib/trusted-git.js";
 import { openTaskIn } from "./lib/run-folder.js";
 import { groupOf, isEphemeralAgentWorktree, justUsed } from "./lib/trees.js";
 import { nodeBin, readRunState, startRuntimeCommand } from "./runtime-cli.js";
@@ -15,7 +15,7 @@ const ROOT = config.REPOS_ROOT;
 export const backupsRoot = () => `${home()}/${config.BACKUPS_ROOT ?? "relevo-backups"}`;
 
 // Every linked worktree of clones that actually have a .git/worktrees entry, skipping single-checkout repos with 0 forks.
-const LIST = 'for d in "$1"/*/; do [ -d "$d.git/worktrees" ] || continue; for _w in "$d.git/worktrees"/*; do [ -e "$_w" ] || continue; git -C "$d" worktree list --porcelain 2>/dev/null | awk -v d="${d%/}" \'{ print d "\t" $0 }\'; break; done; done';
+const LIST = 'for d in "$1"/*/; do [ -d "$d.git/worktrees" ] || continue; for _w in "$d.git/worktrees"/*; do [ -e "$_w" ] || continue; ' + SH_GIT_READ + ' -C "$d" worktree list --porcelain 2>/dev/null | awk -v d="${d%/}" \'{ print d "\t" $0 }\'; break; done; done';
 
 // The clones in ROOT, as full paths.
 const CLONES = 'for d in "$1"/*/; do [ ! -d "$d.git" ] || printf "%s\\n" "${d%/}"; done';
@@ -50,7 +50,7 @@ async function githubMerged(main, force) {
   const hit = mergedOnGitHub.get(main);
   if (hit && !force && Date.now() - hit.at < MERGED_TTL) return hit.branches;
   let branches = new Map();
-  const remote = async (name) => githubRepo(withoutLogin((await exec("git", ["-C", main, "remote", "get-url", name])).stdout));
+  const remote = async (name) => githubRepo(withoutLogin((await exec(...gitRead("-C", main, "remote", "get-url", name))).stdout));
   const merged = (repo, more = []) => exec("gh", ["pr", "list", "-R", repo, "--state", "merged", "--limit", "100", ...more,
     "--json", "headRefName,isCrossRepository,headRepositoryOwner,number,mergedAt"]);
   const repo = await remote("origin");
@@ -73,8 +73,15 @@ async function githubMerged(main, force) {
 // always fresh), which have none.
 async function mergedBranches(main, force) {
   const out = new Map(await githubMerged(main, force));
-  const refs = await exec("git", ["-C", main, "for-each-ref", "--format=%(refname:short)\t%(upstream:track)", "refs/heads"]);
-  for (const l of refs.stdout.split("\n")) if (l.endsWith("[gone]") && !out.has(l.split("\t")[0])) out.set(l.split("\t")[0], null);
+  // Not %(upstream:track): it calls an upstream gone too when its commit can't be read. On a disk that ignores case,
+  // git lists origin/feature/a for an upstream it names origin/Feature/a. Only a ref git says isn't there is gone.
+  const r = await exec(...gitRead("-C", main, "for-each-ref", "--format=%(refname)\t%(upstream)", "refs/heads", "refs/remotes"));
+  const refs = r.stdout.split("\n").filter(Boolean).map((l) => l.split("\t")), there = new Set(refs.map(([ref]) => ref.toLowerCase()));
+  for (const [ref, upstream] of r.code === 0 ? refs : []) {
+    const name = ref.replace(/^refs\/heads\//, "");
+    if (!/^refs\/(heads|remotes)\//.test(upstream) || there.has(upstream.toLowerCase()) || out.has(name)) continue;
+    if ((await exec(...gitRead("-C", main, "rev-parse", "-q", "--verify", upstream))).code === 1) out.set(name, null);
+  }
   return out;
 }
 
@@ -140,7 +147,7 @@ const baseOf = new Map();
 export async function baseBranch(main) {
   if (baseOf.has(main)) return baseOf.get(main);
   const base = await originDefault(async (args) => {
-    const r = await exec("git", [...GIT_READ, "-C", main, ...args]);
+    const r = await exec(...gitRead("-C", main, ...args));
     return r.code === 0 ? r.stdout : null;
   });
   if (base) baseOf.set(main, base);
@@ -178,17 +185,18 @@ export async function treeSize(w) {
 }
 
 // Local refs can be stale, so it counts as pushed only if a branch on GitHub sits on this commit, or on a
-// local tip that holds it and that GitHub still has.
-async function onGitHub(w) {
+// local tip that holds it and that GitHub still has. Resolves to why not, or null when it does.
+async function notOnGitHub(w) {
   const [head, holding, remote] = await Promise.all([
     inTree(w, "git", "rev-parse", "HEAD"),
     inTree(w, "git", "branch", "-r", "--contains", "HEAD", "--format=%(objectname)"),
     // The network is out of the sandbox: origin as the main checkout has it.
-    exec("git", [...GIT_READ, "-C", w.main, "ls-remote", "--heads", "origin"]),
+    exec(...gitRead(...PROTOCOLS, "-C", w.main, "ls-remote", "--heads", "origin")),
   ]);
-  if (head.code !== 0 || remote.code !== 0) return false;
+  if (head.code !== 0) return refusal(head) ?? "could not check its files";
+  if (remote.code !== 0) return `could not ask origin: ${withoutLogin(remote.stderr).trim().split("\n")[0] || "git ls-remote failed"}`;
   const tips = new Set([head.stdout.trim(), ...(holding.code === 0 ? holding.stdout.split("\n").filter(Boolean) : [])]);
-  return remote.stdout.split("\n").some((l) => tips.has(l.split(/\s/)[0]));
+  return remote.stdout.split("\n").some((l) => tips.has(l.split(/\s/)[0])) ? null : "not on GitHub anymore";
 }
 
 export async function ignoredPaths(w) {
@@ -210,7 +218,7 @@ export async function nestedRepo(w, paths) {
 }
 
 export async function isLocked(w) {
-  const out = (await exec("git", ["-C", w.main, "worktree", "list", "--porcelain"])).stdout;
+  const out = (await exec(...gitRead("-C", w.main, "worktree", "list", "--porcelain"))).stdout;
   return out.split("\n\n").some((b) => b.split("\n")[0] === `worktree ${w.path}` && /^locked\b/m.test(b));
 }
 
@@ -240,7 +248,8 @@ export async function removalCheck(w) {
     if (w.merged && !w.landed && justUsed(at, Date.now() / 1000)) return { error: "used in the last day" };
     if (w.group) {
       if (groupOf(await treeState(w), at, Date.now() / 1000) !== w.group) return { error: "changed, look again" };
-      if (w.group === "pushed" && !await onGitHub(w)) return { error: "not on GitHub anymore" };
+      const error = w.group === "pushed" ? await notOnGitHub(w) : null;
+      if (error) return { error };
     }
     const tracked = await inTree(w, "git", "ls-files", "--stage", "-v");
     if (tracked.code !== 0) return { error: refusal(tracked) ?? "could not check its files" };
@@ -266,14 +275,16 @@ export async function removalCheck(w) {
   }
 }
 
-// For git a program starts outside the sandbox (gh): no hook, from a folder or the config, and no attributes, whose
-// filters could run what it checks out.
-// { env } for `env`, or { error } with a git that would read attributes anyway.
+// For git a program starts outside the sandbox (gh), or that fetches: no hook, from a folder or the config, and no
+// attributes, whose filters could run what it checks out.
+// { env } for `env`, or { error } with a git that would read attributes anyway or a config that can't be read.
 export async function outsideGit(clone) {
   const old = await exec("sh", ["-c", VERSION]);
   if (old.code !== 0) return { error: old.stderr.trim() || "Relevo could not read git's version" };
-  const [keys, format] = await Promise.all([exec("git", ["-C", clone, ...HOOKS]), exec("git", ["-C", clone, "rev-parse", "--show-object-format"])]);
-  const names = new Set(keys.stdout.split("\0").filter(Boolean).map((k) => k.slice(5, k.lastIndexOf("."))));
+  const [hooks, format] = await Promise.all([configHooks(exec, clone), exec(...gitRead("-C", clone, "rev-parse", "--show-object-format"))]);
+  if (hooks.error) return hooks;
+  if (format.code !== 0) return { error: format.stderr.trim().split("\n")[0] || "Relevo could not read the repository's object format" };
+  const names = new Set(hooks.out.split("\0").filter(Boolean).map((k) => k.slice(5, k.lastIndexOf("."))));
   const pairs = [["core.hooksPath", "/dev/null"], ["core.fsmonitor", "false"], ...[...names].map((n) => [`hook.${n}.enabled`, "false"])];
   const attrs = NO_ATTRS[format.stdout.trim() === "sha256" ? "sha256" : "sha1"];
   return { env: [`GIT_CONFIG_COUNT=${pairs.length}`, ...pairs.flatMap(([k, v], i) => [`GIT_CONFIG_KEY_${i}=${k}`, `GIT_CONFIG_VALUE_${i}=${v}`]), `GIT_ATTR_SOURCE=${attrs}`] };
@@ -314,7 +325,7 @@ export const removeWorktree = async (w, entry = null, merged = null) => (await r
 
 // Where a branch is checked out: the clone itself or one of its worktrees; null when nowhere.
 export async function checkoutOf(clone, branch) {
-  const out = (await exec("git", ["-C", clone, "worktree", "list", "--porcelain"])).stdout;
+  const out = (await exec(...gitRead("-C", clone, "worktree", "list", "--porcelain"))).stdout;
   let path = null;
   for (const line of out.split("\n")) {
     if (line.startsWith("worktree ")) path = line.slice(9);

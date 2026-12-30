@@ -8,6 +8,7 @@ import { fakeCx, find, text, click, flush, spinners } from "./fake/ui.mjs";
 import { bulkPlan, laneOf, loseOf, reasonOf, totalKb } from "../lib/trees.js";
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
+import { GIT_READ } from "../lib/git.js";
 import { checkedOut, staleBranches, staleReason } from "../lib/branches.js";
 import { INBOX_SHORTCUT_ACTIONS, buildShortcutHelpRows } from "../lib/shortcut-help.js";
 
@@ -401,7 +402,7 @@ test("staleBranches: past 30 days, never the default branch or one checked out, 
 test("a branch delete is -d unless its caller asks to force, and stale branches force only after a Confirm", async () => {
   await deleteLocalBranch("/r/app", "old/gone");
   await deleteLocalBranch("/r/app", "feat", true);
-  assert.deepEqual(calls(/ branch /), ["git -C /r/app branch -d old/gone", "git -C /r/app branch -D feat"]);
+  assert.deepEqual(calls(/ branch /), [`git ${GIT_READ.join(" ")} -C /r/app branch -d old/gone`, `git ${GIT_READ.join(" ")} -C /r/app branch -D feat`]);
   for (const file of ["../inbox-branches.js", "../lib/branches.js"]) {
     const source = readFileSync(new URL(file, import.meta.url), "utf8");
     assert.doesNotMatch(source, /"-D"|--force|deleteLocalBranch\([^)]*,[^)]*,/, file);
@@ -547,7 +548,7 @@ test("the fold reads the branches when it opens; Delete branch runs git branch -
   assert.deepEqual(inbox.nav.map((n) => n.id), ["old/plain", "old/gone", "old/kept"].map((n) => `br-${main}:${n}`));
   click(find(view, `br-del-${main}:old/gone`), cx);
   await settled();
-  assert.deepEqual(calls(/ branch /), [`git -C ${main} branch -d old/gone`]);
+  assert.deepEqual(calls(/ branch /), [`git ${GIT_READ.join(" ")} -C ${main} branch -d old/gone`]);
   assert.deepEqual([fake.notices.at(-1).title, fake.notices.at(-1).body], ["Deleted branch old/gone", "Deleted branch old/gone (was abc1234)."]);
   view = ui();
   assert.equal(find(view, id), null);

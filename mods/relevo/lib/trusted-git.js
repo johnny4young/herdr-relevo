@@ -10,6 +10,19 @@ export const QUIET = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c",
 // What sandbox() asks git itself: the folder's object format, and the config's hooks before a change.
 export const FORMAT = ["rev-parse", "--show-object-format"];
 export const HOOKS = ["config", "--name-only", "-z", "--get-regexp", "^hook\\..*\\.(command|event)$"];
+// What HOOKS lists in `dir`, read outside the sandbox: { out }, or { error } when it can't be told, so nothing runs
+// with a hook still on. In the C locale, where a name that isn't UTF-8 matches too.
+export async function configHooks(exec, dir) {
+  const r = await exec("env", ["LC_ALL=C", "git", ...QUIET, "-C", dir, ...HOOKS]);
+  const out = String(r.stdout ?? ""), said = String(r.stderr ?? "").trim();
+  if (r.code !== 0 && (r.code !== 1 || out || said)) return { error: said.split("\n")[0] || "Relevo could not read git's hook config" };
+  return out.includes("\uFFFD") ? { error: "A hook name in this repository's config isn't UTF-8 text" } : { out };
+}
+// Transports Relevo's remotes use. A per-protocol setting beats protocol.allow, so each other one is named: ext::
+// and fd:: can start a program. Submodules stay off because their config isn't the base repository's.
+export const PROTOCOLS = [["allow", "never"], ["https.allow", "always"], ["ssh.allow", "always"], ["file.allow", "always"],
+  ["ext.allow", "never"], ["fd.allow", "never"], ["git.allow", "never"], ["http.allow", "never"]].flatMap(([k, v]) => ["-c", `protocol.${k}=${v}`])
+  .concat(["-c", "push.recurseSubmodules=no", "-c", "fetch.recurseSubmodules=no"]);
 // Attributes can be turned off from git 2.40 on; an older one would read them.
 export const VERSION = `v=$(git version 2>/dev/null); set -- $v; v=\${3:-}; m=\${v%%.*}; n=\${v#*.}; n=\${n%%.*}
 [ "$m" -gt 2 ] 2>/dev/null || { [ "$m" -eq 2 ] && [ "$n" -ge 40 ]; } 2>/dev/null || { echo "Relevo needs git 2.40 or later, which can turn attributes off; this git is \${v:-missing}, at $(command -v git || echo "no path")" >&2; exit 97; }`;

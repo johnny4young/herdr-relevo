@@ -8,10 +8,11 @@ import { ago } from "./lib/time.js";
 import { launchInRepo } from "./accounts.js";
 import { accountFor } from "./context.js";
 import { COPY_INDEX } from "./lib/snapshot-tree.js";
-import { baseBranch, checkoutOf, inFolder, inSandbox, repoOf } from "./worktrees.js";
+import { baseBranch, checkoutOf, inFolder, inSandbox, outsideGit, repoOf } from "./worktrees.js";
 import { localBranch, pullRef, pullRefspec } from "./lib/prmenu.js";
 import { openWorkflow } from "./workflow-window.js";
-import { refusal } from "./lib/trusted-git.js";
+import { gitOutside, gitRead } from "./lib/git.js";
+import { PROTOCOLS, refusal } from "./lib/trusted-git.js";
 import { AGENT_PRS } from "./lib/github.js";
 import { diffRows, lineKey, selectRange, lineComment, fileComment, commentId, commentLabel, rangeRows, reviewMessage, hunkIndices, searchMatches, githubDraftReview } from "./lib/diff.js";
 import { highlightRows, languageFor } from "./lib/highlight.js";
@@ -89,7 +90,7 @@ function agentIn(root) {
 // `range` { from, to, label, file }: two fixed revisions, as a run's change, instead of the checkout's work.
 export async function openReview(root = focusedCwd(), terminal = null, pr = null, back = null, range = null) {
   if (!root) return;
-  const top = (await exec("git", ["rev-parse", "--show-toplevel"], { cwd: root })).stdout.trim();
+  const top = (await exec(...gitRead("rev-parse", "--show-toplevel"), { cwd: root })).stdout.trim();
   if (!top) return notify({ title: "Not a git repository", level: "info" });
   const pane = shared(OPEN)?.[reviewKey(top, pr, range)];
   if (pane && panes().some((p) => p.pane === pane)) return run("pane.focus", { pane });
@@ -102,7 +103,9 @@ export async function reviewPR(pr, clone, terminal = null) {
   const info = { repo: pr.repo, number: pr.number, url: pr.url, base: pr.baseRefName, head: pr.headRefName };
   const folder = await checkoutOf(clone, localBranch(pr));
   if (!folder) {
-    const r = await exec("git", ["-C", clone, "fetch", "--quiet", "origin", pullRefspec(pr)]);
+    const outside = await outsideGit(clone);
+    const r = outside.error ? { code: 1, stderr: outside.error } : await exec(...gitOutside(outside.env, "-c", "core.alternateRefsCommand=", ...PROTOCOLS,
+      "-C", clone, "fetch", "--quiet", "--no-tags", "origin", pullRefspec(pr)));
     if (r.code !== 0) {
       notify({ title: `Could not fetch PR #${pr.number}`, body: r.stderr.trim().split("\n")[0], level: "warning" });
       return false;

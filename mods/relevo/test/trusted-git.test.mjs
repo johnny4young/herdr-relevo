@@ -14,7 +14,7 @@ import { setTimeout } from "node:timers";
 const { readGit } = await import("../../relevo-spaces/git.js");
 const { Files } = await import("../../relevo-files/main.js");
 const { CheckoutMenu } = await import("../panelbar.js");
-const { ReviewDiff } = await import("../review.js");
+const { ReviewDiff, reviewPR } = await import("../review.js");
 const { Inbox } = await import("../inbox.js");
 const { treeState, nestedRepo, touchedAt, removeWorktree, removeTree, outsideGit, repoOf } = await import("../worktrees.js");
 const { savePatch, saveCommits, pushPlan, deleteWorktree } = await import("../worktree-actions.js");
@@ -262,6 +262,9 @@ test("a pull request session checks out its files without the clone's filters an
   for (const [key, value] of [["filter.x.smudge", "./tools/x.sh"], ["filter.x.process", "./tools/x.sh"], ["hook.h.command", "./tools/x.sh"], ["hook.h.event", "post-checkout"]]) git(base, "config", key, value);
   const real2 = fake.exec;
   fake.exec = (cmd, args, options) => (cmd === "env" && args.includes("gh") ? real2(cmd, [...args.slice(0, args.indexOf("gh")), "git", "checkout", "-q", "-b", "pr-7", "feat"], options) : real2(cmd, args, options));
+  // One more that only a worktree of it shows.
+  write(path.join(f.dir, "more"), `[hook "more"]\n\tcommand = ${f.evil}\n\tevent = post-checkout\n`);
+  git(base, "config", "includeIf.gitdir:**/worktrees/**.path", path.join(f.dir, "more"));
   f.clear();
   assert.equal(await openPrSession({ repo: "me/app", number: 7, headRefName: "feat", url: "u" }, base, "personal"), null);
   const at = git(base, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9)).find((p) => p.includes(".herdr/worktrees/me/app") || p.includes("feat"));
@@ -477,4 +480,60 @@ test("one failed git call leaves Files reading its folder, and a failed removal 
   fake.exec = (cmd, args) => { if (cmd === "sh" && /worktrees\/\*\/gitdir/.test(args[1] ?? "")) throw Error("no record"); return null; };
   const r = await removeTree("/work/app", "/work/tree");
   assert.deepEqual([r.code, r.stderr], [1, "no record"]);
+});
+
+test("reviewPR fetches with no hook, fsmonitor, tag or ext:: remote, and keeps the clone's own ssh command", async (t) => {
+  resetFake();
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-review-pr-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const origin = path.join(dir, "origin"), clone = path.join(dir, "clone"), ran = path.join(dir, "ran");
+  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const script = (file, body) => { write(file, `#!/bin/sh\n${body}\n`); fs.chmodSync(file, 0o755); return file; };
+  fs.mkdirSync(origin);
+  git(origin, "init", "-q", "-b", "main");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "base");
+  git(dir, "clone", "-q", origin, clone);
+  git(origin, "commit", "-q", "--allow-empty", "-m", "change");
+  git(origin, "tag", "theirs");
+  const head = git(origin, "rev-parse", "HEAD");
+  for (const n of [7, 8]) git(origin, "update-ref", `refs/pull/${n}/head`, head);
+
+  const evil = script(path.join(dir, "evil"), `echo "$0" >> "${ran}"; exit 1`);
+  script(path.join(clone, ".husky/reference-transaction"), `echo folder >> "${ran}"`);
+  for (const [k, v] of [["core.hooksPath", ".husky"], ["hook.h.command", evil], ["hook.h.event", "reference-transaction"], ["core.fsmonitor", evil], ["protocol.ext.allow", "always"]]) git(clone, "config", k, v);
+  fake.exec = (cmd, args, options) => {
+    const r = spawnSync(cmd, args, { cwd: options?.cwd, encoding: "utf8", timeout: 20000 });
+    return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
+  };
+  const pr = (number) => ({ repo: "me/app", number, url: `https://github.com/me/app/pull/${number}`, baseRefName: "main", headRefName: `feat-${number}` });
+  const fetched = (n) => spawnSync("git", ["-C", clone, "rev-parse", "-q", "--verify", `refs/relevo/pr/${n}`], { encoding: "utf8" }).stdout.trim();
+
+  assert.equal(await reviewPR(pr(7), clone), true);
+  assert.deepEqual([fetched(7), git(clone, "tag"), fs.existsSync(ran)], [head, "", false]);
+
+  git(clone, "remote", "set-url", "origin", `ext::${evil}`);
+  assert.equal(await reviewPR(pr(8), clone), false);
+  assert.equal(fs.existsSync(ran), false);
+
+  // One key per clone is a common setup: without its command the fetch would use the wrong key.
+  git(clone, "remote", "set-url", "origin", `ssh://host.invalid${origin}`);
+  git(clone, "config", "core.sshCommand", script(path.join(dir, "ssh"), `exec git-upload-pack "${origin}"`));
+  assert.equal(await reviewPR(pr(8), clone), true, fake.notices.at(-1)?.body);
+  assert.equal(fetched(8), head);
+
+  // A clone without its blobs still gets a pull request's.
+  const partial = path.join(dir, "partial"), commit = (body) => { write(path.join(origin, "a.txt"), body); git(origin, "add", "."); git(origin, "commit", "-qm", body); };
+  commit("one");
+  git(origin, "config", "uploadpack.allowFilter", "true");
+  git(dir, "clone", "-q", "--no-checkout", "--filter=blob:none", `file://${origin}`, partial);
+  commit("two");
+  git(origin, "update-ref", "refs/pull/9/head", "HEAD");
+  assert.equal(await reviewPR(pr(9), partial), true, fake.notices.at(-1)?.body);
+  assert.equal(git(partial, "rev-parse", "refs/relevo/pr/9"), git(origin, "rev-parse", "HEAD"));
+
+  fs.appendFileSync(path.join(clone, ".git/config"), Buffer.from('[hook "\xff"]\n\tcommand = true\n\tevent = reference-transaction\n', "latin1"));
+  git(clone, "-c", "core.hooksPath=/dev/null", "-c", "hook.h.enabled=false", "update-ref", "-d", "refs/relevo/pr/8");
+  assert.equal(await reviewPR(pr(8), clone), false);
+  assert.match(fake.notices.at(-1).body, /isn't UTF-8/);
+  assert.equal(fetched(8), "");
 });
