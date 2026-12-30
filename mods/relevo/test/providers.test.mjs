@@ -231,7 +231,7 @@ test("Antigravity runs writers in auto mode; its reviewers write only their repo
   assert.equal(PROVIDERS.agy.models[0], "gemini-4-neon-high");
   assert.ok(PROVIDERS.agy.models.includes("gemini-helium-high"));
   assert.deepEqual(PROVIDERS.agy.runArgs({ role: "executor", home: "/app", sandboxed: false }), ["--mode", "auto", "--add-dir", "/app/relevo-workflow/reports"]);
-  assert.deepEqual(PROVIDERS.agy.runArgs({ role: "executor", home: "/app/", sandboxed: false }), ["--mode", "auto", "--add-dir", "/app/relevo-workflow/reports"]);
+  assert.deepEqual(PROVIDERS.agy.runArgs({ role: "executor", home: "/app (copy)", sandboxed: false }), ["--mode", "auto", "--add-dir", "/app (copy)/relevo-workflow/reports"], "a writer has no path rules to protect");
   const agyReviewer = PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", sandboxed: true, root: "/wt", userHome: "/me" });
   assert.deepEqual(agyReviewer.slice(0, 3), ["--add-dir", "/app/relevo-workflow/reports", "--settings"], "plan mode would ask before the report");
   const { agentMode, allowNonWorkspaceAccess, toolPermission, permissions } = JSON.parse(agyReviewer[3]);
@@ -300,7 +300,6 @@ test("Antigravity runs writers in auto mode; its reviewers write only their repo
     assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", root: bad, userHome: "/me" }), /needs its checkout/, `root=${JSON.stringify(bad)}`);
     assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", root: "/wt", userHome: bad }), /needs the user's home folder/, `userHome=${JSON.stringify(bad)}`);
     assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: bad, root: "/wt", userHome: "/me" }), /needs the app folder/, `reviewer home=${JSON.stringify(bad)}`);
-    assert.throws(() => PROVIDERS.agy.runArgs({ role: "executor", home: bad, sandboxed: false }), /needs the app folder/, `executor home=${JSON.stringify(bad)}`);
   }
 
   assert.deepEqual(PROVIDERS.agy.modelArgs({ model: "gemini-4-neon-high", effort: "high" }, ["--mode", "auto"]),

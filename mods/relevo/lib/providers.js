@@ -24,24 +24,13 @@ const AGY_APP_PATHS = [
   "relevo-goals.json",
   "keys.json",
 ];
-const hasControlChar = (s) => {
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 32 || c === 127) return true;
-  }
-  return false;
-};
+// A path that goes into a permission rule as written: absolute, and nothing a rule could read otherwise.
 function normalizeAgyPath(value, errorMsg) {
-  if (typeof value !== "string" || !value.startsWith("/") || hasControlChar(value) || /[()*]/.test(value)) {
+  const path = typeof value === "string" ? value.replace(/\/$/, "") : "";
+  if (!path.startsWith("/") || /[\p{Cc}()*]/u.test(path) || path.slice(1).split("/").some((seg) => !seg.trim() || seg === "." || seg === "..")) {
     throw Error(errorMsg);
   }
-  const normalized = value.replace(/\/$/, "");
-  if (!normalized) throw Error(errorMsg);
-  const segments = normalized.slice(1).split("/");
-  if (segments.some((seg) => !seg || !seg.trim() || seg === "." || seg === "..")) {
-    throw Error(errorMsg);
-  }
-  return normalized;
+  return path;
 }
 // Codex starts itself again inside its sandbox, so the folders a home install lives in stay readable.
 const CODEX_INSTALLS = [".local/bin", ".local/share/fnm", ".nvm", ".volta", ".bun", ".npm-global", ".codex/packages"];
@@ -282,10 +271,9 @@ export const PROVIDERS = {
     // Writers run in auto mode. Reviewers disable auto mode and outside-workspace access (outside reads ask, and deny
     // overrides user allow rules); agy read_file takes literal absolute paths (no ~ or **), so only root env files are denied.
     runArgs({ role, home, sandboxed, root, userHome }) {
-      const who = role === "reviewer" ? "reviewer" : "writer";
-      const appHome = normalizeAgyPath(home, `An Antigravity ${who} needs the app folder`);
-      const reports = `${appHome}/relevo-workflow/reports`;
       if (role === "reviewer") {
+        const appHome = normalizeAgyPath(home, "An Antigravity reviewer needs the app folder");
+        const reports = `${appHome}/relevo-workflow/reports`;
         const checkout = normalizeAgyPath(root, "An Antigravity reviewer needs its checkout");
         const homeDir = normalizeAgyPath(userHome, "An Antigravity reviewer needs the user's home folder");
         const settings = {
@@ -312,7 +300,7 @@ export const PROVIDERS = {
         };
         return ["--add-dir", reports, "--settings", JSON.stringify(settings), ...(sandboxed ? ["--sandbox"] : [])];
       }
-      return ["--mode", "auto", "--add-dir", reports, ...(sandboxed ? ["--sandbox"] : [])];
+      return ["--mode", "auto", "--add-dir", `${home}/relevo-workflow/reports`, ...(sandboxed ? ["--sandbox"] : [])];
     },
   },
 };
