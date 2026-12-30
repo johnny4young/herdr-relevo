@@ -29,7 +29,7 @@ Colors are the theme's, except `dim` and `muted`: every panel raises them toward
   and a panel toggle (44px, `panel.svg`).
 - **Right panel** (380px): a panel bar (66px) with the branch chips of the focused checkout and an
   "Open file in …" finder field (`⌘O`), over a stack of Reviews, Files, Changes and Issues.
-- **Files**: Herdr's tree with a right-click menu (New file, New folder, Rename, Move to Trash, Reveal in Finder,
+- **Files**: Herdr's tree with a right-click menu (New file, New folder, Rename, Move to Trash, Reveal in Finder (Open parent folder on Linux),
   Copy path, Copy relative path). A preview, and a file opened from the finder, show **Edit**; editing adds a
   7px unsaved dot and **Save** (`⌘S`), and a change on disk shows a bar with **Reload** and **Keep mine**.
 - **Reviews**: a rounded (10px) list with two underlined views, **Now** and **Maintenance**, each with its count,
@@ -330,7 +330,7 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
 - **Alerts outside Herdr**: with the window inactive, each toast also goes to the OS: `systemNotify` when Herdr offers it
   and `ALERTS_VIA` is not `terminal-notifier` (a newer alert with the same tag replaces the older,
   `withdrawSystemNotification` takes it down, and `nextSystemNotificationClick` routes the click), else `terminal-notifier` with `-activate dev.herdr.app` and `-execute`
-  running the toast's own action through `herdr-app do`, or `osascript`.
+  running the toast's own action through `herdr-app do`, or `osascript`; on Linux, `notify-send`.
   An agent turning blocked or done gets one too, grouped by terminal and removed when it stops asking, closes, or is focused.
 - **Land**: `gh pr merge <n> --<method> --match-head-commit <oid>` (the repo's `viewerDefaultMergeMethod`, else the
   first it allows; `--auto` for Land when ready); every 20 s `gh pr view` until merged (a queued auto-merge older than 5 minutes every 2 minutes), then `gh run list --commit
@@ -413,7 +413,7 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
   New folder and Rename (`role: "name"`) and a file pane (`role: "view"`, opened by the finder). Previews and
   the file pane edit through `editor.js`: `writeTextFile` with the text that was read as `expected`, so a file
   changed on disk is never overwritten silently; files of 1 MiB or more, binaries and truncated previews stay
-  read-only. Trash is `/usr/bin/trash`; the tree follows renames and new files through shared
+  read-only. Trash is `/usr/bin/trash` (`gio trash` or `trash-put` on Linux); the tree follows renames and new files through shared
   `relevo-files.event`. The tree is a `uniform_list` (28px rows) drawn only as rows scroll in; clicks and right-clicks
   come by key through `on_item_click` and `on_item_secondary_click`, since a virtual list's rows take no handlers.
 - **mods/relevo-tabs**: Herdr's tabs 0.1.13 without its memory of the side panel per space, so the panel stays
@@ -444,7 +444,7 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
 - **herdr**: `agents`, `panes`, `spaces`, `terminals`, `focused`, `layout`, `shared`/`setShared`, `exec`, `run`,
   `notify`, `openOverlay`, `playSound`, `readTextFile`, `writeTextFile`, `watchFolder`, `nextCommand`, `window`; commands `tab.new`, `space.new`,
   `space.close`, `pane.split`, `pane.focus`, `agent.focus`, `layout.select`, `layout.show`, `layout.toggle`.
-- **Programs**: `terminal-notifier` or `osascript` (when Herdr has no `systemNotify`), `dd`, `awk`, `grep`, `/usr/bin/trash`, `open -R`, `mv -n`, `mkdir`, `find`, `git`, `gh` (GraphQL for PRs, `pr list --state merged`, `pr view`), `hc read`/`hc send`/`hc label`, `security`
+- **Programs**: `terminal-notifier` or `osascript`, or `notify-send` on Linux (when Herdr has no `systemNotify`), `dd`, `awk`, `grep`, `/usr/bin/trash`, `open` (on Linux `gio trash` or `trash-put`, and `xdg-open`), `mv -n`, `mkdir`, `find`, `git`, `gh` (GraphQL for PRs, `pr list --state merged`, `pr view`), `hc read`/`hc send`/`hc label`, `security`
   (Keychain), the account launchers.
 
 ## Watch out

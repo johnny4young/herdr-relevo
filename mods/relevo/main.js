@@ -113,7 +113,7 @@ export default class Relevo extends View {
     else if (name === "next-waiting") nextWaiting();
     else if (name === "handoff") openHandoff();
     else if (name.startsWith("outcome-")) taskBag(this).track(cx.spawn(async (cx) => { await tellHandoff(name.slice(8), cx); }));
-    else if (name.startsWith("copy-message-")) cx.spawn(async () => { await copyMessage(name.slice(13)); });
+    else if (name.startsWith("copy-message-")) cx.spawn(async (cx) => { await copyMessage(name.slice(13), cx); });
     else if (name === "ledger-week") openWeek();
     else if (name === "checkouts") cx.spawn(async () => {
       await openCheckoutsHere();

@@ -2,7 +2,7 @@ import { exec, run, agents, notify, spaces, openOverlay, shared, terminals } fro
 import { pickAccount, loadClaudeQuotas, warnBlocked } from "./accounts.js";
 import { launchSkill } from "./skills.js";
 import { focusedCwd } from "./panelbar.js";
-import { shortcut } from "./ui.js";
+import { openUrl, shortcut } from "./ui.js";
 import { waitsForYou } from "./lib/agent-ask.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
 
@@ -46,7 +46,7 @@ async function currentPR() {
 
 export async function openPR() {
   const pr = await currentPR();
-  if (pr && /^https:\/\//i.test(pr.url)) exec("open", [pr.url]);
+  if (pr) openUrl(pr.url);
 }
 
 // Someone else's PR gets a review; yours gets its CI fixed or its comments answered.
