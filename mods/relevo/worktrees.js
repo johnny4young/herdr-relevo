@@ -73,12 +73,14 @@ async function githubMerged(main, force) {
 // always fresh), which have none.
 async function mergedBranches(main, force) {
   const out = new Map(await githubMerged(main, force));
-  // Not %(upstream:track): it calls an upstream gone too when its commit can't be read.
+  // Not %(upstream:track): it calls an upstream gone too when its commit can't be read. On a disk that ignores case,
+  // git lists origin/feature/a for an upstream it names origin/Feature/a. Only a ref git says isn't there is gone.
   const r = await exec(...gitRead("-C", main, "for-each-ref", "--format=%(refname)\t%(upstream)", "refs/heads", "refs/remotes"));
-  const refs = r.stdout.split("\n").filter(Boolean).map((l) => l.split("\t")), there = new Set(refs.map(([ref]) => ref));
+  const refs = r.stdout.split("\n").filter(Boolean).map((l) => l.split("\t")), there = new Set(refs.map(([ref]) => ref.toLowerCase()));
   for (const [ref, upstream] of r.code === 0 ? refs : []) {
     const name = ref.replace(/^refs\/heads\//, "");
-    if (/^refs\/(heads|remotes)\//.test(upstream) && !there.has(upstream) && !out.has(name)) out.set(name, null);
+    if (!/^refs\/(heads|remotes)\//.test(upstream) || there.has(upstream.toLowerCase()) || out.has(name)) continue;
+    if ((await exec(...gitRead("-C", main, "rev-parse", "-q", "--verify", upstream))).code === 1) out.set(name, null);
   }
   return out;
 }

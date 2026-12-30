@@ -60,6 +60,7 @@ export async function deleteBranch(b, sure = null) {
   if (!/not fully merged/.test(r.stderr)) return { error: firstLine(r.stderr, "git branch -d failed") };
   const [tip, base] = await Promise.all([tipOf(b), baseBranch(b.main)]);
   const cherry = tip && base ? await exec(...gitRead("-C", b.main, "cherry", base, tip)) : null;
+  if (/from promisor remote|unable to read [0-9a-f]{40}/.test(cherry?.stderr)) return { error: "not fully merged, and this clone lacks the files to compare it" };
   if (!cherry || cherry.code !== 0) return { error: firstLine(r.stderr, "git branch -d failed") };
   const only = cherry.stdout.split("\n").filter((l) => l.startsWith("+")).length;
   return { tip, ask: only ? `${plural(only, "commit")} only on this branch` : `its commits are already in ${base.replace(/^origin\//, "")}` };
