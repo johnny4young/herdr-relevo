@@ -93,7 +93,7 @@ test("codex-home: normalizes relative homes, rejects unsafe/TOML-breaking paths,
   assert.equal(normalizeCodexRelHome(".codex"), ".codex");
   assert.equal(normalizeCodexRelHome("~/.codex-work/"), ".codex-work");
   assert.equal(normalizeCodexRelHome(".config/codex-work///"), ".config/codex-work");
-  for (const bad of ["", "  ", "~", "/", "/abs/path", "../outside", ".codex/../other", ".codex/./a", 'a"b', "a\\b", ".codex\nwork", ".codex(work)", ".codex[1]", ".codex{a}", ".codex*", ".codex?", ".codex,a"]) {
+  for (const bad of ["", "  ", "~", "/", "/abs/path", "../outside", ".codex/../other", ".codex/./a", 'a"b', "a\\b", ".codex\nwork", ".codex(work)", ".codex[1]", ".codex{a}", ".codex*", ".codex?", ".codex,a", "$HOME/.codex-work"]) {
     assert.equal(normalizeCodexRelHome(bad), null, `expected invalid: ${JSON.stringify(bad)}`);
   }
 
@@ -123,6 +123,15 @@ test("codex-home: normalizes relative homes, rejects unsafe/TOML-breaking paths,
   assert.equal(invalidEntry.invalidHome, "/abs/codex-work");
   assert.equal(codexHomeDir(invalidEntry, "/home/test"), null);
   assert.deepEqual(PROVIDERS.codex.usageDirs(invalidEntry, "/home/test"), []);
+
+  // A listed account whose launcher sets a home Relevo can't read says so; a legacy CODEX keeps the default, as before.
+  const absolute = { key: "cx-abs", label: "Abs", letter: "A", launcher: "CODEX_HOME=/abs/codex-work codex" };
+  const unread = configuredCodexAccounts({ CODEX_ACCOUNTS: [absolute] })[0];
+  assert.equal(unread.home, null);
+  assert.equal(unread.invalidHome, "/abs/codex-work");
+  assert.equal(configuredCodexAccounts([unread])[0].invalidHome, "/abs/codex-work");
+  assert.equal(configuredCodexAccounts({ CODEX_ACCOUNTS: [{ ...absolute, home: ".codex-work" }] })[0].home, ".codex-work");
+  assert.equal(configuredCodexAccounts({ CODEX: absolute })[0].home, ".codex");
 
   const fromEmptyList = configuredCodexAccounts({
     CODEX_ACCOUNTS: [],

@@ -14,7 +14,8 @@ export const ACCOUNTS = [
 export const CODEX = { key: "codex", label: "Codex", letter: "X", launcher: "codex", bg: "#4fd6be", fg: "#1e2030" };
 // Optional: replace CODEX above with CODEX_ACCOUNTS when you keep separate Codex accounts for different purposes
 // (for example, personal and work — not for quota pooling). `home` is the CODEX_HOME folder relative to `$HOME`
-// (default ".codex"); declare `home` explicitly whenever `launcher` is a shell alias, function, or wrapper script.
+// (default ".codex"); declare `home` explicitly whenever `launcher` is a
+// shell alias, function, or wrapper script, or sets CODEX_HOME to an absolute path.
 // export const CODEX_ACCOUNTS = [
 //   { key: "codex-personal", label: "Codex Personal", letter: "X", launcher: "codex", home: ".codex", bg: "#4fd6be", fg: "#1e2030" },
 //   { key: "codex-work", label: "Codex Work", letter: "W", launcher: "codex -p work", home: ".codex-work", bg: "#7aa2f7", fg: "#1e2030" },

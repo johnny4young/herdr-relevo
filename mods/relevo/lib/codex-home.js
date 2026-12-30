@@ -10,7 +10,7 @@ const hasControlChar = (s) => {
   return false;
 };
 
-const DISALLOWED_HOME_CHARS = /[()[\]{}*?,]/;
+const DISALLOWED_HOME_CHARS = /[()[\]{}*?,$]/;
 
 export const setsCodexHome = (launcher) => /\bCODEX_HOME=/.test(launcher ?? "");
 
@@ -43,13 +43,20 @@ export function extractLauncherCodexHome(launcher) {
   return last;
 }
 
+// What a launcher sets CODEX_HOME to when that isn't a folder under home Relevo can read, else null.
+function unreadLauncherHome(launcher) {
+  if (!setsCodexHome(launcher) || extractLauncherCodexHome(launcher)) return null;
+  const last = [...launcher.matchAll(LAUNCHER_CODEX_HOME)].at(-1);
+  return last?.[1] ?? last?.[2] ?? last?.[3] ?? "CODEX_HOME";
+}
+
 export const hasExplicitCodexAccounts = (cfg) => Array.isArray(cfg?.CODEX_ACCOUNTS) && cfg.CODEX_ACCOUNTS.length > 0;
 
-function normalizeCodexEntry(a, chip = {}) {
+function normalizeCodexEntry(a, chip = {}, { listed = false } = {}) {
   const launcher = typeof a?.launcher === "string" ? a.launcher : "codex";
   const rawHome = a?.home != null && String(a.home).trim() !== "" ? String(a.home).trim() : null;
   const normExplicit = rawHome ? normalizeCodexRelHome(rawHome) : null;
-  const invalidHome = rawHome && !normExplicit ? rawHome : null;
+  const invalidHome = rawHome ? (normExplicit ? null : rawHome) : (a?.invalidHome ?? (listed ? unreadLauncherHome(launcher) : null));
   const home = invalidHome ? null : (normExplicit ?? extractLauncherCodexHome(launcher) ?? DEFAULT_CODEX_HOME);
   const bg = a?.bg || chip?.bg;
   const fg = a?.fg || chip?.fg;
@@ -72,10 +79,10 @@ function normalizeCodexEntry(a, chip = {}) {
 export function configuredCodexAccounts(cfgOrAccounts, chip = {}) {
   if (Array.isArray(cfgOrAccounts)) {
     const list = cfgOrAccounts.filter((a) => a && typeof a === "object");
-    return list.length ? list.map((a) => normalizeCodexEntry(a, chip)) : [normalizeCodexEntry({}, chip)];
+    return list.length ? list.map((a) => normalizeCodexEntry(a, chip, { listed: true })) : [normalizeCodexEntry({}, chip)];
   }
   if (hasExplicitCodexAccounts(cfgOrAccounts)) {
-    return cfgOrAccounts.CODEX_ACCOUNTS.filter((a) => a && typeof a === "object").map((a) => normalizeCodexEntry(a, chip));
+    return cfgOrAccounts.CODEX_ACCOUNTS.filter((a) => a && typeof a === "object").map((a) => normalizeCodexEntry(a, chip, { listed: true }));
   }
   if (cfgOrAccounts?.CODEX && typeof cfgOrAccounts.CODEX === "object") {
     return [normalizeCodexEntry(cfgOrAccounts.CODEX, chip)];
