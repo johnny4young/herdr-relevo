@@ -1,4 +1,4 @@
-// Repository invariants: shared mod library symlinks stay valid and every mod manifest is sound.
+// Repository invariants: shared mod library symlinks, mod manifests, and GitHub Actions workflow pins.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
@@ -9,6 +9,7 @@ import { QUIET } from "../../mods/relevo/runtime/worktree.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const modsDir = join(root, "mods");
+const githubDir = join(root, ".github");
 const relevoLibDir = realpathSync(join(modsDir, "relevo", "lib"));
 
 function collectFiles(dir, exts, out = []) {
@@ -423,4 +424,23 @@ test("every unsandboxed git invocation across mods uses GIT_READ, and git fetch 
     violations.push(...auditGitSource(rel, readFileSync(full, "utf8")));
   }
   assert.deepEqual(violations, [], `Unhardened git invocations found:\n${violations.join("\n")}`);
+});
+
+test("every workflow pins each external action to one commit and never inherits secrets", () => {
+  const bad = [];
+  const pins = new Map();
+  for (const name of readdirSync(githubDir, { recursive: true }).filter((f) => /(^workflows\/[^/]+|(^|\/)action)\.ya?ml$/.test(f))) {
+    for (const line of readFileSync(join(githubDir, name), "utf8").split(/\r?\n/)) {
+      if (/^\s*#/.test(line)) continue;
+      // A line check, not a YAML parser: it catches slips, not deliberately obfuscated YAML.
+      if (/\binherit\b/i.test(line.replace(/#.*/, ""))) bad.push(`${name}: ${line.trim()}`);
+      if (!/\buses["']?\s*:/.test(line)) continue;
+      const use = line.match(/^\s*(?:- )?uses: (?:\.\/\S+|([\w.-]+\/[\w.-]+)[\w./-]*@([0-9a-f]{40} # v\d+\.\d+\.\d+))$/);
+      if (!use) bad.push(`${name}: ${line.trim()}`);
+      else if (use[1]) pins.set(use[1].toLowerCase(), (pins.get(use[1].toLowerCase()) ?? new Set()).add(use[2]));
+    }
+  }
+  assert.deepEqual(bad, []);
+  assert.ok(pins.size > 0, "no external actions found under .github");
+  assert.deepEqual([...pins].filter(([, found]) => found.size > 1), []);
 });

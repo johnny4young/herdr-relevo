@@ -22,7 +22,7 @@ export function parseIndex(text) {
 }
 
 // "seconds\tpath\tfolder" lines, then the lines of Codex's own index, which names each session.
-export function parseCodexIndex(text) {
+export function parseCodexIndex(text, account = "codex") {
   const out = [], names = new Map();
   for (const line of text.split("\n")) {
     if (line.startsWith("{")) {
@@ -30,7 +30,7 @@ export function parseCodexIndex(text) {
       continue;
     }
     const [sec, path, project] = line.split("\t"), id = /([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/.exec(path ?? "")?.[1];
-    if (id && project && Number(sec)) out.push({ account: "codex", provider: "codex", at: Number(sec) * 1000, project, id });
+    if (id && project && Number(sec)) out.push({ account, provider: "codex", at: Number(sec) * 1000, project, id });
   }
   return out.map((s) => ({ ...s, title: String(names.get(s.id) ?? "").replace(/\s+/g, " ").trim().slice(0, 120) })).sort((a, b) => b.at - a.at);
 }

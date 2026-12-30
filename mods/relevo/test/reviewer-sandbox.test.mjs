@@ -201,6 +201,24 @@ test("a deep review tries every reviewer before it opens one, and says which wor
   await assert.rejects(deep(), /Worktree left: \/w\/second$/);
 });
 
+test("a deep review removes the worktree of a reviewer whose arguments are refused", async () => {
+  const { startDeepReview } = await import("../deep-review.js");
+  const { newAccount } = await import("../lib/clis.js");
+  const { OTHERS } = await import("../accounts.js");
+  const pr = { repo: "me/app", number: 7, url: "https://github.com/me/app/pull/7", title: "Fix", headRefOid: "b".repeat(40), headRefName: "feat/x", baseRefName: "main" };
+  fake.exec = (cmd, args) => {
+    if (cmd === "realpath") return { code: 0, stdout: `${args.at(-1)}\n` };
+    if (!/cli\.mjs$/.test(args?.[0] ?? "")) return { code: 0, stdout: "" };
+    const { action } = JSON.parse(args.at(-1));
+    return { code: 0, stdout: JSON.stringify({ result: action === "prepare-review" ? { path: "/w/my-app (copy)", base: "a".repeat(40), created: true } : {} }) };
+  };
+  OTHERS.push(newAccount("agy"));
+  try {
+    await assert.rejects(startDeepReview(pr, "/work/app", fakeCx(), [{ account: "agy", model: "" }]), /control character: "\/w\/my-app \(copy\)"$/);
+  } finally { OTHERS.pop(); }
+  assert.equal(calls(/worktree remove \/w\/my-app \(copy\)/).length, 1);
+});
+
 test("a launcher that sets its own sandbox opens no Codex reviewer, however it writes the flag", async () => {
   const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
   const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
@@ -372,7 +390,7 @@ setInterval(() => {}, 1000);
   assert.equal(alive(), false, "hanging server process must not survive timeout cleanup");
 });
 
-test("a Codex reviewer's checkout is named as the disk spells it", async (t) => {
+test("Codex and Antigravity reviewers' checkouts are named as the disk spells them", async (t) => {
   const { reviewerRoot } = await import("../reviewer-sandbox.js");
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-canon-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -384,9 +402,18 @@ test("a Codex reviewer's checkout is named as the disk spells it", async (t) => 
     return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
   };
   assert.equal(await reviewerRoot("codex", link), target);
-  if (fs.existsSync(path.join(dir, "REAL"))) assert.equal(await reviewerRoot("codex", path.join(dir, "REAL")), target);
+  assert.equal(await reviewerRoot("agy", link), target);
+  if (fs.existsSync(path.join(dir, "REAL"))) {
+    assert.equal(await reviewerRoot("codex", path.join(dir, "REAL")), target);
+    assert.equal(await reviewerRoot("agy", path.join(dir, "REAL")), target);
+  }
   assert.equal(await reviewerRoot("codex", path.join(dir, "does-not-exist")), path.join(dir, "does-not-exist"));
-  assert.equal(await reviewerRoot("personal", link), link, "only Codex looks trust up by it");
+  await assert.rejects(reviewerRoot("agy", path.join(dir, "does-not-exist")), /^Error: Antigravity did not open: the real path of .*does-not-exist could not be read$/, "nothing would try its rules");
+  const disk = fake.exec;
+  fake.exec = (cmd, args) => (cmd === "realpath" ? { code: 0, stdout: `${args.at(-1)}\n` } : disk(cmd, args));
+  await assert.rejects(reviewerRoot("agy", path.join(dir, "does-not-exist")), /could not be read$/, "GNU realpath answers for a missing last part");
+  fake.exec = disk;
+  assert.equal(await reviewerRoot("personal", link), link, "Claude keeps the path as given");
 });
 
 test("real Codex CLI: reviewer isolates project MCP servers (trusted repo & worktree), preserves user MCP, and minimizes secrets", real, async (t) => {
@@ -630,4 +657,32 @@ test("real Codex CLI: afterTrust catches TOCTOU .codex/config.toml, hooks-only .
   // Clean checkout passes afterTrust and sends expected trust key.
   assert.equal(await answerTrust({ address: "t-toctou", reviewer }), true);
   assert.deepEqual(calls(/^hc keys /), ["hc keys t-toctou enter"]);
+});
+
+test("real Codex CLI: reviewer sandbox denies a second configured Codex home auth.json and rejects when it is readable", real, async (t) => {
+  const { reviewerChecks } = await import("../lib/reviewer-sandbox.js");
+  const { home, root, app, runReal, runConfigCheck } = machine(t, "");
+  fs.mkdirSync(path.join(home, ".codex-work"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".codex", "auth.json"), '{"tok":"personal"}\n');
+  fs.writeFileSync(path.join(home, ".codex-work", "auth.json"), '{"tok":"work"}\n');
+  fake.codexSandbox = runReal;
+  fake.codexConfigCheck = runConfigCheck;
+  const cfg = {
+    CODEX_ACCOUNTS: [
+      { key: "codex", label: "Personal", letter: "X", launcher: "codex", home: ".codex" },
+      { key: "codex-work", label: "Work", letter: "W", launcher: "codex", home: ".codex-work" },
+    ],
+  };
+  const { exec, appHome } = await import("herdr");
+  const { checkReviewerSandbox } = reviewerChecks({
+    exec,
+    home: () => home,
+    appHome,
+    nodeBin: async () => process.execPath,
+    codexAuths: [".codex/auth.json", ".codex-work/auth.json"],
+  });
+  const strictArgs = PROVIDERS.codex.runArgs({ role: "reviewer", home: app, root, config: cfg });
+  await checkReviewerSandbox("codex", strictArgs, root);
+  const leakyArgs = strictArgs.map((a) => a.replace('"~/.codex-work/auth.json"="deny"', '"~/.codex-work/auth.json"="read"'));
+  await assert.rejects(checkReviewerSandbox("codex", leakyArgs, root), /can read ~\/\.codex-work\/auth\.json/);
 });

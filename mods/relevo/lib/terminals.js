@@ -7,6 +7,8 @@ const SHELLS = new Set(["zsh", "bash", "fish", "sh", "dash", "nu", "login", "tcs
 const DAY_MS = 24 * 3600e3;
 export const base = (p) => String(p ?? "").split("/").pop().replace(/^-/, "");
 const isShell = (argv) => SHELLS.has(base(argv?.[0]));
+// At its prompt: a shell that runs a command has it in its arguments.
+export const isPlainShell = (argv) => isShell(argv) && argv.slice(1).every((a) => /^-[li]+$/.test(a));
 // "npm run dev", not the full paths of node and vite.js.
 const command = (argv) => (argv ?? []).slice(0, 3).map((a, i) => (i === 0 ? base(a) : a.includes("/") ? base(a) : a)).join(" ");
 

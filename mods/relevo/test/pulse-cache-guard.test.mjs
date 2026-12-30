@@ -13,6 +13,7 @@ import { sendNotice } from "../lib/handoff.js";
 import { clearAndSend } from "../runtime/clear-send.mjs";
 
 const { ACCOUNTS } = await import("../accounts.js");
+const { REVIEWER_SESSION_LABEL } = await import("../lib/agent-wait.js");
 const { cacheExpiryAlerts } = await import("../alerts.js");
 const { Handoff } = await import("../handoff.js");
 const { QuickReplies, openReplies } = await import("../replies.js");
@@ -22,12 +23,16 @@ const { default: Agents } = await import("../../relevo-agents/main.js");
 beforeEach(() => resetFake());
 
 test("models have their name and window, and a cache expires only where its CLI says how long it lasts", () => {
-  assert.deepEqual(["claude-opus-4-6-20260101", "gemini-4-neon-high", "other"].map(formatModelName), ["Opus 4.6", "Gemini 4 Neon", "other"]);
   assert.deepEqual(
-    ["gemini-4-neon-high", "gemini-3.8-flash-high", "claude-opus-5", "claude-haiku-4-5"].map((m) => contextWindowFor(m, 50000)),
-    [512000, 1000000, 1000000, 200000],
+    ["claude-opus-4-6-20260101", "gemini-4-neon-high", "gemini-helium-high", "gemini-helium-xhigh", "gemini-helium-medium", "gemini-helium-low", "gemini-helium", "gemini-pro-orchestrator", "gemini-pro-orchestrator-neon", "other"].map(formatModelName),
+    ["Opus 4.6", "Gemini 4 Neon", "Gemini Helium", "Gemini Helium", "Gemini Helium", "Gemini Helium", "Gemini Helium", "gemini-pro-orchestrator", "gemini-pro-orchestrator-neon", "other"],
+  );
+  assert.deepEqual(
+    ["gemini-4-neon-high", "gemini-4", "gemini-helium-high", "gemini-helium-xhigh", "gemini-helium", "gemini-4.5-pro", "gemini-40-foo", "gemini-3.8-flash-high", "claude-opus-5", "claude-haiku-4-5"].map((m) => contextWindowFor(m, 50000)),
+    [512000, 512000, 512000, 512000, 512000, 1000000, 1000000, 1000000, 1000000, 200000],
   );
   assert.equal(contextWindowFor("gemini-4-neon-high", 600000), 1000000);
+  assert.equal(contextWindowFor("gemini-helium-high", 600000), 1000000);
   const state = (ago, more = {}, status = "idle") => cacheState({ at: 10000 - ago, ttl: 3600, context: 180000, ...more }, status, 10000);
   assert.deepEqual(state(3300), { left: 300, expiring: true, cold: false });
   assert.deepEqual(state(4000), { left: 0, expiring: false, cold: true });
@@ -117,6 +122,15 @@ test("a heavy cache about to expire is told once per message, and never from an 
   for (let i = 0; i < 2; i++) await tick();
   assert.equal(fake.notices.length, 1);
   assert.match(fake.notices[0].title, /5m/);
+
+  // Hookless reviewer terminals do not raise prompt-cache expiry alerts.
+  fake.notices.length = 0;
+  fake.stored["relevo.cache.alerted"] = {};
+  const revAt = lastMessage(t, 3305);
+  fake.terminals[0].labels[REVIEWER_SESSION_LABEL] = "11111111-2222-4333-8444-555555555555";
+  shares(revAt);
+  await tick();
+  assert.deepEqual(fake.notices, []);
 });
 
 test("Quick replies never offers to clear a cache that is still warm", async (t) => {

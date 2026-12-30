@@ -66,7 +66,7 @@ test("a stop sets every label, background work counted most first", () => {
   assert.deepEqual(labels(got), {
     "agent.wait": "watch", "agent.bg": "⧗ 2 shells · 1 agent · 1 task", "agent.account": "work",
     "agent.jira": "ABC-12", "agent.transcript": "/t.jsonl", "agent.stop": "", "agent.mcp": "", "agent.ask": "", "agent.ended": "",
-    "agent.resume": "", "relevo.wait-reset": "",
+    "agent.resume": "", "relevo.wait-reset": "", "relevo.reviewer-session": "",
   });
 });
 
@@ -74,7 +74,7 @@ test("wakeups alone, the default account and a branch without a ticket", () => {
   const cwd = repo("feat/trim-ABC-12x");
   assert.deepEqual(labels(hook({ hook_event_name: "Stop", cwd, session_crons: [{}, {}] })), {
     "agent.wait": "timer", "agent.bg": "⏰ 2 wakeups", "agent.account": "personal", "agent.jira": "", "agent.transcript": "", "agent.stop": "",
-    "agent.mcp": "", "agent.ask": "", "agent.ended": "", "agent.resume": "", "relevo.wait-reset": "",
+    "agent.mcp": "", "agent.ask": "", "agent.ended": "", "agent.resume": "", "relevo.wait-reset": "", "relevo.reviewer-session": "",
   });
 });
 
@@ -118,7 +118,7 @@ test("a turn that ends with a question labels its terminal and keeps the questio
 
 test("session end clears active labels and records agent.ended", () => {
   const got = labels(hook({ hook_event_name: "SessionEnd", transcript_path: "/t.jsonl", background_tasks: [{}] }));
-  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.fable", "agent.model", "agent.mcp", "agent.ask", "agent.ended", "agent.resume", "relevo.wait-reset"]);
+  assert.deepEqual(Object.keys(got), ["agent.wait", "agent.bg", "agent.account", "agent.jira", "agent.transcript", "agent.stop", "agent.fable", "agent.model", "agent.mcp", "agent.ask", "agent.ended", "agent.resume", "relevo.wait-reset", "relevo.reviewer-session"]);
   for (const [k, v] of Object.entries(got)) {
     if (k === "agent.ended") assert.match(v, /^\d+$/);
     else assert.equal(v, "", k);
@@ -607,6 +607,13 @@ test("SessionStart and Stop label the model Claude names, and keep the last one 
   assert.equal(model({ hook_event_name: "SessionStart", model: "claude-fable-5-1[1m]" }), "claude-fable-5-1[1m]");
   assert.equal(model({ hook_event_name: "Stop", model: "claude-opus-4-8" }), "claude-opus-4-8");
   for (const bad of [undefined, "", "bad model; x", 7]) assert.equal(model({ hook_event_name: "Stop", model: bad }), undefined);
+});
+
+test("SessionStart, Stop, and SessionEnd clear relevo.reviewer-session", () => {
+  for (const event of ["SessionStart", "Stop", "SessionEnd"]) {
+    fs.rmSync(log, { force: true });
+    assert.equal(labels(hook({ hook_event_name: event, cwd: home }))["relevo.reviewer-session"], "", event);
+  }
 });
 
 test("relevo-labels.sh passes all GIT_READ flags before -C when reading the current branch", () => {

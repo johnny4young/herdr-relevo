@@ -5,14 +5,16 @@ import { appHome, exec, notify, run, setShared } from "herdr";
 import { setSharedIfChanged } from "./shared-state.js";
 import { RUN_START } from "./run-launcher.js";
 import { GOAL_MODE, GOAL_SCOPE } from "./inbox-goals.js";
-import { accountOf, blockDoubt, runnableAccounts, full, hasRoom, launchArgv, loadClaudeQuotas, pausedAccounts, providerFor, routing, withRoom } from "./accounts.js";
+import { accountOf, blockDoubt, runnableAccounts, full, hasRoom, launchArgv, loadClaudeQuotas, pausedAccounts, providerFor, resolveAccount, routing, withRoom } from "./accounts.js";
 import { fableLimit, isWaitStrategy, quotaRisk } from "./lib/quota-routing.js";
 import { limitResetAt } from "./lib/limit-wait.js";
 import { clock } from "./lib/time.js";
 import { accountFor } from "./context.js";
 import * as config from "./config.js";
 import { DEFAULT_DEEP_REVIEW, reviewerLabel } from "./lib/deep-setup.js";
-import { RUN_LAUNCH, openAgent, repoChecks } from "./run-launch.js";
+import { RUN_LAUNCH, labelledArgv, openAgent, repoChecks, reviewerLabels } from "./run-launch.js";
+import { newSessionId } from "./lib/launch.js";
+import { PROVIDERS } from "./lib/providers.js";
 import { runAgentArgs } from "./workflow-runs.js";
 import { checkReviewerSandbox, reviewerRoot } from "./reviewer-sandbox.js";
 import { removeTree } from "./worktrees.js";
@@ -40,8 +42,11 @@ function seats(repo, quotas, setup, opts) {
     const resets = isFull ? limitResetAt(q) : fable.resets;
     return { ...r, key, limited: true, out: `${label} is ${isFull ? "at its limit" : "out of Fable"}${resets ? ` until ${clock(resets)}` : ""}` };
   };
-  return setup.map((r) => {
-    if (r.account !== "repo" && !providerFor(r.account).caps.accounts) {
+  return setup.map((asked) => {
+    const named = asked.account === "repo" ? null : resolveAccount(asked.account);
+    if (asked.account !== "repo" && !named) return { ...asked, key: asked.account, out: `${asked.account} is not set up` };
+    const r = named ? { ...asked, account: named.key } : asked;
+    if (named && providerFor(r.account) !== PROVIDERS.claude) {
       const { label } = accountOf(r.account), q = quotas?.[r.account];
       if (!runnableAccounts().some((a) => a.key === r.account)) return { ...r, key: r.account, out: `${label} is not set up` };
       // Waiting for the reset, only a full account stops it.
@@ -97,21 +102,24 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup(), opts =
         const provider = providerFor(r.key), label = reviewerLabel(accountOf(r.key).label, r, provider.defaultModel(config));
         say(`Opening ${label} on #${pr.number}…`);
         const tree = await command({ action: "prepare-review", root: clone, who: SLOTS[i] ?? "extra", pr: { number: pr.number, head: pr.headRefOid, base: pr.baseRefName } });
-        const root = await reviewerRoot(r.key, tree.path), args = provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome(), root));
-        ready.push({ r, label, tree, root, args });
-        await checkReviewerSandbox(r.key, args, root);
+        const seat = { r, label, tree };
+        ready.push(seat); // before anything that can throw, so its worktree is removed
+        seat.root = await reviewerRoot(r.key, tree.path);
+        seat.sessionId = provider === PROVIDERS.claude ? newSessionId() : null;
+        seat.args = provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome(), seat.root, { sessionId: seat.sessionId }));
+        await checkReviewerSandbox(r.key, seat.args, seat.root);
       }
     } catch (error) {
       const left = [];
       for (const { tree } of ready) if (tree.created && (await removeTree(clone, tree.path)).code !== 0) left.push(tree.path);
       throw left.length ? Error(`${error.message}. Worktree left: ${left.join(", ")}`) : error;
     }
-    for (const [i, { r, label, tree, root, args }] of ready.entries()) {
+    for (const [i, { r, label, tree, root, args, sessionId }] of ready.entries()) {
       say(`Opening ${label} on #${pr.number}…`);
       // The tests run once, in the first reviewer's worktree; the other reviewer reads their results there.
       const checks = i === 0 ? await repoChecks(tree.path) : [];
       const agent = await openAgent({ name, folder: tree.path, tab: `${name}#${pr.number} · review ${i + 1} ${label}`, label, cx, reviewer: { key: r.key, args, root },
-        argv: launchArgv(r.key, null, args, { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
+        argv: labelledArgv(reviewerLabels(r.key, { sessionId, model: r.model }), launchArgv(r.key, null, args, { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` })),
         ask: (trust) => say(trust ? `${label} asks whether to trust ${name} before it reviews.` : `Opening ${label} on #${pr.number}…`, trust) });
       const made = await command({ action: "create", start: true, task: { goalId: goal.id, title: `${label} · #${pr.number} ${pr.title}`.slice(0, 240), criteria: goal.criteria,
         root: tree.path, reviewer: { address: agent.address, label }, checks, maxRounds: 1, maxMinutes: 30, reviewOnly: true, reviewBase: tree.base,

@@ -1,6 +1,7 @@
 // Tries a reviewer's sandbox and project config isolation on its checkout before the reviewer opens. `host` runs the
 // commands: the panel's exec, or a process of its own (runtime/host.mjs).
-import { launchArgv, providerFor } from "./launch.js";
+import { CODEX_ACCOUNTS, launchArgv, providerFor, refuseUnknownHomes } from "./launch.js";
+import { codexAuthSecrets } from "./codex-home.js";
 import { PROBE_MARK, activeCodexProjectLayers } from "./providers.js";
 import { baseBin } from "./revive.js";
 import { withoutProfile, wrapServerLaunch } from "./session-env.js";
@@ -16,22 +17,29 @@ function launcherWords(argv) {
   return words.slice(words.findIndex(baseBin) + 1);
 }
 
-export function reviewerChecks({ exec, home, appHome, nodeBin }) {
-  // The checkout a reviewer's arguments name. Codex looks trust up by the path as the disk spells it, letter case too,
-  // which `pwd -P` doesn't give.
+export function reviewerChecks({ exec, home, appHome, nodeBin, codexAuths = () => codexAuthSecrets(CODEX_ACCOUNTS) }) {
+  // The checkout a reviewer's arguments name. Codex looks trust up by the path as the disk spells it (letter case too,
+  // which `pwd -P` doesn't give), and Antigravity matches literal path rules.
   async function reviewerRoot(key, dir) {
-    if (!providerFor(key).reviewerProbe) return dir;
+    const provider = providerFor(key);
+    if (!provider.needsRealRoot) return dir;
     const r = await exec("realpath", ["--", dir]).catch(() => null);
     const resolved = r?.code === 0 ? String(r.stdout ?? "").trim() : "";
-    return resolved.startsWith("/") ? resolved : dir;
+    if (provider.reviewerProbe) return resolved.startsWith("/") ? resolved : dir;
+    // With no probe, nothing else catches rules that name another path. GNU realpath answers for a missing last part.
+    const there = resolved.startsWith("/") && (await exec("test", ["-d", resolved]).catch(() => null))?.code === 0;
+    if (!there) throw Error(`${provider.short} did not open: the real path of ${dir} could not be read`);
+    return resolved;
   }
 
   // Throws unless the CLI applies the permissions in `args` and keeps project-local config inactive. `afterTrust`: as it
   // would be once the checkout is trusted, before Relevo answers yes to that question.
   async function checkReviewerSandbox(key, args, root, argvOf = (rest) => launchArgv(key, null, rest), { afterTrust = false } = {}) {
+    refuseUnknownHomes(); // a restarted reviewer keeps its old arguments, so runArgsFor didn't look
     const provider = providerFor(key);
     if (!provider.reviewerProbe) return;
-    const tried = afterTrust ? provider.trustedReviewer(args, root) : args, probe = provider.reviewerProbe(tried, root, home());
+    const auths = typeof codexAuths === "function" ? codexAuths() : codexAuths;
+    const tried = afterTrust ? provider.trustedReviewer(args, root) : args, probe = provider.reviewerProbe(tried, root, home(), auths);
     const head = afterTrust ? "Folder not trusted" : `${provider.short} did not open`;
     const launch = argvOf(probe), [cmd, ...rest] = launch;
     for (const [from, words] of [["command", args], ["launcher", launcherWords(launch)]]) {

@@ -761,9 +761,11 @@ test("lastMessage: the agent's last words, not tool calls or hook noise", () => 
 const ACCTS = [{ key: "personal", claudeDir: ".claude" }, { key: "work", claudeDir: ".claude-work" }, { key: "codex" }];
 const ID = "0b5e6f4a-12cd-4e8f-9a01-23456789abcd", SESSION = `/h/.claude/projects/-h-code-api/${ID}.jsonl`;
 
-test("terminalAccount: the hook's label, else Codex by its app", () => {
+test("terminalAccount: the hook's label, else a single-account provider or single-Codex list", () => {
   assert.equal(terminalAccount({ labels: { "agent.account": "work" }, agent: "claude-code" }), "work");
-  assert.equal(terminalAccount({ labels: {}, agent: "codex" }), "codex");
+  assert.equal(terminalAccount({ labels: {}, agent: "codex" }), null);
+  assert.equal(terminalAccount({ labels: {}, agent: "codex" }, { accounts: [{ key: "codex", provider: "codex" }] }), "codex");
+  assert.equal(terminalAccount({ labels: {}, agent: "agy" }), "agy");
   assert.equal(terminalAccount({ agent: "claude-code" }), null);
   assert.equal(terminalAccount(null), null);
 });

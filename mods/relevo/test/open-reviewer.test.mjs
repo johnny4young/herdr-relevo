@@ -9,7 +9,8 @@ import { calls, fake, resetFake } from "./fake/herdr.mjs";
 import { fakeHost, lateRun, openLate, tempHome } from "./fake/process.mjs";
 import { readState, transaction } from "../runtime/store.mjs";
 import { main } from "../runtime/cli.mjs";
-import { OPENING_LABEL } from "../lib/agent-wait.js";
+import { OPENING_LABEL, REVIEWER_SESSION_LABEL } from "../lib/agent-wait.js";
+import { SESSION_UUID } from "../lib/elsewhere.js";
 
 beforeEach(resetFake);
 
@@ -193,4 +194,19 @@ test("an opening past its time stops looking at its terminal, so it can press no
   for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
   assert.ok(then > 0);
   assert.equal(looks, then);
+});
+
+test("a Claude late reviewer passes --session-id, labels OPENING_LABEL at argv[4] plus account and reviewer-session, and keeps disableAllHooks", async (t) => {
+  const { task, open } = setup(t, (n) => { if (n === 2) starts(); }, { reviewLater: { account: "personal", label: "Personal" } });
+  let during;
+  assert.deepEqual(await open({ answer: (payload) => { during = task().reviewerOpening; return null; } }), { status: "opened" });
+  const [made] = tabNews();
+  assert.equal(made.argv[0], "sh");
+  assert.equal(made.argv[4], during.mark, "OPENING_LABEL value remains at argv[4]");
+  assert.equal(made.argv[5], "personal");
+  assert.match(made.argv[6], SESSION_UUID);
+  assert.match(made.argv[2], new RegExp(`${OPENING_LABEL}="\\$1" agent\\.account="\\$2" ${REVIEWER_SESSION_LABEL}="\\$3"`));
+  const sidIdx = made.argv.indexOf("--session-id");
+  assert.ok(sidIdx > 0 && made.argv[sidIdx + 1] === made.argv[6]);
+  assert.equal(JSON.parse(made.argv[made.argv.indexOf("--settings") + 1]).disableAllHooks, true);
 });

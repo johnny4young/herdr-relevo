@@ -9,7 +9,9 @@ import { acquireOwned, atomic, privateDir, releaseOwned, stateDir } from './stor
 import { withLimit } from './host.mjs';
 import { statusOf } from './validation.mjs';
 import * as defaultConfig from '../config.js';
-import { ACCOUNTS, accountOf, findAccount, launchArgv, providerFor } from '../lib/launch.js';
+import { accountOf, allAccounts, findAccount, launchArgv, providerFor, resolveAccount } from '../lib/launch.js';
+import { isReviewer } from '../lib/agent-wait.js';
+import { providerOf, providerOfApp } from '../lib/providers.js';
 import { HANDOFF_ACCOUNT_DIALOG_MODES, NOTES, OUTCOME_COMMAND, SEED_MARK, accountDialogEnv, handoffPlan, notePrompt, outcomeId, outcomesFolder, resumePrompt } from '../lib/handoff.js';
 import { atomicWriteArgv } from '../lib/atomic-write.js';
 import { withAccountDialog } from '../lib/settings.js';
@@ -29,7 +31,9 @@ async function stopAgent(host, address) {
   // One that can't be read may be working: only an agent known to be gone or resting is left alone.
   const seen = await host.exec('hc', ['get', address, '--json']);
   if (seen.code !== 0) return /"kind":\s*"(not_found|finished)"/.test(`${seen.stdout}${seen.stderr}`);
-  if (statusOf(JSON.parse(seen.stdout)) !== 'working') return true;
+  const agent = JSON.parse(seen.stdout);
+  if (isReviewer(agent)) throw Error("A reviewer can't continue elsewhere: its tool limits would be lost");
+  if (statusOf(agent) !== 'working') return true;
   const r = await host.exec('hc', ['interrupt', address, '--json']);
   try {
     if (r.code === 0) return ['stopped', 'exited'].includes(JSON.parse(r.stdout).outcome);
@@ -109,7 +113,7 @@ async function writeNote(host, { terminal, cwd, from, history = 0 }, to) {
   const git = async (args) => { const r = await inFolder(['git', ...args], { cwd }).catch(() => ({ stdout: '' })); return refusal(r) ?? r.stdout.trim(); };
   const branch = (await git(['branch', '--show-current'])).replace(/[\r\n`]+/g, ' ').trim() || '(detached)';
   const note = [
-    `# Handoff from ${from ? accountOf(from).label : 'another account'} to ${accountOf(to).label}`,
+    `# Handoff from ${resolveAccount(from)?.label ?? 'another account'} to ${accountOf(to).label}`,
     '', `Folder: ${cwd}`, `Branch: ${branch}`,
     '', '## Working tree', '', fenced(await git(['status', '--short']) || 'clean'),
     '', '## Recent commits', '', fenced(await git(['log', '--oneline', '-5'])),
@@ -129,11 +133,12 @@ async function writeNote(host, { terminal, cwd, from, history = 0 }, to) {
 async function move(host, p, result, over, cfg) {
   const { to, source = null } = p;
   const fromDesktop = source === 'desktop';
+  launchArgv(to, null); // refuses an account that can't start, while this agent still runs
   if (!fromDesktop) {
     if (!await host.canOpenIn(p.space)) throw Error("Herdr can't open a tab beside this agent, so it wasn't stopped");
     if (!await stopAgent(host, p.terminal)) throw Error("Couldn't stop this agent, so nothing started");
   }
-  const plan = p.reason === 'cache' ? { mode: 'note' } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: ACCOUNTS, home: host.home() });
+  const plan = p.reason === 'cache' ? { mode: 'note' } : handoffPlan({ from: p.from, to, transcript: p.transcript, accounts: allAccounts(), home: host.home() });
   let argv;
   if (plan.mode === 'resume' && seedResume(plan)) {
     const env = providerFor(to).key === 'claude' ? accountDialogEnv(p.accountDialog ?? cfg.HANDOFF_ACCOUNT_DIALOG) : null;
@@ -142,7 +147,9 @@ async function move(host, p, result, over, cfg) {
     if (fromDesktop) throw Error('That account has turns of its own in this session, or it could not be copied');
     const file = await writeNote(host, p, to);
     if (!file) throw Error('Could not write the handoff note');
-    argv = launchArgv(to, notePrompt(providerFor(p.from).name, file));
+    // An account Relevo doesn't know still ran a known CLI.
+    const left = resolveAccount(p.from), cli = providerOfApp(p.app) ?? (left && providerOf(left));
+    argv = launchArgv(to, notePrompt(cli?.name, file));
   }
   if (over()) return;
   // From here a limit means "check its tab", not that nothing started.

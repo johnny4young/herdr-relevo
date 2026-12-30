@@ -1,6 +1,6 @@
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, Button } from "gpui-base";
-import { appHome, exec, readTextFile, settings, shared, setShared, window } from "herdr";
+import { appHome, readTextFile, settings, shared, setShared, window } from "herdr";
 import { relevoKeys, formatShortcut } from "./lib/keys.js";
 import { QUOTA_WARN } from "./lib/account-status.js";
 import { button, check, checkMark, ease, hoverCard, keyCap, lit, reveal, tipKey } from "./lib/controls.js";
@@ -10,10 +10,7 @@ export { MOTION } from "./lib/scale.js";
 export { button, ease, lit, litInRow, reveal, surface, menu, menuFocus, menuList, menuNav, menuItem, menuTitle, menuSeparator, dialogHeader, dialogTitle, fieldFrame, titleText,
   hoverCard, restingCard, cardTitle, cardFact, cardKey, keyCap, tipKey, oneFill, isFilled, skeleton, skeletonRows, emptyState } from "./lib/controls.js";
 
-// Opens only HTTPS links so untrusted PR/run data cannot invoke local schemes or open(1) flags.
-export function openUrl(url) {
-  if (typeof url === "string" && /^https:\/\/\S+$/i.test(url)) exec("open", [url]);
-}
+export { openUrl } from "./lib/platform.js";
 
 // The window can't be seen: minimized, on another Space, fully covered or on a sleeping display.
 export const unseen = () => window()?.visible === false;
@@ -312,3 +309,8 @@ export function onSubmitChord(state, run) {
 // Lines a change added and removed, in the diff's colors.
 export const plusMinus = (t, added, removed) => [div().flex_none().text_size(11).text_color(t.ansi2).child(`+${added}`),
   div().flex_none().text_size(11).text_color(t.ansi1).child(`−${removed}`)];
+
+// A quiet status/error line and a labelled detail row shared across Runs views.
+export const runLine = (s, t, attention = false) => (attention ? alertLine(t, `alert-${String(s).length}-${String(s).slice(0, 24)}`, s).px(8).text_size(11) : div().px(8).text_size(11).text_color(t.muted).child(s));
+export const runLabelled = (t, id, label, body, width = 56) => h_flex().id(id).gap(8).items_start().min_w(0)
+  .child(div().w(width).flex_none().pt(1).text_size(11).text_color(t.dim).child(label)).child(body);

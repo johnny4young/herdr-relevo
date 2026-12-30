@@ -1,4 +1,5 @@
 import { ASKED, asksInProse } from "./lib/agent-ask.js";
+import { REVIEWER_SESSION_LABEL } from "./lib/agent-wait.js";
 import * as herdr from "herdr";
 import { agents, exec, panes, terminals, playSound, notify as toast, shared, setShared, window, focused, settings } from "herdr";
 import { accountOf, knownAccount, routing } from "./accounts.js";
@@ -21,10 +22,10 @@ import {
   agentTag, cacheTag, bgTag, quotaTag, reviewTag, prEntityId, prTag, prTagsFor, agentTags, rowTags,
   mergedTag, resultTag, batchTag, isRelevoTag, legacyGroup,
 } from "./lib/system-alerts.js";
+import { isLinux, notifyFallback } from "./lib/platform.js";
 
 const ALERTED = "relevo.alerted";
 const KNOWN = "relevo.reviews.known";
-const BANNER = 'on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run';
 const HERDR_APP = "dev.herdr.app";
 
 // terminal-notifier lets a click bring Herdr forward and run the alert's action; osascript can only show it.
@@ -68,16 +69,18 @@ const safeArg = (s) => {
 const safeGroup = (g) => (typeof g === "string" && /^[A-Za-z0-9_.:/-]+$/.test(g) && !g.startsWith("-") ? g : null);
 
 async function legacyBanner(title, body = "", action = null, group = null, tag = null, gen = null) {
+  if (isLinux()) return notifyFallback(title, body);
   const { notifier, app } = await findTools();
   // Bail if this alert was dismissed or superseded while tool discovery was pending.
   if (tag && posted.get(tag)?.gen !== gen) return;
-  if (!notifier) return exec("osascript", ["-e", BANNER, "--", String(title ?? ""), String(body ?? "")]).catch(() => {});
+  if (!notifier) return notifyFallback(title, body);
   const click = clickCommand(app, action), grp = safeGroup(group);
   exec(notifier, ["-title", safeArg(title), "-message", safeArg(body || " "), "-activate", HERDR_APP,
     ...(click ? ["-execute", click] : []), ...(grp ? ["-group", grp] : [])]).catch(() => {});
 }
 
 async function takeBack(tag) {
+  if (isLinux()) return;
   const { notifier } = await findTools(), grp = safeGroup(legacyGroup(tag));
   if (notifier && grp && !posted.has(tag)) exec(notifier, ["-remove", grp]).catch(() => {});
 }
@@ -209,8 +212,13 @@ export async function cacheExpiryAlerts(contexts, agentsList = agents(), panesLi
   const due = [];
   const seen = { ...(shared(CACHE_ALERTED) ?? {}) };
   const paneCwd = new Map(panesList.map((p) => [p.pane, p.cwd]));
+  const reviewerAddrs = new Set(terminals().filter((k) => k?.labels?.[REVIEWER_SESSION_LABEL]).map((k) => k.address));
   let changed = false;
   for (const a of agentsList) {
+    if (reviewerAddrs.has(a.address)) {
+      dismissPosted(cacheTag(a.address));
+      continue;
+    }
     const ctx = contexts[a.address];
     if (!ctx) {
       dismissPosted(cacheTag(a.address));
@@ -225,7 +233,7 @@ export async function cacheExpiryAlerts(contexts, agentsList = agents(), panesLi
     changed = true;
     due.push(a);
   }
-  const active = new Set(agentsList.map((a) => a.address));
+  const active = new Set(agentsList.filter((a) => !reviewerAddrs.has(a.address)).map((a) => a.address));
   for (const addr of Object.keys(seen)) {
     if (!active.has(addr)) { delete seen[addr]; changed = true; }
   }

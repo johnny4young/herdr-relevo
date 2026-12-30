@@ -20,6 +20,7 @@ import {
 } from "../lib/revive.js";
 
 const { ACCOUNTS, CODEX } = await import("../accounts.js");
+const { REVIEWER_SESSION_LABEL } = await import("../lib/agent-wait.js");
 const { ReviveWatch, restartDroppedAgent, dismissDroppedAgents, resetReviveHandled } = await import("../revive-watch.js");
 const { Inbox } = await import("../inbox.js");
 
@@ -309,7 +310,10 @@ test("account and CODEX_HOME helpers validate strictly", () => {
   assert.equal(missingAccountOf({ kind: "claude", account: "deleted-work" }, ACCOUNTS), "deleted-work");
   assert.equal(missingAccountOf({ kind: "claude", account: "codex" }, ACCOUNTS), "codex");
   assert.equal(missingAccountOf({ kind: "claude", account: "bad\nkey" }, ACCOUNTS), "bad key");
-  assert.equal(missingAccountOf({ kind: "codex", account: "deleted-work" }, ACCOUNTS), null);
+  assert.equal(missingAccountOf({ kind: "codex", account: null }, ACCOUNTS), null);
+  assert.equal(missingAccountOf({ kind: "codex", account: "deleted-work" }, ACCOUNTS), "deleted-work");
+  assert.equal(missingAccountOf({ kind: "codex", account: "codex-work" }, [...ACCOUNTS, { key: "codex-work", provider: "codex" }]), null);
+  assert.equal(missingAccountOf({ kind: "agy", account: "deleted-work" }, ACCOUNTS), null);
 
   assert.equal(normalizeCodexHome("/home/test/.codex-work", "/home/test"), "/home/test/.codex-work");
   assert.equal(normalizeCodexHome("~/.codex-work/", "/home/test"), "/home/test/.codex-work");
@@ -803,4 +807,44 @@ test("a restarted reviewer whose tab is renamed still has its dialog confirmed",
   await start();
   for (let i = 0; i < 20; i++) await flush();
   assert.deepEqual([pressed, fake.notices], [["new0"], []]);
+});
+
+test("ReviveWatch skips terminals carrying relevo.reviewer-session even when agent.transcript is set", async () => {
+  fake.exec = (cmd, args) => {
+    if (cmd === "sysctl") return { code: 0, stdout: "{ sec = 2000, usec = 1 }\n" };
+    return { code: 0, stdout: "" };
+  };
+  const sid = "11111111-2222-4333-8444-555555555555";
+  fake.agents = [{ address: "t-rev", status: "done" }];
+  fake.terminals = [
+    {
+      address: "t-rev",
+      state: "live",
+      cwd: "/code/app",
+      foreground: { pid: 99, argv: ["claude", "--session-id", sid] },
+      labels: {
+        "agent.account": "personal",
+        "agent.transcript": `/h/.claude/projects/-code-app/${sid}.jsonl`,
+        [REVIEWER_SESSION_LABEL]: sid,
+      },
+    },
+    {
+      address: "t-rev-dropped",
+      state: "live",
+      cwd: "/code/app",
+      foreground: { argv: ["zsh"] },
+      labels: {
+        [REVIEWER_SESSION_LABEL]: sid,
+        [RESUME_LABEL]: JSON.stringify({ kind: "claude", session: sid, argv: ["claude"], cwd: "/code/app", boot: "1000.1", stopped: false }),
+      },
+    },
+  ];
+
+  const watch = new ReviveWatch();
+  await watch.tick();
+  assert.deepEqual(calls(/^hc label /), []);
+  assert.deepEqual(fake.stored[REBOOT_DROP] ?? [], []);
+  // The tick leaves such a tab alone, so it must not ask for one every few seconds either.
+  const reused = { ...fake.terminals[0], agent: "codex", foreground: { pid: 100, argv: ["codex"] } };
+  assert.equal(watch.needsCodexLabelCheck([reused], fake.agents), false);
 });

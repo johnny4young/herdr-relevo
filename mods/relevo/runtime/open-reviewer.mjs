@@ -4,8 +4,9 @@ import { sameProcessOwner, selfProcessIdentity } from './process.mjs';
 import { readState, taskById, transaction } from './store.mjs';
 import { withLimit } from './host.mjs';
 import { reviewerOpening } from '../lib/engine.js';
-import { accountOf, guardBinOf, launchArgv, runArgsFor, runTab } from '../lib/launch.js';
-import { OPENING_LABEL, leftoverCloses, markedArgv, waitForAgent } from '../lib/agent-wait.js';
+import { accountOf, guardBinOf, launchArgv, newSessionId, providerFor, runArgsFor, runTab } from '../lib/launch.js';
+import { OPENING_LABEL, labelledArgv, leftoverCloses, reviewerLabels, waitForAgent } from '../lib/agent-wait.js';
+import { PROVIDERS } from '../lib/providers.js';
 import { reviewerChecks } from '../lib/reviewer-sandbox.js';
 
 // Its checks, its tab and the three minutes an agent gets to start. The panel's own exec limit is above it.
@@ -57,11 +58,13 @@ export async function openReviewer({ home, taskId, opening, command, host, limit
   const key = task.reviewLater.account, label = task.reviewLater.label || accountOf(key).label, tab = runTab('reviewer', branchOf(task));
   const open = async (over) => {
     const { reviewerRoot, checkReviewerSandbox } = reviewerChecks({ ...host, exec: host.probe });
-    const root = await reviewerRoot(key, task.root), args = runArgsFor(key, 'reviewer', { home, userHome: host.home(), root });
+    const root = await reviewerRoot(key, task.root);
+    const sessionId = providerFor(key) === PROVIDERS.claude ? newSessionId() : null;
+    const args = runArgsFor(key, 'reviewer', { home, userHome: host.home(), root, sessionId });
     await checkReviewerSandbox(key, args, root);
     if (over()) return null;
     const address = await host.openTab({ name: task.root.split('/').pop(), folder: task.root, tab,
-      argv: markedArgv(mark, launchArgv(key, null, args, { guardBin: guardBinOf(home) })) });
+      argv: labelledArgv(reviewerLabels(key, { sessionId, mark }), launchArgv(key, null, args, { guardBin: guardBinOf(home) })) });
     let asked = null;
     const agent = await waitForAgent({ ...host, sleep: async (ms) => { await host.sleep(ms); if (over()) await new Promise(() => {}); } }, {
       folder: task.root, tab, label, address, reviewer: { key, args, root },

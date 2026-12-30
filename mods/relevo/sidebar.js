@@ -33,6 +33,7 @@ import { MachineWatch } from "./machine-watch.js";
 import { ReviveWatch } from "./revive-watch.js";
 import { TurnWatch } from "./turns.js";
 import { watchFableLimit } from "./fable-limit.js";
+import { clearReviewerLabels } from "./reviewer-labels.js";
 import { smokeAfterUpdate } from "./smoke-watch.js";
 import { taskBag } from "./lib/tasks.js";
 
@@ -73,6 +74,9 @@ export class Sidebar {
       this.turns.agents(agentsList, labels);
       watchFableLimit(termsList, this.quota);
       bag.track(cx.spawn(async () => {
+        await clearReviewerLabels(agentsList, termsList);
+      }));
+      bag.track(cx.spawn(async () => {
         await cacheExpiryAlerts(shared(AGENT_CONTEXT), agentsList, panesList);
       }));
       bag.track(cx.spawn(async () => {
@@ -81,6 +85,11 @@ export class Sidebar {
       bag.track(cx.spawn(async () => {
         await this.elsewhere?.checkDirty();
       }));
+      if (this.revive?.needsCodexLabelCheck?.(termsList, agentsList)) {
+        bag.track(cx.spawn(async () => {
+          await this.revive.tick();
+        }));
+      }
     }));
     bag.track(cx.timer.every(600000, paced((cx) => bag.track(cx.spawn(async () => {
       await syncFolders();

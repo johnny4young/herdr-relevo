@@ -4,8 +4,11 @@
 import { appHome, exec, home, notify, run, terminals } from "herdr";
 import { sandbox } from "./lib/trusted-git.js";
 import { setSharedIfChanged } from "./shared-state.js";
-import { accountOf, runnableAccounts, blockDoubt, full, launchArgv, loadClaudeQuotas, providerFor } from "./accounts.js";
-import { RUN_LAUNCH, openAgent, repoChecks } from "./run-launch.js";
+import { accountOf, runnableAccounts, blockDoubt, full, launchArgv, loadClaudeQuotas, providerFor, resolveAccount, terminalAccountOf } from "./accounts.js";
+import { contextOf, resolveRunContext } from "./context.js";
+import { RUN_LAUNCH, labelledArgv, openAgent, repoChecks, reviewerLabels } from "./run-launch.js";
+import { newSessionId } from "./lib/launch.js";
+import { PROVIDERS, providerOfApp } from "./lib/providers.js";
 import { newGoal } from "./lib/goals.js";
 import { writeGoal } from "./goals-store.js";
 import { runtimeCommand } from "./runtime-cli.js";
@@ -31,9 +34,13 @@ async function repoOf(cwd) {
 }
 
 // Who reviews: another provider than the writer's when it has quota, else another account that does, else one whose block
-// may be over.
-export function opinionAccount(writer, quotas) {
-  const keys = runnableAccounts().map((account) => account.key), mine = providerFor(writer);
+// may be over. When the repo's context names a Codex account, other Codex accounts stay out.
+export function opinionAccount(writer, quotas, { root = null, remote = null, app = null } = {}) {
+  const ctxCodex = root || remote ? contextOf(root || remote, { remote })?.codexAccount ?? null : null;
+  const keys = runnableAccounts()
+    .map((account) => account.key)
+    .filter((key) => !ctxCodex || providerFor(key) !== PROVIDERS.codex || key === ctxCodex);
+  const mine = providerOfApp(app) ?? providerFor(writer);
   // A provider whose quota Relevo reads goes before one it can't, within each group.
   const known = (list) => [...list.filter((key) => providerFor(key).caps.quota), ...list.filter((key) => !providerFor(key).caps.quota)];
   const order = [...known(keys.filter((key) => providerFor(key) !== mine)), ...known(keys.filter((key) => providerFor(key) === mine))];
@@ -44,12 +51,17 @@ export function opinionAccount(writer, quotas) {
 // `agent` is the one whose work is reviewed; `cwd` its folder. Returns the task id, or throws with what went wrong.
 export async function askSecondOpinion(agent, cwd, cx) {
   noteUse("opinion");
-  const writer = terminals().find((k) => k.address === agent.address)?.labels?.["agent.account"] ?? null;
-  const quotas = await loadClaudeQuotas().catch(() => ({})), reviewer = opinionAccount(writer, quotas);
+  const term = terminals().find((k) => k.address === agent.address);
+  const writer = terminalAccountOf(term);
+  const { root: repoRoot, sub } = await repoOf(trimSlash(cwd));
+  const [quotas, { remote }] = await Promise.all([
+    loadClaudeQuotas().catch(() => ({})),
+    resolveRunContext(repoRoot).catch(() => ({ remote: null })),
+  ]);
+  const reviewer = opinionAccount(writer, quotas, { root: repoRoot, remote, app: term?.agent });
   if (!reviewer) throw Error("Every other account is out of quota");
   const doubt = blockDoubt(reviewer, quotas?.[reviewer]);
   if (doubt) notify({ title: "Second opinion", body: doubt, level: "warning" });
-  const { root: repoRoot, sub } = await repoOf(trimSlash(cwd));
   const repo = repoRoot.split("/").pop(), tab = `${repo} · second opinion`, label = accountOf(reviewer).label;
   const where = sub ? `${repo} (started in ${sub})` : repo;
   const goal = { ...newGoal(`goal-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, `Second opinion · ${repo}`),
@@ -69,16 +81,18 @@ export async function askSecondOpinion(agent, cwd, cx) {
       throw Error(prepOut.error || prep.stderr || "Could not snapshot the checkout for review");
     }
     tree = prepOut.result;
-    const root = await reviewerRoot(reviewer, tree.path), args = runAgentArgs(reviewer, "reviewer", appHome(), root);
+    const root = await reviewerRoot(reviewer, tree.path);
+    const sessionId = providerFor(reviewer) === PROVIDERS.claude ? newSessionId() : null;
+    const args = runAgentArgs(reviewer, "reviewer", appHome(), root, { sessionId });
     await checkReviewerSandbox(reviewer, args, root);
     const checks = await repoChecks(tree.path);
     // Not an agent yet: it may be asking to trust the snapshot worktree, which the person answers from Runs.
     found = await openAgent({ name: repo, folder: tree.path, tab, label, cx, reviewer: { key: reviewer, args, root },
-      argv: launchArgv(reviewer, null, args, { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
+      argv: labelledArgv(reviewerLabels(reviewer, { sessionId }), launchArgv(reviewer, null, args, { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` })),
       ask: (trust) => launch(trust ? `${label} asks whether to trust ${repo} before it reviews.` : `Opening ${label} to review ${repo}…`, trust) });
     const result = await runtimeCommand({ action: "create", start: true, task: { goalId: goal.id, title: goal.title, criteria: goal.criteria,
       root: tree.path, reviewBase: tree.base, reviewSource: tree.source,
-      executor: { address: agent.address, label: writer ? accountOf(writer).label : agent.name ?? agent.address }, reviewer: { address: found.address, label },
+      executor: { address: agent.address, label: resolveAccount(writer)?.label ?? agent.name ?? agent.address }, reviewer: { address: found.address, label },
       checks, maxRounds: 2, maxMinutes: 20, reviewOnly: true, ...(rules.length ? { reviewRules: rules } : {}), ...(note ? { reviewRulesNote: note } : {}) } });
     const response = parseJson(result.stdout);
     saved = Boolean(response.saved);

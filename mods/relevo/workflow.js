@@ -16,9 +16,8 @@ import { batchTag } from "./lib/system-alerts.js";
 import { ShortcutHelp } from "./shortcut-help.js";
 import { savedSetups } from "./workflow-setups.js";
 import { RUN_PANES, RUN_REQUEST, RUN_FOLLOW_UP, liveRunPanes, takeAsk } from "./workflow-window.js";
-import { accountOf } from "./accounts.js";
 import { checksLabel, checksText, parseChecks } from "./lib/run-checks.js";
-import { repoOf } from "./workflow-runs.js";
+import { repoOf, roleLabel } from "./workflow-runs.js";
 import { WorkflowDetail } from "./workflow-detail.js";
 import { row, taskState, caption, agentLabel, role, count } from "./workflow-labels.js";
 import { noteUse } from "./run-usage.js";
@@ -74,7 +73,9 @@ export class Workflow extends WorkflowDetail {
     this.form.root.on("change", (_event, cx) => {
       this.executor = ""; this.reviewer = "";
       this.form.executorSearch.set_value(""); this.form.reviewerSearch.set_value("");
-      this.setupReuseNotice = null; this.setupReuseWarning = null; cx.notify();
+      this.setupReuseNotice = null; this.setupReuseWarning = null;
+      this.resolveRootContext?.(cx);
+      cx.notify();
     });
     for (const key of ["title", "criteria"]) onSubmitChord(this.form[key], (cx) => { if (this.composing() && !this.busy) this.create(cx, { start: true }); });
     onSubmitChord(this.form.decision, (cx) => { const task = this.tasks?.find((item) => item.id === this.requestChangesFor); if (task) this.sendChanges(task, cx); });
@@ -534,7 +535,7 @@ export class Workflow extends WorkflowDetail {
     const rootName = this.form.root.value().trim().split("/").filter(Boolean).at(-1);
     const isolated = this.runMode() === "worktree", accounts = this.runAccounts(), checks = this.checksNow();
     const adopted = this.adoptedFor();
-    const setupLabel = isolated ? [rootName, adopted ? `${adopted.branch} (adopted)` : this.prTarget ? (this.prTarget.number ? `fixes #${this.prTarget.number}` : `pushes to ${this.prTarget.headRef}`) : "own worktree", `${accountOf(accounts.executor).label} → ${accountOf(accounts.reviewer).label}`, checks ? checksLabel(checks) : "custom tests"].filter(Boolean).join(" · ") : chosen === 2 ? [rootName, `${agentName(this.executor)} → ${agentName(this.reviewer)}`].filter(Boolean).join(" · ") : `Repository & agents · ${chosen}/2 selected`;
+    const setupLabel = isolated ? [rootName, adopted ? `${adopted.branch} (adopted)` : this.prTarget ? (this.prTarget.number ? `fixes #${this.prTarget.number}` : `pushes to ${this.prTarget.headRef}`) : "own worktree", `${roleLabel(accounts.executor)} → ${roleLabel(accounts.reviewer)}`, checks ? checksLabel(checks) : "custom tests"].filter(Boolean).join(" · ") : chosen === 2 ? [rootName, `${agentName(this.executor)} → ${agentName(this.reviewer)}`].filter(Boolean).join(" · ") : `Repository & agents · ${chosen}/2 selected`;
     return v_flex().w_full().min_w(0).gap(12)
       .child(div().font_semibold().child(fromPrompt ? "Start run" : "New task"))
       .when(fromPrompt && !this.editRunPrompt, (el) => el.child(h_flex().gap(8).items_center()
@@ -569,7 +570,7 @@ export class Workflow extends WorkflowDetail {
         .child(h_flex().w_full().gap(8).items_center()
           .child(div().w(80).flex_none().text_size(11).text_color(t.dim).child("Runs in"))
           .child(h_flex().p(2).gap(2).rounded(7).bg(t.background)
-            .child(button(t, "workflow-mode-worktree", "Its own worktree", (cx) => { setSharedIfChanged(RUN_MODE, "worktree"); cx.notify(); }, { kind: "ghost", size: "sm", selected: isolated }))
+            .child(button(t, "workflow-mode-worktree", "Its own worktree", (cx) => { setSharedIfChanged(RUN_MODE, "worktree"); this.resolveRootContext?.(cx); cx.notify(); }, { kind: "ghost", size: "sm", selected: isolated }))
             .child(button(t, "workflow-mode-sessions", "Agents already open", (cx) => { setSharedIfChanged(RUN_MODE, "sessions"); cx.notify(); }, { kind: "ghost", size: "sm", selected: !isolated }))))
         .when(isolated, (panel) => panel.child(this.accountPicker(t, "executor", role("executor").pick)).child(this.accountPicker(t, "reviewer", role("reviewer").pick)))
         .when(!isolated, (panel) => panel.child(this.agentPicker(t, "executor", role("executor").pick)).child(this.agentPicker(t, "reviewer", role("reviewer").pick)))))

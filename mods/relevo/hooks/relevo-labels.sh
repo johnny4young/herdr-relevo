@@ -191,7 +191,7 @@ on_hook() {
   case $ev in
     SessionEnd)
       note_question ""
-      "$hc" label "$HC_TERMINAL_ID" agent.wait= agent.bg= agent.account= agent.jira= agent.transcript= agent.stop= agent.fable= agent.model= agent.mcp= agent.ask= "agent.ended=$(date +%s)" agent.resume= relevo.wait-reset= >/dev/null 2>&1
+      "$hc" label "$HC_TERMINAL_ID" agent.wait= agent.bg= agent.account= agent.jira= agent.transcript= agent.stop= agent.fable= agent.model= agent.mcp= agent.ask= "agent.ended=$(date +%s)" agent.resume= relevo.wait-reset= relevo.reviewer-session= >/dev/null 2>&1
       return 0
       ;;
     StopFailure)
@@ -257,7 +257,7 @@ on_hook() {
   local ticket='(^|[^A-Za-z0-9_])([A-Z][A-Z0-9]+-[0-9]+)([^A-Za-z0-9_]|$)'
   [[ $branch =~ $ticket ]] && jira=${BASH_REMATCH[2]}
   "$hc" label "$HC_TERMINAL_ID" "agent.wait=$wait" "agent.bg=$bg" "agent.account=$account" "agent.jira=$jira" \
-    "agent.transcript=$transcript" "agent.stop=" "agent.mcp=" "agent.ask=$ask" "agent.ended=" "agent.resume=" "relevo.wait-reset=" ${model:+"agent.model=$model"} >/dev/null 2>&1
+    "agent.transcript=$transcript" "agent.stop=" "agent.mcp=" "agent.ask=$ask" "agent.ended=" "agent.resume=" "relevo.wait-reset=" "relevo.reviewer-session=" ${model:+"agent.model=$model"} >/dev/null 2>&1
   return 0
 }
 

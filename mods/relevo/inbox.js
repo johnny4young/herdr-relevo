@@ -5,12 +5,12 @@ import { SnapshotInbox } from "./snapshot-preview.js";
 import { h_flex, v_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { exec, home, run, agents, panes, readTextFile, terminals, shared, setShared, machines, setBadge } from "herdr";
 import { theme } from "./lib/readable.js";
-import { loadClaudeQuotas, routing } from "./accounts.js";
+import { loadClaudeQuotas, routing, terminalAccountOf } from "./accounts.js";
 import { accountFor, contextOfPath, inFocus } from "./context.js";
 import { ago, clock, nextSince } from "./lib/time.js";
 import { FABLE_LIMITS, isWaitStrategy, shouldPreferWait } from "./lib/quota-routing.js";
 import { WAIT_RESET_LABEL, limitQuota, limitResetAt, limitWait } from "./lib/limit-wait.js";
-import { terminalAccount } from "./lib/handoff.js";
+import { isReviewer } from "./lib/agent-wait.js";
 import { today, duration } from "./ledger.js";
 import { openReview, REVIEW_SHORTCUT_ACTIONS } from "./review.js";
 import { askSecondOpinion, secondOpinionNotice } from "./second-opinion.js";
@@ -51,6 +51,7 @@ import { isElsewhereSettled } from "./lib/elsewhere.js";
 import { LandViews, LANDING } from "./inbox-land.js";
 import { NowViews, NOW_SECTIONS, MAINTENANCE_SECTIONS } from "./inbox-now.js";
 import { RunViews } from "./inbox-runs.js";
+import { RunTaskViews } from "./inbox-run-task.js";
 import { RunCompareViews } from "./inbox-run-compare.js";
 import { CliViews } from "./inbox-clis.js";
 import { isSettled } from "./lib/desktop.js";
@@ -359,7 +360,7 @@ export class Inbox {
         for (const a of [...all].sort((x, y) => marked(x) - marked(y))) {
           const term = termsByAddr.get(a.address), labels = term?.labels;
           const stopError = labels?.["agent.stop"] || null;
-          const acct = terminalAccount(term), quota = limitQuota(labels, this.quotas?.[acct], shared(FABLE_LIMITS)?.[acct]);
+          const acct = terminalAccountOf(term), quota = limitQuota(labels, this.quotas?.[acct], shared(FABLE_LIMITS)?.[acct]);
           const resetsAt = stopError === "rate_limit" ? limitResetAt(quota, nowSec) : null;
           const wait = limitWait({ ...labels, [WAIT_RESET_LABEL]: this.waitResetLabel(a.address) },
             { status: a.status, turn: term?.turn, quota, now: nowSec });
@@ -589,7 +590,15 @@ export class Inbox {
     if (cx) this.scanLocal(cx);
   }
 
+  // A reviewer's card has everything but its handoff.
   localActions(item, addressed = false, opts = {}) {
+    const all = this.agentActions(item, addressed, opts);
+    if (!isReviewer(terminals().find((k) => k.address === item.agent.address))) return all;
+    const actions = all.actions.filter((x) => !x?.id.startsWith("handoff-"));
+    return { ...all, actions, main: all.main?.id.startsWith("handoff-") ? actions[0] : all.main };
+  }
+
+  agentActions(item, addressed, opts) {
     const a = item.agent, goAgent = { id: `agent-${a.address}`, key: "o", label: "Agent", run: () => run("agent.focus", { terminal: a.address }) };
     if (item.kind === "blocked") {
       const p = item.prompt ?? { question: "", options: [] };
@@ -906,7 +915,7 @@ export class Inbox {
 }
 
 
-for (const views of [ActionViews, PromptViews, PrViews, TreeViews, BranchViews, KeyNav, LiveViews, LocalAddressed, AwayViews, DesktopViews, LandViews, GoalViews, NowViews, RunViews, RunCompareViews, CliViews]) {
+for (const views of [ActionViews, PromptViews, PrViews, TreeViews, BranchViews, KeyNav, LiveViews, LocalAddressed, AwayViews, DesktopViews, LandViews, GoalViews, NowViews, RunViews, RunTaskViews, RunCompareViews, CliViews]) {
   for (const name of Object.getOwnPropertyNames(views.prototype)) {
     if (name !== "constructor") Inbox.prototype[name] = views.prototype[name];
   }

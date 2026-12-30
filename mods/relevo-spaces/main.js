@@ -13,6 +13,7 @@ import { aliveBySpace, applyQuiet, branchNote, buildModel, duplicateSpaceIds, mo
 import { offeredShells, unusedShells } from "./lib/ended-shells.js";
 import { gitStateChanged } from "./lib/refresh.js";
 import { taskBag } from "./lib/tasks.js";
+import { openExternal } from "./lib/platform.js";
 import { button, dialogTitle, fieldFrame, litInRow, menu, menuFocus, surface } from "./lib/controls.js";
 
 const readLayoutOptions = () => (typeof herdr.layoutOptions === "function" ? herdr.layoutOptions() ?? {} : {});
@@ -56,7 +57,7 @@ const sessions = (key, settledKey = null) => {
 const shows = (life) => life.terminals.length + life.servers.length > 0;
 const portTag = (t, port, key) => div().id(key).h(16).px(5).flex().flex_none().items_center().rounded(4).bg(`${t.working}26`)
   .text_size(11).text_color(t.working).cursor_pointer().hover((s) => s.bg(`${t.working}40`)).active((s) => s.opacity(0.8)).tooltip(`Open http://localhost:${port}`)
-  .on_click((_e, cx) => { cx.stop_propagation(); exec("open", [`http://localhost:${port}`]); })
+  .on_click((_e, cx) => { cx.stop_propagation(); openExternal(`http://localhost:${port}`); })
   .child(`:${port}`);
 // A plain shell says nothing; what runs, what failed and what ended each have a mark.
 function termGlyph(t, r) {
@@ -417,7 +418,7 @@ export default class Spaces extends View {
         glyph: div().size(6).flex_none().rounded_full().bg(t.working), title: s.title, deep, tip: s.cwd,
         what: s.app ? `in ${s.app}` : "outside Herdr",
         edge: s.ports.slice(0, 2).map((p) => portTag(t, p, `sv-${id}-${s.pid}-port-${p}`)),
-        onClick: () => exec("open", [`http://localhost:${s.ports[0]}`]),
+        onClick: () => openExternal(`http://localhost:${s.ports[0]}`),
       }));
     }
     return rows;

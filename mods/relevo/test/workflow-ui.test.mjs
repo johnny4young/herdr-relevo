@@ -352,6 +352,14 @@ test('a run its agent plan limit stopped can be unlocked, and resumed after Stop
   fake.terminals[0].labels['agent.stop'] = '';
   assert.ok(find(v.render(), 'workflow-reconcile-a1').handlers.on_click);
 
+  // A reviewer Relevo opened can't change that checkout, and a run can't open another: its tab stays.
+  fake.terminals[0].labels = { 'agent.stop': 'rate_limit', 'relevo.reviewer-session': '11111111-2222-4333-8444-555555555555' };
+  v.tasks[0].attempts[0].role = 'reviewer';
+  assert.match(text(v.render()), /Go on in its tab and keep it open/);
+  assert.ok(find(v.render(), 'workflow-reconcile-a1').handlers.on_click);
+  v.tasks[0].reviewOnly = true;
+  assert.doesNotMatch(text(v.render()), /can't open another reviewer/);
+
   // Herdr can still list a closed terminal, with the labels it had.
   fake.agents = [];
   fake.terminals = [{ address: 'gone', state: 'ended', labels: { 'agent.stop': 'rate_limit' } }];

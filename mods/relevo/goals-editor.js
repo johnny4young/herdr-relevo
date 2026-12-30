@@ -12,8 +12,9 @@ import { projectGoalPlan } from "./lib/goal-plan.js";
 import { openWorkflow } from "./workflow.js";
 import { noteUse } from "./run-usage.js";
 import { focusedCwd } from "./panelbar.js";
-import { accountOf, loadClaudeQuotas } from "./accounts.js";
-import { runAccountsFor, runQuotaAdvice } from "./workflow-runs.js";
+import { loadClaudeQuotas } from "./accounts.js";
+import { resolveRunContext } from "./context.js";
+import { roleLabel, runAccountsFor, runQuotaAdvice } from "./workflow-runs.js";
 import { parseIssueRef, issuePrompt, issueTitle } from "./lib/issue-prompt.js";
 import { GIT_READ, githubRepo, withoutLogin } from "./lib/git.js";
 import { RUN_START } from "./run-launcher.js";
@@ -98,13 +99,16 @@ export class GoalEditor {
             }
           }
           if (root) {
-            const quotas = await loadClaudeQuotas().catch(() => ({}));
-            const picked = runAccountsFor(root, quotas);
+            const [quotas, { remote }] = await Promise.all([
+              loadClaudeQuotas().catch(() => ({})),
+              resolveRunContext(root).catch(() => ({ remote: null })),
+            ]);
+            const picked = runAccountsFor(root, quotas, { remote });
             this.runDefaults = {
               root,
               repo: root.split("/").pop(),
-              writer: accountOf(picked.executor)?.label ?? picked.executor,
-              reviewer: accountOf(picked.reviewer)?.label ?? picked.reviewer,
+              writer: roleLabel(picked.executor),
+              reviewer: roleLabel(picked.reviewer),
               quotaWarnings: runQuotaAdvice(picked, quotas),
               ...(adopted ? { adopted } : {}),
             };

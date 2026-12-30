@@ -2,7 +2,8 @@
 // Mixed into Inbox, so `this` is the Inbox.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { exec, notify, run, settings } from "herdr";
+import { notify, run, settings } from "herdr";
+import { openExternal } from "./lib/platform.js";
 import { backupsRoot, scanWorktrees, removeWorktree, removalCheck, treeState, treeSize, forgetWorktree } from "./worktrees.js";
 import { actionsOf, bulkPlan, canAdoptWorktree, groupOf, ignoredSummary, justUsed, laneOf, loseOf, plural, reasonOf, sizeOf, totalKb, whyOf } from "./lib/trees.js";
 import { openTaskIn } from "./lib/run-folder.js";
@@ -473,7 +474,7 @@ export class TreeViews {
       patch: acts.includes("patch") ? (cx) => this.treeAction(w, cx, () => savePatch(w), saved) : null,
       commits: acts.includes("commits") ? (cx) => this.treeAction(w, cx, () => saveCommits(w), saved) : null,
       push: acts.includes("push") ? (cx) => this.askPush(w, cx) : null,
-      folder: w.gone ? null : () => exec("open", [w.path]),
+      folder: w.gone ? null : () => openExternal(w.path),
       forever, offers,
       direct: Boolean(w.gone) || offers && !w.ignored?.length && !w.unreadable && w.group !== "work" && (w.merged || w.group === "safe"),
       remove: forever ? (cx) => this.askDelete(w, cx) : offers ? (cx) => this.removeTree(w, cx) : null,
@@ -596,7 +597,7 @@ export class TreeViews {
     return h_flex().id("wt-backups").h(30).mt(6).pl(LANE).pr(8).gap(6).items_center().text_size(11).text_color(t.muted).tooltip(backupsRoot())
       .child(div().flex_1().child("Backups"))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(sizeOf(this.backupsKb)))
-      .child(button(t, "wt-backups-open", "Open", () => exec("open", [backupsRoot()]), { size: "sm" }));
+      .child(button(t, "wt-backups-open", "Open", () => openExternal(backupsRoot()), { size: "sm" }));
   }
 
   // Maintenance's worktree groups: Safe to remove with its total and Remove N, Needs a look, and one quiet fold

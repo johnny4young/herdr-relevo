@@ -28,7 +28,9 @@ import {
   actorRoot, assertFree, roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
 } from './validation.mjs';
 import { changeOf } from './change-diff.mjs';
-import { applyLimitStep, endLimitWait, limitStep, seenTerminal } from './coordinator-quota.mjs';
+import { REVIEWER_SESSION_LABEL } from '../lib/agent-wait.js';
+import { WAIT_RESET_LABEL } from '../lib/limit-wait.js';
+import { applyLimitStep, endLimitWait, limitStep, readHooklessTurn, seenTerminal } from './coordinator-quota.mjs';
 import { MAX_PLANS, createPlan, startPlan, cancelPlan } from './coordinator-plans.mjs';
 import {
   MAX_FEEDBACK, failedChecks, findBrokenCheck, checkFailed, checksLine, needsVenv, skippedCheck, withoutVenv,
@@ -50,7 +52,7 @@ const STOP_POLL_MS = 1000;
 
 const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mjs');
 
-export function createRuntime({ home, userHome = os.homedir(), runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, acceptCommandImpl = null, loadReviewRulesImpl = loadReviewRules, wake = () => {} } = {}) {
+export function createRuntime({ home, userHome = os.homedir(), runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, accounts = config.ACCOUNTS ?? [], acceptCommandImpl = null, loadReviewRulesImpl = loadReviewRules, wake = () => {} } = {}) {
   const dir = privateDir(stateDir(home));
   const checkRuns = new Map();
   let memoryGuard = { active: false, lastAlertAt: 0 };
@@ -156,6 +158,11 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
   };
   const log = (doc, task, type, detail, actor) => event(doc, task, type, detail, actor, clock());
   const hc = (args) => runCommand(['hc', ...args], { timeout: 45000, limit: 65536 });
+  // Only what changes: a tick with nothing new writes nothing.
+  const setLabels = async (address, before, after) => {
+    const changed = Object.entries(after).filter(([key, value]) => (before?.[key] ?? '') !== value).map(([key, value]) => `${key}=${value}`);
+    if (changed.length) await hc(['label', address, ...changed]).catch(() => null);
+  };
   // A second opinion's writer may work in a folder of its checkout; a repository nested there is another checkout.
   const inCheckout = (dir, root) => {
     for (; dir !== root; dir = path.dirname(dir)) if (dir === path.dirname(dir) || fs.existsSync(path.join(dir, '.git'))) return false;
@@ -808,6 +815,11 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
         block(task.id, stop.stoppedBy === 'limit' ? `Plan limit reached: ${stop.stoppedWhy}` : `Agent stopped with ${state.status ?? state.state}`, stop);
         return;
       }
+      if (!agentDone && attempt.role === 'reviewer' && state.labels?.[REVIEWER_SESSION_LABEL]) {
+        const probed = readHooklessTurn({ actor: state, attempt, userHome, accounts });
+        // It reported, so a limit its last message met stops nothing here; `agent.fable` still marks the account.
+        await setLabels(attempt.address, state.labels, { ...probed?.labels, 'agent.stop': '', [WAIT_RESET_LABEL]: '' });
+      }
       let revision, checks = task.checksResult, refreshedBase = null;
       if (attempt.role === 'executor' && status === 'completed') {
         let pending = liveChecks(attempt.id);
@@ -889,6 +901,13 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
     }
     if (!agentDone && !attempt.timedOut) {
       const seen = seenTerminal(await hc(['get', '--json', attempt.address]).catch(() => null));
+      if (seen.state === 'known') {
+        const probed = readHooklessTurn({ actor: seen.actor, attempt, userHome, accounts });
+        if (probed) {
+          await setLabels(attempt.address, seen.actor.labels, probed.labels);
+          seen.actor = { ...seen.actor, labels: probed.labels };
+        }
+      }
       const now = clock(), step = limitStep(task, attempt, seen, { now, userHome });
       if (step && step.kind !== 'hold') update((doc) => applyLimitStep(doc, task.id, attempt.id, step, { now, log }));
       if (step) return;

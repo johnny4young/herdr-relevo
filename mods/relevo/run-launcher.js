@@ -3,6 +3,7 @@
 import { appHome } from "herdr";
 import { setSharedIfChanged } from "./shared-state.js";
 import { accountOf, launchArgv, loadClaudeQuotas } from "./accounts.js";
+import { resolveRunContext } from "./context.js";
 import { RUN_LAUNCH, launchSteps, openAgent, repoChecks, runTab } from "./run-launch.js";
 import { refuseBlockedRun, runAccountsFor, runAgentArgs } from "./workflow-runs.js";
 import { runtimeCommand } from "./runtime-cli.js";
@@ -29,8 +30,11 @@ async function command(payload, opts = undefined) {
 // `fields`: { goalId, title, root, criteria, maxRounds?, maxMinutes?, checks? }; `pr`: { url, headRef } for a fix.
 // `adopted`: optional { path, base } from adopt-worktree to run in an existing external worktree without creating or deleting it.
 export async function launchRun(fields, pr, cx, adopted = null) {
-  const quotas = await loadClaudeQuotas().catch(() => ({}));
-  const accounts = runAccountsFor(fields.root, quotas), at = Date.now();
+  const [quotas, { remote }] = await Promise.all([
+    loadClaudeQuotas().catch(() => ({})),
+    resolveRunContext(fields.root).catch(() => ({ remote: null })),
+  ]);
+  const accounts = runAccountsFor(fields.root, quotas, { remote }), at = Date.now();
   refuseBlockedRun(accounts, quotas);
   const name = fields.root.split("/").pop(), writer = accountOf(accounts.executor).label, reviewer = accountOf(accounts.reviewer).label;
   let labels = [["Worktree", adopted?.branch ? `${adopted.branch} (adopted)` : name], ["Writer", writer], ["Reviewer", reviewer], ["Tests", "reading"]];

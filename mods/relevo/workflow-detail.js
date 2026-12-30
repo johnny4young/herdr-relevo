@@ -1,12 +1,14 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, Input, TextView } from "gpui-base";
-import { agents, exec, notify, run, terminals } from "herdr";
+import { agents, notify, run, terminals } from "herdr";
+import { openExternal } from "./lib/platform.js";
 import { button, openUrl, pill } from "./ui.js";
 import { openReview } from "./review.js";
 import * as config from "./config.js";
 import { acceptanceEffect, workflowCheckSummary, decideGuard, decidePayload, acceptArmed, draftOnAccept } from "./lib/workflow-navigation.js";
 import { linkedDecision } from "./lib/goal-workflow.js";
 import { followUpAvailable, taskNotes, changesPlan } from "./lib/run-panel.js";
+import { isReviewer } from "./lib/agent-wait.js";
 import { limitHeld, resumesAtReset, reviewerOpenFailed, shownState } from "./lib/engine.js";
 import { taskBag } from "./lib/tasks.js";
 import { agentMarkdown } from "./lib/agent-markdown.js";
@@ -394,7 +396,7 @@ export class WorkflowDetail extends WorkflowRuns {
       .child(div().font_semibold().child("Evidence for this result"))
       .when(!items.length, (el) => el.child(row(t, "No evidence attached to this task yet.")))
       .children(items.map((item) => v_flex().gap(8).p(12).rounded(8).bg(t.raised).child(row(t, `${item.kind ?? "Attachment"} · ${item.label ?? String(item.path ?? "").split("/").pop()} · ${item.valid === false ? "Missing or changed" : task.revision && item.revision === task.revision ? "From this result" : "From an earlier try"}`))
-        .child(h_flex().gap(5).child(button(t, `workflow-open-${item.id}`, "Open file", () => exec("open", [item.path]),
+        .child(h_flex().gap(5).child(button(t, `workflow-open-${item.id}`, "Open file", () => openExternal(item.path),
           { disabled: !item.path, tip: "Open this recorded local evidence file" }))
           .child(button(t, `workflow-remove-${item.id}`, "Remove", (context) => this.command({ action: "remove-artifact", taskId: task.id, artifactId: item.id }, context),
           { disabled: this.busy, size: "sm", kind: "danger", tip: "Remove this evidence record" })))))
@@ -485,8 +487,11 @@ export class WorkflowDetail extends WorkflowRuns {
     const observed = agents().find((agent) => agent.address === attempt.address)?.status;
     // A closed tab's terminal can stay listed; as for the coordinator, only a live one counts.
     const live = terminals().find((k) => k.address === attempt.address && k.state === "live"), waits = resumesAtReset(live?.labels);
+    const next = waits ? "It can go on by itself at the reset: close its tab, then unlock the task."
+      : held && isReviewer(live) && !task.reviewOnly ? "Go on in its tab and keep it open: this run can't open another reviewer. Unlocking starts a new round."
+        : "Check its tab; once it has stopped, unlock the task.";
     const inspected = this.reconcileConfirmed === attempt.id;
-    return v_flex().gap(5).child(row(t, `${held ? "The agent stopped at its plan limit" : "Not sure the agent got the last message"} (its tab says: ${observed ?? "not connected"}). ${waits ? "It can go on by itself at the reset: close its tab, then unlock the task." : "Check its tab; once it has stopped, unlock the task."}`))
+    return v_flex().gap(5).child(row(t, `${held ? "The agent stopped at its plan limit" : "Not sure the agent got the last message"} (its tab says: ${observed ?? "not connected"}). ${next}`))
       .child(button(t, `workflow-inspect-${attempt.id}`, "I inspected this session", (cx) => { this.reconcileConfirmed = attempt.id; cx.notify(); },
         { tip: "Inspect the matching session in Herdr before confirming it stopped" }))
       .when(inspected, (el) => el.child(button(t, `workflow-reconcile-${attempt.id}`, "Confirm stopped and unlock", (cx) => this.command({

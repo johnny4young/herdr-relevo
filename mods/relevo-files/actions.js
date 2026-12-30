@@ -5,6 +5,7 @@ import { exec, writeTextFile, props, openOverlay, closeOverlay, notify, shared, 
 import { theme } from "./lib/readable.js";
 import { nameError, join, baseName, parentOf, targetFolder } from "./lib/paths.js";
 import { taskBag } from "./lib/tasks.js";
+import { revealLabel, revealPath, trashFile } from "./lib/platform.js";
 import { dialogTitle, fieldFrame, menu, menuFocus, surface } from "./lib/controls.js";
 
 // Tells every tree copy what happened, so it can open, follow or drop the path.
@@ -35,8 +36,7 @@ async function rename(root, from, to) {
 }
 
 async function trash(root, rel) {
-  const r = await exec("/usr/bin/trash", [join(root, rel)]);
-  if (r.code !== 0) throw new Error(r.stderr.trim() || "Cannot move to Trash");
+  await trashFile(join(root, rel));
 }
 
 export class FileMenu {
@@ -80,7 +80,7 @@ export class FileMenu {
         !isRoot && item("rename", "Rename", ask("rename")),
         !isRoot && item("trash", "Move to Trash", toTrash),
         "-",
-        item("reveal", "Reveal in Finder", () => exec("open", ["-R", abs])),
+        item("reveal", revealLabel(), () => revealPath(abs)),
       ] : []),
       item("copy", "Copy path", (cx) => cx.write_to_clipboard(abs)),
       !isRoot && item("copy-rel", "Copy relative path", (cx) => cx.write_to_clipboard(path)),

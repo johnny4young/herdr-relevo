@@ -1,6 +1,6 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex, InputState, Input } from "gpui-base";
-import { exec, appHome, props, openOverlay, closeOverlay, layout, run, readTextFile, setShared, shared, window } from "herdr";
+import { exec, appHome, home, props, openOverlay, closeOverlay, layout, run, readTextFile, setShared, shared, window } from "herdr";
 import { theme } from "./lib/readable.js";
 import * as config from "./config.js";
 import { WRITE_SCRIPT, QUOTA_POLLING_MODES, HANDOFF_ACCOUNT_DIALOG_MODES, configuredAccountDialog, configuredQuotaPolling, configuredQuotaStrategy, configuredAlertsVia, aboutLine, renderConfig, validate, slug, parseList, isHex } from "./lib/settings.js";
@@ -16,6 +16,7 @@ import { readRunState, runtimeCommand, startRuntimeCommand } from "./runtime-cli
 import { loadConfiguredReviewRules } from "./review-rules.js";
 import { DEFAULT_DEEP_REVIEW, MAX_REVIEWERS, effortsFor, modelForAccountChange, speedsFor } from "./lib/deep-setup.js";
 import { PROVIDERS, providerOf } from "./lib/providers.js";
+import { DEFAULT_CODEX_HOME, configuredCodexAccounts, extractLauncherCodexHome, hasExplicitCodexAccounts, normalizeCodexRelHome } from "./lib/codex-home.js";
 import { replies } from "./replies.js";
 import { button, dialogHeader, grabFocus, icon, openUrl, overlayHeight, spinner, surface, titleText } from "./ui.js";
 import { PANELS, PANELS_FILE, findNode, panelCommands, panelShown, panelsText } from "./lib/panels.js";
@@ -47,13 +48,14 @@ const text = (state) => state.value().trim();
 // Writes config.js: its values are read at import time, and saving any file reloads the mod.
 export class Settings {
   init(p, cx) {
-    const cfg = Array.isArray(p?.config?.ACCOUNTS) && p.config.CODEX ? p.config : config;
+    const cfg = Array.isArray(p?.config?.ACCOUNTS) && (p.config.CODEX || Array.isArray(p.config.CODEX_ACCOUNTS)) ? p.config : config;
     this.cfg = cfg;
     this.seq = 0;
     this.states = new Set();
     this.errors = [];
     this.accounts = (cfg.ACCOUNTS ?? []).map((a) => this.accountRow(a));
-    this.codex = this.input(cfg.CODEX.launcher, "codex");
+    this.hasCodexList = hasExplicitCodexAccounts(cfg);
+    this.codexAccounts = configuredCodexAccounts(cfg, PROVIDERS.codex.chip).map((a) => this.codexRow(a));
     this.useCodex = cfg.USE_CODEX !== false;
     this.clis = (cfg.OTHER_CLIS ?? []).map((a) => ({ orig: a, on: a.on !== false, inputs: { launcher: this.input(a.launcher, PROVIDERS[a.provider]?.bin ?? "") } }));
     this.ignored = [...(cfg.IGNORED_CLIS ?? [])];
@@ -214,8 +216,11 @@ export class Settings {
 
   // The accounts as the form has them now, for the provider each deep reviewer runs on.
   deepAccounts() {
-    return [...this.accounts.map((r) => ({ key: this.keyOf(r), provider: r.orig?.provider })), { key: this.cfg.CODEX.key, provider: "codex" },
-      ...this.clis.map((r) => ({ key: r.orig.key, provider: r.orig.provider }))];
+    return [
+      ...this.accounts.map((r) => ({ key: this.keyOf(r), provider: r.orig?.provider })),
+      ...this.codexAccounts.map((r) => ({ key: this.keyOf(r), provider: "codex" })),
+      ...this.clis.map((r) => ({ key: r.orig.key, provider: r.orig.provider })),
+    ];
   }
 
   changeDeep(row, change, cx) {
@@ -231,7 +236,7 @@ export class Settings {
     }
     if (!effortsFor(row.account, accts).includes(row.effort)) row.effort = "high";
     if (row.speed && !speedsFor(row.account, accts).includes(row.speed)) delete row.speed;
-    if (this.tried) this.errors = validate(this.collect());
+    if (this.tried) this.errors = this.check();
     cx.notify();
   }
 
@@ -244,7 +249,7 @@ export class Settings {
   removeDeep(row, cx) {
     this.deep = this.deep.filter((r) => r !== row);
     this.drop(row);
-    if (this.tried) this.errors = validate(this.collect());
+    if (this.tried) this.errors = this.check();
     cx.notify();
   }
 
@@ -258,8 +263,15 @@ export class Settings {
   }
 
   deepRowView(t, row, i) {
-    const accounts = [["repo", "Repo's"], ...this.accounts.map((a) => [this.keyOf(a), text(a.inputs.label) || "?"]), ...(this.useCodex || row.account === this.cfg.CODEX.key ? [[this.cfg.CODEX.key, "Codex"]] : []),
-      ...this.clis.filter((r) => PROVIDERS[r.orig.provider]?.caps.runs && (r.on || row.account === r.orig.key)).map((r) => [r.orig.key, PROVIDERS[r.orig.provider].short])];
+    const codexChoices = this.codexAccounts
+      .filter((r) => this.useCodex || row.account === this.keyOf(r))
+      .map((r) => [this.keyOf(r), text(r.inputs.label) || "Codex"]);
+    const accounts = [
+      ["repo", "Repo's"],
+      ...this.accounts.map((a) => [this.keyOf(a), text(a.inputs.label) || "?"]),
+      ...codexChoices,
+      ...this.clis.filter((r) => PROVIDERS[r.orig.provider]?.caps.runs && (r.on || row.account === r.orig.key)).map((r) => [r.orig.key, PROVIDERS[r.orig.provider].short]),
+    ];
     return h_flex().id(`settings-deep-${row.id}`).flex_wrap().gap(6).items_center()
       .child(this.choice(t, `sd-account-${row.id}`, accounts, row.account, (account, cx) => this.changeDeep(row, { account }, cx), this.bad(`deepReview.${i}.account`)))
       .child(this.field(t, `sd-model-${row.id}`, row.inputs.model, `deepReview.${i}.model`, COLS.model))
@@ -283,7 +295,7 @@ export class Settings {
   removeReply(row, cx) {
     this.replies = this.replies.filter((r) => r !== row);
     this.drop(row);
-    if (this.tried) this.errors = validate(this.collect());
+    if (this.tried) this.errors = this.check();
     cx.notify();
   }
 
@@ -291,7 +303,7 @@ export class Settings {
     const state = InputState.new({ value: value ?? "", placeholder });
     // Chips and keys preview as you type; after a failed save the errors follow the fixes.
     state.on("change", (_e, cx) => {
-      if (this.tried) this.errors = validate(this.collect());
+      if (this.tried) this.errors = this.check();
       cx.notify();
     });
     state.on("submit", (_e, cx) => this.save(cx));
@@ -318,12 +330,36 @@ export class Settings {
     };
   }
 
+  codexRow(a = null) {
+    const f = (k, p) => this.input(a?.[k], p);
+    return {
+      id: ++this.seq, orig: a,
+      inputs: {
+        label: f("label", "Codex Work"),
+        letter: f("letter", PROVIDERS.codex.chip.letter),
+        launcher: f("launcher", "codex"),
+        home: this.input(a?.home ?? a?.invalidHome ?? "", ".codex-work"),
+        bg: f("bg", PROVIDERS.codex.chip.bg),
+        fg: f("fg", PROVIDERS.codex.chip.fg),
+      },
+    };
+  }
+
+  // Shared between collect() and render() so validation error paths (`codex.0.*` vs `codex.*`) always match.
+  usesCodexList() {
+    if (this.hasCodexList || this.codexAccounts.length !== 1) return true;
+    const rawHome = text(this.codexAccounts[0].inputs.home);
+    if (!rawHome) return false;
+    return normalizeCodexRelHome(rawHome) !== DEFAULT_CODEX_HOME;
+  }
+
   contextRow(c = null) {
     const used = new Set(this.contexts?.map((r) => r.color) ?? (this.cfg.CONTEXTS ?? []).map((x) => x.color));
     return {
       id: ++this.seq, orig: c,
       color: c?.color ?? COLORS.find((x) => !used.has(x)) ?? COLORS[0],
       account: c ? this.accounts.find((r) => r.orig?.key === c.account) ?? null : this.accounts[0] ?? null,
+      codexAccount: c?.codexAccount ? this.codexAccounts.find((r) => r.orig?.key === c.codexAccount) ?? null : null,
       inputs: {
         label: this.input(c?.label, "Label"),
         orgs: this.input(c?.orgs?.join(", "), c === this.cfg.CONTEXTS?.[0] ? "default" : "GitHub orgs"),
@@ -336,6 +372,8 @@ export class Settings {
     return row.orig?.key ?? slug(text(row.inputs.label));
   }
 
+  check() { return validate(this.collect(), { userHome: home() }); }
+
   collect() {
     const contexts = this.contexts.map((r) => {
       const ctx = { ...r.orig, key: this.keyOf(r), label: text(r.inputs.label), account: r.account ? this.keyOf(r.account) : "" };
@@ -343,14 +381,40 @@ export class Settings {
       delete ctx.orgs;
       const orgs = parseList(r.inputs.orgs.value());
       if (orgs.length) ctx.orgs = orgs;
+      delete ctx.codexAccount;
+      if (r.codexAccount) ctx.codexAccount = this.keyOf(r.codexAccount);
       return ctx;
     });
+    const codexItems = this.codexAccounts.map((r) => {
+      const { provider: _p, file: _f, invalidHome: _ih, ...orig } = r.orig ?? {};
+      const item = {
+        ...orig,
+        key: this.keyOf(r),
+        label: text(r.inputs.label),
+        letter: text(r.inputs.letter),
+        launcher: text(r.inputs.launcher),
+        home: text(r.inputs.home),
+        bg: text(r.inputs.bg),
+        fg: text(r.inputs.fg),
+      };
+      return item;
+    });
+    const useList = this.usesCodexList();
+    const codexConfig = useList
+      ? { CODEX_ACCOUNTS: codexItems }
+      : (() => {
+        const { home: h, ...rest } = codexItems[0];
+        const norm = h ? normalizeCodexRelHome(h) : null;
+        const fromLauncher = extractLauncherCodexHome(rest.launcher);
+        const keepHome = Boolean(this.cfg.CODEX?.home) || (Boolean(h) && (!norm || (fromLauncher && fromLauncher !== norm)));
+        return { CODEX: { ...rest, ...(keepHome ? { home: h } : {}) } };
+      })();
     return {
       ACCOUNTS: this.accounts.map((r) => ({
         ...r.orig, key: this.keyOf(r),
         ...Object.fromEntries(Object.entries(r.inputs).map(([k, s]) => [k, text(s)])),
       })),
-      CODEX: { ...this.cfg.CODEX, launcher: text(this.codex) },
+      ...codexConfig,
       USE_CODEX: this.useCodex,
       OTHER_CLIS: this.clis.map((r) => {
         const { on: _on, ...rest } = r.orig;
@@ -384,7 +448,7 @@ export class Settings {
     this.accounts = this.accounts.filter((r) => r !== row);
     for (const c of this.contexts) if (c.account === row) c.account = null;
     this.drop(row);
-    if (this.tried) this.errors = validate(this.collect());
+    if (this.tried) this.errors = this.check();
     cx.notify();
   }
 
@@ -398,20 +462,41 @@ export class Settings {
   removeContext(row, cx) {
     this.contexts = this.contexts.filter((r) => r !== row);
     this.drop(row);
-    if (this.tried) this.errors = validate(this.collect());
+    if (this.tried) this.errors = this.check();
+    cx.notify();
+  }
+
+  addCodexAccount(cx) {
+    const row = this.codexRow();
+    this.codexAccounts.push(row);
+    row.inputs.label.focus();
+    cx.notify();
+  }
+
+  removeCodexAccount(row, cx) {
+    this.codexAccounts = this.codexAccounts.filter((r) => r !== row);
+    for (const c of this.contexts) if (c.codexAccount === row) c.codexAccount = null;
+    this.drop(row);
+    if (this.tried) this.errors = this.check();
     cx.notify();
   }
 
   pickAccount(ctx, acct, cx) {
     ctx.account = acct;
-    if (this.tried) this.errors = validate(this.collect());
+    if (this.tried) this.errors = this.check();
+    cx.notify();
+  }
+
+  pickCodexAccount(ctx, acct, cx) {
+    ctx.codexAccount = acct;
+    if (this.tried) this.errors = this.check();
     cx.notify();
   }
 
   save(cx, { fromClick = false } = {}) {
     if (this.saving) return;
     this.tried = true;
-    this.errors = validate(this.collect());
+    this.errors = this.check();
     if (this.errors.length) return cx.notify();
     if (this.needsDirectConfirm()) {
       if (!this.confirmingDirect) {
@@ -436,7 +521,10 @@ export class Settings {
       );
       setShared(QUOTA_NOTICE_CHECKED, "direct");
     }
-    const writing = exec("sh", ["-c", WRITE_SCRIPT, "sh", path, renderConfig({ ...this.cfg, ...this.collect() }), ...extra])
+    const merged = { ...this.cfg, ...this.collect() };
+    if (hasExplicitCodexAccounts(merged)) delete merged.CODEX;
+    else delete merged.CODEX_ACCOUNTS;
+    const writing = exec("sh", ["-c", WRITE_SCRIPT, "sh", path, renderConfig(merged), ...extra])
       .catch((e) => ({ code: 1, stderr: String(e) }));
     // The window changes now; the file is what the next install writes into the layout.
     if (on) for (const [name, args] of panelCommands(layout(), on)) run(name, args);
@@ -511,6 +599,24 @@ export class Settings {
         { size: "sm", tip: "Remove account", disabled: this.accounts.length < 2 }));
   }
 
+  codexRowView(t, row, i, multi) {
+    const v = (k) => text(row.inputs[k]);
+    const preview = {
+      letter: v("letter") || "?", bg: isHex(v("bg")) ? v("bg") : t.raised, fg: isHex(v("fg")) ? v("fg") : t.foreground,
+    };
+    const at = (k) => (multi ? `codex.${i}.${k}` : `codex.${k}`);
+    return h_flex().id(`settings-codex-account-${row.id}`).gap(6).items_center()
+      .child(div().id(`settings-codex-chip-${row.id}`).tooltip(this.keyOf(row) || "key from the label").child(chip(div, preview, 20)))
+      .child(this.field(t, `scx-label-${row.id}`, row.inputs.label, this.bad(at("key")) ? at("key") : at("label"), COLS.label))
+      .child(this.field(t, `scx-letter-${row.id}`, row.inputs.letter, at("letter"), COLS.letter))
+      .child(this.field(t, `scx-launcher-${row.id}`, row.inputs.launcher, at("launcher")))
+      .child(this.field(t, `scx-home-${row.id}`, row.inputs.home, at("home"), COLS.dir))
+      .child(this.field(t, `scx-bg-${row.id}`, row.inputs.bg, at("bg"), COLS.color))
+      .child(this.field(t, `scx-fg-${row.id}`, row.inputs.fg, at("fg"), COLS.color))
+      .child(button(t, `scx-remove-${row.id}`, "×", (cx) => this.removeCodexAccount(row, cx),
+        { size: "sm", tip: "Remove Codex account", disabled: this.codexAccounts.length < 2 }));
+  }
+
   accountPicker(t, ctx, i) {
     return h_flex().id(`sc-account-${ctx.id}`).h(26).p(2).gap(2).flex_none().rounded(6).bg(t.raised).text_size(11)
       .when(this.bad(`contexts.${i}.account`), (el) => el.border_1().border_color(t.blocked))
@@ -523,12 +629,27 @@ export class Settings {
         .child(text(acct.inputs.label) || "?")));
   }
 
+  codexPicker(t, ctx, i) {
+    const opts = [[null, "Any Codex"], ...this.codexAccounts.map((a) => [a, text(a.inputs.label) || "?"])];
+    return h_flex().id(`sc-codex-${ctx.id}`).h(26).p(2).gap(2).flex_none().rounded(6).bg(t.raised).text_size(11)
+      .when(this.bad(`contexts.${i}.codexAccount`), (el) => el.border_1().border_color(t.blocked))
+      .children(opts.map(([acct, label], idx) => div().id(`sc-codex-${ctx.id}-${acct ? acct.id : idx}`).h_full().px(7).flex().items_center()
+        .rounded(4).cursor_pointer()
+        .text_color(ctx.codexAccount === acct ? t.foreground : t.dim)
+        .when(ctx.codexAccount === acct, (el) => el.bg(t.selected))
+        .hover((s) => s.text_color(t.foreground))
+        .on_click((_e, cx) => this.pickCodexAccount(ctx, acct, cx))
+        .child(label)));
+  }
+
   contextRowView(t, row, i) {
     const at = (k) => `contexts.${i}.${k}`;
+    const showCodex = this.codexAccounts.length > 1 || Boolean(row.codexAccount);
     return h_flex().id(`settings-context-${row.id}`).gap(6).items_center()
       .child(div().size(8).flex_none().rounded(4).bg(t[row.color] ?? t.dim))
       .child(this.field(t, `sc-label-${row.id}`, row.inputs.label, at("label"), COLS.ctxLabel))
       .child(this.accountPicker(t, row, i))
+      .when(showCodex, (el) => el.child(this.codexPicker(t, row, i)))
       .child(this.field(t, `sc-orgs-${row.id}`, row.inputs.orgs, at("orgs")))
       .child(button(t, `sc-remove-${row.id}`, "×", (cx) => this.removeContext(row, cx),
         { size: "sm", tip: "Remove context", disabled: this.contexts.length < 2 }));
@@ -558,16 +679,16 @@ export class Settings {
           .child(h_flex().gap(6).items_center()
             .child(div().text_size(11).text_color(t.dim).child("Quota routing"))
             .child(this.choice(t, "settings-quota-strategy", [["least-used", "Least used"], ["expiring-first", "Expiring first"], ["wait-for-reset", "Wait for reset"]], this.quotaStrategy ?? "least-used",
-              (v, cx) => { this.quotaStrategy = v; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("quotaStrategy"))))
+              (v, cx) => { this.quotaStrategy = v; if (this.tried) this.errors = this.check(); cx.notify(); }, this.bad("quotaStrategy"))))
           .child(h_flex().gap(6).items_center()
             .child(div().text_size(11).text_color(t.dim).child("Quota source"))
             .child(this.choice(t, "settings-quota-polling", [["passive", "Passive (local)"], ["direct", "Direct (opt-in)"]], this.quotaPolling,
-              (v, cx) => { this.quotaPolling = v; this.confirmingDirect = false; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("quotaPolling"))
+              (v, cx) => { this.quotaPolling = v; this.confirmingDirect = false; if (this.tried) this.errors = this.check(); cx.notify(); }, this.bad("quotaPolling"))
               .when(!this.bad("quotaPolling") && !QUOTA_POLLING_MODES.includes(this.quotaPolling), (el) => el.border_1().border_color(t.border).bg(t.background))))
           .child(h_flex().gap(6).items_center()
             .child(div().text_size(11).text_color(t.dim).child("Account prompt"))
             .child(this.choice(t, "settings-account-dialog", [["ask", "Let Claude ask"], ["skip", "Skip prompt"]], this.handoffAccountDialog,
-              (v, cx) => { this.handoffAccountDialog = v; if (this.tried) this.errors = validate(this.collect()); cx.notify(); }, this.bad("handoffAccountDialog"))
+              (v, cx) => { this.handoffAccountDialog = v; if (this.tried) this.errors = this.check(); cx.notify(); }, this.bad("handoffAccountDialog"))
               .when(!this.bad("handoffAccountDialog") && !HANDOFF_ACCOUNT_DIALOG_MODES.includes(this.handoffAccountDialog),
                 (el) => el.border_1().border_color(t.border).bg(t.background)))),
         ...(!QUOTA_POLLING_MODES.includes(this.quotaPolling) ? [
@@ -597,10 +718,14 @@ export class Settings {
         ] : []),
       ]))
       .child(this.section(t, "settings-codex", "CODEX", ["codex"], [
-        h_flex().gap(12).items_end()
-          .child(this.labeled(t, "Launcher", this.field(t, "settings-codex-launcher", this.codex, "codex.launcher")))
+        head([["", 20], ["Label", COLS.label], ["Letter", COLS.letter], ["Launcher", 0], ["Codex home", COLS.dir],
+          ["Background", COLS.color], ["Text", COLS.color], ["", 20]]),
+        ...this.codexAccounts.map((r, i) => this.codexRowView(t, r, i, this.usesCodexList())),
+        h_flex().gap(12).items_center()
+          .child(button(t, "settings-add-codex", "+ Codex account", (cx) => this.addCodexAccount(cx), { size: "sm" }))
+          .child(div().flex_1())
           .child(this.choice(t, "settings-use-codex", [["on", "Use Codex"], ["off", "Off"]], this.useCodex ? "on" : "off",
-            (v, cx) => { this.useCodex = v === "on"; cx.notify(); })),
+            (v, cx) => { this.useCodex = v === "on"; if (this.tried) this.errors = this.check(); cx.notify(); })),
       ]))
       .when(this.clis.length > 0 || this.ignored.length > 0, (el) => el.child(this.section(t, "settings-clis", "OTHER CLIS", ["otherClis"], [
         ...this.clis.map((r, i) => h_flex().id(`settings-cli-${r.orig.key}`).gap(12).items_end()

@@ -12,14 +12,15 @@ import { fake, resetFake, calls } from "./fake/herdr.mjs";
 import { click, fakeCx, find, text, flush as settle } from "./fake/ui.mjs";
 import { fakeHost, tempHome, withProcesses } from "./fake/process.mjs";
 
-const { Handoff, openHandoff, openDesktopHandoff, handoffFrom, closeHandedOff, tellHandoff } = await import("../handoff.js");
+const { Handoff, handoffAgent, openHandoff, stoppedFableAgent, openDesktopHandoff, handoffFrom, closeHandedOff, tellHandoff } = await import("../handoff.js");
+const { REVIEWER_SESSION_LABEL } = await import("../lib/agent-wait.js");
 const { handoff, seedResume, takeOutcomes } = await import("../runtime/handoff.mjs");
 const { handoffNotice, outcomesFolder } = await import("../lib/handoff.js");
 const { main } = await import("../runtime/cli.mjs");
 const { dropFolder } = await import("../lib/secrets.js");
 const { sweepDrops } = await import("../runtime/secret-cli.mjs");
 const { default: Relevo } = await import("../main.js");
-const { ACCOUNTS, CODEX, accountOf, launchArgv, resumeArgv, toggleRoutingPause } = await import("../accounts.js");
+const { ACCOUNTS, CODEX, CODEX_ACCOUNTS, accountOf, launchArgv, resumeArgv, toggleRoutingPause } = await import("../accounts.js");
 const { resetClock } = await import("../lib/time.js");
 
 const FROM = ACCOUNTS[0], TO = ACCOUNTS[1], TAB = `work · ${TO.letter}`, INTERRUPT = /^hc interrupt t1/;
@@ -282,6 +283,18 @@ test("only a handoff from a full account says the quota ran out", async () => {
     assert.equal(/ran out of quota/.test(prompt), says);
     assert.ok(prompt.includes(UUID));
   }
+});
+
+test("an agent of no known account hands off as its own CLI, not as Claude", async () => {
+  fake.agents = [agent("t1")];
+  fake.terminals = [{ address: "t1", agent: "codex", labels: { "agent.account": "codex-gone" } }];
+  openHandoff("t1");
+  const { from, app } = fake.overlays.at(-1).props;
+  go({ from, app });
+  await flush();
+  assert.match(tabNews()[0].argv.join(" "), /a task a Codex session started/);
+  const note = readFileSync(/Read (\S+\.md)/.exec(tabNews()[0].argv.join(" "))[1], "utf8");
+  assert.match(note, /^# Handoff from another account to /);
 });
 
 test("the reason reaches the popup only from a full account", () => {
@@ -627,6 +640,14 @@ test("an agent that can't be read may be working, so nothing starts beside it", 
   const result = await ask({ exec: async () => ({ code: 1, stdout: "", stderr: "timeout" }) });
   assert.match(result.error, /Couldn't stop this agent/);
   assert.deepEqual([tabNews(), kept().map((r) => r.error)], [[], [result.error]]);
+});
+
+test("an account that can't start doesn't stop the agent that would move to it", async (t) => {
+  CODEX_ACCOUNTS.push({ ...CODEX, key: "codex-bad", label: "Bad", home: null, invalidHome: "/abs/codex" });
+  t.after(() => CODEX_ACCOUNTS.pop());
+  const result = await ask({}, { payload: { terminal: "t1", to: "codex-bad", from: FROM.key, space: "sp1", tab: "work", cwd: "/work/app", transcript: SESSION, reason: null } });
+  assert.match(result.error, /Invalid Codex home for codex-bad/);
+  assert.deepEqual([calls(INTERRUPT), tabNews(), kept().length], [[], [], 1]);
 });
 
 test("an agent whose space can't take a tab isn't stopped", async () => {
@@ -1018,4 +1039,28 @@ test("a Fable agent is not offered an account out of Fable until its mark is cle
   find(tree, `handoff-clear-fable-${TO.key}`).handlers.on_click({}, cx);
   assert.equal(picked.length, 2, "Clear does not start a handoff");
   assert.equal(enter("fable"), TO.key);
+});
+
+test("a reviewer is never handed off: its limits are launch arguments no next agent would get", async () => {
+  const labels = { "agent.account": FROM.key, "agent.stop": "rate_limit", "agent.fable": "1700000000", [REVIEWER_SESSION_LABEL]: UUID };
+  fake.agents = [agent("r1", { status: "working", focused: true })];
+  fake.panes = [{ pane: "p-r1", terminal: "r1", cwd: "/work/app" }];
+  fake.terminals = [{ address: "r1", state: "live", agent: "claude", labels }];
+  const popups = fake.overlays.length;
+  openHandoff("r1", "quota");
+  assert.equal(fake.overlays.length, popups);
+  assert.match(fake.notices.at(-1).title, /reviewer can't continue/);
+  assert.equal(handoffAgent(FROM.key), null, "nor picked for its account, even working or focused");
+  assert.equal(stoppedFableAgent(FROM.key), null);
+
+  const res = await handoff({
+    home: APP,
+    payload: { terminal: "r1", to: TO.key, from: FROM.key, space: "sp1", tab: "review", cwd: "/work/app", transcript: SESSION, reason: "quota" },
+    host: fakeHost({ home: HOME, appHome: APP }),
+    config: SKIP,
+  });
+  assert.match(res.error, /reviewer can't continue/);
+  assert.equal(calls(/^hc interrupt/).length, 0, "it keeps working");
+  assert.equal(tabNews().length, 0);
+  await takeOutcomes(APP, res.id);
 });
