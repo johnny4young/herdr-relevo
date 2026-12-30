@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`brew upgrade` is enough to update Relevo.** With Herdr open, Relevo installs the version Homebrew downloaded and tells you, without `relevo install`. It waits while a run is active, a dialog is open, or a panel holds unsaved text or an action under way. Settings › About shows what it waits for, with **Update now**, and **Retry** with the reason if the install failed. Only an install made from Homebrew updates this way. Going from 0.32 or older to this version still needs `relevo install` once.
+
 ## 0.32.0 · 2026-12-30
 
 - **Support multiple Codex accounts with separate launchers and `CODEX_HOME` folders.** Configure `CODEX_ACCOUNTS` (and optional per-context `CONTEXTS[].codexAccount`) in `config.js` or **Settings › Codex** for separate purposes such as personal and work. Each account gets isolated `CODEX_HOME` launches and `.zshrc` protection, independent `codex app-server` quota reads, per-account token attribution (migrating legacy `"codex"` rows without double-counting), multi-home session discovery, live terminal account labeling and cleanup, per-context Runs / Second opinion / Agents sidebar isolation without cross-account Codex quota pooling, note-based Codex-to-Codex handoffs, and reviewer sandbox denial of every configured `<home>/auth.json` across Claude, Codex, and Antigravity reviewers. Work saved for an account that was renamed or removed, Claude ones included, is refused instead of starting on the first account.

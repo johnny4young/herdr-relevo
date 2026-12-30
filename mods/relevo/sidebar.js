@@ -35,6 +35,7 @@ import { TurnWatch } from "./turns.js";
 import { watchFableLimit } from "./fable-limit.js";
 import { clearReviewerLabels } from "./reviewer-labels.js";
 import { smokeAfterUpdate } from "./smoke-watch.js";
+import { updateFromBrew } from "./brew-update.js";
 import { taskBag } from "./lib/tasks.js";
 
 // Chip and label; wide enough for an 8-letter account name.
@@ -124,6 +125,9 @@ export class Sidebar {
     // After the window settles, so mods still loading don't count as errors.
     bag.track(cx.timer.after(3000, (cx) => bag.track(cx.spawn(async () => { await maybeNotifyQuotaMigration(); }))));
     bag.track(cx.timer.after(60000, (cx) => bag.track(cx.spawn(async () => { await smokeAfterUpdate(); }))));
+    const update = (cx) => bag.replace("brew-update", cx.spawn(async () => { await updateFromBrew(); }));
+    bag.track(cx.timer.after(10000, update));
+    bag.track(cx.timer.every(60000, update));
     bag.track(cx.timer.every(20000, (cx) => bag.track(cx.spawn(async () => {
       await this.contexts.tick();
     }))));

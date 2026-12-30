@@ -206,6 +206,11 @@ export class ReviewDiff {
     }));
   }
 
+  // What a reload would lose; saved comments are kept.
+  inUse() {
+    return Boolean((this.editing !== null && this.input.value().trim()) || this.sending || this.posting);
+  }
+
   close() {
     taskBag(this).cancelAll();
     this.closed = true;

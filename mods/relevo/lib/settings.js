@@ -23,9 +23,9 @@ export const slug =(label) => (label ?? "").toLowerCase().normalize("NFKD").repl
 export const parseList = (text) => (text ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 
 // The ABOUT line: what is installed, and a newer release when GitHub has one.
-export function aboutLine({ relevo, herdr, latest }) {
+export function aboutLine({ relevo, herdr, latest, homebrew = null }) {
   const parts = [`Relevo ${relevo ?? "not installed by install.sh"}`, herdr && `Herdr ${herdr}`].filter(Boolean);
-  const update = relevo && newer(latest, relevo) ? `${latest} available: relevo update, or run the installer again (in a clone, after git pull --ff-only)` : null;
+  const update = relevo && newer(latest, relevo) ? `${latest} available: ${homebrew ?? "relevo update, or run the installer again (in a clone, after git pull --ff-only)"}` : null;
   return { text: parts.join(" · "), update };
 }
 

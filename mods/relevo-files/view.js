@@ -14,6 +14,8 @@ export class FileView {
     this.editor.load(cx);
   }
 
+  inUse() { return Boolean(this.editor?.inUse()); }
+
   close() {
     this.editor?.close();
   }

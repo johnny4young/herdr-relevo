@@ -399,9 +399,12 @@ Herdr doesn't update mods from others, and adding Relevo again installs a rename
 
 ```sh
 brew upgrade johnny4young/tap/relevo
-relevo install
-relevo doctor
 ```
+
+With Herdr open, Relevo installs that version into Herdr within a minute or so, and says so. It waits while a run is
+active, a dialog is open, or a panel holds unsaved text or an action under way; **Settings › About** says which, with
+**Update now**. If the install fails, it says why there, with **Retry**. `relevo install` does the same by hand; run it once after upgrading
+from 0.32 or older.
 
 **Release installer (no clone):**
 
@@ -517,7 +520,8 @@ shows.
   subscription to your GitHub account for 24 hours; without it Relevo asks every 20 seconds or so. Relevo
   re-runs failed jobs with `gh run rerun --failed`. **Save checkpoint** stores a git tree under `refs/relevo/seen/` for **Since I looked**. **Mark file viewed** and **Mark all viewed** track reviewed file contents separately.
 - The installer (`install.sh`, `scripts/relevo.mjs`) writes only inside the Herdr app folder: the mods, the layout, the
-  keys it adds to `keys.json`, and `relevo-install/` (a sha256 of each file it installed, and backups of what it replaced).
+  keys it adds to `keys.json`, and `relevo-install/` (a sha256 of each file it installed, and backups of what it replaced). After `brew upgrade`, Relevo
+  runs that installer itself from Homebrew's folder, and keeps what it printed in `relevo-install/brew-update`.
 - Runs keep their state in `~/.config/herdr-app/relevo-workflow/` (tasks, attempts, agent reports and status lines, evidence up to 100 MB, the archive, the command of a handoff or late reviewer tab, with its opening prompt, until about an hour after that terminal ends while Relevo is open, and briefly how a handoff ended) and run metadata in `~/.config/herdr-app/relevo-goals.json`. While a run is working, a coordinator (`node`, started with `hc run --bg`) sends each agent its task with `hc send`, runs the checks you configured in the run's checkout with your login shell's PATH (read once from `zsh -ilc`), and exits after ten minutes with nothing left to do. A worktree run adds a worktree under `~/.herdr/worktrees/` and a `run/…` branch; it commits to that branch only when you accept, and pushes it and runs `gh pr create --draft` only when you click **Open draft PR**.
 - Shows OS notifications through Herdr when it offers them (`systemNotify`), else on macOS with `terminal-notifier` when installed, else `osascript`, and on Linux with `notify-send`. Settings › Alerts can skip Herdr's.
 - Optional companion & resilience features (all opt-in or strictly scoped):
