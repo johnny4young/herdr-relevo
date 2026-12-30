@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const modsDir = join(root, "mods");
-const workflowsDir = join(root, ".github", "workflows");
+const githubDir = join(root, ".github");
 const relevoLibDir = realpathSync(join(modsDir, "relevo", "lib"));
 
 function collectSymlinks(dir, out = []) {
@@ -48,10 +48,10 @@ test("every mod has a valid mod.json pointing to an existing entry file", () => 
 test("every workflow pins each external action to one commit and never inherits secrets", () => {
   const bad = [];
   const pins = new Map();
-  for (const name of readdirSync(workflowsDir).filter((f) => /\.ya?ml$/.test(f))) {
-    for (const line of readFileSync(join(workflowsDir, name), "utf8").split(/\r?\n/)) {
+  for (const name of readdirSync(githubDir, { recursive: true }).filter((f) => /(^workflows\/[^/]+|(^|\/)action)\.ya?ml$/.test(f))) {
+    for (const line of readFileSync(join(githubDir, name), "utf8").split(/\r?\n/)) {
       if (/^\s*#/.test(line)) continue;
-      // Any "inherit" or unusual spelling of "uses" fails, so no YAML parsing is needed.
+      // A line check, not a YAML parser: it catches slips, not deliberately obfuscated YAML.
       if (/\binherit\b/i.test(line.replace(/#.*/, ""))) bad.push(`${name}: ${line.trim()}`);
       if (!/\buses["']?\s*:/.test(line)) continue;
       const use = line.match(/^\s*(?:- )?uses: (?:\.\/\S+|([\w.-]+\/[\w.-]+)[\w./-]*@([0-9a-f]{40} # v\d+\.\d+\.\d+))$/);
@@ -60,6 +60,6 @@ test("every workflow pins each external action to one commit and never inherits 
     }
   }
   assert.deepEqual(bad, []);
-  assert.ok(pins.size > 0, "no external actions found under .github/workflows");
+  assert.ok(pins.size > 0, "no external actions found under .github");
   assert.deepEqual([...pins].filter(([, found]) => found.size > 1), []);
 });
