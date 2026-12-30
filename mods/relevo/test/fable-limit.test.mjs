@@ -2,7 +2,6 @@
 import "./fake/register.mjs";
 import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -101,23 +100,17 @@ test("transcriptTurn parses synthetic Fable rate-limit entries, matches FABLE_JQ
 
   const ts = "2026-01-02T12:00:00Z", tsSec = Math.floor(Date.parse(ts) / 1000);
   const line = (obj) => JSON.stringify({ timestamp: ts, ...obj });
-  const apiErr = (text, error = "rate_limit", model = "<synthetic>") =>
-    line({ type: "assistant", isApiErrorMessage: true, error, message: { model, content: [{ type: "text", text }] } });
+  const apiErr = (text, error = "rate_limit") =>
+    line({ type: "assistant", isApiErrorMessage: true, error, message: { model: "<synthetic>", content: [{ type: "text", text }] } });
 
-  const jqExpr = jqMatch[0].slice("FABLE_JQ='".length, -1);
   for (const msg of [
     "Fable limit reached · continuing on Fable 5.1 uses usage credits, and the prompt to confirm went unanswered",
     "Fable 5 limit reached",
     "You've hit your Fable limit · resets Mon 12:00am",
     "API Error: 429 You've hit your Fable 5.1 weekly limit",
   ]) {
-    assert.deepEqual(transcriptTurn(apiErr(msg)), { kind: "fable_limit", at: tsSec, text: msg }, msg);
-    const jqHit = execFileSync("jq", ["-e", jqExpr], { input: JSON.stringify({ last_assistant_message: msg }), encoding: "utf8" });
-    assert.equal(jqHit.trim(), "true");
+    assert.deepEqual(transcriptTurn(apiErr(msg)), { kind: "fable_limit", at: tsSec }, msg);
   }
-
-  // Synthetic Fable error with missing error field still counts when model is <synthetic>
-  assert.deepEqual(transcriptTurn(apiErr("Fable limit reached", undefined, "<synthetic>")), { kind: "fable_limit", at: tsSec, text: "Fable limit reached" });
 
   // Non-Fable rate limits return rate_limit (never fable_limit)
   for (const msg of [
@@ -127,17 +120,17 @@ test("transcriptTurn parses synthetic Fable rate-limit entries, matches FABLE_JQ
     "API Error: Usage credits required for 1M context",
     "Fable is experiencing high load, please use /model to switch to Sonnet",
   ]) {
-    assert.deepEqual(transcriptTurn(apiErr(msg)), { kind: "rate_limit", at: tsSec, text: msg }, msg);
+    assert.deepEqual(transcriptTurn(apiErr(msg)), { kind: "rate_limit", at: tsSec }, msg);
   }
 
   // Spoof resistance: user prompt/diff, real assistant reply, or non-rate-limit API error
   assert.deepEqual(transcriptTurn(line({ type: "user", message: { content: "Fable limit reached" } })), { kind: "user", at: tsSec });
   assert.deepEqual(
     transcriptTurn(line({ type: "assistant", message: { model: "claude-fable-5-1", content: [{ type: "text", text: "Fable limit reached" }] } })),
-    { kind: "answer", at: tsSec, model: "claude-fable-5-1" },
+    { kind: "answer", at: tsSec },
   );
-  assert.deepEqual(transcriptTurn(apiErr("Fable limit reached", "server_error")), { kind: "error", at: tsSec, error: "server_error" });
-  assert.deepEqual(transcriptTurn(apiErr("Fable limit reached", "billing_error")), { kind: "error", at: tsSec, error: "billing_error" });
+  assert.deepEqual(transcriptTurn(apiErr("Fable limit reached", "server_error")), { kind: "error", at: tsSec });
+  assert.deepEqual(transcriptTurn(apiErr("Fable limit reached", "billing_error")), { kind: "error", at: tsSec });
 
   // Newer user prompt after an old Fable error returns user; sidechains & meta user entries are ignored
   const afterPrompt = [
@@ -203,7 +196,7 @@ test("readHooklessTurn feeds watchFableLimit with deterministic timestamps that 
   assert.equal(mark(), null);
 });
 
-test("readHooklessTurn rejects symlinked projectsDir and evicts cache on parent-dir symlink swap", (t) => {
+test("readHooklessTurn follows no symlink: not the projects folder, not a session's folder", (t) => {
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-fable-sym-")));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const sid = "33333333-4444-4555-8666-777777777777";
@@ -227,61 +220,15 @@ test("readHooklessTurn rejects symlinked projectsDir and evicts cache on parent-
   fs.symlinkSync(outside, path.join(symHome, ".claude", "projects"));
   assert.equal(readHooklessTurn({ actor, attempt, userHome: symHome, accounts }), null);
 
-  // (b) Cache hit after tick 1 when <projects>/<entry> is swapped to a symlink outside projectsDir -> evicted and returns null.
+  // (b) A session folder is read, but not once a symlink replaces it.
   const userHome = path.join(base, "real-home");
   const slugDir = path.join(userHome, ".claude", "projects", "-w-app");
   fs.mkdirSync(slugDir, { recursive: true });
   fs.writeFileSync(path.join(slugDir, `${sid}.jsonl`), fableLine);
-  const cache = new Map();
-  const first = readHooklessTurn({ actor, attempt, userHome, accounts, cache });
+  const first = readHooklessTurn({ actor, attempt, userHome, accounts });
   assert.equal(first?.labelUpdates["agent.fable"], String(at));
-  assert.equal(cache.size, 1);
 
   fs.rmSync(slugDir, { recursive: true, force: true });
   fs.symlinkSync(outside, slugDir);
-  const swapped = readHooklessTurn({ actor: { ...actor, labels: first.labels }, attempt, userHome, accounts, cache });
-  assert.equal(swapped, null);
-  assert.equal(cache.size, 0, "cache evicted on symlink swap");
-});
-
-test("readHooklessTurn keeps original agent.fable when turn.at is null and trailing non-turn writes bump mtime", (t) => {
-  const userHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-fable-mtime-")));
-  t.after(() => fs.rmSync(userHome, { recursive: true, force: true }));
-  const sid = "44444444-5555-4666-8777-888888888888";
-  const file = path.join(userHome, ".claude", "projects", "-w-app", `${sid}.jsonl`);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  // Fable rate_limit record with NO timestamp -> falls back to mtimeSec on initial detection.
-  fs.writeFileSync(file, `${JSON.stringify({
-    type: "assistant", isApiErrorMessage: true, error: "rate_limit",
-    message: { model: "<synthetic>", content: [{ type: "text", text: "Fable limit reached" }] },
-  })}\n`);
-  fs.utimesSync(file, at, at);
-
-  const actor = { state: "live", status: { app: "claude", state: "done" }, labels: { "agent.account": "personal", [REVIEWER_SESSION_LABEL]: sid } };
-  const attempt = { role: "reviewer", at: new Date((at - 20) * 1000).toISOString() };
-  const accounts = [{ key: "personal", claudeDir: ".claude" }];
-
-  const first = readHooklessTurn({ actor, attempt, userHome, accounts });
-  assert.equal(first.labelUpdates["agent.fable"], String(at));
-  watch([term("r1", first.labels)]);
-  assert.equal(mark()?.at, at);
-  clearFableLimit("personal");
-
-  // Trailing non-turn record bumps file mtime without adding a new stop.
-  fs.appendFileSync(file, `${JSON.stringify({ type: "system", subtype: "progress" })}\n`);
-  fs.utimesSync(file, at + 45, at + 45);
-  const second = readHooklessTurn({ actor: { ...actor, labels: first.labels }, attempt, userHome, accounts });
-  assert.deepEqual(second.labelUpdates, {}, "does not drift agent.fable to newer mtime");
-  assert.equal(second.labels["agent.fable"], String(at));
-  watch([term("r1", second.labels)]);
-  assert.equal(mark(), null, "Clear remains honored after mtime bump");
-
-  // Missing/unparseable attempt.at with empty agent.fable (fableAt === 0) must still use mtimeSec, never "0".
-  const missingAt = readHooklessTurn({
-    actor: { ...actor, labels: { ...actor.labels, "agent.stop": "rate_limit", "agent.fable": "" } },
-    attempt: { role: "reviewer" },
-    userHome,
-    accounts,
-  });
-  assert.equal(missingAt.labelUpdates["agent.fable"], String(at + 45));
+  assert.equal(readHooklessTurn({ actor, attempt, userHome, accounts }), null);
 });

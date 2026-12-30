@@ -21,157 +21,49 @@ const CLOSED = 'Plan limit reached, and its terminal was closed. Unlock the task
 const PASSED = 'Plan limit reached; quota reset passed without resuming. Resume or hand off the agent.';
 
 const TAIL_BYTES = 65536;
-const TRANSCRIPT_CACHE_MAX = 128;
 
-function cleanRelativeDir(dir) {
-  if (typeof dir !== 'string' || !dir || dir.startsWith('/') || dir.includes('\0')) return null;
-  const parts = dir.replace(/\/+$/, '').split('/');
-  if (!parts.length || parts.some((p) => !p || p === '.' || p === '..')) return null;
-  return parts.join('/');
-}
-
-function statRegularFile(filePath) {
+// The end of a session's transcript, wherever Claude keeps its folder. Links are not followed.
+function transcriptTail(projects, sessionId) {
+  let folders;
   try {
-    const stat = fs.lstatSync(filePath);
-    if (!stat.isFile() || stat.isSymbolicLink()) return null;
-    return { path: filePath, size: stat.size, mtimeSec: Math.floor(stat.mtimeMs / 1000) };
-  } catch {
-    return null;
-  }
-}
-
-function resolvedProjectsDir(userHome, claudeDir) {
-  if (!userHome) return null;
-  const cleanDir = cleanRelativeDir(claudeDir);
-  if (!cleanDir) return null;
-  const projectsDir = path.join(userHome, cleanDir, 'projects');
-  try {
-    const stat = fs.lstatSync(projectsDir);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return null;
-    const projectsReal = fs.realpathSync(projectsDir);
-    const prefix = projectsReal.endsWith(path.sep) ? projectsReal : `${projectsReal}${path.sep}`;
-    return { projectsDir, projectsReal, prefix };
-  } catch {
-    return null;
-  }
-}
-
-function isConfinedProjectDir(dirPath, prefix) {
-  try {
-    const stat = fs.lstatSync(dirPath);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
-    return fs.realpathSync(dirPath).startsWith(prefix);
-  } catch {
-    return false;
-  }
-}
-
-function findSessionTranscript(base, sessionId) {
-  if (!base || !SESSION_UUID.test(sessionId ?? '')) return null;
-  let entries;
-  try { entries = fs.readdirSync(base.projectsDir, { withFileTypes: true }); } catch { return null; }
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-    const entryDir = path.join(base.projectsDir, entry.name);
-    if (!isConfinedProjectDir(entryDir, base.prefix)) continue;
-    const hit = statRegularFile(path.join(entryDir, `${sessionId}.jsonl`));
-    if (hit) return hit;
+    if (fs.lstatSync(projects).isSymbolicLink()) return null;
+    folders = fs.readdirSync(projects, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+  } catch { return null; }
+  for (const folder of folders) {
+    const file = path.join(projects, folder.name, `${sessionId}.jsonl`);
+    let fd;
+    try {
+      fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile()) continue;
+      const tail = Buffer.alloc(Math.min(stat.size, TAIL_BYTES));
+      const read = fs.readSync(fd, tail, 0, tail.length, stat.size - tail.length);
+      return { file, tail: tail.toString('utf8', 0, read) };
+    } catch { /* not in this folder */ } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
   }
   return null;
 }
 
-function readTail(filePath, size, maxBytes = TAIL_BYTES) {
-  if (!Number.isFinite(size) || size <= 0) return '';
-  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0);
-  let fd;
-  try {
-    fd = fs.openSync(filePath, flags);
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile()) return null;
-    const actualSize = stat.size;
-    if (actualSize <= 0) return '';
-    const len = Math.min(actualSize, maxBytes);
-    const offset = Math.max(0, actualSize - len);
-    const buf = Buffer.allocUnsafe(len);
-    const bytesRead = fs.readSync(fd, buf, 0, len, offset);
-    return buf.subarray(0, bytesRead).toString('utf8');
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) {
-      try { fs.closeSync(fd); } catch { /* ignore */ }
-    }
+// The labels a Claude reviewer's hooks would have set: it runs without them, so they come from its transcript.
+export function readHooklessTurn({ actor, attempt, userHome, accounts }) {
+  const labels = actor.labels ?? {}, sessionId = labels[REVIEWER_SESSION_LABEL];
+  if (attempt.role !== 'reviewer' || !SESSION_UUID.test(sessionId ?? '') || statusOf(actor) === 'working') return null;
+  const account = accounts.find((a) => a.key === labels['agent.account'] && providerOf(a) === PROVIDERS.claude && a.claudeDir);
+  const found = account && transcriptTail(path.join(userHome, account.claudeDir, 'projects'), sessionId);
+  if (!found) return null;
+  const turn = transcriptTurn(found.tail), desired = { 'agent.transcript': found.file };
+  // Both times are cut to seconds, and a limit from an earlier attempt says nothing of this one.
+  if (/_limit$/.test(turn?.kind) && turn.at >= Math.floor(Date.parse(attempt.at) / 1000) - 5) {
+    desired['agent.stop'] = 'rate_limit';
+    desired['agent.fable'] = turn.kind === 'fable_limit' ? String(turn.at) : '';
+  } else if (turn) {
+    desired['agent.stop'] = '';
+    desired[WAIT_RESET_LABEL] = '';
   }
-}
-
-// Inspects the tail of a hookless Claude reviewer's JSONL transcript to propagate Fable/rate-limit labels.
-export function readHooklessTurn({ actor, attempt, userHome, accounts = [], cache = null }) {
-  if (attempt?.role !== 'reviewer') return null;
-  const labels = actor?.labels ?? {};
-  const accountKey = labels['agent.account'];
-  const sessionId = labels[REVIEWER_SESSION_LABEL];
-  if (!accountKey || !sessionId || !SESSION_UUID.test(sessionId)) return null;
-  if (statusOf(actor) === 'working') return null;
-  const account = (accounts ?? []).find((a) => a?.key === accountKey && providerOf(a) === PROVIDERS.claude && a.claudeDir);
-  if (!account) return null;
-
-  const cacheKey = `${accountKey}:${sessionId}`;
-  const base = resolvedProjectsDir(userHome, account.claudeDir);
-  if (!base) {
-    cache?.delete(cacheKey);
-    return null;
-  }
-  let file = null;
-  if (cache?.has(cacheKey)) {
-    const cachedPath = cache.get(cacheKey);
-    if (!isConfinedProjectDir(path.dirname(cachedPath), base.prefix)) {
-      cache.delete(cacheKey);
-      return null;
-    }
-    file = statRegularFile(cachedPath);
-    if (!file) cache.delete(cacheKey);
-  }
-  if (!file) {
-    file = findSessionTranscript(base, sessionId);
-    if (!file) return null;
-    if (cache) {
-      if (cache.size >= TRANSCRIPT_CACHE_MAX && !cache.has(cacheKey)) cache.delete(cache.keys().next().value);
-      cache.set(cacheKey, file.path);
-    }
-  }
-
-  const tail = readTail(file.path, file.size);
-  if (tail === null) return null;
-  const turn = transcriptTurn(tail);
-  const desired = { 'agent.transcript': file.path };
-  let at = null;
-  if (turn !== null) {
-    const attemptAtMs = Date.parse(attempt.at ?? '');
-    const attemptStartSec = Number.isFinite(attemptAtMs) ? Math.floor(attemptAtMs / 1000) - 5 : 0;
-    const fableAt = Number(labels['agent.fable'] || 0);
-    const keepFableAt = turn.at === null && turn.kind === 'fable_limit' && labels['agent.stop'] === 'rate_limit' && fableAt > 0 && fableAt >= attemptStartSec;
-    at = keepFableAt ? fableAt : (turn.at ?? file.mtimeSec);
-    if (turn.kind === 'fable_limit' && at >= attemptStartSec) {
-      desired['agent.stop'] = 'rate_limit';
-      desired['agent.fable'] = String(at);
-    } else if (turn.kind === 'rate_limit' && at >= attemptStartSec) {
-      desired['agent.stop'] = 'rate_limit';
-      desired['agent.fable'] = '';
-    } else if (
-      (turn.kind === 'answer' && at >= fableAt)
-      || (turn.kind === 'user' && at >= fableAt && at >= attemptStartSec)
-      || turn.kind === 'error'
-      || ((turn.kind === 'fable_limit' || turn.kind === 'rate_limit') && at < attemptStartSec)
-    ) {
-      if (labels['agent.stop'] === 'rate_limit') desired['agent.stop'] = '';
-      if (labels[WAIT_RESET_LABEL]) desired[WAIT_RESET_LABEL] = '';
-    }
-  }
-  const labelUpdates = {};
-  for (const [k, v] of Object.entries(desired)) {
-    if ((labels[k] ?? '') !== v) labelUpdates[k] = v;
-  }
-  return { path: file.path, turn, at, labelUpdates, labels: { ...labels, ...labelUpdates } };
+  const labelUpdates = Object.fromEntries(Object.entries(desired).filter(([k, v]) => (labels[k] ?? '') !== v));
+  return { labelUpdates, labels: { ...labels, ...labelUpdates } };
 }
 
 function savedQuota(userHome, account, nowSec) {

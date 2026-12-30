@@ -35,37 +35,19 @@ export const fableLimit = (limits, key, model, now = Date.now() / 1000) => (isFa
 // Matches FABLE_JQ in hooks/relevo-labels.sh.
 export const FABLE_LIMIT_TEXT = /\bfable(?: [0-9.]+)?(?: weekly)? limit\b/i;
 
-function assistantText(message) {
-  if (typeof message === "string") return message;
-  if (Array.isArray(message?.content)) {
-    return message.content.filter((c) => c?.type === "text" && typeof c.text === "string").map((c) => c.text).join("\n");
-  }
-  return typeof message?.content === "string" ? message.content : "";
-}
-
-// Last meaningful turn in a Claude JSONL session transcript tail. Only structured API error records count as limits.
-export function transcriptTurn(text) {
-  const lines = String(text ?? "").split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const raw = lines[i].trim();
-    if (!raw) continue;
+// The last turn in the tail of a Claude transcript. Only the errors Claude Code writes itself count as a limit, so text
+// that names one, in a prompt or an answer, does not.
+export function transcriptTurn(tail) {
+  for (const line of tail.split("\n").reverse()) {
     let e;
-    try { e = JSON.parse(raw); } catch { continue; }
-    if (!e || typeof e !== "object" || e.isSidechain === true) continue;
-    const ms = typeof e.timestamp === "string" ? Date.parse(e.timestamp) : NaN;
-    const at = Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
-    if (e.type === "user" && !e.isMeta) return { kind: "user", at };
-    if (e.type !== "assistant") continue;
-    if (e.isApiErrorMessage === true) {
-      const msg = assistantText(e.message);
-      const err = String(e.error ?? "").toLowerCase();
-      const rateLimit = err === "rate_limit" || (!err && e.message?.model === "<synthetic>" && FABLE_LIMIT_TEXT.test(msg));
-      if (!rateLimit) return { kind: "error", at, error: err || "error" };
-      return { kind: FABLE_LIMIT_TEXT.test(msg) ? "fable_limit" : "rate_limit", at, text: msg };
-    }
-    if (e.message?.model && e.message.model !== "<synthetic>") {
-      return { kind: "answer", at, model: e.message.model };
-    }
+    try { e = JSON.parse(line); } catch { continue; } // the first line of a tail is cut
+    const at = Math.floor(Date.parse(e?.timestamp) / 1000);
+    if (!at || e.isSidechain || e.isMeta || !["user", "assistant"].includes(e.type)) continue;
+    if (e.type === "user") return { kind: "user", at };
+    if (!e.isApiErrorMessage) return { kind: "answer", at };
+    if (e.error !== "rate_limit") return { kind: "error", at };
+    const said = [e.message?.content].flat().map((c) => c?.text ?? "").join("\n");
+    return { kind: FABLE_LIMIT_TEXT.test(said) ? "fable_limit" : "rate_limit", at };
   }
   return null;
 }

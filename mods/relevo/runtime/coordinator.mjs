@@ -55,7 +55,6 @@ const CLI_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cli.mj
 export function createRuntime({ home, userHome = os.homedir(), runCommand = run, clock = Date.now, fingerprintImpl = fingerprint, checksImpl = runChecks, diffImpl = changeOf, snapshotImpl = snapshotAttempt, refreshSnapshotImpl = refreshSnapshotReview, healthImpl = null, machineLimits = config.MACHINE_LIMITS ?? null, repoRuns = config.REPO_RUNS ?? null, accounts = config.ACCOUNTS ?? [], acceptCommandImpl = null, loadReviewRulesImpl = loadReviewRules, wake = () => {} } = {}) {
   const dir = privateDir(stateDir(home));
   const checkRuns = new Map();
-  const sessionTranscripts = new Map();
   let memoryGuard = { active: false, lastAlertAt: 0 };
   const reapedTerminals = new Set();
   let cachedHealth = null;
@@ -159,6 +158,11 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
   };
   const log = (doc, task, type, detail, actor) => event(doc, task, type, detail, actor, clock());
   const hc = (args) => runCommand(['hc', ...args], { timeout: 45000, limit: 65536 });
+  // Only what changes: a tick with nothing new writes nothing.
+  const setLabels = async (address, before, after) => {
+    const changed = Object.entries(after).filter(([key, value]) => (before?.[key] ?? '') !== value).map(([key, value]) => `${key}=${value}`);
+    if (changed.length) await hc(['label', address, ...changed]).catch(() => null);
+  };
   // A second opinion's writer may work in a folder of its checkout; a repository nested there is another checkout.
   const inCheckout = (dir, root) => {
     for (; dir !== root; dir = path.dirname(dir)) if (dir === path.dirname(dir) || fs.existsSync(path.join(dir, '.git'))) return false;
@@ -812,13 +816,9 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
         return;
       }
       if (!agentDone && attempt.role === 'reviewer' && state.labels?.[REVIEWER_SESSION_LABEL]) {
-        const probed = readHooklessTurn({ actor: state, attempt, userHome, accounts, cache: sessionTranscripts });
-        const cur = state.labels ?? {};
-        const updates = { ...(probed?.labelUpdates ?? {}) };
-        if (cur['agent.stop'] === 'rate_limit' || updates['agent.stop'] === 'rate_limit') updates['agent.stop'] = '';
-        if (cur[WAIT_RESET_LABEL] || updates[WAIT_RESET_LABEL]) updates[WAIT_RESET_LABEL] = '';
-        const labelArgs = Object.entries(updates).filter(([k, v]) => (cur[k] ?? '') !== v).map(([k, v]) => `${k}=${v}`);
-        if (labelArgs.length) await hc(['label', attempt.address, ...labelArgs]).catch(() => null);
+        const probed = readHooklessTurn({ actor: state, attempt, userHome, accounts });
+        // It reported, so a limit its last message met stops nothing here; `agent.fable` still marks the account.
+        await setLabels(attempt.address, state.labels, { ...probed?.labels, 'agent.stop': '', [WAIT_RESET_LABEL]: '' });
       }
       let revision, checks = task.checksResult, refreshedBase = null;
       if (attempt.role === 'executor' && status === 'completed') {
@@ -902,10 +902,9 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
     if (!agentDone && !attempt.timedOut) {
       const seen = seenTerminal(await hc(['get', '--json', attempt.address]).catch(() => null));
       if (seen.state === 'known') {
-        const probed = readHooklessTurn({ actor: seen.actor, attempt, userHome, accounts, cache: sessionTranscripts });
+        const probed = readHooklessTurn({ actor: seen.actor, attempt, userHome, accounts });
         if (probed) {
-          const labelArgs = Object.entries(probed.labelUpdates).map(([k, v]) => `${k}=${v}`);
-          if (labelArgs.length) await hc(['label', attempt.address, ...labelArgs]).catch(() => null);
+          await setLabels(attempt.address, seen.actor.labels, probed.labels);
           seen.actor = { ...seen.actor, labels: probed.labels };
         }
       }
