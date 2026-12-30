@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The MCP server hides more kinds of secrets, and hides them in branch names too.** It now also redacts Google, npm, GitLab, Hugging Face and Stripe live keys and Slack and Discord webhook URLs, in titles, notes, run branches and Land Train bases.
 - **Comparison guide updated for T3 Code `v0.1.18` and Paradev `v2.1.0`.** Added T3 Code across all dimensions in [docs/comparison.md](docs/comparison.md) and refreshed Paradev for `desktop-v2.1.0` / `cli-v2.1.0` (including Managed router policy, mobile limit recovery, per-automation model selection, and the standalone updater warning).
 - **Homebrew installs match checkout hashes bit for bit, and the README and landing page cover Homebrew and release installs.** Removed unused Node shebangs from `mods/relevo/runtime/*.mjs` so Homebrew no longer rewrites them during installation, and documented `brew install johnny4young/tap/relevo`, `install-release.sh`, and `relevo update` in `README.md` and `site/index.html`.
 
