@@ -409,6 +409,10 @@ test("Codex and Antigravity reviewers' checkouts are named as the disk spells th
   }
   assert.equal(await reviewerRoot("codex", path.join(dir, "does-not-exist")), path.join(dir, "does-not-exist"));
   await assert.rejects(reviewerRoot("agy", path.join(dir, "does-not-exist")), /^Error: Antigravity did not open: the real path of .*does-not-exist could not be read$/, "nothing would try its rules");
+  const disk = fake.exec;
+  fake.exec = (cmd, args) => (cmd === "realpath" ? { code: 0, stdout: `${args.at(-1)}\n` } : disk(cmd, args));
+  await assert.rejects(reviewerRoot("agy", path.join(dir, "does-not-exist")), /could not be read$/, "GNU realpath answers for a missing last part");
+  fake.exec = disk;
   assert.equal(await reviewerRoot("personal", link), link, "Claude keeps the path as given");
 });
 

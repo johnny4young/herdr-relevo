@@ -24,10 +24,11 @@ export function reviewerChecks({ exec, home, appHome, nodeBin }) {
     if (!provider.needsRealRoot) return dir;
     const r = await exec("realpath", ["--", dir]).catch(() => null);
     const resolved = r?.code === 0 ? String(r.stdout ?? "").trim() : "";
-    if (resolved.startsWith("/")) return resolved;
-    // With no probe, nothing else catches rules that name another path.
-    if (!provider.reviewerProbe) throw Error(`${provider.short} did not open: the real path of ${dir} could not be read`);
-    return dir;
+    if (provider.reviewerProbe) return resolved.startsWith("/") ? resolved : dir;
+    // With no probe, nothing else catches rules that name another path. GNU realpath answers for a missing last part.
+    const there = resolved.startsWith("/") && (await exec("test", ["-d", resolved]).catch(() => null))?.code === 0;
+    if (!there) throw Error(`${provider.short} did not open: the real path of ${dir} could not be read`);
+    return resolved;
   }
 
   // Throws unless the CLI applies the permissions in `args` and keeps project-local config inactive. `afterTrust`: as it
