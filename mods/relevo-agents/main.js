@@ -13,6 +13,7 @@ import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, tra
 import { cacheState, contextWindowFor, formatModelName, kTokens } from "./lib/pulse.js";
 import { RADIUS } from "./lib/scale.js";
 import { taskBag } from "./lib/tasks.js";
+import { isMacOS, openAppBundle, openExternal, openUrl } from "./lib/platform.js";
 import { cardFact, cardTitle, hoverCard, menu, menuFocus, menuTitle } from "./lib/controls.js";
 
 export { leadPanes, folderOfSpace };
@@ -210,7 +211,7 @@ function prTag(t, a, pr) {
     .hover((s) => s.text_color(t.foreground)).tooltip(`${says ? `${says} · ` : ""}Open PR #${pr.number}`)
     .on_click((_e, cx) => {
       cx.stop_propagation();
-      if (/^https:\/\//.test(pr.url)) exec("open", [pr.url]);
+      openUrl(pr.url);
     })
     .child(`#${pr.number}`)
     .when(Boolean(glyph), (el) => el.child(div().font_semibold().text_color(t[color]).child(glyph)))
@@ -402,7 +403,7 @@ export default class Agents extends View {
       // Its transcript was found in one of your accounts, so a copy can go on here.
       // Relevo settles the session once the copy runs.
       secondary: s.account && !(now - shared("relevo.desktop.copying")?.[s.id]?.at < COPY_MS) ? { label: "Pull here", run: () => run(`relevo.pull-desktop-${s.id}`) } : null,
-      open: { label: "Desktop", tip: "Open in Claude Desktop", run: () => exec("open", [desktopLink(s.id)]) } });
+      open: { label: "Desktop", tip: "Open in Claude Desktop", run: () => openExternal(desktopLink(s.id)) } });
   }
 
   elsewhereRow(t, s, now) {
@@ -416,7 +417,7 @@ export default class Agents extends View {
         open: { label: "Open here", run: () => run(`relevo.attach-bg-${s.id}`) } });
     }
     return this.outsideRow(t, s, now, { prefix: "ew", where: s.app || null, settleKind: "elsewhere",
-      open: s.bundle ? { label: `Show ${s.app || "the app"}`, run: () => exec("open", ["-b", s.bundle]) } : null });
+      open: s.bundle && isMacOS() ? { label: `Show ${s.app || "the app"}`, run: () => openAppBundle(s.bundle) } : null });
   }
 
   // One section per state, everything shown. Claude Desktop and other terminals' sessions join the section of theirs.

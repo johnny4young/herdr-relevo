@@ -1,6 +1,7 @@
 // Tracks running local agents via `relevo.resume` labels and surfaces sessions dropped by a machine reboot.
 import { agents, exec, home, notify, setShared, shared, terminals } from "herdr";
 import { CODEX_ACCOUNTS, accountOf, allAccounts, findAccount, openInFolder, shellArgv } from "./accounts.js";
+import { REVIEWER_SESSION_LABEL } from "./lib/agent-wait.js";
 import { isExplicitCodexList } from "./lib/launch.js";
 import { DEFAULT_CODEX_HOME, codexAccountForHome, codexHomeDir, extractLauncherCodexHome, setsCodexHome } from "./lib/codex-home.js";
 import { PROVIDERS, providerOf, providerOfApp } from "./lib/providers.js";
@@ -113,7 +114,7 @@ export class ReviveWatch {
   needsCodexLabelCheck(termsList = terminals(), agentsList = agents()) {
     const liveAgents = new Set(agentsList.map((a) => a.address));
     for (const k of termsList) {
-      if (!k?.address || k.address.includes("/") || k.state !== "live") continue;
+      if (!k?.address || k.address.includes("/") || k.state !== "live" || k.labels?.[REVIEWER_SESSION_LABEL]) continue;
       const running = liveAgents.has(k.address);
       const label = normalizeAccount(k.labels?.["agent.account"]);
       const isCodex = running && (providerOfApp(k.agent) === PROVIDERS.codex || stripResumeFlags(k.foreground?.argv ?? k.argv).kind === "codex");
@@ -153,6 +154,7 @@ export class ReviveWatch {
       for (const k of terminals()) {
         if (!k?.address || k.address.includes("/") || k.state !== "live") continue;
         liveAddrs.add(k.address);
+        if (k.labels?.[REVIEWER_SESSION_LABEL]) continue;
         if (Number.isInteger(k?.foreground?.pid) && k.foreground.pid > 0) seenPids.add(k.foreground.pid);
         const running = liveAgents.has(k.address);
         const rec = parseRecord(k);

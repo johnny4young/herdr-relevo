@@ -120,6 +120,8 @@ test("a tab's command runs in a shell that stays: it reads as that command, ende
   fake.terminals[1].foreground.pid = 100;
   await restartTerminal({ ...ran, rerun: ["node", "it's here.mjs"] });
   assert.equal(calls(/^hc send w1/).at(-1), "hc send w1 node 'it'\\''s here.mjs'");
+  await restartTerminal({ ...ran, rerun: ["mytool", "attach", "--session-id", "42", "--port", "42"] });
+  assert.equal(calls(/^hc send w1/).at(-1), "hc send w1 mytool attach --session-id 42 --port 42", "a command is typed as it was");
   const odd = terminalRow(term("w3", { argv: [...wrap.slice(0, 4), "echo", "a\u001b[201~b"] }), { now: NOW });
   assert.deepEqual([odd.rerun, odd.canRestart], [null, false], "a control character is never typed back");
 });

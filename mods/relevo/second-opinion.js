@@ -6,8 +6,9 @@ import { sandbox } from "./lib/trusted-git.js";
 import { setSharedIfChanged } from "./shared-state.js";
 import { accountOf, runnableAccounts, blockDoubt, full, launchArgv, loadClaudeQuotas, providerFor, terminalAccountOf } from "./accounts.js";
 import { contextOf, resolveRunContext } from "./context.js";
+import { RUN_LAUNCH, labelledArgv, openAgent, repoChecks, reviewerLabels } from "./run-launch.js";
+import { newSessionId } from "./lib/launch.js";
 import { PROVIDERS } from "./lib/providers.js";
-import { RUN_LAUNCH, openAgent, repoChecks } from "./run-launch.js";
 import { newGoal } from "./lib/goals.js";
 import { writeGoal } from "./goals-store.js";
 import { runtimeCommand } from "./runtime-cli.js";
@@ -80,12 +81,14 @@ export async function askSecondOpinion(agent, cwd, cx) {
       throw Error(prepOut.error || prep.stderr || "Could not snapshot the checkout for review");
     }
     tree = prepOut.result;
-    const root = await reviewerRoot(reviewer, tree.path), args = runAgentArgs(reviewer, "reviewer", appHome(), root);
+    const root = await reviewerRoot(reviewer, tree.path);
+    const sessionId = providerFor(reviewer) === PROVIDERS.claude ? newSessionId() : null;
+    const args = runAgentArgs(reviewer, "reviewer", appHome(), root, { sessionId });
     await checkReviewerSandbox(reviewer, args, root);
     const checks = await repoChecks(tree.path);
     // Not an agent yet: it may be asking to trust the snapshot worktree, which the person answers from Runs.
     found = await openAgent({ name: repo, folder: tree.path, tab, label, cx, reviewer: { key: reviewer, args, root },
-      argv: launchArgv(reviewer, null, args, { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` }),
+      argv: labelledArgv(reviewerLabels(reviewer, { sessionId }), launchArgv(reviewer, null, args, { guardBin: tree.guardBin ?? `${appHome()}/relevo-workflow/guard/bin` })),
       ask: (trust) => launch(trust ? `${label} asks whether to trust ${repo} before it reviews.` : `Opening ${label} to review ${repo}…`, trust) });
     const result = await runtimeCommand({ action: "create", start: true, task: { goalId: goal.id, title: goal.title, criteria: goal.criteria,
       root: tree.path, reviewBase: tree.base, reviewSource: tree.source,

@@ -2,6 +2,7 @@ import { exec, home, notify, readTextFile, shared, setShared } from "herdr";
 import { contextOfPath, inFocus } from "./context.js";
 import { accountFromTranscript, desktopActivity, desktopChanges, desktopLink, desktopSession, parseStat, showable } from "./lib/desktop.js";
 import { SEED_MARK } from "./lib/handoff.js";
+import { openExternal } from "./lib/platform.js";
 import { claudeAccounts } from "./accounts.js";
 
 export const DESKTOP = "relevo.desktop";
@@ -13,7 +14,7 @@ const TRANSCRIPTS = 'h=$1; m=$2; shift 2; for id in "$@"; do for f in "$h"/.clau
   + 'stat -c "%Y %n" -- "$f" 2>/dev/null || stat -f "%m %N" -- "$f"; done; done; true';
 const TAIL_BYTES = 131072;
 
-export const openDesktop = (id) => exec("open", [desktopLink(id)]);
+export const openDesktop = (id) => openExternal(desktopLink(id));
 // What desktopSession reads of a session file; the rest (MCP configs and the like) can weigh hundreds of KB each.
 export function slim(d) {
   if (!d || typeof d !== "object") return null;

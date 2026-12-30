@@ -10,6 +10,7 @@ import { withLimit } from './host.mjs';
 import { statusOf } from './validation.mjs';
 import * as defaultConfig from '../config.js';
 import { accountOf, allAccounts, findAccount, launchArgv, providerFor } from '../lib/launch.js';
+import { isReviewer } from '../lib/agent-wait.js';
 import { HANDOFF_ACCOUNT_DIALOG_MODES, NOTES, OUTCOME_COMMAND, SEED_MARK, accountDialogEnv, handoffPlan, notePrompt, outcomeId, outcomesFolder, resumePrompt } from '../lib/handoff.js';
 import { atomicWriteArgv } from '../lib/atomic-write.js';
 import { withAccountDialog } from '../lib/settings.js';
@@ -29,7 +30,9 @@ async function stopAgent(host, address) {
   // One that can't be read may be working: only an agent known to be gone or resting is left alone.
   const seen = await host.exec('hc', ['get', address, '--json']);
   if (seen.code !== 0) return /"kind":\s*"(not_found|finished)"/.test(`${seen.stdout}${seen.stderr}`);
-  if (statusOf(JSON.parse(seen.stdout)) !== 'working') return true;
+  const agent = JSON.parse(seen.stdout);
+  if (isReviewer(agent)) throw Error("A reviewer can't continue elsewhere: its tool limits would be lost");
+  if (statusOf(agent) !== 'working') return true;
   const r = await host.exec('hc', ['interrupt', address, '--json']);
   try {
     if (r.code === 0) return ['stopped', 'exited'].includes(JSON.parse(r.stdout).outcome);
