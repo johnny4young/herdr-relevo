@@ -20,7 +20,7 @@ const { main } = await import("../runtime/cli.mjs");
 const { dropFolder } = await import("../lib/secrets.js");
 const { sweepDrops } = await import("../runtime/secret-cli.mjs");
 const { default: Relevo } = await import("../main.js");
-const { ACCOUNTS, CODEX, accountOf, launchArgv, resumeArgv, toggleRoutingPause } = await import("../accounts.js");
+const { ACCOUNTS, CODEX, CODEX_ACCOUNTS, accountOf, launchArgv, resumeArgv, toggleRoutingPause } = await import("../accounts.js");
 const { resetClock } = await import("../lib/time.js");
 
 const FROM = ACCOUNTS[0], TO = ACCOUNTS[1], TAB = `work · ${TO.letter}`, INTERRUPT = /^hc interrupt t1/;
@@ -640,6 +640,14 @@ test("an agent that can't be read may be working, so nothing starts beside it", 
   const result = await ask({ exec: async () => ({ code: 1, stdout: "", stderr: "timeout" }) });
   assert.match(result.error, /Couldn't stop this agent/);
   assert.deepEqual([tabNews(), kept().map((r) => r.error)], [[], [result.error]]);
+});
+
+test("an account that can't start doesn't stop the agent that would move to it", async (t) => {
+  CODEX_ACCOUNTS.push({ ...CODEX, key: "codex-bad", label: "Bad", home: null, invalidHome: "/abs/codex" });
+  t.after(() => CODEX_ACCOUNTS.pop());
+  const result = await ask({}, { payload: { terminal: "t1", to: "codex-bad", from: FROM.key, space: "sp1", tab: "work", cwd: "/work/app", transcript: SESSION, reason: null } });
+  assert.match(result.error, /Invalid Codex home for codex-bad/);
+  assert.deepEqual([calls(INTERRUPT), tabNews(), kept().length], [[], [], 1]);
 });
 
 test("an agent whose space can't take a tab isn't stopped", async () => {

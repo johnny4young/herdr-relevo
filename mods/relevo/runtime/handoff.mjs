@@ -133,6 +133,7 @@ async function writeNote(host, { terminal, cwd, from, history = 0 }, to) {
 async function move(host, p, result, over, cfg) {
   const { to, source = null } = p;
   const fromDesktop = source === 'desktop';
+  launchArgv(to, null); // refuses an account that can't start, while this agent still runs
   if (!fromDesktop) {
     if (!await host.canOpenIn(p.space)) throw Error("Herdr can't open a tab beside this agent, so it wasn't stopped");
     if (!await stopAgent(host, p.terminal)) throw Error("Couldn't stop this agent, so nothing started");

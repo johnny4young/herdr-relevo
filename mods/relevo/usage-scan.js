@@ -161,6 +161,7 @@ export class UsageScanner {
       const cut = cutDay(), { listed, complete } = await this.list(), account = new Map();
       // An account's rows are its own once one of its files was read; until then those under its key are of who had it before.
       const read = new Set([...listed].filter(([path, { account: key }]) => this.state.files[path] && (this.state.files[path].account ?? "codex") === key).map(([, { account: key }]) => key));
+      const moves = new Map();
       let migrated = false;
       const changed = [];
       for (const [path, { size, account: key }] of listed) {
@@ -171,7 +172,7 @@ export class UsageScanner {
           if (oldAccount !== key) {
             f.account = key;
             migrated = true;
-            if (!read.has(oldAccount)) rekeyCodexRows(this.state, oldAccount, key);
+            if (!read.has(oldAccount) && !moves.has(oldAccount)) moves.set(oldAccount, key);
           }
         }
         if (f?.size === size) continue;
@@ -180,6 +181,7 @@ export class UsageScanner {
         account.set(path, key);
         changed.push({ path, size, from, prev: from ? f.prev ?? "" : "", kind });
       }
+      rekeyCodexRows(this.state, moves);
       const batches = [
         ...plan(changed.filter((c) => c.kind === "claude")).map((b) => ["claude", b]),
         ...plan(changed.filter((c) => c.kind === "codex")).map((b) => ["codex", b]),

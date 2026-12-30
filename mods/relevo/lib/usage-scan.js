@@ -317,19 +317,12 @@ export function addClaude(state, seen, file, { account, kind, project, cut }) {
   f.size = file.size;
 }
 
-// Re-keys existing Codex surface rows from a retired account key (e.g. "codex") to its new account key.
-export function rekeyCodexRows(state, fromAccount, toAccount) {
-  if (!fromAccount || !toAccount || fromAccount === toAccount) return false;
-  let moved = false;
-  for (const [key, values] of Object.entries(state.rows ?? {})) {
-    const parts = key.split("\t");
-    if (parts[2] !== "codex" || parts[1] !== fromAccount) continue;
-    delete state.rows[key];
-    parts[1] = toAccount;
-    addRow(state, parts.join("\t"), values);
-    moved = true;
-  }
-  return moved;
+// Moves Codex rows from each old account key to its new one, all at once: two accounts can swap theirs.
+export function rekeyCodexRows(state, moves) {
+  const moved = Object.entries(state.rows ?? {}).map(([key, values]) => [key, values, key.split("\t")])
+    .filter(([, , parts]) => parts[2] === "codex" && moves.has(parts[1]));
+  for (const [key] of moved) delete state.rows[key];
+  for (const [, values, parts] of moved) addRow(state, parts.with(1, moves.get(parts[1])).join("\t"), values);
 }
 
 // One Codex session's new events: keyed by session id so archiving, unarchiving or forking never counts a session twice.

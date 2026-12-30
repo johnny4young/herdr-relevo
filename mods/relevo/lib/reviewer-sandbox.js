@@ -1,6 +1,6 @@
 // Tries a reviewer's sandbox and project config isolation on its checkout before the reviewer opens. `host` runs the
 // commands: the panel's exec, or a process of its own (runtime/host.mjs).
-import { CODEX_ACCOUNTS, launchArgv, providerFor } from "./launch.js";
+import { CODEX_ACCOUNTS, launchArgv, providerFor, refuseUnknownHomes } from "./launch.js";
 import { codexAuthSecrets } from "./codex-home.js";
 import { PROBE_MARK, activeCodexProjectLayers } from "./providers.js";
 import { baseBin } from "./revive.js";
@@ -35,6 +35,7 @@ export function reviewerChecks({ exec, home, appHome, nodeBin, codexAuths = () =
   // Throws unless the CLI applies the permissions in `args` and keeps project-local config inactive. `afterTrust`: as it
   // would be once the checkout is trusted, before Relevo answers yes to that question.
   async function checkReviewerSandbox(key, args, root, argvOf = (rest) => launchArgv(key, null, rest), { afterTrust = false } = {}) {
+    refuseUnknownHomes(); // a restarted reviewer keeps its old arguments, so runArgsFor didn't look
     const provider = providerFor(key);
     if (!provider.reviewerProbe) return;
     const auths = typeof codexAuths === "function" ? codexAuths() : codexAuths;

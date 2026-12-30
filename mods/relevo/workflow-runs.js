@@ -11,7 +11,7 @@ import { contextOf, resolveRunContext } from "./context.js";
 import { PROVIDERS } from "./lib/providers.js";
 import { RUN_LAUNCH, answerTrust, launchSteps, ownFolderKeys, reportsFolder, repoChecks, runTab, trustKeys } from "./run-launch.js";
 import { launchStepsView } from "./deep-review-view.js";
-import { runArgsFor } from "./lib/launch.js";
+import { refuseUnknownHomes, runArgsFor } from "./lib/launch.js";
 import { taskBag } from "./lib/tasks.js";
 import { openTaskIn, runFolder } from "./lib/run-folder.js";
 import { checksText, parseChecks } from "./lib/run-checks.js";
@@ -97,6 +97,7 @@ export const roleLabel = (key) => (key ? accountOf(key).label : "no account");
 export function refuseBlockedRun(chosen, quotas) {
   const none = !chosen?.executor ? "writer" : !chosen.reviewer ? "reviewer" : null;
   if (none) throw Error(`No account of this repository's context can be the ${none}. Pick one, or turn one on in Settings`);
+  refuseUnknownHomes(); // before any work, since its reviewer would be refused at the end
   const blocked = [["Writer", chosen?.executor], ["Reviewer", chosen?.reviewer]]
     .filter(([, key]) => key && quotas?.[key]?.blocked)
     .map(([role, key]) => ({ says: `${role} (${accountOf(key).label}) is blocked (${quotas[key].blocked.reason})`, error: quotaError(key) }));

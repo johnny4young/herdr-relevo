@@ -350,7 +350,7 @@ test("usage-scan: attributes per Codex account, migrates retired codex rows on u
   const legacy = emptyState();
   addCodex(legacy, file1, { project: () => "app", cut: "2020-01-01" });
   assert.equal(reportOf(legacy, 1000).rows[0].account, "codex");
-  assert.equal(rekeyCodexRows(legacy, "codex", "codex-personal"), true);
+  rekeyCodexRows(legacy, new Map([["codex", "codex-personal"]]));
   assert.equal(reportOf(legacy, 1000).rows[0].account, "codex-personal");
 
   // UsageScanner migrates unchanged-size legacy files on scan without re-reading bytes.
@@ -383,6 +383,51 @@ test("usage-scan: attributes per Codex account, migrates retired codex rows on u
   scanner.state = moved;
   await scanner.scan();
   assert.deepEqual(JSON.parse(scanner.writtenReport).rows.map((r) => r.account), ["codex-personal"]);
+});
+
+test("accounts that trade folders each keep the history of the folder they now have", async (t) => {
+  t.after(restoreAccountsAndContexts);
+  const homes = [".codex", ".codex-work", ".codex-third"], ts = new Date().toISOString();
+  const pathIn = (home) => `/home/test/${home}/sessions/2026/${home}.jsonl`;
+  // A swap, a chain whose last account is new, and three in a circle; each also listed the other way round.
+  for (const [was, now] of [["ab", "ba"], ["ab", "bc"], ["abc", "bca"]]) for (const flip of [false, true]) {
+    const listed = [...now].map((key, i) => ({ ...ORIG_CODEX[0], key, label: key, home: homes[i], launcher: "codex" }));
+    CODEX_ACCOUNTS.splice(0, CODEX_ACCOUNTS.length, ...(flip ? listed.reverse() : listed));
+    const scanner = new UsageScanner(), noFile = { text: null, read: async () => null, write: async () => {} };
+    Object.assign(scanner, { state: emptyState(), dir: "/home/test/.local/state/relevo/usage", files: { state: noFile, report: noFile },
+      parts: Array.from({ length: 8 }, () => noFile), days: new Map(), seen: { forget() {} } });
+    [...was].forEach((account, i) => addCodex(scanner.state, { path: pathIn(homes[i]), size: 500, cwd: "/code/app", sid: `sid-${i}`,
+      events: [{ timestamp: ts }, { total_token_usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 10 ** i } }] }, { account, project: () => "app", cut: "2020-01-01" }));
+    fake.exec = (_cmd, args) => {
+      const home = homes.slice(0, was.length).find((name) => (args ?? []).join(" ").includes(`/${name}/sessions`));
+      return { code: 0, stdout: home ? `500 ${pathIn(home)}\n` : "" };
+    };
+    for (let pass = 0; pass < 2; pass++) {
+      await scanner.scan();
+      const output = Object.fromEntries(Object.entries(scanner.state.rows).map(([key, values]) => [key.split("\t")[1], values[3]]));
+      assert.deepEqual(output, Object.fromEntries([...now].map((key, i) => [key, 10 ** i])), `${was} → ${now}, pass ${pass + 1}`);
+    }
+  }
+});
+
+test("while a Codex home is unknown, no run prepares a worktree and no dropped reviewer comes back", async (t) => {
+  t.after(restoreAccountsAndContexts);
+  setTwoCodexAccounts();
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/code/app", config: {} });
+  const entry = { address: "t-rev", kind: "codex", session: "sess-rev-1", argv: ["codex", ...args], cwd: "/code/app", boot: "1000.1", account: "codex-personal", codexHome: "/home/test/.codex" };
+  const actions = [];
+  fake.exec = (_cmd, args) => {
+    if (/cli\.mjs$/.test(args?.[0] ?? "")) actions.push(JSON.parse(args.at(-1)).action);
+    return { code: 0, stdout: "" };
+  };
+  Object.assign(CODEX_ACCOUNTS[1], { home: null, invalidHome: "/abs/codex" });
+  for (const executor of ["codex-work", "personal"]) {
+    assert.throws(() => refuseBlockedRun({ executor, reviewer: "work" }, {}), /Set the Codex home of Codex Work/);
+  }
+  await assert.rejects(launchRun({ goalId: "g1", title: "T", root: "/code/app", criteria: "ok" }, null, fakeCx()), /Set the Codex home of Codex Work/);
+  assert.ok(!actions.includes("prepare-worktree"));
+  await assert.rejects(restartDroppedAgent(entry), /Set the Codex home of Codex Work/);
+  assert.deepEqual(fake.runs.filter(([name]) => ["tab.new", "space.new"].includes(name)), []);
 });
 
 test("ReviveWatch labels Codex before session arrives, clears stale labels, bounds 3s checks, and preserves launcher flags on restart", async (t) => {
