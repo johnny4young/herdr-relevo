@@ -207,9 +207,13 @@ test("a message that was not sent is kept a day, and its notice copies it", asyn
   const [file] = kept(), path = join(root, ".local/state/relevo/prompts", file);
   assert.equal(readFileSync(path, "utf8"), "a secret plan");
   assert.equal(sendNotice(result).action.name, `relevo.copy-message-${file.replace(".txt", "")}`);
-  await copyMessage(result.id);
-  assert.ok(fake.execs.some((line) => line.includes("pbcopy") && line.includes(path)));
+  const cx = fakeCx();
+  fake.read = (file) => (file === path ? readFileSync(path, "utf8") : null);
+  await copyMessage(result.id, cx);
+  assert.equal(cx.clipboard, "a secret plan");
   assert.equal(fake.notices.at(-1).title, "Message copied");
+  await copyMessage("11111111-2222-4333-8444-555555555555", cx);
+  assert.equal(fake.notices.at(-1).title, "That message is no longer kept");
   sweepPrompts(root);
   assert.equal(kept().length, 1);
   utimesSync(path, 1, 1);

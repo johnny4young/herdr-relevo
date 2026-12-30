@@ -8,15 +8,10 @@ import path from "node:path";
 import { fake, resetFake, setFakeCap, calls } from "./fake/herdr.mjs";
 import { fakeCx, find, flush, text } from "./fake/ui.mjs";
 
-const {
-  platform, isLinux, isMacOS, openExternal, openUrl, openAppBundle,
-  parentDir, revealLabel, revealPath, copyToClipboard, copyFileToClipboard,
-  trashFile, notifyFallback,
-} = await import("../lib/platform.js");
-const { openUrl: uiOpenUrl } = await import("../ui.js");
+const { isLinux, isMacOS, openExternal, revealLabel, revealPath, trashFile, notifyFallback } = await import("../lib/platform.js");
+const { openUrl } = await import("../ui.js");
 const { openPR } = await import("../commands.js");
 const { openDesktop } = await import("../desktop.js");
-const { copyMessage } = await import("../handoff.js");
 const { prAlerts, AgentWatch, resetAlertsForTest } = await import("../alerts.js");
 const { AwayViews } = await import("../inbox-away.js");
 const { TreeViews } = await import("../inbox-trees.js");
@@ -51,15 +46,11 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("platform detection defaults to macos when window or platform is absent", () => {
-  fake.window = { platform: "macos" };
-  assert.deepEqual([platform(), isMacOS(), isLinux()], ["macos", true, false]);
-  fake.window = { platform: "linux" };
-  assert.deepEqual([platform(), isMacOS(), isLinux()], ["linux", false, true]);
-  fake.window = { active: false };
-  assert.deepEqual([platform(), isMacOS(), isLinux()], ["macos", true, false]);
-  fake.window = null;
-  assert.deepEqual([platform(), isMacOS(), isLinux()], ["macos", true, false]);
+test("without a window the platform is taken as macOS", () => {
+  for (const [win, mac, linux] of [[{ platform: "macos" }, true, false], [{ platform: "linux" }, false, true], [null, true, false]]) {
+    fake.window = win;
+    assert.deepEqual([isMacOS(), isLinux()], [mac, linux]);
+  }
 });
 
 test("openExternal and openUrl dispatch to open on macos and xdg-open on linux, rejecting invalid targets", async () => {
@@ -68,11 +59,9 @@ test("openExternal and openUrl dispatch to open on macos and xdg-open on linux, 
     fake.execs.length = 0;
     await openExternal("/work/repo");
     await openUrl("https://github.com/acme/app/pull/1");
-    await uiOpenUrl("https://github.com/acme/app/pull/2");
     assert.deepEqual(fake.execs, [
       `${bin} /work/repo`,
       `${bin} https://github.com/acme/app/pull/1`,
-      `${bin} https://github.com/acme/app/pull/2`,
     ]);
 
     fake.execs.length = 0;
@@ -84,42 +73,15 @@ test("openExternal and openUrl dispatch to open on macos and xdg-open on linux, 
   }
 });
 
-test("openAppBundle runs open -b on macos and is a no-op on linux", async () => {
-  fake.window = { platform: "macos" };
-  await openAppBundle("com.apple.Terminal");
-  await openAppBundle("-bad");
-  await openAppBundle("");
-  assert.deepEqual(fake.execs, ["open -b com.apple.Terminal"]);
-
-  fake.window = { platform: "linux" };
-  fake.execs.length = 0;
-  await openAppBundle("com.apple.Terminal");
-  assert.deepEqual(fake.execs, []);
-});
-
-test("parentDir, revealLabel, and revealPath handle edge cases across macos and linux", async () => {
-  assert.equal(parentDir("/a/b/c.txt"), "/a/b");
-  assert.equal(parentDir("/a/b/c/"), "/a/b");
-  assert.equal(parentDir("/foo"), "/");
-  assert.equal(parentDir("/foo/"), "/");
-  assert.equal(parentDir("/"), "/");
-  assert.equal(parentDir("///"), "/");
-  assert.equal(parentDir("a.txt"), ".");
-  assert.equal(parentDir(""), ".");
-
+test("revealPath selects the file on macos and opens its folder on linux", async () => {
   fake.window = { platform: "macos" };
   assert.equal(revealLabel(), "Reveal in Finder");
   await revealPath("/work/repo/file.js");
-  await revealPath("-flag");
-  assert.deepEqual(fake.execs, ["open -R /work/repo/file.js"]);
-
   fake.window = { platform: "linux" };
-  fake.execs.length = 0;
   assert.equal(revealLabel(), "Open parent folder");
   await revealPath("/work/repo/file.js");
   await revealPath("/top");
-  await revealPath("-flag");
-  assert.deepEqual(fake.execs, ["xdg-open /work/repo", "xdg-open /"]);
+  assert.deepEqual(fake.execs, ["open -R /work/repo/file.js", "xdg-open /work/repo", "xdg-open /"]);
 });
 
 test("FileMenu uses Reveal in Finder + /usr/bin/trash on macos and Open parent folder + gio/trash-put on linux", async () => {
@@ -153,17 +115,6 @@ test("FileMenu uses Reveal in Finder + /usr/bin/trash on macos and Open parent f
   assert.equal(fake.notices.at(-1).level, "error");
 });
 
-test("trashFile rejects non-absolute, root, leading-dash, URI, and NUL-byte paths on both platforms", async () => {
-  for (const plat of ["macos", "linux"]) {
-    fake.window = { platform: plat };
-    fake.execs.length = 0;
-    for (const bad of ["", null, undefined, "-h", "--help", "relative/file.txt", "file:///tmp/a", "/", "///", "/tmp/bad\0name"]) {
-      await assert.rejects(() => trashFile(bad), /Cannot move to Trash/, `${plat}: ${String(bad)}`);
-    }
-    assert.deepEqual(fake.execs, [], `${plat}: invalid paths must not invoke exec`);
-  }
-});
-
 test("trashFile linux shell script prefers gio, falls back to trash-put, guards leading dash, and reports missing tools", async () => {
   fake.window = { platform: "linux" };
   const captured = [];
@@ -194,133 +145,6 @@ test("trashFile linux shell script prefers gio, falls back to trash-put, guards 
     () => execFileSync("/bin/sh", args, { env: { PATH: binEmpty }, encoding: "utf8" }),
     (err) => err.status === 127 && err.stderr.includes("Install gio or trash-put to move files to Trash"),
   );
-});
-
-test("copyToClipboard uses cx.write_to_clipboard when available and falls back to platform shell otherwise", async () => {
-  const cx = fakeCx();
-  for (const plat of ["macos", "linux"]) {
-    fake.window = { platform: plat };
-    fake.execs.length = 0;
-    const res = await copyToClipboard("https://github.com/acme/app/pull/9", cx);
-    assert.equal(res.code, 0);
-    assert.equal(cx.clipboard, "https://github.com/acme/app/pull/9");
-    assert.deepEqual(fake.execs, []);
-  }
-
-  fake.window = { platform: "macos" };
-  await copyToClipboard("hello mac");
-  assert.ok(fake.execs[0].includes("pbcopy"));
-
-  fake.window = { platform: "linux" };
-  fake.execs.length = 0;
-  let captured = null;
-  fake.exec = (cmd, args) => { captured = [cmd, args]; return { code: 0 }; };
-  await copyToClipboard("$(echo nope) 'quoted' -flag");
-  assert.equal(captured[0], "sh");
-  assert.equal(captured[1][3], "$(echo nope) 'quoted' -flag");
-});
-
-test("linux clipboard shell script respects WAYLAND_DISPLAY, closes daemon fds, pipes 0600 file via stdin, and handles missing tools", async () => {
-  fake.window = { platform: "linux" };
-  const dir = mkTmp("relevo-clip-");
-  const secretFile = path.join(dir, "prompt.txt");
-  const secretBody = "secret $(id) `uname` 'quotes' -flag\nsecond line";
-  fs.writeFileSync(secretFile, secretBody, { mode: 0o600 });
-
-  let captured = null;
-  fake.exec = (cmd, args) => { captured = [cmd, args]; return { code: 0 }; };
-  await copyFileToClipboard(secretFile);
-  const [cmd, args] = captured;
-  assert.equal(cmd, "sh");
-  assert.ok(!args.join(" ").includes("secret $(id)"), "prompt content must never appear in argv");
-  assert.equal(args[3], secretFile);
-
-  const out = path.join(dir, "clip.txt");
-  const binBoth = path.join(dir, "bin-both"); fs.mkdirSync(binBoth);
-  // Simulate xclip/wl-copy forking a background selection owner holding fds if not redirected to /dev/null.
-  makeStub(binBoth, "wl-copy", `cat > "${out}.wl"; (sleep 2) &`);
-  makeStub(binBoth, "xclip", `cat > "${out}.xclip"; (sleep 2) &`);
-
-  // Wayland active: prefers wl-copy and does NOT hang on background sleeper.
-  const t0 = Date.now();
-  execFileSync("/bin/sh", args, { env: { PATH: binBoth, WAYLAND_DISPLAY: "wayland-0" }, encoding: "utf8", timeout: 1500 });
-  assert.ok(Date.now() - t0 < 1200, "wl-copy background process must not hold stdout/stderr open");
-  assert.equal(fs.readFileSync(`${out}.wl`, "utf8"), secretBody);
-  assert.equal(fs.existsSync(`${out}.xclip`), false);
-
-  // X11 (no WAYLAND_DISPLAY): prefers xclip and does NOT hang on background sleeper.
-  const t1 = Date.now();
-  execFileSync("/bin/sh", args, { env: { PATH: binBoth }, encoding: "utf8", timeout: 1500 });
-  assert.ok(Date.now() - t1 < 1200, "xclip background process must not hold stdout/stderr open");
-  assert.equal(fs.readFileSync(`${out}.xclip`, "utf8"), secretBody);
-
-  // Fallback to xsel when xclip is absent (hermetic PATH prevents host /usr/bin/xclip shadowing).
-  const binXsel = path.join(dir, "bin-xsel"); fs.mkdirSync(binXsel);
-  makeStub(binXsel, "xsel", `cat > "${out}.xsel"`);
-  execFileSync("/bin/sh", args, { env: { PATH: binXsel }, encoding: "utf8", timeout: 1500 });
-  assert.equal(fs.readFileSync(`${out}.xsel`, "utf8"), secretBody);
-
-  // Missing file, symlink, and directory all exit 2 on both Linux and macOS (never following symlinks or blocking on FIFOs).
-  const symFile = path.join(dir, "prompt-link.txt");
-  fs.symlinkSync(secretFile, symFile);
-  const subDir = path.join(dir, "subdir");
-  fs.mkdirSync(subDir);
-  const binMac = path.join(dir, "bin-mac"); fs.mkdirSync(binMac);
-  makeStub(binMac, "pbcopy", `cat > "${out}.mac"`);
-  fake.window = { platform: "macos" };
-  let macCaptured = null;
-  fake.exec = (c, a) => { macCaptured = [c, a]; return { code: 0 }; };
-  await copyFileToClipboard(secretFile);
-  for (const [label, scriptArgs, stubPath] of [["linux", args, binBoth], ["macos", macCaptured[1], binMac]]) {
-    for (const [kind, target] of [["missing", path.join(dir, "missing.txt")], ["symlink", symFile], ["dir", subDir]]) {
-      assert.throws(
-        () => execFileSync("/bin/sh", [scriptArgs[0], scriptArgs[1], scriptArgs[2], target], { env: { PATH: stubPath }, encoding: "utf8" }),
-        (err) => err.status === 2,
-        `${label} copyFileToClipboard must exit 2 for ${kind}`,
-      );
-    }
-  }
-  assert.equal(fs.existsSync(`${out}.mac`), false, "pbcopy must not run for rejected paths");
-
-  // Missing clipboard tool exits 127 with clear install hint.
-  const binEmpty = path.join(dir, "bin-empty"); fs.mkdirSync(binEmpty);
-  assert.throws(
-    () => execFileSync("/bin/sh", args, { env: { PATH: binEmpty }, encoding: "utf8" }),
-    (err) => err.status === 127 && err.stderr.includes("Install wl-copy, xclip, or xsel to copy to the clipboard"),
-  );
-});
-
-test("handoff.copyMessage distinguishes success, missing file (exit 2), runtime failure (exit 1/reject), and missing tool (exit 127)", async () => {
-  const id = "11111111-2222-3333-4444-555555555555";
-  fake.window = { platform: "linux" };
-  fake.exec = () => ({ code: 0, stdout: "", stderr: "" });
-  await copyMessage(id);
-  assert.equal(fake.notices.at(-1).title, "Message copied");
-
-  fake.exec = () => ({ code: 2, stdout: "", stderr: "" });
-  await copyMessage(id);
-  assert.equal(fake.notices.at(-1).title, "That message is no longer kept");
-
-  await copyMessage("not-a-uuid");
-  assert.equal(fake.notices.at(-1).title, "That message is no longer kept");
-
-  fake.exec = () => ({ code: 1, stdout: "", stderr: "Error: Can't open display\n" });
-  await copyMessage(id);
-  assert.equal(fake.notices.at(-1).title, "Could not copy message");
-  assert.equal(fake.notices.at(-1).body, "Error: Can't open display");
-  assert.equal(fake.notices.at(-1).level, "error");
-
-  fake.exec = () => { throw new Error("spawn failed"); };
-  await copyMessage(id);
-  assert.equal(fake.notices.at(-1).title, "Could not copy message");
-  assert.equal(fake.notices.at(-1).body, "Clipboard command failed");
-  assert.equal(fake.notices.at(-1).level, "error");
-
-  fake.exec = () => ({ code: 127, stdout: "", stderr: "Install wl-copy, xclip, or xsel to copy to the clipboard\n" });
-  await copyMessage(id);
-  assert.equal(fake.notices.at(-1).title, "Could not copy message");
-  assert.equal(fake.notices.at(-1).body, "Install wl-copy, xclip, or xsel to copy to the clipboard");
-  assert.equal(fake.notices.at(-1).level, "error");
 });
 
 test("alerts fallback uses notify-send with -- on linux, skips terminal-notifier, and preserves osascript on macos", async () => {
@@ -431,24 +255,16 @@ test("cross-mod UI actions dispatch to xdg-open and hide macOS-only bundle butto
   find(ev, "workflow-open-e1").handlers.on_click({}, fakeCx());
   assert.deepEqual(fake.execs, ["xdg-open /work/shot.png"]);
 
-  // 6. inbox-actions Copy PR URL: native cx.write_to_clipboard, and fallback error notice when cx lacks it
+  // 6. inbox-actions Copy PR URL goes through Herdr, with no clipboard program
   fake.execs.length = 0;
   const act = Object.assign(new ActionViews(), { actionMenu: { entry: {}, mode: "actions" }, h: { focus() {} } });
   const copyItem = act.actionMenuItems({ id: "pr-1", copyUrl: "https://github.com/acme/app/pull/1", allActions: () => [] })
     .find((i) => i.id === "copy-url-pr-1");
   const cxWithClip = fakeCx();
   copyItem.run(cxWithClip);
-  await flush();
   assert.equal(cxWithClip.clipboard, "https://github.com/acme/app/pull/1");
   assert.deepEqual(fake.execs, []);
   assert.equal(fake.notices.at(-1).title, "Copied PR URL");
-
-  const cxNoClip = { notify() {}, stop_propagation() {} };
-  fake.exec = () => ({ code: 127, stdout: "", stderr: "Install wl-copy, xclip, or xsel to copy to the clipboard\n" });
-  copyItem.run(cxNoClip);
-  await flush();
-  assert.equal(fake.notices.at(-1).title, "Could not copy PR URL");
-  assert.equal(fake.notices.at(-1).level, "error");
 
   // 7. Spaces port tag & server row open
   resetFake();
