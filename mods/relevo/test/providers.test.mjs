@@ -228,16 +228,98 @@ test("an app alone names the account only for a provider with one", () => {
 test("Antigravity runs writers in auto mode; its reviewers write only their report and read no credentials", async () => {
   const { quotaOf } = await import("../lib/providers.js");
   assert.equal(PROVIDERS.agy.caps.runs, true);
+  assert.equal(PROVIDERS.agy.models[0], "gemini-4-neon-high");
+  assert.ok(PROVIDERS.agy.models.includes("gemini-helium-high"));
   assert.deepEqual(PROVIDERS.agy.runArgs({ role: "executor", home: "/app", sandboxed: false }), ["--mode", "auto", "--add-dir", "/app/relevo-workflow/reports"]);
+  assert.deepEqual(PROVIDERS.agy.runArgs({ role: "executor", home: "/app (copy)", sandboxed: false }), ["--mode", "auto", "--add-dir", "/app (copy)/relevo-workflow/reports"], "a writer has no path rules to protect");
   const agyReviewer = PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", sandboxed: true, root: "/wt", userHome: "/me" });
   assert.deepEqual(agyReviewer.slice(0, 3), ["--add-dir", "/app/relevo-workflow/reports", "--settings"], "plan mode would ask before the report");
-  const { toolPermission, permissions } = JSON.parse(agyReviewer[3]);
+  const { agentMode, allowNonWorkspaceAccess, toolPermission, permissions } = JSON.parse(agyReviewer[3]);
+  assert.equal(agentMode, "");
+  assert.equal(allowNonWorkspaceAccess, false);
   assert.equal(toolPermission, "request-review");
-  assert.deepEqual(permissions.allow, ["write_file(/app/relevo-workflow/reports)", "edit_file(/app/relevo-workflow/reports)"]);
-  for (const rule of ["command(*)", "write_file(/wt)", "edit_file(/wt)", "read_file(/me/.ssh)", "read_file(/me/.config/gh)", "read_file(/wt/.env)"]) {
+  assert.deepEqual(permissions.allow, ["write_file(/app/relevo-workflow/reports)"]);
+  for (const rule of [
+    "command(*)",
+    "mcp(*)",
+    "read_url(*)",
+    "execute_url(*)",
+    "write_file(/wt)",
+    "write_file(/me/.gemini/config)",
+    "write_file(/me/.gemini/config/hooks.json)",
+    "write_file(/me/.gemini/config/mcp_config.json)",
+    "write_file(/me/.gemini/settings.json)",
+    "write_file(/me/.gemini/antigravity-cli/settings.json)",
+    "write_file(/app/mods)",
+    "write_file(/app/relevo-workflow/artifacts)",
+    "write_file(/app/relevo-workflow/guard)",
+    "write_file(/app/relevo-workflow/outcomes)",
+    "write_file(/app/relevo-workflow/launch)",
+    "write_file(/app/relevo-workflow/tmp)",
+    "write_file(/app/relevo-workflow/handoff)",
+    "write_file(/app/relevo-workflow/after-accept)",
+    "write_file(/app/relevo-workflow/engine.wake)",
+    "write_file(/app/relevo-workflow/review-rules-cache.json)",
+    "write_file(/app/shared.json)",
+    "write_file(/app/relevo-workflow/engine.lock)",
+    "write_file(/app/relevo-install)",
+    "write_file(/app/relevo-workflow/state.json)",
+    "write_file(/app/relevo-workflow/state.rev)",
+    "write_file(/app/relevo-workflow/trains.json)",
+    "write_file(/app/relevo-goals.json)",
+    "write_file(/app/keys.json)",
+    "read_file(/me/.gemini/config/hooks.json)",
+    "read_file(/me/.gemini/config/mcp_config.json)",
+    "read_file(/me/.gemini/settings.json)",
+    "read_file(/me/.gemini/antigravity-cli/settings.json)",
+    "read_file(/me/.ssh)",
+    "read_file(/me/.config/gh)",
+    "read_file(/wt/.env)",
+    "read_file(/wt/.env.local)",
+    "read_file(/wt/.env.development.local)",
+    "read_file(/wt/.env.production.local)",
+    "read_file(/wt/.env.test.local)",
+    "read_file(/wt/.env.staging.local)",
+    "read_file(/wt/.env.development)",
+    "read_file(/wt/.env.production)",
+    "read_file(/wt/.env.staging)",
+    "read_file(/wt/.env.test)",
+  ]) {
     assert.ok(permissions.deny.includes(rule), rule);
   }
+  assert.equal(permissions.deny.some((r) => r.includes("/relevo-workflow/reports")), false, "reports stay writable");
+  const allRules = [...permissions.allow, ...permissions.deny];
+  for (const rule of allRules) {
+    assert.match(rule, /^(command|read_file|write_file|read_url|execute_url|mcp)\(.*\)$/, `valid agy CLI rule: ${rule}`);
+    assert.equal(rule.includes("edit_file"), false, rule);
+    assert.equal(rule.includes("**"), false, rule);
+    assert.equal(rule.includes("~"), false, rule);
+    assert.equal(rule.includes("//"), false, rule);
+  }
   assert.equal(agyReviewer.at(-1), "--sandbox");
+
+  const slashed = PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app/", sandboxed: false, root: "/wt/", userHome: "/me/" });
+  assert.equal(slashed[1], "/app/relevo-workflow/reports");
+  const slashedPerms = JSON.parse(slashed[3]).permissions;
+  assert.deepEqual(slashedPerms.allow, ["write_file(/app/relevo-workflow/reports)"]);
+  assert.ok(slashedPerms.deny.includes("read_file(/wt/.env)"));
+  assert.ok(slashedPerms.deny.includes("read_file(/me/.ssh)"));
+  assert.equal([...slashedPerms.allow, ...slashedPerms.deny].some((r) => r.includes("//")), false);
+
+  const badPaths = [undefined, null, 123, {}, "", "/", "///", "wt", "/ ", "/wt/ /a", "//wt", "/wt//", "/wt//sub", "/wt/.", "/wt/..", "/a/b/../c"];
+  for (const bad of badPaths) {
+    assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", root: bad, userHome: "/me" }), /needs its checkout/, `root=${JSON.stringify(bad)}`);
+    assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", root: "/wt", userHome: bad }), /needs the user's home folder/, `userHome=${JSON.stringify(bad)}`);
+    assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: bad, root: "/wt", userHome: "/me" }), /needs the app folder/, `reviewer home=${JSON.stringify(bad)}`);
+  }
+
+  for (const bad of ["/w/my-app (copy)", "/wt)", "/wt/*", "/wt\n/x", "/wt\0", "/wt\x7f"]) {
+    const named = (error) => error.message.endsWith(`a path with (, ), * or a control character: ${JSON.stringify(bad)}`);
+    assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", root: bad, userHome: "/me" }), named, `root=${JSON.stringify(bad)}`);
+    assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: "/app", root: "/wt", userHome: bad }), named, `userHome=${JSON.stringify(bad)}`);
+    assert.throws(() => PROVIDERS.agy.runArgs({ role: "reviewer", home: bad, root: "/wt", userHome: "/me" }), named, `home=${JSON.stringify(bad)}`);
+  }
+
   assert.deepEqual(PROVIDERS.agy.modelArgs({ model: "gemini-4-neon-high", effort: "high" }, ["--mode", "auto"]),
     ["--mode", "auto", "--model", "gemini-4-neon-high", "--effort", "high"]);
   const msg = "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h0m27s.";

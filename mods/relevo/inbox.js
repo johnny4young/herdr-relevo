@@ -51,6 +51,7 @@ import { isElsewhereSettled } from "./lib/elsewhere.js";
 import { LandViews, LANDING } from "./inbox-land.js";
 import { NowViews, NOW_SECTIONS, MAINTENANCE_SECTIONS } from "./inbox-now.js";
 import { RunViews } from "./inbox-runs.js";
+import { RunTaskViews } from "./inbox-run-task.js";
 import { RunCompareViews } from "./inbox-run-compare.js";
 import { CliViews } from "./inbox-clis.js";
 import { isSettled } from "./lib/desktop.js";
@@ -906,7 +907,7 @@ export class Inbox {
 }
 
 
-for (const views of [ActionViews, PromptViews, PrViews, TreeViews, BranchViews, KeyNav, LiveViews, LocalAddressed, AwayViews, DesktopViews, LandViews, GoalViews, NowViews, RunViews, RunCompareViews, CliViews]) {
+for (const views of [ActionViews, PromptViews, PrViews, TreeViews, BranchViews, KeyNav, LiveViews, LocalAddressed, AwayViews, DesktopViews, LandViews, GoalViews, NowViews, RunViews, RunTaskViews, RunCompareViews, CliViews]) {
   for (const name of Object.getOwnPropertyNames(views.prototype)) {
     if (name !== "constructor") Inbox.prototype[name] = views.prototype[name];
   }

@@ -99,11 +99,12 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup(), opts =
         const provider = providerFor(r.key), label = reviewerLabel(accountOf(r.key).label, r, provider.defaultModel(config));
         say(`Opening ${label} on #${pr.number}…`);
         const tree = await command({ action: "prepare-review", root: clone, who: SLOTS[i] ?? "extra", pr: { number: pr.number, head: pr.headRefOid, base: pr.baseRefName } });
-        const root = await reviewerRoot(r.key, tree.path);
-        const sessionId = provider === PROVIDERS.claude ? newSessionId() : null;
-        const args = provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome(), root, { sessionId }));
-        ready.push({ r, label, tree, root, args, sessionId });
-        await checkReviewerSandbox(r.key, args, root);
+        const seat = { r, label, tree };
+        ready.push(seat); // before anything that can throw, so its worktree is removed
+        seat.root = await reviewerRoot(r.key, tree.path);
+        seat.sessionId = provider === PROVIDERS.claude ? newSessionId() : null;
+        seat.args = provider.modelArgs(r, runAgentArgs(r.key, "reviewer", appHome(), seat.root, { sessionId: seat.sessionId }));
+        await checkReviewerSandbox(r.key, seat.args, seat.root);
       }
     } catch (error) {
       const left = [];
