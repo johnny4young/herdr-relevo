@@ -201,7 +201,7 @@ export class FileEditor {
     }));
   }
 
-  inUse() { return Boolean(this.dirty || this.saving); }
+  inUse() { return Boolean((this.open && this.dirty) || this.saving); }
 
   close() {
     taskBag(this).cancelAll();

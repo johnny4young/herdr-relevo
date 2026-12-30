@@ -98,6 +98,15 @@ export class Workflow extends WorkflowDetail {
     }));
   }
 
+  // Unsaved pane fields that workflow-drafts doesn't persist, unflushed drafts, or an action under way.
+  inUse() {
+    if (this.closed) return false;
+    const fields = ["decision", "message", "preference", "setupName", "setupPurpose", "path", "label"];
+    return Boolean(this.busy || this.draftWaiting
+      || fields.some((key) => this.form?.[key]?.value().trim())
+      || Object.values(this.decisionDrafts ?? {}).some((text) => String(text ?? "").trim()));
+  }
+
   close() {
     taskBag(this).cancelAll();
     if (this.closed) return;

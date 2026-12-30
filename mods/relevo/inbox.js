@@ -560,8 +560,15 @@ export class Inbox {
   // What a reload would lose: a message being written, or an action under way.
   inUse() {
     if (this.preview) return false;
-    return Boolean([this.replying && this.reply, this.dkReplying && this.dkReply, this.activeSecretAsk && this.secretField].some((field) => field && field.value().trim())
-      || this.answering.size || this.removing.size || this.runBusy || this.closingRun || this.cliBusy || this.posting);
+    return Boolean([
+      this.replying && this.reply,
+      this.dkReplying && this.dkReply,
+      this.activeSecretAsk && this.secretField,
+      this.runChangeFor && this.runChange,
+      this.fixNote,
+    ].some((field) => field && field.value().trim())
+      || this.answering.size || this.removing.size || this.treeBusy?.size || this.retrying?.size
+      || this.savingSecret || this.runBusy || this.closingRun || this.cliBusy || this.posting || this.landBusy);
   }
 
   close() {

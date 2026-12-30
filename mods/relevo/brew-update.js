@@ -12,9 +12,9 @@ const recordPath = () => `${appHome()}/${RECORD_FILE}`;
 // `homebrew`: whether Homebrew installed Relevo here; a clone's install is updated with git.
 export async function brewUpdate() {
   const manifest = parse(await read(`${appHome()}/relevo-install/installed.json`)), homebrew = manifest?.homebrew;
-  if (!homebrew) return { homebrew: false, pending: null };
+  if (typeof homebrew !== "string" || !homebrew.startsWith("/")) return { homebrew: false, pending: null };
   const [version, record] = await Promise.all([read(`${homebrew}/opt/relevo/libexec/VERSION`), read(recordPath())]);
-  return { homebrew: true, pending: pendingUpdate({ manifest, version: version?.trim(), record: parseRecord(record) }) };
+  return { homebrew: Boolean(version), pending: pendingUpdate({ manifest, version: version?.trim(), record: parseRecord(record) }) };
 }
 
 async function runActive() {
@@ -29,8 +29,9 @@ export async function updateWaitsFor({ dialogs = true } = {}) {
     if (await runActive()) return "a run to finish";
     if (dialogs) {
       const r = await exec("herdr-app", ["status"], { timeout: 10000 });
+      if (r.code !== 0) return "Relevo's state to be readable";
       // Each is named by its mod; a notice or another mod's dialog does not reload.
-      if (r.code !== 0 || JSON.parse(r.stdout).overlays.some((mod) => /^relevo(-|$)/.test(mod))) return "open dialogs to close";
+      if (JSON.parse(r.stdout).overlays.some((mod) => /^relevo(-|$)/.test(mod))) return "open dialogs to close";
     }
   } catch { return "Relevo's state to be readable"; }
   return inUse() ? "unsaved text or an action under way" : null;

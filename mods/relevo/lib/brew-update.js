@@ -7,13 +7,16 @@ export const RECORD_FILE = "relevo-install/brew-update";
 // sh -c INSTALL_SCRIPT sh <relevo> <app home> <version>. One process does it all, since the install reloads the mod that
 // asked. The folder is a lock: the copies that start mid-install find the old version too.
 export const INSTALL_SCRIPT = `trap '' HUP
-dir="$2/relevo-install"; lock="$dir/brew-update.lock"
+dir="$2/relevo-install"; lock="$dir/brew-update.lock"; tmp=""
 find "$lock" -maxdepth 0 -mmin +10 -exec rmdir {} \\; 2>/dev/null
 mkdir "$lock" 2>/dev/null || exit 0
-trap 'rmdir "$lock"' EXIT
+cleanup() { [ -n "$tmp" ] && rm -f "$tmp"; rmdir "$lock" 2>/dev/null; }
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 out=$("$1" install --root "$2" 2>&1 </dev/null); code=$?
 tmp=$(mktemp "$dir/.brew-update.XXXXXX") || exit 1
-printf '%s %s\\n%s\\n' "$3" "$code" "$out" >"$tmp" && mv -f "$tmp" "$dir/brew-update"`;
+if printf '%s %s\\n%s\\n' "$3" "$code" "$out" >"$tmp" && mv -f "$tmp" "$dir/brew-update"; then tmp=""; else exit 1; fi`;
 
 // The last install: "<version> <exit code>[ told]", then what it printed.
 export function parseRecord(text) {
@@ -23,7 +26,7 @@ export function parseRecord(text) {
   return { version, ok: code === "0", told: Boolean(told), error: code === "0" ? null : (lines.at(-1) ?? `exit ${code}`).replace(/^relevo: /, ""),
     kept: lines.filter((l) => /^keep\s/.test(l)).length };
 }
-export const toldRecord = (text) => text.replace(/^(\S+ \d+)$/m, "$1 told");
+export const toldRecord = (text) => text.replace(/^(\S+ \d+)(?=\n|$)/, "$1 told");
 
 // `version`: the one in the Homebrew that installed Relevo here.
 export function pendingUpdate({ manifest, version, record }) {

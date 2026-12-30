@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { fake, resetFake } from "../../relevo/test/fake/herdr.mjs";
 import { fakeCx, flush } from "../../relevo/test/fake/ui.mjs";
 
-const { Files } = await import("../main.js");
+const { Files, default: RelevoFiles } = await import("../main.js");
 const { FileEditor } = await import("../editor.js");
 const { NameDialog } = await import("../actions.js");
 
@@ -69,4 +69,30 @@ test("a create or rename that fails says so in its dialog; a closed one hears no
     await flush();
     assert.deepEqual([dialog.error, fake.notices, fake.closedOverlays], [closes ? null : "no space left", [], []]);
   }
+});
+
+test("RelevoFiles.close() cancels in-use watcher, clears its mark, and drops dirty state while keeping in-flight saves", async () => {
+  const path = "/work/app/notes.txt";
+  fake.files[path] = "before";
+  fake.props = { role: "view", root: "/work/app", file: "notes.txt" };
+  const view = new RelevoFiles(), cx = fakeCx();
+  view.init(fake.props, cx);
+  await flush();
+  view.part.editor.edit(cx);
+  view.part.editor.state.type("after", cx);
+  cx.fire(2000);
+  assert.equal(Object.keys(fake.stored["relevo.in-use"] ?? {}).length, 1);
+
+  let resolveWrite;
+  fake.write = async () => { await new Promise((resolve) => { resolveWrite = resolve; }); };
+  view.part.editor.key({ key: "s", modifiers: { platform: true, shift: false } }, cx);
+  await flush();
+
+  view.close(cx);
+  assert.ok(cx.timers.every((t) => t.cancelled), "in-use timer cancelled on view close");
+  assert.deepEqual(fake.stored["relevo.in-use"], {}, "in-use mark released on view close");
+  assert.equal(view.part.inUse(), true, "in-flight save still holds inUse after close");
+  resolveWrite();
+  await flush();
+  assert.equal(view.part.inUse(), false, "closed dirty editor does not hold inUse once save ends");
 });

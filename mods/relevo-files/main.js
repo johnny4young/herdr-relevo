@@ -305,6 +305,7 @@ export default class RelevoFiles extends View {
   }
 
   close(cx) {
+    taskBag(this).cancelAll();
     return this.part.close?.(cx);
   }
 

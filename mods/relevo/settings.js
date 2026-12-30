@@ -102,10 +102,7 @@ export class Settings {
       if (!this.closed && !taskBag(this).closed) this.noticeRecord = parseQuotaNoticeRecord(raw);
     }));
     taskBag(this).track(cx.spawn(async (cx) => {
-      const [versions, { homebrew }] = await Promise.all([installedVersions(), this.readBrew()]);
-      // Once upgraded in Homebrew, that version's own row says so.
-      if (versions.latest === this.brew?.version) versions.latest = null;
-      this.about = aboutLine({ ...versions, homebrew: homebrew ? BREW_UPGRADE : null });
+      await this.loadAbout();
       if (!this.closed && !taskBag(this).closed) cx.notify();
     }));
     if (this.alerts) taskBag(this).track(cx.spawn(async (cx) => {
@@ -151,6 +148,14 @@ export class Settings {
     }));
   }
 
+  async loadAbout() {
+    const [versions, { homebrew }] = await Promise.all([installedVersions(), this.readBrew()]);
+    if (this.closed || taskBag(this).closed) return;
+    // Once upgraded in Homebrew, that version's own row says so.
+    if (versions.latest === this.brew?.version) versions.latest = null;
+    this.about = aboutLine({ ...versions, homebrew: homebrew ? BREW_UPGRADE : null });
+  }
+
   async readBrew() {
     const found = await brewUpdate();
     this.brew = found.pending && { ...found.pending, waits: await updateWaitsFor({ dialogs: false }) };
@@ -165,7 +170,9 @@ export class Settings {
     // Still here only when it failed, or changed nothing this dialog loads.
     taskBag(this).track(cx.spawn(async (cx) => {
       await started;
-      await this.readBrew();
+      if (this.closed || taskBag(this).closed) return;
+      await this.loadAbout();
+      if (this.closed || taskBag(this).closed) return;
       this.updating = false;
       cx.notify();
     }));
