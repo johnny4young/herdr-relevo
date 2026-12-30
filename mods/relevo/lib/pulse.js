@@ -6,21 +6,22 @@ export const STALL_MS = 5 * 60 * 1000;
 const HEAVY_TOKENS = 150000;
 const HOUR_S = 3600, EXPIRING_S = 600;
 
-// Claude models before 4.6 have the standard window; later ones, and Gemini, the long one. Gemini 4 has one in between.
+// Claude models before 4.6 have the standard window; later ones, and Gemini, the long one. Gemini 4 and Helium have 512K.
 const hasLongWindow = (model) => /^(?:gemini-|claude-(?!3|[a-z]+-(?:3|4-[0-5]|4-\d{8})(?!\d)))/.test(model ?? "");
+const hasMidWindow = (model) => /^gemini-(?:4|helium)(?:-|$)/.test(model ?? "");
 
 export const contextWindowFor = (model, context = 0) => {
-  const window = /^gemini-4-/.test(model ?? "") ? MID_WINDOW : hasLongWindow(model) ? LONG_WINDOW : WINDOW;
+  const window = hasMidWindow(model) ? MID_WINDOW : hasLongWindow(model) ? LONG_WINDOW : WINDOW;
   return context > window ? LONG_WINDOW : window;
 };
 
 const named = (word) => `${word[0].toUpperCase()}${word.slice(1)}`;
-// claude-opus-5-5 -> Opus 5.5, gemini-4-neon-high -> Gemini 4 Neon.
+// claude-opus-5-5 -> Opus 5.5, gemini-4-neon-high -> Gemini 4 Neon, gemini-helium-high -> Gemini Helium.
 export function formatModelName(id) {
   const claude = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{6,})?$/.exec(id ?? "");
   if (claude) return `${named(claude[1])} ${claude[2]}${claude[3] ? `.${claude[3]}` : ""}`;
-  const gemini = /^gemini-([\d.]+)-([a-z]+)(?:-(?:low|medium|high|xhigh|max))?$/.exec(id ?? "");
-  return gemini ? `Gemini ${gemini[1]} ${named(gemini[2])}` : id ?? "";
+  const gemini = /^gemini-(?:([\d.]+)-)?([a-z]+)(?:-(?:low|medium|high|xhigh|max))?$/.exec(id ?? "");
+  return gemini ? `Gemini ${gemini[1] ? `${gemini[1]} ` : ""}${named(gemini[2])}` : id ?? "";
 }
 
 export const kTokens = (n) => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n ?? 0));

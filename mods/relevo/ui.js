@@ -309,3 +309,8 @@ export function onSubmitChord(state, run) {
 // Lines a change added and removed, in the diff's colors.
 export const plusMinus = (t, added, removed) => [div().flex_none().text_size(11).text_color(t.ansi2).child(`+${added}`),
   div().flex_none().text_size(11).text_color(t.ansi1).child(`−${removed}`)];
+
+// A quiet status/error line and a labelled detail row shared across Runs views.
+export const runLine = (s, t, attention = false) => (attention ? alertLine(t, `alert-${String(s).length}-${String(s).slice(0, 24)}`, s).px(8).text_size(11) : div().px(8).text_size(11).text_color(t.muted).child(s));
+export const runLabelled = (t, id, label, body, width = 56) => h_flex().id(id).gap(8).items_start().min_w(0)
+  .child(div().w(width).flex_none().pt(1).text_size(11).text_color(t.dim).child(label)).child(body);

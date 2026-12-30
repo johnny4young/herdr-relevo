@@ -18,7 +18,7 @@ Because an MCP client sends tool answers to its model provider, each tool picks 
 
 - **Excluded:** prompts, shell commands, terminal output, file paths, session titles, and raw `gh` error details (`detail`).
 - **Untitled runs:** a run saved without an explicit title is named by its prompt, so it and its tasks are returned by opaque ID (`goalId` / `id`) with `branch: null`.
-- **Secret redaction:** in titles and notes, `sk-` keys, GitHub, Slack and AWS access key tokens, `Bearer` values and `op://` references are replaced with `[redacted]`. Other formats pass through, and a run's `branch` is built from its title without redaction, so keep secrets out of titles.
+- **Secret redaction:** in titles, notes and branch names, these are replaced with `[redacted]`: `sk-`, `sk_live_` and `rk_live_` keys, GitHub tokens, GitLab `glpat-`, Slack `xoxb-` and its siblings (`xoxa-`, `xoxp-`, `xoxr-`, `xoxs-`), `npm_`, Hugging Face `hf_`, Google `AIza` and AWS `AKIA` keys, Slack and Discord webhook URLs, `Bearer` values and `op://` references. A run's branch named after a title with one of them is replaced whole, if that title is still in Relevo's files. In any other branch or Land Train base, a token in lowercase and dashes is recognized by its prefix and about 16 characters after it, so a piece that is shorter or broken up by dashes can pass through, and so do webhook URLs, `Bearer` values and `op://` references in that form. Other formats pass through too, so keep secrets out of titles and branch names.
 - **Stderr-only diagnostics:** CLI flag errors and startup failures write only to `stderr` (exit `2` on invalid options) so `stdout` stays pure JSON-RPC.
 
 ## CLI options and environment
