@@ -251,11 +251,12 @@ const BODY = "AbCdEfGhIj0123456789AbCdEfGhIj012345", HOOK = "AbCdEfGhIjKlMnOpQrS
 const TOKENS = {
   github: "ghp_" + BODY, "github fine-grained": "github_pat_" + "11ABCDEFGH0123456789ab_" + BODY, gitlab: "glpat-" + BODY.slice(0, 20), "gitlab routable": "glpat-" + BODY.slice(0, 27) + ".01.120abcdef",
   google: "AIza" + "SyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe", npm: "npm_" + BODY, "hugging face": "hf_" + BODY.slice(0, 34), "stripe secret": "sk_live_" + HOOK, "stripe restricted": "rk_live_" + HOOK, aws: "AKIA" + "IOSFODNN7EXAMPLE",
+  "slack trigger": "hooks.slack.com/" + "triggers/T00000000/1234567890123/" + HOOK, "slack workflow": "hooks.slack.com/" + "workflows/T00000000/A00000000/123456789/" + HOOK,
   "slack webhook": "hooks.slack.com/" + "services/T00000000/B00000000/" + HOOK, "discord webhook": "canary.discord.com/" + "api/v10/webhooks/123456789012345678/" + BODY,
 };
 // The run and the Land Train the server answers with.
-function answer({ appHome, ...ctx }, { goal = "Goal", task = "Task", branch = "run/clean", base = "main", car = "PR", note = "Note" }) {
-  writeFileSync(join(appHome, "relevo-goals.json"), JSON.stringify({ goals: [{ id: "g1", title: goal, titled: true, criteria: "a prompt" }] }));
+function answer({ appHome, ...ctx }, { goal = "Goal", earlier = "Earlier", task = "Task", branch = "run/clean", base = "main", car = "PR", note = "Note" }) {
+  writeFileSync(join(appHome, "relevo-goals.json"), JSON.stringify({ goals: [{ id: "g1", title: goal, titled: true, criteria: "a prompt" }, { id: "g0", title: earlier, titled: true, criteria: "a prompt" }] }));
   writeFileSync(join(appHome, "relevo-workflow/state.json"), JSON.stringify({ tasks: [{ id: "t1", goalId: "g1", title: task, criteria: "a prompt", state: "running", worktree: { branch } }] }));
   writeFileSync(join(appHome, "relevo-workflow/trains.json"), JSON.stringify({ a: { id: "a", repo: "acme/api", base, status: "running", updatedAt: 1, cars: [{ number: 1, title: car, url: "u", status: "queued", note }] } }));
   const [run] = JSON.parse(call("relevo_runs", { appHome, ...ctx }).result.content[0].text), [train] = JSON.parse(call("relevo_land_trains", { appHome, ...ctx }).result.content[0].text);
@@ -269,6 +270,7 @@ test("a token is redacted in titles, notes, branches and Land Train bases", (t) 
     assert.deepEqual(answer(ctx, { goal: text, task: text, car: text, note: text, branch: name, base: name }),
       { goal: shown, task: shown, car: shown, note: shown, branch: "feat/fix_[redacted]", base: "feat/fix_[redacted]" }, kind);
   }
+  assert.equal(answer(ctx, { task: "Use " + "sk-ant-" + "Ab_cd-Efgh_ijkl-mn" }).task, "Use [redacted]", "a key broken up by dashes");
   for (const kind of ["slack webhook", "discord webhook"]) assert.equal(answer(ctx, { task: "Use HTTPS://" + TOKENS[kind].replace(/^[^/]+/, (host) => host.toUpperCase()) }).task, "Use [redacted]", kind);
 });
 
@@ -278,21 +280,22 @@ test("a branch named after a title with a token in it is redacted, even where th
     const title = "Rotate the key " + secret;
     assert.equal(answer(ctx, { task: title, branch: named(title) }).branch, "[redacted]", title);
     assert.equal(answer(ctx, { goal: title, branch: named(title, "me/{slug}") }).branch, "[redacted]", title);
+    assert.equal(answer(ctx, { earlier: title, branch: named(title) }).branch, "[redacted]", "adopted from " + title);
   }
 });
 
-test("a token in lowercase and dashes is redacted in a branch no title explains, and in a note that names it", (t) => {
+test("a token in lowercase and dashes is redacted in a branch no title explains, and in a note or title that names it", (t) => {
   const ctx = homes(t);
-  for (const kind of ["github", "github fine-grained", "google", "npm", "hugging face", "stripe restricted", "aws"]) {
-    const branch = formatRunBranch("", runSlug("Fix " + TOKENS[kind])), shown = answer(ctx, { branch, base: branch, note: "Conflicts with " + branch });
-    assert.deepEqual([shown.branch, shown.base, shown.note], ["[redacted]", "[redacted]", "Conflicts with [redacted]"], kind);
+  for (const kind of ["github", "github fine-grained", "google", "npm", "hugging face", "stripe secret", "stripe restricted", "aws"]) {
+    const branch = formatRunBranch("", runSlug("Fix " + TOKENS[kind])), shown = answer(ctx, { branch, base: branch, note: "Conflicts with " + branch, car: "Merge " + branch });
+    assert.deepEqual([shown.branch, shown.base, shown.note, shown.car], ["[redacted]", "[redacted]", "Conflicts with [redacted]", "Merge [redacted]"], kind);
   }
 });
 
 test("placeholders, identifiers and plain branches are shown as they are", (t) => {
   const ctx = homes(t);
   for (const task of ["AIzaSySHORT", "npm_config_registry_url", "hf_hub_download_cache_dir", "glpat-short", "pk_live_" + HOOK, "https://hooks.slack.com/services/T00/B00/XXX"]) assert.equal(answer(ctx, { task }).task, task);
-  for (const branch of ["run/fix-github-pat-rotation-settings-a1b2c3", "run/npm-audit-in-ci-a1b2c3", "feat/task-list"]) {
+  for (const branch of ["run/fix-github-pat-rotation-settings-a1b2c3", "run/npm-audit-in-ci-a1b2c3", "run/sk-learn-upgrade-pipeline-a1b2c3", "feat/sk-SK-locale-translations", "feat/task-list"]) {
     const shown = answer(ctx, { branch, base: branch, note: "Conflicts with " + branch });
     assert.deepEqual([shown.branch, shown.base, shown.note], [branch, branch, "Conflicts with " + branch]);
   }
