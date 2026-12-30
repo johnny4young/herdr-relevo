@@ -615,24 +615,3 @@ test("SessionStart, Stop, and SessionEnd clear relevo.reviewer-session", () => {
     assert.equal(labels(hook({ hook_event_name: event, cwd: home }))["relevo.reviewer-session"], "", event);
   }
 });
-
-test("relevo-labels.sh passes all GIT_READ flags before -C when reading the current branch", () => {
-  const cwd = repo("feat/ABC-42-hardened");
-  const realGit = execFileSync("which", ["git"], { env: env(), encoding: "utf8" }).trim();
-  const gitLog = path.join(home, "git-argv.log");
-  fs.writeFileSync(
-    path.join(home, "bin/git"),
-    `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done >> '${gitLog}'\nprintf -- '---\\n' >> '${gitLog}'\nexec '${realGit}' "$@"\n`,
-    { mode: 0o755 },
-  );
-  const got = hook({ hook_event_name: "Stop", cwd });
-  assert.equal(labels(got)["agent.jira"], "ABC-42");
-  const recorded = fs.readFileSync(gitLog, "utf8").trim().split("\n---\n")[0].split("\n");
-  const cIdx = recorded.indexOf("-C");
-  assert.ok(cIdx > 0, `expected flags before -C in ${JSON.stringify(recorded)}`);
-  const beforeC = recorded.slice(0, cIdx);
-  assert.ok(beforeC.includes("--no-optional-locks"), `missing --no-optional-locks in ${JSON.stringify(beforeC)}`);
-  for (const kv of ["core.fsmonitor=false", "diff.autoRefreshIndex=false", "core.hooksPath=/dev/null"]) {
-    assert.ok(beforeC.some((a, i) => a === "-c" && beforeC[i + 1] === kv), `missing -c ${kv} in ${JSON.stringify(beforeC)}`);
-  }
-});

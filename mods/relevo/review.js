@@ -103,18 +103,9 @@ export async function reviewPR(pr, clone, terminal = null) {
   const info = { repo: pr.repo, number: pr.number, url: pr.url, base: pr.baseRefName, head: pr.headRefName };
   const folder = await checkoutOf(clone, localBranch(pr));
   if (!folder) {
-    const outside = await outsideGit(clone, { fetchPrograms: true });
-    if (outside.error) {
-      notify({ title: `Could not fetch PR #${pr.number}`, body: outside.error, level: "warning" });
-      return false;
-    }
-    const r = await exec("env", [
-      ...outside.env,
-      "git", ...GIT_READ, "-c", "core.alternateRefsCommand=", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "gc.recentObjectsHook=", ...PROTOCOLS,
-      "-C", clone, "fetch", "--quiet", "--no-tags", "--no-auto-maintenance",
-      ...(outside.uploadPack ? [`--upload-pack=${outside.uploadPack}`] : []),
-      "origin", pullRefspec(pr),
-    ]);
+    const outside = await outsideGit(clone);
+    const r = outside.error ? { code: 1, stderr: outside.error } : await exec("env", [...outside.env, "git", ...GIT_READ, "-c", "core.alternateRefsCommand=", ...PROTOCOLS,
+      "-C", clone, "fetch", "--quiet", "--no-tags", "origin", pullRefspec(pr)]);
     if (r.code !== 0) {
       notify({ title: `Could not fetch PR #${pr.number}`, body: r.stderr.trim().split("\n")[0], level: "warning" });
       return false;

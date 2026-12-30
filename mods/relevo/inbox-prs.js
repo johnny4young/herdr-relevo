@@ -711,7 +711,7 @@ export class PrViews {
       const [prRes, lsRes] = await Promise.all([
         exec("gh", ["pr", "list", "--repo", repo, "--head", base, "--state", "all", "--limit", "10",
           "--json", "number,state,isCrossRepository,baseRefName,headRefName,headRefOid"], { timeout: 15000 }).catch(() => null),
-        exec("git", [...GIT_READ, "-c", "core.alternateRefsCommand=", ...PROTOCOLS, "-C", clone, "ls-remote", "--heads", "origin", `refs/heads/${base}`], { timeout: 10000 }).catch(() => null),
+        exec("git", [...GIT_READ, ...PROTOCOLS, "-C", clone, "ls-remote", "--heads", "origin", `refs/heads/${base}`], { timeout: 10000 }).catch(() => null),
       ]);
       if (prRes?.code !== 0 || lsRes?.code !== 0) return;
       let basePRs = [];

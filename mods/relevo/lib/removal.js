@@ -2,7 +2,7 @@
 // what it started, so runtime/cli.mjs runs `remove` whole: the folder, its line in deletions.log and its branch.
 import { GIT_READ } from "./git.js";
 import { RECORD, snapshots } from "./snapshot-tree.js";
-import { HOOKS, hooksOff, refusal, sandbox } from "./trusted-git.js";
+import { configHooks, hooksOff, refusal, sandbox } from "./trusted-git.js";
 import { codexWorktreeHomes, codexWorktreeParent } from "./codex-home.js";
 
 // A build folder of many GB takes git longer than exec's 30 s default to delete.
@@ -55,17 +55,10 @@ export function removals(exec, inSandbox = sandbox(exec), { codexHomes = () => c
   // Every local branch delete goes through here. -d unless the caller proved the branch can't hold work git still needs.
   async function deleteLocalBranch(main, name, force = false) {
     if (!name || name.startsWith("-")) return failed("invalid branch name");
-    const keys = await exec("env", ["LC_ALL=C", "git", ...GIT_READ, "-C", main, ...HOOKS]);
-    if (keys.code !== 0 && !(keys.code === 1 && !String(keys.stdout ?? "") && !String(keys.stderr ?? "").trim())) {
-      return failed(String(keys.stderr ?? "").trim().split("\n")[0] || "could not read git hook config");
-    }
-    if (String(keys.stdout ?? "").includes("\uFFFD")) {
-      return failed("A hook name in this repository's config isn't UTF-8 text");
-    }
-    const off = hooksOff(keys.stdout);
-    const args = ["branch", force ? "-D" : "-d", name];
-    if (off) return exec("env", [`GIT_CONFIG_PARAMETERS=${off}`, "git", ...GIT_READ, "-C", main, ...args]);
-    return git(main, ...args);
+    const hooks = await configHooks(exec, main);
+    if (hooks.error) return failed(hooks.error);
+    const off = hooksOff(hooks.out), args = ["branch", force ? "-D" : "-d", name];
+    return off ? exec("env", [`GIT_CONFIG_PARAMETERS=${off}`, "git", ...GIT_READ, "-C", main, ...args]) : git(main, ...args);
   }
   const tipOf = async (main, name) => (await git(main, "rev-parse", "-q", "--verify", `refs/heads/${name}`)).stdout.trim();
 
