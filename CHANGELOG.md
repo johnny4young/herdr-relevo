@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Run writers are explicitly told not to commit.** `mods/relevo/runtime/roles/executor.md` now instructs executors to leave changes uncommitted so Relevo creates the commit only when you accept.
+
 ## 0.33.0 · 2026-12-30
 
 - **`brew upgrade` is enough to update Relevo.** With Herdr open, Relevo installs the version Homebrew downloaded and tells you, without `relevo install`. It waits while a run is active, a dialog is open, or a panel holds unsaved text or an action under way. Settings › About shows what it waits for, with **Update now**, and **Retry** with the reason if the install failed. Only an install made from Homebrew updates this way. Going from 0.32 or older to this version still needs `relevo install` once.
