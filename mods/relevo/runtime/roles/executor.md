@@ -6,7 +6,7 @@ Expected outcome: {{criteria}}
 
 Repository: {{root}}
 
-Implement only this task. Read applicable repository instructions. Do not spawn agents, push, merge, release, or modify unrelated work.
+Implement only this task. Read applicable repository instructions. Do not commit, spawn agents, push, merge, release, or modify unrelated work. Leave your changes uncommitted; Relevo creates the commit when the person accepts.
 
 Requested corrections: {{feedback}}
 

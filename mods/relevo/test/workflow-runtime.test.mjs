@@ -1203,6 +1203,7 @@ test("each role's prompt comes from its file, with the report and status files a
   const sent = f.sends.at(-1).at(-1), attempt = f.runtime.read().tasks[0].attempts[0];
   assert.match(sent, new RegExp(`^Relevo task ${f.taskId}; attempt ${attempt.id}; role executor\\.`));
   assert.match(sent, /Goal: Example task\n\nExpected outcome: Expected behavior/);
+  assert.match(sent, /Do not commit, spawn agents, push, merge, release, or modify unrelated work\./);
   assert.ok(sent.includes(path.join(f.home, "relevo-workflow", "reports", `${attempt.id}.status.json`)));
   assert.ok(sent.includes(path.join(f.home, "relevo-workflow", "reports", `${attempt.id}.json`)));
   assert.doesNotMatch(sent, /Requested corrections|\{\{|\n\n\n/);
