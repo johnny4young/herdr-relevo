@@ -30,7 +30,8 @@ export const NATIVE_HEALTH_SCRIPT = [
 
 export class MachineWatch {
   constructor() {
-    this.tried = {};
+    this.tried = new Map();
+    this.busy = false;
     this.healthAt = 0;
     this.healthOkAt = 0;
     this.healthBusy = false;
@@ -59,36 +60,42 @@ export class MachineWatch {
   }
 
   async tick(now = Date.now()) {
+    if (this.busy) return;
     if (!machines().some((m) => m.name && m.layout === "unavailable")) {
       if (Object.keys(shared(MACHINES) ?? {}).length) setShared(MACHINES, {});
       return;
     }
-    const r = await exec("hc", ["machine", "ls", "--json"]).catch(() => null);
-    let list = [];
-    try { list = JSON.parse(r?.stdout ?? "").machines ?? []; } catch { return; }
-    // A herd member can share an SSH machine's name, and that name reaches the SSH one.
-    const ssh = new Set(list.filter((m) => !m.network).map((m) => m.name));
-    const away = {};
-    for (const m of list.filter((x) => x.state !== "connected" && !(x.network && ssh.has(x.name)))) {
-      away[m.name] = { state: m.state, why: m.why ?? null };
-      if (m.state === "needs_login" && !m.via && m.target && now - (this.tried[m.name] ?? 0) > RETRY_MS) {
-        this.tried[m.name] = now;
-        if (await this.login(m)) away[m.name].state = "connecting";
+    this.busy = true;
+    try {
+      const r = await exec("hc", ["machine", "ls", "--json"], { timeout: 10000 }).catch(() => null);
+      let list = [];
+      try { list = JSON.parse(r?.stdout ?? "").machines ?? []; } catch { return; }
+      // A herd member can share an SSH machine's name, and that name reaches the SSH one.
+      const ssh = new Set(list.filter((m) => !m.network).map((m) => m.name));
+      const away = {};
+      for (const m of list.filter((x) => x.state !== "connected" && !(x.network && ssh.has(x.name)))) {
+        away[m.name] = { state: m.state, why: m.why ?? null };
+        if (m.state === "needs_login" && !m.via && m.target && now - (this.tried.get(m.name) ?? 0) > RETRY_MS) {
+          this.tried.set(m.name, now);
+          if (await this.login(m)) away[m.name].state = "connecting";
+        }
       }
+      if (JSON.stringify(shared(MACHINES) ?? {}) !== JSON.stringify(away)) setShared(MACHINES, away);
+    } finally {
+      this.busy = false;
     }
-    if (JSON.stringify(shared(MACHINES) ?? {}) !== JSON.stringify(away)) setShared(MACHINES, away);
   }
 
   // Only a key that logs in with no one typing is used; `hc machine login` wants a terminal, so `script` gives it one.
   async login(m) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._@:-]{0,127}$/.test(m.target ?? "") || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(m.name ?? "")) return false;
-    const key = await exec("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", m.target, "true"]).catch(() => null);
+    const key = await exec("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", m.target, "true"], { timeout: 10000 }).catch(() => null);
     if (key?.code !== 0) return false;
     // util-linux takes the command as shell text, which the name check above keeps safe; -e returns its exit code.
     const scriptArgs = isLinux()
       ? ["-q", "-e", "-c", `hc machine login '${m.name}'`, "/dev/null"]
       : ["-q", "/dev/null", "hc", "machine", "login", m.name];
-    const done = await exec("script", scriptArgs).catch(() => null);
+    const done = await exec("script", scriptArgs, { timeout: 15000 }).catch(() => null);
     return done?.code === 0;
   }
 }

@@ -22,7 +22,6 @@ import { readPrompt, samePrompt, sameChoicesBut, submitKeys, freeOption, moveKey
 import { MCP_WAIT_REASON } from "./lib/elsewhere.js";
 import { button, checkbox, icon, keycap, litInRow } from "./ui.js";
 import { readTerminalRows } from "./terminal-io.js";
-import { gitRead } from "./lib/git.js";
 import { taskBag } from "./lib/tasks.js";
 
 const SETTLE_TRIES = 8;
@@ -121,14 +120,7 @@ export class PromptViews {
     cx?.spawn(async (cx) => {
       let drop = null;
       try {
-        let repoName = "";
-        if (ask.cwd) {
-          const common = await exec(...gitRead("-C", ask.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")).catch(() => null);
-          const trimmed = common?.code === 0 ? common.stdout.trim().replace(/\/+$/, "") : "";
-          const root = trimmed.endsWith("/.git") ? trimmed.slice(0, -5) : ask.cwd.replace(/\/+$/, "");
-          repoName = root.split("/").pop() || "";
-        }
-        const scope = repoName && /^[A-Za-z0-9_.-]+$/.test(repoName) ? `repo:${repoName}` : "global";
+        const scopeArgs = ask.cwd ? ["--from-cwd", ask.cwd] : ["--scope", "global"];
         const cli = `${appHome()}/mods/relevo/runtime/secret-cli.mjs`;
         const node = await nodeBin();
         const mk = await exec("sh", ["-c", 'mkdir -p -m 700 "$1" && chmod 700 "$1" && mktemp -d "$1/ask.XXXXXX"', "sh", dropFolder(home())]);
@@ -137,12 +129,13 @@ export class PromptViews {
         // The process that takes the value and removes its folder starts first, with no await before the write: a view
         // that closes can't come between them. The value never goes in argv or hc send.
         // Herdr can carry the id of the terminal it was started from, which isn't this save's.
-        const saving = exec("/usr/bin/env", ["-u", "HC_TERMINAL_ID", node, cli, "set", ask.name, "--scope", scope, "--value-folder", drop, "--clear-ask", ask.address]);
+        const saving = exec("/usr/bin/env", ["-u", "HC_TERMINAL_ID", node, cli, "set", ask.name, ...scopeArgs, "--value-folder", drop, "--clear-ask", ask.address]);
         saving.catch(() => null);
         await writeTextFile(`${drop}/value`, JSON.stringify(value), null);
         const res = await saving;
         if (res.code !== 0) throw Error((res.stderr || "Could not save secret").trim().split("\n")[0]);
-        notify({ title: `Saved ${ask.name}`, body: `Stored in Keychain (${scope}); never sent to chat`, level: "success" });
+        const savedScope = /^Saved \S+ \(([^)]+)\)/.exec(String(res.stdout ?? "").trim())?.[1] ?? "global";
+        notify({ title: `Saved ${ask.name}`, body: `Stored in Keychain (${savedScope}); never sent to chat`, level: "success" });
         if (this.activeSecretAsk?.address === ask.address && this.activeSecretAsk?.name === ask.name) this.activeSecretAsk = null;
       } catch (e) {
         notify({ title: `Could not save ${ask.name}`, body: String(e?.message ?? e), level: "error" });

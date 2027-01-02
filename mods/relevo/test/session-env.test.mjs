@@ -75,3 +75,24 @@ test("what bash says without a terminal is not a command's error", () => {
   assert.equal(cleanShellStderr(noise), "");
   assert.equal(cleanShellStderr(`${noise}bash: codex: command not found\n`), "bash: codex: command not found");
 });
+
+test("GPUI mod sources across all mods avoid process.platform and unguarded zsh-only builtins", () => {
+  const modsRoot = path.resolve(import.meta.dirname, "../..");
+  const hits = [];
+  for (const mod of fs.readdirSync(modsRoot, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)) {
+    const modDir = path.join(modsRoot, mod);
+    for (const rel of fs.readdirSync(modDir, { recursive: true }).filter((f) => f.endsWith(".js") && !/(^|\/)(test|runtime)\//.test(f))) {
+      const full = path.join(modDir, rel);
+      if (fs.lstatSync(full).isSymbolicLink()) continue;
+      const lines = fs.readFileSync(full, "utf8").split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        if (/^\s*\/\//.test(line)) return;
+        if (/\bprocess\.platform\b/.test(line)) hits.push(`${mod}/${rel}:${idx + 1}: process.platform`);
+        if (/\bbuiltin\s+(?:print|setopt|cd\s+-q)\b/.test(line) && !/ZSH_VERSION/.test(line) && rel !== "lib/session-env.js") {
+          hits.push(`${mod}/${rel}:${idx + 1}: zsh builtin`);
+        }
+      });
+    }
+  }
+  assert.deepEqual(hits, []);
+});

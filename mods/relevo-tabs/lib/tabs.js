@@ -1,4 +1,5 @@
-// Pure helpers for relevo-tabs: layout tree lookup, tab labels, drag-reorder guards and macOS traffic-light padding.
+// Pure helpers for relevo-tabs: layout tree lookup, tab labels, CAO waiting status, drag-reorder guards and macOS traffic-light padding.
+import { caoWait } from "./cao.js";
 
 export function find(node, id) {
   if (node?.id === id) return node;
@@ -24,6 +25,14 @@ export function tabLabel(tab, panes, program = tabProgram(tab, panes)) {
 export function isTabEnded(tab, panes, ended) {
   const own = panes.filter((p) => p.tab === tab.id);
   return own.length > 0 && own.every((p) => ended.has(p.terminal));
+}
+
+// A resting CAO supervisor tab still waiting on live workers shows as working instead of done.
+export function tabStatus(tab, panes = [], agents = [], terms = new Map(), contexts = null) {
+  if (tab.status === "blocked" || tab.status === "working") return tab.status;
+  const tabTerminals = new Set(panes.filter((p) => p.tab === tab.id).map((p) => p.terminal));
+  const waiting = agents.some((a) => (a.tab === tab.id || tabTerminals.has(a.address)) && caoWait(a, terms, contexts?.[a.address]));
+  return waiting ? "working" : tab.status;
 }
 
 export function dragMove(tabs, fromIndex, targetId) {

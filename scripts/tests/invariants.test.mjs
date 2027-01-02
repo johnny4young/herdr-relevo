@@ -1,10 +1,12 @@
 // Repository invariants: shared mod library symlinks, mod manifests, git calls, and GitHub Actions workflow pins.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { SH_GIT_READ, gitRead } from "../../mods/relevo/lib/git.js";
+import { GIT_ENV_UNSET, SH_GIT_READ, gitRead } from "../../mods/relevo/lib/git.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const modsDir = join(root, "mods");
@@ -96,4 +98,18 @@ test("git outside the sandbox starts through gitRead, or gitOutside where it cha
   assert.deepEqual(slips, []);
   assert.deepEqual(changes, ["relevo/lib/removal.js", "relevo/review.js"]);
   for (const change of [["branch", "-D", "x"], ["checkout", "x"], ["pull"], ["push"], ["fetch"], ["remote", "update"], ["worktree", "prune"]]) assert.throws(() => gitRead("-c", "a=b", "-C", "/r", ...change), /Not a read/);
+});
+
+test("gitRead unsets inherited GIT_* repository overrides so -C reads stay scoped to the target repo", (t) => {
+  const [bin, args] = gitRead("-C", "/tmp/a", "rev-parse", "--git-common-dir");
+  assert.equal(bin, "env");
+  for (const flag of GIT_ENV_UNSET) assert.ok(args.includes(flag), `missing ${flag}`);
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "relevo-gitread-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const a = join(base, "repo-a"), b = join(base, "repo-b");
+  execFileSync("git", ["init", "-q", a]);
+  execFileSync("git", ["init", "-q", b]);
+  const [cmd, argv] = gitRead("-C", a, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  const out = execFileSync(cmd, argv, { encoding: "utf8", env: { ...process.env, GIT_DIR: join(b, ".git"), GIT_COMMON_DIR: join(b, ".git") } }).trim();
+  assert.equal(out, join(a, ".git"));
 });

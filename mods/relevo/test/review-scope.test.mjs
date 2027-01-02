@@ -388,3 +388,67 @@ test("Review again on a PR whose base changed updates its open pane, past anothe
   assert.deepEqual(v.files.map((f) => f.path), ["pr16.txt"]);
   assert.match(text(v.render(cx)), /against next/);
 });
+
+test("reviewPR redacts credentials from fetch errors and rejects invalid PR numbers or base names before fetch", async () => {
+  let fetched = 0;
+  fake.exec = (cmd, args) => {
+    if (args.includes("fetch")) {
+      fetched += 1;
+      return { code: 128, stdout: "", stderr: "fatal: unable to access 'https://x-access-token:ghp_secret@github.com/me/app.git/': 403\n" };
+    }
+    return { code: 0, stdout: "" };
+  };
+  assert.equal(await reviewPR({ repo: "me/app", number: "19;rm", url: "u", baseRefName: "main", headRefName: "feat" }, "/repo"), false);
+  assert.equal(await reviewPR({ repo: "me/app", number: 19, url: "u", baseRefName: "-flag", headRefName: "feat" }, "/repo"), false);
+  assert.equal(fetched, 0);
+
+  assert.equal(await reviewPR({ repo: "me/app", number: 19, url: "u", baseRefName: "main", headRefName: "feat" }, "/repo"), false);
+  assert.equal(fetched, 1);
+  assert.equal(fake.notices.at(-1)?.body.includes("ghp_secret"), false);
+  assert.match(fake.notices.at(-1)?.body ?? "", /https:\/\/github\.com\/me\/app\.git\//);
+});
+
+test("ReviewDiff.since fails closed for evicted remote seen marks and invalid local PR base names", async (t) => {
+  const seen = [];
+  const git = async (args) => { seen.push(args.join(" ")); return { code: 0, stdout: "" }; };
+  fake.props = { root: "/repo", pr: { number: 20, base: "main", ref: "refs/relevo/pr/20", baseRef: "refs/relevo/pr-base/20" } };
+  const remote = new ReviewDiff();
+  remote.init({}, fakeCx());
+  t.after(() => remote.close());
+  remote.scope = "seen";
+  assert.equal(await remote.since(git), "");
+
+  fake.props = { root: "/repo", pr: { number: 21, base: "--all" } };
+  const badBase = new ReviewDiff();
+  badBase.init({}, fakeCx());
+  t.after(() => badBase.close());
+  assert.equal(await badBase.since(git), "");
+  assert.deepEqual(seen, []);
+});
+
+test("ReviewDiff.read invalidates an in-flight pick() when files become empty", async (t) => {
+  let resolveDiff;
+  const cx = fakeCx();
+  fake.props = { root: "/repo" };
+  let numstat = "1\t0\ta.txt\n";
+  fake.exec = (cmd, args) => {
+    if (cmd === "git" && args.includes("--numstat")) return { code: 0, stdout: numstat };
+    if (cmd === "git" && args[0] === "diff" && args.includes("a.txt")) {
+      return new Promise((resolve) => { resolveDiff = () => resolve({ code: 0, stdout: "@@ -1 +1 @@\n-old\n+new\n" }); });
+    }
+    return { code: 0, stdout: "" };
+  };
+  const v = new ReviewDiff();
+  v.init({}, cx);
+  t.after(() => v.close());
+  v.scope = "uncommitted";
+  v.readOnce = true;
+  v.from = "HEAD";
+  const picking = v.showFile({ path: "a.txt", add: 1, del: 0 }, cx);
+  numstat = "";
+  await v.read(cx);
+  resolveDiff();
+  await picking;
+  assert.equal(v.open, null);
+  assert.deepEqual(v.rows, []);
+});

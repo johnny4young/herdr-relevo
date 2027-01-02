@@ -108,3 +108,39 @@ test("a machine whose name or target could be read as shell text or a flag is ne
   }
   assert.deepEqual(calls(/^(ssh|script) /), []);
 });
+
+test("overlapping tick() calls are dropped while a tick is in flight and exec calls pass timeouts", async () => {
+  fake.machines = [{ name: "lab", layout: "unavailable" }];
+  let release;
+  const opts = [];
+  fake.exec = (cmd, args, o) => {
+    opts.push([cmd, o?.timeout]);
+    if (cmd === "hc" && args[0] === "machine") return new Promise((resolve) => { release = () => resolve(ls(lab)); });
+    return { code: 0 };
+  };
+  const watch = new MachineWatch();
+  const first = watch.tick(1_000_000);
+  const second = watch.tick(1_000_100);
+  await second;
+  assert.equal(calls(/^hc machine ls/).length, 1);
+  release();
+  await first;
+  assert.deepEqual(opts, [["hc", 10000], ["ssh", 10000], ["script", 15000]]);
+});
+
+test("this.tried Map throttles special keys without prototype collisions", async () => {
+  fake.machines = [{ name: "__proto__", layout: "unavailable" }];
+  const protoLab = { name: "__proto__", state: "needs_login", target: "me@10.0.0.6", via: false };
+  fake.exec = (cmd) => (cmd === "hc" ? ls(protoLab) : cmd === "ssh" ? { code: 255 } : null);
+  const watch = new MachineWatch();
+  await watch.tick(1_000_000);
+  await watch.tick(1_020_000);
+  assert.equal(watch.tried instanceof Map, true);
+  assert.equal(calls(/^ssh /).length, 0); // leading underscore fails name check, Map stays clean
+  const named = { name: "constructor", state: "needs_login", target: "me@10.0.0.6", via: false };
+  fake.machines = [{ name: "constructor", layout: "unavailable" }];
+  fake.exec = (cmd) => (cmd === "hc" ? ls(named) : cmd === "ssh" ? { code: 255 } : null);
+  await watch.tick(1_000_000);
+  await watch.tick(1_020_000);
+  assert.equal(calls(/^ssh /).length, 1);
+});

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
 
-import { dragMove, find, isTabEnded, tabLabel, tabProgram, trafficLightsPadding } from "../lib/tabs.js";
+import { dragMove, find, isTabEnded, tabLabel, tabProgram, tabStatus, trafficLightsPadding } from "../lib/tabs.js";
 
 describe("relevo-tabs pure module isolation", () => {
   it("lib/tabs.js does not import herdr, gpui or main.js", () => {
@@ -104,5 +104,30 @@ describe("isTabEnded", () => {
     const panes = [{ tab: "t1", terminal: "a1" }, { tab: "t2", terminal: "a1" }, { tab: "t2", terminal: "a2" }];
     const ended = new Set(["a1"]);
     assert.deepEqual(["t1", "t2", "t3"].map((id) => isTabEnded({ id }, panes, ended)), [true, false, false]);
+  });
+});
+
+describe("tabStatus", () => {
+  it("shows working for a resting CAO supervisor waiting on a live worker, while keeping blocked and done intact", () => {
+    const panes = [
+      { tab: "tb1", terminal: "t1" },
+      { tab: "tb2", terminal: "t2" },
+      { tab: "tb3", terminal: "t3" },
+    ];
+    const agents = [
+      { address: "t1", tab: "tb1", status: "done" },
+      { address: "t2", tab: "tb2", status: "done" },
+      { address: "t3", tab: "tb3", status: "done" },
+    ];
+    const terms = new Map([
+      ["t1", { address: "t1", state: "live", labels: { "cao.managed": "1", "cao.waiting": "2", "cao.terminal_id": "sup-1" } }],
+      ["w1", { address: "w1", state: "live", labels: { "cao.caller": "sup-1" } }],
+      ["t2", { address: "t2", state: "live", labels: { "cao.managed": "1", "cao.waiting": "1", "cao.terminal_id": "sup-2" } }],
+      ["t3", { address: "t3", state: "live", labels: { "cao.managed": "1", "cao.waiting": "1", "cao.terminal_id": "sup-1", "agent.ask": "question?" } }],
+    ]);
+    assert.equal(tabStatus({ id: "tb1", status: "done" }, panes, agents, terms), "working");
+    assert.equal(tabStatus({ id: "tb1", status: "blocked" }, panes, agents, terms), "blocked");
+    assert.equal(tabStatus({ id: "tb2", status: "done" }, panes, agents, terms), "done");
+    assert.equal(tabStatus({ id: "tb3", status: "done" }, panes, agents, terms), "done");
   });
 });

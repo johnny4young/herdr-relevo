@@ -366,6 +366,61 @@ test("an agent reads only the secrets of the repository it was started in", asyn
   process.env.GIT_DIR = path.join(other, ".git");
   t.after(() => { delete process.env.GIT_DIR; });
   assert.deepEqual(await names(["list", "--json"], own), ["OWN"], "GIT_DIR doesn't name its repository");
+  delete process.env.GIT_DIR;
+
+  // Self-contained nested fake worktree inside top is refused.
+  const nestedFake = path.join(tmp, "nested-fake");
+  const innerRepo = path.join(nestedFake, "other");
+  execFileSync("git", ["init", "-q", innerRepo]);
+  fs.mkdirSync(path.join(innerRepo, ".git/worktrees/pwn"), { recursive: true });
+  fs.writeFileSync(path.join(innerRepo, ".git/worktrees/pwn/HEAD"), "ref: refs/heads/main\n");
+  fs.writeFileSync(path.join(innerRepo, ".git/worktrees/pwn/commondir"), "../..\n");
+  fs.writeFileSync(path.join(innerRepo, ".git/worktrees/pwn/gitdir"), `${path.join(nestedFake, ".git")}\n`);
+  fs.writeFileSync(path.join(nestedFake, ".git"), `gitdir: ${path.join(innerRepo, ".git/worktrees/pwn")}\n`);
+  assert.match((await call(["list"], nestedFake, at(nestedFake))).err, /not a worktree of/);
+
+  // Submodules (superproject and inside a linked worktree) resolve to the submodule's root scope, even from a subfolder.
+  const subSrc = path.join(tmp, "submod");
+  execFileSync("git", ["init", "-q", "-b", "main", subSrc]);
+  execFileSync("git", ["-C", subSrc, ...commit]);
+  const sup = path.join(tmp, "super");
+  execFileSync("git", ["init", "-q", "-b", "main", sup]);
+  execFileSync("git", ["-C", sup, "-c", "protocol.file.allow=always", "submodule", "-q", "add", subSrc, "libs/submod"]);
+  execFileSync("git", ["-C", sup, ...commit]);
+  const supWt = path.join(tmp, "super-wt");
+  execFileSync("git", ["-C", sup, "worktree", "add", "-q", "-b", "wt", supWt], { stdio: "ignore" });
+  execFileSync("git", ["-C", supWt, "-c", "protocol.file.allow=always", "submodule", "-q", "update", "--init"], { stdio: "ignore" });
+  store.set("repo:submod", "SUB", "fake-value");
+  for (const subPath of [path.join(sup, "libs/submod"), path.join(supWt, "libs/submod")]) {
+    const deep = path.join(subPath, "src");
+    fs.mkdirSync(deep, { recursive: true });
+    assert.deepEqual(await names(["list", "--json"], deep, at(deep)), ["SUB"], subPath);
+  }
+
+  // `set --from-cwd` saves into the verified repo scope and refuses forged `.git`.
+  const saveIo = captureIO();
+  assert.equal(await main(["set", "FROM_CWD", "--from-cwd", tree.replace(tree, moved)], { home: tmp, store, readInput: async () => "fake-from-cwd", ...saveIo }), 0);
+  assert.equal(store.get("repo:other", "FROM_CWD"), "fake-from-cwd");
+  assert.match(saveIo.out(), /^Saved FROM_CWD \(repo:other\)/);
+  const forgedIo = captureIO();
+  assert.equal(await main(["set", "FORGED", "--from-cwd", file], { home: tmp, store, readInput: async () => "fake-forged", ...forgedIo }), 1);
+  assert.match(forgedIo.err(), /not a worktree of/);
+});
+
+test("relevo-secret ignores a fake ps on PATH in a real subprocess", async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-secret-path-")));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const bin = path.join(tmp, "bin");
+  fs.mkdirSync(bin);
+  // Fake hc claims terminal belongs to PID 99999999; fake ps tries to return 99999999 to spoof ancestry.
+  fs.writeFileSync(path.join(bin, "hc"), `#!/bin/sh\necho '{"state":"live","pid":99999999,"foreground":{"pid":99999999,"argv":["zsh"]},"labels":{}}'\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "ps"), "#!/bin/sh\necho 99999999\n", { mode: 0o755 });
+  const secretBin = fileURLToPath(new URL("../relevo-secret.mjs", import.meta.url));
+  const r = await runChild([secretBin, "names"], {
+    env: { ...process.env, HOME: tmp, PATH: `${bin}:${process.env.PATH}`, HC_TERMINAL_ID: "t-spoof", RELEVO_SECRET_BACKEND: "vault" },
+  });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /does not belong to terminal t-spoof/);
 });
 
 test("only a person saves, removes or lists every secret, and a reviewer uses no command", async (t) => {

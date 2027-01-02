@@ -4,6 +4,11 @@ export const GIT_READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-
 // A partial clone's missing object is never fetched on demand: its config can name a program as the remote. Git before
 // 2.45 doesn't know the first variable; the second allows it no transport.
 export const OFFLINE = ["GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none"];
+// Repository-location env vars inherited from the parent shell must not redirect `-C <dir>` reads to another repo.
+export const GIT_ENV_UNSET = [
+  "-u", "GIT_DIR", "-u", "GIT_COMMON_DIR", "-u", "GIT_WORK_TREE",
+  "-u", "GIT_INDEX_FILE", "-u", "GIT_OBJECT_DIRECTORY", "-u", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+];
 export const SH_GIT_READ = `${OFFLINE.join(" ")} git ${GIT_READ.join(" ")}`;
 const READS = /^(rev-parse|for-each-ref|cherry|ls-remote|remote (-v|get-url)|worktree list|log|symbolic-ref --short)( |$)/;
 // git outside the sandbox, as exec's first two arguments. A change needs the config's hooks off too, in `env`.
@@ -11,7 +16,7 @@ export const gitOutside = (env, ...args) => ["env", [...env, "git", ...GIT_READ,
 export function gitRead(...args) {
   const command = args.slice(args.findIndex((a, i) => !a.startsWith("-") && !["-c", "-C"].includes(args[i - 1]))).join(" ");
   if (!READS.test(command)) throw Error(`Not a read: git ${command}`);
-  return gitOutside(command.startsWith("ls-remote") ? OFFLINE.slice(0, 1) : OFFLINE, ...args);
+  return gitOutside([...GIT_ENV_UNSET, ...(command.startsWith("ls-remote") ? OFFLINE.slice(0, 1) : OFFLINE)], ...args);
 }
 
 // Only a URL whose host is exactly github.com names a GitHub repo.

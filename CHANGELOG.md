@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **CAO supervisors waiting on live workers also show as working in the tab bar.** Resting `cao.waiting` supervisor tabs display the working spinner instead of a finished dot, while blocked/question states keep priority.
+- **Hardened git reads, remote PR reviews, machine-watch polling, and `relevo-secret` repository checks.** `gitRead` unsets inherited `GIT_*` repo-location variables, `relevo-secret` verifies submodule worktrees (including submodules inside linked worktrees) and resolves core system binaries cleanly, `reviewPR` validates PR numbers/base refs and strips URL credentials from fetch errors, `ReviewDiff` avoids stale file diffs when clearing empty panes or evicted `seen` marks on remote PRs, and `MachineWatch.tick()` guards against overlapping ticks with per-command timeouts.
 - **On Linux, Relevo starts agents and finds background sessions without `zsh`.** It now uses your `$SHELL` when that is `zsh` or `bash`, and otherwise `zsh` or `bash`, whichever it finds first; with neither, the launch says so. macOS still uses `zsh`.
 - **Relevo works alongside AWS CLI Agent Orchestrator (CAO).** A CAO supervisor that ended its turn while its workers run stays under **Working** in Agents (`waiting on 2 workers`) instead of showing as finished: no alert, and no uncommitted-changes card in Reviews. Its own questions and errors still reach you. [The comparison](docs/comparison.md) now covers CAO too.
 - **Spaces offers Log in again for an SSH machine that shares its name with a herd member.** The member's state replaced the machine's, so it said "offline" with no **Log in**.

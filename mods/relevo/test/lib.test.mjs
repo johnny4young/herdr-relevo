@@ -11,7 +11,7 @@ import { readPrompt, samePrompt, submitKeys, freeOption, moveKeys, lastMessage, 
 import { terminalAccount, handoffPlan, resumePrompt, notePrompt } from "../lib/handoff.js";
 import { isAddressed, keepListed, addressedValue, staleAddressed } from "../lib/addressed.js";
 import { isDue, runningCommands, endedFolders, repoOf, gitStateChanged } from "../lib/refresh.js";
-import { parseUses, rankSkills, slug, worktreePath, localBranch, checkoutArgs, pullRef, pullRefspec, pullBaseRefspec, sessionPrompt } from "../lib/prmenu.js";
+import { parseUses, rankSkills, slug, worktreePath, localBranch, checkoutArgs, isValidBranchName, isValidPrNumber, pullRef, pullRefspec, pullBaseRefspec, sessionPrompt } from "../lib/prmenu.js";
 import { formatTerminalRows, tailRange } from "../lib/terminal-rows.js";
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -837,6 +837,13 @@ test("the PR's refspecs force our refs to its head and base, so a force-push upd
   assert.equal(pullRef({ number: 7 }), "refs/relevo/pr/7");
   assert.equal(pullRefspec({ number: 7 }), "+refs/pull/7/head:refs/relevo/pr/7");
   assert.equal(pullBaseRefspec({ number: 7, baseRefName: "release/2.0" }), "+refs/heads/release/2.0:refs/relevo/pr-base/7");
+  assert.equal(isValidPrNumber(7), true);
+  assert.equal(isValidPrNumber("42"), true);
+  for (const bad of [0, -1, "1a", "1/2", "", null, undefined]) assert.equal(isValidPrNumber(bad), false, String(bad));
+  for (const good of ["main", "release/2.0", "feat_1.x"]) assert.equal(isValidBranchName(good), true, good);
+  for (const bad of ["", "-flag", "HEAD", "@", "a..b", "a@{0}", "a//b", "a/", "/a", "a.", "a.lock", "a/.b", "a b", "a~1", "a:b", "a".repeat(256)]) {
+    assert.equal(isValidBranchName(bad), false, bad);
+  }
 });
 
 test("a fork's PR gets its own local branch, whatever its head is called", () => {
