@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { IDLE_MS, ensureEngine, isEngine, main, parseArgs, serve, waitForStop } from '../runtime/cli.mjs';
+import { isCoordinator } from '../runtime/secret-cli.mjs';
 
 async function fixture(fn) {
   const home = await fs.promises.realpath(await mkdtemp(join(tmpdir(), 'relevo-cli-')));
@@ -63,6 +64,8 @@ test('engine launch uses hc background name and does not duplicate a live lock o
   await ensureEngine(home, options);
   assert.deepEqual(calls[0].slice(0, 10), ['hc', 'run', '--bg', '--name', calls[0][4], '--outlive-parent', '--no-notify', '--rm', '--', '/abs/node']);
   assert.deepEqual(calls[0].slice(10), ['/abs/cli.mjs', '--home', home, 'serve']);
+  await ensureEngine(home, { runCommand, node: '/abs/node', check: () => true });
+  assert.equal(isCoordinator(calls.pop().slice(9)), true, 'relevo-secret knows it by its command');
   const lock = join(home, 'relevo-workflow', 'engine.lock'); await mkdir(lock, { recursive: true });
   await writeFile(join(lock, 'owner.json'), JSON.stringify({ pid: process.pid, token: 'active' }));
   await ensureEngine(home, options); assert.equal(calls.length, 2); assert.equal(calls[1][1], 'get');

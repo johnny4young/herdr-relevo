@@ -769,6 +769,14 @@ test("a leftover that can't be removed, or that goes meanwhile, doesn't keep the
   assert.deepEqual(readdirSync(drop), ["ask.locked"]);
 });
 
+test("what a killed coordinator kept about its checks goes once they ended", (t) => {
+  const { home } = tempHome(t), checks = join(home, ".local/state/relevo/secrets/checks");
+  mkdirSync(checks, { recursive: true });
+  for (const pid of [process.pid, 99999999]) writeFileSync(join(checks, `${pid}.json`), "{}");
+  sweepDrops(home);
+  assert.deepEqual(readdirSync(checks), [`${process.pid}.json`]);
+});
+
 test("each hour the copy that listens asks again, when a file waits", async () => {
   const asked = [], cx = fakeCx();
   let listing = "";
