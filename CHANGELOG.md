@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **While you were away no longer lists a waiting agent as finished.** One that waits for its plan limit to reset, or for its CAO workers, is left out until it completes; a question, an error or an MCP wait still shows.
 - **On Linux, Relevo starts agents and finds background sessions without `zsh`.** It now uses your `$SHELL` when that is `zsh` or `bash`, and otherwise `zsh` or `bash`, whichever it finds first; with neither, the launch says so. macOS still uses `zsh`.
 - **Relevo works alongside AWS CLI Agent Orchestrator (CAO).** A CAO supervisor that ended its turn while its workers run stays under **Working** in Agents (`waiting on 2 workers`) instead of showing as finished: no alert, and no uncommitted-changes card in Reviews. Its own questions and errors still reach you. [The comparison](docs/comparison.md) now covers CAO too.
 - **Spaces offers Log in again for an SSH machine that shares its name with a herd member.** The member's state replaced the machine's, so it said "offline" with no **Log in**.
