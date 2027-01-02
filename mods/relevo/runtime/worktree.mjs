@@ -238,10 +238,16 @@ export async function prepareWorktree({ root, title, home, pr = null, repoConfig
   if (fs.existsSync(dest)) throw Error('A worktree already exists for this run');
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
   if (pr && (!BASE_BRANCH.test(pr.headRef ?? '') || pr.headRef.includes('..'))) throw Error("This pull request's branch can't be used");
-  if (pr) await outsideGit(top, [...QUIET, 'fetch', '--no-tags', 'origin', `refs/heads/${pr.headRef}`]);
-  const baseCommit = (await git(top, ['rev-parse', pr ? 'FETCH_HEAD' : 'HEAD'])).stdout.trim();
+  // A ref of this run's own: another fetch can rewrite FETCH_HEAD before it is read.
+  const ref = pr ? `refs/relevo/run/${slug}` : 'HEAD';
+  if (pr) await outsideGit(top, [...QUIET, 'fetch', '--no-tags', '--no-write-fetch-head', 'origin', `+refs/heads/${pr.headRef}:${ref}`]);
+  const baseCommit = (await git(top, ['rev-parse', ref])).stdout.trim();
   const current = (await git(top, ['branch', '--show-current'])).stdout.trim(), baseBranch = pr ? pr.headRef : BASE_BRANCH.test(current) ? current : '';
-  await addTree(top, ['-b', branch, dest, baseCommit], dest, { lfs: true });
+  try {
+    await addTree(top, ['-b', branch, dest, baseCommit], dest, { lfs: true });
+  } finally {
+    if (pr) await outsideGit(top, ['update-ref', '--no-deref', '-d', ref, baseCommit]).catch(() => null);
+  }
   const realDest = fs.realpathSync(dest);
   const copied = await copyIncluded(top, dest);
   if (repoConfig?.setupCommand) {
@@ -401,7 +407,7 @@ export async function prepareReview({ root, pr, who, home }) {
     || !/^[a-z]{1,20}$/.test(who ?? '')) throw Error("This pull request can't be reviewed here");
   const ref = `refs/relevo/pr/${pr.number}`, baseRef = `refs/remotes/origin/${pr.base}`;
   // An open Review compares these two refs, so they move together.
-  await outsideGit(top, [...QUIET, 'fetch', '--atomic', '--no-tags', 'origin', `+refs/pull/${pr.number}/head:${ref}`, `+refs/heads/${pr.base}:${baseRef}`,
+  await outsideGit(top, [...QUIET, 'fetch', '--atomic', '--no-tags', '--no-write-fetch-head', 'origin', `+refs/pull/${pr.number}/head:${ref}`, `+refs/heads/${pr.base}:${baseRef}`,
     `+refs/heads/${pr.base}:refs/relevo/pr-base/${pr.number}`]);
   if ((await git(top, ['rev-parse', ref])).stdout.trim() !== pr.head) throw Error('The pull request has new commits; refresh and review again');
   const base = (await git(top, ['merge-base', baseRef, pr.head])).stdout.trim();

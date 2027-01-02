@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fake, resetFake } from "./fake/herdr.mjs";
+import { calls, fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, find, flush, text, click } from "./fake/ui.mjs";
 
 const { ReviewDiff, reviewPR } = await import("../review.js");
@@ -365,6 +365,67 @@ test("a shallow clone is deepened to the commit the PR shares with its base", as
   gitRun(origin, "merge", "-q", "--no-ff", "-m", "merge", "pr-15");
   assert.equal(await reviewPR({ repo: "me/app", number: 15, url: "u", baseRefName: "main", headRefName: "pr-15" }, merged), true, fake.notices.at(-1)?.body);
   assert.deepEqual((await openFromSplit()).v.files.map((f) => f.path), ["pr15.txt"], "merged since the clone");
+});
+
+test("in a clone without its blobs, Review brings the ones the PR's diff reads and no others", async (t) => {
+  const { origin, clone, gitRun, commit, openFromSplit } = setupRealPRRepo(t, "--no-checkout");
+  commit(origin, "deleted.txt", "deleted\n");
+  commit(origin, "other.txt", "other\n");
+  gitRun(origin, "checkout", "-qb", "pr-19");
+  gitRun(origin, "rm", "-q", "deleted.txt");
+  commit(origin, "base.txt", "draft\n");
+  gitRun(origin, "update-ref", "refs/pull/19/head", commit(origin, "base.txt", "edited\n"));
+  gitRun(origin, "checkout", "-q", "main");
+  commit(origin, "base.txt", "newer main\n");
+  gitRun(origin, "config", "uploadpack.allowFilter", "true");
+  const partial = path.join(path.dirname(clone), "partial");
+  gitRun(origin, "clone", "-q", "--no-checkout", "--filter=blob:none", `file://${origin}`, partial);
+  const pr = { repo: "me/app", number: 19, url: "u", baseRefName: "main", headRefName: "pr-19" };
+  const missing = () => gitRun(partial, "rev-list", "--objects", "--missing=print", "refs/relevo/pr/19", "refs/relevo/pr-base/19").split("\n").filter((l) => l.startsWith("?")).map((l) => l.slice(1)).sort();
+
+  assert.equal(await reviewPR(pr, partial), true, fake.notices.at(-1)?.body);
+  const { v } = await openFromSplit();
+  assert.equal(v.refused, null);
+  assert.deepEqual(v.files.map((f) => [f.path, f.add, f.del]), [["base.txt", 1, 1], ["deleted.txt", 0, 1]]);
+  assert.deepEqual(v.rows.filter((r) => r.number !== undefined).map((r) => r.text), ["base", "edited"]);
+  assert.deepEqual(missing(), ["main~1:other.txt", "pr-19~1:base.txt", "main:base.txt"].map((name) => gitRun(origin, "rev-parse", name)).sort());
+
+  const fetches = () => calls(/ fetch /).length, before = fetches();
+  assert.equal(await reviewPR(pr, partial), true);
+  assert.equal(await reviewPR(pr, clone), true);
+  assert.equal(fetches() - before, 2, "one each, with nothing missing or in a full clone");
+});
+
+test("a diff git can't read says why, never \"No changes\"", async (t) => {
+  const { origin, clone, gitRun, commit } = setupRealPRRepo(t, "--no-checkout");
+  gitRun(origin, "checkout", "-qb", "pr-20");
+  gitRun(origin, "update-ref", "refs/pull/20/head", commit(origin, "base.txt", "edited\n"));
+  gitRun(origin, "config", "uploadpack.allowFilter", "true");
+  const partial = path.join(path.dirname(clone), "partial");
+  gitRun(origin, "clone", "-q", "--no-checkout", "--filter=blob:none", `file://${origin}`, partial);
+  gitRun(partial, "remote", "set-url", "origin", `file://${origin}-gone`);
+  const info = { repo: "me/app", number: 20, url: "u", base: "main" };
+  const shown = async (pr) => { const { v } = await open({ root: partial, pr }); v.close(); return text(v.fileList({})); };
+  assert.match(await shown({ ...info, ref: "origin/pr-20", baseRef: "origin/main" }), /^fatal: could not fetch [0-9a-f]{40} from promisor remote$/);
+  // Checked out, with a base this clone never fetched.
+  assert.equal(await shown({ ...info, base: "gone" }), "No base branch to compare with");
+});
+
+test("a repository with no commit yet lists its new files", async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-unborn-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", dir]);
+  fs.writeFileSync(path.join(dir, "staged.txt"), "a\n");
+  execFileSync("git", ["add", "."], { cwd: dir });
+  fs.writeFileSync(path.join(dir, "loose.txt"), "b\n");
+  fake.whole = true;
+  fake.exec = (cmd, args, options = {}) => {
+    const r = spawnSync(cmd, args, { cwd: options.cwd, encoding: "utf8", timeout: 20000 });
+    return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  };
+  const { v } = await open({ root: dir });
+  assert.equal(v.refused, null);
+  assert.deepEqual(v.files.map((f) => f.path), ["staged.txt", "loose.txt"]);
 });
 
 test("Review again on a PR whose base changed updates its open pane, past another Review's lock", async (t) => {

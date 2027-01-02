@@ -282,6 +282,26 @@ test('prepareSnapshotReview detaches at HEAD on a clean repo and rejects an unbo
   await assert.rejects(prepareSnapshotReview({ root: base, home }), /Choose the repository root \(/);
 });
 
+test("runs and reviews prepared at once each start from their own pull request, and leave FETCH_HEAD alone", async (t) => {
+  const { prepareReview } = await import('../runtime/worktree.mjs');
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim(), origin = path.join(base, 'origin.git');
+  out(base, 'init', '-q', '--bare', origin); out(root, 'remote', 'add', 'origin', origin); out(root, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+  const prs = [1, 2, 3, 4].map((number) => {
+    const head = out(root, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', `pr ${number}`);
+    out(root, 'push', '-q', 'origin', `${head}:refs/heads/fix/${number}`, `${head}:refs/pull/${number}/head`);
+    return { number, head, headRef: `fix/${number}` };
+  });
+  const fetchHead = path.join(root, '.git/FETCH_HEAD');
+  fs.writeFileSync(fetchHead, "another fetch's\n");
+  const runs = await Promise.all(prs.map((pr) => prepareWorktree({ root, title: pr.headRef, home, pr })));
+  assert.deepEqual(runs.map((wt) => [wt.baseCommit, out(wt.path, 'rev-parse', 'HEAD')]), prs.map((pr) => [pr.head, pr.head]));
+  const review = await prepareReview({ root, pr: { ...prs[0], base: 'main' }, who: 'claude', home });
+  assert.equal(out(review.path, 'rev-parse', 'HEAD'), prs[0].head);
+  assert.equal(fs.readFileSync(fetchHead, 'utf8'), "another fetch's\n");
+  assert.equal(out(root, 'for-each-ref', '--format=%(refname)', 'refs/relevo/run'), '', 'each private ref goes once its branch holds the commit');
+});
+
 test('a review worktree never runs the hooks its commit carries', async (t) => {
   const { prepareReview } = await import('../runtime/worktree.mjs');
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-hooks-'))), root = path.join(base, 'app'), home = path.join(base, 'home'), ran = path.join(base, 'ran');
