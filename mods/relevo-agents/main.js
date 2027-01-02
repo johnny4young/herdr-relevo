@@ -8,6 +8,7 @@ import { agents, exec, terminals, panes, focused, home, machines, spaces, run, s
 import { theme } from "./lib/readable.js";
 import { folderColor, machineLook } from "./folder-colors.js";
 import { limitWait } from "./lib/limit-wait.js";
+import { caoWait } from "./lib/cao.js";
 import { folderOfSpace, kidStatus, leadPanes, plainTurn, RANK, rankOf as baseRankOf, turnOf as agentTurnOf } from "./lib/grouping.js";
 import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
 import { cacheState, contextWindowFor, formatModelName, kTokens } from "./lib/pulse.js";
@@ -515,15 +516,16 @@ export default class Agents extends View {
     this.hold(list);
     const byPriority = sort.id === "priority";
     const terms = new Map(live.map((k) => [k.address, k]));
-    // What an agent waiting for its plan limit to reset says, by address.
+    // What an agent waiting for its plan limit to reset or CAO workers says, by address.
     const waits = new Map(list.map((a) => [a.address, limitWait(terms.get(a.address)?.labels, { status: a.status, turn: terms.get(a.address)?.turn, now: now / 1000 }).says]));
+    const caoWaits = new Map(list.map((a) => [a.address, caoWait(terms.get(a.address)?.labels, { status: a.status }).says]));
     this.subStates = new Map(list.map((a) => [a.address, this.tree(live, a.address).map((s) => kidStatus(s.t, this.listed))]));
-    const urgency = new Map(list.map((a) => [a.address, Math.max(waits.get(a.address) ? RANK.working : this.rank(a), ...this.subStates.get(a.address).map((s) => RANK[s] ?? 0))]));
+    const urgency = new Map(list.map((a) => [a.address, Math.max(waits.get(a.address) || caoWaits.get(a.address) ? RANK.working : this.rank(a), ...this.subStates.get(a.address).map((s) => RANK[s] ?? 0))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
     this.migratePins(live);
     const marks = new Map(live.map((k) => [k.address, k.labels?.[SETTLED] ?? ""]));
-    const isSettled = (a) => Boolean(marks.get(a.address)) && a.status !== "working" && a.status !== "blocked";
+    const isSettled = (a) => Boolean(marks.get(a.address)) && a.status !== "working" && a.status !== "blocked" && !caoWaits.get(a.address);
     const pinned = list.filter((a) => a.pinned);
     const rest = list.filter((a) => !a.pinned && !isSettled(a));
     const settled = list.filter((a) => !a.pinned && isSettled(a));
@@ -591,10 +593,12 @@ export default class Agents extends View {
     const row = (a, i, subs = []) => {
       // A settled result has been dealt with, so it no longer waits on me.
       const waitReset = waits.get(a.address);
+      const caoWaitSays = caoWaits.get(a.address);
+      const waitNote = waitReset ?? caoWaitSays;
       const baseTurn = isSettled(a) ? plainTurn(a.status) : this.turnOf(a);
-      const turn = waitReset && baseTurn !== "me" ? "flight" : baseTurn, me = turn === "me";
+      const turn = waitNote && baseTurn !== "me" ? "flight" : baseTurn, me = turn === "me";
       // What waits on me keeps its first line for the reason: its ticket and age go to the line below.
-      const queued = byPriority && !a.pinned && !isSettled(a) && !waitReset && (me || this.rank(a) === RANK.done), tight = queued && !a.focused;
+      const queued = byPriority && !a.pinned && !isSettled(a) && !waitNote && (me || this.rank(a) === RANK.done), tight = queued && !a.focused;
       const own = labels.get(a.address) ?? {};
       const more = detail.get(a.address);
       // An agent on another machine (`vps/t7`) says which.
@@ -622,7 +626,7 @@ export default class Agents extends View {
       const tag = accountTag(t, a, own, paneOf.get(a.pane), { ticket: !tight });
       const bg = backgroundTag(t, a, own);
       const when = this.since(a);
-      const idle = a.status === "idle" && !a.focused;
+      const idle = a.status === "idle" && !a.focused && !caoWaitSays;
       const isPinned = a.pinned;
       const pin = div()
         .id(`pin-${a.address}`)
@@ -670,11 +674,11 @@ export default class Agents extends View {
         : this.subStates.get(a.address)?.includes("working") && a.status !== "working" ? "a helper is working" : null;
       const liveDoing = a.status === "working" ? (ctx?.doing ?? null) : null;
       const what = a.status === "blocked" ? reasons[a.address] ?? told ?? "needs an answer"
-        : helper ?? (waitReset ?? (a.status === "done" ? (pr ? `finished #${pr.number}` : told ?? "finished")
+        : helper ?? (waitNote ?? (a.status === "done" ? (pr ? `finished #${pr.number}` : told ?? "finished")
         : liveDoing ?? (pr ? `${a.status === "working" ? "writing" : "finished"} #${pr.number}` : told)));
       const selected = Boolean(a.focused);
-      const rested = a.status === "idle" || a.status === "done";
-      const quiet = a.status === "working" && ctx?.quietSince ? duration(now - ctx.quietSince) : null;
+      const rested = (a.status === "idle" || a.status === "done") && !caoWaitSays;
+      const quiet = a.status === "working" && !caoWaitSays && ctx?.quietSince ? duration(now - ctx.quietSince) : null;
       const quietTag = quiet ? div().id(`quiet-${a.address}`).flex_none().px(5).h(17).flex().items_center().rounded(RADIUS.chip)
         .bg(`${t.ansi3}26`).text_size(11).font_medium().text_color(t.ansi3).cursor_pointer()
         .hover((el) => el.bg(`${t.ansi3}40`)).active((el) => el.bg(`${t.ansi3}59`))
@@ -694,7 +698,7 @@ export default class Agents extends View {
           })).child(laneGlyph(t, turn)))
         .child(h_flex().flex_1().min_w(0).gap(7).items_center()
           .when(Boolean(look), (el) => el.child(dot(7)))
-          .child(div().flex_none().max_w(what ? 130 : 220).truncate().when(a.status === "done", (n) => n.font_semibold()).when(a.status !== "done", (n) => n.font_medium())
+          .child(div().flex_none().max_w(what ? 130 : 220).truncate().when(a.status === "done" && !waitNote, (n) => n.font_semibold()).when(a.status !== "done" || Boolean(waitNote), (n) => n.font_medium())
             .text_color(idle ? t.muted : t.foreground).child(name))
           .when(Boolean(what), el => el.child(div().id(`what-${a.address}`).flex_1().min_w(0).truncate()
             .text_color(me ? t.blocked : t.muted).child(what))))
@@ -705,7 +709,7 @@ export default class Agents extends View {
         .when(this.hovered === a.address && !away, el => el.child(reply)
           .when(rested, (el) => el.child(this.settleButton(t, a, all, isSettled(a))))
           .child(pin))
-        .when(this.hovered !== a.address && !away && a.status !== "working" && Boolean(when) && !tight, el => el.child(div().id(`age-${a.address}`).flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
+        .when(this.hovered !== a.address && !away && a.status !== "working" && !caoWaitSays && Boolean(when) && !tight, el => el.child(div().id(`age-${a.address}`).flex_none().text_size(11).text_color(t.dim).child(duration(now - when))))
         .when(Boolean(tag), el => el.child(tag));
       // The second line, on every row: where it runs, its PR and model. What waits on me also moves its age,
       // ticket and branch here, so its first line keeps the reason.
@@ -771,7 +775,10 @@ export default class Agents extends View {
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.
     const header = (g) => {
       const open = !this.folded.has(g.id);
-      const turns = g.members.map(g.turn ?? ((a) => this.turnOf(a)));
+      const turns = g.members.map(g.turn ?? ((a) => {
+        const base = this.turnOf(a);
+        return (waits.get(a.address) || caoWaits.get(a.address)) && base !== "me" ? "flight" : base;
+      }));
       const top = turns.reduce((m, turn) => ((URGENT[turn] ?? 0) > (URGENT[m] ?? 0) ? turn : m), null);
       return h_flex()
         .id(g.id)

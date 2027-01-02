@@ -4,6 +4,7 @@ import { agents, exec, panes, spaces, terminals, watchFolder, window } from "her
 import { ADDRESSED_LABEL } from "./lib/addressed.js";
 import { ASK_LABEL } from "./lib/agent-ask.js";
 import { WAIT_RESET_LABEL, limitWait } from "./lib/limit-wait.js";
+import { caoWait } from "./lib/cao.js";
 import { capMap } from "./lib/cache.js";
 import { gitRead } from "./lib/git.js";
 import { LOCAL_EVERY, TREES_EVERY, endedFolders, gitStateChanged, isDue, repoOf, runningCommands } from "./lib/refresh.js";
@@ -41,7 +42,7 @@ export class LiveViews {
       list,
       agents: list.map((a) => {
         const k = terms.get(a.address);
-        return `${a.address}:${a.status}:${cwd.get(a.pane) ?? ""}:${k?.turn ?? ""}:${k?.labels?.[ADDRESSED_LABEL] ?? ""}:${k?.labels?.["agent.stop"] ?? ""}:${k?.labels?.["agent.mcp"] ?? ""}:${k?.labels?.[ASK_LABEL] ?? ""}:${k?.labels?.[WAIT_RESET_LABEL] ?? ""}:${k?.labels?.["agent.resume"] ?? ""}:${limitWait(k?.labels, { status: a.status, turn: k?.turn }).kind}`;
+        return `${a.address}:${a.status}:${cwd.get(a.pane) ?? ""}:${k?.turn ?? ""}:${k?.labels?.[ADDRESSED_LABEL] ?? ""}:${k?.labels?.["agent.stop"] ?? ""}:${k?.labels?.["agent.mcp"] ?? ""}:${k?.labels?.[ASK_LABEL] ?? ""}:${k?.labels?.[WAIT_RESET_LABEL] ?? ""}:${k?.labels?.["agent.resume"] ?? ""}:${limitWait(k?.labels, { status: a.status, turn: k?.turn }).kind}:${caoWait(k?.labels, { status: a.status }).count}`;
       }).join("|"),
       spaces: spaces().map((s) => s.folder).join("|"),
       working: new Set(list.filter((a) => a.status === "working").map((a) => a.address)),

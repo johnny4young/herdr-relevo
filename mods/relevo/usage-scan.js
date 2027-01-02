@@ -5,6 +5,7 @@ import { allAccounts, providerFor } from "./accounts.js";
 import { PROVIDERS, providerOf } from "./lib/providers.js";
 import { desktopActivity } from "./lib/desktop.js";
 import { STALL_MS, quietSince } from "./lib/pulse.js";
+import { caoWait } from "./lib/cao.js";
 import { liveAgySessions } from "./agy-watch.js";
 import { gitRead } from "./lib/git.js";
 import { readTerminalTail } from "./terminal-io.js";
@@ -320,7 +321,9 @@ export class ContextWatch {
   }
 
   async publish() {
-    const live = terminals().filter((k) => k.state === "live" && k.labels?.["agent.transcript"]);
+    const allLive = terminals().filter((k) => k.state === "live");
+    const live = allLive.filter((k) => k.labels?.["agent.transcript"]);
+    const caoWaiting = new Set(allLive.filter((k) => caoWait(k.labels, { status: "working" }).kind === "waiting").map((k) => k.address));
     const working = new Set(agents().filter((a) => a.status === "working").map((a) => a.address));
     const sign = (k) => `${k.labels["agent.transcript"]}|${k.turn ?? ""}`;
     const stale = live.filter((k) => working.has(k.address) || this.read.get(k.address) !== sign(k));
@@ -345,7 +348,7 @@ export class ContextWatch {
     for (const [address, s] of liveAgySessions()) {
       next[address] = { provider: "agy", model: s.model, at: s.at, context: s.context, question: s.question, doing: working.has(address) ? s.doing : null };
     }
-    await this.markQuiet(next, working);
+    await this.markQuiet(next, working, caoWaiting);
     const value = Object.keys(next).length ? next : null;
     const prev = shared(AGENT_CONTEXT) ?? null;
     const displaySig = (map) => !map ? null : Object.fromEntries(Object.entries(map).map(([k, v]) => [k,
@@ -354,9 +357,9 @@ export class ContextWatch {
   }
 
   // A transcript also stands still while a command runs, so the screen decides; it is read only once the transcript stops.
-  async markQuiet(next, working) {
+  async markQuiet(next, working, caoWaiting = new Set()) {
     const now = Date.now();
-    const still = Object.entries(next).filter(([address, c]) => working.has(address) && now - c.at * 1000 > SCREEN_AFTER_MS);
+    const still = Object.entries(next).filter(([address, c]) => working.has(address) && !caoWaiting.has(address) && now - c.at * 1000 > SCREEN_AFTER_MS);
     for (const address of this.quiet.keys()) if (!still.some(([a]) => a === address)) this.quiet.delete(address);
     await Promise.all(still.map(async ([address, c]) => {
       const screen = await readTerminalTail(address, 0);

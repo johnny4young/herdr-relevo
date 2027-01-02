@@ -9,6 +9,7 @@ import { CONTEXTS, FALLBACK } from "./config.js";
 import { runsOut, clock, FIVE_HOURS, WEEK, windowLabel } from "./lib/time.js";
 import { bestAlternate, isWaitStrategy, movedRoute, shouldPreferWait } from "./lib/quota-routing.js";
 import { limitResetAt, limitWait } from "./lib/limit-wait.js";
+import { caoWait } from "./lib/cao.js";
 import { handoffModel, waitTargets } from "./handoff.js";
 import { newResults } from "./lib/run-alerts.js";
 import { batchScope } from "./lib/workflow-preferences.js";
@@ -170,7 +171,8 @@ export class AgentWatch {
     const snapOf = (address, a) => {
       const term = terms.get(address), labels = term?.labels;
       const stopErr = labels?.["agent.stop"] || null;
-      const waiting = limitWait(labels, { status: a.status, turn: term?.turn, now: nowSec }).kind === "waiting";
+      const waiting = limitWait(labels, { status: a.status, turn: term?.turn, now: nowSec }).kind === "waiting"
+        || caoWait(labels, { status: a.status }).kind === "waiting";
       const stop = stopErr && !waiting ? stopReason(stopErr) : null;
       const mcp = labels?.["agent.mcp"] ? MCP_WAIT_REASON : null;
       // As in waitTargets: at rest, so Wait can mark it.
