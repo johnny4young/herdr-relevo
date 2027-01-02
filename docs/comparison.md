@@ -1,6 +1,6 @@
 # Comparing Relevo with other agent managers
 
-Last reviewed: 2027-01-02
+Last reviewed: 2026-12-29
 
 Agent managers change weekly. Every competitor claim below was checked against public documentation on the review date; if this page has not been re-verified in a few months, refresh it or remove the table.
 
