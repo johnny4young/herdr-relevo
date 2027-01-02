@@ -238,7 +238,7 @@ test("the config check leaves out a plainly written launcher's profile and nothi
   const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
   const { withoutProfile } = await import("../lib/session-env.js");
   const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
-  const plain = (launcher) => { CODEX.launcher = launcher; return launchArgv("codex", null, ["app-server"]); };
+  const plain = (launcher) => { CODEX.launcher = launcher; return launchArgv("codex", null, ["app-server"], { session: false }); };
   for (const [launcher, left] of [
     ["codex -p work", "codex"], ["codex -pwork", "codex"], ["codex -p=work", "codex"], ["codex --profile work", "codex"], ["codex --profile=work", "codex"],
     ["codex --profile 'work'", "codex"], ['codex -p"work" --search', "codex --search"], ["/opt/bin/codex -m x -p work", "/opt/bin/codex -m x"],
@@ -305,7 +305,7 @@ test("wrapServerLaunch preserves launchArgv positional overrides and runs codex 
   fs.writeFileSync(path.join(dir, ".zshrc"), 'PATH="$HOME/bin:/usr/bin:/bin"\nrehash\n');
   const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
   const probe = PROVIDERS.codex.reviewerConfigProbe(args);
-  const wrapped = wrapServerLaunch(launchArgv("codex", null, probe));
+  const wrapped = wrapServerLaunch(launchArgv("codex", null, probe, { session: false }));
   const r = spawnSync(wrapped[0], wrapped.slice(1), {
     cwd: dir,
     env: { HOME: dir, ZDOTDIR: dir, PATH: `${dir}/bin:/usr/bin:/bin`, TERM: "dumb" },

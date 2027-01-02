@@ -209,8 +209,8 @@ export const PROVIDERS = {
       return args;
     },
     // Reviewers use a filesystem permission profile (no home folder but their checkout, write only in reports): legacy
-    // --sandbox can't, and Codex won't start with --add-dir where the checkout is read-only. Hooks stay on: turning them
-    // off restarts Codex's shared server.
+    // --sandbox can't, and Codex won't start with --add-dir where the checkout is read-only. Hooks stay on: Herdr's own
+    // one tells it the agent's state.
     // Codex rejects --sandbox alongside --approve-for-me (which implies workspace-write).
     runArgs({ role, home, root, sandboxed, config }) {
       const reports = `${home}/relevo-workflow/reports`;

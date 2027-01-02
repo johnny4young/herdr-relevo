@@ -21,9 +21,13 @@ import {
 import { shellArgs, shellScript } from "../lib/session-env.js";
 
 const { ACCOUNTS, CODEX } = await import("../accounts.js");
+const { PROVIDERS } = await import("../lib/providers.js");
+const { sessionCommand } = await import("../lib/launch.js");
 const { REVIEWER_SESSION_LABEL } = await import("../lib/agent-wait.js");
 const { ReviveWatch, restartDroppedAgent, dismissDroppedAgents, resetReviveHandled } = await import("../revive-watch.js");
 const { Inbox } = await import("../inbox.js");
+
+const codexScript = (launcher) => `${sessionCommand(PROVIDERS.codex, launcher)} "$@"`;
 
 beforeEach(() => {
   resetFake();
@@ -256,7 +260,7 @@ test("ReviveWatch records running sessions, marks same-boot exits stopped, and s
 
   // Restart one opens resumed session via openInFolder (space.new/tab.new) and clears it from REBOOT_DROP
   await restartDroppedAgent(fake.stored[REBOOT_DROP][0]);
-  assert.ok(fake.runs.some(([cmd, args]) => (cmd === "space.new" || cmd === "tab.new") && args.folder === "/code/api" && args.argv.includes('codex "$@"') && args.argv.includes("s-reb")));
+  assert.ok(fake.runs.some(([cmd, args]) => (cmd === "space.new" || cmd === "tab.new") && args.folder === "/code/api" && args.argv.includes(codexScript("codex")) && args.argv.includes("s-reb")));
   assert.deepEqual(fake.stored[REBOOT_DROP], []);
 
   // Tampered label argv is rejected.
@@ -467,7 +471,7 @@ test("resuming without options keeps the account and the Codex home", async () =
   const { launcher } = ACCOUNTS.find((a) => a.key === "work");
   assert.deepEqual(await rest({ kind: "claude", session: "S1", argv: ["claude", "--model", "opus"], account: "work" }), [`${launcher} "$@"`, "--resume", "S1"]);
   assert.deepEqual(await rest({ kind: "codex", session: "S2", argv: ["codex", "-m", "x"], codexHome: "/home/test/.codex-b" }),
-    ['export CODEX_HOME="$1"; shift; codex "$@"', "/home/test/.codex-b", "resume", "S2"]);
+    [`export CODEX_HOME="$1"; shift; ${codexScript("codex")}`, "/home/test/.codex-b", "resume", "S2"]);
 });
 
 test("a Codex launcher with its own CODEX_HOME never replaces the session's home", async (t) => {
@@ -494,10 +498,10 @@ test("a Codex launcher with its own CODEX_HOME never replaces the session's home
     const { argv } = fake.runs.at(-1)[1];
     return shellScript(argv);
   };
-  assert.equal(await scriptOf({ codexHome: "/home/test/.codex-b" }), 'export CODEX_HOME="$1"; shift; codex "$@"');
-  assert.equal(await scriptOf({}), 'CODEX_HOME=$HOME/.codex-work codex "$@"');
+  assert.equal(await scriptOf({ codexHome: "/home/test/.codex-b" }), `export CODEX_HOME="$1"; shift; ${codexScript("codex")}`);
+  assert.equal(await scriptOf({}), codexScript("CODEX_HOME=$HOME/.codex-work codex"));
   CODEX.launcher = "codex --search";
-  assert.equal(await scriptOf({ codexHome: "/home/test/.codex-b" }), 'export CODEX_HOME="$1"; shift; codex --search "$@"');
+  assert.equal(await scriptOf({ codexHome: "/home/test/.codex-b" }), `export CODEX_HOME="$1"; shift; ${codexScript("codex --search")}`);
 });
 
 test("Inbox reboot card warns on missing account and Restart all skips it while restarting valid entries", async () => {

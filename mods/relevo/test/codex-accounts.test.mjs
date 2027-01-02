@@ -214,12 +214,12 @@ test("launchArgv and codexAppServer quote CODEX_HOME safely and isolate .codex f
   // Custom home uses safe positional quoting; default home under multi-account unsets CODEX_HOME.
   const workArgv = launchArgv("codex-work", "hi", ["-m", "gpt-x"]);
   const workScript = shellScript(workArgv);
-  assert.match(workScript, /^export CODEX_HOME="\$HOME\/""\$1"; codex -p work /);
+  assert.match(workScript, /^export CODEX_HOME="\$HOME\/""\$1"; .*; codex -p work /);
   assert.equal(shellArgs(workArgv)[0], ".codex-work");
 
   const personalArgv = launchArgv("codex-personal", "hi");
   const personalScript = shellScript(personalArgv);
-  assert.match(personalScript, /^unset CODEX_HOME; codex /);
+  assert.match(personalScript, /^unset CODEX_HOME; .*; codex /);
 
   // Real zsh proof: even when .zshrc exports CODEX_HOME=$HOME/.codex-work, personal runs with CODEX_HOME unset
   // and work runs with $HOME/.codex-work.
@@ -245,8 +245,62 @@ test("launchArgv and codexAppServer quote CODEX_HOME safely and isolate .codex f
     return JSON.parse(r.stdout.trim().split("\n").at(-1));
   };
 
-  assert.deepEqual(runZsh(launchArgv("codex-personal", "hi")), { codexHome: null, args: ["hi"] });
-  assert.deepEqual(runZsh(launchArgv("codex-work", "hi")), { codexHome: `${dir}/.codex-work`, args: ["-p", "work", "hi"] });
+  assert.deepEqual(runZsh(launchArgv("codex-personal", "hi")), { codexHome: null, args: ["--no-daemon", "hi"] });
+  assert.deepEqual(runZsh(launchArgv("codex-work", "hi")), { codexHome: `${dir}/.codex-work`, args: ["-p", "work", "--no-daemon", "hi"] });
+});
+
+test("every Codex session keeps out of the shared server, and a launcher or a Codex that refuses the flag still starts", { skip: noZsh }, async (t) => {
+  t.after(restoreAccountsAndContexts);
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-no-daemon-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
+  fs.symlinkSync(process.execPath, path.join(dir, "bin", "node"));
+  // As Codex's parser does: the flag once per level, never with --remote in a session, and not at all before 0.156.
+  fs.writeFileSync(path.join(dir, "bin", "codex"), `#!/usr/bin/env node
+const args = process.argv.slice(2), has = (a) => args.includes(a), refuse = (why) => { console.error("error: " + why); process.exit(2); };
+const sub = args.findIndex((a) => a === "resume" || a === "features"), levels = sub < 0 ? [args] : [args.slice(0, sub), args.slice(sub)];
+if (levels.some((l) => l.filter((a) => a === "--no-daemon").length > (process.env.OLD ? 0 : 1))) refuse("--no-daemon");
+if (has("--help") || has("--version")) process.exit(0);
+if (has("--remote") && (has("features") || has("--no-daemon"))) refuse("--remote");
+if (!has("features")) console.log(JSON.stringify(args));
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(dir, "bin", "wrapper"), '#!/bin/sh\nexec codex --remote ws://h "$@"\n', { mode: 0o755 });
+  const files = 'PATH="$HOME/bin:/usr/bin:/bin"\nalias cx="codex --no-daemon"\ncf() { command codex --no-daemon "$@"; }\nalias rx="codex --remote ws://h"\nrf() { command codex --remote ws://h "$@"; }\n';
+  for (const name of [".zshrc", ".bash_profile"]) fs.writeFileSync(path.join(dir, name), files);
+  const NOTICE = /^Relevo: Codex did not take --no-daemon, /m;
+  const start = (argv, { notice = false, env = {} } = {}) => {
+    const opts = { cwd: dir, env: { HOME: dir, ZDOTDIR: dir, PATH: "/usr/bin:/bin", TERM: "dumb", ...env }, encoding: "utf8", timeout: 15000 };
+    // The same text in bash, which runs it on Linux.
+    const [zsh, bash] = [argv, ["/bin/bash", "-ilc", shellScript(argv), "bash", ...shellArgs(argv)]].map(([cmd, ...rest]) => {
+      const r = spawnSync(cmd, rest, opts);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(NOTICE.test(r.stderr), notice, r.stderr);
+      return JSON.parse(r.stdout);
+    });
+    assert.deepEqual(bash, zsh);
+    return zsh;
+  };
+  const codex = CODEX_ACCOUNTS[0];
+  const launch = (launcher, opts, prompt = "hi", args = []) => { codex.launcher = launcher; return start(launchArgv(codex.key, prompt, args), opts); };
+  assert.deepEqual(launch("codex", {}, "hi", ["-m", "x"]), ["--no-daemon", "-m", "x", "hi"]);
+  assert.deepEqual(launch("exec codex -p 'my work'", {}), ["-p", "my work", "--no-daemon", "hi"]);
+  for (const launcher of ["codex --no-daemon", "cx", "cf"]) assert.deepEqual(launch(launcher), ["--no-daemon", "hi"], launcher);
+  for (const launcher of ["codex --remote ws://h", "rx", "rf", "wrapper"]) assert.deepEqual(launch(launcher), ["--remote", "ws://h", "hi"], launcher);
+  assert.deepEqual(launch("codex", { notice: true, env: { OLD: "1" } }), ["hi"]);
+  assert.deepEqual(launch("codex # personal", { notice: true }, null), []);
+
+  // Revived, saved before the flag and after it.
+  const entry = { kind: "codex", session: "sess-1", cwd: "/code/app", boot: "1000.1" };
+  const revive = async (launcher, argv, opts) => {
+    codex.launcher = launcher;
+    await restartDroppedAgent({ ...entry, argv });
+    return start(fake.runs.at(-1)[1].argv, opts);
+  };
+  assert.deepEqual(await revive("codex", ["codex", "-m", "x"]), ["--no-daemon", "resume", "-m", "x", "sess-1"]);
+  const saved = ["codex", "--no-daemon", "resume", "--new-flag", "sess-1"];
+  assert.deepEqual(await revive("codex", saved), ["--no-daemon", "resume", "--new-flag", "sess-1"]);
+  assert.deepEqual(await revive("codex --remote ws://h", saved), ["--remote", "ws://h", "resume", "--new-flag", "sess-1"]);
+  assert.deepEqual(await revive("codex", saved, { notice: true, env: { OLD: "1" } }), ["resume", "--new-flag", "sess-1"]);
 });
 
 test("separate Codex accounts cache quotas independently and Direct mode never reads ~/.codex/auth.json for non-default homes", { skip: noZsh }, async (t) => {
@@ -896,7 +950,7 @@ test("a dropped Codex session goes on only with the account of its folder", asyn
   const entry = { kind: "codex", session: "sess-old-1", argv: ["codex"], cwd: "/code/app", boot: "1000.1" };
   const script = () => shellScript(fake.runs.at(-1)[1].argv);
   assert.equal((await restartDroppedAgent({ ...entry, address: "t-old" })).status, "restarted");
-  assert.match(script(), /^unset CODEX_HOME; codex "\$@"/, "a record from before the list ran on ~/.codex");
+  assert.match(script(), /^unset CODEX_HOME; .*; codex \$relevo_flag "\$@"$/, "a record from before the list ran on ~/.codex");
   const runs = fake.runs.length;
   for (const over of [{ codexHome: "/home/test/.codex-gone" }, { account: "codex-work", codexHome: "/home/test/.codex-gone" }]) {
     const r = await restartDroppedAgent({ ...entry, address: "t-gone", ...over });
