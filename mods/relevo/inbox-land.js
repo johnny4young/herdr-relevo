@@ -119,9 +119,11 @@ export class LandViews {
     const { repo, base, prs } = this.trainAsk;
     this.trainAsk = null;
     const train = { id: `train-${Date.now().toString(36)}`, repo, base, prs: prs.map((pr) => ({ id: pr.id, number: pr.number, title: pr.title, head: pr.headRefOid, checks: checkNames(pr), seen: pr.updatedAt })) };
+    this.trainStarting = true;
     cx.notify();
     cx.spawn(async (cx) => {
       const r = await runtimeCommand({ action: "land-train-start", ...train }).catch((e) => ({ code: 1, stdout: "", stderr: e.message }));
+      this.trainStarting = false;
       let out = {};
       try { out = JSON.parse(r.stdout || "{}"); } catch { /* told below */ }
       if (!out.result) return notify({ title: `Could not start the train in ${shortName(repo)}`, body: out.error ?? first(r), level: "warning" });
@@ -201,6 +203,10 @@ export class LandViews {
 
   landing() {
     return this.snap?.landing ?? shared(LANDING) ?? {};
+  }
+
+  landChecking(now = Date.now() / 1000) {
+    return Object.values(this.landing()).some((e) => e?.phase === "checking" && now - (e.at ?? 0) <= CHECKING_FOR);
   }
 
   // Every shared write redraws every mod, so a poll that found the same state writes nothing.

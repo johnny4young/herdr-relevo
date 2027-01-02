@@ -34,7 +34,7 @@ export class RunViews {
     this.runChange.on("change", (_e, cx) => cx.notify());
     onSubmitChord(this.runChange, (cx) => this.sendRunChanges(cx));
     this.fixNote = TextareaState.new({ value: "", placeholder: "Anything else?" });
-    this.fixNote.on("change", (_e, cx) => cx.notify());
+    this.fixNote.on("change", (_e, cx) => { this.fixNoteOf = this.runTask; cx.notify(); });
     onSubmitChord(this.fixNote, (cx) => this.sendRunChanges(cx, true));
     this.fixPicks = null;
     this.runPicked = [];

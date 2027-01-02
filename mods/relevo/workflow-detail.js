@@ -93,6 +93,7 @@ export class WorkflowDetail extends WorkflowRuns {
     this.form.maxMinutes.set_value(String(task.maxMinutes ?? 20));
     this.executor = task.executor?.address ?? ""; this.reviewer = task.reviewer?.address ?? "";
     this.dependsOn = (task.dependsOn ?? []).filter((id) => id !== task.id); this.selected = null; this.explicitNew = true; this.tab = "Overview";
+    if (this.decisionDrafts) delete this.decisionDrafts[task.id];
     this.form.decision.set_value(""); this.decisionNoteFor = null; this.requestChangesFor = null;
     cx?.notify();
   }
@@ -407,8 +408,13 @@ export class WorkflowDetail extends WorkflowRuns {
         .child(this.field(t, "path", "Local file path"))
         .child(this.field(t, "label", "Evidence label"))
         .child(h_flex().gap(5).children(["screenshot", "video", "report"].map((kind) => button(t,
-          `workflow-attach-${kind}`, `Attach ${kind}`, (context) => this.command({ action: "attach", taskId: task.id,
-            source: this.form.path.value().trim(), kind, label: this.form.label.value().trim() || kind }, context),
+          `workflow-attach-${kind}`, `Attach ${kind}`, (context) => {
+            const { path, label } = this.form, typed = () => JSON.stringify([this.attachEvidenceFor, path.value(), label.value()]), sent = typed();
+            this.command({ action: "attach", taskId: task.id, source: path.value().trim(), kind, label: label.value().trim() || kind }, context, () => {
+              // What was typed since is for another attachment.
+              if (typed() === sent) { path.set_value(""); label.set_value(""); this.attachEvidenceFor = null; }
+            });
+          },
           { disabled: this.busy || !this.form.path.value().trim(), tip: `Record a local ${kind} attachment` }))))));
   }
 
