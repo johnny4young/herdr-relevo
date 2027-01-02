@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **An update from `brew upgrade` also waits for what you are doing in Runs, the run window and Land Trains.** The reload could drop an unsent note, message or setup, or cut off an action such as a restack or a merge. Settings › About says when it waits for a Land Train.
 - **On Linux, Relevo logs in to remote machines and reads Claude's quota in Direct mode.** Both ran macOS-only commands. Direct now reads the login Claude Code keeps in `<claudeDir>/.credentials.json` there, and Settings says so before you choose it.
 - **Run writers are explicitly told not to commit.** `mods/relevo/runtime/roles/executor.md` now instructs executors to leave changes uncommitted so Relevo creates the commit only when you accept.
 
