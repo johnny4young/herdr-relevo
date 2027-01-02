@@ -255,39 +255,52 @@ test("every Codex session keeps out of the shared server, and a launcher or a Co
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
   fs.symlinkSync(process.execPath, path.join(dir, "bin", "node"));
-  // As Codex's parser does: the flag once per level, and not at all before 0.156.
+  // As Codex's parser does: the flag once per level, never with --remote in a session, and not at all before 0.156.
   fs.writeFileSync(path.join(dir, "bin", "codex"), `#!/usr/bin/env node
-const args = process.argv.slice(2), sub = args.findIndex((a) => a === "resume" || a === "app-server");
-const levels = sub < 0 ? [args] : [args.slice(0, sub), args.slice(sub)];
-if (levels.some((l) => l.filter((a) => a === "--no-daemon").length > (process.env.OLD ? 0 : 1))) { console.error("error: --no-daemon"); process.exit(2); }
-if (args.includes("--version")) console.log("codex-cli 1.0.0");
-else console.log(JSON.stringify(args));
+const args = process.argv.slice(2), has = (a) => args.includes(a), refuse = (why) => { console.error("error: " + why); process.exit(2); };
+const sub = args.findIndex((a) => a === "resume" || a === "features"), levels = sub < 0 ? [args] : [args.slice(0, sub), args.slice(sub)];
+if (levels.some((l) => l.filter((a) => a === "--no-daemon").length > (process.env.OLD ? 0 : 1))) refuse("--no-daemon");
+if (has("--help") || has("--version")) process.exit(0);
+if (has("--remote") && (has("features") || has("--no-daemon"))) refuse("--remote");
+if (!has("features")) console.log(JSON.stringify(args));
 `, { mode: 0o755 });
-  fs.writeFileSync(path.join(dir, ".zshrc"), 'PATH="$HOME/bin:/usr/bin:/bin"\nrehash\nalias cx="codex --no-daemon"\ncf() { command codex --no-daemon "$@"; }\n');
-  const start = (argv, env = {}) => {
-    const r = spawnSync(argv[0], argv.slice(1), { cwd: dir, env: { HOME: dir, ZDOTDIR: dir, PATH: "/usr/bin:/bin", TERM: "dumb", ...env }, encoding: "utf8", timeout: 15000 });
-    assert.equal(r.status, 0, r.stderr);
-    assert.equal(r.stdout.trim().split("\n").length, 1, "the try prints nothing");
-    return JSON.parse(r.stdout);
+  fs.writeFileSync(path.join(dir, "bin", "wrapper"), '#!/bin/sh\nexec codex --remote ws://h "$@"\n', { mode: 0o755 });
+  const files = 'PATH="$HOME/bin:/usr/bin:/bin"\nalias cx="codex --no-daemon"\ncf() { command codex --no-daemon "$@"; }\nalias rx="codex --remote ws://h"\nrf() { command codex --remote ws://h "$@"; }\n';
+  for (const name of [".zshrc", ".bash_profile"]) fs.writeFileSync(path.join(dir, name), files);
+  const NOTICE = /^Relevo: Codex did not take --no-daemon, /m;
+  const start = (argv, { notice = false, env = {} } = {}) => {
+    const opts = { cwd: dir, env: { HOME: dir, ZDOTDIR: dir, PATH: "/usr/bin:/bin", TERM: "dumb", ...env }, encoding: "utf8", timeout: 15000 };
+    // The same text in bash, which runs it on Linux.
+    const [zsh, bash] = [argv, ["/bin/bash", "-ilc", shellScript(argv), "bash", ...shellArgs(argv)]].map(([cmd, ...rest]) => {
+      const r = spawnSync(cmd, rest, opts);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(NOTICE.test(r.stderr), notice, r.stderr);
+      return JSON.parse(r.stdout);
+    });
+    assert.deepEqual(bash, zsh);
+    return zsh;
   };
   const codex = CODEX_ACCOUNTS[0];
-  const launch = (launcher, args, env) => { codex.launcher = launcher; return start(launchArgv(codex.key, "hi", args), env); };
-  assert.deepEqual(launch("codex", ["-m", "x"]), ["--no-daemon", "-m", "x", "hi"]);
-  assert.deepEqual(launch("exec codex -p work", []), ["-p", "work", "--no-daemon", "hi"]);
-  for (const launcher of ["codex --no-daemon", "cx", "cf"]) assert.deepEqual(launch(launcher, []), ["--no-daemon", "hi"], launcher);
-  assert.deepEqual(launch("codex", [], { OLD: "1" }), ["hi"]);
-  assert.deepEqual(launch("codex --remote ws://h", []), ["--remote", "ws://h", "hi"], "Codex refuses both together");
+  const launch = (launcher, opts, prompt = "hi", args = []) => { codex.launcher = launcher; return start(launchArgv(codex.key, prompt, args), opts); };
+  assert.deepEqual(launch("codex", {}, "hi", ["-m", "x"]), ["--no-daemon", "-m", "x", "hi"]);
+  assert.deepEqual(launch("exec codex -p 'my work'", {}), ["-p", "my work", "--no-daemon", "hi"]);
+  for (const launcher of ["codex --no-daemon", "cx", "cf"]) assert.deepEqual(launch(launcher), ["--no-daemon", "hi"], launcher);
+  for (const launcher of ["codex --remote ws://h", "rx", "rf", "wrapper"]) assert.deepEqual(launch(launcher), ["--remote", "ws://h", "hi"], launcher);
+  assert.deepEqual(launch("codex", { notice: true, env: { OLD: "1" } }), ["hi"]);
+  assert.deepEqual(launch("codex # personal", { notice: true }, null), []);
 
-  // Saved before the flag and after it.
-  codex.launcher = "codex";
+  // Revived, saved before the flag and after it.
   const entry = { kind: "codex", session: "sess-1", cwd: "/code/app", boot: "1000.1" };
-  for (const [saved, opens] of [
-    [["codex", "-m", "x"], ["--no-daemon", "resume", "-m", "x", "sess-1"]],
-    [["codex", "--no-daemon", "resume", "--new-flag", "sess-1"], ["--no-daemon", "resume", "--no-daemon", "--new-flag", "sess-1"]],
-  ]) {
-    await restartDroppedAgent({ ...entry, argv: saved });
-    assert.deepEqual(start(fake.runs.at(-1)[1].argv), opens);
-  }
+  const revive = async (launcher, argv, opts) => {
+    codex.launcher = launcher;
+    await restartDroppedAgent({ ...entry, argv });
+    return start(fake.runs.at(-1)[1].argv, opts);
+  };
+  assert.deepEqual(await revive("codex", ["codex", "-m", "x"]), ["--no-daemon", "resume", "-m", "x", "sess-1"]);
+  const saved = ["codex", "--no-daemon", "resume", "--new-flag", "sess-1"];
+  assert.deepEqual(await revive("codex", saved), ["--no-daemon", "resume", "--new-flag", "sess-1"]);
+  assert.deepEqual(await revive("codex --remote ws://h", saved), ["--remote", "ws://h", "resume", "--new-flag", "sess-1"]);
+  assert.deepEqual(await revive("codex", saved, { notice: true, env: { OLD: "1" } }), ["resume", "--new-flag", "sess-1"]);
 });
 
 test("separate Codex accounts cache quotas independently and Direct mode never reads ~/.codex/auth.json for non-default homes", { skip: noZsh }, async (t) => {

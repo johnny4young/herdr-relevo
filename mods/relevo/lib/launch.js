@@ -60,12 +60,19 @@ export function envPrefix(env, start = 1) {
   return { prefix: assigns.length ? `export ${assigns.join(" ")}; ` : "", values };
 }
 
+const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+
 // Codex's shared server runs an agent's commands outside its terminal, so relevo-secret would take the agent for a person.
-// The launcher is tried with the flag first: one that already passes it, or a Codex before 0.156, refuses it.
+// The launcher is tried with the flag on a command that opens no session: Codex refuses it there if the launcher already
+// passes it or adds --remote, and before 0.156. The second try tells that older Codex, which gets a notice. Inside eval, a
+// launcher that ends in a comment spoils only the try.
 export function sessionCommand(provider, launcher, args = []) {
-  const remote = /(?:^|\s)--remote(?:[=\s]|$)/.test(launcher) || args.some((a) => /^--remote(=|$)/.test(a));
-  if (provider !== PROVIDERS.codex || remote) return launcher;
-  return `relevo_flag=; ( ${launcher} --no-daemon --version ) </dev/null >/dev/null 2>&1 && relevo_flag=--no-daemon; ${launcher} $relevo_flag`;
+  if (provider !== PROVIDERS.codex || args.some((a) => /^--remote(=|$)/.test(a))) return launcher;
+  const works = (rest) => `( ${launcher} ${rest} ) </dev/null >/dev/null 2>&1`;
+  const tries = `${works("--no-daemon features list")} && relevo_flag=--no-daemon || ${works("resume --no-daemon --help")} && relevo_known=1`;
+  return `relevo_flag=; relevo_known=; eval ${quote(tries)} 2>/dev/null; `
+    + '[ -n "$relevo_known" ] || echo "Relevo: Codex did not take --no-daemon, so its commands can run outside this terminal." >&2; '
+    + `${launcher} $relevo_flag`;
 }
 
 // `args` go before the prompt as positional parameters, never into the shell text. `session: false` is for a command that

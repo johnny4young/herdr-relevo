@@ -327,7 +327,9 @@ export async function restartDroppedAgent(entry, { bare = false, cx = null } = {
     }
     if (!claimed()) return { status: "handled" };
   }
-  const launchCmd = launch(buildResumeArgv(parsed.kind, reviewer ?? (bare ? [parsed.kind] : parsed.argv), entry.session));
+  // sessionCommand decides on --no-daemon each time, whatever the saved command had.
+  const saved = (reviewer ?? (bare ? [parsed.kind] : parsed.argv)).filter((a) => parsed.kind !== "codex" || a !== "--no-daemon");
+  const launchCmd = launch(buildResumeArgv(parsed.kind, saved, entry.session));
   // A reviewer's tab is its own, since the wait below finds it by name: other sessions can share its folder.
   // The end of the session id: its start is the time, the same for reviewers opened together.
   const tab = `${name} · ${parsed.kind}${reviewer ? ` reviewer ${entry.session.slice(-6)}` : ""}`, known = openAddresses();
