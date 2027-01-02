@@ -105,13 +105,15 @@ test('a stopped check answers even when a process that left its group holds its 
 
 test('checks get the login shell\'s PATH, and the running node when the shell gives nothing', async () => {
   const { readLoginEnv } = await import('../runtime/process.mjs');
+  const { SHELL_DISPATCH, shellScript } = await import('../lib/session-env.js');
   const { dirname } = await import('node:path');
   let argv;
   const env = await readLoginEnv(async (a) => { argv = a; return { code: 0, stdout: 'Welcome!\n__relevo_path__/opt/fnm/node/bin:/usr/bin' }; });
   assert.equal(env.PATH, `/opt/fnm/node/bin:/usr/bin:${dirname(process.execPath)}`);
-  assert.deepEqual(argv.slice(-3, -1), ['zsh', '-ilc']);
+  assert.deepEqual(argv.slice(-5, -1), ['/bin/sh', '-c', SHELL_DISPATCH, 'sh']);
+  assert.match(shellScript(argv), /__relevo_path__/);
   assert.ok(argv.includes('CLAUDE_CODE_CHILD_SESSION'));
-  for (const failed of [async () => ({ code: 1, stdout: '' }), async () => { throw new Error('no zsh'); }]) {
+  for (const failed of [async () => ({ code: 1, stdout: '' }), async () => { throw new Error('no shell'); }]) {
     assert.equal((await readLoginEnv(failed)).PATH, `${process.env.PATH}:${dirname(process.execPath)}`);
   }
 });

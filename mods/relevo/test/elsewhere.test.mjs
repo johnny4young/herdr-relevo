@@ -14,6 +14,7 @@ import {
   ELSEWHERE_MARK_TTL_S, elsewhereKey, elsewhereSession, isElsewhereSettled,
   mergeElsewhereSessions, parseBackgroundAgents, stopReason,
 } from "../lib/elsewhere.js";
+import { shellScript } from "../lib/session-env.js";
 
 const { AGENTS_MARK, ELSEWHERE, ElsewhereWatch, openBackgroundSession } = await import("../elsewhere.js");
 const { attachArgv } = await import("../accounts.js");
@@ -205,7 +206,7 @@ test("attachArgv validates jobId, uses positional parameter and trap EXIT; openB
   assert.throws(() => attachArgv("personal", "--help"), /Invalid background job id/);
   assert.throws(() => attachArgv("personal", "abc; rm -rf /"), /Invalid background job id/);
   const argv = attachArgv("personal", "548a2836");
-  const script = argv[argv.indexOf("-ilc") + 1];
+  const script = shellScript(argv);
   assert.match(script, /agent\.bg-attach=\$1/);
   assert.match(script, /trap .*agent\.bg-attach=.* EXIT/);
   assert.match(script, /claude attach "\$1"/);
@@ -243,7 +244,7 @@ test("ElsewhereWatch.tickBg runs per launcher without forcing CLAUDE_CONFIG_DIR 
   fake.exec = (cmd, args) => {
     const joined = args.join(" ");
     if (cmd === "/usr/bin/env" && joined.includes("agents --all --json")) {
-      const script = args[args.indexOf("-ilc") + 1];
+      const script = shellScript(args);
       agentCalls.push(script);
       if (script.includes("claude agents --all --json") && !script.includes("CLAUDE_CONFIG_DIR")) {
         return {
@@ -461,7 +462,7 @@ test("the background timer asks claude agents only for accounts whose job files 
   let jobs = [".claude 100.5 20 /home/test/.claude/jobs/aaaa1111/state.json"], state = "done", listing = 0, code = 0;
   fake.exec = (cmd, args) => {
     if (cmd === "/usr/bin/env") {
-      asked.push(args[args.indexOf("-ilc") + 1].includes("CLAUDE_CONFIG_DIR") ? "work" : "personal");
+      asked.push(shellScript(args).includes("CLAUDE_CONFIG_DIR") ? "work" : "personal");
       return { code, stdout: `${AGENTS_MARK}\n${JSON.stringify([{ id: "aaaa1111", kind: "background", cwd: "/w/app", state }])}`, stderr: "" };
     }
     if (cmd === "sh" && args[1]?.includes("/jobs/")) return { code: listing, stdout: [...jobs, "end"].join("\n"), stderr: "" };
@@ -541,4 +542,13 @@ test("job files are marked with GNU or BSD stat, and an account whose stat fails
   stat("exit 1");
   const watch = new ElsewhereWatch();
   assert.deepEqual([await polls(watch), await polls(watch)], [1, 1]);
+});
+
+test("the background session read finds its mark in bash", async () => {
+  const scripts = [];
+  fake.exec = (cmd, args) => { scripts.push(shellScript(args)); return { code: 1, stdout: "", stderr: "" }; };
+  await new ElsewhereWatch().tickBg();
+  const script = scripts.find((s) => s?.includes(AGENTS_MARK));
+  const { stdout } = spawnSync("bash", ["-c", `claude() { echo '[{"id":"abcd1234","cwd":"/w/app","kind":"background","state":"blocked"}]'; }; printf "banner"; ${script}`], { encoding: "utf8" });
+  assert.deepEqual(parseBackgroundAgents(stdout, { account: "personal", marker: AGENTS_MARK }).sessions.map((s) => s.jobId), ["abcd1234"]);
 });

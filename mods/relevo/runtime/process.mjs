@@ -22,7 +22,7 @@ export function run(argv, { cwd, timeout = 60000, limit = 65536, env } = {}) {
 }
 
 // Checks find their commands as the person's terminal does: the coordinator itself runs under the Herdr core's
-// PATH, which lacks what a login shell adds (fnm, nvm, Homebrew). Without zsh, the node running this still counts.
+// PATH, which lacks what a login shell adds (fnm, nvm, Homebrew). If the login shell fails, the node running this still counts.
 export const readLoginEnv = (runImpl = run) => runImpl(shellArgv('printf "\\n__relevo_path__%s" "$PATH"'), { timeout: 15000 })
   .then((r) => (r.code === 0 ? r.stdout.split('__relevo_path__').at(-1).trim() : ''), () => '')
   .then((login) => ({ ...process.env, PATH: [login || process.env.PATH, path.dirname(process.execPath)].filter(Boolean).join(path.delimiter) }));

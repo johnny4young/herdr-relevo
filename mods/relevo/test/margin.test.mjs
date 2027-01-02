@@ -3,6 +3,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { marginOf, mostMargin } from "../lib/margin.js";
+import { shellScript } from "../lib/session-env.js";
 
 const { Sidebar } = await import("../sidebar.js");
 const { ACCOUNTS } = await import("../accounts.js");
@@ -34,7 +35,7 @@ test("the shortcut starts the account with most room in the focused folder, and 
   const [name, args] = fake.runs.at(-1);
   assert.equal(name, "tab.new");
   assert.equal(args.folder, "/r/app");
-  assert.equal(args.argv[args.argv.indexOf("-ilc") + 1], second.launcher);
+  assert.equal(shellScript(args.argv), second.launcher);
   assert.equal(fake.notices.at(-1).title, `Starting ${second.label}`);
   assert.equal(fake.notices.at(-1).body, "Most room left · 5h 20% · 7d 50%");
 });

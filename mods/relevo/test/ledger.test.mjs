@@ -396,3 +396,14 @@ test("sleep gaps close open stretches at the last tick instead of counting overn
   assert.equal(t1Rows.length, 1);
   assert.equal(t1Rows[0].end - t1Rows[0].start, 120);
 });
+
+test("Linux counts the whole gap as the pause without asking macOS's clocks", async (t) => {
+  mock.timers.enable({ apis: ["Date"], now: 5_000_000 });
+  t.after(() => mock.timers.reset());
+  const ran = [];
+  fake.window = { platform: "linux" };
+  fake.exec = (cmd) => { ran.push(cmd); return { code: 0, stdout: "" }; };
+  assert.deepEqual(await pauseSince(4400, 0), { pause: { from: 4400, to: 5000 }, total: null });
+  await ledgerTick();
+  assert.deepEqual(ran, []);
+});

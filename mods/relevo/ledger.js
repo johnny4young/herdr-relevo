@@ -2,6 +2,7 @@ import { agents, panes, terminals, exec, home, shared, setShared, readTextFile }
 import { repoOfGitDir, totals, week, weekStart } from "./lib/ledger.js";
 import { timeWithin } from "./lib/away.js";
 import { gitRead } from "./lib/git.js";
+import { isMacOS } from "./lib/platform.js";
 import { terminalAccountOf } from "./accounts.js";
 export { duration } from "./lib/time.js";
 
@@ -51,6 +52,7 @@ let reading = null;
 // macOS's last sleep, last wake and boot, and all it slept since that boot. The ledger and the receipts of one tick
 // share a read; one a closing view cut off never settles, so it is asked again after a few seconds.
 function sleepTimes() {
+  if (!isMacOS()) return ["", ""];
   if (reading && Math.abs(Date.now() - reading.at) < 5000) return reading.out;
   const out = Promise.all([printed("sysctl", ["-n", "kern.sleeptime", "kern.waketime", "kern.boottime"]), printed("/usr/bin/perl", SLEPT_CLOCK)])
     .finally(() => { if (reading?.out === out) reading = null; });

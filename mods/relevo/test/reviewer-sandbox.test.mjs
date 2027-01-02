@@ -319,6 +319,22 @@ test("wrapServerLaunch preserves launchArgv positional overrides and runs codex 
   assert.deepEqual(seen.argv, probe);
 });
 
+test("checkReviewerSandbox fails closed on unrecognized launch argv and strips non-TTY bash stderr noise", async () => {
+  const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
+  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
+  await assert.rejects(
+    checkReviewerSandbox("codex", args, "/w/app", (probe) => ["codex", ...probe]),
+    /^Error: Codex did not open: its launch command could not be read$/,
+  );
+  const bashNoise = "bash: cannot set terminal process group (99): Inappropriate ioctl for device\nbash: no job control in this shell\n";
+  fake.codexSandbox = () => ({ code: 1, stdout: "", stderr: bashNoise });
+  await assert.rejects(checkReviewerSandbox("codex", args, "/w/app"), /`codex sandbox` did not answer/);
+
+  fake.codexSandbox = () => ({ code: 0, stdout: "relevo-sandbox: ok\n", stderr: "" });
+  fake.codexConfigCheck = () => ({ code: 1, stdout: "", stderr: bashNoise });
+  await assert.rejects(checkReviewerSandbox("codex", args, "/w/app"), /`codex app-server` did not answer/);
+});
+
 test("codex-config-check minimizes secrets and tears down hanging servers on timeout", async (t) => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-cfgcheck-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

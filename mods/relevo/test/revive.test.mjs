@@ -18,6 +18,7 @@ import {
   parseEnvFromPs,
   stripResumeFlags,
 } from "../lib/revive.js";
+import { shellArgs, shellScript } from "../lib/session-env.js";
 
 const { ACCOUNTS, CODEX } = await import("../accounts.js");
 const { REVIEWER_SESSION_LABEL } = await import("../lib/agent-wait.js");
@@ -400,9 +401,8 @@ test("restartDroppedAgent preserves secondary Claude account, skips deleted acco
   assert.equal(r1.account, "work");
   const launch = fake.runs.find(([cmd]) => cmd === "space.new" || cmd === "tab.new")?.[1];
   assert.ok(launch);
-  const scriptIdx = launch.argv.indexOf("-ilc") + 1;
-  const script = launch.argv[scriptIdx];
-  const positional = launch.argv.slice(scriptIdx + 2);
+  const script = shellScript(launch.argv);
+  const positional = shellArgs(launch.argv);
   assert.ok(script.includes(work.launcher), `expected work launcher in ${script}`);
   assert.ok(!launch.argv.includes("--fork-session"));
   assert.ok(!script.includes("$(evil)"));
@@ -447,10 +447,10 @@ test("restartDroppedAgent preserves secondary Claude account, skips deleted acco
   const r4 = await restartDroppedAgent(codexEntry);
   assert.equal(r4.status, "restarted");
   const cxLaunch = fake.runs.at(-1)?.[1];
-  const cxScriptIdx = cxLaunch.argv.indexOf("-ilc") + 1;
-  assert.ok(cxLaunch.argv[cxScriptIdx].includes('CODEX_HOME="$1"'));
-  assert.ok(!cxLaunch.argv[cxScriptIdx].includes("/home/test/.codex-work"));
-  assert.deepEqual(cxLaunch.argv.slice(cxScriptIdx + 2), ["/home/test/.codex-work", "resume", "-m", "gpt-6-luna", "sess-cx"]);
+  const cxScript = shellScript(cxLaunch.argv);
+  assert.ok(cxScript.includes('CODEX_HOME="$1"'));
+  assert.ok(!cxScript.includes("/home/test/.codex-work"));
+  assert.deepEqual(shellArgs(cxLaunch.argv), ["/home/test/.codex-work", "resume", "-m", "gpt-6-luna", "sess-cx"]);
 
   await assert.rejects(
     restartDroppedAgent({ ...codexEntry, address: "t-cx-bad", codexHome: "/tmp/outside-home" }),
@@ -461,8 +461,8 @@ test("restartDroppedAgent preserves secondary Claude account, skips deleted acco
 test("resuming without options keeps the account and the Codex home", async () => {
   const rest = async (entry) => {
     await restartDroppedAgent({ cwd: "/code/app", boot: "1000.1", ...entry }, { bare: true });
-    const { argv } = fake.runs.at(-1)[1], at = argv.indexOf("-ilc");
-    return [argv[at + 1], ...argv.slice(at + 3)];
+    const { argv } = fake.runs.at(-1)[1];
+    return [shellScript(argv), ...shellArgs(argv)];
   };
   const { launcher } = ACCOUNTS.find((a) => a.key === "work");
   assert.deepEqual(await rest({ kind: "claude", session: "S1", argv: ["claude", "--model", "opus"], account: "work" }), [`${launcher} "$@"`, "--resume", "S1"]);
@@ -492,7 +492,7 @@ test("a Codex launcher with its own CODEX_HOME never replaces the session's home
   const scriptOf = async (over) => {
     await restartDroppedAgent({ ...entry, ...over });
     const { argv } = fake.runs.at(-1)[1];
-    return argv[argv.indexOf("-ilc") + 1];
+    return shellScript(argv);
   };
   assert.equal(await scriptOf({ codexHome: "/home/test/.codex-b" }), 'export CODEX_HOME="$1"; shift; codex "$@"');
   assert.equal(await scriptOf({}), 'CODEX_HOME=$HOME/.codex-work codex "$@"');
@@ -546,20 +546,20 @@ test("a Codex reviewer resumes in a sandbox under a new name, tried on its check
   const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
   const name = /relevo_reviewer_[a-z0-9]+/.exec(args.join(" "))[0], named = (n) => args.map((a) => a.replace(name, n));
   const tried = [];
-  fake.codexSandbox = (_cmd, probe) => { tried.push(probe.slice(probe.indexOf("-ilc") + 1)); return { code: 0, stdout: "relevo-sandbox: ok\n" }; };
+  fake.codexSandbox = (_cmd, probe) => { tried.push({ script: shellScript(probe), args: shellArgs(probe) }); return { code: 0, stdout: "relevo-sandbox: ok\n" }; };
   // The second is a session from before each launch had its own name or untrusted projects override.
   const legacyNoUntrusted = named("relevo_reviewer").slice(0, -2);
   for (const [argv, bare] of [[args, false], [legacyNoUntrusted, false], [args, true]]) {
     await restartDroppedAgent({ kind: "codex", session: "sess-r", argv: ["codex", ...argv], cwd: "/w/app", codexHome: "/home/test/.codex-b" }, { bare });
-    const launch = fake.runs.at(-1)[1].argv, rest = launch.slice(launch.indexOf("-ilc") + 3);
+    const launch = fake.runs.at(-1)[1].argv, rest = shellArgs(launch);
     const fresh = /relevo_reviewer_[a-z0-9]+/.exec(rest.join(" "))[0];
     assert.notEqual(fresh, name);
     assert.deepEqual(rest, ["/home/test/.codex-b", "resume", ...named(fresh), "sess-r"]);
     assert.equal(rest.at(-3), "-c");
     assert.equal(rest.at(-2), untrustedProjectArg("/w/app"));
     const probe = tried.at(-1);
-    assert.ok(probe[0].includes('CODEX_HOME="$1"'), "with the session's own Codex home");
-    assert.deepEqual([probe[2], probe[3], probe[5], probe[probe.indexOf("-C") + 1]], ["/home/test/.codex-b", "sandbox", fresh, "/w/app"]);
+    assert.ok(probe.script.includes('CODEX_HOME="$1"'), "with the session's own Codex home");
+    assert.deepEqual([probe.args[0], probe.args[1], probe.args[3], probe.args[probe.args.indexOf("-C") + 1]], ["/home/test/.codex-b", "sandbox", fresh, "/w/app"]);
   }
   const entry = { address: "t-r", kind: "codex", session: "sess-r", argv: ["codex", ...args], cwd: "/w/app" };
   fake.stored[REBOOT_DROP] = [entry];

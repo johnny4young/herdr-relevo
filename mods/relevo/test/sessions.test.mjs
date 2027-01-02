@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, find, text, flush } from "./fake/ui.mjs";
+import { shellScript } from "../lib/session-env.js";
 
 const { SessionFinder } = await import("../sessions.js");
 const { ACCOUNTS } = await import("../accounts.js");
@@ -56,7 +57,7 @@ test("typing filters, Enter resumes it in its folder with its account, Tab shows
   assert.equal(name, "space.new");
   assert.equal(args.folder, "/home/test/.herdr/worktrees/app/feat");
   assert.equal(args.argv.at(-1), id(2));
-  assert.match(args.argv[args.argv.indexOf("-ilc") + 1], /--resume "\$1"$/);
+  assert.match(shellScript(args.argv), /--resume "\$1"$/);
   for (let i = 0; i < 4; i++) press("backspace");
   press("tab");
   await flush();
@@ -109,7 +110,7 @@ test("a running session only hides the copy in its own account", async () => {
 
   assert.deepEqual(view.rows().map((r) => [r.account, r.title]), [[other, "Resting copy"]]);
   const argv = fake.runs.at(-1)[1].argv;
-  assert.equal(argv[argv.indexOf("-ilc") + 1], `${ACCOUNTS[1].launcher} --resume "$1"`);
+  assert.equal(shellScript(argv), `${ACCOUNTS[1].launcher} --resume "$1"`);
 });
 
 test("the session detail shell keeps account copies separate, with spaces and pipes in their paths", async (t) => {

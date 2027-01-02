@@ -4,6 +4,7 @@ import { appHome, exec, home } from "herdr";
 import { codexAccounts } from "./accounts.js";
 import { CODEX, launchArgv, providerFor, runArgsFor } from "./lib/launch.js";
 import { DEFAULT_CODEX_HOME, normalizeCodexRelHome } from "./lib/codex-home.js";
+import { cleanShellStderr } from "./lib/session-env.js";
 
 const TIMEOUT = 10000;
 const lines = (text) => String(text ?? "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -37,12 +38,12 @@ async function checkOne(account) {
   if (asked.code !== 0 || !version) return { version: null, role: null, problem: null, notice: null };
   if (passed.get(cacheKey) === version) return { version, role: null, problem: null, notice: null };
   // The person's shell files print the same lines before every command.
-  const noise = new Set(lines(asked.stderr));
+  const noise = new Set(lines(cleanShellStderr(asked.stderr)));
   // A writer and a reviewer take a faster tier each, so both tiers are tried without a third process.
   const speeds = providerFor(key).speeds.filter((s) => s !== "standard");
   const tries = await Promise.all(["executor", "reviewer"].map(async (role, i) => {
     const r = await ask(key, [...codexArgs(key, role, speeds[i]), "features", "list"]);
-    const said = lines(r.stderr).filter((l) => !noise.has(l));
+    const said = lines(cleanShellStderr(r.stderr)).filter((l) => !noise.has(l));
     return { role, problem: r.code === 0 ? null : reason(said), notice: said.find((l) => /deprecated/i.test(l)) ?? null };
   }));
   const bad = tries.find((t) => t.problem !== null) ?? tries.find((t) => t.notice);

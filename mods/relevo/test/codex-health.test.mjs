@@ -5,6 +5,7 @@ import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, flush } from "./fake/ui.mjs";
 import { summarizeDiagnostics } from "../lib/diagnostics.js";
 import { PROVIDERS } from "../lib/providers.js";
+import { shellArgs, shellScript } from "../lib/session-env.js";
 
 const { readCodexHealth } = await import("../codex-health.js");
 const { Settings } = await import("../settings.js");
@@ -16,9 +17,8 @@ let tried;
 function codex(version, on = () => ({ code: 0 })) {
   tried = [];
   fake.exec = (cmd, args) => {
-    const at = args.indexOf("-ilc");
-    if (at < 0) return { code: 0, stdout: "ok" };
-    const rest = args.slice(at + 3);
+    if (shellScript(args) == null) return { code: 0, stdout: "ok" };
+    const rest = shellArgs(args);
     const shell = { stdout: "welcome 9.9.9\n", stderr: "nvm: a deprecated setting\n" };
     if (rest[0] === "--version") return version ? { code: 0, stdout: `${shell.stdout}codex-cli ${version}\n`, stderr: shell.stderr } : { code: 127, ...shell };
     if (rest.slice(-2).join(" ") !== "features list") return { code: 0 };
@@ -83,4 +83,21 @@ test("Settings shows the Codex row beside the others", async () => {
   assert.equal(s.health.find((r) => r.id === "codex")?.status, "ok");
   assert.equal(summarizeDiagnostics({}).some((r) => r.id === "codex"), false, "no row with Codex off");
   s.close();
+});
+
+test("Health ignores non-TTY bash job-control warnings with varying process group ids", async () => {
+  let seq = 100;
+  fake.exec = (_cmd, args) => {
+    seq += 1;
+    const noise = `bash: cannot set terminal process group (${seq}): Inappropriate ioctl for device\nbash: no job control in this shell\n`;
+    if (args.includes("--version")) return { code: 0, stdout: "codex-cli 7.0.0\n", stderr: noise };
+    if (args.slice(-2).join(" ") === "features list") return { code: 1, stdout: "", stderr: noise };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const health = await readCodexHealth();
+  assert.equal(health.problem, "");
+  assert.deepEqual(
+    summarizeDiagnostics({ codex: health }).find((r) => r.id === "codex"),
+    { id: "codex", label: "Codex CLI", status: "warn", detail: "codex 7.0.0 did not answer for a writer" },
+  );
 });
