@@ -43,51 +43,89 @@ test("awaySummary: a window unknown before counts from 0, unless it was already 
   assert.equal(spent(null, { h5: { pct: 40 }, d7 }), null);
 });
 
-test("the card: an agent that only waits has not finished; one that asks, failed or ended its wait is listed", async (t) => {
-  const start = 1_700_000_000_000, sec = start / 1000, WORKING = { status: "working", labels: {} };
-  const CAO = { "cao.managed": "1", "cao.terminal_id": "c1", "cao.waiting": "1" };
-  const worker = { address: "w1", state: "live", labels: { "cao.caller": "c1" } };
-  const limit = (resets) => ({ "agent.stop": "rate_limit", "relevo.wait-reset": waitResetValue(resets, sec, 1) });
-  t.mock.timers.enable({ apis: ["Date"], now: start });
-  // Each state holds for a third of an absence of 15 minutes; the window comes back in the last one.
-  const rowsAfter = async (...states) => {
-    resetFake();
-    t.mock.timers.setTime(start);
-    const inbox = new Inbox(), cx = fakeCx();
-    const tick = ({ status, labels }, active) => {
-      fake.window = { active, visible: true, platform: "macos" };
-      fake.agents = [{ address: "t1", status, pane: "p1" }];
-      fake.panes = [{ pane: "p1", cwd: "/w/app" }];
-      fake.terminals = [{ address: "t1", state: "live", turn: 1, labels }, worker];
-      inbox.trackAway(fake.agents, cx);
-    };
-    inbox.init({}, cx);
+const START = 1_700_000_000_000, SEC = START / 1000, WORKING = { status: "working", labels: {} };
+const CAO = { "cao.managed": "1", "cao.terminal_id": "c1", "cao.waiting": "1" };
+const limit = (resets) => ({ "agent.stop": "rate_limit", "relevo.wait-reset": waitResetValue(resets, SEC, 1) });
+const LATER = limit(SEC + 3 * 3600);
+const resting = (labels, status = "done") => ({ status, labels });
+
+// An Inbox whose t1 goes through the given states; t2 only rests.
+async function openCard(t) {
+  resetFake();
+  t.mock.timers.reset();
+  t.mock.timers.enable({ apis: ["Date"], now: START });
+  const inbox = new Inbox(), cx = fakeCx();
+  const tick = ({ status, labels }, active = true) => {
+    fake.window = { active, visible: true, platform: "macos" };
+    fake.agents = [{ address: "t1", status, pane: "p1" }, { address: "t2", status: "done", pane: "p2" }];
+    fake.panes = [{ pane: "p1", cwd: "/w/app" }, { pane: "p2", cwd: "/w/api" }];
+    fake.terminals = [{ address: "t1", state: "live", turn: 1, labels }, { address: "t2", state: "live", turn: 1, labels: {} },
+      { address: "w1", state: "live", labels: { "cao.caller": "c1" } }];
+    inbox.trackAway(fake.agents, cx);
+  };
+  const rows = async () => {
     await flush();
+    const card = inbox.render(cx);
+    return ["away", "away-done-t1", "away-wait-t1", "away-done-t2"].filter((id) => find(card, id)).map((id) => id.replace("away-", ""));
+  };
+  // Each state holds for half the shortest absence; the window comes back in the last one.
+  const away = async (...states) => {
     for (const state of states) {
       tick(state, false);
       t.mock.timers.tick(AWAY_AFTER / 2);
     }
-    tick(states.at(-1), true);
-    await flush();
-    const card = inbox.render(cx), rows = ["done", "wait"].filter((kind) => find(card, `away-${kind}-t1`));
+    tick(states.at(-1));
+    return rows();
+  };
+  inbox.init({}, cx);
+  await flush();
+  return { inbox, tick, rows, away };
+}
+
+test("the card: an agent that only waits has not finished; one that asks, failed or ended its wait is listed", async (t) => {
+  const rowsAfter = async (...states) => {
+    const { inbox, away } = await openCard(t), rows = await away(...states);
     inbox.close();
     return rows;
   };
-  const resting = (labels, status = "done") => ({ status, labels });
-  const later = limit(sec + 3 * 3600);
   for (const status of ["done", "idle"]) {
     assert.deepEqual(await rowsAfter(WORKING, WORKING, resting(CAO, status)), [], `its CAO workers, ${status}`);
-    assert.deepEqual(await rowsAfter(WORKING, WORKING, resting(later, status)), [], `its plan limit, ${status}`);
+    assert.deepEqual(await rowsAfter(WORKING, WORKING, resting(LATER, status)), [], `its plan limit, ${status}`);
   }
   for (const labels of [{ "agent.ask": "question" }, { "agent.stop": "server_error" }, { "agent.mcp": "wait" }]) {
-    assert.deepEqual(await rowsAfter(WORKING, WORKING, resting({ ...CAO, ...labels })), ["done"], Object.keys(labels)[0]);
+    assert.deepEqual(await rowsAfter(WORKING, WORKING, resting({ ...CAO, ...labels })), ["away", "done-t1"], Object.keys(labels)[0]);
   }
-  assert.deepEqual(await rowsAfter(WORKING, WORKING, resting({ ...later, "agent.mcp": "wait" })), ["done"], "an MCP wait under a limit");
-  for (const labels of [CAO, later]) {
-    assert.deepEqual(await rowsAfter(WORKING, WORKING, resting(labels, "blocked")), ["wait"], "a dialog");
-    assert.deepEqual(await rowsAfter(WORKING, resting(labels), WORKING, resting({})), ["done"], "waited, then completed");
+  assert.deepEqual(await rowsAfter(WORKING, WORKING, resting({ ...LATER, "agent.mcp": "wait" })), ["away", "done-t1"], "an MCP wait under a limit");
+  for (const labels of [CAO, LATER]) {
+    assert.deepEqual(await rowsAfter(WORKING, WORKING, resting(labels, "blocked")), ["away", "wait-t1"], "a dialog");
+    assert.deepEqual(await rowsAfter(WORKING, resting(labels), WORKING, resting({})), ["away", "done-t1"], "waited, then completed");
   }
-  assert.deepEqual(await rowsAfter(WORKING, WORKING, resting(limit(sec + 60))), ["done"], "its limit has reset");
+  assert.deepEqual(await rowsAfter(WORKING, WORKING, resting(limit(SEC + 60))), ["away", "done-t1"], "its limit has reset");
+});
+
+test("the card after a later absence with nothing to say: its true rows stay, one for an agent that now waits goes", async (t) => {
+  const { inbox, away } = await openCard(t), digest = { since: START, now: START, finished: ["t1", "t2"], waiting: [], prs: [], quota: [], seconds: 0, said: {} };
+  inbox.digest = digest;
+  assert.deepEqual(await away(WORKING, WORKING, resting(CAO)), ["away", "done-t2"]);
+  inbox.digest = { ...digest, finished: ["t1"] };
+  assert.deepEqual(await away(WORKING, WORKING, resting(CAO)), [], "no header without rows");
+  inbox.close();
+});
+
+test("the card: a wait that ends without a new turn counts as finished in the absence it ended in", async (t) => {
+  const { inbox, tick, rows, away } = await openCard(t), ended = resting({ "cao.managed": "1" });
+  assert.deepEqual(await away(WORKING, WORKING, resting(CAO)), []);
+  assert.deepEqual(await away(resting(CAO), ended), ["away", "done-t1"]);
+  inbox.digest = null;
+  tick(resting(CAO));
+  t.mock.timers.tick(AWAY_AFTER);
+  tick(ended);
+  assert.deepEqual(await rows(), ["away", "done-t1"], "while the Mac slept");
+  inbox.digest = null;
+  tick(resting(CAO));
+  tick(ended);
+  assert.deepEqual(await away(ended, ended), [], "it ended with you here");
+  inbox.close();
 });
 
 test("timeWithin: only the part of each stretch inside the window", () => {

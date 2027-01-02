@@ -134,6 +134,44 @@ test("Agents lists an Antigravity session, and settling it lasts past a restart"
   mod.close();
 });
 
+test("While you were away reads what an Antigravity CAO supervisor asked while its context was not read", async (t) => {
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const labels = { "cao.managed": "1", "cao.terminal_id": "c1", "cao.waiting": "1" };
+  const inbox = new Inbox(), cx = fakeCx(), contexts = new ContextWatch(), sessions = new AgyWatch();
+  const show = (status, active) => {
+    fake.window = { active, visible: true, platform: "macos" };
+    fake.agents = [{ address: "t9", status, pane: "p9" }];
+    fake.panes = [{ pane: "p9", terminal: "t9", cwd: "/work/app" }];
+    fake.terminals = [{ address: "t9", state: "live", agent: "agy", created_ms: start - 60_000, turn: 1, labels }, { address: "w1", state: "live", labels: { "cao.caller": "c1" } }];
+  };
+  typed([1, "/work/app", "Split the work"]);
+  const back = async (answer) => {
+    transcript(1, [call("edit_file", { Path: "/work/app/a.js" })]);
+    show("working", true);
+    await sessions.tick();
+    await contexts.tick();
+    show("working", false);
+    inbox.trackAway(fake.agents, cx);
+    t.mock.timers.tick(15 * 60_000);
+    transcript(1, [says(answer)]);
+    show("done", true);
+    inbox.trackAway(fake.agents, cx);
+    await flush();
+    await sleep(0);
+    await flush();
+    return Boolean(find(inbox.render(cx), "away-done-t9"));
+  };
+  show("working", true);
+  inbox.init({}, cx);
+  await flush();
+  assert.equal(await back("Two workers have it."), false);
+  assert.equal(await back("Should they share one branch?"), true);
+  await contexts.tick();
+  assert.equal(fake.stored[AGENT_CONTEXT].t9.question, "Should they share one branch?", "the next read keeps it");
+  inbox.close();
+});
+
 test("an Antigravity agent's question reaches Needs me", async () => {
   fake.agents = [{ address: "t9", status: "done", app: "agy", pane: "p9", tab_name: "agy" }];
   fake.panes = [{ pane: "p9", terminal: "t9", cwd: "/work/app", branch: "feat/agy" }];
