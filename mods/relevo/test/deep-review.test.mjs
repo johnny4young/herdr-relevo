@@ -43,6 +43,7 @@ test("the PR's exact head in a detached worktree, with its merge base; a moved P
   const tree = await prepareReview({ root, pr: { number: 7, head, base: "main" }, who: "claude", home });
   assert.deepEqual([git(tree.path, "rev-parse", "HEAD"), tree.base, tree.created], [head, fork, true]);
   assert.equal(git(tree.path, "branch", "--show-current"), "", "detached: no branch is made");
+  assert.equal(git(root, "rev-parse", "refs/relevo/pr-base/7"), fork, "an open Review compares the new head with the base of the same fetch");
   const again = await prepareReview({ root, pr: { number: 7, head, base: "main" }, who: "claude", home });
   assert.deepEqual([again.path, again.created], [tree.path, false], "the same head reuses it");
   await assert.rejects(prepareReview({ root, pr: { number: 7, head: fork, base: "main" }, who: "codex", home }), /new commits/);

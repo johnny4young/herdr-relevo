@@ -22,6 +22,8 @@ import { taskBag } from "./lib/tasks.js";
 const MAX_ROWS = 4000;
 // Open review panes by checkout, so a second Review focuses the first.
 const OPEN = "relevo.reviews";
+// The PR each of them was last asked for: its base can change while the pane is open.
+const PRS = "relevo.review.prs";
 // Unsent comments by checkout, so closing the pane or Herdr doesn't lose them.
 const NOTES = "relevo.review.notes";
 // What the review showed when marked seen, by checkout or PR: { tree, at }.
@@ -92,7 +94,8 @@ export async function openReview(root = focusedCwd(), terminal = null, pr = null
   if (!root) return;
   const top = (await exec(...gitRead("rev-parse", "--show-toplevel"), { cwd: root })).stdout.trim();
   if (!top) return notify({ title: "Not a git repository", level: "info" });
-  const pane = shared(OPEN)?.[reviewKey(top, pr, range)];
+  const key = reviewKey(top, pr, range), pane = shared(OPEN)?.[key];
+  if (pr) setShared(PRS, keepLatest(shared(PRS), key, pr));
   if (pane && panes().some((p) => p.pane === pane)) return run("pane.focus", { pane });
   run("pane.split", { direction: "right", mod: "relevo", props: { role: "review-diff", root: top, terminal, pr, ...(back ? { back } : {}), ...(range ? { range } : {}) } });
 }
@@ -104,13 +107,18 @@ export async function reviewPR(pr, clone, terminal = null) {
   const folder = await checkoutOf(clone, localBranch(pr));
   if (!folder) {
     const outside = await outsideGit(clone);
-    // An empty refmap keeps origin/<base> where it was.
-    const r = outside.error ? { code: 1, stderr: outside.error } : await exec(...gitOutside(outside.env, "-c", "core.alternateRefsCommand=", ...PROTOCOLS,
-      "-C", clone, "fetch", "--atomic", "--quiet", "--no-tags", "--refmap=", "origin", pullRefspec(pr), pullBaseRefspec(pr)));
+    // Only our two refs move: not origin/<base>, nor the FETCH_HEAD a new run may be reading.
+    const fetchRefs = (...more) => exec(...gitOutside(outside.env, "-c", "core.alternateRefsCommand=", ...PROTOCOLS, "-C", clone, "fetch", "--atomic",
+      "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", ...more, "origin", pullRefspec(pr), pullBaseRefspec(pr)));
+    let r = outside.error ? { code: 1, stderr: outside.error } : await fetchRefs();
+    // Another Review of this PR moved them meanwhile.
+    if (r.code !== 0 && r.stderr.includes("refs/relevo/")) r = await fetchRefs();
     if (r.code !== 0) {
       notify({ title: `Could not fetch PR #${pr.number}`, body: r.stderr.trim().split("\n")[0], level: "warning" });
       return false;
     }
+    // A shallow clone can end before the commit they share; in a full one this changes nothing.
+    if (!(await inFolder(clone, "git", "merge-base", pullBaseRef(pr), pullRef(pr))).stdout.trim()) await fetchRefs("--deepen=1000");
     info.ref = pullRef(pr);
     info.baseRef = pullBaseRef(pr);
   }
@@ -252,8 +260,18 @@ export class ReviewDiff {
       const base = fetched ?? (named ? (remote.code === 0 ? `origin/${named}` : named) : await baseBranch(this.root));
       this.baseName = fetched ? named : base;
       this.mergeBase = base ? (await git(["merge-base", base, this.pr?.ref ?? "HEAD"])).stdout.trim() : "";
+      if (fetched && this.mergeBase) this.mergeBase = await this.beforeMerge(git, this.mergeBase);
     }
     return this.mergeBase || (fetched ? "" : "HEAD");
+  }
+
+  // A merged PR's head is in its base: the merge base is then the one with the base just before that merge.
+  async beforeMerge(git, mergeBase) {
+    const { ref, baseRef } = this.pr;
+    if ((await git(["rev-parse", ref])).stdout.trim() !== mergeBase) return mergeBase;
+    const merges = (await git(["rev-list", "--merges", "--parents", `${ref}..${baseRef}`])).stdout.split("\n").map((l) => l.split(" "));
+    const before = merges.find(([, , merged]) => merged === mergeBase)?.[1];
+    return before ? (await git(["merge-base", before, ref])).stdout.trim() : "";
   }
 
   setScope(scope, cx) {
@@ -291,6 +309,11 @@ export class ReviewDiff {
 
   async read(cx) {
     const git = (args) => this.inTree("git", ...args), scope = this.scope;
+    const asked = this.pr && shared(PRS)?.[this.key];
+    if (asked && JSON.stringify(asked) !== JSON.stringify(this.pr)) {
+      Object.assign(this, { pr: asked, mergeBase: null });
+      cx.notify();
+    }
     const from = await this.since(git);
     if (scope !== this.scope) return;
     this.from = from;
