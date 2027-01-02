@@ -26,9 +26,9 @@ export class WorkflowDraftView extends WorkflowSetup {
   persistDraft({ now = false } = {}) {
     if (!this.drafts || !this.goalId || this.pendingDraft) return;
     const draft = this.taskDraftSnapshot(), serialized = JSON.stringify(draft);
-    if (serialized === this.draftSnapshot) { this.draftWaiting = false; return; }
+    if (serialized === this.draftSnapshot) { this.draftWaiting = false; this.draftError = null; return; }
     // A plan's shared setup by itself is not an unsent task brief.
-    if (!draft.title.trim() && !draft.criteria.trim() && !draft.adopted && !this.draftSaved) { this.draftWaiting = false; return; }
+    if (!draft.title.trim() && !draft.criteria.trim() && !draft.adopted && !this.draftSaved) { this.draftWaiting = false; this.draftError = null; return; }
     if (!now && Date.now() - (this.draftAt ?? 0) < DRAFT_EVERY_MS) { this.draftWaiting = true; return; }
     this.draftWaiting = false;
     this.draftAt = Date.now();

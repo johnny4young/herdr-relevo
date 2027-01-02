@@ -206,13 +206,16 @@ test("Inbox holds an update for Runs drafts and mid-flight actions, not filters 
   inbox.cancelRunChanges();
   assert.equal(inbox.inUse(), false, "cancelRunChanges releases even with text left in buffer");
 
-  // fixNote holds whenever non-empty and releases on clearPicks().
+  // fixNote holds only when a task has active picks or canTryAgain, and releases on clearPicks().
+  const stuckTask = { id: "t-stuck", goalId: "g1", title: "Stuck", state: "blocked", round: 2, maxRounds: 2, executor: { address: "a1" }, attempts: [] };
+  inbox.workflowTasks = [stuckTask];
   inbox.fixNote.set_value("   ");
   assert.equal(inbox.inUse(), false);
   inbox.fixNote.set_value("also check tests");
   assert.equal(inbox.inUse(), true);
   inbox.clearPicks();
   assert.equal(inbox.inUse(), false);
+  inbox.workflowTasks = [];
 
   // Every mid-flight async flag in Inbox holds while set and releases when cleared.
   const flags = [
@@ -432,4 +435,148 @@ test("all non-overlay editable views across relevo and relevo-files implement in
   files.init({}, cx);
   assert.equal(typeof files.part.inUse, "function", "Files must implement inUse()");
   files.close(cx); cx.dispose();
+});
+
+test("Inbox.fixNote does not stick after unmarking picks, accepting a task, or losing retryability", async () => {
+  const inbox = new Inbox(), cx = fakeCx();
+  inbox.init({}, cx);
+  const task = { id: "t1", goalId: "g1", title: "Review", state: "needs_you", revision: "rev1", attempts: [] };
+  const finding = { id: "f1", where: "a.js", issue: "missing check" };
+  inbox.workflowTasks = [task];
+
+  // Unreachable fixNote with no picks and no retryable task does not hold updates.
+  inbox.fixNote.set_value("orphan text");
+  assert.equal(inbox.inUse(), false, "orphan fixNote without picks or retryable task does not hold");
+  inbox.fixNote.set_value("");
+
+  // Marking a finding and typing holds; unmarking the last finding releases.
+  inbox.togglePicks(task, [finding], cx);
+  inbox.fixNote.set_value("please add a test");
+  assert.equal(inbox.inUse(), true, "picked finding + fixNote holds");
+  inbox.togglePicks(task, [finding], cx);
+  assert.equal(inbox.inUse(), false, "unmarking last finding releases inUse()");
+
+  // Accepting a task clears fixNote and releases inUse().
+  inbox.togglePicks(task, [finding], cx);
+  inbox.fixNote.set_value("actually never mind");
+  assert.equal(inbox.inUse(), true);
+  fake.exec = () => ({
+    code: 0,
+    stdout: JSON.stringify({ doc: { tasks: [{ ...task, state: "accepted" }], engine: { enabled: false } }, result: {} }),
+  });
+  inbox.decideRun(task, "accept", cx);
+  await flush();
+  assert.equal(inbox.fixNote.value(), "", "decideRun(accept) clears fixNote");
+  assert.equal(inbox.inUse(), false, "accepting task releases inUse()");
+
+  // A retryable stuck task with fixNote holds until the task is no longer retryable.
+  const stuck = { id: "t2", goalId: "g1", title: "Stuck", state: "blocked", round: 2, maxRounds: 2, executor: { address: "a1" }, attempts: [] };
+  inbox.workflowTasks = [stuck];
+  inbox.fixNote.set_value("try a different approach");
+  assert.equal(inbox.inUse(), true, "retryable stuck task + fixNote holds");
+  inbox.workflowTasks = [{ ...stuck, state: "cancelled" }];
+  assert.equal(inbox.inUse(), false, "cancelled task releases fixNote inUse()");
+
+  inbox.close(); cx.dispose();
+});
+
+test("Workflow clears evidence attachment state after attach and ignores deleted tasks", async () => {
+  fake.props = { goalId: "g1" };
+  const wf = new Workflow(), cx = fakeCx();
+  wf.init(fake.props, cx);
+  const task = { id: "t1", goalId: "g1", title: "Build", state: "running", evidence: [] };
+  wf.applyState({ tasks: [task], events: [] });
+  wf.selected = "t1"; wf.tab = "Evidence";
+
+  click(find(wf.render(), "workflow-evidence-add"), cx);
+  wf.form.path.set_value("/tmp/proof.png");
+  wf.form.label.set_value("Proof");
+  assert.equal(wf.inUse(), true, "open evidence attachment form holds");
+
+  fake.exec = () => ({ code: 0, stdout: JSON.stringify({ doc: { tasks: [task], events: [] }, result: {} }) });
+  click(find(wf.render(), "workflow-attach-screenshot"), cx);
+  await flush();
+  assert.equal(wf.attachEvidenceFor, null, "successful attach closes attachment form");
+  assert.equal(wf.form.path.value(), "", "successful attach clears path");
+  assert.equal(wf.form.label.value(), "", "successful attach clears label");
+  assert.equal(wf.inUse(), false, "successful attach releases inUse()");
+
+  // Open attachment form for a task no longer in state does not hold.
+  wf.attachEvidenceFor = "gone-task";
+  wf.form.path.set_value("/tmp/old.png");
+  assert.equal(wf.inUse(), false, "attachEvidenceFor missing task does not hold");
+
+  wf.close(); cx.dispose();
+});
+
+test("Workflow decision and message drafts release once their task is no longer actionable", () => {
+  fake.props = { goalId: "g1" };
+  const wf = new Workflow(), cx = fakeCx();
+  wf.init(fake.props, cx);
+  const task1 = { id: "t1", goalId: "g1", title: "T1", state: "needs_you" };
+  const task2 = { id: "t2", goalId: "g1", title: "T2", state: "running" };
+  wf.applyState({ tasks: [task1, task2], events: [] });
+
+  // Active decision note holds while task is needs_you, releases when accepted/cancelled.
+  wf.editDecisionNote(task1, false, cx);
+  wf.form.decision.set_value("wait on this");
+  assert.equal(wf.inUse(), true);
+  wf.applyState({ tasks: [{ ...task1, state: "accepted" }, task2], events: [] });
+  assert.equal(wf.inUse(), false, "accepted task releases active decision note");
+
+  // Stored decisionDrafts entry releases when task is cancelled.
+  wf.applyState({ tasks: [task1, task2], events: [] });
+  wf.decisionNoteFor = null; wf.form.decision.set_value("");
+  wf.decisionDrafts = { t1: "saved note" };
+  assert.equal(wf.inUse(), true);
+  wf.applyState({ tasks: [{ ...task1, state: "cancelled" }, task2], events: [] });
+  assert.equal(wf.inUse(), false, "cancelled task releases stored decisionDrafts");
+
+  // Active message and messageDrafts hold while task is running, release when cancelled or accepted.
+  wf.decisionDrafts = {};
+  wf.toolMessageFor = "t2";
+  wf.form.message.set_value("check stderr");
+  assert.equal(wf.inUse(), true);
+  wf.applyState({ tasks: [{ ...task1, state: "cancelled" }, { ...task2, state: "cancelled" }], events: [] });
+  assert.equal(wf.inUse(), false, "cancelled task releases active message draft");
+
+  wf.toolMessageFor = null; wf.form.message.set_value("");
+  wf.applyState({ tasks: [{ ...task1, state: "cancelled" }, task2], events: [] });
+  wf.messageDrafts = { t2: "stored message" };
+  assert.equal(wf.inUse(), true);
+  wf.applyState({ tasks: [{ ...task1, state: "cancelled" }, { ...task2, state: "accepted" }], events: [] });
+  assert.equal(wf.inUse(), false, "accepted task releases stored messageDrafts");
+
+  wf.close(); cx.dispose();
+});
+
+test("Workflow.draftError clears when an over-limit draft is emptied back to clean state", () => {
+  fake.props = { goalId: "g1" };
+  const wf = new Workflow(), cx = fakeCx();
+  wf.init(fake.props, cx);
+
+  // Over-limit title triggers draftError and holds updates.
+  wf.form.title.set_value("x".repeat(250));
+  wf.persistDraft({ now: true });
+  assert.ok(wf.draftError, "over-limit title records draftError");
+  assert.equal(wf.inUse(), true, "draftError holds updates");
+
+  // Deleting title back to initial snapshot clears draftError and releases inUse().
+  wf.form.title.set_value("");
+  wf.persistDraft({ now: true });
+  assert.equal(wf.draftError, null, "matching snapshot clears draftError");
+  assert.equal(wf.inUse(), false, "cleared draft releases inUse()");
+
+  // Emptying title/criteria with a non-empty root (empty-brief guard) also clears draftError.
+  wf.form.root.set_value("/repo");
+  wf.form.title.set_value("y".repeat(250));
+  wf.persistDraft({ now: true });
+  assert.ok(wf.draftError);
+  assert.equal(wf.inUse(), true);
+  wf.form.title.set_value("");
+  wf.persistDraft({ now: true });
+  assert.equal(wf.draftError, null, "empty brief clears draftError");
+  assert.equal(wf.inUse(), false, "empty brief releases inUse()");
+
+  wf.close(); cx.dispose();
 });

@@ -410,7 +410,9 @@ export class WorkflowDetail extends WorkflowRuns {
         .child(this.field(t, "label", "Evidence label"))
         .child(h_flex().gap(5).children(["screenshot", "video", "report"].map((kind) => button(t,
           `workflow-attach-${kind}`, `Attach ${kind}`, (context) => this.command({ action: "attach", taskId: task.id,
-            source: this.form.path.value().trim(), kind, label: this.form.label.value().trim() || kind }, context),
+            source: this.form.path.value().trim(), kind, label: this.form.label.value().trim() || kind }, context, () => {
+            this.form.path.set_value(""); this.form.label.set_value(""); this.attachEvidenceFor = null;
+          }),
           { disabled: this.busy || !this.form.path.value().trim(), tip: `Record a local ${kind} attachment` }))))));
   }
 

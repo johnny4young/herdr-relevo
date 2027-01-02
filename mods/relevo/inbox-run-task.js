@@ -58,7 +58,7 @@ export class RunTaskViews {
         this.runNotice = decideNotice(task, outcome, response.result);
         if (pushError) this.runError = `Not pushed: ${pushError}`;
         this.runChange.set_value(""); this.runChangeFor = null;
-        if (outcome === "changes") this.clearPicks();
+        if (outcome === "changes" || outcome === "accept") this.clearPicks();
         // A pull request fix leaves once its push lands; a draft PR run once its PR is open.
         const done = decisionLeavesTask(task, outcome, response.result);
         if (this.runTask === task.id && !(done && this.backToRuns(task.goalId)) && !kept) {
@@ -236,6 +236,11 @@ export class RunTaskViews {
 
   clearPicks() {
     this.fixPicks = null; this.fixNote.set_value("");
+  }
+
+  fixNoteLive() {
+    if (!this.fixNote?.value().trim()) return false;
+    return (this.workflowTasks ?? []).some((task) => this.picksOf(task).size > 0 || canTryAgain(task));
   }
 
   askRunChanges(task, cx) {

@@ -100,17 +100,29 @@ export class Workflow extends WorkflowDetail {
 
   inUse() {
     if (this.closed) return false;
+    const byId = this.tasks ? new Map(this.tasks.map((task) => [task.id, task])) : null;
+    const canDecide = (id) => !byId || byId.get(id)?.state === "needs_you";
+    const canMessage = (id) => {
+      if (!byId) return true;
+      const state = byId.get(id)?.state;
+      return Boolean(state && !["accepted", "cancelled"].includes(state));
+    };
+    const decisionOpen = this.decisionNoteFor ? canDecide(this.decisionNoteFor) : !byId;
+    const messageOpen = this.toolMessageFor ? canMessage(this.toolMessageFor) : !byId;
+    const attachOpen = Boolean(this.attachEvidenceFor && (!byId || byId.has(this.attachEvidenceFor)));
     const dirty = [
-      this.form?.decision,
-      this.form?.message,
+      decisionOpen && this.form?.decision,
+      messageOpen && this.form?.message,
       this.form?.preference,
       this.setupSaveOpen && this.form?.setupName,
       this.setupSaveOpen && this.form?.setupPurpose,
-      this.attachEvidenceFor && this.form?.path,
-      this.attachEvidenceFor && this.form?.label,
+      attachOpen && this.form?.path,
+      attachOpen && this.form?.label,
     ].some((field) => field && field.value().trim());
-    const drafts = [...Object.values(this.decisionDrafts ?? {}), ...Object.values(this.messageDrafts ?? {})]
-      .some((value) => typeof value === "string" && value.trim());
+    const drafts = [
+      ...Object.entries(this.decisionDrafts ?? {}).filter(([id]) => canDecide(id)),
+      ...Object.entries(this.messageDrafts ?? {}).filter(([id]) => canMessage(id)),
+    ].some(([, value]) => typeof value === "string" && value.trim());
     return Boolean(dirty || drafts || this.busy || this.posting || this.draftWaiting || this.draftError);
   }
 
@@ -368,7 +380,7 @@ export class Workflow extends WorkflowDetail {
       this.setupReuseNotice = null; this.setupReuseWarning = null;
       this.executor = "";
       this.reviewer = "";
-      this.draftSnapshot = JSON.stringify(this.taskDraftSnapshot()); this.draftSaved = false;
+      this.draftSnapshot = JSON.stringify(this.taskDraftSnapshot()); this.draftSaved = false; this.draftError = null;
       this.explicitNew = false;
       this.selected = response.result?.taskId ?? null;
       this.filter = "In progress";
