@@ -66,8 +66,10 @@ export class MachineWatch {
     const r = await exec("hc", ["machine", "ls", "--json"]).catch(() => null);
     let list = [];
     try { list = JSON.parse(r?.stdout ?? "").machines ?? []; } catch { return; }
+    // A herd member can share an SSH machine's name, and that name reaches the SSH one.
+    const ssh = new Set(list.filter((m) => !m.network).map((m) => m.name));
     const away = {};
-    for (const m of list.filter((x) => x.state !== "connected")) {
+    for (const m of list.filter((x) => x.state !== "connected" && !(x.network && ssh.has(x.name)))) {
       away[m.name] = { state: m.state, why: m.why ?? null };
       if (m.state === "needs_login" && !m.via && m.target && now - (this.tried[m.name] ?? 0) > RETRY_MS) {
         this.tried[m.name] = now;
