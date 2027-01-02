@@ -13,12 +13,15 @@ import {
   SECRET_ASK_PREFIX,
   buildRedactor,
   dropFolder,
+  isReviewerTerminal,
   isValidSecretName,
   keychainAccount,
   normalizeScope,
   scopeChain,
 } from "../lib/secrets.js";
 import { gitRead } from "../lib/git.js";
+import { baseBin } from "../lib/revive.js";
+import { isAgent } from "../lib/terminals.js";
 import { atomicText, ensurePrivateDir, readRegularJson, updateLocked, withFileLock } from "./store.mjs";
 
 const cliPath = fileURLToPath(import.meta.url);
@@ -196,14 +199,27 @@ function resolveOpValue(name, raw, execSync = execFileSync) {
   return [resolved, raw];
 }
 
-function parentPidOf(pid, execSync = execFileSync) {
+function agentBinOf(argvOrLine) {
+  if (!argvOrLine) return null;
+  const tokens = Array.isArray(argvOrLine)
+    ? argvOrLine.map(String).filter(Boolean)
+    : String(argvOrLine).trim().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return null;
+  const first = tokens[0];
+  const target = /(^|\/)(?:node|bun)$/.test(first) ? tokens[1] : first;
+  return baseBin(target);
+}
+
+function processInfoOf(pid, execSync = execFileSync) {
   try {
-    const out = String(execSync("ps", ["-o", "ppid=", "-p", String(pid)], {
+    const out = String(execSync("ps", ["-ww", "-o", "ppid=,args=", "-p", String(pid)], {
       encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"],
     }) ?? "").trim();
-    return Number(out) || 0;
+    const m = /^(\d+)\s*([\s\S]*)$/.exec(out);
+    if (!m) return { ppid: 0, args: "" };
+    return { ppid: Number(m[1]) || 0, args: m[2].trim() };
   } catch {
-    return 0;
+    return { ppid: 0, args: "" };
   }
 }
 
@@ -224,23 +240,46 @@ function verifyCallerTerminal(env, execSync = execFileSync, { requireTerminal = 
   if (!term || term.error || (term.state && term.state !== "live")) {
     throw Error(`Terminal ${tid} is not live in herdr-core`);
   }
-  const labels = term.labels ?? {};
-  if (labels["herdr.role"] === "reviewer" || labels["relevo.role"] === "reviewer") {
-    throw Error("Reviewer agents cannot request or use secrets");
-  }
-  const termPids = new Set([term.pid, term.foreground?.pid].filter((p) => Number.isInteger(p) && p > 1));
+  const termPid = Number.isInteger(term.pid) && term.pid > 1 ? term.pid : 0;
+  const fgPid = Number.isInteger(term.foreground?.pid) && term.foreground.pid > 1 ? term.foreground.pid : 0;
+  const termPids = new Set([termPid, fgPid].filter(Boolean));
   if (!termPids.size) throw Error(`Could not verify process ancestry for terminal ${tid}`);
+
   const seen = new Set();
+  const ancestorArgs = [];
   let pid = process.pid;
   let matched = termPids.has(pid);
-  for (let i = 0; !matched && i < 64; i++) {
-    pid = parentPidOf(pid, execSync);
-    if (pid <= 1 || seen.has(pid)) break;
+  let reachedTermPid = false;
+  let allInspectedHadArgs = true;
+  // Walk up through the matched terminal PID to term.pid so an agent at foreground.pid or term.pid is inspected too.
+  for (let i = 0; i < 64 && pid > 1 && !seen.has(pid); i++) {
     seen.add(pid);
+    const info = processInfoOf(pid, execSync);
+    if (info.args) ancestorArgs.push(info.args);
+    else allInspectedHadArgs = false;
     if (termPids.has(pid)) matched = true;
+    if (termPid && pid === termPid) {
+      reachedTermPid = true;
+      break;
+    }
+    if (matched && !termPid) break;
+    pid = info.ppid;
   }
   if (!matched) throw Error(`This process does not belong to terminal ${tid}`);
-  return tid;
+
+  const ancestryComplete = reachedTermPid && allInspectedHadArgs;
+  if (isReviewerTerminal(term, { ancestorArgs, ancestryComplete })) {
+    throw Error("Reviewer agents cannot request or use secrets");
+  }
+  const labels = term.labels ?? {};
+  const ancestorAgent = ancestorArgs.some((line) => Boolean(agentBinOf(line)))
+    || Boolean(agentBinOf(term.foreground?.argv))
+    || Boolean(agentBinOf(term.foreground?.name));
+  const agent = isAgent(term)
+    || Boolean(term.agent)
+    || Boolean(labels["herdr.role"] || labels["relevo.role"] || labels["agent.account"])
+    || ancestorAgent;
+  return { tid, term, isAgent: agent };
 }
 
 // Null until the whole JSON string is there: the panel may still be writing it.
@@ -296,19 +335,138 @@ export function sweepDrops(home = os.homedir()) {
   }
 }
 
-function inferRepoScope(cwd, execSync = execFileSync) {
-  if (!cwd) return null;
-  try {
-    const common = String(execSync(...gitRead("-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"), {
-      encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"],
-    }) ?? "").trim().replace(/\/+$/, "");
-    const root = common.endsWith("/.git") ? common.slice(0, -5) : cwd;
-    const base = path.basename(root);
-    return /^[A-Za-z0-9_.-]+$/.test(base) ? base : null;
-  } catch {
-    const base = path.basename(cwd);
-    return /^[A-Za-z0-9_.-]+$/.test(base) ? base : null;
+function safeBasename(dir) {
+  if (!dir) return null;
+  const base = path.basename(String(dir).replace(/\/+$/, ""));
+  return base && base !== "." && base !== ".." && /^[A-Za-z0-9_.-]+$/.test(base) ? base : null;
+}
+
+function cleanGitEnv(env) {
+  const merged = { ...process.env, ...(env ?? {}) };
+  const out = {};
+  for (const [k, v] of Object.entries(merged)) {
+    if (v !== undefined && !k.startsWith("GIT_")) out[k] = v;
   }
+  return out;
+}
+
+function verifyGitLayout(top, own, common) {
+  const fail = () => { throw Error("Repository git metadata could not be verified"); };
+  let realTop, realOwn, realCommon, dotGit, stat;
+  try {
+    realTop = fs.realpathSync.native(top);
+    realOwn = fs.realpathSync.native(own);
+    realCommon = fs.realpathSync.native(common);
+    dotGit = path.join(realTop, ".git");
+    stat = fs.lstatSync(dotGit);
+  } catch {
+    fail();
+  }
+  if (stat.isSymbolicLink()) fail();
+  if (stat.isDirectory()) {
+    if (fs.lstatSync(path.join(dotGit, "commondir"), { throwIfNoEntry: false })) fail();
+    let realDotGit;
+    try { realDotGit = fs.realpathSync.native(dotGit); } catch { fail(); }
+    if (realDotGit !== realCommon || realDotGit !== realOwn) fail();
+    return { realTop, realCommon };
+  }
+  if (!stat.isFile()) fail();
+
+  const worktreesDir = path.join(realCommon, "worktrees");
+  if (realOwn.startsWith(`${worktreesDir}${path.sep}`)) {
+    try {
+      const commonPtr = fs.readFileSync(path.join(realOwn, "commondir"), "utf8").trim();
+      const gitdirPtr = fs.readFileSync(path.join(realOwn, "gitdir"), "utf8").trim();
+      if (!commonPtr || !gitdirPtr) fail();
+      const resolvedCommon = fs.realpathSync.native(path.resolve(realOwn, commonPtr));
+      const resolvedGitdir = fs.realpathSync.native(path.resolve(realOwn, gitdirPtr));
+      const realDotGit = fs.realpathSync.native(dotGit);
+      if (resolvedCommon === realCommon && resolvedGitdir === realDotGit) {
+        return { realTop, realCommon };
+      }
+    } catch { /* fail closed below */ }
+    fail();
+  }
+
+  const modMatch = /^(.+?)\/\.git\/modules\/(.+)$/.exec(realCommon);
+  if (realOwn === realCommon && modMatch) {
+    try {
+      const superDir = modMatch[1];
+      const superDotGit = fs.lstatSync(path.join(superDir, ".git"), { throwIfNoEntry: false });
+      const hasCommondir = fs.lstatSync(path.join(realCommon, "commondir"), { throwIfNoEntry: false });
+      const realSuper = fs.realpathSync.native(superDir);
+      if (superDotGit?.isDirectory() && !hasCommondir && realTop !== realSuper && realTop.startsWith(`${realSuper}${path.sep}`)) {
+        return { realTop, realCommon };
+      }
+    } catch { /* fail closed below */ }
+  }
+
+  fail();
+}
+
+function repoScopeOf(dir, execSync = execFileSync, env = process.env, { verifyLayout = false } = {}) {
+  if (!dir) return { repo: null, isGit: false };
+  let out = "";
+  try {
+    out = String(execSync(...gitRead("-C", dir, "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"), {
+      encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], env: cleanGitEnv(env),
+    }) ?? "");
+  } catch {
+    return { repo: safeBasename(dir), isGit: false };
+  }
+  const lines = out.split(/\r?\n/).map((l) => l.trim().replace(/\/+$/, "")).filter(Boolean);
+  if (lines.length < 3) return { repo: safeBasename(dir), isGit: false };
+  const [top, own, common] = lines;
+  if (verifyLayout) {
+    const { realTop, realCommon } = verifyGitLayout(top, own, common);
+    const root = realCommon.endsWith("/.git") ? realCommon.slice(0, -5) : realTop;
+    return { repo: safeBasename(root), isGit: true };
+  }
+  const root = common.endsWith("/.git") ? common.slice(0, -5) : top;
+  return { repo: safeBasename(root), isGit: true };
+}
+
+function isInsideDir(child, parent) {
+  if (!child || !parent) return false;
+  try {
+    const realChild = fs.realpathSync.native(child);
+    const realParent = fs.realpathSync.native(parent);
+    return realChild === realParent || realChild.startsWith(`${realParent}${path.sep}`);
+  } catch {
+    return false;
+  }
+}
+
+function resolveScopedRepo({ caller, flags, env, cwd, execSync }) {
+  if (!caller) {
+    return flags.repo ?? env.RELEVO_REPO ?? repoScopeOf(cwd, execSync, env).repo;
+  }
+  const bound = caller.term.cwd
+    ? repoScopeOf(caller.term.cwd, execSync, env, { verifyLayout: true })
+    : { repo: null, isGit: false };
+  const crossRepoError = (requested) => (bound.repo
+    ? Error(`Terminal bound to "${bound.repo}" cannot access secrets for "${requested}"; open a tab in that repository or use --repo ${bound.repo}`)
+    : Error(`Terminal has no bound repository and cannot access secrets for "${requested}"`));
+  if (flags.repo !== undefined && (!bound.repo || flags.repo !== bound.repo)) {
+    throw crossRepoError(flags.repo);
+  }
+  if (env.RELEVO_REPO && (!bound.repo || env.RELEVO_REPO !== bound.repo)) {
+    throw crossRepoError(env.RELEVO_REPO);
+  }
+  if (flags.repo === undefined) {
+    const current = cwd ? repoScopeOf(cwd, execSync, env, { verifyLayout: true }) : { repo: null, isGit: false };
+    if (!bound.repo) {
+      if (current.repo) throw crossRepoError(current.repo);
+      return null;
+    }
+    if (current.repo && current.repo !== bound.repo) {
+      if (!bound.isGit && !current.isGit && isInsideDir(cwd, caller.term.cwd)) {
+        return bound.repo;
+      }
+      throw crossRepoError(current.repo);
+    }
+  }
+  return bound.repo;
 }
 
 function readStdinSync() {
@@ -355,6 +513,13 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
   const { pos, flags, rest } = parseFlags(tail);
 
   try {
+    // Reject unauthorized callers before takeDropped so an agent cannot consume or delete an in-flight Reviews drop folder.
+    if (cmd === "set") {
+      const caller = verifyCallerTerminal(env, execSync, { requireTerminal: false });
+      if (caller?.isAgent) {
+        throw Error('Agent terminals cannot modify secrets; use relevo-secret ask NAME --why "..."');
+      }
+    }
     // Before anything can refuse the save, the store included: its folder goes either way.
     const dropped = cmd === "set" && flags["value-folder"] ? await takeDropped(flags["value-folder"], home, deps.dropWaitMs ?? DROP_WAIT_MS) : null;
     const store = deps.store ?? defaultStore({ home, env });
@@ -394,6 +559,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     }
 
     if (cmd === "rm") {
+      const caller = verifyCallerTerminal(env, execSync, { requireTerminal: false });
+      if (caller?.isAgent) throw Error("Agent terminals cannot remove secrets");
       const name = pos[0];
       if (!isValidSecretName(name)) throw Error("Invalid secret name");
       const scope = scopeFromFlags(flags);
@@ -403,6 +570,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     }
 
     if (cmd === "names") {
+      const caller = verifyCallerTerminal(env, execSync, { requireTerminal: false });
+      if (caller?.isAgent) throw Error("Agent terminals cannot list all secrets; use relevo-secret list");
       const entries = store.list().sort((a, b) => a.name.localeCompare(b.name) || a.scope.localeCompare(b.scope));
       if (flags.json) stdout.write(`${JSON.stringify(entries)}\n`);
       else stdout.write(entries.map((e) => `${e.name}\t${e.scope}`).join("\n") + (entries.length ? "\n" : ""));
@@ -410,11 +579,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     }
 
     if (cmd === "list") {
-      verifyCallerTerminal(env, execSync, { requireTerminal: false });
-      if (env.HC_TERMINAL_ID && env.RELEVO_REPO && flags.repo && flags.repo !== env.RELEVO_REPO) {
-        throw Error("Agent terminals cannot read secrets for another repository");
-      }
-      const repo = flags.repo ?? env.RELEVO_REPO ?? inferRepoScope(cwd, execSync);
+      const caller = verifyCallerTerminal(env, execSync, { requireTerminal: false });
+      const repo = resolveScopedRepo({ caller, flags, env, cwd, execSync });
       const chain = scopeChain({ repo, machine: host });
       const entries = store.list();
       const reachable = new Map();
@@ -432,8 +598,10 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       if (!isValidSecretName(name)) throw Error("Invalid secret name");
       const why = String(flags.why ?? "").trim().replace(/[\r\n]+/g, " ").slice(0, 200);
       if (!why) throw Error('Specify --why "what this secret is for"');
-      const tid = verifyCallerTerminal(env, execSync, { requireTerminal: true });
-      execSync("hc", ["label", tid, `${SECRET_ASK_PREFIX}${name}=${why}`], {
+      const caller = verifyCallerTerminal(env, execSync, { requireTerminal: true });
+      if (!caller.term.cwd) throw Error("Terminal has no bound repository; cannot request secrets");
+      resolveScopedRepo({ caller, flags: {}, env, cwd, execSync });
+      execSync("hc", ["label", caller.tid, `${SECRET_ASK_PREFIX}${name}=${why}`], {
         encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"],
       });
       stdout.write(`Requested ${name} in Reviews; wait for the human to provide it.\n`);
@@ -443,7 +611,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (cmd === "cancel") {
       const name = pos[0];
       if (!isValidSecretName(name)) throw Error("Invalid secret name");
-      const tid = verifyCallerTerminal(env, execSync, { requireTerminal: true });
+      const { tid } = verifyCallerTerminal(env, execSync, { requireTerminal: true });
       execSync("hc", ["label", tid, `${SECRET_ASK_PREFIX}${name}=`], {
         encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"],
       });
@@ -452,14 +620,11 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     }
 
     if (cmd === "run") {
-      verifyCallerTerminal(env, execSync, { requireTerminal: false });
-      if (env.HC_TERMINAL_ID && env.RELEVO_REPO && flags.repo && flags.repo !== env.RELEVO_REPO) {
-        throw Error("Agent terminals cannot read secrets for another repository");
-      }
+      const caller = verifyCallerTerminal(env, execSync, { requireTerminal: false });
       const names = String(pos[0] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
       if (!names.length || names.some((n) => !isValidSecretName(n))) throw Error("Specify NAME[,NAME...] before -- <command>");
       if (!rest.length) throw Error("Specify a command after --");
-      const repo = flags.repo ?? env.RELEVO_REPO ?? inferRepoScope(cwd, execSync);
+      const repo = resolveScopedRepo({ caller, flags, env, cwd, execSync });
       const chain = scopeChain({ repo, machine: host });
       const injected = {};
       const allSecretsToMask = [];
