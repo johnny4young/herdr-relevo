@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { URL, fileURLToPath } from "node:url";
 import { setImmediate } from "node:timers";
 import { fake, resetFake } from "./fake/herdr.mjs";
@@ -506,5 +507,165 @@ setInterval(() => {}, 1000);
   for (const { dir, fails, pid } of runs) {
     assert.equal(fs.existsSync(path.join(dir, "finished")), true, `ps fails when ${fails}: time to finish`);
     assert.equal(alive(pid), false, `ps fails when ${fails}: stopped`);
+  }
+});
+
+const SAMPLE_CLAUDE_USAGE = {
+  five_hour: { utilization: 22, resets_at: "2027-01-02T10:00:00Z" },
+  seven_day: { utilization: 51, resets_at: "2027-01-08T10:00:00Z" },
+};
+
+test("direct mode on macOS hashes claudeDir in-process without shasum and reads Keychain", async () => {
+  const hashOf = (p) => createHash("sha256").update(p).digest("hex").slice(0, 8);
+  const personalSvc = `Claude Code-credentials-${hashOf("/home/test/.claude")}`;
+  const workSvc = `Claude Code-credentials-${hashOf("/home/test/.claude-work")}`;
+  const future = Date.now() + 3_600_000;
+
+  for (const win of [{ platform: "macos" }, null]) {
+    resetFake();
+    resetQuotaCaches();
+    fake.window = win;
+    fake.stored[CLI_FOUND] = { codex: true };
+    const execCalls = [];
+    fake.exec = (cmd, args) => {
+      execCalls.push({ cmd, args });
+      if (isCodexAppServerCall(cmd, args)) return { code: 0, stdout: SAMPLE_RPC_OK, stderr: "" };
+      if (cmd === "security" && args[2] === personalSvc) {
+        return { code: 0, stdout: JSON.stringify({ claudeAiOauth: { accessToken: "mac-personal-tok", expiresAt: future } }), stderr: "" };
+      }
+      if (cmd === "security" && args[2] === workSvc) {
+        return { code: 0, stdout: JSON.stringify({ claudeAiOauth: { accessToken: "mac-work-tok", expiresAt: future } }), stderr: "" };
+      }
+      return { code: 1, stdout: "", stderr: "not found" };
+    };
+    const seenAuth = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      seenAuth.push([url, init?.headers?.Authorization]);
+      return { ok: true, json: async () => SAMPLE_CLAUDE_USAGE };
+    };
+    try {
+      const out = await collectQuotas({ QUOTA_POLLING: "direct" });
+      assert.equal(out.personal.rate_limits.five_hour.used_percentage, 22);
+      assert.equal(out.work.rate_limits.seven_day.used_percentage, 51);
+      assert.equal(execCalls.some((c) => c.cmd === "sh" || c.cmd === "shasum"), false);
+      assert.deepEqual(
+        execCalls.filter((c) => c.cmd === "security").map((c) => c.args),
+        [
+          ["find-generic-password", "-s", personalSvc, "-w"],
+          ["find-generic-password", "-s", workSvc, "-w"],
+        ],
+      );
+      assert.deepEqual(seenAuth, [
+        ["https://api.anthropic.com/api/oauth/usage", "Bearer mac-personal-tok"],
+        ["https://api.anthropic.com/api/oauth/usage", "Bearer mac-work-tok"],
+      ]);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }
+});
+
+test("direct mode on Linux reads <claudeDir>/.credentials.json without calling security, shasum, or secret-tool", async () => {
+  fake.window = { platform: "linux" };
+  const future = Date.now() + 3_600_000;
+  fake.files["/home/test/.claude/.credentials.json"] = JSON.stringify({
+    claudeAiOauth: { accessToken: "linux-personal-tok", expiresAt: future },
+  });
+  fake.files["/home/test/.claude-work/.credentials.json"] = JSON.stringify({
+    claudeAiOauth: { accessToken: "linux-work-tok", expiresAt: future },
+  });
+  const execCalls = [];
+  fake.exec = (cmd, args) => {
+    execCalls.push({ cmd, args });
+    if (isCodexAppServerCall(cmd, args)) return { code: 0, stdout: SAMPLE_RPC_OK, stderr: "" };
+    return { code: 1, stdout: "", stderr: "unexpected" };
+  };
+  const seenAuth = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    seenAuth.push([url, init?.headers?.Authorization]);
+    return { ok: true, json: async () => SAMPLE_CLAUDE_USAGE };
+  };
+  try {
+    const out = await collectQuotas({ QUOTA_POLLING: "direct" });
+    assert.equal(out.personal.rate_limits.five_hour.used_percentage, 22);
+    assert.equal(out.personal.rate_limits.seven_day.used_percentage, 51);
+    assert.equal(out.work.rate_limits.five_hour.used_percentage, 22);
+    assert.equal(execCalls.some((c) => ["security", "shasum", "secret-tool", "sh"].includes(c.cmd)), false);
+    assert.deepEqual(seenAuth, [
+      ["https://api.anthropic.com/api/oauth/usage", "Bearer linux-personal-tok"],
+      ["https://api.anthropic.com/api/oauth/usage", "Bearer linux-work-tok"],
+    ]);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("direct mode on Linux handles missing, whitespace, corrupt, expired, and tokenless .credentials.json safely", async () => {
+  const cases = [
+    { name: "missing file", content: undefined, expected: "no Claude credentials" },
+    { name: "whitespace file", content: "   \n\t ", expected: "no Claude credentials" },
+    { name: "corrupt JSON", content: "{bad-json-do-not-leak-payload", expected: "unreadable login" },
+    { name: "expired token", content: JSON.stringify({ claudeAiOauth: { accessToken: "old-tok", expiresAt: Date.now() - 60_000 } }), expected: "token expired" },
+    { name: "missing accessToken", content: JSON.stringify({ claudeAiOauth: { expiresAt: Date.now() + 60_000 } }), expected: "missing access token" },
+  ];
+
+  for (const { name, content, expected } of cases) {
+    resetFake();
+    resetQuotaCaches();
+    fake.window = { platform: "linux" };
+    fake.stored[CLI_FOUND] = { codex: true };
+    if (content !== undefined) fake.files["/home/test/.claude/.credentials.json"] = content;
+    const execCalls = [];
+    fake.exec = (cmd, args) => {
+      execCalls.push({ cmd, args });
+      if (isCodexAppServerCall(cmd, args)) return { code: 0, stdout: SAMPLE_RPC_OK, stderr: "" };
+      return { code: 1, stdout: "", stderr: "" };
+    };
+    let fetchCalls = 0;
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => { fetchCalls += 1; throw Error("should not fetch"); };
+    try {
+      const out = await collectQuotas({ QUOTA_POLLING: "direct" });
+      assert.equal(out.personal.error, expected, name);
+      assert.equal(out.personal.error.includes("do-not-leak"), false, name);
+      assert.equal(out.personal.error.includes(".credentials.json"), false, name);
+      assert.equal(out.work.error, "no Claude credentials", name);
+      assert.equal(execCalls.some((c) => ["security", "shasum", "secret-tool", "sh"].includes(c.cmd)), false, name);
+      assert.equal(fetchCalls, 0, name);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  }
+});
+
+test("passive mode on Linux never reads .credentials.json or calls security, shasum, or secret-tool", async () => {
+  fake.window = { platform: "linux" };
+  fake.files["/home/test/.claude/.credentials.json"] = JSON.stringify({
+    claudeAiOauth: { accessToken: "linux-personal-tok", expiresAt: Date.now() + 3_600_000 },
+  });
+  const readPaths = [];
+  fake.read = (p) => {
+    readPaths.push(p);
+    return fake.files[p] ?? null;
+  };
+  const execCalls = [];
+  fake.exec = (cmd, args) => {
+    execCalls.push({ cmd, args });
+    if (isCodexAppServerCall(cmd, args)) return { code: 0, stdout: SAMPLE_RPC_OK, stderr: "" };
+    return { code: 1, stdout: "", stderr: "" };
+  };
+  let fetchCalls = 0;
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async () => { fetchCalls += 1; throw Error("should not fetch"); };
+  try {
+    const out = await collectQuotas({ QUOTA_POLLING: "passive" });
+    assert.deepEqual(Object.keys(out), ["codex"]);
+    assert.equal(readPaths.some((p) => p.includes(".credentials.json")), false);
+    assert.equal(execCalls.some((c) => ["security", "shasum", "secret-tool", "sh"].includes(c.cmd)), false);
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = origFetch;
   }
 });

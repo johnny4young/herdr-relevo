@@ -2,11 +2,13 @@
 import { exec, home, machines, setShared, shared } from "herdr";
 import * as config from "./config.js";
 import { MACHINE_HEALTH, alertBadge, parseNativeHealth } from "./lib/machine-health.js";
+import { isLinux } from "./lib/platform.js";
 
 export const MACHINES = "relevo.machines";
 export { MACHINE_HEALTH };
 const RETRY_MS = 120000;
 const HEALTH_MS = 45000;
+const shQuote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
 
 // Samples host load, memory, and disk in one shell invocation (~20 ms) without booting Node.js.
 // LC_ALL=C: sysctl prints the load with the person's decimal comma otherwise.
@@ -81,7 +83,10 @@ export class MachineWatch {
     if (!/^[A-Za-z0-9][A-Za-z0-9._@:-]{0,127}$/.test(m.target ?? "") || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(m.name ?? "")) return false;
     const key = await exec("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", m.target, "true"]).catch(() => null);
     if (key?.code !== 0) return false;
-    const done = await exec("script", ["-q", "/dev/null", "hc", "machine", "login", m.name]).catch(() => null);
+    const scriptArgs = isLinux()
+      ? ["-q", "-e", "-c", `hc machine login ${shQuote(m.name)}`, "/dev/null"]
+      : ["-q", "/dev/null", "hc", "machine", "login", m.name];
+    const done = await exec("script", scriptArgs).catch(() => null);
     return done?.code === 0;
   }
 }
