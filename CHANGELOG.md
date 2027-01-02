@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Relevo works alongside AWS CLI Agent Orchestrator (CAO).** A CAO supervisor that ended its turn while its workers run stays under **Working** in Agents (`waiting on 2 workers`) instead of showing as finished: no alert, and no uncommitted-changes card in Reviews. Its own questions and errors still reach you. [The comparison](docs/comparison.md) now covers CAO too.
 - **Spaces offers Log in again for an SSH machine that shares its name with a herd member.** The member's state replaced the machine's, so it said "offline" with no **Log in**.
 - **Remote PR reviews fetch their base branch too.** Review on a PR with no checkout here compared it with your last fetch of its base, or with your own `HEAD` when that branch was never fetched, so other people's commits could show in the diff. If the base can't be fetched, the review doesn't open.
 - **Comparison guide refreshed for multi-account Codex and Paradev `v2.2.0`.** Updated [docs/comparison.md](docs/comparison.md) to document `CODEX_ACCOUNTS` / `CONTEXTS[].codexAccount` (without cross-account quota pooling), `brew upgrade` auto-reload, Paradev `desktop-v2.2.0` / `cli-v2.2.0`, and Relevo's explicit two-step **Fix with a run** + **Land** flow alongside Conductor's **Ship it**.

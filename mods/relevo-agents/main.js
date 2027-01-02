@@ -8,6 +8,7 @@ import { agents, exec, terminals, panes, focused, home, machines, spaces, run, s
 import { theme } from "./lib/readable.js";
 import { folderColor, machineLook } from "./folder-colors.js";
 import { limitWait } from "./lib/limit-wait.js";
+import { caoWait } from "./lib/cao.js";
 import { folderOfSpace, kidStatus, leadPanes, plainTurn, RANK, rankOf as baseRankOf, turnOf as agentTurnOf } from "./lib/grouping.js";
 import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
 import { cacheState, contextWindowFor, formatModelName, kTokens } from "./lib/pulse.js";
@@ -515,8 +516,12 @@ export default class Agents extends View {
     this.hold(list);
     const byPriority = sort.id === "priority";
     const terms = new Map(live.map((k) => [k.address, k]));
-    // What an agent waiting for its plan limit to reset says, by address.
-    const waits = new Map(list.map((a) => [a.address, limitWait(terms.get(a.address)?.labels, { status: a.status, turn: terms.get(a.address)?.turn, now: now / 1000 }).says]));
+    const contexts = shared("relevo.agentContext") ?? {};
+    // What an agent waiting for its plan limit to reset, or for its CAO workers, says, by address.
+    const waits = new Map(list.map((a) => {
+      const term = terms.get(a.address);
+      return [a.address, limitWait(term?.labels, { status: a.status, turn: term?.turn, now: now / 1000 }).says ?? caoWait(a, terms, contexts[a.address])];
+    }));
     this.subStates = new Map(list.map((a) => [a.address, this.tree(live, a.address).map((s) => kidStatus(s.t, this.listed))]));
     const urgency = new Map(list.map((a) => [a.address, Math.max(waits.get(a.address) ? RANK.working : this.rank(a), ...this.subStates.get(a.address).map((s) => RANK[s] ?? 0))]));
     const rankOf = (a) => urgency.get(a.address);
@@ -587,7 +592,7 @@ export default class Agents extends View {
     const labels = new Map(live.map((k) => [k.address, k.labels ?? {}]));
     // What every row reads from the Relevo mod, once per render.
     const reasons = shared("relevo.reasons") ?? {}, folders = shared("space-folders"), agentPRs = shared("relevo.agentPRs") ?? {};
-    const contexts = shared("relevo.agentContext") ?? {}, machineList = machines(), awayWhy = shared("relevo.machines") ?? {};
+    const machineList = machines(), awayWhy = shared("relevo.machines") ?? {};
     const row = (a, i, subs = []) => {
       // A settled result has been dealt with, so it no longer waits on me.
       const waitReset = waits.get(a.address);

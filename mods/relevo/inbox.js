@@ -10,6 +10,7 @@ import { accountFor, contextOfPath, inFocus } from "./context.js";
 import { ago, clock, nextSince } from "./lib/time.js";
 import { FABLE_LIMITS, isWaitStrategy, shouldPreferWait } from "./lib/quota-routing.js";
 import { WAIT_RESET_LABEL, limitQuota, limitResetAt, limitWait } from "./lib/limit-wait.js";
+import { caoWait } from "./lib/cao.js";
 import { isReviewer } from "./lib/agent-wait.js";
 import { today, duration } from "./ledger.js";
 import { openReview, REVIEW_SHORTCUT_ACTIONS } from "./review.js";
@@ -377,7 +378,8 @@ export class Inbox {
             if (!urgent && !isWaiting) continue;
           }
           const machine = machineOf(a.address), look = machine ? machineLook(machine, known) : null;
-          if (a.status === "working" || (machine && ((!urgent && !isWaiting) || look.away))) continue;
+          // Until its CAO workers are back, its changes are not a result to review.
+          if (a.status === "working" || caoWait(a, termsByAddr, ctxMap[a.address]) || (machine && ((!urgent && !isWaiting) || look.away))) continue;
           const pane = byPane.get(a.pane);
           if (!pane?.cwd && !machine) continue;
           const top = machine ? "" : this.tops.get(pane.cwd) ?? "";

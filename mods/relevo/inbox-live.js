@@ -1,13 +1,15 @@
 // What tells the Inbox to look again: agents, finished commands and the repos' git folders, with a slow timer behind
 // them for edits nothing reports. Mixed into Inbox, so `this` is the Inbox.
-import { agents, exec, panes, spaces, terminals, watchFolder, window } from "herdr";
+import { agents, exec, panes, shared, spaces, terminals, watchFolder, window } from "herdr";
 import { ADDRESSED_LABEL } from "./lib/addressed.js";
 import { ASK_LABEL } from "./lib/agent-ask.js";
 import { WAIT_RESET_LABEL, limitWait } from "./lib/limit-wait.js";
+import { caoWait } from "./lib/cao.js";
 import { capMap } from "./lib/cache.js";
 import { gitRead } from "./lib/git.js";
 import { LOCAL_EVERY, TREES_EVERY, endedFolders, gitStateChanged, isDue, repoOf, runningCommands } from "./lib/refresh.js";
 import { taskBag } from "./lib/tasks.js";
+import { AGENT_CONTEXT } from "./usage-scan.js";
 
 // GitHub needs a moment after a push or a merge, and agents that end together share one read.
 const TURN_SETTLE = 4000;
@@ -36,12 +38,12 @@ export class LiveViews {
   liveSigns(ps) {
     const cwd = new Map(ps.map((p) => [p.pane, p.cwd]));
     const terms = new Map(terminals().map((k) => [k.address, k]));
-    const list = agents();
+    const list = agents(), contexts = shared(AGENT_CONTEXT) ?? {};
     return {
       list,
       agents: list.map((a) => {
         const k = terms.get(a.address);
-        return `${a.address}:${a.status}:${cwd.get(a.pane) ?? ""}:${k?.turn ?? ""}:${k?.labels?.[ADDRESSED_LABEL] ?? ""}:${k?.labels?.["agent.stop"] ?? ""}:${k?.labels?.["agent.mcp"] ?? ""}:${k?.labels?.[ASK_LABEL] ?? ""}:${k?.labels?.[WAIT_RESET_LABEL] ?? ""}:${k?.labels?.["agent.resume"] ?? ""}:${limitWait(k?.labels, { status: a.status, turn: k?.turn }).kind}`;
+        return `${a.address}:${a.status}:${cwd.get(a.pane) ?? ""}:${k?.turn ?? ""}:${k?.labels?.[ADDRESSED_LABEL] ?? ""}:${k?.labels?.["agent.stop"] ?? ""}:${k?.labels?.["agent.mcp"] ?? ""}:${k?.labels?.[ASK_LABEL] ?? ""}:${k?.labels?.[WAIT_RESET_LABEL] ?? ""}:${k?.labels?.["agent.resume"] ?? ""}:${limitWait(k?.labels, { status: a.status, turn: k?.turn }).kind}:${Boolean(caoWait(a, terms, contexts[a.address]))}`;
       }).join("|"),
       spaces: spaces().map((s) => s.folder).join("|"),
       working: new Set(list.filter((a) => a.status === "working").map((a) => a.address)),
