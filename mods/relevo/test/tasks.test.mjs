@@ -1,12 +1,12 @@
 import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout } from "node:timers";
-import { fake, resetFake } from "./fake/herdr.mjs";
-import { fakeCx, flush } from "./fake/ui.mjs";
+import { fake, resetFake, theme } from "./fake/herdr.mjs";
+import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
 import { fakeHost, tempHome, withProcesses } from "./fake/process.mjs";
 
 const { TaskBag, taskBag } = await import("../lib/tasks.js");
@@ -270,12 +270,73 @@ test("a secret too long for the Keychain says so on its card, without the value"
     return { code, stdout: "", stderr };
   };
   inbox.secretField.set_value(VALUE);
-  inbox.saveSecretAsk({ address: "t1", name: "API_TOKEN", why: "test" }, cx);
+  inbox.saveSecretAsk({ address: "t1", name: "API_TOKEN", cwd: home, why: "test" }, cx);
   for (let i = 0; i < 100 && !fake.notices.length; i++) await new Promise((resolve) => setTimeout(resolve, 10));
   const [{ title, body }] = fake.notices;
   assert.equal(title, "Could not save API_TOKEN");
   assert.match(body, /^API_TOKEN is too long for the macOS Keychain: 4400 bytes, and at most \d+ fit .* op:\/\/ reference instead$/);
   assert.equal(JSON.stringify(fake.notices).includes("fake-value"), false);
+});
+
+// The card's real commands in a home of their own, with a vault file.
+test("the card says where a secret goes before it is typed, and one that is another repository's offers the link command instead", async (t) => {
+  const { home, appHome } = tempHome(t), bin = join(home, "bin"), cx = fakeCx(), inbox = new Inbox(), ran = [];
+  mkdirSync(bin);
+  writeFileSync(join(bin, "hc"), "#!/bin/sh\n", { mode: 0o755 });
+  const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, RELEVO_SECRET_BACKEND: "vault", HC_TERMINAL_ID: "t-stale" };
+  const repo = (at, origin) => {
+    const dir = join(home, at);
+    execFileSync("git", ["init", "-q", dir]);
+    if (origin) execFileSync("git", ["-C", dir, "remote", "add", "origin", origin]);
+    return dir;
+  };
+  const saved = () => Object.keys(existsSync(join(home, ".local/state/relevo/secrets/vault.json")) ? JSON.parse(readFileSync(join(home, ".local/state/relevo/secrets/vault.json"), "utf8")) : {});
+  inbox.init({}, cx);
+  await flush();
+  Object.assign(fake, { home, appHome, notices: [] });
+  fake.read = (path) => (path.endsWith("/relevo-install/node") ? process.execPath : null);
+  fake.write = (path, text) => writeFileSync(path, text, { flag: "wx" });
+  fake.exec = (cmd, args) => {
+    const at = args.findIndex((a) => a.endsWith("/secret-cli.mjs"));
+    const run = new Promise((resolve) => execFile(cmd, at < 0 ? args : args.with(at, SECRET_CLI), { env }, (error, stdout, stderr) => resolve({ code: error ? error.code ?? 1 : 0, stdout, stderr })));
+    ran.push(run);
+    return run;
+  };
+  const settle = async () => { await flush(); for (let seen = -1; seen !== ran.length;) { seen = ran.length; await Promise.all(ran); await flush(); } };
+  const card = (ask) => inbox.secretCard(theme(), ask);
+  const enter = async (cwd, over = {}) => {
+    const ask = { address: "t1", name: "API_TOKEN", why: "publish", cwd, ...over };
+    click(find(card(ask), `secret-enter-${ask.address}:API_TOKEN`), cx);
+    await settle();
+    return { ask, words: text(card(ask)) };
+  };
+  const save = async (ask) => { inbox.secretField.set_value("fake-value"); click(find(card(ask), `secret-save-${ask.address}:API_TOKEN`), cx); await settle(); return fake.notices.at(-1).body; };
+
+  const mine = await enter(repo("a/api", "https://github.com/acme/api.git"));
+  assert.match(mine.words, /For acme\/api/);
+  assert.match(await save(mine.ask), /^Stored in Keychain \(repo:acme\/api\)/);
+
+  const fork = await enter(repo("b/api", "https://github.com/acme/api.git"));
+  assert.match(fork.words, /acme\/api is already in use by .+\/a\/api/);
+  assert.match(fork.words, /Enter secret/, "no field for a value that couldn't be saved");
+  click(find(card(fork.ask), "secret-link-t1:API_TOKEN"), cx);
+  assert.match(cx.clipboard, /^node '.+\/secret-cli\.mjs' link --scope repo:acme\/api --from-cwd '.+\/b\/api'$/);
+
+  const odd = await enter(repo("mi proyecto"));
+  assert.match(odd.words, /For mi-proyecto\.[0-9a-f]{12}/);
+  assert.match(await save(odd.ask), /\(repo:mi-proyecto\.[0-9a-f]{12}\)/);
+
+  // An origin that changes between what the card says and the save.
+  const turned = await enter(repo("c/web", "https://github.com/acme/web.git"));
+  execFileSync("git", ["-C", turned.ask.cwd, "remote", "set-url", "origin", "https://github.com/acme/other.git"]);
+  assert.match(await save(turned.ask), /would now be saved in repo:acme\/other, not in repo:acme\/web/);
+  inbox.activeSecretAsk = null;
+
+  const before = ran.length;
+  assert.match((await enter(mine.ask.cwd, { address: "m/t7", machine: "m" })).words, /Asked on m, so save it there/);
+  assert.match((await enter("")).words, /Could not tell which folder it is for/);
+  assert.equal(ran.length, before);
+  assert.deepEqual(saved().map((key) => key.replace(/\.[0-9a-f]{12}/, "")), ["repo:acme/api::API_TOKEN", "repo:mi-proyecto::API_TOKEN"]);
 });
 
 // The save's real commands in a home of their own: values go to a vault file, never the Keychain, and `hc` is a stub.

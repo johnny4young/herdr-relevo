@@ -401,6 +401,9 @@ test("a run's check gets its own repository's secrets and no more, whatever star
       fs.writeFileSync(path.join(f.base, `${id}.json`), JSON.stringify(term));
     }
     fs.writeFileSync(path.join(f.home, "vault.json"), JSON.stringify({ "repo:repo::OWN": "fake-own", "repo:other::OTHER": "fake-other" }), { mode: 0o600 });
+    const links = path.join(f.home, SECRETS, "links.json"), gitOf = (dir) => path.join(fs.realpathSync(dir), ".git");
+    fs.mkdirSync(path.dirname(links), { recursive: true });
+    fs.writeFileSync(links, JSON.stringify({ [gitOf(f.root)]: ["repo:repo"], [gitOf(other)]: ["repo:other"] }));
     const secret = (...args) => [process.execPath, cli, ...args];
     transaction(f.home, (doc) => { doc.tasks[0].checks = [
       secret("run", "OWN", "--", process.execPath, "-e", "console.log(process.env.OWN.length)"),

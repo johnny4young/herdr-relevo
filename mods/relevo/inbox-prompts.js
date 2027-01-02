@@ -20,9 +20,8 @@ import {
 import { nodeBin } from "./runtime-cli.js";
 import { readPrompt, samePrompt, sameChoicesBut, submitKeys, freeOption, moveKeys, reasonOf } from "./lib/prompt.js";
 import { MCP_WAIT_REASON } from "./lib/elsewhere.js";
-import { button, checkbox, icon, keycap, litInRow } from "./ui.js";
+import { actionButton, button, checkbox, icon, keycap, litInRow } from "./ui.js";
 import { readTerminalRows } from "./terminal-io.js";
-import { gitRead } from "./lib/git.js";
 import { taskBag } from "./lib/tasks.js";
 
 const SETTLE_TRIES = 8;
@@ -109,6 +108,31 @@ export class PromptViews {
     return extractSecretAsks(this.snap?.termsList ?? terminals());
   }
 
+  async secretCli(...args) {
+    // Herdr can carry the id of the terminal it was started from, which isn't this one's.
+    return ["/usr/bin/env", ["-u", "HC_TERMINAL_ID", await nodeBin(), `${appHome()}/mods/relevo/runtime/secret-cli.mjs`, ...args]];
+  }
+
+  // Where the value would go, shown before it is typed: `scope`, or the one that is `taken`; `held` has one already.
+  placeSecret(ask, cx) {
+    const key = `${ask.address}:${ask.name}`, refuse = () => { this.activeSecretAsk = null; this.secretField?.blur?.(); };
+    // Another machine's agent reads that machine's secrets, and its folder can be another repository's here.
+    const error = ask.machine ? `Asked on ${ask.machine}, so save it there` : ask.cwd ? null : "Could not tell which folder it is for";
+    this.secretPlace = { key, ...(error ? { error } : {}) };
+    if (error) return refuse();
+    cx?.spawn(async (cx) => {
+      let place;
+      try {
+        const res = await exec(...await this.secretCli("where", ask.name, "--from-cwd", ask.cwd));
+        place = res.code === 0 ? JSON.parse(res.stdout) : { error: res.stderr.trim().split("\n")[0] };
+      } catch { /* told below */ }
+      if (taskBag(this).closed || this.secretPlace?.key !== key) return;
+      this.secretPlace = { key, ...(place ?? { error: "Could not tell which repository it is for" }) };
+      if (!this.secretPlace.scope) refuse();
+      cx.notify();
+    });
+  }
+
   saveSecretAsk(ask, cx) {
     const key = `${ask.address}:${ask.name}`;
     const value = String(this.secretField?.value() ?? "").trim();
@@ -121,28 +145,21 @@ export class PromptViews {
     cx?.spawn(async (cx) => {
       let drop = null;
       try {
-        let repoName = "";
-        if (ask.cwd) {
-          const common = await exec(...gitRead("-C", ask.cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")).catch(() => null);
-          const trimmed = common?.code === 0 ? common.stdout.trim().replace(/\/+$/, "") : "";
-          const root = trimmed.endsWith("/.git") ? trimmed.slice(0, -5) : ask.cwd.replace(/\/+$/, "");
-          repoName = root.split("/").pop() || "";
-        }
-        const scope = repoName && /^[A-Za-z0-9_.-]+$/.test(repoName) ? `repo:${repoName}` : "global";
-        const cli = `${appHome()}/mods/relevo/runtime/secret-cli.mjs`;
-        const node = await nodeBin();
+        // The scope the card showed goes along: the save stops if it isn't that one any more.
+        const shown = this.secretPlace?.key === key ? this.secretPlace.scope : null;
+        const command = await this.secretCli("set", ask.name, "--from-cwd", ask.cwd ?? "", ...(shown ? ["--scope", shown] : []));
         const mk = await exec("sh", ["-c", 'mkdir -p -m 700 "$1" && chmod 700 "$1" && mktemp -d "$1/ask.XXXXXX"', "sh", dropFolder(home())]);
         if (mk.code !== 0 || !mk.stdout.trim()) throw Error("Could not prepare secrets drop directory");
         drop = mk.stdout.trim();
         // The process that takes the value and removes its folder starts first, with no await before the write: a view
         // that closes can't come between them. The value never goes in argv or hc send.
-        // Herdr can carry the id of the terminal it was started from, which isn't this save's.
-        const saving = exec("/usr/bin/env", ["-u", "HC_TERMINAL_ID", node, cli, "set", ask.name, "--scope", scope, "--value-folder", drop, "--clear-ask", ask.address]);
+        const saving = exec(command[0], [...command[1], "--value-folder", drop, "--clear-ask", ask.address]);
         saving.catch(() => null);
         await writeTextFile(`${drop}/value`, JSON.stringify(value), null);
         const res = await saving;
         if (res.code !== 0) throw Error((res.stderr || "Could not save secret").trim().split("\n")[0]);
-        notify({ title: `Saved ${ask.name}`, body: `Stored in Keychain (${scope}); never sent to chat`, level: "success" });
+        const scope = /\((.+)\)\s*$/.exec(res.stdout ?? "")?.[1];
+        notify({ title: `Saved ${ask.name}`, body: `Stored in Keychain${scope ? ` (${scope})` : ""}; never sent to chat`, level: "success" });
         if (this.activeSecretAsk?.address === ask.address && this.activeSecretAsk?.name === ask.name) this.activeSecretAsk = null;
       } catch (e) {
         notify({ title: `Could not save ${ask.name}`, body: String(e?.message ?? e), level: "error" });
@@ -175,22 +192,33 @@ export class PromptViews {
       run: (cx) => {
         this.activeSecretAsk = ask;
         this.secretField?.set_value("");
+        this.placeSecret(ask, cx);
         cx.notify();
         taskBag(this).replace("secret-focus", cx.timer?.after?.(30, () => {
-          if (!taskBag(this).closed) this.secretField?.focus();
+          if (!taskBag(this).closed && this.activeSecretAsk === ask) this.secretField?.focus();
         }));
       },
     };
-    const save = { id: `secret-save-${key}`, label: saving ? "Saving…" : "Save to Keychain", kind: "solid", disabled: saving, run: (cx) => this.saveSecretAsk(ask, cx) };
+    const place = this.secretPlace?.key === key ? this.secretPlace : {}, named = (scope) => scope.replace(/^repo:/, "");
+    const save = { id: `secret-save-${key}`, label: saving ? "Saving…" : "Save to Keychain", kind: "solid", disabled: saving || !place.scope, run: (cx) => this.saveSecretAsk(ask, cx) };
     const dismiss = { id: `secret-dismiss-${key}`, label: "Dismiss", kind: "ghost", disabled: saving, run: (cx) => this.dismissSecretAsk(ask, cx) };
+    const link = place.link ? { id: `secret-link-${key}`, label: "Copy link command", kind: "ghost", run: (cx) => {
+      cx.write_to_clipboard(place.link);
+      notify({ title: "Copied link command", body: "Run it in a terminal outside your agents", level: "info", timeout: 3000 });
+    } } : null;
     const main = editing ? save : enter;
+    const words = place.error ?? (place.taken ? `${named(place.taken)} is already in use${place.by.length ? ` by ${place.by.join(", ")}` : ""}`
+      : place.held ? `${named(place.held)} already has it, but isn't linked to this repository` : null);
     return this.item(t, `secret-${ask.address}-${ask.name}`, {
       turn: "me", kind: "agent", title: ask.name, reason: "secret requested", tip: ask.why, open: true,
       main, actions: [main, dismiss],
       lines: [
         div().min_w(0).text_size(13).text_color(t.foreground).child(ask.why),
+        words ? h_flex().gap(8).items_center().min_w(0).child(div().flex_1().min_w(0).text_size(12).text_color(t.blocked).child(words))
+          .when(Boolean(link), (e) => e.child(actionButton(t, link))) : null,
         editing && this.secretField ? div().id(`secret-field-${key}`).mt(2).h(28).px(8).flex().items_center().rounded(6).border_1()
           .border_color(t.accent).bg(t.background).on_click((_e, c) => c.stop_propagation()).child(Input.new(this.secretField).h_full()) : null,
+        editing && place.scope ? div().min_w(0).text_size(11).text_color(t.muted).child(`For ${named(place.scope)}`) : null,
       ],
     });
   }

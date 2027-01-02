@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
@@ -411,16 +412,101 @@ function inferRepoScope(cwd, execSync = execFileSync) {
   return /^[A-Za-z0-9_.-]+$/.test(base) ? base : null;
 }
 
-// An agent gets the repository it was started in, wherever it runs the command: by its folder's name, or by the
-// `owner/repo` its origin has.
-function repoFor(caller, flags, env, cwd, execSync) {
-  if (!caller?.agent) return flags.repo ?? env.RELEVO_REPO ?? inferRepoScope(cwd, execSync);
-  const own = inferRepoScope(caller.folder, execSync);
-  if (!flags.repo || flags.repo === own) return own;
-  // A check's is the one its run began with: its code can change origin.
-  const origin = caller.check ? caller.slug : caller.folder ? githubRepo(withoutLogin(gitText(caller.folder, execSync, "remote", "get-url", "origin"))) : null;
-  if (origin?.toLowerCase() === flags.repo.toLowerCase()) return flags.repo;
-  throw Error(`This ${caller.check ? "check" : "agent"} works in ${[own, origin].filter(Boolean).join(", ") || "no repository"} and cannot use secrets for ${flags.repo}`);
+// Which scopes each repository reads, by its git folder: two repositories can be in folders with the same name. Only a
+// person's commands write it, and the first of a repository's scopes takes its saves.
+const linksFile = (home) => path.join(path.resolve(home), STATE_ROOT_REL, "secrets", "links.json");
+const readLinks = (home) => { const read = readRegularJson(linksFile(home)); return read.status === "ok" ? read.data : {}; };
+const changeLinks = (home, mutate) => { stateDir(home); updateLocked(linksFile(home), mutate); };
+
+// The nearest folder with a `.git`, whatever that says.
+function topOf(folder) {
+  for (let dir = folder; ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, ".git"))) return dir;
+    if (dir === path.dirname(dir)) return folder;
+  }
+}
+
+const shownAt = (key) => key.replace(/\/\.git$/, "");
+
+// `key` is the folder no other repository has: the main checkout's `.git`, for its worktrees too. An agent can write a
+// checkout's `.git` and config, so a submodule or another layout they describe goes by the folder itself.
+function repoAt(folder, { home, execSync, slug }) {
+  // The person pastes it in a shell, in the command that links it.
+  if (/\p{Cc}/u.test(folder)) throw Error("The folder's name has control characters");
+  const inScope = (repo) => (repo && !repo.includes("..") ? repo : null), name = inScope(inferRepoScope(folder, execSync));
+  let real;
+  try { real = fs.realpathSync.native(folder); } catch { throw Error(`${folder || "The folder"} is not a folder on this machine`); }
+  const [top, gitDir, common] = gitText(real, execSync, "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir").split("\n");
+  const key = common && belongsTo(common, top, gitDir) ? fs.realpathSync.native(common) : topOf(real);
+  slug = inScope(slug ?? githubRepo(withoutLogin(gitText(real, execSync, "remote", "get-url", "origin"))));
+  const base = path.basename(shownAt(key)).replace(/[^A-Za-z0-9_-]+/g, "-") || "folder";
+  const links = readLinks(home), own = links[key] ?? [];
+  // One whose folder is gone can be this same repository, moved: what it had is `lost`.
+  const users = (scope) => Object.keys(links).filter((other) => other !== key && links[other].includes(scope) && fs.existsSync(other)).map(shownAt);
+  const lost = Object.keys(links).filter((other) => !fs.existsSync(other) && path.basename(shownAt(other)) === path.basename(shownAt(key))).flatMap((other) => links[other]);
+  return { folder: real, key, name, slug, own, users, lost: lost.filter((scope) => !users(scope).length), unique: `repo:${base}.${createHash("sha256").update(key).digest("hex").slice(0, 12)}` };
+}
+
+const quote = (word) => `'${String(word).replaceAll("'", "'\\''")}'`;
+const linkCommand = (repo, scope) => `node ${quote(cliPath)} link --scope ${scope} --from-cwd ${quote(repo.folder)}`;
+const personLinks = (repo, scope) => `a person runs relevo-secret link once: ${linkCommand(repo, scope)}`;
+const heldWords = (repo, names, scope) => `${scope} has ${names} but isn't linked to this repository. If it belongs to another one, link that one instead. If it belongs here, ${personLinks(repo, scope)}`;
+
+// Scopes that can be this repository's and aren't linked: its GitHub name's, what it had before it moved, and its
+// folder's name's while nobody has it.
+function unlinked(repo, store) {
+  const same = repo.slug ? [repo.slug, repo.slug.toLowerCase()].map((slug) => `repo:${slug}`) : [];
+  const listed = same.length ? store.list().map((e) => e.scope).filter((scope) => scope.toLowerCase() === same[1]) : [];
+  const named = repo.name && !repo.users(`repo:${repo.name}`).length ? [`repo:${repo.name}`] : [];
+  return [...new Set([...named, ...same, ...listed, ...repo.lost, repo.unique])].filter((scope) => !repo.own.includes(scope));
+}
+
+// Where a caller's secrets are. An agent gets its own repository's, wherever it runs the command, and is refused one
+// that is in a scope of `held`: what other scopes have under that name can be something else. A person's shell still
+// reads `loose`, the scope of the folder's name.
+function scopesFor(caller, flags, { env, cwd, host, home, execSync, store }) {
+  const rest = scopeChain({ machine: host });
+  const named = caller?.agent ? null : flags.repo ?? env.RELEVO_REPO;
+  if (named) return { own: scopeChain({ repo: named }).slice(0, -1), held: [], rest };
+  // A check's `slug` is the one its run began with: its code can change origin.
+  const repo = repoAt(caller?.agent ? caller.folder : cwd, { home, execSync, slug: caller?.check ? caller.slug ?? "" : undefined });
+  if (!caller?.agent) {
+    const loose = repo.name && !repo.own.includes(`repo:${repo.name}`) ? `repo:${repo.name}` : null;
+    return { repo, own: loose ? [...repo.own, loose] : repo.own, loose, held: [], rest };
+  }
+  const mine = [repo.name, repo.slug, ...repo.own.map((scope) => scope.slice(5))].filter(Boolean);
+  if (flags.repo && !mine.some((name) => name.toLowerCase() === flags.repo.toLowerCase())) {
+    throw Error(`This ${caller.check ? "check" : "agent"} works in ${[...new Set(mine)].join(", ") || "no repository"} and cannot use secrets for ${flags.repo}`);
+  }
+  return { repo, own: repo.own, held: unlinked(repo, store), rest };
+}
+
+function findIn(scopes, name, store) {
+  for (const scope of scopes) { const raw = store.get(scope, name); if (raw !== null) return { scope, raw }; }
+  return null;
+}
+
+function findSecret(name, at, store) {
+  const own = findIn(at.own, name, store), held = own ? null : findIn(at.held, name, store);
+  if (held) throw Error(heldWords(at.repo, name, held.scope));
+  return own ?? findIn(at.rest, name, store);
+}
+
+const looseNotice = (at, names) => `${at.loose} has ${names}, and isn't linked to this repository: any folder named ${at.repo.name} can read it here. If it belongs here, ${personLinks(at.repo, at.loose)}\n`;
+
+// Where a save for this repository goes, or the scope that is `taken`: a name its origin gives is anyone's to write, so
+// one in use is never added to.
+function placeFor(repo, name, store) {
+  if (repo.own.length) return { scope: repo.own[0] };
+  if (!repo.slug) return { scope: repo.unique };
+  const scope = `repo:${repo.slug.toLowerCase()}`, same = unlinked(repo, store).filter((s) => s.toLowerCase() === scope);
+  const taken = same.find((s) => repo.users(s).length || store.get(s, name) !== null || store.list().some((e) => e.scope === s));
+  return taken ? { taken, by: repo.users(taken), link: linkCommand(repo, taken) } : { scope };
+}
+function saveScope(repo, name, store) {
+  const { scope, taken, by } = placeFor(repo, name, store);
+  if (scope) return scope;
+  throw Error(`${taken} is already in use${by.length ? ` by ${by.join(", ")}` : ""}. If this is another repository, link ${repo.unique} instead. If it is the same one, ${personLinks(repo, taken)}`);
 }
 
 function readStdinSync() {
@@ -437,8 +523,8 @@ function parseFlags(args) {
     }
     if (a === "--json" || a === "--global") {
       flags[a.slice(2)] = true;
-    } else if (a.startsWith("--") && i + 1 < args.length) {
-      flags[a.slice(2)] = args[++i];
+    } else if (a.startsWith("--") && (i + 1 < args.length || a === "--from-cwd")) {
+      flags[a.slice(2)] = args[++i] ?? "";
     } else {
       pos.push(a);
     }
@@ -453,8 +539,8 @@ function scopeFromFlags(flags) {
   return "global";
 }
 
-const SUBCOMMANDS = new Set(["set", "rm", "names", "list", "ask", "cancel", "run"]);
-const PERSON_ONLY = new Set(["set", "rm", "names"]);
+const SUBCOMMANDS = new Set(["set", "rm", "names", "link", "unlink", "where", "list", "ask", "cancel", "run"]);
+const PERSON_ONLY = new Set(["set", "rm", "names", "link", "unlink", "where"]);
 const CHECK_CAN = new Set(["list", "run"]);
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
@@ -483,9 +569,10 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
       stdout.write([
         "Usage: relevo-secret <set|rm|names|list|ask|cancel|run> [options]",
-        "  set NAME [--repo SLUG | --machine HOST | --global]  Read secret from stdin",
+        "  set NAME [--from-cwd DIR | --repo SLUG | --machine HOST | --global]  Read secret from stdin",
         "  rm NAME [--repo SLUG | --machine HOST | --global]   Delete secret",
         "  names [--json]                                      List all secret names and scopes",
+        "  link --scope repo:NAME [--from-cwd DIR]             Let a folder's repository read a scope (unlink: stop)",
         "  list [--repo SLUG] [--json]                         List secrets reachable in scope",
         "  ask NAME --why TEXT                                 Ask human via masked Reviews card",
         "  cancel NAME                                         Clear pending secret ask label",
@@ -498,11 +585,19 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (cmd === "set") {
       const name = pos[0];
       if (!isValidSecretName(name)) throw Error("Invalid secret name (use A-Z, a-z, 0-9, _)");
-      const scope = scopeFromFlags(flags);
+      const repo = flags["from-cwd"] !== undefined ? repoAt(flags["from-cwd"], { home, execSync }) : null;
+      const scope = repo ? saveScope(repo, name, store) : scopeFromFlags(flags);
+      // What the person was shown before typing the value.
+      if (repo && flags.scope && flags.scope !== scope) throw Error(`${name} would now be saved in ${scope}, not in ${flags.scope}. Check the folder's origin and try again`);
       const raw = dropped ?? (deps.readInput ? await deps.readInput() : readStdinSync());
       const value = String(raw ?? "").replace(/\r?\n$/, "");
       if (!value) throw Error("Secret value cannot be empty");
       isOpRef(name, value);
+      if (repo && !repo.own.length) changeLinks(home, (links) => {
+        if (links[repo.key]?.includes(scope)) return;
+        if (links[repo.key] || Object.keys(links).some((key) => links[key].includes(scope) && fs.existsSync(key))) throw Error("Another save linked this repository or its scope just now. Try again");
+        links[repo.key] = [scope];
+      });
       store.set(scope, name, value);
       if (flags["clear-ask"] && LOCAL_TID.test(flags["clear-ask"])) {
         try {
@@ -531,14 +626,38 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       return 0;
     }
 
-    if (cmd === "list") {
-      const repo = repoFor(caller, flags, env, cwd, execSync);
-      const chain = scopeChain({ repo, machine: host });
-      const entries = store.list();
-      const reachable = new Map();
-      for (const sc of [...chain].reverse()) {
-        for (const e of entries) if (e.scope === sc && isValidSecretName(e.name)) reachable.set(e.name, sc);
+    if (cmd === "link" || cmd === "unlink" || cmd === "where") {
+      const repo = repoAt(flags["from-cwd"] ?? cwd, { home, execSync });
+      if (cmd === "where") {
+        const name = pos[0];
+        if (!isValidSecretName(name)) throw Error("Invalid secret name");
+        // For the card in Reviews, before the person types the value.
+        const place = placeFor(repo, name, store), held = place.scope && findIn(repo.own, name, store) === null ? findIn(unlinked(repo, store), name, store)?.scope : null;
+        stdout.write(`${JSON.stringify({ ...place, ...(held ? { held, link: linkCommand(repo, held) } : {}) })}\n`);
+        return 0;
       }
+      const scope = scopeFromFlags(flags);
+      if (!scope.startsWith("repo:")) throw Error("Specify --scope repo:<name>");
+      const users = repo.users(scope);
+      changeLinks(home, (links) => {
+        const had = links[repo.key] ?? [], next = cmd === "link" ? [...new Set([...had, scope])] : had.filter((s) => s !== scope);
+        if (next.length) links[repo.key] = next;
+        else delete links[repo.key];
+      });
+      stdout.write(`${cmd === "link" ? "Linked" : "Unlinked"} ${repo.folder} ${cmd === "link" ? "to" : "from"} ${scope}${users.length ? `, also linked to ${users.join(", ")}` : ""}\n`);
+      return 0;
+    }
+
+    if (cmd === "list") {
+      const at = scopesFor(caller, flags, { env, cwd, host, home, execSync, store });
+      const entries = store.list().filter((e) => isValidSecretName(e.name));
+      const reachable = new Map(), held = new Map();
+      for (const e of entries) if (at.held.includes(e.scope)) held.set(e.name, e.scope);
+      for (const sc of [...at.rest].reverse()) for (const e of entries) if (e.scope === sc && !held.has(e.name)) reachable.set(e.name, sc);
+      for (const sc of [...at.own].reverse()) for (const e of entries) if (e.scope === sc) { reachable.set(e.name, sc); held.delete(e.name); }
+      for (const scope of new Set(held.values())) stderr.write(`${heldWords(at.repo, [...held].filter(([, s]) => s === scope).map(([name]) => name).join(", "), scope)}\n`);
+      const loose = [...reachable].filter(([, scope]) => scope === at.loose).map(([name]) => name);
+      if (loose.length) stderr.write(looseNotice(at, loose.join(", ")));
       const rows = [...reachable.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, scope]) => ({ name, scope }));
       if (flags.json) stdout.write(`${JSON.stringify(rows)}\n`);
       else stdout.write(rows.map((r) => `${r.name}\t${r.scope}`).join("\n") + (rows.length ? "\n" : ""));
@@ -551,7 +670,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       const why = String(flags.why ?? "").trim().replace(/[\r\n]+/g, " ").slice(0, 200);
       if (!why) throw Error('Specify --why "what this secret is for"');
       // Refused here if its repository can't be told: the answer would be saved where the agent can't read it.
-      repoFor(caller, {}, env, cwd, execSync);
+      repoAt(caller.folder, { home, execSync });
       execSync("hc", ["label", caller.tid, `${SECRET_ASK_PREFIX}${name}=${why}`], {
         encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"],
       });
@@ -573,22 +692,18 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       const names = String(pos[0] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
       if (!names.length || names.some((n) => !isValidSecretName(n))) throw Error("Specify NAME[,NAME...] before -- <command>");
       if (!rest.length) throw Error("Specify a command after --");
-      const repo = repoFor(caller, flags, env, cwd, execSync);
-      const chain = scopeChain({ repo, machine: host });
+      const at = scopesFor(caller, flags, { env, cwd, host, home, execSync, store });
       const injected = {};
       const allSecretsToMask = [];
       const missing = [];
       for (const name of names) {
-        let raw = null;
-        for (const sc of chain) {
-          const got = store.get(sc, name);
-          if (got !== null) { raw = got; break; }
-        }
-        if (raw === null) {
+        const found = findSecret(name, at, store);
+        if (!found) {
           missing.push(name);
           continue;
         }
-        const resolvedList = resolveOpValue(name, raw, execSync);
+        if (found.scope === at.loose) stderr.write(looseNotice(at, name));
+        const resolvedList = resolveOpValue(name, found.raw, execSync);
         injected[name] = resolvedList[0];
         allSecretsToMask.push(...resolvedList);
       }
