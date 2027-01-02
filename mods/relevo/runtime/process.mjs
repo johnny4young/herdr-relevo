@@ -32,9 +32,12 @@ export const loginEnv = () => (found ??= readLoginEnv());
 // Checks keep the tail of their output (where failures print) and run in their own
 // process group so a timeout or cancel also stops the processes they started.
 // A stopped check answers within two seconds, even if a process that left the group holds its output open.
-export function runCheck(argv, { cwd, timeout = 60000, maxOutput = 16384, signal, env } = {}) {
+// `started` gets its pid at once, and can return what to do when that process ends.
+export function runCheck(argv, { cwd, timeout = 60000, maxOutput = 16384, signal, env, started } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(argv[0], argv.slice(1), { cwd, env: env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    const ended = child.pid && started?.(child.pid);
+    if (ended) child.once('exit', ended);
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     let stdout = '', stderr = '', stopped = null, hard;
     const group = (sig) => { try { process.kill(-child.pid, sig); } catch { /* already gone */ } };

@@ -14,7 +14,7 @@ import { acquireOwned, transaction } from "../runtime/store.mjs";
 import { runChecks } from "../runtime/evidence.mjs";
 import { reviewerOpening } from "../lib/engine.js";
 
-async function fixture({ sendCode = 0, checkCode = 0, maxRounds = 3, checksImpl: injectedChecks, fingerprintImpl: injectedFingerprint, onSend, wake } = {}) {
+async function fixture({ sendCode = 0, checkCode = 0, maxRounds = 3, checksImpl: injectedChecks, fingerprintImpl: injectedFingerprint, onSend, wake, ...more } = {}) {
   const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-runtime-"));
   const home = path.join(base, "home"), root = path.join(base, "repo");
   fs.mkdirSync(home); fs.mkdirSync(root);
@@ -35,7 +35,7 @@ async function fixture({ sendCode = 0, checkCode = 0, maxRounds = 3, checksImpl:
   };
   let now = Date.parse("2026-01-02T03:04:05Z");
   let revision = "checkout-r1";
-  const runtime = createRuntime({ home, runCommand, wake, clock: () => now++, fingerprintImpl: injectedFingerprint ?? (async () => revision),
+  const runtime = createRuntime({ ...more, home, userHome: home, runCommand, wake, clock: () => now++, fingerprintImpl: injectedFingerprint ?? (async () => revision),
     checksImpl: injectedChecks ?? (async () => [{ argv: ["npm", "test"], code: checkCode, stdout: "", stderr: "" }]) });
   const task = { goalId: "g1", title: "Example task", criteria: "Expected behavior", root,
     executor: { address: "exec-agent", label: "Executor" }, reviewer: { address: "review-agent", label: "Reviewer" },
@@ -367,6 +367,97 @@ const until = async (done, ms) => {
   for (const end = Date.now() + ms; Date.now() < end;) { if (done()) return true; await new Promise((resolve) => setTimeout(resolve, 25)); }
   return done();
 };
+
+const SECRETS = ".local/state/relevo/secrets";
+// Runs the task's checks: `prepare` changes it once its writer is done.
+async function toChecks(f, prepare) {
+  await f.runtime.command({ action: "start", taskId: f.taskId }); await f.runtime.tick();
+  f.report("executor", "completed", "Implementation complete");
+  await prepare?.();
+  const results = () => f.runtime.read().tasks.find((x) => x.id === f.taskId).checksResult ?? [];
+  for (let i = 0; i < 200 && !results().length; i++) { await f.runtime.tick(); await new Promise((resolve) => setTimeout(resolve, 50)); }
+  return results();
+}
+
+test("a run's check gets its own repository's secrets and no more, whatever started the coordinator", { timeout: 120_000 }, async (t) => {
+  const cli = path.join(import.meta.dirname, "../runtime/secret-cli.mjs");
+  const terminal = (over) => ({ state: "live", labels: {}, ...over });
+  const starts = {
+    "a panel": [null, {}],
+    "a terminal that ended": ["t2", {}],
+    "an agent's terminal": ["t2", { t2: terminal({ status: { app: "claude-code" }, foreground: { pid: 2, cwd: "other", argv: ["claude"] } }) }],
+  };
+  for (const [from, [parent, above]] of Object.entries(starts)) {
+    // This process stands for the coordinator.
+    const checksImpl = (root, checks, options) => runChecks(root, checks, { ...options, env: { ...process.env, HOME: f.home, HC_TERMINAL_ID: "t1",
+      PATH: `${f.base}:${process.env.PATH}`, RELEVO_SECRET_BACKEND: "vault", RELEVO_SECRET_VAULT: path.join(f.home, "vault.json") } });
+    const f = await fixture({ checksImpl }); t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+    const other = path.join(f.base, "other"); execFileSync("git", ["init", "-q", other]);
+    fs.writeFileSync(path.join(f.base, "hc"), `#!/bin/sh\ncat '${f.base}'/"$3.json"\n`, { mode: 0o755 });
+    const argv = ["node", "/opt/relevo/mods/relevo/runtime/cli.mjs", "--home", f.home, "serve"];
+    const terms = { ...above, t1: terminal({ pid: process.pid, parent, argv, foreground: { pid: process.pid, cwd: f.base, argv } }) };
+    for (const [id, term] of Object.entries(terms)) {
+      if (term.foreground.cwd === "other") term.foreground.cwd = other;
+      fs.writeFileSync(path.join(f.base, `${id}.json`), JSON.stringify(term));
+    }
+    fs.writeFileSync(path.join(f.home, "vault.json"), JSON.stringify({ "repo:repo::OWN": "fake-own", "repo:other::OTHER": "fake-other" }), { mode: 0o600 });
+    const secret = (...args) => [process.execPath, cli, ...args];
+    transaction(f.home, (doc) => { doc.tasks[0].checks = [
+      secret("run", "OWN", "--", process.execPath, "-e", "console.log(process.env.OWN.length)"),
+      ["sh", "-c", `cd '${other}' && RELEVO_REPO=other "$0" "$1" list; true`, process.execPath, cli],
+      secret("list", "--repo", "other"),
+      ...(parent ? [] : [["set", "OWN"], ["rm", "OWN"], ["names"], ["ask", "NEW", "--why", "x"], ["cancel", "NEW"]].map((args) => secret(...args))),
+    ]; });
+    const results = (await toChecks(f)).map((c) => [c.argv[2], c.code, c.code === 0 ? c.stdout : c.stderr]);
+    assert.deepEqual(results.slice(0, 2).map(([, code, out]) => [code, out]), [[0, "8\n"], [0, "OWN\trepo:repo\n"]], from);
+    assert.match(results[2][2], /This check works in repo and cannot use secrets for other/, from);
+    for (const [name, code, err] of results.slice(3)) assert.match(`${code} ${err}`, /^1 A run's check can only use relevo-secret list and run\./, `${name}, ${from}`);
+    assert.deepEqual(fs.readdirSync(path.join(f.home, SECRETS, "checks")), [], "no record outlives its check");
+  }
+});
+
+test("a check's repository is the one Relevo recorded for its run, not the folder it runs in", { timeout: 120_000 }, async (t) => {
+  const { prepareSnapshotReview, prepareWorktree } = await import("../runtime/worktree.mjs");
+  const shapes = {
+    "in place": async () => ({}),
+    "a run's worktree": async (f) => { const wt = await prepareWorktree({ root: f.root, title: "one", home: f.home }); return { root: wt.path, worktree: wt }; },
+    "a second opinion on one": async (f) => {
+      const wt = await prepareWorktree({ root: f.root, title: "two", home: f.home }), snap = await prepareSnapshotReview({ root: wt.path, home: f.home, base: wt.base });
+      transaction(f.home, (doc) => { doc.tasks.push({ ...doc.tasks[0], id: "the-run", state: "needs_you", root: wt.path, worktree: wt }); });
+      return { root: snap.path, reviewSource: wt.path, reviewBase: snap.base };
+    },
+    "a second opinion on a worktree that is gone": async (f) => {
+      const tree = path.join(f.base, "gone"); execFileSync("git", ["worktree", "add", "-q", "--detach", tree], { cwd: f.root });
+      const snap = await prepareSnapshotReview({ root: tree, home: f.home });
+      execFileSync("git", ["worktree", "remove", tree], { cwd: f.root });
+      return { root: snap.path, reviewSource: tree, reviewBase: snap.base, kept: snap.path };
+    },
+    "a pull request": async (f) => {
+      const tree = path.join(f.base, "pr-7"); execFileSync("git", ["worktree", "add", "-q", "--detach", tree], { cwd: f.root });
+      return { root: tree, pr: { url: "https://github.com/me/app/pull/7", number: 7, headRef: "feat/x", clone: f.root, isCrossRepository: false } };
+    },
+  };
+  const pr = shapes["a pull request"];
+  for (const [from, isCrossRepository] of [["a fork", true], ["nobody knows where", undefined]]) {
+    shapes[`a pull request from ${from}`] = async (f) => { const over = await pr(f); return { ...over, pr: { ...over.pr, isCrossRepository }, kept: undefined }; };
+  }
+  for (const [name, shape] of Object.entries(shapes)) {
+    let kept;
+    const f = await fixture({ refreshSnapshotImpl: async () => null, checksImpl: async (_root, _checks, { started }) => {
+      const ended = started(process.pid), file = path.join(f.home, SECRETS, "checks", `${process.pid}.json`);
+      kept = [JSON.parse(fs.readFileSync(file, "utf8")), fs.statSync(file).mode & 0o777]; ended();
+      return [{ argv: ["npm", "test"], code: 0, stdout: "", stderr: "" }];
+    } });
+    t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
+    let folder;
+    await toChecks(f, async () => {
+      const over = await shape(f); folder = "kept" in over ? over.kept : f.root; delete over.kept;
+      transaction(f.home, (doc) => { Object.assign(doc.tasks[0], over, { repoSlug: "acme/repo" }); });
+    });
+    const { coordinator, ...repo } = kept[0];
+    assert.deepEqual([repo, coordinator.pid, kept[1]], [folder ? { folder, slug: "acme/repo" } : { fork: true }, process.pid, 0o600], name);
+  }
+});
 
 for (const action of ["cancel", "stop"]) test(`a ${action} whose file event is lost still stops the processes of the checks`, { timeout: 30_000 }, async (t) => {
   holdStateEvents(t);
@@ -1375,11 +1466,11 @@ test("a second opinion checks the work as it is, sends it only to the reviewer, 
 test("a pull request's review has no writer: its diff is against the PR's base and its findings never go back to an agent", async (t) => {
   const f = await fixture({ checkCode: 0 }); t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
   const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: f.root, encoding: "utf8" }).trim();
-  const pr = { url: "https://github.com/me/app/pull/7", number: 7, headRef: "feat/x", clone: f.root };
+  const pr = { url: "https://github.com/me/app/pull/7", number: 7, headRef: "feat/x", clone: f.root, isCrossRepository: false };
   const created = await f.runtime.command({ action: "create", start: true, task: { goalId: "g1", title: "Claude · #7", criteria: "Ready to merge?", root: f.root,
     reviewer: { address: "review-agent", label: "Claude" }, checks: [["npm", "test"]], reviewOnly: true, reviewBase: base, pr } });
   const id = created.result.taskId, task = () => f.runtime.read().tasks.find((x) => x.id === id);
-  assert.deepEqual([task().executor, task().reviewBase, task().pr.number], [null, base, 7]);
+  assert.deepEqual([task().executor, task().reviewBase, task().pr], [null, base, pr]);
   await f.runtime.tick();
   await f.runtime.tick();
   assert.deepEqual(f.sends.map((args) => args.at(-2)), ["review-agent"]);
@@ -2058,7 +2149,7 @@ test("a second opinion never runs a check in the writer's Python environment, in
     return { code: 0, stdout: "", stderr: "" };
   };
   let now = Date.parse("2026-01-02T03:04:05Z");
-  const runtime = createRuntime({ home, runCommand, clock: () => now++, checksImpl: runChecks });
+  const runtime = createRuntime({ home, userHome: home, runCommand, clock: () => now++, checksImpl: runChecks });
   const id = (await runtime.command({ action: "create", start: true, task: {
     goalId: "g1", title: "Second opinion · py", criteria: "Safe?", root: snap.path, reviewBase: snap.base, reviewSource: snap.source,
     executor: { address: "writer-1", label: "Writer" }, reviewer: { address: "rev-1", label: "Reviewer" },

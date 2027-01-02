@@ -255,17 +255,23 @@ test("every Codex session keeps out of the shared server, and a launcher or a Co
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.mkdirSync(path.join(dir, "bin"), { recursive: true });
   fs.symlinkSync(process.execPath, path.join(dir, "bin", "node"));
-  // As Codex's parser does: the flag once per level, never with --remote in a session, and not at all before 0.156.
+  // As Codex does: its parser takes each flag once per level (exit 2), before --help and --version; then --remote and -p are
+  // only for sessions, and --no-daemon and --remote don't go together in one. OLD doesn't know --no-daemon; ODD fails anyhow.
   fs.writeFileSync(path.join(dir, "bin", "codex"), `#!/usr/bin/env node
-const args = process.argv.slice(2), has = (a) => args.includes(a), refuse = (why) => { console.error("error: " + why); process.exit(2); };
+const args = process.argv.slice(2), has = (a) => args.includes(a), refuse = (code, why) => { console.error("error: " + why); process.exit(code); };
 const sub = args.findIndex((a) => a === "resume" || a === "features"), levels = sub < 0 ? [args] : [args.slice(0, sub), args.slice(sub)];
-if (levels.some((l) => l.filter((a) => a === "--no-daemon").length > (process.env.OLD ? 0 : 1))) refuse("--no-daemon");
-if (has("--help") || has("--version")) process.exit(0);
-if (has("--remote") && (has("features") || has("--no-daemon"))) refuse("--remote");
-if (!has("features")) console.log(JSON.stringify(args));
+for (const [flag, most] of [["--no-daemon", process.env.OLD ? 0 : 1], ["--remote", 1]]) {
+  if (levels.some((l) => l.filter((a) => a === flag).length > most)) refuse(2, flag);
+}
+if (has("--help")) process.exit(0);
+if (process.env.ODD && (has("--version") || has("features"))) refuse(1, "odd");
+if (has("--version")) process.exit(0);
+if (has("features")) process.exit(has("--remote") || has("-p") ? 1 : 0);
+if (has("--remote") && has("--no-daemon")) refuse(1, "--remote");
+console.log(JSON.stringify(args));
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(dir, "bin", "wrapper"), '#!/bin/sh\nexec codex --remote ws://h "$@"\n', { mode: 0o755 });
-  const files = 'PATH="$HOME/bin:/usr/bin:/bin"\nalias cx="codex --no-daemon"\ncf() { command codex --no-daemon "$@"; }\nalias rx="codex --remote ws://h"\nrf() { command codex --remote ws://h "$@"; }\n';
+  const files = 'PATH="$HOME/bin:/usr/bin:/bin"\nalias cx="codex --no-daemon"\ncf() { command codex --no-daemon "$@"; }\nalias px="codex -p work"\nalias rx="codex --remote ws://h"\nrf() { command codex --remote ws://h "$@"; }\n';
   for (const name of [".zshrc", ".bash_profile"]) fs.writeFileSync(path.join(dir, name), files);
   const NOTICE = /^Relevo: Codex did not take --no-daemon, /m;
   const start = (argv, { notice = false, env = {} } = {}) => {
@@ -284,9 +290,11 @@ if (!has("features")) console.log(JSON.stringify(args));
   const launch = (launcher, opts, prompt = "hi", args = []) => { codex.launcher = launcher; return start(launchArgv(codex.key, prompt, args), opts); };
   assert.deepEqual(launch("codex", {}, "hi", ["-m", "x"]), ["--no-daemon", "-m", "x", "hi"]);
   assert.deepEqual(launch("exec codex -p 'my work'", {}), ["-p", "my work", "--no-daemon", "hi"]);
+  for (const launcher of ["codex -p work", "px"]) assert.deepEqual(launch(launcher), ["-p", "work", "--no-daemon", "hi"], launcher);
   for (const launcher of ["codex --no-daemon", "cx", "cf"]) assert.deepEqual(launch(launcher), ["--no-daemon", "hi"], launcher);
   for (const launcher of ["codex --remote ws://h", "rx", "rf", "wrapper"]) assert.deepEqual(launch(launcher), ["--remote", "ws://h", "hi"], launcher);
-  assert.deepEqual(launch("codex", { notice: true, env: { OLD: "1" } }), ["hi"]);
+  assert.deepEqual(launch("px --remote ws://h"), ["-p", "work", "--remote", "ws://h", "hi"]);
+  for (const name of ["OLD", "ODD"]) assert.deepEqual(launch("codex", { notice: true, env: { [name]: "1" } }), ["hi"], name);
   assert.deepEqual(launch("codex # personal", { notice: true }, null), []);
 
   // Revived, saved before the flag and after it.

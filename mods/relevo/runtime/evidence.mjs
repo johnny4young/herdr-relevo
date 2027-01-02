@@ -45,7 +45,7 @@ export async function fingerprint(root, env, common = null) {
   return digest.digest('hex');
 }
 
-export async function runChecks(root, checks, { run = runCheck, timeoutMs = 60000, maxOutput = 16384, signal, clock = Date.now, env } = {}) {
+export async function runChecks(root, checks, { run = runCheck, timeoutMs = 60000, maxOutput = 16384, signal, clock = Date.now, env, started } = {}) {
   if (!Array.isArray(checks) || checks.some((x) => !Array.isArray(x) || !x.length || x.some((a) => typeof a !== 'string'))) throw new TypeError('checks must be arrays of argv strings');
   if (!env && run === runCheck && checks.length) env = await loginEnv();
   const results = [];
@@ -55,7 +55,7 @@ export async function runChecks(root, checks, { run = runCheck, timeoutMs = 6000
     const at = new Date().toISOString();
     try {
       const remaining = Math.max(1, deadline - clock());
-      const result = await run(argv, { cwd: root, timeout: remaining, maxOutput, signal, env });
+      const result = await run(argv, { cwd: root, timeout: remaining, maxOutput, signal, env, started });
       results.push({ argv, code: result.code ?? 0, stdout: String(result.stdout ?? '').slice(-maxOutput), stderr: String(result.stderr ?? '').slice(-maxOutput), at });
       if (['timeout', 'cancelled', 124].includes(result.code) || signal?.aborted) break;
     } catch (error) {
