@@ -1,15 +1,17 @@
 // "While you were away": what finished, waits, changed on your PRs and was spent, shown once you're back.
 // Mixed into Inbox, so `this` is the Inbox.
 import { div } from "gpui-kit";
-import { agents, panes, run, window } from "herdr";
+import { agents, panes, run, shared, terminals, window } from "herdr";
 import { ACCOUNTS } from "./accounts.js";
 import { agentTimeBetween } from "./ledger.js";
 import { button, joined, LANE, legHeader, openUrl } from "./ui.js";
 import { ago, duration } from "./lib/time.js";
 import { lastMessage } from "./lib/prompt.js";
 import { AWAY_AFTER, leftAt, awaySummary } from "./lib/away.js";
+import { waitSays } from "./lib/limit-wait.js";
 import { readTerminalTail } from "./terminal-io.js";
 import { taskBag } from "./lib/tasks.js";
+import { AGENT_CONTEXT } from "./usage-scan.js";
 
 const LABELS = Object.fromEntries(ACCOUNTS.map((a) => [a.key, a.label]));
 
@@ -34,8 +36,9 @@ export class AwayViews {
   }
 
   showAway(away, list, now, cx) {
+    const terms = new Map(terminals().map((k) => [k.address, k])), contexts = shared(AGENT_CONTEXT) ?? {};
     const summary = awaySummary({
-      since: away.since, now, agents: list, worked: away.worked, events: away.events,
+      since: away.since, now, agents: list.filter((a) => !waitSays(a, terms, contexts[a.address], now / 1000)), worked: away.worked, events: away.events,
       quotasBefore: away.quotas, quotasNow: this.quotas, labels: LABELS,
     });
     if (!summary) return;

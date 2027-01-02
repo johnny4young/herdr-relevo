@@ -1,7 +1,13 @@
+import "./fake/register.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { fake, resetFake } from "./fake/herdr.mjs";
+import { fakeCx, find, flush } from "./fake/ui.mjs";
 import { AWAY_AFTER, leftAt, awaySummary, timeWithin } from "../lib/away.js";
 import { parseIndex, parseDetails, titleOf, inRepo, matches } from "../lib/sessions.js";
+import { waitResetValue } from "../lib/limit-wait.js";
+
+const { Inbox } = await import("../inbox.js");
 
 test("leftAt: behind other apps, or a gap in the ticks because the Mac slept", () => {
   assert.equal(leftAt({ active: true, now: 100, lastTick: 99 }), null);
@@ -35,6 +41,53 @@ test("awaySummary: a window unknown before counts from 0, unless it was already 
   assert.deepEqual(spent({ h5: null, d7: null }, { h5: null, d7: { pct: 9, resets: left + week + 60 } }), [{ key: "p", label: "p", h5: 0, d7: 9 }]);
   assert.equal(spent({ h5: null, d7: null }, { h5: null, d7: { pct: 58, resets: left + 3 * 86400 } }), null);
   assert.equal(spent(null, { h5: { pct: 40 }, d7 }), null);
+});
+
+test("the card: an agent that only waits has not finished; one that asks, failed or ended its wait is listed", async (t) => {
+  const start = 1_700_000_000_000, sec = start / 1000, WORKING = { status: "working", labels: {} };
+  const CAO = { "cao.managed": "1", "cao.terminal_id": "c1", "cao.waiting": "1" };
+  const worker = { address: "w1", state: "live", labels: { "cao.caller": "c1" } };
+  const limit = (resets) => ({ "agent.stop": "rate_limit", "relevo.wait-reset": waitResetValue(resets, sec, 1) });
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  // Each state holds for a third of an absence of 15 minutes; the window comes back in the last one.
+  const rowsAfter = async (...states) => {
+    resetFake();
+    t.mock.timers.setTime(start);
+    const inbox = new Inbox(), cx = fakeCx();
+    const tick = ({ status, labels }, active) => {
+      fake.window = { active, visible: true, platform: "macos" };
+      fake.agents = [{ address: "t1", status, pane: "p1" }];
+      fake.panes = [{ pane: "p1", cwd: "/w/app" }];
+      fake.terminals = [{ address: "t1", state: "live", turn: 1, labels }, worker];
+      inbox.trackAway(fake.agents, cx);
+    };
+    inbox.init({}, cx);
+    await flush();
+    for (const state of states) {
+      tick(state, false);
+      t.mock.timers.tick(AWAY_AFTER / 2);
+    }
+    tick(states.at(-1), true);
+    await flush();
+    const card = inbox.render(cx), rows = ["done", "wait"].filter((kind) => find(card, `away-${kind}-t1`));
+    inbox.close();
+    return rows;
+  };
+  const resting = (labels, status = "done") => ({ status, labels });
+  const later = limit(sec + 3 * 3600);
+  for (const status of ["done", "idle"]) {
+    assert.deepEqual(await rowsAfter(WORKING, WORKING, resting(CAO, status)), [], `its CAO workers, ${status}`);
+    assert.deepEqual(await rowsAfter(WORKING, WORKING, resting(later, status)), [], `its plan limit, ${status}`);
+  }
+  for (const labels of [{ "agent.ask": "question" }, { "agent.stop": "server_error" }, { "agent.mcp": "wait" }]) {
+    assert.deepEqual(await rowsAfter(WORKING, WORKING, resting({ ...CAO, ...labels })), ["done"], Object.keys(labels)[0]);
+  }
+  assert.deepEqual(await rowsAfter(WORKING, WORKING, resting({ ...later, "agent.mcp": "wait" })), ["done"], "an MCP wait under a limit");
+  for (const labels of [CAO, later]) {
+    assert.deepEqual(await rowsAfter(WORKING, WORKING, resting(labels, "blocked")), ["wait"], "a dialog");
+    assert.deepEqual(await rowsAfter(WORKING, resting(labels), WORKING, resting({})), ["done"], "waited, then completed");
+  }
+  assert.deepEqual(await rowsAfter(WORKING, WORKING, resting(limit(sec + 60))), ["done"], "its limit has reset");
 });
 
 test("timeWithin: only the part of each stretch inside the window", () => {
