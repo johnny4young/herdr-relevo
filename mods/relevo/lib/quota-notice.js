@@ -7,7 +7,7 @@ export const QUOTA_NOTICE_CHECKED = "relevo.quota.notice.checked";
 export const STATUSLINE_DOCS_URL = "https://github.com/johnny4young/herdr-relevo#claude-statusline-snapshots";
 export const MIGRATED_NOTICE_BODY = "Relevo no longer reads your Claude login to get the quota. Quota now comes from the status line. Choose Direct in Settings to go back.";
 export const DIRECT_EXPLANATION = "Relevo currently reads local credentials to get the quota.";
-export const DIRECT_CONFIRM_WARNING = "Direct mode reads each Claude account's OAuth token from macOS Keychain (and ~/.codex/auth.json if codex app-server is unavailable) to query provider usage endpoints. Providers may restrict third-party use of login tokens.";
+export const directConfirmWarning = (linux) => `Direct mode reads each Claude account's OAuth token from ${linux ? "its .credentials.json" : "macOS Keychain"} (and ~/.codex/auth.json if codex app-server is unavailable) to query provider usage endpoints. Providers may restrict third-party use of login tokens.`;
 
 export function parseQuotaNoticeRecord(raw) {
   if (!raw || typeof raw !== "string") return {};

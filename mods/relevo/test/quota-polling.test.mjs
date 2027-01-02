@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { URL, fileURLToPath } from "node:url";
 import { setImmediate } from "node:timers";
 import { fake, resetFake } from "./fake/herdr.mjs";
@@ -53,7 +54,8 @@ test("quotaPollingMode defaults to passive when unset or invalid and honors dire
   assert.equal(quotaPollingMode({ QUOTA_POLLING: "direct" }), "direct");
 });
 
-test("unset QUOTA_POLLING defaults to passive and never touches Keychain, shasum, auth.json, or fetch", async () => {
+for (const platform of ["macos", "linux"]) test(`unset QUOTA_POLLING defaults to passive on ${platform} and never touches Keychain, a login file, or fetch`, async () => {
+  fake.window = { platform };
   const execCalls = [];
   const readPaths = [];
   fake.read = (p) => {
@@ -71,8 +73,8 @@ test("unset QUOTA_POLLING defaults to passive and never touches Keychain, shasum
   try {
     const out = await collectQuotas({});
     assert.deepEqual(Object.keys(out), ["codex"]);
-    assert.equal(execCalls.some((c) => c.cmd === "security" || c.cmd === "shasum"), false);
-    assert.equal(readPaths.some((p) => p.includes("auth.json")), false);
+    assert.equal(execCalls.some((c) => c.cmd === "security"), false);
+    assert.equal(readPaths.some((p) => /auth\.json|\.credentials\.json/.test(p)), false);
     assert.equal(fetchCalls, 0);
   } finally {
     globalThis.fetch = origFetch;
@@ -506,5 +508,54 @@ setInterval(() => {}, 1000);
   for (const { dir, fails, pid } of runs) {
     assert.equal(fs.existsSync(path.join(dir, "finished")), true, `ps fails when ${fails}: time to finish`);
     assert.equal(alive(pid), false, `ps fails when ${fails}: stopped`);
+  }
+});
+
+// Reads the personal account's quota in direct mode: what it answers, the programs it ran and the tokens it sent.
+async function claudeDirect(platform, exec = () => null) {
+  resetQuotaCaches();
+  fake.window = { platform };
+  const ran = [], tokens = [], origFetch = globalThis.fetch;
+  fake.exec = (cmd, args) => {
+    if (isCodexAppServerCall(cmd, args)) return { code: 0, stdout: SAMPLE_RPC_OK, stderr: "" };
+    ran.push(cmd);
+    return exec(cmd, args) ?? { code: 1, stdout: "", stderr: "" };
+  };
+  globalThis.fetch = async (url, init) => {
+    tokens.push(init.headers.Authorization);
+    return { ok: true, json: async () => ({ five_hour: { utilization: 22, resets_at: "2027-01-02T10:00:00Z" } }) };
+  };
+  try {
+    return { ...(await collectQuotas({ QUOTA_POLLING: "direct" })).personal, ran: [...new Set(ran)], tokens };
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+}
+const claudeLogin = (oauth) => JSON.stringify({ claudeAiOauth: { accessToken: "tok", expiresAt: Date.now() + 3_600_000, ...oauth } });
+
+test("direct mode on macOS reads the config dir's Keychain item, and runs only security", async () => {
+  const item = `Claude Code-credentials-${createHash("sha256").update("/home/test/.claude").digest("hex").slice(0, 8)}`;
+  const out = await claudeDirect("macos", (cmd, args) => (args[2] === item ? { code: 0, stdout: claudeLogin(), stderr: "" } : null));
+  assert.equal(out.rate_limits?.five_hour.used_percentage, 22);
+  assert.deepEqual([out.ran, out.tokens], [["security"], ["Bearer tok"]]);
+});
+
+test("direct mode on Linux reads the login from .credentials.json, runs nothing, and never quotes it in an error", async () => {
+  const file = "/home/test/.claude/.credentials.json";
+  fake.files[file] = claudeLogin();
+  const out = await claudeDirect("linux");
+  assert.equal(out.rate_limits?.five_hour.used_percentage, 22);
+  assert.deepEqual([out.ran, out.tokens], [[], ["Bearer tok"]]);
+  for (const [text, error] of [
+    [undefined, "no Claude credentials"],
+    [" \n", "no Claude credentials"],
+    ["{sk-secret", "unreadable login"],
+    [claudeLogin({ expiresAt: 1 }), "token expired"],
+    [claudeLogin({ accessToken: undefined }), "missing access token"],
+  ]) {
+    if (text === undefined) delete fake.files[file];
+    else fake.files[file] = text;
+    const bad = await claudeDirect("linux");
+    assert.deepEqual([bad.error, bad.ran, bad.tokens], [error, [], []]);
   }
 });
