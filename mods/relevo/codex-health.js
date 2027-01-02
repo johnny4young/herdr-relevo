@@ -15,7 +15,7 @@ const codexArgs = (key, role, speed) => providerFor(key).modelArgs({ effort: "hi
 
 // From / no project's own config loads.
 function ask(key, args) {
-  const [cmd, ...rest] = launchArgv(key, null, args);
+  const [cmd, ...rest] = launchArgv(key, null, args, { session: false });
   return exec(cmd, rest, { cwd: "/", timeout: TIMEOUT }).catch(() => ({ code: -1 }));
 }
 
