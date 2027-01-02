@@ -22,13 +22,21 @@ export class WorkflowDraftView extends WorkflowSetup {
       ...(this.adoptedTarget ? { adopted: { path: this.adoptedTarget.path, base: this.adoptedTarget.base, branch: this.adoptedTarget.branch ?? "" } } : {}) };
   }
 
+  // A plan's shared setup by itself is not an unsent task brief.
+  isBrief(draft) { return Boolean(draft.title.trim() || draft.criteria.trim() || draft.adopted || this.draftSaved); }
+
+  // A brief only this window has: waiting its turn, refused, or behind a saved draft nobody resumed yet.
+  draftUnsaved() {
+    const draft = this.taskDraftSnapshot();
+    return this.isBrief(draft) && JSON.stringify(draft) !== this.draftSnapshot;
+  }
+
   // `now`: close, create and the run window's 1 s tick write what is waiting; anything else waits its turn.
   persistDraft({ now = false } = {}) {
     if (!this.drafts || !this.goalId || this.pendingDraft) return;
     const draft = this.taskDraftSnapshot(), serialized = JSON.stringify(draft);
-    if (serialized === this.draftSnapshot) { this.draftWaiting = false; this.draftError = null; return; }
-    // A plan's shared setup by itself is not an unsent task brief.
-    if (!draft.title.trim() && !draft.criteria.trim() && !draft.adopted && !this.draftSaved) { this.draftWaiting = false; this.draftError = null; return; }
+    if (serialized === this.draftSnapshot) { this.draftWaiting = false; return; }
+    if (!this.isBrief(draft)) { this.draftWaiting = false; return; }
     if (!now && Date.now() - (this.draftAt ?? 0) < DRAFT_EVERY_MS) { this.draftWaiting = true; return; }
     this.draftWaiting = false;
     this.draftAt = Date.now();

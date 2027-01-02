@@ -561,11 +561,11 @@ export class Inbox {
   // What a reload would lose: a message being written, or an action under way.
   inUse() {
     if (this.preview) return false;
-    const changing = this.workflowTasks?.some((task) => task.id === this.runChangeFor && task.state === "needs_you");
-    const dirty = [this.replying && this.reply, this.dkReplying && this.dkReply, this.activeSecretAsk && this.secretField, changing && this.runChange, this.fixNoteLive() && this.fixNote]
-      .some((field) => field && field.value().trim());
+    const dirty = [this.replying && this.reply, this.dkReplying && this.dkReply, this.activeSecretAsk && this.secretField, ...this.runTexts()]
+      .some((field) => field && field.value().trim())
+      || agents().some((a) => a.status === "blocked" && this.notes.has(a.address)) || this.desktopDraftWaits();
     const flags = [this.runBusy, this.closingRun, this.archivingRuns, this.trustBusy, this.cliBusy, this.posting, this.restacking, this.savingSecret, this.bulkBusy,
-      this.runStarting, this.deepFor, this.fixing, this.opinionFor, this.revivingReboot, this.landBusy];
+      this.runStarting, this.deepFor, this.fixing, this.opinionFor, this.revivingReboot, this.landBusy, this.trainStarting];
     const sets = [this.answering, this.removing, this.checking, this.treeBusy, this.staleBusy, this.retrying, this.cancellingAuto];
     return dirty || flags.some(Boolean) || sets.some((set) => set?.size) || this.landChecking() || anyCopying()
       || [...(this.openings?.values() ?? [])].some((opening) => opening.live);

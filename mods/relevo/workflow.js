@@ -104,7 +104,7 @@ export class Workflow extends WorkflowDetail {
     const typed = (...keys) => keys.some((key) => this.form[key].value().trim());
     const unsent = (drafts, open, key, waits) => Object.entries({ ...drafts, [open]: this.form[key].value() }).some(([id, text]) => text.trim() && waits(state(id)));
     const edited = this.prefsData?.find((item) => item.id === this.preferenceEditId)?.text;
-    return Boolean(this.busy || this.posting || this.draftWaiting || this.draftError
+    return Boolean(this.busy || this.posting || this.launch || this.draftUnsaved()
       || (typed("preference") && this.form.preference.value() !== edited)
       || (this.setupSaveOpen && typed("setupName", "setupPurpose"))
       || (state(this.attachEvidenceFor) && typed("path", "label"))
@@ -366,7 +366,7 @@ export class Workflow extends WorkflowDetail {
       this.setupReuseNotice = null; this.setupReuseWarning = null;
       this.executor = "";
       this.reviewer = "";
-      this.draftSnapshot = JSON.stringify(this.taskDraftSnapshot()); this.draftSaved = false; this.draftError = null;
+      this.draftSnapshot = JSON.stringify(this.taskDraftSnapshot()); this.draftSaved = false;
       this.explicitNew = false;
       this.selected = response.result?.taskId ?? null;
       this.filter = "In progress";

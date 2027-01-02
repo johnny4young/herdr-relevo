@@ -408,10 +408,13 @@ export class WorkflowDetail extends WorkflowRuns {
         .child(this.field(t, "path", "Local file path"))
         .child(this.field(t, "label", "Evidence label"))
         .child(h_flex().gap(5).children(["screenshot", "video", "report"].map((kind) => button(t,
-          `workflow-attach-${kind}`, `Attach ${kind}`, (context) => this.command({ action: "attach", taskId: task.id,
-            source: this.form.path.value().trim(), kind, label: this.form.label.value().trim() || kind }, context, () => {
-            this.form.path.set_value(""); this.form.label.set_value(""); this.attachEvidenceFor = null;
-          }),
+          `workflow-attach-${kind}`, `Attach ${kind}`, (context) => {
+            const { path, label } = this.form, typed = () => JSON.stringify([this.attachEvidenceFor, path.value(), label.value()]), sent = typed();
+            this.command({ action: "attach", taskId: task.id, source: path.value().trim(), kind, label: label.value().trim() || kind }, context, () => {
+              // What was typed since is for another attachment.
+              if (typed() === sent) { path.set_value(""); label.set_value(""); this.attachEvidenceFor = null; }
+            });
+          },
           { disabled: this.busy || !this.form.path.value().trim(), tip: `Record a local ${kind} attachment` }))))));
   }
 

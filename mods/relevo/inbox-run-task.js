@@ -57,8 +57,11 @@ export class RunTaskViews {
         const { pushError } = response.result ?? {};
         this.runNotice = decideNotice(task, outcome, response.result);
         if (pushError) this.runError = `Not pushed: ${pushError}`;
-        this.runChange.set_value(""); this.runChangeFor = null;
-        if (outcome === "changes" || this.fixPicks?.taskId === task.id) this.clearPicks();
+        // What was typed or marked on another task stays.
+        if (this.runChangeOf === task.id) this.runChange.set_value("");
+        this.runChangeFor = null;
+        if (this.fixPicks?.taskId === task.id) this.fixPicks = null;
+        if (this.fixNoteOf === task.id) this.fixNote.set_value("");
         // A pull request fix leaves once its push lands; a draft PR run once its PR is open.
         const done = decisionLeavesTask(task, outcome, response.result);
         if (this.runTask === task.id && !(done && this.backToRuns(task.goalId)) && !kept) {
@@ -238,20 +241,21 @@ export class RunTaskViews {
     this.fixPicks = null; this.fixNote.set_value("");
   }
 
-  // Whether some task still shows the note's field.
-  fixNoteLive() {
-    return (this.workflowTasks ?? []).some((task) => this.picksOf(task).size > 0 || canTryAgain(task));
+  // The fields whose text can still be sent on the task it was typed for, also while another is on screen.
+  runTexts() {
+    const task = (id) => this.workflowTasks?.find((item) => item.id === id), asked = task(this.runChangeOf), noted = task(this.fixNoteOf);
+    return [asked?.state === "needs_you" && this.runChange, noted && (this.picksOf(noted).size > 0 || canTryAgain(noted)) && this.fixNote];
   }
 
   askRunChanges(task, cx) {
     if (task.pr) return;
-    this.runChangeFor = task.id; this.acceptIntent = null;
+    this.runChangeFor = this.runChangeOf = task.id; this.acceptIntent = null;
     cx.notify();
     taskBag(this).replace("run-change-focus", cx.timer.after(30, () => { if (!taskBag(this).closed && this.runChangeFor === task.id) this.runChange.focus(); }));
   }
 
   cancelRunChanges() {
-    this.runChangeFor = null;
+    this.runChange.set_value(""); this.runChangeFor = null;
     this.h.focus();
   }
 

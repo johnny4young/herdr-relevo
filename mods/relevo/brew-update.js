@@ -33,12 +33,13 @@ async function trainActive() {
 export async function updateWaitsFor({ dialogs = true } = {}) {
   try {
     if (await runActive()) return "a run to finish";
-    if (await trainActive()) return "a Land Train to finish";
     if (dialogs) {
       const r = await exec("herdr-app", ["status"], { timeout: 10000 });
       // Each is named by its mod; a notice or another mod's dialog does not reload.
       if (r.code !== 0 || JSON.parse(r.stdout).overlays.some((mod) => /^relevo(-|$)/.test(mod))) return "open dialogs to close";
     }
+    // Last, so a train started during the reads above counts.
+    if (await trainActive()) return "a Land Train to finish";
   } catch { return "Relevo's state to be readable"; }
   return inUse() ? "unsaved text or an action under way" : null;
 }
