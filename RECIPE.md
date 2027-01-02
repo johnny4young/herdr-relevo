@@ -227,7 +227,7 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
   `pr-<n>`, never a checkout matched by its branch name. Someone else's fork doesn't get a session: an agent there
   could run its code, and no launch flag makes that safe, so the row is disabled.
 - **Review on a PR**: uses the PR's checkout when it has one (uncommitted changes included); otherwise fetches
-  `+refs/pull/<n>/head:refs/relevo/pr/<n>` and reviews that exact head, with no branch made or moved.
+  `+refs/pull/<n>/head:refs/relevo/pr/<n>` and `+refs/heads/<base>:refs/relevo/pr-base/<n>` atomically and reviews that exact head against its base, with no branch made or moved.
 - **Addressed**: ✓ stores the moment in `~/.local/state/relevo/addressed.json`; the card stays out of its group and
   the count until the PR's `updatedAt` is later (a comment, review or push). On an uncommitted-work card ✓ sets the
   terminal label `relevo.addressed=<ms>:<turn>` with `hc label`; the card returns when the agent works, waits or

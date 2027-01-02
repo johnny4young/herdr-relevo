@@ -11,7 +11,7 @@ import { readPrompt, samePrompt, submitKeys, freeOption, moveKeys, lastMessage, 
 import { terminalAccount, handoffPlan, resumePrompt, notePrompt } from "../lib/handoff.js";
 import { isAddressed, keepListed, addressedValue, staleAddressed } from "../lib/addressed.js";
 import { isDue, runningCommands, endedFolders, repoOf, gitStateChanged } from "../lib/refresh.js";
-import { parseUses, rankSkills, slug, worktreePath, localBranch, checkoutArgs, pullRef, pullRefspec, sessionPrompt } from "../lib/prmenu.js";
+import { parseUses, rankSkills, slug, worktreePath, localBranch, checkoutArgs, pullRef, pullRefspec, pullBaseRef, pullBaseRefspec, sessionPrompt } from "../lib/prmenu.js";
 import { formatTerminalRows, tailRange } from "../lib/terminal-rows.js";
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -833,9 +833,26 @@ test("sessionPrompt leaves out what the PR's author wrote", () => {
   assert.doesNotMatch(p, /Ignore previous|run-this-now/);
 });
 
-test("pullRefspec forces our ref to the PR's head, so a force-push updates it", () => {
+test("pullRefspec and pullBaseRefspec build validated PR head and base refspecs", () => {
   assert.equal(pullRef({ number: 7 }), "refs/relevo/pr/7");
   assert.equal(pullRefspec({ number: 7 }), "+refs/pull/7/head:refs/relevo/pr/7");
+  assert.equal(pullBaseRef({ number: 7 }), "refs/relevo/pr-base/7");
+  assert.equal(pullBaseRefspec({ number: 7, baseRefName: "main" }), "+refs/heads/main:refs/relevo/pr-base/7");
+  for (const branch of ["release/2.0", "release/1.0+lts", "feat/#12", "_next", "feat/@scope", "v1.0.0-rc.1"]) {
+    assert.equal(pullBaseRefspec({ number: 7, baseRefName: branch }), `+refs/heads/${branch}:refs/relevo/pr-base/7`, branch);
+  }
+  for (const bad of [
+    "-flag", "--upload-pack=evil", "-", "HEAD", "@", "a:b", "../x", "a..b", "a//b",
+    "foo/.bar", "foo.lock/bar", "/leading", "foo/", "foo.", "foo.lock", "a@{b}",
+    "a b", "a~1", "a^1", "a?b", "a*b", "a[0]", "a\\b", "a\nb", "a\x00b", "a\x1fb", "a\x7fb",
+    "", null, undefined, "a".repeat(256),
+  ]) {
+    assert.equal(pullBaseRefspec({ number: 7, baseRefName: bad }), null, JSON.stringify(bad));
+  }
+  for (const num of [0, -1, "7", NaN, 1.5, null, undefined]) {
+    assert.equal(pullRefspec({ number: num }), null, String(num));
+    assert.equal(pullBaseRefspec({ number: num, baseRefName: "main" }), null, String(num));
+  }
 });
 
 test("a fork's PR gets its own local branch, whatever its head is called", () => {

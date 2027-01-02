@@ -9,7 +9,7 @@ import { launchInRepo } from "./accounts.js";
 import { accountFor } from "./context.js";
 import { COPY_INDEX } from "./lib/snapshot-tree.js";
 import { baseBranch, checkoutOf, inFolder, inSandbox, outsideGit, repoOf } from "./worktrees.js";
-import { localBranch, pullRef, pullRefspec } from "./lib/prmenu.js";
+import { localBranch, pullRef, pullRefspec, pullBaseRef, pullBaseRefspec } from "./lib/prmenu.js";
 import { openWorkflow } from "./workflow-window.js";
 import { gitOutside, gitRead } from "./lib/git.js";
 import { PROTOCOLS, refusal } from "./lib/trusted-git.js";
@@ -98,19 +98,25 @@ export async function openReview(root = focusedCwd(), terminal = null, pr = null
 }
 
 // The review pane on the PR's checkout, else on its exact head; comments go to its agent, or a new one when none runs.
-// Returns false when its head couldn't be fetched.
+// Returns false when its head or base couldn't be fetched.
 export async function reviewPR(pr, clone, terminal = null) {
   const info = { repo: pr.repo, number: pr.number, url: pr.url, base: pr.baseRefName, head: pr.headRefName };
   const folder = await checkoutOf(clone, localBranch(pr));
   if (!folder) {
+    const headSpec = pullRefspec(pr), baseSpec = pullBaseRefspec(pr);
+    if (!headSpec || !baseSpec) {
+      notify({ title: `Could not fetch PR #${pr?.number}`, body: "Invalid pull request number or base branch name", level: "warning" });
+      return false;
+    }
     const outside = await outsideGit(clone);
     const r = outside.error ? { code: 1, stderr: outside.error } : await exec(...gitOutside(outside.env, "-c", "core.alternateRefsCommand=", ...PROTOCOLS,
-      "-C", clone, "fetch", "--quiet", "--no-tags", "origin", pullRefspec(pr)));
+      "-C", clone, "fetch", "--atomic", "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", "origin", headSpec, baseSpec));
     if (r.code !== 0) {
       notify({ title: `Could not fetch PR #${pr.number}`, body: r.stderr.trim().split("\n")[0], level: "warning" });
       return false;
     }
     info.ref = pullRef(pr);
+    info.baseRef = pullBaseRef(pr);
   }
   await openReview(folder ?? clone, terminal, info);
   return true;
@@ -238,17 +244,41 @@ export class ReviewDiff {
 
   // The ref the diff starts from: HEAD for uncommitted work, the merge base with the branch's base otherwise.
   async since(git) {
+    this.baseRefused = null;
     if (this.scope === "range") return this.range.from;
     if (this.scope === "seen") return this.seenMark()?.tree ?? "HEAD";
     if (!this.pr && this.scope !== "all" && this.scope !== "branch") return "HEAD";
-    if (!this.mergeBase) {
+    if (!this.mergeBase || this.pr?.ref) {
       const named = this.pr?.base ?? (this.scope === "branch" ? this.branchPR.base : null);
-      const remote = named ? await git(["rev-parse", "--verify", "--quiet", `origin/${named}`]) : null;
-      const base = named ? (remote.code === 0 ? `origin/${named}` : named) : await baseBranch(this.root);
-      this.baseName = base;
-      this.mergeBase = base ? (await git(["merge-base", base, this.pr?.ref ?? "HEAD"])).stdout.trim() : "";
+      const baseRef = this.pr?.baseRef ?? (this.pr?.ref && Number.isInteger(this.pr?.number) && this.pr.number > 0 ? pullBaseRef(this.pr) : null);
+      let fetched = null, remote = null, base = null, baseName = null;
+      if (baseRef) fetched = await git(["rev-parse", "--verify", "--quiet", baseRef]);
+      if (fetched?.code === 0) {
+        base = baseRef;
+        baseName = named ?? baseRef;
+      } else if (fetched && refusal(fetched)) {
+        this.baseRefused = refusal(fetched);
+        return this.pr?.ref ? null : (this.mergeBase || "HEAD");
+      } else if (this.mergeBase && this.pr?.ref) {
+        return this.mergeBase;
+      } else {
+        remote = named ? await git(["rev-parse", "--verify", "--quiet", `origin/${named}`]) : null;
+        base = named ? (remote?.code === 0 ? `origin/${named}` : named) : await baseBranch(this.root);
+        baseName = base;
+      }
+      const mb = base ? await git(["merge-base", base, this.pr?.ref ?? "HEAD"]) : null;
+      const sha = mb?.code === 0 ? mb.stdout.trim() : "";
+      this.baseRefused = (mb && refusal(mb)) ?? (remote && refusal(remote)) ?? null;
+      if (sha) {
+        this.baseName = baseName;
+        this.mergeBase = sha;
+      } else if ((mb?.code === 1 && !mb.stderr?.trim()) || !this.mergeBase) {
+        this.baseName = baseName;
+        this.mergeBase = "";
+      }
+      if (this.baseRefused && this.pr?.ref) return null;
     }
-    return this.mergeBase || "HEAD";
+    return this.pr?.ref ? (this.mergeBase || null) : (this.mergeBase || "HEAD");
   }
 
   setScope(scope, cx) {
@@ -288,6 +318,12 @@ export class ReviewDiff {
     const git = (args) => this.inTree("git", ...args), scope = this.scope;
     const from = await this.since(git);
     if (scope !== this.scope) return;
+    if (!from) {
+      this.from = null;
+      this.to = null;
+      this.refused = this.baseRefused ?? null;
+      return Object.assign(this, { files: [], rows: [], open: null, filesSign: null, diffSign: null, openKey: null }) && cx.notify();
+    }
     this.from = from;
     // Since the mark, both sides are trees: the seen one and the working tree now, untracked files included.
     this.to = scope === "range" ? this.range.to : scope === "seen" ? await this.seenSnapshot(git)
@@ -832,6 +868,7 @@ export class ReviewDiff {
 
   empty() {
     if (this.scope === "seen") return `Nothing changed since you looked, ${ago(this.seenMark()?.at ?? 0)}`;
+    if (this.scope === "pr") return this.mergeBase ? `No changes against ${this.baseName}` : "No base branch to compare with";
     if (this.scope === "branch") return this.mergeBase ? `No commits against ${this.baseName}` : "No base branch to compare with";
     if (this.scope !== "all") return "No uncommitted changes";
     return this.mergeBase ? `No changes against ${this.baseName}` : "No base branch to compare with";
@@ -882,7 +919,7 @@ export class ReviewDiff {
         .on_click((_e, cx) => this.showAbout(cx))
         .child(icon("note", this.reading ? t.foreground : t.muted, 14))
         .child(div().flex_1().min_w(0).truncate().text_size(13).child("Description"))))
-      .when(!this.files.length, (el) => el.child(div().p(8).text_color(t.dim).child(this.refused ?? (this.pr ? "No changes" : this.empty()))))
+      .when(!this.files.length, (el) => el.child(div().p(8).text_color(t.dim).child(this.refused ?? this.empty())))
       .children(this.files.slice(0, FILES_SHOWN).map((f) => {
         const count = counts.get(f.path) ?? 0;
         const seen = this.viewed(f.path), cut = f.path.lastIndexOf("/") + 1;

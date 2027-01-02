@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Remote PR reviews fetch their base branch too.** Opening a PR without a local checkout now fetches its base branch into `refs/relevo/pr-base/<n>` alongside the PR head, so diffs stay accurate even when `origin/<base>` is stale or the target branch has never been fetched locally, and never fall back to local `HEAD`.
 - **Run writers are explicitly told not to commit.** `mods/relevo/runtime/roles/executor.md` now instructs executors to leave changes uncommitted so Relevo creates the commit only when you accept.
 
 ## 0.33.0 · 2026-12-30
