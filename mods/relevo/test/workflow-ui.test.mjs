@@ -756,7 +756,7 @@ test('a worktree launch starts with no first message, accepts a working agent an
   const { SHELL_DISPATCH, shellArgs, shellScript } = await import('../lib/session-env.js');
   const argv = launchArgv('codex', null, ['-m', 'x']);
   assert.ok(argv.includes(SHELL_DISPATCH));
-  assert.equal(shellScript(argv), 'codex "$1" "$2"');
+  assert.match(shellScript(argv), /; codex \$relevo_flag "\$1" "\$2"$/);
   assert.deepEqual(shellArgs(argv), ['-m', 'x']);
   assert.equal(argv[0], '/usr/bin/env');
   for (const name of ['CLAUDECODE', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_CHILD_SESSION']) assert.ok(argv.join(' ').includes(`-u ${name} `), name);
@@ -933,7 +933,7 @@ test('a run reviewer starts without the person\'s hooks, and every run agent wri
   assert.equal(executor.disableAllHooks, undefined, 'the writer keeps them');
   assert.deepEqual(executor.permissions.allow, ['Edit(//h/relevo-workflow/reports/*.json)']);
   assert.deepEqual(reviewer.permissions.allow, ['Edit(//h/relevo-workflow/reports/*.json)']);
-  // Codex's hooks belong to its shared background server: switching them off would ask to restart it for every session.
+  // Herdr's own hook says whether a Codex reviewer is working.
   const codexReviewer = runAgentArgs('codex', 'reviewer', '/h', '/wt');
   assert.equal(codexReviewer.includes('--disable'), false);
   assert.equal(codexReviewer[codexReviewer.indexOf('--ask-for-approval') + 1], 'never', 'a Codex reviewer never stops to ask');

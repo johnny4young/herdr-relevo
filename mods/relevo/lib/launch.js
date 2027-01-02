@@ -60,8 +60,24 @@ export function envPrefix(env, start = 1) {
   return { prefix: assigns.length ? `export ${assigns.join(" ")}; ` : "", values };
 }
 
-// `args` go before the prompt as positional parameters, never into the shell text.
-export function launchArgv(key, prompt, args = [], { guardBin = null, env = null } = {}) {
+const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+
+// Codex's shared server runs an agent's commands outside its terminal, so relevo-secret would take the agent for a person.
+// The launcher is tried with the flag on a command that opens no session: Codex refuses it there if the launcher already
+// passes it or adds --remote, and before 0.156. The second try tells that older Codex, which gets a notice. Inside eval, a
+// launcher that ends in a comment spoils only the try.
+export function sessionCommand(provider, launcher, args = []) {
+  if (provider !== PROVIDERS.codex || args.some((a) => /^--remote(=|$)/.test(a))) return launcher;
+  const works = (rest) => `( ${launcher} ${rest} ) </dev/null >/dev/null 2>&1`;
+  const tries = `${works("--no-daemon features list")} && relevo_flag=--no-daemon || ${works("resume --no-daemon --help")} && relevo_known=1`;
+  return `relevo_flag=; relevo_known=; eval ${quote(tries)} 2>/dev/null; `
+    + '[ -n "$relevo_known" ] || echo "Relevo: Codex did not take --no-daemon, so its commands can run outside this terminal." >&2; '
+    + `${launcher} $relevo_flag`;
+}
+
+// `args` go before the prompt as positional parameters, never into the shell text. `session: false` is for a command that
+// opens no session, such as `codex sandbox`.
+export function launchArgv(key, prompt, args = [], { guardBin = null, env = null, session = true } = {}) {
   const p = launchAccount(key), lead = prompt ? providerOf(p).promptArgs(prompt) : [];
   const guardPrefix = guardBin ? '[ -d "$1" ] && export PATH="$1:$PATH" HERDR_GUARD_SESSION="${HC_SESSION:-default}"; ' : "";
   const guardArgs = guardBin ? [guardBin] : [];
@@ -72,9 +88,10 @@ export function launchArgv(key, prompt, args = [], { guardBin = null, env = null
   });
   const { prefix: envAssign, values: envValues } = envPrefix(env, 1 + guardArgs.length + codexValues.length);
   const shift = guardArgs.length + codexValues.length + envValues.length;
+  const command = session ? sessionCommand(providerOf(p), p.launcher, args) : p.launcher;
   const ref = (from) => (_, i) => ` ${pos(i + from)}`;
   return shellArgv(
-    `${guardPrefix}${codexPrefix}${envAssign}${p.launcher}${args.map(ref(lead.length + 1 + shift)).join("")}${lead.map(ref(1 + shift)).join("")}`,
+    `${guardPrefix}${codexPrefix}${envAssign}${command}${args.map(ref(lead.length + 1 + shift)).join("")}${lead.map(ref(1 + shift)).join("")}`,
     ...guardArgs,
     ...codexValues,
     ...envValues,

@@ -2,7 +2,7 @@
 import { agents, exec, home, notify, setShared, shared, terminals } from "herdr";
 import { CODEX_ACCOUNTS, allAccounts, findAccount, openInFolder, resolveAccount, shellArgv } from "./accounts.js";
 import { REVIEWER_SESSION_LABEL } from "./lib/agent-wait.js";
-import { isExplicitCodexList } from "./lib/launch.js";
+import { isExplicitCodexList, sessionCommand } from "./lib/launch.js";
 import { DEFAULT_CODEX_HOME, codexAccountForHome, codexHomeDir, extractLauncherCodexHome, setsCodexHome } from "./lib/codex-home.js";
 import { PROVIDERS, providerOf, providerOfApp } from "./lib/providers.js";
 import { checkReviewerSandbox, reviewerRoot } from "./reviewer-sandbox.js";
@@ -238,11 +238,12 @@ export class ReviveWatch {
 }
 
 // The account's own launcher, so a session resumes where it ran; the rest goes as positional parameters, never into the shell text.
-function launchOf({ kind, account, codexHome, codexAcct }, resumeCmd, homeDir = home()) {
+function launchOf({ kind, account, codexHome, codexAcct }, resumeCmd, homeDir, { session = true } = {}) {
   const rest = resumeCmd.slice(1);
   if (kind === "claude" && account) return shellArgv(`${findAccount(account).launcher} "$@"`, ...rest);
   if (kind !== "codex") return shellArgv('exec "$@"', ...resumeCmd);
   const acct = codexAcct, launcher = acct.launcher?.trim() || "codex";
+  const command = (text) => (session ? sessionCommand(PROVIDERS.codex, text, rest) : text);
   const launcherHome = extractLauncherCodexHome(launcher);
   const acctHomeDir = codexHomeDir(acct, homeDir);
   if (!codexHome) {
@@ -250,18 +251,18 @@ function launchOf({ kind, account, codexHome, codexAcct }, resumeCmd, homeDir = 
       throw Error(`Invalid Codex home for ${acct?.key || "codex"}: ${acct?.invalidHome ?? acct?.home}`);
     }
     if (!setsCodexHome(launcher) && acct?.home && acct.home !== DEFAULT_CODEX_HOME) {
-      return shellArgv(`export CODEX_HOME="$1"; shift; ${launcher} "$@"`, acctHomeDir, ...rest);
+      return shellArgv(`export CODEX_HOME="$1"; shift; ${command(launcher)} "$@"`, acctHomeDir, ...rest);
     }
     if (!setsCodexHome(launcher) && isExplicitCodexList()) {
-      return shellArgv(`unset CODEX_HOME; ${launcher} "$@"`, ...rest);
+      return shellArgv(`unset CODEX_HOME; ${command(launcher)} "$@"`, ...rest);
     }
-    return shellArgv(`${launcher} "$@"`, ...rest);
+    return shellArgv(`${command(launcher)} "$@"`, ...rest);
   }
   if (setsCodexHome(launcher)) {
     const matchesLauncher = launcherHome && codexHome === `${homeDir.replace(/\/+$/, "")}/${launcherHome}`;
-    return shellArgv(`export CODEX_HOME="$1"; shift; ${matchesLauncher ? launcher : "codex"} "$@"`, codexHome, ...rest);
+    return shellArgv(`export CODEX_HOME="$1"; shift; ${command(matchesLauncher ? launcher : "codex")} "$@"`, codexHome, ...rest);
   }
-  return shellArgv(`export CODEX_HOME="$1"; shift; ${launcher} "$@"`, codexHome, ...rest);
+  return shellArgv(`export CODEX_HOME="$1"; shift; ${command(launcher)} "$@"`, codexHome, ...rest);
 }
 
 // The account a dropped Codex session goes on with, or null when none has its folder. A single CODEX runs any folder, as
@@ -305,7 +306,7 @@ export async function restartDroppedAgent(entry, { bare = false, cx = null } = {
       warning: `No Codex account uses ${codexHome ?? "~/.codex"} — skipped resuming codex (${name}) instead of using another account.`,
     };
   }
-  const launch = (cmd) => launchOf({ kind: parsed.kind, account, codexHome, codexAcct }, cmd, userHome);
+  const launch = (cmd, opts) => launchOf({ kind: parsed.kind, account, codexHome, codexAcct }, cmd, userHome, opts);
   // A reviewer keeps its sandbox even without its options; detect synchronously so the claim precedes any await.
   const isReviewer = parsed.kind === "codex" && Boolean(PROVIDERS.codex.renewReviewer(parsed.argv, folder));
 
@@ -319,14 +320,16 @@ export async function restartDroppedAgent(entry, { bare = false, cx = null } = {
       root = await reviewerRoot(codexAcct.key, folder);
       if (!claimed()) return { status: "handled" };
       reviewer = PROVIDERS.codex.renewReviewer(parsed.argv, root);
-      await checkReviewerSandbox(codexAcct.key, reviewer, root, (probe) => launch([parsed.kind, ...probe]));
+      await checkReviewerSandbox(codexAcct.key, reviewer, root, (probe) => launch([parsed.kind, ...probe], { session: false }));
     } catch (error) {
       if (claimed()) handled.delete(entry.address);
       throw error;
     }
     if (!claimed()) return { status: "handled" };
   }
-  const launchCmd = launch(buildResumeArgv(parsed.kind, reviewer ?? (bare ? [parsed.kind] : parsed.argv), entry.session));
+  // sessionCommand decides on --no-daemon each time, whatever the saved command had.
+  const saved = (reviewer ?? (bare ? [parsed.kind] : parsed.argv)).filter((a) => parsed.kind !== "codex" || a !== "--no-daemon");
+  const launchCmd = launch(buildResumeArgv(parsed.kind, saved, entry.session));
   // A reviewer's tab is its own, since the wait below finds it by name: other sessions can share its folder.
   // The end of the session id: its start is the time, the same for reviewers opened together.
   const tab = `${name} · ${parsed.kind}${reviewer ? ` reviewer ${entry.session.slice(-6)}` : ""}`, known = openAddresses();
