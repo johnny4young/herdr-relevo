@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **`relevo-secret` keeps an agent to its own repository.** In a Herdr terminal, or one it opens with `hc run`, an agent's `list` and `run` use the repository the agent was started in, whatever folder it moves to. `--repo owner/repo` has to be the one its `origin` names on GitHub. Only a person can use `set`, `rm` and `names`, from a Herdr tab's own shell or outside Herdr, and reviewers can't use any of its commands. This is a guardrail, not a boundary: an agent with an unrestricted shell can drop `HC_TERMINAL_ID` and pass for a person.
+- **Relevo knows a GitHub repository whose `origin` is an `ssh://` URL.** It took it for one outside GitHub.
 - **An update from `brew upgrade` also waits for what you are doing in Runs, the run window and Land Trains.** The reload could drop an unsent note, message or setup, or cut off an action such as a restack or a merge. Settings › About says when it waits for a Land Train.
 - **On Linux, Relevo logs in to remote machines and reads Claude's quota in Direct mode.** Both ran macOS-only commands. Direct now reads the login Claude Code keeps in `<claudeDir>/.credentials.json` there, and Settings says so before you choose it.
 - **Run writers are explicitly told not to commit.** `mods/relevo/runtime/roles/executor.md` now instructs executors to leave changes uncommitted so Relevo creates the commit only when you accept.
