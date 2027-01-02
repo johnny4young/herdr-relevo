@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **On Linux, Relevo logs in to remote machines and reads Claude's quota in Direct mode.** Both ran macOS-only commands. Direct now reads the login Claude Code keeps in `<claudeDir>/.credentials.json` on Linux.
+- **On Linux, Relevo logs in to remote machines and reads Claude's quota in Direct mode.** Both ran macOS-only commands. Direct now reads the login Claude Code keeps in `<claudeDir>/.credentials.json` there, and Settings says so before you choose it.
 - **Run writers are explicitly told not to commit.** `mods/relevo/runtime/roles/executor.md` now instructs executors to leave changes uncommitted so Relevo creates the commit only when you accept.
 
 ## 0.33.0 · 2026-12-30

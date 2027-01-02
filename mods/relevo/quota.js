@@ -24,15 +24,14 @@ const SIGN_IN_RE = /auth|log(?:ged)? ?in|sign(?:ed)? ?in/i;
 
 // Prints the folder Codex keeps its login in, only when codex is OpenAI's signed binary or its npm entry point. Anything
 // else (an alias, a function, a wrapper, a version manager's shim) can choose another folder. Runs in zsh, bash or sh;
-// without macOS's codesign only the npm entry point passes. The shell files can leave a line open, so the mark starts
-// its own.
+// outside macOS only the npm entry point passes. The shell files can leave a line open, so the mark starts its own.
 const HOME_MARK = "relevo-codex-home=";
 const OPENAI = 'identifier "codex" and anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"';
 export const CODEX_HOME_SCRIPT = [
   '{ [ -z "${ZSH_VERSION:-}" ] || [ "$(builtin whence -w codex)" = "codex: command" ]; }',
   'p=$(command -v codex)',
   'case "$p" in /*) p=$(command readlink -f "$p") ;; *) command false ;; esac',
-  `case "$p" in */node_modules/@openai/codex/bin/codex.js) ;; *) command codesign -v -R='${OPENAI}' "$p" 2>/dev/null ;; esac`,
+  `case "$p" in */node_modules/@openai/codex/bin/codex.js) ;; *) [ "$(command uname -s)" = Darwin ] && command codesign -v -R='${OPENAI}' "$p" 2>/dev/null ;; esac`,
   `command printf '\\n%s\\n' "${HOME_MARK}\${CODEX_HOME:-$HOME/.codex}"`,
 ].join(" && ");
 

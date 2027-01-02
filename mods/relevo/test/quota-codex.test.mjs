@@ -183,6 +183,7 @@ test("direct mode reads auth.json for a binary codesign says OpenAI signed", { s
   fs.rmSync(path.join(dir, "bin/codex"));
   fs.symlinkSync(path.join(dir, "signed-codex"), path.join(dir, "bin/codex"));
   put("bin/codesign", `#!/bin/sh\ncase "$*" in "-v -R=identifier "*'"2DC432GLL2"'" $HOME/signed-codex") exit 0;; esac\nexit 1\n`, 0o755);
+  put("bin/uname", "#!/bin/sh\necho Darwin\n", 0o755);
   assert.equal((await read()).rate_limits?.five_hour.used_percentage, 77);
 });
 
@@ -414,6 +415,9 @@ for (const [name, sh, flags, skip] of [
     ]) assert.equal(homeIn(other), undefined, other);
     replace(fs.readFileSync(path.join(dir, "wrapper")));
     assert.equal(homeIn(""), undefined, "a wrapper");
+    put("bin/codesign", "#!/bin/sh\nexit 0\n", 0o755);
+    put("bin/uname", "#!/bin/sh\necho Linux\n", 0o755);
+    assert.equal(homeIn(""), undefined, "a codesign that isn't macOS's");
     fs.rmSync(path.join(dir, "bin/codex"));
     assert.equal(homeIn(""), undefined, "no codex");
   });
