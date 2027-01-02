@@ -330,13 +330,15 @@ test("the card says where a secret goes before it is typed, and one that is anot
   const turned = await enter(repo("c/web", "https://github.com/acme/web.git"));
   execFileSync("git", ["-C", turned.ask.cwd, "remote", "set-url", "origin", "https://github.com/acme/other.git"]);
   assert.match(await save(turned.ask), /would now be saved in repo:acme\/other, not in repo:acme\/web/);
-  inbox.activeSecretAsk = null;
+  assert.match(text(card(turned.ask)), /For acme\/other/, "the card says the new one, and it can be saved");
+  assert.match(await save(turned.ask), /\(repo:acme\/other\)/);
+  assert.equal(JSON.stringify(fake.notices).includes("fake-value"), false);
 
   const before = ran.length;
   assert.match((await enter(mine.ask.cwd, { address: "m/t7", machine: "m" })).words, /Asked on m, so save it there/);
   assert.match((await enter("")).words, /Could not tell which folder it is for/);
   assert.equal(ran.length, before);
-  assert.deepEqual(saved().map((key) => key.replace(/\.[0-9a-f]{12}/, "")), ["repo:acme/api::API_TOKEN", "repo:mi-proyecto::API_TOKEN"]);
+  assert.deepEqual(saved().map((key) => key.replace(/\.[0-9a-f]{12}/, "")), ["repo:acme/api::API_TOKEN", "repo:mi-proyecto::API_TOKEN", "repo:acme/other::API_TOKEN"]);
 });
 
 // The save's real commands in a home of their own: values go to a vault file, never the Keychain, and `hc` is a stub.

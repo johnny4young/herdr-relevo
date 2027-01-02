@@ -482,7 +482,7 @@ test("a check with no record, another coordinator's or one left by a crash gets 
   // `owner/repo` is the one its run began with, not what origin says now.
   execFileSync("git", ["-C", api, "remote", "add", "origin", "https://github.com/acme/web.git"]);
   const byRepo = async (repo, slug) => { const r = await check(recordCheck({ folder: api, slug }, tmp), "t1", ["list", "--repo", repo]); return r.stdout || r.stderr; };
-  assert.equal(await byRepo("acme/api", "acme/api"), "API\trepo:api\nSLUG\trepo:acme/api\n");
+  assert.equal(await byRepo("acme/api", "acme/api"), "SLUG\trepo:acme/api\n");
   assert.match(await byRepo("acme/web", "acme/api"), /This check works in api, acme\/api and cannot use secrets for acme\/web/);
   assert.match(await byRepo("acme/web"), /This check works in api, acme\/api and cannot use secrets for acme\/web/);
 
@@ -525,11 +525,11 @@ test("of two folders with the same name, only the linked one reads the scope, an
   for (const dir of [mine, theirs]) {
     const { code, out, err } = await agent(dir, ...lengthOf("TOKEN"));
     assert.deepEqual([code, out], [1, ""]);
-    assert.match(err, /^repo:api has TOKEN but isn't linked to this repository\. /);
+    assert.match(err, /^repo:api has TOKEN, but isn't linked to this repository\. /);
     assert.deepEqual(pasted(err).slice(2), ["repo:api", dir]);
     const listed = await agent(dir, "list");
     assert.equal(listed.out, "SHARED\tglobal\n");
-    assert.match(listed.err, /^repo:api has TOKEN but/);
+    assert.match(listed.err, /^repo:api has TOKEN, but/);
   }
   assert.equal((await agent(mine, ...lengthOf("SHARED"))).out, "4\n");
 
@@ -537,14 +537,18 @@ test("of two folders with the same name, only the linked one reads the scope, an
   const command = /once: (.+)$/m.exec((await agent(mine, "run", "TOKEN", "--", "true")).err)[1];
   execFileSync("/bin/sh", ["-c", command], { env: { ...process.env, HOME: home, HC_TERMINAL_ID: "", RELEVO_SECRET_BACKEND: "vault", RELEVO_SECRET_VAULT: path.join(home, "vault.json") } });
   assert.equal((await agent(mine, ...lengthOf("TOKEN"))).out, "8\n");
-  assert.equal((await agent(theirs, ...lengthOf("TOKEN"))).out, "14\n", "its name belongs to another repository now");
-  assert.match((await agent(theirs, "list", "--json")).out, /"TOKEN","scope":"machine:devbox"/);
+  const still = await agent(theirs, ...lengthOf("TOKEN"));
+  assert.equal(still.code, 1, "another repository's link doesn't make the machine's the right one");
+  assert.match(still.err, /^repo:api has TOKEN, but is linked to .+\/a\/api, not to this repository\. /);
+  assert.equal((await agent(theirs, "list")).out, "SHARED\tglobal\n");
 
   // A person's own shell keeps what it had, and hears about it.
   const loose = await person(theirs, ...lengthOf("TOKEN"));
   assert.equal(loose.out, "8\n");
-  assert.match(loose.err, /^repo:api has TOKEN, and isn't linked to this repository/);
+  assert.match(loose.err, /^repo:api has TOKEN, and is linked to .+\/a\/api, not to this repository: any folder named api can read it here/);
   assert.deepEqual([(await person(mine, ...lengthOf("TOKEN"))).err, store.get("repo:api", "TOKEN")], ["", "fake-api"]);
+  await link(home, theirs, "repo:api");
+  for (const dir of [mine, theirs]) assert.equal((await agent(dir, ...lengthOf("TOKEN"))).out, "8\n", "both can have it");
   assert.equal((await person(mine, "unlink", "--scope", "repo:api")).code, 0);
   assert.equal((await agent(mine, ...lengthOf("TOKEN"))).code, 1);
 });
@@ -562,13 +566,13 @@ test("an edited origin reads nothing new and never adds to another repository's 
     assert.match(err, /^repo:acme\/api is already in use by .+\/a\/api\. /);
     assert.equal(pasted(err)[2], "repo:acme/api");
   }
-  assert.deepEqual([store.list(), Object.values(links())], [[{ scope: "repo:acme/api", name: "TOKEN" }], [["repo:acme/api"]]]);
+  assert.deepEqual([store.list(), Object.values(links())], [[{ scope: "repo:acme/api", name: "TOKEN" }], [{ origin: "acme/api", scopes: ["repo:acme/api"] }]]);
 
   // Saved before links, under another case, by nobody that can be told. The Keychain's index can be missing too.
   const old = repo("c/web", "https://github.com/acme/web.git");
   store.set("repo:Acme/Web", "TOKEN", "fake-old");
   for (const args of [["set", "NEW", "--from-cwd", old], ["set", "TOKEN", "--from-cwd", old]]) assert.match((await person(old, ...args)).err, /^repo:Acme\/Web is already in use\. /);
-  assert.match((await agent(old, ...lengthOf("TOKEN"))).err, /^repo:Acme\/Web has TOKEN but/);
+  assert.match((await agent(old, ...lengthOf("TOKEN"))).err, /^repo:Acme\/Web has TOKEN, but/);
   store.set("repo:acme/app", "TOKEN", "fake-old");
   const app = repo("d/app", "https://github.com/acme/app.git"), noIndex = { ...store, list: () => [] }, io = captureIO();
   assert.equal(await main(["set", "TOKEN", "--from-cwd", app], { home: path.dirname(path.dirname(app)), store: noIndex, env: {}, readInput: async () => "fake-new", ...io }), 1);
@@ -587,7 +591,7 @@ test("a repository GitHub doesn't name saves to a scope no other folder has, and
   }
   assert.equal(new Set(scopes).size, dirs.length);
   for (const args of [["--from-cwd"], ["--from-cwd", ""], ["--from-cwd", "/no/such/folder"]]) {
-    assert.match((await person(dirs[0], "set", "LOST", ...args)).err, /is not a folder on this machine/);
+    assert.match((await person(dirs[0], "set", "LOST", ...args)).err, /^Specify a folder after --from-cwd|is not a folder on this machine/);
   }
   assert.equal(store.list().some((e) => e.scope === "global" || e.name === "LOST"), false);
 
@@ -616,6 +620,235 @@ test("a repository's worktrees share its link, and a moved folder works again on
   assert.equal((await agent(moved, ...lengthOf("TOKEN"))).out, "8\n");
 });
 
+const commit = (dir) => execFileSync("git", ["-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x"]);
+const origin = (dir, url) => execFileSync("git", ["-C", dir, "config", "remote.origin.url", url]);
+
+test("a folder keeps its secrets after git init, in it or in one above", async (t) => {
+  const { home, store, person, agent, links } = scopesHome(t), api = path.join(home, "a/api"), src = path.join(api, "src");
+  fs.mkdirSync(src, { recursive: true });
+  store.set("global", "TOKEN", "fake-global"); store.set("global", "DEEP", "fake-global");
+  await person(api, "set", "TOKEN", "--from-cwd", api);
+  await person(api, "set", "DEEP", "--from-cwd", src);
+  execFileSync("git", ["init", "-q", api]);
+  assert.equal((await agent(api, ...lengthOf("TOKEN"))).out, "8\n");
+  assert.match((await agent(src, ...lengthOf("DEEP"))).err, /^repo:src\.\w+ has DEEP, but is linked to .+\/a\/api\/src, not to this repository/);
+  await person(api, "set", "OTHER", "--from-cwd", src);
+  assert.deepEqual(Object.keys(links()), [api, src]);
+});
+
+test("--repo reads only the scope it names, in run and list", async (t) => {
+  const { home, store, repo, agent } = scopesHome(t), api = repo("a/api", "https://github.com/acme/api.git");
+  for (const [scope, name, value] of [["repo:api", "BOTH", "fake-1"], ["repo:acme/api", "BOTH", "fake-22"], ["repo:api", "OLD", "fake"], ["global", "OLD", "fake-global"], ["global", "ALL", "fake"]]) store.set(scope, name, value);
+  await link(home, api, "repo:api", "repo:acme/api");
+  assert.equal((await agent(api, ...lengthOf("BOTH"))).out, "6\n");
+  const from = (scope, name) => agent(api, "run", name, "--repo", scope, "--", process.execPath, "-e", `console.log(process.env.${name}.length)`);
+  assert.deepEqual([(await from("Acme/API", "BOTH")).out, (await from("api", "BOTH")).out], ["7\n", "6\n"]);
+  assert.deepEqual([(await from("acme/api", "ALL")).out, (await from("acme/api", "OLD")).err], ["4\n", "repo:api has OLD, and isn't the scope --repo asks for. Leave --repo out\n"]);
+  const listed = await agent(api, "list", "--repo", "acme/api");
+  assert.deepEqual([listed.out, listed.err], ["ALL\tglobal\nBOTH\trepo:acme/api\n", "repo:api has OLD, and isn't the scope --repo asks for. Leave --repo out\n"]);
+});
+
+test("without an answer from git nothing is read, saved or linked, unless the folder has no .git", async (t) => {
+  const { home, store, repo, call, agent, links } = scopesHome(t), api = repo("a/api"), plain = path.join(home, "plain");
+  fs.mkdirSync(plain); store.set("global", "TOKEN", "fake");
+  const term = (cwd) => ({ status: { app: "claude-code" }, foreground: { pid: process.pid, cwd, argv: ["claude"] } });
+  const said = { "no answer": () => { throw Object.assign(Error("timed out"), { code: "ETIMEDOUT", status: null }); }, "a line too many": () => `${api}\n${api}/.git\n${api}/.git\n/x\n`, "not paths": () => "--path-format=absolute\n.git\n.git\n",
+    "a control character": () => `${api}\u001b\n${api}/.git\n${api}/.git\n` };
+  for (const [what, answer] of Object.entries(said)) {
+    const at = (cwd) => { const on = inTerminal(term(cwd)); return { ...on, execSync: (bin, args, opts) => (args.includes("rev-parse") ? answer() : on.execSync(bin, args, opts)) }; };
+    for (const args of [lengthOf("TOKEN"), ["list"]]) assert.match((await call(args, at(api))).err, /^git gave no answer about .+\/a\/api\. Run git status there/, what);
+    for (const args of [["set", "TOKEN", "--from-cwd", api], ["link", "--scope", "repo:api", "--from-cwd", api]]) assert.match((await call(args, { ...at(api), env: {} })).err, /^git gave no answer/, what);
+    assert.equal((await call(["list"], at(plain))).out, "TOKEN\tglobal\n", "git isn't asked there");
+  }
+  assert.throws(links, { code: "ENOENT" });
+
+  // One that fails only for origin isn't a repository without one.
+  const on = inTerminal(term(api)), noOrigin = { ...on, execSync: (bin, args, opts) => { if (args.includes("get-url")) throw Object.assign(Error("x"), { status: 128 }); return on.execSync(bin, args, opts); } };
+  assert.match((await call(["list"], noOrigin)).err, /^git gave no answer/);
+  fs.writeFileSync(path.join(plain, ".git"), "gitdir: /no/such/folder\n");
+  assert.match((await agent(plain, "list")).err, /^git gave no answer/);
+});
+
+test("rm --from-cwd removes from the folder's own scope, and the flag is refused where it means nothing", async (t) => {
+  const { store, repo, person } = scopesHome(t), api = repo("a/api");
+  store.set("global", "TOKEN", "fake-global");
+  assert.match((await person(api, "rm", "TOKEN", "--from-cwd", api)).err, /^TOKEN isn't in a scope linked to .+\/a\/api\n$/);
+  await person(api, "set", "TOKEN", "--from-cwd", api);
+  assert.match((await person(api, "rm", "TOKEN", "--from-cwd", api)).out, /^Removed TOKEN \(repo:api\./);
+  assert.deepEqual(store.list(), [{ scope: "global", name: "TOKEN" }]);
+  for (const args of [["names"], ["list"], ["run", "TOKEN"]]) assert.match((await person(api, ...args, "--from-cwd", api, "--", "true")).err, /doesn't use --from-cwd/);
+  for (const args of [["set", "TOKEN", "--global"], ["rm", "TOKEN", "--global"], ["rm", "TOKEN", "--scope", "global"], ["rm", "TOKEN", "--machine", "x"]]) assert.match((await person(api, ...args, "--from-cwd", api)).err, /leave the other one out/);
+  assert.equal(store.get("global", "TOKEN"), "fake-global");
+});
+
+test("a .git that gives another folder as its own is refused", async (t) => {
+  const { home, store, repo, agent } = scopesHome(t), api = repo("a/api"), inner = path.join(api, "vendor/evil"), side = path.join(home, "side");
+  store.set("repo:api", "TOKEN", "fake-api"); await link(home, api, "repo:api");
+  for (const dir of [inner, side]) {
+    execFileSync("git", ["init", "-q", "--separate-git-dir", path.join(home, `g-${path.basename(dir)}`), dir]);
+    execFileSync("git", ["-C", dir, "config", "core.worktree", api]);
+    for (const args of [["list"], lengthOf("TOKEN")]) {
+      const { code, out, err } = await agent(dir, ...args);
+      assert.deepEqual([code, out], [1, ""], dir);
+      assert.match(err, /not a worktree of/);
+    }
+  }
+  const plain = repo("b/web");
+  execFileSync("git", ["-C", plain, "config", "core.worktree", api]);
+  assert.match((await agent(plain, "list")).err, /not a worktree of/);
+
+  // One whose .git is a file, and says it is that folder's.
+  const victim = path.join(home, "victim"), liar = path.join(home, "liar"), git = path.join(home, "victim.git");
+  execFileSync("git", ["init", "-q", "--separate-git-dir", git, victim]);
+  execFileSync("git", ["-C", victim, "config", "core.worktree", victim]);
+  store.set("repo:victim", "TOKEN", "fake"); await link(home, victim, "repo:victim");
+  assert.equal((await agent(victim, "list")).out, "TOKEN\trepo:victim\n");
+  fs.mkdirSync(liar); fs.writeFileSync(path.join(liar, ".git"), `gitdir: ${git}\n`);
+  const { out, err } = await agent(liar, "list");
+  assert.equal(out, ""); assert.match(err, /not a worktree of/);
+});
+
+test("the command to paste has the real folder, and one with control characters is refused", async (t) => {
+  const { home, store, repo, agent } = scopesHome(t), api = repo("a/api"), odd = repo("b/a\u001bpi"), alias = path.join(home, "alias"), plain = path.join(home, "plain");
+  store.set("repo:api", "TOKEN", "fake-api");
+  fs.symlinkSync(api, alias); fs.symlinkSync(odd, plain);
+  assert.equal(pasted((await agent(alias, ...lengthOf("TOKEN"))).err)[3], api);
+  assert.equal((await agent(plain, "list")).err, "The folder's name has control characters\n");
+});
+
+test("a moved folder's or a deleted one's scope holds back only the repository it can be", async (t) => {
+  const { home, store, repo, person, agent, links } = scopesHome(t), gone = repo("a/api", "https://github.com/acme/api.git"), old = repo("b/api");
+  for (const dir of [gone, old]) await person(dir, "set", "TOKEN", "--from-cwd", dir);
+  await link(home, gone, "repo:tools"); store.set("repo:tools", "TOKEN", "fake-tools");
+  store.set("global", "TOKEN", "fake-global");
+  const other = repo("c/api", "https://github.com/acme/other.git"), same = repo("d/api", "https://github.com/acme/api.git"), { scopes: [scope] } = links()[old];
+  fs.rmSync(gone, { recursive: true });
+  assert.equal((await agent(other, ...lengthOf("TOKEN"))).out, "11\n");
+  assert.match((await agent(same, ...lengthOf("TOKEN"))).err, /^repo:acme\/api has TOKEN, but/);
+  fs.rmSync(old, { recursive: true });
+  assert.match((await agent(other, ...lengthOf("TOKEN"))).err, /^repo:api\.\w+ has TOKEN, but/, "it had no GitHub name, so this can be it");
+  assert.match((await person(home, "unlink", "--scope", "repo:x", "--from-cwd", old)).err, /is not a folder on this machine/);
+  assert.equal((await person(home, "unlink", "--scope", scope, "--from-cwd", old)).code, 0);
+  assert.equal((await agent(other, ...lengthOf("TOKEN"))).out, "11\n");
+  assert.deepEqual(Object.keys(links()), [gone]);
+  assert.match((await person(other, "unlink", "--scope", "repo:x")).err, /isn't linked to repo:x/);
+});
+
+test("another repository at a linked path, or a changed origin, reads nothing until it is linked", async (t) => {
+  const { home, store, repo, person, agent, links } = scopesHome(t), dir = repo("a/api", "https://github.com/acme/api.git");
+  store.set("global", "TOKEN", "fake-global");
+  await person(dir, "set", "TOKEN", "--from-cwd", dir);
+  fs.rmSync(dir, { recursive: true }); repo("a/api", "https://github.com/acme/other.git");
+  const refusal = await agent(dir, ...lengthOf("TOKEN"));
+  assert.match(refusal.err, /^repo:acme\/api has TOKEN, but was linked to this folder when its origin was acme\/api, which isn't what it is now\. /);
+  // Its own save doesn't make the old one forgotten.
+  await person(dir, "set", "NEW", "--from-cwd", dir);
+  assert.deepEqual(links(), { [dir]: { origin: "acme/other", scopes: ["repo:acme/other"], was: ["repo:acme/api"] } });
+  assert.equal((await agent(dir, ...lengthOf("TOKEN"))).code, 1);
+  assert.equal((await agent(dir, ...lengthOf("NEW"))).out, "8\n");
+  // An origin that comes back reads neither's: it can only refuse.
+  origin(dir, "https://github.com/acme/api.git");
+  for (const name of ["TOKEN", "NEW"]) assert.equal((await agent(dir, ...lengthOf(name))).code, 1, name);
+  await link(home, dir, "repo:acme/api");
+  assert.equal((await agent(dir, ...lengthOf("TOKEN"))).out, "8\n");
+
+  // One that got its GitHub name after it was linked is the same one.
+  const late = repo("b/late");
+  await person(late, "set", "TOKEN", "--from-cwd", late); origin(late, "https://github.com/acme/late.git");
+  assert.equal((await agent(late, ...lengthOf("TOKEN"))).out, "8\n");
+});
+
+test("an agent whose folder is gone or unknown still reads this machine's and every repository's, and hears so", async (t) => {
+  const { home, store, call } = scopesHome(t), gone = path.join(home, "gone");
+  store.set("machine:devbox", "MINE", "fake"); store.set("global", "ALL", "fake"); store.set("repo:gone", "REPO", "fake");
+  for (const [cwd, why] of [[gone, /^.+\/gone is not a folder on this machine, so only/], [undefined, /^This agent's folder isn't known, so only/]]) {
+    const on = (args) => call(args, inTerminal({ status: { app: "claude-code" }, foreground: { pid: process.pid, cwd, argv: ["claude"] } }));
+    const listed = await on(["list"]), ran = await on(lengthOf("MINE"));
+    assert.deepEqual([listed.out, ran.out], ["ALL\tglobal\nMINE\tmachine:devbox\n", "4\n"]);
+    for (const { err } of [listed, ran]) assert.match(err, why);
+    assert.equal((await on(["list", "--repo", "gone"])).code, 1);
+  }
+});
+
+test("a save links only what it saved, and never under a GitHub name while the list of secrets can't be read", async (t) => {
+  const { home, repo, person, links, call } = scopesHome(t), api = repo("a/api", "https://github.com/acme/api.git");
+  const kept = new Map(), security = (bin, args, opts) => {
+    if (bin !== "security") return execFileSync(bin, args, opts);
+    if (args[0] === "find-generic-password") { if (kept.has(args[4])) return kept.get(args[4]); throw Error("not found"); }
+    if (kept.full) throw Object.assign(Error("full"), { status: 1 });
+    const [, account, value] = /-a "(.+?)" -w "(.+?)"/.exec(opts.input); kept.set(account, value); return "";
+  };
+  const store = createKeychainStore({ home, execSync: security }), index = path.join(home, ".local/state/relevo/secrets/index.json");
+  const save = (name) => call(["set", name, "--from-cwd", api], { store });
+  kept.full = true;
+  assert.match((await save("TOKEN")).err, /The Keychain did not save TOKEN/);
+  assert.throws(links, { code: "ENOENT" });
+  kept.full = false;
+  for (const text of ["{", "[]", "{}", ""]) {
+    fs.writeFileSync(index, text);
+    const { code, err } = await save("TOKEN");
+    assert.equal(code, 1, text);
+    assert.match(err, /^Could not read the list of saved secrets, so repo:acme\/api may be in use\. .+ link --scope repo:acme\/api /, text);
+  }
+  assert.equal(kept.size, 0);
+  const where = JSON.parse((await call(["where", "TOKEN", "--from-cwd", api], { store })).out);
+  assert.deepEqual([where.scope, pasted(where.link)[2]], [undefined, "repo:acme/api"]);
+  await person(api, "link", "--scope", "repo:acme/api");
+  assert.equal((await save("TOKEN")).out, "Saved TOKEN (repo:acme/api)\n");
+});
+
+test("first saves at once in one repository, or in two with one GitHub name, lose nothing and share nothing", async (t) => {
+  const { home, store, repo, links } = scopesHome(t), cli = fileURLToPath(new URL("../relevo-secret.mjs", import.meta.url));
+  const one = repo("a/api"), clones = ["b/web", "c/web"].map((at) => repo(at, "https://github.com/acme/web.git"));
+  const env = { ...process.env, HOME: home, RELEVO_SECRET_BACKEND: "vault", RELEVO_SECRET_VAULT: path.join(home, "vault.json") };
+  delete env.HC_TERMINAL_ID;
+  const save = (name, dir) => runChild([cli, "set", name, "--from-cwd", dir], { env, input: "fake-value" });
+  const ended = await Promise.all([...Array.from({ length: 6 }, (_, i) => save(`K${i}`, one)), ...clones.map((dir, i) => save(`C${i}`, dir))]);
+  assert.deepEqual(ended.slice(0, 6).filter((r) => r.code), []);
+  assert.deepEqual([ended.slice(6).filter((r) => r.code === 0).length, Object.keys(links()).length, store.list().length], [1, 2, 7]);
+});
+
+test("a worktree shares the secrets of a main checkout whose .git is a file", async (t) => {
+  const { home, store, repo, person, agent } = scopesHome(t), lib = repo("lib"), parent = repo("parent"), sub = path.join(parent, "sub"), apart = path.join(home, "apart");
+  commit(lib); commit(parent);
+  execFileSync("git", ["-C", parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "sub"], { stdio: "ignore" });
+  execFileSync("git", ["init", "-q", "--separate-git-dir", path.join(home, "apart.git"), apart]); commit(apart);
+  store.set("global", "TOKEN", "fake-global"); store.set("global", "LATE", "fake-global");
+  const first = path.join(home, "first"), branch = path.join(home, "trees/first-one");
+  execFileSync("git", ["init", "-q", "--separate-git-dir", path.join(home, "first.git"), first]); commit(first);
+  execFileSync("git", ["-C", first, "worktree", "add", "-q", branch], { stdio: "ignore" });
+  await person(first, "set", "TOKEN", "--from-cwd", first);
+  for (const dir of [first, branch]) assert.equal((await agent(dir, ...lengthOf("TOKEN"))).out, "8\n", dir);
+  for (const main of [sub, apart]) {
+    const [tree, second] = ["one", "two"].map((name) => path.join(home, "trees", `${path.basename(main)}-${name}`));
+    for (const dir of [tree, second]) execFileSync("git", ["-C", main, "worktree", "add", "-q", dir], { stdio: "ignore" });
+    // Saved from a worktree first: the main checkout can't prove it is the same one, so it is refused, not given global's.
+    await person(tree, "set", "TOKEN", "--from-cwd", tree);
+    assert.equal((await agent(second, ...lengthOf("TOKEN"))).out, "8\n");
+    const { code, err } = await agent(main, ...lengthOf("TOKEN"));
+    assert.equal(code, 1, main);
+    await link(home, main, pasted(err)[2]);
+    await person(main, "set", "LATE", "--from-cwd", main);
+    for (const dir of [main, tree, second]) for (const name of ["TOKEN", "LATE"]) assert.equal((await agent(dir, ...lengthOf(name))).out, "8\n", `${name} in ${dir}`);
+  }
+});
+
+test("a list of links Relevo can't read stops everything that needs it, and stays as it is", async (t) => {
+  const { home, store, repo, person, agent } = scopesHome(t), api = repo("a/api"), file = path.join(home, ".local/state/relevo/secrets/links.json");
+  store.set("global", "TOKEN", "fake"); await link(home, api, "repo:api");
+  const entry = { origin: null, scopes: ["repo:api"] };
+  for (const data of [[], null, 1, { [api]: null }, { [api]: ["repo:api"] }, { [api]: { ...entry, scopes: "repo:api" } }, { [api]: { ...entry, scopes: [] } }, { [api]: { ...entry, scopes: ["global"] } }, { [api]: { ...entry, was: [1] } }, { api: entry }, { [api]: { scopes: ["repo:api"] } }]) {
+    const text = JSON.stringify(data);
+    fs.writeFileSync(file, text);
+    for (const r of [await agent(api, "list"), await agent(api, ...lengthOf("TOKEN")), await person(api, "link", "--scope", "repo:x"), await person(api, "unlink", "--scope", "repo:api"), await person(api, "set", "TOKEN", "--from-cwd", api)]) {
+      assert.deepEqual([r.code, r.out], [1, ""], text);
+      assert.match(r.err, /links\.json isn't a list of links Relevo can read\. Fix it, or move it away/, text);
+    }
+    assert.equal(fs.readFileSync(file, "utf8"), text);
+  }
+  for (const text of ["", "{"]) { fs.writeFileSync(file, text); assert.match((await agent(api, "list")).err, /isn't a list of links/); }
+});
+
 test("only a person links, and links made at once all stay", async (t) => {
   const { home, repo, call, agent, links } = scopesHome(t), api = repo("a/api");
   const asks = [["link", "--scope", "repo:api"], ["unlink", "--scope", "repo:api"], ["where", "TOKEN"], ["set", "TOKEN", "--from-cwd", api]];
@@ -628,7 +861,7 @@ test("only a person links, and links made at once all stay", async (t) => {
   }
   assert.throws(links, { code: "ENOENT" });
   await link(home, api, "repo:api", "repo:acme/api", "repo:api");
-  assert.deepEqual(Object.values(links()), [["repo:api", "repo:acme/api"]], "linked again, a scope keeps its place: the first takes the saves");
+  assert.deepEqual(Object.values(links()).map((e) => e.scopes), [["repo:api", "repo:acme/api"]], "linked again, a scope keeps its place: the first takes the saves");
   for (const scope of ["repo:api", "repo:acme/api"]) await call(["unlink", "--scope", scope], { cwd: api });
   assert.match((await call(["link", "--global"], { cwd: api })).err, /Specify --scope repo:<name>/);
 
@@ -637,7 +870,7 @@ test("only a person links, and links made at once all stay", async (t) => {
   delete env.HC_TERMINAL_ID;
   const ended = await Promise.all(dirs.map((dir, i) => runChild([cli, "link", "--scope", `repo:s${i}`, "--from-cwd", dir], { env })));
   assert.deepEqual(ended.filter((r) => r.code !== 0), []);
-  assert.deepEqual(links(), Object.fromEntries(dirs.map((dir, i) => [path.join(dir, ".git"), [`repo:s${i}`]])));
+  assert.deepEqual(links(), Object.fromEntries(dirs.map((dir, i) => [dir, { origin: null, scopes: [`repo:s${i}`] }])));
   assert.equal(fs.statSync(path.join(home, ".local/state/relevo/secrets/links.json")).mode & 0o777, 0o600);
 });
 
@@ -655,6 +888,14 @@ test("a check reads its own repository's linked scopes, and is refused one that 
   const { code, stderr } = await check(theirs, ...lengthOf("TOKEN"));
   assert.deepEqual([code, pasted(stderr).slice(2)], [1, ["repo:acme/api", theirs]]);
   assert.match((await check(theirs, "link", "--scope", "repo:acme/api")).stderr, /^A run's check can only use relevo-secret list and run\./);
+
+  // A check that puts another repository at its path still has the one it began with, and no other's.
+  const record = recordCheck({ folder: theirs, slug: "acme/api" }, home);
+  const swapped = await runCheck(["sh", "-c", 'exec "$0" "$@"', process.execPath, cli, "list"], { cwd: home, started: (pid) => {
+    fs.renameSync(theirs, `${theirs}-was`); fs.symlinkSync(mine, theirs);
+    return record(pid);
+  }, env: { ...process.env, HOME: home, PATH: `${home}:${process.env.PATH}`, HC_TERMINAL_ID: "t1", RELEVO_SECRET_BACKEND: "vault", RELEVO_SECRET_VAULT: path.join(home, "vault.json") } });
+  assert.deepEqual([swapped.stdout, pasted(swapped.stderr).slice(2)], ["", ["repo:acme/api", theirs]]);
 });
 
 function runChild(args, { env = process.env, input = "" } = {}) {

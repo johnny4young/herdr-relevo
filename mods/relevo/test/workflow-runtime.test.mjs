@@ -401,9 +401,9 @@ test("a run's check gets its own repository's secrets and no more, whatever star
       fs.writeFileSync(path.join(f.base, `${id}.json`), JSON.stringify(term));
     }
     fs.writeFileSync(path.join(f.home, "vault.json"), JSON.stringify({ "repo:repo::OWN": "fake-own", "repo:other::OTHER": "fake-other" }), { mode: 0o600 });
-    const links = path.join(f.home, SECRETS, "links.json"), gitOf = (dir) => path.join(fs.realpathSync(dir), ".git");
+    const links = path.join(f.home, SECRETS, "links.json"), entry = (dir, scope) => [fs.realpathSync(dir), { origin: null, scopes: [scope] }];
     fs.mkdirSync(path.dirname(links), { recursive: true });
-    fs.writeFileSync(links, JSON.stringify({ [gitOf(f.root)]: ["repo:repo"], [gitOf(other)]: ["repo:other"] }));
+    fs.writeFileSync(links, JSON.stringify(Object.fromEntries([entry(f.root, "repo:repo"), entry(other, "repo:other")])));
     const secret = (...args) => [process.execPath, cli, ...args];
     transaction(f.home, (doc) => { doc.tasks[0].checks = [
       secret("run", "OWN", "--", process.execPath, "-e", "console.log(process.env.OWN.length)"),
@@ -458,7 +458,7 @@ test("a check's repository is the one Relevo recorded for its run, not the folde
       transaction(f.home, (doc) => { Object.assign(doc.tasks[0], over, { repoSlug: "acme/repo" }); });
     });
     const { coordinator, ...repo } = kept[0];
-    assert.deepEqual([repo, coordinator.pid, kept[1]], [folder ? { folder, slug: "acme/repo" } : { fork: true }, process.pid, 0o600], name);
+    assert.deepEqual([repo, coordinator.pid, kept[1]], [folder ? { at: { folder: fs.realpathSync(folder), root: fs.realpathSync(f.root), git: null }, slug: "acme/repo" } : { fork: true }, process.pid, 0o600], name);
   }
 });
 

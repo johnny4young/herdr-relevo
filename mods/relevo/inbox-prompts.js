@@ -163,6 +163,8 @@ export class PromptViews {
         if (this.activeSecretAsk?.address === ask.address && this.activeSecretAsk?.name === ask.name) this.activeSecretAsk = null;
       } catch (e) {
         notify({ title: `Could not save ${ask.name}`, body: String(e?.message ?? e), level: "error" });
+        // Where it goes may be what changed.
+        if (!taskBag(this).closed && this.activeSecretAsk === ask) this.placeSecret(ask, cx);
       } finally {
         if (drop) await exec("rm", ["-rf", drop]).catch(() => null);
         this.savingSecret = null;
