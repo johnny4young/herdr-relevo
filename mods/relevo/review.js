@@ -322,6 +322,7 @@ export class ReviewDiff {
       this.from = null;
       this.to = null;
       this.refused = this.baseRefused ?? null;
+      this.picked = (this.picked ?? 0) + 1;
       return Object.assign(this, { files: [], rows: [], open: null, filesSign: null, diffSign: null, openKey: null }) && cx.notify();
     }
     this.from = from;
@@ -397,6 +398,7 @@ export class ReviewDiff {
   }
 
   async pick(file, cx, key = null) {
+    if (this.pr?.ref && !this.from) return;
     if (this.open?.path !== file.path) {
       this.dropEdit();
       this.anchor = null;

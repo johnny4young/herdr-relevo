@@ -258,6 +258,50 @@ test("sandbox refusal (exit 97) on a remote PR surfaces v.refused instead of mis
   v.close();
 });
 
+test("stale pick() racing with a !from poll cannot write rows into an empty/refused pane or diff against HEAD", async () => {
+  let refused = false, resolveDeferred = null;
+  fake.exec = (cmd, args) => {
+    if (cmd !== "git") return null;
+    if (args.includes("rev-parse")) return refused ? { code: 97, stdout: "", stderr: "sandbox refused\n" } : { code: 0, stdout: "base-sha\n" };
+    if (args.includes("merge-base")) return refused ? { code: 97, stdout: "", stderr: "sandbox refused\n" } : { code: 0, stdout: "mb-good\n" };
+    if (args.includes("--numstat")) return { code: 0, stdout: "1\t0\ta.txt\n1\t0\tb.txt\n" };
+    if (args.includes("diff") && args.at(-1) === "b.txt") {
+      return new Promise((resolve) => {
+        resolveDeferred = () => resolve({ code: 0, stdout: "@@ -0,0 +1,1 @@\n+hello\n" });
+      });
+    }
+    if (args.includes("diff")) return { code: 0, stdout: "@@ -0,0 +1,1 @@\n+a\n" };
+    return null;
+  };
+  const { v, cx } = await open({
+    pr: { repo: "me/app", number: 6, url: "u", base: "main", ref: "refs/relevo/pr/6", baseRef: "refs/relevo/pr-base/6" },
+  });
+  const second = v.files[1];
+  assert.equal(second?.path, "b.txt");
+
+  const pendingPick = v.showFile(second, cx);
+  await flush();
+  assert.ok(resolveDeferred, "expected deferred diff for b.txt");
+
+  refused = true;
+  await v.read(cx);
+  resolveDeferred();
+  await pendingPick;
+
+  assert.equal(v.from, null);
+  assert.equal(v.refused, "sandbox refused");
+  assert.equal(v.open, null);
+  assert.deepEqual(v.rows, []);
+
+  // A subsequent pick() while !from on a remote PR must not fall back to diffing against HEAD.
+  const before = fake.execs.length;
+  await v.pick(second, cx);
+  assert.equal(fake.execs.slice(before).length, 0);
+  assert.equal(v.open, null);
+  assert.deepEqual(v.rows, []);
+  v.close();
+});
+
 function setupRealPRRepo(t) {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-pr-base-")));
   const origin = path.join(dir, "origin"), clone = path.join(dir, "clone");
