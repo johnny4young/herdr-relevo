@@ -753,8 +753,11 @@ test('run agents start with their model, in auto mode and with access to the rep
 
 test('a worktree launch starts with no first message, accepts a working agent and Start resumes a stalled wait', async () => {
   const { launchArgv } = await import('../accounts.js');
+  const { SHELL_DISPATCH, shellArgs, shellScript } = await import('../lib/session-env.js');
   const argv = launchArgv('codex', null, ['-m', 'x']);
-  assert.deepEqual(argv.slice(-6), ['zsh', '-ilc', 'codex "$1" "$2"', 'zsh', '-m', 'x']);
+  assert.ok(argv.includes(SHELL_DISPATCH));
+  assert.equal(shellScript(argv), 'codex "$1" "$2"');
+  assert.deepEqual(shellArgs(argv), ['-m', 'x']);
   assert.equal(argv[0], '/usr/bin/env');
   for (const name of ['CLAUDECODE', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_CHILD_SESSION']) assert.ok(argv.join(' ').includes(`-u ${name} `), name);
   fake.stored['relevo.runs.mode'] = 'worktree';
@@ -843,11 +846,13 @@ test('a run terminal stuck on the Codex update prompt is skipped once, and other
 test('an agent started from a core that came from a Claude session gets none of its variables, and keeps the shell\'s own', async () => {
   const { execFileSync } = await import('node:child_process');
   const { shellArgv } = await import('../accounts.js');
-  const [env, ...rest] = shellArgv('printf "%s|%s|%s|%s|%s" "${CLAUDE_CONFIG_DIR-unset}" "${CLAUDE_CODE_CHILD_SESSION-unset}" "${CLAUDE_JOB_DIR-unset}" "${CLAUDE_CODE_USE_BEDROCK-unset}" "$1"', 'a b');
-  const zsh = rest.indexOf('zsh');
+  const { shellArgs, shellScript } = await import('../lib/session-env.js');
+  const argv = shellArgv('printf "%s|%s|%s|%s|%s" "${CLAUDE_CONFIG_DIR-unset}" "${CLAUDE_CODE_CHILD_SESSION-unset}" "${CLAUDE_JOB_DIR-unset}" "${CLAUDE_CODE_USE_BEDROCK-unset}" "$1"', 'a b');
+  const [env, ...rest] = argv;
+  const shAt = rest.indexOf('/bin/sh');
   const inherited = { PATH: process.env.PATH, HOME: '/nonexistent', CLAUDE_CONFIG_DIR: '/x/.claude-work', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_JOB_DIR: '/x/.claude/jobs/548a2836', CLAUDE_CODE_USE_BEDROCK: '1' };
-  // A plain sh in zsh's place: the variables go before any shell runs, and CI has no zsh.
-  const out = execFileSync(env, [...rest.slice(0, zsh), 'sh', '-c', rest[zsh + 2], 'sh', ...rest.slice(zsh + 4)], { env: inherited, encoding: 'utf8' });
+  // A plain sh in the login shell's place: the variables go before any shell runs, without sourcing /etc/profile.
+  const out = execFileSync(env, [...rest.slice(0, shAt), '/bin/sh', '-c', shellScript(argv), 'sh', ...shellArgs(argv)], { env: inherited, encoding: 'utf8' });
   assert.equal(out, 'unset|unset|unset|1|a b');
 });
 

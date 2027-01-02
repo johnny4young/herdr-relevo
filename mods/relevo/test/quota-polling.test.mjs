@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { URL, fileURLToPath } from "node:url";
 import { setImmediate } from "node:timers";
 import { fake, resetFake } from "./fake/herdr.mjs";
+import { SHELL_DISPATCH, shellScript } from "../lib/session-env.js";
 
 const { CLI_FOUND, CODEX } = await import("../accounts.js");
 const { collectQuotas, quotaPollingMode, resetQuotaCaches } = await import("../quota.js");
@@ -271,8 +272,8 @@ test("codex app-server runs the launcher in the interactive login shell, as sess
   const out = await collectQuotas({ QUOTA_POLLING: "passive" });
   assert.equal(out.codex.rate_limits.five_hour.used_percentage, 18);
   assert.equal(seen.length, 1);
-  assert.equal(seen[0].at(-2), "-ilc");
-  assert.match(seen[0].at(-1), /; cx app-server \);/);
+  assert.ok(seen[0].includes(SHELL_DISPATCH));
+  assert.match(shellScript(seen[0]), /; cx app-server \);/);
 });
 
 test("passive mode starts codex app-server only once Reviews has seen the Codex CLI", async () => {

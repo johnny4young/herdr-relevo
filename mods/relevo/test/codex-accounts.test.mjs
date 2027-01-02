@@ -21,7 +21,7 @@ import {
   normalizeCodexRelHome,
 } from "../lib/codex-home.js";
 import { PROVIDERS, accountOfApp } from "../lib/providers.js";
-import { PARENT_SESSION } from "../lib/session-env.js";
+import { PARENT_SESSION, shellArgs, shellScript } from "../lib/session-env.js";
 import { handoffPlan, terminalAccount } from "../lib/handoff.js";
 import { missingAccountOf } from "../lib/revive.js";
 import { addCodex, emptyState, rekeyCodexRows, reportOf } from "../lib/usage-scan.js";
@@ -213,12 +213,12 @@ test("launchArgv and codexAppServer quote CODEX_HOME safely and isolate .codex f
 
   // Custom home uses safe positional quoting; default home under multi-account unsets CODEX_HOME.
   const workArgv = launchArgv("codex-work", "hi", ["-m", "gpt-x"]);
-  const workScript = workArgv[workArgv.indexOf("-ilc") + 1];
+  const workScript = shellScript(workArgv);
   assert.match(workScript, /^export CODEX_HOME="\$HOME\/""\$1"; codex -p work /);
-  assert.equal(workArgv[workArgv.indexOf("-ilc") + 3], ".codex-work");
+  assert.equal(shellArgs(workArgv)[0], ".codex-work");
 
   const personalArgv = launchArgv("codex-personal", "hi");
-  const personalScript = personalArgv[personalArgv.indexOf("-ilc") + 1];
+  const personalScript = shellScript(personalArgv);
   assert.match(personalScript, /^unset CODEX_HOME; codex /);
 
   // Real zsh proof: even when .zshrc exports CODEX_HOME=$HOME/.codex-work, personal runs with CODEX_HOME unset
@@ -521,7 +521,7 @@ test("ReviveWatch labels Codex before session arrives, clears stale labels, boun
   };
   await restartDroppedAgent(entry);
   const launched = fake.runs.at(-1)[1].argv;
-  const script = launched[launched.indexOf("-ilc") + 1];
+  const script = shellScript(launched);
   assert.match(script, /CODEX_HOME="\$1".*codex -p work/);
 });
 
@@ -894,7 +894,7 @@ test("a dropped Codex session goes on only with the account of its folder", asyn
   setTwoCodexAccounts();
   CODEX_ACCOUNTS.reverse();
   const entry = { kind: "codex", session: "sess-old-1", argv: ["codex"], cwd: "/code/app", boot: "1000.1" };
-  const script = () => { const { argv } = fake.runs.at(-1)[1]; return argv[argv.indexOf("-ilc") + 1]; };
+  const script = () => shellScript(fake.runs.at(-1)[1].argv);
   assert.equal((await restartDroppedAgent({ ...entry, address: "t-old" })).status, "restarted");
   assert.match(script(), /^unset CODEX_HOME; codex "\$@"/, "a record from before the list ran on ~/.codex");
   const runs = fake.runs.length;

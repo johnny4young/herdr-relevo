@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Linux agent launches, background session discovery, and time tracking work without `zsh` or macOS sleep checks.** Login-shell dispatch now honors an executable `zsh`/`bash` `$SHELL` on Linux and falls back through `zsh`, `bash`, and `/bin/sh` (keeping `zsh` first on macOS), background Claude polling uses POSIX `printf`, and ledger/turn sleep tracking skips macOS `sysctl`/`perl` on Linux.
 - **Run writers are explicitly told not to commit.** `mods/relevo/runtime/roles/executor.md` now instructs executors to leave changes uncommitted so Relevo creates the commit only when you accept.
 
 ## 0.33.0 · 2026-12-30

@@ -124,6 +124,11 @@ test("a tab's command runs in a shell that stays: it reads as that command, ende
   assert.equal(calls(/^hc send w1/).at(-1), "hc send w1 mytool attach --session-id 42 --port 42", "a command is typed as it was");
   const odd = terminalRow(term("w3", { argv: [...wrap.slice(0, 4), "echo", "a\u001b[201~b"] }), { now: NOW });
   assert.deepEqual([odd.rerun, odd.canRestart], [null, false], "a control character is never typed back");
+  const { shellArgv } = await import("../lib/session-env.js");
+  const launched = shellArgv('claude --resume "$1"', "id-1");
+  const wrappedLaunch = terminalRow(term("w4", { argv: [...wrap.slice(0, 4), ...launched] }), { now: NOW });
+  assert.equal(wrappedLaunch.canRestart, true, "shellArgv stays single-line and typable");
+  assert.deepEqual(wrappedLaunch.rerun, launched);
 });
 
 test("Maintenance marks another machine's terminals and leaves out those of a machine Herdr can't reach", async () => {

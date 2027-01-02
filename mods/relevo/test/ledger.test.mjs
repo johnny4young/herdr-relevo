@@ -396,3 +396,41 @@ test("sleep gaps close open stretches at the last tick instead of counting overn
   assert.equal(t1Rows.length, 1);
   assert.equal(t1Rows[0].end - t1Rows[0].start, 120);
 });
+
+test("on Linux, ledgerTick and pauseSince never call sysctl or /usr/bin/perl and close gaps at the last tick", async (t) => {
+  const start = new Date().setHours(9, 0, 0, 0);
+  mock.timers.enable({ apis: ["Date"], now: start });
+  t.after(() => mock.timers.reset());
+  const { main } = repos(t);
+  const git = fake.exec;
+  const appended = [];
+  const forbidden = [];
+  fake.window = { platform: "linux", titlebar: "none", active: true };
+  fake.exec = (cmd, args, options) => {
+    if (cmd === "sysctl" || cmd === "/usr/bin/perl") {
+      forbidden.push(cmd);
+      return { code: 127, stdout: "", stderr: "not found" };
+    }
+    if (cmd === "sh" && args[1]?.includes("ledger")) {
+      appended.push(...args[4].split("\n").map((l) => JSON.parse(l)));
+      return { code: 0, stdout: "" };
+    }
+    return git(cmd, args, options);
+  };
+
+  const last = Math.round(start / 1000) - 600;
+  const ans = await pauseSince(last, 0);
+  assert.deepEqual(ans, { pause: { from: last, to: Math.round(start / 1000) }, total: null });
+
+  working(["t1", main]);
+  await ledgerTick();
+  for (let i = 0; i < 10; i++) {
+    mock.timers.tick(30_000);
+    await ledgerTick();
+  }
+  mock.timers.tick(55 * 60_000);
+  await ledgerTick();
+  assert.deepEqual(forbidden, [], "Linux must never invoke macOS sysctl or /usr/bin/perl");
+  assert.equal(appended.length, 1);
+  assert.equal(appended[0].end - appended[0].start, 300);
+});

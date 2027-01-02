@@ -13,6 +13,7 @@ import { fakeHost, withProcesses } from "./fake/process.mjs";
 import { accountFromTranscript, isSettled } from "../lib/desktop.js";
 import { handoffNotice, outcomesFolder, pullNotice, sendNotice } from "../lib/handoff.js";
 import { forkArgv } from "../lib/launch.js";
+import { shellArgs, shellScript } from "../lib/session-env.js";
 import { forkDesktop } from "../runtime/fork-desktop.mjs";
 import { clearAndSend } from "../runtime/clear-send.mjs";
 import { seedResume, takeOutcomes } from "../runtime/handoff.mjs";
@@ -331,10 +332,10 @@ test("the runtime opens the copy with the reply, and refuses an id that isn't a 
 
 test("forkArgv omits CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG by default and sets it only when opted in", () => {
   const def = forkArgv(acct.key, CLI);
-  assert.doesNotMatch(def[def.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
+  assert.doesNotMatch(shellScript(def), /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
   const optIn = forkArgv(acct.key, CLI, null, { accountDialog: "skip" });
-  assert.match(optIn[optIn.indexOf("-ilc") + 1], /^export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG="\$1"; /);
-  assert.equal(optIn[optIn.indexOf("-ilc") + 3], "1");
+  assert.match(shellScript(optIn), /^export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG="\$1"; /);
+  assert.equal(shellArgs(optIn)[0], "1");
 });
 
 test("blocked Desktop Reply warns, leaves the Desktop row unsettled, and does not reopen the reply field", async () => {
@@ -403,8 +404,10 @@ test("a launch doesn't take the skipped account prompt of the session Herdr star
   const env = { ...process.env, PATH: `${root}:${process.env.PATH}`, CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1" };
   // sh in place of the login shell, whose own files would change the PATH.
   const seen = (accountDialog) => {
-    const [bin, ...args] = forkArgv(acct.key, CLI, null, { accountDialog }).map((word) => (word === "zsh" ? "sh" : word === "-ilc" ? "-c" : word));
-    return execFileSync(bin, args, { env, encoding: "utf8" });
+    const argv = forkArgv(acct.key, CLI, null, { accountDialog });
+    const [bin, ...rest] = argv;
+    const shAt = rest.indexOf("/bin/sh");
+    return execFileSync(bin, [...rest.slice(0, shAt), "/bin/sh", "-c", shellScript(argv), "sh", ...shellArgs(argv)], { env, encoding: "utf8" });
   };
   assert.deepEqual([seen("ask"), seen("skip")], ["unset", "1"]);
 });

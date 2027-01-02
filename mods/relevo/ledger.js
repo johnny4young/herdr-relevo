@@ -2,6 +2,7 @@ import { agents, panes, terminals, exec, home, shared, setShared, readTextFile }
 import { repoOfGitDir, totals, week, weekStart } from "./lib/ledger.js";
 import { timeWithin } from "./lib/away.js";
 import { gitRead } from "./lib/git.js";
+import { isMacOS } from "./lib/platform.js";
 import { terminalAccountOf } from "./accounts.js";
 export { duration } from "./lib/time.js";
 
@@ -62,7 +63,9 @@ function sleepTimes() {
 // the `base` for the next gap. Several sleeps make one pause as long as all of them, up to the last wake; without a base
 // only the last sleep is known. With no answer (another system, an error) the whole gap is the pause.
 export async function pauseSince(last, base) {
-  const now = Math.round(Date.now() / 1000), [times, clock] = await sleepTimes();
+  const now = Math.round(Date.now() / 1000);
+  if (!isMacOS()) return { pause: { from: last, to: now }, total: null };
+  const [times, clock] = await sleepTimes();
   const [slept, woke, booted] = [...times.matchAll(/\{ sec = (\d+)/g)].map((m) => Number(m[1]));
   const total = booted !== undefined && /^-?\d/.test(clock) ? Number(clock) : null;
   if (booted === undefined || booted > last) return { pause: { from: last, to: now }, total };
@@ -73,6 +76,7 @@ export async function pauseSince(last, base) {
 
 // Keeps SLEPT current without holding the tick. `seen` moves only with an answer, so a read cut off is asked again.
 function noteSleep() {
+  if (!isMacOS()) return;
   const now = Date.now() / 1000, base = shared(SLEPT), last = seen ?? (Number.isFinite(base) ? shared(TICK) : null);
   if (Number.isFinite(last) && Math.abs(now - last) < LATE_S) {
     seen = now;

@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { fake, resetFake, calls } from "./fake/herdr.mjs";
 import { click, fakeCx, find, text, flush as settle } from "./fake/ui.mjs";
 import { fakeHost, tempHome, withProcesses } from "./fake/process.mjs";
+import { shellArgs, shellScript } from "../lib/session-env.js";
 
 const { Handoff, handoffAgent, openHandoff, stoppedFableAgent, openDesktopHandoff, handoffFrom, closeHandedOff, tellHandoff } = await import("../handoff.js");
 const { REVIEWER_SESSION_LABEL } = await import("../lib/agent-wait.js");
@@ -353,12 +354,10 @@ test("the sidebar's commands open the popup for that agent and close it", () => 
 });
 
 function runShellArgv(argv, { dir, home }) {
-  const idx = argv.indexOf("-ilc");
-  assert.ok(idx >= 0, "argv must invoke shell with -ilc");
-  const script = argv[idx + 1];
-  const rest = argv.slice(idx + 2);
+  const script = shellScript(argv);
+  assert.ok(script != null, "argv must carry a shell script");
   // Run with sh -c (non-interactive, no dotfiles) so the script + positional args execute hermetically.
-  return JSON.parse(execFileSync("sh", ["-c", script, ...(rest.length ? rest : ["sh"])], {
+  return JSON.parse(execFileSync("sh", ["-c", script, "sh", ...shellArgs(argv)], {
     encoding: "utf8",
     env: { PATH: `${dir}:${dirname(process.execPath)}:/usr/bin:/bin`, HOME: home },
   }));
@@ -391,7 +390,7 @@ test("launchArgv and resumeArgv pass env via positional parameters without shell
     const argv = launchArgv(acct.key, "continue here", ["--resume", UUID, "--fork-session"], {
       env: { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1", WEIRD_VAL: dangerous },
     });
-    const script = argv[argv.indexOf("-ilc") + 1];
+    const script = shellScript(argv);
     assert.ok(!script.includes(dangerous), "env value must never be interpolated into shell script");
     assert.ok(!script.includes(UUID), "session id must remain positional");
     assert.match(script, /^export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG="\$1" WEIRD_VAL="\$2"; /);
@@ -422,7 +421,7 @@ test("launchArgv and resumeArgv pass env via positional parameters without shell
 
   // resumeArgv supports optional env without altering default output.
   const plainResume = resumeArgv(TO.key, UUID);
-  assert.equal(plainResume[plainResume.indexOf("-ilc") + 1], `${TO.launcher} --resume "$1"`);
+  assert.equal(shellScript(plainResume), `${TO.launcher} --resume "$1"`);
   const envResume = resumeArgv(TO.key, UUID, { env: { CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG: "1", WEIRD_VAL: dangerous } });
   const envResumeOut = runShellArgv(envResume, { dir, home: fakeHome });
   assert.equal(envResumeOut.dialog, "1");
@@ -449,9 +448,9 @@ test("resume handoff sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 only when opted i
   go({ transcript: SESSION, config: SKIP });
   await flush();
   const resumeArgvCall = tabNews()[0].argv;
-  const resumeScript = resumeArgvCall[resumeArgvCall.indexOf("-ilc") + 1];
+  const resumeScript = shellScript(resumeArgvCall);
   assert.match(resumeScript, /^export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG="\$1"; /);
-  assert.equal(resumeArgvCall[resumeArgvCall.indexOf("-ilc") + 3], "1");
+  assert.equal(shellArgs(resumeArgvCall)[0], "1");
 
   // The process reads the saved choice itself: "ask" saved while an older popup still says "skip" omits it.
   answering((cmd, args) => (cmd === "hc" && args[0] === "interrupt" ? outcome("stopped") : null), { config: ASK });
@@ -460,7 +459,7 @@ test("resume handoff sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 only when opted i
   go({ transcript: SESSION, config: SKIP });
   await flush();
   const askArgvCall = tabNews()[0].argv;
-  assert.doesNotMatch(askArgvCall[askArgvCall.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
+  assert.doesNotMatch(shellScript(askArgvCall), /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
 
   // Note handoff (no transcript) does not set it and does not prompt.
   fake.runs.length = 0;
@@ -468,7 +467,7 @@ test("resume handoff sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 only when opted i
   go({ transcript: null });
   await flush();
   const noteArgvCall = tabNews()[0].argv;
-  assert.doesNotMatch(noteArgvCall[noteArgvCall.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
+  assert.doesNotMatch(shellScript(noteArgvCall), /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
 
   // Cache-expiry handoff uses a note, skips the prompt, and does not set the env var.
   fake.runs.length = 0;
@@ -476,7 +475,7 @@ test("resume handoff sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 only when opted i
   go({ transcript: SESSION, reason: "cache" });
   await flush();
   const cacheArgvCall = tabNews()[0].argv;
-  assert.doesNotMatch(cacheArgvCall[cacheArgvCall.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
+  assert.doesNotMatch(shellScript(cacheArgvCall), /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
 
   // Cross-provider handoff to Codex does not prompt and does not set it.
   fake.runs.length = 0;
@@ -490,7 +489,7 @@ test("resume handoff sets CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 only when opted i
   part.go(CODEX.key, cx);
   await flush();
   const codexArgvCall = tabNews()[0].argv;
-  assert.doesNotMatch(codexArgvCall[codexArgvCall.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
+  assert.doesNotMatch(shellScript(codexArgvCall), /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
 });
 
 test("a spawned agent that clears blocked to working emits Continued on", async () => {
@@ -901,9 +900,9 @@ test("choosing Skip prompt sets env var, closes overlay before saving, and persi
   await flush();
 
   const argv = tabNews()[0].argv;
-  const script = argv[argv.indexOf("-ilc") + 1];
+  const script = shellScript(argv);
   assert.match(script, /^export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG="\$1"; /);
-  assert.equal(argv[argv.indexOf("-ilc") + 3], "1");
+  assert.equal(shellArgs(argv)[0], "1");
   assert.deepEqual(fake.closedOverlays, ["ov"]);
   assert.equal(readFileSync(configFile, "utf8").replace(/\n\/\/ "ask".*\nexport const HANDOFF_ACCOUNT_DIALOG = "skip";\n$/, ""), EXAMPLE, "the rest of the file stays as it was");
 
@@ -917,7 +916,7 @@ test("choosing Skip prompt sets env var, closes overlay before saving, and persi
   assert.equal(find(fresh.render(), "handoff-account-dialog"), null, "persisted choice skips prompt on restart");
   await flush();
   const nextArgv = tabNews()[0].argv;
-  assert.match(nextArgv[nextArgv.indexOf("-ilc") + 1], /^export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG="\$1"; /);
+  assert.match(shellScript(nextArgv), /^export CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG="\$1"; /);
 });
 
 test("choosing Let Claude ask omits env var, reports blocked tab, and persists across restart", async (t) => {
@@ -938,7 +937,7 @@ test("choosing Let Claude ask omits env var, reports blocked tab, and persists a
   await sidebar.close(fakeCx());
 
   const argv = tabNews()[0].argv;
-  assert.doesNotMatch(argv[argv.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
+  assert.doesNotMatch(shellScript(argv), /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
   const notice = fake.notices.at(-1);
   assert.equal(notice.title, `${TO.label} is waiting for a response in ${TAB}`);
   assert.equal(notice.level, "warning");
@@ -954,7 +953,7 @@ test("choosing Let Claude ask omits env var, reports blocked tab, and persists a
   fresh.go(TO.key, waits = fakeCx());
   assert.equal(find(fresh.render(), "handoff-account-dialog"), null);
   await flush();
-  assert.doesNotMatch(tabNews()[0].argv[tabNews()[0].argv.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
+  assert.doesNotMatch(shellScript(tabNews()[0].argv), /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
 });
 
 test("a double click on an account doesn't answer the step it opens", () => {
@@ -981,7 +980,7 @@ test("direct runtime handoff is fail-closed without accountDialog and rejects in
   fake.agents.push(agent("t2", { status: "working" }));
   const res = await ask({}, { config: {} });
   assert.equal(res.error, undefined);
-  assert.doesNotMatch(tabNews()[0].argv[tabNews()[0].argv.indexOf("-ilc") + 1], /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
+  assert.doesNotMatch(shellScript(tabNews()[0].argv), /CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG/);
   kept();
 
   await assert.rejects(

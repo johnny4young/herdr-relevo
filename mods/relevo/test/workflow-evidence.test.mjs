@@ -105,13 +105,15 @@ test('a stopped check answers even when a process that left its group holds its 
 
 test('checks get the login shell\'s PATH, and the running node when the shell gives nothing', async () => {
   const { readLoginEnv } = await import('../runtime/process.mjs');
+  const { SHELL_DISPATCH, shellScript } = await import('../lib/session-env.js');
   const { dirname } = await import('node:path');
   let argv;
   const env = await readLoginEnv(async (a) => { argv = a; return { code: 0, stdout: 'Welcome!\n__relevo_path__/opt/fnm/node/bin:/usr/bin' }; });
   assert.equal(env.PATH, `/opt/fnm/node/bin:/usr/bin:${dirname(process.execPath)}`);
-  assert.deepEqual(argv.slice(-3, -1), ['zsh', '-ilc']);
+  assert.deepEqual(argv.slice(-5, -1), ['/bin/sh', '-c', SHELL_DISPATCH, 'sh']);
+  assert.match(shellScript(argv), /__relevo_path__/);
   assert.ok(argv.includes('CLAUDE_CODE_CHILD_SESSION'));
-  for (const failed of [async () => ({ code: 1, stdout: '' }), async () => { throw new Error('no zsh'); }]) {
+  for (const failed of [async () => ({ code: 1, stdout: '' }), async () => { throw new Error('no shell'); }]) {
     assert.equal((await readLoginEnv(failed)).PATH, `${process.env.PATH}:${dirname(process.execPath)}`);
   }
 });
@@ -124,4 +126,30 @@ test('a check runs with the PATH it is given', async () => {
   const [result] = await runChecks(dir, [['only-here']], { env: { PATH: `${dir}:/usr/bin:/bin` } });
   assert.deepEqual([result.code, result.stdout], [0, 'found\n']);
   await rm(dir, { recursive: true, force: true });
+});
+
+test('readLoginEnv loads PATH under bash and /bin/sh when zsh is not on PATH', async () => {
+  const { readLoginEnv, run } = await import('../runtime/process.mjs');
+  const { spawnSync } = await import('node:child_process');
+  const { symlink, mkdir } = await import('node:fs/promises');
+  const bash = spawnSync('sh', ['-c', 'command -v bash'], { encoding: 'utf8' }).stdout.trim();
+  const dir = await mkdtemp(join(tmpdir(), 'relevo-login-env-'));
+  try {
+    const bin = join(dir, 'bin');
+    const extra = join(dir, 'custom-tools');
+    await mkdir(bin, { recursive: true });
+    await mkdir(extra, { recursive: true });
+    await writeFile(join(dir, '.bash_profile'), `export PATH="${extra}:$PATH"\n`);
+    await writeFile(join(dir, '.profile'), `export PATH="${extra}:$PATH"\n`);
+    if (bash) {
+      await symlink(bash, join(bin, 'bash'));
+      const env = await readLoginEnv((argv, opts) => run(argv, { ...opts, env: { HOME: dir, PATH: bin, SHELL: bash, TERM: 'dumb' } }));
+      assert.ok(env.PATH.split(':').includes(extra), `bash login PATH should include ${extra}: ${env.PATH}`);
+      await rm(join(bin, 'bash'));
+    }
+    const shEnv = await readLoginEnv((argv, opts) => run(argv, { ...opts, env: { HOME: dir, PATH: bin, SHELL: '/usr/bin/fish', TERM: 'dumb' } }));
+    assert.ok(shEnv.PATH.split(':').includes(extra), `sh login PATH should include ${extra}: ${shEnv.PATH}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

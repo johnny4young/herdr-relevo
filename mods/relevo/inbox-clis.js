@@ -5,7 +5,7 @@ import { CLI_FOUND, allAccounts, isOn } from "./accounts.js";
 import { FIND_SCRIPT, bins, cliOffers, parseIntegrations, withCli } from "./lib/clis.js";
 import { PROVIDERS, providerOf } from "./lib/providers.js";
 import { WRITE_SCRIPT, renderConfig } from "./lib/settings.js";
-import { shellArgv } from "./lib/session-env.js";
+import { cleanShellStderr, shellArgv } from "./lib/session-env.js";
 import { joined, keysOf, legHeader } from "./ui.js";
 import { taskBag } from "./lib/tasks.js";
 
@@ -66,7 +66,7 @@ export class CliViews {
     cx.spawn(async (cx) => {
       const r = await login('herdr integration install "$1"', o.p.integration).catch((e) => ({ code: 1, stderr: String(e) }));
       this.cliBusy = null;
-      this.cliError = r.code === 0 ? null : { id: o.id, text: r.stderr?.trim() || `herdr integration install ${o.p.integration} failed` };
+      this.cliError = r.code === 0 ? null : { id: o.id, text: cleanShellStderr(r.stderr) || `herdr integration install ${o.p.integration} failed` };
       if (taskBag(this).closed) return;
       this.scanClis(cx);
       cx.notify();

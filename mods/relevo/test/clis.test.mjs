@@ -12,6 +12,7 @@ import * as example from "../config.example.js";
 import { FIND_SCRIPT, cliOffers, newAccount, parseIntegrations, withCli } from "../lib/clis.js";
 import { renderConfig, validate } from "../lib/settings.js";
 import { PROVIDERS } from "../lib/providers.js";
+import { shellArgs, shellScript } from "../lib/session-env.js";
 
 const plain = (m) => JSON.parse(JSON.stringify({ ...m }));
 const STATUS = `pi: current (v9) (/h/.pi/agent/extensions/herdr-agent-state.ts)
@@ -82,16 +83,18 @@ test("FIND_SCRIPT names only the CLIs on PATH", async () => {
 
 test("an agent CLI starts on its own first-prompt flags", async () => {
   const { launchArgv } = await import("../accounts.js");
-  assert.deepEqual(launchArgv("personal", "hi", ["-x"]).slice(-5), ["-ilc", 'claude "$2" "$1"', "zsh", "hi", "-x"]);
+  const argv = launchArgv("personal", "hi", ["-x"]);
+  assert.equal(shellScript(argv), 'claude "$2" "$1"');
+  assert.deepEqual(shellArgs(argv), ["hi", "-x"]);
   assert.deepEqual(PROVIDERS.agy.promptArgs("hi"), ["-i", "hi"]);
 });
 
 test("Now lists a CLI found on the machine, and Activate writes it into config.js", async () => {
   const writes = [];
   fake.exec = (cmd, args) => {
-    const line = (args ?? []).join(" ");
-    if (line.includes("command -v")) return { code: 0, stdout: "claude\ncodex\nagy\n" };
-    if (line.includes("herdr integration status")) return { code: 0, stdout: STATUS };
+    const script = shellScript(args) ?? "";
+    if (script.includes("command -v")) return { code: 0, stdout: "claude\ncodex\nagy\n" };
+    if (script.includes("herdr integration status")) return { code: 0, stdout: STATUS };
     if (cmd === "sh" && args[1]?.includes("mktemp")) { writes.push(args.at(-1)); return { code: 0, stdout: "" }; }
     return null;
   };
@@ -117,4 +120,22 @@ test("Antigravity is full while one of its agents reports its quota reached, and
   assert.equal(q.h5.pct, 100);
   assert.equal(full(q), "5h");
   assert.equal(reportedQuota(PROVIDERS.agy, [{ agent: "agy", report: { msg: "Approve Bash: rm a.txt" } }, { agent: "claude", report: { msg } }]), null);
+});
+
+test("updateHook strips non-TTY bash job-control noise so silent failures show the fallback message", async () => {
+  const bashNoise = "bash: cannot set terminal process group (42): Inappropriate ioctl for device\nbash: no job control in this shell\n";
+  fake.exec = (_cmd, args) => {
+    const script = shellScript(args) ?? "";
+    if (script.includes("command -v")) return { code: 0, stdout: "claude\ncodex\n" };
+    if (script.includes("herdr integration status")) return { code: 0, stdout: STATUS };
+    if (script.includes("herdr integration install")) return { code: 1, stdout: "", stderr: bashNoise };
+    return null;
+  };
+  const { Inbox } = await import("../inbox.js");
+  const inbox = new Inbox(), cx = fakeCx();
+  inbox.init({}, cx);
+  for (let i = 0; i < 5; i++) await flush();
+  click(find(inbox.render(cx), "cli-codex-hook"), cx);
+  for (let i = 0; i < 5; i++) await flush();
+  assert.equal(inbox.cliError?.text, "herdr integration install codex failed");
 });

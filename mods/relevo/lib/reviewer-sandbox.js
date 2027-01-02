@@ -4,7 +4,7 @@ import { CODEX_ACCOUNTS, launchArgv, providerFor, refuseUnknownHomes } from "./l
 import { codexAuthSecrets } from "./codex-home.js";
 import { PROBE_MARK, activeCodexProjectLayers } from "./providers.js";
 import { baseBin } from "./revive.js";
-import { withoutProfile, wrapServerLaunch } from "./session-env.js";
+import { cleanShellStderr, shellScript, withoutProfile, wrapServerLaunch } from "./session-env.js";
 
 const TIMEOUT = 20000;
 const CONFIG_TIMEOUT_MS = 20000;
@@ -13,7 +13,9 @@ const CONFIG_GRACE_MS = 30000;
 const setsSandbox = (word) => /^(-s|--(sandbox|yolo|dangerously-bypass-approvals-and-sandbox|approve-for-me)(=|$))/.test(word);
 // The words after the CLI in a launch's shell text. An alias or a wrapper script hides its own.
 function launcherWords(argv) {
-  const words = (argv[argv.indexOf("-ilc") + 1] ?? "").replace(/["'\\]/g, "").split(/\s+/);
+  const script = shellScript(argv);
+  if (script == null) return null;
+  const words = script.replace(/["'\\]/g, "").split(/\s+/);
   return words.slice(words.findIndex(baseBin) + 1);
 }
 
@@ -42,14 +44,16 @@ export function reviewerChecks({ exec, home, appHome, nodeBin, codexAuths = () =
     const tried = afterTrust ? provider.trustedReviewer(args, root) : args, probe = provider.reviewerProbe(tried, root, home(), auths);
     const head = afterTrust ? "Folder not trusted" : `${provider.short} did not open`;
     const launch = argvOf(probe), [cmd, ...rest] = launch;
-    for (const [from, words] of [["command", args], ["launcher", launcherWords(launch)]]) {
+    const launcher = launcherWords(launch);
+    if (!launcher) throw Error(`${head}: its launch command could not be read`);
+    for (const [from, words] of [["command", args], ["launcher", launcher]]) {
       const flag = words.find(setsSandbox)?.split("=")[0];
       if (flag) throw Error(`${head}: a reviewer can't run with the ${flag} in its ${from}`);
     }
     const r = await exec(cmd, rest, { cwd: root, timeout: TIMEOUT }).catch((error) => ({ code: -1, stderr: String(error?.message ?? error) }));
     const said = (r.stdout ?? "").split(/\r?\n/).findLast((line) => line.startsWith(PROBE_MARK))?.slice(PROBE_MARK.length);
     if (r.code !== 0 || said !== "ok") {
-      const why = said && said !== "ok" ? said : (r.stderr ?? "").trim().split(/\r?\n/).at(-1) || `\`${provider.bin} sandbox\` did not answer`;
+      const why = said && said !== "ok" ? said : cleanShellStderr(r.stderr).split("\n").at(-1) || `\`${provider.bin} sandbox\` did not answer`;
       throw Error(`${head}: its reviewer sandbox does not hold in ${root} (${why})`);
     }
     const configProbe = provider.reviewerConfigProbe?.(tried);
@@ -65,7 +69,7 @@ export function reviewerChecks({ exec, home, appHome, nodeBin, codexAuths = () =
     if (c.code !== 0 || !parsed) {
       const why = c.code === 124
         ? "codex app-server timed out"
-        : (c.stderr ?? "").trim().split(/\r?\n/).at(-1) || `\`${provider.bin} app-server\` did not answer`;
+        : cleanShellStderr(c.stderr).split("\n").at(-1) || `\`${provider.bin} app-server\` did not answer`;
       throw Error(`${head}: could not verify project config isolation in ${root} (${why})`);
     }
     let active;
