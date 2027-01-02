@@ -22,7 +22,8 @@ import {
 import { gitRead, githubRepo, withoutLogin } from "../lib/git.js";
 import { baseBin } from "../lib/revive.js";
 import { isAgent } from "../lib/terminals.js";
-import { atomicText, ensurePrivateDir, pause, readRegularJson, updateLocked, withFileLock } from "./store.mjs";
+import { processIdentity, selfProcessIdentity } from "./process.mjs";
+import { alive, atomicText, ensurePrivateDir, pause, readRegularJson, updateLocked, withFileLock } from "./store.mjs";
 
 const cliPath = fileURLToPath(import.meta.url);
 const STATE_ROOT_REL = path.join(".local", "state", "relevo");
@@ -227,6 +228,34 @@ function isAgentTerminal(term, tid) {
   return [name, ...argv.slice(0, 2)].some((word) => baseBin(word));
 }
 
+// The runs coordinator, as runtime/cli.mjs starts it.
+export const isCoordinator = (argv) => argv?.at(-1) === "serve" && argv.at(-3) === "--home" && Boolean(argv.at(-4)?.endsWith("/runtime/cli.mjs"));
+
+const checksDir = (home) => path.join(path.resolve(home), STATE_ROOT_REL, "secrets", "checks");
+
+// For runCheck's `started`. One coordinator runs every repository's checks, so each check's repository is kept by its
+// pid while it runs. Without a record the check still runs, and is refused secrets.
+export const recordCheck = (folder, home = os.homedir()) => (pid) => {
+  try {
+    const file = path.join(checksDir(home), `${pid}.json`);
+    atomicText(file, JSON.stringify({ coordinator: { pid: process.pid, started: selfProcessIdentity()?.started }, folder }), { boundary: path.join(path.resolve(home), STATE_ROOT_REL) });
+    return () => { try { fs.rmSync(file, { force: true }); } catch { /* sweepDrops takes it */ } };
+  } catch { return null; }
+};
+
+// A record left by a coordinator that was killed names that one: its pid and its start time both have to match.
+function checkFolder(pid, coordinator, home) {
+  try {
+    const file = path.join(checksDir(home), `${pid}.json`);
+    let read = readRegularJson(file);
+    // It is written right after the check starts.
+    for (let tries = 0; read.status === "missing" && tries < 10; tries++) { pause(100); read = readRegularJson(file); }
+    const by = read.data?.coordinator;
+    if (by?.pid === coordinator && by.started && by.started === processIdentity(coordinator)?.started && read.data.folder) return read.data.folder;
+  } catch { /* refused below */ }
+  throw Error("Could not tell which run this check belongs to");
+}
+
 function liveTerminal(tid, execSync) {
   if (!LOCAL_TID.test(tid)) return null;
   for (let tries = 0; ; tries++) {
@@ -242,10 +271,12 @@ function liveTerminal(tid, execSync) {
 }
 
 // What an agent starts with `hc run` has a terminal of its own, so the agent is looked for in the ones above it too.
-// One above an agent can be gone: a run's agents outlive what started them.
+// One above an agent can be gone: a run's agents outlive what started them. Nothing above the coordinator decides: it runs
+// the checks of every repository.
 function agentOf(tid, term, execSync) {
   let agent = null;
   for (let hops = 0; hops < 32; hops++) {
+    if (isCoordinator(term.argv) || isCoordinator(term.foreground?.argv)) return agent ?? { tid, check: true };
     if (isReviewerTerminal(term)) throw Error("Reviewer agents cannot request or use secrets");
     if (!agent && isAgentTerminal(term, tid)) agent = { tid, folder: secretFolder(term) };
     if (!term.parent) return agent;
@@ -258,7 +289,7 @@ function agentOf(tid, term, execSync) {
 }
 
 // An agent's request goes on its own terminal, where its folder is the one Reviews saves for.
-function verifyCallerTerminal(env, execSync = execFileSync, { requireTerminal = true } = {}) {
+function verifyCallerTerminal(env, execSync = execFileSync, { requireTerminal = true, home } = {}) {
   const tid = String(env.HC_TERMINAL_ID ?? "").trim();
   if (!tid) {
     if (requireTerminal) throw Error("relevo-secret ask/cancel requires a local Herdr terminal ($HC_TERMINAL_ID)");
@@ -273,15 +304,20 @@ function verifyCallerTerminal(env, execSync = execFileSync, { requireTerminal = 
   const termPids = new Set([term.pid, term.foreground?.pid].filter((p) => Number.isInteger(p) && p > 1));
   if (!termPids.size) throw Error(`Could not verify process ancestry for terminal ${tid}`);
   const seen = new Set();
-  let pid = process.pid;
+  let pid = process.pid, below = null;
   let matched = termPids.has(pid);
   for (let i = 0; !matched && i < 64; i++) {
+    below = pid;
     pid = parentPidOf(pid, execSync);
     if (pid <= 1 || seen.has(pid)) break;
     seen.add(pid);
     if (termPids.has(pid)) matched = true;
   }
   if (!matched) throw Error(`This process does not belong to terminal ${tid}. ${PERSON_HINT}`);
+  if (agent?.check) {
+    if (agent.tid !== tid) throw Error("A run's check has to call relevo-secret itself, not through hc run");
+    return { ...agent, agent: true, folder: checkFolder(below, pid, home) };
+  }
   return agent ? { ...agent, agent: true } : { tid, agent: false };
 }
 
@@ -325,7 +361,8 @@ async function takeDropped(folder, home, waitMs) {
   }
 }
 
-// What a save that was killed left behind. A save takes its value within seconds, so an older one is nobody's.
+// What a save or a coordinator that was killed left behind. A save takes its value within seconds, so an older one is
+// nobody's.
 export function sweepDrops(home = os.homedir()) {
   const drop = dropFolder(home);
   let names = [];
@@ -336,6 +373,10 @@ export function sweepDrops(home = os.homedir()) {
       if (/^ask[-.]/.test(name) && Date.now() - fs.lstatSync(left).mtimeMs > DROP_KEPT_MS) fs.rmSync(left, { recursive: true, force: true });
     } catch { /* gone, or it can't be removed: the others still go */ }
   }
+  try {
+    const checks = checksDir(home);
+    for (const name of fs.readdirSync(checks)) if (/^\d+\.json$/.test(name) && !alive(parseInt(name, 10))) fs.rmSync(path.join(checks, name), { force: true });
+  } catch { /* no check yet */ }
 }
 
 function gitText(dir, execSync, ...read) {
@@ -373,7 +414,7 @@ function repoFor(caller, flags, env, cwd, execSync) {
   if (!flags.repo || flags.repo === own) return own;
   const origin = caller.folder ? githubRepo(withoutLogin(gitText(caller.folder, execSync, "remote", "get-url", "origin"))) : null;
   if (origin?.toLowerCase() === flags.repo.toLowerCase()) return flags.repo;
-  throw Error(`This agent works in ${[own, origin].filter(Boolean).join(", ") || "no repository"} and cannot use secrets for ${flags.repo}`);
+  throw Error(`This ${caller.check ? "check" : "agent"} works in ${[own, origin].filter(Boolean).join(", ") || "no repository"} and cannot use secrets for ${flags.repo}`);
 }
 
 function readStdinSync() {
@@ -408,6 +449,7 @@ function scopeFromFlags(flags) {
 
 const SUBCOMMANDS = new Set(["set", "rm", "names", "list", "ask", "cancel", "run"]);
 const PERSON_ONLY = new Set(["set", "rm", "names"]);
+const CHECK_CAN = new Set(["list", "run"]);
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const home = deps.home ?? os.homedir();
@@ -424,7 +466,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
 
   try {
     // Before a save takes its value: an agent can't use up the folder Reviews left for one.
-    const caller = SUBCOMMANDS.has(cmd) ? verifyCallerTerminal(env, execSync, { requireTerminal: cmd === "ask" || cmd === "cancel" }) : null;
+    const caller = SUBCOMMANDS.has(cmd) ? verifyCallerTerminal(env, execSync, { requireTerminal: cmd === "ask" || cmd === "cancel", home }) : null;
+    if (caller?.check && !CHECK_CAN.has(cmd)) throw Error(`A run's check can only use relevo-secret list and run. ${PERSON_HINT}`);
     if (caller?.agent && PERSON_ONLY.has(cmd)) {
       throw Error(`Only a person can use relevo-secret ${cmd}; an agent asks with: relevo-secret ask NAME --why "...". ${PERSON_HINT}`);
     };

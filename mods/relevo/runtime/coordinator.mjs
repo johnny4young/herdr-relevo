@@ -28,6 +28,7 @@ import {
   actorRoot, assertFree, roomFor, validateTask as validateTaskInput, planScopeIssue as checkPlanScope, dependencyWaitReason,
 } from './validation.mjs';
 import { changeOf } from './change-diff.mjs';
+import { recordCheck } from './secret-cli.mjs';
 import { REVIEWER_SESSION_LABEL } from '../lib/agent-wait.js';
 import { WAIT_RESET_LABEL } from '../lib/limit-wait.js';
 import { applyLimitStep, endLimitWait, limitStep, readHooklessTurn, seenTerminal } from './coordinator-quota.mjs';
@@ -144,6 +145,9 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
     return (tasks.find((t) => t.worktree?.path && !t.worktree.removed && same(t.worktree.path))
       ?? (removed ? tasks.findLast((t) => t.worktree?.removed && t.worktree.path === dir) : null))?.worktree.base ?? null;
   };
+  // The repository a task's checks run for, as Relevo recorded it: they can run in a copy of it.
+  const repoOf = (task) => task.worktree?.base ?? (task.reviewSource ? recordedBase(task.reviewSource, true) ?? task.reviewSource
+    : recordedBase(task.root) ?? task.pr?.clone ?? task.root);
   // Read through the git folder checkoutRepo trusts, or not at all.
   const sourceFp = async (source) => { const repo = await checkoutRepo(source, recordedBase(source)); return fingerprintImpl(source, repo.env, repo.common); };
   const indexDir = () => privateDir(path.join(dir, 'tmp'));
@@ -967,7 +971,7 @@ export function createRuntime({ home, userHome = os.homedir(), runCommand = run,
       .then(async (left) => {
         if (controller.signal.aborted) return [];
         const skipped = left?.venv ? task.checks.filter(needsVenv) : [];
-        const ran = await checksImpl(task.root, task.checks.filter((argv) => !skipped.includes(argv)), { signal: controller.signal, timeoutMs: Math.min(task.maxMinutes, 10) * 60000 });
+        const ran = await checksImpl(task.root, task.checks.filter((argv) => !skipped.includes(argv)), { signal: controller.signal, timeoutMs: Math.min(task.maxMinutes, 10) * 60000, started: recordCheck(repoOf(task), userHome) });
         return [...(left?.venv ? ran.map(withoutVenv) : ran), ...skipped.map((argv) => skippedCheck(argv, new Date(clock()).toISOString()))];
       })
       .then((checks) => { pending.checks = checks; }, (error) => { pending.error = error; })
