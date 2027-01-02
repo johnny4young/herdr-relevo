@@ -98,6 +98,20 @@ export class Workflow extends WorkflowDetail {
     }));
   }
 
+  // What a reload would lose: text this window does not save, or an action under way. A note whose task moved on is not text to keep.
+  inUse() {
+    const state = (id) => this.tasks?.find((task) => task.id === id)?.state;
+    const typed = (...keys) => keys.some((key) => this.form[key].value().trim());
+    const unsent = (drafts, open, key, waits) => Object.entries({ ...drafts, [open]: this.form[key].value() }).some(([id, text]) => text.trim() && waits(state(id)));
+    const edited = this.prefsData?.find((item) => item.id === this.preferenceEditId)?.text;
+    return Boolean(this.busy || this.posting || this.launch || this.draftUnsaved()
+      || (typed("preference") && this.form.preference.value() !== edited)
+      || (this.setupSaveOpen && typed("setupName", "setupPurpose"))
+      || (state(this.attachEvidenceFor) && typed("path", "label"))
+      || unsent(this.decisionDrafts, this.decisionNoteFor, "decision", (at) => at === "needs_you")
+      || unsent(this.messageDrafts, this.toolMessageFor, "message", (at) => at && !["accepted", "cancelled"].includes(at)));
+  }
+
   close() {
     taskBag(this).cancelAll();
     if (this.closed) return;

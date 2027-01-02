@@ -356,8 +356,11 @@ test("Land N in order asks once with the order, sends the heads on screen, and t
   click(find(box.render(cx), "train-ask-acme/api-main"), cx);
   assert.equal(calls(/land-train-start/).length, 0);
   click(find(box.render(cx), "train-up-2"), cx);
+  assert.equal(box.inUse(), false);
   click(find(box.render(cx), "train-start"), cx);
+  assert.equal(box.inUse(), true, "an update waits while it starts");
   await flush();
+  assert.equal(box.inUse(), false);
   const [line] = calls(/land-train-start/), sent = JSON.parse(line.slice(line.indexOf("{")));
   assert.deepEqual(sent.prs, [2, 1].map((n) => ({ id: `PR_${n}`, number: n, title: `Change ${n}`, head: oid(n), checks: ["test"], seen: prs[n - 1].updatedAt })));
   const tree = box.render(cx);

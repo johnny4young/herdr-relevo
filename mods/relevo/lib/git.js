@@ -17,7 +17,7 @@ export function gitRead(...args) {
 // Only a URL whose host is exactly github.com names a GitHub repo.
 export function githubRepo(url) {
   const u = (url ?? "").trim();
-  const m = /^(?:git@github\.com:|ssh:\/\/git@github\.com\/|https:\/\/github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(u);
+  const m = /^(?:git@github\.com:|ssh:\/\/(?:git@)?github\.com\/|https:\/\/github\.com\/)([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(u);
   return m?.[1] ?? null;
 }
 
