@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Linux remote machine auto-login and Direct Claude quota polling work without macOS tools.** `MachineWatch` now invokes `util-linux` `script -q -e -c` on Linux so auto-login runs `hc machine login` in a PTY and propagates failures, Direct Claude quota polling reads `<claudeDir>/.credentials.json` on Linux and hashes paths in-process on macOS without `shasum`, and the Direct Codex fallback check omits macOS `codesign` on Linux.
+- **On Linux, Relevo logs in to remote machines and reads Claude's quota in Direct mode.** Both ran macOS-only commands. Direct now reads the login Claude Code keeps in `<claudeDir>/.credentials.json` on Linux.
 - **Run writers are explicitly told not to commit.** `mods/relevo/runtime/roles/executor.md` now instructs executors to leave changes uncommitted so Relevo creates the commit only when you accept.
 
 ## 0.33.0 · 2026-12-30
