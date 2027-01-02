@@ -560,21 +560,15 @@ export class Inbox {
 
   // What a reload would lose: a message being written, or an action under way.
   inUse() {
-    if (this.preview || taskBag(this).closed) return false;
-    const runChangeOpen = this.runChangeFor && (!this.workflowTasks || this.workflowTasks.some((task) => task.id === this.runChangeFor && task.state === "needs_you"));
-    const dirty = [
-      this.replying && this.reply,
-      this.dkReplying && this.dkReply,
-      this.activeSecretAsk && this.secretField,
-      runChangeOpen && this.runChange,
-    ].some((field) => field && field.value().trim()) || Boolean(this.fixNoteLive?.());
-    return Boolean(dirty || this.answering.size || this.removing.size || this.checking?.size
-      || this.treeBusy?.size || this.bulkBusy || this.staleBusy?.size || this.retrying?.size
-      || this.cancellingAuto?.size || this.runBusy || this.closingRun || this.archivingRuns
-      || this.trustBusy || this.cliBusy || this.posting || this.restacking || this.savingSecret
-      || this.runStarting || this.deepFor || this.fixing || this.opinionFor || this.revivingReboot
-      || this.landBusy || this.landChecking?.() || [...(this.openings?.values() ?? [])].some((x) => x.live)
-      || anyCopying());
+    if (this.preview) return false;
+    const changing = this.workflowTasks?.some((task) => task.id === this.runChangeFor && task.state === "needs_you");
+    const dirty = [this.replying && this.reply, this.dkReplying && this.dkReply, this.activeSecretAsk && this.secretField, changing && this.runChange, this.fixNoteLive() && this.fixNote]
+      .some((field) => field && field.value().trim());
+    const flags = [this.runBusy, this.closingRun, this.archivingRuns, this.trustBusy, this.cliBusy, this.posting, this.restacking, this.savingSecret, this.bulkBusy,
+      this.runStarting, this.deepFor, this.fixing, this.opinionFor, this.revivingReboot, this.landBusy];
+    const sets = [this.answering, this.removing, this.checking, this.treeBusy, this.staleBusy, this.retrying, this.cancellingAuto];
+    return dirty || flags.some(Boolean) || sets.some((set) => set?.size) || this.landChecking() || anyCopying()
+      || [...(this.openings?.values() ?? [])].some((opening) => opening.live);
   }
 
   close() {

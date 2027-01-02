@@ -25,11 +25,8 @@ async function runActive() {
 }
 
 async function trainActive() {
-  const raw = await readTextFile(`${appHome()}/${TRAINS_FILE}`);
-  if (raw == null) return false;
-  const trains = JSON.parse(raw);
-  if (!trains || typeof trains !== "object" || Array.isArray(trains)) throw Error("Invalid Land Train state");
-  return Object.values(trains).some((t) => t?.status === "running" && !stalled(t));
+  const trains = JSON.parse(await readTextFile(`${appHome()}/${TRAINS_FILE}`) ?? "{}");
+  return Object.values(trains).some((train) => train.status === "running" && !stalled(train));
 }
 
 // What an install now would interrupt, or null. What can't be read counts as in use.

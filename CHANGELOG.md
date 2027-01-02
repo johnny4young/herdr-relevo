@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Homebrew auto-updates now also wait for Runs feedback drafts, active Workflow panes, mid-flight Inbox actions, and active Land Trains.** Automatic reloads after `brew upgrade` no longer interrupt Runs change/fix notes, open Workflow forms or in-flight commands, restack/archive/trust/secret-save/worktree/branch/land operations, or running Land Trains (Settings › About shows `"waits for a Land Train to finish"` while one runs).
+- **An update from `brew upgrade` also waits for what you are doing in Runs, the run window and Land Trains.** The reload could drop an unsent note, message or setup, or cut off an action such as a restack or a merge. Settings › About says when it waits for a Land Train.
 - **Run writers are explicitly told not to commit.** `mods/relevo/runtime/roles/executor.md` now instructs executors to leave changes uncommitted so Relevo creates the commit only when you accept.
 
 ## 0.33.0 · 2026-12-30

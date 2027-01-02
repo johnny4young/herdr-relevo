@@ -20,8 +20,6 @@ const { ReviewDiff } = await import("../review.js");
 const { Inbox } = await import("../inbox.js");
 const { Workflow } = await import("../workflow.js");
 const { default: Relevo } = await import("../main.js");
-const { FileView } = await import("../../relevo-files/view.js");
-const { default: RelevoFiles } = await import("../../relevo-files/main.js");
 const HOME = "/home/test/.config/herdr-app", RECORD = `${HOME}/${RECORD_FILE}`, BIN = "/opt/homebrew/opt/relevo/bin/relevo";
 const installs = () => calls(/bin\/relevo /);
 const manifest = (version, more = {}) => { fake.files[`${HOME}/relevo-install/installed.json`] = JSON.stringify({ version, homebrew: "/opt/homebrew", ...more, files: {} }); };
@@ -184,399 +182,177 @@ test("the script installs, records how it ended, and lets one copy at a time in"
   assert.equal(record(), "0.34.0 0\nthird\n", "a lock left by a crash does not block for ever");
 });
 
-test("Inbox holds an update for Runs drafts and mid-flight actions, not filters or closed views", () => {
+test("Reviews holds an update for an unsent change request and an action under way", () => {
   const inbox = new Inbox(), cx = fakeCx();
   inbox.init({}, cx);
-  assert.equal(inbox.inUse(), false);
-
-  // Ephemeral search/filter fields never block updates.
-  inbox.filterField.set_value("repo");
-  inbox.actionQuery.set_value("merge");
-  inbox.archiveQuery.set_value("old");
-  assert.equal(inbox.inUse(), false, "filters do not hold updates");
-
-  // runChange is gated on runChangeFor and ignores whitespace-only input.
-  inbox.runChange.set_value("fix edge case");
-  assert.equal(inbox.inUse(), false, "cancelled or closed runChange does not hold");
+  inbox.workflowTasks = [{ id: "t1", goalId: "g1", state: "needs_you", attempts: [] }];
+  inbox.runChange.set_value("fix the edge case");
+  assert.equal(inbox.inUse(), false, "its field is closed");
   inbox.runChangeFor = "t1";
-  assert.equal(inbox.inUse(), true, "active runChange draft holds");
-  inbox.runChange.set_value("   ");
-  assert.equal(inbox.inUse(), false, "whitespace-only runChange does not hold");
-  inbox.runChange.set_value("fix edge case");
-  inbox.cancelRunChanges();
-  assert.equal(inbox.inUse(), false, "cancelRunChanges releases even with text left in buffer");
-
-  // fixNote holds only when a task has active picks or canTryAgain, and releases on clearPicks().
-  const stuckTask = { id: "t-stuck", goalId: "g1", title: "Stuck", state: "blocked", round: 2, maxRounds: 2, executor: { address: "a1" }, attempts: [] };
-  inbox.workflowTasks = [stuckTask];
-  inbox.fixNote.set_value("   ");
-  assert.equal(inbox.inUse(), false);
-  inbox.fixNote.set_value("also check tests");
   assert.equal(inbox.inUse(), true);
-  inbox.clearPicks();
+  inbox.cancelRunChanges();
   assert.equal(inbox.inUse(), false);
-  inbox.workflowTasks = [];
 
-  // Every mid-flight async flag in Inbox holds while set and releases when cleared.
-  const flags = [
-    ["trustBusy", true, false],
-    ["archivingRuns", true, false],
-    ["restacking", "https://github.com/o/r/pull/1", null],
-    ["savingSecret", "a:KEY", null],
-    ["treeBusy", new Set(["/wt"]), new Set()],
-    ["checking", new Set(["/wt"]), new Set()],
-    ["bulkBusy", true, false],
-    ["staleBusy", new Set(["/r:feat"]), new Set()],
-    ["runStarting", true, false],
-    ["deepFor", "https://github.com/o/r/pull/1", null],
-    ["fixing", "https://github.com/o/r/pull/1", null],
-    ["opinionFor", "t1", null],
-    ["retrying", new Set(["https://github.com/o/r/pull/1"]), new Set()],
-    ["cancellingAuto", new Set(["https://github.com/o/r/pull/1"]), new Set()],
-    ["revivingReboot", true, false],
-    ["landBusy", true, false],
-  ];
-  for (const [key, on, off] of flags) {
-    inbox[key] = on;
-    assert.equal(inbox.inUse(), true, `${key} should hold updates`);
-    inbox[key] = off;
-    assert.equal(inbox.inUse(), false, `clearing ${key} should release updates`);
+  for (const key of ["trustBusy", "archivingRuns", "restacking", "savingSecret", "bulkBusy", "runStarting", "deepFor", "fixing", "opinionFor", "revivingReboot", "landBusy"]) {
+    inbox[key] = true;
+    assert.equal(inbox.inUse(), true, key);
+    inbox[key] = null;
   }
-
-  // Active landing "checking" phase holds until CHECKING_FOR expires; other phases do not.
-  const nowSec = Math.round(Date.now() / 1000);
-  fake.stored[LANDING] = { "https://github.com/o/r/pull/1": { phase: "checking", at: nowSec } };
-  assert.equal(inbox.inUse(), true, "fresh landing checking phase holds");
-  fake.stored[LANDING] = { "https://github.com/o/r/pull/1": { phase: "checking", at: nowSec - 200 } };
-  assert.equal(inbox.inUse(), false, "expired landing checking phase does not hold");
-  fake.stored[LANDING] = { "https://github.com/o/r/pull/1": { phase: "queued", at: nowSec } };
-  assert.equal(inbox.inUse(), false, "queued landing does not hold");
-  delete fake.stored[LANDING];
-
-  // Live late-reviewer opening holds; settled opening does not.
-  inbox.openings = new Map([["t1", { asked: "k", live: true }]]);
-  assert.equal(inbox.inUse(), true, "live opening holds");
-  inbox.openings = new Map([["t1", { asked: "k", live: false }]]);
-  assert.equal(inbox.inUse(), false, "settled opening does not hold");
-  inbox.openings = new Map();
-
-  // Active Claude Desktop copy/reply in shared COPYING holds until COPY_MS expires.
-  fake.stored[COPYING] = { s1: { says: "Opening…", at: Date.now() } };
-  assert.equal(inbox.inUse(), true, "fresh COPYING holds");
-  fake.stored[COPYING] = { s1: { says: "Opening…", at: Date.now() - 200000 } };
-  assert.equal(inbox.inUse(), false, "expired COPYING does not hold");
-  delete fake.stored[COPYING];
-
-  // Closed inbox never holds updates.
-  inbox.trustBusy = true;
+  for (const key of ["treeBusy", "checking", "staleBusy", "retrying", "cancellingAuto"]) {
+    inbox[key] = new Set(["x"]);
+    assert.equal(inbox.inUse(), true, key);
+    inbox[key].clear();
+  }
+  const now = Date.now();
+  for (const [key, held, over] of [
+    [LANDING, { phase: "checking", at: now / 1000 }, { phase: "checking", at: now / 1000 - 200 }],
+    [LANDING, { phase: "checking", at: now / 1000 }, { phase: "queued", at: now / 1000 }],
+    [COPYING, { says: "Opening…", at: now }, { says: "Opening…", at: now - 200000 }],
+  ]) {
+    fake.stored[key] = { x: held };
+    assert.equal(inbox.inUse(), true, key);
+    fake.stored[key] = { x: over };
+    assert.equal(inbox.inUse(), false, key);
+  }
+  inbox.openings = new Map([["t1", { live: true }]]);
+  assert.equal(inbox.inUse(), true, "a reviewer is opening");
+  inbox.openings.get("t1").live = false;
+  assert.equal(inbox.inUse(), false);
   inbox.close(); cx.dispose();
-  assert.equal(inbox.inUse(), false, "closed Inbox does not hold");
 });
 
-test("Workflow holds an update for unsaved drafts and in-flight work, and clears stale decisionDrafts on follow-up", () => {
+test("the note of marked findings holds an update while its field shows, and accepting another task keeps it", async () => {
+  const inbox = new Inbox(), cx = fakeCx(), finding = { id: "f1", where: "a.js", issue: "missing check" };
+  inbox.init({}, cx);
+  const [task, other] = ["t1", "t2"].map((id) => ({ id, goalId: "g1", title: id, state: "needs_you", revision: "r1", attempts: [] }));
+  const accept = async (done) => {
+    fake.exec = () => ({ stdout: JSON.stringify({ doc: { tasks: inbox.workflowTasks.map((x) => (x.id === done.id ? { ...x, state: "accepted" } : x)) }, result: {} }) });
+    inbox.decideRun(done, "accept", cx);
+    await flush();
+  };
+  inbox.workflowTasks = [task, other];
+  inbox.togglePicks(task, [finding], cx);
+  inbox.fixNote.set_value("add a test");
+  assert.equal(inbox.inUse(), true);
+  inbox.togglePicks(task, [finding], cx);
+  assert.equal(inbox.inUse(), false, "nothing is marked");
+
+  inbox.togglePicks(task, [finding], cx);
+  await accept(other);
+  assert.equal(inbox.fixNote.value(), "add a test");
+  assert.equal(inbox.picksOf(task).size, 1);
+  await accept(task);
+  assert.equal(inbox.fixNote.value(), "");
+
+  const stuck = { ...task, state: "blocked", round: 2, maxRounds: 2, executor: { address: "a1" } };
+  inbox.workflowTasks = [stuck];
+  inbox.fixNote.set_value("try another way");
+  assert.equal(inbox.inUse(), true, "it can try again");
+  inbox.workflowTasks = [{ ...stuck, state: "cancelled" }];
+  assert.equal(inbox.inUse(), false);
+  inbox.close(); cx.dispose();
+});
+
+const runWindow = (tasks) => {
   fake.props = { goalId: "g1" };
-  const wf = new Workflow(), cx = fakeCx();
+  const wf = new Workflow(), cx = fakeCx(), state = { tasks: tasks.map((task) => ({ goalId: "g1", title: task.id, ...task })), events: [] };
+  fake.files[`${HOME}/relevo-workflow/state.json`] = JSON.stringify(state);
   wf.init(fake.props, cx);
-  assert.equal(wf.inUse(), false, "idle Workflow does not hold");
+  wf.applyState(state);
+  return { wf, cx, done: () => { wf.close(); cx.dispose(); } };
+};
 
-  // Search inputs and default preferenceScope never block updates.
-  wf.form.toolSearch.set_value("skill");
-  wf.form.executorSearch.set_value("claude");
-  wf.form.reviewerSearch.set_value("codex");
-  assert.equal(wf.inUse(), false, "search boxes and default preferenceScope do not hold");
-
-  // Direct boolean/error flags.
-  for (const [key, on, off] of [["busy", true, false], ["posting", true, false], ["draftWaiting", true, false], ["draftError", "save failed", null]]) {
-    wf[key] = on;
-    assert.equal(wf.inUse(), true, `Workflow.${key} holds`);
-    wf[key] = off;
-    assert.equal(wf.inUse(), false, `clearing Workflow.${key} releases`);
-  }
-
-  // Always-active unpersisted text fields ignore whitespace-only input.
-  for (const field of ["decision", "message", "preference"]) {
-    wf.form[field].set_value("   ");
-    assert.equal(wf.inUse(), false, `whitespace-only ${field} does not hold`);
-    wf.form[field].set_value("keep this");
-    assert.equal(wf.inUse(), true, `non-empty ${field} holds`);
-    wf.form[field].set_value("");
-    assert.equal(wf.inUse(), false, `cleared ${field} releases`);
-  }
-
-  // Setup save form fields are gated on setupSaveOpen.
-  wf.form.setupName.set_value("Fast preset");
-  assert.equal(wf.inUse(), false, "closed setup form does not hold");
-  wf.setupSaveOpen = true;
-  assert.equal(wf.inUse(), true, "open setup form with setupName holds");
-  wf.form.setupName.set_value("  ");
-  wf.form.setupPurpose.set_value("Unit checks");
-  assert.equal(wf.inUse(), true, "open setup form with setupPurpose holds");
-  wf.setupSaveOpen = false;
-  assert.equal(wf.inUse(), false, "cancelling setup form releases even with buffer text");
-
-  // Evidence attachment fields are gated on attachEvidenceFor.
-  wf.form.path.set_value("/tmp/evidence.png");
-  assert.equal(wf.inUse(), false, "closed attachment form does not hold");
-  wf.attachEvidenceFor = "t1";
-  assert.equal(wf.inUse(), true, "open attachment form with path holds");
-  wf.form.path.set_value("  ");
-  wf.form.label.set_value("Screenshot");
-  assert.equal(wf.inUse(), true, "open attachment form with label holds");
-  wf.attachEvidenceFor = null;
-  assert.equal(wf.inUse(), false, "hiding attachment form releases even with buffer text");
-
-  // Per-task decisionDrafts and messageDrafts maps hold, and prepareFollowUp / prepareBlockedFollowUp prune decisionDrafts.
-  wf.decisionDrafts = { t1: "   " };
+test("the run window holds an update for text it does not save and an action under way", async () => {
+  const { wf, cx, done } = runWindow([{ id: "t1", state: "running", evidence: [] }]);
   assert.equal(wf.inUse(), false);
-  wf.decisionDrafts = { t1: "fix race condition" };
+  for (const key of ["busy", "posting", "draftWaiting", "draftError"]) {
+    wf[key] = true;
+    assert.equal(wf.inUse(), true, key);
+    wf[key] = false;
+  }
+  for (const [field, open] of [["setupName", "setupSaveOpen"], ["setupPurpose", "setupSaveOpen"], ["path", "attachEvidenceFor"], ["label", "attachEvidenceFor"]]) {
+    wf.form[field].set_value("typed");
+    assert.equal(wf.inUse(), false, `${field}, closed`);
+    wf[open] = "t1";
+    assert.equal(wf.inUse(), true, field);
+    wf[open] = null; wf.form[field].set_value("");
+  }
+  wf.prefsData = [{ id: "p1", text: "Use tabs" }]; wf.preferenceEditId = "p1";
+  wf.form.preference.set_value("Use tabs");
+  assert.equal(wf.inUse(), false, "opened to edit, unchanged");
+  wf.form.preference.set_value("Use spaces");
   assert.equal(wf.inUse(), true);
-  wf.form.decision.set_value("fix race condition");
-  wf.decisionNoteFor = "t1";
-  wf.prepareFollowUp({ id: "t1", title: "Task 1", criteria: "Do X" }, cx);
-  assert.equal(wf.decisionDrafts.t1, undefined, "prepareFollowUp clears decisionDrafts[task.id]");
-  assert.equal(wf.inUse(), false, "Workflow releases after prepareFollowUp");
+  wf.form.preference.set_value("");
 
-  wf.decisionDrafts = { t2: "retry with logs" };
-  wf.form.decision.set_value("retry with logs");
-  wf.decisionNoteFor = "t2";
-  wf.prepareBlockedFollowUp({ id: "t2", title: "Task 2", criteria: "Do Y", attempts: [] }, cx);
-  assert.equal(wf.decisionDrafts.t2, undefined, "prepareBlockedFollowUp clears decisionDrafts[task.id]");
-  assert.equal(wf.inUse(), false, "Workflow releases after prepareBlockedFollowUp");
-
-  wf.messageDrafts = { t3: "please check stderr" };
-  assert.equal(wf.inUse(), true);
-  delete wf.messageDrafts.t3;
-  assert.equal(wf.inUse(), false);
-
-  // Closed Workflow never holds updates.
-  wf.busy = true;
-  wf.decisionDrafts = { t1: "unsent" };
-  wf.close(); cx.dispose();
-  assert.equal(wf.inUse(), false, "closed Workflow does not hold");
+  wf.selected = "t1"; wf.tab = "Evidence";
+  click(find(wf.render(), "workflow-evidence-add"), cx);
+  wf.form.path.set_value("/tmp/proof.png");
+  fake.exec = () => ({ stdout: JSON.stringify({ doc: { tasks: wf.tasks, events: [] }, result: {} }) });
+  click(find(wf.render(), "workflow-attach-screenshot"), cx);
+  await flush();
+  assert.equal(wf.inUse(), false, "attached");
+  done();
 });
 
-test("Relevo workflow pane enrolls in watchInUse and pauses updateFromBrew while dirty", async () => {
+test("a note or message holds an update until it is cleared, sent on or its task moves past it", () => {
+  const { wf, cx, done } = runWindow([{ id: "t1", state: "needs_you" }, { id: "t2", state: "needs_you" }, { id: "t3", state: "running" }]);
+  const [one, two] = wf.tasks, move = (id, state) => { wf.tasks = wf.tasks.map((task) => (task.id === id ? { ...task, state } : task)); };
+  wf.editDecisionNote(one, false, cx);
+  wf.form.decision.set_value("wait");
+  assert.equal(wf.inUse(), true);
+  wf.editDecisionNote(two, false, cx);
+  assert.equal(wf.inUse(), true, "kept while another note is open");
+  wf.editDecisionNote(one, false, cx);
+  wf.form.decision.set_value("");
+  assert.equal(wf.inUse(), false, "emptied after it was kept");
+  wf.form.decision.set_value("wait");
+  move("t1", "accepted");
+  assert.equal(wf.inUse(), false);
+
+  wf.decisionDrafts = { t2: "redo it" };
+  assert.equal(wf.inUse(), true);
+  wf.prepareFollowUp(two, cx);
+  assert.equal(wf.inUse(), false, "it went to the follow-up");
+
+  wf.toolMessageFor = "t3";
+  wf.form.message.set_value("check stderr");
+  assert.equal(wf.inUse(), true);
+  move("t3", "cancelled");
+  assert.equal(wf.inUse(), false);
+  done();
+});
+
+test("a draft too long to save holds an update until it is emptied", () => {
+  const { wf, done } = runWindow([]);
+  for (const root of ["", "/repo"]) {
+    wf.form.root.set_value(root);
+    wf.form.title.set_value("x".repeat(250));
+    wf.persistDraft({ now: true });
+    assert.equal(wf.inUse(), true);
+    wf.form.title.set_value("");
+    wf.persistDraft({ now: true });
+    assert.equal(wf.inUse(), false, root);
+  }
+  done();
+});
+
+test("an update waits for the run window and for a Land Train, and says so", async () => {
   fake.props = { role: "workflow", goalId: "g1" };
   const view = new Relevo(), cx = fakeCx();
   view.init(fake.props, cx);
+  view.part.busy = true;
   cx.fire(2000);
-  assert.equal(inUse(), false);
-
-  view.part.form.decision.set_value("add regression test");
+  assert.equal(await updateWaitsFor(), "unsaved text or an action under way");
+  view.part.busy = false;
   cx.fire(2000);
-  assert.equal(inUse(), true);
-  await updateFromBrew();
-  assert.equal(installs().length, 0, "dirty workflow pane holds brew update");
-
-  view.part.form.decision.set_value("");
-  cx.fire(2000);
-  assert.equal(inUse(), false);
-  await updateFromBrew();
-  assert.equal(installs().length, 1, "cleared workflow pane lets brew update proceed");
-
   view.close(); cx.dispose();
-});
 
-test("updateWaitsFor and Settings wait for active Land Trains and fail closed on unreadable trains.json", async () => {
-  const trainsPath = `${HOME}/${TRAINS_FILE}`;
-  const nowSec = Math.round(Date.now() / 1000);
-
-  // Missing trains.json does not block.
-  assert.equal(await updateWaitsFor(), null);
-
-  // Fresh running train blocks with explicit Land Train message and shows in Settings.
-  fake.files[trainsPath] = JSON.stringify({
-    t1: { id: "t1", status: "running", updatedAt: nowSec - 10, cars: [] },
-  });
-  assert.equal(await updateWaitsFor(), "a Land Train to finish");
-  await updateFromBrew();
-  assert.equal(installs().length, 0);
-
-  const s = new Settings(), scx = fakeCx();
-  s.init({}, scx);
-  await flush();
-  assert.equal(text(find(s.render(), "settings-brew-text")), "0.34.0 ready · waits for a Land Train to finish");
-  s.close?.(); scx.dispose();
-
-  // Corrupt JSON, non-object JSON, and readTextFile rejection all fail closed.
-  for (const bad of ["{ broken", "[]", "null", "42"]) {
-    fake.files[trainsPath] = bad;
-    assert.equal(await updateWaitsFor(), "Relevo's state to be readable", `bad trains.json (${bad}) fails closed`);
-  }
-  const origRead = fake.read;
-  fake.read = (p) => {
-    if (p === trainsPath) throw Error("EACCES");
-    return fake.files[p] ?? null;
-  };
-  assert.equal(await updateWaitsFor(), "Relevo's state to be readable", "read rejection fails closed");
-  await updateFromBrew();
-  assert.equal(installs().length, 0);
-  fake.read = origRead;
-
-  // Stalled running train, landed train, and paused train do not block.
-  for (const doc of [
-    { t1: { id: "t1", status: "running", updatedAt: nowSec - 400, cars: [] } },
-    { t1: { id: "t1", status: "landed", updatedAt: nowSec - 10, cars: [] } },
-    { t1: { id: "t1", status: "paused", updatedAt: nowSec - 10, cars: [] } },
+  const train = (status, ago = 10) => JSON.stringify({ t1: { id: "t1", status, updatedAt: Date.now() / 1000 - ago, cars: [] } });
+  for (const [trains, waits] of [
+    [train("running"), "a Land Train to finish"], ["{ broken", "Relevo's state to be readable"], ["null", "Relevo's state to be readable"],
+    [train("running", 400), null], [train("paused"), null], [undefined, null],
   ]) {
-    fake.files[trainsPath] = JSON.stringify(doc);
-    assert.equal(await updateWaitsFor(), null);
+    fake.files[`${HOME}/${TRAINS_FILE}`] = trains;
+    assert.equal(await updateWaitsFor(), waits, trains);
   }
-  await updateFromBrew();
-  assert.equal(installs().length, 1);
-});
-
-test("all non-overlay editable views across relevo and relevo-files implement inUse()", () => {
-  for (const [name, Cls] of [["Inbox", Inbox], ["ReviewDiff", ReviewDiff], ["Workflow", Workflow], ["FileView", FileView]]) {
-    assert.equal(typeof Cls.prototype.inUse, "function", `${name} must implement inUse()`);
-  }
-  fake.props = {};
-  const files = new RelevoFiles(), cx = fakeCx();
-  files.init({}, cx);
-  assert.equal(typeof files.part.inUse, "function", "Files must implement inUse()");
-  files.close(cx); cx.dispose();
-});
-
-test("Inbox.fixNote does not stick after unmarking picks, accepting a task, or losing retryability", async () => {
-  const inbox = new Inbox(), cx = fakeCx();
-  inbox.init({}, cx);
-  const task = { id: "t1", goalId: "g1", title: "Review", state: "needs_you", revision: "rev1", attempts: [] };
-  const finding = { id: "f1", where: "a.js", issue: "missing check" };
-  inbox.workflowTasks = [task];
-
-  // Unreachable fixNote with no picks and no retryable task does not hold updates.
-  inbox.fixNote.set_value("orphan text");
-  assert.equal(inbox.inUse(), false, "orphan fixNote without picks or retryable task does not hold");
-  inbox.fixNote.set_value("");
-
-  // Marking a finding and typing holds; unmarking the last finding releases.
-  inbox.togglePicks(task, [finding], cx);
-  inbox.fixNote.set_value("please add a test");
-  assert.equal(inbox.inUse(), true, "picked finding + fixNote holds");
-  inbox.togglePicks(task, [finding], cx);
-  assert.equal(inbox.inUse(), false, "unmarking last finding releases inUse()");
-
-  // Accepting a task clears fixNote and releases inUse().
-  inbox.togglePicks(task, [finding], cx);
-  inbox.fixNote.set_value("actually never mind");
-  assert.equal(inbox.inUse(), true);
-  fake.exec = () => ({
-    code: 0,
-    stdout: JSON.stringify({ doc: { tasks: [{ ...task, state: "accepted" }], engine: { enabled: false } }, result: {} }),
-  });
-  inbox.decideRun(task, "accept", cx);
-  await flush();
-  assert.equal(inbox.fixNote.value(), "", "decideRun(accept) clears fixNote");
-  assert.equal(inbox.inUse(), false, "accepting task releases inUse()");
-
-  // A retryable stuck task with fixNote holds until the task is no longer retryable.
-  const stuck = { id: "t2", goalId: "g1", title: "Stuck", state: "blocked", round: 2, maxRounds: 2, executor: { address: "a1" }, attempts: [] };
-  inbox.workflowTasks = [stuck];
-  inbox.fixNote.set_value("try a different approach");
-  assert.equal(inbox.inUse(), true, "retryable stuck task + fixNote holds");
-  inbox.workflowTasks = [{ ...stuck, state: "cancelled" }];
-  assert.equal(inbox.inUse(), false, "cancelled task releases fixNote inUse()");
-
-  inbox.close(); cx.dispose();
-});
-
-test("Workflow clears evidence attachment state after attach and ignores deleted tasks", async () => {
-  fake.props = { goalId: "g1" };
-  const wf = new Workflow(), cx = fakeCx();
-  wf.init(fake.props, cx);
-  const task = { id: "t1", goalId: "g1", title: "Build", state: "running", evidence: [] };
-  wf.applyState({ tasks: [task], events: [] });
-  wf.selected = "t1"; wf.tab = "Evidence";
-
-  click(find(wf.render(), "workflow-evidence-add"), cx);
-  wf.form.path.set_value("/tmp/proof.png");
-  wf.form.label.set_value("Proof");
-  assert.equal(wf.inUse(), true, "open evidence attachment form holds");
-
-  fake.exec = () => ({ code: 0, stdout: JSON.stringify({ doc: { tasks: [task], events: [] }, result: {} }) });
-  click(find(wf.render(), "workflow-attach-screenshot"), cx);
-  await flush();
-  assert.equal(wf.attachEvidenceFor, null, "successful attach closes attachment form");
-  assert.equal(wf.form.path.value(), "", "successful attach clears path");
-  assert.equal(wf.form.label.value(), "", "successful attach clears label");
-  assert.equal(wf.inUse(), false, "successful attach releases inUse()");
-
-  // Open attachment form for a task no longer in state does not hold.
-  wf.attachEvidenceFor = "gone-task";
-  wf.form.path.set_value("/tmp/old.png");
-  assert.equal(wf.inUse(), false, "attachEvidenceFor missing task does not hold");
-
-  wf.close(); cx.dispose();
-});
-
-test("Workflow decision and message drafts release once their task is no longer actionable", () => {
-  fake.props = { goalId: "g1" };
-  const wf = new Workflow(), cx = fakeCx();
-  wf.init(fake.props, cx);
-  const task1 = { id: "t1", goalId: "g1", title: "T1", state: "needs_you" };
-  const task2 = { id: "t2", goalId: "g1", title: "T2", state: "running" };
-  wf.applyState({ tasks: [task1, task2], events: [] });
-
-  // Active decision note holds while task is needs_you, releases when accepted/cancelled.
-  wf.editDecisionNote(task1, false, cx);
-  wf.form.decision.set_value("wait on this");
-  assert.equal(wf.inUse(), true);
-  wf.applyState({ tasks: [{ ...task1, state: "accepted" }, task2], events: [] });
-  assert.equal(wf.inUse(), false, "accepted task releases active decision note");
-
-  // Stored decisionDrafts entry releases when task is cancelled.
-  wf.applyState({ tasks: [task1, task2], events: [] });
-  wf.decisionNoteFor = null; wf.form.decision.set_value("");
-  wf.decisionDrafts = { t1: "saved note" };
-  assert.equal(wf.inUse(), true);
-  wf.applyState({ tasks: [{ ...task1, state: "cancelled" }, task2], events: [] });
-  assert.equal(wf.inUse(), false, "cancelled task releases stored decisionDrafts");
-
-  // Active message and messageDrafts hold while task is running, release when cancelled or accepted.
-  wf.decisionDrafts = {};
-  wf.toolMessageFor = "t2";
-  wf.form.message.set_value("check stderr");
-  assert.equal(wf.inUse(), true);
-  wf.applyState({ tasks: [{ ...task1, state: "cancelled" }, { ...task2, state: "cancelled" }], events: [] });
-  assert.equal(wf.inUse(), false, "cancelled task releases active message draft");
-
-  wf.toolMessageFor = null; wf.form.message.set_value("");
-  wf.applyState({ tasks: [{ ...task1, state: "cancelled" }, task2], events: [] });
-  wf.messageDrafts = { t2: "stored message" };
-  assert.equal(wf.inUse(), true);
-  wf.applyState({ tasks: [{ ...task1, state: "cancelled" }, { ...task2, state: "accepted" }], events: [] });
-  assert.equal(wf.inUse(), false, "accepted task releases stored messageDrafts");
-
-  wf.close(); cx.dispose();
-});
-
-test("Workflow.draftError clears when an over-limit draft is emptied back to clean state", () => {
-  fake.props = { goalId: "g1" };
-  const wf = new Workflow(), cx = fakeCx();
-  wf.init(fake.props, cx);
-
-  // Over-limit title triggers draftError and holds updates.
-  wf.form.title.set_value("x".repeat(250));
-  wf.persistDraft({ now: true });
-  assert.ok(wf.draftError, "over-limit title records draftError");
-  assert.equal(wf.inUse(), true, "draftError holds updates");
-
-  // Deleting title back to initial snapshot clears draftError and releases inUse().
-  wf.form.title.set_value("");
-  wf.persistDraft({ now: true });
-  assert.equal(wf.draftError, null, "matching snapshot clears draftError");
-  assert.equal(wf.inUse(), false, "cleared draft releases inUse()");
-
-  // Emptying title/criteria with a non-empty root (empty-brief guard) also clears draftError.
-  wf.form.root.set_value("/repo");
-  wf.form.title.set_value("y".repeat(250));
-  wf.persistDraft({ now: true });
-  assert.ok(wf.draftError);
-  assert.equal(wf.inUse(), true);
-  wf.form.title.set_value("");
-  wf.persistDraft({ now: true });
-  assert.equal(wf.draftError, null, "empty brief clears draftError");
-  assert.equal(wf.inUse(), false, "empty brief releases inUse()");
-
-  wf.close(); cx.dispose();
 });

@@ -98,32 +98,18 @@ export class Workflow extends WorkflowDetail {
     }));
   }
 
+  // What a reload would lose: text this window does not save, or an action under way. A note whose task moved on is not text to keep.
   inUse() {
-    if (this.closed) return false;
-    const byId = this.tasks ? new Map(this.tasks.map((task) => [task.id, task])) : null;
-    const canDecide = (id) => !byId || byId.get(id)?.state === "needs_you";
-    const canMessage = (id) => {
-      if (!byId) return true;
-      const state = byId.get(id)?.state;
-      return Boolean(state && !["accepted", "cancelled"].includes(state));
-    };
-    const decisionOpen = this.decisionNoteFor ? canDecide(this.decisionNoteFor) : !byId;
-    const messageOpen = this.toolMessageFor ? canMessage(this.toolMessageFor) : !byId;
-    const attachOpen = Boolean(this.attachEvidenceFor && (!byId || byId.has(this.attachEvidenceFor)));
-    const dirty = [
-      decisionOpen && this.form?.decision,
-      messageOpen && this.form?.message,
-      this.form?.preference,
-      this.setupSaveOpen && this.form?.setupName,
-      this.setupSaveOpen && this.form?.setupPurpose,
-      attachOpen && this.form?.path,
-      attachOpen && this.form?.label,
-    ].some((field) => field && field.value().trim());
-    const drafts = [
-      ...Object.entries(this.decisionDrafts ?? {}).filter(([id]) => canDecide(id)),
-      ...Object.entries(this.messageDrafts ?? {}).filter(([id]) => canMessage(id)),
-    ].some(([, value]) => typeof value === "string" && value.trim());
-    return Boolean(dirty || drafts || this.busy || this.posting || this.draftWaiting || this.draftError);
+    const state = (id) => this.tasks?.find((task) => task.id === id)?.state;
+    const typed = (...keys) => keys.some((key) => this.form[key].value().trim());
+    const unsent = (drafts, open, key, waits) => Object.entries({ ...drafts, [open]: this.form[key].value() }).some(([id, text]) => text.trim() && waits(state(id)));
+    const edited = this.prefsData?.find((item) => item.id === this.preferenceEditId)?.text;
+    return Boolean(this.busy || this.posting || this.draftWaiting || this.draftError
+      || (typed("preference") && this.form.preference.value() !== edited)
+      || (this.setupSaveOpen && typed("setupName", "setupPurpose"))
+      || (state(this.attachEvidenceFor) && typed("path", "label"))
+      || unsent(this.decisionDrafts, this.decisionNoteFor, "decision", (at) => at === "needs_you")
+      || unsent(this.messageDrafts, this.toolMessageFor, "message", (at) => at && !["accepted", "cancelled"].includes(at)));
   }
 
   close() {
