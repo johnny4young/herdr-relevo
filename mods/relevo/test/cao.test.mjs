@@ -10,18 +10,20 @@ const { AGENT_CONTEXT } = await import("../usage-scan.js");
 const { AgentWatch, resetAlertsForTest } = await import("../alerts.js");
 const { Inbox } = await import("../inbox.js");
 const { closeHandedOff } = await import("../handoff.js");
-const { caoWait, caoWorkers } = await import("../lib/cao.js");
+const { caoWait } = await import("../lib/cao.js");
 
-const WAITING = { "cao.managed": "1", "cao.waiting": "2" };
+const WAITING = { "cao.managed": "1", "cao.terminal_id": "c1c1c1c1", "cao.waiting": "2" };
+const WORKER = { address: "w1", state: "live", labels: { "cao.managed": "1", "cao.terminal_id": "d2d2d2d2", "cao.caller": "c1c1c1c1" } };
+const AGY_ASKS = { provider: "agy", model: "gemini", context: 1000, at: 1, question: "Which one?" };
 const agent = (address, status) => ({
   address, status, pane: `p-${address}`, tab: `tb-${address}`, title: address, tab_name: address, space: "sp1", space_name: "app",
   program: { key: "claude", name: "claude", agent: true }, seq: 1, pinned: false, focused: false, cwd: "/home/test/code/app",
 });
 
-// rows: [address, status, labels]
+// rows: [address, status, labels]; the worker's terminal is open too.
 function show(...rows) {
   fake.agents = rows.map(([address, status]) => agent(address, status));
-  fake.terminals = rows.map(([address, , labels]) => ({ address, state: "live", turn: 1, labels }));
+  fake.terminals = rows.map(([address, , labels]) => ({ address, state: "live", turn: 1, labels })).concat(WORKER);
   fake.panes = fake.agents.map((a) => ({ pane: a.pane, terminal: a.address, tab: a.tab, title: a.title, cwd: a.cwd, branch: "feat/cao", program: a.program }));
   fake.spaces = [{ id: "sp1", name: "app", active: true, tabs: fake.agents.map((a) => ({ id: a.tab, name: a.tab_name, named: true })) }];
 }
@@ -32,26 +34,32 @@ beforeEach(() => {
   for (const key of ["changed", "pins", "since", "launched"]) localStorage.removeItem(key);
 });
 
-test("caoWait: only a resting supervisor with a valid count, and nothing for you first", () => {
-  assert.equal(caoWait(WAITING, "done"), "waiting on 2 workers");
-  assert.equal(caoWait({ ...WAITING, "cao.waiting": "1" }, "idle"), "waiting on 1 worker");
-  for (const status of ["working", "blocked", undefined]) assert.equal(caoWait(WAITING, status), null, status);
-  for (const key of ["agent.ask", "agent.mcp", "agent.stop"]) assert.equal(caoWait({ ...WAITING, [key]: "x" }, "done"), null, key);
-  assert.equal(caoWorkers({ ...WAITING, "cao.waiting": "999" }), 999);
-  for (const labels of [undefined, {}, { "cao.waiting": "2" }, { ...WAITING, "cao.managed": "0" }]) assert.equal(caoWorkers(labels), 0);
-  for (const count of [undefined, "", "0", "-1", "01", "1000", "2 workers"]) assert.equal(caoWorkers({ ...WAITING, "cao.waiting": count }), 0, count);
+test("caoWait: only a resting supervisor with a valid count and a worker open here, and nothing for you first", () => {
+  const says = (labels, status = "done", { worker = WORKER, context } = {}) =>
+    caoWait({ address: "t1", status }, new Map([["t1", { address: "t1", state: "live", labels }], ["w1", worker]]), context);
+  assert.equal(says(WAITING), "waiting on 2 workers");
+  assert.equal(says({ ...WAITING, "cao.waiting": "1" }, "idle"), "waiting on 1 worker");
+  for (const status of ["working", "blocked"]) assert.equal(says(WAITING, status), null, status);
+  for (const key of ["agent.ask", "agent.mcp", "agent.stop"]) assert.equal(says({ ...WAITING, [key]: "x" }), null, key);
+  assert.equal(says(WAITING, "done", { context: AGY_ASKS }), null, "Antigravity's question has no label");
+  for (const labels of [undefined, { "cao.waiting": "2" }, { ...WAITING, "cao.managed": "0" }]) assert.equal(says(labels), null);
+  for (const count of [undefined, "", "0", "-1", "01", "1000", "2 workers"]) assert.equal(says({ ...WAITING, "cao.waiting": count }), null, count);
+  // A count a stopped cao-server left behind.
+  for (const worker of [{ ...WORKER, state: "exited" }, { ...WORKER, labels: { ...WORKER.labels, "cao.caller": "other" } }]) assert.equal(says(WAITING, "done", { worker }), null);
+  const { "cao.terminal_id": _, ...unnamed } = WAITING;
+  assert.equal(says(unnamed, "done", { worker: { ...WORKER, labels: {} } }), null);
 });
 
 test("Agents: a resting supervisor is under Working; one at work keeps its activity and quiet chip", async () => {
-  show(["t1", "done", WAITING], ["t2", "idle", WAITING], ["t3", "working", WAITING], ["t4", "blocked", WAITING], ["t5", "done", {}]);
-  fake.stored[AGENT_CONTEXT] = { t3: { model: "claude-opus-4-6", context: 120000, ttl: 3600, at: 1, doing: "editing auth.js", quietSince: Date.now() - 6 * 60000 } };
+  show(["t1", "done", WAITING], ["t2", "idle", WAITING], ["t3", "working", WAITING], ["t4", "blocked", WAITING], ["t5", "done", {}], ["t6", "done", WAITING]);
+  fake.stored[AGENT_CONTEXT] = { t3: { model: "claude-opus-4-6", context: 120000, ttl: 3600, at: 1, doing: "editing auth.js", quietSince: Date.now() - 6 * 60000 }, t6: AGY_ASKS };
   const view = new Agents(), cx = fakeCx();
   view.init({}, cx);
   await flush();
   const ui = view.render(cx);
   assert.equal(text(find(ui, "sec-flight")), "WORKING 3");
   assert.equal(text(find(ui, "sec-me")), "NEEDS ME 1");
-  assert.equal(text(find(ui, "sec-done")), "DONE 1");
+  assert.equal(text(find(ui, "sec-done")), "DONE 2");
   assert.equal(find(ui, "sec-idle"), null);
   for (const address of ["t1", "t2"]) {
     assert.equal(text(find(ui, `what-${address}`)), "waiting on 2 workers");
@@ -75,7 +83,12 @@ test("AgentWatch: resting while workers run is no finish; its question and the r
   assert.deepEqual(banners.splice(0), ["t1 needs you"]);
   step("working", { "cao.managed": "1" });
   step("done", { "cao.managed": "1" });
-  assert.deepEqual(banners, ["t1 finished"]);
+  assert.deepEqual(banners.splice(0), ["t1 finished"]);
+  step("working", WAITING);
+  show(["t1", "done", WAITING]);
+  fake.terminals.pop();
+  watch.tick();
+  assert.deepEqual(banners, ["t1 finished"], "no worker is open, so the count is a leftover");
 });
 
 test("Reviews: no uncommitted-changes card while workers run, its question shows, and the card comes once they are back", async () => {
@@ -105,12 +118,8 @@ test("Reviews: no uncommitted-changes card while workers run, its question shows
   inbox.close();
 });
 
-test("closeHandedOff: keeps a supervisor whose workers still run", () => {
+test("closeHandedOff: a handed-off supervisor can be closed, so its workers' replies don't wake a second one", () => {
   show(["t1", "done", WAITING], ["t2", "idle", {}]);
   closeHandedOff("t1", "t2");
-  assert.equal(fake.notices.at(-1)?.title, "The previous agent was kept");
-  fake.notices.length = 0;
-  fake.terminals[0].labels = { "cao.managed": "1" };
-  closeHandedOff("t1", "t2");
-  assert.notEqual(fake.notices.at(-1)?.title, "The previous agent was kept");
+  assert.deepEqual(fake.runs.at(-1), ["tab.close", { id: "tb-t1", confirmed: true }]);
 });

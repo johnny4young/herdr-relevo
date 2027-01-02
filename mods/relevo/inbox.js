@@ -379,7 +379,7 @@ export class Inbox {
           }
           const machine = machineOf(a.address), look = machine ? machineLook(machine, known) : null;
           // Until its CAO workers are back, its changes are not a result to review.
-          if (a.status === "working" || (!urgent && caoWait(labels, a.status)) || (machine && ((!urgent && !isWaiting) || look.away))) continue;
+          if (a.status === "working" || caoWait(a, termsByAddr, ctxMap[a.address]) || (machine && ((!urgent && !isWaiting) || look.away))) continue;
           const pane = byPane.get(a.pane);
           if (!pane?.cwd && !machine) continue;
           const top = machine ? "" : this.tops.get(pane.cwd) ?? "";

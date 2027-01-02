@@ -9,7 +9,6 @@ import { band, button, digit, grabFocus, held, keycap, menuTitle, spinner, surfa
 import { marginOf } from "./lib/margin.js";
 import { FABLE_LIMITS, bestAlternate, expiringReason, fableLimit, movedRoute, rankAlternates } from "./lib/quota-routing.js";
 import { limitQuota, limitResetAt, limitWait, WAIT_RESET_LABEL, waitResetValue } from "./lib/limit-wait.js";
-import { caoWorkers } from "./lib/cao.js";
 import { agentModel, clearFableLimit } from "./fable-limit.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
 import { staleQuotaAge, tightestWindow } from "./lib/account-status.js";
@@ -107,9 +106,7 @@ export async function waitFrom(account, quotas = null) {
 // Helpers and background work outlive an interrupt, and closing the tab would end them.
 function hasHelpers(address) {
   const list = terminals();
-  const own = list.find((k) => k.address === address)?.labels;
-  return Boolean(own?.["agent.bg"])
-    || caoWorkers(own) > 0
+  return Boolean(list.find((k) => k.address === address)?.labels?.["agent.bg"])
     || list.some((k) => k.parent === address && k.state === "live");
 }
 

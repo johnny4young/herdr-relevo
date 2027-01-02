@@ -113,4 +113,4 @@ If you already started a branch in a linked git worktree created manually or by 
 
 ### Running alongside AWS CAO
 
-On CAO's `herdr-app` backend, Relevo reads the `cao.managed` and `cao.waiting` labels CAO puts on its terminals, and never writes them. A supervisor that ended its turn while its workers run stays under **Working** in **Agents** (`waiting on N workers`), with no "finished" alert and no uncommitted-changes card in **Reviews**, and a handoff doesn't close its tab. Its own questions, prompts and errors still reach you, and one that stalls mid-turn still shows `quiet`.
+On CAO's `herdr-app` backend, Relevo reads the `cao.*` labels CAO puts on its terminals, and never writes them. A supervisor that ended its turn while its workers run stays under **Working** in **Agents** (`waiting on N workers`), with no "finished" alert and no uncommitted-changes card in **Reviews**, as long as a worker it started is open in the same Herdr. Its own questions, prompts and errors still reach you, and one that stalls mid-turn still shows `quiet`.
