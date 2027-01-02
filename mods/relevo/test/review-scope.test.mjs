@@ -2,10 +2,14 @@
 import "./fake/register.mjs";
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { fake, resetFake } from "./fake/herdr.mjs";
 import { fakeCx, find, flush, text, click } from "./fake/ui.mjs";
 
-const { ReviewDiff } = await import("../review.js");
+const { ReviewDiff, reviewPR } = await import("../review.js");
 const settled = async () => { for (let i = 0; i < 12; i++) await flush(); };
 const diffs = () => fake.execs.filter((l) => l.includes(" diff ") && l.includes("--numstat")).map((l) => l.split(" diff ")[1].split(" ")[0]);
 
@@ -149,4 +153,238 @@ test("an agent without a PR, or a PR's own review, keeps its usual scopes", asyn
   fake.stored["relevo.agentPRs"] = { t7: { number: 141, url: "u", base: "main" } };
   const { v: pr } = await open({ terminal: "t7", pr: { repo: "me/app", number: 3, url: "u", base: "main" } });
   assert.equal(pr.scope, "pr");
+});
+
+test("a file's diff still being read does not fill a pane that lost its base", async () => {
+  let lost = false, finish;
+  const slow = new Promise((resolve) => { finish = () => resolve({ code: 0, stdout: "@@ -0,0 +1,1 @@\n+b\n" }); });
+  fake.exec = (_cmd, args) => {
+    if (args.includes("merge-base")) return lost ? { code: 1, stdout: "" } : { code: 0, stdout: "fork\n" };
+    if (args.includes("--numstat")) return { code: 0, stdout: "1\t0\ta.txt\n1\t0\tb.txt\n" };
+    if (args.at(-1) === "b.txt" && args.includes("diff")) return slow;
+    return null;
+  };
+  const { v, cx } = await open({ pr: { repo: "me/app", number: 6, url: "u", base: "main", ref: "refs/relevo/pr/6", baseRef: "refs/relevo/pr-base/6" } });
+  const picking = v.showFile(v.files[1], cx);
+  await flush();
+  lost = true;
+  const reading = v.read(cx);
+  await settled();
+  finish();
+  await Promise.all([picking, reading]);
+  assert.deepEqual([v.files, v.open, v.rows], [[], null, []]);
+  assert.match(text(v.fileList({})), /No base branch to compare with/);
+  v.close();
+});
+
+function setupRealPRRepo(t, ...cloneArgs) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-pr-base-")));
+  const origin = path.join(dir, "origin"), clone = path.join(dir, "clone");
+  const views = [];
+  t.after(() => {
+    for (const v of views) v.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const gitRun = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], {
+    cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+  const commit = (cwd, file, body, msg) => {
+    fs.writeFileSync(path.join(cwd, file), body);
+    gitRun(cwd, "add", file);
+    gitRun(cwd, "commit", "-qm", msg ?? file);
+    return gitRun(cwd, "rev-parse", "HEAD");
+  };
+  fs.mkdirSync(origin);
+  gitRun(origin, "init", "-q", "-b", "main");
+  commit(origin, "base.txt", "base\n", "base");
+  for (let i = 0; i < 3; i++) gitRun(origin, "commit", "-q", "--allow-empty", "-m", "more");
+  gitRun(dir, "clone", "-q", ...cloneArgs, `file://${origin}`, clone);
+
+  fake.whole = true;
+  fake.exec = (cmd, args, options = {}) => {
+    if (cmd === "gh") return { code: 1, stdout: "", stderr: "" };
+    if (cmd === "hc") return { code: 0, stdout: "", stderr: "" };
+    assert.ok(["git", "env", "sh", "/usr/bin/sandbox-exec"].includes(cmd), `Unexpected integration command: ${cmd}`);
+    const r = spawnSync(cmd, args, { cwd: options.cwd, encoding: "utf8", timeout: 20000 });
+    return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  };
+
+  const openFromSplit = async () => {
+    const split = fake.runs.findLast(([name]) => name === "pane.split");
+    assert.ok(split, "expected pane.split to open review");
+    fake.props = split[1].props;
+    const v = new ReviewDiff(), cx = fakeCx();
+    views.push(v);
+    v.init(split[1].props, cx);
+    await settled();
+    return { v, cx };
+  };
+
+  return { origin, clone, gitRun, commit, openFromSplit };
+}
+
+test("reviewPR fetches the PR base ref so stale origin/main does not pollute the diff or move origin/main", async (t) => {
+  const { origin, clone, gitRun, commit, openFromSplit } = setupRealPRRepo(t);
+  const oldOriginMain = gitRun(clone, "rev-parse", "refs/remotes/origin/main");
+  const fetchHead = path.join(clone, ".git/FETCH_HEAD");
+  fs.writeFileSync(fetchHead, "another fetch's\n");
+
+  commit(origin, "main-only.txt", "newer main\n", "advance main");
+  gitRun(origin, "checkout", "-qb", "pr-10");
+  const prHead = commit(origin, "pr10.txt", "pr change\n", "pr 10");
+  gitRun(origin, "update-ref", "refs/pull/10/head", prHead);
+  gitRun(origin, "checkout", "-q", "main");
+
+  const pr = { repo: "me/app", number: 10, url: "https://github.com/me/app/pull/10", baseRefName: "main", headRefName: "pr-10" };
+  assert.equal(await reviewPR(pr, clone), true, fake.notices.at(-1)?.body);
+  assert.equal(gitRun(clone, "rev-parse", "refs/remotes/origin/main"), oldOriginMain, "origin/main must not move");
+  assert.equal(fs.readFileSync(fetchHead, "utf8"), "another fetch's\n");
+  assert.equal(gitRun(clone, "rev-parse", "refs/relevo/pr-base/10"), gitRun(origin, "rev-parse", "refs/heads/main"));
+
+  const { v, cx } = await openFromSplit();
+  assert.deepEqual(v.files.map((f) => f.path), ["pr10.txt"]);
+
+  // Rebase PR #10 onto an even newer main, re-fetch, and verify the already-open pane refreshes.
+  const newerMain = commit(origin, "main-only-2.txt", "newer main 2\n", "advance main 2");
+  gitRun(origin, "checkout", "-q", "pr-10");
+  gitRun(origin, "reset", "--hard", "-q", newerMain);
+  const rebasedHead = commit(origin, "pr10.txt", "pr change v2\n", "pr 10 rebased");
+  gitRun(origin, "update-ref", "refs/pull/10/head", rebasedHead);
+  gitRun(origin, "checkout", "-q", "main");
+
+  assert.equal(await reviewPR(pr, clone), true, fake.notices.at(-1)?.body);
+  await v.read(cx);
+  assert.equal(v.mergeBase, newerMain);
+  assert.deepEqual(v.files.map((f) => f.path), ["pr10.txt"]);
+});
+
+test("reviewPR fetches a remote base branch absent locally instead of diffing against local HEAD", async (t) => {
+  const { origin, clone, gitRun, commit, openFromSplit } = setupRealPRRepo(t);
+  commit(clone, "local-head-only.txt", "local\n", "local commit");
+
+  gitRun(origin, "checkout", "-qb", "release/2.0");
+  commit(origin, "rel.txt", "release base\n", "release commit");
+  gitRun(origin, "checkout", "-qb", "pr-11");
+  const prHead = commit(origin, "pr11.txt", "pr 11\n", "pr 11");
+  gitRun(origin, "update-ref", "refs/pull/11/head", prHead);
+  gitRun(origin, "checkout", "-q", "main");
+
+  const pr = { repo: "me/app", number: 11, url: "https://github.com/me/app/pull/11", baseRefName: "release/2.0", headRefName: "pr-11" };
+  assert.equal(await reviewPR(pr, clone), true, fake.notices.at(-1)?.body);
+  const { v } = await openFromSplit();
+  assert.deepEqual(v.files.map((f) => f.path), ["pr11.txt"]);
+});
+
+test("reviewPR on an orphan PR with no common ancestor shows empty base state instead of diffing against HEAD", async (t) => {
+  const { origin, clone, gitRun, commit, openFromSplit } = setupRealPRRepo(t);
+  commit(clone, "local-head-only.txt", "local\n", "local commit");
+
+  gitRun(origin, "checkout", "--orphan", "orphan-12");
+  gitRun(origin, "rm", "-rfq", ".");
+  const orphanHead = commit(origin, "orphan.txt", "orphan\n", "orphan commit");
+  gitRun(origin, "update-ref", "refs/pull/12/head", orphanHead);
+  gitRun(origin, "checkout", "-q", "main");
+
+  const pr = { repo: "me/app", number: 12, url: "https://github.com/me/app/pull/12", baseRefName: "main", headRefName: "orphan-12" };
+  assert.equal(await reviewPR(pr, clone), true, fake.notices.at(-1)?.body);
+  const { v } = await openFromSplit();
+  assert.deepEqual(v.files, []);
+  assert.match(text(v.fileList({})), /No base branch to compare with/);
+});
+
+test("a base git can't fetch, deleted or not a branch name, opens nothing and leaves the refs alone", async (t) => {
+  const { origin, clone, gitRun, commit } = setupRealPRRepo(t);
+  gitRun(origin, "update-ref", "refs/pull/13/head", commit(origin, "pr13.txt", "pr 13\n", "pr 13"));
+  const refs = () => gitRun(clone, "for-each-ref"), before = refs();
+  for (const baseRefName of ["deleted-base", "main:refs/heads/pwn", "--upload-pack=evil"]) {
+    assert.equal(await reviewPR({ repo: "me/app", number: 13, url: "u", baseRefName, headRefName: "feat" }, clone), false, baseRefName);
+    assert.equal(fake.notices.at(-1)?.title, "Could not fetch PR #13");
+    assert.equal(refs(), before, baseRefName);
+  }
+  assert.equal(fake.runs.some(([name]) => name === "pane.split"), false);
+});
+
+test("a PR merged with a merge commit still shows its change", async (t) => {
+  const { origin, clone, gitRun, commit, openFromSplit } = setupRealPRRepo(t);
+  gitRun(origin, "checkout", "-qb", "pr-14");
+  const head = commit(origin, "pr14.txt", "pr 14\n");
+  gitRun(origin, "update-ref", "refs/pull/14/head", head);
+  gitRun(origin, "checkout", "-q", "main");
+  commit(origin, "main-only.txt", "newer main\n");
+  gitRun(origin, "merge", "-q", "--no-ff", "-m", "merge", "pr-14");
+  commit(origin, "later.txt", "after the merge\n");
+  const pr = { repo: "me/app", number: 14, url: "u", baseRefName: "main", headRefName: "pr-14" };
+  assert.equal(await reviewPR(pr, clone), true, fake.notices.at(-1)?.body);
+  const { v, cx } = await openFromSplit();
+  assert.deepEqual(v.files.map((f) => f.path), ["pr14.txt"]);
+
+  // Pushed straight to its base, no commit says where that was: nothing to compare is not "No changes".
+  gitRun(origin, "branch", "-f", "main-ff", head);
+  assert.equal(await reviewPR({ ...pr, baseRefName: "main-ff" }, clone), true, fake.notices.at(-1)?.body);
+  await v.read(cx);
+  assert.equal(v.refused, "No base branch to compare with");
+});
+
+test("a merged PR starts from its base's own merge, else from the branch that carried it there", async (t) => {
+  const { origin, clone, gitRun, commit, openFromSplit } = setupRealPRRepo(t);
+  const merge = (into, from) => { gitRun(origin, "checkout", "-q", into); gitRun(origin, "merge", "-q", "--no-ff", "-m", `${from} into ${into}`, from); };
+  const shown = async (number, headRefName) => {
+    gitRun(origin, "update-ref", `refs/pull/${number}/head`, headRefName);
+    assert.equal(await reviewPR({ repo: "me/app", number, url: "u", baseRefName: "main", headRefName }, clone), true, fake.notices.at(-1)?.body);
+    return (await openFromSplit()).v.files.map((f) => f.path);
+  };
+  gitRun(origin, "branch", "develop");
+  commit(origin, "main-release.txt", "release\n");
+  gitRun(origin, "checkout", "-qb", "hot");
+  commit(origin, "hot.txt", "hot\n");
+  merge("main", "hot");
+  commit(origin, "later.txt", "later\n");
+  merge("develop", "hot");
+  merge("main", "develop");
+  assert.deepEqual(await shown(17, "hot"), ["hot.txt"]);
+
+  gitRun(origin, "checkout", "-qb", "parent");
+  commit(origin, "parent.txt", "parent\n");
+  gitRun(origin, "checkout", "-qb", "child");
+  commit(origin, "child.txt", "child\n");
+  merge("parent", "child");
+  merge("main", "parent");
+  assert.deepEqual(await shown(18, "child"), ["child.txt"]);
+});
+
+test("a shallow clone is deepened to the commit the PR shares with its base", async (t) => {
+  const { origin, clone, gitRun, commit, openFromSplit } = setupRealPRRepo(t, "--depth", "1");
+  gitRun(origin, "checkout", "-qb", "pr-15", "main~2");
+  gitRun(origin, "update-ref", "refs/pull/15/head", commit(origin, "pr15.txt", "pr 15\n"));
+  gitRun(origin, "checkout", "-q", "main");
+  assert.equal(await reviewPR({ repo: "me/app", number: 15, url: "u", baseRefName: "main", headRefName: "pr-15" }, clone), true, fake.notices.at(-1)?.body);
+  assert.deepEqual((await openFromSplit()).v.files.map((f) => f.path), ["pr15.txt"]);
+
+  const merged = path.join(path.dirname(clone), "merged");
+  gitRun(origin, "clone", "-q", "--depth", "1", `file://${origin}`, merged);
+  gitRun(origin, "merge", "-q", "--no-ff", "-m", "merge", "pr-15");
+  assert.equal(await reviewPR({ repo: "me/app", number: 15, url: "u", baseRefName: "main", headRefName: "pr-15" }, merged), true, fake.notices.at(-1)?.body);
+  assert.deepEqual((await openFromSplit()).v.files.map((f) => f.path), ["pr15.txt"], "merged since the clone");
+});
+
+test("Review again on a PR whose base changed updates its open pane, past another Review's lock", async (t) => {
+  const { origin, clone, gitRun, commit, openFromSplit } = setupRealPRRepo(t);
+  gitRun(origin, "checkout", "-qb", "next");
+  commit(origin, "next.txt", "next\n");
+  gitRun(origin, "checkout", "-qb", "pr-16");
+  gitRun(origin, "update-ref", "refs/pull/16/head", commit(origin, "pr16.txt", "pr 16\n"));
+  gitRun(origin, "checkout", "-q", "main");
+  const pr = { repo: "me/app", number: 16, url: "u", baseRefName: "main", headRefName: "pr-16" };
+  assert.equal(await reviewPR(pr, clone), true, fake.notices.at(-1)?.body);
+  const { v, cx } = await openFromSplit();
+  assert.deepEqual(v.files.map((f) => f.path), ["next.txt", "pr16.txt"]);
+
+  const real = fake.exec;
+  let locked = 0;
+  fake.exec = (cmd, args, options) => (args.includes("fetch") && !locked++
+    ? { code: 1, stdout: "", stderr: "error: cannot lock ref 'refs/relevo/pr-base/16': is at a but expected b\n" } : real(cmd, args, options));
+  assert.equal(await reviewPR({ ...pr, baseRefName: "next" }, clone), true, fake.notices.at(-1)?.body);
+  await v.read(cx);
+  assert.deepEqual(v.files.map((f) => f.path), ["pr16.txt"]);
+  assert.match(text(v.render(cx)), /against next/);
 });

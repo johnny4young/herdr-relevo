@@ -507,9 +507,10 @@ test("reviewPR fetches with no hook, fsmonitor, tag or ext:: remote, and keeps t
   };
   const pr = (number) => ({ repo: "me/app", number, url: `https://github.com/me/app/pull/${number}`, baseRefName: "main", headRefName: `feat-${number}` });
   const fetched = (n) => spawnSync("git", ["-C", clone, "rev-parse", "-q", "--verify", `refs/relevo/pr/${n}`], { encoding: "utf8" }).stdout.trim();
+  const fetchedBase = (n) => spawnSync("git", ["-C", clone, "rev-parse", "-q", "--verify", `refs/relevo/pr-base/${n}`], { encoding: "utf8" }).stdout.trim();
 
   assert.equal(await reviewPR(pr(7), clone), true);
-  assert.deepEqual([fetched(7), git(clone, "tag"), fs.existsSync(ran)], [head, "", false]);
+  assert.deepEqual([fetched(7), fetchedBase(7), git(clone, "tag"), fs.existsSync(ran)], [head, head, "", false]);
 
   git(clone, "remote", "set-url", "origin", `ext::${evil}`);
   assert.equal(await reviewPR(pr(8), clone), false);
@@ -519,7 +520,7 @@ test("reviewPR fetches with no hook, fsmonitor, tag or ext:: remote, and keeps t
   git(clone, "remote", "set-url", "origin", `ssh://host.invalid${origin}`);
   git(clone, "config", "core.sshCommand", script(path.join(dir, "ssh"), `exec git-upload-pack "${origin}"`));
   assert.equal(await reviewPR(pr(8), clone), true, fake.notices.at(-1)?.body);
-  assert.equal(fetched(8), head);
+  assert.deepEqual([fetched(8), fetchedBase(8)], [head, head]);
 
   // A clone without its blobs still gets a pull request's.
   const partial = path.join(dir, "partial"), commit = (body) => { write(path.join(origin, "a.txt"), body); git(origin, "add", "."); git(origin, "commit", "-qm", body); };
@@ -530,10 +531,12 @@ test("reviewPR fetches with no hook, fsmonitor, tag or ext:: remote, and keeps t
   git(origin, "update-ref", "refs/pull/9/head", "HEAD");
   assert.equal(await reviewPR(pr(9), partial), true, fake.notices.at(-1)?.body);
   assert.equal(git(partial, "rev-parse", "refs/relevo/pr/9"), git(origin, "rev-parse", "HEAD"));
+  assert.equal(git(partial, "rev-parse", "refs/relevo/pr-base/9"), git(origin, "rev-parse", "HEAD"));
 
   fs.appendFileSync(path.join(clone, ".git/config"), Buffer.from('[hook "\xff"]\n\tcommand = true\n\tevent = reference-transaction\n', "latin1"));
   git(clone, "-c", "core.hooksPath=/dev/null", "-c", "hook.h.enabled=false", "update-ref", "-d", "refs/relevo/pr/8");
+  git(clone, "-c", "core.hooksPath=/dev/null", "-c", "hook.h.enabled=false", "update-ref", "-d", "refs/relevo/pr-base/8");
   assert.equal(await reviewPR(pr(8), clone), false);
   assert.match(fake.notices.at(-1).body, /isn't UTF-8/);
-  assert.equal(fetched(8), "");
+  assert.deepEqual([fetched(8), fetchedBase(8)], ["", ""]);
 });

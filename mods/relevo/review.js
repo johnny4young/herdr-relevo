@@ -9,7 +9,7 @@ import { launchInRepo } from "./accounts.js";
 import { accountFor } from "./context.js";
 import { COPY_INDEX } from "./lib/snapshot-tree.js";
 import { baseBranch, checkoutOf, inFolder, inSandbox, outsideGit, repoOf } from "./worktrees.js";
-import { localBranch, pullRef, pullRefspec } from "./lib/prmenu.js";
+import { localBranch, pullBaseRef, pullBaseRefspec, pullRef, pullRefspec } from "./lib/prmenu.js";
 import { openWorkflow } from "./workflow-window.js";
 import { gitOutside, gitRead } from "./lib/git.js";
 import { PROTOCOLS, refusal } from "./lib/trusted-git.js";
@@ -22,6 +22,8 @@ import { taskBag } from "./lib/tasks.js";
 const MAX_ROWS = 4000;
 // Open review panes by checkout, so a second Review focuses the first.
 const OPEN = "relevo.reviews";
+// The PR each of them was last asked for: its base can change while the pane is open.
+const PRS = "relevo.review.prs";
 // Unsent comments by checkout, so closing the pane or Herdr doesn't lose them.
 const NOTES = "relevo.review.notes";
 // What the review showed when marked seen, by checkout or PR: { tree, at }.
@@ -85,32 +87,43 @@ function agentIn(root) {
   }) ?? null;
 }
 
-// Without `pr` it reviews the uncommitted changes; with `pr` ({repo, number, url, base, head, ref}) the whole PR
-// against its base: the checkout's working tree, or the branch `ref` itself when it isn't checked out anywhere.
+// Without `pr` it reviews the uncommitted changes; with `pr` ({repo, number, url, base, head, ref, baseRef}) the whole
+// PR against its base: the checkout's working tree, or `ref` against `baseRef` when it isn't checked out anywhere.
 // `range` { from, to, label, file }: two fixed revisions, as a run's change, instead of the checkout's work.
 export async function openReview(root = focusedCwd(), terminal = null, pr = null, back = null, range = null) {
   if (!root) return;
   const top = (await exec(...gitRead("rev-parse", "--show-toplevel"), { cwd: root })).stdout.trim();
   if (!top) return notify({ title: "Not a git repository", level: "info" });
-  const pane = shared(OPEN)?.[reviewKey(top, pr, range)];
+  const key = reviewKey(top, pr, range), pane = shared(OPEN)?.[key];
+  if (pr) setShared(PRS, keepLatest(shared(PRS), key, pr));
   if (pane && panes().some((p) => p.pane === pane)) return run("pane.focus", { pane });
   run("pane.split", { direction: "right", mod: "relevo", props: { role: "review-diff", root: top, terminal, pr, ...(back ? { back } : {}), ...(range ? { range } : {}) } });
 }
 
 // The review pane on the PR's checkout, else on its exact head; comments go to its agent, or a new one when none runs.
-// Returns false when its head couldn't be fetched.
+// Returns false when its head or base couldn't be fetched.
 export async function reviewPR(pr, clone, terminal = null) {
   const info = { repo: pr.repo, number: pr.number, url: pr.url, base: pr.baseRefName, head: pr.headRefName };
   const folder = await checkoutOf(clone, localBranch(pr));
   if (!folder) {
     const outside = await outsideGit(clone);
-    const r = outside.error ? { code: 1, stderr: outside.error } : await exec(...gitOutside(outside.env, "-c", "core.alternateRefsCommand=", ...PROTOCOLS,
-      "-C", clone, "fetch", "--quiet", "--no-tags", "origin", pullRefspec(pr)));
+    // Only our two refs move: not origin/<base>, nor the FETCH_HEAD a new run may be reading.
+    const fetchRefs = (...more) => exec(...gitOutside(outside.env, "-c", "core.alternateRefsCommand=", ...PROTOCOLS, "-C", clone, "fetch", "--atomic",
+      "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", ...more, "origin", pullRefspec(pr), pullBaseRefspec(pr)));
+    let r = outside.error ? { code: 1, stderr: outside.error } : await fetchRefs();
+    // Another Review of this PR moved them meanwhile.
+    if (r.code !== 0 && r.stderr.includes("refs/relevo/")) r = await fetchRefs();
     if (r.code !== 0) {
       notify({ title: `Could not fetch PR #${pr.number}`, body: r.stderr.trim().split("\n")[0], level: "warning" });
       return false;
     }
+    // A shallow clone can end before the commit they share, or hide it once the PR is merged; in a full one this
+    // changes nothing.
+    const [fork, head] = await Promise.all([["merge-base", pullBaseRef(pr), pullRef(pr)], ["rev-parse", pullRef(pr)]]
+      .map(async (args) => (await inFolder(clone, "git", ...args)).stdout.trim()));
+    if (!fork || fork === head) await fetchRefs("--deepen=1000");
     info.ref = pullRef(pr);
+    info.baseRef = pullBaseRef(pr);
   }
   await openReview(folder ?? clone, terminal, info);
   return true;
@@ -237,18 +250,35 @@ export class ReviewDiff {
   }
 
   // The ref the diff starts from: HEAD for uncommitted work, the merge base with the branch's base otherwise.
+  // "" when a PR's fetched refs have none: HEAD there is some other branch.
   async since(git) {
     if (this.scope === "range") return this.range.from;
     if (this.scope === "seen") return this.seenMark()?.tree ?? "HEAD";
     if (!this.pr && this.scope !== "all" && this.scope !== "branch") return "HEAD";
-    if (!this.mergeBase) {
+    const fetched = this.pr?.baseRef;
+    // Another Review of the PR moves its refs under an open pane.
+    if (!this.mergeBase || fetched) {
       const named = this.pr?.base ?? (this.scope === "branch" ? this.branchPR.base : null);
-      const remote = named ? await git(["rev-parse", "--verify", "--quiet", `origin/${named}`]) : null;
-      const base = named ? (remote.code === 0 ? `origin/${named}` : named) : await baseBranch(this.root);
-      this.baseName = base;
+      const remote = named && !fetched ? await git(["rev-parse", "--verify", "--quiet", `origin/${named}`]) : null;
+      const base = fetched ?? (named ? (remote.code === 0 ? `origin/${named}` : named) : await baseBranch(this.root));
+      this.baseName = fetched ? named : base;
       this.mergeBase = base ? (await git(["merge-base", base, this.pr?.ref ?? "HEAD"])).stdout.trim() : "";
+      if (fetched && this.mergeBase) this.mergeBase = await this.beforeMerge(git, this.mergeBase);
     }
-    return this.mergeBase || "HEAD";
+    return this.mergeBase || (fetched ? "" : "HEAD");
+  }
+
+  // A merged PR's head is in its base: the merge base is then the one with the base just before that merge.
+  async beforeMerge(git, mergeBase) {
+    const { ref, baseRef } = this.pr;
+    if ((await git(["rev-parse", ref])).stdout.trim() !== mergeBase) return mergeBase;
+    // The base's own merges first: the head may also have been merged into a branch that reached the base later.
+    for (const line of [["--first-parent"], []]) {
+      const merges = (await git(["rev-list", ...line, "--merges", "--parents", `${ref}..${baseRef}`])).stdout.split("\n").map((l) => l.split(" "));
+      const before = merges.find(([, , merged]) => merged === mergeBase)?.[1];
+      if (before) return (await git(["merge-base", before, ref])).stdout.trim();
+    }
+    return "";
   }
 
   setScope(scope, cx) {
@@ -286,6 +316,11 @@ export class ReviewDiff {
 
   async read(cx) {
     const git = (args) => this.inTree("git", ...args), scope = this.scope;
+    const asked = this.pr && shared(PRS)?.[this.key];
+    if (asked && JSON.stringify(asked) !== JSON.stringify(this.pr)) {
+      Object.assign(this, { pr: asked, mergeBase: null });
+      cx.notify();
+    }
     const from = await this.since(git);
     if (scope !== this.scope) return;
     this.from = from;
@@ -294,8 +329,12 @@ export class ReviewDiff {
       : scope === "branch" ? "HEAD" : this.pr?.ref ?? null;
     const range = this.to ? [this.from, this.to] : [this.from];
     const counts = await git(["diff", ...range, "--numstat", "--summary", "--no-renames"]);
-    this.refused = refusal(counts);
-    if (this.refused) return Object.assign(this, { files: [], rows: [], open: null, filesSign: null, diffSign: null, openKey: null }) && cx.notify();
+    this.refused = refusal(counts) ?? (from ? null : "No base branch to compare with");
+    if (this.refused) {
+      // A picked file's diff still being read must not fill the emptied pane.
+      this.picked = (this.picked ?? 0) + 1;
+      return Object.assign(this, { files: [], rows: [], open: null, filesSign: null, diffSign: null, openKey: null }) && cx.notify();
+    }
     const stat = counts.stdout.split("\n").filter(Boolean);
     // --summary names the files the diff creates, after the counts.
     const created = new Set(stat.flatMap((l) => /^ create mode \d+ (.+)$/.exec(l)?.[1] ?? []));
