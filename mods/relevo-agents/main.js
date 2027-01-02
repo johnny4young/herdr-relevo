@@ -7,6 +7,7 @@ import * as herdr from "herdr";
 import { agents, exec, terminals, panes, focused, home, machines, spaces, run, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { theme } from "./lib/readable.js";
 import { folderColor, machineLook } from "./folder-colors.js";
+import { machineAway, machineOf } from "./lib/machines.js";
 import { limitWait } from "./lib/limit-wait.js";
 import { folderOfSpace, kidStatus, leadPanes, plainTurn, RANK, rankOf as baseRankOf, turnOf as agentTurnOf } from "./lib/grouping.js";
 import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
@@ -597,11 +598,11 @@ export default class Agents extends View {
       const queued = byPriority && !a.pinned && !isSettled(a) && !waitReset && (me || this.rank(a) === RANK.done), tight = queued && !a.focused;
       const own = labels.get(a.address) ?? {};
       const more = detail.get(a.address);
-      // An agent on another machine (`vps/t7`) says which.
-      const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
-      const look = machine ? machineLook(machine, machineList) : null, away = Boolean(look?.away);
-      const awayWord = awayWhy[machine]?.state === "needs_login" ? "needs login" : "offline";
-      const machineTip = machine && `${machine}${away ? ` (${awayWord})` : ""}`;
+      // An agent on another machine (`vps/t7` or `core:c2/t7`) says which.
+      const machine = machineOf(a.address);
+      const look = machine ? machineLook(machine, machineList, awayWhy) : null, away = Boolean(look?.away);
+      const awayWord = machineAway(awayWhy, machine)?.state === "needs_login" ? "needs login" : "offline";
+      const machineTip = look && `${look.name}${away ? ` (${awayWord})` : ""}`;
       const dot = (size) => div().id(`machine-${a.address}`).size(size).flex_none().rounded_full().bg(look.color).tooltip(machineTip);
       if (collapsed) {
         return h_flex()

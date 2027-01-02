@@ -108,3 +108,31 @@ test("another machine Herdr can't reach warns and never fails; the window's own 
   assert.equal(own.failed, 1);
   assert.ok(levels(own).includes("fail the window reports 1 error: mod relevo: boom"));
 });
+
+test("smoke classifies net: and core: layout errors as remote warnings without matching missing names or bare ids", async () => {
+  const netKey = `net:${"d".repeat(64)}`;
+  const machines = {
+    "hc machine": {
+      code: 0,
+      stdout: JSON.stringify({
+        machines: [
+          { name: "box", id: "c2", route_id: "core:c2" },
+          { route_id: netKey },
+        ],
+      }),
+    },
+  };
+  const remoteErrors = [
+    { message: `layout ${netKey}: peer offline` },
+    { message: "layout core:c2: ssh timed out" },
+  ];
+  const r = await smoke({ run: herdr({ ...machines, "herdr-app status": { code: 0, stdout: JSON.stringify({ errors: remoteErrors }) } }), modsDir: "/m", installed: ["relevo"] });
+  assert.equal(r.failed, 0);
+  assert.ok(levels(r).includes("ok the window reports no errors of its own"));
+  assert.ok(levels(r).some((l) => l.startsWith(`warn another machine can't be reached, 2 errors: layout ${netKey}:`)));
+
+  const badUndef = await smoke({ run: herdr({ ...machines, "herdr-app status": { code: 0, stdout: JSON.stringify({ errors: [{ message: "layout undefined: boom" }] }) } }), modsDir: "/m", installed: ["relevo"] });
+  assert.equal(badUndef.failed, 1);
+  const badBareId = await smoke({ run: herdr({ ...machines, "herdr-app status": { code: 0, stdout: JSON.stringify({ errors: [{ message: "layout c2: boom" }] }) } }), modsDir: "/m", installed: ["relevo"] });
+  assert.equal(badBareId.failed, 1);
+});

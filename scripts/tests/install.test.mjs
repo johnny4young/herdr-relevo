@@ -77,6 +77,7 @@ test("a file one mod links from another is installed as a copy; a link out of th
     "relevo-agents/lib/tasks.js", "relevo-spaces/lib/tasks.js", "relevo-files/lib/tasks.js",
     "relevo-spaces/lib/ended-shells.js", "relevo-tabs/lib/ended-shells.js",
     "relevo-agents/lib/platform.js", "relevo-files/lib/platform.js", "relevo-spaces/lib/platform.js",
+    "relevo-agents/lib/machines.js", "relevo-spaces/lib/machines.js",
   ]) {
     assert.ok(fs.realpathSync(path.join(REPO, "mods", link)).endsWith(`mods/relevo/lib/${path.basename(link)}`));
   }

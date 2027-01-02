@@ -2,6 +2,7 @@
 import { exec, home, machines, setShared, shared } from "herdr";
 import * as config from "./config.js";
 import { MACHINE_HEALTH, alertBadge, parseNativeHealth } from "./lib/machine-health.js";
+import { isMachineName, isNetworkMachine, isRemoteMachine, machineSelector } from "./lib/machines.js";
 
 export const MACHINES = "relevo.machines";
 export { MACHINE_HEALTH };
@@ -58,19 +59,30 @@ export class MachineWatch {
   }
 
   async tick(now = Date.now()) {
-    if (!machines().some((m) => m.name && m.layout === "unavailable")) {
+    if (!machines().some((m) => isRemoteMachine(m) && m.layout === "unavailable")) {
       if (Object.keys(shared(MACHINES) ?? {}).length) setShared(MACHINES, {});
       return;
     }
     const r = await exec("hc", ["machine", "ls", "--json"]).catch(() => null);
     let list = [];
     try { list = JSON.parse(r?.stdout ?? "").machines ?? []; } catch { return; }
+    const remote = Array.isArray(list) ? list.filter(isRemoteMachine) : [];
+    const nameCounts = new Map();
+    for (const m of remote) nameCounts.set(m.name, (nameCounts.get(m.name) ?? 0) + 1);
     const away = {};
-    for (const m of list.filter((x) => x.state !== "connected")) {
-      away[m.name] = { state: m.state, why: m.why ?? null };
-      if (m.state === "needs_login" && !m.via && m.target && now - (this.tried[m.name] ?? 0) > RETRY_MS) {
-        this.tried[m.name] = now;
-        if (await this.login(m)) away[m.name].state = "connecting";
+    for (const m of remote.filter((x) => x.state !== "connected")) {
+      const routeId = typeof m.route_id === "string" && m.route_id ? m.route_id : null;
+      const network = isNetworkMachine(m);
+      const entry = { state: m.state, why: m.why ?? null };
+      if (routeId) entry.name = m.name;
+      if (network) entry.network = true;
+      if (routeId && routeId !== "__proto__") away[routeId] = entry;
+      if (((nameCounts.get(m.name) ?? 0) === 1 || !routeId) && m.name !== "__proto__") away[m.name] = entry;
+      const retryKey = machineSelector(m);
+      const lastTried = retryKey && Object.hasOwn(this.tried, retryKey) ? this.tried[retryKey] : 0;
+      if (m.state === "needs_login" && !network && !m.via && m.target && retryKey && now - lastTried > RETRY_MS) {
+        if (retryKey !== "__proto__") this.tried[retryKey] = now;
+        if (await this.login(m)) entry.state = "connecting";
       }
     }
     if (JSON.stringify(shared(MACHINES) ?? {}) !== JSON.stringify(away)) setShared(MACHINES, away);
@@ -78,7 +90,8 @@ export class MachineWatch {
 
   // Only a key that logs in with no one typing is used; `hc machine login` wants a terminal, so `script` gives it one.
   async login(m) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._@:-]{0,127}$/.test(m.target ?? "") || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(m.name ?? "")) return false;
+    if (!m || isNetworkMachine(m)) return false;
+    if (typeof m.target !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._@:-]{0,127}$/.test(m.target) || !isMachineName(m.name)) return false;
     const key = await exec("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", m.target, "true"]).catch(() => null);
     if (key?.code !== 0) return false;
     const done = await exec("script", ["-q", "/dev/null", "hc", "machine", "login", m.name]).catch(() => null);

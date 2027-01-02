@@ -281,3 +281,68 @@ test("a machine that waits for a login says so, with why in its tooltip and Log 
   find(ui(), "login-machine:lab").handlers.on_click({}, { stop_propagation() {} });
   assert.deepEqual(fake.runs.at(-1), ["space.new", { name: "Log in to lab", argv: ["hc", "machine", "login", "lab"], machine: "" }]);
 });
+
+test("route_id machines bridge through relevo.machines for color, human label, tooltips, Log in, and newSpace", async () => {
+  fake.machines = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }, { name: "lab", layout: "unavailable" }];
+  fake.stored["relevo.machines"] = {
+    "core:c2": { state: "needs_login", why: "SSH key refused", name: "lab" },
+    lab: { state: "needs_login", why: "SSH key refused", name: "lab" },
+  };
+  const { machineLook, logIn } = await import("../../relevo-spaces/folders.js");
+  const { ui } = await open([
+    space("box/b", "api", "/srv/api", { machine: "box" }),
+    space("core:c2/c", "web", "/srv/web", { machine: "core:c2" }),
+  ]);
+  const wide = ui();
+  const labColor = machineLook("lab", fake.machines).color;
+  assert.equal(find(wide, "folder-machine:core:c2").items[1].ink, labColor);
+  assert.match(text(find(wide, "folder-machine:core:c2")), /^LAB 1 needs login Log in$/);
+  assert.match(find(wide, "space-core:c2/c").tip, /^lab \(needs login\) · \/srv\/web/);
+
+  // Compact sidebar tooltip also shows the resolved human name, not the raw route_id.
+  fake.layout = { id: "root", children: [{ id: "sidebar", size: { px: 60 } }] };
+  const rail = ui();
+  assert.equal(find(rail, "space-core:c2/c").tip, "web · lab (needs login)");
+  fake.layout = null;
+
+  // Log in passes the human machine name to hc machine login.
+  find(wide, "login-machine:core:c2").handlers.on_click({}, { stop_propagation() {} });
+  assert.deepEqual(fake.runs.at(-1), ["space.new", { name: "Log in to lab", argv: ["hc", "machine", "login", "lab"], machine: "" }]);
+
+  // New space falls back to local when the focused route_id machine is unavailable.
+  fake.focused = { space: "core:c2/c" };
+  find(wide, "space-new").handlers.on_click({}, fakeCx());
+  assert.deepEqual(fake.runs.at(-1), ["space.new", { machine: "" }]);
+
+  // Unsafe selectors in logIn fail closed.
+  const before = fake.runs.length;
+  logIn("-bad");
+  logIn("core:c2");
+  assert.equal(fake.runs.length, before);
+});
+
+test("MachineWatch.tick feeds Spaces end-to-end for core: and hides Log in for herd network peers", async () => {
+  const { MachineWatch } = await import("../machine-watch.js");
+  const netId = `net:${"e".repeat(64)}`;
+  fake.machines = [{ name: null, layout: "ready" }, { name: "lab", layout: "unavailable" }, { name: "peer", layout: "unavailable" }];
+  fake.exec = (cmd, args) => (cmd === "hc" && args[0] === "machine"
+    ? {
+      stdout: JSON.stringify({
+        machines: [
+          { name: "lab", id: "c2", route_id: "core:c2", state: "needs_login", why: "Key expired", target: "me@lab", via: false },
+          { name: "peer", id: "n1", route_id: netId, network: true, state: "needs_login", why: "Herd auth", target: netId, via: false },
+        ],
+      }),
+    }
+    : cmd === "ssh" ? { code: 255 } : null);
+  await new MachineWatch().tick(1_000_000);
+  const { ui } = await open([
+    space("core:c2/c", "web", "/srv/web", { machine: "core:c2" }),
+    space(`${netId}/d`, "docs", "/srv/docs", { machine: netId }),
+  ]);
+  const drawn = ui();
+  assert.match(text(find(drawn, "folder-machine:core:c2")), /^LAB 1 needs login Log in$/);
+  assert.ok(find(drawn, "login-machine:core:c2"));
+  assert.match(text(find(drawn, `folder-machine:${netId}`)), /^PEER 1 needs login$/);
+  assert.equal(find(drawn, `login-machine:${netId}`), null, "herd network peers do not offer SSH hc machine login");
+});

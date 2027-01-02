@@ -6,6 +6,15 @@ import { URL } from "node:url";
 
 import { folderColor, machineLook } from "../folder-colors.js";
 import {
+  isMachineName,
+  isNetworkMachine,
+  isRemoteMachine,
+  machineAway,
+  machineKeys,
+  machineOf,
+  machineSelector,
+} from "../lib/machines.js";
+import {
   RANK,
   compileRule,
   folderOfSpace,
@@ -20,8 +29,8 @@ import {
 import { trackAgentChanges, validSince } from "../lib/state.js";
 
 describe("relevo-agents pure module isolation", () => {
-  it("lib/grouping.js, lib/state.js and folder-colors.js do not import herdr, gpui or main.js", () => {
-    for (const rel of ["../lib/grouping.js", "../lib/state.js", "../folder-colors.js"]) {
+  it("lib/grouping.js, lib/state.js, lib/machines.js and folder-colors.js do not import herdr, gpui or main.js", () => {
+    for (const rel of ["../lib/grouping.js", "../lib/state.js", "../lib/machines.js", "../folder-colors.js"]) {
       const src = readFileSync(new URL(rel, import.meta.url), "utf8");
       assert.doesNotMatch(src, /from\s+["'](?:herdr|gpui-[^"']+)["']/, rel);
       assert.doesNotMatch(src, /from\s+["']\.\/main\.js["']/, rel);
@@ -138,10 +147,82 @@ describe("folder-colors.js", () => {
       { name: "m0", layout: "ready" },
       { name: "m1", layout: "unavailable" },
     ];
-    assert.deepEqual(machineLook("m0", list), { color: "#8b7cf6", away: false });
-    assert.deepEqual(machineLook("m1", list), { color: "#22a99a", away: true });
+    assert.deepEqual(machineLook("m0", list), { name: "m0", color: "#8b7cf6", away: false });
+    assert.deepEqual(machineLook("m1", list), { name: "m1", color: "#22a99a", away: true });
     assert.deepEqual(machineLook("unlisted", list), machineLook("unlisted", list));
     assert.equal(machineLook("unlisted", list).away, false);
+  });
+
+  it("machineLook enforces route_id > name > id precedence, bridges relevo.machines, and ignores local entries", () => {
+    const local = { name: null, id: "local", route_id: "local", layout: "ready" };
+    assert.equal(isRemoteMachine(local), false);
+    assert.equal(machineLook("local", [local]).away, false);
+
+    // Precedence collision: exact name "c2" wins over another machine whose id is "c2".
+    const precedence = [
+      local,
+      { name: "lab", id: "c2", layout: "ready" },
+      { name: "c2", id: "c1", layout: "unavailable" },
+    ];
+    assert.deepEqual(machineLook("c2", precedence), { name: "c2", color: "#22a99a", away: true });
+
+    // Direct route_id wins over name.
+    const withRoute = [
+      { name: "core:c2", layout: "ready" },
+      { name: "lab", route_id: "core:c2", layout: "unavailable" },
+    ];
+    assert.deepEqual(machineLook("core:c2", withRoute), { name: "lab", color: "#22a99a", away: true });
+
+    // Bridge through relevo.machines when machines() only carries { name, layout }.
+    const netId = `net:${"a".repeat(64)}`;
+    const live = [local, { name: "box", layout: "ready" }, { name: "lab", layout: "unavailable" }];
+    const awayMap = {
+      [netId]: { state: "needs_login", why: null, name: "lab", network: true },
+      "core:c2": { state: "needs_login", why: null, name: "lab" },
+    };
+    assert.deepEqual(machineLook(netId, live, awayMap), { name: "lab", color: "#22a99a", away: true });
+    assert.deepEqual(machineLook("core:c2", live, awayMap), { name: "lab", color: "#22a99a", away: true });
+
+    // Stale relevo.machines entry flips back to away: false as soon as the single live machine is ready.
+    const reconnected = [local, { name: "box", layout: "ready" }, { name: "lab", layout: "ready" }];
+    assert.deepEqual(machineLook("core:c2", reconnected, awayMap), { name: "lab", color: "#22a99a", away: false });
+
+    // Colliding live names fall back to directAway instead of guessing which one reconnected.
+    const colliding = [
+      { name: "vps", layout: "ready" },
+      { name: "vps", layout: "unavailable" },
+    ];
+    assert.deepEqual(
+      machineLook("core:c1", colliding, { "core:c1": { state: "needs_login", why: null, name: "vps" } }),
+      { name: "vps", color: "#8b7cf6", away: true },
+    );
+  });
+
+  it("machineAway and selector helpers guard prototype keys, network peers, and invalid names", () => {
+    const awayMap = { "core:c2": { state: "needs_login", why: null, name: "lab" } };
+    assert.deepEqual(machineAway(awayMap, "core:c2"), { state: "needs_login", why: null, name: "lab" });
+    assert.equal(machineAway(awayMap, "missing"), null);
+    assert.equal(machineAway(awayMap, "constructor"), null);
+    assert.equal(machineAway(awayMap, "toString"), null);
+    assert.equal(machineAway(awayMap, ""), null);
+    assert.equal(machineAway(null, "core:c2"), null);
+
+    assert.equal(machineOf("core:c2/t7"), "core:c2");
+    assert.equal(machineOf("t7"), null);
+    assert.equal(isMachineName("lab-01.local"), true);
+    assert.equal(isMachineName("core:c2"), false);
+    assert.equal(isMachineName("-bad"), false);
+    assert.equal(isMachineName(null), false);
+    assert.equal(isNetworkMachine({ network: true }), true);
+    assert.equal(isNetworkMachine({ route_id: "net:abc" }), true);
+    assert.equal(isNetworkMachine({ target: "net:abc" }), true);
+    assert.equal(isNetworkMachine({ route_id: "core:c2", target: "me@10.0.0.6" }), false);
+    assert.equal(machineSelector({ route_id: "core:c2", id: "c2", name: "lab" }), "core:c2");
+    assert.equal(machineSelector({ id: "c2", name: "lab" }), "c2");
+    assert.equal(machineSelector({ name: "lab" }), "lab");
+    assert.deepEqual(machineKeys({ name: "lab", id: "c2", route_id: "core:c2" }), ["lab", "core:c2"]);
+    assert.deepEqual(machineKeys({ route_id: "net:abc" }), ["net:abc"]);
+    assert.deepEqual(machineKeys({ name: "lab", route_id: "lab" }), ["lab"]);
   });
 });
 

@@ -8,6 +8,7 @@ import * as herdr from "herdr";
 import { agents, exec, focused, home, machines, notify, spaces, terminals, panes, run, openOverlay, closeOverlay, props, shared, setShared, watchFolder, window, layout, pickFolder } from "herdr";
 import { theme } from "./lib/readable.js";
 import { COLORS, folderData, folderFor, loadFolders, logIn, machineLook, newSpace, openSpaceIn, paint, updateFolders } from "./folders.js";
+import { isMachineName, isNetworkMachine, machineAway } from "./lib/machines.js";
 import { readGit } from "./git.js";
 import { aliveBySpace, applyQuiet, branchNote, buildModel, duplicateSpaceIds, movesTo, mostUrgent, portsIn, quietSpaces, spaceTurn, where } from "./model.js";
 import { offeredShells, unusedShells } from "./lib/ended-shells.js";
@@ -304,12 +305,12 @@ export default class Spaces extends View {
       .when(Boolean(f), (el) => el.on_mouse_down("right", () => openOverlay({ mod: "relevo-spaces", kind: "popup", width: 200, height: 160, props: { folderMenu: f.id } })))
       .child(svg(ICON(`chevron-${open ? "down" : "right"}`)).size(10).flex_none().text_color(t.dim))
       .child(svg(ICON(look ? "server" : "folder")).size(12).flex_none().text_color(look?.color ?? paint(f?.color, t.dim)))
-      .child(div().min_w(0).truncate().text_size(11).font_medium().text_color(t.muted).child((g.label ?? "No folder").toUpperCase()))
+      .child(div().min_w(0).truncate().text_size(11).font_medium().text_color(t.muted).child((look?.name ?? g.label ?? "No folder").toUpperCase()))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(String(g.rows.filter((r) => !r.tree).length + ghosts)))
       .when(Boolean(look?.away), (el) => el.child(div().id(`away-${g.id}`).flex_none().text_size(11).text_color(t.blocked)
         .when(Boolean(look.why), (w) => w.tooltip(look.why)).child(look.word)))
       .child(div().flex_1())
-      .when(look?.word === "needs login", (el) => el.child(div().id(`login-${g.id}`).flex_none().px(6).rounded(4).text_size(11).text_color(t.accent)
+      .when(Boolean(look?.canLogin), (el) => el.child(div().id(`login-${g.id}`).flex_none().px(6).rounded(4).text_size(11).text_color(t.accent)
         .hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)).tooltip(`Type its password in a new space here: hc machine login ${look.name}`)
         .on_click((_e, cx) => { cx.stop_propagation(); logIn(look.name); })
         .child("Log in")))
@@ -322,8 +323,13 @@ export default class Spaces extends View {
 
   look(machine) {
     if (!machine) return null;
-    const look = machineLook(machine, this.frame?.machines), why = this.frame?.away?.[machine];
-    return { ...look, name: machine, word: why?.state === "needs_login" ? "needs login" : "offline", why: why?.why ?? null };
+    const look = machineLook(machine, this.frame?.machines, this.frame?.away), why = machineAway(this.frame?.away, machine);
+    return {
+      ...look,
+      word: why?.state === "needs_login" ? "needs login" : "offline",
+      why: why?.why ?? null,
+      canLogin: Boolean(look.away && why?.state === "needs_login" && !isNetworkMachine({ route_id: machine, network: why?.network }) && isMachineName(look.name)),
+    };
   }
 
   // A remote space's avatar carries its machine's color.
@@ -455,7 +461,7 @@ export default class Spaces extends View {
     const target = { space: w.id };
     const hot = this.pressed !== null && this.pressed !== w.id && this.over === JSON.stringify(target);
     const gone = this.gone.has(JSON.stringify([w.machine ?? null, r.path])), look = this.look(w.machine);
-    const tip = [w.machine && `${w.machine}${look.away ? ` (${look.word})` : ""}`, r.path, gone ? "folder moved or deleted" : g?.refused ?? (g?.branch && `on ${g.branch}`)].filter(Boolean).join(" · ");
+    const tip = [look && `${look.name}${look.away ? ` (${look.word})` : ""}`, r.path, gone ? "folder moved or deleted" : g?.refused ?? (g?.branch && `on ${g.branch}`)].filter(Boolean).join(" · ");
     return this.dragHandlers(h_flex().id(`space-${w.id}`).relative().h(this.compactRows ? (tree ? 22 : 25) : (tree ? 26 : 30)).px(6).gap(8).flex_none().items_center().rounded(6)
       .when(w.active, (el) => el.bg(t.selected))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)))
@@ -490,7 +496,7 @@ export default class Spaces extends View {
   compact(t, r, i) {
     const { w } = r, turn = spaceTurn(w.status), look = this.look(w.machine);
     return h_flex().flex_none().justify_center().child(h_flex().id(`space-${w.id}`).relative().w(RAIL_CELL).h(26).rounded(6).justify_center().items_center()
-      .when(Boolean(look), (el) => el.tooltip(`${w.name} · ${w.machine}${look.away ? ` (${look.word})` : ""}`).opacity(look.away ? 0.5 : 1)
+      .when(Boolean(look), (el) => el.tooltip(`${w.name} · ${look.name}${look.away ? ` (${look.word})` : ""}`).opacity(look.away ? 0.5 : 1)
         .child(div().absolute().left(4).bottom(4).size(6).rounded_full().bg(look.color)))
       .when(w.active, (el) => el.bg(t.selected))
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)).active((s) => s.bg(t.selected)))

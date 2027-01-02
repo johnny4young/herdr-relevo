@@ -536,6 +536,23 @@ test("a remote agent wears its machine's color, as in Spaces, and an offline one
   assert.ok(find(ui(), "reply-box/t2"));
 });
 
+test("a remote agent addressed by route_id bridges through relevo.machines for color, human label, and offline state", async () => {
+  const netId = `net:${"f".repeat(64)}`;
+  fake.machines = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }, { name: "lab", layout: "unavailable" }];
+  fake.stored["relevo.machines"] = {
+    [netId]: { state: "needs_login", why: null, name: "lab", network: true },
+    lab: { state: "needs_login", why: null, name: "lab", network: true },
+  };
+  const { cx, ui } = await open([agent("box/t2"), agent(`${netId}/t3`)]);
+  const { machineLook } = await import("../../relevo-spaces/folders.js");
+  const drawn = ui();
+  assert.equal(find(drawn, `machine-${netId}/t3`).fill, machineLook("lab", fake.machines).color);
+  assert.equal(find(drawn, `machine-${netId}/t3`).tip, "lab (needs login)");
+  assert.equal(text(find(drawn, `offline-${netId}/t3`)), "needs login");
+  find(drawn, `ag-${netId}/t3`).handlers.on_hover(true, cx);
+  assert.equal(find(ui(), `reply-${netId}/t3`), null);
+});
+
 test("an agent waiting for quota reset shows its resume label instead of finished and stays out of Needs me / Done", async () => {
   const { ui } = await open([agent("t1", { status: "done" }), agent("t2", { status: "done" })]);
   const now = Math.floor(Date.now() / 1000), terminal = (address, labels = {}) => ({ address, state: "live", turn: 1, labels });

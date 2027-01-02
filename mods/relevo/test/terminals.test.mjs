@@ -152,4 +152,45 @@ test("a close that leaves the terminal running says so", async () => {
   assert.match(fake.notices.at(-1).body, /could not reach box/);
   fake.terminals = [];
   assert.equal(await endTerminal(row, 2), true);
+
+  // A route_id terminal with a resolved look prints the human machine name.
+  fake.terminals = [term("core:c2/t2")];
+  const routeRow = { ...terminalRow(fake.terminals[0], { now: NOW }), look: { name: "lab", color: "#22a99a", away: false } };
+  assert.equal(await endTerminal(routeRow, 2), false);
+  assert.match(fake.notices.at(-1).body, /could not reach lab\./);
+});
+
+test("Maintenance hides unavailable route_id terminals and shows them again once the live machine is ready", async () => {
+  const { Inbox } = await import("../inbox.js");
+  const now = Date.now();
+  const netId = `net:${"a".repeat(64)}`;
+  fake.machines = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }, { name: "lab", layout: "unavailable" }];
+  fake.stored["relevo.machines"] = {
+    [netId]: { state: "unreachable", why: null, name: "lab", network: true },
+    "core:c2": { state: "needs_login", why: null, name: "lab" },
+    lab: { state: "needs_login", why: null, name: "lab" },
+  };
+  fake.terminals = [
+    term("box/t1", { created_ms: now - 3 * DAY, labels: { where: "api / 1" } }),
+    term(`${netId}/t2`, { created_ms: now - 3 * DAY, labels: { where: "web / 1" } }),
+  ];
+  fake.exec = (cmd) => (cmd === "gh" ? { stdout: JSON.stringify({ data: { viewer: { login: "me", merged: { nodes: [] }, pullRequests: { nodes: [] } }, search: { nodes: [] } } }) } : null);
+  const inbox = new Inbox(), cx = fakeCx();
+  inbox.init({}, cx);
+  await flush();
+  fake.stored["relevo.inbox.view"] = "maintenance";
+  const awayTree = inbox.render(cx);
+  assert.equal(text(find(awayTree, "leg-terms")), "TERMINALS TO TIDY 1");
+  assert.equal(find(awayTree, `term-${netId}/t2`), null);
+
+  // Stale relevo.machines after lab reconnects: both lab/t1 and core:c2/t2 stay visible.
+  fake.machines = [{ name: null, layout: "ready" }, { name: "lab", layout: "ready" }];
+  fake.terminals = [
+    term("lab/t1", { created_ms: now - 3 * DAY, labels: { where: "api / 1" } }),
+    term("core:c2/t2", { created_ms: now - 3 * DAY, labels: { where: "web / 1" } }),
+  ];
+  const backTree = inbox.render(cx);
+  assert.equal(text(find(backTree, "leg-terms")), "TERMINALS TO TIDY 2");
+  assert.ok(find(backTree, "term-lab/t1"));
+  assert.ok(find(backTree, "term-core:c2/t2"));
 });

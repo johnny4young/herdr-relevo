@@ -355,7 +355,7 @@ export class Inbox {
         }
         this.places = places;
         // Another machine's agent can still ask: its question is read over Herdr; its diff would need that machine's git.
-        const known = machines(), termsByAddr = new Map(terminals().map((k) => [k.address, k]));
+        const known = machines(), awayWhy = shared("relevo.machines") ?? {}, termsByAddr = new Map(terminals().map((k) => [k.address, k]));
         const ctxMap = shared(AGENT_CONTEXT) ?? {}, nowSec = Date.now() / 1000;
         for (const a of [...all].sort((x, y) => marked(x) - marked(y))) {
           const term = termsByAddr.get(a.address), labels = term?.labels;
@@ -375,7 +375,7 @@ export class Inbox {
             prAgents[url] = a;
             if (!urgent && !isWaiting) continue;
           }
-          const machine = machineOf(a.address), look = machine ? machineLook(machine, known) : null;
+          const machine = machineOf(a.address), look = machine ? machineLook(machine, known, awayWhy) : null;
           if (a.status === "working" || (machine && ((!urgent && !isWaiting) || look.away))) continue;
           const pane = byPane.get(a.pane);
           if (!pane?.cwd && !machine) continue;

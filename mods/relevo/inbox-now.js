@@ -427,9 +427,10 @@ export class NowViews {
     const mine = new Set(agents().map((a) => a.address)), list = panes(), now = Date.now();
     const paneByTerminal = new Map(list.filter((p) => p.terminal).map((p) => [p.terminal, p]));
     const activeSpaceId = spaces?.().find((s) => s.active)?.id ?? null;
-    const known = machines(), away = new Set(known.filter((m) => m.layout === "unavailable").map((m) => m.name));
+    const known = machines(), awayWhy = shared("relevo.machines") ?? {};
     const rows = terminals().map((k) => terminalRow(k, { agents: mine, panes: list, paneByTerminal, activeSpaceId, now })).filter(Boolean)
-      .map((r) => (r.machine ? { ...r, look: machineLook(r.machine, known) } : r));
+      .map((r) => (r.machine ? { ...r, look: machineLook(r.machine, known, awayWhy) } : r));
+    const away = new Set(rows.filter((r) => r.look?.away).map((r) => r.machine));
     return tidyRows(rows, now, away);
   }
 

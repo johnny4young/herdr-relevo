@@ -18,8 +18,8 @@ import {
 } from "../model.js";
 
 describe("relevo-spaces pure module isolation", () => {
-  it("lib/porcelain.js, lib/folder-rules.js and model.js do not import herdr, gpui or stateful wrappers", () => {
-    for (const rel of ["../lib/porcelain.js", "../lib/folder-rules.js", "../model.js"]) {
+  it("lib/porcelain.js, lib/folder-rules.js, lib/machines.js and model.js do not import herdr, gpui or stateful wrappers", () => {
+    for (const rel of ["../lib/porcelain.js", "../lib/folder-rules.js", "../lib/machines.js", "../model.js"]) {
       const src = readFileSync(new URL(rel, import.meta.url), "utf8");
       assert.doesNotMatch(src, /from\s+["'](?:herdr|gpui-[^"']+)["']/, rel);
       assert.doesNotMatch(src, /from\s+["']\.\/(?:folders|git)\.js["']/, rel);

@@ -42,7 +42,7 @@ export async function endTerminal(r, tries = 15) {
     if (!k || (r.live && k.state !== "live")) return true;
     await exec("sleep", ["0.2"]);
   }
-  notify({ title: `${r.title} did not close`, body: r.machine ? `Herdr could not reach ${r.machine}.` : "Herdr did not end it.", level: "warning" });
+  notify({ title: `${r.title} did not close`, body: r.machine ? `Herdr could not reach ${r.look?.name ?? r.machine}.` : "Herdr did not end it.", level: "warning" });
   return false;
 }
 

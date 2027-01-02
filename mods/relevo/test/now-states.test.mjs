@@ -263,9 +263,22 @@ test("at the narrowest: short legend labels, no age, and a me row's action is a 
 
 test("another machine's agent that asks is in Needs me with its machine's dot; offline or resting ones are not", async () => {
   fake.machines = [{ name: null, layout: "ready" }, { name: "box", layout: "ready" }, { name: "lab", layout: "unavailable" }];
-  fake.agents = [{ address: "box/t2", status: "blocked", pane: "p2", space_name: "api" }, { address: "lab/t3", status: "blocked", pane: "p3", space_name: "web" },
-    { address: "box/t4", status: "done", pane: "p4", space_name: "api" }];
-  fake.panes = [{ pane: "p2", cwd: "/srv/api" }, { pane: "p3", cwd: "/srv/web" }, { pane: "p4", cwd: "/srv/api" }];
+  fake.stored["relevo.machines"] = {
+    "core:c2": { state: "needs_login", why: null, name: "lab" },
+    lab: { state: "needs_login", why: null, name: "lab" },
+  };
+  fake.agents = [
+    { address: "box/t2", status: "blocked", pane: "p2", space_name: "api" },
+    { address: "lab/t3", status: "blocked", pane: "p3", space_name: "web" },
+    { address: "box/t4", status: "done", pane: "p4", space_name: "api" },
+    { address: "core:c2/t5", status: "blocked", pane: "p5", space_name: "web" },
+  ];
+  fake.panes = [
+    { pane: "p2", cwd: "/srv/api" },
+    { pane: "p3", cwd: "/srv/web" },
+    { pane: "p4", cwd: "/srv/api" },
+    { pane: "p5", cwd: "/srv/web" },
+  ];
   const { inbox, ui } = await open();
   assert.deepEqual(inbox.local.map((i) => i.agent.address), ["box/t2"]);
   const view = ui(), card = find(view, "in-box/t2");

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Support `herdr-core` `route_id` (`net:`/`core:`) machine selectors.** Spaces, Agents, Reviews/Maintenance, `MachineWatch`, and `smoke` now resolve `route_id` machine addresses alongside human machine names, preserve retry throttling across renames without colliding SSH/herd peers sharing a name, and skip SSH auto-login and the Spaces **Log in** button for herd network peers.
 - **Run writers are explicitly told not to commit.** `mods/relevo/runtime/roles/executor.md` now instructs executors to leave changes uncommitted so Relevo creates the commit only when you accept.
 
 ## 0.33.0 · 2026-12-30

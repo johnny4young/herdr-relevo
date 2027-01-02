@@ -1,5 +1,7 @@
 // Does Relevo still load and talk to this Herdr? Shared by `relevo.mjs smoke` and the mod after an update.
 // `run(command, args)` resolves to { code, stdout, stderr }; nothing here writes or sends to a terminal.
+import { machineKeys } from "./machines.js";
+
 export const RELEVO_MODS = ["relevo", "relevo-agents", "relevo-files", "relevo-spaces", "relevo-tabs"];
 export const SMOKE_FILE = "relevo-install/smoke.json";
 
@@ -34,7 +36,7 @@ export async function smoke({ run, modsDir, installed }) {
   const errors = status.code === 0 ? parse(status.stdout)?.errors : null;
   const said = (e) => String(e?.message ?? JSON.stringify(e));
   // Another machine Herdr can't reach is the network, not Relevo: it warns and never fails.
-  const names = Array.isArray(errors) && errors.length ? (parse((await call("hc", ["machine", "ls", "--json"])).stdout)?.machines ?? []).map((m) => m.name) : [];
+  const names = Array.isArray(errors) && errors.length ? (parse((await call("hc", ["machine", "ls", "--json"])).stdout)?.machines ?? []).flatMap(machineKeys) : [];
   const remote = (e) => names.some((n) => said(e).startsWith(`layout ${n}:`));
   const own = Array.isArray(errors) ? errors.filter((e) => !remote(e)) : [], away = Array.isArray(errors) ? errors.filter(remote) : [];
   const counted = (list) => `${list.length} ${list.length === 1 ? "error" : "errors"}: ${said(list[0]).slice(0, 160)}`;
