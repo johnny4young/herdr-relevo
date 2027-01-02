@@ -50,6 +50,25 @@ test("without a working key nothing is typed: it stays needs login for a person;
   assert.equal(calls(/^ssh .*me@box/).length, 0);
 });
 
+test("an SSH machine keeps its own state when a herd member has the same name", async () => {
+  const ssh = { name: "vps", state: "needs_login", target: "me@vps", via: false };
+  const herd = { name: "vps", state: "blocked", target: "net:abc", via: false, network: true };
+  const peer = { name: "peer", state: "inbound_only", target: "net:def", via: false, network: true };
+  fake.machines = [{ name: "vps", layout: "unavailable" }, { name: "peer", layout: "unavailable" }];
+  let list;
+  fake.exec = (cmd) => (cmd === "hc" ? ls(...list) : cmd === "ssh" ? { code: 255 } : null);
+  const needsLogin = { state: "needs_login", why: null }, inbound = { state: "inbound_only", why: null };
+  for (const [order, expected] of [
+    [[ssh, herd, peer], { vps: needsLogin, peer: inbound }],
+    [[herd, ssh, peer], { vps: needsLogin, peer: inbound }],
+    [[{ ...ssh, state: "connected" }, herd, peer], { peer: inbound }],
+  ]) {
+    list = order;
+    await new MachineWatch().tick(1_000_000);
+    assert.deepEqual(fake.stored[MACHINES], expected);
+  }
+});
+
 test("on Linux, login passes script its command with -c, and a failed login stays needs login", async () => {
   fake.window = { platform: "linux" };
   fake.machines = [{ name: "lab", layout: "unavailable" }];
