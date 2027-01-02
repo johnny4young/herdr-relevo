@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **`relevo-secret` keeps an agent to its own repository.** In a Herdr terminal, an agent's `list` and `run` use the repository the agent was started in, whatever `--repo` names or folder it moves to. Only a person can use `set`, `rm` and `names`, and reviewers can't use any of its commands.
+- **`relevo-secret` keeps an agent to its own repository.** In a Herdr terminal, or one it opens with `hc run`, an agent's `list` and `run` use the repository the agent was started in, whatever folder it moves to. `--repo owner/repo` has to be the one its `origin` names on GitHub. Only a person can use `set`, `rm` and `names`, from a Herdr tab's own shell or outside Herdr, and reviewers can't use any of its commands. This is a guardrail, not a boundary: an agent with an unrestricted shell can drop `HC_TERMINAL_ID` and pass for a person.
 - **Run writers are explicitly told not to commit.** `mods/relevo/runtime/roles/executor.md` now instructs executors to leave changes uncommitted so Relevo creates the commit only when you accept.
 
 ## 0.33.0 · 2026-12-30

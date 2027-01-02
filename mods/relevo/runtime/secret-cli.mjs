@@ -19,9 +19,10 @@ import {
   scopeChain,
   secretFolder,
 } from "../lib/secrets.js";
-import { gitRead } from "../lib/git.js";
+import { gitRead, githubRepo, withoutLogin } from "../lib/git.js";
+import { baseBin } from "../lib/revive.js";
 import { isAgent } from "../lib/terminals.js";
-import { atomicText, ensurePrivateDir, readRegularJson, updateLocked, withFileLock } from "./store.mjs";
+import { atomicText, ensurePrivateDir, pause, readRegularJson, updateLocked, withFileLock } from "./store.mjs";
 
 const cliPath = fileURLToPath(import.meta.url);
 const STATE_ROOT_REL = path.join(".local", "state", "relevo");
@@ -216,6 +217,47 @@ function isReviewerTerminal(term) {
     || (term.foreground?.argv ?? []).some((arg) => arg.startsWith('default_permissions="relevo_reviewer'));
 }
 
+const PERSON_HINT = "A person can run it in a Herdr tab's own shell, or in a terminal app outside Herdr.";
+
+// Herdr names the agents it has recognized. Another has its account's label, or its program in front.
+function isAgentTerminal(term, tid) {
+  const labels = term.labels ?? {}, { name, argv } = term.foreground ?? {};
+  if (isAgent(term) || labels["herdr.role"] || labels["relevo.role"] || labels["agent.account"]) return true;
+  if (!argv?.length) throw Error(`Could not read what runs in terminal ${tid}. ${PERSON_HINT}`);
+  return [name, ...argv.slice(0, 2)].some((word) => baseBin(word));
+}
+
+function liveTerminal(tid, execSync) {
+  if (!LOCAL_TID.test(tid)) return null;
+  for (let tries = 0; ; tries++) {
+    let term;
+    try {
+      term = JSON.parse(execSync("hc", ["get", "--json", tid], { encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"] }));
+    } catch { return null; }
+    if (!term || term.error || (term.state && term.state !== "live")) return null;
+    // Herdr names the program in front about half a second after a terminal opens.
+    if (term.foreground?.argv?.length || tries === 10) return term;
+    pause(200);
+  }
+}
+
+// What an agent starts with `hc run` has a terminal of its own, so the agent is looked for in the ones above it too.
+// One above an agent can be gone: a run's agents outlive what started them.
+function agentOf(tid, term, execSync) {
+  let agent = null;
+  for (let hops = 0; hops < 32; hops++) {
+    if (isReviewerTerminal(term)) throw Error("Reviewer agents cannot request or use secrets");
+    if (!agent && isAgentTerminal(term, tid)) agent = { tid, folder: secretFolder(term) };
+    if (!term.parent) return agent;
+    tid = term.parent;
+    term = liveTerminal(tid, execSync);
+    if (!term) break;
+  }
+  if (agent) return agent;
+  throw Error(`Could not read what started this terminal (${tid}). ${PERSON_HINT}`);
+}
+
+// An agent's request goes on its own terminal, where its folder is the one Reviews saves for.
 function verifyCallerTerminal(env, execSync = execFileSync, { requireTerminal = true } = {}) {
   const tid = String(env.HC_TERMINAL_ID ?? "").trim();
   if (!tid) {
@@ -225,15 +267,9 @@ function verifyCallerTerminal(env, execSync = execFileSync, { requireTerminal = 
   if (!LOCAL_TID.test(tid)) {
     throw Error("relevo-secret requires a valid local Herdr terminal id");
   }
-  const raw = String(execSync("hc", ["get", "--json", tid], {
-    encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"],
-  }) ?? "");
-  let term;
-  try { term = JSON.parse(raw); } catch { term = null; }
-  if (!term || term.error || (term.state && term.state !== "live")) {
-    throw Error(`Terminal ${tid} is not live in herdr-core`);
-  }
-  if (isReviewerTerminal(term)) throw Error("Reviewer agents cannot request or use secrets");
+  const term = liveTerminal(tid, execSync);
+  if (!term) throw Error(`Terminal ${tid} is not live in herdr-core`);
+  const agent = agentOf(tid, term, execSync);
   const termPids = new Set([term.pid, term.foreground?.pid].filter((p) => Number.isInteger(p) && p > 1));
   if (!termPids.size) throw Error(`Could not verify process ancestry for terminal ${tid}`);
   const seen = new Set();
@@ -245,9 +281,8 @@ function verifyCallerTerminal(env, execSync = execFileSync, { requireTerminal = 
     seen.add(pid);
     if (termPids.has(pid)) matched = true;
   }
-  if (!matched) throw Error(`This process does not belong to terminal ${tid}`);
-  const agent = isAgent(term) || Boolean(term.labels?.["herdr.role"] || term.labels?.["relevo.role"]);
-  return { tid, agent, folder: secretFolder(term) };
+  if (!matched) throw Error(`This process does not belong to terminal ${tid}. ${PERSON_HINT}`);
+  return agent ? { ...agent, agent: true } : { tid, agent: false };
 }
 
 // Null until the whole JSON string is there: the panel may still be writing it.
@@ -303,31 +338,42 @@ export function sweepDrops(home = os.homedir()) {
   }
 }
 
-function inferRepoScope(cwd, execSync = execFileSync) {
-  if (!cwd) return null;
-  try {
-    const [bin, args] = gitRead("-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir");
-    // The folder decides, not the variables a hook or the caller set.
-    const common = String(execSync(bin, ["-u", "GIT_DIR", "-u", "GIT_COMMON_DIR", ...args], {
-      encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"],
-    }) ?? "").trim().replace(/\/+$/, "");
-    const root = common.endsWith("/.git") ? common.slice(0, -5) : cwd;
-    const base = path.basename(root);
-    return /^[A-Za-z0-9_.-]+$/.test(base) ? base : null;
-  } catch {
-    const base = path.basename(cwd);
-    return /^[A-Za-z0-9_.-]+$/.test(base) ? base : null;
-  }
+function gitText(dir, execSync, ...read) {
+  const [bin, args] = gitRead("-C", dir, ...read);
+  // The folder decides, not the variables a hook or the caller set.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
+  try { return String(execSync(bin, args, { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], env })).trim(); }
+  catch { return ""; }
 }
 
-// An agent gets the repository it was started in, wherever it runs the command. `owner/repo` names that folder too.
+// A checkout's own .git can name any repository's. The checkout belongs to one whose worktree list points back at it.
+function belongsTo(common, top, gitDir) {
+  if (common === path.join(top, ".git")) return true;
+  const real = fs.realpathSync.native;
+  try {
+    return path.dirname(real(gitDir)) === path.join(real(common), "worktrees")
+      && real(path.resolve(gitDir, fs.readFileSync(path.join(gitDir, "gitdir"), "utf8").trim())) === real(path.join(top, ".git"));
+  } catch { return false; }
+}
+
+function inferRepoScope(cwd, execSync = execFileSync) {
+  if (!cwd) return null;
+  const [top, gitDir, common] = gitText(cwd, execSync, "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir").split("\n");
+  const named = common?.endsWith("/.git");
+  if (named && !belongsTo(common, top, gitDir)) throw Error(`The .git in ${top} names a repository it is not a worktree of`);
+  const base = path.basename(named ? path.dirname(common) : cwd);
+  return /^[A-Za-z0-9_.-]+$/.test(base) ? base : null;
+}
+
+// An agent gets the repository it was started in, wherever it runs the command: by its folder's name, or by the
+// `owner/repo` its origin has.
 function repoFor(caller, flags, env, cwd, execSync) {
   if (!caller?.agent) return flags.repo ?? env.RELEVO_REPO ?? inferRepoScope(cwd, execSync);
   const own = inferRepoScope(caller.folder, execSync);
-  if (flags.repo && flags.repo.split("/").pop() !== own) {
-    throw Error(`This agent works in ${own ?? "no repository"} and cannot use secrets for ${flags.repo}`);
-  }
-  return flags.repo || own;
+  if (!flags.repo || flags.repo === own) return own;
+  const origin = caller.folder ? githubRepo(withoutLogin(gitText(caller.folder, execSync, "remote", "get-url", "origin"))) : null;
+  if (origin?.toLowerCase() === flags.repo.toLowerCase()) return flags.repo;
+  throw Error(`This agent works in ${[own, origin].filter(Boolean).join(", ") || "no repository"} and cannot use secrets for ${flags.repo}`);
 }
 
 function readStdinSync() {
@@ -455,6 +501,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       if (!isValidSecretName(name)) throw Error("Invalid secret name");
       const why = String(flags.why ?? "").trim().replace(/[\r\n]+/g, " ").slice(0, 200);
       if (!why) throw Error('Specify --why "what this secret is for"');
+      // Refused here if its repository can't be told: the answer would be saved where the agent can't read it.
+      repoFor(caller, {}, env, cwd, execSync);
       execSync("hc", ["label", caller.tid, `${SECRET_ASK_PREFIX}${name}=${why}`], {
         encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"],
       });
