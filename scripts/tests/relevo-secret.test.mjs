@@ -885,6 +885,34 @@ test("a folder whose .git names a repository's git folder gets nothing of its, a
   assert.equal((await person(w, "set", "LAST", "--from-cwd", w)).out, "Saved LAST (repo:acme/p0)\n");
 });
 
+test("a folder whose .git is a link to another repository's reads nothing of its, and none of its saves go there", async (t) => {
+  const { home, store, repo, person, agent, links } = scopesHome(t), [bare, dotgit] = bareLayouts(home), plain = repo("plain"), apart = path.join(home, "apart");
+  execFileSync("git", ["init", "-q", "--separate-git-dir", path.join(home, "apart.git"), apart]);
+  const victims = { bare: [bare.w, bare.top], "bare in .git": [dotgit.w, dotgit.top] };
+  for (const [name, main] of Object.entries({ plain, apart })) {
+    const tree = path.join(home, `${name}-tree`);
+    commit(main); execFileSync("git", ["-C", main, "worktree", "add", "-q", tree], { stdio: "ignore" });
+    victims[name] = [tree, main];
+  }
+  store.set("global", "TOKEN", "fake-global");
+  for (const [name, [tree, main]] of Object.entries(victims)) {
+    assert.equal((await person(tree, "set", "TOKEN", "--from-cwd", tree)).code, 0);
+    const before = links(), theirs = new Set(Object.values(before).flatMap((e) => e.scopes)), saved = store.list().filter((e) => theirs.has(e.scope));
+    for (const [from, dir] of Object.entries({ worktree: tree, checkout: main })) {
+      const att = path.join(home, "att", `${name}-${from}`), what = `${name}, its ${from}`;
+      fs.mkdirSync(att, { recursive: true }); fs.symlinkSync(path.join(dir, ".git"), path.join(att, ".git"));
+      const [listed, ran] = [await agent(att, "list"), await agent(att, ...lengthOf("TOKEN"))];
+      assert.deepEqual([listed.out, ran.code, ran.out], ["", 1, ""], what);
+      for (const { err } of [listed, ran]) assert.match(err, /not a worktree of|has TOKEN, but|^git gave no answer/, what);
+      const save = await person(att, "set", "MINE", "--from-cwd", att);
+      if (from === "worktree") assert.match(save.err, /not a worktree of/, what);
+      assert.deepEqual(store.list().filter((e) => theirs.has(e.scope)), saved, what);
+      for (const key of Object.keys(before)) assert.deepEqual(links()[key], before[key], what);
+    }
+    assert.equal((await agent(tree, ...lengthOf("TOKEN"))).out, "8\n", name);
+  }
+});
+
 test("the top folder of a bare repository with worktrees, and one with an empty .git, read what is theirs", async (t) => {
   const { home, store, person, agent } = scopesHome(t), [file, dir] = bareLayouts(home), empty = path.join(home, "empty"), nested = path.join(dir.w, "nested");
   store.set("global", "TOKEN", "fake-global"); store.set("global", "ALL", "fake");

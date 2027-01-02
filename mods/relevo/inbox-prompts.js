@@ -216,7 +216,7 @@ export class PromptViews {
       main, actions: [main, dismiss],
       lines: [
         div().min_w(0).text_size(13).text_color(t.foreground).child(ask.why),
-        words ? h_flex().gap(8).items_center().min_w(0).child(div().flex_1().min_w(0).text_size(12).text_color(t.blocked).child(words))
+        words ? h_flex().gap(8).items_center().min_w(0).child(div().flex_1().min_w(0).text_size(13).text_color(t.blocked).child(words))
           .when(Boolean(link), (e) => e.child(actionButton(t, link))) : null,
         editing && this.secretField ? div().id(`secret-field-${key}`).mt(2).h(28).px(8).flex().items_center().rounded(6).border_1()
           .border_color(t.accent).bg(t.background).on_click((_e, c) => c.stop_propagation()).child(Input.new(this.secretField).h_full()) : null,

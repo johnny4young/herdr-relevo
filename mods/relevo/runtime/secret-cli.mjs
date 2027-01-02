@@ -445,7 +445,8 @@ function identify(given, execSync = execFileSync) {
   if (bare) found = [above, ...askGit(folder, execSync, null, "--is-bare-repository", "--absolute-git-dir", "--git-common-dir").slice(1)];
   const [top, gitDir, common] = found.map((line) => real(line)), own = path.join(top, ".git"), named = path.basename(common) === ".git", main = gitDir === common;
   const within = bare && !named && inside(common, folder);
-  const listed = () => { try { return path.dirname(gitDir) === path.join(common, "worktrees") && real(path.resolve(gitDir, fs.readFileSync(path.join(gitDir, "gitdir"), "utf8").trim())) === real(own); } catch { return false; } };
+  // `own` as it is: a link to another worktree's .git is not its own.
+  const listed = () => { try { return path.dirname(gitDir) === path.join(common, "worktrees") && real(path.resolve(gitDir, fs.readFileSync(path.join(gitDir, "gitdir"), "utf8").trim())) === own; } catch { return false; } };
   if (!inside(top, folder) || !(within || gitAt(top) === gitDir) || !(main ? !named || common === own : listed())) {
     throw Error(`The .git in ${top} names a repository it is not a worktree of. If the folder was moved by hand, run git worktree repair in it`);
   }
