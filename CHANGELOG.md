@@ -15,6 +15,8 @@
 - **An update from `brew upgrade` also waits for what you are doing in Runs, the run window and Land Trains.** The reload could drop an unsent note, message or setup, or cut off an action such as a restack or a merge. Settings › About says when it waits for a Land Train.
 - **On Linux, Relevo logs in to remote machines and reads Claude's quota in Direct mode.** Both ran macOS-only commands. Direct now reads the login Claude Code keeps in `<claudeDir>/.credentials.json` there, and Settings says so before you choose it.
 - **Run writers are explicitly told not to commit.** `mods/relevo/runtime/roles/executor.md` now instructs executors to leave changes uncommitted so Relevo creates the commit only when you accept.
+- **Review, Deep review and a run work on a pull request in a partial clone.** With `--filter=blob:none`, Review said "No changes" and the others failed, because the fetch left the files' contents out. Relevo now fetches the ones each needs, and when git can't read a diff the pane shows git's error.
+- **Runs on pull requests started at the same time each use their own branch.** They shared the clone's `FETCH_HEAD`, so one could fail or start from another's commit.
 - **Commands from a Codex agent stay in its own terminal.** Codex's shared background server could run them outside Herdr, where `relevo-secret` can take the agent for a person. Relevo now opens and resumes Codex with `--no-daemon` (Codex CLI 0.156 or later). Sessions already open keep how they started.
 
 ## 0.33.0 · 2026-12-30

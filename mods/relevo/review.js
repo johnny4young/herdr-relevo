@@ -36,6 +36,11 @@ const keepLatest = (all, key, mine) => {
   const { [key]: _, ...others } = all ?? {};
   return { ...Object.fromEntries(Object.entries(others).slice(-(MARKS_KEPT - 1))), [key]: mine };
 };
+// Why a git read failed, in its own words; null when it didn't.
+const failure = (r) => {
+  const said = String(r.stderr ?? "").trim().split("\n");
+  return r.code ? said.findLast((l) => l.startsWith("fatal: ")) || said[0] || "git diff failed" : null;
+};
 // A short sign of a diff, so the text itself isn't kept between reads.
 const signOf = (text) => {
   let h = 0;
@@ -69,6 +74,12 @@ export function parseHashes(out, ref) {
   return map;
 }
 const MAX_HASHED = 500;
+// The files' contents the diffs to $1 from each other commit read and the repository lacks, by hash.
+const MISSING = 'to=$1; shift; { git rev-list --objects --no-walk --missing=print "$to" "$@" | grep "^?"; '
+  + 'for from; do git diff --raw --no-abbrev --no-renames "$from" "$to"; done; } '
+  + `| awk '/^[?]/ { lacks[substr($1, 2)]; next } { for (i = 3; i < 5; i++) if ($i in lacks) { print $i; delete lacks[$i] } }'`;
+// The host stops a call at 30 s unless told otherwise, and a big PR's fetch can need more.
+const FETCH_MS = 120000;
 // A review of a huge branch lists this many files; the rest are named by count, and ] and [ still reach them.
 const FILES_SHOWN = 200;
 // A ref keeps the seen tree from git's garbage collection.
@@ -100,6 +111,20 @@ export async function openReview(root = focusedCwd(), terminal = null, pr = null
   run("pane.split", { direction: "right", mod: "relevo", props: { role: "review-diff", root: top, terminal, pr, ...(back ? { back } : {}), ...(range ? { range } : {}) } });
 }
 
+// The commit a PR's diff starts from, by its fetched refs, or "" when they have none.
+async function forkOf(git, { ref, baseRef }) {
+  const mergeBase = (await git(["merge-base", baseRef, ref])).stdout.trim();
+  if (!mergeBase || (await git(["rev-parse", ref])).stdout.trim() !== mergeBase) return mergeBase;
+  // A merged PR's head is in its base: the merge base is then the one with the base just before that merge.
+  // The base's own merges first: the head may also have been merged into a branch that reached the base later.
+  for (const line of [["--first-parent"], []]) {
+    const merges = (await git(["rev-list", ...line, "--merges", "--parents", `${ref}..${baseRef}`])).stdout.split("\n").map((l) => l.split(" "));
+    const before = merges.find(([, , merged]) => merged === mergeBase)?.[1];
+    if (before) return (await git(["merge-base", before, ref])).stdout.trim();
+  }
+  return "";
+}
+
 // The review pane on the PR's checkout, else on its exact head; comments go to its agent, or a new one when none runs.
 // Returns false when its head or base couldn't be fetched.
 export async function reviewPR(pr, clone, terminal = null) {
@@ -107,23 +132,34 @@ export async function reviewPR(pr, clone, terminal = null) {
   const folder = await checkoutOf(clone, localBranch(pr));
   if (!folder) {
     const outside = await outsideGit(clone);
-    // Only our two refs move: not origin/<base>, nor the FETCH_HEAD a new run may be reading.
-    const fetchRefs = (...more) => exec(...gitOutside(outside.env, "-c", "core.alternateRefsCommand=", ...PROTOCOLS, "-C", clone, "fetch", "--atomic",
-      "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", ...more, "origin", pullRefspec(pr), pullBaseRefspec(pr)));
+    // Only our two refs move: not origin/<base>, nor FETCH_HEAD.
+    const fetch = (config, ...args) => exec(...gitOutside(outside.env, "-c", "core.alternateRefsCommand=", ...config, ...PROTOCOLS, "-C", clone, "fetch", "--atomic",
+      "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", ...args), { timeout: FETCH_MS })
+      .catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+    const failed = (r) => notify({ title: `Could not fetch PR #${pr.number}`, body: r.stderr.trim().split("\n")[0], level: "warning" });
+    const fetchRefs = (...more) => fetch([], ...more, "origin", pullRefspec(pr), pullBaseRefspec(pr));
     let r = outside.error ? { code: 1, stderr: outside.error } : await fetchRefs();
     // Another Review of this PR moved them meanwhile.
     if (r.code !== 0 && r.stderr.includes("refs/relevo/")) r = await fetchRefs();
     if (r.code !== 0) {
-      notify({ title: `Could not fetch PR #${pr.number}`, body: r.stderr.trim().split("\n")[0], level: "warning" });
+      failed(r);
       return false;
     }
     // A shallow clone can end before the commit they share, or hide it once the PR is merged; in a full one this
     // changes nothing.
-    const [fork, head] = await Promise.all([["merge-base", pullBaseRef(pr), pullRef(pr)], ["rev-parse", pullRef(pr)]]
+    const [fork, head, partial] = await Promise.all([["merge-base", pullBaseRef(pr), pullRef(pr)], ["rev-parse", pullRef(pr)], ["config", "remote.origin.promisor"]]
       .map(async (args) => (await inFolder(clone, "git", ...args)).stdout.trim()));
     if (!fork || fork === head) await fetchRefs("--deepen=1000");
     info.ref = pullRef(pr);
     info.baseRef = pullBaseRef(pr);
+    // A partial clone's fetch leaves files' contents out, and the sandboxed diff can't ask for them.
+    const from = partial === "true" ? await forkOf((args) => inFolder(clone, "git", ...args), info) : "";
+    const seen = shared(SEEN)?.[reviewKey(clone, info)]?.tree, starts = [from, ...(seen ? [seen] : [])];
+    const listed = from ? await inSandbox(["sh", "-c", MISSING, "sh", info.ref, ...starts], { cwd: clone, timeout: FETCH_MS }).catch(() => null) : null;
+    const missing = (listed?.stdout ?? "").split("\n").filter(Boolean);
+    // Without the noop, origin takes what our commits name as already here. In parts, for the system's argument limit.
+    for (let i = 0; i < missing.length && r.code === 0; i += 2000) r = await fetch(["-c", "fetch.negotiationAlgorithm=noop"], "origin", ...missing.slice(i, i + 2000));
+    if (r.code !== 0) failed(r);
   }
   await openReview(folder ?? clone, terminal, info);
   return true;
@@ -250,7 +286,7 @@ export class ReviewDiff {
   }
 
   // The ref the diff starts from: HEAD for uncommitted work, the merge base with the branch's base otherwise.
-  // "" when a PR's fetched refs have none: HEAD there is some other branch.
+  // "" when a PR has none: its diff would be empty or some other branch's.
   async since(git) {
     if (this.scope === "range") return this.range.from;
     if (this.scope === "seen") return this.seenMark()?.tree ?? "HEAD";
@@ -262,23 +298,9 @@ export class ReviewDiff {
       const remote = named && !fetched ? await git(["rev-parse", "--verify", "--quiet", `origin/${named}`]) : null;
       const base = fetched ?? (named ? (remote.code === 0 ? `origin/${named}` : named) : await baseBranch(this.root));
       this.baseName = fetched ? named : base;
-      this.mergeBase = base ? (await git(["merge-base", base, this.pr?.ref ?? "HEAD"])).stdout.trim() : "";
-      if (fetched && this.mergeBase) this.mergeBase = await this.beforeMerge(git, this.mergeBase);
+      this.mergeBase = fetched ? await forkOf(git, this.pr) : base ? (await git(["merge-base", base, "HEAD"])).stdout.trim() : "";
     }
-    return this.mergeBase || (fetched ? "" : "HEAD");
-  }
-
-  // A merged PR's head is in its base: the merge base is then the one with the base just before that merge.
-  async beforeMerge(git, mergeBase) {
-    const { ref, baseRef } = this.pr;
-    if ((await git(["rev-parse", ref])).stdout.trim() !== mergeBase) return mergeBase;
-    // The base's own merges first: the head may also have been merged into a branch that reached the base later.
-    for (const line of [["--first-parent"], []]) {
-      const merges = (await git(["rev-list", ...line, "--merges", "--parents", `${ref}..${baseRef}`])).stdout.split("\n").map((l) => l.split(" "));
-      const before = merges.find(([, , merged]) => merged === mergeBase)?.[1];
-      if (before) return (await git(["merge-base", before, ref])).stdout.trim();
-    }
-    return "";
+    return this.mergeBase || (this.pr ? "" : "HEAD");
   }
 
   setScope(scope, cx) {
@@ -321,15 +343,20 @@ export class ReviewDiff {
       Object.assign(this, { pr: asked, mergeBase: null });
       cx.notify();
     }
-    const from = await this.since(git);
+    let from = await this.since(git);
     if (scope !== this.scope) return;
-    this.from = from;
     // Since the mark, both sides are trees: the seen one and the working tree now, untracked files included.
     this.to = scope === "range" ? this.range.to : scope === "seen" ? await this.seenSnapshot(git)
       : scope === "branch" ? "HEAD" : this.pr?.ref ?? null;
-    const range = this.to ? [this.from, this.to] : [this.from];
-    const counts = await git(["diff", ...range, "--numstat", "--summary", "--no-renames"]);
-    this.refused = refusal(counts) ?? (from ? null : "No base branch to compare with");
+    const count = () => git(["diff", from, ...(this.to ? [this.to] : []), "--numstat", "--summary", "--no-renames"]);
+    let counts = await count();
+    // Before the first commit every file is new: the diff starts from the empty tree.
+    if (counts.code === 128 && from === "HEAD" && (await git(["rev-parse", "-q", "--verify", "HEAD"])).code === 1) {
+      from = (await git(["hash-object", "-t", "tree", "/dev/null"])).stdout.trim();
+      counts = await count();
+    }
+    this.from = from;
+    this.refused = refusal(counts) ?? (from ? failure(counts) : "No base branch to compare with");
     if (this.refused) {
       // A picked file's diff still being read must not fill the emptied pane.
       this.picked = (this.picked ?? 0) + 1;
@@ -913,7 +940,8 @@ export class ReviewDiff {
   fileList(t) {
     const counts = new Map();
     for (const c of this.comments) counts.set(c.file, (counts.get(c.file) ?? 0) + 1);
-    const rows = this.files.length + (this.about ? 1 : 0);
+    // Without files, the line that says why needs its room under the description's.
+    const rows = (this.files.length || (this.about ? 1.5 : 0)) + (this.about ? 1 : 0);
     return v_flex().id("rv-files").flex_none().h(Math.min(150, Math.max(40, rows * 24 + 9))).overflow_y_scrollbar().p(4).border_b(1).border_color(t.border)
       .when(Boolean(this.about), (el) => el.child(h_flex().id("rv-about-row").h(24).flex_none().px(8).gap(8).items_center().rounded(6).cursor_pointer()
         .when(Boolean(this.reading), (r) => r.bg(t.selected))
