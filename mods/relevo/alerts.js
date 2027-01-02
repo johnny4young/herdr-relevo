@@ -171,13 +171,14 @@ export class AgentWatch {
     const snapOf = (address, a) => {
       const term = terms.get(address), labels = term?.labels;
       const stopErr = labels?.["agent.stop"] || null;
-      const waiting = limitWait(labels, { status: a.status, turn: term?.turn, now: nowSec }).kind === "waiting"
-        || caoWait(labels, { status: a.status }).kind === "waiting";
+      const limitWaits = limitWait(labels, { status: a.status, turn: term?.turn, now: nowSec }).kind === "waiting";
+      const ask = !limitWaits && asksInProse(a, labels, contexts[address]) ? ASKED : null;
+      const waiting = limitWaits || (!ask && Boolean(caoWait(labels, a.status)));
       const stop = stopErr && !waiting ? stopReason(stopErr) : null;
       const mcp = labels?.["agent.mcp"] ? MCP_WAIT_REASON : null;
       // As in waitTargets: at rest, so Wait can mark it.
       const limited = stopErr === "rate_limit" && !waiting && !["working", "blocked"].includes(a.status);
-      return { status: a.status, stop, mcp, waiting, limited, ask: !waiting && asksInProse(a, labels, contexts[address]) ? ASKED : null };
+      return { status: a.status, stop, mcp, waiting, limited, ask };
     };
     const next = new Map([...now].map(([address, a]) => [address, snapOf(address, a)]));
     const stopped = Boolean(this.before) && [...next].some(([address, cur]) => cur.limited && this.before.get(address)?.limited === false);

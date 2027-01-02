@@ -368,7 +368,6 @@ export class Inbox {
           const isWaiting = wait.kind === "waiting";
           if (isWaiting && wait.label !== this.waitResetLabel(a.address)) this.writeWaitReset(a.address, wait.label, cx);
           else if (wait.kind === "over") this.clearWaitLabels(a.address, cx);
-          const caoWaiting = !isWaiting && caoWait(labels, { status: a.status }).kind === "waiting";
           const mcpWait = Boolean(labels?.["agent.mcp"]);
           const asked = !isWaiting && asksInProse(a, labels, ctxMap[a.address]);
           const urgent = a.status === "blocked" || (Boolean(stopError) && !isWaiting) || mcpWait || asked;
@@ -378,7 +377,8 @@ export class Inbox {
             if (!urgent && !isWaiting) continue;
           }
           const machine = machineOf(a.address), look = machine ? machineLook(machine, known) : null;
-          if (a.status === "working" || (caoWaiting && !urgent) || (machine && ((!urgent && !isWaiting) || look.away))) continue;
+          // Until its CAO workers are back, its changes are not a result to review.
+          if (a.status === "working" || (!urgent && caoWait(labels, a.status)) || (machine && ((!urgent && !isWaiting) || look.away))) continue;
           const pane = byPane.get(a.pane);
           if (!pane?.cwd && !machine) continue;
           const top = machine ? "" : this.tops.get(pane.cwd) ?? "";

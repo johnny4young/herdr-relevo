@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **AWS CAO added to the comparison guide and supported alongside Relevo on Herdr.** Added AWS CLI Agent Orchestrator (`awslabs/cli-agent-orchestrator`) to [docs/comparison.md](docs/comparison.md), and read its `cao.managed=1` / `cao.waiting=<N>` terminal labels so waiting supervisors stay under **Working** in **Agents** (`waiting on N workers`) without stalled chips, Inbox noise, false "finished" alerts, or premature handoff cleanup while still surfacing blocked prompts, MCP waits, and stop errors.
+- **Relevo works alongside AWS CLI Agent Orchestrator (CAO).** A CAO supervisor that ended its turn while its workers run stays under **Working** in Agents (`waiting on 2 workers`) instead of showing as finished: no alert, no uncommitted-changes card in Reviews, and a handoff doesn't close its tab. Its own questions and errors still reach you. [The comparison](docs/comparison.md) now covers CAO too.
 - **Run writers are explicitly told not to commit.** `mods/relevo/runtime/roles/executor.md` now instructs executors to leave changes uncommitted so Relevo creates the commit only when you accept.
 
 ## 0.33.0 · 2026-12-30
