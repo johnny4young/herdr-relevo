@@ -36,9 +36,11 @@ export const localBranch = (pr) => (pr.isCrossRepository ? `pr-${pr.number}` : p
 export const checkoutArgs = (pr) => ["pr", "checkout", String(pr.number), "-R", pr.repo,
   ...(pr.isCrossRepository ? ["--branch", localBranch(pr)] : [])];
 
-// The PR's exact head as GitHub publishes it, forks included, in a ref of ours: no branch is made or moved.
+// The PR's exact head as GitHub publishes it, forks included, and its base, in refs of ours: no branch is made or moved.
 export const pullRef = (pr) => `refs/relevo/pr/${pr.number}`;
 export const pullRefspec = (pr) => `+refs/pull/${pr.number}/head:${pullRef(pr)}`;
+export const pullBaseRef = (pr) => `refs/relevo/pr-base/${pr.number}`;
+export const pullBaseRefspec = (pr) => `+refs/heads/${pr.baseRefName}:${pullBaseRef(pr)}`;
 
 // Merging the base, never rebasing, so the fix goes out with a plain push.
 export const conflictsPrompt = (pr) => `This worktree has ${pr.repo}#${pr.number} checked out (${pr.url}), and the PR has `

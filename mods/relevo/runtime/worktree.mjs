@@ -400,7 +400,9 @@ export async function prepareReview({ root, pr, who, home }) {
   if (!Number.isInteger(pr?.number) || pr.number < 1 || !SHA.test(pr.head ?? '') || !BASE_BRANCH.test(pr.base ?? '') || pr.base.includes('..')
     || !/^[a-z]{1,20}$/.test(who ?? '')) throw Error("This pull request can't be reviewed here");
   const ref = `refs/relevo/pr/${pr.number}`, baseRef = `refs/remotes/origin/${pr.base}`;
-  await outsideGit(top, [...QUIET, 'fetch', '--no-tags', 'origin', `+refs/pull/${pr.number}/head:${ref}`, `+refs/heads/${pr.base}:${baseRef}`]);
+  // An open Review compares these two refs, so they move together.
+  await outsideGit(top, [...QUIET, 'fetch', '--atomic', '--no-tags', 'origin', `+refs/pull/${pr.number}/head:${ref}`, `+refs/heads/${pr.base}:${baseRef}`,
+    `+refs/heads/${pr.base}:refs/relevo/pr-base/${pr.number}`]);
   if ((await git(top, ['rev-parse', ref])).stdout.trim() !== pr.head) throw Error('The pull request has new commits; refresh and review again');
   const base = (await git(top, ['merge-base', baseRef, pr.head])).stdout.trim();
   const dest = worktreePath(top, `review-${pr.number}-${pr.head.slice(0, 7)}-${who}`, home);
