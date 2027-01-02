@@ -136,7 +136,8 @@ export class PromptViews {
         drop = mk.stdout.trim();
         // The process that takes the value and removes its folder starts first, with no await before the write: a view
         // that closes can't come between them. The value never goes in argv or hc send.
-        const saving = exec(node, [cli, "set", ask.name, "--scope", scope, "--value-folder", drop, "--clear-ask", ask.address]);
+        // Herdr can carry the id of the terminal it was started from, which isn't this save's.
+        const saving = exec("/usr/bin/env", ["-u", "HC_TERMINAL_ID", node, cli, "set", ask.name, "--scope", scope, "--value-folder", drop, "--clear-ask", ask.address]);
         saving.catch(() => null);
         await writeTextFile(`${drop}/value`, JSON.stringify(value), null);
         const res = await saving;

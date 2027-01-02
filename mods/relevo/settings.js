@@ -9,8 +9,9 @@ import { findTools } from "./alerts.js";
 import { readCodexHealth } from "./codex-health.js";
 import { quotaPollingMode } from "./quota.js";
 import { checkStatuslineSetup } from "./quota-notice.js";
-import { DIRECT_CONFIRM_WARNING, QUOTA_NOTICE_CHECKED, QUOTA_NOTICE_FILE, STATUSLINE_DOCS_URL, mergeQuotaNoticeRecord, parseQuotaNoticeRecord } from "./lib/quota-notice.js";
+import { QUOTA_NOTICE_CHECKED, QUOTA_NOTICE_FILE, STATUSLINE_DOCS_URL, directConfirmWarning, mergeQuotaNoticeRecord, parseQuotaNoticeRecord } from "./lib/quota-notice.js";
 import { summarizeDiagnostics } from "./lib/diagnostics.js";
+import { isLinux } from "./lib/platform.js";
 import { taskBag } from "./lib/tasks.js";
 import { BREW_UPGRADE } from "./lib/brew-update.js";
 import { brewUpdate, installBrewUpdate, updateWaitsFor } from "./brew-update.js";
@@ -737,7 +738,7 @@ export class Settings {
           h_flex().id("settings-quota-direct-warning").px(10).py(6).gap(8).items_center().rounded(6)
             .border_1().border_color(`${t.ansi3}55`).bg(`${t.ansi3}14`).text_size(11).text_color(t.foreground)
             .child(icon("warn", t.ansi3, 12))
-            .child(div().flex_1().min_w(0).child(DIRECT_CONFIRM_WARNING)),
+            .child(div().flex_1().min_w(0).child(directConfirmWarning(isLinux()))),
         ] : []),
         ...(this.quotaPolling !== "direct" && this.statusline && !this.statusline.ready ? [
           h_flex().id("settings-quota-statusline-notice").px(10).py(6).gap(8).items_center().rounded(6)

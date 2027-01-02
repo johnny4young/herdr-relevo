@@ -11,7 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fake, resetFake } from "./fake/herdr.mjs";
 
 const { CLI_FOUND, CODEX: ACCOUNT } = await import("../accounts.js");
-const { collectQuotas, resetQuotaCaches } = await import("../quota.js");
+const { CODEX_HOME_SCRIPT, collectQuotas, resetQuotaCaches } = await import("../quota.js");
 const HELPER = fileURLToPath(new URL("../runtime/codex-quota.mjs", import.meta.url));
 const noZsh = spawnSync("zsh", ["-fc", "true"]).status !== 0 && "needs zsh";
 const ENTRY = "lib/node_modules/@openai/codex/bin/codex.js";
@@ -183,6 +183,7 @@ test("direct mode reads auth.json for a binary codesign says OpenAI signed", { s
   fs.rmSync(path.join(dir, "bin/codex"));
   fs.symlinkSync(path.join(dir, "signed-codex"), path.join(dir, "bin/codex"));
   put("bin/codesign", `#!/bin/sh\ncase "$*" in "-v -R=identifier "*'"2DC432GLL2"'" $HOME/signed-codex") exit 0;; esac\nexit 1\n`, 0o755);
+  put("bin/uname", "#!/bin/sh\necho Darwin\n", 0o755);
   assert.equal((await read()).rate_limits?.five_hour.used_percentage, 77);
 });
 
@@ -390,3 +391,34 @@ process.stdin.on("end", () => process.exit(0));
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "req2"), "utf8")).params, { excludeResetCreditDetails: true });
   assert.equal("params" in JSON.parse(fs.readFileSync(path.join(dir, "req3"), "utf8")), false);
 });
+
+for (const [name, sh, flags, skip] of [
+  ["bash", "bash", "-ilc", spawnSync("bash", ["-c", "true"]).status !== 0 && "needs bash"],
+  ["sh", "/bin/sh", "-lc", false],
+]) {
+  test(`${name} names the login's folder for codex's own entry point and nothing else`, { skip }, () => {
+    const homeIn = (profile) => {
+      put(".profile", `PATH="$HOME/bin:/usr/bin:/bin"\n${profile}\n`);
+      const { stdout } = spawnSync(sh, [flags, CODEX_HOME_SCRIPT], { cwd: dir, env: { HOME: dir, PATH: "/usr/bin:/bin", TERM: "dumb" }, encoding: "utf8", timeout: 10_000 });
+      return stdout.split("\n").find((line) => line.startsWith("relevo-codex-home="))?.slice("relevo-codex-home=".length);
+    };
+    put("wrapper", `#!/bin/sh\nCODEX_HOME="$HOME/.codex-work" exec node "$HOME/${ENTRY}" "$@"\n`, 0o755);
+    // A checkout's own link must not stand in for what the shell would run.
+    fs.symlinkSync(path.join(dir, ENTRY), path.join(dir, "codex"));
+    for (const ok of ["", "printf hello", "set -u", "codex --version >/dev/null 2>&1"]) assert.equal(homeIn(ok), `${dir}/.codex`, ok);
+    assert.equal(homeIn('export CODEX_HOME="$HOME/.codex-work"'), `${dir}/.codex-work`);
+    for (const other of [
+      'codex() { CODEX_HOME="$HOME/.codex-work" command codex "$@"; }',
+      "alias codex='CODEX_HOME=$HOME/.codex-work codex'",
+      "exit 0",
+      ...(name === "bash" ? ['hash -p "$HOME/wrapper" codex'] : []),
+    ]) assert.equal(homeIn(other), undefined, other);
+    replace(fs.readFileSync(path.join(dir, "wrapper")));
+    assert.equal(homeIn(""), undefined, "a wrapper");
+    put("bin/codesign", "#!/bin/sh\nexit 0\n", 0o755);
+    put("bin/uname", "#!/bin/sh\necho Linux\n", 0o755);
+    assert.equal(homeIn(""), undefined, "a codesign that isn't macOS's");
+    fs.rmSync(path.join(dir, "bin/codex"));
+    assert.equal(homeIn(""), undefined, "no codex");
+  });
+}

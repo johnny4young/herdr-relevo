@@ -263,9 +263,10 @@ test("a secret too long for the Keychain says so on its card, without the value"
   fake.write = async (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
   fake.exec = async (cmd, args) => {
     if (cmd === "sh" && args.at(-1).endsWith("/drop")) { mkdirSync(join(args.at(-1), "ask.1"), { recursive: true }); return { code: 0, stdout: `${join(args.at(-1), "ask.1")}\n` }; }
-    if (!args[0]?.endsWith("/secret-cli.mjs")) return { code: 0, stdout: "" };
+    const cliAt = args.findIndex((a) => a.endsWith("/secret-cli.mjs"));
+    if (cliAt < 0) return { code: 0, stdout: "" };
     let stderr = "";
-    const code = await secretCli(args.slice(1), { home, store, env: {}, stdout: { write: () => {} }, stderr: { write: (text) => { stderr += text; } } });
+    const code = await secretCli(args.slice(cliAt + 1), { home, store, env: {}, stdout: { write: () => {} }, stderr: { write: (text) => { stderr += text; } } });
     return { code, stdout: "", stderr };
   };
   inbox.secretField.set_value(VALUE);
@@ -284,7 +285,7 @@ test("a secret save leaves no file wherever its view closes, and its value shows
     const { home, appHome } = tempHome(t), bin = join(home, "bin"), drop = join(home, ".local/state/relevo/secrets/drop");
     mkdirSync(bin);
     writeFileSync(join(bin, "hc"), "#!/bin/sh\n", { mode: 0o755 });
-    const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, RELEVO_SECRET_BACKEND: "vault" };
+    const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, RELEVO_SECRET_BACKEND: "vault", HC_TERMINAL_ID: "t-stale" };
     const inbox = new Inbox(), cx = fakeCx(), running = [];
     inbox.init({}, cx);
     await flush();
@@ -295,7 +296,8 @@ test("a secret save leaves no file wherever its view closes, and its value shows
     fake.write = (path, text) => call(new Promise((resolve) => setTimeout(resolve, 20)).then(() => writeFileSync(path, text, { flag: "wx" })));
     fake.exec = (cmd, args) => {
       said.push([cmd, ...args].join(" "));
-      if (args[0]?.endsWith("/secret-cli.mjs")) { started = true; args = [SECRET_CLI, ...args.slice(1)]; }
+      const cliAt = args.findIndex((a) => a.endsWith("/secret-cli.mjs"));
+      if (cliAt >= 0) { started = true; args = args.with(cliAt, SECRET_CLI); }
       return call(new Promise((resolve) => execFile(cmd, args, { env }, (error, stdout, stderr) => { said.push(stdout, stderr); resolve({ code: error ? error.code ?? 1 : 0, stdout, stderr }); })));
     };
     inbox.secretField.set_value(VALUE);

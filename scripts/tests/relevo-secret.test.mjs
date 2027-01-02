@@ -3,13 +3,17 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { setTimeout as wait } from "node:timers/promises";
 import { URL, fileURLToPath } from "node:url";
 import { inspect } from "node:util";
 
 import { buildRedactor, extractSecretAsks, normalizeScope, scopeChain } from "../../mods/relevo/lib/secrets.js";
+import { PROVIDERS } from "../../mods/relevo/lib/providers.js";
 import { createKeychainStore, createVaultStore, main } from "../../mods/relevo/runtime/secret-cli.mjs";
+
+// The suite can run in an agent's own terminal, which can't save secrets.
+delete process.env.HC_TERMINAL_ID;
 
 function captureIO() {
   let out = "";
@@ -242,7 +246,7 @@ test("secret-cli ask/cancel/run rejects reviewers and sets/clears terminal label
   const execMock = (bin, args) => {
     calls.push([bin, ...args]);
     if (bin === "hc" && args[0] === "get") {
-      return JSON.stringify({ state: "live", pid: process.pid, labels: { "herdr.role": args[2] === "t-rev" ? "reviewer" : "executor" } });
+      return JSON.stringify({ state: "live", pid: process.pid, foreground: { argv: ["codex"] }, labels: { "herdr.role": args[2] === "t-rev" ? "reviewer" : "executor" } });
     }
     return "";
   };
@@ -266,6 +270,157 @@ test("secret-cli ask/cancel/run rejects reviewers and sets/clears terminal label
   const asks = extractSecretAsks([{ address: "t-exec", state: "live", cwd: "/code/app", labels: { "relevo.secret.ask.NPM_TOKEN": "publish package" } }]);
   assert.equal(asks.length, 1);
   assert.equal(asks[0].name, "NPM_TOKEN");
+});
+
+// A terminal of this process, as herdr-core describes it, and the ones `above` it; git and ps are the real ones.
+const inTerminal = (term, { said = [], above = {} } = {}) => ({
+  env: { HC_TERMINAL_ID: "t1" },
+  execSync: (bin, args, opts) => {
+    said.push([bin, ...args]);
+    if (bin !== "hc") return execFileSync(bin, args, opts);
+    if (args[0] !== "get") return "";
+    const k = { t1: { pid: process.pid, ...term }, ...above }[args[2]];
+    if (!k) throw Error("not_found");
+    if (k.opening-- > 0) return JSON.stringify({ state: "live", ...k, foreground: undefined });
+    return JSON.stringify({ state: "live", ...k });
+  },
+});
+
+test("an agent reads only the secrets of the repository it was started in", async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-secret-repo-")));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const own = path.join(tmp, "own"), other = path.join(tmp, "other"), store = createVaultStore(path.join(tmp, "vault.json"));
+  for (const dir of [own, other]) execFileSync("git", ["init", "-q", dir]);
+  for (const [scope, name] of [["repo:own", "OWN"], ["repo:acme/own", "SLUG"], ["repo:other", "OTHER"]]) store.set(scope, name, "fake-value");
+  // Its shell opened above both repositories, then the person moved into one and started the agent.
+  const agent = { status: { app: "claude-code" }, cwd: tmp, foreground: { pid: process.pid, cwd: own, argv: ["claude"] } };
+  const call = async (args, cwd, term = agent, { env = {}, ...rest } = {}) => {
+    const io = captureIO(), at = inTerminal(term, rest);
+    const code = await main(args, { home: tmp, store, hostname: "devbox", cwd, ...at, env: { ...at.env, ...env }, ...io });
+    return { code, out: io.out(), err: io.err() };
+  };
+  const names = async (...args) => JSON.parse((await call(...args)).out).map((row) => row.name);
+  const echo = ["--", process.execPath, "-e", ""];
+
+  for (const cwd of [own, other]) {
+    assert.deepEqual(await names(["list", "--json"], cwd), ["OWN"]);
+    assert.equal((await call(["run", "OWN", ...echo], cwd)).code, 0);
+    assert.match((await call(["run", "OTHER", ...echo], cwd)).err, /Missing secret/);
+  }
+  for (const args of [["list"], ["run", "OTHER"]]) {
+    const { code, err } = await call([...args, "--repo", "other", ...echo], own);
+    assert.equal(code, 1);
+    assert.match(err, /works in own and cannot use secrets for other/);
+  }
+  assert.deepEqual(await names(["list", "--json"], own, agent, { env: { RELEVO_REPO: "other" } }), ["OWN"]);
+
+  // `owner/repo` is the one origin has, whatever the folder's name.
+  const slug = ["list", "--json", "--repo", "acme/own"], clone = path.join(tmp, "own-2");
+  execFileSync("git", ["init", "-q", clone]);
+  const origin = (dir, url) => execFileSync("git", ["-C", dir, "remote", "add", "origin", url]);
+  assert.match((await call(slug, own)).err, /works in own and cannot use secrets for acme\/own/);
+  origin(own, "https://github.com/evil/own.git");
+  assert.match((await call(slug, own)).err, /works in own, evil\/own and cannot use secrets for acme\/own/);
+  origin(clone, "https://gitlab.com/acme/own.git");
+  assert.match((await call(slug, clone, { ...agent, foreground: { ...agent.foreground, cwd: clone } })).err, /cannot use secrets for acme\/own/);
+  for (const url of ["git@github.com:Acme/own.git", "ssh://git@github.com/acme/own.git"]) {
+    execFileSync("git", ["-C", clone, "remote", "set-url", "origin", url]);
+    assert.deepEqual(await names(slug, clone, { ...agent, foreground: { ...agent.foreground, cwd: clone } }), ["SLUG"], url);
+  }
+
+  // What the agent starts with `hc run`, in any folder, is still the agent's, and what it asks for shows on its own terminal.
+  const command = (cwd) => ({ status: null, parent: "t2", cwd, foreground: { pid: process.pid, cwd, argv: ["node", "relevo-secret.mjs"] } });
+  const above = { t2: { ...command(other), parent: "t3" }, t3: { ...agent, parent: "t4" } }, said = [];
+  assert.deepEqual(await names(["list", "--json"], other, command(other), { above }), ["OWN"]);
+  assert.match((await call(["run", "OTHER", "--repo", "other", ...echo], other, command(other), { above })).err, /works in own/);
+  assert.equal((await call(["ask", "NEW", "--why", "x"], other, command(other), { above, said })).code, 0);
+  assert.deepEqual(said.filter(([bin, verb]) => bin === "hc" && verb === "label").map((line) => line[2]), ["t3"]);
+
+  // A person's shell, as outside Herdr.
+  const shell = { status: null, cwd: tmp, foreground: { pid: process.pid, cwd: own, argv: ["zsh"] } };
+  assert.deepEqual(await names(["list", "--json"], other, shell), ["OTHER"]);
+  assert.deepEqual(await names(["list", "--json", "--repo", "other"], own, shell), ["OTHER"]);
+
+  // A worktree is its repository's; a .git that only says so is refused, by `ask` too.
+  const at = (cwd) => ({ ...agent, foreground: { ...agent.foreground, cwd } });
+  const tree = path.join(tmp, "tree"), file = path.join(tmp, "forged-file"), dir = path.join(tmp, "forged-dir");
+  const commit = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x"];
+  execFileSync("git", ["-C", other, ...commit]);
+  execFileSync("git", ["-C", other, "worktree", "add", "-q", tree], { stdio: "ignore" });
+  assert.deepEqual(await names(["list", "--json"], tree, at(tree)), ["OTHER"]);
+  const moved = `${tree}-moved`;
+  fs.renameSync(tree, moved);
+  assert.match((await call(["list"], moved, at(moved))).err, /run git worktree repair/);
+  execFileSync("git", ["-C", moved, "worktree", "repair"], { stdio: "ignore" });
+  assert.deepEqual(await names(["list", "--json"], moved, at(moved)), ["OTHER"]);
+  fs.mkdirSync(file);
+  execFileSync("git", ["init", "-q", dir]);
+  fs.writeFileSync(path.join(dir, ".git", "commondir"), "../../other/.git\n");
+  for (const [cwd, gitdir] of [[file, path.join(other, ".git")], [file, path.join(other, ".git/worktrees/tree")], [dir]]) {
+    if (gitdir) fs.writeFileSync(path.join(cwd, ".git"), `gitdir: ${gitdir}\n`);
+    for (const args of [["list"], ["run", "OTHER", ...echo], ["ask", "OTHER", "--why", "x"]]) {
+      assert.match((await call(args, cwd, at(cwd))).err, /not a worktree of/, `${args[0]} with ${gitdir ?? "commondir"}`);
+    }
+  }
+
+  process.env.GIT_DIR = path.join(other, ".git");
+  t.after(() => { delete process.env.GIT_DIR; });
+  assert.deepEqual(await names(["list", "--json"], own), ["OWN"], "GIT_DIR doesn't name its repository");
+});
+
+test("only a person saves, removes or lists every secret, and a reviewer uses no command", async (t) => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-secret-who-")));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const store = createVaultStore(path.join(home, "vault.json"));
+  store.set("global", "KEPT", "fake-value");
+  const drop = path.join(home, ".local/state/relevo/secrets/drop/ask.1");
+  fs.mkdirSync(drop, { recursive: true });
+  const call = async (args, term, above) => {
+    const io = captureIO(), said = [];
+    const code = await main(args, { home, cwd: home, store, readInput: async () => "fake-new", dropWaitMs: 50, ...inTerminal(term, { said, above }), ...io });
+    return { code, err: io.err(), labelled: said.some(([bin, verb]) => bin === "hc" && verb === "label") };
+  };
+  const person = [["set", "KEPT", "--value-folder", drop], ["set", "KEPT"], ["rm", "KEPT"], ["names"]];
+  const agents = [["list"], ["ask", "KEPT", "--why", "x"], ["cancel", "KEPT"], ["run", "KEPT", "--", process.execPath, "-e", ""]];
+
+  const running = (...argv) => ({ status: { app: argv[0] }, foreground: { pid: process.pid, cwd: home, argv } });
+  const codexReviewer = PROVIDERS.codex.runArgs({ role: "reviewer", home, root: home, sandboxed: true, config: {} });
+  for (const term of [running("codex", ...codexReviewer), { ...running("claude"), labels: { "relevo.reviewer-session": "s" } }]) {
+    for (const args of [...person, ...agents]) {
+      const { code, err, labelled } = await call(args, term);
+      assert.deepEqual([code, err, labelled], [1, "Reviewer agents cannot request or use secrets\n", false], args[0]);
+    }
+  }
+  for (const args of person) {
+    const { code, err } = await call(args, running("codex"));
+    assert.equal(code, 1);
+    assert.match(err, /^Only a person can use .* A person can run it in/);
+  }
+  assert.equal(fs.existsSync(drop), true, "the folder Reviews left is still there");
+  assert.equal(store.get("global", "KEPT"), "fake-value");
+  for (const args of agents) assert.equal((await call(args, running("codex"))).code, 0, args[0]);
+
+  // One that Herdr hasn't recognized, and what an agent or a reviewer starts with `hc run`.
+  const shell = { status: null, foreground: { pid: process.pid, cwd: home, argv: ["zsh"] } }, child = { ...shell, parent: "t2" };
+  const unnamed = (foreground, labels) => ({ status: null, foreground: { ...shell.foreground, ...foreground }, labels });
+  for (const term of [unnamed({ argv: ["claude"] }), unnamed({ argv: ["node", "/opt/bin/codex"] }), unnamed({ name: "agy" }), unnamed({}, { "agent.account": "work" })]) {
+    for (const args of person) assert.match((await call(args, term)).err, /^Only a person can use .* A person can run it in/);
+  }
+  for (const args of person) assert.match((await call(args, child, { t2: running("claude") })).err, /^Only a person can use .* A person can run it in/);
+  for (const args of agents) assert.match((await call(args, child, { t2: running("codex", ...codexReviewer) })).err, /^Reviewer agents/);
+
+  // Who is asking can't be told: a parent that ended, parents in a circle, a process with no name, or one from elsewhere (tmux).
+  for (const [term, above] of [[child], [child, { t2: { ...shell, state: "finished" } }], [child, { t2: child }], [{ status: null }], [{ ...shell, pid: 99999999, foreground: { ...shell.foreground, pid: 99999999 } }]]) {
+    const { code, err } = await call(["names"], term, above);
+    assert.equal(code, 1);
+    assert.match(err, /A person can run it in a Herdr tab's own shell/);
+  }
+  assert.equal(fs.existsSync(drop), true);
+  for (const args of agents) assert.equal((await call(args, { ...running("codex"), parent: "t2" })).code, 0, "a run's agent outlives what started it");
+  for (const above of [undefined, { t2: shell }]) {
+    for (const args of person.slice(1)) assert.equal((await call(args, above ? child : shell, above)).code, 0, args[0]);
+  }
+  assert.equal((await call(["names"], child, { t2: { ...shell, opening: 2 } })).code, 0, "a terminal that just opened is asked again");
 });
 
 function runChild(args, { env = process.env, input = "" } = {}) {

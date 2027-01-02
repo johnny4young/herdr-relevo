@@ -513,7 +513,8 @@ test("githubRepo: only github.com itself", () => {
   assert.equal(githubRepo("git@github.com:me/app.git"), "me/app");
   assert.equal(githubRepo("https://github.com/me/app"), "me/app");
   assert.equal(githubRepo("ssh://git@github.com/me/app.git"), "me/app");
-  for (const url of ["https://evil.com/github.com/me/app", "git@github.com.evil.com:me/app", "https://github.com.evil.com/me/app", "https://github.com/me/app/x", "/srv/app.git", ""]) {
+  assert.equal(githubRepo(withoutLogin("ssh://git@github.com/me/app.git")), "me/app");
+  for (const url of ["https://evil.com/github.com/me/app", "git@github.com.evil.com:me/app", "https://github.com.evil.com/me/app", "https://github.com/me/app/x", "ssh://github.com.evil.com/me/app", "/srv/app.git", ""]) {
     assert.equal(githubRepo(url), null, url);
   }
 });

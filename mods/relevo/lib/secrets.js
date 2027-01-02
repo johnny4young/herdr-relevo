@@ -146,6 +146,9 @@ export function buildRedactor(values, replacement = "[REDACTED]") {
   };
 }
 
+// The folder a terminal's secrets belong to: its agent's, which can differ from the one its shell opened in.
+export const secretFolder = (k) => k?.foreground?.cwd ?? k?.cwd ?? "";
+
 // Extracts pending secret requests from Herdr terminal labels (`relevo.secret.ask.<NAME>=<why>`).
 export function extractSecretAsks(terminalsList = []) {
   const asks = [];
@@ -162,7 +165,7 @@ export function extractSecretAsks(terminalsList = []) {
         address: k.address,
         name,
         why: why.slice(0, 240),
-        cwd: k.foreground?.cwd ?? k.cwd ?? "",
+        cwd: secretFolder(k),
         machine: k.address.includes("/") ? k.address.split("/")[0] : null,
       });
     }

@@ -8,13 +8,21 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fake, resetFake, calls } from "./fake/herdr.mjs";
 import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
+import { emptyGoals, newGoal, saveGoal } from "../lib/goals.js";
 import { INSTALL_SCRIPT, RECORD_FILE, parseRecord } from "../lib/brew-update.js";
 
 const { inUse, watchInUse } = await import("../lib/in-use.js");
-const { updateFromBrew } = await import("../brew-update.js");
+const { updateFromBrew, updateWaitsFor } = await import("../brew-update.js");
+const { TRAINS_FILE } = await import("../lib/land-train.js");
+const { COPYING } = await import("../desktop-copy.js");
+const { LANDING } = await import("../inbox-land.js");
+const { DESKTOP } = await import("../desktop.js");
+const { createWorkflowDrafts } = await import("../workflow-drafts.js");
 const { Settings } = await import("../settings.js");
 const { ReviewDiff } = await import("../review.js");
 const { Inbox } = await import("../inbox.js");
+const { Workflow } = await import("../workflow.js");
+const { default: Relevo } = await import("../main.js");
 const HOME = "/home/test/.config/herdr-app", RECORD = `${HOME}/${RECORD_FILE}`, BIN = "/opt/homebrew/opt/relevo/bin/relevo";
 const installs = () => calls(/bin\/relevo /);
 const manifest = (version, more = {}) => { fake.files[`${HOME}/relevo-install/installed.json`] = JSON.stringify({ version, homebrew: "/opt/homebrew", ...more, files: {} }); };
@@ -175,4 +183,240 @@ test("the script installs, records how it ended, and lets one copy at a time in"
   fs.utimesSync(path.join(dir, "brew-update.lock"), old, old);
   go("echo third");
   assert.equal(record(), "0.34.0 0\nthird\n", "a lock left by a crash does not block for ever");
+});
+
+test("Reviews holds an update for an unsent change request and an action under way", () => {
+  const inbox = new Inbox(), cx = fakeCx();
+  inbox.init({}, cx);
+  const task = { id: "t1", goalId: "g1", state: "needs_you", attempts: [] };
+  inbox.workflowTasks = [task];
+  const ask = () => { inbox.askRunChanges(task, cx); inbox.runChange.type("fix the edge case", cx); };
+  ask();
+  assert.equal(inbox.inUse(), true);
+  inbox.resetRun();
+  assert.equal(inbox.inUse(), true, "kept when its task is left");
+  inbox.workflowTasks = [{ ...task, state: "accepted" }];
+  assert.equal(inbox.inUse(), false);
+  inbox.workflowTasks = [task];
+  ask();
+  inbox.cancelRunChanges();
+  assert.equal(inbox.inUse(), false);
+
+  inbox.notes.set("a1", "only the tests");
+  for (const [status, held] of [["blocked", true], ["working", false]]) {
+    fake.agents = [{ address: "a1", status }];
+    assert.equal(inbox.inUse(), held, `a note for a prompt, ${status}`);
+  }
+  inbox.dkDraft = { id: "d1", text: "not sent" };
+  for (const [sessions, held] of [[[{ id: "d1", state: "working", at: 5 }], true], [[], false]]) {
+    fake.stored[DESKTOP] = sessions;
+    assert.equal(inbox.inUse(), held, "a Desktop reply that failed");
+  }
+
+  for (const key of ["trustBusy", "archivingRuns", "restacking", "savingSecret", "bulkBusy", "runStarting", "deepFor", "fixing", "opinionFor", "revivingReboot", "landBusy", "trainStarting"]) {
+    inbox[key] = true;
+    assert.equal(inbox.inUse(), true, key);
+    inbox[key] = null;
+  }
+  for (const key of ["treeBusy", "checking", "staleBusy", "retrying", "cancellingAuto"]) {
+    inbox[key] = new Set(["x"]);
+    assert.equal(inbox.inUse(), true, key);
+    inbox[key].clear();
+  }
+  const now = Date.now();
+  for (const [key, held, over] of [
+    [LANDING, { phase: "checking", at: now / 1000 }, { phase: "checking", at: now / 1000 - 200 }],
+    [LANDING, { phase: "checking", at: now / 1000 }, { phase: "queued", at: now / 1000 }],
+    [COPYING, { says: "Opening…", at: now }, { says: "Opening…", at: now - 200000 }],
+  ]) {
+    fake.stored[key] = { x: held };
+    assert.equal(inbox.inUse(), true, key);
+    fake.stored[key] = { x: over };
+    assert.equal(inbox.inUse(), false, key);
+  }
+  inbox.openings = new Map([["t1", { live: true }]]);
+  assert.equal(inbox.inUse(), true, "a reviewer is opening");
+  inbox.openings.get("t1").live = false;
+  assert.equal(inbox.inUse(), false);
+  inbox.close(); cx.dispose();
+});
+
+test("text typed on a task holds an update while it can be sent there, and only its own decision clears it", async () => {
+  const inbox = new Inbox(), cx = fakeCx(), finding = { id: "f1", where: "a.js", issue: "missing check" };
+  inbox.init({}, cx);
+  const [task, other] = ["t1", "t2"].map((id) => ({ id, goalId: "g1", title: id, state: "needs_you", revision: "r1", attempts: [] }));
+  const accept = async (done) => {
+    fake.exec = () => ({ stdout: JSON.stringify({ doc: { tasks: inbox.workflowTasks.map((x) => (x.id === done.id ? { ...x, state: "accepted" } : x)) }, result: {} }) });
+    inbox.decideRun(done, "accept", cx);
+    await flush();
+  };
+  const stuck = { ...task, id: "t3", state: "blocked", round: 2, maxRounds: 2, executor: { address: "a1" } };
+  inbox.workflowTasks = [task, other, stuck];
+  inbox.runTask = "t1";
+  inbox.askRunChanges(task, cx);
+  inbox.runChange.type("rename it", cx);
+  inbox.togglePicks(task, [finding], cx);
+  await accept(other);
+  assert.equal(inbox.runChange.value(), "rename it");
+  inbox.cancelRunChanges();
+  inbox.fixNote.type("add a test", cx);
+  assert.equal(inbox.inUse(), true);
+  inbox.togglePicks(task, [finding], cx);
+  assert.equal(inbox.inUse(), false, "nothing is marked, and the stuck task is another");
+
+  inbox.togglePicks(task, [finding], cx);
+  inbox.workflowTasks = [task, other, stuck];
+  await accept(other);
+  assert.equal(inbox.fixNote.value(), "add a test");
+  assert.equal(inbox.picksOf(task).size, 1);
+  inbox.togglePicks(task, [finding], cx);
+  await accept(task);
+  assert.equal(inbox.fixNote.value(), "", "unmarked, its note still goes with it");
+
+  inbox.workflowTasks = [stuck];
+  inbox.runTask = "t3";
+  inbox.fixNote.type("try another way", cx);
+  assert.equal(inbox.inUse(), true, "it can try again");
+  inbox.workflowTasks = [{ ...stuck, state: "cancelled" }];
+  assert.equal(inbox.inUse(), false);
+  inbox.close(); cx.dispose();
+});
+
+const runWindow = (tasks) => {
+  fake.props = { goalId: "g1" };
+  const wf = new Workflow(), cx = fakeCx(), state = { tasks: tasks.map((task) => ({ goalId: "g1", title: task.id, ...task })), events: [] };
+  fake.files[`${HOME}/relevo-workflow/state.json`] = JSON.stringify(state);
+  wf.init(fake.props, cx);
+  wf.applyState(state);
+  return { wf, cx, done: () => { wf.close(); cx.dispose(); } };
+};
+
+test("the run window holds an update for text it does not save and an action under way", async () => {
+  const { wf, cx, done } = runWindow([{ id: "t1", state: "running", evidence: [] }, { id: "t2", state: "running", evidence: [] }]);
+  assert.equal(wf.inUse(), false);
+  for (const [key, on] of [["busy", true], ["posting", true], ["launch", { stage: "stalled" }], ["launch", { stage: "failed" }]]) {
+    wf[key] = on;
+    assert.equal(wf.inUse(), true, on.stage ?? key);
+    wf[key] = null;
+  }
+  for (const [field, open] of [["setupName", "setupSaveOpen"], ["setupPurpose", "setupSaveOpen"], ["path", "attachEvidenceFor"], ["label", "attachEvidenceFor"]]) {
+    wf.form[field].set_value("typed");
+    assert.equal(wf.inUse(), false, `${field}, closed`);
+    wf[open] = "t1";
+    assert.equal(wf.inUse(), true, field);
+    wf[open] = null; wf.form[field].set_value("");
+  }
+  wf.prefsData = [{ id: "p1", text: "Use tabs" }]; wf.preferenceEditId = "p1";
+  wf.form.preference.set_value("Use tabs");
+  assert.equal(wf.inUse(), false, "opened to edit, unchanged");
+  wf.form.preference.set_value("Use spaces");
+  assert.equal(wf.inUse(), true);
+  wf.form.preference.set_value("");
+
+  const attach = async (meanwhile) => {
+    wf.selected = "t1"; wf.tab = "Evidence"; wf.attachEvidenceFor = "t1";
+    wf.form.path.set_value("/tmp/proof.png");
+    fake.exec = () => ({ stdout: JSON.stringify({ doc: { tasks: wf.tasks, events: [] }, result: {} }) });
+    click(find(wf.render(), "workflow-attach-screenshot"), cx);
+    meanwhile?.();
+    await flush();
+  };
+  await attach();
+  assert.equal(wf.inUse(), false, "attached");
+  await attach(() => { wf.attachEvidenceFor = "t2"; wf.form.path.set_value("/tmp/next.png"); });
+  assert.deepEqual([wf.attachEvidenceFor, wf.form.path.value()], ["t2", "/tmp/next.png"], "typed for another task meanwhile");
+  done();
+});
+
+test("a note or message holds an update until it is cleared, sent on or its task moves past it", () => {
+  const { wf, cx, done } = runWindow([{ id: "t1", state: "needs_you" }, { id: "t2", state: "needs_you" }, { id: "t3", state: "running" }]);
+  const [one, two] = wf.tasks, move = (id, state) => { wf.tasks = wf.tasks.map((task) => (task.id === id ? { ...task, state } : task)); };
+  wf.editDecisionNote(one, false, cx);
+  wf.form.decision.set_value("wait");
+  assert.equal(wf.inUse(), true);
+  wf.editDecisionNote(two, false, cx);
+  assert.equal(wf.inUse(), true, "kept while another note is open");
+  wf.editDecisionNote(one, false, cx);
+  wf.form.decision.set_value("");
+  assert.equal(wf.inUse(), false, "emptied after it was kept");
+  wf.form.decision.set_value("wait");
+  move("t1", "accepted");
+  assert.equal(wf.inUse(), false);
+
+  wf.decisionDrafts = { t2: "redo it" };
+  assert.equal(wf.inUse(), true);
+  wf.prepareFollowUp(two, cx);
+  wf.persistDraft({ now: true });
+  assert.equal(wf.inUse(), false, "it went to the follow-up");
+
+  wf.toolMessageFor = "t3";
+  wf.form.message.set_value("check stderr");
+  assert.equal(wf.inUse(), true);
+  move("t3", "cancelled");
+  assert.equal(wf.inUse(), false);
+  done();
+});
+
+test("a new run's form, filled from its goal and left alone, does not hold an update", async () => {
+  fake.files[`${HOME}/relevo-goals.json`] = JSON.stringify(saveGoal(emptyGoals(), { ...newGoal("g1", "Ship it"), criteria: "It works" }, 0));
+  fake.props = { goalId: "g1" };
+  const wf = new Workflow(), cx = fakeCx();
+  wf.init(fake.props, cx);
+  await flush();
+  wf.render(cx); cx.fire(1000);
+  assert.equal(wf.form.title.value(), "Ship it");
+  assert.equal(wf.inUse(), false);
+  wf.close(); cx.dispose();
+});
+
+test("a follow-up holds an update while a saved draft keeps it from being saved", () => {
+  createWorkflowDrafts().save("g1", { title: "Old", root: "/repo", criteria: "", checks: "", maxRounds: "2", maxMinutes: "20", checkPreset: "none", executor: "", reviewer: "", dependsOn: [] });
+  const { wf, cx, done } = runWindow([{ id: "t1", state: "needs_you" }]);
+  assert.ok(wf.pendingDraft);
+  assert.equal(wf.inUse(), false);
+  wf.editDecisionNote(wf.tasks[0], true, cx);
+  wf.form.decision.set_value("redo it");
+  wf.prepareFollowUp(wf.tasks[0], cx);
+  wf.persistDraft({ now: true });
+  assert.equal(wf.inUse(), true);
+  wf.discardDraft(cx);
+  assert.equal(wf.inUse(), false);
+  done();
+});
+
+test("a draft too long to save holds an update until it is emptied", () => {
+  const { wf, done } = runWindow([]);
+  for (const root of ["", "/repo"]) {
+    wf.form.root.set_value(root);
+    wf.form.title.set_value("x".repeat(250));
+    wf.persistDraft({ now: true });
+    assert.equal(wf.inUse(), true);
+    wf.form.title.set_value("");
+    wf.persistDraft({ now: true });
+    assert.equal(wf.inUse(), false, root);
+  }
+  done();
+});
+
+test("an update waits for the run window and for a Land Train, and says so", async () => {
+  fake.props = { role: "workflow", goalId: "g1" };
+  const view = new Relevo(), cx = fakeCx();
+  view.init(fake.props, cx);
+  view.part.busy = true;
+  cx.fire(2000);
+  assert.equal(await updateWaitsFor(), "unsaved text or an action under way");
+  view.part.busy = false;
+  cx.fire(2000);
+  view.close(); cx.dispose();
+
+  const train = (status, ago = 10) => JSON.stringify({ t1: { id: "t1", status, updatedAt: Date.now() / 1000 - ago, cars: [] } });
+  for (const [trains, waits] of [
+    [train("running"), "a Land Train to finish"], ["{ broken", "Relevo's state to be readable"], ["null", "Relevo's state to be readable"],
+    [train("running", 400), null], [train("paused"), null], [undefined, null],
+  ]) {
+    fake.files[`${HOME}/${TRAINS_FILE}`] = trains;
+    assert.equal(await updateWaitsFor(), waits, trains);
+  }
+  fake.exec = () => { fake.files[`${HOME}/${TRAINS_FILE}`] = train("running"); return { stdout: '{"overlays":[]}' }; };
+  assert.equal(await updateWaitsFor(), "a Land Train to finish", "started while it asked Herdr");
 });

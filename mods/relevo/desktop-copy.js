@@ -15,6 +15,8 @@ export function copying(id) {
   return c && Date.now() - c.at < COPY_MS ? c : null;
 }
 
+export const anyCopying = () => Object.keys(shared(COPYING) ?? {}).some((id) => copying(id));
+
 // Null when one is already on its way.
 export function startCopy(id, says) {
   if (copying(id)) return null;
