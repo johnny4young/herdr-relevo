@@ -134,7 +134,7 @@ export class Inbox {
     this.secretField.set_masked?.(true);
     this.secretField.on("submit", (_e, cx) => {
       const ask = this.activeSecretAsk;
-      if (ask) this.saveSecretAsk(ask, cx);
+      if (ask && this.secretPlace?.scope) this.saveSecretAsk(ask, cx);
     });
     this.activeSecretAsk = null;
     this.filterField = InputState.new({ value: "", placeholder: "Filter · Esc clears" });

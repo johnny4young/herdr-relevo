@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
@@ -46,12 +47,14 @@ function validEntries(raw) {
   return Array.isArray(raw?.entries) ? raw.entries.filter((e) => e?.name && e?.scope) : [];
 }
 
-function readIndex(home) {
+function readIndex(home, { strict = false } = {}) {
   const file = path.join(stateDir(home), "index.json");
   try {
     const read = readRegularJson(file);
+    if (strict && read.status !== "missing" && !Array.isArray(read.data?.entries)) throw Error(`Not a list of secrets: ${file}`);
     return read.status === "ok" ? validEntries(read.data) : [];
-  } catch {
+  } catch (err) {
+    if (strict) throw err;
     return [];
   }
 }
@@ -166,8 +169,8 @@ export function createKeychainStore({ home = os.homedir(), execSync = execFileSy
       });
       return existed;
     },
-    list() {
-      return readIndex(home);
+    list(opts) {
+      return readIndex(home, opts);
     },
   };
 }
@@ -234,15 +237,21 @@ export const isCoordinator = (argv) => argv?.at(-1) === "serve" && argv.at(-3) =
 const checksDir = (home) => path.join(path.resolve(home), STATE_ROOT_REL, "secrets", "checks");
 
 // For runCheck's `started`. One coordinator runs every repository's checks, so each check's repository is kept by its
-// pid while it runs: its `folder` and GitHub `slug`, or `fork`. Without a record the check still runs, and is refused
-// secrets. The start time is read each time, because on Linux it moves when the clock is set.
-export const recordCheck = (repo, home = os.homedir()) => (pid) => {
-  try {
-    const file = path.join(checksDir(home), `${pid}.json`);
-    atomicText(file, JSON.stringify({ ...repo, coordinator: { pid: process.pid, started: processIdentity(process.pid)?.started } }), { boundary: path.join(path.resolve(home), STATE_ROOT_REL) });
-    return () => { try { fs.rmSync(file, { force: true }); } catch { /* sweepDrops takes it */ } };
-  } catch { return null; }
-};
+// pid while it runs: the one `at` its folder, told before the check can change it, and its GitHub `slug`, or `fork`. The
+// slug is the one its run began with, or origin's now when the run kept none.
+// Without a record the check still runs, and is refused secrets. The start time is read each time, because on Linux it
+// moves when the clock is set.
+export function recordCheck({ folder, slug, fork }, home = os.homedir()) {
+  const repo = { fork };
+  if (!fork) try { const at = identify(folder), now = originOf(at, execFileSync); Object.assign(repo, { at, now, slug: slug ?? now }); } catch (err) { repo.problem = err.message; }
+  return (pid) => {
+    try {
+      const file = path.join(checksDir(home), `${pid}.json`);
+      atomicText(file, JSON.stringify({ ...repo, coordinator: { pid: process.pid, started: processIdentity(process.pid)?.started } }), { boundary: path.join(path.resolve(home), STATE_ROOT_REL) });
+      return () => { try { fs.rmSync(file, { force: true }); } catch { /* sweepDrops takes it */ } };
+    } catch { return null; }
+  };
+}
 
 // A record left by a coordinator that was killed names that one: its pid and its start time both have to match.
 function recordedCheck(pid, coordinator, home) {
@@ -253,12 +262,13 @@ function recordedCheck(pid, coordinator, home) {
     // It is written right after the check starts.
     for (let tries = 0; read.status === "missing" && tries < 40; tries++) { pause(100); read = readRegularJson(file); }
   } catch { /* refused below */ }
-  if (read.status === "missing") throw Error("The runs coordinator kept no record of this check. If it has been running since before Relevo was updated, it has to finish its runs or restart first");
-  const { coordinator: by, folder, slug, fork } = read.data ?? {};
+  const none = "The runs coordinator kept no record of this check. If it has been running since before Relevo was updated, it has to finish its runs or restart first";
+  if (read.status === "missing") throw Error(none);
+  const { coordinator: by, folder, at, slug, now, fork, problem } = read.data ?? {};
   if (by?.pid !== coordinator || !by.started || by.started !== processIdentity(coordinator)?.started) throw Error("Could not tell which run this check belongs to");
   if (fork) throw Error("This check runs a pull request from another repository, or from one Relevo can't tell, so it gets no secrets");
-  if (!folder) throw Error("Could not tell which run this check belongs to");
-  return { folder, slug };
+  if (!at?.root) throw Error(folder ? none : problem ?? "Could not tell which run this check belongs to");
+  return { at, slug, renamed: slug?.toLowerCase() === now?.toLowerCase() ? null : now ?? "none" };
 }
 
 function liveTerminal(tid, execSync) {
@@ -384,43 +394,179 @@ export function sweepDrops(home = os.homedir()) {
   } catch { /* no check yet */ }
 }
 
-function gitText(dir, execSync, ...read) {
+// What git prints, by lines. No answer is never taken for "no": it throws, unless git ends with `none`.
+function gitLines(dir, execSync, read, none) {
   const [bin, args] = gitRead("-C", dir, ...read);
   // The folder decides, not the variables a hook or the caller set.
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
-  try { return String(execSync(bin, args, { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], env })).trim(); }
-  catch { return ""; }
+  try { return String(execSync(bin, args, { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], env })).replace(/\n$/, "").split("\n"); }
+  catch (err) { if (none && err?.status === none) return []; throw Error(noAnswer(dir)); }
 }
+const noAnswer = (dir) => `git gave no answer about ${dir}. Run git status there to see why`;
 
-// A checkout's own .git can name any repository's. The checkout belongs to one whose worktree list points back at it.
-function belongsTo(common, top, gitDir) {
-  if (common === path.join(top, ".git")) return true;
-  const real = fs.realpathSync.native;
+const real = fs.realpathSync.native;
+const CONTROL = /\p{Cc}/u;
+// The git folder `dir`'s own .git is, or names.
+function gitAt(dir) {
+  const at = path.join(dir, ".git");
   try {
-    return path.dirname(real(gitDir)) === path.join(real(common), "worktrees")
-      && real(path.resolve(gitDir, fs.readFileSync(path.join(gitDir, "gitdir"), "utf8").trim())) === real(path.join(top, ".git"));
-  } catch { return false; }
+    const st = fs.statSync(at);
+    return st.isDirectory() ? real(at) : st.isFile() ? real(path.resolve(dir, /^gitdir: (.+?)\n*$/s.exec(fs.readFileSync(at, "utf8"))[1])) : null;
+  } catch { return null; }
 }
 
-function inferRepoScope(cwd, execSync = execFileSync) {
-  if (!cwd) return null;
-  const [top, gitDir, common] = gitText(cwd, execSync, "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir").split("\n");
-  const named = common?.endsWith("/.git");
-  if (named && !belongsTo(common, top, gitDir)) throw Error(`The .git in ${top} names a repository it is not a worktree of. If the folder was moved by hand, run git worktree repair in it`);
-  const base = path.basename(named ? path.dirname(common) : cwd);
-  return /^[A-Za-z0-9_.-]+$/.test(base) ? base : null;
+const inside = (dir, folder) => path.relative(dir, folder).split(path.sep)[0] !== "..";
+// git skips an empty .git, and looks in the folder above.
+function hasGit(dir) {
+  const at = path.join(dir, ".git"), st = fs.lstatSync(at, { throwIfNoEntry: false });
+  return Boolean(st) && !(st.isDirectory() && !fs.readdirSync(at).length);
+}
+function askGit(folder, execSync, none, ...what) {
+  const lines = gitLines(folder, execSync, ["rev-parse", "--path-format=absolute", ...what], none);
+  if (lines.length && (lines.length !== what.length || lines.some((line) => !(path.isAbsolute(line) || line === "true") || CONTROL.test(line)))) throw Error(noAnswer(folder));
+  return lines;
 }
 
-// An agent gets the repository it was started in, wherever it runs the command: by its folder's name, or by the
-// `owner/repo` its origin has.
-function repoFor(caller, flags, env, cwd, execSync) {
-  if (!caller?.agent) return flags.repo ?? env.RELEVO_REPO ?? inferRepoScope(cwd, execSync);
-  const own = inferRepoScope(caller.folder, execSync);
-  if (!flags.repo || flags.repo === own) return own;
-  // A check's is the one its run began with: its code can change origin.
-  const origin = caller.check ? caller.slug : caller.folder ? githubRepo(withoutLogin(gitText(caller.folder, execSync, "remote", "get-url", "origin"))) : null;
-  if (origin?.toLowerCase() === flags.repo.toLowerCase()) return flags.repo;
-  throw Error(`This ${caller.check ? "check" : "agent"} works in ${[own, origin].filter(Boolean).join(", ") || "no repository"} and cannot use secrets for ${flags.repo}`);
+// The repository a folder is in. `root` is the folder no other one has, the same before and after `git init`: the main
+// checkout, for its worktrees too, or the git folder itself when it says of none. `git` is the git folder when that
+// isn't the main checkout's own .git. An agent can write its checkout's .git: what that names is only its own when the
+// git folder names the checkout back.
+function identify(given, execSync = execFileSync) {
+  let folder;
+  try { folder = real(given); if (!given || !fs.statSync(folder).isDirectory()) throw Error("not a folder"); }
+  catch (err) { throw Object.assign(Error(given ? `${given.replace(/\p{Cc}/gu, "?")} is not a folder on this machine` : "This agent's folder isn't known"), { gone: !given || err.code === "ENOENT" }); }
+  // A person pastes it in a shell, in the command that links it.
+  if (CONTROL.test(folder)) throw Error("The folder's name has control characters");
+  let above = folder;
+  for (; !hasGit(above); above = path.dirname(above)) if (above === path.dirname(above)) return { folder, root: folder };
+  let found = askGit(folder, execSync, 128, "--show-toplevel", "--absolute-git-dir", "--git-common-dir");
+  // git ends the same way for a bare repository, which has no checkout, and for one it can't read: only the first answers here.
+  const bare = !found.length;
+  if (bare) found = [above, ...askGit(folder, execSync, null, "--is-bare-repository", "--absolute-git-dir", "--git-common-dir").slice(1)];
+  const [top, gitDir, common] = found.map((line) => real(line)), own = path.join(top, ".git"), named = path.basename(common) === ".git", main = gitDir === common;
+  const within = bare && !named && inside(common, folder);
+  // `own` as it is: a link to another worktree's .git is not its own.
+  const listed = () => { try { return path.dirname(gitDir) === path.join(common, "worktrees") && real(path.resolve(gitDir, fs.readFileSync(path.join(gitDir, "gitdir"), "utf8").trim())) === own; } catch { return false; } };
+  if (!inside(top, folder) || !(within || gitAt(top) === gitDir) || !(main ? !named || common === own : listed())) {
+    throw Error(`The .git in ${top} names a repository it is not a worktree of. If the folder was moved by hand, run git worktree repair in it`);
+  }
+  if (named) return { folder, root: main ? top : path.dirname(common), git: null };
+  if (main) return { folder, root: within ? common : top, git: common };
+  // A submodule's git folder says where its checkout is.
+  const [back] = askGit(common, execSync, 128, "--show-toplevel"), checkout = back && gitAt(back) === common ? real(back) : null;
+  return { folder, root: checkout ?? common, git: common, tree: true };
+}
+
+const originOf = (at, execSync) => (at.git === undefined ? null : githubRepo(withoutLogin(gitLines(at.folder, execSync, ["remote", "get-url", "origin"], 2)[0])));
+
+// Which scopes each repository reads, by its `root`: two can be in folders with the same name. Only a person's commands
+// write it. The first of `scopes` takes the saves, `origin` is the GitHub name they were linked under, and `was` keeps
+// the scopes of another name it had.
+const linksFile = (home) => path.join(path.resolve(home), STATE_ROOT_REL, "secrets", "links.json");
+function readLinks(home) {
+  const file = linksFile(home), scopes = (list) => Array.isArray(list) && list.every((scope) => scope?.startsWith?.("repo:") && normalizeScope(scope) === scope);
+  try {
+    const { status, data } = readRegularJson(file);
+    if (status === "missing") return {};
+    if (data && typeof data === "object" && !Array.isArray(data) && Object.entries(data).every(([root, e]) => path.isAbsolute(root) && scopes(e?.scopes) && scopes(e.was ?? []) && e.scopes.length + (e.was ?? []).length && (e.origin === null || typeof e.origin === "string"))) return data;
+  } catch { /* told below */ }
+  throw Error(`${file} isn't a list of links Relevo can read. Fix it, or move it away and link each repository again`);
+}
+function changeLinks(home, mutate) {
+  stateDir(home);
+  updateLocked(linksFile(home), () => { const links = readLinks(home); mutate(links); return links; }, { waitMs: 2 * KEYCHAIN_WAIT_MS });
+}
+
+// A repository with its scopes: `own` are linked, and `held` can be its own but aren't: its GitHub name's, its folder's
+// name's, what it had under another origin or folder, and one saved for it alone.
+function repoAt(at, slug, { home, store }) {
+  const links = readLinks(home), { folder, root, git } = at, base = path.basename;
+  if (slug?.includes("..")) slug = null;
+  const key = at.tree && links[git] ? git : root;
+  const entry = links[key], origin = slug?.toLowerCase() ?? null, same = `repo:${origin}`;
+  const moved = Boolean(entry?.origin) && entry.origin !== origin, own = entry && !moved ? entry.scopes : [], was = [...(moved ? entry.scopes : []), ...(entry?.was ?? [])];
+  const others = Object.keys(links).filter((other) => other !== key), users = (scope) => others.filter((other) => links[other].scopes.includes(scope) && fs.existsSync(other));
+  // Of one that only says it has the same git folder, of a folder around this one, or where this one was before it moved.
+  const lost = others.flatMap((other) => {
+    if (git && (other === git || gitAt(other) === git)) return links[other].scopes;
+    if (inside(other, folder) && (git === undefined || inside(root, other))) return links[other].scopes;
+    const maybe = base(other) === base(key) && [null, origin].includes(links[other].origin) && !fs.existsSync(other);
+    return maybe ? links[other].scopes.filter((scope) => !scope.includes("/") || scope.toLowerCase() === same) : [];
+  });
+  const names = (git ? [base(folder), base(key)] : [base(root)]).filter((name) => /^[A-Za-z0-9_.-]+$/.test(name) && !name.includes(".."));
+  const unique = `repo:${base(key === git && base(key).startsWith(".") ? path.dirname(key) : key).replace(/[^A-Za-z0-9_-]+/g, "-") || "folder"}.${createHash("sha256").update(key).digest("hex").slice(0, 12)}`;
+  const github = slug ? [`repo:${slug}`, same, ...store.list().map((e) => e.scope).filter((scope) => scope.toLowerCase() === same)] : [];
+  const held = [...new Set([...was, ...names.map((name) => `repo:${name}`), ...github, ...lost, unique])].filter((scope) => !own.includes(scope));
+  return { folder, key, names, slug, origin, same, entry, moved, own, was, users, held, unique };
+}
+
+// The repository's links once `scope` is one of them.
+const withScope = ({ origin, own, was }, scope) => ({ origin, scopes: [...new Set([...own, scope])], ...(was.some((s) => s !== scope) ? { was: was.filter((s) => s !== scope) } : {}) });
+
+const quote = (word) => `'${String(word).replaceAll("'", "'\\''")}'`;
+const linkCommand = (repo, scope) => `node ${quote(cliPath)} link --scope ${scope} --from-cwd ${quote(repo.folder)}`;
+const personLinks = (repo, scope) => `a person runs relevo-secret link once: ${linkCommand(repo, scope)}`;
+
+// Where a caller's secrets are. An agent gets its own repository's, wherever it runs the command. A person's shell
+// still reads `loose`, the scope of the folder's name.
+function scopesFor(caller, flags, { env, cwd, host, home, execSync, store }) {
+  const rest = scopeChain({ machine: host }), named = caller?.agent ? null : flags.repo ?? env.RELEVO_REPO;
+  if (named) return { own: scopeChain({ repo: named }).slice(0, -1), rest };
+  let at = caller?.at;
+  // A check's repository and `slug` are the ones its run began with: its code can change both.
+  try { at ??= identify(caller?.agent ? caller.folder : cwd, execSync); }
+  catch (err) {
+    if (!err.gone || flags.repo) throw err;
+    return { own: [], rest, note: `${err.message}, so only the secrets of this machine and of every repository are read\n` };
+  }
+  const repo = repoAt(at, caller?.at ? caller.slug : originOf(at, execSync), { home, store }), { own, held, names, slug } = repo;
+  if (!caller?.agent) {
+    const loose = names.slice(0, 1).map((name) => `repo:${name}`).find((scope) => !own.includes(scope));
+    return { repo, own: loose ? [...own, loose] : own, loose, rest };
+  }
+  repo.renamed = caller.renamed;
+  if (!flags.repo) return { repo, own, held, rest };
+  const mine = [...new Set([...names, slug, ...own.map((scope) => scope.slice(5))].filter(Boolean))], asked = (scope) => scope.slice(5).toLowerCase() === flags.repo.toLowerCase();
+  if (!mine.some((name) => asked(`repo:${name}`))) throw Error(`This ${caller.check ? "check" : "agent"} works in ${mine.join(", ") || "no repository"} and cannot use secrets for ${flags.repo}`);
+  return { repo, own: own.filter(asked), held: held.filter(asked), skipped: [...own, ...held].filter((scope) => !asked(scope)), rest };
+}
+
+// The first scope with `name`, and which list it is in. One that is `held` or `skipped` is refused: what the machine
+// has under that name can be something else.
+function locate(name, at, read) {
+  for (const list of ["own", "held", "skipped", "rest"]) {
+    for (const scope of at[list] ?? []) { const raw = read(scope, name); if (raw !== null) return { scope, raw, list: scope === at.loose ? "loose" : list }; }
+  }
+  return null;
+}
+const refused = (found) => found?.list === "held" || found?.list === "skipped";
+function wordsFor({ repo }, names, { scope, list }) {
+  if (list === "skipped") return `${scope} has ${names}, and isn't the scope --repo asks for. Leave --repo out`;
+  // Linking can't help: the run keeps the name it began with.
+  if (repo.moved && repo.renamed) return `${scope} has ${names}, but this folder is linked as ${repo.entry.origin}, and this check's run began when its origin was ${repo.slug}, which is ${repo.renamed} now. Start a new run`;
+  const users = repo.users(scope);
+  const why = repo.moved && repo.was.includes(scope) ? `was linked to this folder when its origin was ${repo.entry.origin}, which isn't what it is now`
+    : users.length ? `is linked to ${users.join(", ")}, not to this repository` : "isn't linked to this repository";
+  if (list === "loose") return `${scope} has ${names}, and ${why}: any folder named ${repo.names[0]} can read it here. If it belongs here, ${personLinks(repo, scope)}`;
+  return `${scope} has ${names}, but ${why}. If that isn't this repository's, save a value for this one. If it is, ${personLinks(repo, scope)}`;
+}
+
+// Where a save for this repository goes, or the scope that is `taken`: a name its origin gives is anyone's to write, so
+// one in use is never added to.
+function placeFor(repo, name, store) {
+  if (repo.own.length) return { scope: repo.own[0] };
+  if (!repo.slug) return { scope: repo.unique };
+  let entries;
+  try { entries = store.list({ strict: true }); }
+  catch { return { error: `Could not read the list of saved secrets, so ${repo.same} may be in use`, link: linkCommand(repo, repo.same) }; }
+  const taken = repo.held.filter((s) => s.toLowerCase() === repo.same).find((s) => repo.users(s).length || store.get(s, name) !== null || entries.some((e) => e.scope === s));
+  return taken ? { taken, by: repo.users(taken), link: linkCommand(repo, taken) } : { scope: repo.same };
+}
+function saveScope(repo, name, store) {
+  const { scope, taken, by, error } = placeFor(repo, name, store);
+  if (scope) return scope;
+  if (error) throw Error(`${error}. If it isn't another repository's, ${personLinks(repo, repo.same)}`);
+  throw Error(`${taken} is already in use${by.length ? ` by ${by.join(", ")}` : ""}. If this is another repository, link ${repo.unique} instead. If it is the same one, ${personLinks(repo, taken)}`);
 }
 
 function readStdinSync() {
@@ -437,8 +583,8 @@ function parseFlags(args) {
     }
     if (a === "--json" || a === "--global") {
       flags[a.slice(2)] = true;
-    } else if (a.startsWith("--") && i + 1 < args.length) {
-      flags[a.slice(2)] = args[++i];
+    } else if (a.startsWith("--") && (i + 1 < args.length || a === "--from-cwd")) {
+      flags[a.slice(2)] = args[++i] ?? "";
     } else {
       pos.push(a);
     }
@@ -453,9 +599,10 @@ function scopeFromFlags(flags) {
   return "global";
 }
 
-const SUBCOMMANDS = new Set(["set", "rm", "names", "list", "ask", "cancel", "run"]);
-const PERSON_ONLY = new Set(["set", "rm", "names"]);
+const SUBCOMMANDS = new Set(["set", "rm", "names", "link", "unlink", "where", "list", "ask", "cancel", "run"]);
+const PERSON_ONLY = new Set(["set", "rm", "names", "link", "unlink", "where"]);
 const CHECK_CAN = new Set(["list", "run"]);
+const USES_FOLDER = new Set(["set", "rm", "link", "unlink", "where"]);
 
 export async function main(argv = process.argv.slice(2), deps = {}) {
   const home = deps.home ?? os.homedir();
@@ -479,13 +626,19 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     };
     // Before anything else can refuse the save, the store included: its folder goes either way.
     const dropped = cmd === "set" && flags["value-folder"] ? await takeDropped(flags["value-folder"], home, deps.dropWaitMs ?? DROP_WAIT_MS) : null;
+    const from = flags["from-cwd"];
+    if (from === "") throw Error("Specify a folder after --from-cwd");
+    if (from !== undefined && !USES_FOLDER.has(cmd)) throw Error(`relevo-secret ${cmd} doesn't use --from-cwd`);
+    if (from !== undefined && (flags.repo || flags.machine || flags.global || (flags.scope && cmd === "rm"))) throw Error("--from-cwd already says which scope: leave the other one out");
     const store = deps.store ?? defaultStore({ home, env });
+    const repoIn = (folder) => { const at = identify(folder, execSync); return repoAt(at, originOf(at, execSync), { home, store }); };
     if (!cmd || cmd === "help" || cmd === "--help" || cmd === "-h") {
       stdout.write([
         "Usage: relevo-secret <set|rm|names|list|ask|cancel|run> [options]",
-        "  set NAME [--repo SLUG | --machine HOST | --global]  Read secret from stdin",
-        "  rm NAME [--repo SLUG | --machine HOST | --global]   Delete secret",
+        "  set NAME [--from-cwd DIR | --repo SLUG | --machine HOST | --global]  Read secret from stdin",
+        "  rm NAME [--from-cwd DIR | --repo SLUG | --machine HOST | --global]  Delete secret",
         "  names [--json]                                      List all secret names and scopes",
+        "  link --scope repo:NAME [--from-cwd DIR]             Let a folder's repository read a scope (unlink: stop)",
         "  list [--repo SLUG] [--json]                         List secrets reachable in scope",
         "  ask NAME --why TEXT                                 Ask human via masked Reviews card",
         "  cancel NAME                                         Clear pending secret ask label",
@@ -498,12 +651,22 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (cmd === "set") {
       const name = pos[0];
       if (!isValidSecretName(name)) throw Error("Invalid secret name (use A-Z, a-z, 0-9, _)");
-      const scope = scopeFromFlags(flags);
+      const repo = from !== undefined ? repoIn(from) : null;
+      const scope = repo ? saveScope(repo, name, store) : scopeFromFlags(flags);
+      // What the person was shown before typing the value.
+      if (repo && flags.scope && flags.scope !== scope) throw Error(`${name} would now be saved in ${scope}, not in ${flags.scope}. Check the folder's origin and try again`);
       const raw = dropped ?? (deps.readInput ? await deps.readInput() : readStdinSync());
       const value = String(raw ?? "").replace(/\r?\n$/, "");
       if (!value) throw Error("Secret value cannot be empty");
       isOpRef(name, value);
-      store.set(scope, name, value);
+      if (!repo || repo.own.length) store.set(scope, name, value);
+      // Linked only once the value is saved, and no other save can take the scope meanwhile.
+      else changeLinks(home, (links) => {
+        const now = links[repo.key], next = withScope(repo, scope), is = (entry) => JSON.stringify(now) === JSON.stringify(entry);
+        if (!(is(repo.entry) || is(next)) || Object.keys(links).some((key) => key !== repo.key && links[key].scopes.includes(scope) && fs.existsSync(key))) throw Error("Another command linked this repository or its scope just now. Try again");
+        store.set(scope, name, value);
+        links[repo.key] = next;
+      });
       if (flags["clear-ask"] && LOCAL_TID.test(flags["clear-ask"])) {
         try {
           execSync("hc", ["label", flags["clear-ask"], `${SECRET_ASK_PREFIX}${name}=`], {
@@ -518,7 +681,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (cmd === "rm") {
       const name = pos[0];
       if (!isValidSecretName(name)) throw Error("Invalid secret name");
-      const scope = scopeFromFlags(flags);
+      const repo = from !== undefined ? repoIn(from) : null, scope = repo ? repo.own.find((s) => store.get(s, name) !== null) : scopeFromFlags(flags);
+      if (!scope) throw Error(`${name} isn't in a scope linked to ${repo.folder}`);
       const removed = store.rm(scope, name);
       stdout.write(removed ? `Removed ${name} (${scope})\n` : `Not found: ${name} (${scope})\n`);
       return removed ? 0 : 1;
@@ -531,15 +695,47 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       return 0;
     }
 
-    if (cmd === "list") {
-      const repo = repoFor(caller, flags, env, cwd, execSync);
-      const chain = scopeChain({ repo, machine: host });
-      const entries = store.list();
-      const reachable = new Map();
-      for (const sc of [...chain].reverse()) {
-        for (const e of entries) if (e.scope === sc && isValidSecretName(e.name)) reachable.set(e.name, sc);
+    if (cmd === "where") {
+      const name = pos[0], repo = repoIn(from ?? cwd);
+      if (!isValidSecretName(name)) throw Error("Invalid secret name");
+      // For the card in Reviews, before the person types the value.
+      const place = placeFor(repo, name, store), found = place.scope ? locate(name, repo, store.get) : null;
+      stdout.write(`${JSON.stringify({ ...place, ...(refused(found) ? { held: found.scope, link: linkCommand(repo, found.scope) } : {}) })}\n`);
+      return 0;
+    }
+
+    if (cmd === "link" || cmd === "unlink") {
+      const scope = scopeFromFlags(flags), given = path.resolve(cwd, from ?? "");
+      if (!scope.startsWith("repo:")) throw Error("Specify --scope repo:<name>");
+      if (cmd === "link") {
+        const repo = repoIn(given), users = repo.users(scope);
+        changeLinks(home, (links) => { const now = repoIn(given); links[now.key] = withScope(now, scope); });
+        stdout.write(`Linked ${repo.folder} to ${scope}${users.length ? `, also linked to ${users.join(", ")}` : ""}\n`);
+        return 0;
       }
-      const rows = [...reachable.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, scope]) => ({ name, scope }));
+      // As written first: its folder can be gone.
+      const has = (entry) => [...(entry?.scopes ?? []), ...(entry?.was ?? [])].includes(scope), key = has(readLinks(home)[given]) ? given : repoIn(given).key;
+      changeLinks(home, (links) => {
+        if (!has(links[key])) throw Error(`${key} isn't linked to ${scope}. The links are in ${linksFile(home)}`);
+        const { origin, scopes, was = [] } = links[key], left = (list) => list.filter((s) => s !== scope);
+        if (left([...scopes, ...was]).length) links[key] = { origin, scopes: left(scopes), was: left(was) };
+        else delete links[key];
+      });
+      stdout.write(`Unlinked ${key} from ${scope}\n`);
+      return 0;
+    }
+
+    if (cmd === "list") {
+      const at = scopesFor(caller, flags, { env, cwd, host, home, execSync, store });
+      const entries = store.list().filter((e) => isValidSecretName(e.name)), has = new Set(entries.map((e) => `${e.scope} ${e.name}`));
+      const rows = [], notes = new Map();
+      if (at.note) stderr.write(at.note);
+      for (const name of [...new Set(entries.map((e) => e.name))].sort((a, b) => a.localeCompare(b))) {
+        const found = locate(name, at, (scope, n) => (has.has(`${scope} ${n}`) ? n : null));
+        if (found && !refused(found)) rows.push({ name, scope: found.scope });
+        if (refused(found) || found?.list === "loose") notes.set(found.scope, { found, names: [...(notes.get(found.scope)?.names ?? []), name] });
+      }
+      for (const { found, names } of notes.values()) stderr.write(`${wordsFor(at, names.join(", "), found)}\n`);
       if (flags.json) stdout.write(`${JSON.stringify(rows)}\n`);
       else stdout.write(rows.map((r) => `${r.name}\t${r.scope}`).join("\n") + (rows.length ? "\n" : ""));
       return 0;
@@ -551,7 +747,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       const why = String(flags.why ?? "").trim().replace(/[\r\n]+/g, " ").slice(0, 200);
       if (!why) throw Error('Specify --why "what this secret is for"');
       // Refused here if its repository can't be told: the answer would be saved where the agent can't read it.
-      repoFor(caller, {}, env, cwd, execSync);
+      identify(caller.folder, execSync);
       execSync("hc", ["label", caller.tid, `${SECRET_ASK_PREFIX}${name}=${why}`], {
         encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"],
       });
@@ -573,22 +769,20 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       const names = String(pos[0] ?? "").split(",").map((s) => s.trim()).filter(Boolean);
       if (!names.length || names.some((n) => !isValidSecretName(n))) throw Error("Specify NAME[,NAME...] before -- <command>");
       if (!rest.length) throw Error("Specify a command after --");
-      const repo = repoFor(caller, flags, env, cwd, execSync);
-      const chain = scopeChain({ repo, machine: host });
+      const at = scopesFor(caller, flags, { env, cwd, host, home, execSync, store });
+      if (at.note) stderr.write(at.note);
       const injected = {};
       const allSecretsToMask = [];
       const missing = [];
       for (const name of names) {
-        let raw = null;
-        for (const sc of chain) {
-          const got = store.get(sc, name);
-          if (got !== null) { raw = got; break; }
-        }
-        if (raw === null) {
+        const found = locate(name, at, store.get);
+        if (refused(found)) throw Error(wordsFor(at, name, found));
+        if (!found) {
           missing.push(name);
           continue;
         }
-        const resolvedList = resolveOpValue(name, raw, execSync);
+        if (found.list === "loose") stderr.write(`${wordsFor(at, name, found)}\n`);
+        const resolvedList = resolveOpValue(name, found.raw, execSync);
         injected[name] = resolvedList[0];
         allSecretsToMask.push(...resolvedList);
       }
