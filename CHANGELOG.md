@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Comparison guide refreshed for multi-account Codex and Paradev `v2.2.0`.** Updated [docs/comparison.md](docs/comparison.md) to document `CODEX_ACCOUNTS` / `CONTEXTS[].codexAccount` (without cross-account quota pooling), `brew upgrade` auto-reload, Paradev `desktop-v2.2.0` / `cli-v2.2.0`, and Relevo's explicit two-step **Fix with a run** + **Land** flow alongside Conductor's **Ship it**.
 - **Run writers are explicitly told not to commit.** `mods/relevo/runtime/roles/executor.md` now instructs executors to leave changes uncommitted so Relevo creates the commit only when you accept.
 
 ## 0.33.0 · 2026-12-30

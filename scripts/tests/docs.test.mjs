@@ -34,3 +34,14 @@ test("the comparison is dated, and every claim about another product names its s
     for (const cell of row.split("|").slice(3, -1)) assert.match(cell, /\]\[[\w-]+\]|not found in its documentation/i);
   }
 });
+
+test("comparison stays aligned with README multi-account Codex support when the row is present", () => {
+  const readme = read(join(root, "README.md"));
+  if (!readme.includes("CODEX_ACCOUNTS")) return;
+  const comparison = read(join(root, "docs/comparison.md"));
+  const accountsRow = comparison.match(/^\| \*\*Several accounts\*\* \|.*\|$/m)?.[0];
+  if (!accountsRow) return;
+  const relevoCell = accountsRow.split("|")[2] ?? "";
+  assert.doesNotMatch(relevoCell, /\bsingle\s+codex\b/i, "docs/comparison.md still claims single Codex while README documents CODEX_ACCOUNTS");
+  assert.match(relevoCell, /\bCODEX_ACCOUNTS\b/, "docs/comparison.md should reflect CODEX_ACCOUNTS in the Several accounts row");
+});
