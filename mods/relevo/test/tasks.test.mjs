@@ -303,7 +303,8 @@ test("the card says where a secret goes before it is typed, and one that is anot
     return run;
   };
   const settle = async () => { await flush(); for (let seen = -1; seen !== ran.length;) { seen = ran.length; await Promise.all(ran); await flush(); } };
-  const card = (ask) => inbox.secretCard(theme(), ask);
+  // Each render has asks of its own, made from the labels again.
+  const card = (ask) => inbox.secretCard(theme(), { ...ask });
   const enter = async (cwd, over = {}) => {
     const ask = { address: "t1", name: "API_TOKEN", why: "publish", cwd, ...over };
     click(find(card(ask), `secret-enter-${ask.address}:API_TOKEN`), cx);

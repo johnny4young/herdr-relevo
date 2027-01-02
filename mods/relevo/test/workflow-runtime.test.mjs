@@ -458,7 +458,7 @@ test("a check's repository is the one Relevo recorded for its run, not the folde
       transaction(f.home, (doc) => { Object.assign(doc.tasks[0], over, { repoSlug: "acme/repo" }); });
     });
     const { coordinator, ...repo } = kept[0];
-    assert.deepEqual([repo, coordinator.pid, kept[1]], [folder ? { at: { folder: fs.realpathSync(folder), root: fs.realpathSync(f.root), git: null }, slug: "acme/repo" } : { fork: true }, process.pid, 0o600], name);
+    assert.deepEqual([repo, coordinator.pid, kept[1]], [folder ? { at: { folder: fs.realpathSync(folder), root: fs.realpathSync(f.root), git: null }, now: null, slug: "acme/repo" } : { fork: true }, process.pid, 0o600], name);
   }
 });
 

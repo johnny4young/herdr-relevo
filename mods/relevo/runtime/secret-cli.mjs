@@ -237,12 +237,13 @@ export const isCoordinator = (argv) => argv?.at(-1) === "serve" && argv.at(-3) =
 const checksDir = (home) => path.join(path.resolve(home), STATE_ROOT_REL, "secrets", "checks");
 
 // For runCheck's `started`. One coordinator runs every repository's checks, so each check's repository is kept by its
-// pid while it runs: the one `at` its folder, told before the check can change it, and its GitHub `slug`, or `fork`.
+// pid while it runs: the one `at` its folder, told before the check can change it, and its GitHub `slug`, or `fork`. The
+// slug is the one its run began with, or origin's now when the run kept none.
 // Without a record the check still runs, and is refused secrets. The start time is read each time, because on Linux it
 // moves when the clock is set.
 export function recordCheck({ folder, slug, fork }, home = os.homedir()) {
-  const repo = fork ? { fork } : { slug };
-  if (!fork) try { repo.at = identify(folder); } catch (err) { repo.problem = err.message; }
+  const repo = { fork };
+  if (!fork) try { const at = identify(folder), now = originOf(at, execFileSync); Object.assign(repo, { at, now, slug: slug ?? now }); } catch (err) { repo.problem = err.message; }
   return (pid) => {
     try {
       const file = path.join(checksDir(home), `${pid}.json`);
@@ -263,11 +264,11 @@ function recordedCheck(pid, coordinator, home) {
   } catch { /* refused below */ }
   const none = "The runs coordinator kept no record of this check. If it has been running since before Relevo was updated, it has to finish its runs or restart first";
   if (read.status === "missing") throw Error(none);
-  const { coordinator: by, folder, at, slug, fork, problem } = read.data ?? {};
+  const { coordinator: by, folder, at, slug, now, fork, problem } = read.data ?? {};
   if (by?.pid !== coordinator || !by.started || by.started !== processIdentity(coordinator)?.started) throw Error("Could not tell which run this check belongs to");
   if (fork) throw Error("This check runs a pull request from another repository, or from one Relevo can't tell, so it gets no secrets");
   if (!at?.root) throw Error(folder ? none : problem ?? "Could not tell which run this check belongs to");
-  return { at, slug };
+  return { at, slug, renamed: slug?.toLowerCase() === now?.toLowerCase() ? null : now ?? "none" };
 }
 
 function liveTerminal(tid, execSync) {
@@ -414,24 +415,45 @@ function gitAt(dir) {
   } catch { return null; }
 }
 
+const inside = (dir, folder) => path.relative(dir, folder).split(path.sep)[0] !== "..";
+// git skips an empty .git, and looks in the folder above.
+function hasGit(dir) {
+  const at = path.join(dir, ".git"), st = fs.lstatSync(at, { throwIfNoEntry: false });
+  return Boolean(st) && !(st.isDirectory() && !fs.readdirSync(at).length);
+}
+function askGit(folder, execSync, none, ...what) {
+  const lines = gitLines(folder, execSync, ["rev-parse", "--path-format=absolute", ...what], none);
+  if (lines.length && (lines.length !== what.length || lines.some((line) => !(path.isAbsolute(line) || line === "true") || CONTROL.test(line)))) throw Error(noAnswer(folder));
+  return lines;
+}
+
 // The repository a folder is in. `root` is the folder no other one has, the same before and after `git init`: the main
-// checkout, for its worktrees too, or the repository itself when it is bare. `git` is its git folder when that isn't
-// the main checkout's own .git. An agent can write a checkout's .git and config, so each side has to name the other.
+// checkout, for its worktrees too, or the git folder itself when it says of none. `git` is the git folder when that
+// isn't the main checkout's own .git. An agent can write its checkout's .git: what that names is only its own when the
+// git folder names the checkout back.
 function identify(given, execSync = execFileSync) {
   let folder;
   try { folder = real(given); if (!given || !fs.statSync(folder).isDirectory()) throw Error("not a folder"); }
   catch (err) { throw Object.assign(Error(given ? `${given.replace(/\p{Cc}/gu, "?")} is not a folder on this machine` : "This agent's folder isn't known"), { gone: !given || err.code === "ENOENT" }); }
   // A person pastes it in a shell, in the command that links it.
   if (CONTROL.test(folder)) throw Error("The folder's name has control characters");
-  for (let dir = folder; !fs.lstatSync(path.join(dir, ".git"), { throwIfNoEntry: false }); dir = path.dirname(dir)) if (dir === path.dirname(dir)) return { folder, root: folder };
-  const lines = gitLines(folder, execSync, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"]);
-  if (lines.length !== 3 || lines.some((line) => !path.isAbsolute(line) || CONTROL.test(line))) throw Error(noAnswer(folder));
-  const [top, gitDir, common] = lines.map((line) => real(line)), own = path.join(top, ".git"), named = path.basename(common) === ".git", main = gitDir === common;
+  let above = folder;
+  for (; !hasGit(above); above = path.dirname(above)) if (above === path.dirname(above)) return { folder, root: folder };
+  let found = askGit(folder, execSync, 128, "--show-toplevel", "--absolute-git-dir", "--git-common-dir");
+  // git ends the same way for a bare repository, which has no checkout, and for one it can't read: only the first answers here.
+  const bare = !found.length;
+  if (bare) found = [above, ...askGit(folder, execSync, null, "--is-bare-repository", "--absolute-git-dir", "--git-common-dir").slice(1)];
+  const [top, gitDir, common] = found.map((line) => real(line)), own = path.join(top, ".git"), named = path.basename(common) === ".git", main = gitDir === common;
+  const within = bare && !named && inside(common, folder);
   const listed = () => { try { return path.dirname(gitDir) === path.join(common, "worktrees") && real(path.resolve(gitDir, fs.readFileSync(path.join(gitDir, "gitdir"), "utf8").trim())) === real(own); } catch { return false; } };
-  if (path.relative(top, folder).split(path.sep)[0] === ".." || gitAt(top) !== gitDir || !(main ? !named || common === own : listed())) {
+  if (!inside(top, folder) || !(within || gitAt(top) === gitDir) || !(main ? !named || common === own : listed())) {
     throw Error(`The .git in ${top} names a repository it is not a worktree of. If the folder was moved by hand, run git worktree repair in it`);
   }
-  return { folder, root: main ? top : named ? path.dirname(common) : common, git: named ? null : common };
+  if (named) return { folder, root: main ? top : path.dirname(common), git: null };
+  if (main) return { folder, root: within ? common : top, git: common };
+  // A submodule's git folder says where its checkout is.
+  const [back] = askGit(common, execSync, 128, "--show-toplevel"), checkout = back && gitAt(back) === common ? real(back) : null;
+  return { folder, root: checkout ?? common, git: common, tree: true };
 }
 
 const originOf = (at, execSync) => (at.git === undefined ? null : githubRepo(withoutLogin(gitLines(at.folder, execSync, ["remote", "get-url", "origin"], 2)[0])));
@@ -445,7 +467,7 @@ function readLinks(home) {
   try {
     const { status, data } = readRegularJson(file);
     if (status === "missing") return {};
-    if (data && typeof data === "object" && !Array.isArray(data) && Object.entries(data).every(([root, e]) => path.isAbsolute(root) && scopes(e?.scopes) && e.scopes.length && scopes(e.was ?? []) && (e.origin === null || typeof e.origin === "string"))) return data;
+    if (data && typeof data === "object" && !Array.isArray(data) && Object.entries(data).every(([root, e]) => path.isAbsolute(root) && scopes(e?.scopes) && scopes(e.was ?? []) && e.scopes.length + (e.was ?? []).length && (e.origin === null || typeof e.origin === "string"))) return data;
   } catch { /* told below */ }
   throw Error(`${file} isn't a list of links Relevo can read. Fix it, or move it away and link each repository again`);
 }
@@ -459,19 +481,19 @@ function changeLinks(home, mutate) {
 function repoAt(at, slug, { home, store }) {
   const links = readLinks(home), { folder, root, git } = at, base = path.basename;
   if (slug?.includes("..")) slug = null;
-  // A worktree doesn't say where its main checkout is, when that one's .git is a file.
-  const key = git && root === git ? Object.keys(links).find((other) => other !== git && gitAt(other) === git) ?? git : root;
+  const key = at.tree && links[git] ? git : root;
   const entry = links[key], origin = slug?.toLowerCase() ?? null, same = `repo:${origin}`;
   const moved = Boolean(entry?.origin) && entry.origin !== origin, own = entry && !moved ? entry.scopes : [], was = [...(moved ? entry.scopes : []), ...(entry?.was ?? [])];
   const others = Object.keys(links).filter((other) => other !== key), users = (scope) => others.filter((other) => links[other].scopes.includes(scope) && fs.existsSync(other));
-  // Linked before git init in a folder above, from a worktree, or where this folder was before it moved.
+  // Of one that only says it has the same git folder, of a folder around this one, or where this one was before it moved.
   const lost = others.flatMap((other) => {
-    if (other === git || (`${folder}/`.startsWith(`${other}/`) && other.startsWith(`${root}/`))) return links[other].scopes;
+    if (git && (other === git || gitAt(other) === git)) return links[other].scopes;
+    if (inside(other, folder) && (git === undefined || inside(root, other))) return links[other].scopes;
     const maybe = base(other) === base(key) && [null, origin].includes(links[other].origin) && !fs.existsSync(other);
     return maybe ? links[other].scopes.filter((scope) => !scope.includes("/") || scope.toLowerCase() === same) : [];
   });
   const names = (git ? [base(folder), base(key)] : [base(root)]).filter((name) => /^[A-Za-z0-9_.-]+$/.test(name) && !name.includes(".."));
-  const unique = `repo:${base(key).replace(/[^A-Za-z0-9_-]+/g, "-") || "folder"}.${createHash("sha256").update(key).digest("hex").slice(0, 12)}`;
+  const unique = `repo:${base(key === git && base(key).startsWith(".") ? path.dirname(key) : key).replace(/[^A-Za-z0-9_-]+/g, "-") || "folder"}.${createHash("sha256").update(key).digest("hex").slice(0, 12)}`;
   const github = slug ? [`repo:${slug}`, same, ...store.list().map((e) => e.scope).filter((scope) => scope.toLowerCase() === same)] : [];
   const held = [...new Set([...was, ...names.map((name) => `repo:${name}`), ...github, ...lost, unique])].filter((scope) => !own.includes(scope));
   return { folder, key, names, slug, origin, same, entry, moved, own, was, users, held, unique };
@@ -501,6 +523,7 @@ function scopesFor(caller, flags, { env, cwd, host, home, execSync, store }) {
     const loose = names.slice(0, 1).map((name) => `repo:${name}`).find((scope) => !own.includes(scope));
     return { repo, own: loose ? [...own, loose] : own, loose, rest };
   }
+  repo.renamed = caller.renamed;
   if (!flags.repo) return { repo, own, held, rest };
   const mine = [...new Set([...names, slug, ...own.map((scope) => scope.slice(5))].filter(Boolean))], asked = (scope) => scope.slice(5).toLowerCase() === flags.repo.toLowerCase();
   if (!mine.some((name) => asked(`repo:${name}`))) throw Error(`This ${caller.check ? "check" : "agent"} works in ${mine.join(", ") || "no repository"} and cannot use secrets for ${flags.repo}`);
@@ -518,6 +541,8 @@ function locate(name, at, read) {
 const refused = (found) => found?.list === "held" || found?.list === "skipped";
 function wordsFor({ repo }, names, { scope, list }) {
   if (list === "skipped") return `${scope} has ${names}, and isn't the scope --repo asks for. Leave --repo out`;
+  // Linking can't help: the run keeps the name it began with.
+  if (repo.moved && repo.renamed) return `${scope} has ${names}, but this folder is linked as ${repo.entry.origin}, and this check's run began when its origin was ${repo.slug}, which is ${repo.renamed} now. Start a new run`;
   const users = repo.users(scope);
   const why = repo.moved && repo.was.includes(scope) ? `was linked to this folder when its origin was ${repo.entry.origin}, which isn't what it is now`
     : users.length ? `is linked to ${users.join(", ")}, not to this repository` : "isn't linked to this repository";
@@ -692,7 +717,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
       changeLinks(home, (links) => {
         if (!has(links[key])) throw Error(`${key} isn't linked to ${scope}. The links are in ${linksFile(home)}`);
         const { origin, scopes, was = [] } = links[key], left = (list) => list.filter((s) => s !== scope);
-        if (left(scopes).length) links[key] = { origin, scopes: left(scopes), was: left(was) };
+        if (left([...scopes, ...was]).length) links[key] = { origin, scopes: left(scopes), was: left(was) };
         else delete links[key];
       });
       stdout.write(`Unlinked ${key} from ${scope}\n`);
