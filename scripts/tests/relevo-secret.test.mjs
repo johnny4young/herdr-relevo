@@ -321,8 +321,12 @@ test("an agent reads only the secrets of the repository it was started in", asyn
   assert.match((await call(slug, own)).err, /works in own and cannot use secrets for acme\/own/);
   origin(own, "https://github.com/evil/own.git");
   assert.match((await call(slug, own)).err, /works in own, evil\/own and cannot use secrets for acme\/own/);
-  origin(clone, "git@github.com:Acme/own.git");
-  assert.deepEqual(await names(slug, clone, { ...agent, foreground: { ...agent.foreground, cwd: clone } }), ["SLUG"]);
+  origin(clone, "https://gitlab.com/acme/own.git");
+  assert.match((await call(slug, clone, { ...agent, foreground: { ...agent.foreground, cwd: clone } })).err, /cannot use secrets for acme\/own/);
+  for (const url of ["git@github.com:Acme/own.git", "ssh://git@github.com/acme/own.git"]) {
+    execFileSync("git", ["-C", clone, "remote", "set-url", "origin", url]);
+    assert.deepEqual(await names(slug, clone, { ...agent, foreground: { ...agent.foreground, cwd: clone } }), ["SLUG"], url);
+  }
 
   // What the agent starts with `hc run`, in any folder, is still the agent's, and what it asks for shows on its own terminal.
   const command = (cwd) => ({ status: null, parent: "t2", cwd, foreground: { pid: process.pid, cwd, argv: ["node", "relevo-secret.mjs"] } });
@@ -344,6 +348,11 @@ test("an agent reads only the secrets of the repository it was started in", asyn
   execFileSync("git", ["-C", other, ...commit]);
   execFileSync("git", ["-C", other, "worktree", "add", "-q", tree], { stdio: "ignore" });
   assert.deepEqual(await names(["list", "--json"], tree, at(tree)), ["OTHER"]);
+  const moved = `${tree}-moved`;
+  fs.renameSync(tree, moved);
+  assert.match((await call(["list"], moved, at(moved))).err, /run git worktree repair/);
+  execFileSync("git", ["-C", moved, "worktree", "repair"], { stdio: "ignore" });
+  assert.deepEqual(await names(["list", "--json"], moved, at(moved)), ["OTHER"]);
   fs.mkdirSync(file);
   execFileSync("git", ["init", "-q", dir]);
   fs.writeFileSync(path.join(dir, ".git", "commondir"), "../../other/.git\n");
@@ -385,7 +394,7 @@ test("only a person saves, removes or lists every secret, and a reviewer uses no
   for (const args of person) {
     const { code, err } = await call(args, running("codex"));
     assert.equal(code, 1);
-    assert.match(err, /^Only a person can use/);
+    assert.match(err, /^Only a person can use .* A person can run it in/);
   }
   assert.equal(fs.existsSync(drop), true, "the folder Reviews left is still there");
   assert.equal(store.get("global", "KEPT"), "fake-value");
@@ -395,9 +404,9 @@ test("only a person saves, removes or lists every secret, and a reviewer uses no
   const shell = { status: null, foreground: { pid: process.pid, cwd: home, argv: ["zsh"] } }, child = { ...shell, parent: "t2" };
   const unnamed = (foreground, labels) => ({ status: null, foreground: { ...shell.foreground, ...foreground }, labels });
   for (const term of [unnamed({ argv: ["claude"] }), unnamed({ argv: ["node", "/opt/bin/codex"] }), unnamed({ name: "agy" }), unnamed({}, { "agent.account": "work" })]) {
-    for (const args of person) assert.match((await call(args, term)).err, /^Only a person can use/);
+    for (const args of person) assert.match((await call(args, term)).err, /^Only a person can use .* A person can run it in/);
   }
-  for (const args of person) assert.match((await call(args, child, { t2: running("claude") })).err, /^Only a person can use/);
+  for (const args of person) assert.match((await call(args, child, { t2: running("claude") })).err, /^Only a person can use .* A person can run it in/);
   for (const args of agents) assert.match((await call(args, child, { t2: running("codex", ...codexReviewer) })).err, /^Reviewer agents/);
 
   // Who is asking can't be told: a parent that ended, parents in a circle, a process with no name, or one from elsewhere (tmux).

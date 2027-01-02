@@ -360,7 +360,7 @@ function inferRepoScope(cwd, execSync = execFileSync) {
   if (!cwd) return null;
   const [top, gitDir, common] = gitText(cwd, execSync, "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir").split("\n");
   const named = common?.endsWith("/.git");
-  if (named && !belongsTo(common, top, gitDir)) throw Error(`The .git in ${top} names a repository it is not a worktree of`);
+  if (named && !belongsTo(common, top, gitDir)) throw Error(`The .git in ${top} names a repository it is not a worktree of. If the folder was moved by hand, run git worktree repair in it`);
   const base = path.basename(named ? path.dirname(common) : cwd);
   return /^[A-Za-z0-9_.-]+$/.test(base) ? base : null;
 }
@@ -426,7 +426,7 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     // Before a save takes its value: an agent can't use up the folder Reviews left for one.
     const caller = SUBCOMMANDS.has(cmd) ? verifyCallerTerminal(env, execSync, { requireTerminal: cmd === "ask" || cmd === "cancel" }) : null;
     if (caller?.agent && PERSON_ONLY.has(cmd)) {
-      throw Error(`Only a person can use relevo-secret ${cmd}; an agent asks with: relevo-secret ask NAME --why "..."`);
+      throw Error(`Only a person can use relevo-secret ${cmd}; an agent asks with: relevo-secret ask NAME --why "...". ${PERSON_HINT}`);
     };
     // Before anything else can refuse the save, the store included: its folder goes either way.
     const dropped = cmd === "set" && flags["value-folder"] ? await takeDropped(flags["value-folder"], home, deps.dropWaitMs ?? DROP_WAIT_MS) : null;
