@@ -70,8 +70,8 @@ async function ciOf(pr) {
   } catch { return "Could not be read."; }
 }
 
-async function command(payload) {
-  const r = await runtimeCommand(payload);
+async function command(payload, opts) {
+  const r = await runtimeCommand(payload, opts);
   const out = JSON.parse(r.stdout || "{}");
   if (r.code !== 0 || out.error) throw Error(out.error || r.stderr || "The runs coordinator did not answer");
   return out.result;
@@ -101,7 +101,7 @@ export async function startDeepReview(pr, clone, cx, setup = deepSetup(), opts =
       for (const [i, r] of reviewers.entries()) {
         const provider = providerFor(r.key), label = reviewerLabel(accountOf(r.key).label, r, provider.defaultModel(config));
         say(`Opening ${label} on #${pr.number}…`);
-        const tree = await command({ action: "prepare-review", root: clone, who: SLOTS[i] ?? "extra", pr: { number: pr.number, head: pr.headRefOid, base: pr.baseRefName } });
+        const tree = await command({ action: "prepare-review", root: clone, who: SLOTS[i] ?? "extra", pr: { number: pr.number, head: pr.headRefOid, base: pr.baseRefName } }, { timeout: 210000 });
         const seat = { r, label, tree };
         ready.push(seat); // before anything that can throw, so its worktree is removed
         seat.root = await reviewerRoot(r.key, tree.path);
