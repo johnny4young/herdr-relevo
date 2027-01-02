@@ -355,7 +355,10 @@ test("Settings UI: choosing Passive saves in one click, while choosing Direct re
   assert.equal(find(directView, "settings-quota-polling-direct").fill, "#selected");
   assert.equal(find(directView, "settings-quota-polling-notice"), null);
   assert.ok(find(directView, "settings-quota-direct-warning"), "disclosure banner shown when Direct selected");
-  assert.match(text(find(directView, "settings-quota-direct-warning")), /Keychain/);
+  assert.match(text(find(directView, "settings-quota-direct-warning")), /OAuth token from macOS Keychain \(and/);
+  fake.window = { ...fake.window, platform: "linux" };
+  assert.match(text(find(s.render(), "settings-quota-direct-warning")), /OAuth token from its \.credentials\.json \(and/);
+  fake.window = { ...fake.window, platform: "macos" };
   assert.equal(text(find(directView, "settings-save")), "Save");
 
   // First click arms confirmation without writing.

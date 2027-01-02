@@ -2,6 +2,7 @@
 import { exec, home, machines, setShared, shared } from "herdr";
 import * as config from "./config.js";
 import { MACHINE_HEALTH, alertBadge, parseNativeHealth } from "./lib/machine-health.js";
+import { isLinux } from "./lib/platform.js";
 
 export const MACHINES = "relevo.machines";
 export { MACHINE_HEALTH };
@@ -81,7 +82,11 @@ export class MachineWatch {
     if (!/^[A-Za-z0-9][A-Za-z0-9._@:-]{0,127}$/.test(m.target ?? "") || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(m.name ?? "")) return false;
     const key = await exec("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", m.target, "true"]).catch(() => null);
     if (key?.code !== 0) return false;
-    const done = await exec("script", ["-q", "/dev/null", "hc", "machine", "login", m.name]).catch(() => null);
+    // util-linux takes the command as shell text, which the name check above keeps safe; -e returns its exit code.
+    const scriptArgs = isLinux()
+      ? ["-q", "-e", "-c", `hc machine login '${m.name}'`, "/dev/null"]
+      : ["-q", "/dev/null", "hc", "machine", "login", m.name];
+    const done = await exec("script", scriptArgs).catch(() => null);
     return done?.code === 0;
   }
 }
