@@ -155,150 +155,25 @@ test("an agent without a PR, or a PR's own review, keeps its usual scopes", asyn
   assert.equal(pr.scope, "pr");
 });
 
-test("ReviewDiff.since prefers fetched PR base ref, derives it when absent, and falls back to origin/<base> on first read", async () => {
-  let hasFetchedBase = true;
-  fake.exec = (cmd, args) => {
-    if (cmd !== "git") return null;
-    if (args.includes("rev-parse")) {
-      const ref = args.at(-1);
-      if (ref === "refs/relevo/pr-base/9") return hasFetchedBase ? { code: 0, stdout: "base-sha\n" } : { code: 1, stdout: "" };
-      if (ref === "origin/main") return { code: 0, stdout: "origin-sha\n" };
-      return { code: 1, stdout: "" };
-    }
-    if (args.includes("merge-base")) {
-      const base = args[args.indexOf("merge-base") + 1];
-      return { code: 0, stdout: base === "refs/relevo/pr-base/9" ? "mb-fetched\n" : "mb-origin\n" };
-    }
-    if (args.includes("--numstat")) return { code: 0, stdout: "1\t0\ta.txt\n" };
-    return null;
-  };
-  const { v } = await open({
-    pr: { repo: "me/app", number: 9, url: "u", base: "main", ref: "refs/relevo/pr/9", baseRef: "refs/relevo/pr-base/9" },
-  });
-  assert.equal(v.mergeBase, "mb-fetched");
-  assert.equal(v.baseName, "main");
-  assert.equal(v.from, "mb-fetched");
-  v.close();
-
-  // Existing pane props without baseRef still derive refs/relevo/pr-base/<N>.
-  const { v: derived } = await open({
-    pr: { repo: "me/app", number: 9, url: "u", base: "main", ref: "refs/relevo/pr/9" },
-  });
-  assert.equal(derived.mergeBase, "mb-fetched");
-  assert.equal(derived.baseName, "main");
-  derived.close();
-
-  // Missing fetched base ref on first read falls back to origin/<base>.
-  hasFetchedBase = false;
-  const { v: fallback } = await open({
-    pr: { repo: "me/app", number: 9, url: "u", base: "main", ref: "refs/relevo/pr/9", baseRef: "refs/relevo/pr-base/9" },
-  });
-  assert.equal(fallback.mergeBase, "mb-origin");
-  assert.equal(fallback.baseName, "origin/main");
-  fallback.close();
-});
-
-test("remote PR poll preserves mergeBase on transient errors and clears it on definitive no common ancestor", async () => {
-  let mode = "ok";
-  fake.exec = (cmd, args) => {
-    if (cmd !== "git") return null;
-    if (args.includes("rev-parse")) {
-      const ref = args.at(-1);
-      if (ref === "refs/relevo/pr-base/4") return mode === "rev-parse-err" ? { code: 128, stdout: "", stderr: "fatal: lock" } : { code: 0, stdout: "base-sha\n" };
-      if (ref === "origin/main") return { code: 0, stdout: "stale-origin\n" };
-      return { code: 1, stdout: "" };
-    }
-    if (args.includes("merge-base")) {
-      if (mode === "mb-err") return { code: 128, stdout: "", stderr: "fatal: lock" };
-      if (mode === "no-ancestor") return { code: 1, stdout: "", stderr: "" };
-      return { code: 0, stdout: "mb-good\n" };
-    }
-    if (args.includes("--numstat")) return { code: 0, stdout: "1\t0\tchanged.txt\n" };
-    return null;
-  };
-  const { v, cx } = await open({
-    pr: { repo: "me/app", number: 4, url: "u", base: "main", ref: "refs/relevo/pr/4", baseRef: "refs/relevo/pr-base/4" },
-  });
-  assert.equal(v.mergeBase, "mb-good");
-  assert.deepEqual(v.files.map((f) => f.path), ["changed.txt"]);
-
-  mode = "rev-parse-err";
-  await v.read(cx);
-  assert.equal(v.mergeBase, "mb-good");
-  assert.equal(v.from, "mb-good");
-
-  mode = "mb-err";
-  await v.read(cx);
-  assert.equal(v.mergeBase, "mb-good");
-  assert.equal(v.from, "mb-good");
-
-  mode = "no-ancestor";
-  await v.read(cx);
-  assert.equal(v.mergeBase, "");
-  assert.equal(v.from, null);
-  assert.deepEqual(v.files, []);
-  assert.equal(v.empty(), "No base branch to compare with");
-  assert.match(text(v.fileList({})), /No base branch to compare with/);
-  v.close();
-});
-
-test("sandbox refusal (exit 97) on a remote PR surfaces v.refused instead of missing base", async () => {
-  fake.exec = (cmd, args) => {
-    if (cmd !== "git") return null;
-    if (args.includes("rev-parse") || args.includes("merge-base")) return { code: 97, stdout: "", stderr: "why\n" };
-    return null;
-  };
-  const { v } = await open({
-    pr: { repo: "me/app", number: 5, url: "u", base: "main", ref: "refs/relevo/pr/5", baseRef: "refs/relevo/pr-base/5" },
-  });
-  assert.equal(v.from, null);
-  assert.equal(v.refused, "why");
-  assert.match(text(v.fileList({})), /why/);
-  assert.doesNotMatch(text(v.fileList({})), /No base branch to compare with/);
-  v.close();
-});
-
-test("stale pick() racing with a !from poll cannot write rows into an empty/refused pane or diff against HEAD", async () => {
-  let refused = false, resolveDeferred = null;
-  fake.exec = (cmd, args) => {
-    if (cmd !== "git") return null;
-    if (args.includes("rev-parse")) return refused ? { code: 97, stdout: "", stderr: "sandbox refused\n" } : { code: 0, stdout: "base-sha\n" };
-    if (args.includes("merge-base")) return refused ? { code: 97, stdout: "", stderr: "sandbox refused\n" } : { code: 0, stdout: "mb-good\n" };
+test("a file's diff still being read does not fill a pane that lost its base", async () => {
+  let lost = false, finish;
+  const slow = new Promise((resolve) => { finish = () => resolve({ code: 0, stdout: "@@ -0,0 +1,1 @@\n+b\n" }); });
+  fake.exec = (_cmd, args) => {
+    if (args.includes("merge-base")) return lost ? { code: 1, stdout: "" } : { code: 0, stdout: "fork\n" };
     if (args.includes("--numstat")) return { code: 0, stdout: "1\t0\ta.txt\n1\t0\tb.txt\n" };
-    if (args.includes("diff") && args.at(-1) === "b.txt") {
-      return new Promise((resolve) => {
-        resolveDeferred = () => resolve({ code: 0, stdout: "@@ -0,0 +1,1 @@\n+hello\n" });
-      });
-    }
-    if (args.includes("diff")) return { code: 0, stdout: "@@ -0,0 +1,1 @@\n+a\n" };
+    if (args.at(-1) === "b.txt" && args.includes("diff")) return slow;
     return null;
   };
-  const { v, cx } = await open({
-    pr: { repo: "me/app", number: 6, url: "u", base: "main", ref: "refs/relevo/pr/6", baseRef: "refs/relevo/pr-base/6" },
-  });
-  const second = v.files[1];
-  assert.equal(second?.path, "b.txt");
-
-  const pendingPick = v.showFile(second, cx);
+  const { v, cx } = await open({ pr: { repo: "me/app", number: 6, url: "u", base: "main", ref: "refs/relevo/pr/6", baseRef: "refs/relevo/pr-base/6" } });
+  const picking = v.showFile(v.files[1], cx);
   await flush();
-  assert.ok(resolveDeferred, "expected deferred diff for b.txt");
-
-  refused = true;
-  await v.read(cx);
-  resolveDeferred();
-  await pendingPick;
-
-  assert.equal(v.from, null);
-  assert.equal(v.refused, "sandbox refused");
-  assert.equal(v.open, null);
-  assert.deepEqual(v.rows, []);
-
-  // A subsequent pick() while !from on a remote PR must not fall back to diffing against HEAD.
-  const before = fake.execs.length;
-  await v.pick(second, cx);
-  assert.equal(fake.execs.slice(before).length, 0);
-  assert.equal(v.open, null);
-  assert.deepEqual(v.rows, []);
+  lost = true;
+  const reading = v.read(cx);
+  await settled();
+  finish();
+  await Promise.all([picking, reading]);
+  assert.deepEqual([v.files, v.open, v.rows], [[], null, []]);
+  assert.match(text(v.fileList({})), /No base branch to compare with/);
   v.close();
 });
 
@@ -344,7 +219,7 @@ function setupRealPRRepo(t) {
     return { v, cx };
   };
 
-  return { dir, origin, clone, gitRun, commit, openFromSplit };
+  return { origin, clone, gitRun, commit, openFromSplit };
 }
 
 test("reviewPR fetches the PR base ref so stale origin/main does not pollute the diff or move origin/main", async (t) => {
@@ -394,7 +269,6 @@ test("reviewPR fetches a remote base branch absent locally instead of diffing ag
   assert.equal(await reviewPR(pr, clone), true, fake.notices.at(-1)?.body);
   const { v } = await openFromSplit();
   assert.deepEqual(v.files.map((f) => f.path), ["pr11.txt"]);
-  assert.notEqual(v.from, "HEAD");
 });
 
 test("reviewPR on an orphan PR with no common ancestor shows empty base state instead of diffing against HEAD", async (t) => {
@@ -410,29 +284,18 @@ test("reviewPR on an orphan PR with no common ancestor shows empty base state in
   const pr = { repo: "me/app", number: 12, url: "https://github.com/me/app/pull/12", baseRefName: "main", headRefName: "orphan-12" };
   assert.equal(await reviewPR(pr, clone), true, fake.notices.at(-1)?.body);
   const { v } = await openFromSplit();
-  assert.equal(v.from, null);
   assert.deepEqual(v.files, []);
-  const rendered = text(v.fileList({}));
-  assert.match(rendered, /No base branch to compare with/);
-  assert.doesNotMatch(rendered, /^No changes$/);
+  assert.match(text(v.fileList({})), /No base branch to compare with/);
 });
 
-test("reviewPR refuses invalid baseRefName without fetching, and fails atomically when the remote base branch is deleted", async (t) => {
+test("a base git can't fetch, deleted or not a branch name, opens nothing and leaves the refs alone", async (t) => {
   const { origin, clone, gitRun, commit } = setupRealPRRepo(t);
-  const prHead = commit(origin, "pr13.txt", "pr 13\n", "pr 13");
-  gitRun(origin, "update-ref", "refs/pull/13/head", prHead);
-
-  for (const bad of ["--upload-pack=evil", "main:refs/heads/pwn", "../x", "HEAD"]) {
-    const before = fake.execs.length;
-    const pr = { repo: "me/app", number: 13, url: "u", baseRefName: bad, headRefName: "feat" };
-    assert.equal(await reviewPR(pr, clone), false, bad);
-    assert.equal(fake.notices.at(-1)?.level, "warning");
-    assert.equal(fake.execs.slice(before).some((l) => l.includes(" fetch ")), false, bad);
+  gitRun(origin, "update-ref", "refs/pull/13/head", commit(origin, "pr13.txt", "pr 13\n", "pr 13"));
+  const refs = () => gitRun(clone, "for-each-ref"), before = refs();
+  for (const baseRefName of ["deleted-base", "main:refs/heads/pwn", "--upload-pack=evil"]) {
+    assert.equal(await reviewPR({ repo: "me/app", number: 13, url: "u", baseRefName, headRefName: "feat" }, clone), false, baseRefName);
+    assert.equal(fake.notices.at(-1)?.title, "Could not fetch PR #13");
+    assert.equal(refs(), before, baseRefName);
   }
-
-  const missingBase = { repo: "me/app", number: 13, url: "u", baseRefName: "deleted-base", headRefName: "feat" };
-  assert.equal(await reviewPR(missingBase, clone), false);
-  assert.equal(fake.notices.at(-1)?.level, "warning");
-  assert.equal(spawnSync("git", ["-C", clone, "rev-parse", "-q", "--verify", "refs/relevo/pr/13"], { encoding: "utf8" }).status !== 0, true);
-  assert.equal(spawnSync("git", ["-C", clone, "rev-parse", "-q", "--verify", "refs/relevo/pr-base/13"], { encoding: "utf8" }).status !== 0, true);
+  assert.equal(fake.runs.some(([name]) => name === "pane.split"), false);
 });

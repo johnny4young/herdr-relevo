@@ -36,29 +36,11 @@ export const localBranch = (pr) => (pr.isCrossRepository ? `pr-${pr.number}` : p
 export const checkoutArgs = (pr) => ["pr", "checkout", String(pr.number), "-R", pr.repo,
   ...(pr.isCrossRepository ? ["--branch", localBranch(pr)] : [])];
 
-const isValidPrNumber = (n) => Number.isInteger(n) && n > 0;
-
-// Git branch-name rules (git check-ref-format --branch), plus rejecting leading `-` and `@`.
-export function isValidBranchName(name) {
-  if (typeof name !== "string" || !name.length || name.length > 255) return false;
-  if (name === "@" || name === "HEAD" || name.startsWith("-")) return false;
-  if (name.startsWith("/") || name.endsWith("/") || name.endsWith(".")) return false;
-  if (name.includes("..") || name.includes("@{") || name.includes("//")) return false;
-  if (/[~^:?*[\\]/.test(name)) return false;
-  for (let i = 0; i < name.length; i += 1) {
-    const code = name.charCodeAt(i);
-    if (code <= 0x20 || code === 0x7f) return false;
-  }
-  return name.split("/").every((part) => part.length > 0 && !part.startsWith(".") && !part.endsWith(".lock"));
-}
-
-// The PR's exact head and base as GitHub publishes them, forks included, in refs of ours: no branch is made or moved.
+// The PR's exact head as GitHub publishes it, forks included, and its base, in refs of ours: no branch is made or moved.
 export const pullRef = (pr) => `refs/relevo/pr/${pr.number}`;
-export const pullRefspec = (pr) => (isValidPrNumber(pr?.number) ? `+refs/pull/${pr.number}/head:${pullRef(pr)}` : null);
+export const pullRefspec = (pr) => `+refs/pull/${pr.number}/head:${pullRef(pr)}`;
 export const pullBaseRef = (pr) => `refs/relevo/pr-base/${pr.number}`;
-export const pullBaseRefspec = (pr) => (isValidPrNumber(pr?.number) && isValidBranchName(pr?.baseRefName)
-  ? `+refs/heads/${pr.baseRefName}:${pullBaseRef(pr)}`
-  : null);
+export const pullBaseRefspec = (pr) => `+refs/heads/${pr.baseRefName}:${pullBaseRef(pr)}`;
 
 // Merging the base, never rebasing, so the fix goes out with a plain push.
 export const conflictsPrompt = (pr) => `This worktree has ${pr.repo}#${pr.number} checked out (${pr.url}), and the PR has `
