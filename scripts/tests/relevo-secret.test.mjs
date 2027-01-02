@@ -209,7 +209,7 @@ test("a 1Password reference with spaces is resolved, and one that can't be read 
     const io = captureIO(), asked = [];
     let ran = false;
     const code = await main(["run", "TOK", "--", process.execPath, "-e", "process.exit(process.env.TOK === 'fake-resolved' ? 0 : 9)"], { home, env: { RELEVO_REPO: "app" }, hostname: "devbox", store, ...io,
-      execSync: (bin, args) => { asked.push([bin, ...args]); return "fake-resolved"; }, spawnImpl: (...args) => { ran = true; return spawn(...args); } });
+      execSync: (bin, args) => { if (bin === "ps") return ""; asked.push([bin, ...args]); return "fake-resolved"; }, spawnImpl: (...args) => { ran = true; return spawn(...args); } });
     return { code, asked, ran, err: io.err() };
   };
   const set = async (value) => { const io = captureIO(); return [await main(["set", "TOK", "--global"], { home, env: cleanEnv(), store, readInput: async () => value, ...io }), io.err()]; };
@@ -929,4 +929,279 @@ test("non-reviewer agent terminals vs plain human Herdr shells, drop-folder prot
   }), 0, io.err());
   io = captureIO();
   assert.equal(await main(["rm", "LEGACY_KEY", "--repo", "acme/app"], { home, cwd: repoA, env: cleanEnv(), store: vault, ...io }), 0, io.err());
+});
+
+test("incomplete ps ancestry fails closed for fgPid-only matches, >64 hops, failed ps hops, and empty args", async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-secret-anc-")));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const home = path.join(tmp, "home");
+  const repoA = path.join(tmp, "repo-a");
+  initRepo(repoA);
+  const vault = createVaultStore(path.join(tmp, "vault.json"));
+  vault.set("repo:repo-a", "OWN_SECRET", "fake-val-a");
+
+  const termPid = process.pid + 9000;
+  const baseTerm = {
+    state: "live",
+    pid: termPid,
+    cwd: repoA,
+    status: null,
+    labels: {},
+    argv: ["-zsh"],
+    foreground: { pid: process.pid, argv: ["node", "secret-cli.mjs", "names"] },
+  };
+
+  // 1. 64 sh hops before reaching termPid -> fails closed on all commands
+  const deepPs = new Map();
+  let cur = process.pid;
+  for (let i = 0; i < 65; i++) {
+    const next = i === 64 ? termPid : process.pid + 100 + i;
+    deepPs.set(cur, `${next} sh -c next\n`);
+    cur = next;
+  }
+  deepPs.set(termPid, '1 codex -c default_permissions="relevo_reviewer_deep"\n');
+  const execDeep = (bin, args, opts) => {
+    if (bin === "hc" && args[0] === "get") return JSON.stringify(baseTerm);
+    if (bin === "ps") return deepPs.get(Number(args.at(-1))) ?? "";
+    return execFileSync(bin, args, opts);
+  };
+  for (const argv of [["names", "--json"], ["list", "--json"], ["set", "K", "--repo", "repo-a"], ["rm", "OWN_SECRET", "--repo", "repo-a"]]) {
+    const io = captureIO();
+    assert.equal(await main(argv, {
+      home, cwd: repoA, env: cleanEnv({ HC_TERMINAL_ID: "t-deep" }), store: vault, execSync: execDeep, readInput: async () => "fake", ...io,
+    }), 1, `deep ancestry must fail closed on ${argv[0]}`);
+    assert.match(io.err(), /Could not verify process ancestry/);
+  }
+
+  // 2. Failed intermediate ps hop or stale/reused fgPid whose chain hits PID 1 without reaching termPid
+  for (const [label, psReply] of [
+    ["failed ps hop", () => ""],
+    ["stale fgPid to pid 1", () => "1 /bin/zsh\n"],
+  ]) {
+    const execBroken = (bin, args, opts) => {
+      if (bin === "hc" && args[0] === "get") return JSON.stringify(baseTerm);
+      if (bin === "ps") return psReply(Number(args.at(-1)));
+      return execFileSync(bin, args, opts);
+    };
+    const io = captureIO();
+    assert.equal(await main(["names", "--json"], {
+      home, cwd: repoA, env: cleanEnv({ HC_TERMINAL_ID: "t-broken" }), store: vault, execSync: execBroken, ...io,
+    }), 1, label);
+    assert.match(io.err(), /Could not verify process ancestry/, label);
+  }
+
+  // 3. Reached termPid (pid === process.pid) but ps returned empty args -> fails closed on set/rm/names
+  const execEmptyArgs = (bin, args, opts) => {
+    if (bin === "hc" && args[0] === "get") {
+      return JSON.stringify({ state: "live", pid: process.pid, cwd: repoA, status: null, labels: {}, argv: ["-zsh"] });
+    }
+    if (bin === "ps") return "";
+    return execFileSync(bin, args, opts);
+  };
+  for (const argv of [["names", "--json"], ["set", "K", "--repo", "repo-a"], ["rm", "OWN_SECRET", "--repo", "repo-a"]]) {
+    const io = captureIO();
+    assert.equal(await main(argv, {
+      home, cwd: repoA, env: cleanEnv({ HC_TERMINAL_ID: "t-empty" }), store: vault, execSync: execEmptyArgs, readInput: async () => "fake", ...io,
+    }), 1, `empty ps args must fail closed on ${argv[0]}`);
+    assert.match(io.err(), /Agent terminals cannot/);
+  }
+});
+
+test("agentBinOf detects flagged node/bun launches, npm .js entrypoints, env/bun-run/npx wrappers without false positives", async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-secret-bin-")));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const home = path.join(tmp, "home");
+  const repoA = path.join(tmp, "repo-a");
+  initRepo(repoA);
+  const vault = createVaultStore(path.join(tmp, "vault.json"));
+  vault.set("repo:repo-a", "OWN_SECRET", "fake-val-a");
+
+  const fgPid = process.pid + 2100;
+  const termPid = process.pid + 3100;
+  const term = { state: "live", pid: termPid, cwd: repoA, status: null, labels: {}, argv: ["-zsh"], foreground: { pid: fgPid, name: null } };
+
+  const agentLines = [
+    "node --no-warnings /usr/local/bin/codex",
+    "node --max-old-space-size=4096 /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
+    "node -r ./preload.js /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+    "/usr/bin/env claude --model opus",
+    "env -u FOO BAR=1 node --no-warnings /usr/local/bin/codex.mjs",
+    "bun run codex",
+    "bun --smol run --silent /usr/local/bin/agy.cjs",
+    "npx -y @openai/codex",
+  ];
+  for (const line of agentLines) {
+    const execMock = (bin, args, opts) => {
+      if (bin === "hc" && args[0] === "get") return JSON.stringify(term);
+      if (bin === "ps") {
+        const p = Number(args.at(-1));
+        if (p === process.pid) return `${fgPid} node /usr/local/bin/relevo-secret.mjs names\n`;
+        if (p === fgPid) return `${termPid} ${line}\n`;
+        if (p === termPid) return "1 zsh -li\n";
+      }
+      return execFileSync(bin, args, opts);
+    };
+    const io = captureIO();
+    assert.equal(await main(["names", "--json"], {
+      home, cwd: repoA, env: cleanEnv({ HC_TERMINAL_ID: "t-wrap" }), store: vault, execSync: execMock, ...io,
+    }), 1, `should detect agent wrapper: ${line}`);
+    assert.match(io.err(), /Agent terminals cannot/, line);
+  }
+
+  // Non-agent node commands mentioning claude/codex in args or -e must still be allowed for humans
+  for (const line of [
+    "node /usr/local/bin/relevo-secret.mjs ask FOO --why claude",
+    'node -e console.log("codex")',
+  ]) {
+    const execHuman = (bin, args, opts) => {
+      if (bin === "hc" && args[0] === "get") return JSON.stringify(term);
+      if (bin === "ps") {
+        const p = Number(args.at(-1));
+        if (p === process.pid) return `${fgPid} ${line}\n`;
+        if (p === fgPid) return `${termPid} zsh -li\n`;
+        if (p === termPid) return "1 zsh -li\n";
+      }
+      return execFileSync(bin, args, opts);
+    };
+    const io = captureIO();
+    assert.equal(await main(["names", "--json"], {
+      home, cwd: repoA, env: cleanEnv({ HC_TERMINAL_ID: "t-human" }), store: vault, execSync: execHuman, ...io,
+    }), 0, `false positive on human command: ${line}: ${io.err()}`);
+  }
+});
+
+test("self-contained and sibling fake worktrees inside writable term.cwd or enclosing repo fail closed", async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-secret-fakewt-")));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const home = path.join(tmp, "home");
+  const repoA = path.join(tmp, "repo-a");
+  const appDir = path.join(repoA, "packages", "app");
+  const siblingAppDir = path.join(repoA, "packages", "app2");
+  const scratchDir = path.join(tmp, "scratch");
+  initRepo(repoA);
+  fs.mkdirSync(appDir, { recursive: true });
+  fs.mkdirSync(siblingAppDir, { recursive: true });
+  fs.mkdirSync(scratchDir, { recursive: true });
+
+  const plantFakeWorktree = (targetDir, fakeRepoParent, fakeName) => {
+    const fakeRepo = path.join(fakeRepoParent, fakeName);
+    initRepo(fakeRepo);
+    const wtAdmin = path.join(fakeRepo, ".git", "worktrees", "pwn");
+    fs.mkdirSync(wtAdmin, { recursive: true });
+    fs.writeFileSync(path.join(wtAdmin, "commondir"), "../..\n");
+    fs.writeFileSync(path.join(wtAdmin, "gitdir"), `${path.join(targetDir, ".git")}\n`);
+    fs.writeFileSync(path.join(wtAdmin, "HEAD"), "ref: refs/heads/main\n");
+    fs.writeFileSync(path.join(targetDir, ".git"), `gitdir: ${wtAdmin}\n`);
+  };
+
+  // Variant A: fake repo-b/.git/worktrees/pwn nested inside term.cwd = repo-a/packages/app
+  plantFakeWorktree(appDir, appDir, "repo-b");
+  // Variant A2: fake repo-b/.git/worktrees/pwn nested inside non-git term.cwd = scratch
+  plantFakeWorktree(scratchDir, scratchDir, "repo-b");
+  // Variant B: fake repo-b/.git/worktrees/pwn in sibling folder inside enclosing repo-a
+  plantFakeWorktree(siblingAppDir, path.join(repoA, "packages"), "repo-b");
+
+  const vault = createVaultStore(path.join(tmp, "vault.json"));
+  vault.set("repo:repo-b", "VICTIM_SECRET", "fake-val-b");
+
+  for (const [label, dir] of [
+    ["nested inside repo subfolder", appDir],
+    ["nested inside non-git tab", scratchDir],
+    ["sibling inside enclosing repo", siblingAppDir],
+  ]) {
+    const execMock = (bin, args, opts) => {
+      if (bin === "hc" && args[0] === "get") {
+        return JSON.stringify({ state: "live", pid: process.pid, cwd: dir, labels: { "herdr.role": "executor" } });
+      }
+      if (bin === "ps") return "1 zsh -li\n";
+      return execFileSync(bin, args, opts);
+    };
+    const io = captureIO();
+    assert.equal(await main(["list", "--json"], {
+      home, cwd: dir, env: cleanEnv({ HC_TERMINAL_ID: "t-fakewt" }), store: vault, execSync: execMock, ...io,
+    }), 1, label);
+    assert.match(io.err(), /git metadata could not be verified/, label);
+  }
+});
+
+test("unsetting HC_TERMINAL_ID still blocks reviewer ancestors via ps while allowing non-reviewer agent test runs", async (t) => {
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-secret-unset-")));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const home = path.join(tmp, "home");
+  const repoA = path.join(tmp, "repo-a");
+  initRepo(repoA);
+  const vault = createVaultStore(path.join(tmp, "vault.json"));
+  vault.set("repo:repo-a", "OWN_SECRET", "fake-val-a");
+  const dropDir = path.join(home, ".local", "state", "relevo", "secrets", "drop");
+  fs.mkdirSync(dropDir, { recursive: true, mode: 0o700 });
+
+  const agySettings = JSON.stringify({ toolPermission: "request-review", permissions: { deny: ["command(*)"] } });
+  const revParentLines = [
+    ["claude reviewer", "claude --permission-mode dontAsk --tools Read,Write,Grep,Glob"],
+    ["codex reviewer", 'codex -c default_permissions="relevo_reviewer_unset"'],
+    ["agy reviewer", `agy --settings ${agySettings}`],
+  ];
+  const grandPid = process.ppid + 7777;
+  for (const [label, revLine] of revParentLines) {
+    const execMock = (bin, args, opts) => {
+      if (bin === "ps") {
+        const p = Number(args.at(-1));
+        if (p === process.ppid) return `${grandPid} sh -c env -u HC_TERMINAL_ID relevo-secret\n`;
+        if (p === grandPid) return `1 ${revLine}\n`;
+        return "";
+      }
+      return execFileSync(bin, args, opts);
+    };
+    const drop = path.join(dropDir, `ask.${label.replace(/\s+/g, "_")}`);
+    fs.mkdirSync(drop, { mode: 0o700 });
+    fs.writeFileSync(path.join(drop, "value"), '"fake-drop"');
+    for (const argv of [
+      ["set", "K", "--value-folder", drop, "--repo", "repo-a"],
+      ["rm", "OWN_SECRET", "--repo", "repo-a"],
+      ["names", "--json"],
+      ["list", "--repo", "repo-a", "--json"],
+      ["run", "OWN_SECRET", "--repo", "repo-a", "--", process.execPath, "-e", "process.exit(0)"],
+    ]) {
+      const io = captureIO();
+      assert.equal(await main(argv, {
+        home, cwd: repoA, env: cleanEnv(), store: vault, execSync: execMock, ...io,
+      }), 1, `${label} ${argv[0]} must be blocked even with HC_TERMINAL_ID unset`);
+      assert.match(io.err(), /Reviewer agents cannot/, `${label} ${argv[0]}`);
+    }
+    assert.equal(fs.existsSync(path.join(drop, "value")), true, `${label} must not delete drop folder`);
+    fs.rmSync(drop, { recursive: true, force: true });
+  }
+
+  // Real subprocess spawned from a process whose argv carries Codex reviewer flags vs a plain `claude.mjs` wrapper
+  const secretBin = fileURLToPath(new URL("../relevo-secret.mjs", import.meta.url));
+  const vaultPath = path.join(tmp, "vault.json");
+  const revWrapper = path.join(tmp, "rev-parent.mjs");
+  fs.writeFileSync(revWrapper, `
+    import { spawnSync } from "node:child_process";
+    const r = spawnSync(process.execPath, [process.argv[4], "list", "--repo", "repo-a", "--json"], { encoding: "utf8", env: process.env });
+    process.stdout.write(r.stdout ?? "");
+    process.stderr.write(r.stderr ?? "");
+    process.exit(r.status ?? 1);
+  `);
+  const revSub = await runChild(
+    [revWrapper, "-c", 'default_permissions="relevo_reviewer_real"', secretBin],
+    { env: cleanEnv({ HOME: home, RELEVO_SECRET_BACKEND: "vault", RELEVO_SECRET_VAULT: vaultPath }) },
+  );
+  assert.equal(revSub.code, 1, `real reviewer-ancestor subprocess must fail: stdout=${revSub.stdout} stderr=${revSub.stderr}`);
+  assert.match(revSub.stderr, /Reviewer agents cannot/);
+
+  // Real subprocess under a non-reviewer `claude.mjs` parent with HC_TERMINAL_ID unset still succeeds (keeps agent-hosted test runs working)
+  const agentWrapper = path.join(tmp, "claude.mjs");
+  fs.writeFileSync(agentWrapper, `
+    import { spawnSync } from "node:child_process";
+    const r = spawnSync(process.execPath, [process.argv[2], "names", "--json"], { encoding: "utf8", env: process.env });
+    process.stdout.write(r.stdout ?? "");
+    process.stderr.write(r.stderr ?? "");
+    process.exit(r.status ?? 1);
+  `);
+  const agentSub = await runChild(
+    [agentWrapper, secretBin],
+    { env: cleanEnv({ HOME: home, RELEVO_SECRET_BACKEND: "vault", RELEVO_SECRET_VAULT: vaultPath }) },
+  );
+  assert.equal(agentSub.code, 0, `non-reviewer agent-hosted out-of-Herdr subprocess must keep working: ${agentSub.stderr}`);
 });
