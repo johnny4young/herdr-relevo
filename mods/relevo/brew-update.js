@@ -3,6 +3,7 @@ import { appHome, checking, exec, notify, readTextFile, writeTextFile } from "he
 import { INSTALL_SCRIPT, RECORD_FILE, parseRecord, pendingUpdate, toldRecord } from "./lib/brew-update.js";
 import { needsEngine } from "./lib/engine.js";
 import { inUse } from "./lib/in-use.js";
+import { TRAINS_FILE, stalled } from "./lib/land-train.js";
 import { readRunState } from "./runtime-cli.js";
 
 const read = (path) => readTextFile(path).catch(() => null);
@@ -23,10 +24,19 @@ async function runActive() {
   return Boolean(doc?.engine?.enabled && needsEngine(doc.tasks));
 }
 
+async function trainActive() {
+  const raw = await readTextFile(`${appHome()}/${TRAINS_FILE}`);
+  if (raw == null) return false;
+  const trains = JSON.parse(raw);
+  if (!trains || typeof trains !== "object" || Array.isArray(trains)) throw Error("Invalid Land Train state");
+  return Object.values(trains).some((t) => t?.status === "running" && !stalled(t));
+}
+
 // What an install now would interrupt, or null. What can't be read counts as in use.
 export async function updateWaitsFor({ dialogs = true } = {}) {
   try {
     if (await runActive()) return "a run to finish";
+    if (await trainActive()) return "a Land Train to finish";
     if (dialogs) {
       const r = await exec("herdr-app", ["status"], { timeout: 10000 });
       // Each is named by its mod; a notice or another mod's dialog does not reload.

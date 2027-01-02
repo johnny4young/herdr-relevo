@@ -11,10 +11,17 @@ import { click, fakeCx, find, flush, text } from "./fake/ui.mjs";
 import { INSTALL_SCRIPT, RECORD_FILE, parseRecord } from "../lib/brew-update.js";
 
 const { inUse, watchInUse } = await import("../lib/in-use.js");
-const { updateFromBrew } = await import("../brew-update.js");
+const { updateFromBrew, updateWaitsFor } = await import("../brew-update.js");
+const { TRAINS_FILE } = await import("../lib/land-train.js");
+const { COPYING } = await import("../desktop-copy.js");
+const { LANDING } = await import("../inbox-land.js");
 const { Settings } = await import("../settings.js");
 const { ReviewDiff } = await import("../review.js");
 const { Inbox } = await import("../inbox.js");
+const { Workflow } = await import("../workflow.js");
+const { default: Relevo } = await import("../main.js");
+const { FileView } = await import("../../relevo-files/view.js");
+const { default: RelevoFiles } = await import("../../relevo-files/main.js");
 const HOME = "/home/test/.config/herdr-app", RECORD = `${HOME}/${RECORD_FILE}`, BIN = "/opt/homebrew/opt/relevo/bin/relevo";
 const installs = () => calls(/bin\/relevo /);
 const manifest = (version, more = {}) => { fake.files[`${HOME}/relevo-install/installed.json`] = JSON.stringify({ version, homebrew: "/opt/homebrew", ...more, files: {} }); };
@@ -175,4 +182,254 @@ test("the script installs, records how it ended, and lets one copy at a time in"
   fs.utimesSync(path.join(dir, "brew-update.lock"), old, old);
   go("echo third");
   assert.equal(record(), "0.34.0 0\nthird\n", "a lock left by a crash does not block for ever");
+});
+
+test("Inbox holds an update for Runs drafts and mid-flight actions, not filters or closed views", () => {
+  const inbox = new Inbox(), cx = fakeCx();
+  inbox.init({}, cx);
+  assert.equal(inbox.inUse(), false);
+
+  // Ephemeral search/filter fields never block updates.
+  inbox.filterField.set_value("repo");
+  inbox.actionQuery.set_value("merge");
+  inbox.archiveQuery.set_value("old");
+  assert.equal(inbox.inUse(), false, "filters do not hold updates");
+
+  // runChange is gated on runChangeFor and ignores whitespace-only input.
+  inbox.runChange.set_value("fix edge case");
+  assert.equal(inbox.inUse(), false, "cancelled or closed runChange does not hold");
+  inbox.runChangeFor = "t1";
+  assert.equal(inbox.inUse(), true, "active runChange draft holds");
+  inbox.runChange.set_value("   ");
+  assert.equal(inbox.inUse(), false, "whitespace-only runChange does not hold");
+  inbox.runChange.set_value("fix edge case");
+  inbox.cancelRunChanges();
+  assert.equal(inbox.inUse(), false, "cancelRunChanges releases even with text left in buffer");
+
+  // fixNote holds whenever non-empty and releases on clearPicks().
+  inbox.fixNote.set_value("   ");
+  assert.equal(inbox.inUse(), false);
+  inbox.fixNote.set_value("also check tests");
+  assert.equal(inbox.inUse(), true);
+  inbox.clearPicks();
+  assert.equal(inbox.inUse(), false);
+
+  // Every mid-flight async flag in Inbox holds while set and releases when cleared.
+  const flags = [
+    ["trustBusy", true, false],
+    ["archivingRuns", true, false],
+    ["restacking", "https://github.com/o/r/pull/1", null],
+    ["savingSecret", "a:KEY", null],
+    ["treeBusy", new Set(["/wt"]), new Set()],
+    ["checking", new Set(["/wt"]), new Set()],
+    ["bulkBusy", true, false],
+    ["staleBusy", new Set(["/r:feat"]), new Set()],
+    ["runStarting", true, false],
+    ["deepFor", "https://github.com/o/r/pull/1", null],
+    ["fixing", "https://github.com/o/r/pull/1", null],
+    ["opinionFor", "t1", null],
+    ["retrying", new Set(["https://github.com/o/r/pull/1"]), new Set()],
+    ["cancellingAuto", new Set(["https://github.com/o/r/pull/1"]), new Set()],
+    ["revivingReboot", true, false],
+    ["landBusy", true, false],
+  ];
+  for (const [key, on, off] of flags) {
+    inbox[key] = on;
+    assert.equal(inbox.inUse(), true, `${key} should hold updates`);
+    inbox[key] = off;
+    assert.equal(inbox.inUse(), false, `clearing ${key} should release updates`);
+  }
+
+  // Active landing "checking" phase holds until CHECKING_FOR expires; other phases do not.
+  const nowSec = Math.round(Date.now() / 1000);
+  fake.stored[LANDING] = { "https://github.com/o/r/pull/1": { phase: "checking", at: nowSec } };
+  assert.equal(inbox.inUse(), true, "fresh landing checking phase holds");
+  fake.stored[LANDING] = { "https://github.com/o/r/pull/1": { phase: "checking", at: nowSec - 200 } };
+  assert.equal(inbox.inUse(), false, "expired landing checking phase does not hold");
+  fake.stored[LANDING] = { "https://github.com/o/r/pull/1": { phase: "queued", at: nowSec } };
+  assert.equal(inbox.inUse(), false, "queued landing does not hold");
+  delete fake.stored[LANDING];
+
+  // Live late-reviewer opening holds; settled opening does not.
+  inbox.openings = new Map([["t1", { asked: "k", live: true }]]);
+  assert.equal(inbox.inUse(), true, "live opening holds");
+  inbox.openings = new Map([["t1", { asked: "k", live: false }]]);
+  assert.equal(inbox.inUse(), false, "settled opening does not hold");
+  inbox.openings = new Map();
+
+  // Active Claude Desktop copy/reply in shared COPYING holds until COPY_MS expires.
+  fake.stored[COPYING] = { s1: { says: "Opening…", at: Date.now() } };
+  assert.equal(inbox.inUse(), true, "fresh COPYING holds");
+  fake.stored[COPYING] = { s1: { says: "Opening…", at: Date.now() - 200000 } };
+  assert.equal(inbox.inUse(), false, "expired COPYING does not hold");
+  delete fake.stored[COPYING];
+
+  // Closed inbox never holds updates.
+  inbox.trustBusy = true;
+  inbox.close(); cx.dispose();
+  assert.equal(inbox.inUse(), false, "closed Inbox does not hold");
+});
+
+test("Workflow holds an update for unsaved drafts and in-flight work, and clears stale decisionDrafts on follow-up", () => {
+  fake.props = { goalId: "g1" };
+  const wf = new Workflow(), cx = fakeCx();
+  wf.init(fake.props, cx);
+  assert.equal(wf.inUse(), false, "idle Workflow does not hold");
+
+  // Search inputs and default preferenceScope never block updates.
+  wf.form.toolSearch.set_value("skill");
+  wf.form.executorSearch.set_value("claude");
+  wf.form.reviewerSearch.set_value("codex");
+  assert.equal(wf.inUse(), false, "search boxes and default preferenceScope do not hold");
+
+  // Direct boolean/error flags.
+  for (const [key, on, off] of [["busy", true, false], ["posting", true, false], ["draftWaiting", true, false], ["draftError", "save failed", null]]) {
+    wf[key] = on;
+    assert.equal(wf.inUse(), true, `Workflow.${key} holds`);
+    wf[key] = off;
+    assert.equal(wf.inUse(), false, `clearing Workflow.${key} releases`);
+  }
+
+  // Always-active unpersisted text fields ignore whitespace-only input.
+  for (const field of ["decision", "message", "preference"]) {
+    wf.form[field].set_value("   ");
+    assert.equal(wf.inUse(), false, `whitespace-only ${field} does not hold`);
+    wf.form[field].set_value("keep this");
+    assert.equal(wf.inUse(), true, `non-empty ${field} holds`);
+    wf.form[field].set_value("");
+    assert.equal(wf.inUse(), false, `cleared ${field} releases`);
+  }
+
+  // Setup save form fields are gated on setupSaveOpen.
+  wf.form.setupName.set_value("Fast preset");
+  assert.equal(wf.inUse(), false, "closed setup form does not hold");
+  wf.setupSaveOpen = true;
+  assert.equal(wf.inUse(), true, "open setup form with setupName holds");
+  wf.form.setupName.set_value("  ");
+  wf.form.setupPurpose.set_value("Unit checks");
+  assert.equal(wf.inUse(), true, "open setup form with setupPurpose holds");
+  wf.setupSaveOpen = false;
+  assert.equal(wf.inUse(), false, "cancelling setup form releases even with buffer text");
+
+  // Evidence attachment fields are gated on attachEvidenceFor.
+  wf.form.path.set_value("/tmp/evidence.png");
+  assert.equal(wf.inUse(), false, "closed attachment form does not hold");
+  wf.attachEvidenceFor = "t1";
+  assert.equal(wf.inUse(), true, "open attachment form with path holds");
+  wf.form.path.set_value("  ");
+  wf.form.label.set_value("Screenshot");
+  assert.equal(wf.inUse(), true, "open attachment form with label holds");
+  wf.attachEvidenceFor = null;
+  assert.equal(wf.inUse(), false, "hiding attachment form releases even with buffer text");
+
+  // Per-task decisionDrafts and messageDrafts maps hold, and prepareFollowUp / prepareBlockedFollowUp prune decisionDrafts.
+  wf.decisionDrafts = { t1: "   " };
+  assert.equal(wf.inUse(), false);
+  wf.decisionDrafts = { t1: "fix race condition" };
+  assert.equal(wf.inUse(), true);
+  wf.form.decision.set_value("fix race condition");
+  wf.decisionNoteFor = "t1";
+  wf.prepareFollowUp({ id: "t1", title: "Task 1", criteria: "Do X" }, cx);
+  assert.equal(wf.decisionDrafts.t1, undefined, "prepareFollowUp clears decisionDrafts[task.id]");
+  assert.equal(wf.inUse(), false, "Workflow releases after prepareFollowUp");
+
+  wf.decisionDrafts = { t2: "retry with logs" };
+  wf.form.decision.set_value("retry with logs");
+  wf.decisionNoteFor = "t2";
+  wf.prepareBlockedFollowUp({ id: "t2", title: "Task 2", criteria: "Do Y", attempts: [] }, cx);
+  assert.equal(wf.decisionDrafts.t2, undefined, "prepareBlockedFollowUp clears decisionDrafts[task.id]");
+  assert.equal(wf.inUse(), false, "Workflow releases after prepareBlockedFollowUp");
+
+  wf.messageDrafts = { t3: "please check stderr" };
+  assert.equal(wf.inUse(), true);
+  delete wf.messageDrafts.t3;
+  assert.equal(wf.inUse(), false);
+
+  // Closed Workflow never holds updates.
+  wf.busy = true;
+  wf.decisionDrafts = { t1: "unsent" };
+  wf.close(); cx.dispose();
+  assert.equal(wf.inUse(), false, "closed Workflow does not hold");
+});
+
+test("Relevo workflow pane enrolls in watchInUse and pauses updateFromBrew while dirty", async () => {
+  fake.props = { role: "workflow", goalId: "g1" };
+  const view = new Relevo(), cx = fakeCx();
+  view.init(fake.props, cx);
+  cx.fire(2000);
+  assert.equal(inUse(), false);
+
+  view.part.form.decision.set_value("add regression test");
+  cx.fire(2000);
+  assert.equal(inUse(), true);
+  await updateFromBrew();
+  assert.equal(installs().length, 0, "dirty workflow pane holds brew update");
+
+  view.part.form.decision.set_value("");
+  cx.fire(2000);
+  assert.equal(inUse(), false);
+  await updateFromBrew();
+  assert.equal(installs().length, 1, "cleared workflow pane lets brew update proceed");
+
+  view.close(); cx.dispose();
+});
+
+test("updateWaitsFor and Settings wait for active Land Trains and fail closed on unreadable trains.json", async () => {
+  const trainsPath = `${HOME}/${TRAINS_FILE}`;
+  const nowSec = Math.round(Date.now() / 1000);
+
+  // Missing trains.json does not block.
+  assert.equal(await updateWaitsFor(), null);
+
+  // Fresh running train blocks with explicit Land Train message and shows in Settings.
+  fake.files[trainsPath] = JSON.stringify({
+    t1: { id: "t1", status: "running", updatedAt: nowSec - 10, cars: [] },
+  });
+  assert.equal(await updateWaitsFor(), "a Land Train to finish");
+  await updateFromBrew();
+  assert.equal(installs().length, 0);
+
+  const s = new Settings(), scx = fakeCx();
+  s.init({}, scx);
+  await flush();
+  assert.equal(text(find(s.render(), "settings-brew-text")), "0.34.0 ready · waits for a Land Train to finish");
+  s.close?.(); scx.dispose();
+
+  // Corrupt JSON, non-object JSON, and readTextFile rejection all fail closed.
+  for (const bad of ["{ broken", "[]", "null", "42"]) {
+    fake.files[trainsPath] = bad;
+    assert.equal(await updateWaitsFor(), "Relevo's state to be readable", `bad trains.json (${bad}) fails closed`);
+  }
+  const origRead = fake.read;
+  fake.read = (p) => {
+    if (p === trainsPath) throw Error("EACCES");
+    return fake.files[p] ?? null;
+  };
+  assert.equal(await updateWaitsFor(), "Relevo's state to be readable", "read rejection fails closed");
+  await updateFromBrew();
+  assert.equal(installs().length, 0);
+  fake.read = origRead;
+
+  // Stalled running train, landed train, and paused train do not block.
+  for (const doc of [
+    { t1: { id: "t1", status: "running", updatedAt: nowSec - 400, cars: [] } },
+    { t1: { id: "t1", status: "landed", updatedAt: nowSec - 10, cars: [] } },
+    { t1: { id: "t1", status: "paused", updatedAt: nowSec - 10, cars: [] } },
+  ]) {
+    fake.files[trainsPath] = JSON.stringify(doc);
+    assert.equal(await updateWaitsFor(), null);
+  }
+  await updateFromBrew();
+  assert.equal(installs().length, 1);
+});
+
+test("all non-overlay editable views across relevo and relevo-files implement inUse()", () => {
+  for (const [name, Cls] of [["Inbox", Inbox], ["ReviewDiff", ReviewDiff], ["Workflow", Workflow], ["FileView", FileView]]) {
+    assert.equal(typeof Cls.prototype.inUse, "function", `${name} must implement inUse()`);
+  }
+  fake.props = {};
+  const files = new RelevoFiles(), cx = fakeCx();
+  files.init({}, cx);
+  assert.equal(typeof files.part.inUse, "function", "Files must implement inUse()");
+  files.close(cx); cx.dispose();
 });

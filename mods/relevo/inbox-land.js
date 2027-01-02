@@ -203,6 +203,10 @@ export class LandViews {
     return this.snap?.landing ?? shared(LANDING) ?? {};
   }
 
+  landChecking(now = Date.now() / 1000) {
+    return Object.values(this.landing()).some((e) => e?.phase === "checking" && now - (e.at ?? 0) <= CHECKING_FOR);
+  }
+
   // Every shared write redraws every mod, so a poll that found the same state writes nothing.
   setLanding(url, entry) {
     const now = shared(LANDING) ?? {}, next = { ...now };

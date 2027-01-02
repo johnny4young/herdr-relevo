@@ -93,6 +93,7 @@ export class WorkflowDetail extends WorkflowRuns {
     this.form.maxMinutes.set_value(String(task.maxMinutes ?? 20));
     this.executor = task.executor?.address ?? ""; this.reviewer = task.reviewer?.address ?? "";
     this.dependsOn = (task.dependsOn ?? []).filter((id) => id !== task.id); this.selected = null; this.explicitNew = true; this.tab = "Overview";
+    if (this.decisionDrafts) delete this.decisionDrafts[task.id];
     this.form.decision.set_value(""); this.decisionNoteFor = null; this.requestChangesFor = null;
     cx?.notify();
   }
@@ -109,6 +110,7 @@ export class WorkflowDetail extends WorkflowRuns {
     this.form.maxMinutes.set_value(String(task.maxMinutes ?? 20));
     this.executor = task.executor?.address ?? ""; this.reviewer = task.reviewer?.address ?? "";
     this.dependsOn = (task.dependsOn ?? []).filter((id) => id !== task.id); this.selected = null; this.explicitNew = true; this.tab = "Overview";
+    if (this.decisionDrafts) delete this.decisionDrafts[task.id];
     this.form.decision.set_value(""); this.decisionNoteFor = null; this.requestChangesFor = null;
     cx?.notify();
   }

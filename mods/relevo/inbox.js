@@ -45,6 +45,7 @@ import { LiveViews } from "./inbox-live.js";
 import { LocalAddressed } from "./inbox-addressed.js";
 import { AwayViews } from "./inbox-away.js";
 import { DesktopViews } from "./inbox-desktop.js";
+import { anyCopying } from "./desktop-copy.js";
 import { AGENT_CONTEXT } from "./usage-scan.js";
 import { dismissRowAlerts } from "./alerts.js";
 import { isElsewhereSettled } from "./lib/elsewhere.js";
@@ -559,9 +560,21 @@ export class Inbox {
 
   // What a reload would lose: a message being written, or an action under way.
   inUse() {
-    if (this.preview) return false;
-    return Boolean([this.replying && this.reply, this.dkReplying && this.dkReply, this.activeSecretAsk && this.secretField].some((field) => field && field.value().trim())
-      || this.answering.size || this.removing.size || this.runBusy || this.closingRun || this.cliBusy || this.posting);
+    if (this.preview || taskBag(this).closed) return false;
+    const dirty = [
+      this.replying && this.reply,
+      this.dkReplying && this.dkReply,
+      this.activeSecretAsk && this.secretField,
+      this.runChangeFor && this.runChange,
+      this.fixNote,
+    ].some((field) => field && field.value().trim());
+    return Boolean(dirty || this.answering.size || this.removing.size || this.checking?.size
+      || this.treeBusy?.size || this.bulkBusy || this.staleBusy?.size || this.retrying?.size
+      || this.cancellingAuto?.size || this.runBusy || this.closingRun || this.archivingRuns
+      || this.trustBusy || this.cliBusy || this.posting || this.restacking || this.savingSecret
+      || this.runStarting || this.deepFor || this.fixing || this.opinionFor || this.revivingReboot
+      || this.landBusy || this.landChecking?.() || [...(this.openings?.values() ?? [])].some((x) => x.live)
+      || anyCopying());
   }
 
   close() {
