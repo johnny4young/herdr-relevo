@@ -116,6 +116,11 @@ export class DesktopViews {
     return true;
   }
 
+  // A reply that was not sent goes back in the field with the next Reply, while its session is there to answer.
+  desktopDraftWaits() {
+    return Boolean(this.dkDraft?.text.trim()) && (shared(DESKTOP) ?? []).some((s) => s.id === this.dkDraft.id && !isSettled(s, this.addressed));
+  }
+
   endDesktopReply(cx) {
     this.dkReplying = null;
     this.dkReply.blur?.();

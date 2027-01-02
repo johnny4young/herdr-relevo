@@ -3,6 +3,7 @@ import { appHome, checking, exec, notify, readTextFile, writeTextFile } from "he
 import { INSTALL_SCRIPT, RECORD_FILE, parseRecord, pendingUpdate, toldRecord } from "./lib/brew-update.js";
 import { needsEngine } from "./lib/engine.js";
 import { inUse } from "./lib/in-use.js";
+import { TRAINS_FILE, stalled } from "./lib/land-train.js";
 import { readRunState } from "./runtime-cli.js";
 
 const read = (path) => readTextFile(path).catch(() => null);
@@ -23,6 +24,11 @@ async function runActive() {
   return Boolean(doc?.engine?.enabled && needsEngine(doc.tasks));
 }
 
+async function trainActive() {
+  const trains = JSON.parse(await readTextFile(`${appHome()}/${TRAINS_FILE}`) ?? "{}");
+  return Object.values(trains).some((train) => train.status === "running" && !stalled(train));
+}
+
 // What an install now would interrupt, or null. What can't be read counts as in use.
 export async function updateWaitsFor({ dialogs = true } = {}) {
   try {
@@ -32,6 +38,8 @@ export async function updateWaitsFor({ dialogs = true } = {}) {
       // Each is named by its mod; a notice or another mod's dialog does not reload.
       if (r.code !== 0 || JSON.parse(r.stdout).overlays.some((mod) => /^relevo(-|$)/.test(mod))) return "open dialogs to close";
     }
+    // Last, so a train started during the reads above counts.
+    if (await trainActive()) return "a Land Train to finish";
   } catch { return "Relevo's state to be readable"; }
   return inUse() ? "unsaved text or an action under way" : null;
 }
