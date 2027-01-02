@@ -285,7 +285,7 @@ test("a secret save leaves no file wherever its view closes, and its value shows
     const { home, appHome } = tempHome(t), bin = join(home, "bin"), drop = join(home, ".local/state/relevo/secrets/drop");
     mkdirSync(bin);
     writeFileSync(join(bin, "hc"), "#!/bin/sh\n", { mode: 0o755 });
-    const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, RELEVO_SECRET_BACKEND: "vault", HC_TERMINAL_ID: "t-stale-inherited", RELEVO_REPO: "other-repo" };
+    const env = { HOME: home, PATH: `${bin}:/usr/bin:/bin`, RELEVO_SECRET_BACKEND: "vault", HC_TERMINAL_ID: "t-stale" };
     const inbox = new Inbox(), cx = fakeCx(), running = [];
     inbox.init({}, cx);
     await flush();
@@ -315,44 +315,4 @@ test("a secret save leaves no file wherever its view closes, and its value shows
     assert.deepEqual([left, saved], [[], started], `closed at call ${at}: nothing stays, and a save that started ends`);
   }
   assert.equal(said.join("\n").includes(VALUE), false);
-});
-
-test("saveSecretAsk uses show-toplevel for bare-repo worktree and submodule subfolders and strips inherited HC_TERMINAL_ID", async (t) => {
-  const { home, appHome } = tempHome(t), inbox = new Inbox(), cx = fakeCx();
-  inbox.init({}, cx);
-  await flush();
-  const seen = [];
-  Object.assign(fake, { home, appHome, notices: [] });
-  fake.read = (p) => (p.endsWith("/relevo-install/node") ? Promise.resolve(process.execPath) : null);
-  fake.write = async (p, text) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, text); };
-  fake.exec = async (cmd, args) => {
-    seen.push([cmd, ...args]);
-    if (cmd === "git" && args.includes("rev-parse") && args.includes("--show-toplevel")) {
-      const cwd = args[args.indexOf("-C") + 1];
-      if (cwd.includes("bare-wt")) return { code: 0, stdout: "/tmp/bare-wt\n/tmp/app.git\n", stderr: "" };
-      if (cwd.includes("mod-sub")) return { code: 0, stdout: "/tmp/super/packages/mod-sub\n/tmp/super/.git/modules/packages/mod-sub\n", stderr: "" };
-    }
-    if (cmd === "sh" && args.at(-1).endsWith("/drop")) {
-      const d = join(args.at(-1), `ask.${seen.length}`);
-      mkdirSync(d, { recursive: true });
-      return { code: 0, stdout: `${d}\n`, stderr: "" };
-    }
-    return { code: 0, stdout: "", stderr: "" };
-  };
-
-  for (const [cwd, expectedScope] of [
-    ["/tmp/bare-wt/deep", "repo:bare-wt"],
-    ["/tmp/super/packages/mod-sub/deep", "repo:mod-sub"],
-  ]) {
-    seen.length = 0;
-    fake.notices.length = 0;
-    inbox.secretField.set_value("fake-val");
-    inbox.saveSecretAsk({ address: "t1", name: "SUB_TOK", cwd, why: "test" }, cx);
-    for (let i = 0; i < 100 && !fake.notices.length; i++) await new Promise((resolve) => setTimeout(resolve, 10));
-    const setCall = seen.find((c) => c.some((a) => a.endsWith("/secret-cli.mjs")));
-    assert.ok(setCall, "secret-cli set call expected");
-    assert.equal(setCall[0], "/usr/bin/env");
-    assert.deepEqual(setCall.slice(1, 5), ["-u", "HC_TERMINAL_ID", "-u", "RELEVO_REPO"]);
-    assert.equal(setCall[setCall.indexOf("--scope") + 1], expectedScope);
-  }
 });

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **`relevo-secret` now pins Herdr terminals to their bound workspace and enforces caller terminal guards across all subcommands.** Inside Herdr (`$HC_TERMINAL_ID`), `list`, `run`, and `ask` resolve the repository from `herdr-core`'s terminal workspace with verified git metadata (ignoring caller `GIT_*` / `RELEVO_REPO` overrides and `cd` into other repos); reviewer terminals (Claude, Codex, and Antigravity) are blocked on all 7 subcommands and filtered from Reviews secret asks; non-reviewer agent terminals are blocked on `set`, `rm`, and `names` (without consuming in-flight Reviews drop folders) while plain human Herdr shells keep full access; and Reviews saves strip inherited `HC_TERMINAL_ID` / `RELEVO_REPO`. **Breaking change:** legacy `--repo owner/repo` secrets can no longer be read from inside a Herdr terminal bound to `<folder-name>` — re-save them with `--repo <folder-name>` or via the Reviews card (out-of-Herdr CLI calls continue to accept `--repo owner/repo`).
+- **`relevo-secret` keeps an agent to its own repository.** In a Herdr terminal, an agent's `list` and `run` use the repository the agent was started in, whatever `--repo` names or folder it moves to. Only a person can use `set`, `rm` and `names`, and reviewers can't use any of its commands.
 - **Run writers are explicitly told not to commit.** `mods/relevo/runtime/roles/executor.md` now instructs executors to leave changes uncommitted so Relevo creates the commit only when you accept.
 
 ## 0.33.0 · 2026-12-30

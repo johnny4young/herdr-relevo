@@ -1,5 +1,4 @@
 // Secret names, scope resolution, streaming output redaction, and terminal ask-label parsing. Pure.
-import { isPlainShell, wrappedCommand } from "./terminals.js";
 
 export const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,99}$/;
 export const SECRET_ASK_PREFIX = "relevo.secret.ask.";
@@ -147,60 +146,14 @@ export function buildRedactor(values, replacement = "[REDACTED]") {
   };
 }
 
-const CODEX_REVIEWER_OVERRIDE = /(?:^|-c=?|--config=)default_permissions="relevo_reviewer(?:_[a-z0-9]+)?"/;
-
-// Detects reviewer CLI launch arguments across Codex, Antigravity, and hookless Claude reviewers.
-export function hasReviewerArgs(input) {
-  if (!input) return false;
-  const isArr = Array.isArray(input);
-  if (!isArr) {
-    const raw = String(input);
-    if (raw.includes('"toolPermission":"request-review"') && raw.includes('"command(*)"')) return true;
-  }
-  const tokens = isArr
-    ? input.map(String)
-    : String(input).trim().split(/\s+/).filter(Boolean);
-  if (!tokens.length) return false;
-  if (isArr && tokens.some((t) => t.includes('"toolPermission":"request-review"') && t.includes('"command(*)"'))) {
-    return true;
-  }
-  if (tokens.some((t) => CODEX_REVIEWER_OVERRIDE.test(t))) return true;
-  let hasDontAsk = false;
-  let hasReviewerTools = false;
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i];
-    if (t === "--permission-mode=dontAsk" || (t === "--permission-mode" && tokens[i + 1] === "dontAsk")) {
-      hasDontAsk = true;
-    }
-    if (t === "--tools=Read,Write,Grep,Glob" || (t === "--tools" && tokens[i + 1] === "Read,Write,Grep,Glob")) {
-      hasReviewerTools = true;
-    }
-  }
-  return hasDontAsk && hasReviewerTools;
-}
-
-// Identifies reviewer terminals while avoiding false positives after a wrapped reviewer exits back to its shell.
-export function isReviewerTerminal(term, { ancestorArgs = null, ancestryComplete = false } = {}) {
-  const labels = term?.labels ?? {};
-  if (labels["herdr.role"] === "reviewer" || labels["relevo.role"] === "reviewer" || Boolean(labels["relevo.reviewer-session"])) {
-    return true;
-  }
-  if (hasReviewerArgs(term?.foreground?.argv)) return true;
-  if (Array.isArray(ancestorArgs) && ancestorArgs.some((entry) => entry && hasReviewerArgs(entry))) return true;
-  if (hasReviewerArgs(term?.argv)) {
-    if (!wrappedCommand(term.argv)) return true;
-    if (term?.foreground?.pid === term?.pid && isPlainShell(term?.foreground?.argv)) return false;
-    if (ancestryComplete === true) return false;
-    return true;
-  }
-  return false;
-}
+// The folder a terminal's secrets belong to: its agent's, which can differ from the one its shell opened in.
+export const secretFolder = (k) => k?.foreground?.cwd ?? k?.cwd ?? "";
 
 // Extracts pending secret requests from Herdr terminal labels (`relevo.secret.ask.<NAME>=<why>`).
 export function extractSecretAsks(terminalsList = []) {
   const asks = [];
   for (const k of terminalsList ?? []) {
-    if (!k?.address || k.state === "exited" || isReviewerTerminal(k)) continue;
+    if (!k?.address || k.state === "exited") continue;
     const labels = k.labels ?? {};
     for (const [key, val] of Object.entries(labels)) {
       if (!key.startsWith(SECRET_ASK_PREFIX)) continue;
@@ -212,7 +165,7 @@ export function extractSecretAsks(terminalsList = []) {
         address: k.address,
         name,
         why: why.slice(0, 240),
-        cwd: k.cwd ?? k.foreground?.cwd ?? "",
+        cwd: secretFolder(k),
         machine: k.address.includes("/") ? k.address.split("/")[0] : null,
       });
     }
