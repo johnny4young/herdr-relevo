@@ -1,4 +1,5 @@
 // Whether an agent waits for its plan limit to reset, and until when. Reviews, Agents, alerts and Runs all ask here.
+import { caoWait } from "./cao.js";
 import { resumesLabel } from "./time.js";
 
 // On an agent its limit stopped: "<reset>:<when it was marked>:<turn>", in seconds. Without a reset there is no wait.
@@ -45,4 +46,10 @@ export function limitWait(labels, { status = null, turn = 0, quota = null, now =
     kind: "waiting", resetsAt, markedAt: wait.markedAt, label: waitResetValue(resetsAt, wait.markedAt, wait.turn),
     says: resumesLabel(resetsAt, now, !labels["agent.resume"]),
   };
+}
+
+// What a resting agent that hasn't finished waits for, its plan limit or its CAO workers, or null. `terms`: address -> terminal.
+export function waitSays(agent, terms, context = null, now = Date.now() / 1000) {
+  const term = terms.get(agent.address);
+  return limitWait(term?.labels, { status: agent.status, turn: term?.turn, now }).says ?? caoWait(agent, terms, context);
 }

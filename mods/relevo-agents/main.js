@@ -7,8 +7,7 @@ import * as herdr from "herdr";
 import { agents, exec, terminals, panes, focused, home, machines, spaces, run, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
 import { theme } from "./lib/readable.js";
 import { folderColor, machineLook } from "./folder-colors.js";
-import { limitWait } from "./lib/limit-wait.js";
-import { caoWait } from "./lib/cao.js";
+import { waitSays } from "./lib/limit-wait.js";
 import { folderOfSpace, kidStatus, leadPanes, plainTurn, RANK, rankOf as baseRankOf, turnOf as agentTurnOf } from "./lib/grouping.js";
 import { agentSince, isHelperFolded, syncHelperFoldOption, toggleHelperFold, trackAgentChanges } from "./lib/state.js";
 import { cacheState, contextWindowFor, formatModelName, kTokens } from "./lib/pulse.js";
@@ -518,10 +517,7 @@ export default class Agents extends View {
     const terms = new Map(live.map((k) => [k.address, k]));
     const contexts = shared("relevo.agentContext") ?? {};
     // What an agent waiting for its plan limit to reset, or for its CAO workers, says, by address.
-    const waits = new Map(list.map((a) => {
-      const term = terms.get(a.address);
-      return [a.address, limitWait(term?.labels, { status: a.status, turn: term?.turn, now: now / 1000 }).says ?? caoWait(a, terms, contexts[a.address])];
-    }));
+    const waits = new Map(list.map((a) => [a.address, waitSays(a, terms, contexts[a.address], now / 1000)]));
     this.subStates = new Map(list.map((a) => [a.address, this.tree(live, a.address).map((s) => kidStatus(s.t, this.listed))]));
     const urgency = new Map(list.map((a) => [a.address, Math.max(waits.get(a.address) ? RANK.working : this.rank(a), ...this.subStates.get(a.address).map((s) => RANK[s] ?? 0))]));
     const rankOf = (a) => urgency.get(a.address);

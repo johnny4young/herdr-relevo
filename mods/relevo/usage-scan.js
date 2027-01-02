@@ -5,7 +5,7 @@ import { allAccounts, providerFor } from "./accounts.js";
 import { PROVIDERS, providerOf } from "./lib/providers.js";
 import { desktopActivity } from "./lib/desktop.js";
 import { STALL_MS, quietSince } from "./lib/pulse.js";
-import { liveAgySessions } from "./agy-watch.js";
+import { AgyWatch, agyTerminals, liveAgySessions } from "./agy-watch.js";
 import { gitRead } from "./lib/git.js";
 import { readTerminalTail } from "./terminal-io.js";
 import {
@@ -301,6 +301,17 @@ export async function freshContext(address) {
   return next;
 }
 
+const agyContext = (s, working) => ({ provider: "agy", model: s.model, at: s.at, context: s.context, question: s.question, doing: working ? s.doing : null });
+
+// Every Antigravity terminal's context read now, for the same reason: its question comes with it.
+export async function freshAgyContexts() {
+  if (!agyTerminals().length) return;
+  await new AgyWatch().tick();
+  const working = new Set(agents().filter((a) => a.status === "working").map((a) => a.address)), next = { ...shared(AGENT_CONTEXT) };
+  for (const [address, s] of liveAgySessions()) next[address] = agyContext(s, working.has(address));
+  setShared(AGENT_CONTEXT, next);
+}
+
 export class ContextWatch {
   constructor() {
     // address -> "path|turn" when last read
@@ -343,7 +354,7 @@ export class ContextWatch {
     }
     for (const address of this.read.keys()) if (!live.some((k) => k.address === address)) this.read.delete(address);
     for (const [address, s] of liveAgySessions()) {
-      next[address] = { provider: "agy", model: s.model, at: s.at, context: s.context, question: s.question, doing: working.has(address) ? s.doing : null };
+      next[address] = agyContext(s, working.has(address));
     }
     await this.markQuiet(next, working);
     const value = Object.keys(next).length ? next : null;
