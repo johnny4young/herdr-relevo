@@ -194,7 +194,7 @@ const BUSY = 'Workflow is busy; retry shortly';
 // A crash can leave a guard or an ownerless lock behind; stays comfortably above `ps` liveness timeouts.
 const ABANDONED_MS = 15000;
 const abandoned = (dir) => { try { return Date.now() - fs.lstatSync(dir).mtimeMs > ABANDONED_MS; } catch { return false; } };
-const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+export const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 let holding = false;
 
 // A lock directory owned by one live pid. The guard serializes reclamation, so a second
