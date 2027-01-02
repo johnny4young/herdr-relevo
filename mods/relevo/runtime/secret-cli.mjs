@@ -36,6 +36,12 @@ const STOPS = ["SIGTERM", "SIGINT", "SIGHUP"];
 const LOCAL_TID = /^[A-Za-z0-9][-A-Za-z0-9_]{0,79}$/;
 const B64_PREFIX = "relevo:b64:";
 
+// Resolve core system tools by absolute path in production so caller PATH cannot shadow them, while keeping mock names intact.
+function systemBin(name, paths, execSync) {
+  if (execSync !== execFileSync) return name;
+  return paths.find((p) => fs.existsSync(p)) ?? name;
+}
+
 function stateDir(home = os.homedir()) {
   const root = path.join(path.resolve(home), STATE_ROOT_REL);
   return ensurePrivateDir(path.join(root, "secrets"), root);
@@ -118,11 +124,12 @@ export function createVaultStore(vaultPath) {
 // macOS Keychain backend: wraps values in ASCII-only `relevo:b64:<base64>` and writes via `security -i`
 // over stdin so secrets never appear in argv/ps and multiline/UTF-8 values survive `security -w` losslessly.
 export function createKeychainStore({ home = os.homedir(), execSync = execFileSync } = {}) {
+  const securityBin = systemBin("security", ["/usr/bin/security"], execSync);
   return {
     get(scope, name) {
       const account = keychainAccount(scope, name);
       try {
-        const out = String(execSync("security", ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"], {
+        const out = String(execSync(securityBin, ["find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"], {
           encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"],
         }) ?? "").replace(/\r?\n$/, "");
         if (out.startsWith(B64_PREFIX)) return Buffer.from(out.slice(B64_PREFIX.length), "base64").toString("utf8");
@@ -143,7 +150,7 @@ export function createKeychainStore({ home = os.homedir(), execSync = execFileSy
       }
       updateIndex(home, (prev) => {
         // Its output and its error can repeat the value.
-        try { execSync("security", ["-i"], { input: cmd, encoding: "utf8", timeout: 10000, stdio: ["pipe", "ignore", "ignore"] }); }
+        try { execSync(securityBin, ["-i"], { input: cmd, encoding: "utf8", timeout: 10000, stdio: ["pipe", "ignore", "ignore"] }); }
         catch (err) { throw Error(`The Keychain did not save ${name} (security: ${err?.status ?? err?.signal ?? err?.code ?? "no answer"})`); }
         const entries = prev.filter((e) => !(e.scope === scope && e.name === name));
         entries.push({ scope, name });
@@ -155,7 +162,7 @@ export function createKeychainStore({ home = os.homedir(), execSync = execFileSy
       let existed = false;
       updateIndex(home, (prev) => {
         try {
-          execSync("security", ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account], {
+          execSync(securityBin, ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account], {
             encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"],
           });
           existed = true;
@@ -201,7 +208,7 @@ function resolveOpValue(name, raw, execSync = execFileSync) {
 
 function parentPidOf(pid, execSync = execFileSync) {
   try {
-    const out = String(execSync("ps", ["-o", "ppid=", "-p", String(pid)], {
+    const out = String(execSync(systemBin("ps", ["/bin/ps", "/usr/bin/ps"], execSync), ["-o", "ppid=", "-p", String(pid)], {
       encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"],
     }) ?? "").trim();
     return Number(out) || 0;
@@ -339,7 +346,8 @@ export function sweepDrops(home = os.homedir()) {
 }
 
 function gitText(dir, execSync, ...read) {
-  const [bin, args] = gitRead("-C", dir, ...read);
+  const [rawBin, args] = gitRead("-C", dir, ...read);
+  const bin = rawBin === "env" ? systemBin("env", ["/usr/bin/env", "/bin/env"], execSync) : rawBin;
   // The folder decides, not the variables a hook or the caller set.
   const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_")));
   try { return String(execSync(bin, args, { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], env })).trim(); }
@@ -348,11 +356,36 @@ function gitText(dir, execSync, ...read) {
 
 // A checkout's own .git can name any repository's. The checkout belongs to one whose worktree list points back at it.
 function belongsTo(common, top, gitDir) {
-  if (common === path.join(top, ".git")) return true;
+  const dotGit = path.join(top, ".git");
   const real = fs.realpathSync.native;
   try {
-    return path.dirname(real(gitDir)) === path.join(real(common), "worktrees")
-      && real(path.resolve(gitDir, fs.readFileSync(path.join(gitDir, "gitdir"), "utf8").trim())) === real(path.join(top, ".git"));
+    const realTop = real(top);
+    const realCommon = real(common);
+    const realGitDir = real(gitDir);
+    if (common === dotGit) return fs.lstatSync(dotGit).isDirectory() && realCommon === real(dotGit);
+    // Reject self-contained fake worktrees nested inside the checkout itself.
+    if (realCommon.startsWith(`${realTop}${path.sep}`)) return false;
+    return path.dirname(realGitDir) === path.join(realCommon, "worktrees")
+      && real(path.resolve(realGitDir, fs.readFileSync(path.join(realGitDir, "gitdir"), "utf8").trim())) === real(dotGit);
+  } catch { return false; }
+}
+
+// Submodules (in a main checkout or a linked worktree) store their gitdir under `.git/modules/` or `.git/worktrees/<wt>/modules/`.
+function isSubmoduleOf(top, gitDir) {
+  const dotGit = path.join(top, ".git");
+  const real = fs.realpathSync.native;
+  try {
+    if (!fs.lstatSync(dotGit).isFile()) return false;
+    const realTop = real(top);
+    const realGitDir = real(gitDir);
+    if (realGitDir.startsWith(`${realTop}${path.sep}`)) return false;
+    const marker = fs.readFileSync(dotGit, "utf8").trim();
+    if (!marker.startsWith("gitdir:") || real(path.resolve(top, marker.slice(7).trim())) !== realGitDir) return false;
+    const inModules = /(?:^|\/)\.git\/(?:worktrees\/[^/]+\/)?modules\//.test(realGitDir);
+    if (!inModules) return false;
+    const cfg = fs.readFileSync(path.join(realGitDir, "config"), "utf8");
+    const m = /^\s*worktree\s*=\s*(.+)$/m.exec(cfg);
+    return Boolean(m && real(path.resolve(realGitDir, m[1].trim())) === realTop);
   } catch { return false; }
 }
 
@@ -360,8 +393,17 @@ function inferRepoScope(cwd, execSync = execFileSync) {
   if (!cwd) return null;
   const [top, gitDir, common] = gitText(cwd, execSync, "rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir").split("\n");
   const named = common?.endsWith("/.git");
-  if (named && !belongsTo(common, top, gitDir)) throw Error(`The .git in ${top} names a repository it is not a worktree of. If the folder was moved by hand, run git worktree repair in it`);
-  const base = path.basename(named ? path.dirname(common) : cwd);
+  if (named) {
+    if (!belongsTo(common, top, gitDir)) throw Error(`The .git in ${top} names a repository it is not a worktree of. If the folder was moved by hand, run git worktree repair in it`);
+    const base = path.basename(path.dirname(common));
+    return /^[A-Za-z0-9_.-]+$/.test(base) ? base : null;
+  }
+  if (top && gitDir && common === gitDir) {
+    if (!isSubmoduleOf(top, gitDir)) throw Error(`The .git in ${top} names a repository it is not a worktree of. If the folder was moved by hand, run git worktree repair in it`);
+    const base = path.basename(top);
+    return /^[A-Za-z0-9_.-]+$/.test(base) ? base : null;
+  }
+  const base = path.basename(cwd);
   return /^[A-Za-z0-9_.-]+$/.test(base) ? base : null;
 }
 
@@ -449,7 +491,8 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
     if (cmd === "set") {
       const name = pos[0];
       if (!isValidSecretName(name)) throw Error("Invalid secret name (use A-Z, a-z, 0-9, _)");
-      const scope = scopeFromFlags(flags);
+      const inferred = flags["from-cwd"] ? inferRepoScope(flags["from-cwd"], execSync) : null;
+      const scope = flags["from-cwd"] ? (inferred ? normalizeScope(`repo:${inferred}`) : "global") : scopeFromFlags(flags);
       const raw = dropped ?? (deps.readInput ? await deps.readInput() : readStdinSync());
       const value = String(raw ?? "").replace(/\r?\n$/, "");
       if (!value) throw Error("Secret value cannot be empty");

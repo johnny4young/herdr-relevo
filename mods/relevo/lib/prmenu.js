@@ -36,6 +36,20 @@ export const localBranch = (pr) => (pr.isCrossRepository ? `pr-${pr.number}` : p
 export const checkoutArgs = (pr) => ["pr", "checkout", String(pr.number), "-R", pr.repo,
   ...(pr.isCrossRepository ? ["--branch", localBranch(pr)] : [])];
 
+export const isValidPrNumber = (n) => Number.isSafeInteger(Number(n)) && /^[1-9]\d*$/.test(String(n));
+
+// Matches `git check-ref-format --branch` plus rejecting leading `-` (flag safety), `@`, `HEAD`, and >255 chars.
+export function isValidBranchName(name) {
+  if (typeof name !== "string" || !name || name.length > 255) return false;
+  if (name === "@" || name === "HEAD" || name.startsWith("-") || name.startsWith("/") || name.endsWith("/") || name.endsWith(".")) return false;
+  if (name.includes("..") || name.includes("@{") || name.includes("//")) return false;
+  for (let i = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    if (c <= 0x20 || c === 0x7f || "~^:?*[\\".includes(name[i])) return false;
+  }
+  return name.split("/").every((seg) => seg && !seg.startsWith(".") && !seg.endsWith(".lock"));
+}
+
 // The PR's exact head as GitHub publishes it, forks included, and its base, in refs of ours: no branch is made or moved.
 export const pullRef = (pr) => `refs/relevo/pr/${pr.number}`;
 export const pullRefspec = (pr) => `+refs/pull/${pr.number}/head:${pullRef(pr)}`;

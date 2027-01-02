@@ -453,7 +453,7 @@ export class Inbox {
         const local = items.sort((x, y) => rank(x.kind) - rank(y.kind) || y.at - x.at);
         // Redraw only when a card or today's time changed, not on every scan.
         const sign = JSON.stringify([
-          local.map((i) => [i.agent.address, i.kind, i.stopError ?? null, i.resetsAt ?? null, i.reason ?? null, i.mcpWait ?? false, i.machine?.color, i.files, i.add, i.del, i.said, Math.floor(i.at / 60), this.addressedLabel(i.agent.address)]),
+          local.map((i) => [i.agent.address, i.kind, i.stopError ?? null, i.resetsAt ?? null, i.reason ?? null, i.mcpWait ?? false, i.machine?.color, i.machine?.name ?? null, i.files, i.add, i.del, i.said, Math.floor(i.at / 60), this.addressedLabel(i.agent.address)]),
           this.today,
         ]);
         this.local = local;

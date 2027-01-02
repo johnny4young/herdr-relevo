@@ -9,9 +9,9 @@ import { launchInRepo } from "./accounts.js";
 import { accountFor } from "./context.js";
 import { COPY_INDEX } from "./lib/snapshot-tree.js";
 import { baseBranch, checkoutOf, inFolder, inSandbox, outsideGit, repoOf } from "./worktrees.js";
-import { localBranch, pullBaseRef, pullBaseRefspec, pullRef, pullRefspec } from "./lib/prmenu.js";
+import { isValidBranchName, isValidPrNumber, localBranch, pullBaseRef, pullBaseRefspec, pullRef, pullRefspec } from "./lib/prmenu.js";
 import { openWorkflow } from "./workflow-window.js";
-import { gitOutside, gitRead } from "./lib/git.js";
+import { gitOutside, gitRead, withoutLogin } from "./lib/git.js";
 import { PROTOCOLS, refusal } from "./lib/trusted-git.js";
 import { AGENT_PRS } from "./lib/github.js";
 import { diffRows, lineKey, selectRange, lineComment, fileComment, commentId, commentLabel, rangeRows, reviewMessage, hunkIndices, searchMatches, githubDraftReview } from "./lib/diff.js";
@@ -106,6 +106,10 @@ export async function reviewPR(pr, clone, terminal = null) {
   const info = { repo: pr.repo, number: pr.number, url: pr.url, base: pr.baseRefName, head: pr.headRefName };
   const folder = await checkoutOf(clone, localBranch(pr));
   if (!folder) {
+    if (!isValidPrNumber(pr.number) || !isValidBranchName(pr.baseRefName)) {
+      notify({ title: `Could not fetch PR #${pr.number}`, body: "PR number or base branch name is invalid", level: "warning" });
+      return false;
+    }
     const outside = await outsideGit(clone);
     // Only our two refs move: not origin/<base>, nor the FETCH_HEAD a new run may be reading.
     const fetchRefs = (...more) => exec(...gitOutside(outside.env, "-c", "core.alternateRefsCommand=", ...PROTOCOLS, "-C", clone, "fetch", "--atomic",
@@ -114,7 +118,7 @@ export async function reviewPR(pr, clone, terminal = null) {
     // Another Review of this PR moved them meanwhile.
     if (r.code !== 0 && r.stderr.includes("refs/relevo/")) r = await fetchRefs();
     if (r.code !== 0) {
-      notify({ title: `Could not fetch PR #${pr.number}`, body: r.stderr.trim().split("\n")[0], level: "warning" });
+      notify({ title: `Could not fetch PR #${pr.number}`, body: withoutLogin(r.stderr.trim().split("\n")[0]), level: "warning" });
       return false;
     }
     // A shallow clone can end before the commit they share, or hide it once the PR is merged; in a full one this
@@ -253,12 +257,17 @@ export class ReviewDiff {
   // "" when a PR's fetched refs have none: HEAD there is some other branch.
   async since(git) {
     if (this.scope === "range") return this.range.from;
-    if (this.scope === "seen") return this.seenMark()?.tree ?? "HEAD";
+    if (this.scope === "seen") return this.seenMark()?.tree ?? (this.pr?.ref ? "" : "HEAD");
     if (!this.pr && this.scope !== "all" && this.scope !== "branch") return "HEAD";
     const fetched = this.pr?.baseRef;
     // Another Review of the PR moves its refs under an open pane.
     if (!this.mergeBase || fetched) {
       const named = this.pr?.base ?? (this.scope === "branch" ? this.branchPR.base : null);
+      if (named && !fetched && !isValidBranchName(named)) {
+        this.baseName = named;
+        this.mergeBase = "";
+        return "";
+      }
       const remote = named && !fetched ? await git(["rev-parse", "--verify", "--quiet", `origin/${named}`]) : null;
       const base = fetched ?? (named ? (remote.code === 0 ? `origin/${named}` : named) : await baseBranch(this.root));
       this.baseName = fetched ? named : base;
@@ -369,7 +378,10 @@ export class ReviewDiff {
     // The open file's diff is read again only when its content or the range moved.
     const key = open ? JSON.stringify([this.from, this.to, open.path, this.hashes.get(open.path) ?? null]) : null;
     if (open && (key !== this.openKey || [undefined, "-"].includes(this.hashes.get(open.path)))) await this.pick(open, cx, key);
-    else if (!open) Object.assign(this, { rows: [], open: null, diffSign: null, openKey: null });
+    else if (!open) {
+      this.picked = (this.picked ?? 0) + 1;
+      Object.assign(this, { rows: [], open: null, diffSign: null, openKey: null });
+    }
   }
 
   // Why the PR exists, shown before its files. Others' PRs are untrusted text, so it goes through agentMarkdown.
@@ -400,6 +412,7 @@ export class ReviewDiff {
   }
 
   async pick(file, cx, key = null) {
+    if (this.pr?.ref && !this.from) return;
     if (this.open?.path !== file.path) {
       this.dropEdit();
       this.anchor = null;
