@@ -129,9 +129,10 @@ export function stripResumeFlags(argv) {
 
   // For `codex resume/fork ... <sessionId>`, strip the trailing session token first so unlisted bools can't swallow it.
   let codexResumeSub = false;
-  if (kind === "codex" && (rest[0] === "resume" || rest[0] === "fork")) {
+  const sub = rest[0] === "--no-daemon" ? 1 : 0; // where Relevo puts it
+  if (kind === "codex" && (rest[sub] === "resume" || rest[sub] === "fork")) {
     codexResumeSub = true;
-    rest = rest.slice(1);
+    rest = [...rest.slice(0, sub), ...rest.slice(sub + 1)];
     if (rest.length >= 1 && !isFlag(rest[rest.length - 1]) && SESSION_ID.test(rest[rest.length - 1])) {
       const prev = rest.length >= 2 ? rest[rest.length - 2] : "";
       if (!values.has(prev)) rest = rest.slice(0, -1);

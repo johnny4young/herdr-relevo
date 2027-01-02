@@ -60,8 +60,17 @@ export function envPrefix(env, start = 1) {
   return { prefix: assigns.length ? `export ${assigns.join(" ")}; ` : "", values };
 }
 
-// `args` go before the prompt as positional parameters, never into the shell text.
-export function launchArgv(key, prompt, args = [], { guardBin = null, env = null } = {}) {
+// Codex's shared server runs an agent's commands outside its terminal, so relevo-secret would take the agent for a person.
+// The launcher is tried with the flag first: one that already passes it, or a Codex before 0.156, refuses it.
+export function sessionCommand(provider, launcher, args = []) {
+  const remote = /(?:^|\s)--remote(?:[=\s]|$)/.test(launcher) || args.some((a) => /^--remote(=|$)/.test(a));
+  if (provider !== PROVIDERS.codex || remote) return launcher;
+  return `relevo_flag=; ( ${launcher} --no-daemon --version ) </dev/null >/dev/null 2>&1 && relevo_flag=--no-daemon; ${launcher} $relevo_flag`;
+}
+
+// `args` go before the prompt as positional parameters, never into the shell text. `session: false` is for a command that
+// opens no session, such as `codex sandbox`.
+export function launchArgv(key, prompt, args = [], { guardBin = null, env = null, session = true } = {}) {
   const p = launchAccount(key), lead = prompt ? providerOf(p).promptArgs(prompt) : [];
   const guardPrefix = guardBin ? '[ -d "$1" ] && export PATH="$1:$PATH" HERDR_GUARD_SESSION="${HC_SESSION:-default}"; ' : "";
   const guardArgs = guardBin ? [guardBin] : [];
@@ -72,9 +81,10 @@ export function launchArgv(key, prompt, args = [], { guardBin = null, env = null
   });
   const { prefix: envAssign, values: envValues } = envPrefix(env, 1 + guardArgs.length + codexValues.length);
   const shift = guardArgs.length + codexValues.length + envValues.length;
+  const command = session ? sessionCommand(providerOf(p), p.launcher, args) : p.launcher;
   const ref = (from) => (_, i) => ` ${pos(i + from)}`;
   return shellArgv(
-    `${guardPrefix}${codexPrefix}${envAssign}${p.launcher}${args.map(ref(lead.length + 1 + shift)).join("")}${lead.map(ref(1 + shift)).join("")}`,
+    `${guardPrefix}${codexPrefix}${envAssign}${command}${args.map(ref(lead.length + 1 + shift)).join("")}${lead.map(ref(1 + shift)).join("")}`,
     ...guardArgs,
     ...codexValues,
     ...envValues,
