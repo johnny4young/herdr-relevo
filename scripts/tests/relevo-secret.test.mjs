@@ -393,6 +393,7 @@ test("cross-repo isolation and git tamper resistance pin Herdr terminals to thei
   const repoASub = path.join(repoA, "sub");
   const repoAWt = path.join(tmp, "repo-a-wt");
   const repoAWtRel = path.join(tmp, "repo-a-wt-rel");
+  const repoAInRepoWt = path.join(repoA, ".claude", "worktrees", "feat1");
   const repoB = path.join(tmp, "repo-b");
   const bareRepo = path.join(tmp, "app.git");
   const bareWt = path.join(tmp, "bare-wt");
@@ -409,6 +410,7 @@ test("cross-repo isolation and git tamper resistance pin Herdr terminals to thei
   gitRun(repoA, ["worktree", "add", repoAWt, "-b", "wt-abs"]);
   gitRun(repoA, ["config", "worktree.useRelativePaths", "true"]);
   gitRun(repoA, ["worktree", "add", repoAWtRel, "-b", "wt-rel"]);
+  gitRun(repoA, ["worktree", "add", repoAInRepoWt, "-b", "wt-in-repo"]);
   initRepo(repoB);
 
   fs.mkdirSync(bareRepo, { recursive: true });
@@ -459,6 +461,7 @@ test("cross-repo isolation and git tamper resistance pin Herdr terminals to thei
 
   const execA = makeExec({
     "t-a": { state: "live", pid: process.pid, cwd: repoA, labels: { "herdr.role": "executor" } },
+    "t-inrepo-wt": { state: "live", pid: process.pid, cwd: repoAInRepoWt, labels: { "herdr.role": "executor" } },
     "t-nocwd": { state: "live", pid: process.pid, labels: { "herdr.role": "executor" } },
     "t-home": { state: "live", pid: process.pid, cwd: homeDir, labels: { "herdr.role": "executor" } },
     "t-dira": { state: "live", pid: process.pid, cwd: dirA, labels: { "herdr.role": "executor" } },
@@ -515,16 +518,17 @@ test("cross-repo isolation and git tamper resistance pin Herdr terminals to thei
   io = captureIO();
   assert.equal(await main(["list", "--json"], { home, cwd: repoB, env: cleanEnv({ HC_TERMINAL_ID: "t-nocwd" }), store: vault, execSync: execA, ...io }), 1);
 
-  // Valid same-repo access: repo-a, repo-a/sub, absolute worktree, relative-path worktree, and explicit --repo repo-a
-  for (const [args, dir] of [
-    [["list", "--json"], repoA],
-    [["list", "--json"], repoASub],
-    [["list", "--json"], repoAWt],
-    [["list", "--json"], repoAWtRel],
-    [["list", "--repo", "repo-a", "--json"], repoA],
+  // Valid same-repo access: repo-a, repo-a/sub, absolute worktree, relative-path worktree, in-repo .claude/worktrees, and explicit --repo repo-a
+  for (const [args, dir, tid] of [
+    [["list", "--json"], repoA, "t-a"],
+    [["list", "--json"], repoASub, "t-a"],
+    [["list", "--json"], repoAWt, "t-a"],
+    [["list", "--json"], repoAWtRel, "t-a"],
+    [["list", "--json"], repoAInRepoWt, "t-inrepo-wt"],
+    [["list", "--repo", "repo-a", "--json"], repoA, "t-a"],
   ]) {
     io = captureIO();
-    assert.equal(await main(args, { home, cwd: dir, env: cleanEnv({ HC_TERMINAL_ID: "t-a" }), store: vault, execSync: execA, ...io }), 0, `${args.join(" ")} in ${dir}: ${io.err()}`);
+    assert.equal(await main(args, { home, cwd: dir, env: cleanEnv({ HC_TERMINAL_ID: tid }), store: vault, execSync: execA, ...io }), 0, `${args.join(" ")} in ${dir}: ${io.err()}`);
     assert.deepEqual(JSON.parse(io.out()), [
       { name: "OWN_SECRET", scope: "repo:repo-a" },
       { name: "SHARED_SECRET", scope: "global" },
@@ -1025,8 +1029,13 @@ test("agentBinOf detects flagged node/bun launches, npm .js entrypoints, env/bun
     "node --max-old-space-size=4096 /opt/homebrew/lib/node_modules/@openai/codex/bin/codex.js",
     "node -r ./preload.js /usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js",
     "/usr/bin/env claude --model opus",
+    "/usr/bin/env -S claude --model opus",
+    "/usr/bin/env -S node -r ./preload.js /usr/local/bin/codex",
+    "env --split-string=FOO=1 claude",
     "env -u FOO BAR=1 node --no-warnings /usr/local/bin/codex.mjs",
     "bun run codex",
+    "bun --cwd /tmp/app run codex",
+    "bun run --cwd /tmp/app codex",
     "bun --smol run --silent /usr/local/bin/agy.cjs",
     "npx -y @openai/codex",
   ];
@@ -1047,6 +1056,25 @@ test("agentBinOf detects flagged node/bun launches, npm .js entrypoints, env/bun
     }), 1, `should detect agent wrapper: ${line}`);
     assert.match(io.err(), /Agent terminals cannot/, line);
   }
+
+  // Array-form foreground.argv with single-token -S payload is also detected
+  const argvEnvS = { ...term, foreground: { pid: fgPid, argv: ["/usr/bin/env", "-S", "FOO=1 node --no-warnings /usr/local/bin/codex"] } };
+  const ioEnvS = captureIO();
+  assert.equal(await main(["names", "--json"], {
+    home, cwd: repoA, env: cleanEnv({ HC_TERMINAL_ID: "t-envs" }), store: vault,
+    execSync: (bin, args, opts) => {
+      if (bin === "hc" && args[0] === "get") return JSON.stringify(argvEnvS);
+      if (bin === "ps") {
+        const p = Number(args.at(-1));
+        if (p === process.pid) return `${fgPid} node /usr/local/bin/relevo-secret.mjs names\n`;
+        if (p === fgPid) return `${termPid} zsh -li\n`;
+        if (p === termPid) return "1 zsh -li\n";
+      }
+      return execFileSync(bin, args, opts);
+    },
+    ...ioEnvS,
+  }), 1, "array-form env -S payload should be detected");
+  assert.match(ioEnvS.err(), /Agent terminals cannot/);
 
   // Non-agent node commands mentioning claude/codex in args or -e must still be allowed for humans
   for (const line of [

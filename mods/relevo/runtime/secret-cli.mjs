@@ -204,7 +204,10 @@ const NODE_VALUE_FLAGS = new Set([
   "-r", "--require", "--import", "-C", "--conditions", "--loader", "--experimental-loader",
   "--env-file", "--env-file-if-exists", "--title", "--redirect-warnings", "--diagnostic-dir",
 ]);
-const ENV_VALUE_FLAGS = new Set(["-u", "--unset", "-C", "--chdir", "-P", "-S", "--split-string"]);
+const BUN_VALUE_FLAGS = new Set([
+  ...NODE_VALUE_FLAGS, "--cwd", "-c", "--config", "--preload", "--define", "--port", "--tsconfig-override",
+]);
+const ENV_VALUE_FLAGS = new Set(["-u", "--unset", "-C", "--chdir", "-P"]);
 
 function agentBinFromToken(token) {
   if (!token) return null;
@@ -230,9 +233,23 @@ function agentBinOf(argvOrLine) {
     if (direct) return direct;
     if (name === "env") {
       i += 1;
+      let splits = 0;
       while (i < tokens.length) {
         const t = tokens[i];
         if (t === "--") { i += 1; break; }
+        if ((t === "-S" || t === "--split-string") && i + 1 < tokens.length && splits < 4 && tokens.length < 256) {
+          splits += 1;
+          const split = tokens[i + 1].trim().split(/\s+/).filter(Boolean);
+          tokens.splice(i, 2, ...split);
+          continue;
+        }
+        if ((t.startsWith("--split-string=") || (t.startsWith("-S") && t.length > 2)) && splits < 4 && tokens.length < 256) {
+          splits += 1;
+          const raw = t.startsWith("--split-string=") ? t.slice("--split-string=".length) : t.slice(2);
+          const split = raw.trim().split(/\s+/).filter(Boolean);
+          tokens.splice(i, 1, ...split);
+          continue;
+        }
         if (ENV_VALUE_FLAGS.has(t)) { i += 2; continue; }
         if (t.startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) { i += 1; continue; }
         break;
@@ -240,12 +257,13 @@ function agentBinOf(argvOrLine) {
       continue;
     }
     if (name === "node" || name === "bun") {
+      const valueFlags = name === "bun" ? BUN_VALUE_FLAGS : NODE_VALUE_FLAGS;
       i += 1;
       while (i < tokens.length) {
         const t = tokens[i];
         if (t === "--") { i += 1; break; }
         if (t === "-e" || t === "--eval" || t === "-p" || t === "--print") return null;
-        if (NODE_VALUE_FLAGS.has(t)) { i += 2; continue; }
+        if (valueFlags.has(t)) { i += 2; continue; }
         if (t.startsWith("-")) { i += 1; continue; }
         break;
       }
@@ -253,6 +271,7 @@ function agentBinOf(argvOrLine) {
         i += 1;
         while (i < tokens.length && tokens[i].startsWith("-")) {
           if (tokens[i] === "--") { i += 1; break; }
+          if (BUN_VALUE_FLAGS.has(tokens[i])) { i += 2; continue; }
           i += 1;
         }
       }
@@ -427,13 +446,20 @@ function cleanGitEnv(env) {
   return out;
 }
 
-function hasEnclosingGitRepo(realTop, home = os.homedir()) {
+function hasEnclosingGitRepo(realTop, home = os.homedir(), realCommon = null) {
   let realHome = null;
   try { realHome = home ? fs.realpathSync.native(home) : null; } catch { realHome = null; }
   let dir = path.dirname(realTop);
   while (dir && dir !== path.dirname(dir)) {
-    if (dir !== realHome && fs.lstatSync(path.join(dir, ".git"), { throwIfNoEntry: false })) {
-      return true;
+    const dotGit = path.join(dir, ".git");
+    const stat = dir !== realHome ? fs.lstatSync(dotGit, { throwIfNoEntry: false }) : null;
+    if (stat) {
+      // Allow legitimate in-repo worktrees (e.g. <repo>/.claude/worktrees/<name>) whose enclosing .git IS realCommon.
+      let realDotGit = null;
+      if (stat.isDirectory()) {
+        try { realDotGit = fs.realpathSync.native(dotGit); } catch { realDotGit = null; }
+      }
+      if (!realCommon || realDotGit !== realCommon) return true;
     }
     dir = path.dirname(dir);
   }
@@ -466,7 +492,7 @@ function verifyGitLayout(top, own, common, home = os.homedir()) {
   const commonRoot = realCommon.endsWith("/.git") ? realCommon.slice(0, -5) : realCommon;
   const commonInsideTop = realCommon === realTop || realCommon.startsWith(`${realTop}${path.sep}`)
     || commonRoot === realTop || commonRoot.startsWith(`${realTop}${path.sep}`);
-  if (!commonInsideTop && !hasEnclosingGitRepo(realTop, home) && path.dirname(realOwn) === worktreesDir) {
+  if (!commonInsideTop && !hasEnclosingGitRepo(realTop, home, realCommon) && path.dirname(realOwn) === worktreesDir) {
     try {
       const commonPtr = fs.readFileSync(path.join(realOwn, "commondir"), "utf8").trim();
       const gitdirPtr = fs.readFileSync(path.join(realOwn, "gitdir"), "utf8").trim();
