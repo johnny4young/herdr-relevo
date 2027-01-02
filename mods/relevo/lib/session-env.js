@@ -24,13 +24,21 @@ export const shellArgv = (script, ...args) => [
 
 function shellLayout(launch) {
   if (!Array.isArray(launch)) return null;
-  for (let i = 0; i < launch.length; i++) {
-    if (launch[i] === SHELL_DISPATCH && launch[i + 1] === "sh" && i + 2 < launch.length) {
+  for (let i = 2; i + 2 < launch.length; i++) {
+    if (
+      /(?:^|\/)sh$/.test(String(launch[i - 2]))
+      && launch[i - 1] === "-c"
+      && launch[i] === SHELL_DISPATCH
+      && launch[i + 1] === "sh"
+    ) {
       return { script: i + 2, args: i + 3 };
     }
   }
-  const ilc = launch.indexOf("-ilc");
-  if (ilc >= 0 && ilc + 1 < launch.length) return { script: ilc + 1, args: ilc + 3 };
+  for (let ilc = 1; ilc + 1 < launch.length; ilc++) {
+    if (launch[ilc] === "-ilc" && /(?:^|\/)(?:zsh|bash)$/.test(String(launch[ilc - 1]))) {
+      return { script: ilc + 1, args: ilc + 3 };
+    }
+  }
   return null;
 }
 

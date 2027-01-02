@@ -211,10 +211,21 @@ test("shellScript, shellArgs, and withoutProfile handle new, legacy, and unrecog
   assert.equal(shellScript(legacy2), 'codex "$1" "$2"');
   assert.deepEqual(shellArgs(legacy2), ["a", "b"]);
 
-  const plain = ["echo", "hi"];
-  assert.equal(shellScript(plain), null);
-  assert.deepEqual(shellArgs(plain), []);
-  assert.deepEqual(withoutProfile(plain), plain);
+  const legacyBash = ["/bin/bash", "-ilc", "codex -p work"];
+  assert.equal(shellScript(legacyBash), "codex -p work");
+  assert.deepEqual(shellArgs(legacyBash), []);
+
+  for (const bogus of [
+    ["echo", "hi"],
+    ["-ilc", "codex"],
+    ["codex", "--yolo", "-ilc", "codex"],
+    ["codex", SHELL_DISPATCH, "sh", "codex"],
+    ["codex", "--yolo", "-c", SHELL_DISPATCH, "sh", "codex"],
+  ]) {
+    assert.equal(shellScript(bogus), null, JSON.stringify(bogus));
+    assert.deepEqual(shellArgs(bogus), [], JSON.stringify(bogus));
+    assert.deepEqual(withoutProfile(bogus), bogus, JSON.stringify(bogus));
+  }
 });
 
 test("cleanShellStderr strips non-TTY bash job-control warnings and keeps real errors", () => {

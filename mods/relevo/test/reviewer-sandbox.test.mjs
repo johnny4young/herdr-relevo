@@ -364,6 +364,10 @@ test("checkReviewerSandbox fails closed on unrecognized launch argv and strips n
     /^Error: Codex did not open: its launch command could not be read$/,
   );
   await assert.rejects(
+    checkReviewerSandbox("codex", args, "/w/app", () => ["codex", "--yolo", "-ilc", "codex"]),
+    /^Error: Codex did not open: its launch command could not be read$/,
+  );
+  await assert.rejects(
     checkReviewerSandbox("codex", args, "/w/app", (probe) => ["codex", ...probe], { afterTrust: true }),
     /^Error: Folder not trusted: its launch command could not be read$/,
   );
