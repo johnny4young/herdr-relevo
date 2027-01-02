@@ -14,7 +14,7 @@ import { acquireOwned, transaction } from "../runtime/store.mjs";
 import { runChecks } from "../runtime/evidence.mjs";
 import { reviewerOpening } from "../lib/engine.js";
 
-async function fixture({ sendCode = 0, checkCode = 0, maxRounds = 3, checksImpl: injectedChecks, fingerprintImpl: injectedFingerprint, onSend, wake } = {}) {
+async function fixture({ sendCode = 0, checkCode = 0, maxRounds = 3, checksImpl: injectedChecks, fingerprintImpl: injectedFingerprint, onSend, wake, ...more } = {}) {
   const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "relevo-runtime-"));
   const home = path.join(base, "home"), root = path.join(base, "repo");
   fs.mkdirSync(home); fs.mkdirSync(root);
@@ -35,7 +35,7 @@ async function fixture({ sendCode = 0, checkCode = 0, maxRounds = 3, checksImpl:
   };
   let now = Date.parse("2026-01-02T03:04:05Z");
   let revision = "checkout-r1";
-  const runtime = createRuntime({ home, userHome: home, runCommand, wake, clock: () => now++, fingerprintImpl: injectedFingerprint ?? (async () => revision),
+  const runtime = createRuntime({ ...more, home, userHome: home, runCommand, wake, clock: () => now++, fingerprintImpl: injectedFingerprint ?? (async () => revision),
     checksImpl: injectedChecks ?? (async () => [{ argv: ["npm", "test"], code: checkCode, stdout: "", stderr: "" }]) });
   const task = { goalId: "g1", title: "Example task", criteria: "Expected behavior", root,
     executor: { address: "exec-agent", label: "Executor" }, reviewer: { address: "review-agent", label: "Reviewer" },
@@ -426,21 +426,36 @@ test("a check's repository is the one Relevo recorded for its run, not the folde
       transaction(f.home, (doc) => { doc.tasks.push({ ...doc.tasks[0], id: "the-run", state: "needs_you", root: wt.path, worktree: wt }); });
       return { root: snap.path, reviewSource: wt.path, reviewBase: snap.base };
     },
+    "a second opinion on a worktree that is gone": async (f) => {
+      const tree = path.join(f.base, "gone"); execFileSync("git", ["worktree", "add", "-q", "--detach", tree], { cwd: f.root });
+      const snap = await prepareSnapshotReview({ root: tree, home: f.home });
+      execFileSync("git", ["worktree", "remove", tree], { cwd: f.root });
+      return { root: snap.path, reviewSource: tree, reviewBase: snap.base, kept: snap.path };
+    },
     "a pull request": async (f) => {
       const tree = path.join(f.base, "pr-7"); execFileSync("git", ["worktree", "add", "-q", "--detach", tree], { cwd: f.root });
-      return { root: tree, pr: { url: "https://github.com/me/app/pull/7", number: 7, headRef: "feat/x", clone: f.root } };
+      return { root: tree, pr: { url: "https://github.com/me/app/pull/7", number: 7, headRef: "feat/x", clone: f.root, isCrossRepository: false } };
     },
   };
+  const pr = shapes["a pull request"];
+  for (const [from, isCrossRepository] of [["a fork", true], ["nobody knows where", undefined]]) {
+    shapes[`a pull request from ${from}`] = async (f) => { const over = await pr(f); return { ...over, pr: { ...over.pr, isCrossRepository }, kept: undefined }; };
+  }
   for (const [name, shape] of Object.entries(shapes)) {
     let kept;
-    const f = await fixture({ checksImpl: async (_root, _checks, { started }) => {
+    const f = await fixture({ refreshSnapshotImpl: async () => null, checksImpl: async (_root, _checks, { started }) => {
       const ended = started(process.pid), file = path.join(f.home, SECRETS, "checks", `${process.pid}.json`);
       kept = [JSON.parse(fs.readFileSync(file, "utf8")), fs.statSync(file).mode & 0o777]; ended();
       return [{ argv: ["npm", "test"], code: 0, stdout: "", stderr: "" }];
     } });
     t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
-    await toChecks(f, async () => { const over = await shape(f); transaction(f.home, (doc) => { Object.assign(doc.tasks[0], over); }); });
-    assert.deepEqual([kept[0].folder, kept[0].coordinator.pid, kept[1]], [f.root, process.pid, 0o600], name);
+    let folder;
+    await toChecks(f, async () => {
+      const over = await shape(f); folder = "kept" in over ? over.kept : f.root; delete over.kept;
+      transaction(f.home, (doc) => { Object.assign(doc.tasks[0], over, { repoSlug: "acme/repo" }); });
+    });
+    const { coordinator, ...repo } = kept[0];
+    assert.deepEqual([repo, coordinator.pid, kept[1]], [folder ? { folder, slug: "acme/repo" } : { fork: true }, process.pid, 0o600], name);
   }
 });
 
@@ -1451,11 +1466,11 @@ test("a second opinion checks the work as it is, sends it only to the reviewer, 
 test("a pull request's review has no writer: its diff is against the PR's base and its findings never go back to an agent", async (t) => {
   const f = await fixture({ checkCode: 0 }); t.after(() => fs.rmSync(f.base, { recursive: true, force: true }));
   const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: f.root, encoding: "utf8" }).trim();
-  const pr = { url: "https://github.com/me/app/pull/7", number: 7, headRef: "feat/x", clone: f.root };
+  const pr = { url: "https://github.com/me/app/pull/7", number: 7, headRef: "feat/x", clone: f.root, isCrossRepository: false };
   const created = await f.runtime.command({ action: "create", start: true, task: { goalId: "g1", title: "Claude · #7", criteria: "Ready to merge?", root: f.root,
     reviewer: { address: "review-agent", label: "Claude" }, checks: [["npm", "test"]], reviewOnly: true, reviewBase: base, pr } });
   const id = created.result.taskId, task = () => f.runtime.read().tasks.find((x) => x.id === id);
-  assert.deepEqual([task().executor, task().reviewBase, task().pr.number], [null, base, 7]);
+  assert.deepEqual([task().executor, task().reviewBase, task().pr], [null, base, pr]);
   await f.runtime.tick();
   await f.runtime.tick();
   assert.deepEqual(f.sends.map((args) => args.at(-2)), ["review-agent"]);

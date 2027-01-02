@@ -89,9 +89,10 @@ test("a second opinion from a subfolder reviews the repository only when the fol
 
 test("every reviewer of a deep review carries the rules and the note", async () => {
   answer("/work/review");
-  await startDeepReview({ repo: "acme/app", number: 7, url: "https://github.com/acme/app/pull/7", title: "Fix", headRefOid: "b".repeat(40), headRefName: "fix", baseRefName: "main" }, "/work/app", fakeCx());
+  await startDeepReview({ repo: "acme/app", number: 7, url: "https://github.com/acme/app/pull/7", title: "Fix", headRefOid: "b".repeat(40), headRefName: "fix", baseRefName: "main", isCrossRepository: false }, "/work/app", fakeCx());
   assert.ok(created().length > 0);
   for (const one of created()) assert.deepEqual(one, [RULES, NOTE]);
+  assert.equal(sent.find((p) => p.action === "create").task.pr.isCrossRepository, false, "its checks can use the repository's secrets");
   const { repo, root } = sent.find((p) => p.action === "load-review-rules");
   assert.deepEqual([repo, root], ["acme/app", "/work/app"]);
 });

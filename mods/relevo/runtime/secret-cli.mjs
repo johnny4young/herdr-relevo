@@ -22,7 +22,7 @@ import {
 import { gitRead, githubRepo, withoutLogin } from "../lib/git.js";
 import { baseBin } from "../lib/revive.js";
 import { isAgent } from "../lib/terminals.js";
-import { processIdentity, selfProcessIdentity } from "./process.mjs";
+import { processIdentity } from "./process.mjs";
 import { alive, atomicText, ensurePrivateDir, pause, readRegularJson, updateLocked, withFileLock } from "./store.mjs";
 
 const cliPath = fileURLToPath(import.meta.url);
@@ -228,32 +228,37 @@ function isAgentTerminal(term, tid) {
   return [name, ...argv.slice(0, 2)].some((word) => baseBin(word));
 }
 
-// The runs coordinator, as runtime/cli.mjs starts it.
+// The runs coordinator, as runtime/cli.mjs starts it. Another command made to look like it has no record, so it is refused.
 export const isCoordinator = (argv) => argv?.at(-1) === "serve" && argv.at(-3) === "--home" && Boolean(argv.at(-4)?.endsWith("/runtime/cli.mjs"));
 
 const checksDir = (home) => path.join(path.resolve(home), STATE_ROOT_REL, "secrets", "checks");
 
 // For runCheck's `started`. One coordinator runs every repository's checks, so each check's repository is kept by its
-// pid while it runs. Without a record the check still runs, and is refused secrets.
-export const recordCheck = (folder, home = os.homedir()) => (pid) => {
+// pid while it runs: its `folder` and GitHub `slug`, or `fork`. Without a record the check still runs, and is refused
+// secrets. The start time is read each time, because on Linux it moves when the clock is set.
+export const recordCheck = (repo, home = os.homedir()) => (pid) => {
   try {
     const file = path.join(checksDir(home), `${pid}.json`);
-    atomicText(file, JSON.stringify({ coordinator: { pid: process.pid, started: selfProcessIdentity()?.started }, folder }), { boundary: path.join(path.resolve(home), STATE_ROOT_REL) });
+    atomicText(file, JSON.stringify({ ...repo, coordinator: { pid: process.pid, started: processIdentity(process.pid)?.started } }), { boundary: path.join(path.resolve(home), STATE_ROOT_REL) });
     return () => { try { fs.rmSync(file, { force: true }); } catch { /* sweepDrops takes it */ } };
   } catch { return null; }
 };
 
 // A record left by a coordinator that was killed names that one: its pid and its start time both have to match.
-function checkFolder(pid, coordinator, home) {
+function recordedCheck(pid, coordinator, home) {
+  let read = {};
   try {
     const file = path.join(checksDir(home), `${pid}.json`);
-    let read = readRegularJson(file);
+    read = readRegularJson(file);
     // It is written right after the check starts.
-    for (let tries = 0; read.status === "missing" && tries < 10; tries++) { pause(100); read = readRegularJson(file); }
-    const by = read.data?.coordinator;
-    if (by?.pid === coordinator && by.started && by.started === processIdentity(coordinator)?.started && read.data.folder) return read.data.folder;
+    for (let tries = 0; read.status === "missing" && tries < 40; tries++) { pause(100); read = readRegularJson(file); }
   } catch { /* refused below */ }
-  throw Error("Could not tell which run this check belongs to");
+  if (read.status === "missing") throw Error("The runs coordinator kept no record of this check. If it has been running since before Relevo was updated, it has to finish its runs or restart first");
+  const { coordinator: by, folder, slug, fork } = read.data ?? {};
+  if (by?.pid !== coordinator || !by.started || by.started !== processIdentity(coordinator)?.started) throw Error("Could not tell which run this check belongs to");
+  if (fork) throw Error("This check runs a pull request from another repository, or from one Relevo can't tell, so it gets no secrets");
+  if (!folder) throw Error("Could not tell which run this check belongs to");
+  return { folder, slug };
 }
 
 function liveTerminal(tid, execSync) {
@@ -271,12 +276,12 @@ function liveTerminal(tid, execSync) {
 }
 
 // What an agent starts with `hc run` has a terminal of its own, so the agent is looked for in the ones above it too.
-// One above an agent can be gone: a run's agents outlive what started them. Nothing above the coordinator decides: it runs
-// the checks of every repository.
+// One above an agent can be gone: a run's agents outlive what started them. Under the
+// coordinator there are only checks and what they start, whatever it looks like: Relevo opens no agent there.
 function agentOf(tid, term, execSync) {
   let agent = null;
   for (let hops = 0; hops < 32; hops++) {
-    if (isCoordinator(term.argv) || isCoordinator(term.foreground?.argv)) return agent ?? { tid, check: true };
+    if (isCoordinator(term.argv) || isCoordinator(term.foreground?.argv)) return { tid, check: true };
     if (isReviewerTerminal(term)) throw Error("Reviewer agents cannot request or use secrets");
     if (!agent && isAgentTerminal(term, tid)) agent = { tid, folder: secretFolder(term) };
     if (!term.parent) return agent;
@@ -316,7 +321,7 @@ function verifyCallerTerminal(env, execSync = execFileSync, { requireTerminal = 
   if (!matched) throw Error(`This process does not belong to terminal ${tid}. ${PERSON_HINT}`);
   if (agent?.check) {
     if (agent.tid !== tid) throw Error("A run's check has to call relevo-secret itself, not through hc run");
-    return { ...agent, agent: true, folder: checkFolder(below, pid, home) };
+    return { ...agent, agent: true, ...recordedCheck(below, pid, home) };
   }
   return agent ? { ...agent, agent: true } : { tid, agent: false };
 }
@@ -412,7 +417,8 @@ function repoFor(caller, flags, env, cwd, execSync) {
   if (!caller?.agent) return flags.repo ?? env.RELEVO_REPO ?? inferRepoScope(cwd, execSync);
   const own = inferRepoScope(caller.folder, execSync);
   if (!flags.repo || flags.repo === own) return own;
-  const origin = caller.folder ? githubRepo(withoutLogin(gitText(caller.folder, execSync, "remote", "get-url", "origin"))) : null;
+  // A check's is the one its run began with: its code can change origin.
+  const origin = caller.check ? caller.slug : caller.folder ? githubRepo(withoutLogin(gitText(caller.folder, execSync, "remote", "get-url", "origin"))) : null;
   if (origin?.toLowerCase() === flags.repo.toLowerCase()) return flags.repo;
   throw Error(`This ${caller.check ? "check" : "agent"} works in ${[own, origin].filter(Boolean).join(", ") || "no repository"} and cannot use secrets for ${flags.repo}`);
 }

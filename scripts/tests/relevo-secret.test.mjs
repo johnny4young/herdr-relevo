@@ -11,7 +11,7 @@ import { inspect } from "node:util";
 import { buildRedactor, extractSecretAsks, normalizeScope, scopeChain } from "../../mods/relevo/lib/secrets.js";
 import { PROVIDERS } from "../../mods/relevo/lib/providers.js";
 import { createKeychainStore, createVaultStore, main, recordCheck } from "../../mods/relevo/runtime/secret-cli.mjs";
-import { runCheck, selfProcessIdentity } from "../../mods/relevo/runtime/process.mjs";
+import { processIdentity, runCheck } from "../../mods/relevo/runtime/process.mjs";
 
 // The suite can run in an agent's own terminal, which can't save secrets.
 delete process.env.HC_TERMINAL_ID;
@@ -424,6 +424,19 @@ test("only a person saves, removes or lists every secret, and a reviewer uses no
   assert.equal((await call(["names"], child, { t2: { ...shell, opening: 2 } })).code, 0, "a terminal that just opened is asked again");
 });
 
+test("a coordinator's start time that moved with the clock is the one each check is kept with", (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "relevo-secret-clock-")), bin = path.join(home, "bin"), was = process.env.PATH;
+  t.after(() => { process.env.PATH = was; fs.rmSync(home, { recursive: true, force: true }); });
+  fs.mkdirSync(bin); process.env.PATH = `${bin}:${was}`;
+  const kept = recordCheck({ folder: home }, home), started = (time) => {
+    fs.writeFileSync(path.join(bin, "ps"), `#!/bin/sh\necho 'S Sat Jan  2 ${time} 2027 node'\n`, { mode: 0o755 });
+    const ended = kept(process.pid), file = path.join(home, ".local/state/relevo/secrets/checks", `${process.pid}.json`);
+    const { coordinator } = JSON.parse(fs.readFileSync(file, "utf8")); ended();
+    return coordinator.started;
+  };
+  assert.deepEqual(["10:00:00", "10:00:07"].map(started), ["Sat Jan 2 10:00:00 2027", "Sat Jan 2 10:00:07 2027"]);
+});
+
 test("a check with no record, another coordinator's or one left by a crash gets no repository, nor does what it opens with hc run", async (t) => {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-secret-check-")));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
@@ -433,31 +446,41 @@ test("a check with no record, another coordinator's or one left by a crash gets 
   fs.writeFileSync(path.join(tmp, "hc"), `#!/bin/sh\ncat '${tmp}'/"$3.json"\n`, { mode: 0o755 });
   const coordinator = ["node", "/opt/relevo/runtime/cli.mjs", "--home", "/app", "serve"];
   const terminal = (id, over, argv) => fs.writeFileSync(path.join(tmp, `${id}.json`), JSON.stringify({ state: "live", pid: process.pid, ...over, foreground: { pid: process.pid, cwd: web, argv } }));
-  terminal("t1", {}, coordinator); terminal("t2", { parent: "t1" }, ["node", "secret-cli.mjs"]); terminal("t3", { parent: "t1" }, ["claude"]);
+  terminal("t1", {}, coordinator); terminal("t2", { parent: "t1" }, ["node", "secret-cli.mjs"]); terminal("t3", { parent: "t1" }, ["claude"]); terminal("t4", { parent: "t1", labels: { "agent.account": "x" } }, ["node", "secret-cli.mjs"]);
   const vault = path.join(tmp, "vault.json");
-  fs.writeFileSync(vault, JSON.stringify({ "repo:api::API": "fake", "repo:web::WEB": "fake" }), { mode: 0o600 });
+  fs.writeFileSync(vault, JSON.stringify({ "repo:api::API": "fake", "repo:web::WEB": "fake", "repo:acme/api::SLUG": "fake", "repo:acme/web::THEIRS": "fake" }), { mode: 0o600 });
   const check = (started, tid = "t1", args = ["list"]) => runCheck([process.execPath, cli, ...args], { cwd: api, started,
     env: { ...process.env, HOME: tmp, PATH: `${tmp}:${process.env.PATH}`, HC_TERMINAL_ID: tid, RELEVO_SECRET_BACKEND: "vault", RELEVO_SECRET_VAULT: vault } });
   const kept = (record) => (pid) => { fs.mkdirSync(checks, { recursive: true }); fs.writeFileSync(path.join(checks, `${pid}.json`), JSON.stringify(record)); };
 
   // Two repositories' checks at once.
-  assert.deepEqual((await Promise.all([api, web].map((dir) => check(recordCheck(dir, tmp))))).map((r) => r.stdout), ["API\trepo:api\n", "WEB\trepo:web\n"]);
+  assert.deepEqual((await Promise.all([api, web].map((folder) => check(recordCheck({ folder }, tmp))))).map((r) => r.stdout), ["API\trepo:api\n", "WEB\trepo:web\n"]);
   assert.deepEqual(fs.readdirSync(checks), []);
 
-  const self = { pid: process.pid, started: selfProcessIdentity().started };
-  const refused = { "no record": undefined, "another coordinator's": kept({ coordinator: { ...self, pid: process.ppid }, folder: api }),
+  const self = { pid: process.pid, started: processIdentity(process.pid).started };
+  const refused = { "another coordinator's": kept({ coordinator: { ...self, pid: process.ppid }, folder: api }),
     "one from before this process had its pid": kept({ coordinator: { ...self, started: "Thu Jan  1 00:00:00 1970" }, folder: api }),
     "no start time": kept({ coordinator: { pid: process.pid }, folder: api }), "no folder": kept({ coordinator: self }), "not a record": kept("x") };
   for (const [name, started] of Object.entries(refused)) {
     const r = await check(started);
     assert.deepEqual([r.code, r.stdout, r.stderr], [1, "", "Could not tell which run this check belongs to\n"], name);
   }
-  assert.match((await check(recordCheck(api, tmp), "t2")).stderr, /has to call relevo-secret itself, not through hc run/);
-  assert.equal((await check(null, "t3")).stdout, "WEB\trepo:web\n", "an agent under the coordinator keeps its own folder");
+  assert.match((await check()).stderr, /kept no record of this check\. If it has been running since before Relevo was updated, it has to finish its runs or restart/);
+  assert.match((await check(recordCheck({ fork: true }, tmp))).stderr, /^This check runs a pull request from another repository.* so it gets no secrets\n$/);
+  for (const tid of ["t2", "t3", "t4"]) {
+    assert.match((await check(recordCheck({ folder: api }, tmp), tid)).stderr, /has to call relevo-secret itself, not through hc run/, "even when it looks like an agent");
+  }
+
+  // `owner/repo` is the one its run began with, not what origin says now.
+  execFileSync("git", ["-C", api, "remote", "add", "origin", "https://github.com/acme/web.git"]);
+  const byRepo = async (repo, slug) => { const r = await check(recordCheck({ folder: api, slug }, tmp), "t1", ["list", "--repo", repo]); return r.stdout || r.stderr; };
+  assert.equal(await byRepo("acme/api", "acme/api"), "SLUG\trepo:acme/api\n");
+  assert.match(await byRepo("acme/web", "acme/api"), /This check works in api, acme\/api and cannot use secrets for acme\/web/);
+  assert.match(await byRepo("acme/web"), /This check works in api and cannot use secrets for acme\/web/);
 
   // A check stopped at its limit leaves no record either.
   let pid;
-  const stopped = await runCheck(["sleep", "30"], { timeout: 50, started: (p) => { pid = p; const ended = recordCheck(api, tmp)(p); assert.ok(fs.existsSync(path.join(checks, `${p}.json`))); return ended; } });
+  const stopped = await runCheck(["sleep", "30"], { timeout: 50, started: (p) => { pid = p; const ended = recordCheck({ folder: api }, tmp)(p); assert.ok(fs.existsSync(path.join(checks, `${p}.json`))); return ended; } });
   assert.deepEqual([stopped.code, fs.existsSync(path.join(checks, `${pid}.json`))], ["timeout", false]);
 });
 
