@@ -3,6 +3,8 @@ import * as config from "./config.js";
 import { CLI_FOUND, agentAccounts } from "./accounts.js";
 import { isExplicitCodexList, pos } from "./lib/launch.js";
 import { DEFAULT_CODEX_HOME, codexHomeEnvPrefix, normalizeCodexRelHome } from "./lib/codex-home.js";
+import { sha256Hex } from "./lib/glance.js";
+import { isLinux } from "./lib/platform.js";
 import { agyUsage, parseCodexRateLimits, providerOf } from "./lib/providers.js";
 import { shellArgv, wrapServerLaunch, withoutProfile } from "./lib/session-env.js";
 import { nodeBin } from "./runtime-cli.js";
@@ -19,18 +21,18 @@ const CODEX_GRACE_MS = 30000;
 const CODEX_EVERY_MS = 5 * 60_000;
 const UNSUPPORTED_SUBCOMMAND_RE = /(?:unrecognized|unknown|invalid|no such)\s+(?:sub)?command/i;
 const SIGN_IN_RE = /auth|log(?:ged)? ?in|sign(?:ed)? ?in/i;
-const dirHashes = new Map();
 
 // Prints the folder Codex keeps its login in, only when codex is OpenAI's signed binary or its npm entry point. Anything
-// else (an alias, a function, a wrapper, a version manager's shim) can choose another folder. The shell files can leave
-// a line open, so the mark starts its own.
+// else (an alias, a function, a wrapper, a version manager's shim) can choose another folder. Runs in zsh, bash or sh;
+// outside macOS only the npm entry point passes. The shell files can leave a line open, so the mark starts its own.
 const HOME_MARK = "relevo-codex-home=";
 const OPENAI = 'identifier "codex" and anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"';
-const CODEX_HOME_SCRIPT = [
-  '[[ "$(builtin whence -w codex)" == "codex: command" ]]',
-  'p=$(builtin whence -p codex)',
-  '{ [[ ${p:A} == */node_modules/@openai/codex/bin/codex.js ]] || command codesign -v -R="$1" "${p:A}" 2>/dev/null; }',
-  `builtin print -r -- $'\\n'"${HOME_MARK}\${CODEX_HOME:-$HOME/.codex}"`,
+export const CODEX_HOME_SCRIPT = [
+  '{ [ -z "${ZSH_VERSION:-}" ] || [ "$(builtin whence -w codex)" = "codex: command" ]; }',
+  'p=$(command -v codex)',
+  'case "$p" in /*) p=$(command readlink -f "$p") ;; *) command false ;; esac',
+  `case "$p" in */node_modules/@openai/codex/bin/codex.js) ;; *) [ "$(command uname -s)" = Darwin ] && command codesign -v -R='${OPENAI}' "$p" 2>/dev/null ;; esac`,
+  `command printf '\\n%s\\n' "${HOME_MARK}\${CODEX_HOME:-$HOME/.codex}"`,
 ].join(" && ");
 
 // The last read of each launcher, { startedAt, at, limits | error }. Shared, so a reload of the mods keeps the wait.
@@ -72,18 +74,20 @@ async function getJSON(url, headers) {
   return r.json().catch(() => { throw new Error("unreadable usage answer"); });
 }
 
-// Claude Code names each profile's Keychain item after a hash of its config dir.
+// Claude Code stores OAuth tokens in Keychain on macOS and <claudeDir>/.credentials.json on Linux.
 async function claudeToken(dir) {
   const path = `${home()}/${dir}`;
-  let hash = dirHashes.get(path);
-  if (!hash) {
-    const h = await exec("sh", ["-c", 'printf %s "$1" | shasum -a 256', "sh", path], { timeout: FETCH_TIMEOUT_MS });
-    hash = h.stdout.slice(0, 8);
-    if (hash) dirHashes.set(path, hash);
+  let raw;
+  if (isLinux()) {
+    raw = await readTextFile(`${path}/.credentials.json`).catch(() => null);
+    if (!raw?.trim()) throw new Error("no Claude credentials");
+  } else {
+    const hash = sha256Hex(path).slice(0, 8);
+    const r = await exec("security", ["find-generic-password", "-s", `Claude Code-credentials-${hash}`, "-w"], { timeout: FETCH_TIMEOUT_MS });
+    if (r.code !== 0) throw new Error("no Keychain item");
+    raw = r.stdout;
   }
-  const r = await exec("security", ["find-generic-password", "-s", `Claude Code-credentials-${hash}`, "-w"], { timeout: FETCH_TIMEOUT_MS });
-  if (r.code !== 0) throw new Error("no Keychain item");
-  const oauth = parseLogin(r.stdout).claudeAiOauth ?? {};
+  const oauth = parseLogin(raw).claudeAiOauth ?? {};
   if (oauth.expiresAt && oauth.expiresAt < Date.now()) throw new Error("token expired");
   if (!oauth.accessToken) throw new Error("missing access token");
   return oauth.accessToken;
@@ -163,7 +167,7 @@ async function usesDefaultLogin(account) {
   const relHome = normalizeCodexRelHome(account?.home) ?? DEFAULT_CODEX_HOME;
   if (relHome !== DEFAULT_CODEX_HOME) return false;
   if ((account?.launcher?.trim() || "codex") !== "codex") return false;
-  const [cmd, ...args] = shellArgv(CODEX_HOME_SCRIPT, OPENAI);
+  const [cmd, ...args] = shellArgv(CODEX_HOME_SCRIPT);
   const r = await exec(cmd, args, { timeout: FETCH_TIMEOUT_MS }).catch(() => null);
   return String(r?.stdout ?? "").split(/\r?\n/).includes(`${HOME_MARK}${home()}/.codex`);
 }

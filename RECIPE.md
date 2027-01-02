@@ -447,7 +447,7 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
   `notify`, `openOverlay`, `playSound`, `readTextFile`, `writeTextFile`, `watchFolder`, `nextCommand`, `window`; commands `tab.new`, `space.new`,
   `space.close`, `pane.split`, `pane.focus`, `agent.focus`, `layout.select`, `layout.show`, `layout.toggle`.
 - **Programs**: `terminal-notifier` or `osascript`, or `notify-send` on Linux (when Herdr has no `systemNotify`), `dd`, `awk`, `grep`, `/usr/bin/trash`, `open` (on Linux `gio trash` or `trash-put`, and `xdg-open`), `mv -n`, `mkdir`, `find`, `git`, `gh` (GraphQL for PRs, `pr list --state merged`, `pr view`), `hc read`/`hc send`/`hc label`, `security`
-  (Keychain), the account launchers.
+  (Keychain on macOS; `<claudeDir>/.credentials.json` on Linux), the account launchers.
 
 ## Watch out
 
@@ -459,7 +459,7 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
 - Herdr can't delete a shared key, only set it to null; don't use shared state for debugging.
 - The diff starts at the first `@@`; the file headers before it are not rows.
 - The folders file keeps the space-folders mod's format (`list`, `of`, `at`), so switching back to that mod keeps them.
-- Quotas need Claude Code's Keychain item per config dir (`Claude Code-credentials-<sha256(dir)[0:8]>`); an
+- Quotas need Claude Code's Keychain item per config dir (`Claude Code-credentials-<sha256(dir)[0:8]>`) on macOS or `<claudeDir>/.credentials.json` on Linux; an
   expired token is skipped, never refreshed.
 - Plain containers can't be scrolled from code and virtual lists forbid handlers in rows, so while the keyboard
   moves down Reviews hides what is above the selection (keeping one) and shows "↑ N above · Esc".
