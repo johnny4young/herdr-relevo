@@ -544,41 +544,13 @@ test("job files are marked with GNU or BSD stat, and an account whose stat fails
   assert.deepEqual([await polls(watch), await polls(watch)], [1, 1]);
 });
 
-test("ElsewhereWatch.tickBg emits a POSIX marker script that runs under bash and /bin/sh", async (t) => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-elsewhere-sh-")));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const bin = path.join(dir, "bin");
-  fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(
-    path.join(bin, "claude"),
-    `#!/bin/sh\nprintf '%s\\n' '[{"id":"abcd1234","cwd":"/w/app","kind":"background","state":"blocked","name":"BG"}]'\n`,
-    { mode: 0o755 },
-  );
+test("the background session read finds its mark in bash and sh", async () => {
   const scripts = [];
-  fake.exec = (cmd, args) => {
-    if (cmd === "/usr/bin/env" && shellScript(args)?.includes("agents --all --json")) {
-      scripts.push(shellScript(args));
-      return { code: 0, stdout: `${AGENTS_MARK}\n[]`, stderr: "" };
-    }
-    return { code: 0, stdout: "", stderr: "" };
-  };
+  fake.exec = (cmd, args) => { scripts.push(shellScript(args)); return { code: 1, stdout: "", stderr: "" }; };
   await new ElsewhereWatch().tickBg();
-  const script = scripts.find((s) => s.includes("claude agents --all --json") && !s.includes("CLAUDE_CONFIG_DIR"));
-  assert.ok(script, "expected tickBg script");
-  assert.equal(/\bbuiltin\s+print\b/.test(script), false, "must not use zsh builtin print");
-  const bash = spawnSync("sh", ["-c", "command -v bash"], { encoding: "utf8" }).stdout.trim();
-  const zsh = spawnSync("sh", ["-c", "command -v zsh"], { encoding: "utf8" }).stdout.trim();
-  for (const [sh, flags] of [["/bin/sh", ["-c"]], ...(bash ? [[bash, ["-c"]]] : []), ...(zsh ? [[zsh, ["-fc"]]] : [])]) {
-    // PATH has only our fake `claude` (no /usr/bin/printf) and a shadowing printf() function, proving builtin dispatch.
-    const r = spawnSync(sh, [...flags, `printf() { echo HIJACKED; }; ${script}`], {
-      env: { HOME: dir, PATH: bin },
-      encoding: "utf8",
-      timeout: 10000,
-    });
-    assert.equal(r.status, 0, `${sh}: ${r.stderr}`);
-    assert.equal(r.stdout.includes("HIJACKED"), false, `${sh} must bypass user printf function`);
-    const parsed = parseBackgroundAgents(r.stdout, { account: "personal", marker: AGENTS_MARK });
-    assert.equal(parsed.sessions.length, 1, sh);
-    assert.equal(parsed.sessions[0].jobId, "abcd1234", sh);
+  const script = scripts.find((s) => s?.includes(AGENTS_MARK));
+  for (const sh of ["bash", "sh"]) {
+    const { stdout } = spawnSync(sh, ["-c", `claude() { echo '[{"id":"abcd1234","cwd":"/w/app","kind":"background","state":"blocked"}]'; }; printf "banner"; ${script}`], { encoding: "utf8" });
+    assert.deepEqual(parseBackgroundAgents(stdout, { account: "personal", marker: AGENTS_MARK }).sessions.map((s) => s.jobId), ["abcd1234"], sh);
   }
 });

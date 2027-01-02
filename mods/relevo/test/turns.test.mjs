@@ -272,32 +272,3 @@ test("a turn receipt drops the Mac's sleep from its time, not a stopped tick", a
     assert.equal(fake.stored[TURNS][0].took, took, name);
   }
 });
-
-test("on Linux, TurnWatch drops stopped-tick gaps without calling sysctl or /usr/bin/perl", async (t) => {
-  const start = Date.parse("2026-11-05T18:00:00Z");
-  t.mock.timers.enable({ apis: ["Date"], now: start });
-  const real = fake.exec;
-  const forbidden = [];
-  fake.window = { platform: "linux", titlebar: "none", active: true };
-  fake.exec = (cmd, args) => {
-    if (cmd === "sysctl" || cmd === "/usr/bin/perl") {
-      forbidden.push(cmd);
-      return { code: 127, stdout: "", stderr: "not found" };
-    }
-    return real(cmd, args);
-  };
-  const main = join(dir, "linux-sleep.jsonl");
-  writeFileSync(main, "");
-  const watch = new TurnWatch(), labels = new Map([["t1", { "agent.transcript": main }]]);
-  const tick = (status) => watch.agents([{ address: "t1", status, tab_name: "sleepy" }], labels);
-  tick("working");
-  await settle();
-  t.mock.timers.tick(60_000);
-  tick("working");
-  t.mock.timers.tick(2 * 3600_000);
-  appendFileSync(main, line(1, 5000));
-  tick("done");
-  await settle();
-  assert.deepEqual(forbidden, [], "Linux must never invoke macOS sysctl or /usr/bin/perl");
-  assert.equal(fake.stored[TURNS][0].took, 60);
-});

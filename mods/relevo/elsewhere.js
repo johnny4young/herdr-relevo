@@ -181,7 +181,7 @@ export class ElsewhereWatch {
       const marks = prefetchedMarks ?? await this.jobMarks(launchers);
       const active = launchers.filter((a) => manual || Date.now() >= (this.bgBackoff.get(a.launcher) ?? 0));
       await Promise.all(active.map(async (a) => {
-        const [cmd, ...args] = shellArgv(`if [ -n "\${ZSH_VERSION:-}" ]; then builtin printf '\\n%s\\n' "${AGENTS_MARK}"; else command printf '\\n%s\\n' "${AGENTS_MARK}"; fi && ${a.launcher} agents --all --json`);
+        const [cmd, ...args] = shellArgv(`command printf '\\n%s\\n' "${AGENTS_MARK}" && ${a.launcher} agents --all --json`);
         const r = await exec(cmd, args, { timeout: BG_TIMEOUT_MS }).catch(() => null);
         if (r?.code === 0) {
           this.bgBackoff.delete(a.launcher);

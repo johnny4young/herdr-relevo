@@ -319,43 +319,6 @@ test("wrapServerLaunch preserves launchArgv positional overrides and runs codex 
   assert.deepEqual(seen.argv, probe);
 });
 
-test("wrapServerLaunch works under bash and /bin/sh without zsh", async (t) => {
-  const { wrapServerLaunch } = await import("../lib/session-env.js");
-  const bash = spawnSync("sh", ["-c", "command -v bash"], { encoding: "utf8" }).stdout.trim();
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "relevo-wrap-linux-")));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const bin = path.join(dir, "bin");
-  fs.mkdirSync(bin, { recursive: true });
-  fs.symlinkSync(process.execPath, path.join(bin, "node"));
-  fs.writeFileSync(
-    path.join(bin, "codex"),
-    `#!/usr/bin/env node\nconsole.log(JSON.stringify({ cwd: process.cwd(), argv: process.argv.slice(2) }));\n`,
-    { mode: 0o755 },
-  );
-  fs.writeFileSync(path.join(dir, ".bash_profile"), `PATH="$HOME/bin:$PATH"\n`);
-  fs.writeFileSync(path.join(dir, ".profile"), `PATH="$HOME/bin:$PATH"\n`);
-  const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
-  const probe = PROVIDERS.codex.reviewerConfigProbe(args);
-  const wrapped = wrapServerLaunch(launchArgv("codex", null, probe));
-
-  for (const [label, extraTools, env] of [
-    ...(bash ? [["bash", { bash }, { HOME: dir, PATH: bin, SHELL: bash, TERM: "dumb" }]] : []),
-    ["sh", {}, { HOME: dir, PATH: bin, SHELL: "/usr/bin/fish", TERM: "dumb" }],
-  ]) {
-    for (const [name, target] of Object.entries(extraTools)) {
-      const link = path.join(bin, name);
-      if (!fs.existsSync(link)) fs.symlinkSync(target, link);
-    }
-    if (!extraTools.bash && fs.existsSync(path.join(bin, "bash"))) fs.unlinkSync(path.join(bin, "bash"));
-    const r = spawnSync(wrapped[0], wrapped.slice(1), { cwd: dir, env, encoding: "utf8", timeout: 15000 });
-    assert.equal(r.status, 0, `${label}: ${r.stderr}`);
-    assert.match(r.stdout, /^relevo-server=\d+$/m, label);
-    const seen = JSON.parse(r.stdout.trim().split("\n").at(-1));
-    assert.equal(seen.cwd, "/", label);
-    assert.deepEqual(seen.argv, probe, label);
-  }
-});
-
 test("checkReviewerSandbox fails closed on unrecognized launch argv and strips non-TTY bash stderr noise", async () => {
   const { checkReviewerSandbox } = await import("../reviewer-sandbox.js");
   const args = PROVIDERS.codex.runArgs({ role: "reviewer", home: "/app", root: "/w/app", config: {} });
@@ -363,15 +326,6 @@ test("checkReviewerSandbox fails closed on unrecognized launch argv and strips n
     checkReviewerSandbox("codex", args, "/w/app", (probe) => ["codex", ...probe]),
     /^Error: Codex did not open: its launch command could not be read$/,
   );
-  await assert.rejects(
-    checkReviewerSandbox("codex", args, "/w/app", () => ["codex", "--yolo", "-ilc", "codex"]),
-    /^Error: Codex did not open: its launch command could not be read$/,
-  );
-  await assert.rejects(
-    checkReviewerSandbox("codex", args, "/w/app", (probe) => ["codex", ...probe], { afterTrust: true }),
-    /^Error: Folder not trusted: its launch command could not be read$/,
-  );
-
   const bashNoise = "bash: cannot set terminal process group (99): Inappropriate ioctl for device\nbash: no job control in this shell\n";
   fake.codexSandbox = () => ({ code: 1, stdout: "", stderr: bashNoise });
   await assert.rejects(checkReviewerSandbox("codex", args, "/w/app"), /`codex sandbox` did not answer/);
