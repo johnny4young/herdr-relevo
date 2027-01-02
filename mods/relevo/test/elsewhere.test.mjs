@@ -544,13 +544,11 @@ test("job files are marked with GNU or BSD stat, and an account whose stat fails
   assert.deepEqual([await polls(watch), await polls(watch)], [1, 1]);
 });
 
-test("the background session read finds its mark in bash and sh", async () => {
+test("the background session read finds its mark in bash", async () => {
   const scripts = [];
   fake.exec = (cmd, args) => { scripts.push(shellScript(args)); return { code: 1, stdout: "", stderr: "" }; };
   await new ElsewhereWatch().tickBg();
   const script = scripts.find((s) => s?.includes(AGENTS_MARK));
-  for (const sh of ["bash", "sh"]) {
-    const { stdout } = spawnSync(sh, ["-c", `claude() { echo '[{"id":"abcd1234","cwd":"/w/app","kind":"background","state":"blocked"}]'; }; printf "banner"; ${script}`], { encoding: "utf8" });
-    assert.deepEqual(parseBackgroundAgents(stdout, { account: "personal", marker: AGENTS_MARK }).sessions.map((s) => s.jobId), ["abcd1234"], sh);
-  }
+  const { stdout } = spawnSync("bash", ["-c", `claude() { echo '[{"id":"abcd1234","cwd":"/w/app","kind":"background","state":"blocked"}]'; }; printf "banner"; ${script}`], { encoding: "utf8" });
+  assert.deepEqual(parseBackgroundAgents(stdout, { account: "personal", marker: AGENTS_MARK }).sessions.map((s) => s.jobId), ["abcd1234"]);
 });

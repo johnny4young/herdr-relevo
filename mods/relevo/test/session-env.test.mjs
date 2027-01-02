@@ -20,12 +20,13 @@ for (const shell of ["both/zsh", "both/bash", "bash-only/bash", "own/bash", "own
 fs.mkdirSync(path.join(dir, "folder/zsh"), { recursive: true });
 fs.mkdirSync(path.join(dir, "none"));
 
+// Detached, as codex-rpc.mjs starts it: a shell's hangup goes to its whole process group.
 function run([cmd, ...args], env) {
-  const r = spawnSync(cmd, args, { cwd: dir, env: { HOME: dir, TERM: "dumb", ...env }, encoding: "utf8", timeout: 15_000 });
+  const r = spawnSync(cmd, args, { cwd: dir, env: { HOME: dir, TERM: "dumb", ...env }, encoding: "utf8", timeout: 15_000, detached: true });
   return { ...r, stdout: r.stdout.trim() };
 }
 
-test("macOS keeps zsh; Linux takes $SHELL when it is zsh or bash, then zsh, bash and sh", () => {
+test("macOS keeps zsh; Linux takes $SHELL when it is zsh or bash, then zsh and bash", () => {
   const started = (mac, bin, shell = "") => run(shellArgv('echo "$0 $1"', "a  b").map((w) => (w === SHELL_DISPATCH ? w.replace(MAC_MARK, mac ? "/" : "/none") : w)),
     { PATH: path.join(dir, bin), SHELL: shell.replace("~", dir) }).stdout;
   const ran = (name) => `${name} -ilc echo "$0 $1" ${path.basename(name)} a  b`;
@@ -33,7 +34,12 @@ test("macOS keeps zsh; Linux takes $SHELL when it is zsh or bash, then zsh, bash
   assert.equal(started(false, "both", "~/own/bash"), ran("own/bash"));
   for (const other of ["", "~/own/fish", "~/folder/zsh", "~/missing/bash", "own/bash"]) assert.equal(started(false, "both", other), ran("both/zsh"), other);
   assert.equal(started(false, "bash-only"), ran("bash-only/bash"));
-  assert.equal(started(false, "none"), "sh a  b");
+  const none = run(shellArgv("echo ran"), { PATH: path.join(dir, "none"), SHELL: "" });
+  assert.deepEqual([none.status, none.stdout, none.stderr], [127, "", "Relevo needs zsh or bash to run this.\n"]);
+});
+
+test("the launch keeps the person's own variables", { skip: !BASH && "needs bash" }, () => {
+  assert.equal(run(shellArgv('echo "$s $b"'), { PATH: "/usr/bin:/bin", SHELL: "", s: "x", b: "y" }).stdout, "x y");
 });
 
 test("a shellArgv launch gives back its script and arguments, and any other command gives none", () => {
@@ -47,17 +53,22 @@ test("a shellArgv launch gives back its script and arguments, and any other comm
   assert.deepEqual(wrapServerLaunch(withoutProfile(other)), other);
 });
 
-for (const [name, tools] of [["bash", { bash: BASH }], ["sh", {}]]) {
-  test(`${name} runs codex app-server from / with its exit code`, { skip: tools.bash === "" && "needs bash" }, () => {
-    const bin = `${name}-bin`;
-    fs.mkdirSync(path.join(dir, bin));
-    for (const [tool, target] of Object.entries(tools)) fs.symlinkSync(target, path.join(dir, bin, tool));
-    put(".profile", 'cd() { echo "cd hook"; }\ncommand cd "$HOME"\n');
-    const r = run(wrapServerLaunch(shellArgv('echo "$PWD $1"; exit 42', "a  b")), { PATH: path.join(dir, bin) });
-    assert.equal(r.status, 42, r.stderr);
-    assert.match(r.stdout, /^relevo-server=\d+\n\/ a {2}b$/);
-  });
-}
+test("bash runs codex app-server from / with its exit code, and leaves the shell files' own jobs running", { skip: !BASH && "needs bash" }, () => {
+  fs.mkdirSync(path.join(dir, "bin"));
+  fs.symlinkSync(BASH, path.join(dir, "bin/bash"));
+  put(".bash_profile", `shopt -s huponexit
+(trap 'echo hup > "$HOME/hup"; exit' HUP; : > "$HOME/ready"; i=0; while [ $i -lt 20 ]; do /bin/sleep 0.1; i=$((i + 1)); done) >/dev/null 2>&1 &
+while [ ! -e "$HOME/ready" ]; do /bin/sleep 0.1; done
+cd() { echo "cd hook"; }
+builtin cd "$HOME"
+`);
+  const r = run(wrapServerLaunch(shellArgv('echo "$PWD $1"; exit 42', "a  b")), { PATH: path.join(dir, "bin"), SHELL: "" });
+  fs.rmSync(path.join(dir, ".bash_profile"));
+  assert.equal(r.status, 42, r.stderr);
+  assert.match(r.stdout, /^relevo-server=\d+\n\/ a {2}b$/);
+  spawnSync("sleep", ["0.5"]);
+  assert.equal(fs.existsSync(path.join(dir, "hup")), false);
+});
 
 test("what bash says without a terminal is not a command's error", () => {
   const noise = "bash: cannot set terminal process group (-1): Inappropriate ioctl for device\nbash: no job control in this shell\n";
