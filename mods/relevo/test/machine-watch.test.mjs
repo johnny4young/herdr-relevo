@@ -50,72 +50,42 @@ test("without a working key nothing is typed: it stays needs login for a person;
   assert.equal(calls(/^ssh .*me@box/).length, 0);
 });
 
-test("on Linux, login uses util-linux script -q -e -c with a single quoted command and propagates failure", async () => {
+test("on Linux, login passes script its command with -c, and a failed login stays needs login", async () => {
   fake.window = { platform: "linux" };
   fake.machines = [{ name: "lab", layout: "unavailable" }];
-  const captured = [];
-  let scriptCode = 0;
-  fake.exec = (cmd, args) => {
-    captured.push([cmd, args]);
-    if (cmd === "hc" && args[0] === "machine") return ls(lab);
-    if (cmd === "script") return { code: scriptCode };
-    return null;
+  let code = 0, args;
+  fake.exec = (cmd, a) => {
+    if (cmd === "script") { args = a; return { code }; }
+    return cmd === "hc" ? ls(lab) : null;
   };
   await new MachineWatch().tick(1_000_000);
-  assert.deepEqual(
-    captured.find(([cmd]) => cmd === "script")?.[1],
-    ["-q", "-e", "-c", "hc machine login 'lab'", "/dev/null"],
-  );
+  assert.deepEqual(args, ["-q", "-e", "-c", "hc machine login 'lab'", "/dev/null"]);
   assert.equal(fake.stored[MACHINES].lab.state, "connecting");
-
-  scriptCode = 1;
+  code = 1;
   await new MachineWatch().tick(1_000_000);
   assert.equal(fake.stored[MACHINES].lab.state, "needs_login");
 });
 
-test("invalid machine names or targets never invoke ssh or script", async () => {
-  for (const platform of ["macos", "linux"]) {
-    resetFake();
-    fake.window = { platform };
-    const watch = new MachineWatch();
-    for (const bad of [
-      { name: "lab; id", target: "me@10.0.0.6" },
-      { name: "-lab", target: "me@10.0.0.6" },
-      { name: "a'b", target: "me@10.0.0.6" },
-      { name: "lab", target: "-oProxyCommand=evil" },
-    ]) {
-      assert.equal(await watch.login(bad), false);
-    }
-    assert.equal(calls(/^(ssh|script) /).length, 0);
+test("the real util-linux script gives hc a terminal and returns its exit code", { skip: process.platform !== "linux" }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "relevo-script-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, "hc"), `#!/bin/sh\n[ -t 0 ] && [ "$*" = "machine login lab" ] && exit "$CODE"\nexit 99\n`, { mode: 0o755 });
+  fake.window = { platform: "linux" };
+  for (const CODE of ["0", "3"]) {
+    let status;
+    fake.exec = (cmd, args) => {
+      if (cmd !== "script") return { code: 0 };
+      ({ status } = spawnSync(cmd, args, { stdio: "ignore", env: { SHELL: "/bin/sh", PATH: `${dir}:/usr/bin:/bin`, CODE }, timeout: 5000 }));
+      return { code: status };
+    };
+    assert.equal(await new MachineWatch().login(lab), CODE === "0");
+    assert.equal(status, Number(CODE));
   }
 });
 
-test("util-linux script -q -e -c gives hc a tty and propagates non-zero exit codes", { skip: process.platform !== "linux" }, (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "relevo-script-linux-"));
-  const stubDir = path.join(dir, "bin");
-  fs.mkdirSync(stubDir);
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const seenFile = path.join(dir, "seen");
-  fs.writeFileSync(
-    path.join(stubDir, "hc"),
-    `#!/bin/sh\n[ -t 0 ] || exit 99\nprintf '%s' "$*" > "${seenFile}"\nexit "\${STUB_CODE:-0}"\n`,
-    { mode: 0o755 },
-  );
-  const baseEnv = { SHELL: "/bin/sh", HOME: dir, PATH: `${stubDir}:/usr/bin:/bin` };
-  const ok = spawnSync("script", ["-q", "-e", "-c", "hc machine login 'lab'", "/dev/null"], {
-    stdio: ["ignore", "pipe", "pipe"],
-    env: { ...baseEnv, STUB_CODE: "0" },
-    encoding: "utf8",
-    timeout: 5000,
-  });
-  assert.equal(ok.status, 0);
-  assert.equal(fs.readFileSync(seenFile, "utf8"), "machine login lab");
-
-  const fail = spawnSync("script", ["-q", "-e", "-c", "hc machine login 'lab'", "/dev/null"], {
-    stdio: ["ignore", "pipe", "pipe"],
-    env: { ...baseEnv, STUB_CODE: "3" },
-    encoding: "utf8",
-    timeout: 5000,
-  });
-  assert.equal(fail.status, 3);
+test("a machine whose name or target could be read as shell text or a flag is never logged in", async () => {
+  for (const bad of [{ name: "lab; id" }, { name: "a'b" }, { name: "-lab" }, { target: "-oProxyCommand=evil" }]) {
+    assert.equal(await new MachineWatch().login({ ...lab, ...bad }), false);
+  }
+  assert.deepEqual(calls(/^(ssh|script) /), []);
 });

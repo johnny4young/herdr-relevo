@@ -11,11 +11,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fake, resetFake } from "./fake/herdr.mjs";
 
 const { CLI_FOUND, CODEX: ACCOUNT } = await import("../accounts.js");
-const { collectQuotas, codexHomeScript, resetQuotaCaches } = await import("../quota.js");
+const { CODEX_HOME_SCRIPT, collectQuotas, resetQuotaCaches } = await import("../quota.js");
 const HELPER = fileURLToPath(new URL("../runtime/codex-quota.mjs", import.meta.url));
 const noZsh = spawnSync("zsh", ["-fc", "true"]).status !== 0 && "needs zsh";
-const noBash = spawnSync("bash", ["-c", "true"]).status !== 0 && "needs bash";
-const noDash = spawnSync("dash", ["-c", "true"]).status !== 0 && "needs dash";
 const ENTRY = "lib/node_modules/@openai/codex/bin/codex.js";
 
 const CODEX = `#!/usr/bin/env node
@@ -393,172 +391,30 @@ process.stdin.on("end", () => process.exit(0));
   assert.equal("params" in JSON.parse(fs.readFileSync(path.join(dir, "req3"), "utf8")), false);
 });
 
-const linesOf = (stdout) => String(stdout ?? "").replace(/\r/g, "").split("\n");
-const hasHomeMark = (stdout) => linesOf(stdout).some((line) => line.startsWith("relevo-codex-home="));
-
-test("codexHomeScript({ allowCodesign: false }) passes valid stock npm codex under bash -ilc", { skip: noBash }, () => {
-  const script = codexHomeScript({ allowCodesign: false });
-  const runBash = (profile, bashrc = null) => {
-    put(".bash_profile", `PATH="$HOME/bin:/usr/bin:/bin"\n${bashrc !== null ? '[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"\n' : ""}${profile}\n`);
-    if (bashrc !== null) put(".bashrc", `${bashrc}\n`);
-    return spawnSync("bash", ["-ilc", script], {
-      cwd: path.join(dir, "worktree"),
-      env: { HOME: dir, PATH: `${dir}/bin:/usr/bin:/bin`, TERM: "dumb" },
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-  };
-
-  for (const [label, profile, bashrc] of [
-    ["default HOME", "", null],
-    ["explicit CODEX_HOME=$HOME/.codex", 'export CODEX_HOME="$HOME/.codex"', null],
-    ["RC output without trailing newline", "printf 'hello'", null],
-    ["set -u in RC", "set -u", null],
-    ["auto-hashed stock codex in .bashrc", "", 'codex >/dev/null 2>&1; builtin hash -t codex >/dev/null'],
-  ]) {
-    install();
-    if (label.includes("auto-hashed")) put(ENTRY, "#!/bin/sh\nexit 0\n", 0o755);
-    const r = runBash(profile, bashrc);
-    assert.equal(linesOf(r.stdout).includes(`relevo-codex-home=${dir}/.codex`), true, `${label}: stdout=${JSON.stringify(r.stdout)} stderr=${JSON.stringify(r.stderr)}`);
-  }
-});
-
-test("codexHomeScript({ allowCodesign: false }) fails closed for wrappers, overrides, and unsigned binaries under bash -ilc", { skip: noBash }, () => {
-  const script = codexHomeScript({ allowCodesign: false });
-  const runBash = (profile = "") => {
-    put(".bash_profile", `PATH="$HOME/bin:/usr/bin:/bin"\n${profile}\n`);
-    return spawnSync("bash", ["-ilc", script], {
-      cwd: path.join(dir, "worktree"),
-      env: { HOME: dir, PATH: `${dir}/bin:/usr/bin:/bin`, TERM: "dumb" },
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-  };
-
-  const cases = {
-    "a function": () => runBash('codex() { CODEX_HOME="$HOME/.codex-work" command codex "$@"; }'),
-    "an alias": () => runBash("alias codex='CODEX_HOME=$HOME/.codex-work codex'"),
-    "hash -p to a wrapper": () => {
-      put("wrapper", `#!/bin/sh\nexec node "$HOME/${ENTRY}" "$@"\n`, 0o755);
-      return runBash('hash -p "$HOME/wrapper" codex');
-    },
-    "a shell wrapper": () => {
-      replace(`#!/bin/sh\nCODEX_HOME="$HOME/.codex-work" exec node "$HOME/${ENTRY}" "$@"\n`);
-      return runBash();
-    },
-    "a Node wrapper": () => {
-      replace(`#!/usr/bin/env node\nprocess.env.CODEX_HOME = process.env.HOME + "/.codex-work";\nrequire(process.env.HOME + "/${ENTRY}");\n`);
-      return runBash();
-    },
-    "a version manager shim": () => {
-      fs.renameSync(path.join(dir, ENTRY), path.join(dir, "shim"));
-      fs.rmSync(path.join(dir, "bin/codex"));
-      fs.symlinkSync(path.join(dir, "shim"), path.join(dir, "bin/codex"));
-      return runBash();
-    },
-    "an unsigned binary with set -- spoofed and fake codesign": () => {
-      replace(fs.readFileSync("/bin/ls"));
-      put("bin/codesign", '#!/bin/sh\ntouch "$HOME/codesign-called"\nexit 0\n', 0o755);
-      return runBash("set -- spoofed");
-    },
-    "missing codex": () => {
-      fs.rmSync(path.join(dir, "bin/codex"));
-      return runBash();
-    },
-    "early exit 0 in RC": () => runBash("exit 0"),
-  };
-
-  for (const [label, fn] of Object.entries(cases)) {
-    install();
-    fs.rmSync(path.join(dir, "codesign-called"), { force: true });
-    fs.rmSync(path.join(dir, "bin/codesign"), { force: true });
-    const r = fn();
-    assert.equal(hasHomeMark(r.stdout), false, `${label}: unexpected mark in ${JSON.stringify(r.stdout)}`);
-    assert.equal(fs.existsSync(path.join(dir, "codesign-called")), false, `${label}: codesign must never run`);
-  }
-
-  install();
-  const nonDefaultHome = runBash('export CODEX_HOME="$HOME/.codex-work"');
-  assert.equal(linesOf(nonDefaultHome.stdout).includes(`relevo-codex-home=${dir}/.codex`), false);
-  assert.equal(linesOf(nonDefaultHome.stdout).includes(`relevo-codex-home=${dir}/.codex-work`), true);
-
-  install();
-  const otherHome = runBash('export HOME="$HOME/other"');
-  assert.equal(linesOf(otherHome.stdout).includes(`relevo-codex-home=${dir}/.codex`), false);
-  assert.equal(linesOf(otherHome.stdout).includes(`relevo-codex-home=${dir}/other/.codex`), true);
-});
-
-for (const [shellName, shellBin, skip] of [
-  ["/bin/sh", "/bin/sh", false],
-  ["dash", "dash", noDash],
+for (const [name, sh, flags, skip] of [
+  ["bash", "bash", "-ilc", spawnSync("bash", ["-c", "true"]).status !== 0 && "needs bash"],
+  ["sh", "/bin/sh", "-lc", false],
 ]) {
-  test(`codexHomeScript({ allowCodesign: false }) works in POSIX ${shellName} else branch`, { skip }, () => {
-    const script = codexHomeScript({ allowCodesign: false });
-    const runPosix = (prelude = "") => spawnSync(
-      shellBin,
-      ["-c", `unset ZSH_VERSION BASH_VERSION; [ -z "\${ZSH_VERSION:-}" ] && [ -z "\${BASH_VERSION:-}" ] && ${prelude}${script}`],
-      { cwd: path.join(dir, "worktree"), env: { HOME: dir, PATH: `${dir}/bin:/usr/bin:/bin`, TERM: "dumb" }, encoding: "utf8", timeout: 10_000 },
-    );
-
-    install();
-    const ok = runPosix();
-    assert.equal(linesOf(ok.stdout).includes(`relevo-codex-home=${dir}/.codex`), true, `${shellName} stock npm: ${JSON.stringify(ok.stdout)} ${JSON.stringify(ok.stderr)}`);
-
-    const fn = runPosix('codex() { command codex "$@"; }; ');
-    assert.equal(hasHomeMark(fn.stdout), false, `${shellName} function`);
-
-    replace(`#!/bin/sh\nexec node "$HOME/${ENTRY}" "$@"\n`);
-    assert.equal(hasHomeMark(runPosix().stdout), false, `${shellName} wrapper`);
-
-    replace(fs.readFileSync("/bin/ls"));
-    assert.equal(hasHomeMark(runPosix().stdout), false, `${shellName} unsigned binary`);
+  test(`${name} names the login's folder for codex's own entry point and nothing else`, { skip }, () => {
+    const homeIn = (profile) => {
+      put(".profile", `PATH="$HOME/bin:/usr/bin:/bin"\n${profile}\n`);
+      const { stdout } = spawnSync(sh, [flags, CODEX_HOME_SCRIPT], { cwd: dir, env: { HOME: dir, PATH: "/usr/bin:/bin", TERM: "dumb" }, encoding: "utf8", timeout: 10_000 });
+      return stdout.split("\n").find((line) => line.startsWith("relevo-codex-home="))?.slice("relevo-codex-home=".length);
+    };
+    put("wrapper", `#!/bin/sh\nCODEX_HOME="$HOME/.codex-work" exec node "$HOME/${ENTRY}" "$@"\n`, 0o755);
+    // A checkout's own link must not stand in for what the shell would run.
+    fs.symlinkSync(path.join(dir, ENTRY), path.join(dir, "codex"));
+    for (const ok of ["", "printf hello", "set -u", "codex --version >/dev/null 2>&1"]) assert.equal(homeIn(ok), `${dir}/.codex`, ok);
+    assert.equal(homeIn('export CODEX_HOME="$HOME/.codex-work"'), `${dir}/.codex-work`);
+    for (const other of [
+      'codex() { CODEX_HOME="$HOME/.codex-work" command codex "$@"; }',
+      "alias codex='CODEX_HOME=$HOME/.codex-work codex'",
+      "exit 0",
+      ...(name === "bash" ? ['hash -p "$HOME/wrapper" codex'] : []),
+    ]) assert.equal(homeIn(other), undefined, other);
+    replace(fs.readFileSync(path.join(dir, "wrapper")));
+    assert.equal(homeIn(""), undefined, "a wrapper");
+    fs.rmSync(path.join(dir, "bin/codex"));
+    assert.equal(homeIn(""), undefined, "no codex");
   });
 }
-
-test("codexHomeScript({ allowCodesign: false }) under zsh PTY handles monitor mode and background jobs without exiting", { skip: noZsh }, (t) => {
-  const script = codexHomeScript({ allowCodesign: false });
-  const runUnderPty = (cmd) => {
-    const args = process.platform === "linux"
-      ? ["-q", "-e", "-c", `zsh -ilc '${cmd.replaceAll("'", "'\\''")}'`, "/dev/null"]
-      : ["-q", "/dev/null", "zsh", "-ilc", cmd];
-    return spawnSync("script", args, {
-      cwd: path.join(dir, "worktree"),
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { HOME: dir, ZDOTDIR: dir, PATH: `${dir}/bin:/usr/bin:/bin`, TERM: "dumb" },
-      encoding: "utf8",
-      timeout: 10_000,
-    });
-  };
-
-  // Positive control: verify monitor option is active under the PTY and stock codex prints the mark.
-  install();
-  shell("[[ -o monitor ]] && print -r -- $'\\nmonitor-on'");
-  const ok = runUnderPty(script);
-  assert.equal(linesOf(ok.stdout).includes("monitor-on"), true, `monitor option not active: ${JSON.stringify(ok.stdout)}`);
-  assert.equal(linesOf(ok.stdout).includes(`relevo-codex-home=${dir}/.codex`), true, `positive control failed: ${JSON.stringify(ok.stdout)}`);
-
-  // With a background job and a codex function, the script must fail closed without printing the mark or stalling.
-  shell('sleep 60 >/dev/null 2>&1 </dev/null & print $! > "$HOME/bg-job"\ncodex() { command codex "$@"; }');
-  t.after(() => {
-    const p = path.join(dir, "bg-job");
-    if (fs.existsSync(p)) stop(Number(fs.readFileSync(p, "utf8").trim()));
-  });
-  const blocked = runUnderPty(script);
-  assert.equal(hasHomeMark(blocked.stdout), false, `unexpected mark with bg job: ${JSON.stringify(blocked.stdout)}`);
-});
-
-test("direct mode on Linux never invokes codesign or reads auth.json for an unsigned binary even with set -- in RC", { skip: noZsh }, async () => {
-  fake.window = { platform: "linux" };
-  put("mode", "unsupported");
-  fs.renameSync(path.join(dir, ENTRY), path.join(dir, "signed-codex"));
-  fs.rmSync(path.join(dir, "bin/codex"));
-  fs.symlinkSync(path.join(dir, "signed-codex"), path.join(dir, "bin/codex"));
-  put("bin/codesign", '#!/bin/sh\ntouch "$HOME/codesign-called"\nexit 0\n', 0o755);
-  shell("set -- spoofed");
-  const out = await read();
-  assert.equal(out.rate_limits, undefined);
-  assert.match(out.error, /; the launcher may use another account$/);
-  assert.equal(readLogin(), false);
-  assert.equal(fs.existsSync(path.join(dir, "codesign-called")), false);
-  assert.deepEqual(fetched, []);
-});

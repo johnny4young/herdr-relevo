@@ -22,24 +22,19 @@ const CODEX_EVERY_MS = 5 * 60_000;
 const UNSUPPORTED_SUBCOMMAND_RE = /(?:unrecognized|unknown|invalid|no such)\s+(?:sub)?command/i;
 const SIGN_IN_RE = /auth|log(?:ged)? ?in|sign(?:ed)? ?in/i;
 
-// Prints the folder Codex keeps its login in, only when codex is OpenAI's signed binary (macOS) or its npm entry point.
-// Anything else (an alias, a function, a wrapper, a version manager's shim) can choose another folder. Pure && chain with
-// no `exit` so interactive shells with background jobs never stall or fall through; leading newline avoids partial RC lines.
+// Prints the folder Codex keeps its login in, only when codex is OpenAI's signed binary or its npm entry point. Anything
+// else (an alias, a function, a wrapper, a version manager's shim) can choose another folder. Runs in zsh, bash or sh;
+// without macOS's codesign only the npm entry point passes. The shell files can leave a line open, so the mark starts
+// its own.
 const HOME_MARK = "relevo-codex-home=";
 const OPENAI = 'identifier "codex" and anchor apple generic and certificate leaf[subject.OU] = "2DC432GLL2"';
-
-export function codexHomeScript({ allowCodesign = true } = {}) {
-  const verify = allowCodesign
-    ? 'case "$rp" in */node_modules/@openai/codex/bin/codex.js) : ;; *) command codesign -v -R="$1" "$rp" 2>/dev/null ;; esac'
-    : 'case "$rp" in */node_modules/@openai/codex/bin/codex.js) : ;; *) command false ;; esac';
-  return [
-    '{ if [ -n "${ZSH_VERSION:-}" ]; then [ "$(builtin whence -w codex)" = "codex: command" ] && p=$(builtin whence -p codex); elif [ -n "${BASH_VERSION:-}" ]; then [ "$(builtin type -t codex)" = "file" ] && p=$(builtin hash -t codex 2>/dev/null || builtin type -P codex); else p=$(command -v codex 2>/dev/null) && case "$p" in /*) : ;; *) command false ;; esac; fi; }',
-    'rp=$(command readlink -f -- "$p" 2>/dev/null)',
-    '[ -f "$rp" ]',
-    verify,
-    `command printf '\\n%s%s\\n' "${HOME_MARK}" "\${CODEX_HOME:-$HOME/.codex}"`,
-  ].join(" && ");
-}
+export const CODEX_HOME_SCRIPT = [
+  '{ [ -z "${ZSH_VERSION:-}" ] || [ "$(builtin whence -w codex)" = "codex: command" ]; }',
+  'p=$(command -v codex)',
+  'case "$p" in /*) p=$(command readlink -f "$p") ;; *) command false ;; esac',
+  `case "$p" in */node_modules/@openai/codex/bin/codex.js) ;; *) command codesign -v -R='${OPENAI}' "$p" 2>/dev/null ;; esac`,
+  `command printf '\\n%s\\n' "${HOME_MARK}\${CODEX_HOME:-$HOME/.codex}"`,
+].join(" && ");
 
 // The last read of each launcher, { startedAt, at, limits | error }. Shared, so a reload of the mods keeps the wait.
 export const CODEX_READS = "relevo.quota.codex";
@@ -89,8 +84,8 @@ async function claudeToken(dir) {
     if (!raw?.trim()) throw new Error("no Claude credentials");
   } else {
     const hash = sha256Hex(path).slice(0, 8);
-    const r = await exec("security", ["find-generic-password", "-s", `Claude Code-credentials-${hash}`, "-w"], { timeout: FETCH_TIMEOUT_MS }).catch(() => null);
-    if (!r || r.code !== 0) throw new Error("no Keychain item");
+    const r = await exec("security", ["find-generic-password", "-s", `Claude Code-credentials-${hash}`, "-w"], { timeout: FETCH_TIMEOUT_MS });
+    if (r.code !== 0) throw new Error("no Keychain item");
     raw = r.stdout;
   }
   const oauth = parseLogin(raw).claudeAiOauth ?? {};
@@ -173,9 +168,7 @@ async function usesDefaultLogin(account) {
   const relHome = normalizeCodexRelHome(account?.home) ?? DEFAULT_CODEX_HOME;
   if (relHome !== DEFAULT_CODEX_HOME) return false;
   if ((account?.launcher?.trim() || "codex") !== "codex") return false;
-  const [cmd, ...args] = isLinux()
-    ? shellArgv(codexHomeScript({ allowCodesign: false }))
-    : shellArgv(codexHomeScript({ allowCodesign: true }), OPENAI);
+  const [cmd, ...args] = shellArgv(CODEX_HOME_SCRIPT);
   const r = await exec(cmd, args, { timeout: FETCH_TIMEOUT_MS }).catch(() => null);
   return String(r?.stdout ?? "").split(/\r?\n/).includes(`${HOME_MARK}${home()}/.codex`);
 }
