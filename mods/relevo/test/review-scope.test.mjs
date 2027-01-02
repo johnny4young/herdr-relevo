@@ -394,7 +394,7 @@ test("reviewPR redacts credentials from fetch errors and rejects invalid PR numb
   fake.exec = (cmd, args) => {
     if (args.includes("fetch")) {
       fetched += 1;
-      return { code: 128, stdout: "", stderr: "fatal: unable to access 'https://x-access-token:ghp_secret@github.com/me/app.git/': 403\n" };
+      return { code: 128, stdout: "", stderr: "fatal: unable to access 'https://x-token:abc@github.com/me/app.git/': 403\n" };
     }
     return { code: 0, stdout: "" };
   };
@@ -404,7 +404,7 @@ test("reviewPR redacts credentials from fetch errors and rejects invalid PR numb
 
   assert.equal(await reviewPR({ repo: "me/app", number: 19, url: "u", baseRefName: "main", headRefName: "feat" }, "/repo"), false);
   assert.equal(fetched, 1);
-  assert.equal(fake.notices.at(-1)?.body.includes("ghp_secret"), false);
+  assert.equal(fake.notices.at(-1)?.body.includes("x-token:abc"), false);
   assert.match(fake.notices.at(-1)?.body ?? "", /https:\/\/github\.com\/me\/app\.git\//);
 });
 
