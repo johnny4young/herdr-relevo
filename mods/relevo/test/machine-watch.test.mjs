@@ -117,3 +117,14 @@ test("login rejects unsafe selectors, route_id names, invalid targets, network p
   }
   assert.equal(calls(/^(ssh|script) /).length, 0);
 });
+
+test("retry throttling holds for special property-name route_ids like __proto__", async () => {
+  fake.machines = [{ name: "lab", layout: "unavailable" }];
+  fake.exec = (cmd, args) => (cmd === "hc" && args[0] === "machine"
+    ? ls({ name: "lab", route_id: "__proto__", state: "needs_login", target: "me@10.0.0.1", via: false })
+    : cmd === "ssh" ? { code: 255 } : null);
+  const watch = new MachineWatch();
+  await watch.tick(1_000_000);
+  await watch.tick(1_020_000);
+  assert.equal(calls(/^ssh /).length, 1);
+});

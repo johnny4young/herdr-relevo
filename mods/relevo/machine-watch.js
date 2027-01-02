@@ -30,7 +30,7 @@ export const NATIVE_HEALTH_SCRIPT = [
 
 export class MachineWatch {
   constructor() {
-    this.tried = {};
+    this.tried = new Map();
     this.healthAt = 0;
     this.healthOkAt = 0;
     this.healthBusy = false;
@@ -79,9 +79,8 @@ export class MachineWatch {
       if (routeId && routeId !== "__proto__") away[routeId] = entry;
       if (((nameCounts.get(m.name) ?? 0) === 1 || !routeId) && m.name !== "__proto__") away[m.name] = entry;
       const retryKey = machineSelector(m);
-      const lastTried = retryKey && Object.hasOwn(this.tried, retryKey) ? this.tried[retryKey] : 0;
-      if (m.state === "needs_login" && !network && !m.via && m.target && retryKey && now - lastTried > RETRY_MS) {
-        if (retryKey !== "__proto__") this.tried[retryKey] = now;
+      if (m.state === "needs_login" && !network && !m.via && m.target && retryKey && now - (this.tried.get(retryKey) ?? 0) > RETRY_MS) {
+        this.tried.set(retryKey, now);
         if (await this.login(m)) entry.state = "connecting";
       }
     }
