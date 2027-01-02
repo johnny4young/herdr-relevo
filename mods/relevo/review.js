@@ -117,8 +117,11 @@ export async function reviewPR(pr, clone, terminal = null) {
       notify({ title: `Could not fetch PR #${pr.number}`, body: r.stderr.trim().split("\n")[0], level: "warning" });
       return false;
     }
-    // A shallow clone can end before the commit they share; in a full one this changes nothing.
-    if (!(await inFolder(clone, "git", "merge-base", pullBaseRef(pr), pullRef(pr))).stdout.trim()) await fetchRefs("--deepen=1000");
+    // A shallow clone can end before the commit they share, or hide it once the PR is merged; in a full one this
+    // changes nothing.
+    const [fork, head] = await Promise.all([["merge-base", pullBaseRef(pr), pullRef(pr)], ["rev-parse", pullRef(pr)]]
+      .map(async (args) => (await inFolder(clone, "git", ...args)).stdout.trim()));
+    if (!fork || fork === head) await fetchRefs("--deepen=1000");
     info.ref = pullRef(pr);
     info.baseRef = pullBaseRef(pr);
   }
@@ -269,9 +272,13 @@ export class ReviewDiff {
   async beforeMerge(git, mergeBase) {
     const { ref, baseRef } = this.pr;
     if ((await git(["rev-parse", ref])).stdout.trim() !== mergeBase) return mergeBase;
-    const merges = (await git(["rev-list", "--merges", "--parents", `${ref}..${baseRef}`])).stdout.split("\n").map((l) => l.split(" "));
-    const before = merges.find(([, , merged]) => merged === mergeBase)?.[1];
-    return before ? (await git(["merge-base", before, ref])).stdout.trim() : "";
+    // The base's own merges first: the head may also have been merged into a branch that reached the base later.
+    for (const line of [["--first-parent"], []]) {
+      const merges = (await git(["rev-list", ...line, "--merges", "--parents", `${ref}..${baseRef}`])).stdout.split("\n").map((l) => l.split(" "));
+      const before = merges.find(([, , merged]) => merged === mergeBase)?.[1];
+      if (before) return (await git(["merge-base", before, ref])).stdout.trim();
+    }
+    return "";
   }
 
   setScope(scope, cx) {

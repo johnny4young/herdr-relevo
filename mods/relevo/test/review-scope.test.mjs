@@ -325,6 +325,33 @@ test("a PR merged with a merge commit still shows its change", async (t) => {
   assert.equal(v.refused, "No base branch to compare with");
 });
 
+test("a merged PR starts from its base's own merge, else from the branch that carried it there", async (t) => {
+  const { origin, clone, gitRun, commit, openFromSplit } = setupRealPRRepo(t);
+  const merge = (into, from) => { gitRun(origin, "checkout", "-q", into); gitRun(origin, "merge", "-q", "--no-ff", "-m", `${from} into ${into}`, from); };
+  const shown = async (number, headRefName) => {
+    gitRun(origin, "update-ref", `refs/pull/${number}/head`, headRefName);
+    assert.equal(await reviewPR({ repo: "me/app", number, url: "u", baseRefName: "main", headRefName }, clone), true, fake.notices.at(-1)?.body);
+    return (await openFromSplit()).v.files.map((f) => f.path);
+  };
+  gitRun(origin, "branch", "develop");
+  commit(origin, "main-release.txt", "release\n");
+  gitRun(origin, "checkout", "-qb", "hot");
+  commit(origin, "hot.txt", "hot\n");
+  merge("main", "hot");
+  commit(origin, "later.txt", "later\n");
+  merge("develop", "hot");
+  merge("main", "develop");
+  assert.deepEqual(await shown(17, "hot"), ["hot.txt"]);
+
+  gitRun(origin, "checkout", "-qb", "parent");
+  commit(origin, "parent.txt", "parent\n");
+  gitRun(origin, "checkout", "-qb", "child");
+  commit(origin, "child.txt", "child\n");
+  merge("parent", "child");
+  merge("main", "parent");
+  assert.deepEqual(await shown(18, "child"), ["child.txt"]);
+});
+
 test("a shallow clone is deepened to the commit the PR shares with its base", async (t) => {
   const { origin, clone, gitRun, commit, openFromSplit } = setupRealPRRepo(t, "--depth", "1");
   gitRun(origin, "checkout", "-qb", "pr-15", "main~2");
@@ -332,6 +359,12 @@ test("a shallow clone is deepened to the commit the PR shares with its base", as
   gitRun(origin, "checkout", "-q", "main");
   assert.equal(await reviewPR({ repo: "me/app", number: 15, url: "u", baseRefName: "main", headRefName: "pr-15" }, clone), true, fake.notices.at(-1)?.body);
   assert.deepEqual((await openFromSplit()).v.files.map((f) => f.path), ["pr15.txt"]);
+
+  const merged = path.join(path.dirname(clone), "merged");
+  gitRun(origin, "clone", "-q", "--depth", "1", `file://${origin}`, merged);
+  gitRun(origin, "merge", "-q", "--no-ff", "-m", "merge", "pr-15");
+  assert.equal(await reviewPR({ repo: "me/app", number: 15, url: "u", baseRefName: "main", headRefName: "pr-15" }, merged), true, fake.notices.at(-1)?.body);
+  assert.deepEqual((await openFromSplit()).v.files.map((f) => f.path), ["pr15.txt"], "merged since the clone");
 });
 
 test("Review again on a PR whose base changed updates its open pane, past another Review's lock", async (t) => {
