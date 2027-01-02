@@ -228,6 +228,17 @@ function execShellGroup(command, { cwd, env, timeoutMs, maxBytes = 256 * 1024 })
   });
 }
 
+// The file contents a partial clone lacks to check out `commit`, which the sandboxed checkout can't fetch.
+async function fetchContents(top, commit) {
+  if (await git(top, ['config', 'remote.origin.promisor']).then((r) => r.stdout.trim() !== 'true', () => true)) return;
+  const { stdout } = await sandboxGit(top, [...QUIET, 'rev-list', '--objects', '--no-walk', '--missing=print', commit], { timeout: 120000 });
+  const lacks = stdout.split('\n').filter((line) => line.startsWith('?')).map((line) => line.slice(1));
+  // Without the noop, origin takes what our commits name as already here. In parts, for the system's argument limit.
+  for (let i = 0; i < lacks.length; i += 2000) {
+    await outsideGit(top, [...QUIET, '-c', 'fetch.negotiationAlgorithm=noop', 'fetch', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', ...lacks.slice(i, i + 2000)]);
+  }
+}
+
 // `pr` { headRef }: the run starts from that pull request's branch on origin, to fix it, instead of from HEAD.
 // `repoConfig`: optional trusted per-repo hooks from user config.REPO_RUNS ({ branchPattern, setupCommand }).
 export async function prepareWorktree({ root, title, home, pr = null, repoConfig = null }) {
@@ -238,15 +249,19 @@ export async function prepareWorktree({ root, title, home, pr = null, repoConfig
   if (fs.existsSync(dest)) throw Error('A worktree already exists for this run');
   fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
   if (pr && (!BASE_BRANCH.test(pr.headRef ?? '') || pr.headRef.includes('..'))) throw Error("This pull request's branch can't be used");
-  // A ref of this run's own: another fetch can rewrite FETCH_HEAD before it is read.
+  // A ref of this run's own, the only one its fetch moves: FETCH_HEAD and origin's are shared with other runs.
   const ref = pr ? `refs/relevo/run/${slug}` : 'HEAD';
-  if (pr) await outsideGit(top, [...QUIET, 'fetch', '--no-tags', '--no-write-fetch-head', 'origin', `+refs/heads/${pr.headRef}:${ref}`]);
-  const baseCommit = (await git(top, ['rev-parse', ref])).stdout.trim();
+  let baseCommit;
   const current = (await git(top, ['branch', '--show-current'])).stdout.trim(), baseBranch = pr ? pr.headRef : BASE_BRANCH.test(current) ? current : '';
   try {
+    if (pr) await outsideGit(top, [...QUIET, 'fetch', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', `+refs/heads/${pr.headRef}:${ref}`]);
+    baseCommit = (await git(top, ['rev-parse', ref])).stdout.trim();
+    // Maintenance counts a commit as unpushed unless one of origin's refs has it. Another run may be writing the same.
+    if (pr) await outsideGit(top, ['update-ref', `refs/remotes/origin/${pr.headRef}`, baseCommit]).catch(() => null);
+    if (pr) await fetchContents(top, baseCommit);
     await addTree(top, ['-b', branch, dest, baseCommit], dest, { lfs: true });
   } finally {
-    if (pr) await outsideGit(top, ['update-ref', '--no-deref', '-d', ref, baseCommit]).catch(() => null);
+    if (pr) await outsideGit(top, ['update-ref', '--no-deref', '-d', ref]).catch(() => null);
   }
   const realDest = fs.realpathSync(dest);
   const copied = await copyIncluded(top, dest);
@@ -417,6 +432,7 @@ export async function prepareReview({ root, pr, who, home }) {
     if ((await sandboxGit(dest, [...QUIET, 'rev-parse', 'HEAD'])).stdout.trim() !== pr.head) throw Error(`${dest} holds other work; remove it first`);
   } else {
     fs.mkdirSync(path.dirname(dest), { recursive: true, mode: 0o700 });
+    await fetchContents(top, pr.head);
     await addTree(top, ['--detach', dest, pr.head], dest, { lfs: !pr.untrusted });
     if (!pr.untrusted) await copyIncluded(top, dest);
     created = true;

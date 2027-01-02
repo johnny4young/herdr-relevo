@@ -377,6 +377,7 @@ test("in a clone without its blobs, Review brings the ones the PR's diff reads a
   gitRun(origin, "update-ref", "refs/pull/19/head", commit(origin, "base.txt", "edited\n"));
   gitRun(origin, "checkout", "-q", "main");
   commit(origin, "base.txt", "newer main\n");
+  commit(origin, "new.txt", "new on main\n");
   gitRun(origin, "config", "uploadpack.allowFilter", "true");
   const partial = path.join(path.dirname(clone), "partial");
   gitRun(origin, "clone", "-q", "--no-checkout", "--filter=blob:none", `file://${origin}`, partial);
@@ -384,16 +385,59 @@ test("in a clone without its blobs, Review brings the ones the PR's diff reads a
   const missing = () => gitRun(partial, "rev-list", "--objects", "--missing=print", "refs/relevo/pr/19", "refs/relevo/pr-base/19").split("\n").filter((l) => l.startsWith("?")).map((l) => l.slice(1)).sort();
 
   assert.equal(await reviewPR(pr, partial), true, fake.notices.at(-1)?.body);
-  const { v } = await openFromSplit();
+  const { v, cx } = await openFromSplit();
   assert.equal(v.refused, null);
   assert.deepEqual(v.files.map((f) => [f.path, f.add, f.del]), [["base.txt", 1, 1], ["deleted.txt", 0, 1]]);
   assert.deepEqual(v.rows.filter((r) => r.number !== undefined).map((r) => r.text), ["base", "edited"]);
-  assert.deepEqual(missing(), ["main~1:other.txt", "pr-19~1:base.txt", "main:base.txt"].map((name) => gitRun(origin, "rev-parse", name)).sort());
+  assert.deepEqual(missing(), ["main:other.txt", "main:new.txt", "pr-19~1:base.txt", "main:base.txt"].map((name) => gitRun(origin, "rev-parse", name)).sort());
+
+  // The PR merges its base after the person looked: what came with it is only in that scope's diff.
+  await v.markSeen(cx);
+  gitRun(origin, "checkout", "-q", "pr-19");
+  gitRun(origin, "merge", "-q", "-s", "ours", "--no-commit", "main");
+  gitRun(origin, "checkout", "main", "--", "other.txt", "new.txt");
+  gitRun(origin, "commit", "-qm", "merge main");
+  gitRun(origin, "update-ref", "refs/pull/19/head", "HEAD");
+  gitRun(origin, "checkout", "-q", "main");
+  assert.equal(await reviewPR(pr, partial), true);
+  v.setScope("seen", cx);
+  await settled();
+  assert.deepEqual([v.refused, v.files.map((f) => f.path)], [null, ["new.txt"]]);
 
   const fetches = () => calls(/ fetch /).length, before = fetches();
   assert.equal(await reviewPR(pr, partial), true);
   assert.equal(await reviewPR(pr, clone), true);
   assert.equal(fetches() - before, 2, "one each, with nothing missing or in a full clone");
+});
+
+test("a fetch that runs out of time says so, and Review still opens once it has the PR's commits", async (t) => {
+  const { origin, clone, gitRun, commit, openFromSplit } = setupRealPRRepo(t, "--no-checkout");
+  gitRun(origin, "checkout", "-qb", "pr-21");
+  gitRun(origin, "update-ref", "refs/pull/21/head", commit(origin, "base.txt", "edited\n"));
+  gitRun(origin, "checkout", "-q", "main");
+  gitRun(origin, "config", "uploadpack.allowFilter", "true");
+  const partial = path.join(path.dirname(clone), "partial");
+  gitRun(origin, "clone", "-q", "--no-checkout", "--filter=blob:none", `file://${origin}`, partial);
+  const pr = { repo: "me/app", number: 21, url: "u", baseRefName: "main", headRefName: "pr-21" }, real = fake.exec, limits = [];
+  let late = /^[0-9a-f]{40}$/;
+  // The host rejects a call past its limit, 30 s unless the call sets one.
+  fake.exec = (cmd, args, options) => {
+    if (!args.includes("fetch")) return real(cmd, args, options);
+    limits.push(options?.timeout);
+    if (args.some((a) => late.test(a))) throw Error("git took too long");
+    return real(cmd, args, options);
+  };
+  assert.equal(await reviewPR(pr, partial), true);
+  gitRun(partial, "remote", "set-url", "origin", `file://${origin}-gone`);
+  const { v } = await openFromSplit();
+  assert.match(v.refused, /^fatal: /);
+  assert.deepEqual([fake.notices.at(-1)?.title, fake.notices.at(-1)?.body], ["Could not fetch PR #21", "git took too long"]);
+  assert.ok(limits.length === 2 && limits.every((ms) => ms > 30000));
+
+  late = /refs\/pull/;
+  fake.runs.length = fake.notices.length = 0;
+  assert.equal(await reviewPR(pr, partial), false);
+  assert.deepEqual([fake.runs.length, fake.notices[0]?.body], [0, "git took too long"]);
 });
 
 test("a diff git can't read says why, never \"No changes\"", async (t) => {

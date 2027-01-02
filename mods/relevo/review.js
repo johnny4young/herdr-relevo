@@ -74,10 +74,12 @@ export function parseHashes(out, ref) {
   return map;
 }
 const MAX_HASHED = 500;
-// The files' contents the diff from $1 to $2 reads and the repository lacks, by hash; a submodule's commit isn't one.
-const MISSING = 'export GIT_NO_LAZY_FETCH=1; git diff --raw --no-abbrev --no-renames "$1" "$2" '
-  + `| awk '{ if ($1 != ":160000") print $3; if ($2 != "160000") print $4 }' | grep -v '^0*$' | sort -u `
-  + `| git cat-file --batch-check | awk '$2 == "missing" { print $1 }'`;
+// The files' contents the diffs to $1 from each other commit read and the repository lacks, by hash.
+const MISSING = 'to=$1; shift; { git rev-list --objects --no-walk --missing=print "$to" "$@" | grep "^?"; '
+  + 'for from; do git diff --raw --no-abbrev --no-renames "$from" "$to"; done; } '
+  + `| awk '/^[?]/ { lacks[substr($1, 2)]; next } { for (i = 3; i < 5; i++) if ($i in lacks) { print $i; delete lacks[$i] } }'`;
+// The host stops a call at 30 s unless told otherwise, and a big PR's fetch can need more.
+const FETCH_MS = 120000;
 // A review of a huge branch lists this many files; the rest are named by count, and ] and [ still reach them.
 const FILES_SHOWN = 200;
 // A ref keeps the seen tree from git's garbage collection.
@@ -132,13 +134,15 @@ export async function reviewPR(pr, clone, terminal = null) {
     const outside = await outsideGit(clone);
     // Only our two refs move: not origin/<base>, nor FETCH_HEAD.
     const fetch = (config, ...args) => exec(...gitOutside(outside.env, "-c", "core.alternateRefsCommand=", ...config, ...PROTOCOLS, "-C", clone, "fetch", "--atomic",
-      "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", ...args));
+      "--quiet", "--no-tags", "--no-write-fetch-head", "--refmap=", ...args), { timeout: FETCH_MS })
+      .catch((e) => ({ code: 1, stdout: "", stderr: String(e?.message ?? e) }));
+    const failed = (r) => notify({ title: `Could not fetch PR #${pr.number}`, body: r.stderr.trim().split("\n")[0], level: "warning" });
     const fetchRefs = (...more) => fetch([], ...more, "origin", pullRefspec(pr), pullBaseRefspec(pr));
     let r = outside.error ? { code: 1, stderr: outside.error } : await fetchRefs();
     // Another Review of this PR moved them meanwhile.
     if (r.code !== 0 && r.stderr.includes("refs/relevo/")) r = await fetchRefs();
     if (r.code !== 0) {
-      notify({ title: `Could not fetch PR #${pr.number}`, body: r.stderr.trim().split("\n")[0], level: "warning" });
+      failed(r);
       return false;
     }
     // A shallow clone can end before the commit they share, or hide it once the PR is merged; in a full one this
@@ -150,9 +154,12 @@ export async function reviewPR(pr, clone, terminal = null) {
     info.baseRef = pullBaseRef(pr);
     // A partial clone's fetch leaves files' contents out, and the sandboxed diff can't ask for them.
     const from = partial === "true" ? await forkOf((args) => inFolder(clone, "git", ...args), info) : "";
-    const missing = from ? (await inFolder(clone, "sh", "-c", MISSING, "sh", from, info.ref)).stdout.split("\n").filter(Boolean) : [];
+    const seen = shared(SEEN)?.[reviewKey(clone, info)]?.tree, starts = [from, ...(seen ? [seen] : [])];
+    const listed = from ? await inSandbox(["sh", "-c", MISSING, "sh", info.ref, ...starts], { cwd: clone, timeout: FETCH_MS }).catch(() => null) : null;
+    const missing = (listed?.stdout ?? "").split("\n").filter(Boolean);
     // Without the noop, origin takes what our commits name as already here. In parts, for the system's argument limit.
-    for (let i = 0; i < missing.length; i += 2000) await fetch(["-c", "fetch.negotiationAlgorithm=noop"], "origin", ...missing.slice(i, i + 2000));
+    for (let i = 0; i < missing.length && r.code === 0; i += 2000) r = await fetch(["-c", "fetch.negotiationAlgorithm=noop"], "origin", ...missing.slice(i, i + 2000));
+    if (r.code !== 0) failed(r);
   }
   await openReview(folder ?? clone, terminal, info);
   return true;

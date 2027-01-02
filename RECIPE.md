@@ -229,8 +229,8 @@ Text is 11px for what supports a row and 13px for what it names; a test keeps it
 - **Review on a PR**: uses the PR's checkout when it has one (uncommitted changes included); otherwise fetches
   `+refs/pull/<n>/head:refs/relevo/pr/<n>` and `+refs/heads/<base>:refs/relevo/pr-base/<n>`
   together and reviews that exact head against that base, with no branch made or moved. A shallow clone that doesn't
-  reach the commit they share is deepened by 1,000 commits, and a partial clone also fetches the file contents that diff
-  reads.
+  reach the commit they share is deepened by 1,000 commits, and a `blob:none` partial clone also fetches the
+  file contents that diff reads. A `tree:0` one isn't supported.
 - **Addressed**: ✓ stores the moment in `~/.local/state/relevo/addressed.json`; the card stays out of its group and
   the count until the PR's `updatedAt` is later (a comment, review or push). On an uncommitted-work card ✓ sets the
   terminal label `relevo.addressed=<ms>:<turn>` with `hc label`; the card returns when the agent works, waits or

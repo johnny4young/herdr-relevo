@@ -302,6 +302,40 @@ test("runs and reviews prepared at once each start from their own pull request, 
   assert.equal(out(root, 'for-each-ref', '--format=%(refname)', 'refs/relevo/run'), '', 'each private ref goes once its branch holds the commit');
 });
 
+test('runs started at once on one pull request all start from its new head, and leave no ref behind', async (t) => {
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim(), origin = path.join(base, 'origin.git');
+  out(base, 'init', '-q', '--bare', origin); out(root, 'remote', 'add', 'origin', origin); out(root, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
+  const left = () => out(root, 'for-each-ref', '--format=%(refname)', 'refs/relevo'), pr = { headRef: 'fix/same' };
+  for (const round of [1, 2]) {
+    const head = out(root, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', `push ${round}`);
+    out(origin, 'fetch', '-q', root, head); out(origin, 'update-ref', 'refs/heads/fix/same', head);
+    const runs = await Promise.allSettled([1, 2, 3, 4].map(() => prepareWorktree({ root, title: 'Same', home, pr })));
+    assert.deepEqual(runs.map((r) => r.value?.baseCommit ?? r.reason.message), Array(4).fill(head));
+    // Maintenance counts what no remote has: the pull request's own commits are not it.
+    assert.equal(out(runs[0].value.path, 'rev-list', '--count', 'HEAD', '--not', '--remotes'), '0');
+    assert.equal(left(), '');
+  }
+  await assert.rejects(prepareWorktree({ root, title: 'Gone', home, pr: { headRef: 'gone' } }), /couldn't find remote ref/);
+  assert.equal(left(), '');
+});
+
+test('in a clone without its blobs, a run and a review of a pull request still check out its files', async (t) => {
+  const { prepareReview } = await import('../runtime/worktree.mjs');
+  const { base, root, home } = repo(); t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const out = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim(), partial = path.join(base, 'partial');
+  out(root, 'config', 'uploadpack.allowFilter', 'true'); out(root, 'branch', '-M', 'main'); out(root, 'checkout', '-q', '-b', 'fix');
+  for (const body of ['draft\n', 'pr\n']) { fs.writeFileSync(path.join(root, 'README.md'), body); out(root, 'commit', '-qam', body); }
+  const head = out(root, 'rev-parse', 'HEAD'), draft = out(root, 'rev-parse', 'HEAD~1:README.md');
+  out(root, 'update-ref', 'refs/pull/5/head', head); out(root, 'checkout', '-q', 'main');
+  out(base, 'clone', '-q', '--filter=blob:none', `file://${root}`, partial);
+  const review = await prepareReview({ root: partial, pr: { number: 5, head, base: 'main' }, who: 'claude', home });
+  assert.equal(fs.readFileSync(path.join(review.path, 'README.md'), 'utf8'), 'pr\n');
+  const wt = await prepareWorktree({ root: partial, title: 'Fix', home, pr: { headRef: 'fix' } });
+  assert.equal(fs.readFileSync(path.join(wt.path, 'README.md'), 'utf8'), 'pr\n');
+  assert.ok(out(partial, 'rev-list', '--objects', '--missing=print', head).includes(`?${draft}`), 'only what the checkout needs');
+});
+
 test('a review worktree never runs the hooks its commit carries', async (t) => {
   const { prepareReview } = await import('../runtime/worktree.mjs');
   const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'relevo-hooks-'))), root = path.join(base, 'app'), home = path.join(base, 'home'), ran = path.join(base, 'ran');
