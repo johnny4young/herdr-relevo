@@ -11,7 +11,7 @@ import { readPrompt, samePrompt, submitKeys, freeOption, moveKeys, lastMessage, 
 import { terminalAccount, handoffPlan, resumePrompt, notePrompt } from "../lib/handoff.js";
 import { isAddressed, keepListed, addressedValue, staleAddressed } from "../lib/addressed.js";
 import { isDue, runningCommands, endedFolders, repoOf, gitStateChanged } from "../lib/refresh.js";
-import { parseUses, rankSkills, slug, worktreePath, localBranch, checkoutArgs, pullRef, pullRefspec, sessionPrompt } from "../lib/prmenu.js";
+import { parseUses, rankSkills, slug, worktreePath, localBranch, checkoutArgs, pullRef, pullRefspec, pullBaseRefspec, sessionPrompt } from "../lib/prmenu.js";
 import { formatTerminalRows, tailRange } from "../lib/terminal-rows.js";
 
 const now = () => Math.floor(Date.now() / 1000);
@@ -833,9 +833,10 @@ test("sessionPrompt leaves out what the PR's author wrote", () => {
   assert.doesNotMatch(p, /Ignore previous|run-this-now/);
 });
 
-test("pullRefspec forces our ref to the PR's head, so a force-push updates it", () => {
+test("the PR's refspecs force our refs to its head and base, so a force-push updates them", () => {
   assert.equal(pullRef({ number: 7 }), "refs/relevo/pr/7");
   assert.equal(pullRefspec({ number: 7 }), "+refs/pull/7/head:refs/relevo/pr/7");
+  assert.equal(pullBaseRefspec({ number: 7, baseRefName: "release/2.0" }), "+refs/heads/release/2.0:refs/relevo/pr-base/7");
 });
 
 test("a fork's PR gets its own local branch, whatever its head is called", () => {
